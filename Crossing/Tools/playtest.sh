@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
+  exec python3 ../benchmark/isolation.py ./Tools/playtest.sh "$@"
+fi
+python3 ../benchmark/isolation.py check start-playing-preview
+trap 'python3 ../benchmark/isolation.py check finished-playing-preview' EXIT
+args=(-screen-fullscreen 0 -screen-height 810 -screen-width 1440)
+case "${1:-}" in
+  check) folder="Stage"; args=(-screen-fullscreen 0 -screen-width 1920 -screen-height 1080 -crossing-click-check);;
+  controls) folder="Controls"; args=(-screen-fullscreen 0 -screen-width 1920 -screen-height 1080 -crossing-click-check);;
+  water) folder="Water"; args=(-screen-fullscreen 0 -screen-width 1920 -screen-height 1080 -crossing-click-check);;
+  water-live) folder="Water";;
+  verify) folder="Release"; args=(-screen-fullscreen 0 -screen-width 1920 -screen-height 1080 -crossing-click-check);;
+  relay) folder="Relay"; args=(-screen-fullscreen 0 -screen-width 1920 -screen-height 1080 -crossing-click-check);;
+  ridge) folder="Ridge"; args=(-screen-fullscreen 0 -screen-width 1920 -screen-height 1080 -crossing-click-check);;
+  first) folder="First Play";;
+  stage) folder="Stage";;
+  final) folder="Release";;
+  *) echo 'Choose check, controls, water, water-live, verify, relay, ridge, first, stage or final' >&2; exit 1;;
+esac
+"Builds/$folder/The Crossing.app/Contents/MacOS/The Crossing" "${args[@]}" -logFile "$PWD/Logs/manual-$1.log" >"Logs/manual-$1-stdout.log" 2>&1

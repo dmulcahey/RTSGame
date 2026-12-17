@@ -1,0 +1,107 @@
+// Only observe events already delivered to the player's own window. Never
+// sample the system-wide cursor to resolve a click or a drag.
+#import <AppKit/AppKit.h>
+#import <os/lock.h>
+
+static id monitor;
+static os_unfair_lock stateLock = OS_UNFAIR_LOCK_INIT;
+typedef struct {
+    double x, y, width, height;
+    unsigned int serial;
+} Position;
+static Position positions[4];
+static bool diagnose;
+static bool trial;
+
+static void install(void) {
+    if (monitor) return;
+    diagnose = [NSProcessInfo.processInfo.arguments containsObject:@"-crossing-click-check"];
+    trial = [NSProcessInfo.processInfo.arguments containsObject:@"-crossing-scale"];
+    if (!diagnose && !trial) return;
+    NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged |
+        NSEventMaskLeftMouseUp | NSEventMaskRightMouseDown | NSEventMaskMouseMoved |
+        NSEventMaskScrollWheel | NSEventMaskOtherMouseDragged;
+    monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *event) {
+        NSWindow *window = event.window ?: NSApp.keyWindow ?: NSApp.mainWindow;
+        if (!window) return event;
+        NSView *view = window.contentView;
+        NSRect bounds = view.bounds;
+        if (bounds.size.width < 1 || bounds.size.height < 1) return event;
+        NSPoint location = event.locationInWindow;
+        if (!event.window) location = [window convertPointFromScreen:location];
+        NSPoint p = [view convertPoint:location fromView:nil];
+        int role = event.type == NSEventTypeLeftMouseDown ? 1 :
+            event.type == NSEventTypeRightMouseDown ? 2 :
+            event.type == NSEventTypeLeftMouseUp ? 3 : 0;
+        double vertical = (p.y - bounds.origin.y) / bounds.size.height;
+        double x = (p.x - bounds.origin.x) / bounds.size.width;
+        double y = view.isFlipped ? 1 - vertical : vertical;
+        if (diagnose && (role || event.type == NSEventTypeLeftMouseDragged)) {
+            fprintf(stderr, "LOCAL EVENT %d normalized %.6f %.6f bounds %.0f %.0f scale %.1f fullscreen %d origin %.0f %.0f\n",
+                    role, x, y, bounds.size.width, bounds.size.height, window.backingScaleFactor,
+                    (window.styleMask & NSWindowStyleMaskFullScreen) != 0, bounds.origin.x, bounds.origin.y);
+        }
+        os_unfair_lock_lock(&stateLock);
+        Position sample = {x, y, bounds.size.width, bounds.size.height, positions[0].serial + 1};
+        positions[0] = sample;
+        if (role) positions[role] = sample;
+        os_unfair_lock_unlock(&stateLock);
+        return event;
+    }];
+}
+
+void CrossingPointerStart(void) {
+    if ([NSThread isMainThread]) install();
+    else dispatch_async(dispatch_get_main_queue(), ^{ install(); });
+}
+
+// The scale fixture posts a right click only to its own NSApplication queue.
+// This exercises AppKit, Unity's input update and the normal overlay hit test
+// without moving the user's cursor or generating any system-wide events.
+void CrossingTrialClick(double x, double y) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!trial || !monitor) return;
+        NSWindow *window = NSApp.mainWindow ?: NSApp.keyWindow;
+        if (!window) {
+            for (NSWindow *candidate in NSApp.windows)
+                if (candidate.isVisible && [candidate.title isEqualToString:@"The Crossing"]) {
+                    window = candidate;
+                    break;
+                }
+        }
+        NSView *view = window.contentView;
+        if (!view || x < 0 || x > 1 || y < 0 || y > 1) {
+            fprintf(stderr, "INVALID TRIAL TARGET %.4f %.4f game window %d\n", x, y, view != nil);
+            return;
+        }
+        NSRect bounds = view.bounds;
+        NSPoint point = NSMakePoint(bounds.origin.x + x * bounds.size.width,
+            bounds.origin.y + (view.isFlipped ? 1 - y : y) * bounds.size.height);
+        NSPoint location = [view convertPoint:point toView:nil];
+        for (int down = 1; down >= 0; --down) {
+            NSEvent *event = [NSEvent mouseEventWithType:down ? NSEventTypeRightMouseDown : NSEventTypeRightMouseUp
+                location:location modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:down];
+            if (event) [NSApp postEvent:event atStart:NO];
+        }
+    });
+}
+
+unsigned int CrossingPointerRead(int role, double *x, double *y, double *w, double *h) {
+    if (role < 0 || role > 3) return 0;
+    os_unfair_lock_lock(&stateLock);
+    Position sample = positions[role];
+    os_unfair_lock_unlock(&stateLock);
+    *x = sample.x;
+    *y = sample.y;
+    *w = sample.width;
+    *h = sample.height;
+    return sample.serial;
+}
+
+void CrossingPointerStop(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (monitor) [NSEvent removeMonitor:monitor];
+        monitor = nil;
+    });
+}

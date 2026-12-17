@@ -1,0 +1,128 @@
+#nullable enable
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using Crossing;
+
+internal static class Checks
+{
+    private static void Require(bool pass, string reason)
+    {
+        if (!pass) throw new InvalidOperationException(reason);
+    }
+
+    public static void Main()
+    {
+        RouteChecks.Run();
+        LayoutChecks.Run();
+        FilmChecks.Run();
+        Rules rules = JsonSerializer.Deserialize<Rules>(File.ReadAllText("Assets/StreamingAssets/field-rules.json"),
+            new JsonSerializerOptions { IncludeFields = true }) ?? throw new InvalidDataException();
+        Require(rules.Valid, "Editable defaults must be valid.");
+        CorridorChecks.Run(rules);
+        FormationChecks.Run(rules);
+        var drill = new Drill(rules);
+        Require(drill.Accept(new Order(Command.Replay)), "Replay not accepted");
+        for (int i = 0; i < 1500; i++) drill.Step();
+        Require(drill.KnownDown && drill.Caught > 0 && drill.Rerouted > 0, "No witnessed recovery");
+        Require(drill.Complete && drill.Holding == 0, "Beacon and convoy did not both reach safety");
+        Console.WriteLine($"PASS rescue: {drill.BeaconInside} sheltered, {drill.Rescued} reserves across, {drill.Caught} caught, {drill.Rerouted} rerouted");
+        var copy = new Drill(rules);
+        copy.Accept(new Order(Command.Replay));
+        for (int i = 0; i < 1500; i++) copy.Step();
+        Require(copy.Digest() == drill.Digest(), "Replay changed the final state");
+        Console.WriteLine("PASS replay determinism");
+        foreach (Passage north in Enum.GetValues<Passage>()) CheckLink(rules, north);
+    }
+
+    private static void CheckLink(Rules template, Passage north)
+    {
+        var rules = template.Copy();
+        rules.north = (int)north;
+        rules.sight = 1000;
+        var replica = new Drill(rules);
+        var offline = new Drill(rules);
+        using var link = new LocalLink(Path.GetFullPath("Builds/Host/CrossingServer"), replica);
+        int acknowledgments = 0;
+        link.OrderAccepted += order =>
+        {
+            acknowledgments++;
+            Require(acknowledgments == link.Accepted, "An accepted order must be acknowledged exactly once");
+            if (order.Kind == Command.Move)
+                Require(replica.Squads[order.Squads[0]].X == order.X, "Move acknowledged before replica applied it");
+        };
+
+        void WaitUntil(Func<bool> done)
+        {
+            var timer = Stopwatch.StartNew();
+            while (!done())
+            {
+                link.Pump(replica);
+                if (link.Error != null) throw new IOException(link.Error);
+                if (timer.ElapsedMilliseconds > 5000) throw new TimeoutException("Server response");
+                Thread.Sleep(1);
+            }
+        }
+
+        WaitUntil(() => link.Ready && replica.Tick > 0);
+        Require(link.Submit(new Order(Command.Pause)), "Pause could not be sent");
+        Require(acknowledgments == 0, "Local submission cannot acknowledge a server order");
+        WaitUntil(() => replica.Paused && link.LastVerifiedTick == replica.Tick);
+        while (offline.Tick < replica.Tick) offline.Step();
+        offline.Accept(new Order(Command.Pause));
+        Require(replica.Digest() == offline.Digest(), "Initial server clock mismatch");
+        int responses = link.Accepted;
+        int proofs = link.Verified;
+        void Send(Order command)
+        {
+            Require(offline.Accept(command), "Offline rejected " + command.Kind);
+            Require(link.Submit(command), "Failed to submit " + command.Kind);
+            responses++;
+            proofs++;
+        }
+        void Verify()
+        {
+            WaitUntil(() => link.Accepted == responses && link.Verified == proofs);
+            Require(acknowledgments == responses, "Wrong server acknowledgment count");
+            Require(replica.Digest() == offline.Digest(), $"Server disagrees with offline at {offline.Tick}");
+        }
+        link.Submit(new Order(Command.Move, 0, 0, 0));
+        link.Submit(new Order(Command.Move, int.MinValue, 0, 0));
+        link.Submit(new Order(Command.Stop, 0, 0, 42));
+        WaitUntil(() => link.Rejected == 3);
+        Require(acknowledgments == 1, "Rejected server order produced a successful acknowledgment");
+        Send(new Order(Command.Collapse));
+        Verify();
+        Require(!replica.KnownDown && replica.WarningCount == 0, "Hidden state leaked to observer");
+        Send(new Order(Command.Garrison, 0, 0, 0));
+        Send(new Order(Command.Dispatch));
+        for (int block = 0; block < 12; block++)
+        {
+            for (int i = 0; i < 40; i++) Send(new Order(Command.Advance));
+            Verify();
+            if (block == 3)
+            {
+                Require(replica.KnownDown, "Contact failed to reveal bridge");
+                Require(north == Passage.Safe ? replica.Holding == 0 : replica.Holding > 0,
+                    "Incorrect rerouting decision");
+                Send(new Order(Command.Move, -39000, 4000, 1));
+                Send(new Order(Command.North, (int)Passage.Safe));
+                Send(new Order(Command.Speed, 9800));
+            }
+        }
+        Require(replica.BeaconInside == 12 && replica.Units[12].X < -Drill.Bank, "Superseding order lost");
+        Send(new Order(Command.Replay));
+        WaitUntil(() => replica.Generation == 2 && link.Verified >= proofs);
+        Console.WriteLine($"PASS server {north}: {link.Verified} verified checkpoints, {link.Rejected} invalid orders rejected");
+        link.Dispose();
+        link.Dispose();
+        try
+        {
+            using Process server = Process.GetProcessById(link.ServerPid);
+            Require(server.HasExited, "Server still running after disposal");
+        }
+        catch (ArgumentException) { }
+    }
+}

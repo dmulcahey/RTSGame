@@ -1,0 +1,235 @@
+#nullable enable
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace Crossing
+{
+    // One small, private PhysX scene at load. Keep only the sampled poses.
+    // Both views can seek backwards and pause without stepping the game world.
+    internal sealed class ValleyFall
+    {
+        public const float Water = -4;
+        private const int Hz = 60;
+        private const int Steps = 264; // 4.4 seconds of known event time.
+        private const int Decks = ValleyCollapse.Sections;
+        private static readonly int[] Release = { 24, 11, 0, 14, 29 };
+        private static readonly Vector3 Current = new Vector3(0, 0, -.86f);
+        private static readonly Vector3[] Keel =
+        {
+            new Vector3(-1.93f, -1.52f, -5.11f), new Vector3(1.93f, -1.52f, -5.11f),
+            new Vector3(-1.93f, -1.52f, 5.11f), new Vector3(1.93f, -1.52f, 5.11f)
+        };
+
+        internal enum Part { Deck, Clevis, Panel, Tie }
+
+        internal readonly struct Entry
+        {
+            public readonly Vector3 Point;
+            public readonly float Time, Speed;
+            public Entry(Vector3 point, float time, float speed)
+            {
+                Point = point;
+                Time = time;
+                Speed = speed;
+            }
+        }
+
+        internal sealed class Track
+        {
+            public readonly Part Kind;
+            public readonly int Start;
+            public readonly Vector3 Launch, Spin;
+            public readonly Pose[] Keys = new Pose[Steps + 1];
+            public float Delay => (float)Start / Hz;
+
+            public Track(Part kind, int start, Vector3 origin, Vector3 velocity, Vector3 spin)
+            {
+                Kind = kind;
+                Start = start;
+                Launch = velocity;
+                Spin = spin;
+                Keys[0] = new Pose(origin, Quaternion.identity);
+            }
+
+            public Pose At(float age)
+            {
+                if (age <= Delay) return Keys[0];
+                if (age >= (float)Steps / Hz) return Keys[Steps];
+                float frame = age * Hz;
+                int first = Mathf.Min(Steps - 1, (int)frame);
+                Pose a = Keys[first], b = Keys[first + 1];
+                return new Pose(Vector3.Lerp(a.position, b.position, frame - first),
+                                Quaternion.Slerp(a.rotation, b.rotation, frame - first));
+            }
+
+            // Entry times differ across the girder as it rolls into the water.
+            public bool TryEntry(Vector3 local, out Entry entry)
+            {
+                Vector3 a = Keys[0].position + local;
+                for (int i = Start + 1; i <= Steps; i++)
+                {
+                    Vector3 b = Keys[i].position + Keys[i].rotation * local;
+                    if (b.y <= Water)
+                    {
+                        float fraction = (a.y - Water) / (a.y - b.y);
+                        Vector3 point = Vector3.Lerp(a, b, fraction);
+                        point.y = Water;
+                        entry = new Entry(point, (i - 1 + fraction) / Hz, (a.y - b.y) * Hz);
+                        return true;
+                    }
+                    a = b;
+                }
+                entry = default;
+                return false;
+            }
+        }
+
+        public const int Fittings = 18;
+        public readonly Track[] Tracks = new Track[Decks + Fittings];
+
+        public ValleyFall()
+        {
+            for (int i = 0; i < Decks; i++)
+            {
+                int sign = i < 2 ? -1 : 1;
+                bool end = i == 0 || i == 4;
+                Vector3 velocity = new Vector3(end ? -sign * 1.43f : -.09f, -.36f, i == 2 ? -.46f : -.17f);
+                Vector3 spin = new Vector3((i % 2 == 0 ? -.15f : .21f), .041f * sign,
+                    i == 2 ? -.38f : sign * (end ? 1.43f : .95f));
+                Tracks[i] = new Track(Part.Deck, Release[i], ValleyCollapse.Center(i), velocity, spin);
+            }
+
+            // At each of the six expansion joints, throw a pin housing, an
+            // enamel cover and a broken tie. The two rails fail out of phase.
+            var random = new System.Random(8437);
+            float Range(float a, float b) => Mathf.Lerp(a, b, (float)random.NextDouble());
+            for (int joint = 0; joint < 6; joint++)
+            {
+                int bank = joint < 3 ? -1 : 1;
+                float x = Mathf.Clamp((joint - 2.5f) * 4, -8.44f, 8.44f);
+                int start = Release[joint < 3 ? joint : joint - 1];
+                int side = joint % 2 == 0 ? 1 : -1;
+                for (int j = 0; j < 3; j++)
+                {
+                    Vector3 origin = new Vector3(x, j == 2 ? .13f : .63f,
+                        j == 2 ? Range(-3.2f, 3.2f) : side * (j == 0 ? 5.33f : -5.1f));
+                    var velocity = new Vector3(-bank * Range(.44f, 2.94f), Range(2.1f, 5.32f),
+                                               Mathf.Sign(origin.z) * Range(1.37f, 3.95f));
+                    var spin = new Vector3(Range(-8, 8), Range(-6, 6), side * Range(4.1f, 9.2f));
+                    Tracks[Decks + joint * 3 + j] = new Track((Part)(j + 1), start + j * 2, origin, velocity, spin);
+                }
+            }
+
+            Scene scene = SceneManager.CreateScene("Meridian fall", new CreateSceneParameters(LocalPhysicsMode.Physics3D));
+            try
+            {
+                Simulate(scene);
+            }
+            finally
+            {
+                SceneManager.UnloadSceneAsync(scene);
+            }
+        }
+
+        private static BoxCollider Box(Scene scene, Vector3 position, Vector3 size)
+        {
+            var root = new GameObject("Fall proxy");
+            SceneManager.MoveGameObjectToScene(root, scene);
+            root.transform.position = position;
+            var box = root.AddComponent<BoxCollider>();
+            box.size = size;
+            return box;
+        }
+
+        private void Simulate(Scene scene)
+        {
+            PhysicsScene physics = scene.GetPhysicsScene();
+            // The end decks kick up against the two headwalls before slipping
+            // free. Only the road and bearing surfaces transmit contact loads.
+            foreach (int sign in new[] { -1, 1 })
+                Box(scene, new Vector3(sign * 9.64f, -2.88f, 0), new Vector3(1.85f, 4.94f, 13.47f));
+
+            var bodies = new Rigidbody[Tracks.Length];
+            for (int i = 0; i < Tracks.Length; i++)
+            {
+                Track track = Tracks[i];
+                bool slab = track.Kind == Part.Deck;
+                Vector3 size = track.Kind switch
+                {
+                    Part.Deck => new Vector3(3.89f, .36f, 10.32f),
+                    Part.Clevis => new Vector3(.45f, .39f, .36f),
+                    Part.Panel => new Vector3(.77f, .15f, .47f),
+                    _ => new Vector3(.93f, .17f, .15f)
+                };
+                BoxCollider box = Box(scene, track.Keys[0].position, size);
+                if (slab) box.center = Vector3.down * .18f;
+                var body = box.gameObject.AddComponent<Rigidbody>();
+                body.mass = slab ? 14800 : track.Kind == Part.Panel ? 8 : 27;
+                body.isKinematic = true;
+                body.detectCollisions = slab;
+                body.maxAngularVelocity = 14;
+                bodies[i] = body;
+            }
+
+            for (int step = 0; step < Steps; step++)
+            {
+                for (int i = 0; i < bodies.Length; i++)
+                {
+                    Track track = Tracks[i];
+                    if (step < track.Start) continue;
+                    Rigidbody body = bodies[i];
+                    if (step == track.Start)
+                    {
+                        body.detectCollisions = true;
+                        body.isKinematic = false;
+                        body.linearVelocity = track.Launch;
+                        body.angularVelocity = track.Spin;
+                    }
+                    if (track.Kind == Part.Deck) DisplaceWater(body);
+                    else if (track.Kind == Part.Panel)
+                    {
+                        // A thin cover traps air for a moment. Dampen the fall,
+                        // carry it with the current, then let the cavity flood.
+                        float age = (float)(step - track.Start) / Hz;
+                        float wet = Mathf.Clamp01((Water + .16f - body.position.y) * 3.3f);
+                        float air = Mathf.SmoothStep(1, 0, Mathf.InverseLerp(2.61f, 3.26f, age));
+                        body.linearDamping = wet * (2 + 14 * air);
+                        body.angularDamping = .08f + wet * 4;
+                        Vector3 force = Current * body.linearDamping + Vector3.up * (wet * air * 29);
+                        body.AddForce(force, ForceMode.Acceleration);
+                    }
+                    else if (body.position.y < Water)
+                    {
+                        body.linearDamping = 2;
+                        body.angularDamping = 3;
+                        body.AddForce(Current * body.linearDamping, ForceMode.Acceleration);
+                    }
+                }
+                physics.Simulate(1f / Hz);
+                for (int i = 0; i < bodies.Length; i++)
+                    Tracks[i].Keys[step + 1] = new Pose(bodies[i].position, bodies[i].rotation);
+            }
+        }
+
+        private static void DisplaceWater(Rigidbody body)
+        {
+            Vector3 origin = body.position;
+            Quaternion rotation = body.rotation;
+            float wet = 0;
+            foreach (Vector3 local in Keel)
+            {
+                Vector3 corner = origin + rotation * local;
+                float depth = Mathf.Clamp01((Water - corner.y) / .94f);
+                if (depth <= 0) continue;
+                // Load at the first immersed corner checks the roll before the
+                // opposite rail strikes. The heavy deck still sinks completely.
+                float pressure = Mathf.Clamp(2.8f - .89f * body.GetPointVelocity(corner).y, 0, 15);
+                body.AddForceAtPosition(Vector3.up * (pressure * depth * .25f * body.mass), corner);
+                wet += depth * .25f;
+            }
+            body.linearDamping = 1.27f * wet;
+            body.angularDamping = .06f + 1.27f * wet;
+            if (wet > 0) body.AddForce(Current * body.linearDamping, ForceMode.Acceleration);
+        }
+    }
+}

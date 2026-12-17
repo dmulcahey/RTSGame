@@ -1,0 +1,341 @@
+"""Offline checks of the trial parser using fabricated evidence, never a measurement."""
+import csv
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import measure
+
+
+class ParserTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.base = Path(scratch.name)
+        self.incident = dict(individuals=4000, squads=334, cohorts=1, distinct=False,
+                             initialOrders=1, incidentOrders=2, localSquads=0, clamped=0,
+                             initialMoving=4000, atIncident=4000, waiting=500, displacedAtIncident=3500,
+                             caught=16, eligible=3976, diverted=3976, ordersAffected=1,
+                             startTick=4, incidentTick=204, observedTick=204, detourTick=205, cpuHz=1000,
+                             launchMs=2, resolveMs=1, scheduleMs=4, divertMs=4)
+        self.frames = [dict(frame=i, tick=4+i//2, startSec=i / 60, insets=i // 2, submitted=4000,
+                            inTransit=4000, queued=500, displaced=3500, timingStamp=1000+i*16,
+                            stepMs=.01, drawMs=2, engineCpuMs=16.66, engineGpuMs=5,
+                            engineMainMs=4, presentClock=1005+i*16, completeClock=1007+i*16)
+                       for i in range(661)]
+        self.orders = [dict(tick=tick+4, actionTick=tick+5, members=12, sequence=i+2,
+                            pingSequence=i+2, actionSequence=i+2, dispatchMs=.5, hudMs=1, readyMs=3,
+                            nextUpdateMs=16, actionMs=33, motionReadyMs=35)
+                       for i, tick in enumerate((15, 43, 78, 107, 136, 166, 184, 199, 202, 220, 252, 292))]
+
+    def assess(self):
+        for name, data in (("frames", self.frames), ("orders", self.orders), ("incident", [self.incident])):
+            with (self.base / (name + ".csv")).open("w") as file:
+                out = csv.DictWriter(file, data[0].keys())
+                out.writeheader()
+                out.writerows(data)
+        return measure.evaluate(self.base)
+
+    def test_pool(self):
+        data = self.assess()
+        self.assertEqual((data["fps"], data["insetHz"]), (60, 30))
+        self.assertAlmostEqual(data["frameMs"]["p95"], 1000/60, places=4)
+        self.assertEqual(data["status"], "measured")
+        self.assertEqual(data["presentClock"]["median"], 16)
+        self.assertEqual(data["displacedAtIncidentFraction"], .875)
+
+    def test_independent_orders_with_and_without_own_bank_goals(self):
+        self.incident.update(cohorts=334, initialOrders=334, incidentOrders=334, ordersAffected=332)
+        for sequence, row in enumerate(self.orders, 335):
+            row.update(sequence=sequence, pingSequence=sequence, actionSequence=sequence)
+        self.assertEqual(self.assess()["localSquads"], "0")
+        self.incident.update(distinct=True, localSquads=83, eligible=2980, diverted=2980, ordersAffected=249)
+        self.assertEqual(self.assess()["localSquads"], "83")
+        self.incident["ordersAffected"] = 1
+        with self.assertRaisesRegex(ValueError, "affected order"):
+            self.assess()
+
+    def test_motion_is_sampled_once_per_observed_tick(self):
+        self.incident.update(displacedAtIncident=1, waiting=3999)
+        self.frames[-1].update(displaced=0, queued=4000)
+        report = self.assess()
+        self.assertEqual(report["sampledTicks"], 330)
+        self.assertEqual(report["displacedFraction"]["min"], 0)
+        self.assertAlmostEqual(report["displacedFraction"]["mean"], .875 * 329 / 330)
+        self.assertAlmostEqual(report["queuedFraction"]["mean"], (.125 * 329 + 1) / 330)
+        self.assertEqual(report["displacedAtIncidentFraction"], 1 / 4000)
+
+    def test_repeated_and_missing_engine_samples(self):
+        self.frames[0].update(timingStamp=0, engineCpuMs=999)
+        self.frames[1].update(timingStamp=self.frames[2]["timingStamp"], engineCpuMs=888)
+        self.frames[2].update(engineMainMs=0)
+        self.frames[3].update(engineCpuMs=0)
+        for row in self.frames:
+            row["engineGpuMs"] = 0
+        report = self.assess()
+        self.assertEqual(report["engineSamples"]["uniqueStamps"], 659)
+        self.assertEqual(report["engineSamples"]["engineCpuMs"], 658)
+        self.assertEqual(report["engineSamples"]["engineMainMs"], 659)
+        self.assertEqual(report["engineCpuMs"]["max"], 16.66)
+        self.assertIsNone(report["engineGpuMs"])
+        self.assertEqual(report["engineSamples"]["engineGpuMs"], 0)
+
+    def test_slow_complete_run_preserves_stall_and_activity_coverage(self):
+        self.frames = self.frames[::10]
+        for index, row in enumerate(self.frames):
+            row["frame"] = index
+            if index >= 45:
+                row["startSec"] += 1.5
+        report = self.assess()
+        self.assertEqual(report["status"], "slow")
+        self.assertEqual(len(report["pacingWarnings"]), 2)
+        self.assertEqual(report["sampledTicks"], 66)
+        self.assertEqual(report["elapsedTicks"], 330)
+        self.assertGreater(report["frameMs"]["max"], 1600)
+
+    def test_invalid_incident_evidence(self):
+        original = self.incident.copy()
+        for change in (dict(initialOrders=2), dict(incidentOrders=1), dict(ordersAffected=3),
+                       dict(localSquads=1), dict(distinct=True), dict(clamped=1), dict(eligible=3977),
+                       dict(displacedAtIncident=0, waiting=4000), dict(detourTick=-1),
+                       dict(divertMs=-1), dict(scheduleMs=float("nan"))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.incident = dict(original, **change)
+                self.assess()
+
+    def test_full_squad_probe_requires_matching_sequence_and_times(self):
+        original = self.orders[1].copy()
+        for change in (dict(members=4), dict(pingSequence=2), dict(actionSequence=2),
+                       dict(sequence=2, pingSequence=2, actionSequence=2), dict(actionTick=47),
+                       dict(readyMs=.2), dict(motionReadyMs=float("inf"))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.orders[1] = dict(original, **change)
+                self.assess()
+
+    def test_duplicate_frame(self):
+        self.frames[4]["frame"] = 3
+        with self.assertRaises(ValueError):
+            self.assess()
+
+    def test_invalid_frame_data(self):
+        original = self.frames[10].copy()
+        for change in (dict(startSec=float("nan")), dict(startSec=0), dict(tick=5),
+                       dict(queued=4001), dict(displaced=-1), dict(submitted=200)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.frames[10] = dict(original, **change)
+                self.assess()
+
+    def test_missing_response(self):
+        self.orders[-1]["actionMs"] = -1
+        with self.assertRaises(ValueError):
+            self.assess()
+
+    def test_missed_incident(self):
+        self.incident["caught"] = 0
+        with self.assertRaises(ValueError):
+            self.assess()
+
+    def test_nonmoving_army(self):
+        self.incident["atIncident"] = 123
+        with self.assertRaises(ValueError):
+            self.assess()
+
+
+class IsolationTests(unittest.TestCase):
+    """Replace all player and OS checks with fabricated process evidence."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        base = Path(scratch.name)
+        self.folder, self.output = base / "evidence", base / "raw"
+        self.output.mkdir()
+        app = base / "Fixture.app"
+        binary = app / "Contents/Resources/Data/Managed/Assembly-CSharp.dll"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"fixture")
+        self.sample = dict(overlap=[], peakProcess=80, otherCpu=100)
+        self.check = mock.Mock()
+        self.player = mock.Mock(side_effect=self.fake_player)
+        self.stderr = io.StringIO()
+        for target, attribute, value in ((measure, "APP", app), (measure, "OUTPUT", self.output),
+                                         (measure.isolation, "check", self.check),
+                                         (measure, "run_player", self.player),
+                                         (measure.sys, "stderr", self.stderr),
+                                         (measure.sys, "stdout", io.StringIO()),
+                                         (measure.os, "cpu_count", lambda: 12)):
+            patch = mock.patch.object(target, attribute, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def fake_player(self, folder, cmd, evidence):
+        evidence.update(start=100, exit=0, samples=[self.sample])
+        (folder / "player.log").write_text("CROSSING FINISHED")
+        for name in measure.RAW_FILES:
+            (self.output / name).write_text("fabricated")
+
+    def launch(self):
+        return measure.launch(self.folder, None, 4000, 1, "shared", "quality")
+
+    def retired(self, status):
+        data = json.loads((self.folder / "isolation.json").read_text())
+        self.assertEqual(data["status"], status)
+        self.assertEqual((self.folder / "retired.txt").read_text().strip(), data["reason"])
+        self.assertIn(data["reason"], self.stderr.getvalue())
+        self.assertFalse((self.folder / "result.json").exists())
+        return data
+
+    def test_exit_blocker_preserves_raw_samples_and_reason(self):
+        self.check.side_effect = [None, SystemExit("crossing-exit blocked by Unity")]
+        with self.assertRaises(SystemExit):
+            self.launch()
+        data = self.retired("contaminated")
+        self.assertFalse(data["exitChecked"])
+        self.assertEqual(data["samples"], [self.sample])
+        self.assertEqual(data["rawFiles"], list(measure.RAW_FILES))
+        self.assertEqual((self.folder / "frames.csv").read_text(), "fabricated")
+
+    def test_begin_blocker_is_logged_without_launch(self):
+        self.check.side_effect = SystemExit("crossing-begin blocked by Unity")
+        with self.assertRaises(SystemExit):
+            self.launch()
+        self.player.assert_not_called()
+        self.assertEqual(self.retired("contaminated")["rawFiles"], [])
+
+    def test_preflight_blocker_creates_direct_log(self):
+        self.check.side_effect = SystemExit("crossing-preflight blocked by Unity")
+        with mock.patch.object(measure, "RESULTS", self.folder), self.assertRaises(SystemExit):
+            measure.batch_check("crossing-preflight")
+        log, = self.folder.glob("*-crossing-preflight.log")
+        self.assertIn("blocked by Unity", log.read_text())
+
+    def test_isolated_slow_run_is_kept(self):
+        report = dict(status="slow", mode="quality", individuals="4000", cohorts="1",
+                      distinct="False", width="2560", height="1440")
+        with mock.patch.object(measure, "evaluate", return_value=report):
+            self.launch()
+        self.assertEqual(json.loads((self.folder / "result.json").read_text()), report)
+        self.assertEqual(json.loads((self.folder / "isolation.json").read_text())["status"], "slow")
+        self.assertFalse((self.folder / "retired.txt").exists())
+
+    def test_timeout_saves_partial_output_and_excludes_stale_data(self):
+        def timeout(folder, cmd, evidence):
+            self.fake_player(folder, cmd, evidence)
+            os.utime(self.output / "orders.csv", (10, 10))
+            raise TimeoutError("Player did not finish")
+
+        self.player.side_effect = timeout
+        with self.assertRaises(TimeoutError):
+            self.launch()
+        data = self.retired("failed")
+        self.assertTrue(data["exitChecked"])
+        self.assertEqual(data["rawFiles"], ["frames.csv", "incident.csv"])
+        self.assertFalse((self.folder / "orders.csv").exists())
+
+    def test_load_is_checked_before_interpreting_measurements(self):
+        self.sample["peakProcess"] = 90.1
+        with self.assertRaisesRegex(RuntimeError, "background load"):
+            self.launch()
+        self.assertEqual(self.retired("contaminated")["samples"], [self.sample])
+
+    def test_existing_load_boundaries(self):
+        evidence = dict(samples=[self.sample], cpus=12)
+        self.sample.update(peakProcess=90, otherCpu=180)
+        self.assertFalse(measure.overloaded(evidence))
+        self.sample.update(otherCpu=180.1)
+        self.assertTrue(measure.overloaded(evidence))
+        self.sample.update(otherCpu=0, overlap=["Unity"])
+        self.assertTrue(measure.overloaded(evidence))
+
+
+class PresentationChecks(unittest.TestCase):
+    def setUp(self):
+        # Poll returns engine data for two frames earlier.
+        self.frames = [dict(frame=i, updateUptimeSec=1+i*.016+.002,
+                            timingStamp=968+i*16, engineCpuMs=16, presentClock=978+i*16)
+                       for i in range(11)]
+        self.order = dict(frame=2, clickUptimeSec=1.018, dispatchMs=16.1, readyMs=20,
+                          motionReadyMs=38, ackFrame=2, motionFrame=3, sequence=11)
+
+    def measure(self):
+        return measure.submitted_orders(self.frames, [self.order], 1000)
+
+    def test_delayed_engine_samples_match_the_correct_command(self):
+        evidence = self.measure()
+        self.assertEqual(evidence["samples"], [dict(sequence=11, ping=24, motion=40)])
+        self.assertEqual(evidence["updateMatches"], 8)
+
+    def test_missing_stamp_never_rolls_forward_to_next_frame(self):
+        self.frames[5].update(timingStamp=self.frames[4]["timingStamp"], presentClock=1042)
+        self.assertFalse(self.measure()["samples"])
+
+    def test_missing_or_different_epoch_yields_no_presentation_claim(self):
+        self.frames[4]["presentClock"] = 0
+        self.assertIsNone(self.measure()["ping"])
+        for frame in self.frames:
+            frame["updateUptimeSec"] += 300
+        self.assertEqual(self.measure()["updateMatches"], 0)
+
+    def test_acknowledgment_can_arrive_after_dispatch(self):
+        self.order.update(ackFrame=3, readyMs=38, motionFrame=4, motionReadyMs=52)
+        self.assertEqual(self.measure()["samples"], [dict(sequence=11, ping=40, motion=56)])
+
+
+class QuietLaunch(unittest.TestCase):
+    @mock.patch("measure.time.sleep")
+    def test_needs_a_continuous_quiet_interval(self, sleep):
+        quiet = dict(peakProcess=45, otherCpu=100, overlap=[])
+        samples = [quiet, quiet, dict(quiet, peakProcess=61), quiet,
+                   dict(quiet, otherCpu=109)] + [quiet] * 4
+        evidence = dict(cpus=12, samples=[])
+        with mock.patch("measure.observe", side_effect=samples):
+            measure.wait_for_idle(evidence)
+        self.assertEqual(evidence["before"], samples)
+        self.assertFalse(evidence["samples"])
+        self.assertEqual(sleep.call_count, 8)
+
+    @mock.patch("measure.time.sleep")
+    def test_persistent_load_and_engine_overlap_never_launch(self, sleep):
+        for overlap in ([], ["Unity"]):
+            busy = dict(peakProcess=40, otherCpu=200, overlap=overlap)
+            with mock.patch("measure.observe", return_value=busy) as observe, self.assertRaises(SystemExit):
+                measure.wait_for_idle(dict(cpus=12))
+            self.assertEqual(observe.call_count, 1 if overlap else 46)
+
+
+class RiverChecks(unittest.TestCase):
+    def setUp(self):
+        self.records = [dict(sample=i, tick=146+(i+1)//2, frameStamp=1000+i,
+                             deltaMs=4, cpuMs=2, renderMs=1, gpuMs=3) for i in range(696)]
+
+    def test_keep_hitches_even_when_p99_is_low(self):
+        self.records[129]["deltaMs"] = 155
+        self.records[164]["deltaMs"] = 162
+        report = measure.river_cycle(self.records)
+        self.assertEqual(report["above33"], [129, 164])
+        self.assertEqual(report["wallMs"]["p99"], 4)
+        self.assertEqual(report["breakMaxMs"], 155)
+        self.assertEqual(report["contactMaxMs"], 162)
+
+    def test_engine_timestamps_are_independent(self):
+        self.records[2]["frameStamp"] = self.records[1]["frameStamp"]
+        self.records[3]["gpuMs"] = 0
+        report = measure.river_cycle(self.records)
+        self.assertEqual(report["gpuMsCount"], 694)
+        self.assertEqual(report["cpuMsCount"], 695)
+        for record in self.records:
+            record["frameStamp"] = 0
+        self.assertIsNone(measure.river_cycle(self.records)["gpuMs"])
+
+    def test_reject_wrong_ticks_and_nonmonotonic_data(self):
+        for change in [dict(tick=888), dict(sample=999), dict(deltaMs=-1), dict(deltaMs=float("nan"))]:
+            with self.subTest(change=change), self.assertRaises((RuntimeError, ValueError)):
+                measure.river_cycle([dict(self.records[0], **change), *self.records[1:]])
+
+
+if __name__ == "__main__":
+    unittest.main()

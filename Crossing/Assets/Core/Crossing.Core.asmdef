@@ -1,0 +1,5 @@
+{
+  "name":"Crossing.Core",
+  "rootNamespace":"Crossing",
+  "noEngineReferences":true
+}

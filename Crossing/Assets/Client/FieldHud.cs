@@ -1,0 +1,154 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Crossing
+{
+    // Rectangles are specified in design points. Text is rasterized at the actual
+    // pixel size so a large desktop window does not upscale a small text atlas.
+    internal sealed class FieldHud
+    {
+        public static readonly Color Mint = Rgb(0x79F1CF), Amber = Rgb(0xFFD085),
+            Ink = Rgb(0x07191F), White = Rgb(0xF2F5EF), Quiet = Rgb(0xB0C7CA),
+            Hair = Rgb(0x58777C, .7f), Panel = Rgb(0x0B1B22, .95f), Blue = Rgb(0x18323B);
+        private readonly Dictionary<int, GUIStyle> styles = new Dictionary<int, GUIStyle>();
+        private readonly List<(Rect box, Action? action)> hits = new List<(Rect, Action?)>(100);
+        private Font sans = null!, mono = null!, title = null!;
+        private Vector2 pointer;
+        public bool Diagnose { get; set; }
+        private readonly List<Rect> pins = new List<Rect>(15);
+        public void Reserve(Rect area) => pins.Add(area);
+        public bool Place(ref Rect tag)
+        {
+            tag.x = Mathf.Clamp(tag.x, 5, W - tag.width - 5);
+            for (int tries = 0; tries < 5; tries++)
+            {
+                bool clear = true;
+                foreach (Rect pin in pins)
+                {
+                    if (!pin.Overlaps(tag)) continue;
+                    tag.y = pin.y - tag.height - 3;
+                    clear = false;
+                }
+                if (tag.y < 68) return false;
+                if (clear)
+                {
+                    pins.Add(tag);
+                    return true;
+                }
+            }
+            return false;
+        }
+        private float scale;
+        public float W { get; private set; }
+        public float H { get; private set; }
+        private static Color Rgb(int rgb, float alpha = 1) =>
+            new Color((rgb >> 16) / 255f, (rgb >> 8 & 255) / 255f, (rgb & 255) / 255f, alpha);
+
+        public void Begin(Vector2 mouse)
+        {
+            if (!sans)
+            {
+                sans = Font.CreateDynamicFontFromOSFont(new[] { "Helvetica Neue", "Arial" }, 16);
+                mono = Font.CreateDynamicFontFromOSFont(new[] { "Menlo", "Courier New" }, 14);
+                title = Font.CreateDynamicFontFromOSFont(new[] { "Avenir Next", "Helvetica Neue", "Arial" }, 24);
+            }
+            scale = Mathf.Min(Screen.width / 1440f, Screen.height / 810f);
+            W = Screen.width / scale;
+            H = Screen.height / scale;
+            pointer = mouse / scale;
+            hits.Clear();
+            pins.Clear();
+        }
+
+        public bool Hit(Vector2 mouse, bool press)
+        {
+            if (scale == 0) return false;
+            for (int i = hits.Count - 1; i >= 0; i--)
+            {
+                var entry = hits[i];
+                if (!entry.box.Contains(mouse / scale)) continue;
+                if (press)
+                {
+                    if (Diagnose) Debug.Log($"HUD HIT point={mouse / scale} box={entry.box} active={entry.action != null}");
+                    entry.action?.Invoke();
+                }
+                return true;
+            }
+            return false;
+        }
+
+        public void Block(Rect box, Action? action = null) => hits.Add((box, action));
+        public Rect Actual(Rect box) => new Rect(Mathf.Round(box.x * scale), Mathf.Round(box.y * scale),
+            Mathf.Ceil(box.width * scale), Mathf.Ceil(box.height * scale));
+        public void Fill(Rect box, Color color)
+        {
+            GUI.color = color.linear;
+            GUI.DrawTexture(Actual(box), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+        }
+        public void Edge(Rect box, Color color, float size = 1)
+        {
+            Fill(new Rect(box.x, box.y, box.width, size), color);
+            Fill(new Rect(box.x, box.yMax - size, box.width, size), color);
+            Fill(new Rect(box.x, box.y, size, box.height), color);
+            Fill(new Rect(box.xMax - size, box.y, size, box.height), color);
+        }
+        public void Card(Rect box)
+        {
+            Fill(new Rect(box.x + 2, box.y + 4, box.width, box.height), Rgb(0x040A0C, .3f));
+            Fill(box, Panel);
+            Edge(box, Hair);
+            Block(box);
+        }
+
+        public void Text(Rect box, string text, int size, Color color, bool bold = false,
+            TextAnchor align = TextAnchor.MiddleLeft, bool fixedWidth = false)
+        {
+            int pixels = Mathf.Max(8, Mathf.RoundToInt(size * scale));
+            int key = pixels * 100 + (bold ? 10 : 0) + (fixedWidth ? 20 : 0) + (int)align;
+            if (!styles.TryGetValue(key, out var style))
+            {
+                style = new GUIStyle
+                {
+                    font = fixedWidth ? mono : bold ? title : sans, fontSize = pixels,
+                    alignment = align, clipping = TextClipping.Clip,
+                    fontStyle = bold ? FontStyle.Bold : FontStyle.Normal
+                };
+                styles.Add(key, style);
+            }
+            style.normal.textColor = color;
+            GUI.Label(Actual(box), text, style);
+        }
+
+        public void Label(float x, float y, string text, Color color, float width = 240) =>
+            Text(new Rect(x, y, width, 22), text, 13, color, false, TextAnchor.MiddleLeft, true);
+
+        public void Button(Rect area, string text, Action action, bool primary = false, bool enabled = true,
+            bool active = false, int size = 16)
+        {
+            bool hover = enabled && area.Contains(pointer);
+            Color background = !enabled ? Ink : primary ? (hover ? White : Mint) :
+                hover ? Rgb(0x34565C) : active ? Rgb(0x235054) : Blue;
+            Fill(area, background);
+            if (active || hover || !primary) Edge(area, active || hover ? Mint : Hair);
+            Color color = !enabled ? Quiet : primary ? Ink : active ? Mint : White;
+            Text(area, text, size, color, true, TextAnchor.MiddleCenter);
+            Block(area, enabled ? action : null);
+        }
+
+        public void Drag(Rect box)
+        {
+            Fill(new Rect(box.x / scale, box.y / scale, box.width / scale, box.height / scale), Rgb(0x51F8CC, .12f));
+            Edge(new Rect(box.x / scale, box.y / scale, box.width / scale, box.height / scale), Mint);
+        }
+
+        public bool Project(Camera camera, Vector3 world, out Vector2 point)
+        {
+            Vector3 screen = camera.WorldToScreenPoint(world);
+            point = new Vector2(screen.x, Screen.height - screen.y) / scale;
+            return screen.z > 0 && point.x > 12 && point.x < W - 12 && point.y > 74 && point.y < H - 142;
+        }
+    }
+}

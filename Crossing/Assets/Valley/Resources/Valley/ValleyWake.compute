@@ -1,0 +1,109 @@
+#pragma kernel ClearField
+#pragma kernel Advance
+#pragma kernel Resolve
+
+// Fixed world lattice, UV = (xz + (10,34)) / (20,80), shared by both cameras.
+// During the solve RGBA = height (m), vertical speed (m/s), foam, wet fraction.
+Texture2D<float4> _Source;
+SamplerState sampler_Source;
+RWTexture2D<half4> _Target;
+Texture2D<float4> _Banks;
+StructuredBuffer<float4> _Contacts;  // x,z, inverse squared radius, speed weight
+float4 _ContactRange;
+float4 _Grid;                       // uv step, cells/metre, seconds/step
+float _Envelope;
+
+[numthreads(8,8,1)]
+void ClearField(uint3 id : SV_DispatchThreadID)
+{
+    _Target[id.xy] = 0;
+}
+
+// A dry neighbour mirrors the water level for a reflecting wall. Use the
+// bilinear wet fraction so oblique flow doesn't draw in zeroes from the bank.
+float WallHeight(float2 uv, float center)
+{
+    float4 s = _Source.SampleLevel(sampler_Source, uv, 0);
+    return s.r + center * (1 - s.a);
+}
+
+float4 CrossHeights(float2 uv, float center)
+{
+    float2 dx = float2(_Grid.x, 0), dz = float2(0, _Grid.y);
+    return float4(WallHeight(uv - dx, center), WallHeight(uv + dx, center),
+                  WallHeight(uv - dz, center), WallHeight(uv + dz, center));
+}
+
+[numthreads(8,8,1)]
+void Advance(uint3 id : SV_DispatchThreadID)
+{
+    float4 bank = _Banks.Load(int3(id.xy, 0));
+    if (bank.r > .5)
+    {
+        _Target[id.xy] = 0;
+        return;
+    }
+
+    float dt = _Grid.w;
+    float2 uv = (id.xy + .5) * _Grid.xy;
+    float2 p = uv * float2(20, 80) - float2(10, 34);
+    float shore = 1 - smoothstep(0, .24, bank.g);
+    float2 flow = (bank.ba * 4 - 2) * smoothstep(0, .065, bank.g);
+    float2 origin = uv - flow * (dt * _Grid.z) * _Grid.xy;
+    float4 s = _Source.SampleLevel(sampler_Source, origin, 0);
+    float3 state = s.rgb / max(.5, s.a);
+    float4 n = CrossHeights(origin, state.r);
+    float lap = n.x + n.y + n.z + n.w - 4 * state.r;
+
+    // Damped shallow-water waves on the current. At 1.8 m effective depth
+    // c*dt/dx = .598 < 1/sqrt(2). Shorten waves in the last metre of shallows.
+    float speedSquared = 9.81 * lerp(1.8, .64, shore);
+    float v = state.g + dt * speedSquared * _Grid.z * _Grid.z * lap;
+    v *= 1 - dt * (.57 + 1.85 * shore);
+    float h = state.r + dt * v + .009 * lap;
+
+    // Lift displaced volume, then release the cavity. The radial pressure
+    // impulse has zero integral: a sinking core and an outward-moving rim.
+    float air = 0;
+    if (abs(p.y) < 14)
+    {
+        [loop] for (int i = (int)_ContactRange.x; i < (int)_ContactRange.y; i++)
+        {
+            float4 hit = _Contacts[i];
+            float2 delta = p - hit.xy;
+            float q = dot(delta, delta) * hit.z;
+            float pulse = hit.w * exp2(-.72134752 * q);
+            h += .245 * pulse;
+            v += 7.5 * (q - 2) * pulse;
+            air += .78 * pulse;
+        }
+    }
+
+    // Convex crests break into streaks. Water striking concrete or rock
+    // aerates even below the open-channel breaking threshold.
+    float crest = smoothstep(.002, .014, -lap) * smoothstep(.032, .13, h);
+    float wash = shore * smoothstep(.32, 2.6, abs(v));
+    float birth = saturate(air + dt * (9 * crest + 5 * wash));
+    // -dh/dt * grad(h) follows the outgoing wave energy, including reflected
+    // crests. The extra drift subsides as the froth joins the bank-map flow.
+    float2 push = -.34 * clamp(state.g, -2, 2) * (n.yw - n.xz) * _Grid.z;
+    float2 trail = origin - push * ((1 - shore) * dt * _Grid.z) * _Grid.xy;
+    float foam = _Source.SampleLevel(sampler_Source, trail, 0).b * (1 - dt * .295);
+    foam += (1 - foam) * birth;
+
+    // Absorb outgoing waves at the two open ends of the simulated reach.
+    float sponge = smoothstep(33, 40, abs(p.y - 6));
+    float keep = 1 - .15 * sponge;
+    _Target[id.xy] = half4(h * keep, v * keep, foam * keep, 1);
+}
+
+[numthreads(8,8,1)]
+void Resolve(uint3 id : SV_DispatchThreadID)
+{
+    float2 uv = (id.xy + .5) * _Grid.xy;
+    float4 s = _Source.Load(int3(id.xy, 0));
+    float4 n = CrossHeights(uv, s.r);
+    float2 slope = (n.yw - n.xz) * (.5 * _Grid.z);
+    // Signed height in metres, dh/dx, dh/dz, advected foam coverage.
+    _Target[id.xy] = (half4)(float4(s.r, slope, s.b) * (_Envelope * s.a));
+}

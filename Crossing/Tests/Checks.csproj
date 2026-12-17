@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <UseSharedCompilation>false</UseSharedCompilation>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Assets/Core/*.cs" />
+    <Compile Include="../Assets/Link/*.cs" />
+    <Compile Include="../Assets/Client/WindowLayout.cs" />
+    <Compile Include="../Assets/Client/FilmTrack.cs" />
+  </ItemGroup>
+</Project>

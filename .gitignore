@@ -1,0 +1,21 @@
+# Only the game and shared development tools belong in this repository.
+/*
+!/.gitignore
+!/README.md
+!/Crossing/
+!/benchmark/
+/benchmark/*
+!/benchmark/isolation.py
+!/benchmark/run-comparison.sh
+
+.DS_Store
+__pycache__/
+*.pyc
+*.log
+.env
+.env.*
+*.p12
+*.pem
+*.key
+*.keystore
+*.app/

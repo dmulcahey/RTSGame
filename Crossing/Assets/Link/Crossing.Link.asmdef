@@ -1,0 +1,6 @@
+{
+  "name": "Crossing.Link",
+  "rootNamespace": "Crossing",
+  "references": [ "Crossing.Core" ],
+  "noEngineReferences": true
+}

@@ -1,0 +1,325 @@
+#nullable enable
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace Crossing
+{
+    // Geometry is baked into a handful of static draw calls. The moving span has
+    // one mesh per independent section, with a pivot at each section's center.
+    internal sealed class ValleyMesh
+    {
+        private readonly List<Vector3> positions = new List<Vector3>();
+        private readonly List<Vector3> normals = new List<Vector3>();
+        private readonly List<Color32> paints = new List<Color32>();
+        private readonly List<Vector4> edgeDistances = new List<Vector4>();
+        private readonly List<int> indices = new List<int>();
+
+        // Distant terrain shares grid vertices and takes Unity's smoothed
+        // normals. All other batches retain their authored edge normals.
+        public bool SmoothSharedVertices { get; set; }
+
+        // The high byte is the self-lit fraction, RGB is sRGB at authoring time.
+        private readonly Dictionary<uint, Color32> swatches = new Dictionary<uint, Color32>();
+
+        private Color32 Swatch(uint paint)
+        {
+            if (!swatches.TryGetValue(paint, out Color32 tint))
+            {
+                Color value = new Color32((byte)(paint >> 16), (byte)(paint >> 8),
+                                          (byte)paint, (byte)(paint >> 24));
+                tint = value.linear;
+                swatches.Add(paint, tint);
+            }
+            return tint;
+        }
+
+        private int Vertex(Vector3 point, Vector3 normal, uint paint, Vector4 edges = default)
+            => Add(point, normal, Swatch(paint), edges);
+
+        public int Add(Vector3 point, Vector3 normal, Color32 tint, Vector4 edges = default)
+        {
+            int index = positions.Count;
+            positions.Add(point);
+            normals.Add(normal);
+            paints.Add(tint);
+            edgeDistances.Add(edges);
+            return index;
+        }
+
+        public void Face(int a, int b, int c)
+        {
+            indices.Add(a);
+            indices.Add(b);
+            indices.Add(c);
+        }
+
+        public void Face(int a, int b, int c, int d)
+        {
+            Face(a, b, c);
+            Face(a, c, d);
+        }
+
+        // Wind-pinned grass with a soft gradient through the blade. Average
+        // normal and tint across a tuft to avoid single-pixel specular flecks.
+        public void Blade(Vector3 root, Vector3 mid, Vector3 halfWidth, Vector3 tip,
+                          uint shadow, uint sun, float sway = 1)
+        {
+            Vector3 radial = (tip - root).normalized;
+            Vector3 n = Vector3.Lerp(Vector3.up, radial, .46f).normalized;
+            Vector4 hinge = new Vector4(.48f * sway, 0, 0, 0);
+            Color32 shade = Swatch(shadow);
+            Color32 light = Swatch(sun);
+            Color32 edge = Color32.Lerp(shade, light, .48f);
+            int a = Add(root, n, shade);
+            int b = Add(mid - halfWidth, n, edge, hinge);
+            int c = Add(tip, n, light, new Vector4(sway, 0, 0, 0));
+            int d = Add(mid + halfWidth, n, edge, hinge);
+            Face(a, b, c, d);
+            Face(a, d, c, b);
+        }
+
+        // One closed, lobed mass of needles. Ten shared vertices carry a
+        // convex normal field across the folds. Lower branches stay dark.
+        public void Bough(Vector3 root, Vector3 reach, Vector3 side, float sag,
+                          uint deep, uint fresh, float wind, float asymmetry)
+        {
+            Vector3 shoulder = root + reach * .43f;
+            Vector3 up = Vector3.up;
+            float loft = reach.magnitude * .145f;
+            Color32 shade = Swatch(deep);
+            Color32 lit = Swatch(fresh);
+            Color32 half = Color32.Lerp(shade, lit, .47f);
+            int top = Add(shoulder + up * (loft - sag * .17f), up, half, new Vector4(.16f * wind, 0, 0, 0));
+            int below = Add(shoulder - up * (loft + sag * .8f), reach.normalized, shade,
+                            new Vector4(.19f * wind, 0, 0, 0));
+            void Fringe(float u, float v, float drop, float brightness)
+            {
+                Vector3 p = root + reach * u + side * v - up * (drop * sag);
+                Vector3 normal = (p - shoulder + up * (loft * 1.24f + drop * sag * .75f)).normalized;
+                int vertex = Add(p, normal, Color32.Lerp(shade, lit, brightness),
+                                 new Vector4(wind * (u + Mathf.Abs(v) * .19f), 0, 0, 0));
+                if (vertex == below + 1) return;
+                Face(top, vertex, vertex - 1);
+                Face(below, vertex - 1, vertex);
+            }
+            // Along the perimeter from trunk to the low ends of the sprays.
+            Fringe(0, 0, 0, 0);
+            Fringe(.28f, -.91f, 1.06f + asymmetry, .61f);
+            Fringe(.53f + asymmetry, -.5f, .69f, .22f);
+            Fringe(.91f, -.74f + asymmetry, 1.39f, .74f);
+            Fringe(1.1f, .07f + asymmetry, 1, .96f);
+            Fringe(.78f + asymmetry, .67f, 1.28f - asymmetry, .58f);
+            Fringe(.44f, .46f + asymmetry, .58f, .28f);
+            Fringe(.32f, 1.04f, .93f + asymmetry, .7f);
+            Face(top, below + 1, below + 8);
+            Face(below, below + 8, below + 1);
+        }
+
+        public void Triangle(Vector3 a, Vector3 b, Vector3 c, uint paint)
+        {
+            Vector3 normal = Vector3.Cross(b - a, c - a).normalized;
+            int start = positions.Count;
+            Vertex(a, normal, paint);
+            Vertex(b, normal, paint);
+            Vertex(c, normal, paint);
+            indices.Add(start); indices.Add(start + 1); indices.Add(start + 2);
+        }
+
+        public void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, uint paint)
+        {
+            Vector3 normal = Vector3.Cross(b - a, c - a).normalized;
+            int start = positions.Count;
+            Vertex(a, normal, paint);
+            Vertex(b, normal, paint);
+            Vertex(c, normal, paint);
+            Vertex(d, normal, paint);
+            indices.Add(start); indices.Add(start + 1); indices.Add(start + 2);
+            indices.Add(start); indices.Add(start + 2); indices.Add(start + 3);
+        }
+
+        public void Box(float x, float y, float z, float width, float height, float depth,
+                        uint paint, float yaw = 0)
+        {
+            Prism(new Vector3(x, y, z), new Vector3(width, height, depth), paint,
+                  Quaternion.Euler(0, yaw, 0));
+        }
+
+        public void Beam(Vector3 a, Vector3 b, float width, float height, uint paint)
+        {
+            Vector3 direction = b - a;
+            Vector3 up = Mathf.Abs(direction.normalized.y) > .999f ? Vector3.forward : Vector3.up;
+            Prism((a + b) * .5f, new Vector3(width, height, direction.magnitude),
+                  paint, Quaternion.LookRotation(direction, up));
+        }
+
+        public void Prism(Vector3 center, Vector3 size, uint paint, Quaternion rotation)
+        {
+            Vector3 right = rotation * new Vector3(size.x * .5f, 0, 0);
+            Vector3 up = rotation * new Vector3(0, size.y * .5f, 0);
+            Vector3 forward = rotation * new Vector3(0, 0, size.z * .5f);
+            void Face(Vector3 offset, Vector3 u, Vector3 v)
+            {
+                Vector3 p = center + offset;
+                // Per-face metric coordinates let the shader reveal abraded
+                // enamel on panel edges without tessellating every small bevel.
+                float w = u.magnitude * 2, h = v.magnitude * 2;
+                int start = positions.Count;
+                Vector3 n = offset.normalized;
+                Vertex(p - u - v, n, paint, new Vector4(0, 0, w, h));
+                Vertex(p + u - v, n, paint, new Vector4(w, 0, 0, h));
+                Vertex(p + u + v, n, paint, new Vector4(w, h, 0, 0));
+                Vertex(p - u + v, n, paint, new Vector4(0, h, w, 0));
+                indices.Add(start); indices.Add(start + 1); indices.Add(start + 2);
+                indices.Add(start); indices.Add(start + 2); indices.Add(start + 3);
+            }
+            Face(right, up, forward);
+            Face(-right, forward, up);
+            Face(up, forward, right);
+            Face(-up, right, forward);
+            Face(forward, right, up);
+            Face(-forward, up, right);
+        }
+
+        public static Vector3 Radial(float angle) => new Vector3(Mathf.Cos(angle), 0, Mathf.Sin(angle));
+
+        // Round service runs, lathed couplings, tree trunks and stays. The
+        // tube sides share normals. End caps have their own planar normals.
+        public void Pipe(Vector3 start, Vector3 end, float radius, uint paint, int sides = 8,
+                         float taper = 1, bool caps = true)
+        {
+            Vector3 axis = (end - start).normalized;
+            Vector3 u = Vector3.Cross(axis, Mathf.Abs(axis.y) > .94f ? Vector3.forward : Vector3.up).normalized;
+            Vector3 v = Vector3.Cross(axis, u);
+            Vector3 slope = axis * (radius * (1 - taper) / Mathf.Max(.001f, (end - start).magnitude));
+            int head = positions.Count;
+            if (caps)
+            {
+                Vertex(start, -axis, paint);
+                Vertex(end, axis, paint);
+            }
+            int first = positions.Count;
+            int stride = caps ? 4 : 2;
+            for (int i = 0; i < sides; i++)
+            {
+                float angle = i * 2 * Mathf.PI / sides;
+                Vector3 radial = u * Mathf.Cos(angle) + v * Mathf.Sin(angle);
+                Vector3 n = (radial + slope).normalized;
+                Vector3 a = start + radial * radius;
+                Vector3 b = end + radial * (radius * taper);
+                int current = Vertex(a, n, paint);
+                Vertex(b, n, paint);
+                int next = first + ((i + 1) % sides) * stride;
+                Face(current, next, next + 1, current + 1);
+                if (!caps) continue;
+                Vertex(a, -axis, paint);
+                Vertex(b, axis, paint);
+                Face(head, next + 2, current + 2);
+                Face(head + 1, current + 3, next + 3);
+            }
+        }
+
+        public void Cable(Vector3 a, Vector3 b, float sag, float radius, uint paint, int joints = 5)
+        {
+            Vector3 prior = a;
+            for (int i = 1; i <= joints; i++)
+            {
+                float t = (float)i / joints;
+                Vector3 p = Vector3.Lerp(a, b, t) - Vector3.up * (4 * t * (1 - t) * sag);
+                Pipe(prior, p, radius, paint, 5, 1, false);
+                prior = p;
+            }
+        }
+
+        // Cast housings have clipped corners and real chamfers on the upper
+        // rim, so edge highlights stay attached as the camera moves.
+        public void Housing(Vector3 center, Vector3 size, float cut, float bevel, uint paint, float yaw = 0)
+        {
+            Quaternion turn = Quaternion.Euler(0, yaw, 0);
+            Vector3 height = Vector3.up * (size.y * .5f);
+            float w = size.x * .5f, d = size.z * .5f;
+            cut = Mathf.Min(cut, Mathf.Min(w, d) * .95f);
+            bevel = Mathf.Min(bevel, Mathf.Min(cut * .67f, size.y * .75f));
+            Vector3 Corner(int i, float offset)
+            {
+                float x = w - offset, z = d - offset, trim = cut - offset * .59f;
+                float signX = i == 0 || i == 1 || i == 6 || i == 7 ? 1 : -1;
+                float signZ = i < 4 ? 1 : -1;
+                bool alongX = i == 0 || i == 3 || i == 4 || i == 7;
+                return center + turn * new Vector3(signX * (alongX ? x : x - trim),
+                                                   0, signZ * (alongX ? z - trim : z));
+            }
+            for (int i = 0; i < 8; i++)
+            {
+                int j = (i + 1) % 8;
+                Vector3 a = Corner(i, 0), b = Corner(j, 0);
+                Vector3 edgeA = a + height - Vector3.up * bevel, edgeB = b + height - Vector3.up * bevel;
+                Vector3 roofA = Corner(i, bevel) + height, roofB = Corner(j, bevel) + height;
+                Quad(a - height, edgeA, edgeB, b - height, paint);
+                if (bevel > 0) Quad(edgeA, roofA, roofB, edgeB, paint);
+                Triangle(center + height, roofB, roofA, paint);
+                Triangle(center - height, a - height, b - height, paint);
+            }
+        }
+
+        public void Drum(Vector3 center, float bottom, float top, float height, uint paint,
+                         int sides = 24)
+        {
+            Vector3 basePoint = center - Vector3.up * (height * .5f);
+            Vector3 roof = basePoint + Vector3.up * height;
+            int firstCap = positions.Count;
+            Vertex(basePoint, Vector3.down, paint);
+            Vertex(roof, Vector3.up, paint);
+            for (int i = 0; i < sides; i++)
+            {
+                Vector3 a = Radial(i * 2 * Mathf.PI / sides);
+                Vector3 b = Radial((i + 1) * 2 * Mathf.PI / sides);
+                Quad(basePoint + a * bottom, roof + a * top, roof + b * top,
+                     basePoint + b * bottom, paint);
+                int start = positions.Count;
+                Vertex(basePoint + a * bottom, Vector3.down, paint);
+                Vertex(roof + a * top, Vector3.up, paint);
+                Vertex(basePoint + b * bottom, Vector3.down, paint);
+                Vertex(roof + b * top, Vector3.up, paint);
+                indices.Add(firstCap); indices.Add(start); indices.Add(start + 2);
+                indices.Add(firstCap + 1); indices.Add(start + 3); indices.Add(start + 1);
+            }
+        }
+
+        public void Arc(Vector3 center, float inner, float outer, float height, uint paint,
+                        float start, float end, int sides)
+        {
+            Vector3 q = Vector3.up * (.5f * height);
+            Vector3 high = center + q, low = center - q;
+            for (int i = 0; i < sides; i++)
+            {
+                Vector3 a = Radial(Mathf.Lerp(start, end, (float)i / sides));
+                Vector3 b = Radial(Mathf.Lerp(start, end, (i + 1f) / sides));
+                Quad(high + a * inner, high + b * inner, high + b * outer, high + a * outer, paint);
+                Quad(low + a * outer, low + b * outer, low + b * inner, low + a * inner, paint);
+                Quad(low + a * outer, high + a * outer, high + b * outer, low + b * outer, paint);
+                Quad(low + b * inner, high + b * inner, high + a * inner, low + a * inner, paint);
+                if (i == 0)
+                    Quad(low + a * inner, high + a * inner, high + a * outer, low + a * outer, paint);
+                if (i == sides - 1)
+                    Quad(low + b * outer, high + b * outer, high + b * inner, low + b * inner, paint);
+            }
+        }
+
+        public void Waterline(RiverBanks map) => map.Take(positions, indices);
+
+        public Mesh Bake(string label, bool keepReadable = false)
+        {
+            var mesh = new Mesh { name = label };
+            if (positions.Count > ushort.MaxValue) mesh.indexFormat = IndexFormat.UInt32;
+            mesh.SetVertices(positions);
+            if (!SmoothSharedVertices) mesh.SetNormals(normals);
+            mesh.SetColors(paints);
+            mesh.SetUVs(0, edgeDistances);
+            mesh.SetTriangles(indices, 0);
+            if (SmoothSharedVertices) mesh.RecalculateNormals();
+            mesh.UploadMeshData(!keepReadable);
+            return mesh;
+        }
+    }
+}
