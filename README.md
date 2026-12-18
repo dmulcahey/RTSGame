@@ -35,7 +35,7 @@ Start every mesh or material change and visual review with the [Atlas mesh workf
 
 After mesh intake, use [surfaces](.agents/skills/crossing-atlas-surfaces/SKILL.md) for materials and [effects](.agents/skills/crossing-atlas-effects/SKILL.md) for event timing, visibility and contact. The [coastal trial](Crossing/Tools/Atlas/studies/README.md) is an optional inspection fixture for a disposable project.
 
-Use [simulation diagnostics](.agents/skills/crossing-simulation/SKILL.md) for Watch controls, replay and discovery. The other local workflows cover [player validation](.agents/skills/crossing-playtest/SKILL.md), [source and release verification](.agents/skills/crossing-release/SKILL.md), [Atlas edition checks](.agents/skills/crossing-atlas-edition/SKILL.md) and [coordination](.agents/skills/crossing-coordinator/SKILL.md). The private studio references and audit files stay in the original workspace.
+Use [simulation diagnostics](.agents/skills/crossing-simulation/SKILL.md) for Watch controls, replay and discovery. The other local workflows cover [player validation](.agents/skills/crossing-playtest/SKILL.md), [source and release verification](.agents/skills/crossing-release/SKILL.md) and [Atlas edition checks](.agents/skills/crossing-atlas-edition/SKILL.md). The private studio references and audit files stay in the original workspace.
 
 ## Explore the project
 

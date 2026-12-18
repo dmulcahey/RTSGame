@@ -2,6 +2,7 @@
 /*
 !/.gitignore
 !/README.md
+!/AGENTS.md
 # Allow only these project workflows. Exclude local tool state.
 !/.agents/
 /.agents/*
@@ -13,7 +14,6 @@
 !/.agents/skills/crossing-release/
 !/.agents/skills/crossing-playtest/
 !/.agents/skills/crossing-simulation/
-!/.agents/skills/crossing-coordinator/
 !/.agents/skills/crossing-atlas-edition/
 !/Crossing/
 !/benchmark/
