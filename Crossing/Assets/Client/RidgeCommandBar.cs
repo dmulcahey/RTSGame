@@ -77,10 +77,27 @@ namespace Crossing
             }
         }
 
+        private bool QuietTools=>!showFieldKeys && !ordersOpen && !rosterOpen && !utilitiesOpen &&
+            !crossingsOpen && !tacticsOpen && !campusOpen && !planning && !placement.HasValue;
+
         private void CommandTab(CommandTool tool,string key,string label,Action activate,
             bool open,string detail="",bool warning=false)
         {
             var area=ToolArea(tool);
+            if(QuietTools && !open && !warning && detail.Length==0)
+            {
+                // Leave real gaps above and below. The active panel, key
+                // guide and all alerts still use the full two-line controls.
+                var button=new Rect(area.x+1,area.y+5,area.width-2,area.height-10);
+                ui.Fill(button,Slate);
+                var ink=ui.Cell(button,activate);
+                bool over=button.Contains(Pointer/Scale);
+                ui.Fit(new Rect(button.x+3,button.y,button.width-26,button.height),
+                    label,14,over ? ink : White,align:TextAnchor.MiddleCenter);
+                ui.Text(new Rect(button.xMax-25,button.y,22,button.height),key,13,
+                    over ? White : Quiet,true,TextAnchor.MiddleCenter,true);
+                return;
+            }
             ui.Fill(area,Slate);
             if(tool!=CommandTool.Orders) Divider(area);
             Color title=ui.Cell(area,activate,current:open,warning:warning);
@@ -175,15 +192,17 @@ namespace Crossing
         private void Divider(Rect cell)=>ui.Fill(new Rect(cell.x,cell.y+7,1,cell.height-14),Rule);
 
         private void CommandKey(Rect cell,string label,string key,Action action,bool enabled=true,
-            bool active=false,bool alert=false)
+            bool active=false,bool alert=false,bool secondary=false)
         {
             var color=ui.Cell(cell,action,enabled,active,alert);
+            bool quiet=secondary && !active && !alert && !cell.Contains(Pointer/Scale);
+            if(quiet) color=Quiet;
             float keyWidth=key.Length==0 ? 0 : key.Length*9+13;
             var name=new Rect(cell.x+4,cell.y,cell.width-8-keyWidth,cell.height);
             ui.Fit(name,label,15,color,active,TextAnchor.MiddleCenter);
             if(keyWidth>0)
                 ui.Text(new Rect(name.xMax,cell.y,keyWidth-2,cell.height),key,13,
-                    enabled ? Mint : Quiet,true,TextAnchor.MiddleCenter,true);
+                    enabled && !quiet ? Mint : Quiet,true,TextAnchor.MiddleCenter,true);
         }
     }
 }

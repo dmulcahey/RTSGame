@@ -17,6 +17,10 @@ namespace Crossing
             public int Workers, Idle, Army, Scouts;
             public int Count, Movers, Builders, Recon, AlloyLoad, RareLoad, RoundsLoad, Health, Maximum;
             public Contact? First, Producer, Lab, Blocked, Unstaffed;
+            public int Guards, Linked, ScrapLoad;
+            public Contact? Guard, Ally, HeldGuard;
+            public bool MixedFire, ShowConvoy;
+            public bool Convoy => Guards>0 && Ally!=null && Count==Guards+1 && Movers==Count;
         }
 
         private static bool HasBuilder(DuelView v,int pad)
@@ -54,6 +58,13 @@ namespace Crossing
                 t.First??=u;
                 t.Count++;
                 if (RidgeStats.Mobile(u.Kind)) t.Movers++;
+                if (u.Kind==Hull.Patrol)
+                {
+                    t.Guards++;
+                    t.Guard??=u;
+                    t.MixedFire|=t.Guard.Fire!=u.Fire;
+                }
+                else if (EscortTarget(v,u)) t.Ally=u;
                 if (u.Kind==Hull.Scout) t.Recon++;
                 t.Health+=u.Health;
                 t.Maximum+=u.Maximum;
@@ -61,11 +72,22 @@ namespace Crossing
                 {
                     t.Builders++;
                     t.RoundsLoad+=u.AmmoPack;
+                    t.ScrapLoad+=u.Scrap;
                     if (u.CargoKind==1) t.RareLoad+=u.Cargo;
                     else t.AlloyLoad+=u.Cargo;
                 }
                 if (t.Roster.Available(u) && RidgeRecruitment.Prefer(u,t.Producer)) t.Producer=u;
             }
+            // Count escorts of this specific ally only after identifying
+            // the entire selection. Report order can put a guard first.
+            if(t.Convoy)
+                foreach(var guard in v.Units)
+                {
+                    if(guard.Seat!=v.Seat || guard.Kind!=Hull.Patrol || !selected.Contains(guard.Id) ||
+                        guard.EscortId!=t.Ally!.Id) continue;
+                    t.Linked++;
+                    if(guard.RouteHeld || guard.Standby!=Standby.Ready) t.HeldGuard??=guard;
+                }
             return t;
         }
 
@@ -81,6 +103,8 @@ namespace Crossing
             ObserveStudy(v);
             ObserveEscort(v);
             var t=CountRidge(v);
+            t.ShowConvoy=t.Convoy && !PlacingBridge && !placement.HasValue && (t.Builders==0 ||
+                !CanBuildSelection(v,Hull.Depot) && !CanBuildSelection(v,Hull.Tower) && !CanBuildSelection(v,Hull.Base));
             if (dragging) ui.Drag(Box(new Vector2(start.x,ui.H*Scale-start.y),Pointer));
             bool study=!PlacingBridge && v.Config.Progression && t.Count==1 && t.First?.Kind==Hull.Depot &&
                 t.First.BuildTicks==0 && !placement.HasValue;
@@ -99,7 +123,7 @@ namespace Crossing
             RidgeSelectionInfo(v,t,onScreen,selection.x+12,selection.y);
             string? advice=RidgeActions(v,t,actions.x,actions.y,out string title);
             if (study) advice=RidgeProjects(v,t.First!,projects) ?? advice;
-            advice=RidgeShortcuts(v,t,selection,actions) ?? advice;
+            advice=RidgeShortcuts(v,t,selection,actions,onScreen) ?? advice;
             StandingPanel(v,t);
             Utilities(v);
             DrawRoster(v);
@@ -173,9 +197,10 @@ namespace Crossing
             ui.Text(new Rect(idle.x+14,17,110,18),"Idle workers",14,Quiet);
             ui.Text(new Rect(idle.x+14,33,69,30),t.Idle.ToString(),22,tint,true);
             ui.Text(new Rect(idle.xMax-32,26,22,28),"I",15,tint,true,TextAnchor.MiddleCenter,true);
-            var admin=new Rect(888,HeaderY,110,HeaderHeight);
+            var admin=QuietTools && !v.Paused ? new Rect(888,HeaderY+8,110,HeaderHeight-16) :
+                new Rect(888,HeaderY,110,HeaderHeight);
             ui.Fill(admin,Slate);
-            CommandKey(admin,v.Paused && !planning ? "Paused" : "Admin","F2",ShowAdmin,!planning,v.Paused && !planning);
+            CommandKey(admin,v.Paused && !planning ? "Paused" : "Admin","F2",ShowAdmin,!planning,v.Paused && !planning,secondary:QuietTools);
         }
 
         // Paid orders retain their own duration and fee across live edits.
@@ -194,6 +219,8 @@ namespace Crossing
         {
             if (v.Research>0 && u.Id==v.ResearchSite)
                 return RidgeAdvance.Name(v.Own,v.Research)+"   ·   "+StudyPercent(v)+"%";
+            if(u.Kind==Hull.Patrol && (u.EscortId>0 || u.RouteHeld || u.Standby==Standby.NoWork))
+                return RidgeStanding.Support(v,u).Status;
             if (u.Kind==Hull.Scout)
                 return (u.Jamming?"Jamming":u.Concealed?"In cover":u.State==Work.Move?"Exposed · moving":"Exposed · listening")+$"   ·   {RidgeAdvance.Sight(v,u.Kind)/1000f:0.#} m sight";
             if (u.BuildTicks>0)
@@ -219,6 +246,7 @@ namespace Crossing
                     Work.Repair => (u.WorkTicks>0 ? "Repairing #" : "To repair #")+u.RepairId,
                     Work.Build => "Building", Work.Blocked => "Blocked", _ => "Idle"
                 };
+                if (u.Scrap>0) return $"{job}   ·   {u.Scrap} scrap";
                 if (u.AmmoPack>0) return $"{job}   ·   {u.AmmoPack} "+(u.AmmoPack==1?"round":"rounds");
                 return $"{job}   ·   "+(u.Cargo==0 ? "Empty" : $"Carrying {u.Cargo} "+(u.CargoKind==1 ? "rare" : "alloy"));
             }
@@ -240,8 +268,7 @@ namespace Crossing
                 ui.Text(new Rect(x,y+34,width,42),"Drag to select a group.\nShift-click to add or remove.",16,Quiet);
                 return;
             }
-            string title=t.Count==1 ? RidgeTitle(t.First.Kind,v.Own)+"  #"+t.First.Id :
-                t.Builders==t.Count ? $"{t.Count} workers" : t.Recon==t.Count ? $"{t.Count} scouts" : $"{t.Count} selected";
+            string title=SelectionTitle(v,t);
             if (t.Count==1 && t.First.Veteran>0 && v.Config.Progression)
                 title+="   ·   Rank "+t.First.Veteran;
             ui.Fit(new Rect(x,y+5,onScreen ? width : width-86,27),title,20,White,true);
@@ -250,10 +277,12 @@ namespace Crossing
             ui.Fill(new Rect(x,y+42,144,5),Hair);
             ui.Fill(new Rect(x,y+42,144*ratio,5),ratio<.3f ? Coral : Mint);
             ui.Fit(new Rect(x+150,y+31,width-150,25),$"{t.Health} / {t.Maximum} HP",16,White,align:TextAnchor.MiddleRight);
-            string detail=t.Count==1 ? RidgeStatus(v,t.First) : t.Builders>0 ? GroupLoad(t) :
+            string detail=t.ShowConvoy ? RidgeStatus(v,t.Ally!) : t.Count==1 ? RidgeStatus(v,t.First) :
+                t.Convoy ? ConvoyLine(t) : t.Builders>0 ? GroupLoad(t) :
                 t.Count==t.Recon ? "Scouting group" : t.Count==t.Movers && t.Recon==0 ? "Combat group" :
                 t.Movers==0 ? "Buildings" : "Mixed group";
-            ui.Fit(new Rect(x,y+54,width,24),detail,16,Quiet);
+            ui.Fit(new Rect(x,y+54,width,24),detail,16,
+                t.HeldGuard!=null ? Amber : t.Linked>0 ? Mint : Quiet);
             if (t.Count==1 && (t.First.BuildTicks>0 || t.First.Queued>0))
             {
                 ui.Fill(new Rect(x,y+79,width,3),Hair);
@@ -266,15 +295,16 @@ namespace Crossing
             string cargo=t.AlloyLoad>0 ? t.AlloyLoad+" alloy" : "";
             if(t.RareLoad>0) cargo+=(cargo.Length==0 ? "" : " · ")+t.RareLoad+" rare";
             if(t.RoundsLoad>0) cargo+=(cargo.Length==0 ? "" : " · ")+t.RoundsLoad+(t.RoundsLoad==1 ? " round" : " rounds");
+            if(t.ScrapLoad>0) cargo+=(cargo.Length==0 ? "" : " · ")+t.ScrapLoad+" scrap";
             if(cargo.Length==0) cargo="Empty cargo";
-            if(t.Builders==t.Count) return cargo;
+            if(t.Builders==t.Count || t.Convoy) return cargo;
             return (t.Builders==1 ? "1 worker" : t.Builders+" workers")+" · "+cargo;
         }
 
         private static int StudyPercent(DuelView v) => v.ResearchTotal>0
             ? Mathf.Clamp((int)(100L*(v.ResearchTotal-v.ResearchTicks)/v.ResearchTotal),0,100) : 0;
 
-        private string? RidgeShortcuts(DuelView v,RidgeTotals t,Rect selection,Rect actions)
+        private string? RidgeShortcuts(DuelView v,RidgeTotals t,Rect selection,Rect actions,bool onScreen)
         {
             string baseLabel=RidgeBuilding(v,v.HomePad)?.BuildTicks==0 ? "HQ" : t.Lab!=null ? "Depot" : "Tower";
             float y=selection.y+84;
@@ -284,7 +314,7 @@ namespace Crossing
             var keys=new Rect(follow.xMax,y,selection.xMax-follow.xMax,36);
             CommandKey(overview,"Overview","Home",()=>ridge!.SetMode(0));
             Divider(follow);
-            CommandKey(follow,"Follow","Space",()=>FocusSelection(v),t.Count>0);
+            CommandKey(follow,"Follow","Space",()=>FocusSelection(v),t.Count>0,alert:t.Count>0 && !onScreen);
             Divider(keys);
             CommandKey(keys,"Keys","",()=>showFieldKeys=!showFieldKeys,active:showFieldKeys);
 
@@ -309,7 +339,7 @@ namespace Crossing
                 v.Research>0,v.NetworkBuilt && !v.NetworkActive);
             bool escCloses=placement.HasValue || ordersOpen || utilitiesOpen || rosterOpen || crossingsOpen ||
                 tacticsOpen || campusOpen || dragging;
-            CommandKey(Key(660,140),"Surrender…",escCloses ? "" : "Esc",ConfirmConcede);
+            CommandKey(Key(660,140),"Surrender…",escCloses ? "" : "Esc",ConfirmConcede,secondary:QuietTools);
             var p=Pointer/Scale;
             if (overview.Contains(p)) return "Home shows the whole map. Tab follows a visible lead.";
             if (follow.Contains(p)) return "Space follows the selection. Move the camera to release it.";
@@ -450,7 +480,15 @@ namespace Crossing
             else if (t.Count>0 && t.Count==t.Recon) title="Scouts are unarmed. Right-click ground to explore.";
             else if (t.Count>0) title="Right-click a visible enemy to attack.";
             else title="Destroy every completed enemy building.";
-            if (train || building)
+            // A live build, resume or paid order always keeps its normal
+            // button. An unavailable construction row can describe the team.
+            if(t.ShowConvoy)
+            {
+                title=t.Linked>0 ? "Move the protected unit alone to keep its escort." :
+                    "Select Orders to assign an escort.";
+                DrawConvoy(v,t,new Rect(x,band.y,orderWidth,band.height),ConvoyStatus(v,t));
+            }
+            else if (train || building)
             {
                 for (int i=0;i<(train ? 4 : 3);i++)
                 {

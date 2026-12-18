@@ -93,7 +93,71 @@ namespace Crossing
                 $"Escort #{requestedAlly}   ·   {count} {(count==1 ? "guard" : "guards")} assigned";
         }
 
-        private void EscortControl(DuelView v,string recovery)
+        private static string GuardCount(int count) => count==1 ? "1 guard" : $"{count} guards";
+
+        private static string SelectionTitle(DuelView v,RidgeTotals t)
+        {
+            if(t.Count==0) return "No selection";
+            if(t.Count==1 && t.First!=null) return RidgeTitle(t.First.Kind,v.Own)+"  #"+t.First.Id;
+            if(t.Convoy)
+            {
+                var ally=t.Ally!;
+                string role=ally.Kind==Hull.Worker ? (ally.Cargo==0 && ally.Scrap==0 && ally.AmmoPack==0 ?
+                    "worker" : "loaded worker") : ally.Kind==Hull.Scout ? "scout" : ally.Kind==Hull.Heavy ? "heavy" : "lead";
+                return GuardCount(t.Guards)+" · 1 "+role;
+            }
+            return t.Builders==t.Count ? $"{t.Count} workers" : t.Recon==t.Count ? $"{t.Count} scouts" :
+                t.Guards==t.Count ? GuardCount(t.Guards) : $"{t.Count} selected";
+        }
+
+        private static string GuardFire(RidgeTotals t) => t.MixedFire ? "Mixed fire policies" :
+            t.Guard!.Fire switch
+            {
+                FirePolicy.Hold => "Hold fire",
+                FirePolicy.ArmedOnly => "Armed only",
+                _ => "Fire at will"
+            };
+
+        private static string EscortSpacing(DuelView v) => $"{v.Config.EscortGap*.001f:0.##} m spacing";
+
+        private static string ConvoyStatus(DuelView v,RidgeTotals t)
+        {
+            if(t.HeldGuard!=null) return RidgeStanding.Support(v,t.HeldGuard).Status;
+            if(t.Linked==0) return "Not escorting #"+t.Ally!.Id;
+            return t.Linked==t.Guards ? $"Escorting #{t.Ally!.Id}" :
+                $"{t.Linked} of {t.Guards} guarding #{t.Ally!.Id}";
+        }
+
+        private static string ConvoyLine(RidgeTotals t)
+        {
+            string state=t.HeldGuard!=null ? "Escort held" : t.Linked==0 ? "No escort" : t.Linked==t.Guards ? "Escorting" :
+                $"{t.Linked}/{t.Guards} escorting";
+            return state+"  ·  "+(t.Builders>0 ? GroupLoad(t) : RidgeTitle(t.Ally!.Kind,v.Own))+"  ·  "+GuardFire(t);
+        }
+
+        private void DrawConvoy(DuelView v,RidgeTotals t,Rect band,string status)
+        {
+            var guard=t.Guard!;
+            var ally=t.Ally!;
+            var tint=t.HeldGuard!=null ? Amber : t.Linked>0 ? Mint : White;
+            var crew=new Rect(band.x+12,band.y,300,band.height);
+            string id=t.Guards==1 ? $"Guard #{guard.Id}" : GuardCount(t.Guards);
+            ui.Fit(new Rect(crew.x,crew.y+1,crew.width,26),status,16,tint,true);
+            ui.Fit(new Rect(crew.x,crew.y+26,crew.width,22),
+                $"{id}    ·    {RidgeTitle(ally.Kind,v.Own)} #{ally.Id}",14,Quiet);
+            var gap=new Rect(band.x+322,band.y,166,band.height);
+            Divider(gap);
+            float dx=guard.X-ally.X,dy=guard.Y-ally.Y;
+            string distance=t.Guards==1 ? $"{Mathf.Sqrt(dx*dx+dy*dy)*.001f:0.#} m apart" : GuardCount(t.Linked)+" assigned";
+            ui.Fit(new Rect(gap.x,gap.y+1,gap.width,26),distance,16,White,true,TextAnchor.MiddleCenter);
+            ui.Fit(new Rect(gap.x,gap.y+26,gap.width,22),EscortSpacing(v),14,Quiet,align:TextAnchor.MiddleCenter);
+            var policy=new Rect(gap.xMax,band.y,band.xMax-gap.xMax,band.height);
+            Divider(policy);
+            ui.Fit(new Rect(policy.x,policy.y+1,policy.width,26),GuardFire(t),16,White,true,TextAnchor.MiddleCenter);
+            ui.Fit(new Rect(policy.x,policy.y+26,policy.width,22),"Fire policy   ·   O",14,Quiet,align:TextAnchor.MiddleCenter);
+        }
+
+        private void EscortControl(DuelView v,RidgeTotals t,string recovery)
         {
             var guards=new List<int>();
             Contact? target=null;
@@ -106,23 +170,30 @@ namespace Crossing
                 guards.Add(u.Id);
                 if(u.EscortId==0) continue;
                 assigned++;
-                if(u.Standby!=Standby.Ready) held++;
+                if(u.RouteHeld || u.Standby!=Standby.Ready) held++;
                 shared=shared==0 || shared==u.EscortId ? u.EscortId : -1;
             }
             int id=targets==1 ? target!.Id : 0;
             bool ready=id>0 && guards.Count>0;
             bool same=ready && assigned==guards.Count && shared==id;
-            string label=ready ? $"Escort {RidgeTitle(target!.Kind,v.Own)} #{id}" :
+            string label=same ? $"Escorting #{id}" : ready ? $"Escort {RidgeTitle(target!.Kind,v.Own)} #{id}" :
                 shared>0 ? $"Escorting #{shared}" : "Escort";
             string hint=recovery.Length>0 && selected.Count==1 ? recovery :
-                held>0 ? $"{held} held. Select one guard\nfor recovery steps." :
+                held>0 ? $"{GuardCount(held)} held. Select one\nfor recovery steps." :
                 targets>1 ? "Choose one mobile target." :
                 !ready && assigned==0 ? "Shift-select guards plus one\nworker, lead, scout or heavy." :
-                assigned>0 ? $"{assigned} assigned. Stop guards to end." :
-                $"{guards.Count} selected   ·   {v.Config.EscortGap*.001f:0.##} m spacing\nFire policy stays in effect.";
+                assigned>0 ? $"{GuardCount(assigned)} assigned\n{EscortSpacing(v)} · Stop to end" :
+                $"{GuardCount(guards.Count)} · {EscortSpacing(v)}\n{GuardFire(t)}";
             ui.Button(new Rect(32,530,224,34),label,()=>AssignEscort(guards,id),
                 enabled:CanCommand && ready && (!same || planning),active:same,size:15);
-            ui.Text(new Rect(265,530,236,34),hint,14,held>0 || recovery.Length>0 ? Amber : Quiet);
+            int split=hint.IndexOf('\n');
+            var colour=held>0 || recovery.Length>0 ? Amber : Quiet;
+            if(split<0) ui.Fit(new Rect(265,530,236,34),hint,14,colour);
+            else
+            {
+                ui.Fit(new Rect(265,529,236,18),hint.Substring(0,split),14,colour);
+                ui.Fit(new Rect(265,547,236,18),hint.Substring(split+1),14,colour);
+            }
         }
 
         private void SetReserve(int alloy,int rare)
@@ -214,14 +285,12 @@ namespace Crossing
                 ui.Button(new Rect(32+n*w,y,w-6,37),title,action,enabled:enabled,active:current,size:15);
             }
             var first=t.First;
-            string name=t.Count==1 && first!=null ? RidgeTitle(first.Kind,v.Own)+"  #"+first.Id :
-                t.Count>1 ? t.Count+" selected" : "No selection";
-            Note(131,name,White,20,true);
+            ui.Fit(new Rect(32,130,468,27),SelectionTitle(v,t),20,White,true);
             Contact? works=t.Count==1 && first!=null && first.BuildTicks==0 && RidgeStanding.Producer(first.Kind) ? first : null;
             var watch=local ?? (works!=null && works.Maintain>0 ? works : active>0 ? first : null);
             if(watch!=null && watch!=warning) report=RidgeStanding.Support(v,watch);
             ui.Fit(new Rect(32,159,468,25),watch!=null ? "#"+watch.Id+"   ·   "+report.Status :
-                "Orders stay with your units until changed or stopped.",16,local!=null?Amber:Quiet);
+                t.Convoy ? ConvoyStatus(v,t) : "Orders stay with your units until changed or stopped.",16,local!=null?Amber:Quiet);
             if(works!=null)
             {
                 int id=works.Id, goal=works.Maintain;
@@ -281,7 +350,7 @@ namespace Crossing
             Reserve(0,"Alloy",v.KeepAlloy);
             Reserve(1,"Rare",v.KeepRare);
             Note(504,"Manual orders can spend reserves. Paid queues continue.",Quiet,15);
-            if(works==null) EscortControl(v,local!=null ? report.Hint : "");
+            if(works==null) EscortControl(v,t,local!=null ? report.Hint : "");
             else Note(531,"Stop clears the rally and restores automatic fire.",Quiet,15);
         }
     }

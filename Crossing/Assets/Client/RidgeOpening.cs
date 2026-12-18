@@ -95,6 +95,11 @@ namespace Crossing
             {
                 if (u.Seat!=v.Seat || u.Health<=0) continue;
                 if (WaitingForOrders(u)) return default;
+                // Put onboarding aside while directing combat or engineering.
+                // Selecting an economic unit again restores the current step.
+                if (selected.Contains(u.Id) && (u.Kind==Hull.Patrol || u.Kind==Hull.Heavy ||
+                    u.Kind==Hull.Lead || u.State==Work.Engineer || u.State==Work.Breach ||
+                    u.State==Work.Resupply || u.State==Work.Salvage)) return default;
                 if (u.Kind==Hull.Depot)
                 {
                     depot|=u.BuildTicks==0;
@@ -135,7 +140,7 @@ namespace Crossing
             int due=v.Config.WorksBuildPrice-v.Stock;
             if (works.Phase==SitePhase.Cold && (paid || due<=0))
                 return (FirstFocus.Works,0,paid?receipt:"Choose your supply",
-                    due>0?$"Civic free or earn {due} more alloy.":"V   Civic or independent works.","View works");
+                    due>0?$"{due} more alloy for independent works.":"V   Civic or independent works.","View works");
             if (hauler!=null && !paid)
             {
                 string cargo=hauler.Cargo>0 ? $"{hauler.Cargo} raw aboard" :
@@ -165,7 +170,7 @@ namespace Crossing
                     "Worker · right-click a depot pad.","Find pad");
             int node=OpeningAlloy(v);
             if (node<0) return default;
-            string detail=works.Phase==SitePhase.Cold ? $"V   Civic free or earn {due} more." :
+            string detail=works.Phase==SitePhase.Cold ? $"{due} more alloy for independent works." :
                 alloy ? $"Depot {price} · need {price-v.Stock} more alloy." :
                 paid ? "Right-click Alloy with a worker." : "Use idle workers for deliveries.";
             return (FirstFocus.Alloy,node,paid?receipt:"Right-click Alloy to gather",detail,"Find alloy");
@@ -175,10 +180,10 @@ namespace Crossing
         {
             var cue=FirstOrder(v);
             if (cue.Focus==FirstFocus.Complete) { firstOrdersDismissed=true; return; }
-            if (cue.Focus==FirstFocus.None) return;
+            if (cue.Focus==FirstFocus.None || dragging) return;
             ui.Surface(area);
             ui.Fit(new Rect(area.x+8,area.y,area.width-195,19),cue.Title,15,Mint,true);
-            ui.Fit(new Rect(area.x+8,area.y+18,area.width-195,19),cue.Detail,14,White);
+            ui.Fit(new Rect(area.x+8,area.y+18,area.width-195,19),cue.Detail,14,White,minimum:12);
             var link=new Rect(area.xMax-183,area.y,109,area.height);
             var dismiss=new Rect(link.xMax,area.y,74,area.height);
             Divider(link);
