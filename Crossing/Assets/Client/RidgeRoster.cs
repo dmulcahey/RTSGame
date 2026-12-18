@@ -34,6 +34,9 @@ namespace Crossing
             painted=Sheet.None;
         }
 
+        private static bool ProductionSite(DuelView v,Contact? u) => u!=null && u.Seat==v.Seat &&
+            u.Health>0 && u.BuildTicks==0 && RidgeEconomy.Trainer(u.Kind);
+
         private bool CancellationPlanned(int site,int ticket) =>
             plans.Exists(row=>row.Orders.Exists(d=>d.Action==Maneuver.CancelJob && d.Unit==site && d.X==ticket));
 
@@ -45,7 +48,7 @@ namespace Crossing
             if (!rosterOpen || rosterCrew || v==null || !CanCommand || selected.Count!=1 ||
                 !selected.Contains(site) || quote.Id<=0) return;
             var u=RidgeSelection.Find(v,site);
-            if (u==null || !IsShelter(v,u) || !Array.Exists(u.Jobs,j=>j.Id==quote.Id &&
+            if (u==null || !ProductionSite(v,u) || !Array.Exists(u.Jobs,j=>j.Id==quote.Id &&
                 j.Kind==quote.Kind && j.Alloy==quote.Alloy && j.Rare==quote.Rare && j.DonorId==quote.DonorId &&
                 j.Returning==quote.Returning)) return;
             if (!cancel) { rosterTicket=quote.Id; painted=Sheet.None; return; }
@@ -90,7 +93,7 @@ namespace Crossing
             Contact? first=null,site=null,next=null;
             foreach (var u in v.Units)
             {
-                if (!IsShelter(v,u)) continue;
+                if (!ProductionSite(v,u)) continue;
                 first??=u;
                 if (site!=null) next??=u;
                 if (selected.Count==1 && selected.Contains(u.Id)) site=u;
@@ -99,7 +102,7 @@ namespace Crossing
             ui.Button(new Rect(426,208,128,32),site==null ? "Select site" : "Next site",()=>
             {
                 var now=view;
-                if (!rosterOpen || rosterCrew || now==null || !CanCommand || !IsShelter(now,RidgeSelection.Find(now,id))) return;
+                if (!rosterOpen || rosterCrew || now==null || !CanCommand || !ProductionSite(now,RidgeSelection.Find(now,id))) return;
                 rosterTicket=0;
                 SelectContact(id);
                 painted=Sheet.None;
@@ -107,7 +110,7 @@ namespace Crossing
             if (site==null)
             {
                 rosterTicket=0;
-                RosterLine(212,first==null ? "No completed production site." : "Select one completed HQ or depot.",White);
+                RosterLine(212,first==null ? "No completed production site." : v.Layout.Coastal ? "Select a completed HQ, depot or dock." : "Select one completed HQ or depot.",White);
                 return;
             }
             int host=site.Id;
@@ -162,7 +165,8 @@ namespace Crossing
                 if (u.Seat==v.Seat && u.Health>0 && u.Crew.Lineage>0)
                     entries.Add((u.Id,0,u.Kind,u.Crew,false,u.Health,u.Maximum));
             foreach (var r in v.Residents)
-                if (r.Health>0 && r.Crew.Lineage>0 && IsShelter(v,RidgeSelection.Find(v,r.Host)))
+                if (r.Health>0 && r.Crew.Lineage>0 && RidgeSelection.Find(v,r.Host) is Contact host &&
+                    host.Seat==v.Seat && (host.Kind==Hull.Ferry || IsShelter(v,host)))
                     entries.Add((r.Id,r.Host,r.Kind,r.Crew,r.Leaving,r.Health,r.Maximum));
             if (entries.Count==0) RosterLine(212,"No active crews.",Quiet);
             else
@@ -198,7 +202,9 @@ namespace Crossing
                 Step(328,"Previous",-1);
                 Step(440,"Next",1);
                 RosterLine(212,$"{info.Name(v.Own)}    ·    {index+1} of {entries.Count}",Mint,17,true);
-                string post=current.Host==0 ? "Deployed" : (current.Leaving ? "Leaving" : "Sheltered at")+$" #{current.Host}";
+                string post=current.Host==0 ? "Deployed" :
+                    (current.Leaving ? "Leaving" : RidgeSelection.Find(v,current.Host)?.Kind==Hull.Ferry ?
+                        "Aboard ferry" : "Sheltered at")+$" #{current.Host}";
                 RosterLine(247,$"{RidgeTitle(current.Kind,v.Own)} #{current.Unit}    ·    {post}",White,16,true);
                 int complement=CrewInfo.Complement(current.Kind);
                 RosterLine(277,complement==1 ? $"Individual lead    ·    {current.Health}/{current.Maximum} HP" :

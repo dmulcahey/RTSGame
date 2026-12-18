@@ -43,7 +43,7 @@ namespace Crossing
                         Array.Exists(v.Units,c=>c.Seat==v.Seat && c.WreckId==d.X)) return;
                 }
                 else if(!IsShelter(v,RidgeSelection.Find(v,d.Action==Maneuver.Shelter ? d.X : d.Unit))) return;
-                else if(d.Action==Maneuver.Shelter && (!selected.Contains(d.Unit) || !RidgeStats.Mobile(actor.Kind))) return;
+                else if(d.Action==Maneuver.Shelter && (!selected.Contains(d.Unit) || !RidgeStats.Mobile(actor.Kind) || RidgeStats.Marine(actor.Kind))) return;
                 else if(d.Action==Maneuver.Evacuate && !Array.Exists(v.Residents,r=>r.Host==d.Unit && (d.X==0 || r.Id==d.X))) return;
             }
             if(!Send(d)) return;
@@ -154,7 +154,7 @@ namespace Crossing
                     if(post!=null && next==null) next=u;
                     if(u.Id==shelterId) post=u;
                 }
-                if(!selected.Contains(u.Id) || !RidgeStats.Mobile(u.Kind)) continue;
+                if(!selected.Contains(u.Id) || !RidgeStats.Mobile(u.Kind) || RidgeStats.Marine(u.Kind)) continue;
                 if(u.BoardingId==0) mover??=u;
                 if(u.Kind==Hull.Worker && u.Cargo==0 && u.AmmoPack==0 && u.WreckId==0) worker??=u;
             }

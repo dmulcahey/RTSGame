@@ -96,11 +96,12 @@ namespace Crossing
             if (before!=selected.Count) painted=Sheet.None;
             if (placement.HasValue && v.Layout.FreePlacement)
             {
-                if (!HasSelectedWorker(v) || placementRevision!=v.ConfigRevision)
+                bool available=placement==Hull.Ferry ? SelectedFerry(v,landingFerry) : HasSelectedWorker(v);
+                if (!available || placementRevision!=v.ConfigRevision)
                 {
                     CancelBuild();
                     painted=Sheet.None;
-                    Notice("Placement cancelled. Check your worker and the current rules.");
+                    Notice("Placement cancelled. Check the selection and current rules.");
                 }
             }
             else if (placement.HasValue)
@@ -163,7 +164,7 @@ namespace Crossing
             foreach (var u in v.Units)
                 if (u.Seat==v.Seat && u.Health>0 && RidgeStats.Mobile(u.Kind) &&
                     (!workers || u.Kind==Hull.Worker) && (!scouts || u.Kind==Hull.Scout) &&
-                    (!fighters || (u.Kind!=Hull.Worker && u.Kind!=Hull.Scout)))
+                    (!fighters || (u.Kind!=Hull.Worker && u.Kind!=Hull.Scout && u.Kind!=Hull.Skimmer && u.Kind!=Hull.Ferry)))
                     selected.Add(u.Id);
             if (selected.Count==0) Notice("No matching units on the field.");
         }
@@ -203,7 +204,7 @@ namespace Crossing
             Contact? fallback=null;
             foreach (var u in v.Units)
             {
-                if (u.Seat!=v.Seat || u.Health<=0 || RidgeStats.Mobile(u.Kind) || u.BuildTicks>0) continue;
+                if (u.Seat!=v.Seat || u.Health<=0 || RidgeStats.Mobile(u.Kind) || u.Kind==Hull.Dock || u.BuildTicks>0) continue;
                 if (u.Kind==Hull.Base) { SelectContact(u.Id); return; }
                 if (fallback==null || u.Kind==Hull.Depot) fallback=u;
             }
@@ -342,7 +343,7 @@ namespace Crossing
 
         private RidgeOrders.Order ResolveRidge(DuelView v,Vector2 pixel) =>
             RidgeOrders.Resolve(v,selected,placement.HasValue && v.Layout.FreePlacement ?
-                RidgeSelection.SiteAt(ridge!,pixel) : RidgeTarget(v,pixel),placement);
+                RidgeSelection.SiteAt(ridge!,v,pixel,placement.Value) : RidgeTarget(v,pixel),placement);
 
         private string RidgeHint(DuelView v)
         {
@@ -360,7 +361,9 @@ namespace Crossing
         {
             if (!CanCommand || view!=v || ui.Hit(new Vector2(pixel.x,Screen.height-pixel.y),false)) return;
             if (placement.HasValue && v.Layout.FreePlacement && placementRevision!=v.ConfigRevision)
-            { CancelBuild(); Notice("Rules changed. Choose the building again."); return; }
+            { CancelBuild(); Notice("Rules changed. Choose the action again."); return; }
+            if (placement==Hull.Ferry && !SelectedFerry(v,landingFerry))
+            { CancelBuild(); Notice("Ferry selection changed. Choose the landing again."); return; }
             var order=ResolveRidge(v,pixel);
             if (!order.Allowed) { Notice(order.Hint); return; }
             int n=RidgeOrders.Issue(v,selected,order,Send);
@@ -372,7 +375,13 @@ namespace Crossing
                 painted=Sheet.None;
                 return;
             }
-            string action=order.Action==Maneuver.March ? "Move" : order.Action.ToString();
+            string action=order.Action switch
+            {
+                Maneuver.March when order.Target.What==Subject.Water => "Sailing",
+                Maneuver.March when order.Target.What==Subject.Unit => "Berthing",
+                Maneuver.March=>"Move", Maneuver.ClearSite=>"Clearing", Maneuver.Land=>"Landing",
+                Maneuver.Shelter=>"Boarding", _=>order.Action.ToString()
+            };
             Acknowledge(n==order.Eligible ? $"{action} requested   ·   {n} ordered" :
                 $"{action} requested   ·   {n} of {order.Eligible} ordered");
         }
