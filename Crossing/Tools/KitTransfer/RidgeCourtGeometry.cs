@@ -506,7 +506,7 @@ namespace Crossing
                     float ha=a.roof-.366f,hb=b.roof-.366f;
                     Vector3 p=P(a.x,3.06f,-1.314f),q=P(b.x,3.06f,-1.314f);
                     Vector3 u=P(a.x,ha,-1.314f),v=P(b.x,hb,-1.314f);
-                    m.Quad(p,q,v,u,0x25775842);
+                    m.Quad(p,q,v,u,0x1aa79171);
                     var depth=Vector3.back*.208f;
                     m.Quad(p+depth,u+depth,v+depth,q+depth,Graphite);
                     m.Quad(u,v,v+depth,u+depth,Graphite);
@@ -518,7 +518,7 @@ namespace Crossing
                     float aa=Mathf.Min(4.12f,ha-.075f),bb=Mathf.Min(4.12f,hb-.075f);
                     var l=P(a.x,aa,.58f);
                     var r=P(b.x,bb,.58f);
-                    m.Quad(P(a.x,aa,-1.344f),P(b.x,bb,-1.344f),r,l,0x26927c60);
+                    m.Quad(P(a.x,aa,-1.344f),P(b.x,bb,-1.344f),r,l,0x39b29675);
                     m.Quad(l,r,wallB,wallA,0x27725c46);
                     // A downstand closes the gap to the inner arch at every
                     // station, even at the two different spring heights.
@@ -534,40 +534,66 @@ namespace Crossing
                     m.Box(s*6.296f,1.718f,-.574f,.068f,3.436f,2.247f,0x1549382e);
                     m.Box(s*6.342f,3.227f,-1.578f,.216f,.365f,.88f,Graphite);
                 }
-                m.Box(0,3.21f,-.51f,12.52f,.11f,1.701f,0x544339);
-                m.Box(0,3.176f,.363f,12.55f,.115f,.095f,0x8e7149);
-                m.Box(0,3.137f,.412f,12.467f,.029f,.038f,ShelfLight);
-                for(int i=0;i<5;i++)
+                // The linked counters top out at 3.155. Open the sightline
+                // over them to the real back wall, 1.84 m behind the glass.
+                // The shallow landing no longer has a shop-wide fascia.
+                const float deck=3.205f;
+                m.Box(0,deck-.025f,-.675f,12.52f,.05f,1.37f,0x584130);
+                m.Box(-1.24f,3.66f,-.487f,.305f,.92f,1.648f,Pearl);
+                // A staggered run of short lights reads in depth under the
+                // ceiling. These are the diffusers inside the upper room,
+                // independent of the three live public pendant fittings.
+                void Track(float x,float y,float z,float run,float angle)
                 {
-                    float x=(i-2)*2.5f;
-                    m.Box(x,3.54f,-.954f,2.42f,.574f,.189f,i==1?0x19574538u:0x2355402au);
-                    if(!Mid)continue;
-                    m.Box(x,3.78f,-.47f,2.42f,.054f,.873f,0x986a40);
-                    m.Box(x,3.737f,-.04f,2.277f,.034f,.062f,ShelfLight);
+                    m.Box(x,y,z,run,.062f,.145f,Graphite,angle);
+                    m.Box(x,y-.043f,z,run-.072f,.046f,.114f,RidgeMarketLighting.Diffuser,angle);
+                    Vector3 inset=Quaternion.Euler(0,angle,0)*P(run*.371f,0,0);
+                    float drop=4.12f-y;
                     for(int s=-1;s<=1;s+=2)
-                        m.Box(x+s*1.186f,3.524f,-.425f,.042f,.566f,.845f,Steel);
-                    for(int j=0;j<6;j++)
-                    {
-                        int item=(i*7+j*3)%11;
-                        float dx=x-1.00f+.375f*j;
-                        float h=.157f+.021f*item;
-                        float z=-.319f-.035f*(item%4);
-                        uint tint=(item%4) switch {0=>0x345758u,1=>0xe2c185u,2=>0x952f23u,_=>0x345389u};
-                        m.Box(dx,3.265f+h*.5f,z,.264f,h,.33f,tint);
-                        if(Fine)
-                        {
-                            m.Box(dx,3.265f+h*.48f,z+.169f,.137f,.057f,.01f,Porcelain);
-                            m.Box(dx,3.263f+h,z,.297f,.032f,.353f,Satin);
-                        }
-                    }
+                        m.Box(x+s*inset.x,y+drop*.5f,z+s*inset.z,.023f,drop,.023f,Steel);
                 }
-                foreach(float x in new[]{1.08f,3.72f})
+                Track(-3.664f,3.685f,-.832f,1.521f,-7);
+                Track(1.68f,3.807f,-.498f,2.116f,24);
+                Track(4.231f,3.719f,-.936f,1.376f,-16);
+                if(!Mid)return;
+
+                // The cartons are grouped by use. Keep gaps between runs
+                // and turn the ends into the recess. Shelf and wall
+                // positions are fixed across both sides of the court.
+                void Carton(float x,float z,float width,float height,uint tint,float yaw=0,bool stacked=false)
                 {
-                    m.Box(x,3.814f,-.11f,1.719f,.124f,.278f,Seal);
-                    m.Box(x,3.752f,-.019f,1.592f,.066f,.148f,ShelfLight);
-                    if(!Mid)continue;
-                    for(int s=-1;s<=1;s+=2)m.Box(x+s*.679f,3.986f,-.11f,.038f,.27f,.054f,Satin);
+                    float top=deck+height;
+                    m.Box(x,deck+.5f*height,z,width,height,.298f,tint,yaw);
+                    if(!Fine)return;
+                    var rotation=Quaternion.Euler(0,yaw,0);
+                    Vector3 Local(float u,float h,float depth)=>P(x,top,z)+rotation*P(u,h,depth);
+                    float left=-.34f*width,right=left+.103f;
+                    m.Quad(Local(left,-.119f,.15f),Local(right,-.119f,.15f),
+                           Local(right,-.073f,.15f),Local(left,-.073f,.15f),WarmWhite);
+                    m.Quad(Local(.032f,.001f,-.148f),Local(.032f,.001f,.148f),
+                           Local(.069f,.001f,.148f),Local(.069f,.001f,-.148f),Satin);
+                    if(stacked)m.Box(x,top+.056f,z,width-.026f,.112f,.243f,0x305161,yaw-4);
                 }
+                // Freight arch. Leave the centre of the high case clear.
+                Carton(-5.208f,-.74f,.383f,.186f,0xb2834e);
+                Carton(-4.815f,-.712f,.279f,.218f,0x346273,8,true);
+                Carton(-4.411f,-.954f,.393f,.294f,0x985c35);
+                Stopper(P(-4.352f,deck,-.331f),true,.245f,0xa26432);
+                Carton(-3.099f,-.473f,.317f,.362f,0x92503a,-11);
+                Carton(-2.731f,-.507f,.273f,.257f,0xe3c493);
+                Carton(-2.329f,-.781f,.338f,.226f,0x325255);
+                // Public arch. The two short returns frame the recess over
+                // the door. Use the same glassware as the foreground case.
+                Carton(-.045f,-.897f,.372f,.236f,0x456350);
+                Carton(.329f,-.896f,.267f,.265f,0xad6638,3,true);
+                Stopper(P(.421f,deck,-.421f),false,.273f,PearlBlue);
+                Stopper(P(.672f,deck,-.474f),false,.217f,Chalk);
+                Carton(1.068f,-1.063f,.342f,.279f,0xcc9855,5);
+                Carton(3.556f,-.971f,.528f,.268f,0x8b542f,-12);
+                Carton(4.076f,-.951f,.364f,.224f,0xb98d65,0,true);
+                Carton(4.193f,-.395f,.318f,.352f,0x455665);
+                Stopper(P(4.543f,deck,-.367f),true,.196f,0x496247);
+                Carton(4.984f,-.622f,.428f,.198f,0xb37d51,6);
             }
 
             private void Threshold()
@@ -705,26 +731,43 @@ namespace Crossing
                 // EastShopGlass closes four displays at z=0. The fourth
                 // column is a walk-in, right through to the service wall.
                 // The fore-screen has two folded leaves and a clear centre.
-                // The transoms follow each vault, including the lower west end.
+                // The transoms follow the arches. An intermediate vertex
+                // describes the curve, never another pressure frame. Use
+                // signed distances to the same pair of jambs at every LOD.
                 const float rail=2.41f;
-                for(int k=0;k<profile.Length-1;k++)
+                void Transoms(params int[] posts)
                 {
-                    int i=k/Steps;
-                    if(!(i>WestStart && i<WestEnd-1 || i>EastStart && i<EastEnd-1))continue;
-                    Section a=profile[k],b=profile[k+1];
-                    var p=P(a.x,rail,CabinetZ);
-                    var q=P(b.x,rail,CabinetZ);
-                    var u=P(a.x,a.head,CabinetZ);
-                    var v=P(b.x,b.head,CabinetZ);
-                    if(glass)Pane(p,q,v,u);
-                    else
+                    var clear=new Color32(255,255,255,0);
+                    for(int panel=0;panel<posts.Length;panel++)
                     {
-                        if(k%Steps==0 && (i==WestStart+1 || i==EastStart+1 || Mid && i%3==0))
-                            m.Beam(p,u,.063f,.081f,Steel);
-                        if((k+1)%Steps==0 && (i==WestEnd-2 || i==EastEnd-2))
-                            m.Beam(q,v,.063f,.081f,Steel);
+                        int from=posts[panel]*Steps;
+                        var jamb=profile[from];
+                        if(!glass)
+                        {
+                            m.Beam(P(jamb.x,rail,CabinetZ),P(jamb.x,jamb.head,CabinetZ),.043f,.056f,Steel);
+                            continue;
+                        }
+                        if(panel+1==posts.Length)break;
+                        int to=posts[panel+1]*Steps;
+                        float left=jamb.x,right=profile[to].x;
+                        for(int k=from;k<to;k++)
+                        {
+                            Section a=profile[k],b=profile[k+1];
+                            var p=P(a.x,rail,CabinetZ);
+                            var q=P(b.x,rail,CabinetZ);
+                            var u=P(a.x,a.head,CabinetZ);
+                            var v=P(b.x,b.head,CabinetZ);
+                            var n=Vector3.Cross(q-p,u-p).normalized;
+                            int i=m.Add(p,n,clear,new Vector4(a.x-left,0,right-a.x,a.head-rail));
+                            m.Add(q,n,clear,new Vector4(b.x-left,0,right-b.x,b.head-rail));
+                            m.Add(v,n,clear,new Vector4(b.x-left,b.head-rail,right-b.x,0));
+                            m.Add(u,n,clear,new Vector4(a.x-left,a.head-rail,right-a.x,0));
+                            m.Face(i,i+1,i+2,i+3);
+                        }
                     }
                 }
+                Transoms(WestStart+1,WestStart+4,WestEnd-1);
+                Transoms(EastStart+1,EastStart+4,EastStart+7,EastEnd-1);
                 void Leaf(float x,float z,float to,float end)
                 {
                     Vector3 p=P(x,.103f,z),q=P(to,.103f,end);
@@ -764,9 +807,8 @@ namespace Crossing
                 for(int i=-2;i<=2;i++)
                 {
                     float mid=i*2.50f;
-                    // The inboard light is backed and recessed above the stock.
-                    m.Box(mid,2.658f,.268f,2.16f,.135f,.292f,Graphite);
-                    m.Box(mid,2.602f,.377f,1.974f,.063f,.138f,ShelfLight);
+                    // The retained stock bays already have their own lamp
+                    // over each case. Only the walk-in needs a soffit here.
                     if(i==Plan.DoorBay)
                     {
                         // Pair the missing display and its glass with an
@@ -818,6 +860,25 @@ namespace Crossing
                 Stock(3.46f,-.839f,flasks:false,low:false,returning:true);
             }
 
+            // A single line of flasks and wide stoppered jars is used on
+            // the lower counters and inside the upper service room.
+            private void Stopper(Vector3 foot,bool jar,float h,uint paint)
+            {
+                float r=jar?.125f:.097f;
+                if(!Fine)
+                {
+                    float total=h+(jar?.067f:.106f);
+                    m.Box(foot.x,foot.y+total*.5f,foot.z,r*1.7f,total,r*1.7f,paint);
+                    return;
+                }
+                float shoulder=jar?.029f:.068f;
+                float neck=jar?.083f:.046f;
+                m.Drum(foot+Vector3.up*(h*.5f),r,r-.005f,h,paint,8);
+                m.Drum(foot+Vector3.up*(h+shoulder*.5f),r-.005f,neck,shoulder,paint,8);
+                m.Drum(foot+Vector3.up*(h+shoulder+.019f),neck+.002f,neck+.002f,.038f,Satin,8);
+                m.Box(foot.x,foot.y+h*.55f,foot.z+r-.006f,.092f,.064f,.013f,WarmWhite);
+            }
+
             // One cabinet in two heights. The inner dry-goods return faces
             // across the room, leaving the full width of the public aisle.
             private void Stock(float x,float z,bool flasks,bool low,bool returning=false)
@@ -855,23 +916,13 @@ namespace Crossing
                         if(type==4 && shelf==0 && flasks && low)continue;
                         float h=.187f+.031f*type;
                         uint paint=type switch { 0=>Satin, 1=>PearlBlue, 2=>Chalk, 3=>0x537259u, _=>0x995236u };
-                        if(flasks && Fine)
+                        if(flasks)
                         {
-                            // Wide stoppered jars above the low counter and
-                            // taller bottle necks in the freight cabinet.
-                            bool jar=low && shelf==1;
-                            float r=jar?.125f:.097f;
-                            float depth=j%2==0?.044f:-.041f;
-                            float shoulder=jar?.029f:.068f;
-                            float neck=jar?.083f:.046f;
-                            m.Drum(Point(u,top+h*.5f,depth),r,r-.005f,h,paint,8);
-                            m.Drum(Point(u,top+h+shoulder*.5f,depth),r-.005f,neck,shoulder,paint,8);
-                            m.Drum(Point(u,top+h+shoulder+.019f,depth),neck+.002f,neck+.002f,.038f,Satin,8);
-                            Box(u,top+h*.55f,depth+r-.006f,.092f,.064f,.013f,WarmWhite);
+                            Stopper(Point(u,top,j%2==0?.044f:-.041f),low && shelf==1,h,paint);
                         }
                         else
                         {
-                            float w=flasks?.167f:low?.264f:.292f;
+                            float w=low?.264f:.292f;
                             float d=(shelf+j)%2==0?.032f:-.047f;
                             Box(u,top+h*.5f,d,w,h,.219f,paint);
                             if(Fine)Box(u,top+h*.5f,d,.026f,h+.002f,.23f,Steel);
