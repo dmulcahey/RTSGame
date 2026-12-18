@@ -13,8 +13,40 @@ internal static class Checks
         if (!pass) throw new InvalidOperationException(reason);
     }
 
+    // Each fixture owns its duel. Complete independent probes even when
+    // another area fails, then return a failing process status to the wrapper.
+    private static void Estuary()
+    {
+        Action[] cases = { DuelChecks.CoastChecks, DuelChecks.WoodlandChecks,
+            DuelChecks.WorkerClearing, DuelChecks.DockOrders, DuelChecks.FleetChecks,
+            DuelChecks.EstuaryHarvest, DuelChecks.PortDenial, DuelChecks.BeachConvoy,
+            DuelChecks.EstuaryAI };
+        var failures = new System.Collections.Generic.List<Exception>();
+        foreach (var probe in cases)
+        {
+            try { probe(); }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("FAILED " + probe.Method.Name + " " + ex);
+                failures.Add(ex);
+            }
+        }
+        if (failures.Count != 0) throw new AggregateException(failures);
+    }
+
     public static void Main()
     {
+        if (Environment.GetEnvironmentVariable("CROSSING_ESTUARY") == "1")
+        {
+            Estuary();
+            DuelChecks.RidgeAdminV2();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("CROSSING_ESTUARY_HOST") == "1")
+        {
+            NetworkChecks.CoastHost(Path.GetFullPath("Builds/Host/CrossingServer"));
+            return;
+        }
         if (Environment.GetEnvironmentVariable("CROSSING_SITING_HOST") == "1")
         {
             NetworkChecks.FreeHost();
@@ -58,6 +90,7 @@ internal static class Checks
         // network fixtures without running unattended matches to completion.
         if (Environment.GetEnvironmentVariable("CROSSING_RIDGE_FOCUS") == "1")
         {
+            Estuary();
             DuelChecks.SiteTrial();
             DuelChecks.ReachChecks();
             DuelChecks.RidgeFocus();
