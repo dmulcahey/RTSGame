@@ -193,130 +193,163 @@ namespace Crossing
                 // viewer has yet to learn where a workshop will operate.
                 var inner = new CampusReport { Radial=RidgeMap.BayInner }.Ore(map,seat);
                 var outer = new CampusReport { Radial=RidgeMap.BayOuter }.Ore(map,seat);
+                // Cache the public footprints once per bank. Reconstructing
+                // every site and grove for each individual root is expensive.
+                var clear = new List<(int X,int Y,int Width,int Depth)>();
+                var holdings = new List<Vector2>();
+                if (map.Wilds)
+                {
+                    for (int i=0;i<RidgeLayout.PadCount;i++)
+                    {
+                        if (RidgeLayout.Owner(i)!=seat) continue;
+                        var pad=map.Pad(i);
+                        clear.Add((pad.X,pad.Y,7100,7100));
+                        if (RidgeLayout.Structure(i)!=Hull.Tower)
+                            holdings.Add(new Vector2(pad.X-RidgeLayout.OriginX,map.MainY-pad.Y)*.001f);
+                    }
+                    for (int i=0;i<map.CoverCount;i++) clear.Add(map.Cover(seat,i));
+                }
+                int lowerOnly=clear.Count;
+                for (int i=map.Wilds ? 0 : RidgeLayout.SiteCount;i<map.SiteTotal;i++)
+                {
+                    var site=map.Site(i);
+                    int across=map.Wilds ? RidgeLayout.PadHalfX+3*RidgeLayout.Clearance : 8500;
+                    int along=map.Wilds ? RidgeLayout.NodeHalfZ+3*RidgeLayout.Clearance : 8500;
+                    clear.Add((site.X,site.Y,across,along));
+                }
+                for (int i=0;i<map.WorkyardCount;i++)
+                {
+                    var lot=map.Workyard(seat,i);
+                    clear.Add((lot.X,lot.Y,lot.Width+1800,lot.Depth+1800));
+                    holdings.Add(new Vector2(lot.X-RidgeLayout.OriginX,map.MainY-lot.Y)*.001f);
+                }
+                for (int i=0;i<map.GroveCount;i++)
+                {
+                    var g=map.Grove(seat,i);
+                    int buffer=map.Wilds ? 750 : 0;
+                    clear.Add((g.X,g.Y,g.Width+buffer,g.Depth+buffer));
+                }
                 bool WorkFace(int x, int y)
                 {
                     if (Mathf.Abs(x - inner.X) < 6000 || Mathf.Abs(x - outer.X) < 6000)
                         if (y <= RidgeLayout.SouthY - map.Spine && y >= Mathf.Min(inner.Y,outer.Y) - 5000)
                             return true;
-                    if (map.Wilds && y >= RidgeLayout.MinY)
+                    for (int i=y>=RidgeLayout.MinY ? 0 : lowerOnly;i<clear.Count;i++)
                     {
-                        for (int i = 0; i < RidgeLayout.PadCount; i++)
-                        {
-                            if (RidgeLayout.Owner(i) != seat) continue;
-                            var pad = map.Pad(i);
-                            if (Mathf.Abs(x-pad.X)<7100 && Mathf.Abs(y-pad.Y)<7100) return true;
-                        }
-                        for (int i = 0; i < map.CoverCount; i++)
-                        {
-                            var c = map.Cover(seat,i);
-                            if (Mathf.Abs(x-c.X)<c.Width && Mathf.Abs(y-c.Y)<c.Depth) return true;
-                        }
-                    }
-                    for (int i = map.Wilds ? 0 : RidgeLayout.SiteCount; i < map.SiteTotal; i++)
-                    {
-                        var site = map.Site(i);
-                        int across = map.Wilds ? RidgeLayout.PadHalfX+3*RidgeLayout.Clearance : 8500;
-                        int along = map.Wilds ? RidgeLayout.NodeHalfZ+3*RidgeLayout.Clearance : 8500;
-                        if (Mathf.Abs(x-site.X) < across && Mathf.Abs(y-site.Y) < along) return true;
-                    }
-                    for(int i=0;i<map.WorkyardCount;i++)
-                    {
-                        var lot=map.Workyard(seat,i);
-                        if(Mathf.Abs(x-lot.X)<lot.Width+1800 && Mathf.Abs(y-lot.Y)<lot.Depth+1800)return true;
-                    }
-                    for (int i = 0; i < map.GroveCount; i++)
-                    {
-                        var g = map.Grove(seat,i);
-                        int buffer = map.Wilds ? 750 : 0;
-                        if (Mathf.Abs(x - g.X) < g.Width+buffer && Mathf.Abs(y - g.Y) < g.Depth+buffer) return true;
+                        var c=clear[i];
+                        if (Mathf.Abs(x-c.X)<c.Width && Mathf.Abs(y-c.Y)<c.Depth) return true;
                     }
                     return false;
                 }
-                for (int n = RidgeMap.ShelfEntry + 2000; n <= map.NorthEnd - 2000; n += 1500)
-                for (int r = map.NearEdge + 2000; r <= map.FarEdge - 2000; r += 1500)
+                // Preserve the original shelf scatter on older surveys. On
+                // Wilds the same shoulders are part of the field pass below.
+                if (!map.Wilds)
                 {
-                    if (Mathf.Abs(n-map.Spine) <= RidgeMap.BayWidth/2 + 2000 ||
-                        Mathf.Abs(n-RidgeMap.Street) <= RidgeMap.StreetWidth/2 + 2000) continue;
-                    int x = sign*r + random.Next(-640,641), z = n - map.Station + random.Next(-640,641);
-                    int texel = width * (south + Mathf.FloorToInt(z*.002f)) + width/2 + Mathf.FloorToInt(x*.002f);
-                    float shoulder = roads[texel] * (8f/255);
-                    if (shoulder < 3.35f || shoulder > 6.8f) continue;
-                    float pocket = Mathf.PerlinNoise(67 + x*.00012f,13 + z*.000074f);
-                    if (pocket < .49f || random.NextDouble() > .38 ||
-                        WorkFace(RidgeLayout.OriginX+x, map.MainY-z)) continue;
-                    float h = .21f + .33f*pocket;
-                    var p = new Vector3(x, RidgeMap.ShelfRise, z)*.001f - Vector3.up*(.04f*h);
-                    leaves.AddStand(random.Next(11)==0 ? "NurseryBloom" : "NurseryGreen",
-                        Matrix4x4.TRS(p,Quaternion.Euler(0,random.Next(360),0),Vector3.one*h));
+                    for (int n = RidgeMap.ShelfEntry + 2000; n <= map.NorthEnd - 2000; n += 1500)
+                    for (int r = map.NearEdge + 2000; r <= map.FarEdge - 2000; r += 1500)
+                    {
+                        if (Mathf.Abs(n-map.Spine) <= RidgeMap.BayWidth/2 + 2000 ||
+                            Mathf.Abs(n-RidgeMap.Street) <= RidgeMap.StreetWidth/2 + 2000) continue;
+                        int x = sign*r + random.Next(-640,641), z = n - map.Station + random.Next(-640,641);
+                        int texel = width * (south + Mathf.FloorToInt(z*.002f)) + width/2 + Mathf.FloorToInt(x*.002f);
+                        float shoulder = roads[texel] * (8f/255);
+                        if (shoulder < 3.35f || shoulder > 6.8f) continue;
+                        float pocket = Mathf.PerlinNoise(67 + x*.00012f,13 + z*.000074f);
+                        if (pocket < .49f || random.NextDouble() > .38 ||
+                            WorkFace(RidgeLayout.OriginX+x, map.MainY-z)) continue;
+                        float h = .21f + .33f*pocket;
+                        var p = new Vector3(x, RidgeMap.ShelfRise, z)*.001f - Vector3.up*(.04f*h);
+                        leaves.AddStand(random.Next(11)==0 ? "NurseryBloom" : "NurseryGreen",
+                            Matrix4x4.TRS(p,Quaternion.Euler(0,random.Next(360),0),Vector3.one*h));
+                    }
+                    continue;
                 }
-                if (!map.Wilds) continue;
-                // Preserve the authored low verge on the road. Away from it,
-                // grow irregular flowering drifts across the lower flats,
-                // ramp shoulders and bench. One independent draw per patch.
+
+                // CU-W01 and CU-U01. Full, low banks of flowers interrupt
+                // shorter swards. All possible yards get the same attention,
+                // even on an empty bank. Distance never follows a camera.
                 int climate = map.Dress(seat);
+                var plan = new FieldPlan(map,seat);
+                int gateA=map.GateRadius(0), gateB=map.GateRadius(1);
+                int GateDistance(int r) => Mathf.Min(Mathf.Abs(r-gateA),Mathf.Abs(r-gateB));
                 bool OpenField(int r, int n)
                 {
                     if (n > map.NorthEnd-1000 || n < RidgeLayout.SouthY-map.Bottom+1000) return false;
                     if (n < RidgeMap.OldNorth)
                         return r < map.Margin-1000 && (r >= RidgeLayout.Neck ||
                             (r > map.NearEdge+500 && !map.Blocked(RidgeLayout.OriginX+sign*r,RidgeLayout.SouthY-n)));
-                    if (n < RidgeMap.ShelfEntry)
-                        return Mathf.Min(Mathf.Abs(r-map.GateRadius(0)),Mathf.Abs(r-map.GateRadius(1)))
-                            <= RidgeMap.GateHalf-1000;
+                    if (n < RidgeMap.ShelfEntry) return GateDistance(r) <= RidgeMap.GateHalf-1000;
                     return r >= map.NearEdge+1000 && r <= map.FarEdge-1000 &&
                         Mathf.Abs(n-map.Spine) >= RidgeMap.BayWidth/2+2000 &&
                         Mathf.Abs(n-RidgeMap.Street) >= RidgeMap.StreetWidth/2+2000;
                 }
                 float Road(int x,int z) => roads[width*(south+Mathf.FloorToInt(z*.002f))
                     + width/2 + Mathf.FloorToInt(x*.002f)] * (8f/255);
-                // Follow the actual harvest boundaries rather than scattering
-                // independently over the middle of each cultivated parcel.
-                var verge = new Random(14629 + climate + 787*seat);
-                for (int n = RidgeLayout.SouthY-map.Bottom+1500; n < map.NorthEnd; n += 1690)
-                for (int r = map.NearEdge+1500; r < map.Margin; r += 1690)
+                // Each small holding has its own draw. Broken lines turn
+                // with the verge. Paired crop rows follow the parcel's long
+                // axis. Taper to scattered pockets away from working ground.
+                const int pitch=4200;
+                for (int n=RidgeLayout.SouthY-map.Bottom+pitch/2; n<map.NorthEnd; n+=pitch)
+                for (int r=map.NearEdge+pitch/2; r<map.Margin; r+=pitch)
                 {
-                    int radial = r + verge.Next(-680,681), along = n + verge.Next(-680,681);
-                    int x = sign*radial, z = along-map.Station;
-                    float weight = (float)verge.NextDouble();
-                    if (!OpenField(radial,along)) continue;
-                    float road = Road(x,z);
-                    if (road < 3.65f) continue;
-                    float rim = ParcelEdge(map,x*.001f,z*.001f);
-                    bool hedge = rim >= .72f && rim <= 1.95f;
-                    if (!hedge && road > 5.35f) continue;
-                    float damp = Hollow(climate,x*.001f,z*.001f);
-                    if (weight > .34f + .69f*damp || WorkFace(RidgeLayout.OriginX+x,map.MainY-z)) continue;
-                    var root = new Vector3(x,map.Grade(RidgeLayout.OriginX+x,map.MainY-z)-39,z)*.001f;
-                    var extent = new Vector3(1.38f+.48f*damp,.28f+.27f*weight,.88f+.34f*weight);
-                    float turn = Mathf.Sin(root.x*.153f + root.z*.147f)*38 + 66*weight;
-                    bool flowers = damp > .43f && weight < .32f;
-                    leaves.AddStand(flowers ? "NurseryBloom" : "NurseryGreen",
-                        Matrix4x4.TRS(root,Quaternion.Euler(0,turn,0),extent));
-                }
-                for (int n = RidgeLayout.SouthY-map.Bottom+2500; n < map.NorthEnd; n += 5800)
-                for (int r = map.NearEdge+2500; r < map.Margin; r += 5800)
-                {
-                    var drift = new Random(unchecked(6947 + climate*731 + n*577 + r*3517));
-                    int centre = r + drift.Next(-2350,2351), north = n + drift.Next(-2350,2351);
-                    float moisture = Hollow(climate,sign*centre*.001f,(north-map.Station)*.001f);
-                    if (drift.NextDouble() > .31f * Smooth(.36f,.74f,moisture)) continue;
-                    float angle = drift.Next(628)*.01f;
-                    Vector3 axis = ValleyMesh.Radial(angle);
-                    bool bloom = drift.Next(5)==0;
-                    int stems = drift.Next(3,8);
-                    for (int i = 0; i < stems; i++)
+                    var drift=new Random(unchecked(6947 + climate*731 + n*577 + r*3517));
+                    int centre=r+drift.Next(-1440,1441), north=n+drift.Next(-1440,1441);
+                    if (!OpenField(centre,north)) continue;
+                    int x=sign*centre, z=north-map.Station;
+                    float road=Road(x,z);
+                    if (road<3.45f) continue;
+                    var p=new Vector2(x,z)*.001f;
+                    float rim=plan.Sample(p.x,p.y,out byte crop,out float cultivated);
+                    bool verge=road<5.5f, hedge=verge || rim<1.95f;
+                    bool drilled=!hedge && cultivated>2;
+                    float gate=Mathf.Max(GateDistance(centre),
+                        Mathf.Max(RidgeMap.OldNorth-north,north-RidgeMap.ShelfEntry))*.001f;
+                    float closest=gate*gate;
+                    foreach (var yard in holdings) closest=Mathf.Min(closest,(yard-p).sqrMagnitude);
+                    float tended=1-Smooth(18*18,39*39,closest);
+                    float moisture=Hollow(climate,p.x,p.y);
+                    float chance=hedge ? .42f : drilled ? .095f : .15f;
+                    if (drift.NextDouble()>Mathf.Lerp(chance,.96f,tended)*(.72f+.50f*moisture)) continue;
+
+                    float skew=.08f+moisture*.16f;
+                    var axis=crop<128 ? new Vector2(-skew,1) : new Vector2(1,skew);
+                    if (hedge)
                     {
-                        int offset = 710*i - 355*(stems-1);
-                        int radial = centre + Mathf.RoundToInt(axis.x*offset) + drift.Next(-490,491);
-                        int along = north + Mathf.RoundToInt(axis.z*offset) + drift.Next(-490,491);
-                        if (!OpenField(radial,along)) continue;
-                        int x = sign*radial, z = along-map.Station;
-                        if (Road(x,z) < 6.1f || WorkFace(RidgeLayout.OriginX+x,map.MainY-z)) continue;
-                        int grade = map.Grade(RidgeLayout.OriginX+x,map.MainY-z);
-                        var root = new Vector3(x,grade-31,z)*.001f;
-                        float spread = drift.Next(45,94)*.01f;
-                        var scale = new Vector3(spread,spread*.48f,spread*.82f);
-                        leaves.AddStand(bloom && i%3!=0 ? "NurseryBloom" : "NurseryGreen",
+                        float Edge(int u,int v) => verge ? Road(u,v) : plan.Sample(u*.001f,v*.001f,out _,out _);
+                        var tangent=new Vector2(Edge(x,z-500)-Edge(x,z+500),Edge(x+500,z)-Edge(x-500,z));
+                        if (tangent.sqrMagnitude>.01f) axis=tangent;
+                    }
+                    axis.Normalize();
+                    Vector2 across=new Vector2(-axis.y,axis.x);
+                    int rows=drilled ? drift.Next(2,4) : 1;
+                    int stems=drilled ? drift.Next(4,7) : hedge ? drift.Next(6,10) : drift.Next(5,9);
+                    float pitchAlong=drilled ? 735 : hedge ? 590 : 480;
+                    float maturity=Mathf.Abs(crop*(2f/255)-1);
+                    float high=drilled ? .31f+.25f*maturity : hedge ? .6f : .34f+.14f*moisture;
+                    bool flowers=!drilled && drift.NextDouble()<.16f+.69f*moisture;
+                    for (int row=0;row<rows;row++)
+                    for (int i=0;i<stems;i++)
+                    {
+                        float along=(i-(stems-1)*.5f)*pitchAlong+drift.Next(-124,125);
+                        float side=drilled ? (row-(rows-1)*.5f)*1080+drift.Next(-92,93) :
+                            hedge ? drift.Next(-315,316) : drift.Next(-830,831);
+                        var offset=axis*along+across*side;
+                        int px=x+Mathf.RoundToInt(offset.x), pz=z+Mathf.RoundToInt(offset.y);
+                        if (!OpenField(sign*px,pz+map.Station) || Road(px,pz)<3.65f) continue;
+                        int wx=RidgeLayout.OriginX+px, wy=map.MainY-pz;
+                        if (WorkFace(wx,wy)) continue;
+                        if (drilled)
+                        {
+                            plan.Sample(px*.001f,pz*.001f,out byte lot,out float depth);
+                            if (lot!=crop || depth<1.65f) continue;
+                        }
+                        // Keep only the low, rooted native plants in open
+                        // movement space. Re-evaluate the grade at every foot.
+                        var root=new Vector3(px,map.Grade(wx,wy)-26,pz)*.001f;
+                        float height=high*drift.Next(76,105)*.01f;
+                        float widthScale=(hedge ? 1.24f : 1)*drift.Next(83,122)*.01f;
+                        var scale=new Vector3(widthScale,height,widthScale*.87f);
+                        leaves.AddStand(flowers && drift.Next(3)!=0 ? "NurseryBloom" : "NurseryGreen",
                             Matrix4x4.TRS(root,Quaternion.Euler(0,drift.Next(360),0),scale));
                     }
                 }
@@ -1510,6 +1543,9 @@ namespace Crossing
                         occupied[a,b] = gap < 12;
                     }
                 }
+
+                if (shelfMap != null && shelfMap.Wilds)
+                    Escarpment(shelfMap, side, heights, leaves, Vertex, Plant, Clearance, FieldEdge);
 
                 // Halo samples on every side give adjacent meshes identical
                 // normals, including across the widened, meandering channel.

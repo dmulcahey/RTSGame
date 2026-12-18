@@ -712,6 +712,10 @@ namespace Crossing
             fieldStone.SetTexture("_RouteMap",roadMask);
             fieldStone.SetVector("_RouteExtent",new Vector4(width*.5f,height*.5f,width*.25f,south*.5f));
             ValleyTerrain.BindParcels(layout,pixels,width,south,fieldStone,ref parcels,owned);
+            // Legacy surveys retain their original soil and farm surfaces.
+            // The crop texture is visual only. Roads and traversability stay independent.
+            if (layout.Wilds) fieldStone.SetTexture("_Canopy",Load<Texture2D>("Canopy"));
+            fieldStone.SetFloat("_CanopyMix",layout.Wilds ? 1f : 0f);
             // Neither the ring nor the assembly street carries private
             // occupation data. Both banks have identical civil preparation.
             fieldStone.SetVector("_ShelfBays",layout.Extended ? new Vector4(

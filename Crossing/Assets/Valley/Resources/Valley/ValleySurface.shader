@@ -12,6 +12,8 @@ Shader "Crossing/ValleySurface"
         [Normal] _BarkBump("Bark relief", 2D) = "bump" {}
         _RouteMap("Surveyed road distance", 2D) = "white" {}
         _Parcels("Field edges and loading marks", 2D) = "black" {}
+        _Canopy("Mixed crop leaves and stubble", 2D) = "gray" {}
+        _CanopyMix("Crop canopy detail", Range(0,1)) = 0
         _Cultivated("Worked ground", Float) = 0
         _RouteExtent("Survey size and origin", Vector) = (512,160,256,64)
         _ShelfBays("Industrial bay centres and half width", Vector) = (0,0,0,0)
@@ -64,6 +66,7 @@ Shader "Crossing/ValleySurface"
                 float _Surface, _FlushDeck, _BypassZ, _Cultivated;
                 float4 _RouteExtent, _ShelfBays, _ShelfLanes;
                 float4 _VergeMap, _InlandWorks, _InlandEast, _OuterWorks, _OuterEast;
+                float _CanopyMix;
             CBUFFER_END
 
             float _ValleyQuality, _ValleySeconds, _ValleyCollapse;
@@ -170,6 +173,7 @@ Shader "Crossing/ValleySurface"
             TEXTURE2D(_Soil);
             TEXTURE2D(_RouteMap);
             TEXTURE2D(_Parcels); SAMPLER(sampler_Parcels);
+            TEXTURE2D(_Canopy); SAMPLER(sampler_Canopy);
             TEXTURE2D(_Verge); SAMPLER(sampler_Verge);
 
             float Stripe(float distanceToLine, float width, float aa)
@@ -266,56 +270,114 @@ Shader "Crossing/ValleySurface"
                 return lerp(turf,shale*float3(1.2,1.27,1.19),.16+.59*silt) * (.57+1.85*fines);
             }
 
-            // Only the public survey paints this mask. Whole fields read from
-            // above, pairs of turning tracks at command range and individual
-            // ridges at ground level. Fade each frequency before it aliases.
+            // Convert the slope of the worked soil into a world XZ normal
+            // offset. Sampling in metres keeps the relief fixed on orbit.
+            float2 FieldSlope(float2 p, float height)
+            {
+                float3 a = ddx(float3(p,height)), b = ddy(float3(p,height));
+                float det = a.x*b.y-a.y*b.x;
+                float2 slope = float2(a.y*b.z-b.y*a.z,b.x*a.z-a.x*b.z);
+                return clamp(slope*(sign(det)/max(abs(det),1e-8)),-.48,.48);
+            }
+
+            // A five metre canopy and a slightly larger, rotated repeat.
+            // The texture's Mirror sampler keeps both edges continuous.
+            // Prefer the interior of the other patch near each fold.
+            float3 CropAlbedo(float4 uv, float4 dx, float4 dy, float drift)
+            {
+                float4 fold = abs(2*frac(uv)-1);
+                float pick = smoothstep(-.21,.21,max(fold.x,fold.y)-max(fold.z,fold.w)+.37*drift);
+                float3 first = SAMPLE_TEXTURE2D_GRAD(_Canopy,sampler_Canopy,uv.xy,dx.xy,dy.xy).rgb;
+                float3 second = SAMPLE_TEXTURE2D_GRAD(_Canopy,sampler_Canopy,uv.zw,dx.zw,dy.zw).rgb;
+                return lerp(first,second,pick);
+            }
+
+            // The public survey describes whole holdings. Reuse the same
+            // scans as the surrounding banks for soil, leaves and road wear.
             void Cultivation(float2 p, float road, float hardstand, float edge, float margin, float fine, float gravel,
-                float3 sediment, float moisture, float paved, inout float3 color, inout float wetness,
+                float3 sediment, float moisture, float silt, float pockets, float paved, inout float3 color, inout float wetness,
                 inout float meadow, out float2 ridges)
             {
                 float4 plot = SAMPLE_TEXTURE2D(_Parcels,sampler_Parcels,(p+_RouteExtent.zw)/_RouteExtent.xy);
+                float grain = clamp(.55+1.25*fine+.82*gravel+.57*sediment.r,.56,1.54);
+                float rubble = 1.87*(fine-.23)+1.4*(gravel-.21)+1.34*(sediment.r-.10);
+                float drift = clamp(3.2*(silt-.22)+1.4*(pockets-.22),-.5,.5);
+                float loam = saturate(.20+.58*moisture+.62*drift-.39*rubble);
+                float wear = saturate((plot.b-.505)*2.1);
+                float shade = saturate(1-plot.b*2);
+                float border = plot.g*5;
+                float rim = border + rubble + .73*drift;
+                // Idle meadow is capped at 1.1 metres in the public mask.
+                float field = smoothstep(1.25,2.94,rim)*(1-shade)*smoothstep(1.1,1.62,border);
+
+                // Offset each sowing row and break up the crowns along it.
+                // Fade to the mean leaf coverage before the tufts alias.
                 float crop = abs(2*plot.r-1);
                 float2 across = lerp(float2(.995,.11),float2(-.18,.98),step(.5,plot.r));
                 across += (crop-.5)*.37*float2(-across.y,across.x);
                 float bearing = dot(p,float2(-across.y,across.x));
-                float run = dot(p,across)+.67*sin(bearing*.133+crop*13)+.14*(moisture-.5);
-                float row = run/(.74+.52*crop);
-                float pixel = max(.002,fwidth(row));
-                float gap = frac(row)-.5;
-                float drill = Stripe(gap,.15,pixel)*(1-smoothstep(.25,.68,pixel));
-                float tram = abs(frac(run*.112+.5)-.5)/.112;
-                float wheels = Stripe(tram-.78,.19,max(.046,fwidth(run)));
-                float grain = clamp(.55+1.25*fine+.82*gravel+.57*sediment.r,.56,1.54);
-                float rubble = 1.87*(fine-.23)+1.4*(gravel-.21)+1.34*(sediment.r-.10);
-                float wear = saturate((plot.b-.505)*2.1);
-                float shade = saturate(1-plot.b*2);
-                float rim = plot.g*5 + rubble;
-                float field = smoothstep(1.25,2.94,rim)*(1-shade);
+                float run = dot(p,across)+.67*sin(bearing*.133+crop*13)+.25*drift;
+                float row = run/(.54+.14*crop);
+                float resolve = 1-smoothstep(.16,.48,max(fwidth(row),edge*2.36));
+                float rowKey = row+.23*rubble;
+                float head = bearing*(2.54-.38*crop)+floor(rowKey)*.618+.69*moisture;
+                float2 leaf = frac(float2(rowKey,head+gravel-.21))-.5;
+                float crown = 1-smoothstep(.015,.24,dot(leaf,leaf)+.095*rubble);
+                float canopy = lerp(.40,crown,resolve);
+                float ripeness = saturate(crop+.21*drift+.095*(.5-moisture));
+                float stubble = smoothstep(.79,.98,ripeness);
+                float shoots = saturate(.83+.49*drift+.39*rubble-.59*stubble);
+                float fleck = smoothstep(.17,.42,rubble)*canopy*resolve;
 
-                // Mineral soil, young green, seed heads and stubble. A short
-                // strip of mixed grass turns into darker duff under the woods.
-                float3 harvest = lerp(float3(.049,.147,.061),float3(.19,.256,.057),smoothstep(.09,.54,crop));
-                harvest = lerp(harvest,float3(.426,.297,.070),smoothstep(.42,.81,crop));
-                harvest = lerp(harvest,float3(.189,.109,.055),smoothstep(.78,.96,crop));
-                harvest *= (1-.37*drill-.22*wheels)*lerp(1.14,.80,moisture);
-                float3 grass = lerp(float3(.186,.208,.069),float3(.056,.136,.053),moisture);
-                grass *= .69+.37*smoothstep(.23,1.38,rim);
-                grass = lerp(grass,float3(.064,.074,.033),shade);
+                // Darker exposed earth between shoots. Dry tips pick up
+                // the light, with occasional pale seeds in the headland.
+                float3 earth = lerp(float3(.234,.153,.081),float3(.081,.060,.032),loam)+.29*sediment;
+                float3 harvest = lerp(float3(.057,.178,.064),float3(.22,.29,.075),smoothstep(.08,.56,ripeness));
+                harvest = lerp(harvest,float3(.434,.311,.093),smoothstep(.44,.79,ripeness));
+                harvest = lerp(earth,harvest,shoots*(.58+.40*canopy));
+                harvest *= (.86+.38*canopy)*lerp(1.1,.90,loam);
+                harvest += fleck*shoots*float3(.135,.132,.066);
+                float3 grass = lerp(float3(.203,.232,.086),float3(.060,.122,.054),loam);
+                grass *= .81+.23*smoothstep(.23,1.38,rim)+.26*rubble;
+                grass = lerp(grass,earth*.71,shade*saturate(.62+.58*drift-.8*rubble));
                 float3 land = lerp(grass,harvest,field)*grain;
+                float bare = plot.a*(1-paved);
+                UNITY_BRANCH
+                if (_CanopyMix > 0)
+                {
+                    // Resolve the mip footprint before testing coverage.
+                    float4 uv = p.x*float4(.16,-.12,.17,.025)+p.y*float4(.12,.16,-.025,.17)
+                        +float4(.28*silt,.11*pockets,.14*pockets+.31,.25*silt+.31);
+                    float4 dx = ddx(uv), dy = ddy(uv);
+                    float detail = _CanopyMix*(1-smoothstep(.15,.38,edge));
+                    float planted = detail*field*shoots;
+                    UNITY_BRANCH
+                    if (planted*bare > 0)
+                    {
+                        // Ripen green leaves while retaining soil and straw.
+                        float3 bed = CropAlbedo(uv,dx,dy,drift);
+                        float green = saturate(.18+6*(bed.g-bed.r));
+                        float dry = field*smoothstep(.31,.82,ripeness);
+                        float3 tips = lerp(bed,bed.g*float3(1.48,1.06,.46),dry*green);
+                        land = lerp(land,tips,.86*planted);
+                        float blade = smoothstep(.04,.32,bed.g+.11*green);
+                        canopy = lerp(canopy,blade,.78*planted);
+                        fleck = lerp(fleck,smoothstep(.32,.57,bed.g)*green,planted);
+                    }
+                }
                 // Graded loose shoulders bleed into the verge. Long traces
                 // come from actual pickup, return, deployment and service
                 // points. They survive through an empty or inactive site.
                 float compact = saturate(wear*1.86+rubble*.25*wear);
-                float shoulder = 1-smoothstep(.18,1.88,margin+rubble*.90);
-                float3 ballast = (float3(.245,.176,.096)+.37*sediment)*grain;
-                float rut = smoothstep(.82,1,wear+.11*rubble);
-                float grooves = max(rut,shoulder*.28);
+                float shoulder = 1-smoothstep(.10,1.85,margin+rubble*1.34+drift*.81);
+                float3 ballast = (float3(.29,.221,.136)+.63*sediment)*grain;
+                float rut = smoothstep(.81,.99,wear+.22*rubble-.14*drift);
+                float grooves = max(rut,shoulder*.19);
                 float traffic = max(compact,shoulder);
-                land = lerp(land,ballast*(1-.32*grooves),traffic);
+                land = lerp(land,lerp(ballast,earth,.47*grooves+.16*loam),traffic);
                 // A shallow runoff line reaches the planted margins. Grit
                 // collects at its broken edges. Keep the travel surface dry
                 // enough to distinguish gravel from the wet hollows.
-                float border = plot.g*5;
                 float hollow = abs(border-.54+clamp(rubble,-.22,.22));
                 float seep = smoothstep(.29,.81,moisture+.32*rubble)*(1-shade)*(1-traffic)
                     *(1-smoothstep(.68,.94,border));
@@ -323,11 +385,11 @@ Shader "Crossing/ValleySurface"
                 float shingle = (1-smoothstep(.05,.41,abs(hollow-.46)))*seep;
                 land = lerp(land,ballast*float3(1,1.08,1.14),shingle*.66);
                 land = lerp(land,float3(.066,.113,.085)*grain,wash*.65);
-                float bare = plot.a*(1-paved);
-                meadow = lerp(meadow,.70*(1-traffic)*(1-.79*wash-.24*shingle),bare);
-                wetness = lerp(wetness, (.064+.26*traffic)*moisture+.24*grooves+.46*wash,bare);
+                float leaves = field*shoots*(1-traffic);
+                float dew = fleck*leaves*loam;
+                meadow = lerp(meadow,(.61-.44*dew)*(1-traffic)*(1-.79*wash-.24*shingle),bare);
+                wetness = lerp(wetness, (.065+.18*traffic)*moisture+.20*grooves+.46*wash+.32*dew,bare);
                 color = lerp(color,land,bare);
-                ridges = across*gap*drill*.66*bare*field*(1-traffic);
 
                 // The public service street and the transport bed are broader
                 // than a field track. Keep the whole envelope visibly paved,
@@ -336,17 +398,31 @@ Shader "Crossing/ValleySurface"
                 float end = min(abs(x-_ShelfBays.x),abs(x-_ShelfBays.y));
                 float bay = abs(p.y-_ShelfBays.z);
                 float avenue = abs(p.y-_ShelfLanes.y);
-                float skid = abs(road-.81+rubble*.12);
-                float wheel = 1-smoothstep(.08,.34+edge*.48,skid);
-                float3 grit = (float3(.175,.152,.116)+.47*sediment)*grain;
-                float3 path = grit*(1-.25*wheel-.18*shoulder);
+                float skid = abs(road-.81+rubble*.24+drift*.19);
+                float wheel = 1-smoothstep(.07,.32+min(.16,edge*.48),skid);
+                float polish = saturate(.70+.46*drift-.86*rubble);
+                float tyre = wheel*polish;
+                float crownDust = (1-smoothstep(.04,.57,road))*saturate(.37+drift+1.13*rubble);
+                float3 grit = (float3(.301,.248,.18)+.64*sediment)*grain;
+                float3 path = lerp(grit,earth,.14*loam+tyre*(.34+.19*loam));
+                path = lerp(path,grass,.36*crownDust);
                 float turn = length(float2(end,bay));
-                float radial = Stripe(turn-_ShelfLanes.x*.73,.47,edge);
+                float radial = Stripe(abs(turn-_ShelfLanes.x*.73+.42*drift)-.81,.22,edge)
+                    *smoothstep(.18,.62,loam+drift);
                 float stripe = Stripe(bay-_ShelfLanes.x*.61,.50,edge)+Stripe(avenue-2.18,.30,edge);
-                float slab = saturate(radial+stripe)*(.17+.14*moisture);
-                float3 yard = lerp(color*1.39,grit,.21)*(1-slab);
+                float slab = saturate(radial+stripe)*polish;
+                float3 yard = lerp(color*1.28,grit,.24+.19*drift)*(1-.19*slab);
+                float scoured = (1-smoothstep(.9,4.6,-margin+drift*1.75+rubble*.82))*saturate(.46+drift-rubble);
+                yard = lerp(yard,ballast,.38*scoured);
                 color = lerp(color,lerp(path,yard,hardstand),paved*plot.a);
-                wetness *= 1-.42*paved*plot.a;
+                float film = lerp(.10+.21*tyre,.21+.19*slab,hardstand);
+                wetness = lerp(wetness,film*loam+.07*tyre,paved*plot.a);
+
+                // Shallow wheel ruts and rounded leaves share the normal
+                // treatment. Keep actual geometry, depth and picking intact.
+                float relief = bare*(.068*leaves*canopy-.029*rut-.019*wash)
+                    - paved*plot.a*lerp(.033*tyre,.009*slab,hardstand);
+                ridges = FieldSlope(p,relief)*(1-smoothstep(.14,.43,edge));
 
                 // The service beds drain just inside the paved edge. Follow
                 // the combined distance, including the two turns into each
@@ -605,7 +681,8 @@ Shader "Crossing/ValleySurface"
                     wetness = lerp(wetness,.29*rain+.22*flood,toe);
                     meadow *= 1-toe;
                     if (_Cultivated > .5)
-                        Cultivation(p,road,hardstand,edge,margin,fine,gravel.r,sediment,moisture,paved,color,wetness,meadow,ridges);
+                        Cultivation(p,road,hardstand,edge,margin,fine,gravel.r,sediment,moisture,
+                            silt,pockets,paved,color,wetness,meadow,ridges);
                 }
                 color *= 1 - .44 * wetness;
                 return color * occlusion;
