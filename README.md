@@ -29,6 +29,12 @@ Close the editor and any running player before building. From the repository roo
 
 The build compiles the local host, runs the checks, builds the native pointer plugin and exports a locally signed Mac player under `Crossing/Builds/Stage`. Normal player launch opens the match desk. Use `-skip-film` for direct rescue entry.
 
+## Project workflows
+
+Start every mesh or material change and visual review with the [Atlas mesh workflow](.agents/skills/crossing-atlas-mesh/SKILL.md). Match the original silhouette and angular transitions before judging surface treatment. Keep failed comparisons open even after a successful import.
+
+The other local workflows cover [player validation](.agents/skills/crossing-playtest/SKILL.md), [source and release verification](.agents/skills/crossing-release/SKILL.md), [Atlas edition checks](.agents/skills/crossing-atlas-edition/SKILL.md) and [coordination](.agents/skills/crossing-coordinator/SKILL.md). The private studio references and audit files stay in the original workspace.
+
 ## Explore the project
 
 - [Player guide](Crossing/README.md) covers orders, scouting, commissioning, LAN play and the rescue exercise.

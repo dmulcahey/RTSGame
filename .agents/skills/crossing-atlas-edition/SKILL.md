@@ -1,0 +1,26 @@
+---
+name: crossing-atlas-edition
+description: Check an explicitly selected The Crossing Atlas edition against the private review manifest, the separate reader site and publication evidence. Use for Atlas reader updates or audits, not game model creation.
+---
+
+# Maintain the reader edition
+
+The studio owns the private guide. The reader has its own repository and audience. A model revision by itself does not change the selected illustration.
+
+1. Establish the existing reader commit, edition, selected IDs, review holds, and exact original artwork. Compare the requested change to the last published selection. Keep a failed alternative or missing file out even if the ID sequence has gaps. Never collect an edition by directory glob.
+2. Use the project’s reviewed plate and assembly tools. The private `design/review/ridge-foundry/reader.py` supports the recorded field and coast editions. Read the pinned base, selection hashes, capacity and `--review` path before invoking it. Its non-review mode writes the site. Preserve previous approved image bytes. When a different edition is commissioned, stage the required delta from approved originals in an isolated reader copy. Keep conversion caches outside the site. Check the resulting media for private metadata and unexpected files.
+3. Only reader-facing imagery and story belong in the public output. Exclude decision notes, personal names from discussions, prompts, logs, credits of approval, source paths and task labels. Inspect copy in context. When dialogue is present preserve the speaker before each spoken line. Inspect keyboard navigation, full image, reader text, narrow and wide layouts, filters and links. Review the actual release file list and prior edition diff.
+4. Validate the selection, the conversion receipt and the staged reader together. Use a separately established base list for older plates and verify site-wide counts. Test that a held ID or altered image fails. A technical match never accepts a different drawing or grants publication authority.
+5. Publish only when already authorized and the changed content is approved. Use the established reader destination. Verify the live commit or deployment receipt, retained and new media, metadata, navigation and image loading. If the result is uncertain, inspect before retrying. Keep the last verified version available for rollback. Record the outcome privately.
+
+## Recheck existing selections
+
+From the private project root, use the tool below for a field or coastal supplement in the current reader layout. It reads files and never executes site JavaScript or writes the reader.
+
+```sh
+python3 -B .agents/skills/crossing-atlas-edition/scripts/check_edition.py \
+  studio/factions/guide-r1/coast \
+  design/review/ridge-foundry/atlas-coast-images.json sites/crossing-reader/dist
+```
+
+For the field supplement use `finish` and `atlas-images.json`. The historical 64 and 281 rows refer to those two supplements. Other approved art is checked separately. The script does not inspect visual quality, live hosting, private metadata or unlisted editions.

@@ -1,0 +1,4 @@
+interface:
+  display_name: "The Crossing · Coordinator"
+  short_description: "Reconcile decisions, work and the project burndown"
+  default_prompt: "Use $crossing-coordinator to reconcile the private decisions, evidence and ordered work before a handoff."

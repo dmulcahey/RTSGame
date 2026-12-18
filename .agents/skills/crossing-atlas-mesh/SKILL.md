@@ -1,6 +1,6 @@
 ---
 name: crossing-atlas-mesh
-description: Create, revise, import or review a reusable The Crossing mesh against its faction Atlas plate. Use for geometry, glass, material response, LODs, moving contacts and in-game visual approval. Skip unrelated gameplay, routine builds and illustration-only work.
+description: Use first on every mesh and asset production task for The Crossing. Create, revise, import or judge the design against its faction Atlas plate. Use for geometry, glass, material response, LODs, moving contacts and in-game visual approval. Skip unrelated gameplay, routine builds and illustration-only work.
 ---
 
 # The Crossing · Atlas mesh production
@@ -16,6 +16,7 @@ A successful handoff gives the next artist one editable source and a reproducibl
 
 ## Make each iteration count
 
+* **Start with the shape.** Mark changes of plane, angle, cross section, tangency and setback on the original. Compare the untextured geometry from the same view before approving surface work. A mismatched roof, joint or opening keeps the asset rejected. Record the defect and fix it only within the authorized scope.
 * Define a short visual contract in the [review sheet](references/review.md). Preserve the original lens, silhouette landmarks, scale, thickness, negative space, pivots and moving clearance. Label the inferred reverse. Faction differences must survive a clay render. Use real section changes for openings, overhangs, folds and shoulders.
 * Keep a single authoritative master. For precision work use the editable Blender scene and the [transfer path](references/transfer.md). Use an existing proven modular kit when it already supplies the part. Keep an original generator as migration history only. Preserve rigged deformation and articulate rigid pieces at real bearings.
 * Reject cheap-looking shapes early. Inspect clay, lit three-quarter, reverse, the middle and the distant LOD before paying for a player build. Include the whole object. Preserve small holes and silhouette breaks through reduction. Do not use a painted shadow to fake an aperture. Fix the earliest failing view, rerun it and retain the rejected evidence.

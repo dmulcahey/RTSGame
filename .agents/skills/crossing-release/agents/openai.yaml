@@ -1,0 +1,4 @@
+interface:
+  display_name: "The Crossing · Build and release"
+  short_description: "Verify game sources, receipts and safe retirement"
+  default_prompt: "Use $crossing-release to verify the selected build against its Git sources and release evidence."

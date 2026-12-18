@@ -1,0 +1,4 @@
+interface:
+  display_name: "The Crossing · Playtest"
+  short_description: "Check orders, visibility and real player feedback"
+  default_prompt: "Use $crossing-playtest to evaluate a focused player path with both private views and its failure control."

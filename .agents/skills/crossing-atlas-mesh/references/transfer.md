@@ -31,3 +31,12 @@ python3 -B .agents/skills/crossing-atlas-mesh/scripts/check_replace.py \
 ```
 
 Expect 888 kit files, 879 untouched and nine replacements. Repeat without `CourtArcade` to confirm that the guard rejects an unreported mesh change. Never derive the expected list from the candidate. It comes from the agreed scope. The script checks existing text-serialized mesh replacements only. Do the editor, rendered and cost checks separately.
+
+For the later interior and glazing handoff, use the already assembled preimage at `702a13e` and the recorded result at `1585764`. Compare the two groups of three LODs.
+
+```bash
+python3 -B .agents/skills/crossing-atlas-mesh/scripts/check_replace.py \
+  702a13e 1585764 {CourtArcade,CourtArcadeGlass}_LOD{0,1,2}.asset
+```
+
+Expect 882 unchanged, three opaque updates and three glazing updates. For the glass separately check that only transom UVs changed. The roof shape remains an open rejection. Reproduction uses the scripts from the matching historical input, including its preimage guards.

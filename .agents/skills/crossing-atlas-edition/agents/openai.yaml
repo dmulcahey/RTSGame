@@ -1,0 +1,4 @@
+interface:
+  display_name: "The Crossing · Atlas edition"
+  short_description: "Check selected art, reader scope and publication"
+  default_prompt: "Use $crossing-atlas-edition to check the reviewed image list and a staged Atlas edition for accidental inclusions."

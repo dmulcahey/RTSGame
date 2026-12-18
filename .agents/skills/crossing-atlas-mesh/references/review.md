@@ -15,6 +15,12 @@ Keep this record in private review evidence. Keep approved player images in thei
 | Cost | Native CPU, GPU coverage, calls, triangles, SetPass, memory and test conditions. Report missing counters explicitly |
 | Outcome | For each check give pass, fail, unverified or irrelevant with a reason. Record first useful preview, first corrected player view, acceptance time, reviewer, remaining defect, rollback and next cheapest discriminating check |
 
+## Silhouette and angle review
+
+Before materials, mark the visible outer edges and voids on the original. For each critical junction, record the adjoining faces, break line or tangent, turn direction, overhang and thickness. Check both nearest and farthest outlines at a matching pose. Resolve mirrored reference orientation and camera elevation first. Compare perspective-correct projections or corresponding image landmarks. Do not infer precise real-world angles from a single illustration. Label hidden faces as unverified. A pass from one viewpoint cannot cancel a conflicting second view.
+
+**CU-W01 is the negative control.** The last transfer preserves the shop floor and glass but still leaves ledges over straight posts. The reference shell changes curvature as it descends into the pier. Compare the original arch to the same side with a complete opening, eave and foot visible. Reject a displaced spring line or an added collar even if the lighting is convincing. Repeat the test using that asset's own joints on a vessel, walker, turret or prop. Preserve legitimate hard edges where the plate calls for them.
+
 ## Concrete regression cases
 
 **CU-N03 Cutwater** uses the selected plate in `studio/factions/guide-r1/coast/CU/CU-N03.png` and the existing player gun. The split forefoot, downward-sloping cockpit, triangular recessed service opening with visible side glazing, deep intake, low rotating bearing and stern grille are distinct checks. At 11.5 × 4 metres, retain the waterline and the original weapon and wake sockets. Check full slew, recoil, the source of each flash, stationary and moving bow contact, stern foam, stop, reverse and paused contact loss. Request the same projected approach at 16 and 38 metres. Use both sides of the ship and a low angle. Set the final pose before reflecting and compare the published eye to the actual eye. A stale mirror test is not a glass failure.
