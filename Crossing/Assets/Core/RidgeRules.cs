@@ -660,22 +660,28 @@ namespace Crossing
                 ReleaseTask(worker);
                 return;
             }
-            // Quote one harvest on arrival. Other workers can still deplete
-            // the deposit before this load is physically extracted.
-            if (worker.WorkTicks == 0)
-            {
-                worker.WorkTicks = study[worker.Seat].Fit==RidgeAdvance.Tools
-                    ? FasterCycle(Config.GatherTicks,Config.ToolsPercent) : Config.GatherTicks;
-                worker.GatherLoad = VeteranBonus(worker, Config.Load(RidgeLayout.IsRare(site.Type)));
-            }
-            if (--worker.WorkTicks > 0) return;
+            if (!HarvestTick(worker, RidgeLayout.IsRare(site.Type), remaining[worker.NodeId])) return;
             worker.LoadNode = worker.NodeId;
-            worker.CargoKind = RidgeLayout.IsRare(site.Type) ? 1 : 0;
-            worker.Cargo = Math.Min(remaining[worker.NodeId], worker.GatherLoad);
-            worker.GatherLoad = 0;
             remaining[worker.NodeId] -= worker.Cargo;
             mined[worker.NodeId] += worker.Cargo;
             RidgeReturn(worker);
+        }
+
+        // Deposits and northern works quote time and load on arrival. The
+        // quote survives live edits but cannot reserve unextracted ore.
+        private bool HarvestTick(Unit worker, bool rare, int available)
+        {
+            if (worker.WorkTicks == 0)
+            {
+                worker.WorkTicks = study[worker.Seat].Fit == RidgeAdvance.Tools
+                    ? FasterCycle(Config.GatherTicks, Config.ToolsPercent) : Config.GatherTicks;
+                worker.GatherLoad = VeteranBonus(worker, Config.Load(rare));
+            }
+            if (--worker.WorkTicks > 0) return false;
+            worker.CargoKind = rare ? 1 : 0;
+            worker.Cargo = Math.Min(available, worker.GatherLoad);
+            worker.GatherLoad = 0;
+            return true;
         }
 
         private DuelView RidgeView(int seat, bool all=false)

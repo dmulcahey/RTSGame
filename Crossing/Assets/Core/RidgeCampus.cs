@@ -217,9 +217,9 @@ namespace Crossing
                 return;
             }
             if(k.Rack==0){ReleaseTask(u);return;}
-            if(u.WorkTicks==0){u.WorkTicks=Config.GatherTicks;u.GatherLoad=Config.Load(false);}
-            if(--u.WorkTicks>0) return;
-            u.Cargo=Math.Min(k.Rack,u.GatherLoad);k.Rack-=u.Cargo;reserveSpent[seat]+=u.Cargo;u.CargoKind=0;u.LoadNode=RidgeLayout.HomeNode(homePads[seat]);
+            if(!HarvestTick(u,false,k.Rack)) return;
+            k.Rack-=u.Cargo;reserveSpent[seat]+=u.Cargo;
+            u.LoadNode=RidgeLayout.HomeNode(homePads[seat]);
             p=k.Door(layout,seat,true);
             NextHaul(u,p);
         }

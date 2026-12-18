@@ -209,6 +209,14 @@ namespace Crossing
             Require(bridge>0 && first>bridge && found>=first,"scout did not establish contact");
             Console.WriteLine($"ROUTE compact={compact} seat={seat} lane={lane} m={metres:F1} crossSeconds={bridge/30.0:F1} firstContactSeconds={first/30.0:F1} foundSeconds={found/30.0:F1} arrivedSeconds={(d.Tick-start)/30.0:F1}");
         }
+        private static void CheckAllDoctrines()
+        {
+            for(int seat=0;seat<RidgeMap.Players;seat++)
+            {
+                Progression(seat,1,true); Progression(seat,1,false); Progression(seat,2,false);
+            }
+        }
+
         private static void Progression(int seat, int branch, bool casualty)
         {
             // Accelerated job durations and reduced, nonzero delivery thresholds.
@@ -283,13 +291,27 @@ namespace Crossing
             else if(branch==2)
             {
                 Order(d,seat,Maneuver.Train,h,(int)Hull.Patrol);
-                Require(Actor(d,seat,h).QueueTotal<cfg.Duration(Hull.Patrol),"local reserve did not accelerate guards");
+                var guard=Actor(d,seat,h);
+                Require(guard.QueueTotal<cfg.Duration(Hull.Patrol),"local reserve did not accelerate guards");
+                // Production wins the default compute allocation. Count only
+                // funded research ticks, then verify that the guard resumes.
+                int left=d.View(seat).ResearchTicks;
+                d.Step();
+                Require(Actor(d,seat,id).GridHeld==RidgeGrid.Compute &&
+                    d.View(seat).ResearchTicks==left && Actor(d,seat,h).QueueTicks==guard.QueueTicks-1,
+                    "guard and research both advanced under contention");
+                Order(d,seat,Maneuver.Grid,0,RidgeGrid.Research);
+                Require(Actor(d,seat,h).GridHeld==RidgeGrid.Compute,"siege priority did not hold the guard");
             }
-            Advance(d,90);
+            Advance(d,cfg.ProjectTicks(3)-1);
+            Require(!d.View(seat).Siege && d.View(seat).ResearchTicks==1,"siege unlocked before its last funded tick");
+            d.Step();
             Require(d.View(seat).Siege && d.Apply(seat,heavy) && d.View(1-seat).Doctrine==0 &&
                 !d.View(1-seat).Siege,"private siege unlock");
             SeatPacket(d.View(seat));
             Advance(d,cfg.Duration(Hull.Heavy));
+            if(seat==1 && branch==2)
+                Require(Actor(d,seat,h).Queued==0,"local reserve guard did not resume after research");
             Require(d.View(seat).Units.Any(c=>c.Kind==Hull.Heavy && c.Seat==seat),"no first heavy");
             d.EarnKill(seat);
             d.Step();
@@ -391,10 +413,7 @@ namespace Crossing
             }
             Require(scaleSeed<813,"no matched scale sample");
             Console.WriteLine($"SCALE matched public survey seed={scaleSeed} except offset");
-            for(int seat=0;seat<2;seat++)
-            {
-                Progression(seat,1,true); Progression(seat,1,false); Progression(seat,2,false);
-            }
+            CheckAllDoctrines();
             Survey(int.Parse(Environment.GetEnvironmentVariable("RIDGE_SEEDS")??"512"));
             for(int lane=0;lane<2;lane++) for(int s=0;s<2;s++)
                 foreach(bool compact in new[]{true,false}) SurveyTravel(compact,s,lane);
