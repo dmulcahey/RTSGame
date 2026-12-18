@@ -111,7 +111,7 @@ namespace Crossing
             // boundary as the new collision map. Bank traffic stays put.
             foreach (var actor in units)
             {
-                if (actor.Health <= 0 || !RidgeStats.Mobile(actor.Kind) ||
+                if (actor.Health <= 0 || !RidgeStats.Mobile(actor.Kind) || RidgeStats.Marine(actor.Kind) ||
                     Math.Abs(Round(actor.X) - OriginX) > RidgeMap.GapHalf(span) ||
                     Math.Abs(Round(actor.Y) - CurrentPassages.SpanY(span)) > LaneHalfWidth) continue;
                 sawBreak[actor.Seat] |= bit;

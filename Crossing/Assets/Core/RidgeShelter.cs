@@ -79,6 +79,38 @@ namespace Crossing
         private static bool Boarding(Unit u, int host) =>
             u.State == Work.Board && u.Receiver == host;
 
+        private static int PassengerLoad(Quarters? q)
+        {
+            int load=0;
+            if(q!=null) foreach(var g in q.Guests) load+=RidgeFleet.Weight(g.Crew.Kind);
+            return load;
+        }
+
+        private bool Ramp(Unit host,out ShoreSite shore)
+        {
+            shore=default;
+            return host.Kind==Hull.Ferry && Stationary(host) &&
+                RidgeFleet.TryRamp(TravelFor(host.Seat),Round(host.X),Round(host.Y),out shore);
+        }
+
+        // Incoming passengers reserve weight, not a place on the map.
+        // Everyone uses the same lip in turn at ordinary walking speed.
+        private bool BoardFerry(Unit crew,Unit ship)
+        {
+            if(!Ramp(ship,out var shore)) return false;
+            if(Boarding(crew,ship.Id)) return true;
+            int load=PassengerLoad(Post(ship))+RidgeFleet.Weight(crew.Kind);
+            foreach(var u in units)
+                if(Boarding(u,ship.Id)) load+=RidgeFleet.Weight(u.Kind);
+            var p=shore.Landing;
+            if(load>Config.FerryCapacity || !RidgeRoute(crew,p.X,p.Y)) return false;
+            ReleaseTask(crew);
+            crew.State=Work.Board;crew.Receiver=ship.Id;crew.Slot=0;
+            crew.Duty=Duty.Off;crew.Standby=Standby.Ready;
+            SetHull(ship,-shore.DX,-shore.DY);
+            return true;
+        }
+
         private static void CancelBoarding(Unit u)
         {
             RidgeStop(u);
@@ -129,10 +161,12 @@ namespace Crossing
             if (o.Y != 0) return false;
             if (o.Action == Maneuver.Shelter)
             {
-                if (!RidgeStats.Mobile(u.Kind)) return false;
+                if (RidgeFleet.Weight(u.Kind)==0) return false;
                 var host = Find(o.X);
                 if (host == null || host.Seat != u.Seat || host.Health <= 0 ||
-                    host.BuildTicks != 0 || !RidgeStanding.Producer(host.Kind)) return false;
+                    host.BuildTicks != 0) return false;
+                if(host.Kind==Hull.Ferry) return BoardFerry(u,host);
+                if(!RidgeStanding.Producer(host.Kind)) return false;
                 var post = Post(host);
                 if (AtRisk(host) && post?.Hold != true) return false;
                 if (Boarding(u, host.Id)) return true;
@@ -142,7 +176,11 @@ namespace Crossing
                 return taken < Config.Bunks && ApproachDoor(u, host);
             }
 
-            if (!RidgeStanding.Producer(u.Kind)) return false;
+            if(u.Kind==Hull.Ferry)
+            {
+                if(o.Action!=Maneuver.Evacuate || !Ramp(u,out _)) return false;
+            }
+            else if (!RidgeStanding.Producer(u.Kind)) return false;
             var q = Post(u);
             if (o.Action == Maneuver.HoldPost)
             {
@@ -185,24 +223,33 @@ namespace Crossing
         {
             var host = Find(crew.Receiver);
             if (host == null || host.Health <= 0 || host.BuildTicks != 0 || host.Seat != crew.Seat ||
-                !RidgeStanding.Producer(host.Kind) || (uint)crew.Slot >= SiteExitCount)
+                host.Kind!=Hull.Ferry && !RidgeStanding.Producer(host.Kind) || (uint)crew.Slot >= SiteExitCount)
             {
                 CancelBoarding(crew);
                 return;
             }
             var q = Post(host);
-            if ((AtRisk(host) && q?.Hold != true) || (q?.Guests.Count ?? 0) >= Config.Bunks)
+            bool ship=host.Kind==Hull.Ferry;
+            (int X,int Y) p;
+            if(ship)
+            {
+                if(!Ramp(host,out var shore) || PassengerLoad(q)+RidgeFleet.Weight(crew.Kind)>Config.FerryCapacity ||
+                    (crew.TargetX,crew.TargetY)!=shore.Landing)
+                { CancelBoarding(crew);return; }
+                p=shore.Landing;
+            }
+            else if ((AtRisk(host) && q?.Hold != true) || (q?.Guests.Count ?? 0) >= Config.Bunks)
             {
                 CancelBoarding(crew);
                 return;
             }
-            var p = SiteExit(host,crew.Slot);
+            else p=SiteExit(host,crew.Slot);
             if (crew.Path?.Count > 0)
             {
                 if (crew.Stalled >= Rate)
                 {
                     crew.Standby = Standby.Stalled;
-                    if (crew.ServiceAt <= Tick)
+                    if (!ship && crew.ServiceAt <= Tick)
                     {
                         crew.ServiceAt = Tick + Rate;
                         ApproachDoor(crew, host, crew.Slot);
@@ -226,7 +273,16 @@ namespace Crossing
 
         private bool TryLeave(Quarters q, Unit crew)
         {
-            if(!ReleaseDoor(q.Host,crew,crew.Kind,false,out var p)) return false;
+            bool ship=q.Host.Kind==Hull.Ferry;
+            ShoreSite landing=default;
+            (int X,int Y) p;
+            if(ship)
+            {
+                if(!Ramp(q.Host,out landing)) return false;
+                p=landing.Landing;
+                if(!RidgeOpen(crew,p.X,p.Y)) return false;
+            }
+            else if(!ReleaseDoor(q.Host,crew,crew.Kind,false,out p)) return false;
             RidgeApplyStats(crew);
             crew.X = p.X;
             crew.Y = p.Y;
@@ -234,7 +290,7 @@ namespace Crossing
             units.Add(crew);
             // Clear one footprint beyond the actual side used, at normal
             // speed. A resident never takes on a production rally or job.
-            bool vertical=layout.FreePlacement && Math.Abs(p.Y-q.Host.Y)>SiteOf(q.Host).HalfY;
+            bool vertical=ship ? landing.DY!=0 : layout.FreePlacement && Math.Abs(p.Y-q.Host.Y)>SiteOf(q.Host).HalfY;
             int direction=vertical ? Math.Sign(p.Y-q.Host.Y) : Math.Sign(p.X-q.Host.X);
             var known=TravelFor(crew.Seat);
             bool ClearTo(int forward,int across)
@@ -242,7 +298,7 @@ namespace Crossing
                 int x=p.X+(vertical ? across : direction*forward);
                 int y=p.Y+(vertical ? direction*forward : across);
                 return known.Clear(p.X,p.Y,x,y) && !Assigned(crew,x,y) &&
-                    !Threat(crew.Seat,x,y) && RidgeRoute(crew,x,y);
+                    (ship || !Threat(crew.Seat,x,y)) && RidgeRoute(crew,x,y);
             }
             int diagonal = (int)Math.Ceiling((MixedGap + 1) / Math.Sqrt(2));
             if (ClearTo(MixedGap + 1,0) || ClearTo(diagonal,diagonal) ||
@@ -268,7 +324,7 @@ namespace Crossing
                     quarters.RemoveAt(i);
                     continue;
                 }
-                bool danger = !q.Hold && AtRisk(q.Host);
+                bool danger = q.Host.Kind!=Hull.Ferry && !q.Hold && AtRisk(q.Host);
                 for (int j = 0; j < q.Guests.Count;)
                 {
                     var g = q.Guests[j];
@@ -296,7 +352,7 @@ namespace Crossing
             {
                 if (c.Seat != v.Seat) continue;
                 if (c.State == Work.Board) c.BoardingId = Find(c.Id)?.Receiver ?? 0;
-                if (!RidgeStanding.Producer(c.Kind)) continue;
+                if (!RidgeStanding.Producer(c.Kind) && c.Kind!=Hull.Ferry) continue;
                 foreach (var q in quarters)
                 {
                     if (q.Host.Id != c.Id) continue;

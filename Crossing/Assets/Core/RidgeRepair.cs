@@ -216,8 +216,25 @@ namespace Crossing
         // circle. Construction, service and delivery share their stand-off.
         private const int RepairStand = RidgeSite.Access;
 
+        // Dock staff work from the same dry end as the construction crew.
+        // A ship must occupy an actual surviving friendly slip throughout.
+        private bool PierService(Unit target,out ShoreSite site)
+        {
+            site=default;
+            var coast=layout.Coast;
+            if(coast==null) return false;
+            int x=Round(target.X),y=Round(target.Y);
+            if(target.Kind==Hull.Dock) return coast.TryDock(x,y,out site);
+            foreach(var dock in units)
+                if(dock.Kind==Hull.Dock && dock.Seat==target.Seat && dock.Health>0 && dock.BuildTicks==0 &&
+                    coast.TryDock(Round(dock.X),Round(dock.Y),out site) && site.Berth==(x,y)) return true;
+            return false;
+        }
+
         private bool RepairReach(Unit worker, Unit target, bool planning=false)
         {
+            if(target.Kind==Hull.Dock || RidgeStats.Marine(target.Kind))
+                return PierService(target,out var shore) && Distance2(worker,shore.Service.X,shore.Service.Y)<=1;
             int x = Round(worker.X), y = Round(worker.Y);
             int tx = Round(target.X), ty = Round(target.Y);
             var map = planning ? TravelFor(worker.Seat) : CurrentPassages;
@@ -244,6 +261,13 @@ namespace Crossing
             // reserved positions only. Hidden occupancy cannot affect acceptance.
             int tx = Round(target.X), ty = Round(target.Y);
             var known = TravelFor(worker.Seat);
+            if(target.Kind==Hull.Dock || RidgeStats.Marine(target.Kind))
+            {
+                if(!PierService(target,out var dock)) return false;
+                var p=dock.Service;
+                return !Assigned(worker,p.X,p.Y) && (!automatic || SafeTrip(worker,FieldRoute(worker,p.X,p.Y))) &&
+                    RidgeRoute(worker,p.X,p.Y);
+            }
             double nearest = double.PositiveInfinity;
             (int X, int Y) best = default;
             void Consider(int x, int y)
