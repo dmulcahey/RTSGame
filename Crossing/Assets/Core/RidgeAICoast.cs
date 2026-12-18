@@ -119,6 +119,51 @@ namespace Crossing
                     apply(v.Seat,new Directive(Maneuver.Train,dock.Id,(int)ship)) ? ship : (Hull?)null;
             }
 
+            // Optional stops use only this seat's traffic. Keep dock mouths
+            // open and let a loaded collector complete its final turn before
+            // crossing it. Only friendly destinations are known to us.
+            private static bool OpenStation(DuelView v,Contact boat,(int X,int Y) p,bool patrol=false)
+            {
+                foreach(var dock in v.Layout.Structures)
+                    if(dock.Seat==v.Seat && RidgeSiting.TryShore(v.Layout,dock,out var site) &&
+                        RidgeFleet.InApproach(site,p.X,p.Y)) return false;
+                var path=RidgeFleet.Route(v.Layout,boat.X,boat.Y,p.X,p.Y,v.Seat);
+                if(path==null || path.Count==0 ||
+                    !patrol && !FrontierCampus.Safe(v,boat.Speed,boat.X,boat.Y,path)) return false;
+                var first=path.Peek();
+                foreach(var other in v.Units)
+                {
+                    if(other.Id==boat.Id || !RidgeStats.Marine(other.Kind)) continue;
+                    if(Distance(other,p.X,p.Y)<Squared(RidgeFleet.Separation)) return false;
+                    if(other.Seat!=v.Seat) continue;
+                    if(Squared(other.TargetX-p.X)+Squared(other.TargetY-p.Y)<Squared(RidgeFleet.Separation))
+                        return false;
+                    if(other.Kind!=Hull.Skimmer || other.State!=Work.Return || other.Cargo<=0 ||
+                        !RidgeFleet.TryBerth(v.Layout,other.TargetX,other.TargetY,out var slip) ||
+                        !RidgeFleet.InApproach(slip,other.X,other.Y)) continue;
+                    var mouth=slip.Exit;
+                    if(!RidgeFleet.InApproach(slip,boat.X,boat.Y) &&
+                        RidgeFleet.Obstructs(mouth.X,mouth.Y,boat.X,boat.Y,first.X,first.Y)) return false;
+                }
+                return true;
+            }
+
+            // A launch or landing under way belongs to the movement system.
+            // Only an idle hull actually obstructing a friendly slip yields.
+            private static bool YieldBerth(DuelView v,Contact boat,Func<int,Directive,bool> apply)
+            {
+                if(boat.State!=Work.Idle) return false;
+                foreach(var dock in v.Layout.Structures)
+                {
+                    if(dock.Seat!=v.Seat || !RidgeSiting.TryShore(v.Layout,dock,out var site) ||
+                        !RidgeFleet.InApproach(site,boat.X,boat.Y)) continue;
+                    foreach(var p in RidgeFleet.ExitOptions(site))
+                        if(OpenStation(v,boat,p) &&
+                            apply(v.Seat,new Directive(Maneuver.March,boat.Id,p.X,p.Y))) return true;
+                }
+                return false;
+            }
+
             private Contact? FleetOrders(DuelView v,RidgeCoast sea,Contact[] ours,Contact[] seen,
                 Contact[] army,Func<int,Directive,bool> apply)
             {
@@ -135,6 +180,7 @@ namespace Crossing
                             .OrderBy(c=>c.Kind!=Hull.Cutter).ThenBy(c=>Distance(boat,c.X,c.Y)).FirstOrDefault();
                         if(foe!=null && (boat.AttackId==foe.Id ||
                             apply(v.Seat,new Directive(Maneuver.Attack,boat.Id,foe.Id)))) continue;
+                        if(YieldBerth(v,boat,apply)) continue;
                     }
                     else if(boat.Cargo>0 || boat.State is Work.Return or Work.Gather ||
                         !ours.Any(c=>c.Kind==Hull.Dock && c.BuildTicks==0)) continue;
@@ -157,8 +203,8 @@ namespace Crossing
                         }
                         if(boat.State==Work.Move) break;
                         if(Distance(boat,p.X,p.Y)<=Squared(RidgeCoast.HullRadius)) continue;
-                        if(patrol && ours.Any(u=>u.Kind==Hull.Skimmer && (u.NodeId==id ||
-                            Distance(u,p.X,p.Y)<=Squared(RidgeFleet.Separation)))) continue;
+                        if(patrol && (ours.Any(u=>u.Kind==Hull.Skimmer && u.NodeId==id) ||
+                            !OpenStation(v,boat,(p.X,p.Y),patrol:true))) continue;
                         if(apply(v.Seat,new Directive(Maneuver.March,boat.Id,p.X,p.Y))) break;
                     }
                 }
@@ -173,6 +219,7 @@ namespace Crossing
             {
                 if(ours.Any(c=>c.BoardingId==ferry.Id)) return null;
                 bool loaded=v.Residents.Any(r=>r.Host==ferry.Id);
+                if(!loaded && YieldBerth(v,ferry,apply)) return null;
                 bool moored=RidgeFleet.TryRamp(v.Layout,ferry.X,ferry.Y,out var here);
                 int bank=loaded ? 1-v.Seat : v.Seat;
                 if(loaded && moored && here.Region==bank && !ferry.BlockedExit) return null;
@@ -194,9 +241,7 @@ namespace Crossing
                         moored && Distance(ferry,p.LandingBerth.X,p.LandingBerth.Y)<Squared(RidgeCoast.SlipHalf))
                         continue;
                     if(!loaded && FieldRoute(x,y,exit.X,exit.Y,v.Layout)==null) continue;
-                    var berth=p.LandingBerth;
-                    var path=RidgeFleet.Route(v.Layout,ferry.X,ferry.Y,berth.X,berth.Y,v.Seat);
-                    if(path==null || !FrontierCampus.Safe(v,ferry.Speed,ferry.X,ferry.Y,path)) continue;
+                    if(!OpenStation(v,ferry,p.LandingBerth)) continue;
                     if(apply(v.Seat,new Directive(Maneuver.Land,ferry.Id,p.X,p.Y))) break;
                 }
                 return null;
