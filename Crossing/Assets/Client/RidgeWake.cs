@@ -67,6 +67,20 @@ namespace Crossing
                 foam.Emit(particle,1);
             }
 
+            internal void Receipt(Transform sluice)
+            {
+                // One pulse from the starboard discharge runners. The actual
+                // hold has already emptied. No separate dock payload exists.
+                int n=RidgeEffects.Detail*3;
+                for(int i=0;i<n;i++)
+                {
+                    float phase=i/(float)n;
+                    var point=sluice.position+sluice.forward*(.36f*phase-.16f);
+                    var speed=sluice.right*(2.6f+phase)+Vector3.down*(.9f+phase);
+                    Drop(point,speed,.11f,.37f+.13f*phase,.78f);
+                }
+            }
+
             internal void Advance(float dt,Vector3 delta,Transform? mouth,bool digging,bool draining)
             {
                 int level=RidgeEffects.Detail;

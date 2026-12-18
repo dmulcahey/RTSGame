@@ -54,7 +54,7 @@ namespace Crossing
             private readonly Transform? commissioning, personnel;
             private readonly RidgeWaterfront? staff;
             private readonly Light? lamp;
-            private readonly Transform? hinge, cargo, mouth, bearing, gun, left, right;
+            private readonly Transform? hinge, cargo, mouth, discharge, bearing, gun, left, right;
             private readonly Transform[] seats=Array.Empty<Transform>();
             private readonly int[] aboard=Array.Empty<int>();
             private readonly Wake? wake;
@@ -82,7 +82,7 @@ namespace Crossing
                     // Leave the central loading lane clear while building.
                     for(int sign=-1;sign<=1;sign+=2)
                     {
-                        var rack=RidgeKit.Place(commissioning,"FreightRack",new Vector3(sign*6,Deck,-4),works);
+                        var rack=RidgeKit.Place(commissioning,"FreightRack",Rack(sign),works);
                         var frame=rack.GetComponentInChildren<MeshFilter>(true);
                         rack.localPosition-=Vector3.up*frame.sharedMesh.bounds.min.y;
                     }
@@ -120,6 +120,7 @@ namespace Crossing
                 {
                     hinge=RidgeKit.Place(Socket(shell,"Intake"),fs ? "BeachcombRake" : "RillArm",Vector3.zero,works);
                     mouth=Socket(hinge,"Mouth");
+                    discharge=Socket(shell,"Discharge");
                     cargo=RidgeKit.Place(Socket(shell,"Cargo"),"MarineOre",Vector3.zero,works);
                 }
                 if(kind==Hull.Cutter)
@@ -150,7 +151,7 @@ namespace Crossing
                 if(Kind==Hull.Dock)
                 {
                     bool complete=c.BuildTicks==0;
-                    bool assembled=complete || (c.Seat==v.Seat && c.BuildTotal>0 && c.BuildTicks<=c.BuildTotal/2);
+                    bool assembled=Assembled(v,c);
                     Show(commissioning!,!assembled);
                     Show(shell,assembled);
                     if(lamp!=null) lamp.enabled=complete;
@@ -164,6 +165,7 @@ namespace Crossing
                 Vector3 delta=clock<0 ? Vector3.zero : pose.Position-lastPosition;
                 bool stopped=pose.Weight==0 && (Centre(v.Layout,c)-pose.Position).sqrMagnitude<.000004f;
                 bool digging=false,draining=false;
+                bool receipt=false;
                 if(Kind==Hull.Ferry)
                 {
                     Deployed=stopped && (RidgeFleet.TryRamp(v.Layout,c.X,c.Y,out var site) ||
@@ -176,6 +178,7 @@ namespace Crossing
                 if(Kind==Hull.Skimmer)
                 {
                     int amount=c.Seat==v.Seat ? c.Cargo : 0;
+                    receipt=previousLoad>0 && amount==0 && c.Seat==v.Seat && Receiving(v,c);
                     digging=stopped && c.Seat==v.Seat && c.State==Work.Gather && c.WorkTicks>0;
                     if(clock>=0 && amount>previousLoad) drain=now;
                     draining=!digging && drain>=0 && now-drain<.58f;
@@ -205,8 +208,27 @@ namespace Crossing
                 }
                 Show(Root,true);
                 wake!.Advance(dt,delta,mouth,digging,draining);
+                if(receipt) wake.Receipt(discharge!);
                 clock=now;
                 lastPosition=pose.Position;
+            }
+
+            private static bool Receiving(DuelView v,Contact boat)
+            {
+                // A receipt and the first step clear of the slip may be in
+                // one snapshot. Use a short tolerance on the occupied axis,
+                // never an order, a rig animation or a remembered structure.
+                if(v.Layout.Coast is not RidgeCoast coast) return false;
+                foreach(var dock in v.Units)
+                {
+                    if(dock.Kind!=Hull.Dock || dock.Seat!=v.Seat || dock.BuildTicks!=0 ||
+                        dock.Health<=0 || !coast.TryDock(dock.X,dock.Y,out var site)) continue;
+                    var p=site.Berth;
+                    int dx=boat.X-p.X, dy=boat.Y-p.Y;
+                    if(Math.Abs(dx*site.DY-dy*site.DX)<=1 &&
+                        Math.Abs(dx*site.DX+dy*site.DY)<=1000) return true;
+                }
+                return false;
             }
 
             private void Traverse(Vector3 direction)

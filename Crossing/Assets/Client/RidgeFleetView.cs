@@ -25,6 +25,9 @@ namespace Crossing
 
         internal static bool Afloat(Hull kind) => kind==Hull.Dock || RidgeStats.Marine(kind);
         internal static float Height(Hull kind) => kind==Hull.Dock ? 1.65f : .60f;
+        private static Vector3 Rack(int sign) => new Vector3(sign*6,Deck,-4);
+        private static bool Assembled(DuelView v,Contact c) =>
+            c.BuildTicks==0 || (c.Seat==v.Seat && c.BuildTotal>0 && c.BuildTicks<=c.BuildTotal/2);
 
         // Extents of the authored waterlines, in local metres. Keep the
         // clearance circle for a turning vessel out of the picking calculation.
@@ -198,7 +201,7 @@ namespace Crossing
             var centre=Centre(v.Layout,c);
             var rotation=Quaternion.Euler(0,Heading(v.Layout,c,0),0);
             bool deployed=false;
-            if(previous?.Seat==v.Seat && previous.Own==v.Own &&
+            if(previous!=null && previous.Seat==v.Seat && previous.Own==v.Own &&
                live.TryGetValue(c.Id,out var ship) && ship.Kind==c.Kind && ship.Side==faction)
             {
                 centre=ship.Root.position;
@@ -254,6 +257,8 @@ namespace Crossing
             if(c.Kind==Hull.Dock)
             {
                 var lip=RidgeField.World(c.X,c.Y,v.Layout.Station)+Vector3.up*Water;
+                if(!Assembled(v,c))
+                    return lip+rotation*(Rack(a.x<0 ? -1 : 1)+Vector3.up*.5f);
                 // A dead-centre shot from offshore meets the apron behind
                 // the slip rather than a point suspended in the wet opening.
                 var side=c.Seat==v.Seat ? v.Own : v.Rival;
