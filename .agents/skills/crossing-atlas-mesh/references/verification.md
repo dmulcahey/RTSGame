@@ -1,0 +1,93 @@
+# Shared production sequence and verification
+
+Use one private history per asset lineage. Start with the [asset contract](production-contract.md) and [tool index](../../../../Crossing/Tools/Atlas/README.md). Keep the known-good player, held candidate and approved reference distinct.
+
+## Choose tools for the affected work
+
+- **P0** Use the [component and assembly comparator](../../../../Crossing/Tools/KitTransfer/Blender/Atlas.md), [evaluated geometry preflight](../../../../Crossing/Tools/KitTransfer/Blender/Preflight.md), [mechanical preflight](mechanical-validation.md) and [Unity resource inspector](../../../../Crossing/Tools/Atlas/inspection/README.md) with [effect playback](../../../../Crossing/Tools/Atlas/effects/README.md) to identify defects before integration. Check each tool against a known fault and restoration. Record unsupported paths as unverified.
+- **P1** Start [dependency verification and evidence recording](../../../../Crossing/Tools/Atlas/evidence/README.md) at intake. Use fingerprints to select reruns, preserve controls and measure the work through acceptance. Priority governs implementation order. Both capabilities are required throughout production.
+
+## 8. Advance by evidence
+
+1. Confirm the approved Atlas reference. Establish the contract and decompose the full plate into construction information.
+2. Register the reference camera, verify independent landmarks, freeze it and measure defining relationships (G0).
+3. Build the complete editable blockout with attachments in pose. Run stage-appropriate geometry and mechanical preflight before expensive renders.
+4. Compare components and the whole asset. Obtain independent primary geometry approval (G1) before detail.
+5. Refine secondary construction and verify component relationships (G2). Prove mechanical operation and contact where applicable (G3). Add fine detail (G4). Repeat relevant preflight, comparisons and independent reviews at each stage and for production LODs.
+6. Inspect production materials and effects in isolation using the actual rendering path. Check neutral coverage, restored controls and the assembled result.
+7. Integrate in native Unity, reopen and verify reconstruction (G5). Obtain independent in-game Atlas review of the complete working asset (G6), including inspection, ordinary play, motion and context.
+8. Verify performance and regressions under representative conditions and shared consumers before accepting the reusable asset.
+
+Record **Pass** for supported advancement, **Hold** for an identified defect and **Unverified** for insufficient evidence. Document inapplicable conditions and why. Only advance on supporting evidence. On failure create a [correction assignment](correction.md), return to the earliest affected stage and preserve unaffected approved work. Neither a technical pass nor a favorable score can replace independent visual acceptance. Prior holds stay visible.
+
+## 5.4 Select verification by dependencies
+
+Use the [evidence recorder](../../../../Crossing/Tools/Atlas/evidence/README.md) from the project root. Bind actual input files or immutable exported snapshots to separate `inputs` keys. Include provenance and canonical values for runtime state. Supply file lists for every category. Only for inapplicable categories may you substitute the string `N/A: reason`. Geometry, camera, rendering and tool files are always required.
+
+| Input | Fingerprint separately |
+|---|---|
+| geometry | Master, evaluated meshes, component identities, LODs |
+| transforms | Component hierarchy, sockets, attachment transforms and pose |
+| rig | Rig, animation, runtime interpolation and mechanical settings |
+| materials | Shared materials, variants, bindings and instance overrides |
+| textures | Texture inputs, masks, import settings and mips |
+| shaders | Shader code, includes, variants and keywords |
+| lighting | Lights, exposure and reflection setup |
+| camera | Projection, lens, transform, crop, resolution and registration |
+| environment | Map, terrain, receivers, weather and surrounding assets |
+| simulation | Scenario, actor, observer, tick, event, seed and clocks |
+| rendering | Pipeline, quality, platform, build and rendering configuration |
+| tool | Verification tools, versions, fixtures and expected results |
+
+Keep one record directory for successive revisions of the same asset. Archive each previous contract before editing. Changes to shared contract terms, references or tools invalidate all dependent results. Keep detailed versioned inputs separate from stable contract terms so a local edit can trigger a local check.
+
+Map each named test in `checks` to all its direct and indirect inputs, including verifier changes. Attach reference identity and acceptance criteria to the relevant inputs. Run the plan before editing, after changes and before claiming reuse. Reuse evidence only while its scope, dependencies, outputs and assumptions remain valid. A missing input, altered checker or new conflicting observation blocks reuse for that result. Verify a related change invalidates its dependent checks and an unrelated change preserves the others. Record why each retained result remains valid.
+
+| Change | First verification | Additional verification |
+|---|---|---|
+| Local geometry | Component and section comparison | Assembly, affected materials and clearance |
+| Pivot | Mechanical sweep | Affected poses and attachments |
+| Texture | Material region | Shared consumers and mips |
+| Roughness | Lighting sweep | Final composition |
+| Shader | Affected material inspection | Representative consumers and rendering cost |
+| LOD geometry | Changed level | Both neighboring transitions in motion |
+| Metadata | Contract and transfer | Visual verification if appearance can change |
+| Effect lifetime | Lifecycle | Occupancy and overlap |
+| Camera | Registration | Invalidate and repeat dependent visual comparisons and image measurements |
+
+Take the union for combined changes. Include affected protected properties and downstream consumers. Freeze inputs through the test and record evidence against that exact revision. Always require the final complete-asset Unity review before promotion.
+
+```sh
+tool=Crossing/Tools/Atlas/evidence/atlas_evidence.py
+python3 "$tool" plan "$DIR"
+python3 "$tool" record "$DIR" "$EVENT"
+python3 "$tool" summary "$DIR"
+```
+
+Use one event file per result following the recorder schema. A `check` event includes `check`, `status` (`pass`, `hold` or `unverified`), `reviewer`, `note` and `evidence` files. Record independent G6 art findings separately. Submit the reserved `unity` sign-off last with independent reviewer evidence once all checks including cost and regressions pass and all defects are resolved. An open plan is expected during work. Resolve it with observed evidence. Keep missing coverage explicit.
+
+## 5.5 Keep production history
+
+Record automatically where practical. Retain asset, revision, parent revision, input changes, resolved and introduced defects, protected properties affected, previous evidence reused, new evidence generated, measured costs, independent reviewer and verdict. Record rejected attempts and failed controls as well as passes.
+
+Use `start "$DIR" CATEGORY ID` and `stop "$DIR" ID` with the same CLI for active authoring, rendering, import, compilation, waiting, independent review and builds. Use unique interval IDs and the recorder categories `author`, `render`, `import`, `compile`, `wait`, `review` and `build`. Keep observed timestamps for first useful clay, first player view, first technical pass and independent acceptance. Report elapsed time from intake to acceptance including queues. Do not sum overlapping intervals as wall time. Keep unobserved time unknown. A held result has elapsed time to date and no acceptance time.
+
+Report per asset and across comparable cases with counts, denominators and coverage.
+
+| Metric | Counting rule |
+|---|---|
+| First-pass acceptance | Use the reserved `complete_review` check for each independent complete in-game verdict. Record the first before corrections, including Hold or Unverified. Divide first-review passes by all assets receiving that review. Report missing reviews separately. A later final `unity` sign-off cannot replace the initial verdict. |
+| Corrections per component | Count actual correction attempts by component, including failures |
+| Defects found after integration | Count distinct defects first observed after native integration |
+| Reopened accepted features | Count previously passed features reopened, with reason and regression outcome |
+| Duplicate render time | Track repeated unchanged valid renders and their duration. Separate intentional repeats for controls or reproducibility. |
+| Unity builds per accepted asset | Count distinct builds, including failed attempts, and report shared builds once in aggregate. Give accepted denominator and outstanding holds. |
+| Time to independent acceptance | Elapsed per accepted asset, with active work, render, import, compile, queue and review times separately |
+
+## 9. Prove changes in three phases
+
+1. **Correct current failures.** Use CU-N14, FS-N12 and CU-W01. Measure troublesome relationships directly from evaluated geometry, demonstrate isolated shader inspection, challenge with known failures, confirm protected unrelated features remain unchanged and show selective revalidation. Require independent Unity acceptance for each.
+2. **Prove generalization.** Select previously untested Atlas assets covering articulated machinery, complex architecture, a curved vehicle or vessel and meaningful layered particles. Record eligibility and the selection before work. Give a fresh modeler only the installed skills, project resources and tools, without private development guidance. Have an independent reviewer judge the complete results against the original Atlas. Record gaps and rerun affected checks after fixes.
+3. **Measure efficiency.** Compare established and revised workflows on matched complexity, starting resources, hardware, cache conditions and acceptance criteria. Use isolated sequential runs, identical workload and independent acceptance. Report observed changes in active authoring, repeated corrections, redundant renders, reimports, builds and time to acceptance. Include wait and review costs. Missing baselines or unaccepted cases cannot establish savings. Repeat to test reproducibility. Retain demonstrated gains, simplify or retire overhead without improved outcomes and feed the evidence into the next skill revision.
+
+Use native counters and the project benchmark isolation procedure. Distinguish CPU, GPU, presentation and elapsed time. Keep unavailable measurements unknown. Keep private evidence out of public releases.

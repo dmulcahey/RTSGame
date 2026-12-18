@@ -17,9 +17,13 @@ sys.path.insert(0, str(stage.parent))
 runpy.run_path(str(stage))['stage'](root, cfg['asset'], cfg['lod'])
 scene = bpy.context.scene
 meshes = [o for o in scene.objects if o.type == 'MESH' and not o.hide_render]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atlas_preflight
+record = atlas_preflight.run(meshes, cfg, out)
 if not meshes:
     raise ValueError('Empty stage')
-parts = {prefix: sum(o.name.startswith(prefix) and len(o.data.polygons)>0 for o in meshes)
+parts = {prefix: sum(name.startswith(prefix) and geometry['triangles']>0
+                     for name,geometry in record['actual'].items())
          for prefix in cfg.get('required_parts', {})}
 (out/'parts.json').write_text(json.dumps(parts,indent=2))
 for prefix, count in parts.items():
@@ -83,12 +87,16 @@ for name, point in cfg['landmarks'].items():
     projections[name] = [x*w,(1-y)*h]
 (out/'projected.json').write_text(json.dumps(projections,indent=2))
 (out/'pose.json').write_text(json.dumps({o.name:[list(r) for r in o.matrix_world] for o in meshes}))
+if cfg.get('components'):
+    import atlas_components
+    atlas_components.measure(scene, meshes, cfg, out)
 render('clay')
 other = [o for o in meshes if not o.get('mask', True)]
-if other:
+if other or cfg.get("components"):
     bpy.context.view_layer.material_override = None
     render('finish')
     bpy.context.view_layer.material_override = clay
+if other:
     for o in other:
         o.hide_render = True
     render('mask')

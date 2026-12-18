@@ -1,6 +1,6 @@
 # One review record per master
 
-Keep this record in private review evidence. Keep approved player images in their original size with their camera and run metadata. Never use screenshots as geometry.
+Attach this record to the [shared contract](production-contract.md) in private review evidence. For G0 through G6 record the stage, revision, reviewer, actual evidence and verdict. Use [verification](verification.md) to select dependencies and [correction](correction.md) for each rejection. Keep approved player images in their original size with their camera and run metadata. Never use screenshots as geometry.
 
 ## Inputs and review order
 
@@ -13,13 +13,13 @@ Keep this record in private review evidence. Keep approved player images in thei
 | Transfer | Tool versions, intended changed paths, pre/post kit inventory, original GUIDs, native re-open proof, exact bounds, contacts, no duplicate renderer or collider |
 | Player | Same-lens before and after, motion or real use, selection, opposing seat, obscured view, paused and resumed result, mirror or light controls |
 | Cost | Native CPU, GPU coverage, calls, triangles, SetPass, memory and test conditions. Report missing counters explicitly |
-| Outcome | For each check give pass, fail, unverified or irrelevant with a reason. Record first useful preview, first corrected player view, acceptance time, reviewer, remaining defect, rollback and next cheapest discriminating check |
+| Outcome | For each applicable check give Pass, Hold or Unverified with a reason. Explain exclusions separately. Record first useful preview, first corrected player view, acceptance time, reviewer, remaining defect, rollback and next cheapest discriminating check |
 
 ## Silhouette and angle review
 
 Before materials, mark the visible outer edges and voids on the original. For each critical junction, record the adjoining faces, break line or tangent, turn direction, overhang and thickness. Check both nearest and farthest outlines at a matching pose. Resolve mirrored reference orientation and camera elevation first. Compare perspective-correct projections or corresponding image landmarks. Do not infer precise real-world angles from a single illustration. Label hidden faces as unverified. A pass from one viewpoint cannot cancel a conflicting second view.
 
-**CU-W01 is the negative control.** The last transfer preserves the shop floor and glass but still leaves ledges over straight posts. The reference shell changes curvature as it descends into the pier. Compare the original arch to the same side with a complete opening, eave and foot visible. Reject a displaced spring line or an added collar even if the lighting is convincing. Repeat the test using that asset's own joints on a vessel, walker, turret or prop. Preserve legitimate hard edges where the plate calls for them.
+**CU-W01 is the negative control.** The historical rejected transfer preserves the shop floor and glass but still leaves ledges over straight posts. The reference shell changes curvature as it descends into the pier. Compare the original arch to the same side with a complete opening, eave and foot visible. Reject a displaced spring line or an added collar even if the lighting is convincing. Repeat the test using that asset's own joints on a vessel, walker, turret or prop. Preserve legitimate hard edges where the plate calls for them.
 
 ## Concrete regression cases
 

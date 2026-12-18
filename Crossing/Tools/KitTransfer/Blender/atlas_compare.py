@@ -73,6 +73,7 @@ def main():
     parser.add_argument('--fit', action='store_true')
     parser.add_argument('--camera', type=Path, help='Lock to an earlier camera.json')
     parser.add_argument('--quick', action='store_true', help='Matched view only')
+    parser.add_argument('--previous', type=Path, help='Earlier comparison directory under the same camera')
     args = parser.parse_args()
     if args.camera and args.fit:
         parser.error('Choose fitting or a saved camera')
@@ -103,6 +104,11 @@ def main():
     config.update(sha256=digest, lod=args.lod, size=size, quick=args.quick)
     for name, data in [('config', config), ('camera', camera)]:
         (out/(name+'.json')).write_text(json.dumps(data,indent=2))
+    from atlas_components import validate
+    validate(config.get('components',{}), size)
+    if args.previous:
+        from atlas_component_report import check_previous
+        check_previous(config, camera, args.previous)
     shutil.copyfile(args.stage, out/'source-stage.py')
     command = [args.blender,'-b','--factory-startup','--disable-autoexec','--python-exit-code','17',
                '--python',str(Path(__file__).with_name('atlas_render.py').resolve()),'--',
@@ -122,6 +128,9 @@ def main():
     score(out)
     from atlas_view import write_view
     write_view(out)
+    if config.get('components'):
+        from atlas_component_report import report
+        report(out, config, args.previous)
     (out/'elapsed.txt').write_text(f'{time.monotonic()-start:.3f} seconds including Blender and analysis\n')
     print(out, (out/'summary.txt').read_text())
 

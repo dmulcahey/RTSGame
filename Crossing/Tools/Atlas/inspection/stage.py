@@ -1,0 +1,139 @@
+"""Install diagnostics in a disposable project after the assembled QA overlay."""
+import sys
+from pathlib import Path
+import hashlib
+import json
+
+common = """
+float _AtlasChannel, _AtlasEnvironment;
+float3 AtlasEnv(float3 source)
+{
+    if (_AtlasEnvironment < -.5) return 0;
+    if (_AtlasEnvironment > .5) return float3(.18,.18,.18);
+    return source;
+}
+half4 AtlasDebug(float3 pigment, float3 meshNormal, float3 surfaceNormal, float metallic,
+                 float micro, float visibility, float3 keyLight, float3 ambientLight,
+                 float3 probe, float alpha, float3 glow)
+{
+    float3 c = 1;
+    int mode = (int)_AtlasChannel;
+    if(mode==1)c=pigment;
+    if(mode==2)c=normalize(meshNormal)*.5+.5;
+    if(mode==3)c=normalize(surfaceNormal)*.5+.5;
+    if(mode==4)c=metallic;
+    if(mode==5)c=micro;
+    if(mode==6)c=visibility;
+    if(mode==7)c=keyLight;
+    if(mode==8)c=ambientLight;
+    if(mode==9)c=probe;
+    if(mode==10)c=1-alpha;
+    if(mode==11)c=glow;
+    if(mode==12)c=.07+.38*saturate(dot(normalize(meshNormal),normalize(float3(.4,.9,.3))));
+    return half4(c,1);
+}
+"""
+
+def patch(s,old,new):
+    assert s.count(old)==1,(old,s.count(old))
+    return s.replace(old,new)
+
+def before(s,key,extra):
+    return patch(s,key,extra+'\n'+key)
+
+def shell(s):
+    s=before(s,'half4 Fragment(Varying i)',common)
+    s=before(s,'float3 lit = EnvironmentBRDF(finish, ambient, env, fresnel);','env=AtlasEnv(env);')
+    s=before(s,'float red = saturate((i.color.r - i.color.g - .91) * 16);','float3 atlasIrradiance=lit;')
+    return before(s,'return half4(AerialPerspective(lit, i.world, v, _FlushDeck), 1);',"""
+    if (_AtlasChannel>.5)
+    {
+        float3 diffuseSky=EnvironmentBRDF(finish,ambient,0,fresnel);
+        float3 specularSky=EnvironmentBRDF(finish,0,env,fresnel);
+        float3 glow=(_CourtFinish>.5 && emission>.99) ? lit : i.color.rgb*signal*emission;
+        return AtlasDebug(albedo,i.normal,n,metal,roughness,1,atlasIrradiance-diffuseSky-specularSky,
+            diffuseSky,specularSky,1,glow);
+    }""")
+
+def glass(s):
+    s=before(s,'half4 Fragment(Varying i, FRONT_FACE_TYPE',common)
+    s=before(s,'float3 lit = (env*reflected', 'env=AtlasEnv(env);')
+    return before(s,'return half4(pane * opacity, opacity);',"""
+    if (_AtlasChannel>.5)
+    {
+        float k=(1-.76*gasket);
+        float scale=k*lerp(.38,1,key);
+        float3 reflectionTerm=env*reflected*scale;
+        float3 indirectTerm=fill*tint*coating*scale;
+        return AtlasDebug(tint,side*i.normal,n,0,rough,1,glint*k,indirectTerm,reflectionTerm,
+            opacity,lit-reflectionTerm-indirectTerm-glint*k);
+    }""")
+
+def walker(s):
+    s=before(s,'half4 WalkerFragment(WalkerVarying i)',common)
+    s=before(s,'return half4(WalkerHaze(tactical,',"""
+    if (_AtlasChannel>.5) return AtlasDebug(f.paint,n,n,0,1,1,tactical-f.paint*ambient,f.paint*ambient,0,1,0);""")
+    s=before(s,'float3 color = EnvironmentBRDF(brdf, ambient, reflection, fresnel)', 'reflection=AtlasEnv(reflection);')
+    return before(s,'color += f.paint * f.emission;',"""
+    if (_AtlasChannel>.5)
+    {
+        float3 diffuseSky=EnvironmentBRDF(brdf,ambient,0,fresnel)*f.visibility;
+        float3 specularSky=EnvironmentBRDF(brdf,0,reflection,fresnel)*f.visibility;
+        return AtlasDebug(f.paint,n,f.normal,f.metal,f.roughness,f.visibility,color-diffuseSky-specularSky,
+            diffuseSky,specularSky,1,f.paint*f.emission);
+    }""")
+
+def driver(s):
+    for key,call in [
+        ('if(photo.Item1=="plate"){','ward+"-"+photo.Item1,lens'),
+        ('var originalMap=Resources.Load<Texture2D>("Valley/metal_plate_02_Diffuse");','tag+"-ordinary",field.Lens'),
+    ]:
+        s=before(s,key,'foreach(var inspectionFrame in AtlasInspection.Run('+call+',()=>desk.AuditRun(),Render,Paint,Save))yield return inspectionFrame;')
+    return s
+
+def stage(p,embed=None,refresh=False):
+    assert str(p).startswith('/private/tmp/') and p.name=='Crossing'
+    overlay=p/'Assets/Client/AtlasInspection.cs'
+    receipt=p.parent/'AtlasInspection'
+    code=Path(__file__).with_name('AtlasInspection.cs').read_text()
+    if embed:
+        plan=json.dumps(json.loads(embed.read_text()),separators=(',',':'))
+        code=patch(code,'const string Embedded = "";','const string Embedded = '+json.dumps(plan)+';')
+    if refresh:
+        info=json.loads((receipt/'staged.json').read_text())
+        key=str(overlay.relative_to(p))
+        assert overlay.resolve().is_relative_to(p)
+        assert hashlib.sha256(overlay.read_bytes()).hexdigest()==info[key]
+        overlay.write_text(code)
+        info[key]=hashlib.sha256(overlay.read_bytes()).hexdigest()
+        (receipt/'staged.json').write_text(json.dumps(info,indent=2))
+        return
+    paths={
+        'Valley/Resources/Valley/ValleySurface.shader':shell,
+        'Valley/Resources/Valley/RidgeGlass.shader':glass,
+        'Walkers/Resources/WalkerSurface.hlsl':walker,
+        'Client/SpectatorProof.cs':driver
+    }
+    files={p/'Assets'/path:op((p/'Assets'/path).read_text()) for path,op in paths.items()}
+    overlay=p/'Assets/Client/AtlasInspection.cs'
+    assert not overlay.exists()
+    files[overlay]=code
+    receipt=p.parent/'AtlasInspection'
+    receipt.mkdir(exist_ok=False)
+    info={}
+    for f,src in files.items():
+        assert not f.is_symlink() and f.resolve().is_relative_to(p)
+        if f.exists():(receipt/f.name).write_bytes(f.read_bytes())
+        f.write_text(src)
+        info[str(f.relative_to(p))]=hashlib.sha256(f.read_bytes()).hexdigest()
+    (receipt/'staged.json').write_text(json.dumps(info,indent=2))
+    print(receipt)
+
+if __name__=='__main__':
+    import argparse
+    parser=argparse.ArgumentParser()
+    parser.add_argument('project',type=Path)
+    parser.add_argument('--embed',type=Path)
+    parser.add_argument('--refresh',action='store_true')
+    args=parser.parse_args()
+    stage(args.project.resolve(),args.embed,args.refresh)

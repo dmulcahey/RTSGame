@@ -16,32 +16,23 @@ A successful handoff gives the next artist one editable source and a reproducibl
 
 After intake use [surfaces](../crossing-atlas-surfaces/SKILL.md) for textures, materials and shader response, and [effects](../crossing-atlas-effects/SKILL.md) for event timing, particles, contact and visibility. Keep one assembled review. Test the smallest affected case first, then verify shared consumers. A proven workflow never grants automatic approval to a new resource.
 
-## Required order for modeled assets
+## Route by the earliest affected decision
 
-Follow the [camera and geometry procedure](references/correspondence.md) and keep the [review sheet](references/review.md). Resume at the first affected stage when correcting a master. Preserve earlier evidence only if the inputs still match.
+Use the [shared production contract](references/production-contract.md) before authoring. Record the [review sheet](references/review.md) privately. Name an assembly owner across geometry, finishes, effects, occupants and surroundings. Use [correction](references/correction.md) for each rejection and [verification](references/verification.md) for changed inputs, protected properties, history and selective reruns. Use the [tool guide](../../../Crossing/Tools/Atlas/README.md) and [Blender comparator](../../../Crossing/Tools/KitTransfer/Blender/Atlas.md). Read only the procedures needed at this stage.
 
-1. Annotate the full reference, visible boundaries, voids, dimensions as ratios, angles, moving centers, thickness, transitions, supports and uncertainty.
-2. Estimate the Atlas camera and check it against landmarks excluded from fitting. Preserve the independent gameplay cameras.
-3. Assemble the whole design at low detail with every silhouette-bearing attachment in its true pose. Compare competing interpretations now.
-4. Render matched clay, overlay, difference and landmark offsets, reverse and orthographic views. An independent reviewer must verify the assembled geometry against the published art before adding surface detail or integrating it. Hold unresolved primary form. A convincing close-up, successful transfer or passing number cannot waive this.
-5. Introduce secondary construction, then fine detail and materials, then production LODs. Repeat the comparison and independent review after each change of scale. Return to the earliest failing stage.
-6. Reopen and verify in Unity with the matched pose, normal play views, light, motion, interactions and native rendering costs.
+Give each stage exactly one verdict. **Pass** requires supporting evidence. **Hold** requires an identified defect and a specific correction assignment before proceeding. **Unverified** means insufficient evidence. Only Pass advances. Before reading the owner's conclusion, the independent reviewer compares the original with the actual candidate and writes a verdict, the strongest contrary evidence and the reason for each decision. A score, import or isolated pass never confers Atlas acceptance.
 
-## Make each iteration count
+| Stage | Evidence required to advance |
+|---|---|
+| G0 | [Decompose the published reference and freeze cameras](references/correspondence.md). Record annotated features, ratios, uncertainties and withheld checks. |
+| G1 | [Build the complete editable blockout](references/construction.md) in pose. Preflight geometry and movement, compare components and whole in neutral clay, reverse and orthographic views. Obtain independent primary shape approval before detailed work. |
+| G2 | Verify [relationships and secondary construction](references/component-relationships.md) against evaluated sections, tangencies, recesses and overlaps. Repeat preflight and independent comparison. |
+| G3 | Verify [operation and contact](references/mechanical-validation.md) through the actual motion envelope. For stationary assets check grounding and interacting parts and justify omitted motion. |
+| G4 | Establish detailed geometry. Recheck each detail scale and LOD, including lit three-quarter, reverse and reduced silhouettes at intended coverage. Require independent geometry approval, then inspect production surfaces and effects in isolation and assembled. |
+| G5 | [Transfer and reopen](references/transfer.md). Verify native reconstruction, bindings and every nested level before testing the clean player. |
+| G6 | Independently accept the [complete assembly](references/assembly.md) in Unity under registered and ordinary conditions. Finish performance and regression verification before promoting a reusable asset. |
 
-Use the [assembly review](references/assembly.md) at intake, export and first light. The published Atlas is the minimum for each visible resource. Name one owner for the assembled view across geometry, materials, effects, occupants and surroundings. The independent reviewer records a verdict before reading the owner's conclusion.
-
-1. Name the earliest visible defect that would reject the asset. Register the camera against fixed landmarks and draw a section through each disputed transition before editing. Inspect both clay and grazing light.
-2. Trace every exported attribute to its shader and every movable or breakable component to its pivot and consumers. Preserve those contracts when grouping geometry.
-3. Before expanding a kit, check the first assembled player view, an unchanged control, one changed feature and its restoration. Fix the earliest failure. Record any evidence still missing.
-
-* **Start with the shape.** Mark changes of plane, angle, cross section, tangency and setback on the original. Compare the untextured geometry from the same view before approving surface work. A mismatched roof, joint or opening keeps the asset rejected. Record the defect and fix it only within the authorized scope.
-* Define a short visual contract in the [review sheet](references/review.md). Preserve the original lens, silhouette landmarks, scale, thickness, negative space, pivots and moving clearance. Label the inferred reverse. Faction differences must survive a clay render. Use real section changes for openings, overhangs, folds and shoulders.
-* Keep a single authoritative master. For precision work use the editable Blender scene and the [transfer path](references/transfer.md). Use an existing proven modular kit when it already supplies the part. Keep an original generator as migration history only. Preserve rigged deformation and articulate rigid pieces at real bearings.
-* Reject cheap-looking shapes early. Inspect clay, lit three-quarter, reverse, the middle and the distant LOD before paying for a player build. Include the whole object. Preserve small holes and silhouette breaks through reduction. Do not use a painted shadow to fake an aperture. Fix the earliest failing view, rerun it and retain the rejected evidence.
-* Use plausible plate materials, localized wear, gasket thickness, inner glass faces and a received light behind glazing. Preserve the game's shader channels, shared materials, UVs, authored normals and clearances. Keep optics, recoil, tools and cargo in their real poses. Avoid baked highlights that should move with the camera.
-* In the isolated editor import only the intended authored change. Fail on unexpected links, material bindings, changed GUIDs, geometry outside the agreed envelope or altered game rules. Reopen in another process without the temporary interchange file. Verify all levels, including any nested kits.
-* Compare actual player images under the original conditions. Also inspect from use distance, during real motion and from the opposing viewpoint. For glass and lighting isolate one feature, restore it and check the rest of the scene. Never erase a failure with a different angle, timing, fog or LOD threshold. Resolve any evidence setup issue separately.
+Apply [assembly checks](references/assembly.md) at intake, export and first light. Before expanding a kit compare the first assembled player view, unchanged control, one changed feature and its restoration. Return to the earliest affected stage on failure. Preserve prior evidence only where dependencies still match. Keep the same acceptance bar for each visible resource.
 
 ## Finish or hold
 

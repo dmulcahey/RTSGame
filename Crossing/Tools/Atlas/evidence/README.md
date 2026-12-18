@@ -1,0 +1,76 @@
+# Atlas evidence recorder
+
+Run this Python 3.10+ tool from the repository root. Use a private directory for each asset lineage. Keep records and source paths out of player content. The tool extends the SHA-256 manifest convention in [check_inputs.py](../../../../.agents/skills/crossing-release/scripts/check_inputs.py) with per-check input selection and a linked JSON-lines history. It consumes evidence from existing tools such as the [Blender comparison](../../KitTransfer/Blender/Atlas.md) and [planned group verifier](../../../../.agents/skills/crossing-playtest/scripts/check_groups.py). It never builds, profiles, edits models, interprets images or grants permission to promote.
+
+## Intake
+
+```sh
+tool=Crossing/Tools/Atlas/evidence/atlas_evidence.py
+python3 -B "$tool" init "$DIR" "$ASSET" "$REVISION"
+# Complete contract.json before starting work.
+python3 -B "$tool" snapshot "$DIR"
+python3 -B "$tool" plan "$DIR"
+python3 -B "$tool" start "$DIR" author blockout-1
+python3 -B "$tool" stop "$DIR" blockout-1
+```
+
+The generated templates are deliberately incomplete. Follow the [production contract](../../../../.agents/skills/crossing-atlas-mesh/references/production-contract.md), [correction process](../../../../.agents/skills/crossing-atlas-mesh/references/correction.md) and [verification sequence](../../../../.agents/skills/crossing-atlas-mesh/references/verification.md). Fill in the text fields, four classes of features and both distance readings. Explain any inapplicable feature. Use unique text labels for protected properties. Additional JSON fields are allowed for quantities, grouped relationships and links to the source of truth. Freeze contract snapshots alongside each revision. Reference files, inputs and evidence must exist, have content and remain readable. Paths may be absolute or relative to the private directory.
+
+List separate files per category in `inputs`. Bind geometry, transforms, rig, materials, textures, shaders, lighting, camera, environment, simulation, rendering and tool versions. Use small authoritative manifests or stable exports for inputs that cannot be hashed directly. Verify their freshness against the actual files or state before reuse. Use `"N/A: reason"` only when an entire category is inapplicable. Geometry, camera, rendering and tool always require files. For an initial study, name the actual baseline geometry and settings. Keep later outputs separate from inputs until the next revision.
+
+Declare the dependency map under `checks` before testing. Replace the starter checks with the actual stage, component and shared-consumer checks. Include native transfer, gameplay and cost. For example, a material control sensitive to reflections needs environment and rendering dependencies in addition to the shader, texture, material, pose, geometry, light and camera inputs. Include all affected files, import settings, pose and observation state. Subdivide input data into separate asset lineages where appropriate. A missing dependency can allow false reuse. Review the map independently.
+
+- `snapshot` prints category fingerprints. Reference files, contract terms and tool versions including the CLI itself apply to every check. Input lists are hashed by path and bytes. Shared name changes or file relocation can require a rerun.
+- `plan` returns 1 while review is open, 2 for invalid or missing inputs and 0 only when all declared checks plus `complete_review` and `unity` have current pass records. A fresh plan with missing results is expected. Preserve unfinished states. The `changed` list is relative to the last event. The `states`, `run` and `reuse` results compare the latest actual evidence per check, including retained artifact bytes. Each reserved check depends on all inputs, revision and test definitions.
+- Check reuse after each edit, before a render and again before promotion. Later component decisions invalidate a previous final review. Never clear a hold by deleting a requirement, changing a name, silently replacing an input manifest or overwriting old controls. Keep regressions declared for the full lineage.
+
+## Record decisions and corrections
+
+Write each event as a JSON object in a separate private file. Record via `python3 -B "$tool" record "$DIR" "$EVENT"`. The command returns a receipt on successful append, even for a hold. A receipt verifies storage. Use `plan` for current status.
+
+```json
+{
+  "kind": "check",
+  "check": "component",
+  "status": "hold",
+  "reviewer": "second-reader",
+  "evidence": ["r1/plate.png", "r1/section.json"],
+  "note": "The projected bearing is taller than the reviewed seam."
+}
+```
+
+Use `pass`, `hold` or `unverified`. Include all views, controls, native logs and independent written decisions needed to substantiate the particular claim. Name the real reviewer. An author cannot approve their own final `unity` review or defect resolution. The name comparison is a guard against mistakes. The project owner still verifies reviewer independence, actual images and supporting evidence. Every recorded check, including failure, requires a file. For a missing capture, attach the diagnostic report and use `unverified`.
+
+Copy `defect-template.json` to a new file for each rejection. Keep its `kind`, exact identity, unique `id`, `status` of hold, G0 through G6 stage, and lowercase classification from the correction process. Identify protected properties at risk, affected input keys and named regressions excluding the automatic final check. Include original reference and measurement where available. For earlier failures, preserve provenance with `origin_revision` and attach archived evidence. Current hashes describe only the inputs supplied at recording time.
+
+Before changing anything, save a prediction with the same defect ID. Check eligibility with `python3 -B "$tool" propose "$DIR" "$ATTEMPT"`. This reads the proposal without appending. Then complete the proposal with measured `actual`, `improved` and `evidence` and record it. Two consecutive misses with the same hypothesis, method and test block another identical approach. Keep meaningful differences explicit.
+
+```json
+{
+  "kind":"attempt", "id":"bearing-1",
+  "hypothesis":"The lip exposes the rotating boot.",
+  "method":"Adjust the radial section below the swept envelope.",
+  "test":"Compare local sections with the frozen camera.",
+  "change":"Raise only the fixed return.",
+  "prediction":"The exposed dark band narrows.",
+  "falsifier":"The mismatch persists in neutral clay.",
+  "actual":"The band narrowed but the muzzle crosses the lip.",
+  "improved":false, "evidence":["r2/sweep.log","r2/section.json"]
+}
+```
+
+Each attempt reopens its declared regressions. Record fresh results before independent resolution. Keep all rejected proof files alongside their original reports. Close with a `resolution` object containing the same `id`, `status`, `reviewer`, `note` and `evidence`. A changed resolution file reopens the defect. Record the independent in-game judgment with `{"kind":"check","check":"complete_review","status":"hold","reviewer":"reader","evidence":["review.md"],"note":"Describe the finding"}` using actual evidence, reviewer and verdict. Record the first decision before repairs, including holds or unverified results. Repeat after correction. Submit final `unity` as a check only after all other results pass and defects close. Its evidence must include independent whole-asset Unity acceptance against the published reference.
+
+## History and efficiency
+
+```sh
+python3 -B "$tool" summary "$DIR"
+python3 -B "$tool" report "$DIR" "$OTHER_DIR"
+python3 -B -m unittest discover -s Crossing/Tools/Atlas/evidence -v
+```
+
+Every append records UTC, asset, revision, event, fingerprint set, prior reusable tests, result evidence hashes and preceding receipt. Keep the latest receipt independently to detect trailing deletion. The chain detects interior edits, without authenticating a user. Use one writer at a time. If interrupted, verify the last complete entry and the archived receipt before retiring a stale private `.recording` marker. Archive failed inputs and evidence in distinct paths. Record observed reuse in the event note because eligibility alone cannot establish that a test was skipped.
+
+Use unique interval IDs with `start` and `stop` for `author`, `render`, `import`, `compile`, `wait`, `review` and `build`. For known intervals measured by other tools use a time event such as `{"kind":"time","category":"render","seconds":7.21,"note":"unchanged rerun from saved elapsed.txt","duplicate":true}`. Flag redundant renders explicitly. Record a shared build once per involved asset with the same `build_id` on each time event, including failed builds. Mark defects reopening accepted features with `"reopened":true`. Keep deliberate control repeats separate. Record first clay, first player view and first independent review as named checks or notes.
+
+The reporting window starts with the first recorded event. Start the author timer at intake. Logs imported after the fact cannot establish original elapsed acceptance time. `seconds_to_first_acceptance` is historical, while `accepted_seconds` is empty for a current hold. `report` combines distinct assets, first `complete_review` pass rate over reviewed cases (missing reviews excluded, later sign-off never overwrites the first judgment) and deduplicated build count per currently accepted asset if build coverage exists. Corrections by component, opened integration defects, reopened defects, duplicate time and open timers remain visible per case. Track omitted measurements as unknown. Do not sum overlapping intervals or infer displayed frame rate. Only compare matched conditions and comparable complexity, separating the established and revised cohorts.

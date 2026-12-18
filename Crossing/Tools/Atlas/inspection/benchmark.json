@@ -1,0 +1,12 @@
+{"cases":[
+{"view":"ward0_0-plate","name":"baseline","channel":"final","sun":[],"camera":[],"material":"","property":"","texture":""},
+{"view":"ward0_0-plate","name":"guideTest","channel":"final","material":"RidgeGlassCourt","property":"_LightGuide","value":0.6,"sun":[],"camera":[],"texture":""},
+{"view":"ward0_0-plate","name":"restored","channel":"final","sun":[],"camera":[],"material":"","property":"","texture":""},
+{"view":"ward0_0-plate","name":"neutral","channel":"neutral","sun":[],"camera":[],"material":"","property":"","texture":""},
+{"view":"ward0_0-plate","name":"final","channel":"final","sun":[],"camera":[],"material":"","property":"","texture":""},
+{"view":"ward1_1-plate","name":"baseline","channel":"final","sun":[],"camera":[],"material":"","property":"","texture":""},
+{"view":"ward1_1-plate","name":"guideTest","channel":"final","material":"RidgeGlassCourt","property":"_LightGuide","value":0.6,"sun":[],"camera":[],"texture":""},
+{"view":"ward1_1-plate","name":"restored","channel":"final","sun":[],"camera":[],"material":"","property":"","texture":""},
+{"view":"ward1_1-plate","name":"neutral","channel":"neutral","sun":[],"camera":[],"material":"","property":"","texture":""},
+{"view":"ward1_1-plate","name":"final","channel":"final","sun":[],"camera":[],"material":"","property":"","texture":""}
+]}

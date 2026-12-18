@@ -1,0 +1,62 @@
+{
+  "regions": {
+    "charge0-ordinary": {
+      "assembly": [
+        [
+          524,
+          290
+        ],
+        [
+          875,
+          290
+        ],
+        [
+          912,
+          536
+        ],
+        [
+          510,
+          511
+        ]
+      ]
+    },
+    "charge1-ordinary": {
+      "assembly": [
+        [
+          524,
+          290
+        ],
+        [
+          875,
+          290
+        ],
+        [
+          912,
+          536
+        ],
+        [
+          510,
+          511
+        ]
+      ]
+    }
+  },
+  "checks": {
+    "charge0-ordinary": {
+      "assembly": [
+        {
+          "case": "keyLeft",
+          "restore": "final"
+        }
+      ]
+    },
+    "charge1-ordinary": {
+      "assembly": [
+        {
+          "case": "keyLeft",
+          "restore": "final"
+        }
+      ]
+    }
+  }
+}

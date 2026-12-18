@@ -1,0 +1,39 @@
+# Effect playback in the offscreen production renderer
+
+Use the [effects skill](../../../../.agents/skills/crossing-atlas-effects/SKILL.md) after mesh intake. Start from the existing disposable SpectatorProof player with Battle, Transit0a, StageSurvey and the native recorder enabled. Keep the game sources and user's installation separate. The tools use the actual [cutter wake](../../../Assets/Client/RidgeWake.cs), [fleet display](../../../Assets/Client/RidgeVessels.cs), [impact](../../../Assets/Client/RidgeImpulses.cs) and [battle presentation](../../../Assets/Client/RidgeEffects.cs). Existing gameplay controls expose the real movement and shot. The missing operation was replaying the individual consumers with known inputs at fixed steps and varying load without rebuilding the game.
+
+## Stage once and repeat
+
+1. Preserve a baseline copy. In a fresh disposable project under /private/tmp, run `python3 -B Crossing/Tools/Atlas/effects/stage.py "$P"` once, where P points to its Crossing folder. Run this after the standard QA overlays. The script fails on an unfamiliar fixture. It exposes wake seeding and the held hull's wake field only in that copy. Review the generated PatrolFX and compare its copied order path with Battle on every fixture revision.
+2. Build that private copy using the project's isolated batch wrapper. Set ATLAS_EFFECTS to the absolute path of [example.json](example.json) and PROOF_FILTER to `Transit0a,PatrolFX`. Use the normal isolated Metal proof launch with PROOF_OUT pointing to an empty folder and the player log at PROOF_OUT/metal.log. No desktop interaction. Keep `SeaPrivacy0,SeaPrivacy1` and both owner views in the final gameplay regression. Keep the historical group list intact. The inspector adds PatrolFX to the selectable groups.
+3. Without rebuilding, change a **single** preset input and relaunch the same binary with a fresh output folder. Preserve each JSON, player and baseline fingerprint, native.csv and metal.log. Use the planned group checker, then `python3 -B Crossing/Tools/Atlas/effects/verify.py "$PROOF_OUT" "$ATLAS_EFFECTS"`. Keep errors and both replay captures. Recheck the finished effect in an ordinary game view. Inspector passes cannot accept an asset.
+
+## Presets
+
+Start from a complete example. The array order defines case IDs. Keep it stable. Use positive seeds. Each case occupies its own time interval.
+
+| Input | Meaning |
+|---|---|
+| surface | water uses the Far Shore cutter. basalt and ceramic select the impact finish on the same FS Patrol test stand. Ceramic is a deliberate material substitution there. Only the actual paid battle event proves its true receiver. |
+| speed, direction, heading | Metres per second for water, world travel azimuth in degrees from +Z and independent source yaw. On impact, direction orients the ejecta and heading rotates the nominal contact about the chassis. The instantaneous dry event has no sustained source travel. |
+| intensity | Positive impulse multiplier. Water scales displacement, hence speed, through the production response. Dry scales strike force. |
+| distance, light | Camera range in metres, main-light intensity multiplier relative to the scene. Keep the real receivers and exposure. |
+| count, spacing | Simultaneous hulls or strikes and source separation in metres. Zero separation is an overlap stress control. Use distinct hull spacing for an appearance judgment. |
+| quality, transition | Native detail 1 or 2. Switch while active at sample 18 and restore at 90. The actual game still owns distance culling. The test changes only the process cache and restores it without writing preferences. |
+| seed, end, capture | Deterministic integer seed, inclusive final simulation step and list of frames to capture at 30 Hz. Use 96 through 180 steps and include onset, peak, switch and recovery. The wall clock and game clock remain separate. |
+
+## Read the evidence
+
+- The first sequence starts empty. Observe activation, held exposure at step 12, sustained response, quality switch, slowing or interrupted fire through step 30 and recovery by 84. Resume at 90, hide or cut the view at 92, then reuse the same pool at a different source position at 93. Examine contact, direction and support across reversal. This tests a synthetic change of source. Keep the real independent player visibility and ownership controls.
+- The second sequence recreates the consumer with the same seed. ATLASPART records per-layer count, capacity and longest remaining lifetime. ATLASFX records source, motion and an ordered state digest including position, velocity, size, rotation, color, seed and particle lifetime. The driver compares state across real frame submissions held at each sample. The verifier requires matching traces, peak occupancy below capacity, reactivation, completed cleanup and native-counter evidence. A bounded occupancy alone cannot prove the emitter requested no excess particles.
+- PatrolFX sends a real attack order through the existing staged duel. Check live discharge, trace, fragments removed and restored, decay and recovery. The anonymous receipt is an explicit consumer control. Verify access policy separately with private reports. For water, compare the normal cutter voyage, stop and spray/foam layer controls. Submitting the lens outside the regular draw loop can omit instanced actors, so verify the actual receiver is visible in every image used.
+- Compare native draw calls, SetPass and triangles for identical framing and conditions, including dense and isolated versions. These are whole-scene samples. They cannot establish isolated GPU cost, transparent overdraw or displayed frame rate. Run the normal profiling workflow separately for performance claims. Avoid comparisons of cost across camera changes.
+
+## Controls and limits
+
+- To challenge `example.json` results run `python3 -B Crossing/Tools/Atlas/effects/challenge.py "$PROOF_OUT"`. It tests five corruptions in temporary log copies. The original captures and native counters stay read-only. Requiring the preset readback prevents a stale successful run from passing after a preset change.
+- [load.json](load.json) uses PatrolFX alone and a matched 3 m camera for one strike, twelve overlapping strikes and a ceramic substitution. The third sample changes only the surface relative to the first. The dense `example.json` view at 6 m is for inspection only. Do not infer a density cost from 3 m versus 6 m.
+- In dry cases the logged src is the receiver center and delta is the input motion vector. The actual stationary impact point is 0.51 m along rotated +X from center, plus the configured spread and a 0.30 m +Z shift on reuse. Velocity affects only travel-driven layers. At high speed the production consumer can saturate. A setting that produces no active sample in the two-step restart window or fails to decay by step 84 is an explicit failure of this fixture.
+- A synthetic camera change leaves the existing field culling decision intact. Always inspect the actual receiver in the saved frame, particularly outside the original orbit. Diagnostic capture can repeat particle state without matching wall-time lighting or rendering noise. Use the already verified live dry and moving wake controls for layer removal and restoration. Keep all ordinary release work free of these scripts.
+
+Run `python3 -B Crossing/Tools/Atlas/effects/compare.py "$PROOF_OUT" "$ATLAS_EFFECTS" 0 1` on the load preset for a matched density change. Use cases 0 and 2 to compare surfaces. The reporter rejects multiple changed controls, checks the first affected particle step and pairs whole-frame native counter snapshots for common captures. Keep capture schedules identical when drawing performance conclusions. Different schedules can change frame history even at identical fixed simulation steps.

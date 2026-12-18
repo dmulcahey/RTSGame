@@ -1,0 +1,5 @@
+{"samples":[
+  {"surface":"water","speed":5,"heading":0,"direction":0,"intensity":1,"distance":14,"light":1,"spacing":3,"quality":2,"transition":1,"count":1,"seed":17,"end":96,"capture":[0,6,12,17,18,19,24,30,42,84,91,92,96]},
+  {"surface":"basalt","speed":1,"heading":0,"direction":90,"intensity":1,"distance":3,"light":1,"spacing":0,"quality":2,"transition":1,"count":1,"seed":17,"end":96,"capture":[0,1,2,6,12,17,18,19,20,24,30,36,84,90,92,93]},
+  {"surface":"basalt","speed":1,"heading":0,"direction":90,"intensity":1,"distance":6,"light":1,"spacing":0.04,"quality":2,"transition":1,"count":12,"seed":17,"end":96,"capture":[0,1,12,18,19,30,36,84,90,92,93]}
+]}

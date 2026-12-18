@@ -51,3 +51,41 @@ These check projection, withheld data, degeneracy, synthetic overlap, missing ev
 Open index.html from a completed directory to slide between the plate and study at the original aspect ratio. Select silhouette, landmark offsets, trace or exclusions to inspect the evidence. The links open the original, camera and raw measurements. The viewer needs no web service.
 
 Set `required_parts` in each case to a dictionary of unique mesh-name prefixes and minimum counts. For example, CU-N14 near uses `{"CombatHeavyCU_LOD":1,"QuayReel_LOD":1,"Upper spar":4,"Foot crown":4}`. A failed count leaves parts.json and the render log, without a score. Verify the actual frame too. Prefix counts do not establish that parts are visible, correctly placed or connected. Choose corresponding proxy names for a true blockout.
+
+## Before paying for renders
+
+Use [evaluated geometry preflight](Preflight.md) on the complete pose before rendering. The comparator invokes the same checks and records preflight.json. Unconfigured diagnostic operation cannot certify construction. Use the independent runtime sweep and matching mount, event and exposure tests for animated work.
+
+## Component evidence
+
+Add a `components` object to the same config. For example this fragment measures a loaded CU-N14 seat against the original 1536 × 1024 plate. The indicated lines are projected estimates. Check the actual registration, trace and exclusions for the approved plate before reuse.
+
+```json
+{
+  "components": {
+    "seat": {
+      "prefixes": ["CombatHeavyCU", "QuayReel"],
+      "neighbors": ["Lower tub", "Swivel base"],
+      "crop": [465, 132, 885, 377],
+      "section": ["y", 0],
+      "outline": [[542,269],[548,227],[575,198],[655,175],[690,173],[739,178],[789,198],[805,218],[809,237],[825,244],[831,258],[825,277],[811,293],[791,302],[742,314],[687,315],[636,312],[595,306],[561,294],[547,283]],
+      "exclude": [[[541,214],[552,203],[568,205],[558,230],[555,252],[541,257]]],
+      "landmarks": {
+        "wall_base": {"feature":"bottom","at":650,"pixel":[650,314]},
+        "rim_top": {"feature":"top","at":650,"pixel":[650,175]}
+      }
+    }
+  }
+}
+```
+
+Run the original command twice in separate new directories, adding `--camera "$caseDir/first/camera.json" --previous "$caseDir/first"` on the second run in place of fitting. Use the same pose, dimensions, render configuration, naming conventions and stage-light setup. The tool rejects differences in asset ID, plate hash, native size, LOD, eye, target, focal length or lens shift. Fixed sensor width and roll are part of this tool version. Re-render both sides after a projection change. A first observation has no previous crop. Never synthesize one. If either comparison lacks a finish, both candidate crops use clay. Rerun a legacy baseline with the same selectors for local measurements.
+
+- Keys contain ASCII letters, digits, underscores or hyphens. Each prefix selects all matching mesh object names. Optional `materials` filters faces by material name prefix. An optional `box` with two XYZ corners in world metres selects triangle centroids inside those limits. This identifies a region of a combined mesh. It does not cut the faces at the box. Confirm the selected region visually. Neighbor prefixes can also select remaining faces of that mesh.
+- The crop uses native top-left pixel coordinates and an exclusive right and bottom edge. Outline, holes, exclusions and landmark pixels stay in **full plate** coordinates. Trace only visible boundaries of the selected region. Global exclusions also apply. Without a local trace the difference is unavailable. Use a different trace for a different target. Keep each feature large enough to judge at native resolution.
+- A section specifies a Blender world axis and a coordinate in metres. For example ["y",0] measures XZ at Y=0. The tool intersects evaluated triangles with this plane. Coplanar faces and single-point contacts are skipped. The exact 3D segments, bounds and object names are in evaluated.json. Inspect interrupted contours, thickness and recess at the relevant station. A projected overlay alone cannot establish depth.
+- `top`, `bottom`, `left` and `right` use the visible mask. Set `at` to a native column for vertical measurements or a row for horizontal ones. Otherwise the other coordinate is the median along the crop’s extremal edge. The feature must not be clipped by the crop. For construction guides use `center` for the evaluated world bounding-box center, or `min_x`, `max_z` etc. for the average of vertices within one micrometre of the requested extreme. These positions may lie behind other surfaces. Exclude inferred or hidden reference marks. A supplied whole-asset registration point is not an evaluated component measurement.
+- Open **Components** in index.html. The local report links the original, candidate, previous, clay, ownership mask, neighbors, overlay, signed silhouette difference, landmark displacement and section. The mask uses Blender's accelerated triangle ray queries against the whole evaluated mesh scene at pixel centers, treating glass as opaque for ownership. It cannot measure transmission, displaced shading, hair or particles. Use equivalent explicit evaluated meshes for instanced components. Check the mask against the clay and use Unity for final appearance.
+- Inspect measurements.json for pixel offsets and missing, extra and shared area in this region. Optional `reference` and `intended` metadata stay separate from actual bounds and projected observations. No threshold confers approval. If the selected component no longer exists, keep that failure. To compare its replacement, use a prior whole-asset run for context and record the change of membership.
+
+Run `benchmark/.venv/bin/python -B -m unittest discover -s Crossing/Tools/KitTransfer/Blender -p 'test_atlas*.py'` from the checkout root for non-render controls.
