@@ -11,6 +11,7 @@
   <ItemGroup>
     <Compile Include="../Assets/Core/*.cs" />
     <Compile Include="../Assets/Link/*.cs" />
+    <Compile Include="../Server/DuelHost.cs" />
     <Compile Include="../Assets/Client/WindowLayout.cs" />
     <Compile Include="../Assets/Client/FilmTrack.cs" />
   </ItemGroup>

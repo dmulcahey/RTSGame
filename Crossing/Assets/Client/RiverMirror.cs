@@ -12,10 +12,13 @@ namespace Crossing
     internal sealed class RiverMirror : IDisposable
     {
         private readonly Camera source, reflected;
+        internal Camera Lens => reflected;
         private readonly Plane[] planes = new Plane[6];
         private readonly int clipMatrix, eye, texture;
         private readonly RenderTexture view;
         private static readonly Bounds Channel = new Bounds(new Vector3(0,-4,4), new Vector3(20,3,12400));
+        private static readonly Bounds Bends = new Bounds(new Vector3(0,-4,0), new Vector3(70,3,800));
+        private readonly bool wideRiver;
         internal static readonly bool Lit = Array.IndexOf(Environment.GetCommandLineArgs(), "-river-lit") >= 0;
         private static readonly bool Disabled = Lit || Array.IndexOf(Environment.GetCommandLineArgs(), "-river-no-mirror") >= 0;
 
@@ -24,18 +27,21 @@ namespace Crossing
             bool screen = Lit && Array.IndexOf(Environment.GetCommandLineArgs(), "-river-lit-base") < 0;
             if (UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline is not UniversalRenderPipelineAsset pipeline)
                 return;
-            foreach (var feature in pipeline.rendererDataList[0].rendererFeatures)
+            bool found = false;
+            foreach (var renderer in pipeline.rendererDataList)
+            foreach (var feature in renderer.rendererFeatures)
             {
                 if (feature is not ScreenSpaceReflectionRendererFeature reflections) continue;
                 reflections.SetActive(screen);
                 Debug.Log($"RIVER CONTROL lit={Lit} SSR={reflections.isActive} planar={!Disabled}");
-                return;
+                found = true;
             }
-            if (screen) throw new InvalidOperationException("Screen-space reflection comparison unavailable");
+            if (screen && !found) throw new InvalidOperationException("Screen-space reflection comparison unavailable");
         }
 
-        internal RiverMirror(Camera original, string suffix)
+        internal RiverMirror(Camera original, string suffix, int renderer = -1, bool wideRiver = false)
         {
+            this.wideRiver = wideRiver;
             source = original;
             clipMatrix = Shader.PropertyToID("_RiverProjection" + suffix);
             eye = Shader.PropertyToID("_RiverEye" + suffix);
@@ -48,6 +54,7 @@ namespace Crossing
             reflected.allowHDR = true;
             reflected.allowMSAA = false;
             var data = reflected.GetUniversalAdditionalCameraData();
+            if (renderer >= 0) data.SetRenderer(renderer);
             data.renderPostProcessing = false;
             data.requiresColorOption = CameraOverrideOption.Off;
             data.requiresDepthOption = CameraOverrideOption.Off;
@@ -67,7 +74,8 @@ namespace Crossing
             Shader.SetGlobalVector(eye, Vector4.zero);
             if (!source.enabled || Disabled) return;
             GeometryUtility.CalculateFrustumPlanes(source, planes);
-            if (!GeometryUtility.TestPlanesAABB(planes, Channel)) return;
+            if (!GeometryUtility.TestPlanesAABB(planes, Channel) &&
+                !(wideRiver && GeometryUtility.TestPlanesAABB(planes, Bends))) return;
             if (!view.IsCreated()) view.Create();
             Vector3 origin = source.transform.position;
             Vector3 mirror = origin;

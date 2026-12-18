@@ -34,12 +34,7 @@ Shader "Crossing/ValleySky"
 
             half4 Fragment(Varying i) : SV_Target
             {
-                float3 d = normalize(i.direction);
-                float sun = saturate(dot(d, _ValleySun.xyz));
-                float3 sky = Dusk(d, 0);
-                float3 haze = lerp(float3(.31,.414,.516), float3(.825,.623,.386), pow(sun, 5));
-                sky = lerp(haze, sky, smoothstep(-.035, .105, d.y) * .95);
-                return half4(sky + float3(9,6.34,3.28) * smoothstep(.99984,.99994,sun), 1);
+                return half4(ValleySky(normalize(i.direction)), 1);
             }
             ENDHLSL
         }

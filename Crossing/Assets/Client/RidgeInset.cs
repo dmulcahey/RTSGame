@@ -1,0 +1,271 @@
+#nullable enable
+using UnityEngine;
+using static Crossing.FieldHud;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    internal sealed partial class DuelDesk
+    {
+        // Only the public land plan and the roads to ALL legal aprons go in
+        // the texture. Contacts, deposits and passage reports are drawn from
+        // the current seat packet. Never paint a private choice into the cache.
+        private Texture2D? insetLand;
+        private int insetCode;
+        private bool insetLarge;
+        private static readonly Color SurveyWater = new Color(.085f,.325f,.403f);
+        private static readonly Color SurveyRidge = new Color(.085f,.16f,.195f);
+        private static readonly Color SurveyRoad = new Color(.46f,.525f,.49f);
+
+        private void ReleaseInset()
+        {
+            if (insetLand) Destroy(insetLand);
+            ridge?.Survey.Forget();
+            insetLand = null;
+            insetLarge = false;
+        }
+
+        private static Vector2 InsetPoint(RidgeMap map, Rect box, int x, int y) =>
+            new Vector2(box.center.x + box.width * ((x - OriginX) / (2f * map.Margin)),
+                box.y + box.height * ((y - map.Top) / (float)(map.Bottom - map.Top)));
+
+        private static Vector2Int InsetTarget(RidgeMap map, Rect box, Vector2 point) =>
+            new Vector2Int(OriginX + Mathf.RoundToInt(2f * map.Margin * ((point.x - box.center.x) / box.width)),
+                map.Top + Mathf.RoundToInt((map.Bottom - map.Top) * ((point.y - box.y) / box.height)));
+
+        private void CacheSurvey(RidgeMap source)
+        {
+            if (insetLand && insetCode == source.Fingerprint) return;
+            if (insetLand) Destroy(insetLand);
+            // Use the original neutral survey even when the first frame we
+            // paint happens to be after demolition. Paths below are public.
+            var map = source.WithPassages(RidgeMap.OriginalPassages);
+            int w = 2 * map.Margin / 1000, h = (map.Bottom-map.Top)/1000;
+            var pixels = new Color32[w*h];
+            int top = (h-1)*w;
+            for (int col=0;col<w;col++)
+            {
+                int x = OriginX - map.Margin + col*1000 + 500;
+                for (int row=0;row<h;row++)
+                {
+                    int y = map.Top + row*1000 + 500;
+                    Color32 tint;
+                    if (Mathf.Abs(x-OriginX) <= Bank && y >= map.Top) tint = SurveyWater;
+                    else if (map.Blocked(x,y)) tint = SurveyRidge;
+                    else
+                    {
+                        float grade = map.Grade(x,y) / (float)(FirstRise + FinalRise);
+                        tint = Color.Lerp(new Color(.14f,.255f,.258f),new Color(.25f,.355f,.30f),grade);
+                    }
+                    pixels[top-row*w+col] = tint;
+                }
+            }
+            // SetPixels32 coordinates begin at bottom left. Map Y grows south.
+            var area = new Rect(0,0,w,h);
+            for (int side=0;side<RidgeMap.Players;side++)
+            foreach (var (x,y,tx,ty) in map.Roads(side))
+            {
+                var a = InsetPoint(map,area,x,y);
+                var b = InsetPoint(map,area,tx,ty);
+                int n = Mathf.Max(1,Mathf.CeilToInt((b-a).magnitude));
+                for(int i=0;i<=n;i++)
+                {
+                    var pt = Vector2.Lerp(a,b,i/(float)n);
+                    int col=(int)pt.x,row=(int)pt.y;
+                    if ((uint)col<w && (uint)row<h && Mathf.Abs(col-w*.5f)>Bank*.001f)
+                        pixels[top-row*w+col] = SurveyRoad;
+                }
+            }
+            insetLand = new Texture2D(w,h,TextureFormat.RGBA32,false)
+                { name="Ridge public survey", filterMode=FilterMode.Bilinear, wrapMode=TextureWrapMode.Clamp };
+            insetLand.SetPixels32(pixels);
+            insetLand.Apply(false,true);
+            insetCode = map.Fingerprint;
+        }
+
+        // Keep clear of Metal's upper-right overlay and of the private plan.
+        private Rect InsetFrame(RidgeMap map)
+        {
+            float w = insetLarge && !planning ? Mathf.Min(460,16+312*(2f*map.Margin)/(map.Bottom-map.Top)) : 246;
+            float height = (w-16)*(map.Bottom-map.Top)/(2f*map.Margin);
+            return new Rect(ui.W-w-16,Mathf.Max(225,ui.H*.23f),w,height+42);
+        }
+
+        private void InsetTeam(Vector2 point,bool own,float size)
+        {
+            if (own) ui.Fill(Center(point,size),Mint);
+            else
+            {
+                ui.Fill(new Rect(point.x-size*.5f,point.y-1,size,2),Coral);
+                ui.Fill(new Rect(point.x-1,point.y-size*.5f,2,size),Coral);
+            }
+        }
+
+        // A hollow broken footprint never registers a hit. It has no
+        // contact, health, occupancy or selectable identity behind it.
+        private void OldFootprint(Vector2 p,float radius)
+        {
+            float dash=radius*.45f;
+            for(int dir=-1;dir<=1;dir+=2)
+            for(int step=-1;step<=1;step++)
+            {
+                float across=step*radius*.76f-dash*.5f;
+                ui.Fill(new Rect(p.x+across,p.y+dir*radius,dash,1.5f),Quiet);
+                ui.Fill(new Rect(p.x+dir*radius,p.y+across,1.5f,dash),Quiet);
+            }
+        }
+
+        private void LastReports(DuelView v,Rect box,bool large)
+        {
+            var scene=ridge!;
+            var pointer=Pointer/Scale;
+            foreach(var record in scene.Survey.Reports(v))
+            {
+                if(!record.Known || record.Live) continue;
+                var dot=InsetPoint(v.Layout,box,record.X,record.Y);
+                OldFootprint(dot,large?6:4);
+                var world=scene.Ground(record.X,record.Y);
+                bool inFrame=ui.Project(scene.Lens,world,out var anchor) &&
+                    anchor.y>116 && anchor.y<ui.H-165 && !box.Contains(anchor);
+                if(inFrame)
+                {
+                    var mark=Center(anchor,22);
+                    foreach(var pin in ridgePins)
+                        if(pin.Overlaps(mark)) { inFrame=false; break; }
+                    if(inFrame) OldFootprint(anchor,10);
+                }
+                bool inspect=(pointer-dot).sqrMagnitude<=100;
+                if(!inspect && (!inFrame || (pointer-anchor).sqrMagnitude>225)) continue;
+                var tip=new Rect(pointer.x-90,pointer.y-42,180,24);
+                if(inspect) tip.y=box.yMax+5;
+                if(ui.Place(ref tip))
+                {
+                    int age=Mathf.Max(0,v.Tick-record.Tick)/Duel.Rate;
+                    ui.Fill(tip,Panel);
+                    ui.Text(tip,$"{RidgeTitle(record.Kind,v.Rival)} · seen {age}s ago",14,Quiet,false,TextAnchor.MiddleCenter);
+                }
+            }
+        }
+
+        private string? DrawInset(DuelView v)
+        {
+            var map = v.Layout;
+            CacheSurvey(map);
+            var frame = InsetFrame(map);
+            var box = new Rect(frame.x+8,frame.y+34,frame.width-16,frame.height-42);
+            float left = box.x, row = frame.y+17;
+            bool large = insetLarge && !planning;
+            ui.Card(frame);
+            InsetTeam(new Vector2(left+6,row),true,7);
+            ui.Text(new Rect(left+16,row-12,45,24),watch==null ? "You" : SeatName(v.Seat),15,White,true);
+            InsetTeam(new Vector2(left+65,row),false,9);
+            ui.Text(new Rect(left+75,row-12,64,24),watch==null ? "Rival" : SeatName(1-v.Seat),15,White,true);
+            if (large)
+            {
+                ui.Edge(Center(new Vector2(left+138,row),7),White,2);
+                ui.Text(new Rect(left+149,row-12,51,24),"Alloy",15,White);
+                ui.Edge(Center(new Vector2(left+209,row),7),Amber,2);
+                ui.Text(new Rect(left+220,row-12,52,24),"Rare",15,White);
+                ui.Text(new Rect(left+271,row-12,83,24),"North up",15,Quiet);
+            }
+            int code = map.Fingerprint, rev = v.ConfigRevision, seat = v.Seat, pov=watchPov;
+            bool Fresh() => (CanCommand && CurrentSheet()==Sheet.Command || watch!=null && painted==Sheet.Watch) && !crossingsOpen &&
+                view!=null && view.Seat==seat && watchPov==pov && view.Layout.Fingerprint==code &&
+                view.ConfigRevision==rev && InsetFrame(view.Layout)==frame;
+            ui.Button(new Rect(box.xMax-85,row-13,85,26),large ? "Smaller" : "Larger",()=>
+            {
+                if (!Fresh() || planning) return;
+                insetLarge = !insetLarge;
+                painted = Sheet.None;
+            },enabled:!planning,size:15);
+            GUI.DrawTexture(ui.Actual(box),insetLand!);
+            var overlay=ridge!.Survey.Overlay(v);
+            if(overlay!=null) GUI.DrawTexture(ui.Actual(box),overlay);
+            ui.Edge(box,Hair);
+            LastReports(v,box,large);
+            // A muted deck is the seat's last report, never a query into a
+            // hidden current layout. Retain an actual gap for a closed route.
+            for (int i=0;i<v.Passages.Length;i++)
+            {
+                var span = v.Passages[i];
+                int y = map.SpanY(i);
+                Vector2 a = InsetPoint(map,box,OriginX-Bank,y);
+                Vector2 b = InsetPoint(map,box,OriginX+Bank,y);
+                Color tint = span.Warning>0 ? Amber : span.Seen ? White : Quiet;
+                float h = Mathf.Max(2,box.height*LaneHalfWidth/(map.Bottom-map.Top));
+                float stub = (b.x-a.x)*.23f;
+                if (span.Open)
+                    ui.Fill(new Rect(a.x,a.y-h*.5f,b.x-a.x,h),tint);
+                else if ((RidgeMap.OriginalPassages & (1<<i))!=0 || span.LastSeen>=0)
+                {
+                    ui.Fill(new Rect(a.x,a.y-h*.5f,stub,h),tint);
+                    ui.Fill(new Rect(b.x-stub,a.y-h*.5f,stub,h),tint);
+                }
+            }
+            // Both ends of each public heavy lane are equally discoverable.
+            if (map.Extended)
+            for (int side=0;side<RidgeMap.Players;side++)
+            {
+                var outer = map.Campus(side,0);
+                var inner = map.Campus(side,1);
+                Vector2 a = InsetPoint(map,box,outer.X,outer.Y);
+                Vector2 b = InsetPoint(map,box,inner.X,inner.Y);
+                Line(a,b,SurveyRoad,2);
+                ui.Edge(Center(a,large ? 12 : 8),Quiet);
+                ui.Edge(Center(b,large ? 12 : 8),Quiet);
+                var report=side==v.Seat?v.HomeWorks:v.AwayWorks;
+                if(report.Phase!=SitePhase.None)
+                {
+                    var work=report.Point(map,side);
+                    var pos=InsetPoint(map,box,work.X,work.Y);
+                    InsetTeam(pos,side==v.Seat,large?9:6);
+                    if(report.Health==0) ui.Fill(Center(pos,4),Ink);
+                }
+            }
+            for (int i=0;i<map.SiteTotal;i++)
+            {
+                if (!RidgeSelection.KnownNode(v,i) || v.Remaining[i]==0) continue;
+                var site = map.Site(i);
+                var at = InsetPoint(map,box,site.X,site.Y);
+                Color tint = IsRare(site.Type) ? Amber : White;
+                if(!v.Observed(i)) tint=Color.Lerp(Quiet,tint,.3f);
+                ui.Fill(Center(at,large ? 9 : 6),Ink);
+                ui.Edge(Center(at,large ? 7 : 5),tint,v.Observed(i) && large ? 2 : 1);
+            }
+            // Opposing contacts remain legible over a crowded friendly column.
+            for (int layer=0;layer<2;layer++)
+            foreach (var actor in v.Units)
+            {
+                bool own = actor.Seat==v.Seat;
+                if (own!=(layer==0) || actor.Health<=0) continue;
+                var at = InsetPoint(map,box,actor.X,actor.Y);
+                float size = RidgeStats.Mobile(actor.Kind) ? (large ? 4 : 3) : (large ? 8 : 6);
+                if (!own) size+=3;
+                if (own && selected.Contains(actor.Id)) ui.Edge(Center(at,size+4),White);
+                ui.Fill(Center(at,size+1),Ink);
+                InsetTeam(at,own,size);
+            }
+            // White corner marks locate the camera's aim even on steep grades.
+            var centre = ridge!.CameraPath.SurveyCentre;
+            var focus = InsetPoint(map,box,OriginX+Mathf.RoundToInt(1000*centre.x),
+                map.MainY-Mathf.RoundToInt(1000*centre.z));
+            focus.x = Mathf.Clamp(focus.x,box.x+1,box.xMax-1);
+            focus.y = Mathf.Clamp(focus.y,box.y+1,box.yMax-1);
+            for (int sx=-1;sx<=1;sx+=2)
+            for (int sy=-1;sy<=1;sy+=2)
+            {
+                Vector2 corner = focus+new Vector2(sx*7,sy*7);
+                ui.Fill(new Rect(corner.x-(sx>0 ? 3 : 0),corner.y,4,1),White);
+                ui.Fill(new Rect(corner.x,corner.y-(sy>0 ? 3 : 0),1,4),White);
+            }
+            ui.Block(box,()=>
+            {
+                if (!Fresh() || ridge==null || view==null) return;
+                var point = InsetTarget(view.Layout,box,ui.PressPoint);
+                ridge.CameraPath.SurveyFocus(point.x,point.y);
+            });
+            return box.Contains(Pointer/Scale) ?
+                "Click to look. Dark ground is unknown. Blue is explored. Broken outlines mark last sightings." : null;
+        }
+    }
+}

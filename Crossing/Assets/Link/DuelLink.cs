@@ -1,0 +1,872 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+
+namespace Crossing
+{
+    // DL17 bounds work sites against the loaded survey and admits the deeper terrace.
+    // Reject older peers at the hello, before they occupy a seat.
+    // Private, unencrypted protocol for loopback and trusted LANs only.
+    // No general-purpose object deserialization, client-supplied sizes or seat IDs.
+    internal static class DuelWire
+    {
+        public const uint Version = 0x37314C44;
+        public const int HelloBytes = 37, OrderBytes = 13, OrderLimit = 128;
+        public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
+
+        public static bool ValidToken(string token)
+        {
+            if (token == null || token.Length != 32) return false;
+            foreach (char c in token)
+                if (!(c >= '0' && c <= '9' || c >= 'a' && c <= 'f')) return false;
+            return true;
+        }
+
+        public static IPAddress? Address(string text)
+        {
+            if (text == "localhost") return IPAddress.Loopback;
+            if (!IPAddress.TryParse(text, out var address) || address.AddressFamily != AddressFamily.InterNetwork)
+                return null;
+            byte[] b = address.GetAddressBytes();
+            return IPAddress.IsLoopback(address) || b[0] == 10 ||
+                   b[0] == 192 && b[1] == 168 || b[0] == 172 && b[1] >= 16 && b[1] <= 31 ||
+                   b[0] == 169 && b[1] == 254 ? address : null;
+        }
+
+        public static bool NetworkError(Exception e) =>
+            e is IOException or InvalidDataException or SocketException or ObjectDisposedException;
+
+        public static void WriteView(BinaryWriter w, DuelView v, int sentRevision = -1, BattleEvent[]? batch = null)
+        {
+            bool ridge = v.Map == Arena.Ridge;
+            w.Write(Playing);
+            w.Write(v.Tick); w.Write(v.Seat); w.Write(v.Winner); w.Write(v.Stock); w.Write(v.Plan);
+            w.Write((byte)v.Own); w.Write((byte)v.Rival); w.Write((byte)v.Map);
+            w.Write(v.Owners.Length);
+            foreach (int owner in v.Owners) w.Write(owner);
+            w.Write(v.Units.Length);
+            foreach (Contact c in v.Units)
+            {
+                w.Write(c.Id); w.Write(c.Seat); w.Write((byte)c.Kind);
+                w.Write(c.X); w.Write(c.Y); w.Write(c.Health); w.Write(c.Maximum);
+                // Never serialize the rival's intent or economic state. Visible
+                // foundations and the current public firing cue remain observable.
+                bool own = c.Seat == v.Seat;
+                if (!ridge || own) { w.Write(c.TargetX); w.Write(c.TargetY); }
+                w.Write(c.FiringAt);
+                if (!ridge) continue;
+                w.Write(own || !RidgeStats.Mobile(c.Kind) ? c.Pad : -1);
+                w.Write(c.BuildTicks); w.Write((byte)c.FieldStage);
+                if (!own) continue;
+                w.Write((byte)c.Veteran); w.Write(c.NodeId); w.Write(c.Cargo); w.Write(c.CargoKind); w.Write(c.AttackId); w.Write(c.RepairId);
+                w.Write(c.QueueTicks); w.Write(c.Queued); w.Write(c.RallyX); w.Write(c.RallyY);
+                w.Write(c.QueueTotal); w.Write(c.BuildTotal); w.Write(c.PaidAlloy); w.Write(c.PaidRare);
+                w.Write(c.WorkTicks); w.Write((byte)c.Next); w.Write((byte)c.State);
+                w.Write((byte)c.Fire); w.Write((byte)c.Duty); w.Write((byte)c.Standby);
+                w.Write((byte)c.Product); w.Write((byte)c.Maintain);
+                w.Write(c.HasRally); w.Write((byte)(c.RallyNode+1));
+            }
+            if (!ridge) return;
+            w.Write(v.Rare);
+            w.Write(v.KeepAlloy); w.Write(v.KeepRare);
+            // A new or resynchronizing peer receives the fixed-size public survey.
+            // Subsequent states are independent of skipped snapshots.
+            w.Write(sentRevision < 0);
+            if (sentRevision < 0)
+                for(int i=0;i<RidgeMap.Fields;i++) w.Write(v.Layout[i]);
+            w.Write((byte)v.AlloyFraction); w.Write((byte)v.RareFraction);
+            w.Write(v.HomePad); w.Write(v.RivalHomePad);
+            w.Write(v.Doctrine); w.Write(v.Siege); w.Write(v.Delivered); w.Write(v.DeliveredRare);
+            w.Write(v.Research); w.Write(v.ResearchSite); w.Write(v.ResearchTicks); w.Write(v.ResearchTotal);
+            w.Write((byte)v.Fit); w.Write(v.NetworkReady); w.Write(v.NetworkBuilt);
+            w.Write(v.StudyPaidAlloy); w.Write(v.StudyPaidRare);
+            w.Write(v.ObservedSeams);
+            w.Write(v.Remaining.Length);
+            foreach (int amount in v.Remaining) w.Write(amount);
+            w.Write(v.DeadPosition); w.Write(v.Solo); w.Write(v.Paused); w.Write(v.ConfigRevision); w.Write(v.Config.Hash);
+            bool full = v.ConfigRevision != sentRevision;
+            w.Write(full);
+            if (full)
+            {
+                w.Write(RidgeConfig.Version);
+                w.Write(RidgeConfig.Count);
+                for (int i = 0; i < RidgeConfig.Count; i++) w.Write(v.Config[i]);
+            }
+            WriteOperations(w,v);
+            // Standalone captures carry the recent local history. On TCP the
+            // writer supplies only the contiguous events owed for this state.
+            var events = batch ?? v.Events;
+            int through = v.EventSerial;
+            if (batch == null && through == 0 && events.Length > 0) through = events[events.Length - 1].Serial;
+            if (events.Length > (batch == null ? BattleEvent.Limit : BattleEvent.Backlog))
+                throw new InvalidDataException();
+            w.Write(through); w.Write(v.EffectsThrough);
+            w.Write(events.Length);
+            foreach (var e in events)
+            {
+                if (batch == null && v.Tick - e.Tick >= BattleEvent.Lifetime) throw new InvalidDataException();
+                if (!ValidEvent(e)) throw new InvalidDataException();
+                w.Write(e.Serial); w.Write(e.Tick); w.Write(e.Source); w.Write(e.Target);
+                w.Write(e.X); w.Write(e.Y); w.Write(e.TX); w.Write(e.TY);
+                w.Write(e.Damage); w.Write(e.Lethal); w.Write(e.Repaired);
+            }
+        }
+
+        private static void WriteCrew(BinaryWriter w,CrewInfo c)
+        {
+            w.Write(c.Lineage); w.Write((byte)c.Members); w.Write((byte)c.Originals);
+            w.Write(c.Replacements); w.Write(c.Credits); w.Write((byte)c.Honours); w.Write((byte)c.Rank);
+        }
+
+        private static CrewInfo ReadCrew(BinaryReader r,bool retired=false)
+        {
+            var c=new CrewInfo { Lineage=r.ReadInt32(), Members=r.ReadByte(), Originals=r.ReadByte(),
+                Replacements=r.ReadInt32(), Credits=r.ReadInt32(), Honours=r.ReadByte(), Rank=r.ReadByte() };
+            if (c.Lineage<=0 || c.Members>CrewInfo.Size || c.Originals>c.Members ||
+                c.Replacements<0 || c.Credits<0 || c.Honours>CrewInfo.TopRank || c.Rank>c.Honours ||
+                (retired ? c.Members!=0 || c.Rank!=0 : c.Members==0)) throw new InvalidDataException();
+            return c;
+        }
+
+        private static void WriteJob(BinaryWriter w,Job job)
+        {
+            w.Write(job.Id); w.Write((byte)job.Kind); w.Write(job.Duration); w.Write(job.DeployTicks);
+            w.Write(job.Alloy); w.Write(job.Rare); w.Write(job.DonorId); w.Write(job.Returning);
+        }
+
+        private static Job ReadJob(BinaryReader r)
+        {
+            var j=new Job { Id=r.ReadInt32(), Kind=(Hull)r.ReadByte(), Duration=r.ReadInt32(),
+                DeployTicks=r.ReadInt32(), Alloy=r.ReadInt32(), Rare=r.ReadInt32(), DonorId=r.ReadInt32(), Returning=Flag(r) };
+            if(j.Id<=0 || !RidgeStanding.Recruit(j.Kind) || j.Duration<=0 || j.DeployTicks<0 ||
+                j.Alloy<0 || j.Rare<0 || j.DonorId<0 || (j.Returning && j.DonorId==0) ||
+                (j.DonorId>0 && (j.Alloy!=0 || j.Rare!=0 || j.Kind!=Hull.Worker))) throw new InvalidDataException();
+            return j;
+        }
+
+        // Only owner contacts appear here. Job IDs belong to one side and
+        // travel with the paid quote, including during a blocked deployment.
+        private static void WriteRoster(BinaryWriter w,DuelView v)
+        {
+            w.Write(v.Cancelled.Id!=0);
+            if(v.Cancelled.Id!=0) WriteJob(w,v.Cancelled);
+            w.Write((byte)v.HonourRoll.Length);
+            foreach(var c in v.HonourRoll) WriteCrew(w,c);
+            foreach(var actor in v.Units)
+            {
+                if(actor.Seat!=v.Seat) continue;
+                if(RidgeStats.Mobile(actor.Kind)) WriteCrew(w,actor.Crew);
+                if(actor.Jobs.Length!=actor.Queued) throw new InvalidDataException();
+                if(actor.Queued==0) continue;
+                w.Write(actor.DeployTicks);
+                foreach(var j in actor.Jobs) WriteJob(w,j);
+            }
+        }
+
+        private static void ReadRoster(BinaryReader r,DuelView v)
+        {
+            if(Flag(r)) v.Cancelled=ReadJob(r);
+            int count=r.ReadByte();
+            if(count>CrewInfo.RollLimit) throw new InvalidDataException();
+            if(count>0) v.HonourRoll=new CrewInfo[count];
+            for(int i=0;i<count;i++) v.HonourRoll[i]=ReadCrew(r,true);
+            foreach(var u in v.Units)
+            {
+                if(u.Seat!=v.Seat) continue;
+                if(RidgeStats.Mobile(u.Kind))
+                {
+                    u.Crew=ReadCrew(r);
+                    if(u.Crew.Rank!=u.Veteran) throw new InvalidDataException();
+                }
+                if(u.Queued==0) continue;
+                if(!RidgeStanding.Producer(u.Kind)) throw new InvalidDataException();
+                u.DeployTicks=r.ReadInt32();
+                u.Jobs=new Job[u.Queued];
+                for(int i=0;i<u.Jobs.Length;i++)
+                {
+                    var job=ReadJob(r);
+                    if(i>0 && job.Id<=u.Jobs[i-1].Id) throw new InvalidDataException();
+                    u.Jobs[i]=job;
+                }
+                var h=u.Jobs[0];
+                if(h.Kind!=u.Next || h.Duration!=u.QueueTotal || h.Alloy!=u.PaidAlloy ||
+                    h.Rare!=u.PaidRare || u.DeployTicks<0 || u.DeployTicks>h.DeployTicks ||
+                    u.QueueTicks>0 && u.DeployTicks>0) throw new InvalidDataException();
+            }
+        }
+
+        // Per-seat status follows the confirmed rules. The owned roster
+        // determines the number and order of contact annotations on both ends.
+        // Dynamic observations are private. Only the immutable generator
+        // parameters contribute to the board agreement and the saved survey.
+        private static void WriteSpans(BinaryWriter w,DuelView v)
+        {
+            if(v.Passages.Length!=RidgeMap.PassageCount) throw new InvalidDataException();
+            foreach(var p in v.Passages)
+            {
+                w.Write(p.Seen); w.Write(p.Open); w.Write(p.Health); w.Write(p.Warning); w.Write(p.LastSeen);
+                w.Write(p.Builder);
+                if(p.Builder>0) { w.Write((byte)p.Side); w.Write(p.Left); w.Write(p.Total); }
+            }
+        }
+
+        private static void ReadSpans(BinaryReader r,DuelView v)
+        {
+            v.Passages=new RidgePassage[RidgeMap.PassageCount];
+            int mask=0;
+            for(int i=0;i<v.Passages.Length;i++)
+            {
+                var p=new RidgePassage { Seen=Flag(r),Open=Flag(r),Maximum=v.Config.SpanHP,Health=r.ReadInt32(),
+                    Warning=r.ReadInt32(),LastSeen=r.ReadInt32(),Builder=r.ReadInt32(),Side=-1 };
+                if(p.LastSeen < -1 || p.LastSeen>v.Tick || p.Seen && p.LastSeen!=v.Tick ||
+                    p.Warning<0 || p.Health<0 || p.Health>p.Maximum || p.Builder<0 ||
+                    p.Open!=(p.Health>0 || p.Warning>0) || p.Warning>0 && p.Health>0)
+                    throw new InvalidDataException();
+                if(p.Builder>0)
+                {
+                    p.Side=r.ReadByte(); p.Left=r.ReadInt32(); p.Total=r.ReadInt32();
+                    if(p.Side>=RidgeMap.Players || p.Left<0 || p.Total<p.Left ||
+                        p.Side!=v.Seat && (!p.Seen || p.Left!=0 || p.Total!=0) ||
+                        !Array.Exists(v.Units,x=>x.Id==p.Builder && x.Kind==Hull.Worker && x.Seat==p.Side))
+                        throw new InvalidDataException();
+                }
+                v.Passages[i]=p;
+                if(p.Open) mask|=1<<i;
+            }
+            v.Layout=v.Layout.WithPassages(mask);
+        }
+
+        // Scoped stat edits are private to a solo session. The preset stays
+        // canonical and only the changed field/value pairs need extra bytes.
+        private static void WriteProfile(BinaryWriter w,RidgeConfig source,RidgeConfig? line)
+        {
+            if(line!=null && line!=source)
+                for(int k=0;k<RidgeConfig.Count;k++)
+                    if(line[k]!=source[k]) w.Write(RidgeScope.Pack(k,line[k]));
+            w.Write(-1);
+        }
+
+        private static RidgeConfig? ReadProfile(BinaryReader r,DuelView v,Contact? u)
+        {
+            RidgeConfig? line=null;
+            int previous=-1;
+            for(;;)
+            {
+                int pair=r.ReadInt32();
+                if(pair==-1) return line;
+                int key=RidgeScope.Index(pair),value=RidgeScope.Value(pair);
+                if(key<=previous || !RidgeScope.Supported(key) || (u==null && !RidgeScope.Renewable(key)) ||
+                    (u!=null && !RidgeScope.Matches(key,u.Kind,v.Own)) || value==v.Config[key] ||
+                    !(line??v.Config).TrySet(key,value,out var updated)) throw new InvalidDataException();
+                previous=key;
+                line=updated;
+            }
+        }
+
+        private static void WriteOperations(BinaryWriter w,DuelView v)
+        {
+            if(v.Solo) WriteProfile(w,v.Config,v.FutureStats);
+            WriteRoster(w,v);
+            WriteSpans(w,v);
+            void Campus(CampusReport b)
+            {
+                w.Write((byte)b.Phase);
+                if(b.Phase==SitePhase.None) return;
+                w.Write(b.Radial);w.Write(b.Health);w.Write(b.Committed);w.Write(b.Independent);
+                w.Write(b.Builder);w.Write(b.Quote);w.Write(b.Left);w.Write(b.Total);w.Write(b.Rack);w.Write(b.Arrears);w.Write(b.Target);
+            }
+            Campus(v.HomeWorks);Campus(v.AwayWorks);
+            if(v.Features.Length!=RidgeFeature.Limit) throw new InvalidDataException();
+            foreach(var f in v.Features){w.Write((ushort)f.Health);w.Write(f.Seen);}
+            w.Write(v.PowerSupply); w.Write(v.PowerDemand); w.Write(v.PowerUsed);
+            w.Write(v.ComputeSupply); w.Write(v.ComputeDemand); w.Write(v.ComputeUsed);
+            w.Write((byte)v.GridPriority); w.Write(v.Salvaged);
+            w.Write((byte)v.Wrecks.Length);
+            foreach(var z in v.Wrecks) { w.Write(z.Id); w.Write(z.X); w.Write(z.Y); w.Write(z.Amount); w.Write((byte)z.Kind); w.Write(z.Reusable); }
+            w.Write(v.Evacuated); w.Write(v.LostCrew);
+            foreach(var u in v.Units)
+            {
+                w.Write(u.FaceX); w.Write(u.FaceY);
+                if(u.Seat!=v.Seat) continue;
+                w.Write(u.Speed); w.Write(u.Reach); w.Write(u.Damage); w.Write(u.Period);
+                if(v.Solo) WriteProfile(w,v.Config,u.ActorStats);
+                w.Write((byte)(u.AimSite+1)); w.Write(u.Rounds); w.Write(u.AmmoPack); w.Write(u.ResupplyId);
+                w.Write(u.Capturing); w.Write(u.Concealed); w.Write(u.Jamming);
+                w.Write(u.GridHeld); w.Write(u.BoardingId); w.Write(u.WreckId); w.Write(u.Scrap);
+                w.Write(u.HoldPost); w.Write(u.BlockedExit); w.Write(u.Evacuating); w.Write(u.RouteHeld); w.Write(u.EscortId); w.Write((byte)(u.Span+1));
+            }
+            w.Write((byte)v.Residents.Length);
+            foreach(var u in v.Residents)
+            {
+                w.Write(u.Id); w.Write(u.Host); w.Write((byte)u.Kind);
+                w.Write(u.Health); w.Write(u.Maximum); w.Write((byte)u.Veteran); w.Write(u.Leaving); WriteCrew(w,u.Crew);
+            }
+        }
+
+        private static void ReadOperations(BinaryReader r,DuelView v)
+        {
+            v.FutureStats=v.Solo ? ReadProfile(r,v,null)??v.Config : v.Config;
+            static int Amount(BinaryReader input)
+            {
+                int n=input.ReadInt32();
+                return n>=0 ? n : throw new InvalidDataException();
+            }
+            ReadRoster(r,v);
+            ReadSpans(r,v);
+            CampusReport Campus(bool own)
+            {
+                var phase=(SitePhase)r.ReadByte();
+                bool enabled=v.Layout.Extended && v.Config.WorksEnabled;
+                if(phase==SitePhase.None)
+                {
+                    if(enabled && own) throw new InvalidDataException();
+                    return default;
+                }
+                if(!enabled || phase>SitePhase.Rebuilding) throw new InvalidDataException();
+                var b=new CampusReport{Phase=phase,Radial=Amount(r),Health=Amount(r),Max=v.Config.WorksHP,
+                    Committed=Flag(r),Independent=Flag(r),Builder=Amount(r),Quote=Amount(r),Left=Amount(r),
+                    Total=Amount(r),Rack=Amount(r),Arrears=Amount(r),Target=Amount(r)};
+                if(b.Radial<RidgeMap.BayInner || b.Radial>RidgeMap.BayOuter || b.Health>b.Max ||
+                    b.Rack>Math.Max(v.Config.WorksStock,v.Config.WorksPrime) || b.Arrears>v.Config.WorksSeat ||
+                    b.Left>b.Total || b.Total>RidgeConfig.MaxWorkQuote ||
+                    b.Quote>RidgeConfig.MaxPriceQuote ||
+                    b.Target!=0 && b.Target!=RidgeMap.BayOuter && b.Target!=RidgeMap.BayInner ||
+                    !own && (b.Builder|b.Quote|b.Left|b.Total|b.Rack|b.Arrears|b.Target)!=0) throw new InvalidDataException();
+                return b;
+            }
+            v.HomeWorks=Campus(true);v.AwayWorks=Campus(false);
+            v.Features=new RidgeFeature[RidgeFeature.Limit];
+            for(int i=0;i<v.Features.Length;i++)
+            {
+                var f=new RidgeFeature{Health=r.ReadUInt16(),Seen=Flag(r)};
+                if(f.Health>RidgeFeature.Strength(v.Config,i) || !RidgeFeature.Exists(v.Layout,i) && (f.Seen||f.Health!=0))
+                    throw new InvalidDataException();
+                v.Features[i]=f;
+            }
+            v.PowerSupply=Amount(r); v.PowerDemand=Amount(r); v.PowerUsed=Amount(r);
+            v.ComputeSupply=Amount(r); v.ComputeDemand=Amount(r); v.ComputeUsed=Amount(r);
+            v.GridPriority=r.ReadByte(); v.Salvaged=Amount(r);
+            int scraps=r.ReadByte();
+            if(scraps>RidgeEconomy.Capacity) throw new InvalidDataException();
+            if(scraps!=0) v.Wrecks=new Wreck[scraps];
+            for(int i=0;i<scraps;i++)
+            {
+                var w=new Wreck { Id=Amount(r), X=r.ReadInt32(), Y=r.ReadInt32(), Amount=Amount(r), Kind=(Hull)r.ReadByte(), Reusable=Flag(r) };
+                if(w.Id==0 || (w.Amount==0 && !w.Reusable) || (w.Kind!=Hull.Patrol && w.Kind!=Hull.Heavy) || !OnMap(w.X,w.Y)) throw new InvalidDataException();
+                for(int j=0;j<i;j++) if(w.Id==v.Wrecks[j].Id) throw new InvalidDataException();
+                v.Wrecks[i]=w;
+            }
+            v.Evacuated=Amount(r); v.LostCrew=Amount(r);
+            if(!RidgeGrid.Valid(v.GridPriority) || v.PowerUsed>v.PowerSupply || v.PowerUsed>v.PowerDemand ||
+               v.ComputeUsed>v.ComputeSupply || v.ComputeUsed>v.ComputeDemand) throw new InvalidDataException();
+            int onField=0;
+            foreach(var u in v.Units)
+            {
+                u.FaceX=r.ReadInt32(); u.FaceY=r.ReadInt32();
+                if(Math.Abs((long)u.FaceX)>1000000 || Math.Abs((long)u.FaceY)>1000000)
+                    throw new InvalidDataException();
+                if(u.Seat!=v.Seat) continue;
+                u.Speed=Amount(r); u.Reach=Amount(r); u.Damage=Amount(r); u.Period=Amount(r);
+                if(v.Solo) u.ActorStats=ReadProfile(r,v,u);
+                u.AimSite=r.ReadByte()-1;
+                u.Rounds=Amount(r); u.AmmoPack=Amount(r); u.ResupplyId=Amount(r);
+                u.Capturing=Flag(r); u.Concealed=Flag(r); u.Jamming=Flag(r);
+                if(u.AimSite>=RidgeFeature.Limit ||
+                   u.Rounds>(u.Kind==Hull.Heavy?v.Config.Magazine:0) || u.AmmoPack>RidgeConfig.MagazineLimit ||
+                   (u.AmmoPack>0 && u.Kind!=Hull.Worker && !RidgeStanding.Producer(u.Kind)) ||
+                   (u.State==Work.Resupply)!=(u.ResupplyId>0) || u.ResupplyId>0 && u.Kind!=Hull.Worker ||
+                   u.Capturing && u.State!=Work.Salvage || (u.Concealed || u.Jamming) && u.Kind!=Hull.Scout ||
+                   u.Concealed && u.Jamming) throw new InvalidDataException();
+                u.GridHeld=r.ReadByte(); u.BoardingId=Amount(r); u.WreckId=Amount(r); u.Scrap=Amount(r);
+                u.HoldPost=Flag(r); u.BlockedExit=Flag(r); u.Evacuating=Flag(r); u.RouteHeld=Flag(r); u.EscortId=Amount(r); u.Span=r.ReadByte()-1;
+                if(u.EscortId!=0)
+                {
+                    bool eligible=false;
+                    foreach(var target in v.Units)
+                        if(target.Id==u.EscortId && target.Seat==u.Seat && target.Kind!=Hull.Patrol &&
+                           RidgeStats.Mobile(target.Kind)) { eligible=true; break; }
+                    if(u.Kind!=Hull.Patrol || !eligible) throw new InvalidDataException();
+                }
+                if(u.Span>=RidgeMap.PassageCount || (u.Span>=0)!=(u.State==Work.Engineer || u.State==Work.Breach)) throw new InvalidDataException();
+                if(RidgeStats.Mobile(u.Kind)) onField++;
+                if((u.GridHeld & ~(RidgeGrid.Power|RidgeGrid.Compute))!=0 ||
+                   u.GridHeld!=0 && RidgeStats.Mobile(u.Kind) ||
+                   (u.Scrap>0 && (u.Scrap!=u.Cargo || u.Kind!=Hull.Worker || u.CargoKind!=0)) ||
+                   (u.State==Work.Salvage)!=(u.WreckId>0) ||
+                   (u.State==Work.Board)!=(u.BoardingId!=0) ||
+                   (u.HoldPost || u.BlockedExit || u.Evacuating) && !RidgeStanding.Producer(u.Kind))
+                    throw new InvalidDataException();
+            }
+            int count=r.ReadByte();
+            if(onField+count>RidgeEconomy.Capacity) throw new InvalidDataException();
+            if(count==0) return;
+            v.Residents=new Resident[count];
+            for(int i=0;i<count;i++)
+            {
+                var z=new Resident { Id=Amount(r), Host=Amount(r), Kind=(Hull)r.ReadByte(),
+                    Health=Amount(r), Maximum=Amount(r), Veteran=r.ReadByte(), Leaving=Flag(r), Crew=ReadCrew(r) };
+                if(z.Id==0 || z.Kind>Hull.Scout || !RidgeStats.Mobile(z.Kind) || z.Health==0 ||
+                    z.Maximum<z.Health || z.Veteran>2) throw new InvalidDataException();
+                bool host=false;
+                foreach(var actor in v.Units)
+                {
+                    if(actor.Id==z.Id) throw new InvalidDataException();
+                    if(actor.Id==z.Host && actor.Seat==v.Seat && RidgeStanding.Producer(actor.Kind) &&
+                       actor.BuildTicks==0) host=true;
+                }
+                int places=1;
+                for(int j=0;j<i;j++)
+                {
+                    if(v.Residents[j].Id==z.Id) throw new InvalidDataException();
+                    if(v.Residents[j].Host==z.Host) places++;
+                }
+                if(!host || places>v.Config.Bunks) throw new InvalidDataException();
+                v.Residents[i]=z;
+            }
+        }
+
+        public static DuelView ReadView(BinaryReader r, DuelView? previous = null)
+        {
+            var v = new DuelView
+            {
+                Tick = r.ReadInt32(), Seat = r.ReadInt32(), Winner = r.ReadInt32(),
+                Stock = r.ReadInt32(), Plan = r.ReadInt32(),
+                Own = (Side)r.ReadByte(), Rival = (Side)r.ReadByte(), Map = (Arena)r.ReadByte()
+            };
+            if (v.Tick < 0 || (uint)v.Seat > 1 || v.Winner < -1 || v.Winner > 2 ||
+                v.Own > Side.FarShore || v.Rival > Side.FarShore || v.Map > Arena.Ridge)
+                throw new InvalidDataException();
+            if (previous != null && (v.Map != previous.Map || v.Seat != previous.Seat || v.Tick < previous.Tick ||
+                v.Own != previous.Own || v.Rival != previous.Rival)) throw new InvalidDataException();
+            int sites = r.ReadInt32();
+            if (sites != Battlefield.Sites(v.Map).Length) throw new InvalidDataException();
+            v.Owners = new int[sites];
+            for (int i = 0; i < sites; i++)
+            {
+                int owner = r.ReadInt32();
+                if (owner < -1 || owner > 1) throw new InvalidDataException();
+                v.Owners[i] = owner;
+            }
+            int count = r.ReadInt32();
+            bool ridge = v.Map == Arena.Ridge;
+            int limit = ridge ? 2 * RidgeEconomy.Capacity + RidgeLayout.PadCount : 2 * (Duel.Cap + 1);
+            if ((uint)count > limit) throw new InvalidDataException();
+            v.Units = new Contact[count];
+            var ids = new HashSet<int>();
+            Span<int> mobile = stackalloc int[2], buildings = stackalloc int[2];
+            mobile.Clear();
+            buildings.Clear();
+            for (int i = 0; i < count; i++)
+            {
+                var c = new Contact
+                {
+                    Id = r.ReadInt32(), Seat = r.ReadInt32(), Kind = (Hull)r.ReadByte(),
+                    X = r.ReadInt32(), Y = r.ReadInt32(), Health = r.ReadInt32(), Maximum = r.ReadInt32()
+                };
+                if ((uint)c.Seat > 1 || c.Kind > (ridge ? Hull.Scout : Hull.Heavy) ||
+                    c.Id <= 0 || !ids.Add(c.Id)) throw new InvalidDataException();
+                bool own = c.Seat == v.Seat;
+                c.TargetX = ridge && !own ? c.X : r.ReadInt32();
+                c.TargetY = ridge && !own ? c.Y : r.ReadInt32();
+                c.FiringAt = r.ReadInt32();
+                if (ridge)
+                {
+                    if (RidgeStats.Mobile(c.Kind)
+                        ? ++mobile[c.Seat] > RidgeEconomy.Capacity
+                        : ++buildings[c.Seat] > RidgeLayout.PadCount / 2) throw new InvalidDataException();
+                    ReadRidgeContact(r, c, own);
+                }
+                v.Units[i] = c;
+            }
+            if (ridge) ReadRidgeState(r, v, previous);
+            return v;
+        }
+
+        private static bool OnMap(int x, int y) =>
+            x >= RidgeLayout.MinX && x <= RidgeLayout.MaxX && y >= RidgeMap.LowestY && y <= RidgeLayout.MaxY;
+
+        // Delivery may outlive either contact. Visibility was resolved at the
+        // event tick. A repair has a visible worker, never a hidden muzzle.
+        private static bool ValidEvent(BattleEvent e)
+        {
+            if (e.Target <= 0 || !OnMap(e.X, e.Y) || !OnMap(e.TX, e.TY)) return false;
+            if (e.Repaired != 0)
+                return e.Repaired > 0 && e.Repaired <= 100 && e.Damage == 0 && e.Source > 0 && !e.Lethal;
+            return e.Damage > 0 && (e.Source > 0 || e.Source == -1 && e.X == e.TX && e.Y == e.TY);
+        }
+
+        private static void ReadRidgeContact(BinaryReader r, Contact c, bool own)
+        {
+            c.Pad = r.ReadInt32(); c.BuildTicks = r.ReadInt32(); c.FieldStage=r.ReadByte();
+            if(c.FieldStage>4 || (c.FieldStage!=0 && (c.Kind!=Hull.Depot || c.BuildTicks!=0)))
+                throw new InvalidDataException();
+            if (!OnMap(c.X, c.Y) || !OnMap(c.TargetX, c.TargetY) || c.Health <= 0 || c.Health > c.Maximum ||
+                c.Pad < -1 || c.Pad >= RidgeLayout.PadCount || c.BuildTicks < 0) throw new InvalidDataException();
+            if (!own) return;
+            c.Veteran = r.ReadByte();
+            if (c.Veteran>2) throw new InvalidDataException();
+            c.NodeId = r.ReadInt32(); c.Cargo = r.ReadInt32(); c.CargoKind = r.ReadInt32();
+            c.AttackId = r.ReadInt32(); c.RepairId = r.ReadInt32();
+            c.QueueTicks = r.ReadInt32(); c.Queued = r.ReadInt32(); c.RallyX = r.ReadInt32(); c.RallyY = r.ReadInt32();
+            c.QueueTotal = r.ReadInt32(); c.BuildTotal = r.ReadInt32(); c.PaidAlloy = r.ReadInt32(); c.PaidRare = r.ReadInt32();
+            c.WorkTicks = r.ReadInt32(); c.Next = (Hull)r.ReadByte(); c.State = (Work)r.ReadByte();
+            c.Fire=(FirePolicy)r.ReadByte(); c.Duty=(Duty)r.ReadByte(); c.Standby=(Standby)r.ReadByte();
+            c.Product=(Hull)r.ReadByte(); c.Maintain=r.ReadByte();
+            c.HasRally=Flag(r); c.RallyNode=r.ReadByte()-1;
+            if(c.Fire>FirePolicy.Hold || c.Fire!=FirePolicy.Free && !RidgeStanding.Armed(c.Kind) ||
+                !RidgeStanding.ValidDuty(c.Kind,c.Duty) || c.Standby>Standby.Stalled ||
+                c.Maintain>RidgeEconomy.Capacity || c.Maintain==0 && c.Product!=default ||
+                c.Maintain!=0 && !RidgeStanding.Recruit(c.Product) ||
+                (c.Maintain!=0 || c.HasRally || c.RallyNode>=0) && !RidgeStanding.Producer(c.Kind) ||
+                c.RallyNode>=RidgeLayout.MaxSites || c.HasRally && c.RallyNode>=0) throw new InvalidDataException();
+            if (c.NodeId < -1 || c.NodeId >= RidgeLayout.MaxSites || c.Cargo < 0 || (uint)c.CargoKind > 1 ||
+                c.AttackId < -1 || c.RepairId < -1 || c.QueueTicks < 0 || (uint)c.Queued > RidgeEconomy.QueueLimit ||
+                c.QueueTotal < 0 || c.BuildTotal < 0 || c.PaidAlloy < 0 || c.PaidRare < 0 ||
+                !OnMap(c.RallyX, c.RallyY) || c.WorkTicks < 0 || c.Next > Hull.Scout || c.State > Work.Commission || c.State==Work.Commission && c.Kind!=Hull.Worker)
+                throw new InvalidDataException();
+        }
+
+        private static bool Flag(BinaryReader r) => r.ReadByte() switch
+        {
+            0 => false,
+            1 => true,
+            _ => throw new InvalidDataException()
+        };
+
+        private static void ReadRules(BinaryReader r, DuelView v, DuelView? previous)
+        {
+            v.DeadPosition = Flag(r);
+            if (v.DeadPosition && v.Winner != 2) throw new InvalidDataException();
+            v.Solo = Flag(r); v.Paused = Flag(r); v.ConfigRevision = r.ReadInt32();
+            int hash = r.ReadInt32();
+            if ((v.Solo && v.Seat != 0) || (!v.Solo && (v.Paused || v.ConfigRevision != 0)) ||
+                v.ConfigRevision < 0 || (previous != null && (previous.Solo != v.Solo ||
+                previous.ConfigRevision > v.ConfigRevision))) throw new InvalidDataException();
+
+            // On an ordered stream only the first view and rule changes need
+            // the full validated preset. A reference cannot introduce a revision.
+            if (!Flag(r))
+            {
+                if (previous == null || previous.ConfigRevision != v.ConfigRevision ||
+                    previous.Config.Hash != hash) throw new InvalidDataException();
+                v.Config = previous.Config;
+                return;
+            }
+            if (r.ReadInt32() != RidgeConfig.Version || r.ReadInt32() != RidgeConfig.Count)
+                throw new InvalidDataException();
+            var values = new int[RidgeConfig.Count];
+            for (int i = 0; i < values.Length; i++)
+            {
+                values[i] = r.ReadInt32();
+                if (previous != null && previous.Config[i] != values[i] &&
+                    (previous.ConfigRevision == v.ConfigRevision || !RidgeConfig.Setting(i).Live))
+                    throw new InvalidDataException();
+            }
+            if (!RidgeConfig.TryCreate(values, out v.Config) || v.Config.Hash != hash)
+                throw new InvalidDataException();
+        }
+
+        private static void ReadRidgeState(BinaryReader r, DuelView v, DuelView? previous)
+        {
+            v.Rare = r.ReadInt32();
+            v.KeepAlloy=r.ReadInt32(); v.KeepRare=r.ReadInt32();
+            if(!RidgeStanding.Valid(Maneuver.Reserve,0,v.KeepAlloy,v.KeepRare)) throw new InvalidDataException();
+            if (Flag(r))
+            {
+                var survey = new int[RidgeMap.Fields];
+                for (int i=0;i<survey.Length;i++)
+                {
+                    survey[i]=r.ReadInt32();
+                    if (previous!=null && previous.Layout[i]!=survey[i]) throw new InvalidDataException();
+                }
+                try { v.Layout = new RidgeMap(survey); }
+                catch (ArgumentException e) { throw new InvalidDataException("Invalid survey",e); }
+            }
+            else v.Layout=previous?.Layout ?? throw new InvalidDataException();
+            foreach(var c in v.Units)
+                if(c.NodeId>=v.Layout.SiteTotal || c.RallyNode>=v.Layout.SiteTotal || c.Y<v.Layout.Top ||
+                    c.HasRally && c.RallyY<v.Layout.Top) throw new InvalidDataException("Contact outside survey");
+            v.AlloyFraction=r.ReadByte(); v.RareFraction=r.ReadByte();
+            if (v.AlloyFraction>=100 || v.RareFraction>=100) throw new InvalidDataException();
+            v.HomePad=r.ReadInt32(); v.RivalHomePad=r.ReadInt32();
+            v.Doctrine=r.ReadInt32(); v.Siege=Flag(r); v.Delivered=r.ReadInt32(); v.DeliveredRare=r.ReadInt32();
+            v.Research=r.ReadInt32(); v.ResearchSite=r.ReadInt32(); v.ResearchTicks=r.ReadInt32(); v.ResearchTotal=r.ReadInt32();
+            v.Fit=r.ReadByte(); v.NetworkReady=Flag(r); v.NetworkBuilt=Flag(r);
+            v.NetworkActive=v.NetworkBuilt && v.NetworkReady;
+            v.StudyPaidAlloy=r.ReadInt32(); v.StudyPaidRare=r.ReadInt32();
+            if(v.StudyPaidAlloy<0 || v.StudyPaidRare<0) throw new InvalidDataException();
+            if((v.Fit!=0 && v.Fit!=RidgeAdvance.Optics && v.Fit!=RidgeAdvance.Tools) ||
+                (v.Doctrine==0 && (v.Fit!=0 || v.NetworkBuilt)) ||
+                (v.Research==0 && (v.StudyPaidAlloy!=0 || v.StudyPaidRare!=0)) ||
+                (v.Research==RidgeAdvance.Network && v.NetworkBuilt) || (v.Fit!=0 && v.Fit==v.Research))
+                throw new InvalidDataException();
+            static bool Home(int id,int seat) => (uint)id<RidgeLayout.PadCount &&
+                RidgeLayout.Owner(id)==seat && RidgeLayout.Structure(id)==Hull.Base;
+            if (!Home(v.HomePad,v.Seat) || (v.RivalHomePad!=-1 && !Home(v.RivalHomePad,1-v.Seat)) ||
+                (previous!=null && v.HomePad!=previous.HomePad) || (uint)v.Doctrine>2 ||
+                (v.Siege && v.Doctrine==0) || v.Delivered<0 || v.DeliveredRare<0 || (uint)v.Research>RidgeAdvance.LastProject ||
+                v.ResearchTicks<0 || v.ResearchTotal<v.ResearchTicks ||
+                (v.Research==0 ? (v.ResearchSite!=-1 || v.ResearchTotal!=0) :
+                    v.ResearchSite<=0 || v.ResearchTicks==0 || (v.Research>=3)!=(v.Doctrine!=0)))
+                throw new InvalidDataException();
+            v.ObservedSeams=r.ReadInt32();
+            if((uint)v.ObservedSeams>>v.Layout.SiteTotal!=0) throw new InvalidDataException();
+            if (v.Stock < 0 || v.Rare < 0 || r.ReadInt32() != v.Layout.SiteTotal) throw new InvalidDataException();
+            v.Remaining = new int[v.Layout.SiteTotal];
+            for (int i = 0; i < v.Remaining.Length; i++)
+            {
+                v.Remaining[i] = r.ReadInt32();
+                if (v.Remaining[i] < -1) throw new InvalidDataException();
+            }
+
+            ReadRules(r, v, previous);
+
+            if (v.Layout.CoverCount!=v.Config.CoverCount) throw new InvalidDataException();
+            ReadOperations(r,v);
+            v.EventSerial = r.ReadInt32();
+            v.EffectsThrough = r.ReadInt32();
+            if (v.EffectsThrough < 0 || v.EffectsThrough > v.EventSerial ||
+                previous != null && v.EffectsThrough < previous.EffectsThrough)
+                throw new InvalidDataException();
+            int count = r.ReadInt32();
+            if ((uint)count > BattleEvent.Backlog || v.EventSerial < count ||
+                (previous != null && v.EventSerial - count != previous.EventSerial))
+                throw new InvalidDataException();
+            if (count == 0) return;
+            v.Events = new BattleEvent[count];
+            int serial = v.EventSerial - count, tick = 0;
+            for (int i = 0; i < count; i++)
+            {
+                var e = new BattleEvent
+                {
+                    Serial = r.ReadInt32(), Tick = r.ReadInt32(), Source = r.ReadInt32(), Target = r.ReadInt32(),
+                    X = r.ReadInt32(), Y = r.ReadInt32(), TX = r.ReadInt32(), TY = r.ReadInt32(),
+                    Damage = r.ReadInt32(), Lethal = Flag(r), Repaired = r.ReadInt32()
+                };
+                if (e.Serial != serial + 1 || e.Tick < tick || e.Tick > v.Tick || !ValidEvent(e))
+                    throw new InvalidDataException();
+                serial = e.Serial;
+                tick = e.Tick;
+                v.Events[i] = e;
+            }
+        }
+    }
+
+    public sealed class DuelLink : IDisposable
+    {
+        private readonly TcpClient socket = new TcpClient(AddressFamily.InterNetwork);
+        private readonly Queue<Directive> pending = new Queue<Directive>();
+        private readonly Queue<BattleEvent> inbox = new Queue<BattleEvent>();
+        private bool unread;
+        private int receivedSerial, receivedTick;
+        private readonly bool localBot;
+        private volatile DuelView? latest;
+        private volatile string status = "Connecting";
+        private volatile bool closed;
+
+        public DuelView? Latest => latest;
+        public string Status => status;
+        public bool Closed => closed;
+
+        // The game thread drains new events and the corresponding latest state
+        // together. A final frame remains consumable after the socket closes.
+        // Latest is for observation only and can skip intermediate volleys.
+        public DuelView? Consume()
+        {
+            lock (inbox)
+            {
+                var view = latest;
+                if (!unread || view == null) return null;
+                unread = false;
+                if (inbox.Count == 0) return view;
+                var batch = inbox.ToArray();
+                inbox.Clear();
+                return view.WithEvents(batch);
+            }
+        }
+
+        private bool Publish(DuelView view)
+        {
+            lock (inbox)
+            {
+                if (view.EventSerial - view.Events.Length != receivedSerial ||
+                    (view.Events.Length > 0 && view.Events[0].Tick < receivedTick))
+                    throw new InvalidDataException();
+                if (view.Events.Length > BattleEvent.Backlog - inbox.Count)
+                {
+                    status = "Match disconnected. Too many unread combat events.";
+                    return false;
+                }
+                foreach (var e in view.Events) inbox.Enqueue(e);
+                receivedSerial = view.EventSerial;
+                if (view.Events.Length > 0) receivedTick = view.Events[view.Events.Length - 1].Tick;
+                status = view.Winner == -1 ? "Connected" : "Match complete";
+                latest = view;
+                unread = true;
+                return true;
+            }
+        }
+
+        public DuelLink(string address, int port, string token, Side side)
+            : this(address, port, token, side, false) { }
+
+        internal DuelLink(string address, int port, string token, Side side, bool solo)
+        {
+            localBot = solo;
+            new Thread(() => Connect(address, port, token, side))
+                { IsBackground = true, Name = "Duel connection" }.Start();
+        }
+
+        // The server remains paused through the last planned command. A
+        // partial TCP read can delay Resume, never let a tick race the plan.
+        private int submittedAt=-1;
+        public bool SubmitPlan(Directive[] orders,int tick)
+        {
+            lock(pending)
+            {
+                var v=latest;
+                if(orders==null || tick==submittedAt || closed || !localBot || v==null || !v.Solo || v.Map!=Arena.Ridge ||
+                    v.Seat!=0 || v.Tick!=tick || !v.Paused || v.Winner>=0 ||
+                    orders.Length>=DuelWire.OrderLimit-pending.Count) return false;
+                foreach(var d in orders)
+                    if(d.Action>RidgeStanding.Last || d.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Step or
+                        Maneuver.Pause or Maneuver.Commit or Maneuver.Concede) return false;
+                submittedAt=tick;
+                foreach(var d in orders) pending.Enqueue(d);
+                pending.Enqueue(new Directive(Maneuver.Pause,0));
+                Monitor.Pulse(pending);
+                return true;
+            }
+        }
+
+        public bool Send(Directive order)
+        {
+            lock (pending)
+            {
+                var view = latest;
+                bool admin = order.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Pause or Maneuver.Step;
+                if (closed || view == null || view.Winner != -1 || pending.Count >= DuelWire.OrderLimit ||
+                    order.Action > (view.Map == Arena.Ridge ? RidgeStanding.Last : Maneuver.Concede) ||
+                    (admin && (!localBot || !view.Solo || view.Seat != 0)))
+                    return false;
+                if (order.Action == Maneuver.Commit && view.Map == Arena.Ridge)
+                {
+                    if (order.Unit != 1 || order.X != 0 || order.Y != 0) return false;
+                    // Bind Ready to this displayed preset before queuing. This
+                    // fingerprint detects drift. Only the host grants permissions.
+                    order = new Directive(Maneuver.Commit, 1, view.Layout.Agreement(view.Config), view.ConfigRevision);
+                }
+                pending.Enqueue(order);
+                Monitor.Pulse(pending);
+                return true;
+            }
+        }
+
+        private void Connect(string address, int port, string token, Side side)
+        {
+            try
+            {
+                IPAddress? target = DuelWire.Address(address);
+                if (target == null || port < 1 || port > 65535 || !DuelWire.ValidToken(token) || side > Side.FarShore)
+                {
+                    status = "Check the private IPv4 address, port and invite";
+                    return;
+                }
+                // Bound connect and whole-frame time even when a peer trickles individual bytes.
+                using var deadline = new Timer(_ => socket.Close(), null, 6000, Timeout.Infinite);
+                socket.Connect(target, port);
+                socket.NoDelay = true;
+                socket.SendTimeout = 2000;
+                socket.ReceiveTimeout = 5000;
+                using NetworkStream stream = socket.GetStream();
+                using var reader = new BinaryReader(new BufferedStream(stream, 16384));
+                using var output = new MemoryStream();
+                using var w = new BinaryWriter(output);
+                w.Write(DuelWire.Version);
+                w.Write(Encoding.ASCII.GetBytes(token));
+                w.Write((byte)side);
+                output.WriteTo(stream);
+                new Thread(() => WriteOrders(stream))
+                    { IsBackground = true, Name = "Duel orders" }.Start();
+                while (!closed)
+                {
+                    byte message = reader.ReadByte();
+                    if (message == DuelWire.Denied) { status = "Invite rejected"; return; }
+                    if (message == DuelWire.EventFailure) { status = "Match disconnected. Combat delivery failed."; return; }
+                    if (message == DuelWire.Waiting && latest == null)
+                        status = "Waiting for opponent";
+                    else if (message == DuelWire.Playing)
+                    {
+                        DuelView view = DuelWire.ReadView(reader, latest);
+                        if (view.Own != side && !(view.Map == Arena.Ridge && view.Seat == 1)) throw new InvalidDataException();
+                        if (view.Map == Arena.Ridge && view.Solo != localBot) throw new InvalidDataException();
+                        if (!Publish(view) || view.Winner != -1) return;
+                    }
+                    else throw new InvalidDataException();
+
+                    deadline.Change(6000, Timeout.Infinite);
+                }
+            }
+            catch (InvalidDataException)
+            {
+                if (!closed) status = "Match disconnected. Invalid data or missing combat events.";
+            }
+            catch (Exception e) when (DuelWire.NetworkError(e) || e is InvalidOperationException)
+            {
+                if (!closed) status = "Connection lost. Check the host and invite";
+            }
+            finally { Dispose(); }
+        }
+
+        // One writer after the hello. Neither a quiet server nor a partial
+        // inbound frame delays an order. Never touch the socket under the lock.
+        private void WriteOrders(NetworkStream stream)
+        {
+            try
+            {
+                using var output = new MemoryStream(DuelWire.OrderLimit * DuelWire.OrderBytes);
+                using var w = new BinaryWriter(output);
+                while (true)
+                {
+                    output.SetLength(0);
+                    lock (pending)
+                    {
+                        if (!closed && pending.Count == 0) Monitor.Wait(pending, 1000);
+                        if (closed || latest?.Winner >= 0) return;
+                        while (pending.Count > 0)
+                        {
+                            Directive d = pending.Dequeue();
+                            w.Write((byte)d.Action); w.Write(d.Unit); w.Write(d.X); w.Write(d.Y);
+                        }
+                    }
+                    if (output.Length == 0)
+                    {
+                        w.Write(DuelWire.Pulse); w.Write(0); w.Write(0); w.Write(0);
+                    }
+                    output.WriteTo(stream);
+                }
+            }
+            catch (Exception e) when (DuelWire.NetworkError(e) || e is InvalidOperationException)
+            {
+                // Let the reader report the outcome, including an in-flight result.
+                socket.Close();
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (pending)
+            {
+                if (closed) return;
+                closed = true;
+                Monitor.Pulse(pending);
+            }
+            socket.Close();
+        }
+    }
+}

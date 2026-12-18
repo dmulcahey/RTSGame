@@ -1,0 +1,205 @@
+#nullable enable
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        // Tickets are unique across a seat's producers. Neither queue position
+        // nor an opponent's purchase count is part of an order's identity.
+        private readonly int[] lastJobId = new int[RidgeMap.Players];
+        private readonly Job[] cancelledJobs = new Job[RidgeMap.Players];
+
+        private sealed class TrainingOrder
+        {
+            internal readonly Hull Kind;
+            internal readonly int Id, Duration, Alloy, Rare, DeployTicks;
+            internal readonly Unit? Donor;
+            internal RidgeConfig? Stats;
+            internal bool Returning;
+
+            internal TrainingOrder(int id, Hull kind, int duration, int alloy, int rare, int deployTicks, Unit? donor)
+            {
+                Id = id;
+                Kind = kind;
+                Duration = duration;
+                Alloy = alloy;
+                Rare = rare;
+                DeployTicks = deployTicks;
+                Donor = donor;
+            }
+
+            internal Job Snapshot() => new Job
+            {
+                Id = this.Id, Kind = this.Kind, Duration = this.Duration,
+                Alloy = this.Alloy, Rare = this.Rare, DeployTicks = this.DeployTicks,
+                DonorId = Donor?.Id ?? 0, Returning = this.Returning
+            };
+        }
+
+        private static void PromoteTraining(Unit producer)
+        {
+            producer.DeployTicks = 0;
+            if (producer.Training.Count == 0)
+            {
+                producer.QueueTicks = 0;
+                producer.State = Work.Idle;
+                return;
+            }
+            var head = producer.Training.Peek();
+            producer.QueueTicks = head.Returning ? 0 : head.Duration;
+            producer.State = Work.Train;
+        }
+
+        private bool RidgeEnqueue(Unit producer, Hull kind, int donorId)
+        {
+            int seat = producer.Seat;
+            if (!RidgeAdvance.Train(Config, study[seat].Siege, producer.Kind, kind) ||
+                study[seat].Site == producer.Id || producer.Training.Count >= Config.QueueLimit ||
+                donorId < 0 || lastJobId[seat] == int.MaxValue) return false;
+
+            int cost = Config.Price(kind), premium = Config.RareCost(kind);
+            Unit? donor = null;
+            if (donorId > 0)
+            {
+                if (kind != Hull.Worker || !RidgeEconomy.CanRetrain(RidgeView(seat))) return false;
+                donor = Find(donorId);
+                if (donor == null || donor.Seat != seat || donor.Health <= 0 ||
+                    (donor.Kind != Hull.Patrol && donor.Kind != Hull.Heavy && donor.Kind != Hull.Scout))
+                    return false;
+                // Move this crew into its ticket. Its one reserved place now
+                // belongs to the queue, even if a later exit is obstructed.
+                RidgeStop(donor);
+                ReleaseTask(donor);
+                donor.Duty = Duty.Off;
+                donor.Standby = Standby.Ready;
+                donor.FiringAt = -1;
+                units.Remove(donor);
+                EscortLost(donor.Id);
+                cost = premium = 0;
+            }
+            else
+            {
+                int reserved = HousedCount(seat);
+                foreach (var u in units)
+                    if (u.Seat == seat)
+                        reserved += RidgeStats.Mobile(u.Kind) ? 1 : u.Training.Count;
+                if (reserved >= Config.Capacity || stock[seat] < cost || rare[seat] < premium) return false;
+                stock[seat] -= cost;
+                rare[seat] -= premium;
+            }
+
+            int duration = Config.Duration(kind);
+            if (kind == Hull.Patrol) duration = Faster(seat, Side.Custodians, 2, duration);
+            producer.Training.Enqueue(new TrainingOrder(++lastJobId[seat], kind, duration,
+                cost, premium, Config.DeployTicks, donor) { Stats=QuoteStats(seat,kind) });
+            if (producer.Training.Count == 1) PromoteTraining(producer);
+            return true;
+        }
+
+        private bool CancelJob(Unit producer, int id)
+        {
+            if (id <= 0 || producer.Health <= 0 || producer.BuildTicks != 0) return false;
+            var queue = producer.Training;
+            TrainingOrder? target = null;
+            foreach (var order in queue)
+                if (order.Id == id) { target = order; break; }
+            if (target == null || target.Returning) return false;
+            bool head = target == queue.Peek();
+            if (target.Donor != null)
+            {
+                // No cash was spent. Keep the exact donor off the field until
+                // a legal door opens. Repeated cancellation cannot release it.
+                target.Returning = true;
+                if (head) producer.QueueTicks = producer.DeployTicks = 0;
+                cancelledJobs[producer.Seat] = target.Snapshot();
+                return true;
+            }
+
+            // Filter exactly one ticket in place. Middle and tail cancellation
+            // never reset the active head's clocks or change its blocked state.
+            int count = queue.Count;
+            for (int i = 0; i < count; ++i)
+            {
+                var order = queue.Dequeue();
+                if (order != target) queue.Enqueue(order);
+            }
+            stock[producer.Seat] += target.Alloy;
+            rare[producer.Seat] += target.Rare;
+            if (head) PromoteTraining(producer);
+            cancelledJobs[producer.Seat] = target.Snapshot();
+            return true;
+        }
+
+        // Called only after casualty removal and the normal grid allocation.
+        // A zero-delay job may leave on its final production tick. Otherwise
+        // the first tick of deployment is the following simulation step.
+        private void RidgeProduce(Unit producer)
+        {
+            var job = producer.Training.Peek();
+            if (producer.QueueTicks > 0)
+            {
+                if (--producer.QueueTicks > 0) return;
+                producer.DeployTicks = job.DeployTicks;
+                if (producer.DeployTicks > 0) return;
+            }
+            else if (producer.DeployTicks > 0 && --producer.DeployTicks > 0) return;
+
+            for (int i = 0; i < RidgeLayout.SlotCount; ++i)
+            {
+                var exit = layout.ExitAt(producer.Pad, i);
+                // Trainable hulls use the walker clearance. A returning donor
+                // must have both an open exit and no known fire on that exit.
+                if (!RidgeOpen(job.Donor ?? producer, exit.X, exit.Y)) continue;
+                Unit child;
+                if (job.Returning)
+                {
+                    if (Threat(producer.Seat, exit.X, exit.Y)) continue;
+                    child = job.Donor!;
+                    RidgeApplyStats(child);
+                    child.X = exit.X;
+                    child.Y = exit.Y;
+                    RidgeStop(child);
+                    units.Add(child);
+                }
+                else
+                {
+                    child = RidgeAdd(producer.Seat, job.Kind, exit,job.Stats);
+                    child.SalvageBasis = job.Alloy;
+                    if (job.Donor != null) CrewTransfer(job.Donor, child);
+                }
+                producer.Training.Dequeue();
+                PromoteTraining(producer);
+                RidgeDispatch(producer, child);
+                return;
+            }
+            producer.State = Work.Blocked;
+        }
+
+        // Called only while projecting an owned actor. Copy the queue so a
+        // later cancellation cannot rewrite an earlier snapshot.
+        private void TrainingView(Unit u, Contact c)
+        {
+            c.QueueTicks = u.QueueTicks;
+            c.DeployTicks = u.DeployTicks;
+            c.Queued = u.Training.Count;
+            if (c.Queued != 0)
+            {
+                var head = u.Training.Peek();
+                c.Next = head.Kind;
+                c.QueueTotal = head.Duration;
+                c.PaidAlloy = head.Alloy;
+                c.PaidRare = head.Rare;
+                c.Jobs = new Job[c.Queued];
+                int i = 0;
+                foreach (var job in u.Training) c.Jobs[i++] = job.Snapshot();
+            }
+            else if (u.State == Work.Engineer) c.PaidAlloy = u.Escrow;
+            else if (u.State == Work.Build)
+            {
+                c.BuildTotal = u.ConstructionTicks;
+                c.PaidAlloy = u.Escrow;
+                c.PaidRare = u.RareEscrow;
+            }
+        }
+    }
+}

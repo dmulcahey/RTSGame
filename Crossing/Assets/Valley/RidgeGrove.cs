@@ -1,0 +1,152 @@
+#nullable enable
+using UnityEngine;
+
+namespace Crossing
+{
+    // CU-W01 promenade trees and CW-W01 orchard. Each crown grows from a
+    // single branch end, leaving daylight between the arms of the tree.
+    internal static class RidgeGrove
+    {
+        // The straight service tubes in ValleyMesh give the right end points
+        // but catch long, unbroken highlights on the closest branches. Keep
+        // their tapered ring convention, bending and fluting the grain.
+        internal static void Limb(ValleyMesh wood, Vector3 start, Vector3 end,
+                                  float radius, float taper, int seed)
+        {
+            Vector3 axis = (end - start).normalized;
+            Vector3 u = Vector3.Cross(axis, Mathf.Abs(axis.y) > .94f ? Vector3.forward : Vector3.up).normalized;
+            Vector3 v = Vector3.Cross(axis, u);
+            int sides = radius > .14f ? 14 : 7;
+            int bends = radius > .14f ? 6 : 4;
+            float phase = (seed % 113) * 2.4f;
+            float bow = Vector3.Distance(start, end) * .082f;
+            // Alpha byte 3 selects bark on the field-works material.
+            Color fissure = ((Color)new Color32(52, 42, 33, 3)).linear;
+            Color bark = ((Color)new Color32(119, 102, 79, 3)).linear;
+            int baseCap = wood.Add(start, -axis, fissure);
+            int topCap = wood.Add(end, axis, fissure);
+            for (int k = 0; k <= bends; ++k)
+            {
+                float t = k / (float)bends;
+                float bend = phase + t * 4.2f;
+                Vector3 side = u * Mathf.Cos(bend) + v * Mathf.Sin(bend);
+                Vector3 center = Vector3.Lerp(start, end, t) + side * (bow * 4 * t * (1 - t));
+                float width = radius * Mathf.Lerp(1, taper, t) * (k == 0 ? 1.21f : 1);
+                for (int j = 0; j < sides; ++j)
+                {
+                    float grain = phase + j * 3.54f;
+                    float relief = .48f + .32f * Mathf.Cos(grain) + .19f * Mathf.Sin(grain * 3 + t * 7);
+                    float a = j * (Mathf.PI * 2 / sides) + .24f * t + .057f * Mathf.Sin(bend + grain);
+                    Vector3 radial = u * Mathf.Cos(a) + v * Mathf.Sin(a);
+                    Vector3 normal = (radial + axis * (.06f - .24f * Vector3.Dot(radial, side))).normalized;
+                    int index = wood.Add(center + radial * (width * (.84f + relief * .26f)),
+                                         normal, Color.Lerp(fissure, bark, relief));
+                    int next = j + 1 == sides ? index + 1 - sides : index + 1;
+                    if (k == 0) wood.Face(baseCap, next, index);
+                    else wood.Face(index - sides, next - sides, next, index);
+                    if (k == bends) wood.Face(topCap, index, next);
+                }
+            }
+        }
+
+        static Color Swatch(uint rgb)
+            => ((Color)new Color32((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb, 0)).linear;
+
+        // Retain the existing wind weight at TEXCOORD0.x. The atlas starts
+        // at the twig (.5,0) and runs to the outer bud (.5,1). Kind 1 is
+        // broadleaf, 2 conifer. Untagged solid wood and core stay at zero.
+        internal static void Spray(ValleyMesh leaves, Vector3 root, Vector3 reach, Vector3 halfWidth,
+                                   float sag, uint deep, uint fresh, float sway, int kind)
+        {
+            Color shade = Swatch(deep), light = Swatch(fresh);
+            Vector3 wing = halfWidth.normalized;
+            Vector3 axis = reach.normalized;
+            Vector3 normal = Vector3.Cross(wing, axis).normalized;
+            if (normal.y < 0) normal = -normal;
+            float fold = halfWidth.magnitude * (kind == 2 ? .39f : .23f);
+
+            // Each side of the spine slopes away from the midrib. Keep the
+            // spine rooted exactly on the wood while its tip curls down.
+            for (int row = 0; row < 3; row++)
+            {
+                float v = row * .5f;
+                Vector3 spine = root + reach * v - Vector3.up * (sag * v * v);
+                for (int side = -1; side <= 1; side++)
+                {
+                    float u = .5f + side * .5f;
+                    float rim = Mathf.Abs(side);
+                    Vector3 point = spine + halfWidth * side - normal * (rim * fold * (.65f + .35f * v));
+                    Vector3 n = (normal + wing * (.36f * side) + axis * (.55f * v)).normalized;
+                    Color tint = Color.Lerp(shade, light, .07f + .74f * v + .18f * rim);
+                    int i = leaves.Add(point, n, tint, new Vector4(v * sway, u, v, kind));
+                    if (row == 0 || side == -1) continue;
+                    leaves.Face(i - 4, i - 3, i, i - 1);
+                    leaves.Face(i - 4, i - 1, i, i - 3);
+                }
+            }
+        }
+
+        internal static void Crown(ValleyMesh leaves, Vector3 center, float radius, int seed)
+        {
+            var random = new System.Random(seed);
+            float Range(float low, float high) => Mathf.Lerp(low, high, (float)random.NextDouble());
+
+            int forks = Mathf.Clamp(Mathf.RoundToInt(2.8f + radius * 2.4f), 4, 8);
+            int shoots = radius < 1.08f ? 2 : 3;
+            float phase = Range(0, Mathf.PI * 2);
+            float sway = Mathf.Clamp(radius * .16f, .09f, .31f);
+            uint shade = random.Next(2) == 0 ? 0x253621u : 0x303b1fu;
+            for (int i = 0; i < forks; ++i)
+            {
+                // Short rising forks and longer outer arms form shelves.
+                // The dark centre stays continuous under the leaf cutouts.
+                float angle = phase + i * 2.4f + Range(-.36f, .36f);
+                Vector3 axis = ValleyMesh.Radial(angle);
+                Vector3 side = Vector3.Cross(axis, Vector3.up);
+                bool inner = i % 4 == 2;
+                float rise = inner ? .17f : Range(-.02f, .13f);
+                Vector3 joint = center + radius * (axis * Range(.13f, .27f) + Vector3.up * rise);
+                leaves.Pipe(center, joint, radius * .017f, 0x534331, 4, .58f, false);
+                if (i % 2 == 0)
+                    leaves.Bough(Vector3.Lerp(center, joint, .32f), (axis * .33f + Vector3.up * .12f) * radius,
+                                 side * (.14f * radius), .062f * radius, shade, 0x526729u, sway * .45f,
+                                 Range(-.14f, .14f));
+
+                // An inset spray grows back along each fork at a steeper
+                // inclination. This gives depth in oblique and overhead views.
+                float roll = Range(.55f, 1.14f) * (i % 2 == 0 ? -1 : 1);
+                Spray(leaves, joint, (axis * .38f + side * Range(-.22f, .22f) + Vector3.up * .21f) * radius,
+                      (side * Mathf.Cos(roll) + Vector3.up * Mathf.Sin(roll)) * (.27f * radius),
+                      radius * Range(.06f, .26f), shade, 0x617c39u, sway * .81f, 1);
+
+                for (int j = 0; j < shoots; ++j)
+                {
+                    float turn = j == 0 ? 0 : (j == 1 ? 1 : -1) * Range(.67f, 1.45f);
+                    float heading = angle + turn + Range(-.22f, .22f);
+                    float span = inner ? Range(.09f, .18f) : Range(.14f, .26f);
+                    float climb = inner ? Range(.04f, .11f) : Range(-.04f, .1f);
+                    Vector3 tip = joint + radius * (ValleyMesh.Radial(heading) * span + Vector3.up * climb);
+                    leaves.Pipe(joint, tip, radius * .01f, 0x594830, 3, .31f, false);
+
+                    // The larger promenade trees use metre-scale sprays.
+                    // Tilt successive branches independently of the camera.
+                    bool trailing = !inner && j == 1 && random.Next(3) == 0;
+                    Vector3 reach = ValleyMesh.Radial(heading + Range(-.36f, .36f));
+                    float length = radius * Range(.5f, .74f);
+                    float pitch = trailing ? -.22f : Range(.08f, .49f);
+                    Vector3 along = (reach + Vector3.up * pitch).normalized;
+                    Vector3 across = Vector3.Cross(reach, Vector3.up);
+                    float tilt = Range(.11f, 1.08f) * ((i + j) % 2 == 0 ? 1 : -1);
+                    Vector3 wing = across * Mathf.Cos(tilt) + Vector3.Cross(across, along) * Mathf.Sin(tilt);
+                    float sag = length * (trailing ? Range(.24f, .38f) : Range(.11f, .29f));
+                    uint fresh = random.Next(4) switch
+                    {
+                        0 => 0x687d39u, 1 => 0x859447u, 2 => 0x617737u, _ => 0x969944u
+                    };
+                    Spray(leaves, tip, along * length, wing * (length * Range(.4f, .58f)),
+                          sag, shade, fresh, sway, 1);
+                }
+            }
+        }
+    }
+}

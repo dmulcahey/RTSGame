@@ -1,0 +1,210 @@
+#nullable enable
+using System;
+using System.Linq;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        // Only the initial positions and an already exhausted magazine are
+        // staged. Service must use real routes, orders and paid producer work.
+        internal int EmptyGun(int seat)
+        {
+            var pad = layout.Pad(homePads[seat]);
+            var u = RidgeAdd(seat, Hull.Heavy, (pad.X, pad.Y - 10500));
+            if (!RidgeOpen(u, Round(u.X), Round(u.Y))) throw new Exception("Gun staging clearance");
+            u.Fire = FirePolicy.Hold;
+            u.Rounds = 0;
+            return u.Id;
+        }
+    }
+
+    public static partial class DuelChecks
+    {
+        internal static void MagazineChecks()
+        {
+            var d = Match(Preset((GridField("magazine"), 2)));
+            int west = d.SpanFixture(0, Hull.Heavy, 0, -4000);
+            int east = d.SpanFixture(1, Hull.Heavy, 0, 4000);
+            d.Step();
+            Require(Actor(d,0,west).Rounds == 2 && Actor(d,1,east).Rounds == 2 &&
+                ShelterPacket(d,1).Units.Single(c => c.Id == west).Rounds == 0,
+                "Held fire spent rounds or disclosed an opposing magazine");
+            Order(d,0,Maneuver.Attack,west,east);
+            Order(d,1,Maneuver.Attack,east,west);
+            d.Step();
+            int period = d.Config.Period(Hull.Heavy);
+            var first = Actor(d,0,west);
+            Require(first.Rounds == 1 && first.Health < first.Maximum &&
+                Actor(d,1,east).Rounds == 1, "First simultaneous salvo");
+            Advance(d,period-1);
+            Require(Actor(d,0,west).Rounds == 1 && Actor(d,1,east).Rounds == 1,
+                "Aiming during cooldown consumed a round");
+            d.Step();
+            var last = Actor(d,0,west);
+            Require(last.Rounds == 0 && last.Health < first.Health &&
+                Actor(d,1,east).Rounds == 0, "Both final rounds must fire");
+            int serial = d.View(0).EventSerial;
+            Advance(d,period+1);
+            Require(d.View(0).EventSerial == serial && Actor(d,0,west).Health == last.Health,
+                "An empty Heavy fired again");
+            March(d,0,west,(last.X-1000,last.Y));
+            d.Step();
+            Require(Actor(d,0,west).X < last.X, "Empty Heavy could not retreat");
+
+            d = Match(Preset((GridField("magazine"),1)));
+            int gun = d.SpanFixture(0,Hull.Heavy,0,-15000);
+            int witness = d.SpanFixture(1,Hull.Worker,0,-6000);
+            Order(d,0,Maneuver.Breach,gun,0);
+            d.Step();
+            Require(Actor(d,0,gun).Rounds == 1 && d.View(0).Passages[0].Health == d.Config.SpanHP,
+                "An approach spent bridge ammunition");
+            Until(d,6*Duel.Rate,()=>Actor(d,0,gun).Rounds == 0,"Last bridge shot");
+            int bridge = d.View(0).Passages[0].Health;
+            Advance(d,period+1);
+            Require(bridge == d.Config.SpanHP-d.Config.Shot(Hull.Heavy,Hull.Depot,d.Config.Damage(Hull.Heavy)) &&
+                d.View(0).Passages[0].Health == bridge && Actor(d,1,witness).Health == RidgeStats.Hits(Hull.Worker),
+                "Bridge got a free, missing or duplicate shot");
+
+            for (int seat=0;seat<RidgeMap.Players;seat++)
+            {
+                CourierTerms(seat);
+                CourierInterruption(seat);
+                CourierDuty(seat);
+            }
+            Console.WriteLine("PASS Heavy magazines: simultaneous last shots, bridge, physical paid pickup, return, changed terms, service duty and interruption on both banks");
+        }
+
+        private static Duel CourierBoard(int seat, out int worker, out int gun, int stock = 10)
+        {
+            var d = Match(Preset((GridField("startAlloy"),stock),(GridField("packCost"),8),
+                (GridField("packTicks"),6),(GridField("magazine"),4)),solo:true);
+            worker = Own(d,seat,Hull.Worker).Id;
+            gun = d.EmptyGun(seat);
+            var v = d.View(seat);
+            d.SetObserverFixture(worker,v.Layout.BuildAt(v.HomePad));
+            return d;
+        }
+
+        private static void CourierTerms(int seat)
+        {
+            var d = CourierBoard(seat,out int worker,out int gun);
+            var hq = Own(d,seat,Hull.Base);
+            int other = d.View(seat).Units.First(u => u.Kind == Hull.Worker && u.Id != worker).Id;
+            Contact W() => Actor(d,seat,worker);
+            Contact G() => Actor(d,seat,gun);
+            Order(d,seat,Maneuver.Resupply,worker,gun);
+            Order(d,seat,Maneuver.Resupply,worker,gun);
+            Require(d.View(seat).Stock == 2 && W().ResupplyId == gun &&
+                !d.Apply(1-seat,new Directive(Maneuver.Resupply,worker,gun)) &&
+                !d.Apply(seat,new Directive(Maneuver.Resupply,other,gun)) &&
+                !d.Apply(seat,new Directive(Maneuver.Resupply,worker,gun,1)),
+                "Ownership, duplicate charge, malformed order or competing worker");
+            Advance(d,5);
+            Require(W().WorkTicks == 1 && W().AmmoPack == 0 && G().Rounds == 0,
+                "Pack released before the quoted work was complete");
+            Order(d,seat,Maneuver.Stop,worker);
+            Require(d.View(seat).Stock == 10 && W().ResupplyId == 0, "Uncollected pack did not refund");
+            Order(d,seat,Maneuver.Resupply,worker,gun);
+            d.Step();
+            Adjust(d,GridField("magazine"),2);
+            Adjust(d,GridField("packTicks"),3);
+            Adjust(d,GridField("packCost"),20);
+            Advance(d,4);
+            Require(W().WorkTicks == 1 && W().AmmoPack == 0, "Retune shortened a paid cycle");
+            d.Step();
+            Require(W().AmmoPack == 4 && G().Rounds == 0 && d.View(seat).Stock == 2,
+                "Pickup changed quote or delivered remotely");
+            if (seat == 0)
+                Require(ShelterPacket(d,0).Units.Single(c=>c.Id==worker).AmmoPack == 4,
+                    "Courier pack missing in owner packet");
+            Order(d,seat,Maneuver.Stop,worker);
+            Require(W().AmmoPack == 4 && W().ResupplyId == 0 && d.View(seat).Stock == 2 &&
+                !d.Apply(seat,new Directive(Maneuver.Gather,worker,RidgeLayout.HomeNode(hq.Pad))),
+                "Stop refunded or dropped a collected pack, or permitted mixed loads");
+            Order(d,seat,Maneuver.Resupply,worker,gun);
+            Advance(d,Duel.Rate);
+            Require(W().Y < hq.Y-3200 && G().Rounds == 0, "No physical delivery leg");
+            Until(d,6*Duel.Rate,()=>W().ResupplyId == 0,"Courier never arrived");
+            Require(G().Rounds == 2 && W().AmmoPack == 2 && W().Veteran == 0 &&
+                d.View(seat).Events.All(e => e.Repaired == 0), "Overfill, lost remainder or false repair");
+            Adjust(d,GridField("magazine"),4);
+            Require(G().Rounds == 2 && W().AmmoPack == 2, "Raising capacity gave free rounds");
+            Order(d,seat,Maneuver.Resupply,worker,hq.Id);
+            Until(d,6*Duel.Rate,()=>W().AmmoPack == 0,"Unused pack did not return");
+            Require(Actor(d,seat,hq.Id).AmmoPack == 2 && d.View(seat).Stock == 2,
+                "Return created alloy or lost stored rounds");
+            Order(d,seat,Maneuver.Resupply,worker,gun);
+            Advance(d,3);
+            Require(Actor(d,seat,hq.Id).AmmoPack == 0 && W().AmmoPack == 2,
+                "Stored rounds were not drawn once");
+            Until(d,6*Duel.Rate,()=>G().Rounds == 4,"Partial pack not reused");
+            Require(W().AmmoPack == 0 && d.View(seat).Stock == 2 &&
+                !d.Apply(seat,new Directive(Maneuver.Resupply,worker,gun)), "Full gun accepted a new order");
+            Adjust(d,GridField("magazine"),1);
+            Adjust(d,GridField("magazine"),4);
+            Require(G().Rounds == 1, "Lowering and raising the magazine refilled the gun");
+        }
+
+        private static void CourierInterruption(int seat)
+        {
+            var d = CourierBoard(seat,out int worker,out int gun,100);
+            int loaded = d.SpanFixture(seat,Hull.Worker,0,0,ore:true);
+            Require(!d.Apply(seat,new Directive(Maneuver.Resupply,loaded,gun)) &&
+                Actor(d,seat,loaded).Cargo == 7, "Loaded hauler lost ore on a courier assignment");
+            Order(d,seat,Maneuver.Resupply,worker,gun);
+            int second = d.View(seat).Units.First(c=>c.Kind==Hull.Worker && c.Id!=worker && c.Id!=loaded).Id;
+            Require(!d.Apply(seat,new Directive(Maneuver.Resupply,second,gun)),
+                "Two funded workers claimed the same gun");
+            var old = Actor(d,seat,gun);
+            March(d,seat,gun,(old.X,old.Y-3000));
+            d.Step();
+            Require(Actor(d,seat,worker).ResupplyId == 0 && d.View(seat).Stock == 100 &&
+                Actor(d,seat,gun).Rounds == 0, "Moving gun kept an uncollected claim");
+            Order(d,seat,Maneuver.Stop,gun);
+            Order(d,seat,Maneuver.Resupply,worker,gun);
+            Advance(d,7);
+            d.StrikeSite(gun);
+            d.Step();
+            var courier = Actor(d,seat,worker);
+            Require(courier.ResupplyId == 0 && courier.AmmoPack == 4 && d.View(seat).Stock == 92,
+                "Dead recipient erased a pack, held a claim or refunded the purchase");
+            int replacement = d.EmptyGun(seat);
+            Order(d,seat,Maneuver.Resupply,worker,replacement);
+            d.StrikeSite(worker);
+            d.Step();
+            Require(Actor(d,seat,replacement).Rounds == 0 && d.View(seat).Stock == 92,
+                "Killed courier delivered or refunded");
+        }
+
+        private static void CourierDuty(int seat)
+        {
+            var broke = CourierBoard(seat,out int idle,out int empty,0);
+            Require(!broke.Apply(seat,new Directive(Maneuver.Resupply,idle,empty)) &&
+                Actor(broke,seat,idle).ResupplyId == 0, "Unfunded order started");
+            var d = CourierBoard(seat,out int worker,out int gun);
+            Order(d,seat,Maneuver.Reserve,0,10);
+            Order(d,seat,Maneuver.Duty,worker,(int)Duty.Service);
+            d.Step();
+            Require(Actor(d,seat,worker).Standby == Standby.Budget && d.View(seat).Stock == 10,
+                "Standing service spent the reserve");
+            Order(d,seat,Maneuver.Reserve,0,0);
+            Until(d,Duel.Rate,()=>Actor(d,seat,worker).ResupplyId == gun,"Duty never dispatched");
+            Until(d,Duel.Rate,()=>Actor(d,seat,worker).AmmoPack == 4,"Standing pickup never finished");
+            // Introduce a visible guard over the remaining journey after
+            // payment. The worker must keep the load and wait for clearance.
+            int enemy = d.SpanFixture(1-seat,Hull.Patrol,0,0);
+            var hq = Own(d,seat,Hull.Base);
+            d.SetObserverFixture(enemy,(hq.X+2600,hq.Y-13100));
+            Until(d,Duel.Rate,()=>Actor(d,seat,worker).Standby == Standby.Unsafe,
+                "Automatic courier ignored a known threat");
+            var held = Actor(d,seat,worker);
+            Require(held.ResupplyId == 0 && held.AmmoPack == 4 && Actor(d,seat,gun).Rounds == 0 &&
+                d.View(seat).Stock == 2, "Interrupted shipment dropped cargo, paid twice or delivered early");
+            d.SetObserverFixture(enemy,(RidgeLayout.OriginX,d.View(seat).Layout.MainY));
+            Until(d,6*Duel.Rate,()=>Actor(d,seat,gun).Rounds == 4,"Duty never delivered");
+            Require(d.View(seat).Stock == 2 && Actor(d,seat,worker).Duty == Duty.Service,
+                "Standing shipment lost the post or billed twice");
+        }
+    }
+}

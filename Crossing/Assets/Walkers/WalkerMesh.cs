@@ -5,7 +5,7 @@ namespace Crossing
 {
     internal sealed partial class WalkerMesh
     {
-        public Mesh Build()
+        public Mesh Build(bool carrier = false)
         {
             if (lod == 2)
             {
@@ -17,7 +17,8 @@ namespace Crossing
             {
                 BuildDeck();
                 BuildWinch();
-                BuildSensorPod();
+                if (carrier) BuildTerminalSeat();
+                else BuildSensorPod();
             }
             else
             {

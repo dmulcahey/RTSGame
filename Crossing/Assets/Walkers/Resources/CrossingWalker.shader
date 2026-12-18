@@ -20,7 +20,8 @@ Shader "Crossing/RescueWalker"
             HLSLPROGRAM
             #pragma target 3.5
             #pragma vertex WalkerForward
-            #pragma multi_compile _ _ADDITIONAL_LIGHTS
+            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHTS
+            #pragma multi_compile_fragment _ _CLUSTER_LIGHT_LOOP
             #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
             #pragma fragment WalkerFragment
             #pragma multi_compile_instancing

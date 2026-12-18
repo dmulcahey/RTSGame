@@ -1,0 +1,110 @@
+#nullable enable
+using System;
+using System.Linq;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        // Check the actual linear segment between consecutive visible poses.
+        // A legal gap at either endpoint can conceal a crossing between ticks.
+        private static void CheckSweep(Contact previousA, Contact previousB, Contact a, Contact b, int tick)
+        {
+            double x = previousA.X - previousB.X, y = previousA.Y - previousB.Y;
+            double dx = (a.X - b.X) - x, dy = (a.Y - b.Y) - y;
+            double length2 = dx * dx + dy * dy;
+            double t = length2 == 0 ? 0 : Math.Clamp(-(x * dx + y * dy) / length2, 0, 1);
+            x += t * dx;
+            y += t * dy;
+            int gap = Separation(a, b);
+            if (x * x + y * y < gap * gap)
+                throw new InvalidOperationException($"Ridge tick {tick} {a.Kind}/{b.Kind} swept gap " +
+                    $"{Math.Sqrt(x * x + y * y):F2} mm below {gap} from " +
+                    $"({previousA.X},{previousA.Y})/({previousB.X},{previousB.Y}) to ({a.X},{a.Y})/({b.X},{b.Y})");
+        }
+
+        private static void RidgeExtremes()
+        {
+            // Maximum global multipliers and matching raw role maxima.
+            var config = Preset((1, 20), (8, 200), (9, 200), (18, 9), (69, 1), (70, 0),
+                (29, 1800), (33, 1200), (34, 1200), (35, 1800), (36, 1500),
+                (39, 1800), (43, 1500), (44, 1800), (48, 1500), (54, 1800));
+            foreach (var pair in new[]
+            {
+                (Hull.Lead, Hull.Lead, RidgeLayout.SouthY),
+                (Hull.Worker, Hull.Worker, RidgeLayout.NorthY),
+                (Hull.Lead, Hull.Worker, RidgeLayout.SouthY),
+                (Hull.Patrol, Hull.Heavy, RidgeLayout.NorthY)
+            })
+            {
+                var d = Match(config);
+                foreach (int seat in new[] { 0, 1 })
+                {
+                    var v = d.View(seat);
+                    Require(v.Units.Length == 3 && v.Units.Count(c => c.Kind == Hull.Worker) == 1 &&
+                        v.Units.All(c => c.Seat == seat && c.Kind != Hull.Patrol &&
+                            c.Maximum == 3600 && c.Health == c.Maximum), "Reduced Ridge opening or maximum HP");
+                }
+                var (first, second, lane) = pair;
+                if (first == Hull.Patrol)
+                {
+                    Order(d, 0, Maneuver.Train, Own(d, 0, Hull.Base).Id, (int)first);
+                    Order(d, 1, Maneuver.Train, Own(d, 1, Hull.Base).Id, (int)second);
+                    Advance(d, Math.Max(config.Duration(first), config.Duration(second)));
+                    Require(Own(d, 0, first).Id > 20 && Own(d, 1, second).Id > 20,
+                        "Omitted starting roles caused recycled IDs");
+                }
+                int left = Own(d, 0, first).Id, right = Own(d, 1, second).Id;
+                var p = (RidgeLayout.OriginX - 7000, lane);
+                var q = (RidgeLayout.OriginX + 7000, lane);
+                March(d, 0, left, p);
+                March(d, 1, right, q);
+                Until(d, 1200, () => At(Actor(d, 0, left), p) && At(Actor(d, 1, right), q),
+                    $"Extreme {first}/{second} did not reach span");
+                March(d, 0, left, q);
+                March(d, 1, right, p);
+                var a = Actor(d, 0, left);
+                var b = Actor(d, 1, right);
+                int speedA = first == Hull.Lead ? 80 : 100, speedB = second == Hull.Lead ? 80 : 100;
+                for (int i = 0; i < 600 && !(At(a, q) && At(b, p)); i++)
+                {
+                    d.Step();
+                    var nextA = Actor(d, 0, left);
+                    var nextB = Actor(d, 1, right);
+                    if (i == 0)
+                        Require(nextA.X - a.X == speedA && b.X - nextB.X == speedB,
+                            $"Extreme {first}/{second} did not apply maximum speed");
+                    CheckStep(a, nextA, speedA);
+                    CheckStep(b, nextB, speedB);
+                    CheckSweep(a, b, nextA, nextB, d.Tick);
+                    a = nextA;
+                    b = nextB;
+                }
+                Require(At(a, q) && At(b, p),
+                    $"Extreme {first}/{second} stopped at ({a.X},{a.Y}) and ({b.X},{b.Y})");
+            }
+
+            var spare = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians,
+                Preset((0, 0), (18, 9), (69, 1), (70, 0)), solo: true);
+            Require(spare.Apply(0, Ready), "Small solo opening");
+            for (int i = 0; i < 9000; i++)
+            {
+                spare.Think(1);
+                spare.Step();
+                if (i % Rate != 0) continue;
+                if (spare.View(1).Units.Count(c => c.Seat == 1 && c.Kind == Hull.Worker) >= 3) break;
+            }
+            Require(spare.View(1).Units.Count(c => c.Seat == 1 && c.Kind == Hull.Worker) >= 3 &&
+                spare.View(1).Remaining[3] < spare.Config.Deposit(3), "AI did not bootstrap from one worker");
+            Console.WriteLine("PASS Ridge reduced openings, zero-stock AI bootstrap, maximum speed and HP swept passes");
+        }
+
+        private static void CheckStep(Contact old, Contact current, int speed)
+        {
+            // Rounding both coordinates contributes under 1.42 mm to a delta.
+            long dx = current.X - old.X, dy = current.Y - old.Y;
+            Require(dx * dx + dy * dy <= (speed + 2) * (speed + 2) &&
+                !Battlefield.Blocked(Arena.Ridge, current.X, current.Y), "Extreme motion crossed terrain or teleported");
+        }
+    }
+}

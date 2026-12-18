@@ -1,0 +1,549 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using static Crossing.FieldHud;
+using Subject = Crossing.RidgeSelection.Subject;
+using Target = Crossing.RidgeSelection.Target;
+
+namespace Crossing
+{
+    internal sealed partial class DuelDesk
+    {
+        private RidgeField? ridge;
+        private static readonly Color Copper=new Color(1,.59f,.34f);
+        private static bool RidgeShift=>Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+        private static string Machine(Side s)=>s==Side.FarShore ? "Lintel" : "April";
+
+        private bool clean,adminOpen,ridgeStarted;
+        private Hull? placement;
+        private int placementFoundation;
+        private readonly Dictionary<int,HashSet<int>> groups=new Dictionary<int,HashSet<int>>();
+        private int lastIdle;
+        private enum Sheet { None, Watch, Lobby, Connecting, Ready, Waiting, Admin, Command, Clean, Confirm, Result }
+        private Sheet painted;
+        private int paintedRevision,paintedProject,paintedSite;
+        private string? studyRequest;
+        private int requestedProject,requestedSite;
+
+        private Sheet CurrentSheet()
+        {
+            if (watch!=null) return Sheet.Watch;
+            if (adminOpen) return Sheet.Admin;
+            if (view==null) return session==null ? Sheet.Lobby : Sheet.Connecting;
+            if (view.Winner>=0) return Sheet.Result;
+            if (confirming) return Sheet.Confirm;
+            if (view.Tick==0) return view.Plan==0 ? Sheet.Ready : Sheet.Waiting;
+            return clean ? Sheet.Clean : Sheet.Command;
+        }
+
+        private void ResetRidge()
+        {
+            ReleaseInset();
+            if (adminOpen) SetAdmin(false);
+            campusOpen=tacticsOpen=crossingsOpen=rosterOpen=utilitiesOpen=ordersOpen=clean=ridgeStarted=false;
+            shelterId=wreckId=0;
+            supplyTarget=terrainTarget=-1;
+            placement=null;
+            lastIdle=0;
+            studyRequest=null;recoveryNotice=campusNotice=null;
+            groups.Clear();
+            ClearPlans();
+            painted=Sheet.None;
+        }
+
+        private void RidgeSnapshot(DuelView v,bool first)
+        {
+            if (first || v.Winner>=0)
+            {
+                groups.Clear();
+                ClearPlans();
+            }
+            else if (planning) ObservePlans(v);
+            // A delayed acknowledgement can arrive after the request timed
+            // out. Never let a paused solo view send regular orders live.
+            if (v.Paused && !planning && !adminOpen && SoloAdmin(v))
+            {
+                clean=false;
+                planning=true;
+                painted=Sheet.None;
+            }
+            if (v.Winner>=0)
+            {
+                campusOpen=tacticsOpen=crossingsOpen=rosterOpen=utilitiesOpen=ordersOpen=false;
+                if (adminOpen) SetAdmin(false);
+                clean=false;
+                placement=null;
+                message="";
+                until=0;
+                selected.Clear();
+                return;
+            }
+            // Effective settings come from the host. Joining with an invite
+            // does not accept them or expose the host's editing privileges.
+            if (first && v.Tick==0 && !v.Solo && v.Plan==0) ShowAdmin();
+            int before=selected.Count;
+            RidgeSelection.Prune(v,selected);
+            if (before!=selected.Count) painted=Sheet.None;
+            if (placement.HasValue)
+            {
+                var active=RidgeOrders.Build(v,selected,RidgeOrders.PadFor(v,placement.Value));
+                int foundation=active.Target.What==Subject.Unit ? active.Target.Id : 0;
+                if (!active.Allowed || placementFoundation!=foundation)
+                {
+                    placement=null;
+                    painted=Sheet.None;
+                    Notice("Placement cancelled. Recheck your worker, site and stock.");
+                }
+            }
+            if (ridgeStarted || v.Tick<=0) return;
+            ridgeStarted=true;
+            selected.Clear();
+            foreach (var u in v.Units)
+                if (u.Seat==v.Seat && u.Kind==Hull.Worker && u.Health>0) selected.Add(u.Id);
+            if(v.HomeWorks.Phase==SitePhase.Cold)
+                Notice(v.Own==Side.FarShore?"Press V to anchor your shop. Start gathering while it deploys.":
+                    "Press V to connect civic power or build independently. Right-click alloy to gather.");
+            else if (selected.Count!=0) Notice(RidgeOpeningHint);
+        }
+
+        private bool CanCommand => watch==null && view!=null && view.Tick>0 && view.Winner<0 && !confirming && !adminOpen &&
+            (!planning || (view.Paused && adminPending==null));
+
+        private void ShowAdmin()
+        {
+            if (planning) { Notice("Resume your plan with P before opening Admin."); return; }
+            if (adminOpen || view?.Winner>=0 || (session!=null && view==null)) return;
+            placement=null;
+            dragging=clean=confirming=false;
+            SetAdmin(true);
+        }
+
+        private void ConfirmConcede()
+        {
+            if (view==null || view.Winner>=0 || adminOpen) return;
+            dragging=clean=false;
+            placement=null;
+            confirming=true;
+        }
+
+        private void CancelBuild()
+        {
+            placement=null;
+            dragging=false;
+            message="";
+        }
+
+        private void SelectMobile(bool workers,bool fighters,bool scouts=false)
+        {
+            if (!CanCommand) return;
+            CancelBuild();
+            selected.Clear();
+            var v=view!;
+            foreach (var u in v.Units)
+                if (u.Seat==v.Seat && u.Health>0 && RidgeStats.Mobile(u.Kind) &&
+                    (!workers || u.Kind==Hull.Worker) && (!scouts || u.Kind==Hull.Scout) &&
+                    (!fighters || (u.Kind!=Hull.Worker && u.Kind!=Hull.Scout)))
+                    selected.Add(u.Id);
+            if (selected.Count==0) Notice("No matching units on the field.");
+        }
+
+        private void SelectArmy()=>SelectMobile(false,true);
+        private void SelectWorkers()=>SelectMobile(true,false);
+        private void SelectScouts()=>SelectMobile(false,false,true);
+
+        private void SelectContact(int id)
+        {
+            var v=view;
+            if (v==null || !CanCommand || RidgeSelection.Find(v,id)?.Seat!=v.Seat) return;
+            CancelBuild();
+            RidgeSelection.Toggle(selected,id,false);
+        }
+
+        private void SelectIdle()
+        {
+            if (!CanCommand) return;
+            var v=view!;
+            int first=int.MaxValue,next=int.MaxValue;
+            foreach (var u in v.Units)
+                if (u.Seat==v.Seat && u.Kind==Hull.Worker && u.State==Work.Idle && u.Health>0)
+                {
+                    first=Math.Min(first,u.Id);
+                    if (u.Id>lastIdle) next=Math.Min(next,u.Id);
+                }
+            if (first==int.MaxValue) { Notice("All workers are busy."); return; }
+            lastIdle=next==int.MaxValue ? first : next;
+            SelectContact(lastIdle);
+        }
+
+        private void SelectHQ()
+        {
+            if (!CanCommand) return;
+            var v=view!;
+            Contact? fallback=null;
+            foreach (var u in v.Units)
+            {
+                if (u.Seat!=v.Seat || u.Health<=0 || RidgeStats.Mobile(u.Kind) || u.BuildTicks>0) continue;
+                if (u.Kind==Hull.Base) { SelectContact(u.Id); return; }
+                if (fallback==null || u.Kind==Hull.Depot) fallback=u;
+            }
+            if (fallback!=null) SelectContact(fallback.Id);
+            Notice(fallback==null ? "No completed HQ." : $"HQ lost. Selected your {RidgeOrders.Name(fallback.Kind)}.");
+        }
+
+        private void FocusSelection(DuelView v)
+        {
+            if (!CanCommand) return;
+            v=view!;
+            foreach (var u in v.Units)
+                if (u.Seat==v.Seat && u.Health>0 && selected.Contains(u.Id))
+                { ridge!.Focus(u.Id); return; }
+            Notice("Select a unit or building to follow.");
+        }
+
+        private bool CanTrainSelection(DuelView v,Hull kind)=>RidgeOrders.CanTrain(v,selected,kind);
+        private bool CanBuildSelection(DuelView v,Hull kind)=>
+            RidgeOrders.Build(v,selected,RidgeOrders.PadFor(v,kind),kind).Allowed;
+        private bool CanStopSelection(DuelView v)=>RidgeOrders.CanStop(v,selected);
+
+        private void Acknowledge(string text)
+        {
+            if (planning) { PlannedNotice(); return; }
+            audioBus.PlayOneShot(orderSound);
+            message=text;
+            until=Time.unscaledTime+1.2f;
+        }
+
+        private void Train(Hull kind)
+        {
+            if (!CanCommand) return;
+            var v=view!;
+            if (!CanTrainSelection(v,kind)) { Notice("Check cost, queue space and unit capacity."); return; }
+            if (RidgeOrders.Train(v,selected,kind,Send)>0)
+                Acknowledge($"Requested {RidgeOrders.Name(kind)} production.");
+        }
+
+        private void Study(int siteId,int project)
+        {
+            if (!CanCommand || project<1 || project>RidgeAdvance.LastProject) return;
+            var v=view!;
+            var site=RidgeSelection.Find(v,siteId);
+            if (site==null || site.Seat!=v.Seat || !selected.Contains(siteId) || site.Kind!=Hull.Depot) return;
+            string need=RidgeAdvance.Need(v,site,project);
+            if (need.Length>0) { Notice(need); return; }
+            if (RidgeOrders.Study(v,selected,siteId,project,Send))
+            {
+                Acknowledge($"Research requested   ·   {RidgeAdvance.Name(v.Own,project)}");
+                if (!planning)
+                {
+                    studyRequest=message;
+                    requestedProject=project;
+                    requestedSite=siteId;
+                }
+            }
+        }
+
+        private void ObserveStudy(DuelView v)
+        {
+            if (studyRequest==null) return;
+            if (message!=studyRequest || Time.unscaledTime>=until) { studyRequest=null; return; }
+            // Coalescing can skip the whole in-progress view of a short study.
+            bool received=v.Research==requestedProject && v.ResearchSite==requestedSite;
+            if (!received && v.Doctrine!=requestedProject && v.Fit!=requestedProject &&
+                !(requestedProject==3 && v.Siege) &&
+                !(requestedProject==RidgeAdvance.Network && v.NetworkBuilt)) return;
+            studyRequest=null;
+            message="";
+            until=0;
+        }
+
+        private void CancelStudy(int siteId)
+        {
+            if (!CanCommand) return;
+            var v=view!;
+            if (v.Research!=paintedProject || siteId!=paintedSite) return;
+            if (RidgeOrders.CancelStudy(v,selected,siteId,Send))
+                Acknowledge($"Cancellation requested   ·   {RidgeAdvance.Name(v.Own,v.Research)}");
+        }
+
+        private void StartBuild(Hull kind)
+        {
+            if (!CanCommand) return;
+            var v=view!;
+            var order=RidgeOrders.Build(v,selected,RidgeOrders.PadFor(v,kind),kind);
+            if (!order.Allowed) { Notice(order.Hint); return; }
+            dragging=clean=false;
+            placement=kind;
+            placementFoundation=order.Target.What==Subject.Unit ? order.Target.Id : 0;
+            message="";
+        }
+
+        private void StopSelection()
+        {
+            if (!CanCommand) return;
+            CancelBuild();
+            int count=RidgeOrders.Stop(view!,selected,Send);
+            if (count>0) Acknowledge($"Stop requested   ·   {count} selected");
+        }
+
+        // UI labels are extensions of world targets. Their live IDs are
+        // resolved again, never retained as a snapshot or raw array position.
+        private Target RidgeTarget(DuelView v,Vector2 pixel)
+        {
+            if (!clean)
+            {
+                int id=RidgeContactLabel(pixel);
+                if (id>0) return new Target(Subject.Unit,id);
+                id=RidgeNodeLabel(pixel);
+                if (id>=0) return new Target(Subject.Node,id);
+                id=RidgePadLabel(pixel);
+                if (id>=0) return new Target(Subject.Pad,id);
+            }
+            return RidgeSelection.TargetAt(ridge!,v,pixel);
+        }
+
+        private RidgeOrders.Order ResolveRidge(DuelView v,Vector2 pixel) =>
+            RidgeOrders.Resolve(v,selected,RidgeTarget(v,pixel),placement);
+
+        private string RidgeHint(DuelView v)
+        {
+            const string help="Shift-click toggles    1–9 recall    Ctrl/Cmd + number saves    Add Shift to detach selected";
+            var pixel=(Vector2)Input.mousePosition;
+            if (dragging || !ridge!.Lens.pixelRect.Contains(pixel) || ui.Hit(Pointer,false)) return help;
+            var order=ResolveRidge(v,pixel);
+            if (!order.Allowed) return order.Hint;
+            return (placement.HasValue ? "Left-click   ·   " : "Right-click   ·   ")+order.Hint;
+        }
+
+        private void DispatchRidge(DuelView v,Vector2 pixel)
+        {
+            if (!CanCommand) return;
+            var order=ResolveRidge(v,pixel);
+            if (!order.Allowed) { Notice(order.Hint); return; }
+            int n=RidgeOrders.Issue(v,selected,order,Send);
+            if (n==0) { Notice("No orders sent. Check the selection and target."); return; }
+            placement=null;
+            string action=order.Action==Maneuver.March ? "Move" : order.Action.ToString();
+            Acknowledge(n==order.Eligible ? $"{action} requested   ·   {n} ordered" :
+                $"{action} requested   ·   {n} of {order.Eligible} ordered");
+        }
+
+        private void RidgeInput(Vector2 pointer)
+        {
+            addingPlan=false;
+            var v=view;
+            if (Input.GetKeyDown(KeyCode.Escape))
+            {
+                if (adminOpen) SetAdmin(false);
+                else if (placement.HasValue) CancelBuild();
+                else if (ordersOpen) ToggleOrders();
+                else if (campusOpen) ToggleCampus();
+                else if (utilitiesOpen) ToggleUtilities();
+                else if (rosterOpen) ToggleRoster();
+                else if (tacticsOpen) ToggleTactics();
+                else if (crossingsOpen) ToggleCrossings();
+                else if (dragging) dragging=false;
+                else if (confirming) confirming=false;
+                else ConfirmConcede();
+                return;
+            }
+            if (Input.GetKeyDown(KeyCode.F2) && !confirming)
+            {
+                if (adminOpen) SetAdmin(false);
+                else ShowAdmin();
+                return;
+            }
+            if (adminOpen && AdminTyping()) return;
+
+            // Hit lists are built on Repaint. Never click through a newly
+            // opened sheet or a stale selection. Individual actions also
+            // revalidate their actor, target and price against the current view.
+            if (painted!=CurrentSheet() || (v!=null && (paintedRevision!=v.ConfigRevision ||
+                (painted==Sheet.Command && (paintedProject!=v.Research || paintedSite!=v.ResearchSite)))))
+            { dragging=false; return; }
+            if (Input.GetMouseButtonDown(0) && ui.Hit(pointer,false))
+            {
+                dragging=false;
+                ui.Hit(pointer,true);
+                return;
+            }
+            if (adminOpen)
+            {
+                if (v!=null && v.Paused && SoloAdmin(v) && !adminNaming)
+                    ridge!.Navigate(AdminBlocksCamera(pointer));
+                return;
+            }
+            if (!CanCommand || v==null) return;
+            OrderOnRidge(v,pointer);
+        }
+
+        private void OrderOnRidge(DuelView v,Vector2 pointer)
+        {
+            var fieldView=ridge!;
+            bool chord=Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand)
+                || Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+            var pixel=(Vector2)Input.mousePosition;
+            bool blocked=ui.Hit(pointer,false) || !fieldView.Lens.pixelRect.Contains(pixel);
+            if (!chord) fieldView.Navigate(blocked);
+            if (!chord && Input.GetKeyDown(KeyCode.P) && SoloAdmin(v)) { TogglePlanning(); return; }
+            if (!chord && Input.GetKeyDown(KeyCode.V)) { ToggleCampus();return; }
+            if (!chord && Input.GetKeyDown(KeyCode.T)) { ToggleTactics(); return; }
+            if (!chord && Input.GetKeyDown(KeyCode.K)) { ToggleCrossings(); return; }
+            if (!chord && Input.GetKeyDown(KeyCode.J)) { ToggleRoster(); return; }
+            if (!chord && Input.GetKeyDown(KeyCode.U)) { ToggleUtilities(); return; }
+            if (!chord && Input.GetKeyDown(KeyCode.O)) { ToggleOrders(); return; }
+            if (Input.GetKeyDown(KeyCode.H) && !planning) { CancelBuild(); clean=!clean; return; }
+            if (Input.GetKeyDown(KeyCode.Space)) FocusSelection(v);
+            if (chord && Input.GetKeyDown(KeyCode.A)) { SelectAll(v); return; }
+            for (int n=1;n<=9;n++)
+                if (Input.GetKeyDown((KeyCode)((int)KeyCode.Alpha0+n))) { Group(v,n,chord); return; }
+            if (!chord && Input.GetKeyDown(KeyCode.F)) { SelectArmy(); return; }
+            if (!chord && Input.GetKeyDown(KeyCode.G)) { SelectScouts(); return; }
+            if (!chord && Input.GetKeyDown(KeyCode.I)) { SelectIdle(); return; }
+            if (!chord && Input.GetKeyDown(KeyCode.B)) { SelectHQ(); return; }
+
+            if (Input.GetMouseButtonDown(1))
+            {
+                dragging=false;
+                if (blocked) return;
+                if (placement.HasValue) CancelBuild();
+                else DispatchRidge(v,pixel);
+                return;
+            }
+            if (Input.GetMouseButtonDown(0) && !blocked)
+            {
+                if (placement.HasValue) { DispatchRidge(v,pixel); return; }
+                start=pixel;
+                dragging=true;
+            }
+            if (dragging && !Input.GetMouseButton(0))
+            {
+                dragging=false;
+                if (!Input.GetMouseButtonUp(0) || blocked) return;
+                message="";
+                Target? marker=RidgeSelection.Click(fieldView.Lens,start,pixel) ? RidgeTarget(v,pixel) : null;
+                if(marker.HasValue && marker.Value.What is Subject.None or Subject.Ground && !RidgeShift && PickSupport(v,pixel))return;
+                RidgeSelection.Apply(fieldView,v,start,pixel,RidgeShift,selected,marker);
+            }
+        }
+
+        private void DrawRidge()
+        {
+            var v=view;
+            painted=CurrentSheet();
+            paintedRevision=v?.ConfigRevision ?? 0;
+            paintedProject=v?.Research ?? 0;
+            paintedSite=v?.ResearchSite ?? -1;
+            if (watch!=null && v!=null) { DrawWatch(v); return; }
+            if (adminOpen) { DrawAdmin(v); return; }
+            if (painted==Sheet.Clean) return;
+            if (v!=null && painted==Sheet.Command) { RidgePanel(v); return; }
+            if (v==null) RidgeLobby(ui.W,ui.H);
+            else RidgePrompt(v);
+
+            var footer=new Rect(0,ui.H-39,ui.W,39);
+            bool alert=painted!=Sheet.Result && Time.unscaledTime<until && message.Length>0;
+            ui.Fill(footer,Panel);
+            ui.Block(footer);
+            ui.Text(footer,alert ? message : "F11   Window      M   Sound      F2   Match rules",16,
+                alert ? Amber : White,false,TextAnchor.MiddleCenter);
+        }
+
+        private void RidgePrompt(DuelView v)
+        {
+            float x=ui.W*.5f-320,y=ui.H-236;
+            ui.Block(new Rect(0,0,ui.W,ui.H));
+            ui.Card(new Rect(x,y,640,174));
+            bool done=v.Winner>=0;
+            string heading=done ? (v.Winner==2 ? "Draw" : v.Winner==v.Seat ? "Victory" : "Defeat") :
+                confirming ? "Surrender this match?" : v.Plan==0 ? "Ready to deploy?" : "Waiting for your opponent";
+            string line=v.DeadPosition ? "Neither side can field a unit or attack a building." :
+                v.Winner==2 ? "Both sides lost their last building together." :
+                done ? "Match complete" : confirming ? "Your opponent wins if you surrender." :
+                "Gather resources. Train your force. Destroy every completed enemy building.";
+            ui.Text(new Rect(x+15,y+12,610,43),heading,26,White,true,TextAnchor.MiddleCenter);
+            ui.Text(new Rect(x+12,y+53,616,34),line,17,Quiet,false,TextAnchor.MiddleCenter);
+            if (done)
+                ui.Button(new Rect(x+170,y+101,300,49),"Return to lobby",Leave,true,
+                    Time.unscaledTime-resultTime>=1);
+            else if (confirming)
+            {
+                ui.Button(new Rect(x+32,y+101,280,49),"Keep playing",()=>confirming=false,true);
+                ui.Button(new Rect(x+328,y+101,280,49),"Surrender",()=>
+                {
+                    if (confirming && view!=null && view.Winner<0) Send(new Directive(Maneuver.Concede));
+                });
+            }
+            else
+            {
+                ui.Button(new Rect(x+32,y+101,202,49),"Leave lobby",Leave);
+                if (v.Plan==0 && v.Solo)
+                    ui.Button(new Rect(x+250,y+101,358,49),"Deploy   /   "+NameOf(v.Own),()=>
+                    {
+                        var current=view;
+                        if (current!=null && current.Tick==0 && current.Plan==0 && current.Solo &&
+                            current.Winner<0) Send(new Directive(Maneuver.Commit,1));
+                    },true);
+                else ui.Button(new Rect(x+250,y+101,358,49),v.Plan==0 ? "Review rules & ready" : "View rules",
+                    ShowAdmin,v.Plan==0);
+            }
+        }
+
+        private void RidgeLobby(float w,float h)
+        {
+            float x=w-430,y=(h-660)*.5f;
+            ui.Card(new Rect(x-30,y-10,430,666));
+            ui.Label(x,y+17,"THE CROSSING     /     RIDGE",Mint,360);
+            ui.Text(new Rect(x-2,y+47,376,55),"Battle for the banks",34,White,true);
+            ui.Text(new Rect(x,y+109,366,77),
+                "Gather ore. Research at a depot.\nScout for the enemy and destroy every\ncompleted enemy building to win.",18,Quiet);
+            ui.Button(new Rect(x,y+199,176,46),"Far Shore",()=>side=Side.FarShore,
+                active:side==Side.FarShore,enabled:session==null);
+            ui.Button(new Rect(x+188,y+199,176,46),"Custodians",()=>side=Side.Custodians,
+                active:side==Side.Custodians,enabled:session==null);
+            if(session==null)
+            {
+                ui.Button(new Rect(x,y+252,364,39),board==null?"Map    /    Random Ridge   ›":$"{board.Code}  ·  {board.Width} m  ·  {board.Capacity} starts  ›",
+                    ()=>boardOpen=!boardOpen,active:boardOpen);
+                if(boardOpen) BoardMenu(y);
+            }
+            else if(view!=null) ui.Text(new Rect(x,y+252,364,39),$"{view.Layout.Code}  ·  {view.Layout.Width} m  ·  {view.Layout.Capacity} starts",18,Amber,true);
+            if (session==null)
+            {
+                ui.Button(new Rect(x,y+302,364,44),"Admin   F2     /     "+AdminSummary(),ShowAdmin);
+                ui.Button(new Rect(x,y+358,364,54),"Skirmish vs AI",()=>Begin(true),true);
+                string network=address==0 ? addresses.Count==1 ? "This Mac only" : "This Mac only   /   Switch to LAN ›" :
+                    "Private LAN   "+addresses[address]+"  ›";
+                ui.Button(new Rect(x,y+428,364,39),network,()=>address=(address+1)%addresses.Count,
+                    enabled:addresses.Count>1);
+                ui.Button(new Rect(x,y+478,176,48),"Host 1v1",()=>Begin(false));
+                ui.Button(new Rect(x+188,y+478,176,48),"Join copied link",()=>Begin(false,true));
+                ui.Button(new Rect(x,y+535,364,40),"Watch AI vs AI",BeginWatch,true);
+                ui.Button(new Rect(x,y+583,364,46),"Rescue exercise",()=>
+                {
+                    gameObject.SetActive(false);
+                    Destroy(gameObject);
+                    field.enabled=true;
+                });
+            }
+            else
+            {
+                ui.Text(new Rect(x,y+324,365,65),session.Link?.Status ?? "Starting server…",21,White,true);
+                if (!solo && session.Invite.Length>0 && session.Link?.Status=="Waiting for opponent")
+                {
+                    ui.Label(x,y+392,address==0 ? "THIS MAC ONLY" : "PRIVATE LAN   "+addresses[address],Amber,364);
+                    ui.Button(new Rect(x,y+426,364,48),"Copy private link",()=>
+                    {
+                        if (session==null || session.Invite.Length==0) return;
+                        GUIUtility.systemCopyBuffer=session.Invite;
+                        Notice("Private link copied.");
+                    },true);
+                    ui.Text(new Rect(x,y+487,364,45),address==0 ?
+                        "To invite another Mac, cancel and choose\na private LAN address before hosting." :
+                        "Share this link only on a trusted network.",16,Quiet);
+                }
+                ui.Button(new Rect(x,y+567,364,46),"Cancel",Leave);
+            }
+        }
+    }
+}

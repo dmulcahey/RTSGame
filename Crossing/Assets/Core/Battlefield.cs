@@ -1,0 +1,140 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+
+namespace Crossing
+{
+    public static class Battlefield
+    {
+        public const int RidgeMinX = RidgeLayout.MinX, RidgeMaxX = RidgeLayout.MaxX,
+            RidgeMinY = RidgeLayout.MinY, RidgeMaxY = RidgeLayout.MaxY;
+
+        // Symmetric starts. Narrows offers three crossings, Divide two staggered ridges.
+        private static readonly (int L, int T, int R, int B)[][] Walls =
+        {
+            new[] { (430,100,570,245), (430,355,570,500) },
+            new[] { (300,0,370,210), (630,390,700,600), (300,340,370,510), (630,90,700,260) },
+            Array.Empty<(int,int,int,int)>()
+        };
+
+        public static (int X, int Y)[] Sites(Arena map) => map switch
+        {
+            Arena.Ridge => Array.Empty<(int X, int Y)>(),
+            Arena.Narrows => new[] { (210,300), (500,52), (500,300), (500,548), (790,300) },
+            Arena.Divide => new[] { (185,165), (495,115), (500,300), (505,485), (815,435) },
+            _ => throw new ArgumentOutOfRangeException(nameof(map))
+        };
+
+        public static bool Blocked(Arena map, int x, int y)
+        {
+            if (map == Arena.Ridge)
+            {
+                return RidgeMap.Reference.Blocked(x,y);
+            }
+            else if ((uint)x > 1000 || (uint)y > 600) return true;
+            foreach (var w in Walls[(int)map])
+                if (x >= w.L && x <= w.R && y >= w.T && y <= w.B) return true;
+            return false;
+        }
+
+        // Clip a segment against both axes of each closed wall. One predicate for
+        // movement, line of fire and vision, including shots parallel to a wall.
+        private static bool Clip(double a, double d, int low, int high, ref double enter, ref double leave)
+        {
+            // Margin also keeps rounded integer snapshots out of blocked cells.
+            if (d == 0) return a >= low - 0.5 && a <= high + 0.5;
+            double t = (low - 0.5 - a) / d, u = (high + 0.5 - a) / d;
+            enter = Math.Max(enter, Math.Min(t, u));
+            leave = Math.Min(leave, Math.Max(t, u));
+            return enter <= leave;
+        }
+
+        internal static bool Clear(Arena map, double x, double y, double tx, double ty) =>
+            map == Arena.Ridge ? RidgeMap.Reference.Clear(x,y,tx,ty) : Clear(Walls[(int)map], x, y, tx, ty);
+
+        // A gun or a target can be at the centre of its own foundation.
+        // Exempt only that footprint, never a terrain wall or third site.
+        public static bool Visible(Arena map, int x, int y, int tx, int ty) =>
+            map != Arena.Ridge ? Clear(map, x, y, tx, ty) :
+                RidgeMap.Reference.Visible(x,y,tx,ty);
+
+        internal static bool Clear((int L, int T, int R, int B)[] walls, double x, double y, double tx, double ty,
+            bool siteSight = false)
+        {
+            foreach (var w in walls)
+            {
+                if (siteSight && ((x * 2 == w.L + w.R && y * 2 == w.T + w.B) ||
+                                  (tx * 2 == w.L + w.R && ty * 2 == w.T + w.B))) continue;
+                double enter = 0, leave = 1;
+                if (Clip(x, tx - x, w.L, w.R, ref enter, ref leave) &&
+                    Clip(y, ty - y, w.T, w.B, ref enter, ref leave)) return false;
+            }
+            return true;
+        }
+
+        // The rescue's two-aperture lane planner cannot route around several
+        // independent obstacles. Search just their corners when a new order arrives.
+        internal static Stack<(int X, int Y)>? Route(Arena map, double x, double y, int tx, int ty,
+            List<(int L, int T, int R, int B)>? parked = null, RidgeMap? survey = null,
+            (int L,int T,int R,int B)[]? geometry = null)
+        {
+            if (map == Arena.Ridge && survey == null) return RidgeMap.Reference.Route(x,y,tx,ty,parked);
+            if (survey != null && survey.Blocked(tx, ty)) return null;
+            var walls = geometry ?? Walls[(int)map];
+            if (parked != null && parked.Count > 0)
+            {
+                var combined = new (int L, int T, int R, int B)[walls.Length + parked.Count];
+                walls.CopyTo(combined, 0);
+                parked.CopyTo(combined, walls.Length);
+                walls = combined;
+            }
+            var route = new Stack<(int, int)>();
+            route.Push((tx, ty));
+            if (Clear(walls, x, y, tx, ty)) return route;
+
+            var points = new List<(int X, int Y)> { (tx,ty) };
+            void Add(int px, int py)
+            {
+                if (!(survey?.Blocked(px,py) ?? Blocked(map,px,py)) && Clear(walls, px, py, px, py)) points.Add((px, py));
+            }
+            foreach (var w in walls)
+            {
+                Add(w.L - 8, w.T - 8);
+                Add(w.R + 8, w.T - 8);
+                Add(w.L - 8, w.B + 8);
+                Add(w.R + 8, w.B + 8);
+            }
+            var distance = new double[points.Count];
+            var done = new bool[points.Count];
+            var via = new int[points.Count];
+            for (int i = 0; i < points.Count; i++) distance[i] = double.PositiveInfinity;
+            int from = -1;
+            double cost = 0;
+            while (from != 0)
+            {
+                int next = -1;
+                for (int i = 0; i < points.Count; i++)
+                {
+                    if (done[i]) continue;
+                    var p = points[i];
+                    double dx = p.X - x, dy = p.Y - y;
+                    double total = cost + Math.Sqrt(dx * dx + dy * dy);
+                    if (total < distance[i] && Clear(walls, x, y, p.X, p.Y))
+                    {
+                        distance[i] = total;
+                        via[i] = from;
+                    }
+                    if (distance[i] < (next < 0 ? double.PositiveInfinity : distance[next])) next = i;
+                }
+                if (next < 0) return null;
+                done[next] = true;
+                from = next;
+                cost = distance[from];
+                x = points[from].X;
+                y = points[from].Y;
+            }
+            for (int i = via[0]; i >= 0; i = via[i]) route.Push(points[i]);
+            return route;
+        }
+    }
+}

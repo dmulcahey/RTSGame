@@ -31,19 +31,27 @@ namespace Crossing
         private static Vector3 V(float x, float y, float z) => new Vector3(x, y, z);
         private static Vector3 Y(float y) => new Vector3(0, y, 0);
 
-        public static ValleyMesh Foundations()
+        public static ValleyMesh Foundations(bool ridge, ValleyMesh? bypass = null)
         {
             var work = new ValleyMesh();
+            // Build the bypass in its own local frame on Ridge. Its entire
+            // footing, lip, bearings, towers and stays travel with the deck.
+            var north = bypass ?? work;
+            int station = bypass == null ? 26 : 0;
             foreach (int bank in new[] { -1, 1 })
             {
-                foreach (int route in new[] { 0, 26 })
+                for (int lane = 0; lane < 2; lane++)
                 {
-                    Headwall(work, bank, route);
+                    int route = lane * station;
+                    var body = lane == 0 ? work : north;
+                    Headwall(body, bank, route, lane == 0);
                     foreach (int rail in new[] { -1, 1 })
                     {
-                        if (route == 0) JackTower(work, bank, rail);
-                        else CableTower(work, bank, rail);
-                        Margin(work, bank, route, rail);
+                        if (lane == 0) JackTower(body, bank, rail, ridge && rail > 0);
+                        else CableTower(body, bank, rail, station, ridge && rail < 0);
+                        // The Ridge streets narrow after the first kerbstone.
+                        // Rescue keeps its full-width concrete approaches.
+                        Margin(body, bank, route, rail, ridge ? 1 : 27);
                     }
                 }
                 Inlet(work, bank);
@@ -54,26 +62,26 @@ namespace Crossing
             foreach (int rail in new[] { -1, 1 })
             {
                 float height = rail > 0 ? 5.76f : 3.88f;
-                float z = 26 + rail * 5.83f;
+                float z = station + rail * 5.83f;
                 var start = V(-8.74f, height, z);
                 var end = V(8.74f, height, z);
                 float sag = height - 1.94f;
-                work.Cable(start, end, sag, .083f, Steel, 24);
-                work.Cable(start + Y(.18f), end + Y(.18f), sag, .038f, Alloy, 24);
+                north.Cable(start, end, sag, .083f, Steel, 24);
+                north.Cable(start + Y(.18f), end + Y(.18f), sag, .038f, Alloy, 24);
                 for (int i = 1; i < 12; i++)
                 {
                     float t = i / 12f;
                     Vector3 seat = Vector3.Lerp(start, end, t) - Y(4 * sag * t * (1 - t));
-                    Vector3 shoe = V(seat.x, .18f, 26 + rail * 5.42f);
-                    work.Pipe(shoe, seat + Y(.2f), .034f, Iron, 5, 1, false);
-                    work.Pipe(shoe, Vector3.Lerp(shoe, seat, .21f), .067f, Carbon, 6);
-                    work.Box(seat.x, seat.y + .076f, seat.z, .16f, .32f, .198f, Steel);
+                    Vector3 shoe = V(seat.x, .18f, station + rail * 5.42f);
+                    north.Pipe(shoe, seat + Y(.2f), .034f, Iron, 5, 1, false);
+                    north.Pipe(shoe, Vector3.Lerp(shoe, seat, .21f), .067f, Carbon, 6);
+                    north.Box(seat.x, seat.y + .076f, seat.z, .16f, .32f, .198f, Steel);
                 }
             }
             return work;
         }
 
-        private static void Headwall(ValleyMesh work, int bank, float z)
+        private static void Headwall(ValleyMesh work, int bank, float z, bool primary)
         {
             float x = bank * 9.64f;
             work.Housing(V(x, -2.88f, z), V(1.85f, 4.62f, 13.47f), .29f, .11f, Concrete);
@@ -91,7 +99,7 @@ namespace Crossing
                 {
                     // Recessed bay light with a metal shade and two guard bands.
                     work.Housing(V(bank * 8.10f, -2.30f, bay), V(.28f, .37f, .86f), .05f, .03f, Carbon);
-                    work.Box(bank * 7.948f, -2.36f, bay, .088f, .114f, .69f, z == 0 ? AmberLamp : PilotLamp);
+                    work.Box(bank * 7.948f, -2.36f, bay, .088f, .114f, .69f, primary ? AmberLamp : PilotLamp);
                     work.Box(bank * 7.92f, -2.20f, bay, .26f, .065f, .94f, Iron);
                     foreach (float dz in new[] { -.215f, .215f })
                         work.Box(bank * 7.90f, -2.35f, bay + dz, .041f, .19f, .027f, Carbon);
@@ -106,7 +114,7 @@ namespace Crossing
             }
         }
 
-        private static void JackTower(ValleyMesh work, int bank, int rail)
+        private static void JackTower(ValleyMesh work, int bank, int rail, bool inside)
         {
             Vector3 Point(float x, float y, float offset = 0) => V(x * bank, y, (6.19f + offset) * rail);
             float height = rail > 0 ? 6.17f : 3.76f;
@@ -153,11 +161,15 @@ namespace Crossing
             foreach (int side in new[] { -1, 1 })
             {
                 Vector3 upper = Point(7.88f, height - .24f, .39f * side);
-                Vector3 anchor = Point(9.56f + .21f * side, .38f, 2.34f);
+                Vector3 anchor = inside ? Point(9.56f + .21f * side, 1.19f, .05f) :
+                    Point(9.56f + .21f * side, .38f, 2.34f);
                 work.Pipe(upper, anchor, .047f, Steel, 6, 1, false);
                 work.Pipe(anchor, Vector3.Lerp(anchor, upper, .22f), .108f, Alloy, 8);
             }
-            work.Housing(Point(9.55f, .13f, 2.24f), V(.81f, .51f, .84f), .14f, .076f, Iron);
+            // Seat the inner restraint on the existing steel plinth. Its
+            // original ground anchor would project 8.85 m into the next lane.
+            work.Housing(inside ? Point(9.55f, .95f) : Point(9.55f, .13f, 2.24f),
+                V(.81f, .51f, .84f), .14f, .076f, Iron);
             work.Housing(crown, V(1.26f, .52f, 1.46f), .186f, .078f, Carbon);
             work.Housing(crown + Y(.29f), V(1.22f, .17f, 1.44f), .16f, .06f, Ceramic);
             work.Drum(crown + Y(.45f), .22f, .19f, .19f, Carbon, 12);
@@ -170,13 +182,13 @@ namespace Crossing
             }
         }
 
-        private static void CableTower(ValleyMesh work, int bank, int rail)
+        private static void CableTower(ValleyMesh work, int bank, int rail, float station, bool inside)
         {
             float height = rail > 0 ? 5.76f : 3.88f;
-            float z = 26 + rail * 5.83f;
+            float z = station + rail * 5.83f;
             Vector3 tower = V(8.74f * bank, height, z);
             Vector3 shoe = V(9.23f * bank, .32f, z);
-            Vector3 back = V(9.43f * bank, .32f, z + 1.92f * rail);
+            Vector3 back = V(9.43f * bank, .32f, z + (inside ? .45f : 1.92f) * rail);
             work.Housing(shoe - Y(.31f), V(1.42f, 1.02f, 1.32f), .16f, .09f, Concrete);
             work.Housing(back - Y(.51f), V(.94f, 1.37f, .94f), .16f, .066f, Steel);
             work.Beam(shoe, tower, .72f, .54f, Alloy);
@@ -214,12 +226,12 @@ namespace Crossing
             }
         }
 
-        private static void Margin(ValleyMesh work, int bank, float route, int rail)
+        private static void Margin(ValleyMesh work, int bank, float route, int rail, int count)
         {
             float z = route + rail * 4.98f;
             // A few joints are missing from the precast curb. Break both
             // before the north turn, the staging pad, and the garrison door.
-            for (int i = 0; i < 27; i++)
+            for (int i = 0; i < count; i++)
             {
                 float distance = 11.21f + i * 1.94f;
                 if (distance > 14.3f && distance < 22.72f && rail * (13 - route) > 0) continue;
@@ -236,7 +248,7 @@ namespace Crossing
             }
         }
 
-        public static ValleyMesh Span(int section, bool northern)
+        public static ValleyMesh Span(int section, bool northern, bool flush=false)
         {
             var span = new ValleyMesh();
             // Under the road skin, cross members and longitudinal box beams
@@ -260,23 +272,27 @@ namespace Crossing
                     span.Box(0, -1.17f, 4.08f * sign, 1.35f, .14f, .23f, Carbon);
                     span.Box(0, -1.255f, 4.08f * sign, 1.21f, .056f, .178f, northern ? PilotLamp : AmberLamp);
                 }
-                RoadSkin(span, section, sign, northern);
+                RoadSkin(span, section, sign, northern, flush);
                 Bulwark(span, section, sign, northern);
             }
-            span.Box(-.64f, .006f, 0, 2.38f, .01f, .077f, Pale);
+            if (!flush) span.Box(-.64f, .006f, 0, 2.38f, .01f, .077f, Pale);
             return span;
         }
 
-        private static void RoadSkin(ValleyMesh span, int section, int side, bool northern)
+        private static void RoadSkin(ValleyMesh span, int section, int side, bool northern, bool flush)
         {
+            // Use flush inspection plates in the multiplayer machine lane.
+            // The film builder's soles are smaller than the rescue deck gaps.
+            if (flush)
+                span.Box(0, -.041f, side*2.066f, 4, .081f, 4.132f, Iron);
             for (int i = 0; i < 2; i++)
             {
                 float x = i * 2 - 1;
                 float z = side * 2.069f;
                 uint face = northern ? 0x697173U : ((i + section + side) % 3 == 0 ? 0x555e61U : 0x4c565bU);
-                span.Housing(V(x, -.086f, z), V(1.994f, .172f, 4.12f), .077f, .021f, face);
+                span.Housing(V(x, -.086f, z), V(1.994f, .172f, 4.12f), .077f, flush ? .003f : .021f, face);
                 // Access panels have separate fasteners seated in a shadow gap.
-                for (int j = 0; j < 2; j++)
+                for (int j = 0; !flush && j < 2; j++)
                 {
                     float bolt = x + (j == 0 ? -.82f : .82f);
                     span.Drum(V(bolt, .006f, side * 3.48f), .059f, .059f, .014f, Carbon, 8);
@@ -289,11 +305,25 @@ namespace Crossing
                     span.Box(slot, -.025f, side * 4.465f, .119f, .057f, .538f, Iron);
                 }
                 span.Box(x, .006f, side * 4.177f, 1.969f, .012f, .087f, Steel);
-                span.Box(x, .008f, side * 3.941f, 1.965f, .013f, .095f, Pale);
-                span.Box(x, .007f, side * 3.651f, 1.98f, .012f, .047f, Ochre);
+                if (flush)
+                {
+                    // Angle irons hold the grating down outboard of the flush
+                    // lane. Their narrow rim and washers catch the bank light.
+                    float rim = side * 4.737f;
+                    span.Box(x, .008f, rim, 1.965f, .016f, .052f, Steel);
+                    for (int k = -1; k <= 1; k += 2)
+                    {
+                        float bolt = x + k * .79f;
+                        span.Box(bolt, .016f, side * 4.258f, .096f, .014f, .223f, Iron);
+                        span.Drum(V(bolt, .025f, side * 4.247f), .037f, .037f, .009f, Carbon, 8);
+                        span.Drum(V(bolt, .035f, side * 4.247f), .026f, .024f, .014f, Alloy, 6);
+                    }
+                }
+                if (!flush) span.Box(x, .008f, side * 3.941f, 1.965f, .013f, .095f, Pale);
+                if (!flush) span.Box(x, .007f, side * 3.651f, 1.98f, .012f, .047f, Ochre);
             }
 
-            if (section == 2)
+            if (!flush && section == 2)
             {
                 for (int j = 0; j < 2; j++)
                 {
@@ -384,7 +414,7 @@ namespace Crossing
             return gate;
         }
 
-        public static ValleyMesh Relay()
+        public static ValleyMesh Relay(ValleyMesh? windows = null)
         {
             // A concrete storm shelter under a glazed operations floor. The
             // western loading lock is recessed to the simulation's entry point.
@@ -395,7 +425,7 @@ namespace Crossing
             relay.Housing(V(.94f, 1.17f, 0), V(4.56f, 1.67f, 6.43f), .83f, .091f, Steel);
             LoadingLock(relay);
             Radiators(relay);
-            Operations(relay);
+            Operations(relay, windows);
             Roof(relay);
             return relay;
         }
@@ -470,11 +500,14 @@ namespace Crossing
             }
         }
 
-        private static void Operations(ValleyMesh relay)
+        private static void Operations(ValleyMesh relay, ValleyMesh? windows)
         {
             relay.Housing(V(.02f, 2.041f, 0), V(7.409f, .268f, 6.74f), 1.394f, .062f, Carbon);
             relay.Housing(V(-.096f, 2.201f, 0), V(7.807f, .188f, 6.96f), 1.537f, .043f, Ceramic);
-            relay.Housing(V(.018f, 2.649f, 0), V(6.59f, .751f, 5.71f), 1.22f, .061f, Glass);
+            // The same clipped skin meets the old jambs and roof in both
+            // modes. Only Ridge opens the recess behind it.
+            (windows ?? relay).Housing(V(.018f, 2.649f, 0), V(6.59f, .751f, 5.71f), 1.22f, .061f, Glass);
+            if (windows != null) WatchDesk(relay);
             relay.Housing(V(.027f, 3.073f, 0), V(7.044f, .214f, 6.27f), 1.285f, .047f, Steel);
             relay.Housing(V(.035f, 3.225f, 0), V(7.224f, .142f, 6.483f), 1.306f, .041f, Ceramic);
             relay.Housing(V(.035f, 3.316f, 0), V(6.779f, .082f, 5.892f), 1.325f, .031f, Carbon);
@@ -486,7 +519,7 @@ namespace Crossing
                     relay.Box(x, 2.624f, side * 2.875f, .078f, .725f, .13f, Steel);
                     if (i == 2) continue;
                     relay.Box(x + .411f, 2.479f, side * 2.889f, .73f, .103f, .047f, GlassEdge);
-                    relay.Box(x + .411f, 2.889f, side * 2.89f, .697f, .043f, .063f,
+                    relay.Box(x + .411f, 2.889f, side * (windows == null ? 2.89f : 2.779f), .697f, .043f, .063f,
                               (i + side) % 3 == 0 ? Window : GlassEdge);
                 }
                 for (int i = -1; i <= 1; i++)
@@ -503,6 +536,39 @@ namespace Crossing
                     relay.Box(2.714f * edge, 2.229f, 2.36f * side, .46f, .18f, .57f, Steel, 45);
                 }
             }
+        }
+
+        // CU-W01. A continuous dark core backs the observation band on
+        // all sides. The 671 mm opening above the loading lock frames the
+        // watch instruments and the logbook.
+        private static void WatchDesk(ValleyMesh relay)
+        {
+            relay.Housing(V(.018f, 2.649f, 0), V(5.15f, .751f, 4.27f), .8f, .042f, Glass);
+
+            // The register over the lock faces the bridge. Keep its bezel
+            // and needle behind the steel at x = -3.315 m.
+            relay.Box(-2.85f, 2.407f, 0, .61f, .224f, 2.16f, Carbon);
+            relay.Box(-2.85f, 2.531f, 0, .636f, .024f, 2.18f, Iron);
+            relay.Box(-2.593f, 2.718f, .43f, .088f, .33f, .8f, Steel);
+            var face = V(-2.664f, 2.712f, .42f);
+            relay.Pipe(face + Vector3.right * .035f, face, .147f, Alloy, 16);
+            relay.Pipe(face, face - Vector3.right * .009f, .125f, 0x2effe2a6, 16);
+            var hub = face - Vector3.right * .013f;
+            relay.Beam(hub, hub + V(0, .078f, -.056f), .012f, .009f, Rubber);
+            relay.Box(-2.721f, 2.915f, -.479f, .347f, .103f, .832f, Steel);
+            relay.Box(-2.787f, 2.857f, -.479f, .145f, .018f, .736f, Window);
+
+            // The dock log rests on its brass bar at the north counter.
+            // Its sheet faces the apron. Keep the light under the hood.
+            relay.Box(-.412f, 2.411f, 2.433f, 2.421f, .232f, .613f, Steel);
+            relay.Box(-.412f, 2.54f, 2.433f, 2.462f, .026f, .634f, Ochre);
+            relay.AddPlacement((parent, material) =>
+            {
+                var log = RidgeKit.Place(parent, "QuayDocket", V(-.412f, 2.568f, 2.612f), material);
+                log.localRotation = Quaternion.Euler(0, 180, 0);
+            });
+            relay.Box(-.42f, 2.929f, 2.38f, 1.48f, .078f, .52f, Iron);
+            relay.Box(-.42f, 2.88f, 2.543f, 1.327f, .021f, .121f, Window);
         }
 
         private static void Roof(ValleyMesh relay)

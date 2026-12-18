@@ -1,0 +1,252 @@
+#nullable enable
+using System;
+using UnityEngine;
+using static Crossing.FieldHud;
+
+namespace Crossing
+{
+    internal sealed partial class DuelDesk
+    {
+        // As with Standing orders, the displayed state comes only from our
+        // authoritative view. Requests never move or duplicate a resident.
+        private bool utilitiesOpen;
+        private int shelterId, wreckId;
+
+        private void ToggleUtilities()
+        {
+            campusOpen=tacticsOpen=false;
+            if(!CanCommand) return;
+            utilitiesOpen=!utilitiesOpen;
+            crossingsOpen=rosterOpen=ordersOpen=clean=dragging=false;
+            painted=Sheet.None;
+            if(!utilitiesOpen || view==null) return;
+            foreach(var c in view.Units)
+                if(IsShelter(view,c) && selected.Contains(c.Id)) { shelterId=c.Id; break; }
+        }
+
+        private static bool IsShelter(DuelView v, Contact? u) => u!=null && u.Seat==v.Seat &&
+            u.Health>0 && u.BuildTicks==0 && RidgeStanding.Producer(u.Kind);
+
+        private void Utility(Directive d)
+        {
+            if(!utilitiesOpen || !CanCommand || view==null || !RidgeStanding.Valid(d.Action,d.Unit,d.X,d.Y)) return;
+            var v=view;
+            if(d.Action!=Maneuver.Grid)
+            {
+                var actor=RidgeSelection.Find(v,d.Unit);
+                if(actor==null || actor.Seat!=v.Seat || actor.Health<=0) return;
+                if(d.Action==Maneuver.Recover)
+                {
+                    if(!selected.Contains(d.Unit) || actor.Kind!=Hull.Worker || actor.Cargo!=0 || actor.AmmoPack>0 ||
+                        !Array.Exists(v.Wrecks,w=>w.Id==d.X && (d.Y==0?w.Amount>0:CanRestore(v,w))) ||
+                        Array.Exists(v.Units,c=>c.Seat==v.Seat && c.WreckId==d.X)) return;
+                }
+                else if(!IsShelter(v,RidgeSelection.Find(v,d.Action==Maneuver.Shelter ? d.X : d.Unit))) return;
+                else if(d.Action==Maneuver.Shelter && (!selected.Contains(d.Unit) || !RidgeStats.Mobile(actor.Kind))) return;
+                else if(d.Action==Maneuver.Evacuate && !Array.Exists(v.Residents,r=>r.Host==d.Unit && (d.X==0 || r.Id==d.X))) return;
+            }
+            if(!Send(d)) return;
+            if(planning) { PlannedNotice(); return; }
+            recoveryNotice=null;
+            if(d.Action!=Maneuver.Recover)
+            {
+                Acknowledge(d.Action switch
+                {
+                    Maneuver.Grid=>"Grid priority sent.",
+                    Maneuver.Shelter=>$"Boarding order sent to #{d.Unit}.",
+                    Maneuver.HoldPost=>d.X==0 ? $"Release requested at site #{d.Unit}." : $"Hold requested at site #{d.Unit}.",
+                    _=>$"Exit order sent to site #{d.Unit}."
+                });
+                return;
+            }
+            // The request has passed local checks only. Commands can be
+            // refused, or the next snapshot can skip the entire assignment.
+            recoveryClaim=d;
+            recoveryWreck=Array.Find(v.Wrecks,w=>w.Id==d.X);
+            recoveryAssigned=false;
+            recoveryHighest=0;
+            foreach(var c in v.Units) if(c.Seat==v.Seat)
+            {
+                recoveryHighest=Math.Max(recoveryHighest,c.Id);
+                foreach(var job in c.Jobs) recoveryHighest=Math.Max(recoveryHighest,job.DonorId);
+            }
+            foreach(var r in v.Residents) recoveryHighest=Math.Max(recoveryHighest,r.Id);
+            Acknowledge(d.Y==1 ? $"Rebuild requested at wreck #{d.X}." : $"Scrap pickup requested at wreck #{d.X}.");
+            recoveryNotice=message;
+        }
+
+        private string? recoveryNotice;
+        private Directive recoveryClaim;
+        private Wreck recoveryWreck;
+        private int recoveryHighest;
+        private bool recoveryAssigned;
+
+        private void ObserveRecovery(DuelView v)
+        {
+            // Never displace a later order, selection warning or network error.
+            if(recoveryNotice==null) return;
+            if(!ReferenceEquals(message,recoveryNotice)) { recoveryNotice=null; return; }
+            var d=recoveryClaim;
+            var worker=RidgeSelection.Find(v,d.Unit);
+            var w=recoveryWreck;
+            bool visible=false;
+            foreach(var p in v.Wrecks) if(p.Id==w.Id) { visible=true; break; }
+            bool rebuild=d.Y==1;
+            if(worker!=null && worker.Seat==v.Seat && worker.WreckId==w.Id &&
+                worker.Capturing==rebuild && visible)
+            {
+                if(!recoveryAssigned)
+                {
+                    recoveryAssigned=true;
+                    recoveryNotice=message=rebuild ? $"Worker #{d.Unit} assigned to rebuild wreck #{w.Id}."
+                        : $"Worker #{d.Unit} assigned to strip wreck #{w.Id}.";
+                }
+                return;
+            }
+            // A rival can win the claim or sight can be lost. Disappearance
+            // or a debit alone cannot establish success. Only name an actual
+            // new friendly hull reported at the original assembly position.
+            string? result=null;
+            if(rebuild && !visible)
+            {
+                foreach(var c in v.Units)
+                    if(c.Seat==v.Seat && c.Kind==w.Kind && c.Id>recoveryHighest &&
+                       c.Health>0 && c.X==w.X && c.Y==w.Y)
+                    {
+                        result=$"Rebuilt {RidgeOrders.Name(c.Kind)} #{c.Id}   ·   {c.Health}/{c.Maximum} HP";
+                        break;
+                    }
+            }
+            if(!rebuild && worker!=null && worker.Seat==v.Seat && worker.Scrap>0)
+                result=$"Worker #{d.Unit} carrying {worker.Scrap} scrap.";
+            if(result!=null)
+            {
+                message=result;
+                until=Time.unscaledTime+2;
+                recoveryNotice=null;
+                return;
+            }
+            if(!visible || recoveryAssigned || worker==null || Time.unscaledTime>=until)
+            {
+                recoveryNotice=null;
+                message="";
+                until=0;
+            }
+        }
+
+        private static string UtilityHold(byte reason) => reason==RidgeGrid.Compute ? "compute" :
+            reason==RidgeGrid.Power ? "power" : "power and compute";
+
+        private void Utilities(DuelView v)
+        {
+            ObserveRecovery(v);
+            Contact? blocked=null,post=null,first=null,next=null,mover=null,worker=null;
+            int sites=0;
+            foreach(var u in v.Units)
+            {
+                if(u.Seat!=v.Seat) continue;
+                if(u.GridHeld!=0 || u.BlockedExit || u.Evacuating)
+                    if(blocked==null || u.BlockedExit) blocked=u;
+                if(IsShelter(v,u))
+                {
+                    first??=u; sites++;
+                    if(post!=null && next==null) next=u;
+                    if(u.Id==shelterId) post=u;
+                }
+                if(!selected.Contains(u.Id) || !RidgeStats.Mobile(u.Kind)) continue;
+                if(u.BoardingId==0) mover??=u;
+                if(u.Kind==Hull.Worker && u.Cargo==0 && u.AmmoPack==0 && u.WreckId==0) worker??=u;
+            }
+            string alert=blocked==null ? "" : blocked.BlockedExit ? "Exit blocked" :
+                blocked.Evacuating ? "Evacuating" : "Needs "+UtilityHold(blocked.GridHeld);
+            ui.Button(new Rect(680,75,214,37),utilitiesOpen ? "Close services    U" :
+                blocked!=null ? alert+"   U" : "Shelter & grid    U",ToggleUtilities,
+                active:utilitiesOpen || blocked!=null,size:15);
+            if(!utilitiesOpen) return;
+            ui.Card(new Rect(16,119,554,461));
+            void Line(int y,string text,Color tint,int size=16,bool bold=false) =>
+                ui.Text(new Rect(30,y,526,24),text,size,tint,bold);
+            Line(127,$"Power  {v.PowerUsed}/{v.PowerSupply} MW  ·  need {v.PowerDemand}      Compute  {v.ComputeUsed}/{v.ComputeSupply}  ·  need {v.ComputeDemand}",White,17,true);
+            void Priority(int slot,string label,int priority) =>
+                ui.Button(new Rect(30+slot*176,158,170,33),label,
+                    ()=>Utility(new Directive(Maneuver.Grid,0,priority)),active:v.GridPriority==priority,size:15);
+            Priority(0,"Production first",RidgeGrid.Production);
+            Priority(1,"Research first",RidgeGrid.Research);
+            Priority(2,"Defence first",RidgeGrid.Defence);
+            if(blocked==null) Line(195,"When supply falls short, paid jobs wait and keep their progress.",Quiet,15);
+            else
+            {
+                int id=blocked.Id;
+                ui.Button(new Rect(30,195,522,28),$"#{id}    {alert}    ·    Select site",()=>SelectContact(id),size:14);
+            }
+            if(post==null)
+            {
+                post=first;
+                if(post!=null) foreach(var c in v.Units)
+                    if(c!=post && IsShelter(v,c)) { next=c; break; }
+            }
+            next??=first;
+            if(post!=null)
+            {
+                int host=shelterId=post.Id, nextId=next?.Id??host;
+                int count=0,armed=0,inbound=0;
+                foreach(var c in v.Units) if(c.Seat==v.Seat && c.BoardingId==host) inbound++;
+                foreach(var r in v.Residents) if(r.Host==host)
+                {
+                    count++; if(RidgeStanding.Armed(r.Kind)) armed++;
+                }
+                Line(232,$"Shelter   {RidgeTitle(post.Kind,v.Own)} #{host}    {count}/{v.Config.Bunks}    ·    {inbound} inbound",White,16,true);
+                ui.Button(new Rect(427,228,125,33),"Next site",()=>shelterId=nextId,enabled:sites>1,size:15);
+                int toBoard=mover?.Id??0;
+                bool risk=(long)post.Health*100<(long)post.Maximum*v.Config.EvacPercent;
+                bool hold=post.HoldPost;
+                ui.Button(new Rect(30,267,170,36),toBoard>0 ? $"Board #{toBoard}" : "Select a unit",
+                    ()=>Utility(new Directive(Maneuver.Shelter,toBoard,host)),
+                    enabled:toBoard>0 && count+inbound<v.Config.Bunks && (!risk || hold),size:15);
+                ui.Button(new Rect(206,267,170,36),hold ? "Release hold" : "Hold post",
+                    ()=>Utility(new Directive(Maneuver.HoldPost,host,hold ? 0 : 1)),active:hold,size:15);
+                ui.Button(new Rect(382,267,170,36),"Evacuate all",
+                    ()=>Utility(new Directive(Maneuver.Evacuate,host)),enabled:count>0,size:15);
+                Line(308,hold ? $"HOLD    ·    {RidgeShelter.Reduction(armed,v.Config)}% protection. Crews die if this site falls." :
+                    $"Auto exit below {v.Config.EvacPercent}% HP. Hold to protect the site with armed crews.",hold ? Amber : Quiet,15);
+                int slot=0;
+                foreach(var r in v.Residents)
+                {
+                    if(r.Host!=host) continue;
+                    int id=r.Id;
+                    ui.Button(new Rect(30+slot%2*264,336+slot/2*30,258,28),
+                        (r.Leaving ? "Leaving " : "Release ")+RidgeOrders.Name(r.Kind)+$" #{id}   {r.Health}/{r.Maximum}",
+                        ()=>Utility(new Directive(Maneuver.Evacuate,host,id)),enabled:!r.Leaving,size:14);
+                    slot++;
+                }
+                if(slot==0) Line(345,toBoard>0 ? $"Board #{toBoard} to enter through a free entrance." :
+                    "Select a unit on the field. Boarding takes it to a free entrance.",Quiet,15);
+            }
+            Line(457,$"Safe exits  {v.Evacuated}    ·    Lost inside  {v.LostCrew}    ·    Recovered alloy  {v.Salvaged}",Mint,15);
+            if(v.Wrecks.Length==0)
+            {
+                Line(494,v.Config.SalvagePercent==0 ? "Scrap yield off. Reusable hulls can still be rebuilt." :
+                    "No visible wrecks. Send a worker to recover scrap after a fight.",Quiet,15);
+                Line(525,"Scrap goes to a depot. Payment follows delivery.",Quiet,15);
+            }
+            else
+            {
+                int i=Array.FindIndex(v.Wrecks,w=>w.Id==wreckId);
+                if(i<0) i=0;
+                var w=v.Wrecks[i]; int id=wreckId=w.Id, nextScrap=v.Wrecks[(i+1)%v.Wrecks.Length].Id;
+                int carrier=worker?.Id??0;
+                bool taken=Array.Exists(v.Units,c=>c.Seat==v.Seat && c.WreckId==id);
+                int price=RidgeGrid.CaptureCost(v.Config.Price(w.Kind),v.Config);
+                int rare=RidgeGrid.CaptureCost(v.Config.RareCost(w.Kind),v.Config);
+                string note=taken?"Crew assigned":carrier<=0?"Select an empty worker":!w.Reusable?"Stripped":"Worker #"+carrier;
+                Line(488,$"{RidgeOrders.Name(w.Kind)} #{id}   ·   {w.Amount} scrap   ·   {note}    {i+1}/{v.Wrecks.Length}",White,15,true);
+                ui.Button(new Rect(30,522,112,37),"Next wreck",()=>wreckId=nextScrap,enabled:v.Wrecks.Length>1,size:14);
+                ui.Button(new Rect(149,522,145,37),"Strip one load",
+                    ()=>Utility(new Directive(Maneuver.Recover,carrier,id)),enabled:carrier>0 && !taken && w.Amount>0,size:14);
+                ui.Button(new Rect(302,522,249,37),$"Rebuild   {price} alloy  {rare} rare",
+                    ()=>Utility(new Directive(Maneuver.Recover,carrier,id,1)),
+                    enabled:carrier>0 && !taken && CanRestore(v,w),size:14);
+            }
+        }
+    }
+}

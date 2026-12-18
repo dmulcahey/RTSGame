@@ -15,6 +15,37 @@ internal static class Checks
 
     public static void Main()
     {
+        if (Environment.GetEnvironmentVariable("CROSSING_FRONTIER") == "1") { NetworkChecks.Frontier(System.IO.Path.GetFullPath("Builds/Host/CrossingServer")); DuelChecks.FrontierArea(); DuelChecks.FrontierRoutes(); DuelChecks.WatchPressure(); DuelChecks.WatchParity(); return; }
+        if (Environment.GetEnvironmentVariable("CROSSING_REACH") == "1")
+        {
+            DuelChecks.ReachChecks();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("CROSSING_TACTICS") == "1")
+        {
+            DuelChecks.DetectorService();
+            DuelChecks.Woodland();
+            DuelChecks.BrokenSupply();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("CROSSING_STANDARD") == "1") { DuelChecks.StandardChecks(); return; }
+        if (Environment.GetEnvironmentVariable("CROSSING_RIDGE_SCENARIOS") == "1")
+        {
+            NetworkChecks.DeadPosition();
+            DuelChecks.RidgeFocus();
+            return;
+        }
+        // The signed-player smoke path exercises the same authority and
+        // network fixtures without running unattended matches to completion.
+        if (Environment.GetEnvironmentVariable("CROSSING_RIDGE_FOCUS") == "1")
+        {
+            DuelChecks.ReachChecks();
+            DuelChecks.RidgeFocus();
+            NetworkChecks.Run();
+            return;
+        }
+        DuelChecks.Run();
+        NetworkChecks.Run();
         RouteChecks.Run();
         LayoutChecks.Run();
         FilmChecks.Run();

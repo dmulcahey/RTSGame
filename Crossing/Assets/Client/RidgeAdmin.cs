@@ -1,0 +1,996 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using UnityEngine;
+using static Crossing.FieldHud;
+
+namespace Crossing
+{
+    internal sealed partial class DuelDesk
+    {
+        // Only an immutable config goes to the host. Local names, defaults,
+        // draft values and presentation preferences never come from a guest.
+        private RidgePresets personalRules = null!;
+        private RidgeConfig adminNext = RidgeConfig.Default;
+        private RidgeConfig? adminSaved, adminPreview;
+        private readonly List<string> adminGroups = new List<string>();
+        private readonly List<List<int>> adminPages = new List<List<int>>();
+        private string adminTitle = "", adminNote = "", adminError = "";
+        // Bounds come from the two actual content wells. Metadata supplies field ordering.
+        private const int FieldTop=70, FieldPitch=46, FieldHelp=349;
+        private const int AdminRows=(FieldHelp-FieldTop)/FieldPitch;
+        private const int IndexHeight=336, IndexPitch=42;
+        private const int IndexSize=2*(IndexHeight/IndexPitch);
+        private int adminIndex;
+        private int adminGroup, adminSlot, adminLast, adminEpoch, adminId = -1;
+        private bool adminMenu, adminClosing;
+        private int adminEdit = -1, adminRevision;
+        private enum EditScope { Type, Actor, Future }
+        private EditScope adminScope, entryScope;
+        private int entryActor;
+        private bool adminNaming => adminSaved != null && adminSlot == 0;
+        private Directive? adminPending;
+        private int adminStepTick;
+        private float adminDeadline;
+
+        private void InitAdmin()
+        {
+            adminPages.Clear();
+            adminGroups.Clear();
+            _ = RidgeEffects.Detail;
+            personalRules = new RidgePresets(Path.Combine(Application.persistentDataPath, "RidgeRules"));
+            if (!personalRules.TryBoot(out adminNext, out adminError)) adminNext = RidgeConfig.Default;
+            for (int i = 0; i < RidgeConfig.Count; i++)
+            {
+                var field = RidgeConfig.Setting(i);
+                string group = field.Group;
+                int part = 1, index = adminGroups.IndexOf(group);
+                while (index>=0 && adminPages[index].Count>=AdminRows)
+                {
+                    group = field.Group + " " + (++part);
+                    index = adminGroups.IndexOf(group);
+                }
+                if (index < 0)
+                {
+                    index = adminGroups.Count;
+                    adminGroups.Add(group);
+                    adminPages.Add(new List<int>());
+                }
+                adminPages[index].Add(i);
+            }
+        }
+
+        private string AdminSummary() => adminError.Length != 0 ? "Check default" :
+            $"{adminNext.Name}   {adminNext.Digest}";
+
+        private RidgeConfig HostOptions()
+        {
+            if (adminError.Length != 0)
+                throw new InvalidOperationException("Check your default in Admin before hosting.");
+            return adminNext;
+        }
+
+        private void UseDraft(RidgeConfig rules, string note)
+        {
+            adminNext = rules;
+            adminError = "";
+            adminNote = note;
+            EndPersonalPreview();
+        }
+
+        private void LoadPersonalRules(bool file)
+        {
+            RidgeConfig chosen;
+            string error;
+            bool loaded = file ? personalRules.TryReadEditable(out chosen, out error) :
+                personalRules.TryBoot(out chosen, out error);
+            if (loaded) UseDraft(chosen, file ? "Loaded rules.txt for the next game." : "Loaded your personal default.");
+            else adminNote = error;
+        }
+
+        private void SetPersonalRules(RidgeConfig rules, bool reset)
+        {
+            string error;
+            bool saved = reset ? personalRules.TryResetDefault(out error) :
+                personalRules.TrySetDefault(rules, out error);
+            if (!saved) { adminNote = error; return; }
+            UseDraft(reset ? RidgeConfig.Default : rules, reset ?
+                "Standard restored for future solo and hosted games." :
+                $"Default {rules.Digest} saved for future solo and hosted games.");
+        }
+
+        private void ReadPersonalCopy(int slot)
+        {
+            if (!personalRules.TryRead(slot, out int last, out string title, out var copy, out string error))
+            {
+                adminNote = error;
+                // A broken or missing revision must not strand earlier copies.
+                // Keep showing the current draft and never make it loadable
+                // as the bad revision.
+                if (last > 0)
+                {
+                    adminLast = last;
+                    adminSlot = slot == 0 ? last : Mathf.Clamp(slot, 1, last);
+                    adminSaved = null;
+                    adminTitle = $"Revision {adminSlot} unavailable";
+                    ++adminEpoch;
+                }
+                return;
+            }
+            adminLast = last;
+            adminSlot = slot == 0 ? last : slot;
+            adminTitle = title;
+            adminSaved = copy;
+            adminNote = $"Previewing local revision {adminSlot} of {last}. Choose Load to use it.";
+            ++adminEpoch;
+        }
+
+        private void EndPersonalPreview()
+        {
+            adminPreview = null;
+            adminSaved = null;
+            adminSlot = 0;
+            adminEdit = -1;
+            adminTitle = "";
+            ++adminEpoch;
+        }
+
+        private void StartEntry(RidgeConfig cfg, int revision, int index,
+            EditScope scope = EditScope.Type, int actor = 0)
+        {
+            adminPreview = null;
+            adminSaved = cfg;
+            adminRevision = revision;
+            entryScope = scope;
+            entryActor = actor;
+            adminTitle = "";
+            adminEdit = index;
+            adminNote = index < 0 ? "This name is private. Each save creates a new revision." : "";
+            ++adminEpoch;
+        }
+
+        private void FinishEntry()
+        {
+            var cfg = adminSaved;
+            string text = adminTitle.Trim();
+            if (cfg == null || !adminNaming || text.Length == 0) return;
+            if (adminEdit < 0)
+            {
+                if (!personalRules.TrySave(text, cfg, out int saved, out string error))
+                {
+                    adminNote = error;
+                    return;
+                }
+                adminNote = $"Saved {text}    /    Local revision {saved}";
+            }
+            else
+            {
+                if (!int.TryParse(text, out int value) || !cfg.TrySet(adminEdit, value, out _))
+                {
+                    adminNote = "Choose a value within the range and use the indicated step.";
+                    return;
+                }
+                ChangeRule(cfg, adminRevision, adminEdit, value, entryScope, entryActor);
+            }
+            EndPersonalPreview();
+        }
+
+        // Like the rest of FieldHud, draw on repaint and consume input in Update.
+        // The desk suppresses game commands while entering a name or number.
+        private bool AdminTyping()
+        {
+            if (view != null) ObserveAdmin(view);
+            if (!adminOpen || adminClosing) return true;
+            if (!adminNaming) return false;
+            string input = Input.inputString;
+            foreach (char c in input)
+            {
+                if (c == '\r' || c == '\n') { FinishEntry(); break; }
+                if (c == '\b')
+                {
+                    if (adminTitle.Length > 0) adminTitle = adminTitle.Substring(0, adminTitle.Length - 1);
+                }
+                else if (adminEdit >= 0)
+                {
+                    if (c >= '0' && c <= '9' && adminTitle.Length < 10) adminTitle += c;
+                }
+                else if (RidgePresets.ValidCharacter(c) && adminTitle.Length < RidgePresets.NameLength) adminTitle += c;
+            }
+            // Quote a typed value using the same immutable rules as Apply.
+            // Never mutate the draft or send an order from a preview.
+            if (input.Length != 0 && adminNaming && adminEdit >= 0)
+            {
+                adminNote = "";
+                adminPreview = int.TryParse(adminTitle, out int value) &&
+                    adminSaved!.TrySet(adminEdit, value, out var proposal) ? proposal : null;
+            }
+            return input.Length != 0;
+        }
+
+        private bool SoloAdmin(DuelView? v) => solo && v != null && v.Map == Arena.Ridge &&
+            v.Solo && v.Seat == 0 && v.Tick > 0 && v.Winner < 0;
+
+        private void SetAdmin(bool open)
+        {
+            if (open && (ridge == null || (session != null && view == null) || view?.Winner >= 0)) return;
+            if (adminOpen == open) return;
+            var v = view;
+            // A second order in the same tick as Step is rejected. Wait for
+            // its authoritative result before resuming or closing the panel.
+            if (!open && v != null && SoloAdmin(v))
+            {
+                if (adminPending != null) { adminClosing = true; return; }
+                if (v.Paused)
+                {
+                    RequestAdmin(new Directive(Maneuver.Pause, 0));
+                    adminClosing = adminPending != null;
+                    return;
+                }
+            }
+            adminOpen = open;
+            EndPersonalPreview();
+            adminClosing = adminMenu = false;
+            adminIndex = adminGroup = 0;
+            adminNote = "";
+            adminPending = null;
+            adminId = -1;
+            adminScope = EditScope.Type;
+            if (!open || v == null || !SoloAdmin(v)) return;
+            foreach (var c in v.Units)
+                if (c.Seat == v.Seat && selected.Contains(c.Id)) { adminId = c.Id; break; }
+            if (!v.Paused) RequestAdmin(new Directive(Maneuver.Pause, 1));
+        }
+
+        private static bool IsLiveEdit(Maneuver action) =>
+            action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture;
+
+        private Contact? AdminActor(DuelView v, int id)
+        {
+            // The battlefield inspector is its own selection. Never redirect
+            // an old button or text input to a replacement in the army group.
+            if (id <= 0 || id != adminId) return null;
+            var unit = RidgeSelection.Find(v, id);
+            return unit != null && unit.Seat == v.Seat && unit.BuildTicks == 0 && unit.Health > 0
+                ? unit : null;
+        }
+
+        private EditScope FieldScope(int index) =>
+            RidgeScope.Supported(index) ? adminScope : EditScope.Type;
+
+        private RidgeConfig? LiveSource(DuelView v, int index, EditScope scope, int id)
+        {
+            if (scope != FieldScope(index)) return null;
+            if (scope == EditScope.Future) return RidgeScope.Renewable(index) ? v.FutureStats : null;
+            if (scope == EditScope.Type) return v.Config;
+            var unit = AdminActor(v, id);
+            if (unit == null || !RidgeScope.Matches(index, unit.Kind, v.Own)) return null;
+            return unit.ActorStats ?? v.Config;
+        }
+
+        private void RequestAdmin(Directive order)
+        {
+            var v = view;
+            if (v == null || !SoloAdmin(v) || adminPending != null) return;
+            if (order.Action == Maneuver.Step && !v.Paused) return;
+            if (IsLiveEdit(order.Action) && order.Y != v.ConfigRevision) return;
+            if (!Send(order)) { adminNote = "Command was not sent. Try again."; return; }
+            adminPending = order;
+            adminStepTick = v.Tick;
+            adminDeadline = Time.unscaledTime + 5;
+            adminNote = "";
+        }
+
+        private void ObserveAdmin(DuelView v)
+        {
+            if (!(adminPending is Directive sent)) return;
+            bool applied = sent.Action switch
+            {
+                Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture => v.ConfigRevision > sent.Y,
+                Maneuver.Pause => v.Paused == (sent.Unit == 1),
+                Maneuver.Step => v.Tick > adminStepTick,
+                _ => false
+            };
+            if (applied)
+            {
+                adminPending = null;
+                if (IsLiveEdit(sent.Action))
+                {
+                    bool one = sent.Action == Maneuver.TuneActor, future = sent.Action == Maneuver.TuneFuture;
+                    int index = one ? RidgeScope.Index(sent.X) : sent.Unit;
+                    int value = one ? RidgeScope.Value(sent.X) : sent.X;
+                    var field = RidgeConfig.Setting(index);
+                    var unit = one ? RidgeSelection.Find(v, sent.Unit) : null;
+                    var confirmed = future ? v.FutureStats : unit?.ActorStats ?? v.Config;
+                    string source = one ? $"#{sent.Unit}" : future ? "Future" :
+                        RidgeScope.Supported(index) ? "Type" : "Global";
+                    adminNote = one && (unit == null || unit.Seat != v.Seat) ?
+                        $"Revision {v.ConfigRevision} received. #{sent.Unit} left the field." :
+                        confirmed[index] != value ? "A newer revision replaced this value." :
+                        $"{source}   ·   {field.Label}   {field.Format(value)}   ·   " +
+                        (future ? "New orders only." : AdminTiming(field));
+                }
+                else if (sent.Action == Maneuver.Step)
+                    adminNote = $"Advanced to tick {v.Tick:N0}. The match is still paused.";
+                if (adminClosing) SetAdmin(false);
+            }
+            else if (Time.unscaledTime > adminDeadline)
+            {
+                adminPending = null;
+                adminClosing = false;
+                adminNote = IsLiveEdit(sent.Action) ?
+                    "No change confirmed · review the latest value and selection." :
+                    "No confirmation received. Check the displayed values.";
+            }
+        }
+
+        private void ChangeRule(RidgeConfig shown, int revision, int index, int value, EditScope scope, int actor)
+        {
+            if (!shown.TrySet(index, value, out var next)) return;
+            var current = view;
+            if (session == null && current == null && scope == EditScope.Type && actor == 0 &&
+                shown.Equals(adminNext) && adminError.Length == 0)
+            {
+                adminNext = next;
+                adminNote = "";
+                return;
+            }
+            if (current == null || !SoloAdmin(current) || !RidgeConfig.Setting(index).Live ||
+                current.ConfigRevision != revision || !shown.Equals(LiveSource(current,index,scope,actor)))
+            {
+                adminNote = "Selection or rules changed. Check the current value and try again.";
+                return;
+            }
+            // Retyping a type value deliberately clears this field on active
+            // actors, future orders, housed occupants and held job tickets.
+            if (value == shown[index] && (scope != EditScope.Type || !RidgeScope.Supported(index)))
+            {
+                adminNote = "This value is already in effect.";
+                return;
+            }
+            RequestAdmin(scope switch
+            {
+                EditScope.Actor => new Directive(Maneuver.TuneActor, actor, RidgeScope.Pack(index, value), revision),
+                EditScope.Future => new Directive(Maneuver.TuneFuture, index, value, revision),
+                _ => new Directive(Maneuver.Tune, index, value, revision)
+            });
+        }
+
+        private void AdjustAdmin(RidgeConfig shown, int revision, int index, int direction, EditScope scope, int actor)
+        {
+            var field = RidgeConfig.Setting(index);
+            int stride = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift) ? 5 : 1;
+            int value = Mathf.Clamp(shown[index] + direction * stride * field.Step, field.Min, field.Max);
+            ChangeRule(shown, revision, index, value, scope, actor);
+        }
+
+        private void AdminButton(Rect box, string text, Action action, bool primary = false,
+            bool enabled = true, int size = 16)
+        {
+            int epoch = adminEpoch;
+            var owner = session;
+            ui.Button(box, text, () =>
+            {
+                if (adminOpen && !adminClosing && epoch == adminEpoch && owner == session && !(view?.Winner >= 0))
+                    action();
+            }, primary, enabled && !adminClosing, size: size);
+        }
+
+        private void AdminPage(int page, bool live)
+        {
+            adminGroup = (page + adminGroups.Count) % adminGroups.Count;
+            adminIndex = adminGroup/IndexSize;
+            if (live) { adminMenu = false; adminNote = ""; }
+            ++adminEpoch;
+        }
+
+        private string SoloPhase(DuelView v)
+        {
+            if (adminClosing) return "RETURNING";
+            if (adminPending is Directive pending)
+                return pending.Action switch
+                {
+                    Maneuver.Pause => pending.Unit == 1 ? "PAUSING" : "RESUMING",
+                    Maneuver.Step => "STEPPING ONE TICK",
+                    _ => "APPLYING EDIT"
+                };
+            return v.Paused ? "PAUSED" : "RUNNING";
+        }
+
+        private void ShowActorFields(DuelView v, Contact unit)
+        {
+            bool Match(int k) => RidgeScope.Matches(k, unit.Kind, v.Own);
+            if (adminPages[adminGroup].Exists(Match)) return;
+            int page = adminPages.FindIndex(p => p.Exists(Match));
+            if (page >= 0) AdminPage(page, false);
+        }
+
+        private void DrawEditScope(DuelView v, float x, float y)
+        {
+            bool free = !adminNaming && adminPending == null;
+            int id = adminId;
+            var actor = AdminActor(v, id);
+            void Choose(EditScope scope)
+            {
+                var now = view;
+                if (now == null || !SoloAdmin(now) || adminPending != null || adminNaming) return;
+                if (scope == EditScope.Actor)
+                {
+                    var current = AdminActor(now, id);
+                    if (current == null) return;
+                    ShowActorFields(now, current);
+                }
+                adminScope = scope;
+                adminNote = "";
+                ++adminEpoch;
+            }
+            AdminButton(new Rect(x,y,188,37), "All of type", () => Choose(EditScope.Type),
+                adminScope == EditScope.Type, free);
+            AdminButton(new Rect(x+196,y,200,37), actor != null ? $"Only {RidgeTitle(actor.Kind,v.Own)} #{id}" : "Select your unit",
+                () => Choose(EditScope.Actor), adminScope == EditScope.Actor, free && actor != null);
+            AdminButton(new Rect(x+404,y,206,37), "Future orders", () => Choose(EditScope.Future),
+                adminScope == EditScope.Future, free);
+        }
+
+        private void DrawAdmin(DuelView? v)
+        {
+            bool editing = v == null && session == null;
+            var full = new Rect(0, 0, ui.W, ui.H);
+            if (v == null && !editing) { ui.Block(full); return; }
+            bool live = SoloAdmin(v);
+            var cfg = (editing ? adminSaved : null) ?? v?.Config ?? adminNext;
+            int revision = v?.ConfigRevision ?? 0;
+            float x = ui.W - 656, y = (ui.H - 766) * .5f;
+            bool canEdit = adminSlot == 0 && adminSaved == null && (editing && adminError.Length == 0 ||
+                live && adminPending == null);
+            if (live && !adminMenu) DrawAdminInspector(v!, full);
+            else
+            {
+                ui.Fill(full, new Color(.02f, .06f, .08f, .34f));
+                ui.Block(full);
+                DrawAdminIndex(cfg, v, live, y);
+            }
+            ui.Card(new Rect(x - 22, y, 654, 766));
+            string status = editing ? adminSlot > 0 ? adminSaved == null ? "CURRENT DRAFT" : "SAVED COPY" : "NEXT HOST OR SOLO GAME" :
+                live ? "SOLO   /   " + SoloPhase(v!) :
+                v!.Tick == 0 ? "BEFORE PLAY" : "1V1   /   LOCKED";
+            ui.Label(x, y + 15, "RIDGE  /  " + status, live && v!.Paused ? Amber : Mint, live ? 370 : 440);
+            ui.Text(new Rect(x, y + 36, 425, 41), editing ? "Match setup" :
+                live ? "Match inspector" : "Match rules", 28, White, true);
+            if (live)
+            {
+                ui.Text(new Rect(x + 372, y + 16, 238, 34), $"Tick {v!.Tick:N0}", 21, White, true, TextAnchor.MiddleRight);
+                ui.Text(new Rect(x + 372, y + 49, 238, 24), $"{Duel.Rate} ticks per second", 15, Quiet, false, TextAnchor.MiddleRight);
+            }
+            else AdminButton(new Rect(x + 446, y + 20, 164, 42), "Close    F2", () => SetAdmin(false));
+            if (live)
+            {
+                ui.Label(x, y + 75, $"TYPE {cfg.Digest}   /   V{RidgeConfig.Version}   /   REV {revision}", Mint, 338);
+                ui.Text(new Rect(x+340,y+75,270,22), $"{v!.Stock:N0} alloy   ·   {v.Rare:N0} rare",
+                    15,White,false,TextAnchor.MiddleRight);
+                DrawEditScope(v!,x,y+102);
+            }
+            else
+            {
+                ui.Label(x, y + 82, $"{cfg.Name.ToUpperInvariant()}    /    V{RidgeConfig.Version}    /    REV {revision}    /    {cfg.Digest}", Mint, 600);
+                ui.Text(new Rect(x,y+106,610,30),
+                    "Untimed   •   Destroy every completed enemy structure or force surrender.",16,White);
+            }
+            ui.Fill(new Rect(x, y + 143, 610, 1), Hair);
+            DrawAdminRows(x, y + 156, cfg, revision, live ? v : null, canEdit);
+            DrawAdminActions(x, y + 551, cfg, v, live);
+
+            // A presentation preference, never part of a rules hash or sent
+            // to the authority. Keep the full-card blocker below its button.
+            float left = 24;
+            ui.Card(new Rect(left, y + 700, 517, 66));
+            ui.Label(left + 18, y + 722, "THIS DEVICE ONLY", Quiet, 202);
+            string detail = RidgeEffects.Detail == 0 ? "Off" : RidgeEffects.Detail == 1 ? "Reduced" : "Full";
+            AdminButton(new Rect(left + 224, y + 712, 275, 43), "Particle detail    /    " + detail,
+                () => RidgeEffects.Detail = (RidgeEffects.Detail + 1) % 3, enabled: !adminNaming);
+        }
+
+        private void DrawAdminIndex(RidgeConfig cfg, DuelView? v, bool live, float y)
+        {
+            float x = 44;
+            ui.Card(new Rect(x - 20, y, 642, 682));
+            int sheets = (adminGroups.Count + IndexSize - 1)/IndexSize;
+            ui.Label(x, y + 17, $"RULES BY CATEGORY     {adminIndex+1} / {sheets}", Mint, 425);
+            int first = adminIndex*IndexSize;
+            AdminButton(new Rect(x+435,y+6,77,37), "‹", () => { --adminIndex; ++adminEpoch; },
+                enabled: !adminNaming && adminIndex>0, size:24);
+            AdminButton(new Rect(x+524,y+6,77,37), "›", () => { ++adminIndex; ++adminEpoch; },
+                enabled: !adminNaming && adminIndex+1<sheets, size:24);
+            int changed = 0;
+            for (int g = 0; g < adminGroups.Count; g++)
+            {
+                int page = g, differences = 0;
+                foreach (int k in adminPages[g])
+                    if (cfg[k] != RidgeConfig.Setting(k).Initial) ++differences;
+                changed += differences;
+                int slot = g-first;
+                if ((uint)slot>=IndexSize) continue;
+                string caption = adminGroups[g] + (differences == 0 ? "" : $"   • {differences} changed");
+                AdminButton(new Rect(x + slot % 2 * 305, y + 90 + slot / 2 * IndexPitch, 297, IndexPitch - 5), caption,
+                    () => AdminPage(page, live), g == adminGroup, !adminNaming);
+            }
+            ui.Text(new Rect(x, y + 39, 600, 39), $"{RidgeConfig.Count} {(live ? "shared " : "")}settings    /    {changed} changed from Standard", 22, White, true);
+            if (v == null)
+            {
+                bool free = adminSaved == null && adminSlot == 0;
+                ui.Label(x, y + 432, "PERSONAL RULES   /   SOLO AND HOSTED GAMES", Mint, 605);
+                AdminButton(new Rect(x, y + 465, 297, 40), "Load rules.txt", () => LoadPersonalRules(true), enabled: free);
+                AdminButton(new Rect(x + 305, y + 465, 297, 40), "Load my default", () => LoadPersonalRules(false), enabled: free);
+                AdminButton(new Rect(x, y + 513, 297, 40), "Set as my default",
+                    () => SetPersonalRules(cfg, false), enabled: free && adminError.Length == 0);
+                AdminButton(new Rect(x + 305, y + 513, 297, 40), "Reset my default",
+                    () => SetPersonalRules(RidgeConfig.Default, true), enabled: free);
+                ui.Text(new Rect(x, y + 565, 600, 30), "Edit this file, then load to review. Your own defaults stay separate.", 16, Quiet);
+                string path = personalRules.EditablePath;
+                const int chars = 62;
+                for (int i = 0; i < 4 && i * chars < path.Length; i++)
+                    ui.Label(x, y + 593 + i * 20, path.Substring(i * chars, Math.Min(chars, path.Length - i * chars)), White, 604);
+            }
+            else
+            {
+                ui.Label(x, y + 432, "SIDES   /   SHARED RULES", Mint, 605);
+                Side west = v.Seat == 0 ? v.Own : v.Rival;
+                Side east = v.Seat == 1 ? v.Own : v.Rival;
+                ui.Text(new Rect(x, y + 467, 600, 34), $"West    {NameOf(west)}{(v.Seat == 0 ? "   • You" : "")}", 19, White, true);
+                ui.Text(new Rect(x, y + 502, 600, 34), $"East     {NameOf(east)}{(v.Seat == 1 ? "   • You" : "")}", 19, White, true);
+                ui.Text(new Rect(x, y + 542, 600, 62),
+                    $"Fog of war    {(cfg.Fog ? "On" : "Off")}     /     Unit limit    {cfg.Capacity} per side\n" +
+                    $"Starting resources    {cfg.StartAlloy} alloy    {cfg.StartRare} rare per side", 17, Quiet);
+                if (live) AdminButton(new Rect(x, y + 614, 602, 45), "Back to unit inspection", () => adminMenu = false);
+                else ui.Label(x, y + 624, $"RULES   {cfg.Digest}     /     MAP   {v.Layout.Code}   ·   {v.Layout.Width} m", Mint, 592);
+            }
+        }
+
+        // Show the resulting numbers, including combined base and percentage
+        // edits, using the same rounded queries as the authoritative simulation.
+        private static string AdminExample(RidgeConfig cfg, RidgeSetting field)
+        {
+            string key = field.Key;
+            int split = key.IndexOf('.');
+            if (split > 0 && Enum.TryParse<Hull>(key.Substring(0, split), out var hull))
+            {
+                return key.Substring(split + 1) switch
+                {
+                    "hp" => $"{cfg.Hits(hull)} HP",
+                    "damage" => $"{cfg.Damage(hull)} per hit",
+                    "rangeMm" => $"{cfg.Reach(hull) * .001f:0.##} m reach",
+                    "periodTicks" => $"{cfg.Period(hull) / (float)Duel.Rate:0.##} s per shot",
+                    "fsSpeedMm" => $"{cfg.Speed(hull, Side.FarShore) * .001f:0.##} m/s",
+                    "cuSpeedMm" or "speedMm" => $"{cfg.Speed(hull, Side.Custodians) * .001f:0.##} m/s",
+                    "alloy" => $"{cfg.Price(hull)} alloy",
+                    "rare" => $"{cfg.RareCost(hull)} rare",
+                    "ticks" => $"{cfg.Duration(hull) / (float)Duel.Rate:0.##} s",
+                    _ => ""
+                };
+            }
+            return key switch
+            {
+                "doctrine.ticks" or "siege.ticks" => $"{cfg.ProjectTicks(key[0]=='d'?1:3)/(float)Duel.Rate:0.##} s",
+                "doctrine.requiredAlloy" or "siege.requiredAlloy" => "Alloy credited",
+                "doctrine.requiredRare" or "siege.requiredRare" => "Rare credited",
+                "startAlloy" or "startRare" => "Each side at launch",
+                "gatherPercent" or "gatherTicks" => $"{cfg.GatherTicks / (float)Duel.Rate:0.##} s per pickup",
+                "alloyFronts" => $"Home + {cfg.Fronts(false)} per bank",
+                "rareFronts" => $"{cfg.Fronts(true)} per bank",
+                "alloyRegion" or "rareRegion" => cfg.Region(key=="rareRegion") switch
+                    { 1 => "Inland if one site", 2 => "Crossing if one site", _ => "Map chooses if one site" },
+                "coverCount" => $"{cfg.CoverCount} wooded cuts per bank",
+                "alloyRecovery" => $"{cfg.Load(false)} raw → {cfg.Load(false)*cfg.RecoveryRate(false)/100f:0.##} alloy",
+                "rareRecovery" => $"{cfg.Load(true)} raw → {cfg.Load(true)*cfg.RecoveryRate(true)/100f:0.##} rare",
+                "yieldPercent" => $"{cfg.Load(false)} alloy or {cfg.Load(true)} rare",
+                "alloyLoad" => $"{cfg.Load(false)} alloy per load",
+                "rareLoad" => $"{cfg.Load(true)} rare per load",
+                "trainPercent" => $"Guard   {cfg.Duration(Hull.Patrol) / (float)Duel.Rate:0.##} s",
+                "buildPercent" => $"Depot   {cfg.Duration(Hull.Depot) / (float)Duel.Rate:0.##} s",
+                "costPercent" => $"Worker   {cfg.Price(Hull.Worker)} alloy",
+                "damagePercent" => $"Guard   {cfg.Damage(Hull.Patrol)} per hit",
+                "healthPercent" => $"Guard   {cfg.Hits(Hull.Patrol)} HP",
+                "speedPercent" => $"Worker   {cfg.Speed(Hull.Worker, Side.FarShore) * .001f:0.##} m/s",
+                "fog" => cfg.Fog ? "Limited visibility" : "All contacts visible",
+                "sightPercent" => cfg.Fog ? $"Guard   {cfg.Sight(Hull.Patrol) * .001f:0.##} m" : "Fog disabled",
+                "fireRatePercent" => $"Guard   {cfg.Period(Hull.Patrol) / (float)Duel.Rate:0.##} s per shot",
+                "rangePercent" => $"Guard   {cfg.Reach(Hull.Patrol) * .001f:0.##} m",
+                "capacity" => "Mobile units per side",
+                "queueLimit" => "Per HQ or depot",
+                "repairTicks" => $"{cfg.RepairTicks / (float)Duel.Rate:0.##} s per repair",
+                "repairCost" or "repairAmount" => "Per repair cycle",
+                "recovery" => "Emergency worker",
+                "heavyYard" => cfg.HeavyYard ? "Depot only" : "HQ and depot",
+                "spanHP" => $"{cfg.SpanHP} HP",
+                "collapseTicks" => $"{cfg.CollapseTicks/(float)Duel.Rate:0.#} s to clear",
+                "deployTicks" => $"{cfg.DeployTicks/(float)Duel.Rate:0.0} s before exit",
+                "salvagePercent" => cfg.SalvagePercent==0 ? "Off" : $"{cfg.SalvagePercent}% of paid alloy",
+                "renewTicks" => cfg.RenewTicks==0 ? "Finite ore" : $"+1 per {cfg.RenewTicks/(float)Duel.Rate:0.#} s",
+                "bunks" => $"{cfg.Bunks} per site",
+                "evacPercent" => $"Below {cfg.EvacPercent}% HP",
+                "coverPerGuard" => $"{RidgeShelter.Reduction(1,cfg)}% per gunner",
+                "salvageTicks" => $"{cfg.SalvageTicks/(float)Duel.Rate:0.#} s per load",
+                "guardVsBuilding" => $"{cfg.Shot(Hull.Patrol,Hull.Base,cfg.Damage(Hull.Patrol))} per hit",
+                "guardVsHeavy" => $"{cfg.Shot(Hull.Patrol,Hull.Heavy,cfg.Damage(Hull.Patrol))} per hit",
+                "heavyVsGuard" => $"{cfg.Shot(Hull.Heavy,Hull.Patrol,cfg.Damage(Hull.Heavy))} per hit",
+                "siege" => $"{cfg.Shot(Hull.Heavy,Hull.Base,cfg.Damage(Hull.Heavy))} per hit",
+                "west.yardAlloy" or "east.yardAlloy" => "Initial alloy ore",
+                "west.rare" or "east.rare" or "west.yardRare" or "east.yardRare" => "Initial rare ore",
+                "west.home" or "east.home" or "west.reserve" or "east.reserve" => "Initial alloy",
+                "startingWorkers" or "startingGuards" => "Each side at launch",
+                "thinkTicks" => $"Solo AI   {cfg.ThinkTicks / (float)Duel.Rate:0.##} s",
+                "attackStrength" => "Solo AI force",
+                _ => field.Live ? "Live" : "At launch"
+            };
+        }
+
+        // The authority keeps terms for active work, paid orders and weapon
+        // cooldowns. Show this boundary both before Apply and after the ack.
+        private static string AdminTiming(RidgeSetting field)
+        {
+            if (!field.Live) return "Only at match start.";
+            string key = field.Key;
+            if (field.Group=="Crossings") return "New work or new warning only.";
+            if (field.Group == "Power" || field.Group == "Compute") return "Now. Paused work keeps its progress.";
+            if (field.Group == "Shelter") return "Next defence or evacuation check.";
+            if (key=="salvagePercent") return "Future enemy guard and heavy wrecks.";
+            if (key=="salvageTicks") return "Next recovery cycle.";
+            if (key=="renewTicks") return "Active sources. Zero stops renewal.";
+            if (field.Group == "Density") return "Now. Loaded workers finish delivery.";
+            if (field.Group == "Deposits" || field.Group == "Inland") return "Total budget minus ore already mined.";
+            if (field.Group == "Doctrine" || field.Group == "Siege") return "New research only. Paid terms stay.";
+            if (key=="deployTicks" || key=="capacity" || key=="queueLimit") return "New orders only. Paid work stays.";
+            if (field.Group == "Service") return "From the next repair cycle.";
+            if (field.Group == "Processing") return "Next delivery. Fractions carry over.";
+            if (field.Group == "Harvest" || key == "yieldPercent" || key == "gatherPercent")
+                return "From the next pickup cycle.";
+            if (key == "healthPercent" || key.EndsWith(".hp", StringComparison.Ordinal))
+                return "Keeps current health percentage.";
+            if (key == "fireRatePercent" || key.EndsWith(".periodTicks", StringComparison.Ordinal))
+                return "Current cooldowns finish first.";
+            if (key == "costPercent" || key == "trainPercent" || key == "buildPercent" ||
+                key.EndsWith(".alloy", StringComparison.Ordinal) || key.EndsWith(".rare", StringComparison.Ordinal) ||
+                key.EndsWith(".ticks", StringComparison.Ordinal)) return "New orders only.";
+            return "Takes effect immediately.";
+        }
+
+        private static string ActorExample(Contact c, RidgeSetting field)
+        {
+            string key = field.Key;
+            return key.Substring(key.IndexOf('.')+1) switch
+            {
+                "hp" => $"{c.Maximum} HP",
+                "damage" => $"{c.Damage} per hit",
+                "rangeMm" => $"{c.Reach * .001f:0.###} m reach",
+                "periodTicks" => $"{c.Period / (float)Duel.Rate:0.##} s per shot",
+                _ => $"{c.Speed * .001f:0.###} m/s"
+            };
+        }
+
+        private void DrawAdminRows(float x, float y, RidgeConfig cfg, int revision, DuelView? soloView, bool canEdit)
+        {
+            bool live = soloView != null;
+            bool browse = !adminNaming;
+            AdminButton(new Rect(x, y, 64, 39), "‹", () => AdminPage(adminGroup - 1, live), enabled: browse, size: 24);
+            AdminButton(new Rect(x + 546, y, 64, 39), "›", () => AdminPage(adminGroup + 1, live), enabled: browse, size: 24);
+            string tab = $"{adminGroups[adminGroup]}     /     {adminGroup + 1} of {adminGroups.Count}";
+            if (live)
+                AdminButton(new Rect(x + 72, y, 466, 39), tab + (adminMenu ? "     ·     Inspect" : "     ·     Categories"),
+                    () => { adminMenu = !adminMenu; ++adminEpoch; }, enabled: browse);
+            else ui.Text(new Rect(x + 72, y, 466, 39), tab, 19, White, true, TextAnchor.MiddleCenter);
+            ui.Label(x + 9, y + 43, "SETTING", Quiet, 175);
+            ui.Label(x + 237, y + 43, "RULE VALUE", Quiet, 136);
+            ui.Label(x + 425, y + 43, live && adminScope==EditScope.Future ? "EFFECTIVE BASE" : "IN PLAY", Quiet, 170);
+
+            var page = adminPages[adminGroup];
+            bool hasLive = false;
+            for (int row = 0; row < page.Count; row++)
+            {
+                int k = page[row];
+                var field = RidgeConfig.Setting(k);
+                hasLive |= field.Live;
+                float top = y + FieldTop + FieldPitch * row;
+                var scope = live ? FieldScope(k) : EditScope.Type;
+                int id = scope == EditScope.Actor ? adminId : 0;
+                var source = soloView == null ? cfg : LiveSource(soloView,k,scope,id);
+                var shown = source ?? cfg;
+                bool editable = canEdit && source != null && (!live || field.Live);
+                bool toggle = field.Min == 0 && field.Max == 1;
+                if (row % 2 == 0) ui.Fill(new Rect(x, top, 610, 43), Blue);
+                ui.Text(new Rect(x + 9, top, 179, live ? 23 : 43), field.Label, live ? 16 : 17, White);
+                if (live)
+                {
+                    string range = !field.Live ? "Setup" : !RidgeScope.Supported(k) ? "Global" :
+                        scope == EditScope.Future ? (source==null ? "Unique" : "Future") : scope == EditScope.Type ? "Type" :
+                        source != null ? $"#{id}" : "Locked";
+                    ui.Text(new Rect(x+9,top+22,181,19), $"{range}  ·  {field.Key}", 12,
+                        field.Live && scope == EditScope.Type && !RidgeScope.Supported(k) ? Amber : Quiet);
+                }
+                if (editable && !toggle)
+                {
+                    AdminButton(new Rect(x + 191, top + 2, 44, 39), "−", () => AdjustAdmin(shown,revision,k,-1,scope,id),
+                        enabled: shown[k] > field.Min, size: 20);
+                    AdminButton(new Rect(x + 365, top + 2, 44, 39), "+", () => AdjustAdmin(shown,revision,k,1,scope,id),
+                        enabled: shown[k] < field.Max, size: 20);
+                }
+                var middle = new Rect(x + 240, top + 2, 120, 39);
+                if (editable)
+                {
+                    ui.Fill(middle, Ink);
+                    ui.Edge(middle, Hair);
+                    int epoch = adminEpoch;
+                    ui.Block(middle, () =>
+                    {
+                        if (!adminOpen || adminClosing || epoch != adminEpoch || adminPending != null ||
+                            (view == null ? session != null || !cfg.Equals(adminNext) :
+                            !SoloAdmin(view) || revision != view.ConfigRevision)) return;
+                        if (view != null && !shown.Equals(LiveSource(view,k,scope,id))) return;
+                        if (toggle) ChangeRule(shown,revision,k,1-shown[k],scope,id);
+                        else StartEntry(shown,revision,k,scope,id);
+                    });
+                }
+                bool locked = live && !field.Live;
+                if (locked) ui.Text(new Rect(x + 342, top, 81, 43), "Setup only", 14, Quiet);
+                ui.Text(middle, source == null ? "—" : field.Format(shown[k]), 17,
+                    source == null || locked ? Quiet : shown[k] != field.Initial ? Amber : Mint, true, TextAnchor.MiddleCenter);
+                string result = source == null && scope==EditScope.Future ? "No new leads" : source == null ? "Choose a matching unit" :
+                    scope == EditScope.Actor ? ActorExample(AdminActor(soloView!,id)!, field) : AdminExample(shown, field);
+                ui.Text(new Rect(x + 425, top, 184, 43), result, 15, Quiet);
+            }
+            string help = adminNaming ? "Press Enter to confirm or click Cancel to keep the current value." :
+                live && !hasLive ? "Set these values in match setup before hosting or playing solo." :
+                live && adminPending != null ? "Values shown here come from the last confirmed match state." :
+                live && !canEdit ? "Setup values stay locked for this match." :
+                live && adminScope == EditScope.Actor && AdminActor(soloView!,adminId) == null ?
+                    "Pick a completed unit or site you own. Global rows affect both sides." :
+                live ? "Global rows affect both sides. Click a value to type. Shift takes larger steps." :
+                canEdit ? "Click a value to type. Hold Shift for larger steps." :
+                $"The right column includes all modifiers. {Duel.Rate} ticks = 1 s.";
+            ui.Text(new Rect(x, y + FieldHelp, 610, 32), help, 16, Quiet);
+            ui.Fill(new Rect(x, y + 387, 610, 1), Hair);
+        }
+
+        private void DrawAdminActions(float x, float y, RidgeConfig cfg, DuelView? v, bool live)
+        {
+            bool free = adminPending == null;
+            string? entryHelp = null;
+            if (adminNaming)
+            {
+                string prompt = "PERSONAL COPY   /   ENTER A NAME";
+                string preview = "";
+                bool allowed = true;
+                string confirm = "Apply value";
+                if (adminEdit >= 0)
+                {
+                    var field = RidgeConfig.Setting(adminEdit);
+                    var quoted = adminSaved!;
+                    string target = !live ? "Draft" : !RidgeScope.Supported(adminEdit) ? "Global" :
+                        entryScope == EditScope.Actor ? $"#{entryActor}" : entryScope == EditScope.Future ? "Future" : "Type";
+                    prompt = $"{target}   /   {field.Key}   /   {field.Min} to {field.Max}{field.Suffix}   /   Step {field.Step}";
+                    if (live)
+                    {
+                        allowed = v!.ConfigRevision == adminRevision &&
+                            quoted.Equals(LiveSource(v,adminEdit,entryScope,entryActor));
+                        entryHelp = !allowed ? "Selection or revision changed. Cancel to review the current source." :
+                            entryScope == EditScope.Future ? "Only newly accepted orders use this value. Existing jobs keep their quote." :
+                            AdminTiming(field);
+                        if (allowed && entryScope == EditScope.Type && RidgeScope.Supported(adminEdit))
+                        {
+                            entryHelp = "Clears this field’s overrides, including paid jobs. " + entryHelp;
+                            if (adminPreview != null && adminPreview[adminEdit] == quoted[adminEdit])
+                                confirm = "Reset overrides to type value";
+                        }
+                    }
+                    preview = adminPreview != null ? (live && RidgeScope.Supported(adminEdit) ?
+                        "Rule base    " : "Preview    ") + AdminExample(adminPreview, field) :
+                        adminTitle.Length == 0 ? "Current    " + field.Format(quoted[adminEdit]) :
+                        $"Use steps of {field.Step} from {field.Min} to {field.Max}.";
+                }
+                else if (live) entryHelp = "This copy saves shared rules. Actor and future edits stay in this session.";
+                ui.Label(x, y + 6, prompt, Mint, 604);
+                ui.Fill(new Rect(x, y + 37, 610, 43), Blue);
+                ui.Text(new Rect(x + 12, y + 37, adminEdit < 0 ? 590 : 170, 43), adminTitle + "│", 20, White);
+                if (adminEdit >= 0)
+                    ui.Text(new Rect(x + 185, y + 37, 412, 43), preview, 17,
+                        adminPreview != null ? Mint : adminTitle.Length == 0 ? Quiet : Amber, false, TextAnchor.MiddleRight);
+                AdminButton(new Rect(x, y + 93, 186, 43), "Cancel", () => { EndPersonalPreview(); adminNote = ""; });
+                AdminButton(new Rect(x + 196, y + 93, 414, 43), adminEdit < 0 ? "Save new revision" : confirm,
+                    FinishEntry, true, adminEdit < 0 ? !string.IsNullOrWhiteSpace(adminTitle) : allowed && adminPreview != null);
+            }
+            else if (v == null && adminSlot > 0)
+            {
+                ui.Text(new Rect(x, y + 12, 610, 41), adminTitle, 22, White, true);
+                AdminButton(new Rect(x, y + 67, 120, 45), "Older", () => ReadPersonalCopy(adminSlot - 1), enabled: adminSlot > 1);
+                AdminButton(new Rect(x + 128, y + 67, 120, 45), "Newer", () => ReadPersonalCopy(adminSlot + 1), enabled: adminSlot < adminLast);
+                AdminButton(new Rect(x + 256, y + 67, 120, 45), "Back", () => { EndPersonalPreview(); adminNote = ""; });
+                AdminButton(new Rect(x + 384, y + 67, 226, 45), "Load for next game", () =>
+                    UseDraft(cfg, $"Loaded {adminTitle}    /    Local revision {adminSlot}"), true, adminSaved != null);
+            }
+            else if (v == null || live)
+            {
+                if (v == null)
+                {
+                    AdminButton(new Rect(x, y + 8, 290, 43), "Use Standard",
+                        () => UseDraft(RidgeConfig.Default, "Standard selected for this session."));
+                    AdminButton(new Rect(x + 300, y + 8, 310, 43), "Browse saved copies", () => ReadPersonalCopy(0));
+                }
+                else
+                {
+                    AdminButton(new Rect(x, y + 8, 156, 43), v.Paused ? "Run & inspect" : "Pause",
+                        () => RequestAdmin(new Directive(Maneuver.Pause, v.Paused ? 0 : 1)), enabled: free);
+                    AdminButton(new Rect(x + 164, y + 8, 163, 43), "Step 1 tick",
+                        () => RequestAdmin(new Directive(Maneuver.Step)), enabled: free && v.Paused);
+                    ui.Text(new Rect(x + 341, y + 8, 269, 43), v.Paused ?
+                        "Step once and stay paused." : "Pause to step one tick.", 16, Quiet);
+                }
+                bool valid = v != null || adminError.Length == 0;
+                AdminButton(new Rect(x, y + 62, 160, 43), live ? "Save rules as…" : "Save as…",
+                    () => StartEntry(cfg, v?.ConfigRevision ?? 0, -1), enabled: free && valid);
+                if (v != null) AdminButton(new Rect(x + 170, y + 62, 173, 43), "Use rules as default",
+                    () => SetPersonalRules(cfg, false), enabled: free);
+                AdminButton(new Rect(x + (live ? 353 : 170), y + 62, live ? 257 : 440, 43),
+                    live ? v!.Paused ? "Close & resume    F2" : "Close panel    F2" :
+                        "Use for host or solo", () => SetAdmin(false), true, valid);
+                string help = !valid ? "Load valid rules or use Standard before hosting." :
+                    live ? "Saved rules exclude single-unit and future overrides." :
+                    "Joining another host uses their rules. Your own choices stay here.";
+                ui.Text(new Rect(x, y + 113, 610, 29), help, 16, Quiet);
+            }
+            else
+            {
+                string locked = v.Solo ? "Start the match to tune live values." :
+                    v.Tick == 0 && v.Plan == 0 ? "Both players use these locked rules.\nReview any changes before you accept." :
+                    "Both players use these locked rules.";
+                ui.Text(new Rect(x, y + 5, 610, 58), locked, 17, Quiet);
+                if (v.Tick == 0 && v.Plan == 0)
+                {
+                    AdminButton(new Rect(x, y + 79, 185, 48), "Leave lobby", Leave);
+                    AdminButton(new Rect(x + 196, y + 79, 414, 48), "Accept rules & ready", () =>
+                    {
+                        var current = view;
+                        if (current == null || current.Plan != 0 || current.Tick != 0 ||
+                            current.ConfigRevision != v.ConfigRevision || !cfg.Equals(current.Config)) return;
+                        if (Send(new Directive(Maneuver.Commit, 1))) SetAdmin(false);
+                        else adminNote = "Ready was not sent. Try again.";
+                    }, true);
+                }
+                else AdminButton(new Rect(x, y + 79, 610, 48), "Back", () => SetAdmin(false), true);
+            }
+            string note = adminClosing ? "Waiting for play to resume before closing…" :
+                !free ? "Waiting for server confirmation…" :
+                adminNote.Length > 0 ? adminNote : v == null && adminError.Length > 0 ? adminError :
+                entryHelp != null ? entryHelp :
+                live && adminScope == EditScope.Actor ? "Only matching stats on the inspected ID change. HP stays proportional." :
+                live && adminScope == EditScope.Future ? "Role stats apply to newly accepted orders. Existing jobs keep their quote." :
+                live ? "Type edits replace overrides for that field, including paid jobs." :
+                "Amber values differ from Standard.";
+            ui.Text(new Rect(x, y + 151, 610, 45), note, 16,
+                free && adminNote.Length == 0 && (v != null || adminError.Length == 0) ? Quiet : Amber);
+        }
+
+        private Rect InspectorBox => new Rect(24, (ui.H - 766) * .5f + 388, 517, 294);
+
+        private bool AdminBlocksCamera(Vector2 pointer)
+        {
+            Vector2 p = pointer / Scale;
+            float y = (ui.H - 766) * .5f;
+            return new Rect(ui.W - 678, y, 654, 766).Contains(p) ||
+                new Rect(24, y + 700, 517, 66).Contains(p) ||
+                (adminMenu ? new Rect(24, y, 642, 682) : InspectorBox).Contains(p);
+        }
+
+        private static string InspectedTask(DuelView v, Contact c)
+        {
+            if (c.BuildTicks > 0) return $"Construction   ·   {c.BuildTicks} ticks left";
+            if (c.Queued > 0)
+            {
+                string next = c.Jobs.Length > 0 && c.Jobs[0].Returning ? "Return" : RidgeTitle(c.Next,v.Own);
+                string stage = c.State == Work.Blocked ? "Exit blocked" : c.DeployTicks > 0 ?
+                    $"Deploying   {c.DeployTicks} ticks" : $"{c.QueueTicks}/{c.QueueTotal} ticks left";
+                return $"{c.Queued} queued   ·   {next}   ·   {stage}";
+            }
+            if (c.BoardingId > 0) return $"Boarding #{c.BoardingId}";
+            if (c.EscortId > 0) return $"Escort #{c.EscortId}   ·   {c.State}";
+            if (c.AttackId > 0) return $"Attack #{c.AttackId}";
+            if (c.RepairId > 0) return $"Repair #{c.RepairId}   ·   {c.WorkTicks} ticks left";
+            if (c.WreckId > 0) return $"Salvage #{c.WreckId}   ·   {c.WorkTicks} ticks left";
+            if (c.Span >= 0 && c.Span < v.Passages.Length)
+            {
+                var p = v.Passages[c.Span];
+                return c.State == Work.Breach ? $"Breach crossing #{c.Span}" :
+                    p.Left == p.Total ? $"Approaching crossing #{c.Span}" :
+                    $"Build crossing #{c.Span}   ·   {p.Left}/{p.Total} ticks left";
+            }
+            if (c.NodeId >= 0) return $"{c.State}   ·   Deposit #{c.NodeId}   ·   {c.WorkTicks} work ticks";
+            if (c.State == Work.Move)
+            {
+                var point = RidgeField.World(c.TargetX, c.TargetY, v.Layout.Station);
+                return $"March   ·   {point.x:0.0}, {point.z:0.0} m";
+            }
+            if (v.ResearchSite == c.Id) return $"Research   ·   {v.ResearchTicks} ticks left";
+            return c.State.ToString();
+        }
+
+        private void DrawAdminInspector(DuelView v, Rect full)
+        {
+            int epoch = adminEpoch;
+            ui.Block(full, () =>
+            {
+                var current = view;
+                if (epoch != adminEpoch || !adminOpen || adminClosing || adminNaming || adminPending != null ||
+                    current == null || !SoloAdmin(current)) return;
+                adminId = RidgeSelection.Pick(ridge!, current, Input.mousePosition);
+                var inspected = AdminActor(current,adminId);
+                if (adminScope == EditScope.Actor && inspected != null) ShowActorFields(current,inspected);
+                adminNote = "";
+                ++adminEpoch;
+            });
+            var c = RidgeSelection.Find(v, adminId);
+            var box = InspectorBox;
+            DisplayChoice(v,box.y-45);
+            float y = box.y;
+            ui.Card(box);
+            ui.Label(43, y + 12, "INSPECT   /   CLICK A VISIBLE UNIT OR STRUCTURE", Mint, 475);
+            void Line(int dy, string content, Color color, int size = 16) =>
+                ui.Text(new Rect(43,y+dy,478,25),content,size,color);
+            if (c == null)
+            {
+                Line(52,adminId > 0 ? $"Contact #{adminId} is no longer visible." : "Select a unit on the battlefield.",White,19);
+                Line(100,"Choose a completed unit or site you own to edit its stats.",Quiet);
+                Line(127,"Select its ID in the right panel to limit edits to that unit.",Quiet);
+                Line(169,"Global settings still affect both sides.",Amber);
+                Line(251,"Pause to pan or orbit. Close the panel to issue orders.",Quiet);
+                return;
+            }
+            bool mine = c.Seat == v.Seat;
+            string role = RidgeTitle(c.Kind,mine ? v.Own : v.Rival);
+            ui.Text(new Rect(43, y + 36, 478, 34), $"{(mine ? "Own" : "Rival")} {role}  #{c.Id}      {c.Health} / {c.Maximum} HP", 21, White, true);
+            if (!mine)
+            {
+                Line(85,"Rival orders, crew, local stats and cargo are private.",Quiet);
+                Line(115,"Choose a unit you own for a single-unit edit.",Quiet);
+                return;
+            }
+            var profile = c.ActorStats ?? v.Config;
+            string source = profile.Equals(v.Config) ? "Type" : "Individual";
+            ui.Label(43,y+70,$"{source}  {profile.Digest}    /    Future  {v.FutureStats.Digest}",Mint,478);
+            string weapon = c.Damage > 0 ? $"{c.Damage} damage   ·   {c.Reach*.001f:0.###} m   ·   {c.Period} ticks" : "Unarmed";
+            string movement = c.Speed > 0 ? $"{c.Speed*.001f:0.###} m/s" : "Fixed";
+            Line(93,$"Base   {movement}   ·   {weapon}",Quiet);
+            ui.Fill(new Rect(43,y+124,478,1),Hair);
+            Line(130,InspectedTask(v,c),White,17);
+            Line(157,c.Queued > 0 || c.BuildTicks > 0 ? $"Paid   {c.PaidAlloy} alloy   ·   {c.PaidRare} rare" :
+                c.Kind == Hull.Worker ? $"Cargo   {c.Cargo} {(c.Scrap > 0 ? "scrap" : c.CargoKind == 1 ? "rare" : "alloy")}   ·   Duty   {c.Duty}" :
+                c.Damage > 0 ? $"Fire   {c.Fire}" + (c.FiringAt > 0 ? $"   ·   Firing at #{c.FiringAt}" : "") :
+                c.Duty != Duty.Off ? $"Duty   {c.Duty}" : "No active weapon", Quiet);
+            bool issue = c.GridHeld != 0 || c.RouteHeld || c.Standby != Standby.Ready;
+            string decision = c.GridHeld != 0 ? "Needs " + UtilityHold(c.GridHeld) :
+                c.RouteHeld ? "Route held   ·   No safe route in sight" :
+                c.Standby != Standby.Ready ? RidgeStanding.Reason(c.Standby) :
+                c.Maintain > 0 ? $"Maintaining {c.Maintain}   ·   {RidgeTitle(c.Product,v.Own)}" :
+                c.BuildTicks > 0 ? "Single-site edits unlock at completion." :
+                c.State == Work.Blocked ? "Paid job held until a legal exit opens." : "Orders available";
+            Line(184,decision,issue || c.State == Work.Blocked ? Amber : Quiet);
+            if (RidgeStanding.Producer(c.Kind) && c.BuildTicks == 0)
+            {
+                string ids = "";
+                foreach (var r in v.Residents)
+                    if (r.Host == c.Id)
+                        ids += (ids.Length == 0 ? "" : "   ") + "#" + r.Id + (r.Leaving ? "↑" : "");
+                bool risk = (long)c.Health * 100 < (long)c.Maximum * v.Config.EvacPercent;
+                string reason = c.BlockedExit ? "Exit blocked   ·   retrying" : c.Evacuating ?
+                    "Evacuation ordered" : c.HoldPost ? "Holding post" : "Auto-evacuate";
+                Line(212,$"{reason}   ·   {(risk ? "Below" : "Trigger below")} {v.Config.EvacPercent}% HP",
+                    c.BlockedExit || c.Evacuating || risk ? Amber : Mint);
+                Line(243,"Residents   " + (ids.Length == 0 ? "None" : ids),White,15);
+            }
+            else
+            {
+                if (c.Crew.Lineage > 0)
+                    Line(212,$"{c.Crew.Name(v.Own)}   ·   Crew {c.Crew.Members}   ·   Rank {c.Veteran}   ·   Service {c.Crew.Credits}",Mint);
+                Line(247,v.Paused && !adminNaming ? "Pan or orbit to inspect. Close the panel to give orders." :
+                    "Pause and finish editing to pan or orbit.",Quiet);
+            }
+        }
+    }
+}

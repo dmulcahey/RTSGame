@@ -1,0 +1,307 @@
+#nullable enable
+using System;
+using UnityEngine;
+using UnityEngine.Rendering;
+using Object = UnityEngine.Object;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    // Cosmetic footprint of this seat's observation, never a contact test.
+    // Keep line tests on a coarse grid and let the river's existing depth
+    // texture and turbulent spray noise supply the detail at screen scale.
+    internal sealed class RidgeShroud : IDisposable
+    {
+        private const int Cell = 2000; // millimetres
+        private readonly Material mist = new Material(Resources.Load<Shader>("Valley/RidgeShroud"));
+        // Each sheet receives ordinary filtered reports, even when the
+        // spectator looks elsewhere. Never copy contacts, IDs or HP into it.
+        internal struct Footprint
+        {
+            internal int X,Y,Tick;
+            internal Hull Kind;
+            internal bool Known,Live;
+        }
+
+        private sealed class Survey
+        {
+            internal byte[] Seen=Array.Empty<byte>(), Sight=Array.Empty<byte>();
+            internal readonly Footprint[] Buildings=new Footprint[PadCount];
+            internal int Last=-1, Sample=-1, Revision, Phase, Spans, Fit, Service, Sources;
+            internal bool Linked;
+
+            internal void Reset(int size)
+            {
+                Last=Sample=-1;
+                if(Seen.Length!=size) { Seen=new byte[size]; Sight=new byte[size]; }
+                else
+                {
+                    Array.Clear(Seen,0,size);
+                    Array.Clear(Sight,0,size);
+                }
+                Array.Clear(Buildings,0,Buildings.Length);
+            }
+
+            internal void Record(DuelView v)
+            {
+                for(int i=0;i<Buildings.Length;i++) Buildings[i].Live=false;
+                foreach(var c in v.Units)
+                    if(c.Seat!=v.Seat && c.Health>0 && !RidgeStats.Mobile(c.Kind) &&
+                        (uint)c.Pad<Buildings.Length)
+                        Buildings[c.Pad]=new Footprint
+                        {
+                            Known=true,Live=true,Tick=v.Tick,X=c.X,Y=c.Y,Kind=c.Kind
+                        };
+                // An empty resurvey retires a frozen mark. Check its exact
+                // point, never the nearest coarse mist cell or an aperture.
+                for(int i=0;i<Buildings.Length;i++)
+                {
+                    ref var b=ref Buildings[i];
+                    if(b.Known && !b.Live && RidgeVision.Current(v,b.X,b.Y)) b=default;
+                }
+                Last=v.Tick;
+            }
+        }
+
+        private readonly Survey[] surveys={new Survey(),new Survey()};
+        private Texture2D? mask, ground, ink;
+        private byte[] image=Array.Empty<byte>();
+        private Color32[] veil=Array.Empty<Color32>();
+        private int width,height,left,bottom,survey;
+        private bool bound;
+        private DuelView? displayed;
+        private static readonly Color32 Unknown=new Color32(13,24,36,255);
+        private static readonly Color32 Remembered=new Color32(20,39,61,146);
+        private static readonly Color32 ClearCell=new Color32(20,39,61,0);
+        private static readonly int Seconds = Shader.PropertyToID("_MistSeconds");
+
+        internal RidgeShroud()
+        {
+            mist.SetTexture("_Eddies", Resources.Load<Texture2D>("CurrentDetail"));
+        }
+
+        private void Size(RidgeMap map)
+        {
+            width = (map.Margin*2+Cell-1)/Cell;
+            height = (map.Bottom-map.Top+Cell-1)/Cell;
+            left = OriginX-map.Margin;
+            bottom = map.Bottom;
+            if (mask == null || mask.width!=width || mask.height!=height)
+            {
+                if (mask!=null) Object.Destroy(mask);
+                mask = new Texture2D(width,height,TextureFormat.R8,true,true)
+                {
+                    name="Current observation", filterMode=FilterMode.Trilinear, wrapMode=TextureWrapMode.Clamp
+                };
+                mist.SetTexture("_Sight",mask);
+                if(ground!=null) Object.Destroy(ground);
+                ground=new Texture2D(width,height,TextureFormat.RFloat,false,true)
+                {
+                    name="Survey elevation",filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp
+                };
+                mist.SetTexture("_Ground",ground);
+                image = new byte[width*height];
+                if(ink!=null) Object.Destroy(ink);
+                ink=new Texture2D(width,height,TextureFormat.RGBA32,false)
+                {
+                    name="Survey memory",filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp
+                };
+                mist.SetTexture("_Ink",ink);
+                veil=new Color32[image.Length];
+            }
+            var metres=new float[width*height];
+            float peak=0;
+            for(int j=0;j<height;++j)
+                for(int i=0;i<width;++i)
+                {
+                    float y=map.Grade(left+i*Cell+Cell/2,bottom-j*Cell-Cell/2)*.001f;
+                    metres[i+j*width]=y;
+                    peak=Mathf.Max(peak,y);
+                }
+            ground!.SetPixelData(metres,0); ground.Apply(false,false);
+            mist.SetFloat("_Top",peak+21);
+            Vector3 origin=RidgeField.World(left,bottom,map.Station);
+            mist.SetVector("_Survey",new Vector4(origin.x,origin.z,width*Cell*.001f,height*Cell*.001f));
+        }
+
+        // The same elevation, sloped ground, obstruction, optical fit and
+        // weather rules as RidgeVisible. The civil relay sees a fixed radius.
+        private void Reveal(byte[] sight,DuelView v,int ox,int oy,int radius,bool elevated)
+        {
+            int bound=elevated ? (radius*(100+v.Config.HighSight)+99)/100 : radius;
+            int x0=Math.Max(0,(ox-left-bound)/Cell), x1=Math.Min(width-1,(ox-left+bound)/Cell);
+            int z0=Math.Max(0,(bottom-oy-bound)/Cell), z1=Math.Min(height-1,(bottom-oy+bound)/Cell);
+            for(int j=z0;j<=z1;j++)
+            {
+                int y=bottom-j*Cell-Cell/2;
+                long dy=y-oy, dy2=dy*dy;
+                for(int i=x0;i<=x1;i++)
+                {
+                    int index=j*width+i;
+                    if(sight[index]==255) continue;
+                    int x=left+i*Cell+Cell/2;
+                    long dx=x-ox, d2=dx*dx+dy2;
+                    if(d2>(long)bound*bound) continue;
+                    int reach=elevated ? RidgeTactics.Elevated(v.Config,v.Layout,ox,oy,x,y,radius) : radius;
+                    if(d2<=(long)reach*reach && v.Layout.FireLine(ox,oy,x,y)) sight[index]=255;
+                }
+            }
+        }
+
+        // Make authorized silhouettes readable at a sampled boundary, including
+        // an unfinished structure that cannot itself contribute any sight.
+        private void Expose(int x,int y,int rx,int ry,bool round)
+        {
+            rx+=Cell; ry+=Cell;
+            int x0=Math.Max(0,(x-left-rx)/Cell), x1=Math.Min(width-1,(x-left+rx)/Cell);
+            int z0=Math.Max(0,(bottom-y-ry)/Cell), z1=Math.Min(height-1,(bottom-y+ry)/Cell);
+            for(int j=z0;j<=z1;j++)
+            for(int i=x0;i<=x1;i++)
+            {
+                long dx=left+i*Cell+Cell/2-x, dy=bottom-j*Cell-Cell/2-y;
+                if(!round || dx*dx+dy*dy<=(long)rx*rx) image[j*width+i]=255;
+            }
+        }
+
+        private void Campus(DuelView v, CampusReport report, int bank, Side faction)
+        {
+            if(report.Phase==SitePhase.None) return;
+            var p=report.Point(v.Layout,bank);
+            Expose(p.X,p.Y,report.Width(faction)/2,report.Depth(faction)/2,faction==Side.FarShore);
+            if(faction==Side.Custodians && !report.Independent)
+            {
+                var wing=v.Layout.Campus(bank,3);
+                Expose(wing.X,wing.Y,RidgeMap.DepotWidth/2,RidgeMap.DepotDepth/2,false);
+            }
+        }
+
+        internal void CutDisplay() => displayed=null;
+
+        internal void Forget()
+        {
+            CutDisplay();
+            if(!bound) return;
+            foreach(var s in surveys) s.Reset(image.Length);
+            bound=false;
+        }
+
+        // Called for the two ordinary seat reports, never for AudienceView.
+        internal void Observe(DuelView v)
+        {
+            if(!v.Config.Fog || (uint)v.Seat>=surveys.Length) return;
+            var map=v.Layout;
+            var sheet=surveys[v.Seat];
+            if(!bound || survey!=map.Fingerprint || v.Tick<sheet.Last)
+            {
+                if(mask==null || survey!=map.Fingerprint) Size(map);
+                foreach(var s in surveys) s.Reset(image.Length);
+                bound=true; survey=map.Fingerprint;
+                CutDisplay();
+            }
+            int light=RidgeTactics.Phase(v.Config,v.Tick);
+            int service=RidgeFeature.Service(v.Seat);
+            int active=service<v.Features.Length && v.Features[service].Health>0 ? 1 : 0;
+            // Rebuild immediately on a change of observers, optical rules,
+            // passage, or coarse position. Sample smaller motion by game
+            // tick so an equal report sequence is independent of wall time.
+            int sources=0;
+            foreach(var c in v.Units)
+                if(c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0)
+                    unchecked
+                    {
+                        sources=(sources*397)^c.Id;
+                        sources=(sources*397)^((c.X-left)/Cell);
+                        sources=(sources*397)^((bottom-c.Y)/Cell);
+                    }
+            bool reset=sheet.Sample<0 || sheet.Revision!=v.ConfigRevision ||
+                sheet.Phase!=light || sheet.Spans!=map.OpenMask || sheet.Fit!=v.Fit ||
+                sheet.Linked!=v.NetworkActive || sheet.Service!=active || sheet.Sources!=sources;
+            bool update=reset || (v.Tick!=sheet.Sample && (v.Paused || v.Winner>=0 ||
+                v.Tick-sheet.Sample>=Math.Max(1,Duel.Rate/10)));
+            if(update)
+            {
+                sheet.Revision=v.ConfigRevision; sheet.Phase=light; sheet.Spans=map.OpenMask;
+                sheet.Fit=v.Fit; sheet.Linked=v.NetworkActive; sheet.Service=active; sheet.Sources=sources;
+                sheet.Sample=v.Tick;
+                var sight=sheet.Sight;
+                Array.Clear(sight,0,sight.Length);
+                foreach(var c in v.Units)
+                    if(c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0)
+                        Reveal(sight,v,c.X,c.Y,RidgeAdvance.Sight(v,c.Kind),true);
+                if(active!=0)
+                {
+                    var p=map.ServicePoint(v.Seat);
+                    Reveal(sight,v,p.X,p.Y,RidgeTactics.Ambient(v.Config,v.Tick,v.Config.RelaySight),false);
+                }
+                for(int i=0;i<sight.Length;i++) sheet.Seen[i]|=sight[i];
+            }
+            sheet.Record(v);
+            // An authorized building centre can lie in a cell whose sample
+            // falls behind its own wall. Remember the centre only. Never
+            // promote neighbouring cells or a mobile's aperture into history.
+            foreach(var site in sheet.Buildings) if(site.Live) {
+                int i=Math.Min(width-1,(site.X-left)/Cell),j=Math.Min(height-1,(bottom-site.Y)/Cell);
+                if(i>=0&&j>=0) sheet.Seen[j*width+i]=255;
+            }
+        }
+
+        internal int State(DuelView v,int x,int y)
+        {
+            if(!bound || survey!=v.Layout.Fingerprint || (uint)v.Seat>=surveys.Length ||
+                x<left || x>OriginX+v.Layout.Margin || y>bottom || y<v.Layout.Top) return 0;
+            int i=Math.Min(width-1,(x-left)/Cell),j=Math.Min(height-1,(bottom-y)/Cell);
+            var sheet=surveys[v.Seat];
+            if(sheet.Last<0) return 0;
+            int k=j*width+i;
+            return (displayed==v ? image[k] : sheet.Sight[k])!=0 ? 2 : sheet.Seen[k]!=0 ? 1 : 0;
+        }
+
+        internal Texture2D? Overlay(DuelView v) => displayed==v ? ink : null;
+        internal Footprint[] Reports(DuelView v) => displayed==v ? surveys[v.Seat].Buildings : Array.Empty<Footprint>();
+
+        internal void Present(DuelView? state, Camera lens, bool fullMap)
+        {
+            if(state==null) { Forget(); return; }
+            if(fullMap || !state.Config.Fog) { displayed=null; return; }
+            var v=state;
+            if(displayed!=v)
+            {
+                Observe(v);
+                var sheet=surveys[v.Seat];
+                // Contact carveouts exist in this frame alone. They cannot
+                // discover adjacent terrain or persist after a seat change.
+                Array.Copy(sheet.Sight,image,image.Length);
+                foreach(var c in v.Units)
+                {
+                    int r=Mathf.CeilToInt(RidgeField.Radius(v,c)*1000);
+                    Expose(c.X,c.Y,r,r,true);
+                }
+                Campus(v,v.HomeWorks,v.Seat,v.Own);
+                Campus(v,v.AwayWorks,1-v.Seat,v.Rival);
+                for(int i=0;i<image.Length;i++)
+                    veil[i]=image[i]!=0 ? ClearCell : sheet.Seen[i]!=0 ? Remembered : Unknown;
+                mask!.SetPixelData(image,0);
+                mask.Apply(true,false);
+                ink!.SetPixelData(veil,0);
+                ink.Apply(false,false);
+                displayed=v;
+            }
+            mist.SetFloat(Seconds,v.Tick/(float)Duel.Rate);
+            var draw=new RenderParams(mist)
+            {
+                camera=lens, layer=8, shadowCastingMode=ShadowCastingMode.Off,
+                receiveShadows=false, lightProbeUsage=LightProbeUsage.Off,
+                worldBounds=new Bounds(lens.transform.position,Vector3.one*lens.farClipPlane)
+            };
+            Graphics.RenderPrimitives(draw,MeshTopology.Triangles,3);
+        }
+
+        public void Dispose()
+        {
+            if(mask!=null) Object.Destroy(mask);
+            if(ground!=null) Object.Destroy(ground);
+            if(ink!=null) Object.Destroy(ink);
+            Object.Destroy(mist);
+        }
+    }
+}

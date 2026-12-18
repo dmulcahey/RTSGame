@@ -1,0 +1,149 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        // Each opening uses the ordinary Standard roster, fog and orders.
+        // Report independent failures together, even if a later step cannot run.
+        public static void PlayOrders()
+        {
+            var failures = new List<string>();
+            void Play(string name, Action scenario)
+            {
+                try { scenario(); Console.WriteLine($"PASS PlayOrders {name}"); }
+                catch (InvalidOperationException error)
+                {
+                    failures.Add($"{name}: {error.Message}");
+                    Console.WriteLine($"FAIL PlayOrders {name}: {error.Message}");
+                }
+            }
+
+            Play("switch staffing while a rallied worker is paid", PlayStaffing);
+            Play("change resource mid-haul then send a manual order", PlayHaul);
+            Play("change fire policy on the march", PlayMarchPolicies);
+            Require(failures.Count == 0, string.Join(" | ", failures));
+        }
+
+        private static void PlayStaffing()
+        {
+            var d = Match();
+            d.Step();
+            const int seat = 0;
+            var start = d.View(seat);
+            int home = Own(d, seat, Hull.Base).Id;
+            int node = RidgeLayout.HomeNode(start.HomePad);
+            var workers = start.Units.Where(c => c.Seat == seat && c.Kind == Hull.Worker).ToArray();
+            int guards = start.Units.Count(c => c.Seat == seat && c.Kind == Hull.Patrol);
+            Contact Hq() => Actor(d, seat, home);
+            // Open the river-side lane before sending the new worker into it.
+            var outer = workers.OrderByDescending(c => c.X).First();
+            March(d, seat, outer.Id, (outer.X + 4000, outer.Y));
+            Order(d, seat, Maneuver.RallyNode, home, node);
+            Order(d, seat, Maneuver.Maintain, home, (int)Hull.Worker, workers.Length + 1);
+            d.Step();
+            var paid = Hq();
+            int cash = start.Stock - start.Config.Price(Hull.Worker);
+            Require(paid.Queued == 1 && paid.Next == Hull.Worker && d.View(seat).Stock == cash,
+                "initial staffing did not purchase one worker");
+
+            Order(d, seat, Maneuver.Reserve, 0, cash, RidgeStanding.ReserveStep);
+            Order(d, seat, Maneuver.Maintain, home, (int)Hull.Patrol, guards + 1);
+            Require(Hq().Next == Hull.Worker && Hq().QueueTicks == paid.QueueTicks && Hq().RallyNode == node,
+                "changing the staffing role overwrote paid work or rally");
+            Until(d, paid.QueueTicks + Duel.Rate, () => Hq().Standby == Standby.Budget,
+                "guard reserve did not take effect after the paid worker exited");
+            var recruit = d.View(seat).Units.Single(c => c.Seat == seat && c.Kind == Hull.Worker &&
+                workers.All(w => w.Id != c.Id));
+            Console.WriteLine($"staff tick={d.Tick} worker={recruit.Id} duty={recruit.Duty} seam={recruit.NodeId} HQ={Hq().Standby}");
+            Require(recruit.Duty == Duty.Alloy && recruit.NodeId == node && Hq().Queued == 0 &&
+                d.View(seat).Stock == cash, "recruit missed the open home seam or reserve was breached");
+
+            int floor = cash - start.Config.Price(Hull.Patrol);
+            Order(d, seat, Maneuver.Reserve, 0, floor, RidgeStanding.ReserveStep);
+            Until(d, Duel.Rate, () => Hq().Queued == 1, "guard blocked at an exactly affordable reserve");
+            var guard = Hq();
+            Order(d, seat, Maneuver.Maintain, home, (int)Hull.Patrol, 0);
+            Require(guard.Next == Hull.Patrol && Hq().Queued == 1 && Hq().Maintain == 0 &&
+                Hq().RallyNode == node && d.View(seat).Stock == floor, "canceling replacement changed paid guard or reserve");
+            Until(d, guard.QueueTicks + Duel.Rate, () => Hq().Queued == 0, "guard did not leave HQ");
+            var end = d.View(seat);
+            Require(end.Units.Count(c => c.Seat == seat && c.Kind == Hull.Patrol) == guards + 1 &&
+                end.Stock == floor + end.Delivered, "unexpected guard count or debit");
+            Until(d, 15 * Duel.Rate, () => d.View(seat).Delivered > 0, "rallied worker never delivered");
+            var final = d.View(seat);
+            Console.WriteLine($"staff tick={final.Tick} floor={floor} stock={final.Stock} delivered={final.Delivered}");
+            Require(final.Stock == floor + final.Delivered && final.Research == 0 && final.Doctrine == 0,
+                "worker income or player control changed");
+        }
+
+        private static void PlayHaul()
+        {
+            var d = Match();
+            d.Step();
+            const int seat = 1;
+            var start = d.View(seat);
+            int node = RidgeLayout.HomeNode(start.HomePad);
+            int id = Own(d, seat, Hull.Worker).Id;
+            Contact Carrier() => Actor(d, seat, id);
+            Order(d, seat, Maneuver.Duty, id, (int)Duty.Alloy);
+            Until(d, start.Config.GatherTicks + 8 * Duel.Rate, () => Carrier().Cargo > 0, "no alloy pickup");
+            var load = Carrier();
+            Order(d, seat, Maneuver.Duty, id, (int)Duty.Rare);
+            Require(Carrier().Duty == Duty.Rare && Carrier().Cargo == load.Cargo &&
+                Carrier().CargoKind == load.CargoKind && d.View(seat).Stock == start.Stock,
+                "resource change discarded, converted or sold cargo in transit");
+            Until(d, 8 * Duel.Rate, () => Carrier().Cargo == 0, "reassigned worker did not unload");
+            Advance(d, Duel.Rate);
+            var end = d.View(seat);
+            var worker = Carrier();
+            Console.WriteLine($"haul tick={end.Tick} cargo={load.Cargo} alloy={end.Stock - start.Stock} rare={end.Rare - start.Rare} state={worker.Standby}");
+            Require(end.Stock == start.Stock + load.Cargo && end.Delivered == load.Cargo &&
+                end.Rare == start.Rare && end.Remaining[node] == start.Remaining[node] - load.Cargo,
+                "first load was not paid once in its original currency at Standard recovery");
+            Require(worker.Duty == Duty.Rare && worker.NodeId < 0 && worker.Standby == Standby.Unsafe,
+                "expected a warning for the remote seam beyond the observed corridor");
+            Order(d, seat, Maneuver.Gather, id, node);
+            Advance(d, Duel.Rate);
+            Require(Carrier().Duty == Duty.Off && Carrier().NodeId == node && Carrier().State == Work.Gather,
+                "auto rare overrode the manual home order");
+        }
+
+        private static void PlayMarchPolicies()
+        {
+            var d = Match();
+            d.Step();
+            const int seat = 0;
+            var v = d.View(seat);
+            var guards = v.Units.Where(c => c.Seat == seat && c.Kind == Hull.Patrol).ToArray();
+            var policies = new[] { FirePolicy.Hold, FirePolicy.Free, FirePolicy.ArmedOnly };
+            Require(guards.Length == policies.Length, "need the Standard three-guard opening");
+            foreach (var guard in guards)
+            {
+                Order(d, seat, Maneuver.Stance, guard.Id, (int)FirePolicy.Hold);
+                March(d, seat, guard.Id, (guard.X - 3000, guard.Y));
+            }
+            Advance(d, Duel.Rate / 2);
+            var moving = guards.Select(g => Actor(d, seat, g.Id)).ToArray();
+            for (int i = 0; i < guards.Length; i++)
+            {
+                Require(moving[i].State == Work.Move && moving[i].X < guards[i].X &&
+                    moving[i].TargetX == guards[i].X - 3000, "guard was not marching before the switch");
+                Order(d, seat, Maneuver.Stance, guards[i].Id, (int)policies[i]);
+            }
+            Advance(d, Duel.Rate / 2);
+            var failures = new List<string>();
+            foreach (var before in moving)
+            {
+                var after = Actor(d, seat, before.Id);
+                Console.WriteLine($"guard {after.Id} {after.Fire} x={before.X}->{after.X} goal={before.TargetX}->{after.TargetX} state={after.State}");
+                if (after.X >= before.X || after.TargetX != before.TargetX || after.TargetY != before.TargetY)
+                    failures.Add(after.Fire.ToString());
+            }
+            Require(failures.Count == 0, "fire policy interrupted a terrain march: " + string.Join(", ", failures));
+        }
+    }
+}

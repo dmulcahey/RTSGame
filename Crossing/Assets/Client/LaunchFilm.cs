@@ -16,6 +16,16 @@ namespace Crossing
         {
 #if !UNITY_SERVER && !UNITY_EDITOR
             if (!enabled || Application.isBatchMode || FilmTrack.Bypass(Environment.GetCommandLineArgs())) return;
+            var args = Environment.GetCommandLineArgs();
+            if (Array.IndexOf(args, "-intro") < 0 && Array.IndexOf(args, "-film-signal") < 0 &&
+                Array.IndexOf(args, "-film-audit") < 0)
+            {
+                enabled = false;
+                var lobby = new GameObject("Match desk");
+                lobby.transform.SetParent(transform, false);
+                lobby.AddComponent<DuelDesk>().Open(this, HostPath, ToggleWindow);
+                return;
+            }
             // A source checkout can run the scenario without the optional intro.
             if (!File.Exists(Path.Combine(Application.streamingAssetsPath, "Film", "House-SDR.mp4")) &&
                 Array.IndexOf(Environment.GetCommandLineArgs(), "-film-signal") < 0) return;

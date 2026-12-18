@@ -16,6 +16,7 @@ namespace Crossing
         private readonly List<(Rect box, Action? action)> hits = new List<(Rect, Action?)>(100);
         private Font sans = null!, mono = null!, title = null!;
         private Vector2 pointer;
+        internal Font InspectorFont => sans;
         public bool Diagnose { get; set; }
         private readonly List<Rect> pins = new List<Rect>(15);
         public void Reserve(Rect area) => pins.Add(area);
@@ -41,6 +42,7 @@ namespace Crossing
             return false;
         }
         private float scale;
+        internal Vector2 PressPoint { get; private set; }
         public float W { get; private set; }
         public float H { get; private set; }
         private static Color Rgb(int rgb, float alpha = 1) =>
@@ -71,6 +73,7 @@ namespace Crossing
                 if (!entry.box.Contains(mouse / scale)) continue;
                 if (press)
                 {
+                    PressPoint = mouse / scale;
                     if (Diagnose) Debug.Log($"HUD HIT point={mouse / scale} box={entry.box} active={entry.action != null}");
                     entry.action?.Invoke();
                 }

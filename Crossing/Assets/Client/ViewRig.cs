@@ -8,6 +8,7 @@ namespace Crossing
     internal sealed class ViewRig
     {
         public readonly Camera Tactical, Close;
+        internal Camera DeckMirror => commandMirror.Lens;
         public readonly RenderTexture Inset;
         public readonly Material Feed = new Material(Resources.Load<Shader>("Feed"));
         public bool Follow { get; private set; }
@@ -30,7 +31,7 @@ namespace Crossing
 
         private readonly ValleyScene valley;
 
-        public ViewRig(Transform root, ValleyScene landscape)
+        public ViewRig(Transform root, ValleyScene landscape, int renderer = -1)
         {
             valley = landscape;
             Camera Make(string name, float fov)
@@ -42,6 +43,7 @@ namespace Crossing
                 camera.farClipPlane = 4300;
                 camera.clearFlags = CameraClearFlags.Skybox;
                 var data = camera.GetUniversalAdditionalCameraData();
+                if (renderer >= 0) data.SetRenderer(renderer);
                 data.renderPostProcessing = true;
                 data.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing;
                 data.antialiasingQuality = AntialiasingQuality.High;
@@ -66,8 +68,8 @@ namespace Crossing
             Tactical = Make("Command", 39);
             Close = Make("Field camera", 33);
             Close.GetUniversalAdditionalCameraData().volumeLayerMask = 1 | (1 << 24);
-            commandMirror = new RiverMirror(Tactical, "A");
-            closeMirror = new RiverMirror(Close, "B");
+            commandMirror = new RiverMirror(Tactical, "A",renderer,landscape.WideRiver);
+            closeMirror = new RiverMirror(Close, "B",renderer,landscape.WideRiver);
             Close.farClipPlane = 260;
             Inset = new RenderTexture(640, 360, 24, RenderTextureFormat.ARGB32)
             { name = "Independent field feed", antiAliasing = 1 };
@@ -75,6 +77,31 @@ namespace Crossing
             SetQuality(true);
             Track(false);
             Home();
+        }
+
+        private ColorAdjustments? exposure;
+        private ScreenSpaceAmbientOcclusionVolumeOverride? deckOcclusion;
+        public void FrameDeck(float distance)
+        {
+            // Apply the original field lens to the single multiplayer camera.
+            var data = Tactical.GetUniversalAdditionalCameraData();
+            data.volumeLayerMask = 1 | (1 << 24);
+            // Feather the existing close profile as the camera descends.
+            // Brightness, AO and focus should not cut at one zoom threshold.
+            lens.weight = Mathf.SmoothStep(0,1,Mathf.InverseLerp(11,4,distance));
+            exposure ??= lens.profile.Add<ColorAdjustments>();
+            exposure.postExposure.Override(-.055f);
+            // The tactical radius is larger than the entire lunar machine.
+            // Scale the neighbourhood down for its individual legs and feet.
+            if (deckOcclusion == null) lens.profile.TryGet(out deckOcclusion);
+            if (deckOcclusion != null)
+            {
+                deckOcclusion.radius = Mathf.Clamp(distance * .056f, .012f, .24f);
+                deckOcclusion.intensity = Mathf.Lerp(1.08f, 1.55f, Mathf.InverseLerp(.3f, 3, distance));
+            }
+            if (depthOfField == null) return;
+            depthOfField.gaussianStart.value = distance * 1.39f;
+            depthOfField.gaussianEnd.value = distance * 3.25f;
         }
 
         public void Reflect()

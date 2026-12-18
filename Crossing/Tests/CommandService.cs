@@ -1,0 +1,105 @@
+#nullable enable
+using System;
+using System.Linq;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        // The rig shortens travel to the north and stages a gun. All orders,
+        // charges, work, combat, disclosure and receipts use live authority.
+        private static void CommandService()
+        {
+            foreach(int seat in new[]{0,1})
+            {
+                int rival=1-seat;
+                var board=RidgeMap.Generate(68231,seat==1);
+                Duel Fresh(Side own, RidgeConfig cfg)
+                {
+                    Side west=seat==0 ? own : own==Side.FarShore ? Side.Custodians : Side.FarShore;
+                    var d=new Duel(Arena.Ridge,west,Side.FarShore,cfg,false,board,0);
+                    Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Industrial decision setup");
+                    return d;
+                }
+                foreach(Side faction in new[]{Side.FarShore,Side.Custodians})
+                {
+                    var opening=Fresh(faction,RidgeConfig.Default);
+                    opening.AskToFound(seat);
+                    Require(opening.View(seat).HomeWorks.Phase==SitePhase.Seating &&
+                        !opening.View(seat).HomeWorks.Independent && opening.View(seat).HomeWorks.Quote==0,
+                        "Default solo economy stalled");
+                    var cfg=Preset((GridField("worksHP"),50),(GridField("worksSeat"),30),
+                        (GridField("Heavy.damage"),48),(GridField("siege"),200),
+                        (GridField("startAlloy"),100),(GridField("startingWorkers"),1));
+                    var d=Fresh(faction,cfg);
+                    int actor=Own(d,seat,Hull.Worker).Id;
+                    Order(d,seat,Maneuver.Found,0,1);
+                    Advance(d,30);
+                    var site=d.View(seat).HomeWorks;
+                    var door=site.Door(board,seat);
+                    var gun=d.SpanFixture(rival,Hull.Heavy,0,0);
+                    var original=Actor(d,rival,gun);
+                    Order(d,rival,Maneuver.Stance,gun,(int)FirePolicy.Free);
+                    Require(d.View(rival).AwayWorks.Phase==SitePhase.None,"Hidden support visible");
+                    d.StageReach(gun,door);
+                    var report=ShelterPacket(d,rival);
+                    Require(report.AwayWorks.Online,"Attacker never observed the works");
+                    d.AskToFound(rival);
+                    d.Step();
+                    Require(d.View(seat).HomeWorks.Phase==SitePhase.Disabled &&
+                        Actor(d,rival,gun).Rounds==original.Rounds-1,"Stationary attacker failed to disable support");
+                    // A worker sighting the gun must not pay to recommission.
+                    d.StageReach(actor,(door.X+1800,door.Y));
+                    Require(d.View(seat).Units.Any(u=>u.Id==gun),"Threat was outside sight");
+                    d.AskToFound(seat);
+                    var danger=d.View(seat);
+                    Require(danger.HomeWorks.Builder==0 && danger.HomeWorks.Quote==0 && danger.Stock==70 &&
+                        danger.Units.SelectMany(c=>c.Jobs).Single().Kind==Hull.Worker,
+                        "Threatened site took resources reserved for the replacement worker");
+                    d.StageReach(gun,(original.X,original.Y));
+                    d.StageReach(actor,door);
+                    d.AskToFound(seat);
+                    var active=d.View(seat);
+                    Require(active.Stock==5 && active.HomeWorks.Builder==actor && active.HomeWorks.Quote==65 &&
+                        Actor(d,seat,actor).State==Work.Commission,"Missing or overwritten reconstruction");
+                    d.AskToFound(seat);
+                    Require(d.View(seat).Stock==5 && d.View(seat).HomeWorks.Builder==actor,"Duplicate reconstruction");
+                    Order(d,seat,Maneuver.Stop,actor);
+                    Require(d.View(seat).Stock==70 && d.View(seat).HomeWorks.Builder==0,"Lost recovery escrow");
+                    d.AskToFound(seat);
+                    Advance(d,30);
+                    var after=ShelterPacket(d,seat);
+                    Require(after.HomeWorks.Online && after.HomeWorks.Rack==site.Rack && after.Stock==5 &&
+                        after.HomeWorks.Health==50 && after.HomeWorks.Builder==0,"Recovery did not settle once");
+                    Console.WriteLine($"PASS seat {seat} {faction} default, visible support shot, unsafe hold, interruption, single 65 reconstruction and release");
+                }
+                // A ten-unit deposit pays 8 + 2 only after two traversals.
+                var empty=Preset((GridField("worksStock"),10),(GridField("worksSeat"),30),
+                    (GridField("startAlloy"),0),(GridField("startingWorkers"),1));
+                var ore=Fresh(Side.FarShore,empty);
+                int worker=Own(ore,seat,Hull.Worker).Id;
+                Order(ore,seat,Maneuver.Found,0,1);Advance(ore,30);
+                var source=ore.View(seat).HomeWorks.Ore(board,seat);
+                ore.StageReach(worker,(source.X,source.Y+1000));
+                ore.AskToFound(seat);
+                Require(ore.View(seat).HomeWorks.Builder==worker && Actor(ore,seat,worker).State==Work.Commission,
+                    "No claim on nearby finite ore");
+                foreach(int balance in new[]{0,8})
+                {
+                    int amount=balance==0 ? 8 : 2;
+                    Until(ore,540,()=>Actor(ore,seat,worker).Cargo==amount,"No northern pickup");
+                    ore.AskToFound(seat);
+                    var v=ShelterPacket(ore,seat);
+                    Require(v.Stock==balance && v.Delivered==balance && v.HomeWorks.Builder==worker &&
+                        v.HomeWorks.Rack==10-balance-amount,"Unpaid cargo was stolen or sold early");
+                    Until(ore,395,()=>ore.View(seat).Stock==balance+amount,"No physical delivery");
+                }
+                ore.AskToFound(seat);
+                var end=ore.View(seat);
+                Require(end.Stock==10 && end.Delivered==10 && end.HomeWorks.Rack==0 && end.HomeWorks.Builder==0,
+                    "Exhausted northern work was repeated");
+                Console.WriteLine($"PASS seat {seat} commissioned courier 8 + 2 at door, no remote credit, no refill");
+            }
+        }
+    }
+}

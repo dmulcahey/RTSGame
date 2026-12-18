@@ -1,0 +1,57 @@
+#nullable enable
+using System;
+using System.Linq;
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        internal void StageReach(int actorId,(int X,int Y) p)
+        {
+            var a=Find(actorId)!;
+            if(!RidgeOpen(a,p.X,p.Y)) throw new Exception($"Reach staging obstructed id {actorId} at {p}");
+            ReleaseTask(a);a.X=p.X;a.Y=p.Y;RidgeStop(a);
+        }
+        internal int ReachSiege(int id)
+        {
+            var target=Find(id)!;
+            foreach(int dy in new[]{8500,-8500,7000,-7000})
+            {
+                int x=Round(target.X),y=Round(target.Y)+dy;
+                if(RidgeOpen(target,x,y) && layout.FireLine(x,y,x,Round(target.Y)))
+                    return RidgeAdd(1-target.Seat,Hull.Heavy,(x,y)).Id;
+            }
+            throw new Exception("No clear north/south siege staging");
+        }
+        internal void AskToFound(int seat)=>RidgeThink(View(seat));
+    }
+    public static partial class DuelChecks
+    {
+        internal static void ReachChecks()
+        {
+            for(int seed=0;seed<16;seed++)
+            {
+                var m=RidgeMap.Generate(671+seed,seed%2==1,2+seed%3).WithCapacity(2+seed%5);
+                Require(m.Extended && m.Height==278 && m.Top==-233000 && m.Bottom==45000,"survey depth");
+                Require(m.Playable() && RidgeMap.TryBlueprint(m.Blueprint(),out var r) && r.Code==m.Code,"public board");
+                foreach(var side in new[]{0,1})
+                {
+                    Require(m.Roads(side).Any(),"roads");
+                    var w=m.SurveyPoint(side,183000,201000);
+                    Require(m.Blocked(w.X,w.Y),"spinal strip");
+                    var gate=m.SurveyPoint(side,183000,88000);
+                    Require(!m.Blocked(gate.X,gate.Y) && m.Grade(gate.X,gate.Y)==4875,"feeder height");
+                }
+            }
+            Console.WriteLine("PASS 16 Extended survey and road checks, saved geometry and mirrored landings");
+            ReachClearance();
+            WorksRecoveryEdges();
+            ReachOrders();
+            WatchParity();
+            FrontierArea(); FrontierRoutes(); WatchPressure();
+            CommandOpening();
+            CommandService();
+            LiveOpening();
+            RidgeAdminV2();
+        }
+    }
+}

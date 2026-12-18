@@ -1,0 +1,194 @@
+#nullable enable
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Crossing
+{
+    // Presentation follows complete authorized snapshots, never a predicted
+    // destination. Keep two ticks of interpolation slack at 30 Hz. Each track
+    // belongs to one uninterrupted period of visibility for a single ID.
+    internal sealed class RidgeMotion
+    {
+        internal struct Pose
+        {
+            public Vector3 Position;
+            public float Heading, Travel, Weight, Height, Radius, Damage;
+            public Hull Kind;
+            public Side Faction;
+            public int Seat;
+            internal float Facing, TurnRate, Gait;
+            public Quaternion Rotation => Quaternion.Euler(0,Heading,0);
+        }
+
+        private sealed class Track
+        {
+            public Pose Pose;
+            private readonly (int tick, Vector3 position)[] samples = new (int, Vector3)[6];
+            private int count, head;
+
+            public void Start(DuelView view, Contact unit, ValleyScene valley)
+            {
+                count = head = 0;
+                float facing = unit.Seat == 0 ? 90 : -90;
+                Vector3 point = RidgeField.World(unit.X,unit.Y,view.Layout.Station);
+                point.y = Surface(valley,point,unit.Kind);
+                Pose = new Pose
+                {
+                    Position = point, Heading = facing, Facing = facing,
+                    Seat = unit.Seat, Kind = unit.Kind,
+                    Faction = unit.Seat == view.Seat ? view.Own : view.Rival,
+                    Height = RidgeField.Height(view,unit), Radius = RidgeField.Radius(view,unit)
+                };
+            }
+
+            public void Push(int tick, Contact unit, int station)
+            {
+                // Condition is a current observation. Do not interpolate an
+                // injury, replay an old hit, or delay a same-tick repair.
+                if (unit.Kind == Hull.Lead)
+                    Pose.Damage = unit.Maximum > 0 ? Mathf.Clamp01(1f - unit.Health / (float)unit.Maximum) : 0;
+                if (count == 0) count = 1;
+                else if (tick > samples[head].tick)
+                {
+                    head = (head + 1) % samples.Length;
+                    count = Mathf.Min(count + 1,samples.Length);
+                }
+                samples[head] = (tick,RidgeField.World(unit.X,unit.Y,station));
+            }
+
+            public Vector3 Sample(float clock)
+            {
+                var a = samples[head];
+                var b = a;
+                for (int i = 1; i < count && a.tick > clock; i++)
+                {
+                    b = a;
+                    a = samples[(head + samples.Length - i) % samples.Length];
+                }
+                return Vector3.Lerp(a.position,b.position,Mathf.InverseLerp(a.tick,b.tick,clock));
+            }
+        }
+
+        // Bound storage by concurrent observations, not the highest serial
+        // ever produced. Removed IDs are absent from the next frame's map.
+        private const int Capacity = RidgeEconomy.Capacity * 2 + RidgeLayout.PadCount;
+        private Dictionary<int,Track> live = new(Capacity), next = new(Capacity);
+        private readonly Stack<Track> spare = new(Capacity);
+        private readonly int[] leads = new int[2];
+        private DuelView? latest;
+        private const float Rate = Duel.Rate;
+        private float clock;
+        public float Seconds => Mathf.Max(0,clock) / Rate;
+        public bool NewSession { get; private set; }
+        public ref readonly Pose this[int id] => ref live[id].Pose;
+        public bool Visible(int id) => live.ContainsKey(id);
+        public int Lead(int seat) => leads[seat];
+
+        public void Clear()
+        {
+            foreach (var track in live.Values) spare.Push(track);
+            live.Clear();
+            latest = null;
+            clock = 0;
+            leads[0] = leads[1] = 0;
+        }
+
+        private void Observe(DuelView view, ValleyScene valley)
+        {
+            leads[0] = leads[1] = 0;
+            foreach (var unit in view.Units)
+            {
+                if (live.TryGetValue(unit.Id,out var track))
+                    live.Remove(unit.Id);
+                else
+                {
+                    track = spare.Count == 0 ? new Track() : spare.Pop();
+                    // Forget old heading, terrain, stride and every sample on
+                    // reveal. An invisible interval must never become a path.
+                    track.Start(view,unit,valley);
+                }
+                track.Push(view.Tick,unit,view.Layout.Station);
+                next.Add(unit.Id,track);
+                if (unit.Kind == Hull.Lead) leads[unit.Seat] = unit.Id;
+            }
+            foreach (var missing in live.Values) spare.Push(missing);
+            live.Clear();
+            (live,next) = (next,live);
+            latest = view;
+        }
+
+        private static float Surface(ValleyScene valley, Vector3 p, Hull kind) =>
+            valley.SurfaceY(p.x,p.z) + (kind != Hull.Lead && RidgeStats.Mobile(kind) ? .002f : 0);
+
+        public float Advance(DuelView view, ValleyScene valley, float frameDelta)
+        {
+            NewSession = latest == null || view.Tick < latest.Tick ||
+                latest.Seat != view.Seat || latest.Own != view.Own;
+            float prior = clock;
+            if (NewSession)
+            {
+                Clear();
+                clock = view.Tick - 2;
+            }
+            // A paused step must expose the current tick immediately. Repeated
+            // snapshots (including configuration changes) may update the roster
+            // at that tick but must not advance stride, turn rate or idle phase.
+            if (view.Paused || view.Winner >= 0) clock = view.Tick;
+            else if (!NewSession && view.Tick > 0)
+            {
+                // Let late packets consume the cushion without extrapolating.
+                float gap = view.Tick - clock;
+                float rate = gap > 3.5f ? 1.10f : gap < 1.5f ? .90f : 1;
+                clock = Mathf.Clamp(clock + frameDelta * Rate * rate, view.Tick - 4, view.Tick);
+            }
+            if (view != latest) Observe(view,valley);
+            float dt = NewSession ? 0 : Mathf.Clamp((clock - prior) / Rate,0,.1f);
+            if (dt <= 0) return 0;
+            foreach (var unit in view.Units)
+            {
+                if (!RidgeStats.Mobile(unit.Kind)) continue;
+                var track = live[unit.Id];
+                Vector3 p = track.Sample(clock);
+                ref Pose pose = ref track.Pose;
+                Vector3 delta = p - pose.Position;
+                delta.y = 0;
+                bool moving = delta.sqrMagnitude > 1e-12f;
+                float previous = pose.Heading;
+                Vector3 facing = delta;
+                int target = unit.FiringAt > 0 ? unit.FiringAt : unit.AttackId;
+                if (unit.Kind==Hull.Heavy && (unit.FaceX!=0 || unit.FaceY!=0))
+                    facing=new Vector3(unit.FaceX,0,-unit.FaceY);
+                else if (!moving && target > 0 && live.TryGetValue(target,out var opponent))
+                    facing = opponent.Sample(clock) - p;
+                if (facing.sqrMagnitude > 1e-12f)
+                    pose.Facing = Mathf.Atan2(facing.x,facing.z) * Mathf.Rad2Deg;
+                pose.Heading = Mathf.SmoothDampAngle(previous,pose.Facing,
+                    ref pose.TurnRate,.085f,390f,dt);
+
+                if (unit.Kind != Hull.Lead)
+                {
+                    if (moving)
+                    {
+                        // WalkerPose plants feet along local +Z. Back through
+                        // the first part of a reversal, then advance as the
+                        // hull turns. Never reset the phase on a stop or order.
+                        float yaw = Mathf.LerpAngle(previous,pose.Heading,.5f);
+                        Vector3 forward = Quaternion.Euler(0,yaw,0) * Vector3.forward;
+                        pose.Travel += Vector3.Dot(delta,forward);
+                    }
+                    pose.Gait = Mathf.MoveTowards(pose.Gait, moving ? 1 : 0, dt * 6);
+                    pose.Weight = Mathf.SmoothStep(0,1,pose.Gait);
+                }
+                else
+                {
+                    pose.Travel += delta.magnitude;
+                    pose.Weight = Mathf.MoveTowards(pose.Weight, moving ? 1 : 0, dt * 10);
+                }
+                // Stopped actors retain the sampled height.
+                p.y = moving ? Surface(valley,p,unit.Kind) : pose.Position.y;
+                pose.Position = p;
+            }
+            return dt;
+        }
+    }
+}

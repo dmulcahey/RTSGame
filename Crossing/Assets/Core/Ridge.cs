@@ -1,0 +1,346 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        // Authoritative millimetres. The clearance allowance covers rounding
+        // both centres into the integer coordinates used by the client.
+        private const int LeadGap = 1322, WalkerGap = 1702, MixedGap = 2102;
+        private int searches;
+
+        private static int Gap(Unit a, Unit b) =>
+            a.Kind == Hull.Lead && b.Kind == Hull.Lead ? LeadGap :
+            a.Kind == Hull.Lead || b.Kind == Hull.Lead ? MixedGap : WalkerGap;
+
+        private static void RidgeStop(Unit u)
+        {
+            u.Path?.Clear();
+            u.TargetX = Round(u.X);
+            u.TargetY = Round(u.Y);
+            u.Retry = u.Stalled = u.AvoidId = u.Turn = 0;
+        }
+
+        // The order result depends only on known terrain. A failed replacement
+        // leaves the old path intact. Repeated orders must not cancel avoidance.
+        private bool RidgeRoute(Unit u, int x, int y)
+        {
+            if (u.Speed <= 0 || TravelFor(u.Seat).Blocked(x, y)) return false;
+            if (u.TargetX == x && u.TargetY == y && (u.Path?.Count > 0 || Distance2(u, x, y) < .000001))
+                return true;
+            var route = FieldRoute(u, x, y);
+            if (route == null) return false;
+            u.Path = route;
+            u.TargetX = x;
+            u.TargetY = y;
+            u.Retry = u.Stalled = u.AvoidId = u.Turn = 0;
+            return true;
+        }
+
+        // Never direct a new trip into a known collapse warning. A unit already
+        // on that section still needs the original surface to walk back off it.
+        private RidgeMap PassagePlan(int seat, double x, double y)
+        {
+            var known = TravelFor(seat);
+            int mask = known.OpenMask;
+            for (int i = 0; i < RidgeMap.PassageCount; i++)
+            {
+                if (!known.Open(i) || !PassageHazard(seat, i)) continue;
+                if (Math.Abs(Round(x) - RidgeLayout.OriginX) <= RidgeMap.GapHalf(i) &&
+                    Math.Abs(Round(y) - known.SpanY(i)) <= RidgeLayout.LaneHalfWidth) continue;
+                mask &= ~(1 << i);
+            }
+            return known.WithPassages(mask);
+        }
+
+        // Keep the directional lanes from Ridge Field. Approach and arrival
+        // use the existing corner graph, as do local moves and clicks on a span.
+        private Stack<(int X, int Y)>? FieldRoute(Unit u, int x, int y) =>
+            FieldRoute(u, x, y, PassagePlan(u.Seat, u.X, u.Y));
+
+        private static Stack<(int X, int Y)>? FieldRoute(Unit u, int x, int y, RidgeMap map)
+        {
+            const int centre = RidgeLayout.OriginX, bank = RidgeLayout.Bank;
+            const int laneEnd = bank - 3000;
+            int dir = u.X <= centre - bank && x >= centre + bank ? 1 :
+                u.X >= centre + bank && x <= centre - bank ? -1 : 0;
+            if (dir == 0) return map.Route(u.X, u.Y, x, y);
+            if (map.OpenMask == 0) return null;
+            int entry = centre - dir * laneEnd, exit = centre + dir * laneEnd;
+            double Cost(int lane)
+            {
+                double a = u.X - entry, b = u.Y - lane;
+                double c = x - exit, d = y - lane;
+                return Math.Sqrt(a * a + b * b) + Math.Sqrt(c * c + d * d);
+            }
+            double best = double.PositiveInfinity;
+            int lane = 0;
+            for (int i = 0; i < RidgeMap.PassageCount; i++)
+            {
+                if (!map.Open(i)) continue;
+                int candidate = map.SpanY(i) + dir * (i == 0 ? 2400 : 1800);
+                double cost = Cost(candidate);
+                if (cost >= best) continue;
+                best = cost;
+                lane = candidate;
+            }
+            var approach = map.Route(u.X, u.Y, entry, lane);
+            var path = map.Route(exit, lane, x, y);
+            if (path == null || approach == null || !map.Clear(entry, lane, exit, lane))
+                return map.Route(u.X, u.Y, x, y);
+            path.Push((exit, lane));
+            var inOrder = approach.ToArray();
+            for (int i = inOrder.Length - 1; i >= 0; i--) path.Push(inOrder[i]);
+            return path;
+        }
+
+        // Called only when this seat learns of damage. Preserve the order and
+        // any paid work or load. A fresh player order may still explore fog.
+        private void PassageReplan(int seat)
+        {
+            foreach (var u in units)
+            {
+                if (u.Seat != seat || u.Health <= 0 || u.Speed <= 0 || !(u.Path?.Count > 0)) continue;
+                var map = PassagePlan(seat, u.X, u.Y);
+                double x = u.X, y = u.Y;
+                bool broken = false;
+                foreach (var point in u.Path)
+                {
+                    if (!map.Clear(x, y, point.X, point.Y)) { broken = true; break; }
+                    x = point.X;
+                    y = point.Y;
+                }
+                if (!broken) continue;
+                var path = FieldRoute(u, u.TargetX, u.TargetY, map);
+                if (!SafeTrip(u, path))
+                {
+                    path = null;
+                    // The cheapest route may be threatened while the other
+                    // bridge is both observed and safe.
+                    for (int i = 0; i < RidgeMap.PassageCount; i++)
+                    {
+                        if (!map.Open(i) || map.OpenMask == (1 << i)) continue;
+                        var alternate = FieldRoute(u, u.TargetX, u.TargetY, map.WithPassages(1 << i));
+                        if (!SafeTrip(u, alternate)) continue;
+                        path = alternate;
+                        break;
+                    }
+                }
+                if (path == null) { HoldRoute(u); continue; }
+                u.Path = path;
+                u.Retry = u.Stalled = u.AvoidId = u.Turn = 0;
+            }
+        }
+
+        // Fixed pads are already included in Battlefield.Blocked. This extra
+        // test is for actual local occupancy (e.g. spawn), never order validity.
+        private bool RidgeOpen(Unit u, int x, int y) =>
+            !CurrentPassages.Blocked(x, y) && Conflict(u, x, y) == null;
+
+        private Unit? Conflict(Unit u, double x, double y)
+        {
+            foreach (var v in units)
+            {
+                if (v == u || v.Health <= 0 || v.Speed <= 0 ||
+                    Math.Abs(v.X - x) > MixedGap || Math.Abs(v.Y - y) > MixedGap) continue;
+                int r = Gap(u, v);
+                if (Distance2(v, x, y) < r * r) return v;
+            }
+            return null;
+        }
+
+        private static bool Waiting(Unit u) => !(u.Path?.Count > 0) || u.Stalled >= Rate / 2;
+
+        // In a narrow aisle a mover can be outside the clearance disc but
+        // inside its planning square. If neither tangent escapes, step back
+        // to a legal face before planning around the parked unit. The step
+        // back becomes a normal waypoint, never an instantaneous displacement.
+        private (int X, int Y)? LeaveSquare(Unit u, Unit v)
+        {
+            int gap = Gap(u, v);
+            double dx = u.X - v.X, dy = u.Y - v.Y;
+            if (Math.Max(Math.Abs(dx), Math.Abs(dy)) > gap + 4 ||
+                Math.Max(Math.Abs(u.TargetX - v.X), Math.Abs(u.TargetY - v.Y)) <= gap + 3) return null;
+            for (int i = 0; i < 2; i++)
+            {
+                bool across = (Math.Abs(dx) >= Math.Abs(dy)) == (i == 0);
+                if ((across ? dx : dy) == 0) continue;
+                int x = across ? Round(v.X) + Math.Sign(dx) * (gap + 12) : Round(u.X);
+                int y = across ? Round(u.Y) : Round(v.Y) + Math.Sign(dy) * (gap + 12);
+                if (Walkable(u, x, y) && Conflict(u, x, y) == null) return (x, y);
+            }
+            return null;
+        }
+
+        // Reuse Battlefield.Route for bounded local detours. Keep the
+        // intended endpoint even when an approach waypoint must change.
+        private bool Detour(Unit u, Unit? trappedBy = null)
+        {
+            if (u.Retry > Tick || searches == 0) return false;
+            searches--;
+            u.Retry = Tick + Rate + u.Id % 11;
+            (int X, int Y)? exit = null;
+            if (trappedBy != null && u.Stalled >= Rate / 2 && !(trappedBy.Path?.Count > 0) &&
+                (trappedBy.Seat == u.Seat || RidgeVisible(u.Seat, trappedBy)))
+                exit = LeaveSquare(u, trappedBy);
+            double sx = exit.HasValue ? exit.Value.X : u.X;
+            double sy = exit.HasValue ? exit.Value.Y : u.Y;
+            var boxes = new List<(int L, int T, int R, int B)>();
+            foreach (var v in units)
+            {
+                if (v == u || v.Health <= 0 || v.Speed <= 0 || !Waiting(v) ||
+                    Math.Abs(v.X - u.X) > 8000 || Math.Abs(v.Y - u.Y) > 13000 ||
+                    (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) continue;
+                int r = Gap(u, v) + 2, x = Round(v.X), y = Round(v.Y);
+                if (Math.Abs(x - sx) <= r + 1 && Math.Abs(y - sy) <= r + 1) continue;
+                if (Math.Abs(x - u.TargetX) <= r && Math.Abs(y - u.TargetY) <= r) continue;
+                boxes.Add((x - r, y - r, x + r, y + r));
+            }
+            var path = NorthernJob(u)
+                ? FrontierCampus.Plan(NorthReport(u),u.Speed,sx,sy,u.TargetX,u.TargetY,boxes)
+                : PassagePlan(u.Seat, sx, sy).Route(sx, sy, u.TargetX, u.TargetY, boxes);
+            if (path == null) return false;
+            if (exit.HasValue) path.Push(exit.Value);
+            u.Path = path;
+            u.Turn = u.AvoidId = 0;
+            return true;
+        }
+
+        private bool Walkable(Unit u, double x, double y) =>
+            !CurrentPassages.Blocked(Round(x), Round(y)) && CurrentPassages.Clear(u.X, u.Y, x, y);
+
+        // Look one walker length ahead while there is still room to use the
+        // corner graph. A square obstacle cannot enclose either graph endpoint.
+        private bool ParkedAhead(Unit u, double x, double y)
+        {
+            var v = Conflict(u, x, y);
+            if (v == null || !Waiting(v) || (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) return false;
+            int edge = Gap(u, v) + 3;
+            if (Math.Max(Math.Abs(u.X - v.X), Math.Abs(u.Y - v.Y)) <= edge ||
+                Math.Max(Math.Abs(u.TargetX - v.X), Math.Abs(u.TargetY - v.Y)) <= edge) return false;
+            return Detour(u);
+        }
+
+        // A waiting unit holds its footprint. Keep the same passing side through
+        // contact. Opposite directions naturally take opposite sides head-on.
+        private bool Pass(Unit u, Unit other, double vx, double vy, double step)
+        {
+            double nx = u.X - other.X, ny = u.Y - other.Y;
+            double length = Math.Sqrt(nx * nx + ny * ny);
+            if (length < .001) return false;
+            if (u.AvoidId != other.Id)
+            {
+                u.AvoidId = other.Id;
+                u.Turn = nx * vy - ny * vx > 0 ? 1 : -1;
+                if (Waiting(other) && Math.Abs(nx) > .001 &&
+                    Math.Abs(other.X - RidgeLayout.OriginX) < RidgeLayout.Bank)
+                {
+                    // A parked vehicle next to a rail can only be passed on
+                    // its open side. Decide before turning into the pinch.
+                    int lane = layout.MainY;
+                    for (int i = 1; i < RidgeMap.PassageCount; i++)
+                        if (Math.Abs(other.Y - layout.SpanY(i)) < Math.Abs(other.Y - lane))
+                            lane = layout.SpanY(i);
+                    int room = RidgeLayout.LaneHalfWidth - Gap(u, other);
+                    if (other.Y - lane < -room) u.Turn = Math.Sign(nx);
+                    else if (other.Y - lane > room) u.Turn = -Math.Sign(nx);
+                }
+            }
+            for (int side = 0; side < 2; side++)
+            {
+                int turn = side == 0 ? u.Turn : -u.Turn;
+                double x = u.X - turn * ny * step / length;
+                double y = u.Y + turn * nx * step / length;
+                if (!Walkable(u, x, y) || Conflict(u, x, y) != null)
+                {
+                    // At a rail, let the oncoming mover take the open side.
+                    if (!Waiting(other) && u.Stalled < Rate / 2) return false;
+                    continue;
+                }
+                u.X = x;
+                u.Y = y;
+                u.Turn = turn;
+                return true;
+            }
+            return false;
+        }
+
+        private void RidgeMove(Unit u)
+        {
+            if (u.Health <= 0 || u.Speed <= 0 || u.Path == null || u.Path.Count == 0) return;
+            var p = u.Path.Peek();
+            // A graph corner may be inside a parked footprint. Avoid the
+            // corner before entering the wedge between that unit and a wall.
+            double dx = p.X - u.X, dy = p.Y - u.Y;
+            double distance = Math.Sqrt(dx * dx + dy * dy);
+            if (distance < .001) { u.Path.Pop(); return; }
+            double speed = (double)u.Speed / Rate, step = Math.Min(distance, speed);
+            double vx = dx / distance, vy = dy / distance;
+            if (u.Retry <= Tick && searches > 0)
+            {
+                if (u.Path.Count > 1 && distance < 7200 && ParkedAhead(u, p.X, p.Y)) return;
+                if (distance > 1500 && (Tick + u.Id) % 6 == 0 &&
+                    ParkedAhead(u, u.X + 1500 * vx, u.Y + 1500 * vy)) return;
+            }
+            double x = step == distance ? p.X : u.X + step * vx;
+            double y = step == distance ? p.Y : u.Y + step * vy;
+            if (!Walkable(u, x, y))
+            {
+                // Only contact with the actual gap can stop an order based
+                // on stale information. Never inspect a hidden future step.
+                var known = TravelFor(u.Seat);
+                if (known.OpenMask != CurrentPassages.OpenMask && known.Clear(u.X, u.Y, x, y))
+                {
+                    HoldRoute(u);
+                    return;
+                }
+                // A sidestep can leave the next corner on the far side of a rail.
+                u.Stalled++;
+                if (Detour(u)) return;
+                if (x != u.X && Walkable(u, x, u.Y)) y = u.Y;
+                else if (y != u.Y && Walkable(u, u.X, y)) x = u.X;
+                else return;
+            }
+            var blocker = Conflict(u, x, y);
+            if (blocker != null)
+            {
+                u.Stalled++;
+                int gap = Gap(u, blocker);
+                // A shared endpoint stays pending and recovers as soon as the
+                // owner leaves or dies. Never push an idle neighbour aside.
+                if (u.Path.Count == 1 && Distance2(blocker, p.X, p.Y) < gap * gap &&
+                    (!(blocker.Path?.Count > 0) ||
+                    (long)(blocker.TargetX - p.X) * (blocker.TargetX - p.X) +
+                    (long)(blocker.TargetY - p.Y) * (blocker.TargetY - p.Y) < gap * gap)) return;
+                // Queue briefly behind traffic going the same way. Do not
+                // queue forever behind a slow or stationary convoy.
+                if (!Waiting(blocker) && u.Stalled < Rate / 2 &&
+                    vx * (blocker.TargetX - blocker.X) + vy * (blocker.TargetY - blocker.Y) > 0) return;
+                if (!Pass(u, blocker, vx, vy, speed) || u.Stalled >= Rate) Detour(u, blocker);
+                return;
+            }
+            u.X = x;
+            u.Y = y;
+            u.Stalled = u.Turn = u.AvoidId = 0;
+            if (step == distance && x == p.X && y == p.Y) u.Path.Pop();
+        }
+
+        private void RidgeTravel()
+        {
+            searches = 2;
+            // Rotate the first mover across the current live roster. Avoidance
+            // belongs to the unit, so a casualty never changes another retry.
+            for (int i = 0; i < units.Count; i++)
+            {
+                var u = units[(Tick + i) % units.Count];
+                double x=u.X, y=u.Y;
+                if(layout.Frontier) ReviewNorth(u);
+                RidgeMove(u);
+                if(u.X!=x || u.Y!=y) SetHull(u,u.X-x,u.Y-y);
+                if (u.State == Work.Move && !(u.Path?.Count > 0)) u.State = Work.Idle;
+            }
+        }
+    }
+}

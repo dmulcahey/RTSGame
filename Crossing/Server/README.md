@@ -4,8 +4,25 @@ Build the Apple Silicon helper from the repository root with
 [`Crossing/Tools/host.sh`](../Tools/host.sh) outside timing runs. This selects
 static archives for the installed SDK and checks the resulting binary for
 Homebrew dependencies. The executable is `Crossing/Builds/Host/CrossingServer`.
-Launch the session from the game. The helper
-expects `--stdio` with both streams redirected by its parent.
+Launch the session from the game. The match desk launches the helper in one of two TCP modes. The rescue exercise still uses its original pipe protocol.
+
+## Match authority
+
+`--duel ADDRESS PORT TOKEN MAP` waits for two human clients. `--bot ADDRESS PORT TOKEN MAP` binds loopback for one player and one AI. Use a private IPv4 address and port 0 for an ephemeral port. The helper prints `READY PORT`. Map 2 is Ridge. Maps 0 and 1 are the internal Narrows and Divide tests. The token is 32 lowercase hexadecimal characters, fresh for each game. The UI handles this setup and restricts join links to private or loopback addresses.
+
+Use matching DUL6 clients. The optional final Ridge argument is a versioned canonical rules snapshot validated by `RidgeConfig` before the lobby is opened. A malformed preset fails startup. Each seat sees the same effective values and digest before readiness. Human matches lock the settings. Only the solo host can pause, step or tune live settings. A shared invite grants no administrative rights.
+
+The authority runs at 30 ticks per simulation second. Both seats must commit before tick one. No elapsed time or earned score ends a Ridge match. Losing all completed structures ends the match after the volley. Simultaneous elimination draws. Each seat starts with an HQ, a lead and a configurable number of workers and guards. Contact IDs survive changes in array position and are never reused. Positions and distances use signed millimetres. World metres convert via `x = round((X + 6) * 1000)` and `y = round((4 - Z) * 1000)`. Water, site reservations and obstacles constrain movement inside the envelope x −49000 to 61000 and y −30000 to 12000.
+
+Each order carries an action and three signed 32-bit integers. The connection determines ownership. The server validates movement, sight, resource transfers, purchases, combat and repairs. Both AI and player clients see filtered views. The separate lab retains its own opening choices and objectives.
+
+Each peer can queue 128 outgoing orders and sends idle heartbeats. Each server writer has one snapshot in flight and room for one replaceable update. Combat and service records have seat-local serials and retain their original visibility. Damage is positive and a hidden shooter has no disclosed origin. A paid repair has a positive worker and patient ID, zero damage, no lethal flag and 1–100 HP in the final 32-bit `Repaired` field. Only the owner receives the work event. Both endpoints retain up to 1,024 pending records independently of replaceable snapshots. Exceeding that bound disconnects the peer explicitly.
+
+This prototype is for trusted LAN testing. Invitations travel in clear text and the local process owner can see them. There is no public matchmaking, encryption or reconnect. A silent peer can time out. A disconnect concedes while the host remains alive. Closing the host shuts down its helper.
+
+## Rescue transport
+
+For rescue only, use `--stdio` with both streams redirected by the parent.
 
 ## Who controls the simulation
 
@@ -34,9 +51,8 @@ a rejection. Corrupt framing or a stalled stream ends the session.
 
 Call `Dispose` when switching modes or quitting. The input pipe closes on
 shutdown or parent exit. Only a stalled child spawned by this link is eligible
-for forced shutdown. The helper opens no network listener.
+for forced shutdown. This mode opens no network listener.
 
 This local prototype trusts both processes. The replica has full simulation
 state for deterministic replay. Keep private state and digest values out of
-player-facing views. Remote competitive sessions would need separate visibility
-filtering at the server.
+player-facing views. The multiplayer path uses separate server-filtered views.

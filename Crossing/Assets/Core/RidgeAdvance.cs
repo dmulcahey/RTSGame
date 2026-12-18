@@ -1,0 +1,164 @@
+#nullable enable
+using System;
+
+namespace Crossing
+{
+    // Project 1 or 2 fits the first depot. Project 3 uses that doctrine for
+    // siege production. An individual match never mutates a shared preset.
+    public static class RidgeAdvance
+    {
+        public const int Optics=4, Tools=5, Network=6, LastProject=Network;
+
+        // A fitting changes future work or legal sight. It never changes the
+        // branch, resets earned qualifications, or re-quotes work in flight.
+        internal static int Sight(RidgeConfig cfg, Side side, Hull kind, int fit, bool linked)
+        {
+            int pct=kind==Hull.Scout && fit==Optics ? cfg.OpticsPercent :
+                linked && kind==Hull.Depot && side==Side.FarShore ? cfg.NetworkPercent : 0;
+            return (cfg.Sight(kind)*(100+pct)+50)/100;
+        }
+        public static int Sight(DuelView v,Hull kind) => RidgeTactics.Ambient(v.Config,v.Tick,Sight(v.Config,v.Own,kind,v.Fit,v.NetworkActive));
+        public static string Name(Side side, int project) => project switch
+        {
+            1 => side == Side.Custodians ? "Mutual aid" : "Light frames",
+            2 => side == Side.Custodians ? "Local reserve" : "Deep footings",
+            3 => "Siege works",
+            Optics => "Optics", Tools => "Tools",
+            Network => side==Side.FarShore ? "Watch link" : "Care link",
+            _ => "Field works"
+        };
+        public static string Benefit(Side side, int project) => project switch
+        {
+            1 => side == Side.Custodians ? "Faster repairs" : "Faster workers",
+            2 => side == Side.Custodians ? "Faster guard training" : "Stronger HQ and guns",
+            3 => "Unlock heavy training",
+            Optics => "Scout sight", Tools => "Faster gathering",
+            Network => side==Side.FarShore ? "Linked depot sight" : "Faster field repairs",
+            _ => ""
+        };
+        internal static bool Train(RidgeConfig c, bool siege, Hull producer, Hull kind) =>
+            c.CanTrain(producer,kind) && (kind != Hull.Heavy || siege || !c.Progression);
+        public static bool CanTrain(DuelView v,Hull producer,Hull kind) =>
+            Train(v.Config, v.Siege, producer, kind);
+        public static bool CanStudy(DuelView v,Contact site,int project) => Need(v,site,project).Length == 0;
+        public static string Need(DuelView v,Contact site,int project)
+        {
+            RidgeConfig c=v.Config;
+            if (!c.Progression || project < 1 || project > LastProject) return "Research disabled";
+            if (site.Kind!=Hull.Depot || site.Seat!=v.Seat || site.BuildTicks>0 || site.Health<=0)
+                return "Complete a depot";
+            if ((project==3 && v.Siege) || (project<=2 && v.Doctrine!=0) ||
+                project==v.Fit || (project==Network && v.NetworkBuilt)) return "Already fitted";
+            if (v.Research!=0) return "Study in progress";
+            if (project>=3 && v.Doctrine==0) return "Choose a doctrine";
+            if (project==Network && !v.NetworkReady) return "Complete both depots";
+            if (site.Queued!=0) return "Finish recruitment";
+            if (v.Delivered<c.RequiredAlloy(project) || v.DeliveredRare<c.RequiredRare(project))
+                return $"Deliver {c.RequiredAlloy(project)} alloy and {c.RequiredRare(project)} rare";
+            if (v.Stock<c.ProjectAlloy(project) || v.Rare<c.ProjectRare(project))
+                return "More stock needed";
+            return "";
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        private sealed class Study
+        {
+            internal int Paid, PaidRare;
+            internal int Id, Site=-1, Left, Total, Branch, Delivered, Rare;
+            internal bool Siege, Linked;
+            internal int Fit;
+            internal void Clear() { Paid=PaidRare=Id=Left=Total=0; Site=-1; }
+        }
+        private readonly Study[] study = { new Study(),new Study() };
+        // The map permits exactly two distinct depot pads per seat. Count
+        // completed, living sites only. A foundation cannot hold the link.
+        private bool LinkedSites(int seat)
+        {
+            int first=-1;
+            foreach(var u in units)
+            {
+                if(u.Seat!=seat || u.Kind!=Hull.Depot || u.Health<=0 || u.BuildTicks!=0 || u.Pad<0) continue;
+                if(first>=0 && u.Pad!=first) return true;
+                first=u.Pad;
+            }
+            return false;
+        }
+
+        private bool NetworkOn(int seat) => study[seat].Linked && LinkedSites(seat);
+        private int FieldStatus(Unit site)
+        {
+            if(site.Kind!=Hull.Depot || site.BuildTicks!=0) return 0;
+            var s=study[site.Seat];
+            if(s.Linked) return NetworkOn(site.Seat) ? 3 : 4;
+            if(s.Id!=RidgeAdvance.Network) return 0;
+            var lab=Find(s.Site);
+            return lab!=null && LinkedSites(site.Seat) && GridRuns(lab) ? 1 : 2;
+        }
+
+        private int FieldSight(Unit observer,bool fullDay=false) =>
+            RidgeTactics.Ambient(Config,fullDay?0:Tick,
+            RidgeAdvance.Sight(Config,sides[observer.Seat],observer.Kind,study[observer.Seat].Fit,
+                observer.Kind==Hull.Depot && NetworkOn(observer.Seat)));
+
+        private static int FasterCycle(int ticks,int percent) =>
+            Math.Max(1,(ticks*100+(100+percent)/2)/(100+percent));
+
+        private bool StartStudy(Unit site,int project)
+        {
+            if (site.Kind!=Hull.Depot || project<1 || project>RidgeAdvance.LastProject) return false;
+            int seat=site.Seat;
+            var v=RidgeView(seat);
+            var owner=Array.Find(v.Units, c => c.Id==site.Id);
+            if (owner==null || !RidgeAdvance.CanStudy(v,owner,project)) return false;
+            var current=study[seat];
+            current.Paid=Config.ProjectAlloy(project);
+            current.PaidRare=Config.ProjectRare(project);
+            stock[seat]-=current.Paid;
+            rare[seat]-=current.PaidRare;
+            current.Id=project;
+            current.Site=site.Id;
+            current.Total=current.Left=Config.ProjectTicks(project);
+            return true;
+        }
+        private bool CancelStudy(Unit site)
+        {
+            var current=study[site.Seat];
+            if (current.Site!=site.Id || current.Id==0) return false;
+            // Refund exactly the original fee even after live tuning.
+            stock[site.Seat]+=current.Paid;
+            rare[site.Seat]+=current.PaidRare;
+            current.Clear();
+            return true;
+        }
+        private void AdvanceStudy(int seat)
+        {
+            var current=study[seat];
+            if (current.Id==0) return;
+            var site=Find(current.Site);
+            if (site==null) { current.Clear(); return; }
+            if (!GridRuns(site) || (current.Id==RidgeAdvance.Network && !LinkedSites(seat))) return;
+            if (--current.Left>0) return;
+            if (current.Id==3) current.Siege=true;
+            else if (current.Id==RidgeAdvance.Network) current.Linked=true;
+            else if (current.Id==RidgeAdvance.Optics || current.Id==RidgeAdvance.Tools) current.Fit=current.Id;
+            else
+            {
+                current.Branch=current.Id;
+                foreach (var u in units) if (u.Seat==seat) RidgeApplyStats(u);
+                ShelterRetune();
+            }
+            current.Clear();
+        }
+        private static int Boost(int value,int percent) => (value*(100+percent)+50)/100;
+        private int Faster(int seat,Side side,int branch,int ticks) =>
+            sides[seat]==side && study[seat].Branch==branch ?
+            FasterCycle(ticks,Config.DoctrinePercent) : ticks;
+        private void RidgeCredit(Unit u)
+        {
+            if(Config.Progression) CrewCredit(u);
+        }
+        private int VeteranBonus(Unit u,int amount) => Boost(amount,Config.VeteranPercent*u.Veteran);
+    }
+}

@@ -4,6 +4,7 @@ Shader "Crossing/ValleyRiver"
     {
         _Banks("Waterline, depth and current", 2D) = "black" {}
         _Detail("Short waves and foam", 2D) = "gray" {}
+        _Sheltered("Sheltered reach", Float) = 0
         _Still("Reflection alignment check", Float) = 0
     }
     SubShader
@@ -21,7 +22,8 @@ Shader "Crossing/ValleyRiver"
             #pragma fragment Fragment
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
-            #pragma multi_compile _ _ADDITIONAL_LIGHTS
+            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHTS
+            #pragma multi_compile_fragment _ _CLUSTER_LIGHT_LOOP
             #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
@@ -39,6 +41,7 @@ Shader "Crossing/ValleyRiver"
             float _ValleySeconds, _ValleyWakeOn;
             CBUFFER_START(UnityPerMaterial)
                 float _Still;
+                float _Sheltered;
             CBUFFER_END
 
             struct Varying
@@ -48,6 +51,7 @@ Shader "Crossing/ValleyRiver"
                 float2 gradient : TEXCOORD1;
                 float2 uv : TEXCOORD2;
                 float depth : TEXCOORD3;
+                float4 channel : TEXCOORD4;
             };
 
             float4 Waterline(float2 uv)
@@ -68,13 +72,14 @@ Shader "Crossing/ValleyRiver"
                 return float3(height*s, height*k*c*direction);
             }
 
-            Varying Vertex(float3 position : POSITION)
+            Varying Vertex(float3 position : POSITION, float4 channel : TEXCOORD0)
             {
                 Varying o;
                 float3 world = TransformObjectToWorld(position);
                 float2 p = world.xz;
                 float2 uv = (p + float2(10,34)) * float2(.05,.0125);
                 o.uv = uv;
+                o.channel = channel;
                 float4 bank = Waterline(uv);
                 float fade = smoothstep(0, .045, min(uv.y,1-uv.y));
                 float t = _ValleySeconds;
@@ -84,6 +89,16 @@ Shader "Crossing/ValleyRiver"
                                Wave(phase,float2(.81,.586),1.04,.008,3.11) +
                                Wave(phase,float2(-.105,.994),.68,.005,.86);
                 float3 wake = SAMPLE_TEXTURE2D_LOD(_ValleyWake,sampler_ValleyWake,uv,0).rgb * _ValleyWakeOn;
+                if (_Sheltered > .5)
+                {
+                    // Ridge. The nose of the standing wave stays on the bar.
+                    // Calm the long swell in its lee. Short ripples still pass
+                    // over the crest independently of the source of aeration.
+                    float speed = length(bank.ba * 4 - 2);
+                    train *= lerp(.11,.42,smoothstep(.05,1.5,speed));
+                    train += channel.w * Wave(phase,float2(.31,.951),1.27,.021,1.22);
+                    train.x += .038 * channel.w;
+                }
                 float3 total = train * (.32 + .68 * smoothstep(.01,.58,bank.g)) + wake;
                 total *= (1-_Still) * fade;
                 world.y += total.x;
@@ -107,25 +122,69 @@ Shader "Crossing/ValleyRiver"
                     (river.b-.5)*1.38 + (capillary.b-.5)*.51 + .5, capillary.a);
             }
 
-            float3 Reflected(float3 world, float3 normal, float3 v, float foam)
+            // Two short traces through the measured vector field, half a
+            // cycle apart. Sample velocity midway so a strand turns around a
+            // shoulder instead of passing through its tip. Only the departure
+            // point changes. The UV.w crest never adds downstream velocity.
+            float2 RidgeTrace(float2 uv, float2 flow, float outside, float dt)
+            {
+                float2 midpoint = uv - flow * dt * float2(.025,.00625);
+                float4 field = Waterline(midpoint);
+                // Dry texels carry no useful velocity. Shorten a trace if
+                // its midpoint reaches the rim rather than sampling across it.
+                float wet = (1-outside) * (1-smoothstep(.47,.5,field.r)) * smoothstep(0,.03,field.g);
+                float brake = 1-(1-outside)*smoothstep(.47,.91,field.r);
+                return lerp(flow*brake, field.ba*4-2, wet) * dt;
+            }
+
+            void RidgeCurrent(float2 p, float2 drift, float2 twist, float t,
+                              out float4 ripples, out float4 strands)
+            {
+                float2 q = p - drift;
+                // Short wind waves crossing broader transverse current lines.
+                // Rotate the sampled gradient back into the river frame.
+                float4 broad = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
+                    (q + .18*twist) * float2(.102,.306));
+                float2 crossWind = float2(.80*q.x+.60*q.y, .80*q.y-.60*q.x);
+                float4 fine = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
+                    (crossWind + float2(-.09,.16)*t) * float2(.31,.74));
+                float2 d = (fine.rg-.5) * float2(.041,.077);
+                float2 slope = (broad.rg-.5) * float2(.057,.124)
+                             + float2(.80*d.x-.60*d.y, .60*d.x+.80*d.y);
+                ripples = float4(slope, .61*broad.b + .39*fine.b, fine.a);
+                // Narrow lengthwise filaments fold around the bank vortices.
+                strands = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
+                    (q + twist + .13*(broad.rg-.5)) * float2(.36,.092));
+            }
+
+            float3 Reflected(float3 world, float3 normal, float3 v, float foam, float footprint, float anchor)
             {
                 float3 ray = reflect(-v, normal);
-                float3 farSky = Dusk(ray, 1.6);
+                float3 farSky = _Sheltered > .5 ? ValleySky(ray) : Dusk(ray, 1.6);
                 float3 da = _WorldSpaceCameraPos - _RiverEyeA.xyz;
                 float3 db = _WorldSpaceCameraPos - _RiverEyeB.xyz;
                 bool overhead = _RiverEyeA.w > .5 && dot(da,da)<.05;
                 if (!overhead && !(_RiverEyeB.w > .5 && dot(db,db)<.05)) return farSky;
                 float3 planeRay = float3(-v.x,v.y,-v.z);
                 float3 offset = (ray - planeRay) * min(6.4, .11 * distance(world,_WorldSpaceCameraPos) + 2.1);
+                // Keep the mirror attached to the foot of each wall. Only
+                // open water can pull the projected image far from its base.
+                offset *= lerp(1, (.11 + .68 * anchor) * (1-.21*saturate(v.y)), _Sheltered);
                 float4 projected = float4(world + clamp(offset, -2.16,2.16), 1);
                 float4 clip = overhead ? mul(_RiverProjectionA,projected) : mul(_RiverProjectionB,projected);
                 float2 uv = .5 + .5*clip.xy / max(.00001,clip.w);
                 float2 edge = min(uv,1-uv);
                 float valid = smoothstep(0,.028,min(edge.x,edge.y)) * step(.001,clip.w);
                 float roughness = (1 - _Still) * (.65 + foam * 2.9 + .45 * saturate(1-v.y));
+                roughness = lerp(roughness, (1-_Still) * (.13 + 1.45*footprint + 1.52*foam), _Sheltered);
                 float3 reflected = overhead
                     ? SAMPLE_TEXTURE2D_LOD(_RiverViewA,sampler_RiverViewA,uv,roughness).rgb
                     : SAMPLE_TEXTURE2D_LOD(_RiverViewB,sampler_RiverViewB,uv,roughness).rgb;
+                // The bridge pilot strips are five times diffuse white. Let
+                // bright reflections roll off without tinting the open reach
+                // or dimming the actual navigation lamps above the water.
+                float excess = max(0, max(reflected.r,max(reflected.g,reflected.b)) - 1);
+                reflected *= 1 - _Sheltered * .43 * excess / (1.32 + excess);
                 return lerp(farSky, reflected, valid);
             }
 
@@ -134,17 +193,43 @@ Shader "Crossing/ValleyRiver"
                 float bottom = LinearEyeDepth(SampleSceneDepth(uv), _ZBufferParams);
                 float thickness = max(0, bottom-depth);
                 float2 shift = TransformWorldToViewDir(float3(n.x,0,n.z), false).xy;
-                float2 query = saturate(uv + shift * float2(.67,1) * min(.079,thickness*.33/max(1,depth)));
+                float2 aspect = lerp(float2(.67,1),float2(_ScaledScreenParams.y/_ScaledScreenParams.x,1),_Sheltered);
+                float2 query = saturate(uv + shift * aspect * min(.079,thickness*.33/max(1,depth)));
                 float through = LinearEyeDepth(SampleSceneDepth(query), _ZBufferParams);
                 // Reject offsets that cross the silhouette of a foreground bank.
                 if (through <= depth + .025) { query = uv; through = bottom; }
-                path = clamp(through-depth,0,12);
+                // Scene depth is measured along camera forward. At the edge
+                // of the image the optical path through the water is longer.
+                float rayScale = rcp(max(.25,abs(TransformWorldToViewDir(v,false).z)));
+                path = clamp((through-depth)*lerp(1,rayScale,_Sheltered),0,12);
+                float3 bed = SampleSceneColor(query);
+                if (_Sheltered > .5)
+                {
+                    // Preserve the actual stone colour up to the wet line.
+                    // Silt warms the shallow shelf. Long optical paths lose
+                    // the red channel first and take on the deeper sky fill.
+                    float3 transmission = exp(-float3(.85,.48,.39)*path);
+                    float shelf = exp(-.64*path);
+                    float3 deep = lerp(float3(.020,.051,.062),float3(.052,.139,.160),shadow);
+                    float3 shallows = lerp(float3(.053,.076,.068),float3(.177,.212,.157),shadow);
+                    float3 haze = lerp(deep,shallows,shelf) * (.80+.39*light);
+                    bed *= 1 + .83*shadow*caustic*shelf;
+                    return lerp(haze,bed,transmission);
+                }
                 float3 absorption = exp(-float3(.99,.405,.32)*path);
-                float3 bed = SampleSceneColor(query) * float3(.61,.85,.92) * (1+caustic*shadow*1.8);
+                bed = bed * float3(.61,.85,.92) * (1+caustic*shadow*1.8);
                 float3 scattering = lerp(float3(.011,.057,.073),float3(.032,.161,.177),shadow);
                 scattering *= lerp(.58,1.38,light) * (.59+.41*saturate(dot(n,v)));
                 scattering += float3(.075,.144,.12) * caustic * shadow * exp(-.37*path);
                 return absorption * bed + (1-absorption) * scattering;
+            }
+
+            void RiverLamp(Light lamp, float3 n, float3 v, inout float3 color, inout float3 spray)
+            {
+                float nh = saturate(dot(n,SafeNormalize(lamp.direction+v)));
+                float3 direct = lamp.color * lamp.distanceAttenuation * lamp.shadowAttenuation;
+                color += direct * (.089+7.5*pow(nh,171));
+                spray += direct * (.19 + .42*saturate(dot(n,lamp.direction)));
             }
 
             half4 Fragment(Varying i) : SV_Target
@@ -152,91 +237,182 @@ Shader "Crossing/ValleyRiver"
                 float2 p = i.world.xz;
                 float2 uv = GetNormalizedScreenSpaceUV(i.clip);
                 float4 bank = Waterline(i.uv);
-                float metres = bank.g * 4;
+                // Each row carries signed distance from the centreline, wet
+                // half-width, tangent and whitewater from the exposed rocks.
+                // Retain the measured bank field inside the wake footprint.
+                float outside = _Sheltered * (1 - smoothstep(.035,.14,min(i.uv.y,1-i.uv.y))
+                    * smoothstep(0,.07,min(i.uv.x,1-i.uv.x)));
+                float lane = i.channel.x;
+                float metres = lerp(bank.g * 4, clamp(i.channel.y-abs(lane),.18,4),outside);
+                float rapid = i.channel.w * _Sheltered;
                 float2 flow = bank.ba * 4 - 2;
+                float2 tangent = normalize(float2(i.channel.z,1));
+                flow = lerp(flow, -tangent * clamp(8.7/max(2,i.channel.y),.72,1.84),outside);
                 float nearBank = 1-smoothstep(.04,1.37,metres);
-                float t = _ValleySeconds;
-                float4 meander = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
-                    float2(p.x*.074,p.y*.062+t*.059));
-                flow += (meander.rg-.5)*(.12+.44*nearBank);
-                float phase = frac(t*.415 + .16*meander.b);
-                float4 a = Current(p,flow,phase,2.41);
-                float4 b = Current(p,flow,frac(phase+.5),2.41);
-                float4 fine = lerp(b,a,1-abs(2*phase-1));
+                float shear = saturate(bank.r / .47) * smoothstep(.02,.17,metres) * _Sheltered * (1-outside);
                 float4 wake = SAMPLE_TEXTURE2D_LOD(_ValleyWake,sampler_ValleyWake,i.uv,0) * _ValleyWakeOn;
                 wake *= smoothstep(0,.04,min(i.uv.y,1-i.uv.y));
-                float2 slope = i.gradient + wake.gb
-                             + fine.xy * (1.2+nearBank+1.41*wake.a);
+                float4 meander, fine, rafts, silk, swirl;
+                float2 slope = i.gradient + wake.gb;
+                UNITY_BRANCH
+                if (_Sheltered > .5)
+                {
+                    // Move the common texture origin with the main current.
+                    // Cross-fade just the local deviation from that velocity
+                    // so coherent open water never rewinds on a phase reset.
+                    float t = _ValleySeconds * (1-_Still);
+                    float2 bulk = float2(0,-.98);
+                    float2 q = p - bulk*t;
+                    meander = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
+                        float2(p.x*.055, p.y*.041+t*.014));
+                    float2 curl = float2(meander.g-.5, .5-meander.r);
+                    float2 twist = curl*(.19+.41*shear+.27*nearBank+.19*rapid);
+                    float phase = frac(t/1.68 + .43*meander.b);
+                    float weight = smoothstep(0,1,1-abs(2*phase-1));
+                    float dtA = (phase-.5)*1.68, dtB = (frac(phase+.5)-.5)*1.68;
+                    float2 a = RidgeTrace(i.uv,flow,outside,dtA) - bulk*dtA;
+                    float2 b = RidgeTrace(i.uv,flow,outside,dtB) - bulk*dtB;
+                    float4 smallA, smallB, foamA, foamB;
+                    RidgeCurrent(q,a,twist,t,smallA,foamA);
+                    RidgeCurrent(q,b,twist,t,smallB,foamB);
+                    fine = lerp(smallB,smallA,weight);
+                    silk = lerp(foamB,foamA,weight);
+                    float transit = smoothstep(.07,1.47,length(flow));
+                    slope += fine.xy * (.39+.54*transit+.51*shear+.84*rapid);
+                    // Blend sampled coverage so the outer edges do not
+                    // sweep sideways as the two traces exchange weight.
+                    float2 drift = q + .62*twist + .27*(silk.rg-.5);
+                    rafts = lerp(SAMPLE_TEXTURE2D(_Detail,sampler_Detail,(drift-b)*float2(.147,.057)),
+                                 SAMPLE_TEXTURE2D(_Detail,sampler_Detail,(drift-a)*float2(.147,.057)),weight);
+                    swirl = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
+                        (p + .51*(rafts.rg-.5) + float2(0,t*.13))*float2(.058,.035));
+                }
+                else
+                {
+                    // Rescue uses its original current and contact simulation.
+                    float t = _ValleySeconds;
+                    meander = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
+                        float2(p.x*.074,p.y*.062+t*.059));
+                    flow += (meander.rg-.5)*(.12+.44*nearBank+.32*shear);
+                    float phase = frac(t*.415 + .16*meander.b);
+                    float4 a = Current(p,flow,phase,2.41);
+                    float4 b = Current(p,flow,frac(phase+.5),2.41);
+                    fine = lerp(b,a,1-abs(2*phase-1));
+                    slope += fine.xy * (1.2+nearBank+1.41*wake.a);
+                    float2 drift = flow - float2(0,-1.06);
+                    float2 q = p + float2(.44*(meander.b-.5),t*1.06) + slope*(1-_Still)*.24;
+                    float2 deflection = (meander.rg-.5)*.68 + (fine.xy*1.55);
+                    float2 uvA = q - drift * ((phase-.5)*2.41) + deflection;
+                    float2 uvB = q - drift * ((frac(phase+.5)-.5)*2.41) + deflection;
+                    rafts = lerp(SAMPLE_TEXTURE2D(_Detail,sampler_Detail,uvB*float2(.132,.083)),
+                                 SAMPLE_TEXTURE2D(_Detail,sampler_Detail,uvA*float2(.132,.083)),
+                                 1-abs(2*phase-1));
+                    silk = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,q*float2(.175,.043));
+                    swirl = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
+                        (q + (silk.rg-.5)*.63 + float2(0,t*.26))*float2(.069,.065));
+                }
                 slope *= 1 - _Still;
                 float3 n = normalize(float3(-slope.x,1,-slope.y));
+                // Normal variance over the pixel footprint broadens the
+                // specular lobe and filters the mipmapped mirror together.
+                float3 dx = ddx(n), dz = ddy(n);
+                float footprint = saturate(7.5 * sqrt(dot(dx,dx)+dot(dz,dz)));
                 float3 v = GetWorldSpaceNormalizeViewDir(i.world);
-                float4 coord = TransformWorldToShadowCoord(i.world, false);
-                Light sun = GetMainLight(coord, true, false);
+                float4 coord = TransformWorldToShadowCoord(i.world, true);
+                Light sun = GetMainLight(coord, true, true);
                 float shadow = lerp(sun.shadowAttenuation,1,GetMainLightShadowFade(i.world));
-                // Advect strands of entrained air with the current. Slow eddies
-                // collect beside projections and trail the narrowing upstream.
-                // Transport thin rafts at the measured river speed. Use
-                // overlapping phases to keep the bank shear bounded in time.
-                float2 drift = flow - float2(0,-1.06);
-                float2 q = p + float2(.44*(meander.b-.5),t*1.06) + slope*.24;
-                float2 deflection = (meander.rg-.5)*.68 + (fine.xy*1.55);
-                float2 uvA = q - drift * ((phase-.5)*2.41) + deflection;
-                float2 uvB = q - drift * ((frac(phase+.5)-.5)*2.41) + deflection;
-                float4 rafts = lerp(SAMPLE_TEXTURE2D(_Detail,sampler_Detail,uvB*float2(.132,.083)),
-                                    SAMPLE_TEXTURE2D(_Detail,sampler_Detail,uvA*float2(.132,.083)),
-                                    1-abs(2*phase-1));
-                float4 silk = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,q*float2(.175,.043));
-                float4 swirl = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
-                    (q + (silk.rg-.5)*.63 + float2(0,t*.26))*float2(.069,.065));
                 float threads = saturate((silk.b-.43)*2.25 + (swirl.b-.44)*1.38 + .24*fine.w);
                 float upstream = Waterline(i.uv + float2(0,.027)).g * 4;
-                float eddy = (1-smoothstep(.02,2.45,upstream)) * saturate(metres - upstream);
+                float eddy = (1-smoothstep(.02,2.45,upstream)) * saturate(metres - upstream) * (1-outside);
                 float caustic = saturate((1-abs(silk.b+fine.z-.92)*5.1)*.47+fine.w*.32);
                 float irradiance = saturate(.48+.85*(swirl.b-.5)+.54*(fine.z-.5)+.37*(silk.b-.5)
                                            + dot(n.xz,sun.direction.xz)*.89);
                 float path;
                 float3 water = Refracted(uv,i.depth,n,v,shadow,irradiance,caustic,path);
-                // Long, clear channels and aerated shallows stay visible
-                // from above, where the steep view suppresses reflections.
                 float channel = smoothstep(.28,.72,swirl.b*.58 + rafts.b*.42);
-                water *= lerp(float3(.63,.75,.84),float3(1.32,1.18,1.07),channel);
-                water += float3(.018,.041,.039)*eddy*(.34+threads);
-                float3 reflection = Reflected(i.world,n,v,wake.a);
-                float fresnel = .036 + .954*pow(1-saturate(dot(n,v)),5);
-                float3 light = sun.color * shadow;
-                float3 h = SafeNormalize(sun.direction+v);
-                float glint = pow(saturate(dot(h,n)),740) * 4.36;
-                glint += pow(saturate(dot(h,n)),48) * .14;
-                float contact = 1-smoothstep(.03,.54,path);
-                float waveFront = smoothstep(.065,.47,length(wake.gb)) * smoothstep(-.02,.19,wake.r);
                 float trail = pow(saturate(wake.a),.71);
-                float froth = saturate(nearBank*(.17+.52*meander.z) + trail*.78 + contact*.47
-                                      + waveFront*.57 + eddy*.48);
                 // Separate floating bubbles from submerged milkiness.
                 // Resolve torn pocket edges with the filtered Voronoi seams.
                 float patchiness = smoothstep(.29,.68,rafts.b*.68 + silk.b*.32);
                 float filament = saturate((fine.z-.43)*2.55+fine.w*.51+threads*.38);
                 float lace = smoothstep(.48,.82,filament*.64 + patchiness*.61);
                 float bubbles = saturate(.15 + .58*fine.w + .27*rafts.a + .48*lace);
-                float foam = smoothstep(.115,.68,froth*(.13+.73*lace+.49*threads)) * bubbles;
-                foam += (1-foam) * smoothstep(.49,.95,threads) * (.12+.48*eddy+.55*trail)*patchiness;
+                float foam, fresnel;
+                float grazing = 1-saturate(dot(n,v));
+                if (_Sheltered > .5)
+                {
+                    // A rock facing open water catches the current. Its lee
+                    // receives only the broken tails of the passing streaks.
+                    // Depth limits the wash on the actual visible geometry.
+                    float approach = saturate(upstream-metres) * (1-outside);
+                    float edge = 1-smoothstep(.015,.19,min(path,metres));
+                    float wash = edge * (.09+.42*approach+.21*rapid);
+                    float breaker = saturate(1.46*rapid + .41*shear + .19*eddy);
+                    float fibre = smoothstep(.43,.68,.64*silk.b+.23*rafts.b+.13*fine.z+.07*silk.a);
+                    float patches = saturate(.56*fibre+.32*bubbles+.23*patchiness+.17*silk.a-.13);
+                    foam = saturate(breaker*patches + wash*(.19+.81*patches));
+                    // Diffuse submerged air follows the same torn edge. Keep
+                    // quiet water transparent between adjacent rock groups.
+                    water *= lerp(float3(.83,.88,.93),float3(1.14,1.10,1.05),channel);
+                    water += float3(.041,.067,.060) * breaker * (.14+.86*patches)
+                           * (.55+.45*shadow) * (1-_Still);
+                    // Dielectric water with an integrated sky return for
+                    // unresolved facets. Keep the reflected light and bank
+                    // silhouettes attached in the grazing waterfront view.
+                    fresnel = .0204 + .9796*pow(grazing,5);
+                    fresnel += (1-fresnel)*(.044+.19*grazing+.067*grazing*grazing);
+                }
+                else
+                {
+                    water *= lerp(float3(.63,.75,.84),float3(1.32,1.18,1.07),channel);
+                    water += float3(.018,.041,.039)*eddy*(.34+threads);
+                    fresnel = .036 + .954*pow(grazing,5);
+                    float contact = 1-smoothstep(.03,.54,path);
+                    float waveFront = smoothstep(.065,.47,length(wake.gb)) * smoothstep(-.02,.19,wake.r);
+                    float froth = saturate(nearBank*(.17+.52*meander.z) + trail*.78 + contact*.47
+                                          + waveFront*.57 + eddy*.48);
+                    foam = smoothstep(.115,.68,froth*(.13+.73*lace+.49*threads)) * bubbles;
+                    foam += (1-foam) * smoothstep(.49,.95,threads) * (.12+.48*eddy+.55*trail)*patchiness;
+                }
                 foam *= (1-_Still);
+                float anchor = smoothstep(.025,.85,min(path,metres));
+                float3 reflection = Reflected(i.world,n,v,max(wake.a,foam*_Sheltered),footprint,anchor);
+                float3 light = sun.color * shadow;
+                float3 h = SafeNormalize(sun.direction+v);
+                float spread = 1 + _Sheltered*footprint*footprint*4;
+                float glint = pow(saturate(dot(h,n)),740/spread) * (4.36/spread);
+                glint += pow(saturate(dot(h,n)),48) * .14;
                 float3 spray = float3(.58,.71,.72)*(.35+shadow*.65+fine.w*.19+.17*irradiance);
                 float3 color = lerp(water,reflection,fresnel) + light*glint;
                 color += float3(.048,.083,.091) * trail * (1-_Still) * (.36+patchiness) * (1-fresnel);
                 #if defined(_ADDITIONAL_LIGHTS)
-                uint count = GetAdditionalLightsCount();
-                for (uint index=0; index<count; ++index)
+                InputData inputData = (InputData)0;
+                inputData.positionWS = i.world;
+                inputData.normalizedScreenSpaceUV = uv;
+                #if USE_CLUSTER_LIGHT_LOOP
+                [loop] for (uint lightIndex = 0; lightIndex < min(URP_FP_DIRECTIONAL_LIGHTS_COUNT, MAX_VISIBLE_LIGHTS); ++lightIndex)
                 {
-                    Light lamp = GetAdditionalLight(index,i.world,half4(1,1,1,1),true);
-                    float nh = saturate(dot(n,SafeNormalize(lamp.direction+v)));
-                    float3 direct = lamp.color * lamp.distanceAttenuation * lamp.shadowAttenuation;
-                    color += direct * (.089+7.5*pow(nh,171));
-                    spray += direct * (.19 + .42*saturate(dot(n,lamp.direction)));
+                    CLUSTER_LIGHT_LOOP_SUBTRACTIVE_LIGHT_CHECK
+                    // Ridge's extra directional is a broad bank bounce. It
+                    // lights froth but must not cast a second sharp sun path.
+                    Light fill = GetAdditionalLight(lightIndex,i.world,half4(1,1,1,1),true);
+                    if (_Sheltered > .5)
+                    {
+                        float3 bounce = fill.color * fill.distanceAttenuation * fill.shadowAttenuation
+                            * saturate(dot(n,fill.direction));
+                        spray += .37*bounce;
+                        color += float3(.009,.018,.019)*bounce;
+                    }
+                    else RiverLamp(fill, n, v, color, spray);
                 }
                 #endif
+                uint count = GetAdditionalLightsCount();
+                LIGHT_LOOP_BEGIN(count)
+                    RiverLamp(GetAdditionalLight(lightIndex,i.world,half4(1,1,1,1),true), n, v, color, spray);
+                LIGHT_LOOP_END
+                #endif
                 color = lerp(color,spray,foam*.93);
-                return half4(AerialPerspective(color,i.world,v),1);
+                return half4(AerialPerspective(color,i.world,v,_Sheltered),1);
             }
             ENDHLSL
         }

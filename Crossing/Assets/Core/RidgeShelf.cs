@@ -1,0 +1,82 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    // Public survey metres to authoritative millimetres. No private home,
+    // faction or machinery state participates in constructing this geometry.
+    public sealed partial class RidgeMap
+    {
+        internal const int ShelfVariants=5;
+        public const int ShelfNear=32000,ShelfFar=196000,ShelfEntry=109000,ShelfEnd=237000,OldNorth=SouthY-MinY;
+        public const int InnerGate=98000,OuterGate=183000,GateHalf=9000,ShelfRise=3250;
+        public const int BayInner=59000,BayOuter=169000,BayWidth=44000,RingDiameter=35000,
+            FoldedDiameter=26000, SpinalWidth=34000, Street=149000,StreetWidth=18000;
+        public const int CivicWidth=65000,CivicDepth=18000,DepotWidth=26000,DepotDepth=16000,
+            PlantWidth=32000,PlantDepth=24000;
+        public const int SurveyMinY=SouthY-ShelfEnd;
+        public bool Extended=>plan[Extension]!=0;
+        public int Top=>Extended?SouthY-NorthEnd:MinY;
+        public int Bottom=>MaxY;
+        public int Height=>(Bottom-Top)/1000;
+        public int Spine=>200000+(ShelfShape-3)*500;
+        public (int X,int Y) SurveyPoint(int seat,int radialMm,int northMm)=>At(seat,radialMm,northMm);
+        public (int X,int Y) Campus(int seat,int index)
+        {
+            if(!Extended) throw new InvalidOperationException("This survey has no industrial terrace.");
+            return At(seat,index switch {
+                0=>BayOuter,1=>BayInner,2=>68000,3=>122000,4=>BayOuter,
+                _=>throw new ArgumentOutOfRangeException(nameof(index))},Spine);
+        }
+        public static float NorthShelf(int station,float worldX,float worldZ)
+        {
+            float blend=Math.Clamp((worldZ*1000f+station-OldNorth)/(ShelfEntry-OldNorth),0,1);
+            return Level(worldX)*(1-blend)+ShelfRise*.001f*blend;
+        }
+        public int Grade(int x,int y)
+        {
+            int ground=RidgeTactics.Ground(x);
+            if(!Extended || y>=MinY) return ground;
+            int n=SouthY-y;
+            if(n>=ShelfEntry) return ShelfRise;
+            return ((ShelfEntry-n)*ground+(n-OldNorth)*ShelfRise+(ShelfEntry-OldNorth)/2)/(ShelfEntry-OldNorth);
+        }
+        // Both ends must work from each district without using the other gate.
+        private bool NorthernRoutes()
+        {
+            for(int seat=0;seat<Players;seat++)
+            {
+                var yard=ExitAt(Yard(seat),0);
+                for(int i=0;i<2;i++)
+                {
+                    int gate=GateRadius(i);
+                    var foot=At(seat,gate,OldNorth);
+                    var work=At(seat,gate,Spine-RingDiameter/2-5000);
+                    if(!Clear(foot.X,foot.Y,work.X,work.Y) || Blocked(foot.X,foot.Y) ||
+                        Route(yard.X,yard.Y,foot.X,foot.Y)==null) return false;
+                }
+            }
+            return true;
+        }
+        private void AddNorthernLimits(List<(int,int,int,int)> list)
+        {
+            // Closed rectangles, with a corner outside each endpoint for the
+            // existing visibility graph. Never let the tips bypass the river.
+            for(int seat=0;seat<Players;seat++)
+            {
+                void Wall(int a,int b,int low,int high)
+                {
+                    var p=At(seat,a,low);var q=At(seat,b,high);
+                    list.Add((Math.Min(p.X,q.X),q.Y,Math.Max(p.X,q.X),p.Y));
+                }
+                Wall(0,NearEdge-1,ShelfEntry,NorthEnd);
+                Wall(FarEdge+1,Margin,ShelfEntry,NorthEnd);
+                Wall(0,InnerGate-GateHalf-1,OldNorth+1,ShelfEntry-1);
+                Wall(InnerGate+GateHalf+1,OuterGate-GateHalf-1,OldNorth+1,ShelfEntry-1);
+                Wall(OuterGate+GateHalf+1,Margin,OldNorth+1,ShelfEntry-1);
+            }
+        }
+    }
+}

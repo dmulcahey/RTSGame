@@ -1,0 +1,256 @@
+#nullable enable
+using System.Linq;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        // Seed a short firing lane on the clear main span. All shooting,
+        // allocation and casualty credit still pass through normal steps.
+        internal (int Tower, int Target) GridLane()
+        {
+            var tower = RidgeAdd(0, Hull.Tower, (RidgeLayout.OriginX, layout.MainY));
+            tower.Pad = RidgeLayout.HomePost(homePads[0]);
+            var guard = RidgeAdd(1, Hull.Patrol, (RidgeLayout.OriginX + 4000, layout.MainY));
+            guard.Fire = FirePolicy.Hold;
+            guard.Health = 1;
+            return (tower.Id, guard.Id);
+        }
+
+        internal void GridDeplete(int site)
+        {
+            mined[site] = Config.Deposit(site);
+            RefreshSeams();
+        }
+
+        internal int GridYardTarget()
+        {
+            var point = layout.PickupAt(RidgeLayout.HomeNode(homePads[0]), 0);
+            var guard = RidgeAdd(1, Hull.Patrol, point);
+            guard.Fire = FirePolicy.Hold;
+            guard.Health = 1;
+            return guard.Id;
+        }
+    }
+
+    public static partial class DuelChecks
+    {
+        private static int GridField(string key) => Enumerable.Range(0, RidgeConfig.Count)
+            .Single(i => RidgeConfig.Setting(i).Key == key);
+
+        private static void GridOpponentChecks(RidgeConfig funded)
+        {
+            // Dispatch through the real public Think cadence, never the
+            // opponent's internal chooser. No extra simulation between orders.
+            var d = Match(funded, true);
+            int lab = d.ExtraWorks(1), hq = Own(d, 1, Hull.Base).Id;
+            Order(d, 1, Maneuver.Train, hq, (int)Hull.Worker);
+            Order(d, 1, Maneuver.Research, lab, 1);
+            d.Step();
+            var queued = Actor(d, 1, hq);
+            int left = d.View(1).ResearchTicks;
+            d.Think(1);
+            Require(d.View(1).GridPriority == RidgeGrid.Research && Actor(d, 1, hq).GridHeld == RidgeGrid.Compute,
+                "AI ignored affordable study on decision tick");
+            d.Step();
+            Require(d.View(1).ResearchTicks == left - 1 && Actor(d, 1, hq).QueueTicks == queued.QueueTicks &&
+                Actor(d, 1, hq).PaidAlloy == queued.PaidAlloy, "AI replaced the held paid job");
+            Order(d, 1, Maneuver.Grid, 0, RidgeGrid.Production);
+            d.Think(1);
+            Require(d.View(1).GridPriority == RidgeGrid.Production, "AI acted between decision ticks");
+
+            // Three outside, one inside and one boarding still fill the
+            // five opening jobs. Recruit a scout rather than a sixth worker.
+            d = Match(solo: true);
+            hq = Own(d, 0, Hull.Base).Id;
+            var crew = d.View(0).Units.Where(c => c.Seat == 0 && c.Kind == Hull.Worker).ToArray();
+            d.StageDoor(hq, crew[4].Id);
+            Order(d, 0, Maneuver.Shelter, crew[4].Id, hq);
+            Advance(d, d.Config.ThinkTicks + 1);
+            Require(d.View(0).Residents.Single().Id == crew[4].Id, "AI shelter fixture missing resident");
+            Order(d, 0, Maneuver.Shelter, crew[3].Id, hq);
+            var lane = d.GridLane();
+            d.Think(0);
+            queued = Actor(d, 0, hq);
+            Require(d.View(0).GridPriority == RidgeGrid.Defence && queued.GridHeld == RidgeGrid.Power &&
+                queued.Next == Hull.Scout && queued.Queued == 1 &&
+                Actor(d, 0, crew[3].Id).BoardingId == hq && d.View(0).Residents.Single().Leaving,
+                "AI missed tower contact, interrupted boarding or miscounted sheltered workers");
+            d.Step();
+            Require(d.View(0).Units.All(c => c.Id != lane.Target) &&
+                Actor(d, 0, hq).QueueTicks == queued.QueueTicks, "AI failed to power the tower before production");
+            Advance(d, d.Config.ThinkTicks - 1);
+            d.Think(0);
+            Require(d.View(0).GridPriority == RidgeGrid.Production, "AI did not relinquish defence after contact");
+            d.Step();
+            Require(Actor(d, 0, hq).QueueTicks == queued.QueueTicks - 1, "AI failed to resume paid training");
+
+            // Open vision makes exhaustion observable. A fogged seat sees
+            // starting geology on an unobserved bank, even after extraction.
+            d = Match(Preset((GridField("fog"), 0), (GridField("startAlloy"), 0), (GridField("startingWorkers"), 1),
+                (GridField("startingGuards"), 0), (GridField("salvagePercent"), 50)), true);
+            var opening = d.View(0);
+            for (int i = 0; i < opening.Remaining.Length; ++i)
+            {
+                var site = opening.Layout.Site(i);
+                if (!RidgeLayout.IsRare(site.Type)) d.GridDeplete(i);
+            }
+            int victim = d.GridYardTarget();
+            d.Step();
+            var visible = d.View(0);
+            Require(Enumerable.Range(0, visible.Remaining.Length).All(i =>
+                RidgeLayout.IsRare(visible.Layout.Site(i).Type) || visible.Observed(i) && visible.Remaining[i] == 0),
+                "AI recovery fixture requires observed alloy exhaustion");
+            var scrap = visible.Wrecks.Single();
+            var idle = Own(d, 0, Hull.Worker);
+            Require(scrap.Id == victim && idle.State == Work.Idle && idle.Cargo == 0 &&
+                visible.Layout.Clear(idle.X, idle.Y, scrap.X, scrap.Y),
+                "AI recovery fixture requires a visible wreck and a clear approach");
+            d.Think(0);
+            var assigned = Own(d, 0, Hull.Worker);
+            Require(assigned.Id == idle.Id && assigned.State == Work.Salvage &&
+                assigned.WreckId == victim && d.View(0).Stock == 0,
+                $"AI worker {assigned.Id} chose {assigned.State} node {assigned.NodeId} wreck {assigned.WreckId}, expected wreck {victim}");
+            Until(d, Duel.Rate * 8, () => d.View(0).Salvaged > 0, "AI recovery never reached the works");
+            Require(d.View(0).Stock == 8 && d.View(0).Delivered == 0,
+                "AI recovered scrap did not use physical settlement");
+            System.Console.WriteLine("PASS Ridge AI decision cadence, research, tower priority, boarding, evacuation and worker scrap recovery");
+        }
+
+        private static void GridChecks()
+        {
+            var config = Preset((GridField("startAlloy"), 1000), (GridField("startRare"), 100),
+                (GridField("fog"), 0), (GridField("doctrine.requiredAlloy"), 0),
+                (GridField("doctrine.requiredRare"), 0));
+            var d = Match(config, true);
+            int hq = Own(d, 0, Hull.Base).Id, lab = d.ExtraWorks(0);
+            Order(d, 0, Maneuver.Train, hq, (int)Hull.Worker);
+            Order(d, 0, Maneuver.Research, lab, 1);
+            var paid = d.View(0);
+            int job = Actor(d, 0, hq).QueueTicks;
+            Require(paid.Stock == 810 && paid.Rare == 80 && paid.PowerSupply == 5 &&
+                paid.PowerUsed == 2 && paid.PowerDemand == 4 && paid.ComputeSupply == 2 &&
+                paid.ComputeUsed == 1 && paid.ComputeDemand == 3 &&
+                Actor(d, 0, lab).GridHeld == RidgeGrid.Compute, "Ridge compute contention or changed quote");
+            d.Step();
+            Require(Actor(d, 0, hq).QueueTicks == job - 1 && d.View(0).ResearchTicks == paid.ResearchTicks,
+                "suspended research ran");
+            Require(!d.Apply(0, new Directive(Maneuver.Grid, hq, 1)) &&
+                !d.Apply(0, new Directive(Maneuver.Grid, 0, -1)) &&
+                !d.Apply(0, new Directive(Maneuver.Grid, 0, 256)) &&
+                !d.Apply(0, new Directive(Maneuver.Grid, 0, 1, 1)), "invalid grid directive");
+            var paired = Match(config);
+            int producer = Own(paired, 0, Hull.Base).Id, peerLab=paired.ExtraWorks(0);
+            Order(paired,0,Maneuver.Train,producer,(int)Hull.Worker);
+            Order(paired,0,Maneuver.Research,peerLab,1);
+            byte[] other = SeatPacket(paired.View(1));
+            Order(paired,0,Maneuver.Grid,0,RidgeGrid.Research);
+            Order(d, 0, Maneuver.Grid, 0, RidgeGrid.Research);
+            Require(other.SequenceEqual(SeatPacket(paired.View(1))) && Actor(paired, 1, producer).GridHeld == 0 &&
+                Actor(d, 0, hq).GridHeld == RidgeGrid.Compute, "grid reservation leaked under open vision");
+            d.Step();
+            Require(Actor(d, 0, hq).QueueTicks == job - 1 && d.View(0).ResearchTicks == paid.ResearchTicks - 1,
+                "research priority did not preempt production");
+            Order(d, 0, Maneuver.Pause, 1);
+            Adjust(d, GridField("baseCompute"), 2);
+            d.Step();
+            Require(d.View(0).ComputeUsed == 3 && Actor(d, 0, hq).GridHeld == 0 &&
+                Actor(d, 0, hq).QueueTicks == job - 1, "live compute change advanced paused queue");
+            Order(d, 0, Maneuver.Step, 0);
+            d.Step();
+            Require(Actor(d, 0, hq).QueueTicks == job - 2 && d.View(0).ResearchTicks == paid.ResearchTicks - 2 &&
+                d.View(0).Stock == paid.Stock && d.View(0).Rare == paid.Rare, "resume charged twice or lost progress");
+            Order(d, 0, Maneuver.Pause, 0);
+            d.StrikeSite(lab);
+            d.Step();
+            Require(d.View(0).PowerSupply == 3 && d.View(0).Research == 0 && Actor(d, 0, hq).QueueTicks == job - 3,
+                "destroyed depot still supplied the grid");
+
+            d = Match(solo: true);
+            hq = Own(d, 0, Hull.Base).Id;
+            var lane = d.GridLane();
+            Order(d, 0, Maneuver.Train, hq, (int)Hull.Worker);
+            d.Step();
+            Require(Actor(d, 0, lane.Tower).GridHeld == RidgeGrid.Power && Actor(d, 0, lane.Target).Health == 1,
+                "unpowered tower fired");
+            int before = d.View(0).Stock;
+            job = Actor(d, 0, hq).QueueTicks;
+            Adjust(d, GridField("salvagePercent"), 50);
+            Adjust(d, GridField("Patrol.alloy"), 140);
+            Order(d, 0, Maneuver.Grid, 0, RidgeGrid.Defence);
+            d.Step();
+            var kill = d.View(0);
+            Require(kill.Units.All(u => u.Id != lane.Target) && kill.Salvaged == 0 &&
+                kill.Stock == before && kill.Delivered == 0 && d.View(1).Wrecks.Length == 0 &&
+                kill.Wrecks.Single().Amount == 35 && kill.Wrecks.Single().Id == lane.Target &&
+                Actor(d, 0, hq).QueueTicks == job, "salvage repriced, leaked or paid on lethal hit");
+            Adjust(d, GridField("basePower"), 4);
+            int collector = Own(d, 0, Hull.Worker).Id;
+            Order(d, 0, Maneuver.Recover, collector, lane.Target);
+            d.Step();
+            Require(Actor(d, 0, hq).QueueTicks == job - 1 && d.View(0).Stock == kill.Stock &&
+                Actor(d, 0, collector).WreckId == lane.Target && Actor(d, 0, collector).Cargo == 0,
+                "power restoration failed or remote pickup");
+            d.StrikeSite(lane.Tower);
+            d.Step();
+            Require(d.View(0).Wrecks.Length == 0 && Actor(d, 0, collector).WreckId == 0 &&
+                Actor(d, 0, collector).State == Work.Idle &&
+                !d.Apply(0, new Directive(Maneuver.Recover, collector, lane.Target)),
+                "recovery persisted after losing sight of the wreck");
+
+            d = Match(Preset((GridField("salvagePercent"), 50), (GridField("alloyRecovery"), 300)), true);
+            int victim = d.GridYardTarget();
+            d.Step();
+            var yard = d.View(0);
+            var crews = yard.Units.Where(c => c.Seat == 0 && c.Kind == Hull.Worker).ToArray();
+            collector = crews[0].Id;
+            Require(yard.Wrecks.Single().Amount == 35 && yard.Stock == d.Config.StartAlloy, "missing yard wreck");
+            Order(d, 0, Maneuver.Recover, collector, victim);
+            Require(!d.Apply(0, new Directive(Maneuver.Recover, crews[1].Id, victim)) &&
+                !d.Apply(1, new Directive(Maneuver.Recover, collector, victim)) &&
+                !d.Apply(0, new Directive(Maneuver.Recover, Own(d, 0, Hull.Base).Id, victim)),
+                "two crews, wrong seat or immobile recovery");
+            Until(d, 2 * Duel.Rate, () => Actor(d, 0, collector).WorkTicks > 0, "recovery crew did not approach");
+            Order(d, 0, Maneuver.Stop, collector);
+            Require(d.View(0).Wrecks.Single().Amount == 35 && Actor(d, 0, collector).WreckId == 0,
+                "interrupting disassembly consumed material");
+            Order(d, 0, Maneuver.Recover, collector, victim);
+            d.Step();
+            Adjust(d, GridField("yieldPercent"), 200);
+            Advance(d, d.Config.SalvageTicks - 1);
+            Require(Actor(d, 0, collector).Scrap == 8 && d.View(0).Wrecks.Single().Amount == 27 &&
+                d.View(0).Salvaged == 0 && d.View(0).Stock == yard.Stock, "scrap load changed, duplicated or paid early");
+            Order(d, 0, Maneuver.Stop, collector);
+            Require(!d.Apply(0, new Directive(Maneuver.Recover, collector, victim)) &&
+                Actor(d, 0, collector).Scrap == 8, "loaded crew abandoned or stacked scrap");
+            Order(d, 0, Maneuver.Gather, collector, RidgeLayout.HomeNode(yard.HomePad));
+            Until(d, 5 * Duel.Rate, () => d.View(0).Salvaged > 0, "salvage failed to reach receiver");
+            var returned = d.View(0);
+            Require(returned.Stock == yard.Stock + 8 && returned.Salvaged == 8 && returned.Delivered == 0 &&
+                returned.AlloyFraction == 0 && Actor(d, 0, collector).Cargo == 0,
+                "salvage refined twice, paid into research or retained");
+
+            d = Match(solo: true);
+            var start = d.View(0);
+            int node = RidgeLayout.HomeNode(start.HomePad);
+            d.GridDeplete(node);
+            Advance(d, Duel.Rate);
+            Require(d.View(0).Remaining[node] == 0 && d.Config.SalvagePercent == 0 &&
+                d.Config.RenewTicks == 0, "default exhaustion bypass");
+            Adjust(d, GridField("renewTicks"), Duel.Rate);
+            Advance(d, Duel.Rate - 1);
+            Require(d.View(0).Remaining[node] == 0, "premature renewal");
+            d.Step();
+            Require(d.View(0).Remaining[node] == 1 && d.View(1).Remaining[node] == -1 &&
+                d.View(0).Stock == start.Stock && d.View(0).Delivered == 0, "renewal leaked or paid passively");
+            Adjust(d, GridField("renewTicks"), 0);
+            int worker = Own(d, 0, Hull.Worker).Id;
+            Order(d, 0, Maneuver.Gather, worker, node);
+            Until(d, Duel.Rate * 30, () => d.View(0).Delivered != 0, "regenerated ore never delivered");
+            Require(d.View(0).Stock == start.Stock + 1 && d.View(0).Delivered == 1 &&
+                d.View(0).Remaining[node] == 0, "renewed ore bypassed normal settlement");
+            System.Console.WriteLine("PASS Ridge paid grid priority, paused supply, private holds, tower fire, visible wreck claim, interrupted recovery, physical scrap delivery and raw renewal");
+            GridOpponentChecks(config);
+        }
+    }
+}

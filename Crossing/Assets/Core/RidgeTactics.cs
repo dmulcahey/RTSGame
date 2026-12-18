@@ -1,0 +1,284 @@
+#nullable enable
+using System;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    // Public terrain and public light. A hidden occupant is never an input here.
+    public static class RidgeTactics
+    {
+        public const int SensorHeight=600;
+        public static int Phase(RidgeConfig c,int tick) =>
+            c.WeatherTicks==0 ? 0 : (tick/c.WeatherTicks)%4;
+        public static int Light(RidgeConfig c,int tick) => Phase(c,tick) switch
+        {
+            1=>c.RainSight, 2=>c.NightSight, 3=>(100+c.NightSight)/2, _=>100
+        };
+        public static string Sky(int phase)=>phase switch {1=>"Rain",2=>"Night",3=>"Dawn",_=>"Day"};
+        public static int Ambient(RidgeConfig c,int tick,int sight) =>
+            (sight*Light(c,tick)+50)/100;
+        public static int Ground(int x) => (int)Math.Round(Level((x-OriginX)*.001f)*1000f);
+        public static int Downhill(RidgeConfig c,int x,int tx,int sight)
+        {
+            int rise=Math.Clamp(Ground(x)-Ground(tx),0,FirstRise);
+            return sight+(int)(((long)sight*c.HighSight*rise+50L*FirstRise)/(100L*FirstRise));
+        }
+        public static int Sight(DuelView v,Contact observer,int tx,int ty) =>
+            Elevated(v.Config,v.Layout,observer.X,observer.Y,tx,ty,RidgeAdvance.Sight(v,observer.Kind));
+        public static int Elevated(RidgeConfig cfg,RidgeMap layout,int x,int y,int tx,int ty,int sight)
+        {
+            if(!layout.Extended || Math.Min(y,ty)>=MinY) return Downhill(cfg,x,tx,sight);
+            int rise=Math.Clamp(layout.Grade(x,y)-layout.Grade(tx,ty),0,FirstRise);
+            return sight+(int)(((long)sight*cfg.HighSight*rise+50L*FirstRise)/(100L*FirstRise));
+        }
+        public static int Sector(int fx,int fy,int x,int y)
+        {
+            // Dot vs cross avoids classification drift at exactly 45 degrees.
+            long dot=(long)fx*x+(long)fy*y, cross=(long)fx*y-(long)fy*x;
+            return Math.Abs(dot)<Math.Abs(cross)?0:Math.Sign(dot);
+        }
+        public static bool CanFace(RidgeMap map,int ox,int oy,int x,int y)
+        {
+            long dx=x-ox,dy=y-oy;
+            return dx*dx+dy*dy>=1000000 && !map.Blocked(x,y);
+        }
+    }
+
+    public sealed partial class RidgeMap
+    {
+        // A straight ray over a piecewise planar shelf can intersect the ground
+        // only if an intervening crest reaches it. Keep real solids under fog-off.
+        public bool FireLine(int x,int y,int tx,int ty)
+        {
+            if(!Visible(x,y,tx,ty)) return false;
+            if(Extended && Math.Min(y,ty)<MinY)
+            {
+                // New transition spans are bilinear. Evaluate the two lips
+                // exactly and sample the grade between them in both axes.
+                int a0=Grade(x,y)+RidgeTactics.SensorHeight, b0=Grade(tx,ty)+RidgeTactics.SensorHeight;
+                bool AtPoint(double t)
+                {
+                    if(t<=0 || t>=1) return true;
+                    int px=(int)Math.Round(x+(tx-x)*t), py=(int)Math.Round(y+(ty-y)*t);
+                    return Grade(px,py)<a0+(b0-a0)*t;
+                }
+                if(ty!=y && (!AtPoint((MinY-y)/(double)(ty-y)) ||
+                    !AtPoint((SouthY-ShelfEntry-y)/(double)(ty-y)))) return false;
+                int steps=Math.Max(Math.Abs(tx-x),Math.Abs(ty-y))/1000+1;
+                for(int i=1;i<steps;i++) if(!AtPoint((double)i/steps)) return false;
+                return true;
+            }
+            if(tx<x) (x,tx)=(tx,x);
+            if(x==tx) return true;
+            int a=RidgeTactics.Ground(x)+RidgeTactics.SensorHeight;
+            int b=RidgeTactics.Ground(tx)+RidgeTactics.SensorHeight;
+            bool Pass(int edge) => edge<=x || edge>=tx ||
+                (long)(a-RidgeTactics.Ground(edge))*(tx-x)+(long)(b-a)*(edge-x)>0;
+            return Pass(OriginX-OuterCrest) && Pass(OriginX-InnerCrest) &&
+                   Pass(OriginX+InnerCrest) && Pass(OriginX+OuterCrest);
+        }
+
+        public (int X,int Y) ServicePoint(int seat)
+        {
+            var p=Cover(seat,1);
+            return (p.X+(seat==0?1:-1)*(p.Width+50),p.Y);
+        }
+    }
+
+    public struct RidgeFeature
+    {
+        public const int PerBank=RidgeMap.Breaks+1, Limit=RidgeMap.Players*PerBank;
+        public int Health;
+        public bool Seen;
+        public static int Service(int seat)=>seat*PerBank+RidgeMap.Breaks;
+        public static bool Relay(int id)=>id%PerBank==RidgeMap.Breaks;
+        public static int Strength(RidgeConfig config,int id)=>Relay(id)?config.RelayHealth:config.TreeHealth;
+        public static bool Exists(RidgeMap map,int id)=>(uint)id<Limit &&
+            (Relay(id)||id%PerBank<map.CoverCount);
+        public static (int X,int Y) Point(RidgeMap map,int id,int x,int y)
+        {
+            if(Relay(id)) return map.ServicePoint(id/PerBank);
+            var p=map.Cover(id/PerBank,id%PerBank);
+            int dx=x-p.X, dy=y-p.Y;
+            int px=Math.Clamp(dx,-p.Width,p.Width),py=Math.Clamp(dy,-p.Depth,p.Depth);
+            if(Math.Abs(dx)-p.Width>Math.Abs(dy)-p.Depth) px=(dx>0?1:-1)*(p.Width+1);
+            else py=(dy>0?1:-1)*(p.Depth+1);
+            return (p.X+px,p.Y+py);
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        private readonly int[] siteHits=new int[RidgeFeature.Limit], siteVolley=new int[RidgeFeature.Limit];
+        private readonly int[,] witnessed=new int[RidgeMap.Players,RidgeFeature.Limit];
+        private int FeatureHealth(int id)=>Math.Max(0,RidgeFeature.Strength(Config,id)-siteHits[id]);
+        private void RetireEvents()=>Array.Copy(shotSerial,retiredEffects,shotSerial.Length);
+        private static void SetHull(Unit u,double dx,double dy)
+        {
+            double divisor=Math.Max(Math.Abs(dx),Math.Abs(dy));
+            if(divisor<=0) return;
+            u.FaceX=Round(dx*1000000/divisor);
+            u.FaceY=Round(dy*1000000/divisor);
+            u.Jamming=false;
+        }
+        private static bool Stationary(Unit u) => u.State==Work.Idle && !(u.Path?.Count>0);
+        private bool TacticalOrder(Unit u,Directive order)
+        {
+            if(order.Action==Maneuver.Face)
+            {
+                if(u.Kind!=Hull.Heavy || !Stationary(u) ||
+                    !RidgeTactics.CanFace(layout,Round(u.X),Round(u.Y),order.X,order.Y)) return false;
+                SetHull(u,order.X-Round(u.X),order.Y-Round(u.Y));
+                return true;
+            }
+            if(order.Action==Maneuver.Signal)
+            {
+                if(u.Kind!=Hull.Scout || !Stationary(u) || u.Jamming==(order.X!=0)) return false;
+                u.Jamming=order.X!=0;
+                RidgeReviewFire();
+                return true;
+            }
+            int id=order.X;
+            if(id==RidgeFeature.Service(u.Seat)||!RidgeStats.Mobile(u.Kind)||u.Damage<=0||!Stationary(u)||!HasRound(u)||
+                !RidgeFeature.Exists(layout,id)||FeatureHealth(id)==0||!SiteReach(u,id,LiveReach(u))) return false;
+            ReleaseTask(u);
+            RidgeStop(u);
+            u.AimSite=id;
+            return true;
+        }
+
+        private int Fringe(Unit u)
+        {
+            if(!RidgeStats.Mobile(u.Kind)) return -1;
+            int x=Round(u.X),y=Round(u.Y),edge=Config.EdgeDepth;
+            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int i=0;i<layout.CoverCount;i++)
+            {
+                int id=seat*RidgeFeature.PerBank+i;
+                var p=layout.Cover(seat,i);
+                int dx=Math.Max(0,Math.Abs(x-p.X)-p.Width);
+                int dy=Math.Max(0,Math.Abs(y-p.Y)-p.Depth);
+                if(dx<=edge && dy<=edge && dx*dx+dy*dy<=edge*edge && FeatureHealth(id)>0) return id;
+            }
+            return -1;
+        }
+        private bool Concealed(Unit u)=>u.Kind==Hull.Scout && !u.Jamming && Stationary(u) && Fringe(u)>=0;
+        private bool Jammed(Unit observer)
+        {
+            foreach(var emitter in units)
+                if(emitter.Seat!=observer.Seat && emitter.Health>0 && emitter.Jamming &&
+                    RidgeSees(emitter,Round(observer.X),Round(observer.Y),Config.JamRadius)) return true;
+            return false;
+        }
+        private bool Detect(int seat,Unit u)
+        {
+            int x=Round(u.X),y=Round(u.Y);
+            if(!Config.Fog) return true;
+            if(!Concealed(u)) return RidgeVisible(seat,x,y);
+            foreach(var o in units)
+            {
+                if(o.Seat!=seat||o.Health<=0||o.BuildTicks!=0) continue;
+                int scan=o.Kind==Hull.Scout && Stationary(o) && !o.Jamming && !Jammed(o)
+                    ? Config.ScanRadius:Config.CloseDetect;
+                if(RidgeSees(o,x,y,Math.Min(scan,ObserverSight(o,x,y)))) return true;
+            }
+            return false;
+        }
+        private int ObserverSight(Unit o,int x,int y)=>RidgeTactics.Elevated(Config,layout,Round(o.X),Round(o.Y),x,y,FieldSight(o));
+
+        // A target can use one wooded lip. A shot crossing the actual stone
+        // is already rejected. A shot from the exposed side has no reduction.
+        private int Protection(Unit source,Unit target,int raw)
+        {
+            int x=Round(target.X),y=Round(target.Y),dx=Round(source.X)-x,dy=Round(source.Y)-y;
+            int pct=100;
+            if(target.Kind==Hull.Heavy)
+            {
+                int sector=RidgeTactics.Sector(target.FaceX,target.FaceY,dx,dy);
+                if(sector>0) pct-=Config.FrontalGuard;
+                if(sector<0) pct+=Config.FlankExposure;
+            }
+            int id=Fringe(target);
+            if(id>=0)
+            {
+                var p=RidgeFeature.Point(layout,id,x,y);
+                if((long)dx*(p.X-x)+(long)dy*(p.Y-y)>0 && Fringe(source)!=id) pct-=Config.CoverGuard;
+            }
+            return Math.Max(1,(raw*pct+50)/100);
+        }
+        private bool SiteReach(Unit u,int id,int range)
+        {
+            var p=RidgeFeature.Point(layout,id,Round(u.X),Round(u.Y));
+            return RidgeSees(u,p.X,p.Y,range);
+        }
+        private bool FireOnFeature(Unit u)
+        {
+            int id=u.AimSite;
+            if(id<0) return false;
+            if(FeatureHealth(id)==0||!SiteReach(u,id,LiveReach(u))) { u.AimSite=-1; return true; }
+            if(u.Cooldown==0)
+            {
+                SpendRound(u);
+                siteVolley[id]+=Config.Shot(u.Kind,Hull.Depot,VeteranBonus(u,u.Damage));
+                u.Cooldown=u.Period;
+            }
+            return true;
+        }
+        private bool ServiceSight(int seat,int x,int y)
+        {
+            if(FeatureHealth(RidgeFeature.Service(seat))<=0) return false;
+            var p=layout.ServicePoint(seat);
+            int reach=RidgeTactics.Ambient(Config,Tick,Config.RelaySight);
+            return RidgeSpan(p.X,p.Y,x,y)<=(long)reach*reach &&
+                layout.FireLine(p.X,p.Y,x,y);
+        }
+        private bool SeesFeature(int seat,int id)
+        {
+            if(!Config.Fog || id==RidgeFeature.Service(seat)) return true;
+            foreach(var u in units)
+            {
+                if(u.Seat!=seat||u.Health<=0||u.BuildTicks>0) continue;
+                var p=RidgeFeature.Point(layout,id,Round(u.X),Round(u.Y));
+                if(RidgeSees(u,p.X,p.Y,ObserverSight(u,p.X,p.Y))) return true;
+            }
+            return false;
+        }
+        private void RetuneFeatures(RidgeConfig next)
+        {
+            if(Config.TreeHealth==next.TreeHealth && Config.RelayHealth==next.RelayHealth) return;
+            for(int i=0;i<RidgeFeature.Limit;i++)
+            {
+                int was=RidgeFeature.Strength(Config,i),to=RidgeFeature.Strength(next,i);
+                if(was==to) continue;
+                int Ratio(int hits) => hits>=was?to:Math.Min(to-1,(hits*to+was/2)/was);
+                siteHits[i]=Ratio(siteHits[i]);
+                for(int s=0;s<RidgeMap.Players;s++) witnessed[s,i]=Ratio(witnessed[s,i]);
+            }
+        }
+        private void ResolveFeatures()
+        {
+            foreach(var u in units)
+                if(u.AimSite>=0 && (!HasRound(u) || siteVolley[u.AimSite]>=FeatureHealth(u.AimSite))) u.AimSite=-1;
+            for(int i=0;i<RidgeFeature.Limit;i++)
+            {
+                if(!RidgeFeature.Exists(layout,i)) continue;
+                siteHits[i]=Math.Min(RidgeFeature.Strength(Config,i),siteHits[i]+siteVolley[i]);
+                siteVolley[i]=0;
+                for(int s=0;s<RidgeMap.Players;s++)
+                    if(SeesFeature(s,i)) witnessed[s,i]=siteHits[i];
+            }
+        }
+        private RidgeFeature[] SurveyFeatures(int seat,bool all)
+        {
+            var state=new RidgeFeature[RidgeFeature.Limit];
+            for(int id=0;id<state.Length;id++)
+            {
+                if(!RidgeFeature.Exists(layout,id)) continue;
+                bool seen=all || SeesFeature(seat,id);
+                state[id].Seen=seen;
+                state[id].Health=seen?FeatureHealth(id):Math.Max(0,RidgeFeature.Strength(Config,id)-witnessed[seat,id]);
+            }
+            return state;
+        }
+    }
+}

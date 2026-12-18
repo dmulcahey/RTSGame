@@ -1,0 +1,101 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        internal static void WatchPressure()
+        {
+            foreach (Side west in new[] { Side.FarShore, Side.Custodians })
+            {
+                Duel Opening()
+                {
+                    var d = new Duel(Arena.Ridge, west, Side.FarShore);
+                    d.OpenAudience();
+                    return d;
+                }
+                var ab = Opening();
+                var ba = Opening();
+                ab.WatchTick();
+                ba.WatchTick(true);
+                Require(ab.Tick == 1 && ba.Tick == 1, "Observer deployment order");
+                // Only the contact's position is staged. The opponents have yet
+                // to choose their opening economic and military orders.
+                foreach (var d in new[] { ab, ba })
+                {
+                    for (int seat = 0; seat < 2; seat++)
+                    {
+                        var v = d.View(seat);
+                        var unit = Own(d, seat, Hull.Patrol);
+                        d.SetObserverFixture(unit.Id, (RidgeLayout.OriginX + (2 * seat - 1) * 3000, v.Layout.MainY));
+                    }
+                    for (int seat = 0; seat < 2; seat++)
+                        Require(d.View(seat).Units.Count(c => c.Seat != seat) == 1, "First contact was not isolated");
+                }
+                int decisions = ab.View(0).Config.ThinkTicks + 1;
+                for (int i = 0; i < decisions; i++)
+                {
+                    ab.WatchTick();
+                    ba.WatchTick(true);
+                    Require(ab.Tick == i + 2 && ab.Tick == ba.Tick, "Decision clock diverged");
+                    if (i == 0)
+                        Require(ab.WatchReport(-1).Events.Count(e => e.Tick == ab.Tick && e.Damage > 0) >= 2,
+                            "First contact needs real reciprocal fire");
+                    for (int seat = 0; seat < 2; seat++)
+                        Require(SeatPacket(ab.View(seat)).SequenceEqual(SeatPacket(ba.View(seat))),
+                            $"First-contact order changed {west}, tick {ab.Tick}, seat {seat}");
+                }
+                Console.WriteLine($"PASS first contact {west} both AI evaluation orders, reciprocal fire and both reports through tick {ab.Tick}");
+            }
+
+            // Same 70-guard simultaneous volley and paid service as the real
+            // host transport check. Step without AI so neither fixture can
+            // recruit or move an extra defender. Compare each viewer against
+            // that viewer's every-tick events, never another seat's list.
+            const int delayMs = 50;
+            int window = Duel.Rate * RidgeWatch.Maximum * delayMs / (1000 * RidgeWatch.Scale);
+            Require(window == 12, "Update the observation window if the clock changes");
+            var frequent = Duel.RidgeVolleyFixture(repair: true);
+            var skipped = Duel.RidgeVolleyFixture(repair: true);
+            frequent.OpenAudience();
+            skipped.OpenAudience();
+            int[] seen = new int[3], repairs = new int[3], deaths = new int[3];
+            for (int frame = 0; frame < 8; frame++)
+            {
+                var expected = new[] { new List<BattleEvent>(), new List<BattleEvent>(), new List<BattleEvent>() };
+                for (int i = 0; i < window; i++)
+                {
+                    frequent.Step();
+                    skipped.Step();
+                    for (int bank = -1; bank <= 1; bank++)
+                    {
+                        var v = bank < 0 ? frequent.WatchReport(-1) : frequent.View(bank);
+                        expected[bank + 1].AddRange(v.Events.Where(e => e.Tick == frequent.Tick));
+                    }
+                }
+                Require(skipped.Tick == (frame + 1) * window, "Skipped observation lost a step");
+                foreach (int bank in new[] { 1, -1, 0 })
+                {
+                    int k = bank + 1;
+                    var v = skipped.WatchReport(bank);
+                    var events = v.Events.Where(e => e.Serial > seen[k]).ToArray();
+                    Require(events.SequenceEqual(expected[k]), $"Lost or duplicated event in view {bank} at {v.Tick}");
+                    foreach (var e in events)
+                    {
+                        Require(e.Serial == ++seen[k], "Gap in local event stream");
+                        if (e.Lethal) deaths[k]++;
+                        repairs[k] += e.Repaired;
+                    }
+                    Require(v.EventSerial == seen[k] && !skipped.WatchReport(bank).Events.Any(e => e.Serial > seen[k]),
+                        "Viewing the same tick reissued an event");
+                }
+            }
+            Require(seen.Min() > BattleEvent.Limit && deaths.Min() >= 1, "No sustained pressure or lethal event");
+            Require(repairs[0] == 7 && repairs[1] == 7 && repairs[2] == 0, "Paid service lost or leaked");
+            Console.WriteLine($"PASS observer 8x {delayMs}ms gaps x8, Full/A/B events {string.Join("/", seen)}, repair {string.Join("/", repairs)}, lethal {string.Join("/", deaths)}");
+        }
+    }
+}

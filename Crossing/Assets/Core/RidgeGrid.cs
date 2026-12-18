@@ -1,0 +1,427 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+
+namespace Crossing
+{
+    public static class RidgeGrid
+    {
+        public const int Production = 0, Research = 1, Defence = 2;
+        public const byte Power = 1, Compute = 2;
+        public static bool Valid(int priority) => (uint)priority <= Defence;
+        public static int CaptureCost(int price, RidgeConfig config) =>
+            checked((int)(((long)price * config.CapturePercent + 99) / 100));
+    }
+
+    public sealed partial class Duel
+    {
+        // Only shortages need a per-actor record. Jobs and their quoted terms
+        // stay with the existing queue or study, including while suspended.
+        private sealed class GridBudget
+        {
+            internal int PowerSupply, PowerDemand, PowerUsed;
+            internal int ComputeSupply, ComputeDemand, ComputeUsed;
+            internal readonly Dictionary<int, byte> Held = new Dictionary<int, byte>();
+
+            internal void Reset()
+            {
+                PowerSupply = PowerDemand = PowerUsed = 0;
+                ComputeSupply = ComputeDemand = ComputeUsed = 0;
+                Held.Clear();
+            }
+
+            internal void Request(int id, int power, int compute)
+            {
+                PowerDemand += power;
+                ComputeDemand += compute;
+                byte shortage = 0;
+                if (PowerUsed + power > PowerSupply) shortage |= RidgeGrid.Power;
+                if (ComputeUsed + compute > ComputeSupply) shortage |= RidgeGrid.Compute;
+                if (shortage != 0) Held.Add(id, shortage);
+                else
+                {
+                    // A waiting job cannot reserve one resource and waste the other.
+                    PowerUsed += power;
+                    ComputeUsed += compute;
+                }
+            }
+        }
+
+        private readonly GridBudget[] grid = { new GridBudget(), new GridBudget() };
+        private readonly GridBudget gridPreview = new GridBudget();
+        private readonly int[] gridPriority = new int[2], salvaged = new int[2];
+        private readonly int[] renewal = new int[RidgeLayout.MaxSites];
+        // A hull has one physical identity and one remaining material budget.
+        // Each seat sees only the wrecks under its own observation.
+        private readonly List<Wreck> wrecks = new List<Wreck>(RidgeEconomy.Capacity);
+        private RidgeMap? wreckPassages;
+
+        private bool GridOrder(int seat, Directive order)
+        {
+            if (order.Action != Maneuver.Grid ||
+                !RidgeStanding.Valid(order.Action, order.Unit, order.X, order.Y)) return false;
+            gridPriority[seat] = order.X;
+            return true;
+        }
+
+        private void GridStep()
+        {
+            // Replace extracted raw material, never issue stock or delivery
+            // credit. A disabled seam cannot accrue renewal while hidden.
+            if (Config.RenewTicks > 0)
+            {
+                bool changed = false;
+                for (int i = 0; i < mined.Length; ++i)
+                {
+                    if (mined[i] <= 0 || !layout.Active(Config, i)) continue;
+                    // Split fields share the original renewal budget, with
+                    // independent progress so a distant raid cannot be inferred.
+                    if (++renewal[i] < (long)Config.RenewTicks*layout.Shares(i)) continue;
+                    renewal[i] = 0;
+                    mined[i]--;
+                    changed = true;
+                }
+                if (changed) RefreshSeams();
+            }
+            GridAllocate();
+        }
+
+        // Resolve tower fire against the pre-volley grid. Rebuild the grid
+        // after the simultaneous casualties before progressing paid work.
+        private void GridAllocate()
+        {
+            if (wreckPassages != CurrentPassages)
+            {
+                // A collapsed deck also takes the equipment left on it.
+                wreckPassages = CurrentPassages;
+                for (int i = wrecks.Count - 1; i >= 0; --i)
+                    if (wreckPassages.Blocked(wrecks[i].X, wrecks[i].Y)) wrecks.RemoveAt(i);
+            }
+            for (int seat = 0; seat < grid.Length; ++seat)
+                GridBudgetFor(seat, grid[seat]);
+        }
+
+        private bool GridRuns(Unit u) => !grid[u.Seat].Held.ContainsKey(u.Id);
+
+        private void GridBudgetFor(int seat, GridBudget budget)
+        {
+            budget.Reset();
+            foreach (var u in units)
+            {
+                if (u.Seat != seat || u.Health <= 0 || u.BuildTicks != 0) continue;
+                if (u.Kind == Hull.Base)
+                {
+                    budget.PowerSupply += Config.BasePower;
+                    budget.ComputeSupply += Config.BaseCompute;
+                }
+                else if (u.Kind == Hull.Depot)
+                {
+                    budget.PowerSupply += Config.DepotPower;
+                    budget.ComputeSupply += Config.DepotCompute;
+                }
+            }
+
+            SupplyWorks(seat,budget);
+            // Stable construction order breaks ties. Passive guns at HQ,
+            // manual labour, field repairs and completed jobs awaiting an
+            // open exit all remain available during a shortage.
+            void Allocate(int category)
+            {
+                foreach (var u in units)
+                {
+                    if (u.Seat != seat || u.Health <= 0 || u.BuildTicks != 0) continue;
+                    switch (category)
+                    {
+                        case RidgeGrid.Production:
+                            if ((u.QueueTicks > 0 || u.DeployTicks > 0) && u.Training.Count != 0)
+                                budget.Request(u.Id, Config.TrainPower, Config.TrainCompute);
+                            break;
+                        case RidgeGrid.Research:
+                            if (study[seat].Id != 0 && study[seat].Site == u.Id)
+                                budget.Request(u.Id, Config.StudyPower, Config.StudyCompute);
+                            break;
+                        case RidgeGrid.Defence:
+                            if (u.Kind == Hull.Tower)
+                                budget.Request(u.Id, Config.TowerPower, 0);
+                            break;
+                    }
+                }
+            }
+
+            int first = gridPriority[seat];
+            Allocate(first);
+            if (first != RidgeGrid.Production) Allocate(RidgeGrid.Production);
+            if (first != RidgeGrid.Defence) Allocate(RidgeGrid.Defence);
+            if (first != RidgeGrid.Research) Allocate(RidgeGrid.Research);
+        }
+
+        // Called only at the first lethal crossing in the simultaneous volley.
+        // A sold, retrained or evacuated unit cannot create a payout. The basis
+        // is the actual alloy quote, unaffected by subsequent price changes.
+        private void GridSalvage(Unit attacker, Unit target)
+        {
+            if (attacker.Seat == target.Seat ||
+                (target.Kind != Hull.Patrol && target.Kind != Hull.Heavy)) return;
+            if (wrecks.Count == RidgeEconomy.Capacity)
+            {
+                // An unseen kill must not retire a visible worksite. Recycle
+                // only unobserved equipment, oldest first, or forgo this drop.
+                int slot = wrecks.FindIndex(w => !RidgeVisible(0, w.X, w.Y) && !RidgeVisible(1, w.X, w.Y));
+                if (slot < 0) return;
+                wrecks.RemoveAt(slot);
+            }
+            wrecks.Add(new Wreck
+            {
+                Id = target.Id, Kind = target.Kind, X = Round(target.X), Y = Round(target.Y),
+                Amount = target.SalvageBasis * Config.SalvagePercent / 100, Reusable = true
+            });
+        }
+
+        private int VisibleWreck(int seat, int id)
+        {
+            for (int i = 0; i < wrecks.Count; ++i)
+            {
+                var w = wrecks[i];
+                if (w.Id == id && RidgeVisible(seat, w.X, w.Y)) return i;
+            }
+            return -1;
+        }
+
+        // Leave the original centre free for an assembled walker. A strip
+        // crew can work closer because it never places a second actor.
+        private const int AssemblyStand = WalkerGap + 100;
+        private bool AtWreck(Unit u, Wreck w, bool capture)
+        {
+            double d = Distance2(u, w.X, w.Y);
+            int reach = capture ? AssemblyStand + 1 : RepairStand;
+            return (!capture || d >= WalkerGap * WalkerGap) && d <= reach * reach &&
+                layout.Visible(Round(u.X), Round(u.Y), w.X, w.Y);
+        }
+
+        private Standby CaptureCheck(Unit worker, Hull kind, RidgeConfig terms)
+        {
+            int seat = worker.Seat, reserved = HousedCount(seat);
+            bool licensed = false;
+            foreach (var u in units)
+            {
+                if (u.Seat != seat || u.Health <= 0) continue;
+                reserved += RidgeStats.Mobile(u.Kind) ? 1 : u.Training.Count;
+                if (u.BuildTicks == 0 && RidgeAdvance.Train(Config, study[seat].Siege, u.Kind, kind))
+                    licensed = true;
+            }
+            if (!licensed) return Standby.Research;
+            if (reserved >= Config.Capacity) return Standby.Capacity;
+            if (stock[seat] + worker.Escrow < RidgeGrid.CaptureCost(terms.Price(kind), terms) ||
+                rare[seat] + worker.RareEscrow < RidgeGrid.CaptureCost(terms.RareCost(kind), terms))
+                return Standby.Budget;
+            return Standby.Ready;
+        }
+
+        private bool RecoverOrder(Unit worker, int id, bool capture = false)
+        {
+            if (worker.Kind != Hull.Worker || worker.Cargo != 0 || id <= 0) return false;
+            int index = VisibleWreck(worker.Seat, id);
+            if (index < 0) return false;
+            if (worker.WreckId == id && worker.Capturing == capture) return true;
+            var wreck = wrecks[index];
+            if (capture ? !wreck.Reusable || CaptureCheck(worker, wreck.Kind, Config) != Standby.Ready :
+                wreck.Amount <= 0) return false;
+            foreach (var other in units)
+                if (other != worker && other.Seat == worker.Seat && other.WreckId == id) return false;
+            if (AtWreck(worker, wreck, capture)) RidgeStop(worker);
+            else
+            {
+                // Use the repair stand-off and steering. Only known terrain
+                // and friendly reservations may affect acceptance.
+                double bearing = Math.Atan2(worker.Y - wreck.Y, worker.X - wreck.X);
+                int stand = capture ? AssemblyStand : RepairStand - 1;
+                bool routed = false;
+                for (int i = 0; i < 16; ++i)
+                {
+                    double angle = bearing + (i % 2 == 0 ? i / 2 : -(i + 1) / 2) * Math.PI / 8;
+                    int x = wreck.X + Round(stand * Math.Cos(angle));
+                    int y = wreck.Y + Round(stand * Math.Sin(angle));
+                    if (Assigned(worker, x, y) || !layout.Visible(x, y, wreck.X, wreck.Y) ||
+                        !RidgeRoute(worker, x, y)) continue;
+                    routed = true;
+                    break;
+                }
+                if (!routed) return false;
+            }
+            ReleaseTask(worker);
+            worker.WreckId = id;
+            worker.Capturing = capture;
+            worker.State = Work.Salvage;
+            return true;
+        }
+
+        // RidgeStep resolves completed work in stable simulation order. No
+        // opponent reservation is queried when accepting a player's order.
+        // Both workers can reach the hull, but only one finishes this claim.
+        private void CloseClaim(Unit winner, int id)
+        {
+            foreach (var other in units)
+            {
+                if (other == winner || other.WreckId != id) continue;
+                RidgeStop(other);
+                ReleaseTask(other);
+            }
+        }
+
+        private void Assemble(Unit worker, Wreck wreck, int index)
+        {
+            // Pin the price, duration and condition on contact. No deposit
+            // or refund is involved. A new paid queue can still take the slot.
+            var terms = worker.RepairTerms ?? Config;
+            var check = CaptureCheck(worker, wreck.Kind, terms);
+            if (check != Standby.Ready)
+            {
+                ReleaseTask(worker);
+                worker.Standby = check;
+                return;
+            }
+            if (worker.WorkTicks == 0)
+            {
+                worker.RepairTerms = terms;
+                worker.WorkTicks = terms.CaptureTicks;
+            }
+            if (--worker.WorkTicks > 0) return;
+            // RidgeOpen checks every other unit and the actual span state.
+            // AtWreck separately checked this worker's own clearance.
+            if (!RidgeOpen(worker, wreck.X, wreck.Y))
+            {
+                ReleaseTask(worker);
+                worker.Standby = Standby.NoLane;
+                return;
+            }
+            int seat = worker.Seat;
+            int alloy = RidgeGrid.CaptureCost(terms.Price(wreck.Kind), terms);
+            stock[seat] -= alloy;
+            rare[seat] -= RidgeGrid.CaptureCost(terms.RareCost(wreck.Kind), terms);
+            wrecks.RemoveAt(index);
+            CloseClaim(worker, wreck.Id);
+            var child = RidgeAdd(seat, wreck.Kind, (wreck.X, wreck.Y), QuoteStats(seat, wreck.Kind));
+            child.SalvageBasis = alloy;
+            child.Rounds = 0;
+            child.Health = Math.Max(1, (child.Maximum * terms.RecommissionPercent + 50) / 100);
+            CrewDamage(child);
+            RidgeCredit(worker);
+            ReleaseTask(worker);
+        }
+
+        private void RecoverStep(Unit worker)
+        {
+            int seat = worker.Seat, index = VisibleWreck(seat, worker.WreckId);
+            if (index < 0 || worker.Stalled >= 3 * Rate)
+            {
+                RidgeStop(worker);
+                ReleaseTask(worker);
+                return;
+            }
+            if (worker.Path?.Count > 0) return;
+            var wreck = wrecks[index];
+            if (!AtWreck(worker, wreck, worker.Capturing) ||
+                (worker.Capturing ? !wreck.Reusable : wreck.Amount <= 0))
+            {
+                ReleaseTask(worker);
+                return;
+            }
+            if (worker.Capturing)
+            {
+                Assemble(worker, wreck, index);
+                return;
+            }
+            if (worker.WorkTicks == 0)
+            {
+                worker.WorkTicks = Config.SalvageTicks;
+                worker.GatherLoad = VeteranBonus(worker, Config.Load(false));
+            }
+            if (--worker.WorkTicks > 0) return;
+
+            // Reserve an ordinary unloading face before lifting the load.
+            // This node identifies a lane, never an ore extraction.
+            int node = RidgeLayout.HomeNode(homePads[seat]);
+            int slot = RidgeLane(worker, node);
+            // A fully staffed home pit may already hold all of its berths.
+            // Try the other receiving face without reading hidden ore totals.
+            for (int i = 0; slot < 0 && i < remaining.Length; ++i)
+            {
+                var site = layout.Site(i);
+                if (site.Seat != seat || site.Type == 0 || RidgeLayout.IsRare(site.Type) ||
+                    !layout.Active(Config, i)) continue;
+                node = i;
+                slot = RidgeLane(worker, node);
+            }
+            if (slot < 0)
+            {
+                worker.Standby = Standby.NoLane;
+                worker.WorkTicks = 1;
+                return;
+            }
+            worker.Scrap = worker.Cargo = Math.Min(wreck.Amount, worker.GatherLoad);
+            worker.CargoKind = worker.WreckId = worker.GatherLoad = 0;
+            worker.LoadNode = worker.NodeId = node;
+            worker.Slot = slot;
+            wreck.Amount -= worker.Scrap;
+            wreck.Reusable = false;
+            if (wreck.Amount == 0) wrecks.RemoveAt(index);
+            else wrecks[index] = wreck;
+            CloseClaim(worker, wreck.Id);
+            RidgeReturn(worker);
+        }
+
+        // RidgeWork has verified a living receiver and the physical arrival
+        // at its assigned face. Recovered fabrication stock bypasses refining
+        // and never counts as newly extracted material for research.
+        private void GridDeposit(Unit worker)
+        {
+            stock[worker.Seat] += worker.Scrap;
+            salvaged[worker.Seat] += worker.Scrap;
+            worker.Scrap = worker.Cargo = worker.CargoKind = 0;
+            worker.LoadNode = -1;
+            RidgeCredit(worker);
+            ReleaseTask(worker);
+        }
+
+        private void GridView(DuelView v,bool all)
+        {
+            // A preview also reflects a paused edit or a just-issued order.
+            // Reading it must not change the budget used by simulation.
+            GridBudgetFor(v.Seat, gridPreview);
+            v.GridPriority = gridPriority[v.Seat];
+            v.Salvaged = salvaged[v.Seat];
+            v.PowerSupply = gridPreview.PowerSupply;
+            v.PowerDemand = gridPreview.PowerDemand;
+            v.PowerUsed = gridPreview.PowerUsed;
+            v.ComputeSupply = gridPreview.ComputeSupply;
+            v.ComputeDemand = gridPreview.ComputeDemand;
+            v.ComputeUsed = gridPreview.ComputeUsed;
+            List<Wreck>? visible = null;
+            foreach (var w in wrecks)
+                if (all || RidgeVisible(v.Seat, w.X, w.Y)) (visible ??= new List<Wreck>()).Add(w);
+            v.Wrecks = visible?.ToArray() ?? Array.Empty<Wreck>();
+            foreach (var c in v.Units)
+            {
+                if (c.Seat != v.Seat) continue;
+                if (gridPreview.Held.TryGetValue(c.Id, out var held)) c.GridHeld = held;
+                if (c.State != Work.Salvage) continue;
+                var worker = Find(c.Id)!;
+                foreach (var w in v.Wrecks)
+                    if (w.Id == worker.WreckId)
+                    {
+                        c.WreckId = w.Id;
+                        c.Capturing = worker.Capturing;
+                        break;
+                    }
+                // A paused sight edit can hide a site before RecoverStep.
+                if (c.WreckId == 0)
+                {
+                    c.State = Work.Idle;
+                    c.WorkTicks = 0;
+                    c.TargetX = c.X;
+                    c.TargetY = c.Y;
+                }
+            }
+        }
+    }
+}

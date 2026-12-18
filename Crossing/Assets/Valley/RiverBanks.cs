@@ -6,13 +6,34 @@ using UnityEngine;
 namespace Crossing
 {
     // The wet perimeter comes from the actual static ravine and footing meshes
-    // before upload. Intersect each waterline triangle once. Along this single
-    // unobstructed channel each cross-section has a left and a right edge.
+    // before upload. Intersect connected banks once, then trace independent
+    // island rims so that runoff can pass on either side of a detached rock.
     internal sealed class RiverBanks
     {
         internal const int Width = 256, Height = 1024;
         private const float Step = 20f / Width;
         private readonly float[] west = new float[Height], east = new float[Height];
+        private bool[]? islands;
+
+        // CU-W01 rock bars. X is fractionally stretched across a bend. Both
+        // the static stone and its downstream wake use the same world centre.
+        internal static readonly (float x, float z, float radius)[] Bars =
+        {
+            Bar(-2.65f, 13.65f, 1.02f), Bar(2.97f, 17.2f, .72f),
+            Bar(2.38f, -10.8f, 1.04f),
+            Bar(-3.1f, -26.4f, 1.64f), Bar(-.3f, -28.6f, .47f),
+            Bar(3.85f, -53.8f, 1.48f),
+            Bar(-3.6f, -75, 1.78f), Bar(-1.1f, -76.8f, .8f),
+            Bar(2.14f, -104, 2.2f), Bar(-3.42f, -145, 3.15f), Bar(-1.33f, -152, 2.55f),
+            Bar(3.04f, -199, 2.8f), Bar(1.2f, -204, 1.87f), Bar(-1.24f, -251, 2.16f),
+            Bar(-3.21f, 37.2f, 1.29f), Bar(3.71f, 47, 1.53f),
+            Bar(-2.01f, 65, 1.18f), Bar(2.67f, 92, 2.08f), Bar(1.1f, 87, 1.62f),
+            Bar(-3.31f, 128, 2.13f), Bar(3.15f, 171, 3.07f), Bar(1.32f, 165, 2.05f),
+            Bar(-3.11f, 223, 2.46f), Bar(2.42f, 294, 1.84f)
+        };
+
+        private static (float, float, float) Bar(float x, float z, float radius) =>
+            (ValleyTerrain.RiverX(x, z), z, radius);
 
         internal RiverBanks()
         {
@@ -20,10 +41,52 @@ namespace Crossing
             Array.Fill(east, 10);
         }
 
+        // Once the ravine, bars and fixed supports have been traced, only
+        // two rows of shoreline data need copying for another bridge station.
+        internal RiverBanks WithFootings(ValleyMesh footings, float station)
+        {
+            var result = new RiverBanks { islands = this.islands };
+            west.CopyTo(result.west, 0);
+            east.CopyTo(result.east, 0);
+            footings.Waterline(result, station);
+            return result;
+        }
+
+        // Trace each detached stone independently at the mean water plane.
+        // Folding these into west/east would incorrectly close the inner run.
+        internal void Island(Vector3[] rim)
+        {
+            float low = rim[0].z, high = low;
+            foreach (Vector3 p in rim) { low = Mathf.Min(low, p.z); high = Mathf.Max(high, p.z); }
+            int first = Mathf.Max(0, Mathf.CeilToInt((low + 34) / Step - .5f));
+            int last = Mathf.Min(Height - 1, Mathf.FloorToInt((high + 34) / Step - .5f));
+            if (first > last) return;
+            islands ??= new bool[Width * Height];
+            for (int row = first; row <= last; row++)
+            {
+                float z = (row + .5f) * Step - 34;
+                float left = 10, right = -10;
+                Vector3 a = rim[rim.Length - 1];
+                foreach (Vector3 b in rim)
+                {
+                    if ((a.z > z) != (b.z > z))
+                    {
+                        float x = a.x + (b.x - a.x) * ((z - a.z) / (b.z - a.z));
+                        left = Mathf.Min(left, x);
+                        right = Mathf.Max(right, x);
+                    }
+                    a = b;
+                }
+                int start = Mathf.Max(0, Mathf.CeilToInt((left + 10) / Step - .5f));
+                int end = Mathf.Min(Width - 1, Mathf.FloorToInt((right + 10) / Step - .5f));
+                for (int i = start; i <= end; i++) islands[row * Width + i] = true;
+            }
+        }
+
         private static Vector3 Crossing(Vector3 a, Vector3 b) =>
             a + (b - a) * ((ValleyFall.Water - a.y) / (b.y - a.y));
 
-        internal void Take(List<Vector3> vertices, List<int> triangles)
+        internal void Take(List<Vector3> vertices, List<int> triangles, float station)
         {
             for (int i = 0; i < triangles.Count; i += 3)
             {
@@ -32,6 +95,8 @@ namespace Crossing
                 if (wetA == wetB && wetB == wetC) continue;
                 Vector3 first = wetA != wetB ? Crossing(a, b) : Crossing(a, c);
                 Vector3 last = wetB != wetC ? Crossing(b, c) : Crossing(a, c);
+                first.z += station;
+                last.z += station;
                 if (first.z > last.z) (first, last) = (last, first);
                 if (last.z - first.z < .00001f) continue;
                 int low = Mathf.Max(0, Mathf.CeilToInt((first.z + 34) / Step - .5f));
@@ -64,9 +129,23 @@ namespace Crossing
             return result;
         }
 
-        internal Texture2D Bake()
+        // Upstream is +Z. A bank that recedes behind a headwall leaves a
+        // sheltered pocket. Keep the influence of its lip for about 5 metres.
+        // Positive coordinates are measured inwards from the respective bank.
+        private static float Shelter(float[] bank, int row, float side)
         {
-            var bankMap = new Texture2D(Width, Height, TextureFormat.RGBA32, false, true)
+            float reach = 0;
+            for (int j = 1; j <= 64 && row + j < Height; j++)
+            {
+                float intrusion = side * (bank[row + j] - bank[row]);
+                reach = Mathf.Max(reach, intrusion - j * Step * .24f);
+            }
+            return Mathf.Min(2.7f, reach);
+        }
+
+        internal Texture2D Bake(bool ridge, Texture2D? bankMap = null)
+        {
+            bankMap ??= new Texture2D(Width, Height, TextureFormat.RGBA32, false, true)
                 { name = "Waterline, shore distance and current", wrapMode = TextureWrapMode.Clamp,
                     filterMode = FilterMode.Bilinear };
             var edge = new float[Width * Height];
@@ -76,7 +155,21 @@ namespace Crossing
             for (int i = 0; i < Width; i++)
             {
                 float x = (i + .5f) * Step - 10;
-                edge[z * Width + i] = Mathf.Max(0, Mathf.Min(x - west[z], east[z] - x));
+                int k = z * Width + i;
+                edge[k] = ridge && islands != null && islands[k] ? 0 :
+                    Mathf.Max(0, Mathf.Min(x - west[z], east[z] - x));
+            }
+            if (ridge && islands != null)
+            {
+                // Detached outlines need lateral distance before the existing
+                // along-channel chamfer passes.
+                for (int row = 0; row < edge.Length; row += Width)
+                {
+                    for (int i = row + 1; i < row + Width; i++)
+                        edge[i] = Mathf.Min(edge[i], edge[i - 1] + Step);
+                    for (int i = row + Width - 2; i >= row; i--)
+                        edge[i] = Mathf.Min(edge[i], edge[i + 1] + Step);
+                }
             }
             // Two distance passes retain steep walls, outcrops and inset bays.
             for (int pass = 0; pass < 2; pass++)
@@ -98,6 +191,8 @@ namespace Crossing
             {
                 int upstream = Mathf.Min(z + 3, Height - 1), downstream = Mathf.Max(0, z - 3);
                 float width = right[z] - left[z];
+                float westPocket = ridge ? Shelter(left, z, 1) : 0;
+                float eastPocket = ridge ? Shelter(right, z, -1) : 0;
                 float flux = 15.6f / Mathf.Max(9, width);
                 for (int i = 0; i < Width; i++)
                 {
@@ -108,56 +203,191 @@ namespace Crossing
                                   / ((upstream - downstream) * Step);
                     float speed = Mathf.Min(1.94f, flux * (.67f + u * (1 - u) * 2.06f));
                     speed *= .4f + .6f * Mathf.Clamp01(edge[k] / 1.7f);
-                    pixels[k] = new Color(edge[k] <= 0 ? 1 : 0, Mathf.Min(edge[k] * .25f, 1),
-                        .5f - .25f * speed * Mathf.Clamp(slope, -.72f, .72f), .5f - .25f * speed);
+                    // Red > .5 stays dry for ValleyWake. Encode the shear
+                    // line on wet texels without another texture or sampler.
+                    float boundary = edge[k] <= 0 ? 1 : 0;
+                    if (ridge && boundary == 0)
+                    {
+                        float pocket = u < .5f ? westPocket : eastPocket;
+                        float strength = Mathf.Clamp01((pocket - .08f) * 1.7f);
+                        // Islands alter the local wet distance but should not
+                        // acquire the opposite wall's shear line.
+                        float separation = (u < .5f ? x - west[z] : east[z] - x) - pocket;
+                        float lee = strength * Mathf.Clamp01(.42f - separation * 1.25f);
+                        speed *= 1 - 1.23f * lee;
+                        boundary = .47f * strength * Mathf.Clamp01(1 - Mathf.Abs(separation) / .68f);
+                    }
+                    pixels[k] = ridge && boundary > .5f ? new Color(1, 0, .5f, .5f) :
+                        new Color(boundary, Mathf.Min(edge[k] * .25f, 1),
+                            .5f - .25f * speed * Mathf.Clamp(slope, -.72f, .72f), .5f - .25f * speed);
                 }
             }
+            if (ridge) Divert(pixels);
             bankMap.SetPixels32(pixels);
-            bankMap.Apply(false, true);
+            bankMap.Apply(false, !ridge);
             return bankMap;
         }
 
-        internal static Mesh Surface()
+        private static float Falloff(float distance) =>
+            Mathf.SmoothStep(1, 0, Mathf.Abs(distance));
+
+        // +Z upstream. Carry the current around the two shoulders, leave a
+        // slow pocket in their shadow, then bring the two strands back in.
+        // BA has the same units as the established bank and wake shaders.
+        private static void Divert(Color32[] pixels)
+        {
+            foreach (var bar in Bars)
+            {
+                float r = bar.radius;
+                int first = Mathf.Max(0, Mathf.FloorToInt((bar.z + 34 - 6 * r) / Step));
+                int last = Mathf.Min(Height - 1, Mathf.CeilToInt((bar.z + 34 + 3 * r) / Step));
+                int left = Mathf.Max(0, Mathf.FloorToInt((bar.x + 10 - 3 * r) / Step));
+                int right = Mathf.Min(Width - 1, Mathf.CeilToInt((bar.x + 10 + 3 * r) / Step));
+                for (int row = first; row <= last; row++)
+                {
+                    float aft = (bar.z + 34 - (row + .5f) * Step) / r;
+                    float split = Falloff((aft + .85f) / 2.05f);
+                    float join = Falloff((aft - 1.95f) / 3.8f);
+                    for (int i = left; i <= right; i++)
+                    {
+                        int index = row * Width + i;
+                        Color p = pixels[index];
+                        if (p.r > .5f) continue;
+                        float across = ((i + .5f) * Step - 10 - bar.x) / r;
+                        float shoulder = Falloff((Mathf.Abs(across) - 1.1f) / 1.56f);
+                        float middle = Falloff(across / 1.49f);
+                        float lee = middle * Falloff((aft - .86f) / 3.2f);
+                        float speed = 2 - 4 * p.a;
+                        float deflect = Mathf.Clamp(across * 2.3f, -1, 1) * shoulder;
+                        float vx = (4 * p.b - 2) * (1 - lee) + deflect * (.93f * split - .44f * join);
+                        float vz = speed * (1 - middle * .83f * split) * (1 - 1.1f * lee)
+                                   + .52f * shoulder * Falloff(aft / 1.65f);
+                        p.b = .5f + .25f * Mathf.Clamp(vx, -1.94f, 1.94f);
+                        p.a = .5f - .25f * Mathf.Clamp(vz, -1.94f, 1.94f);
+                        pixels[index] = p;
+                    }
+                }
+            }
+        }
+
+        // Give Unity separate bounds to reject off-camera sections. Adjacent
+        // edges share exact world positions and the same world-space waves.
+        internal static IEnumerable<Mesh> Surfaces(bool ridge)
+        {
+            if (!ridge)
+            {
+                yield return Surface(0, 642);
+                yield break;
+            }
+            yield return Surface(-246, 1, true, 40);
+            for (int row = 1; row <= 561; row += 80)
+                yield return Surface(row, row + 80, true);
+            yield return Surface(641, 864, true, 40);
+        }
+
+        // Join the 1/8 m wake grid to half-metre shelves and then to the
+        // watershed's 2 m lattice. The open ends stay at the old horizon.
+        private static float RiverZ(int row)
+        {
+            if (row <= -246) return -6200;
+            if (row >= 864) return 6200;
+            if (row < -83) return -76 + 2 * (row + 83);
+            if (row > 701) return 76 + 2 * (row - 701);
+            if (row < 1) return -34 + .5f * (row - 1);
+            if (row > 641) return 46 + .5f * (row - 641);
+            return (row - 1) * .125f - 34;
+        }
+
+        private static Mesh Surface(int first, int last, bool ridge = false, int across = 160)
         {
             // Dense in the playable channel. Taper vertex motion to still
             // outer strips before the spacing increases at the perimeter.
-            const int across = 160, rows = 640;
             int stride = across + 1;
-            var points = new Vector3[(rows + 3) * stride];
-            var indices = new int[(rows + 2) * across * 6];
+            var points = new Vector3[(last - first + 1) * stride];
+            var current = new Vector4[points.Length];
+            var indices = new int[(last - first) * across * 6];
             int k = 0;
-            for (int z = 0; z <= rows + 2; z++)
-            for (int x = 0; x <= across; x++)
+            for (int z = first; z <= last; z++)
             {
-                float down = z == 0 ? -6200 : z == rows + 2 ? 6200 : (z - 1) * .125f - 34;
-                int a = z * stride + x;
-                points[a] = new Vector3(x * .125f - 10, ValleyFall.Water, down);
-                if (x == across || z == rows + 2) continue;
-                indices[k++] = a; indices[k++] = a + stride; indices[k++] = a + stride + 1;
-                indices[k++] = a; indices[k++] = a + stride + 1; indices[k++] = a + 1;
+                float down = ridge ? RiverZ(z) : z == 0 ? -6200 : z == 642 ? 6200 : (z - 1) * .125f - 34;
+                float left = ridge ? ValleyTerrain.RiverX(-10, down) : -10;
+                float right = ridge ? ValleyTerrain.RiverX(10, down) : 10;
+                float westLip = ridge ? ValleyTerrain.Shore(-1, down) : left;
+                float eastLip = ridge ? ValleyTerrain.Shore(1, down) : right;
+                float slope = ridge ? (ValleyTerrain.RiverX(0, down + 2) - ValleyTerrain.RiverX(0, down - 2)) / 4 : 0;
+                int offset = (z - first) * stride;
+                for (int x = 0; x <= across; x++)
+                {
+                    int a = offset + x;
+                    float cross = Mathf.Lerp(left, right, (float)x / across);
+                    points[a] = new Vector3(cross, ValleyFall.Water, down);
+                    current[a] = new Vector4(cross - .5f * (westLip + eastLip),
+                        .5f * (eastLip - westLip), slope, 0);
+                    if (x == across || z == last) continue;
+                    indices[k++] = a; indices[k++] = a + stride; indices[k++] = a + stride + 1;
+                    indices[k++] = a; indices[k++] = a + stride + 1; indices[k++] = a + 1;
+                }
+                if (!ridge) continue;
+                // Bake the standing bow wave and downstream train once into
+                // UV.w. Moving lace uses the existing advected detail map.
+                foreach (var bar in Bars)
+                {
+                    float behind = (bar.z - down) / bar.radius;
+                    if (behind < -1.8f || behind > 5.4f) continue;
+                    float bow = Falloff((behind + .76f) / .99f);
+                    float trail = Falloff((behind - .38f) / 5);
+                    float strength = Mathf.Clamp(.23f + .51f * bar.radius, .4f, .87f);
+                    for (int a = offset; a < offset + stride; a++)
+                    {
+                        float lateral = (points[a].x - bar.x) / bar.radius + slope * behind;
+                        float wing = Mathf.Abs(lateral) - 1 - .08f * behind;
+                        float rim = Falloff(wing / (.59f + .07f * behind));
+                        float rapid = .86f * bow * Falloff(lateral / 1.57f) + rim * trail * .78f;
+                        current[a].w = Mathf.Max(current[a].w, strength * rapid);
+                    }
+                }
             }
-            var mesh = new Mesh { name = "Current", indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
+            var mesh = new Mesh { name = "Current", indexFormat = points.Length > ushort.MaxValue
+                ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16 };
             mesh.vertices = points;
+            mesh.SetUVs(0, current);
             mesh.triangles = indices;
             if (RiverMirror.Lit) mesh.RecalculateNormals();
-            mesh.bounds = new Bounds(Vector3.up * ValleyFall.Water, new Vector3(21, 4, 12400));
+            Bounds bounds = mesh.bounds;
+            bounds.Expand(new Vector3(1, 4, 0));
+            mesh.bounds = bounds;
             mesh.UploadMeshData(true);
             return mesh;
         }
 
-        internal static ValleyMesh Bottom()
+        internal static ValleyMesh Bottom(bool ridge = false)
         {
-            var bed = new ValleyMesh();
-            const int columns = 40, stride = columns + 1;
-            for (int z = 0; z <= 202; z++)
-            for (int x = 0; x <= columns; x++)
+            var bed = new ValleyMesh { SmoothSharedVertices = ridge };
+            int columns = ridge ? 80 : 40;
+            int stride = columns + 1;
+            int end = ridge ? 630 : 202;
+            for (int z = 0; z <= end; z++)
             {
-                float down = z == 0 ? -6200 : z == 202 ? 6200 : (z - 1) * .5f - 42;
-                float cross = x * .5f - 10;
-                float depth = .32f + 3.26f * (1 - Mathf.SmoothStep(0, 1, Mathf.Abs(cross) * .104f))
-                              + .58f * Mathf.PerlinNoise(cross * .36f + 27, down * .29f + 72);
-                int now = bed.Add(new Vector3(cross, -4 - depth, down), Vector3.up, new Color32(111,145,139,0));
-                if (z > 0 && x > 0) bed.Face(now - stride - 1, now - 1, now, now - stride);
+                float down = z == 0 ? -6200 : z == end ? 6200 : (z - 1) * .5f - 42;
+                if (ridge && z != 0 && z != end)
+                    down = z < 163 ? -400 + (z - 1) * 2 : z > 467 ? 76 + (z - 467) * 2 : -76 + (z - 163) * .5f;
+                float left = ridge ? ValleyTerrain.RiverX(-10, down) : -10;
+                float right = ridge ? ValleyTerrain.RiverX(10, down) : 10;
+                float westLip = ridge ? ValleyTerrain.Shore(-1, down) : left;
+                float eastLip = ridge ? ValleyTerrain.Shore(1, down) : right;
+                for (int x = 0; x <= columns; x++)
+                {
+                    float cross = x * .5f - 10;
+                    float bankX = Mathf.Lerp(left, right, (float)x / columns);
+                    float depth = ridge ? RidgeBanks.Depth(bankX, down, westLip, eastLip) :
+                        .32f + 3.26f * (1 - Mathf.SmoothStep(0, 1, Mathf.Abs(cross) * .104f))
+                        + .58f * Mathf.PerlinNoise(cross * .36f + 27, down * .29f + 72);
+                    Color32 bedrock = new Color32(111,145,139,0);
+                    if (ridge)
+                        bedrock = Color32.Lerp(new Color32(223, 189, 129, 0), bedrock, Mathf.Clamp01(depth * .58f));
+                    int now = bed.Add(new Vector3(bankX, ValleyFall.Water - depth, down), Vector3.up, bedrock);
+                    if (z > 0 && x > 0) bed.Face(now - stride - 1, now - 1, now, now - stride);
+                }
             }
             return bed;
         }

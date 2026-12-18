@@ -1,0 +1,442 @@
+#nullable enable
+using UnityEngine;
+
+namespace Crossing
+{
+    // The view has no reference to the command link. Following a rival never
+    // changes the player's machine or the order already in progress.
+    internal sealed class RidgeCamera
+    {
+        // Depression from horizontal. Keep inspection and river looks independent
+        // while using the same projection for command, overview fitting and dolly.
+        private const float DefaultPitch = 41;
+        private float CommandPitch = DefaultPitch;
+        private readonly Camera lens;
+        private readonly ViewRig rig;
+        private readonly Transform lintel, walker;
+        private readonly RidgeMotion motion;
+        private Vector3 Span => view!=null ?
+            RidgeField.World(RidgeLayout.OriginX,(view.Layout.Top+view.Layout.Bottom)/2,view.Layout.Station) :
+            RidgeField.World(RidgeLayout.OriginX,(RidgeLayout.MinY+RidgeLayout.MaxY)/2);
+        private Vector3 centre, origin, offset, commandAim;
+        private float distance, pitch, yaw, startDistance, startPitch, startYaw;
+        private float targetDistance, targetPitch, targetYaw, progress = 1, duration;
+        private float lift;
+        private bool active, followSmall;
+        private Hull focusedKind;
+        private Vector2 cursor, pan, panVelocity;
+        private float wheel;
+        public int Seat { get; private set; }
+        private DuelView? view;
+        public void Observe(DuelView? current) { view=current; }
+        public int FocusId { get; private set; }
+        public int Mode { get; private set; }
+        public float Distance => distance;
+        // Fit the complete home-to-home road at 16:10 including the near corners.
+        // Keep both approaches in view on narrower windows too.
+        public float MaximumDistance => Mathf.Max(240, (view?.Layout.Extended==true?.0027f:.0022f)*RidgeLayout.FieldHalfWidth) * AspectScale;
+
+        public RidgeCamera(ViewRig rig, Transform lintel, Transform walker, RidgeMotion motion)
+        {
+            this.rig = rig;
+            lens = rig.Tactical;
+            this.lintel = lintel;
+            this.walker = walker;
+            this.motion = motion;
+        }
+
+        private float AspectScale => Mathf.Max(1, 1.6f / lens.aspect);
+        // At Home, fit the near corners of the command rectangle inside
+        // the horizontal field of view as well as the far end of both spans.
+        private float Overview
+        {
+            get
+            {
+                float x = .001f * (view?.Layout.Margin??RidgeLayout.FieldHalfWidth);
+                float z = .0005f * ((view?.Layout.Bottom??RidgeLayout.MaxY) - (view?.Layout.Top??RidgeLayout.MinY));
+                float angle = CommandPitch * Mathf.Deg2Rad;
+                float half = Mathf.Max(x / lens.aspect,z * Mathf.Sin(angle));
+                return Mathf.Min(MaximumDistance,z * Mathf.Cos(angle) +
+                    1.18f * half / Mathf.Tan(.5f * Mathf.Deg2Rad * lens.fieldOfView));
+            }
+        }
+        private bool Support => FocusId != 0 && focusedKind != Hull.Lead;
+        private bool Structure => Support && !RidgeStats.Mobile(focusedKind);
+        private Vector3 Aim => FocusId == 0 ? commandAim :
+            motion[FocusId].Position + Vector3.up * motion[FocusId].Height;
+
+        public void Select(int mode)
+        {
+            if (!active || mode < 0 || mode > 2) return;
+            if (mode == 0) { Focus(0); return; }
+            int id = motion.Lead(mode == 1 ? Seat : 1 - Seat);
+            if (id != 0) Focus(id);
+        }
+
+        // RidgeMotion already samples the rendered pose. Do not add a second
+        // network buffer or follow a predicted order destination.
+        public void Focus(int id)
+        {
+            if (!active || (id != 0 && !motion.Visible(id))) return;
+            commandAim = Span;
+            FocusId = id;
+            if (id == 0)
+            {
+                Mode = 0;
+                followSmall = false;
+                FlyTo(Overview,CommandPitch,0);
+                return;
+            }
+            ref readonly var pose = ref motion[id];
+            focusedKind = pose.Kind;
+            Mode = pose.Seat == Seat ? 1 : 2;
+            followSmall = !Support && pose.Faction == Side.FarShore;
+            if (Structure)
+            {
+                FlyTo((pose.Kind==Hull.Depot ? 6.7f : 4.7f) * Mathf.Max(pose.Radius,pose.Height) * AspectScale,43,pose.Seat == 0 ? -22 : 22);
+                return;
+            }
+            // Look across the working side without following a sudden heading
+            // reversal. The higher elevation clears the raised folding shoes.
+            FlyTo(Support ? 3.1f : followSmall ? .341f : 3.35f,
+                  Support ? 48 : followSmall ? 52 : 14,
+                  pose.Heading + (followSmall ? 139 : 148));
+        }
+
+        // K frames the selected public alignment, leaving the orders card
+        // on the left clear of both abutments. No actor or site is queried.
+        public void InspectSpan(int slot)
+        {
+            if (!active || view==null || (uint)slot>=RidgeMap.PassageCount) return;
+            Mode = FocusId = 0;
+            followSmall = false;
+            commandAim = RidgeField.World(RidgeLayout.OriginX,view.Layout.SpanY(slot),view.Layout.Station);
+            const float heading = -16;
+            commandAim -= Quaternion.Euler(0,heading,0)*Vector3.right*7.3f;
+            FlyTo(38f*AspectScale,slot==2 ? 54 : 41,heading);
+        }
+
+        // Brackets inspect the two banks. Until an opposing HQ has been
+        // identified, use the public crossing rather than an inferred start.
+        public void RiverView(bool east)
+        {
+            if (!active || view==null) return;
+            Mode = FocusId = 0;
+            followSmall = false;
+            int bank = east ? 1 : 0;
+            int pad = bank == Seat ? view.HomePad : view.RivalHomePad;
+            if (pad < 0)
+            {
+                commandAim = Span;
+                FlyTo(65,CommandPitch,east?75:-75);
+                return;
+            }
+            var home=view.Layout.Pad(pad);
+            float sign=east ? 1 : -1;
+            commandAim = new Vector3(sign*(view.Layout.Margin*.001f + 5), RidgeLayout.Level(view.Layout.Margin*.001f)+3.6f, (view.Layout.MainY-home.Y)*.001f);
+            FlyTo(39,12,sign*77);
+        }
+
+        internal Vector3 SurveyCentre => centre;
+
+        internal void SurveyFocus(int x,int y,bool works=false)
+        {
+            if (!active || view==null) return;
+            Mode = FocusId = 0;
+            followSmall = false;
+            commandAim = RidgeField.World(x,y,view.Layout.Station);
+            commandAim.y = view.Layout.Grade(x,y)*.001f;
+            if(works) FlyTo(82*AspectScale,36,0);
+            else FlyTo(Mathf.Clamp(distance,26f*AspectScale,65f*AspectScale),CommandPitch,yaw);
+        }
+
+        private void FlyTo(float range, float angle, float heading)
+        {
+            origin = centre;
+            startDistance = distance;
+            startPitch = pitch;
+            startYaw = yaw;
+            targetDistance = range;
+            targetPitch = angle;
+            targetYaw = startYaw + Mathf.DeltaAngle(startYaw,heading);
+            float route = Vector3.Distance(origin, Aim);
+            lift = Mathf.Max(0, route - Mathf.Max(startDistance, targetDistance));
+            duration = .72f + .24f * Mathf.Abs(Mathf.Log(targetDistance / startDistance));
+            duration = Mathf.Max(duration, Mathf.Lerp(.72f, 1.9f, Mathf.InverseLerp(6, 80, route)));
+            if (FocusId == 0 && commandAim == Span && startDistance > Overview) duration = Mathf.Min(duration, .95f);
+            offset = Vector3.zero;
+            pan = panVelocity = Vector2.zero;
+            wheel = 0;
+            progress = 0;
+        }
+
+        // Keep the lens stationary when the player takes control, an actor
+        // dies, or the server removes it from this seat's observations.
+        private void Detach()
+        {
+            Mode = FocusId = 0;
+            commandAim = Span;
+            progress = 1;
+            targetDistance = distance;
+            targetPitch = pitch;
+            targetYaw = yaw;
+            offset = centre - commandAim;
+            followSmall = false;
+        }
+
+        // Reuse ViewRig's screen-relative movement at the current range. Its
+        // rescue view has no tether to an individual Ridge support to release.
+        public void Pan(Vector2 motion, float dt)
+        {
+            if (!active || dt <= 0) return;
+            if (motion == Vector2.zero && pan.sqrMagnitude < .000001f)
+            {
+                pan = panVelocity = Vector2.zero;
+                return;
+            }
+            if (FocusId != 0 || progress < 1 || commandAim != Span) Detach();
+            dt = Mathf.Min(dt, .1f);
+            pan = Vector2.SmoothDamp(pan, Vector2.ClampMagnitude(motion, 1), ref panVelocity,
+                .074f, Mathf.Infinity, dt);
+            Vector3 direction = Quaternion.Euler(0, yaw, 0) * new Vector3(pan.x, 0, pan.y);
+            Vector3 next = centre + direction * (Mathf.Clamp(distance * .85f, .35f, 65) * dt);
+            // Leave room on each approach. An off-centre wheel move can put
+            // the pivot farther out, so let it travel back without a snap.
+            var layout=view?.Layout ?? RidgeMap.Reference;
+            float bank = layout.Margin * .001f + 5;
+            next.x = Mathf.Clamp(next.x, Mathf.Min(-bank, centre.x), Mathf.Max(bank, centre.x));
+            next.z = Mathf.Clamp(next.z, Mathf.Min((layout.MainY-layout.Bottom)*.001f-7, centre.z), Mathf.Max((layout.MainY-layout.Top)*.001f+7, centre.z));
+            offset = next - Aim;
+        }
+
+        // Unity provides window pixels in the same space as ScreenPointToRay.
+        // Preserve the deck point or the inspection plane on every dolly step.
+        public void Zoom(float ticks, Vector2 pixel)
+        {
+            if (!active || ticks == 0 || !lens.pixelRect.Contains(pixel)) return;
+            cursor = pixel;
+            wheel += ticks;
+        }
+
+        // Tilt around the point under the reticle. Camera settings are
+        // presentation state. Actor inspection has its own framing.
+        public void Tilt(float degrees)
+        {
+            if(!active || degrees==0 || FocusId!=0 || distance<4) return;
+            bool overview=commandAim==Span && offset.sqrMagnitude<.001f && Mathf.Abs(distance-Overview)<.1f;
+            if(progress<1) Detach();
+            CommandPitch=Mathf.Clamp(pitch+degrees,28,65);
+            pitch=targetPitch=CommandPitch;
+            if(overview) distance=targetDistance=Overview;
+        }
+
+        public void Orbit(float degrees)
+        {
+            if (degrees == 0) return;
+            // The channel narrows under the lift and the train shed. Pan the
+            // panorama from the lookout instead of pushing the eye into a roof.
+            if (commandAim != Span)
+            {
+                Vector3 oldRay = Quaternion.Euler(targetPitch,targetYaw,0) * Vector3.forward;
+                Vector3 newRay = Quaternion.Euler(targetPitch,targetYaw + degrees,0) * Vector3.forward;
+                commandAim += (newRay - oldRay) * targetDistance;
+            }
+            // Apply the turn equally to both ends so crossing 180 degrees
+            // cannot flip the direction of an active zoom transition.
+            if (Mode != 0 && progress >= 1)
+                offset = Quaternion.AngleAxis(degrees, Vector3.up) * offset;
+            startYaw += degrees;
+            targetYaw += degrees;
+            yaw += degrees;
+        }
+
+        internal void SwitchObserver(DuelView entry)
+        {
+            Observe(entry);
+            Seat = entry.Seat;
+            if (FocusId!=0 || progress<1) Detach();
+        }
+
+        public void Start(DuelView entry,bool whole=false)
+        {
+            active = true;
+            CommandPitch=DefaultPitch;
+            Seat = entry.Seat;
+            Observe(entry);
+            commandAim = Span;
+            Mode = FocusId = 0;
+            pan = panVelocity = Vector2.zero;
+            // Start with the allied yard, workers and supply route.
+            // Home remains a single action to see the entire map.
+            var home = entry.Layout.Pad(entry.HomePad);
+            var lead = entry.Layout.StartAt(Seat,entry.HomePad,0);
+            centre = Vector3.Lerp(RidgeField.World(home.X,home.Y,entry.Layout.Station),RidgeField.World(lead.X,lead.Y,entry.Layout.Station),.48f);
+            centre.y=view?.Layout.Extended==true ? RidgeMap.NorthShelf(view.Layout.Station,centre.x,centre.z):RidgeLayout.Level(centre.x);
+            offset = centre - Span;
+            if (whole) { centre=Span; offset=Vector3.zero; }
+            targetDistance = distance = whole ? Overview : 38f * AspectScale;
+            targetYaw = yaw = 0;
+            targetPitch = pitch = CommandPitch;
+            progress = 1;
+            wheel = 0;
+        }
+
+        public void Present(bool playing, Side own, float dt, float time)
+        {
+            if (!playing)
+            {
+                active = false;
+                commandAim = Span;
+                Mode = FocusId = 0;
+                bool small = own == Side.FarShore;
+                float heading = (small ? 65 : -24) + 10 * Mathf.Sin(time * .24f);
+                float range = small ? .39f : 3.91f;
+                var focus = (small ? lintel.position : walker.position) + Vector3.up * (small ? .05f : .73f);
+                Place(focus + Quaternion.Euler(0,heading,0) * Vector3.right * (range*.14f),
+                    range, small ? 52 : 14, heading);
+                return;
+            }
+            if (FocusId != 0 && !motion.Visible(FocusId)) Detach();
+            if (wheel != 0)
+            {
+                if (commandAim != Span)
+                {
+                    commandAim = Span;
+                    offset = centre - Aim;
+                }
+                // A wheel gesture takes over from an in-flight shortcut exactly
+                // where it was. Keep ray and lens at their current orientation.
+                if (progress < 1)
+                {
+                    progress = 1;
+                    targetDistance = distance;
+                    targetPitch = pitch;
+                    targetYaw = yaw;
+                    offset = centre - Aim;
+                }
+                // Reverse immediately even while a long trackpad flick is easing out.
+                if ((targetDistance - distance) * wheel > 0) targetDistance = distance;
+                targetDistance = Mathf.Clamp(targetDistance * Mathf.Exp(-wheel * .115f),
+                    Mode == 0 ? .19f : Structure ? 2.4f * motion[FocusId].Radius :
+                    Support ? 1.04f : followSmall ? .136f : .64f, MaximumDistance);
+                wheel = 0;
+            }
+            if (progress < 1)
+            {
+                progress = Mathf.Min(1, progress + dt / duration);
+                float blend = Mathf.SmoothStep(0, 1, progress);
+                // Route an inspection-to-inspection switch over both bodies.
+                float span = Mathf.Exp(Mathf.Lerp(Mathf.Log(startDistance), Mathf.Log(targetDistance), blend));
+                float arc = 4 * blend * (1 - blend);
+                float crossing = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(5, 25, lift));
+                distance = Mathf.Min(MaximumDistance, span + lift * Mathf.Lerp(arc, arc * arc, crossing));
+                float travel = Mathf.Abs(targetDistance - startDistance) < .001f
+                    ? blend : (span - startDistance) / (targetDistance - startDistance);
+                // On a bank-to-bank switch, rise before leaving the first
+                // machine and finish horizontal travel before descending.
+                centre = Vector3.Lerp(origin, Aim, Mathf.Lerp(travel, Mathf.SmoothStep(0, 1, blend), crossing));
+                pitch = Mathf.Lerp(Mathf.Lerp(startPitch, targetPitch, blend), CommandPitch, crossing * arc);
+                yaw = Mathf.Lerp(startYaw, targetYaw, blend);
+            }
+            else
+            {
+                centre = Aim + offset;
+                if (distance != targetDistance && dt > 0) Dolly(dt);
+            }
+            if(FocusId==0 && commandAim==Span && progress>=1)
+            {
+                centre.y=view?.Layout.Extended==true ? RidgeMap.NorthShelf(view.Layout.Station,centre.x,centre.z):RidgeLayout.Level(centre.x);
+                offset.y=centre.y;
+            }
+            Place(centre,distance,pitch,yaw);
+        }
+
+        private void Dolly(float dt)
+        {
+            // Limit change in magnification, not metres. A single trackpad event
+            // can otherwise take the lens from a hinge to mid-valley in one frame.
+            float change = Mathf.Log(targetDistance / distance) * (1 - Mathf.Exp(-dt * 19));
+            float next = distance * Mathf.Exp(Mathf.Clamp(change, -5 * dt, 5 * dt));
+            if (Mathf.Abs(next - targetDistance) < targetDistance * .00005f) next = targetDistance;
+
+            // Rise out of April's low inspection angle before reaching the
+            // ridges. Keep the lens stationary in pitch at inspection scale.
+            float survey = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(Mathf.Log(4), Mathf.Log(52), Mathf.Log(next)));
+            float desired = Mathf.Lerp(targetPitch, CommandPitch, survey);
+            float angle = Mathf.MoveTowards(pitch, desired, 25 * Mathf.Abs(Mathf.Log(next / distance)));
+
+            var ray = lens.transform.InverseTransformDirection(lens.ScreenPointToRay(cursor).direction);
+            var before = Quaternion.Euler(pitch, yaw, 0);
+            var after = Quaternion.Euler(angle, yaw, 0);
+            // A close-up may aim above the horizon. Moving along the exact
+            // pixel ray preserves even a raised grille through the dolly.
+            // During tilt the deck supplies a fixed horizontal reference.
+            // Supports keep this plane above the toes throughout the orbit.
+            Vector3 shift = Mode != 0 && !Support && angle == pitch
+                ? before * (ray / ray.z - Vector3.forward) * (distance - next)
+                : PointerOffset(before, ray, distance) - PointerOffset(after, ray, next);
+            Vector3 eye = centre - before * Vector3.forward * distance;
+            Vector3 step = centre + shift - after * Vector3.forward * next - eye;
+            if (eye.y + step.y < .012f || Intersects(eye,step,walker,new Vector3(.66f,.79f,.75f)) ||
+                Intersects(eye,step,lintel,new Vector3(.112f,.055f,.112f)) ||
+                (Support && IntersectsSupport(eye, step)))
+            {
+                targetDistance = distance;
+                return;
+            }
+            distance = next;
+            pitch = angle;
+            centre += shift;
+            offset += shift;
+        }
+
+        private static Vector3 PointerOffset(Quaternion rotation, Vector3 localRay, float range)
+        {
+            // Intersect the pixel ray with the horizontal plane through the
+            // focus. Subtracting the two offsets also preserves depth through
+            // a pitch change. Near the skyline there is no usable ground hit,
+            // so bound the reach rather than flipping across the horizon.
+            Vector3 forward = rotation * Vector3.forward;
+            Vector3 ray = rotation * localRay;
+            float along = forward.y / Mathf.Min(ray.y, forward.y * .5f);
+            Vector3 point = (ray * along - forward) * range;
+            point.y = 0;
+            return point;
+        }
+
+        private bool IntersectsSupport(Vector3 eye, Vector3 step)
+        {
+            // Instanced walkers have no Transform. Use the same local-space
+            // sweep as the leads around the 0.75-scale WalkerGeometry bounds.
+            ref readonly var pose = ref motion[FocusId];
+            if (Structure)
+                return Intersects(eye - pose.Position, step, new Vector3(
+                    pose.Radius + .22f, pose.Height * 1.15f, pose.Radius + .22f));
+            Quaternion inverse = Quaternion.Inverse(pose.Rotation);
+            return Intersects(inverse * (eye - pose.Position), inverse * step, new Vector3(.45f,.62f,.75f));
+        }
+
+        private static bool Intersects(Vector3 eye, Vector3 step, Transform actor, Vector3 half) =>
+            actor.gameObject.activeInHierarchy &&
+            Intersects(actor.InverseTransformPoint(eye), actor.InverseTransformDirection(step), half);
+
+        private static bool Intersects(Vector3 start, Vector3 step, Vector3 half)
+        {
+            // Test the entire dolly segment, including a high-resolution wheel
+            // flick that could otherwise tunnel through the carrier in a frame.
+            var box = new Bounds(Vector3.up * half.y,half * 2);
+            var ray = new Ray(start,step);
+            return !box.Contains(start) && box.IntersectRay(ray,out float hit) && hit <= step.magnitude;
+        }
+
+        private void Place(Vector3 focus, float range, float angle, float heading)
+        {
+            if (UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline is UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset pipeline)
+                pipeline.shadowDistance = Mathf.Clamp(range * 5, 6, Mathf.Max(185, range * 1.5f));
+            rig.FrameDeck(range);
+            lens.nearClipPlane = Mathf.Max(.004f, range * .014f);
+            Quaternion rotation = Quaternion.Euler(angle, heading, 0);
+            lens.transform.SetPositionAndRotation(focus - rotation * Vector3.forward * range, rotation);
+        }
+    }
+}

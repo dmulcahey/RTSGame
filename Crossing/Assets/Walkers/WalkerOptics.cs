@@ -5,7 +5,32 @@ namespace Crossing
 {
     internal sealed partial class WalkerMesh
     {
-        private void BuildSensorPod()
+        private void BuildTerminalSeat()
+        {
+            BuildBearing();
+            // CU-P01 film sole centre is 12 mm aft of the terminal origin.
+            // A fixed adapter replaces the scanning joint. Outboard retainers
+            // flank the brass foot, leaving the booking tray free to extend.
+            Vector3 centre = WalkerFactory.AprilSeat - Vector3.forward * .012f;
+            Drum(centre - .055f * Vector3.up, .136f, .021f, Fastener, Upright, 28, .003f);
+            Panel(centre - .035f * Vector3.up, new Vector3(.373f, .223f, .023f), Carbon, .029f, Upright);
+            Panel(centre - .016f * Vector3.up, new Vector3(.416f, .248f, .019f), Shell, .026f, Upright);
+            Panel(centre - .0035f * Vector3.up, new Vector3(.342f, .203f, .007f), Seal, .015f, Upright);
+            for (int side = -1; side <= 1; side += 2)
+            {
+                Vector3 clamp = centre + new Vector3(side * .183f, .005f, 0);
+                Panel(clamp, new Vector3(.034f, .204f, .024f), Alloy, .009f, Upright);
+                Panel(clamp + Vector3.up * .014f, new Vector3(.029f, .099f, .005f), Stripe, .006f, Upright);
+                for (int end = -1; end <= 1; end += 2)
+                {
+                    Vector3 bolt = clamp + new Vector3(0, .012f, end * .077f);
+                    Drum(bolt, .012f, .003f, Copper, Upright, 16);
+                    Socket(bolt + Vector3.up * .003f, Upright, .009f);
+                }
+            }
+        }
+
+        private void BuildBearing()
         {
             // The head rides a rotating bearing. Keep air visible between the deck
             // and the underside of the optical bench when seen from the side.
@@ -15,6 +40,12 @@ namespace Crossing
             for (int band = 0; band < 4; band++)
                 Drum(bearing + (.046f + band * .012f) * Vector3.up, .118f + (band % 2) * .006f,
                     .012f, Seal, Upright, 20);
+        }
+
+        private void BuildSensorPod()
+        {
+            BuildBearing();
+            Vector3 bearing = new Vector3(0, .945f, .307f);
             Bind(Joint.Head);
             Drum(bearing + .091f * Vector3.up, .135f, .019f, Fastener, Upright, 24, .003f);
             Panel(new Vector3(0, 1.05f, .354f), new Vector3(.352f, .057f, .292f), Carbon, .026f);

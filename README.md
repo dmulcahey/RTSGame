@@ -1,8 +1,22 @@
 # The Crossing
 
-A real-time strategy prototype for Apple silicon Macs. Lead a rescue across a failing bridge, keep squads together and decide how to respond when a route disappears.
+A real-time strategy prototype for Apple silicon Macs. On Ridge, scout the opposing bank, bring ore home, develop your faction and cut supply routes across the river. Play solo against AI or host a private 1v1 on a trusted local network. The original bridge rescue remains a separate exercise.
 
-This source release contains a playable rescue scenario, an offline simulation and a local dedicated process. The helper communicates over standard streams. Networked PvP and opposing AI are still in development planning.
+## Play Ridge Frontier · Revision 1
+
+Open **The Crossing.app**. In **Map**, use **Roll new map**. Compare the same terrain with a larger northern region, more work sites, or both. Save each variant as a new map to keep the original.
+
+For a live AI match, choose the western faction and board, then **Watch AI vs AI**. Use **1** for the full map, **2** for AI A and **3** for AI B. Drag the speed slider from **1.0× to 8.0×** in tenths. Both opponents still scout under fog at every speed. Use **↑/↓** to tilt in play or while watching, **Home** for overview, and **Esc** to leave the simulation. Dark ground is unexplored. Blue ground shows earlier observations. Revisit a position to confirm whether a structure is still there.
+
+Choose a faction, **Skirmish vs AI**, then **Deploy**. Right-click nearby alloy with the selected workers. On a new expanded board press **V** to open the northern works. Far Shore needs to anchor its travelling shop to refine ore. The Custodians can connect civic service for free or save for independent production. Old boards keep their original bounds.
+
+The solo opponent can now dispatch workers to northern ore, restore a disabled facility and engage exposed machinery. For an investment comparison choose **Defend** and **500 starting alloy** in setup. The default remains 220.
+
+For human play use the same build on both Macs. Choose **Host 1v1** on the desired LAN interface, then **Copy private link**. The guest selects **Join copied link**. Both players choose **Accept rules & ready**. The game starts its own local server.
+
+Eliminate all completed enemy HQs, depots and defensive posts to win. Northern works provide support and cannot keep a defeated player in the game. The match has no time limit.
+
+Use **B** for the HQ, **G** for scouts, **O** for standing orders, **P** for solo planning, **J** for jobs and crews, **U** for shelter and recovery, **K** for bridges and **T** for tactics. Click the minimap to look around. **F2** opens Admin. In solo games choose **Run & inspect** to tune while playing.
 
 ## Build on macOS
 
@@ -15,14 +29,14 @@ Close the editor and any running player before building. From the repository roo
 ./Crossing/Tools/playtest.sh stage
 ```
 
-The build compiles the local host, runs the checks, builds the native pointer plugin and exports a locally signed Mac player under `Crossing/Builds/Stage`. The game starts directly in the field without optional opening media.
+The build compiles the local host, runs the checks, builds the native pointer plugin and exports a locally signed Mac player under `Crossing/Builds/Stage`. Normal player launch opens the match desk. Use `-skip-film` for direct rescue entry.
 
 ## Explore the project
 
-- [Controls and scenario](Crossing/README.md) cover selection, standing orders and the route failure exercise.
+- [Connection instructions and rescue controls](Crossing/README.md) also describe the earlier Ridge RTS battlefield. Use the guide for the build you launched for map sizes and available settings.
 - [Simulation](Crossing/Assets/Core) and [command link](Crossing/Assets/Link) are shared between the player and [local server](Crossing/Server/README.md).
 - [Unity project](Crossing) contains the scene, client, audio, shaders and [terrain asset credits](Crossing/Assets/Valley/SOURCES.md).
-- [Checks](Crossing/Tests) include routing, formations, display layout and local server parity. To run without launching Unity, use the following commands from the repository root.
+- [Checks](Crossing/Tests) include routing, formations, display layout and local server parity, invite rejection, rival orders, visibility and match results. To run without launching Unity, use the following commands from the repository root.
 
 ```sh
 ./Crossing/Tools/host.sh
@@ -30,3 +44,5 @@ The build compiles the local host, runs the checks, builds the native pointer pl
 ```
 
 Keep generated builds and local media outside version control. Source publication does not grant an open-source license. Third-party materials retain their respective licenses.
+
+The default checks include a short two-client TCP match. For an additional real-time base destruction test use `CROSSING_FULL_DUEL=1 ./Crossing/Tools/check.sh` after building the host. These tests bind loopback only.

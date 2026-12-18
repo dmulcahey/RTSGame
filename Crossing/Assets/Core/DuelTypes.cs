@@ -1,0 +1,130 @@
+#nullable enable
+namespace Crossing
+{
+    public enum Side : byte { Custodians, FarShore }
+    public enum Arena : byte { Narrows, Divide, Ridge }
+    public enum Maneuver : byte { Commit, Train, March, Concede, Gather, Build, Attack, Rally, Stop, Tune, Pause, Step, Repair, Research, CancelResearch, Stance, Duty, Maintain, Reserve, RallyNode, Shelter, Evacuate, HoldPost, Grid, Recover, CancelJob, Breach, Engineer, Escort, TuneActor, TuneFuture, Face, Signal, Resupply, ClearSite, Found }
+    public enum Hull : byte { Base, Patrol, Heavy, Lead, Worker, Depot, Tower, Scout }
+    public enum Work : byte { Idle, Move, Gather, Return, Build, Attack, Train, Blocked, Repair, Board, Salvage, Breach, Engineer, Resupply, Commission }
+
+    // Map coordinates are metres for the tactical boards and millimetres for Ridge.
+    // On Ridge, Unit identifies the selected actor. March and Rally take coordinates,
+    // Gather, Attack and Repair take an ID in X. Build takes pad X and hull Y.
+    // Train takes hull X, Y is zero for purchase or the chosen crew ID for retraining.
+    // The server alone decides which seat acts.
+    public readonly struct Directive
+    {
+        public readonly Maneuver Action;
+        public readonly int Unit, X, Y;
+        public Directive(Maneuver action, int unit = 0, int x = 0, int y = 0)
+        { Action = action; Unit = unit; X = x; Y = y; }
+    }
+
+    // These rows are private to a seat. They have no independent world position.
+    public struct Wreck
+    {
+        public int Id, X, Y, Amount;
+        public Hull Kind;
+        public bool Reusable;
+    }
+    public struct Job
+    {
+        public int Id, Duration, Alloy, Rare, DeployTicks, DonorId;
+        public Hull Kind;
+        public bool Returning;
+    }
+
+    public struct Resident
+    {
+        public CrewInfo Crew;
+        public int Id, Host, Health, Maximum, Veteran;
+        public Hull Kind;
+        public bool Leaving;
+    }
+    public sealed class Contact
+    {
+        public int Id, Seat, X, Y, Health, Maximum, TargetX, TargetY, FiringAt;
+        public Hull Kind;
+        public int Pad = -1, NodeId = -1, Cargo, CargoKind, BuildTicks, AttackId = -1, RepairId = -1;
+        public int QueueTicks, Queued, RallyX, RallyY, WorkTicks, DeployTicks;
+        public Job[] Jobs=System.Array.Empty<Job>();
+        public CrewInfo Crew;
+        public int Veteran;
+        public int QueueTotal, BuildTotal, PaidAlloy, PaidRare;
+        public Hull Next;
+        public FirePolicy Fire;
+        public Duty Duty;
+        public Standby Standby;
+        public Hull Product;
+        public int Maintain, RallyNode=-1;
+        public bool HasRally;
+        public bool RouteHeld;
+        public int EscortId, FieldStage;
+        public int Speed, Reach, Damage, Period;
+        public RidgeConfig? ActorStats;
+        public int Span=-1;
+        public int BoardingId, WreckId, Scrap;
+        public int Rounds, AmmoPack, ResupplyId, FaceX, FaceY, AimSite=-1;
+        public bool Capturing, Concealed, Jamming;
+        public bool HoldPost, BlockedExit, Evacuating;
+        public byte GridHeld;
+        public Work State;
+    }
+
+    // Serial is local to one seat. A hidden shooter is represented by Source = -1
+    // and both endpoints at the visible impact, even if visibility changes later.
+    // Repairs carry the actual health restored and always identify their worker.
+    public struct BattleEvent
+    {
+        // A single volley can contain all 100 mobiles and four armed buildings.
+        // Local previews retain a short history. Transport uses a separate bound.
+        public const int Limit = 128, Lifetime = 60, Backlog = 1024;
+        public int Serial, Tick, Source, Target, X, Y, TX, TY, Damage, Repaired;
+        public bool Lethal;
+    }
+
+    public sealed class DuelView
+    {
+        public int Tick, Seat, Winner = -1, Stock, Plan, Rare, KeepAlloy, KeepRare;
+        public RidgeConfig Config = RidgeConfig.Default, FutureStats = RidgeConfig.Default;
+        public bool Solo, Paused, DeadPosition;
+        public Resident[] Residents=System.Array.Empty<Resident>();
+        public CrewInfo[] HonourRoll=System.Array.Empty<CrewInfo>();
+        public Job Cancelled;
+        public RidgePassage[] Passages=System.Array.Empty<RidgePassage>();
+        public Wreck[] Wrecks=System.Array.Empty<Wreck>();
+        public int Evacuated, LostCrew;
+        public int PowerSupply, PowerUsed, PowerDemand, ComputeSupply, ComputeUsed, ComputeDemand, GridPriority, Salvaged;
+        public RidgeMap Layout = RidgeMap.Reference;
+        public int AlloyFraction, RareFraction;
+        public int HomePad, RivalHomePad = -1;
+        public int Doctrine, Research, ResearchSite = -1, ResearchTicks, ResearchTotal, Delivered, DeliveredRare;
+        public bool Siege, NetworkReady, NetworkBuilt, NetworkActive;
+        public int Fit, StudyPaidAlloy, StudyPaidRare;
+        public int ConfigRevision;
+        public Side Own, Rival;
+        public Arena Map;
+        public Contact[] Units = System.Array.Empty<Contact>();
+        public int[] Owners = System.Array.Empty<int>();
+        // Known home-bank geology permits a scouting or work order. The
+        // published survey is a site budget, not a live reading outside sight.
+        public int ObservedSeams;
+        public bool Observed(int id) => (uint)id<Layout.SiteTotal && (ObservedSeams & (1<<id))!=0;
+        public int[] Remaining = System.Array.Empty<int>();
+        public int EventSerial;
+        // The seat still owns the history. Suppress these transient cues after sight narrows.
+        public int EffectsThrough;
+        public CampusReport HomeWorks, AwayWorks;
+        public RidgeFeature[] Features = System.Array.Empty<RidgeFeature>();
+        public BattleEvent[] Events = System.Array.Empty<BattleEvent>();
+
+        // Published contact arrays are read-only snapshots. Attach a consumer's
+        // unread batch without mutating the frame seen by other readers.
+        public DuelView WithEvents(BattleEvent[] events)
+        {
+            var copy = (DuelView)MemberwiseClone();
+            copy.Events = events;
+            return copy;
+        }
+    }
+}

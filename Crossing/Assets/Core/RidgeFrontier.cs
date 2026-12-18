@@ -1,0 +1,87 @@
+#nullable enable
+using System;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    // Decode one accepted survey, then vary its northern work area. No
+    // treatment rerolls a single existing bridge, start or private choice.
+    public sealed partial class RidgeMap
+    {
+        public const int FrontierVersion=8, LongEnd=321000, LowestY=SouthY-LongEnd;
+        private const int WidenedNear=23000;
+        private const int Extensions=5*ShelfVariants;
+        private int ShelfProfile=>plan[Extension]==0 ? 0 : (plan[Extension]-1)/ShelfVariants;
+        private int ShelfShape=>plan[Extension]==0 ? 0 : (plan[Extension]-1)%ShelfVariants+1;
+        public bool Frontier=>ShelfProfile!=0;
+        public bool Expanded=>ShelfProfile>=3;
+        public bool Rich=>ShelfProfile==2 || ShelfProfile==4;
+        public int NearEdge=>Frontier?WidenedNear:ShelfNear;
+        public int FarEdge=>ShelfFar;
+        public int NorthEnd=>Expanded?LongEnd:ShelfEnd;
+        public int GateRadius(int gate)=>gate switch
+        {
+            0=>InnerGate,1=>OuterGate,_=>throw new ArgumentOutOfRangeException(nameof(gate))
+        };
+
+        public RidgeMap WithFrontier(bool expanded,bool rich)
+        {
+            if(!Extended)throw new InvalidOperationException("Roll a survey with a northern district first.");
+            var raw=(int[])plan.Clone();
+            raw[Extension]=ShelfShape+ShelfVariants*(1+(expanded?2:0)+(rich?1:0));
+            return new RidgeMap(raw);
+        }
+        public RidgeMap OriginalShelf()
+        {
+            if(!Frontier) return this;
+            var raw=(int[])plan.Clone();
+            raw[Extension]=ShelfShape;
+            return new RidgeMap(raw);
+        }
+
+        // A pair of work sites and corresponding breaks form one increment.
+        // In a compact district use the same proportion and the same stock.
+        private const int PairSize=4;
+        public int Pairs=>(Rich?1:0)+(Expanded?1:0);
+        public int SiteTotal=>SiteCount+Pairs*PairSize;
+        public int GroveCount=>Pairs*2;
+        private int Region(int i)=>i+(Rich?0:2);
+        // Jitter comes from the frozen public roll, paired across banks.
+        private int Nudge(int i,int axis)
+        {
+            uint r=unchecked((uint)(D(0,11)*1789+D(1,11)*7919+i*2971+axis*239));
+            return ((int)(r%31)-15)*100;
+        }
+        private (int Seat,int Type,int X,int Y) NorthernSite(int id)
+        {
+            int offset=id-SiteCount,seat=offset%PairSize/2;
+            int i=Region(2*(offset/PairSize)+offset%2);
+            var (r,n)=i switch { 0=>(81000,124000),1=>(116000,168000),
+                2=>(65000,275000),_=>(158000,290000) };
+            var p=At(seat,r+Nudge(i,0),n+Nudge(i,1));
+            return (seat,3+i%2,p.X,p.Y);
+        }
+        public (int X,int Y,int Width,int Depth) Grove(int seat,int id)
+        {
+            if((uint)id>=GroveCount)throw new ArgumentOutOfRangeException(nameof(id));
+            int i=Region(id);
+            var (r,n)=i switch { 0=>(37000,126000),1=>(84000,168000),
+                2=>(104000,262000),_=>(119000,299000) };
+            var p=At(seat,r+Nudge(4+i,0),n+Nudge(4+i,1));
+            return (p.X,p.Y,4800+Nudge(8+i,0)/2,5300+Nudge(8+i,1)/2);
+        }
+        public const int FrontierHeight=(MaxY-LowestY)/1000;
+        public static int ReserveBase(int id)=>id<SiteCount?id:6+(id-SiteCount)%PairSize;
+        public int Shares(int id)=>ReserveBase(id)>=6 && ReserveBase(id)<10?Pairs+1:1;
+        public int Deposit(RidgeConfig config,int id)
+        {
+            if((uint)id>=SiteTotal) throw new ArgumentOutOfRangeException(nameof(id));
+            if(Pairs==0 || id<6 || id>=10 && id<SiteCount) return config.Deposit(id);
+            // Linked parts share active/density settings. Leave any integer
+            // remainder at the old receiver. No new raw stock on a larger map.
+            int basis=ReserveBase(id);
+            int total=config.Deposit(basis), share=total/(1+Pairs);
+            return id<SiteCount ? total-share*Pairs : share;
+        }
+    }
+}

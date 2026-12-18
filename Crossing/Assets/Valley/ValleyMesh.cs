@@ -9,10 +9,42 @@ namespace Crossing
     // one mesh per independent section, with a pivot at each section's center.
     internal sealed class ValleyMesh
     {
+        // Rigid or skinned objects sharing this batch's local pivot have
+        // independent meshes. Create them after the batch transform exists.
+        private System.Action<Transform,Material>? placements;
+        internal List<(string,Matrix4x4)>? Plants { get; private set; }
+        internal void AddStand(string key, Matrix4x4 pose) => (Plants ??= new()).Add((key,pose));
+        internal bool HasFaces => indices.Count != 0;
+        internal void AddPlacement(System.Action<Transform,Material> place) => placements += place;
+
+        internal void PlaceChildren(Transform parent, Material material)
+        {
+            placements?.Invoke(parent,material);
+            placements = null;
+        }
+
         private readonly List<Vector3> positions = new List<Vector3>();
         private readonly List<Vector3> normals = new List<Vector3>();
         private readonly List<Color32> paints = new List<Color32>();
         private readonly List<Vector4> edgeDistances = new List<Vector4>();
+        // Only local terrain joins follow grade. Move rigid foliage by the
+        // height of its root, preserving the existing shared meshes and LOD.
+        internal void ConformToShelf()
+        {
+            for(int i=0;i<positions.Count;i++)
+            {
+                var point=positions[i];
+                point.y+=RidgeLayout.Level(point.x);
+                positions[i]=point;
+            }
+            if (Plants==null) return;
+            for(int i=0;i<Plants.Count;i++)
+            {
+                var (key,pose)=Plants[i];
+                pose.m13+=RidgeLayout.Level(pose.m03);
+                Plants[i]=(key,pose);
+            }
+        }
         private readonly List<int> indices = new List<int>();
 
         // Distant terrain shares grid vertices and takes Unity's smoothed
@@ -20,6 +52,7 @@ namespace Crossing
         public bool SmoothSharedVertices { get; set; }
 
         // The high byte is the self-lit fraction, RGB is sRGB at authoring time.
+        // Field works reserve 1 for cast concrete and Ridge reserves 2 for wet paving.
         private readonly Dictionary<uint, Color32> swatches = new Dictionary<uint, Color32>();
 
         private Color32 Swatch(uint paint)
@@ -306,7 +339,7 @@ namespace Crossing
             }
         }
 
-        public void Waterline(RiverBanks map) => map.Take(positions, indices);
+        public void Waterline(RiverBanks map, float station = 0) => map.Take(positions, indices, station);
 
         public Mesh Bake(string label, bool keepReadable = false)
         {

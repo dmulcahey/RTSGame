@@ -1,0 +1,628 @@
+#nullable enable
+using System;
+using System.Globalization;
+using System.IO;
+using System.Text;
+
+namespace Crossing
+{
+    // The panel, personal presets and server all use the same bounds and steps.
+    public readonly struct RidgeSetting
+    {
+        public readonly string Group, Key, Label, Suffix;
+        public readonly int Min, Max, Step, Initial;
+        public readonly bool Live;
+
+        internal RidgeSetting(string group, string key, string label, int initial = 100,
+            int min = 50, int max = 200, int step = 10, string suffix = "%", bool live = true)
+        {
+            Group = group;
+            Key = key;
+            Label = label;
+            Initial = initial;
+            Min = min;
+            Max = max;
+            Step = step;
+            Live = live;
+            Suffix = suffix;
+        }
+
+        internal bool Accepts(int n) => n >= Min && n <= Max && (n - Min) % Step == 0;
+        public string Format(int value) => Key=="aiStyle" ? RidgeConfig.Style(value) : Min == 0 && Max == 1
+            ? (value == 1 ? "On" : "Off")
+            : value.ToString(CultureInfo.InvariantCulture) + Suffix;
+    }
+
+    // Indices are part of the fixed wire format. New meanings require a version
+    // change, including changes to the base stats from which percentages derive.
+    public sealed class RidgeConfig : IEquatable<RidgeConfig>
+    {
+        public const int MagazineLimit = 60, Version = 11, Count = 183, CoverIndex=106;
+        private const int LegacyCount = 10, BalanceCount = 69, EncounterCount = 73, DepthCount = 82, StudyCount = 102, StandardCount = 109;
+        public const int MaxTextLength = 16384;
+
+        // The original per-role tables are the single source for stock stats.
+        // Their limits and edit increments are shared by all three entry paths.
+        private static RidgeSetting HealthField(string label, Hull k) =>
+            new RidgeSetting(label, k + ".hp", label + " HP", RidgeStats.Hits(k), 20, 1800, 5, "");
+        private static RidgeSetting DamageField(string label, Hull k) =>
+            new RidgeSetting(label, k + ".damage", label + " damage", RidgeStats.Damage(k), 1, 48, 1, "");
+        private static RidgeSetting RangeField(string label, Hull k) =>
+            new RidgeSetting(label, k + ".rangeMm", label + " range", RidgeStats.Range(k), 8000, 12500, 500, " mm");
+        private static RidgeSetting PeriodField(string label, Hull k) =>
+            new RidgeSetting(label, k + ".periodTicks", label + " interval", RidgeStats.Period(k), 12, 120, 3, " t");
+        private static RidgeSetting SpeedField(string label, Hull k) =>
+            new RidgeSetting(label, k + ".speedMm", label + " speed", RidgeStats.Speed(k), 300, 1500, 50, " mm/s");
+        private static RidgeSetting PriceField(string label, Hull k, string? group = null) =>
+            new RidgeSetting(group ?? label, k + ".alloy", label + " alloy", RidgeEconomy.Price(k), 5, 500, 5, "");
+        private static RidgeSetting TimeField(string label, Hull k, string? group = null) =>
+            new RidgeSetting(group ?? label, k + ".ticks", label + " time", RidgeEconomy.Duration(k), 30, 1800, 30, " t");
+
+        private static readonly RidgeSetting[] settings = new RidgeSetting[Count]
+        {
+            // 0..9 retain the original preset order.
+            new RidgeSetting("Economy", "startAlloy", "Start alloy", 220, 0, 2000, 10, "", false),
+            new RidgeSetting("Economy", "startRare", "Start rare", 0, 0, 500, 5, "", false),
+            new RidgeSetting("Economy", "gatherPercent", "Gather time"),
+            new RidgeSetting("Economy", "yieldPercent", "Load yield"),
+            new RidgeSetting("Forces", "trainPercent", "Train time"),
+            new RidgeSetting("Forces", "buildPercent", "Build time"),
+            new RidgeSetting("Economy", "costPercent", "Train/build cost"),
+            new RidgeSetting("Combat", "damagePercent", "Damage"),
+            new RidgeSetting("Combat", "healthPercent", "Max HP"),
+            new RidgeSetting("Forces", "speedPercent", "March speed"),
+            // 10..21 keep physical site identity independent of the faction.
+            new RidgeSetting("Combat", "fog", "Fog of war", 1, 0, 1, 1, ""),
+            new RidgeSetting("Combat", "sightPercent", "Sight distance"),
+            new RidgeSetting("Deposits", "west.home", "West home", 5000, 100, 10000, 100, ""),
+            new RidgeSetting("Deposits", "west.reserve", "West reserve", 6800, 100, 10000, 100, ""),
+            new RidgeSetting("Deposits", "west.rare", "West rare", 1600, 20, 2000, 20, ""),
+            new RidgeSetting("Deposits", "east.home", "East home", 5000, 100, 10000, 100, ""),
+            new RidgeSetting("Deposits", "east.reserve", "East reserve", 6800, 100, 10000, 100, ""),
+            new RidgeSetting("Deposits", "east.rare", "East rare", 1600, 20, 2000, 20, ""),
+            new RidgeSetting("Forces", "capacity", "Units per side", RidgeEconomy.Capacity, 9, RidgeEconomy.Capacity, 1, ""),
+            new RidgeSetting("Forces", "queueLimit", "Queue per works", RidgeEconomy.QueueLimit, 1, RidgeEconomy.QueueLimit, 1, ""),
+            new RidgeSetting("Combat", "fireRatePercent", "Fire rate"),
+            new RidgeSetting("Combat", "rangePercent", "Weapon range"),
+            // 22..28 service and extraction. Repair values are absolute.
+            new RidgeSetting("Service", "repairCost", "Repair alloy", 2, 1, 20, 1, ""),
+            new RidgeSetting("Service", "repairAmount", "Repair HP", 10, 1, 100, 1, ""),
+            new RidgeSetting("Service", "repairTicks", "Repair time", 30, 3, 300, 3, " t"),
+            new RidgeSetting("Service", "recovery", "Crew retraining", 1, 0, 1, 1, ""),
+            new RidgeSetting("Harvest", "gatherTicks", "Base gather time", 120, 15, 600, 15, " t"),
+            new RidgeSetting("Harvest", "alloyLoad", "Base alloy load", 8, 1, 100, 1, ""),
+            new RidgeSetting("Harvest", "rareLoad", "Base rare load", 5, 1, 100, 1, ""),
+            // 29..34 lead, 35..38 worker.
+            HealthField("Lead", Hull.Lead), DamageField("Lead", Hull.Lead),
+            RangeField("Lead", Hull.Lead), PeriodField("Lead", Hull.Lead),
+            new RidgeSetting("Lead", "Lead.cuSpeedMm", "CU lead speed", RidgeStats.Speed(Hull.Lead), 150, 1200, 10, " mm/s"),
+            new RidgeSetting("Lead", "Lead.fsSpeedMm", "FS lead speed", 480, 150, 1200, 10, " mm/s"),
+            HealthField("Worker", Hull.Worker), SpeedField("Worker", Hull.Worker),
+            PriceField("Worker", Hull.Worker), TimeField("Worker", Hull.Worker),
+            // 39..48 mobile weapons, 49..53 recruiting.
+            HealthField("Guard", Hull.Patrol), DamageField("Guard", Hull.Patrol),
+            RangeField("Guard", Hull.Patrol), PeriodField("Guard", Hull.Patrol), SpeedField("Guard", Hull.Patrol),
+            HealthField("Heavy", Hull.Heavy), DamageField("Heavy", Hull.Heavy),
+            RangeField("Heavy", Hull.Heavy), PeriodField("Heavy", Hull.Heavy), SpeedField("Heavy", Hull.Heavy),
+            PriceField("Guard", Hull.Patrol, "Recruit"), TimeField("Guard", Hull.Patrol, "Recruit"),
+            PriceField("Heavy", Hull.Heavy, "Recruit"), TimeField("Heavy", Hull.Heavy, "Recruit"),
+            new RidgeSetting("Recruit", "Heavy.rare", "Heavy rare", RidgeEconomy.RareCost(Hull.Heavy), 1, 100, 1, ""),
+            // 54..59 HQ, 60..65 tower, 66..68 depot.
+            HealthField("HQ", Hull.Base), DamageField("HQ", Hull.Base),
+            RangeField("HQ", Hull.Base), PeriodField("HQ", Hull.Base),
+            PriceField("HQ", Hull.Base), TimeField("HQ", Hull.Base),
+            HealthField("Tower", Hull.Tower), DamageField("Tower", Hull.Tower),
+            RangeField("Tower", Hull.Tower), PeriodField("Tower", Hull.Tower),
+            PriceField("Tower", Hull.Tower), TimeField("Tower", Hull.Tower),
+            HealthField("Depot", Hull.Depot), PriceField("Depot", Hull.Depot), TimeField("Depot", Hull.Depot),
+            // 69..72. Both armies retain a lead and at least one worker.
+            // Even the largest opening fits the smallest selectable unit cap.
+            new RidgeSetting("Opening", "startingWorkers", "Initial workers", 5, 1, 5, 1, "", false),
+            new RidgeSetting("Opening", "startingGuards", "Initial guards", 3, 0, 3, 1, "", false),
+            new RidgeSetting("Opening", "thinkTicks", "AI decision time", 60, 15, 300, 15, " t"),
+            new RidgeSetting("Opening", "attackStrength", "AI attack strength", 7, 1, 7, 1, ""),
+            new RidgeSetting("Inland", "west.yardAlloy", "West inland alloy", 5000, 100, 10000, 100, ""),
+            new RidgeSetting("Inland", "west.yardRare", "West inland rare", 420, 20, 2000, 20, ""),
+            new RidgeSetting("Inland", "east.yardAlloy", "East inland alloy", 5000, 100, 10000, 100, ""),
+            new RidgeSetting("Inland", "east.yardRare", "East inland rare", 420, 20, 2000, 20, ""),
+            new RidgeSetting("Counterplay", "guardVsHeavy", "Guard vs heavy", 180, 50, 400, 10),
+            new RidgeSetting("Counterplay", "heavyVsGuard", "Heavy vs guard", 80, 20, 200, 10),
+            new RidgeSetting("Counterplay", "siege", "Heavy vs buildings", 180, 50, 300, 10),
+            new RidgeSetting("Counterplay", "heavyYard", "Depot-only heavies", 1, 0, 1, 1, ""),
+            new RidgeSetting("Counterplay", "guardVsBuilding", "Guard vs buildings", 20, 10, 200, 10),
+            // 82..86 unarmed scout. Stock values come from the same role tables as the player.
+            HealthField("Scout", Hull.Scout),
+            new RidgeSetting("Scout", "Scout.speedMm", "Scout speed", RidgeStats.Speed(Hull.Scout), 300, 3000, 50, " mm/s"),
+            PriceField("Scout", Hull.Scout), TimeField("Scout", Hull.Scout),
+            new RidgeSetting("Scout", "Scout.sightMm", "Scout sight", RidgeStats.Sight(Hull.Scout), 10000, 30000, 500, " mm"),
+            // 87..96. Qualification is by cumulative deliveries. Only the fee is spent.
+            new RidgeSetting("Doctrine", "doctrine.alloy", "Alloy cost", 160, 10, 2000, 10, ""),
+            new RidgeSetting("Doctrine", "doctrine.rare", "Rare cost", 20, 0, 500, 5, ""),
+            new RidgeSetting("Doctrine", "doctrine.ticks", "Study time", 900, 30, 9000, 30, " t"),
+            new RidgeSetting("Doctrine", "doctrine.requiredAlloy", "Alloy delivered", 260, 0, 10000, 10, ""),
+            new RidgeSetting("Doctrine", "doctrine.requiredRare", "Rare delivered", 20, 0, 2000, 5, ""),
+            new RidgeSetting("Siege", "siege.alloy", "Alloy cost", 400, 10, 2000, 10, ""),
+            new RidgeSetting("Siege", "siege.rare", "Rare cost", 120, 0, 500, 5, ""),
+            new RidgeSetting("Siege", "siege.ticks", "Study time", 1800, 30, 9000, 30, " t"),
+            new RidgeSetting("Siege", "siege.requiredAlloy", "Alloy delivered", 1400, 0, 10000, 10, ""),
+            new RidgeSetting("Siege", "siege.requiredRare", "Rare delivered", 180, 0, 2000, 5, ""),
+            // 97..101. Progression and awards are fixed before either seat commits.
+            new RidgeSetting("Progression", "progression", "Progression", 1, 0, 1, 1, "", false),
+            new RidgeSetting("Progression", "doctrinePercent", "Doctrine bonus", 25, 5, 50, 5, "%"),
+            new RidgeSetting("Progression", "veteranPercent", "Bonus per rank", 10, 5, 25, 5, "%"),
+            new RidgeSetting("Progression", "veteranWork", "Jobs per rank", 10, 1, 100, 1, ""),
+            new RidgeSetting("Progression", "veteranKills", "Kills per rank", 2, 1, 20, 1, ""),
+            // 102..108. Never remove a home deposit or a bank's last rare source.
+            new RidgeSetting("Density","alloyFronts","Extra alloy sites",2,1,2,1,""),
+            new RidgeSetting("Density","rareFronts","Rare sites",2,1,2,1,""),
+            new RidgeSetting("Density","alloyRegion","Single alloy zone",0,0,2,1,""),
+            new RidgeSetting("Density","rareRegion","Single rare zone",0,0,2,1,""),
+            new RidgeSetting("Density","coverCount","Cover per bank",4,2,4,1,"",false),
+            new RidgeSetting("Processing","alloyRecovery","Alloy recovery",100,25,300,5),
+            new RidgeSetting("Processing","rareRecovery","Rare recovery",100,25,300,5),
+            new RidgeSetting("Shelter","bunks","Places per building",4,1,8,1,"",false),
+            new RidgeSetting("Shelter","evacPercent","Evacuate below HP",35,5,90,5),
+            new RidgeSetting("Power","basePower","HQ supply",3,2,8,1," MW"),
+            new RidgeSetting("Power","depotPower","Depot supply",2,2,8,1," MW"),
+            new RidgeSetting("Compute","baseCompute","HQ compute",1,1,8,1,""),
+            new RidgeSetting("Compute","depotCompute","Depot compute",1,1,8,1,""),
+            new RidgeSetting("Power","trainPower","Recruit demand",2,0,2,1," MW"),
+            new RidgeSetting("Compute","trainCompute","Recruit allocation",1,0,1,1,""),
+            new RidgeSetting("Power","studyPower","Research demand",2,0,2,1," MW"),
+            new RidgeSetting("Compute","studyCompute","Study allocation",2,0,4,1,""),
+            new RidgeSetting("Power","towerPower","Tower demand",2,0,5,1," MW"),
+            new RidgeSetting("Recovery","salvagePercent","Enemy salvage",0,0,50,5),
+            new RidgeSetting("Recovery","renewTicks","Ore renewal",0,0,900,Duel.Rate," t"),
+            new RidgeSetting("Shelter","coverPerGuard","Hold per gunner",8,0,20,1),
+            new RidgeSetting("Recovery","salvageTicks","Recover scrap",60,3,900,3," t"),
+            new RidgeSetting("Forces","deployTicks","Deployment",0,0,900,3," t"),
+            new RidgeSetting("Crossings","spanHP","Span strength",400,100,1500,50," HP",false),
+            new RidgeSetting("Crossings","collapseTicks","Evacuation warning",150,30,600,30," t"),
+            new RidgeSetting("Crossings","fs.repairBridge","FS restore",60,10,500,10," A"),
+            new RidgeSetting("Crossings","cu.repairBridge","CU restore",80,10,500,10," A"),
+            new RidgeSetting("Crossings","fs.newBridge","FS new deck",120,10,500,10," A"),
+            new RidgeSetting("Crossings","cu.newBridge","CU new deck",150,10,500,10," A"),
+            new RidgeSetting("Crossings","fs.repairBridgeTicks","FS restoration",450,30,1800,30," t"),
+            new RidgeSetting("Crossings","cu.repairBridgeTicks","CU restoration",360,30,1800,30," t"),
+            new RidgeSetting("Crossings","fs.newBridgeTicks","FS assembly",720,30,1800,30," t"),
+            new RidgeSetting("Crossings","cu.newBridgeTicks","CU assembly",630,30,1800,30," t"),
+            new RidgeSetting("Forces","escortGap","Escort spacing",3500,2500,6500,250," mm"),
+            new RidgeSetting("Equipment","fit.alloy","Alloy cost",100,10,2000,10,""),
+            new RidgeSetting("Equipment","fit.rare","Rare cost",15,0,500,5,""),
+            new RidgeSetting("Equipment","fit.ticks","Study time",300,30,9000,30," t"),
+            new RidgeSetting("Equipment","fit.requiredAlloy","Alloy delivered",300,0,10000,10,""),
+            new RidgeSetting("Equipment","fit.requiredRare","Rare delivered",40,0,2000,5,""),
+            new RidgeSetting("Works","network.alloy","Alloy cost",460,10,2000,10,""),
+            new RidgeSetting("Works","network.rare","Rare cost",130,0,500,5,""),
+            new RidgeSetting("Works","network.ticks","Study time",1500,30,9000,30," t"),
+            new RidgeSetting("Works","network.requiredAlloy","Alloy delivered",1600,0,10000,10,""),
+            new RidgeSetting("Works","network.requiredRare","Rare delivered",220,0,2000,5,""),
+            new RidgeSetting("Field effects","opticsPercent","Scout sight",25,5,60,5,"%"),
+            new RidgeSetting("Field effects","toolsPercent","Gather speed",25,5,60,5,"%"),
+            new RidgeSetting("Field effects","networkPercent","Linked service",25,5,60,5,"%"),
+            new RidgeSetting("Ammunition","magazine","Heavy magazine",16,1,MagazineLimit,1," rounds"),
+            new RidgeSetting("Ammunition","packCost","Pack cost",8,1,100,1," alloy"),
+            new RidgeSetting("Ammunition","packTicks","Pack assembly",60,3,450,3," t"),
+            new RidgeSetting("Recovery crew","capturePercent","Rebuild price",50,1,100,1,"%"),
+            new RidgeSetting("Recovery crew","captureTicks","Rebuild time",180,3,900,3," t"),
+            new RidgeSetting("Recovery crew","recommissionPercent","Returned health",35,1,100,1,"%"),
+            new RidgeSetting("Protection","frontalGuard","Frontal reduction",20,0,60,5,"%"),
+            new RidgeSetting("Protection","flankExposure","Rear exposure",15,0,60,5,"%"),
+            new RidgeSetting("Protection","coverGuard","Edge reduction",20,0,60,5,"%"),
+            new RidgeSetting("Protection","highSight","Downhill sight",15,0,50,5,"%"),
+            new RidgeSetting("Conditions","weatherTicks","Phase length",7200,0,18000,300," t"),
+            new RidgeSetting("Conditions","nightSight","Night sight",75,50,100,5,"%"),
+            new RidgeSetting("Conditions","rainSight","Rain sight",85,50,100,5,"%"),
+            new RidgeSetting("Reconnaissance","closeDetect","Close detection",5500,2000,10000,500," mm"),
+            new RidgeSetting("Reconnaissance","scanRadius","Stationary scan",16500,10000,26000,500," mm"),
+            new RidgeSetting("Reconnaissance","jamRadius","Counter-signal",20000,10000,30000,500," mm"),
+            new RidgeSetting("Reconnaissance","edgeDepth","Wooded edge",2400,1000,4000,100," mm"),
+            new RidgeSetting("Civil works","treeHealth","Canopy strength",55,5,500,5," HP"),
+            new RidgeSetting("Civil works","relayHealth","Civil relay",100,5,600,5," HP"),
+            new RidgeSetting("Civil works","relaySight","Local observation",12000,4000,18000,500," mm"),
+            new RidgeSetting("Solo opponent","aiStyle","Strategy",0,0,2,1,""),
+            new RidgeSetting("Solo opponent","aiMemory","Raid memory",900,0,5400,30," t"),
+            // New surveys only. A saved older survey keeps its opening regardless of this flag.
+            new RidgeSetting("Commissioning","worksEnabled","Industrial support",1,0,1,1,"",false),
+            new RidgeSetting("Commissioning","worksHP","Support strength",300,50,1200,25," HP"),
+            new RidgeSetting("Commissioning","worksSpeed","Folded travel",2000,500,4500,100," mm/s"),
+            new RidgeSetting("Commissioning","worksSeat","Seat or connect",90,30,900,15," t"),
+            new RidgeSetting("Commissioning","worksBuild","Independent build",300,30,1800,15," t"),
+            new RidgeSetting("Commissioning","worksRecovery","Rebuild cost",65,0,500,5," alloy"),
+            new RidgeSetting("Terrace supply","worksPower","Power output",4,1,18,1," MW"),
+            new RidgeSetting("Terrace supply","worksReserve","Civic demand",2,0,6,1," MW"),
+            new RidgeSetting("Terrace supply","worksStock","Raw reserve",120,10,1000,10," raw"),
+            new RidgeSetting("Terrace supply","worksPrime","Front deposit",200,10,1500,10," raw"),
+            new RidgeSetting("Terrace supply","worksRelease","Rack draw per return",2,1,10,1," raw"),
+            new RidgeSetting("Terrace supply","worksBuildPrice","Independent price",260,0,1000,10," alloy")
+        };
+
+        public static RidgeConfig Default { get; } =
+            new RidgeConfig(Array.ConvertAll(settings, s => s.Initial));
+        public static RidgeSetting Setting(int index) => settings[index];
+
+        private readonly int[] values;
+        public int this[int index] => values[index];
+        public int StartAlloy => values[0];
+        public int StartRare => values[1];
+        public int GatherPercent => values[2];
+        public int YieldPercent => values[3];
+        public int TrainPercent => values[4];
+        public int BuildPercent => values[5];
+        public int CostPercent => values[6];
+        public int DamagePercent => values[7];
+        public int HealthPercent => values[8];
+        public int SpeedPercent => values[9];
+        internal const int FogIndex = 10;
+        public bool Fog => values[FogIndex] == 1;
+        public int SightPercent => values[11];
+        public int Capacity => values[18];
+        public int QueueLimit => values[19];
+        public int FireRatePercent => values[20];
+        public int RangePercent => values[21];
+        public int RepairCost => values[22];
+        public int RepairAmount => values[23];
+        public int RepairTicks => values[24];
+        public bool Recovery => values[25] == 1;
+        public int StartingWorkers => values[69];
+        public int StartingGuards => values[70];
+        public int ThinkTicks => values[71];
+        public int AttackStrength => values[72];
+        public bool HeavyYard => values[80] == 1;
+        public int Fronts(bool rare) => values[rare ? 103 : 102];
+        public int Region(bool rare) => values[rare ? 105 : 104];
+        public int Bunks => values[109];
+        public int EvacPercent => values[110];
+        public int BasePower => values[111];
+        public int DepotPower => values[112];
+        public int BaseCompute => values[113];
+        public int DepotCompute => values[114];
+        public int TrainPower => values[115];
+        public int TrainCompute => values[116];
+        public int StudyPower => values[117];
+        public int StudyCompute => values[118];
+        public int TowerPower => values[119];
+        public int SalvagePercent => values[120];
+        public int RenewTicks => values[121];
+        public int CoverPerGuard => values[122];
+        public int OpticsPercent => values[146];
+        public int ToolsPercent => values[147];
+        public int Magazine => values[149];
+        public int PackCost => values[150];
+        public int PackTicks => values[151];
+        public int CapturePercent => values[152];
+        public int CaptureTicks => values[153];
+        public int RecommissionPercent => values[154];
+        public int FrontalGuard => values[155];
+        public int FlankExposure => values[156];
+        public int CoverGuard => values[157];
+        public int HighSight => values[158];
+        public int WeatherTicks => values[159];
+        public int NightSight => values[160];
+        public int RainSight => values[161];
+        public int CloseDetect => values[162];
+        public int ScanRadius => values[163];
+        public int JamRadius => values[164];
+        public int EdgeDepth => values[165];
+        public int TreeHealth => values[166];
+        public int RelayHealth => values[167];
+        public int RelaySight => values[168];
+        public static string Style(int style)=>style switch { 1=>"Pressure", 2=>"Defend", _=>"Balanced" };
+        public int AIStyle=> values[169];
+        public int AIMemory=>values[170];
+        public int NetworkPercent => values[148];
+        public int EscortGap => values[135];
+        public int SpanHP => values[125];
+        public int CollapseTicks => values[126];
+        private static int BridgeRule(Side s,bool fresh) => (fresh ? 2 : 0)+(s==Side.Custodians ? 1 : 0);
+        public int BridgePrice(Side s,bool fresh) => values[127+BridgeRule(s,fresh)];
+        public int BridgeTicks(Side s,bool fresh) => values[131+BridgeRule(s,fresh)];
+        public int DeployTicks => values[124];
+        public int SalvageTicks => values[123];
+        public static int MaxWorkQuote=>Math.Max(settings[174].Max,settings[175].Max);
+        public static int MaxPriceQuote=>Math.Max(settings[176].Max,settings[182].Max);
+        public bool WorksEnabled => values[171]!=0;
+        public int WorksHP=>values[172];
+        public int WorksSpeed=>values[173];
+        public int WorksSeat=>values[174];
+        public int WorksBuild=>values[175];
+        public int WorksRecovery=>values[176];
+        public int WorksPower=>values[177];
+        public int WorksReserve=>values[178];
+        public int WorksStock=>values[179];
+        public int WorksPrime=>values[180];
+        public int WorksRelease=>values[181];
+        public int WorksBuildPrice=>values[182];
+        public int CoverCount => values[CoverIndex];
+        public int RecoveryRate(bool rare) => values[rare ? 108 : 107];
+        public int Refine(bool rare,int raw,ref int fraction)
+        {
+            if ((uint)fraction>=100 || raw<0) throw new ArgumentOutOfRangeException();
+            int hundredths=checked(raw*RecoveryRate(rare)+fraction);
+            fraction=hundredths%100;
+            return hundredths/100;
+        }
+        public bool Progression => values[97] == 1;
+        public int DoctrinePercent => values[98];
+        public int VeteranPercent => values[99];
+        public int VeteranWork => values[100];
+        public int VeteranKills => values[101];
+
+        // The two mutually exclusive first studies share the same terms.
+        private static int ProjectOffset(int project) => project switch
+        {
+            1 or 2 => 87, 3 => 92,
+            RidgeAdvance.Optics or RidgeAdvance.Tools => 136,
+            RidgeAdvance.Network => 141,
+            _ => throw new ArgumentOutOfRangeException(nameof(project))
+        };
+
+        public int ProjectAlloy(int project) => values[ProjectOffset(project)];
+        public int ProjectRare(int project) => values[ProjectOffset(project) + 1];
+        public int ProjectTicks(int project) => values[ProjectOffset(project) + 2];
+        public int RequiredAlloy(int project) => values[ProjectOffset(project) + 3];
+        public int RequiredRare(int project) => values[ProjectOffset(project) + 4];
+
+        public bool CanTrain(Hull works, Hull kind) => RidgeEconomy.CanTrain(works, kind) &&
+            (kind != Hull.Heavy || !HeavyYard || works == Hull.Depot);
+
+        public int Shot(Hull attacker, Hull target, int damage)
+        {
+            int multiplier = attacker == Hull.Patrol && target == Hull.Heavy ? values[77] :
+                attacker == Hull.Heavy && target == Hull.Patrol ? values[78] :
+                attacker == Hull.Heavy && !RidgeStats.Mobile(target) ? values[79] :
+                attacker == Hull.Patrol && !RidgeStats.Mobile(target) ? values[81] : 100;
+            return damage == 0 ? 0 : Math.Max(1, Scale(damage, multiplier));
+        }
+
+        public string Name => Equals(Default) ? "Standard" : "Custom";
+        public int Hash { get; }
+        public string Digest => Hash.ToString("X8", CultureInfo.InvariantCulture);
+
+        private RidgeConfig(int[] snapshot)
+        {
+            values = snapshot;
+            // Reuse Drill's fingerprint for display and ready acknowledgements.
+            // Semantic comparisons also verify every field below.
+            ulong h = 14695981039346656037UL;
+            void Add(int value) => h = unchecked((h ^ (uint)value) * 1099511628211UL);
+            Add(Version);
+            foreach (int value in values) Add(value);
+            Hash = unchecked((int)(h ^ (h >> 32)));
+        }
+
+        public bool Equals(RidgeConfig? other)
+        {
+            if (ReferenceEquals(this, other)) return true;
+            if (other == null || Hash != other.Hash) return false;
+            for (int i = 0; i < Count; i++)
+                if (values[i] != other.values[i]) return false;
+            return true;
+        }
+
+        public override bool Equals(object? obj) => Equals(obj as RidgeConfig);
+        public override int GetHashCode() => Hash;
+        public int[] ToArray() => (int[])values.Clone();
+
+        public static bool TryCreate(int[]? draft, out RidgeConfig result)
+        {
+            result = Default;
+            if (draft == null || draft.Length != Count) return false;
+            var snapshot = (int[])draft.Clone();
+            bool standard = true;
+            for (int i = 0; i < Count; i++)
+            {
+                if (!settings[i].Accepts(snapshot[i])) return false;
+                if (snapshot[i] != settings[i].Initial) standard = false;
+            }
+            if (!standard) result = new RidgeConfig(snapshot);
+            return true;
+        }
+
+        public bool TrySet(int index, int value, out RidgeConfig result)
+        {
+            result = this;
+            if ((uint)index >= Count || !settings[index].Accepts(value)) return false;
+            if (value == values[index]) return true;
+            var copy = ToArray();
+            copy[index] = value;
+            result = new RidgeConfig(copy);
+            return true;
+        }
+
+        // Canonical ASCII, safe as a single server launch argument. Upgrade
+        // only complete earlier versions. Missing fields use Standard defaults.
+        public string Encode()
+        {
+            var text = new StringBuilder(Version.ToString(CultureInfo.InvariantCulture));
+            foreach (int value in values)
+                text.Append(',').Append(value.ToString(CultureInfo.InvariantCulture));
+            return text.ToString();
+        }
+
+        private static int SizeFor(int version) => version switch
+        {
+            1 => LegacyCount, 2 => BalanceCount, 3 => EncounterCount, 4 => DepthCount, 5 => StudyCount, 6 => StandardCount, 7 => 124, 8 => 125, 9 => 149,
+            10 => 171, Version => Count, _ => 0
+        };
+
+        public static bool TryParse(string? text, out RidgeConfig result)
+        {
+            result = Default;
+            if (text == null || text.Length > 6 * Count + 8) return false;
+            string[] parts = text.Split(',');
+            if (!WholeNumber(parts[0], out int version)) return false;
+            int count = SizeFor(version);
+            if (count == 0 || parts.Length != count + 1) return false;
+            var draft = Default.ToArray();
+            if (version == 2) draft[72] = 5;
+            for (int i = 0; i < parts.Length - 1; i++)
+            {
+                if (!WholeNumber(parts[i + 1], out draft[i])) return false;
+            }
+            return TryCreate(draft, out result);
+        }
+
+        private static bool WholeNumber(string number, out int value)
+        {
+            value = 0;
+            if (number.Length == 0 || (number.Length > 1 && number[0] == '0')) return false;
+            foreach (char c in number) if (c < '0' || c > '9') return false;
+            return int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out value);
+        }
+
+        // This named form is for human editing. The helper process, Unity and
+        // tests share it without a UnityEngine or reflection serializer dependency.
+        public string ExportText()
+        {
+            var text = new StringBuilder();
+            text.AppendLine("# Ridge match rules. Use whole numbers. A switch is 1 for on, 0 for off.");
+            text.AppendLine("# Each accepted order locks its fee, training and deployment. Cancel before exit to recover payment.");
+            text.AppendLine("# Bridge jobs reserve alloy on dispatch. Stop before arrival for a refund. Assembly and evacuation use their original quotes.");
+            text.AppendLine("# Salvage is the share of a destroyed enemy guard or heavy available for worker recovery.");
+            text.AppendLine("# Renewal adds one raw unit per active depleted deposit per interval. Zero disables it.");
+            text.AppendLine("# Power is continuous. Compute is simultaneous capacity. A shortage pauses the affected job.");
+            text.AppendLine($"# One second is {Duel.Rate} ticks. Ranges are millimetres and speeds are mm/s.");
+            text.AppendLine("# Percentages scale the base fields. Higher fire rate shortens the shot interval.");
+            text.AppendLine("# Live changes require solo play. Pause is optional. Purchases retain their quoted cost and time.");
+            text.AppendLine("# Existing repairs and weapon cooldowns finish under their original rules.");
+            text.AppendLine("# Each harvest sets its duration and load when gathering begins. Edits affect later harvests.");
+            text.AppendLine("# Workers take only what remains. Cancelling ends the cycle. Cargo in transit stays unchanged.");
+            text.AppendLine("# Changing HP preserves the current health fraction. Turning fog off reveals both armies.");
+            text.AppendLine("# Both sides start with a lead and HQ plus the chosen workers and guards.");
+            text.AppendLine("# Solo AI decides on tick 1 and then every thinkTicks ticks.");
+            text.AppendLine("# Its normal attack threshold counts armed mobiles. Without a heavy it asks for two more.");
+            text.AppendLine("# Counterplay applies once on firing. Only completed depots can train heavies when heavyYard is on.");
+            text.AppendLine("# With progression on, study one doctrine at a depot, then unlock siege to train heavies.");
+            text.AppendLine("# Deliveries qualify a study. Training and building percentages do not affect its cost or duration.");
+            text.AppendLine("# A veteran can earn two ranks. Research and experience last for this match only.");
+            text.AppendLine("# Home always has alloy. Expansion counts are per bank. A single zone uses 0 surveyed, 1 inland or 2 crossing.");
+            text.AppendLine("# Turning a site off releases empty workers. Loads in transit still arrive. Restoring a site never resets mined stock.");
+            text.AppendLine("# Deposit sizes are total raw budgets. Changes subtract all ore already mined. Density only changes availability.");
+            text.AppendLine("# Population and queue limits govern new orders. Paid research keeps the original duration and refund.");
+            text.AppendLine("# Recovery pays stock per 100 raw delivered. Each seat carries separate hundredths, including after rate changes.");
+            text.AppendLine("# Research counts credited stock. The fee and training gates apply when the order is placed.");
+            text.AppendLine("# Heavy ammunition is spent per committed shot. Lower magazines cap remaining rounds. Raising capacity gives no free refill.");
+            text.AppendLine("# A worker pays for a repairable wreck once when the new crew can deploy. Stripping the first load forecloses capture.");
+            text.AppendLine("# Phase length 0 keeps clear daylight. Day, rain, night and dawn cycle in simulation time. Game end never depends on weather.");
+            text.AppendLine($"# Solo aiStyle 0 = {Style(0)}, 1 = {Style(1)}, 2 = {Style(2)}.");
+            text.Append("version=").AppendLine(Version.ToString(CultureInfo.InvariantCulture));
+            for (int i = 0; i < Count; i++)
+            {
+                var f = settings[i];
+                text.Append("# ").Append(f.Label).Append(f.Suffix)
+                    .AppendFormat(CultureInfo.InvariantCulture, " [{0}..{1}] step {2}", f.Min, f.Max, f.Step)
+                    .AppendLine(f.Live ? " live" : " setup only");
+                text.Append(f.Key).Append('=').AppendLine(values[i].ToString(CultureInfo.InvariantCulture));
+            }
+            return text.ToString();
+        }
+
+        public static bool TryImportText(string? text, out RidgeConfig result, out string error)
+        {
+            result = Default;
+            if (text == null || text.Length > MaxTextLength)
+            {
+                error = "Missing or oversized rules file.";
+                return false;
+            }
+            var draft = Default.ToArray();
+            var seen = new bool[Count];
+            int expected = 0;
+            using var reader = new StringReader(text);
+            int lineNumber = 0;
+            while (reader.ReadLine() is string raw)
+            {
+                lineNumber++;
+                string line = raw.Trim();
+                if (line.Length == 0 || line[0] == '#') continue;
+                int equals = line.IndexOf('=');
+                if (equals < 1 || !WholeNumber(line.Substring(equals + 1).Trim(), out int value))
+                {
+                    error = $"Line {lineNumber} needs a key and a whole number.";
+                    return false;
+                }
+                string key = line.Substring(0, equals).Trim();
+                if (key == "version")
+                {
+                    if (expected != 0 || value < 2 || SizeFor(value) == 0)
+                    {
+                        error = $"Line {lineNumber} repeats or changes the rules version.";
+                        return false;
+                    }
+                    expected = SizeFor(value);
+                    continue;
+                }
+                int index = Array.FindIndex(settings, s => s.Key == key);
+                if (index < 0 || seen[index])
+                {
+                    error = $"Unknown or repeated key on line {lineNumber}.";
+                    return false;
+                }
+                var field = settings[index];
+                if (!field.Accepts(value))
+                {
+                    error = $"{field.Key} requires {field.Min} to {field.Max} in steps of {field.Step}.";
+                    return false;
+                }
+                draft[index] = value;
+                seen[index] = true;
+            }
+            if (expected == BalanceCount) draft[72] = 5;
+            if (expected == 0) { error = "Missing rules version."; return false; }
+            for (int i = 0; i < Count; i++)
+            {
+                if (i < expected && !seen[i]) { error = $"Missing {settings[i].Key}."; return false; }
+                if (i >= expected && seen[i])
+                {
+                    error = $"{settings[i].Key} is outside the declared rules version.";
+                    return false;
+                }
+            }
+            error = "";
+            return TryCreate(draft, out result);
+        }
+
+        // Always derive from base values. A zero cost, passive weapon or fixed
+        // building remains zero. Positive quantities round to the nearest unit.
+        private static int Scale(int basis, int percent) =>
+            checked((int)(((long)basis * percent + 50) / 100));
+
+        // No role can gain a weapon or mobility by applying a multiplier.
+        private (int HP, int Shot, int Reach, int Cycle, int Speed, int Fee, int Time) BaseStats(Hull kind) => kind switch
+        {
+            Hull.Lead   => (this[29], this[30], this[31], this[32], this[33], 0, 0),
+            Hull.Worker => (this[35], 0, 0, 0, this[36], this[37], this[38]),
+            Hull.Patrol => (this[39], this[40], this[41], this[42], this[43], this[49], this[50]),
+            Hull.Heavy  => (this[44], this[45], this[46], this[47], this[48], this[51], this[52]),
+            Hull.Base   => (this[54], this[55], this[56], this[57], 0, this[58], this[59]),
+            Hull.Tower  => (this[60], this[61], this[62], this[63], 0, this[64], this[65]),
+            Hull.Depot  => (this[66], 0, 0, 0, 0, this[67], this[68]),
+            Hull.Scout  => (this[82], 0, 0, 0, this[83], this[84], this[85]),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+
+        public int Price(Hull kind) => Scale(BaseStats(kind).Fee, CostPercent);
+        public int RareCost(Hull kind) => kind == Hull.Heavy ? Scale(values[53], CostPercent) : 0;
+        public int Duration(Hull kind) => Scale(BaseStats(kind).Time,
+            RidgeStats.Mobile(kind) ? TrainPercent : BuildPercent);
+        public int GatherTicks => Scale(values[26], GatherPercent);
+        public int Load(bool rare) => Scale(rare ? values[28] : values[27], YieldPercent);
+        public int Deposit(int siteId) => siteId switch
+        {
+            >= 0 and <= 5 => values[12 + siteId],
+            >= 6 and <= 9 => values[73 + siteId - 6],
+            10 or 12 => values[12], 11 or 13 => values[15],
+            _ => throw new ArgumentOutOfRangeException(nameof(siteId))
+        };
+
+        public int Damage(Hull kind) => Scale(BaseStats(kind).Shot, DamagePercent);
+        public int Hits(Hull kind) => Scale(BaseStats(kind).HP, HealthPercent);
+        public int Speed(Hull kind, Side side) =>
+            Scale(kind == Hull.Lead && side == Side.FarShore ? values[34] : BaseStats(kind).Speed, SpeedPercent);
+        public int Sight(Hull kind) => Scale(kind == Hull.Scout ? values[86] : RidgeStats.Sight(kind), SightPercent);
+        public int Range(Hull kind) => Scale(BaseStats(kind).Reach, RangePercent);
+        public int Reach(Hull kind) => Fog ? Math.Min(Range(kind), Sight(kind)) : Range(kind);
+        public int Period(Hull kind) => (BaseStats(kind).Cycle * 100 + FireRatePercent / 2) / FireRatePercent;
+    }
+}

@@ -13,6 +13,9 @@ namespace Crossing
 
         private static int Main(string[] args)
         {
+            if (args.Length is 5 or 6 or 7 && (args[0] == "--duel" || args[0] == "--bot"))
+                return DuelHost.Run(args);
+
             if (args.Length != 1 || args[0] != "--stdio" ||
                 !Console.IsInputRedirected || !Console.IsOutputRedirected)
                 return 2;

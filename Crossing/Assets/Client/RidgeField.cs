@@ -1,0 +1,434 @@
+#nullable enable
+using System;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+using Object = UnityEngine.Object;
+
+namespace Crossing
+{
+    // Both lenses see the actual rescue valley. Millimetres on the wire are
+    // relative to the northwest corner of the original bridge deck.
+    internal sealed class RidgeField : IDisposable
+    {
+        private readonly ValleyScene valley;
+        private RidgeMap layout = RidgeMap.Reference;
+        private readonly ViewRig rig;
+        private readonly Mesh carrier;
+        private readonly Material paint;
+        private readonly Transform walker;
+        private readonly AmbientMode oldAmbient = RenderSettings.ambientMode;
+        private readonly Color oldSky = RenderSettings.ambientSkyColor;
+        private readonly Color oldHorizon = RenderSettings.ambientEquatorColor;
+        private readonly Color oldDeck = RenderSettings.ambientGroundColor;
+        private readonly ReflectionProbe[] probes;
+        private RenderTexture[]? radiance;
+        private readonly RidgeFilm april, lintel;
+        private readonly RidgeIndustry industry;
+        private readonly RidgeCampusScene campuses;
+        private readonly RidgeRoles roles;
+        private readonly RidgeEffects effects;
+        private readonly RidgeShroud shroud = new RidgeShroud();
+        private readonly VolumeProfile skyProfile;
+        private readonly ColorAdjustments skyGrade;
+        private readonly Volume skyVolume;
+        private int lastLight=-1;
+        private void Atmosphere(DuelView? state)
+        {
+            int phase=state==null?0:RidgeTactics.Phase(state.Config,state.Tick);
+            if(phase==lastLight) return;
+            lastLight=phase;
+            skyVolume.enabled=phase!=0;
+            skyGrade.postExposure.Override(phase switch {1=>-.25f,2=>-.50f,3=>-.33f,_=>0f});
+            skyGrade.saturation.Override(phase==1?-18f:phase==2?-12f:0f);
+            skyGrade.colorFilter.Override(phase switch {
+                1=>new Color(.83f,.92f,1),2=>new Color(.74f,.84f,1),3=>new Color(1,.89f,.84f),_=>Color.white
+            });
+        }
+        private float crawling, fold = .075f;
+        private readonly RidgeMotion motion = new RidgeMotion();
+        internal RidgeCompany Company { get; }
+        public Camera Lens => rig.Tactical;
+        internal float UnitTime { get; private set; }
+        public int Mode => CameraPath.Mode;
+        internal RidgeCamera CameraPath { get; }
+        private int requestedMode = -1, requestedFocus = -1;
+
+        public RidgeField(Transform root)
+        {
+            RiverMirror.Configure();
+            valley = new ValleyScene(root,flushDeck:true);
+            // A separate URP volume keeps board conditions on the active field
+            // and never edits the shared rescue lighting or camera assets.
+            skyVolume = new GameObject("Ridge conditions").AddComponent<Volume>();
+            skyVolume.transform.SetParent(root,false);
+            skyVolume.isGlobal=true;
+            skyVolume.priority=40f;
+            skyProfile=ScriptableObject.CreateInstance<VolumeProfile>();
+            skyGrade=skyProfile.Add<ColorAdjustments>();
+            skyVolume.sharedProfile=skyProfile;
+            skyVolume.enabled=false;
+            // Forward+ won both Ridge paths. Leave the rescue view and any
+            // other quality assets on their existing renderer.
+            int renderer = -1;
+            if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset pipeline)
+            {
+                var entries = pipeline.rendererDataList;
+                for (int i = 0; i < entries.Length; i++)
+                    if (entries[i] && entries[i].name == "RidgeClustered") { renderer = i; break; }
+            }
+            rig = new ViewRig(root,valley,renderer);
+            // Broad return from the pale river bank, fixed in world space.
+            var sky = new GameObject("South bank bounce").AddComponent<Light>();
+            sky.transform.SetParent(root,false);
+            sky.type = LightType.Directional;
+            sky.transform.rotation = Quaternion.LookRotation(new Vector3(-.51f,-.41f,.89f));
+            sky.color = new Color(.77f,.86f,1);
+            sky.intensity = .82f;
+            sky.shadows = LightShadows.None;
+            rig.Close.enabled = false;
+            carrier = WalkerFactory.MakeCarrier();
+            paint = WalkerFactory.Paint(false);
+            paint.SetVector("_StripeTint", new Vector4(.045f,.19f,.62f,0));
+            paint.SetFloat("_UnitSerial",0);
+            walker = new GameObject("April | field carrier").transform;
+            walker.SetParent(root,false);
+            walker.gameObject.AddComponent<MeshFilter>().sharedMesh = carrier;
+            walker.gameObject.AddComponent<MeshRenderer>().sharedMaterial = paint;
+            april = new RidgeFilm(walker,false);
+            lintel = new RidgeFilm(root,true);
+            CameraPath = new RidgeCamera(rig,lintel.Root,walker,motion);
+            // Match the valley sky, river horizon and wet bridge. Runtime
+            // geometry has no baked ambient probes in an empty startup scene.
+            RenderSettings.ambientMode = AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = new Color(.60f,.68f,.80f);
+            RenderSettings.ambientEquatorColor = new Color(.52f,.49f,.44f);
+            RenderSettings.ambientGroundColor = new Color(.41f,.378f,.328f);
+            Company = new RidgeCompany(valley);
+            industry = new RidgeIndustry(root,this);
+            campuses=new RidgeCampusScene(root,valley.CampusMaterial);
+            roles = new RidgeRoles(root);
+            effects = new RidgeEffects(root,this);
+            // Separate local volumes. All are captured from the fixed
+            // architecture once and reused by Lit glass and wet paving.
+            probes = new[]
+            {
+                DeckReflection(root),
+                Shop(root,"East lift",new Vector3(13,4,-66),new Vector3(21,8,-71),new Vector3(32,21,48)),
+                Shop(root,"West booking",new Vector3(-19.89f,7.35f,70.61f),new Vector3(-23,7,72),new Vector3(26,14,26)),
+                Shop(root,"Ferry market",new Vector3(39,3.25f,37),new Vector3(40,7,45),new Vector3(54,18,25)),
+                Shop(root,"Garden court",new Vector3(34,3.25f,-11),new Vector3(40,7,-17),new Vector3(54,18,29)),
+                Shop(root,"Collector hall",new Vector3(-32,3.25f,-9),new Vector3(-40,7,-19),new Vector3(54,18,25)),
+                Shop(root,"Collector cut",new Vector3(-37,4.75f,35),new Vector3(-40,7,45),new Vector3(54,18,25))
+            };
+        }
+
+        private ReflectionProbe DeckReflection(Transform root)
+        {
+            // The bridge is intact for this encounter. Capture its shaded
+            // girders, sky and deck once. Neither moving machine may be baked
+            // into that view, or it will leave a ghost when it walks away.
+            const int moving = 8;
+            foreach (var actor in new[] {walker,lintel.Root})
+                foreach (var part in actor.GetComponentsInChildren<Transform>(true))
+                    part.gameObject.layer = moving;
+            var point = new Vector3(0,1.25f,0);
+            return Shop(root,"Span",point,point,new Vector3(16,3.1f,10.2f),256);
+        }
+
+        private static ReflectionProbe Shop(Transform root,string label,Vector3 point,Vector3 center,
+                                            Vector3 size,int resolution=128)
+        {
+            var probe = new GameObject(label+" | local reflections").AddComponent<ReflectionProbe>();
+            probe.transform.SetParent(root,false);
+            probe.transform.localPosition = point;
+            probe.center = center-point;
+            probe.size = size;
+            probe.blendDistance = resolution == 256 ? .22f : 2;
+            probe.boxProjection = true;
+            // Never bake the players, moving equipment or the glass itself.
+            probe.cullingMask = ~(1 << 8);
+            probe.resolution = resolution;
+            probe.hdr = true;
+            probe.nearClipPlane = .06f;
+            probe.farClipPlane = 4250;
+            probe.clearFlags = ReflectionProbeClearFlags.Skybox;
+            probe.mode = ReflectionProbeMode.Custom;
+            probe.customBakedTexture = RenderSettings.customReflectionTexture;
+            return probe;
+        }
+
+        private void CaptureDeck()
+        {
+            // OnAwake probes stay empty without a drawable. Render the
+            // static scenery once, with one camera for every local position.
+            radiance = new RenderTexture[probes.Length];
+            var capture = new GameObject("Local reflection capture").AddComponent<Camera>();
+            capture.enabled = false;
+            capture.clearFlags = CameraClearFlags.Skybox;
+            capture.allowHDR = true;
+            capture.allowMSAA = false;
+            for (int i=0;i<probes.Length;i++)
+            {
+                var probe = probes[i];
+                var texture = new RenderTexture(probe.resolution,probe.resolution,24,
+                    RenderTextureFormat.ARGBHalf,RenderTextureReadWrite.Linear)
+                {
+                    name = probe.name, dimension = TextureDimension.Cube,
+                    useMipMap = true, autoGenerateMips = false, filterMode = FilterMode.Trilinear
+                };
+                radiance[i] = texture;
+                texture.Create();
+                capture.transform.position = probe.transform.position;
+                capture.nearClipPlane = probe.nearClipPlane;
+                capture.farClipPlane = probe.farClipPlane;
+                capture.cullingMask = probe.cullingMask;
+                if (capture.RenderToCubemap(texture))
+                {
+                    texture.GenerateMips();
+                    probe.customBakedTexture = texture;
+                }
+                else Debug.LogWarning("Using sky reflection for " + probe.name);
+            }
+            Object.Destroy(capture.gameObject);
+        }
+
+        public static Vector3 World(int x, int y, int station=0) =>
+            new Vector3((x - RidgeLayout.OriginX) * .001f,0,(RidgeLayout.SouthY - y - station) * .001f);
+
+        // Update may see a reinforcement before LateUpdate has its first
+        // pose. Resolve the authorized contact, never the former array slot.
+        public Vector3 Member(Contact unit) => motion.Visible(unit.Id)
+            ? motion[unit.Id].Position : Ground(unit.X,unit.Y);
+
+        private static bool Small(DuelView view, Contact unit) =>
+            (unit.Seat == view.Seat ? view.Own : view.Rival) == Side.FarShore;
+
+        // One physical centre and selection radius for picking, indicators,
+        // camera inspection and hit effects. Screen-space assistance is separate.
+        public static float Height(DuelView view, Contact unit) => unit.Kind == Hull.Lead
+            ? (Small(view,unit) ? .055f : .77f)
+            : RidgeStats.Mobile(unit.Kind) ? .56f : RidgeIndustry.Height(unit.Kind);
+        public static float Radius(DuelView view, Contact unit) => unit.Kind == Hull.Lead
+            ? (Small(view,unit) ? .108f : .82f)
+            : RidgeStats.Mobile(unit.Kind) ? .51f : RidgeIndustry.Radius(unit.Kind);
+        public Vector3 Ground(int x, int y)
+        {
+            Vector3 p = World(x,y,layout.Station);
+            p.y = valley.SurfaceY(p.x,p.z);
+            return p;
+        }
+        internal bool PickSupport(DuelView v,Vector2 pixel) =>
+            Lens.pixelRect.Contains(pixel) && campuses.Pick(v,Lens.ScreenPointToRay(pixel));
+
+        public bool TryTarget(Vector2 screen, out int x, out int y)
+        {
+            x = y = 0;
+            // ValleyScene's rescue camera clamps sky rays to a long horizontal
+            // reach. At machine height that can still lie inside the map.
+            if (!Lens.pixelRect.Contains(screen) || Lens.ScreenPointToRay(screen).direction.y >= -.001f)
+                return false;
+            var hit = rig.Ground(screen);
+            x = RidgeLayout.OriginX + Mathf.RoundToInt(hit.x*1000);
+            y = layout.MainY - Mathf.RoundToInt(hit.z*1000);
+            return !layout.Blocked(x,y);
+        }
+        public Transform Actor(Side side) => side == Side.FarShore ? lintel.Root : walker;
+        // Resolve input against this frame's roster, even when a reveal or
+        // deletion arrived between Update and the preceding LateUpdate.
+        public void SetMode(int mode) { requestedMode = mode; requestedFocus = -1; }
+        public void Focus(int id) { requestedFocus = id; requestedMode = -1; }
+
+        internal void NextLead()
+        {
+            int own=CameraPath.Seat;
+            int first=Mode==2 ? own : 1-own;
+            if(motion.Lead(first)==0) first=1-first;
+            if(motion.Lead(first)!=0) SetMode(first==own ? 1 : 2);
+        }
+
+        public void Navigate(bool pointerBlocked = false)
+        {
+            var input = new Vector2((Input.GetKey(KeyCode.D) ? 1 : 0)-(Input.GetKey(KeyCode.A) ? 1 : 0),
+                                    (Input.GetKey(KeyCode.W) ? 1 : 0)-(Input.GetKey(KeyCode.S) ? 1 : 0));
+            CameraPath.Pan(input,Mathf.Min(.1f,Time.unscaledDeltaTime));
+            CameraPath.Tilt(((Input.GetKey(KeyCode.UpArrow)?1:0)-(Input.GetKey(KeyCode.DownArrow)?1:0))*38f*Mathf.Min(.1f,Time.unscaledDeltaTime));
+            if (Input.GetKeyDown(KeyCode.Tab)) NextLead();
+            if (Input.GetKeyDown(KeyCode.Home)) SetMode(0);
+            if (Input.GetKeyDown(KeyCode.LeftBracket)) CameraPath.RiverView(false);
+            if (Input.GetKeyDown(KeyCode.RightBracket)) CameraPath.RiverView(true);
+            float turn = !pointerBlocked && Input.GetMouseButton(2) ? Input.GetAxis("Mouse X") * 4 : 0;
+            turn += ((Input.GetKey(KeyCode.E) ? 1 : 0)-(Input.GetKey(KeyCode.Q) ? 1 : 0))*Time.unscaledDeltaTime*65;
+            CameraPath.Orbit(turn);
+            if (!pointerBlocked) CameraPath.Zoom(Input.mouseScrollDelta.y,Input.mousePosition);
+        }
+
+        private static void Show(Transform root, bool visible)
+        {
+            if (root.gameObject.activeSelf != visible) root.gameObject.SetActive(visible);
+        }
+
+        internal void SurveySeat(DuelView report) => shroud.Observe(report);
+        internal int SurveyState(DuelView report,int x,int y) => shroud.State(report,x,y);
+        internal RidgeShroud Survey => shroud;
+        private bool preserveLens;
+        internal void CutView(int through,bool preserve=false)
+        {
+            // ReadWatch has already collected both ordinary reports for this
+            // tick. Remove the outgoing overlay without erasing either bank.
+            // ResetRidge / Present(null) owns session teardown.
+            shroud.CutDisplay();
+            effects.CutView(through);
+            preserveLens=preserve;
+            motion.Clear();
+            Company.Clear();
+            requestedMode = requestedFocus = -1;
+        }
+
+        public void Present(DuelView? match, Side chosen, bool fullMap=false, int speed=RidgeWatch.Minimum)
+        {
+            float dt = Mathf.Min(.1f,Time.unscaledDeltaTime);
+            float time = Time.time;
+            layout = match?.Layout ?? RidgeMap.Reference;
+            CameraPath.Observe(match);
+            Atmosphere(match);
+            valley.BindSurvey(match);
+            valley.Present(time,-1,true,false,true);
+            valley.PresentPassages(match);
+            float poseDelta = dt;
+            float walking = 0, weight = 0, active = 0;
+            float aprilDamage = 0, lintelDamage = 0;
+            if (match == null)
+            {
+                motion.Clear();
+                Company.Clear();
+                Show(walker,true);
+                Show(lintel.Root,true);
+                crawling = 0;
+                // On the same steel deck as the live encounter, away from the white stripe.
+                walker.SetPositionAndRotation(new Vector3(-3,0,1), Quaternion.Euler(0,125,0));
+                lintel.Root.SetPositionAndRotation(new Vector3(3,0,1), Quaternion.Euler(0,224,0));
+            }
+            else
+            {
+                poseDelta = motion.Advance(match,valley,dt*speed/RidgeWatch.Scale);
+                if (motion.NewSession)
+                {
+                    Company.Clear();
+                    if(preserveLens) CameraPath.SwitchObserver(match);
+                    else CameraPath.Start(match,fullMap);
+                    preserveLens=false;
+                    crawling = 0;
+                    fold = .075f;
+                }
+                int farSeat = match.Own == Side.FarShore ? match.Seat : 1 - match.Seat;
+                int small = motion.Lead(farSeat), carrierId = motion.Lead(1 - farSeat);
+                // Disable the entire rig, including its shadow, light and
+                // reflected geometry. No substitute for a missing lead.
+                if (small == 0 && lintel.Root.gameObject.activeSelf) lintel.Pose(0,.075f,0);
+                if (carrierId == 0 && walker.gameObject.activeSelf) april.Pose(0,0,0);
+                Show(lintel.Root,small != 0);
+                Show(walker,carrierId != 0);
+                if (small != 0)
+                {
+                    ref readonly var far = ref motion[small];
+                    lintel.Root.SetPositionAndRotation(far.Position,far.Rotation);
+                    active = far.Weight;
+                    lintelDamage = far.Damage;
+                    if (active > 0) crawling = far.Travel;
+                    else crawling = Mathf.MoveTowards(crawling,Mathf.Round(crawling/.03f)*.03f,.12f*poseDelta);
+                }
+                else { crawling = 0; fold = .075f; }
+                if (carrierId != 0)
+                {
+                    ref readonly var custodian = ref motion[carrierId];
+                    walker.SetPositionAndRotation(custodian.Position,custodian.Rotation);
+                    walking = custodian.Travel;
+                    weight = custodian.Weight;
+                    aprilDamage = custodian.Damage;
+                }
+            }
+            // Units, attachments and the carrier mount use one simulation
+            // clock. Camera input and lobby animation keep their own clocks.
+            UnitTime = match == null ? time : motion.Seconds;
+            Shader.SetGlobalFloat("_FieldTime",UnitTime);
+            if (walker.gameObject.activeSelf)
+            {
+                paint.SetFloat("_Motion",weight);
+                paint.SetFloat("_Stride",walking);
+                april.Root.localPosition = WalkerFactory.AprilMount(walking,weight,UnitTime);
+                april.Root.localRotation = WalkerFactory.AprilRotation(walking,weight,UnitTime);
+                april.Pose(walking,weight,aprilDamage);
+            }
+            if (lintel.Root.gameObject.activeSelf)
+            {
+                fold = Mathf.MoveTowards(fold,active > 0 ? .18f : .075f,poseDelta*.72f);
+                lintel.Pose(crawling,fold,lintelDamage);
+            }
+            Side own = match?.Own ?? chosen;
+            if (match != null)
+            {
+                if (requestedMode >= 0) CameraPath.Select(requestedMode);
+                if (requestedFocus >= 0) CameraPath.Focus(requestedFocus);
+            }
+            requestedMode = requestedFocus = -1;
+            CameraPath.Present(match != null,own,dt,time);
+            shroud.Present(match,Lens,fullMap);
+            valley.FrameShops(Lens);
+            if (walker.gameObject.activeSelf) april.SetLens(Lens);
+            if (lintel.Root.gameObject.activeSelf) lintel.SetLens(Lens);
+            // Capture before enabling any destructible site or combat light.
+            if (radiance == null) CaptureDeck();
+            industry.Present(match);
+            campuses.Present(match);
+            effects.Present(match,speed);
+            rig.Reflect();
+            roles.Begin(match);
+            if (match != null)
+            {
+                Company.Begin(Lens,rig.DeckMirror);
+                foreach (var c in match.Units)
+                {
+                    if (c.Kind == Hull.Lead || !RidgeStats.Mobile(c.Kind)) continue;
+                    ref readonly var pose = ref motion[c.Id];
+                    Quaternion rotation = pose.Rotation;
+                    Company.Add(c.Id,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight);
+                    roles.Add(c,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight);
+                }
+                Company.Draw();
+                roles.Draw();
+            }
+        }
+
+        public void Dispose()
+        {
+            RenderSettings.ambientMode = oldAmbient;
+            RenderSettings.ambientSkyColor = oldSky;
+            RenderSettings.ambientEquatorColor = oldHorizon;
+            RenderSettings.ambientGroundColor = oldDeck;
+            if (radiance != null)
+                for (int i=0;i<probes.Length;i++)
+                {
+                    probes[i].customBakedTexture = null;
+                    radiance[i].Release();
+                    Object.Destroy(radiance[i]);
+                }
+            skyVolume.enabled=false;
+            skyVolume.sharedProfile=null;
+            Object.Destroy(skyProfile);
+            Object.Destroy(skyVolume.gameObject);
+            shroud.Dispose();
+            effects.Dispose();
+            roles.Dispose();
+            campuses.Dispose();
+            industry.Dispose();
+            Company.Dispose();
+            lintel.Dispose();
+            april.Dispose();
+            rig.Dispose();
+            valley.Dispose();
+            Object.Destroy(paint);
+            Object.Destroy(carrier);
+        }
+    }
+}

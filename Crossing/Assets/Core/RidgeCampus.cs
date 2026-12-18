@@ -1,0 +1,285 @@
+#nullable enable
+using System;
+
+namespace Crossing
+{
+    public enum SitePhase : byte { None, Cold, Moving, Seating, Active, Isolated, Disabled, Rebuilding }
+    // A support facility is not a production HQ. Damage and service use the
+    // real industrial footprint. Do not inject a target into the unit roster.
+    public struct CampusReport
+    {
+        public SitePhase Phase;
+        public int Radial, Health, Max, Builder, Quote, Left, Total, Rack, Arrears, Target;
+        public bool Independent, Committed;
+        public bool Online => Phase==SitePhase.Active || Phase==SitePhase.Isolated;
+        public bool Busy => Phase==SitePhase.Seating || Phase==SitePhase.Rebuilding;
+        public int Width(Side side)=>side==Side.FarShore ? Committed ? RidgeMap.RingDiameter : RidgeMap.FoldedDiameter :
+            Independent ? RidgeMap.PlantWidth : RidgeMap.CivicWidth;
+        public int Depth(Side side)=>side==Side.FarShore ? Width(side) :
+            Independent ? RidgeMap.PlantDepth : RidgeMap.CivicDepth;
+        public (int X,int Y) Point(RidgeMap m,int seat)=>m.SurveyPoint(seat,Radial,m.Spine);
+        public (int X,int Y) Face(RidgeMap m,int seat,Side side,int x,int y)
+        {
+            var p=Point(m,seat);
+            int dx=x-p.X,dy=y-p.Y;
+            if(side==Side.FarShore)
+            {
+                double t=Math.Min(1,Width(side)*.5/Math.Max(1,Math.Sqrt((long)dx*dx+(long)dy*dy)));
+                return (p.X+(int)Math.Round(dx*t),p.Y+(int)Math.Round(dy*t));
+            }
+            var a=(X:p.X+Math.Clamp(dx,-Width(side)/2,Width(side)/2),Y:p.Y+Math.Clamp(dy,-Depth(side)/2,Depth(side)/2));
+            if(Independent) return a;
+            // The civic hall and its service wing share one circuit. Either
+            // facade can be scouted and attacked from its own exterior.
+            var wing=m.Campus(seat,3);
+            var b=(X:wing.X+Math.Clamp(x-wing.X,-RidgeMap.DepotWidth/2,RidgeMap.DepotWidth/2),
+                Y:wing.Y+Math.Clamp(y-wing.Y,-RidgeMap.DepotDepth/2,RidgeMap.DepotDepth/2));
+            long Range((int X,int Y) q)=>(long)(x-q.X)*(x-q.X)+(long)(y-q.Y)*(y-q.Y);
+            return Range(a)<=Range(b)?a:b;
+        }
+        public (int X,int Y) Door(RidgeMap m,int seat,bool north=false)=>
+            m.SurveyPoint(seat,Radial,m.Spine+(north?1:-1)*(RidgeMap.RingDiameter/2+RidgeLayout.Clearance+900));
+        public (int X,int Y) Ore(RidgeMap m,int seat)=>m.SurveyPoint(seat,Radial,RidgeMap.ShelfEnd-7000);
+    }
+
+    public sealed partial class Duel
+    {
+        private readonly CampusReport[] works=new CampusReport[2];
+        private readonly int[] worksVolley=new int[2], driveCarry=new int[2], worksSponsor=new int[2];
+        private readonly int[] reserveSpent=new int[2],basisHP=new int[2],basisMax=new int[2],lastHP=new int[2];
+        private readonly SitePhase[] previousWorks=new SitePhase[2];
+        private void StartWorks()
+        {
+            if(!layout.Extended || !Config.WorksEnabled) return;
+            for(int s=0;s<2;s++)
+                works[s]=new CampusReport {Phase=SitePhase.Cold,Radial=OpeningR(s),Max=Config.WorksHP,Health=Config.WorksHP};
+        }
+        private int OpeningR(int seat)=>Math.Abs(layout.Campus(seat,sides[seat]==Side.FarShore?0:2).X-RidgeLayout.OriginX);
+        private int ReserveSize(int seat,RidgeConfig cfg) => works[seat].Independent || works[seat].Radial==RidgeMap.BayInner
+            ?cfg.WorksPrime:cfg.WorksStock;
+        private void RetuneWorks(RidgeConfig next)
+        {
+            for(int s=0;s<2;s++)
+            {
+                ref var k=ref works[s];
+                if(k.Phase==SitePhase.None) continue;
+                if(k.Health>0)
+                {
+                    if(lastHP[s]!=k.Health || basisMax[s]==0) { basisHP[s]=k.Health;basisMax[s]=k.Max; }
+                    k.Health=lastHP[s]=Math.Clamp((basisHP[s]*next.WorksHP+basisMax[s]/2)/basisMax[s],1,next.WorksHP);
+                }
+                k.Max=next.WorksHP;k.Arrears=Math.Min(k.Arrears,next.WorksSeat);
+                if(k.Committed) k.Rack=Math.Max(0,ReserveSize(s,next)-reserveSpent[s]);
+            }
+        }
+        private bool ColdShop(int seat)=>sides[seat]==Side.FarShore && works[seat].Phase!=SitePhase.None &&
+            !works[seat].Committed;
+        private bool LinkedCivic(int seat)=>works[seat].Phase==SitePhase.Active && sides[seat]==Side.Custodians;
+        private bool CivicOnline(int seat)=>LinkedCivic(seat) && works[seat].Arrears==0;
+        private int DrawRack(int seat)
+        {
+            if(sides[seat]!=Side.Custodians || !works[seat].Online || works[seat].Arrears!=0) return 0;
+            int take=Math.Min(works[seat].Rack,Config.WorksRelease);
+            works[seat].Rack-=take;reserveSpent[seat]+=take;
+            return take;
+        }
+        private void SupplyWorks(int seat,GridBudget budget)
+        {
+            if(!works[seat].Online) return;
+            budget.PowerSupply+=Config.WorksPower;
+            if(!LinkedCivic(seat)) return;
+            // Household use precedes discretionary requests. The service fuse
+            // cannot drop a grid below its unconnected emergency capacity.
+            budget.Request(-1,Math.Min(Config.WorksReserve,Config.WorksPower),0);
+        }
+        private void CivicUse(int seat)
+        {
+            if(!LinkedCivic(seat)) return;
+            var b=grid[seat];
+            bool peak=b.PowerDemand> b.PowerSupply || Config.WorksReserve>Config.WorksPower;
+            works[seat].Arrears=Math.Clamp(works[seat].Arrears+(peak?1:-1),0,Config.WorksSeat);
+        }
+        private bool SeesWorks(Unit u,int s,bool gun)
+        {
+            var p=works[s].Face(layout,s,sides[s],Round(u.X),Round(u.Y));
+            return RidgeSees(u,p.X,p.Y,gun?LiveReach(u):ObserverSight(u,p.X,p.Y));
+        }
+        private CampusReport ReportWorks(int observer,int s)
+        {
+            var k=works[s];
+            if(observer==s || k.Phase==SitePhase.None) return k;
+            if(Config.Fog && !units.Exists(u=>u.Seat==observer && u.Health>0 && u.BuildTicks==0 && SeesWorks(u,s,false))) return default;
+            return new CampusReport {Phase=k.Phase,Radial=k.Radial,Max=k.Max,Health=k.Health,
+                Committed=k.Committed,Independent=k.Independent};
+        }
+        private bool FireOnWorks(Unit u)
+        {
+            if(!u.AimWorks) return false;
+            int s=1-u.Seat;
+            if(works[s].Health<=0 || !Stationary(u) || !SeesWorks(u,s,true))
+            { u.AimWorks=false;return false; }
+            if(u.Cooldown==0)
+            {
+                SpendRound(u);
+                worksVolley[s]+=Config.Shot(u.Kind,Hull.Depot,VeteranBonus(u,u.Damage));
+                u.Cooldown=u.Period;
+                if(!HasRound(u)) u.AimWorks=false;
+            }
+            return true;
+        }
+        private Unit? Sponsor(int seat)=>units.Find(u=>u.Seat==seat && u.Health>0 && u.BuildTicks==0 && RidgeStanding.Producer(u.Kind));
+        private bool WorksOrder(int seat,Directive d)
+        {
+            ref var k=ref works[seat];
+            if(k.Phase==SitePhase.None || !RidgeStanding.Valid(d.Action,d.Unit,d.X,d.Y)) return false;
+            bool shop=sides[seat]==Side.FarShore;
+            Unit? a=d.Unit==0?null:Find(d.Unit);
+            if(d.Unit!=0 && (a==null || a.Seat!=seat || a.Health<=0 || a.BuildTicks>0)) return false;
+            if(d.X==5)
+            {
+                if(a==null || !Stationary(a) || !RidgeStats.Mobile(a.Kind) || a.Damage<=0 || !HasRound(a) ||
+                    works[1-seat].Health<=0 || !SeesWorks(a,1-seat,true) || ReportWorks(seat,1-seat).Phase==SitePhase.None) return false;
+                ReleaseTask(a);RidgeStop(a);a.Duty=Duty.Off;a.AimWorks=true;
+                return true;
+            }
+            if(d.X==3)
+            {
+                if(k.Phase==SitePhase.Moving) { k.Phase=SitePhase.Cold;k.Target=0;return true; }
+                if(k.Builder!=0 && Find(k.Builder) is Unit crew)
+                { RidgeStop(crew);ReleaseTask(crew);return true; }
+                if(!k.Busy) return false;
+                CancelWorks(seat);return true;
+            }
+            if((d.X==2 && shop) || d.X==7)
+            {
+                if(!shop || a!=null || (k.Phase!=SitePhase.Cold && k.Phase!=SitePhase.Moving)) return false;
+                int destination=k.Phase==SitePhase.Moving ? (k.Target==RidgeMap.BayInner ? RidgeMap.BayOuter : RidgeMap.BayInner) :
+                    d.X==7 || k.Radial==RidgeMap.BayInner ? RidgeMap.BayOuter:RidgeMap.BayInner;
+                if(k.Radial==destination || k.Phase==SitePhase.Moving && d.X!=7) return false;
+                k.Target=destination;
+                k.Phase=SitePhase.Moving;
+                return true;
+            }
+            if(k.Builder!=0 || k.Busy || k.Phase==SitePhase.Moving) return false;
+            if(d.X==1 && k.Phase!=SitePhase.Cold || d.X==2 && k.Phase!=SitePhase.Cold ||
+                d.X==4 && k.Phase!=SitePhase.Disabled) return false;
+            if(d.X==1 && shop && k.Radial!=RidgeMap.BayOuter && k.Radial!=RidgeMap.BayInner) return false;
+            if(d.X==6 && (!shop || !k.Online || k.Rack<=0)) return false;
+            var sponsor=Sponsor(seat);
+            if(sponsor==null) return false;
+            int cost=d.X==2?Config.WorksBuildPrice:d.X==4 && k.Committed?Config.WorksRecovery:0;
+            if(d.X!=1)
+            {
+                if(a==null || a.Kind!=Hull.Worker || a.Cargo>0 || a.Scrap>0 || a.AmmoPack>0 || stock[seat]<cost) return false;
+                var candidate=k;
+                if(d.X==2) candidate.Radial=RidgeMap.BayOuter;
+                var door=d.X==6?candidate.Ore(layout,seat):candidate.Door(layout,seat);
+                if(!NorthRoute(a,door.X,door.Y)) return false;
+                ReleaseTask(a);a.Duty=Duty.Off;a.State=Work.Commission;a.Escrow=cost;
+                stock[seat]-=cost;k.Builder=a.Id;
+                if(d.X==6) return true;
+            }
+            previousWorks[seat]=k.Phase;
+            worksSponsor[seat]=sponsor.Id;
+            if(d.X==2){k.Radial=RidgeMap.BayOuter;k.Independent=true;}
+            k.Phase=d.X==4?SitePhase.Rebuilding:SitePhase.Seating;
+            k.Left=k.Total=d.X==2?Config.WorksBuild:Config.WorksSeat;
+            k.Quote=cost;
+            return true;
+        }
+        private void CancelWorks(int seat)
+        {
+            ref var k=ref works[seat];
+            if(k.Busy) k.Phase=previousWorks[seat];
+            if(k.Phase==SitePhase.Cold && k.Independent)
+            { k.Independent=false;k.Radial=OpeningR(seat); }
+            k.Left=k.Total=k.Quote=k.Builder=worksSponsor[seat]=0;
+        }
+        private void LeaveWorks(Unit u)
+        {
+            if(works[u.Seat].Builder==u.Id) CancelWorks(u.Seat);
+        }
+        private void NorthHaul(Unit u)
+        {
+            int seat=u.Seat;
+            ref var k=ref works[seat];
+            bool full=u.Cargo!=0;
+            var p=full?k.Door(layout,seat,true):k.Ore(layout,seat);
+            if(Distance2(u,p.X,p.Y)>1) return;
+            if(full)
+            {
+                int amount=Config.Refine(false,u.Cargo,ref alloyFraction[seat]);
+                stock[seat]+=amount;study[seat].Delivered+=amount;
+                RidgeCredit(u);
+                u.Cargo=u.CargoKind=0;u.LoadNode=-1;
+                p=k.Ore(layout,seat);
+                if(k.Rack==0) ReleaseTask(u); else NextHaul(u,p);
+                return;
+            }
+            if(k.Rack==0){ReleaseTask(u);return;}
+            if(u.WorkTicks==0){u.WorkTicks=Config.GatherTicks;u.GatherLoad=Config.Load(false);}
+            if(--u.WorkTicks>0) return;
+            u.Cargo=Math.Min(k.Rack,u.GatherLoad);k.Rack-=u.Cargo;reserveSpent[seat]+=u.Cargo;u.CargoKind=0;u.LoadNode=RidgeLayout.HomeNode(homePads[seat]);
+            p=k.Door(layout,seat,true);
+            NextHaul(u,p);
+        }
+        private void NextHaul(Unit u,(int X,int Y) p)
+        {
+            if(NorthRoute(u,p.X,p.Y)) return;
+            if(!layout.Frontier) { ReleaseTask(u); return; }
+            WaitNorth(u,p.X,p.Y);
+        }
+        private void WorksStep()
+        {
+            for(int seat=0;seat<2;seat++)
+            {
+                ref var k=ref works[seat];
+                if(k.Phase==SitePhase.None) continue;
+                Unit? a=k.Builder!=0?Find(k.Builder):null;
+                int damage=worksVolley[seat];worksVolley[seat]=0;
+                if(damage>0 && k.Health>0 && (k.Health=Math.Max(0,k.Health-damage))==0)
+                {
+                    if(a!=null){RidgeStop(a);ReleaseTask(a);}else CancelWorks(seat);
+                    k.Phase=SitePhase.Disabled;k.Target=0;k.Arrears=0;
+                    continue;
+                }
+                if(k.Phase==SitePhase.Moving)
+                {
+                    driveCarry[seat]+=Config.WorksSpeed;
+                    int distance=driveCarry[seat]/Rate;
+                    driveCarry[seat]%=Rate;
+                    k.Radial+=Math.Clamp(k.Target-k.Radial,-distance,distance);
+                    if(k.Radial==k.Target){k.Phase=SitePhase.Cold;k.Target=0;}
+                    continue;
+                }
+                if(k.Online)
+                {
+                    CivicUse(seat);
+                    if(a!=null) NorthHaul(a);
+                    continue;
+                }
+                if(!k.Busy) continue;
+                if(Find(worksSponsor[seat])==null || k.Builder!=0 && (a==null || a.State!=Work.Commission))
+                {
+                    if(a!=null){RidgeStop(a);ReleaseTask(a);}else CancelWorks(seat);
+                    continue;
+                }
+                if(a!=null)
+                {
+                    var p=k.Door(layout,seat);
+                    if(Distance2(a,p.X,p.Y)>1) continue;
+                }
+                if(--k.Left>0) continue;
+                if(k.Phase==SitePhase.Rebuilding) { k.Health=k.Max;basisMax[seat]=0; }
+                else
+                {
+                    k.Committed=true;
+                    k.Rack=ReserveSize(seat,Config);
+                }
+                k.Phase=!k.Committed?SitePhase.Cold:k.Independent?SitePhase.Isolated:SitePhase.Active;
+                k.Left=k.Total=k.Quote=k.Builder=worksSponsor[seat]=0;
+                if(a!=null) {a.Escrow=0;ReleaseTask(a);}
+            }
+        }
+    }
+}

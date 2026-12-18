@@ -1,0 +1,187 @@
+#nullable enable
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Crossing
+{
+    // Bottom-left render pixels throughout. IDs are stable across reorders,
+    // reinforcement and loss of contact. No snapshot index survives a pick.
+    internal static class RidgeSelection
+    {
+        internal enum Subject { None, Ground, Unit, Node, Pad }
+        internal readonly struct Target
+        {
+            internal readonly Subject What;
+            internal readonly int Id, X, Y;
+            internal Target(Subject what,int id,int x=0,int y=0)
+            { What=what; Id=id; X=x; Y=y; }
+        }
+
+        internal static Contact? Find(DuelView view,int id)
+        {
+            if (id>0)
+                foreach (var c in view.Units)
+                    if (c.Id==id && c.Health>0) return c;
+            return null;
+        }
+
+        internal static void Prune(DuelView view,HashSet<int> selected) =>
+            selected.RemoveWhere(id=>Find(view,id)?.Seat!=view.Seat);
+
+        internal static Vector3 Pixel(RidgeField field,DuelView view,int index)
+        {
+            var u=view.Units[index];
+            return field.Lens.WorldToScreenPoint(field.Member(u)+Vector3.up*RidgeField.Height(view,u));
+        }
+
+        internal static float Radius(DuelView view,int index,float pixelsPerMetre) =>
+            RidgeField.Radius(view,view.Units[index])*pixelsPerMetre;
+
+        internal static float FocalPixels(Camera lens) =>
+            lens.pixelHeight*.5f*Mathf.Abs(lens.projectionMatrix.m11);
+
+        internal static bool Click(Camera lens,Vector2 from,Vector2 to)
+        {
+            float tolerance=Mathf.Max(4,6*Mathf.Min(lens.pixelWidth/1440f,lens.pixelHeight/810f));
+            return (from-to).sqrMagnitude<tolerance*tolerance;
+        }
+
+        // Shared by picking, label placement and dispatch. Neutral map
+        // footprints never reveal which opposing bay is in use.
+        internal static bool KnownNode(DuelView v,int id)
+        {
+            if ((uint)id>=v.Layout.SiteTotal || (uint)id>=v.Remaining.Length || v.Remaining[id]<0 || !v.Layout.Active(v.Config,id))
+                return false;
+            for (int i=0;i<3;i++)
+            {
+                int pad=RidgeLayout.Candidate(v.Seat,i);
+                if (pad!=v.HomePad && RidgeLayout.HomeNode(pad)==id) return false;
+            }
+            return true;
+        }
+
+        internal static Target TargetAt(RidgeField field,DuelView v,Vector2 pixel)
+        {
+            var lens=field.Lens;
+            if (!lens.pixelRect.Contains(pixel)) return default;
+            var ray=lens.ScreenPointToRay(pixel);
+            float focal=FocalPixels(lens);
+            float slop=Mathf.Max(5,9*Mathf.Min(lens.pixelWidth/1440f,lens.pixelHeight/810f));
+            float nearest=float.PositiveInfinity, bestSlop=float.PositiveInfinity;
+            Target best=default, assisted=default;
+            int occupied=0;
+
+            void Consider(Subject what,int id,Vector3 center,float radius,Vector3 size)
+            {
+                var p=lens.WorldToScreenPoint(center);
+                if (p.z<lens.nearClipPlane || p.z>lens.farClipPlane) return;
+                float distance=(pixel-(Vector2)p).sqrMagnitude;
+                float r=radius*focal/p.z;
+                // Machinery uses its projected radius. Rectangular buildings
+                // and pads use their real footprint, even on a shallow orbit.
+                float depth=Vector3.Dot(center-ray.origin,ray.direction)-radius;
+                bool hit=size==Vector3.zero ? distance<=r*r :
+                    new Bounds(center,size).IntersectRay(ray,out depth);
+                if (hit)
+                {
+                    if (depth>=nearest) return;
+                    nearest=depth;
+                    best=new Target(what,id);
+                }
+                else if (distance<slop*slop && distance<bestSlop)
+                {
+                    bestSlop=distance;
+                    assisted=new Target(what,id);
+                }
+            }
+
+            foreach (var u in v.Units)
+            {
+                if (u.Health<=0) continue;
+                float h=RidgeField.Height(v,u);
+                var center=field.Member(u)+Vector3.up*h;
+                if (RidgeStats.Mobile(u.Kind))
+                    Consider(Subject.Unit,u.Id,center,RidgeField.Radius(v,u),Vector3.zero);
+                else
+                {
+                    if ((uint)u.Pad<RidgeLayout.PadCount) occupied|=1<<u.Pad;
+                    Consider(Subject.Unit,u.Id,center,0,Footprint(u.Kind==Hull.Tower,h));
+                }
+            }
+            for (int id=0;id<v.Layout.SiteTotal;id++)
+            {
+                if (!KnownNode(v,id)) continue;
+                var p=v.Layout.Site(id);
+                float h=RidgeIndustry.SiteHeight;
+                Consider(Subject.Node,id,field.Ground(p.X,p.Y)+Vector3.up*h,0,
+                    new Vector3(.002f*RidgeLayout.PadHalfX,2*h,.002f*RidgeLayout.NodeHalfZ));
+            }
+            // Only own empty pads are actionable. A hidden opposing building
+            // and its empty pad must produce exactly the same local answer.
+            for (int id=0;id<RidgeLayout.PadCount;id++)
+            {
+                if (!RidgeLayout.Allowed(v.Seat,v.HomePad,id)) continue;
+                if ((occupied&(1<<id))!=0) continue;
+                var p=v.Layout.Pad(id);
+                float h=RidgeIndustry.PadHeight*.5f;
+                Consider(Subject.Pad,id,field.Ground(p.X,p.Y)+Vector3.up*h,0,
+                    Footprint(RidgeLayout.Structure(id)==Hull.Tower,h));
+            }
+            if (best.What!=Subject.None) return best;
+            if (assisted.What!=Subject.None) return assisted;
+            return field.TryTarget(pixel,out int x,out int y) ? new Target(Subject.Ground,-1,x,y) : default;
+        }
+
+        private static Vector3 Footprint(bool tower,float height) =>
+            new Vector3(.002f*(tower ? RidgeLayout.TowerHalf : RidgeLayout.PadHalfX),
+                Mathf.Max(.12f,2*height),.002f*(tower ? RidgeLayout.TowerHalf : RidgeLayout.PadHalfZ));
+
+        internal static int Pick(RidgeField field,DuelView v,Vector2 pixel)
+        {
+            var target=TargetAt(field,v,pixel);
+            return target.What==Subject.Unit ? target.Id : -1;
+        }
+
+        internal static int PickNode(RidgeField field,DuelView v,Vector2 pixel)
+        {
+            var target=TargetAt(field,v,pixel);
+            return target.What==Subject.Node ? target.Id : -1;
+        }
+
+        internal static void Apply(RidgeField field,DuelView v,Vector2 from,Vector2 to,
+            bool shift,HashSet<int> selected,Target? marker=null)
+        {
+            var lens=field.Lens;
+            Rect viewport=lens.pixelRect;
+            if (!viewport.Contains(from) || !viewport.Contains(to)) return;
+            if (Click(lens,from,to))
+            {
+                var target=marker ?? TargetAt(field,v,to);
+                int id=target.What==Subject.Unit ? target.Id : -1;
+                if (Find(v,id)?.Seat==v.Seat) Toggle(selected,id,shift);
+                else if (!shift) selected.Clear();
+                return;
+            }
+
+            // Drag selects mobile units only. A factory inside the formation
+            // must not redirect a ground order into a rally point.
+            if (!shift) selected.Clear();
+            var box=Rect.MinMaxRect(Mathf.Min(from.x,to.x),Mathf.Min(from.y,to.y),
+                Mathf.Max(from.x,to.x),Mathf.Max(from.y,to.y));
+            for (int i=0;i<v.Units.Length;i++)
+            {
+                var u=v.Units[i];
+                if (u.Seat!=v.Seat || u.Health<=0 || !RidgeStats.Mobile(u.Kind)) continue;
+                Vector3 p=Pixel(field,v,i);
+                if (p.z>=lens.nearClipPlane && p.z<=lens.farClipPlane && box.Contains(p))
+                    selected.Add(u.Id);
+            }
+        }
+
+        internal static void Toggle(HashSet<int> selected,int id,bool shift)
+        {
+            if (!shift) selected.Clear();
+            if (!selected.Add(id)) selected.Remove(id);
+        }
+    }
+}

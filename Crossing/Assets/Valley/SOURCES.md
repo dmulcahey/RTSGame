@@ -11,3 +11,19 @@ The scene uses [Poly Haven](https://polyhaven.com/license) scans (CC0) in [Resou
 | [Rocky Ridge](https://polyhaven.com/a/rocky_ridge) | sky.hdr → HighRidge.hdr | HDR environment and sky |
 
 The mesh construction, structures, lighting, materials and collapse motion are original to this project. The water uses a procedurally generated texture in `Editor/WaterDetail.cs` and a bank map derived from the actual shoreline. Spray, wave contact impulses and audio timing use the same Unity physics samples.
+
+### Ridge Quays trees
+
+The Quays branch sheets use the 1K CC0 texture maps from [Island Tree 02](https://polyhaven.com/a/island_tree_02) and [Pine Tree 01](https://polyhaven.com/a/pine_tree_01). The [Poly Haven license](https://polyhaven.com/license) covers the downloaded assets. No model, web preview or generator package is needed at runtime.
+
+* The left half of `Grove.png` uses the island tree leaves. The right half uses pine twigs. Both use the diffuse image and the separate alpha mask. Each twig grows from the bottom centre of its tile. `Grove_nor_gl.png` uses the corresponding rotated normal maps.
+* `pine_tree_01_bark_diff_1k.jpg` and `pine_tree_01_bark_nor_gl_1k.jpg` are unmodified maps on the curved tree limbs.
+* The source files matched the eight published file sizes and MD5 values. Unity preserves mip coverage at a 0.45 cutoff on the two branch tiles.
+
+The Ridge skyline and water share the unmodified 2K [Wasteland Clouds PureSky](https://polyhaven.com/a/wasteland_clouds_puresky) panorama under the same Poly Haven CC0 terms. The original file is 4,614,016 bytes. Its verified SHA-256 is `c9be5b722797528f2deae5969d6af061e75fca912675bcb11d467de5eea427c6`. The rescue sky and the existing steel environment retain Rocky Ridge.
+
+## Ridge market and quay workers
+
+The two civilian meshes, their three distance levels, and the four regional wardrobe maps in [People](Resources/Valley/People) derive from the MakeHuman community’s CC0 assets. The base mesh, targets, weights and game rig come from [MPFB](https://github.com/makehumancommunity/mpfb2/tree/232321450cb8f1090efb30dd70465c6749dc94d6). The clothing, eyes and hair use [system assets](https://files.makehumancommunity.org/asset_packs/makehuman_system_assets/makehuman_system_assets_cc0.zip) including casualsuit05, bob01, casualsuit01, short01 and eyebrow009. Skin maps derive from the [CC0 skin collection](https://files.makehumancommunity.org/asset_packs/skins02/skins02_cc0.zip).
+
+[MarketRow](Resources/Valley/Assemblies/MarketRow.prefab) is an editable Unity prefab with 14 linked instances sourced from [Kits](Resources/Valley/Kits). Its origin sits at the central threshold. Local +Z faces the water. Pair a bay shell with its matching pane when moving it. The stands can move independently. Gameplay, lights and people stay with the site.

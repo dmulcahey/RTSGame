@@ -27,11 +27,14 @@ PY
 graphics=(-nographics)
 case "${1:-}" in
   import) opts=(-quit);;
-  pipeline) opts=();;
+  # macOS Bash 3 treats an empty array as unset under nounset.
+  pipeline) opts=(-noaudio);;
   # URP tests shader level and availability of multiple colour attachments
   # when filtering depth of field. A null graphics device strips the pass.
   build) opts=(-quit -executeMethod Crossing.Editor.Package.Build); graphics=(-force-metal);;
   *) echo "Usage: Tools/editor.sh import|pipeline|build" >&2; exit 2;;
 esac
 "$engine" -batchmode "${graphics[@]}" -projectPath "$PWD" -logFile "$PWD/Logs/$1.log" "${opts[@]}"
+# The Pipeline quit reply precedes the package manager's own exit.
+if [[ "$1" == pipeline ]]; then sleep 2; fi
 python3 ../benchmark/isolation.py check crossing-editor-exit-preview

@@ -1,0 +1,300 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+
+namespace Crossing
+{
+    // Standing orders belong to a seat, not to the lobby rules or an AI.
+    // Producers can also have a fire policy and an independent rally.
+    public enum FirePolicy : byte { Free, ArmedOnly, Hold }
+    public enum Duty : byte { Off, Alloy, Rare, Service, ReturnOnContact }
+    public enum Standby : byte { Ready, Enough, Paid, Study, Capacity, Budget,
+        NoWork, NoReceiver, Unsafe, NoLane, Research, Carrying, Returning, Stalled }
+
+    public static class RidgeStanding
+    {
+        public const int ReserveMax = 10000, ReserveStep = 10;
+        public const Maneuver Last = Maneuver.Found;
+        public static bool Producer(Hull h) => RidgeEconomy.CanTrain(h,Hull.Worker);
+        public static bool Armed(Hull h) => h==Hull.Base || h==Hull.Tower || h==Hull.Patrol ||
+            h==Hull.Heavy || h==Hull.Lead;
+        public static bool Recruit(Hull h) => h==Hull.Patrol || h==Hull.Heavy || h==Hull.Worker || h==Hull.Scout;
+        public static bool Valid(Maneuver op,int id,int x,int y) => op switch
+        {
+            Maneuver.Escort => id>0 && x>0 && id!=x && y==0,
+            Maneuver.Breach or Maneuver.Engineer => id>0 && (uint)x<RidgeMap.PassageCount && y==0,
+            Maneuver.Face => id>0 && x>=RidgeLayout.MinX && x<=RidgeLayout.MaxX && y>=RidgeMap.LowestY && y<=RidgeLayout.MaxY,
+            Maneuver.Signal => id>0 && (uint)x<=1 && y==0,
+            Maneuver.ClearSite => id>0 && (uint)x<RidgeFeature.Limit && y==0,
+            Maneuver.Found => y==0 && (x switch {1 or 3 or 7=>id==0,2=>id>=0,4 or 5 or 6=>id>0,_=>false}),
+            Maneuver.Recover => id>0 && x>0 && (uint)y<=1,
+            Maneuver.CancelJob or Maneuver.Resupply => id>0 && x>0 && y==0,
+            Maneuver.Grid => id==0 && RidgeGrid.Valid(x) && y==0,
+            Maneuver.Shelter => id>0 && x>0 && id!=x && y==0,
+            Maneuver.HoldPost => id>0 && (uint)x<=1 && y==0,
+            Maneuver.Evacuate => id>0 && x>=0 && y==0,
+            Maneuver.Reserve => id==0 && (uint)x<=ReserveMax && (uint)y<=ReserveMax,
+            Maneuver.Stance => id>0 && (uint)x<=(int)FirePolicy.Hold && y==0,
+            Maneuver.Duty => id>0 && (uint)x<=(int)Duty.ReturnOnContact && y==0,
+            Maneuver.Maintain => id>0 && (uint)x<=(int)Hull.Scout && Recruit((Hull)x) && (uint)y<=RidgeEconomy.Capacity,
+            Maneuver.RallyNode => id>0 && (uint)x<RidgeLayout.MaxSites && y==0,
+            _=> false
+        };
+        public static bool ValidDuty(Hull kind,Duty job) => job==Duty.Off ||
+            (kind==Hull.Worker && (job==Duty.Alloy || job==Duty.Rare || job==Duty.Service)) ||
+            (kind==Hull.Scout && job==Duty.ReturnOnContact);
+        public static string Reason(Standby state) => state switch
+        {
+            Standby.Enough => "Target met incl. paid orders",
+            Standby.Paid => "Waiting for paid queue",
+            Standby.Study => "Research in progress",
+            Standby.Capacity => "Crew limit reached",
+            Standby.Budget => "Waiting for stock above reserve",
+            Standby.NoWork => "No eligible work in sight",
+            Standby.NoReceiver => "Needs a working drop-off",
+            Standby.Unsafe => "Route unsafe or out of sight",
+            Standby.NoLane => "No open work lane",
+            Standby.Research => "Check unlock or producer",
+            Standby.Carrying => "Deliver cargo first",
+            Standby.Returning => "Contact · returning to post",
+            Standby.Stalled => "Path blocked · check route",
+            _ => "Active"
+        };
+    }
+
+    public sealed partial class Duel
+    {
+        private readonly int[] keepAlloy=new int[RidgeMap.Players], keepRare=new int[RidgeMap.Players];
+
+        private bool StandingOrder(Unit u,Directive o)
+        {
+            if(!RidgeStanding.Valid(o.Action,u.Id,o.X,o.Y)) return false;
+            switch(o.Action)
+            {
+                case Maneuver.Stance:
+                    if(!RidgeStanding.Armed(u.Kind)) return false;
+                    if(u.State==Work.Breach) AbortEngineering(u);
+                    u.Fire=(FirePolicy)o.X;
+                    u.AttackId=-1;
+                    if(u.Speed>0 && u.State==Work.Attack)
+                    {
+                        RidgeStop(u);
+                        u.State=Work.Idle;
+                    }
+                    return true;
+                case Maneuver.Maintain:
+                    if(!RidgeStanding.Producer(u.Kind) || o.Y>0 && (o.Y>Config.Capacity ||
+                        !RidgeAdvance.Train(Config,study[u.Seat].Siege,u.Kind,(Hull)o.X))) return false;
+                    u.Maintain=o.Y;
+                    u.Product=o.Y>0 ? (Hull)o.X : default;
+                    break;
+                case Maneuver.RallyNode:
+                    if(!RidgeStanding.Producer(u.Kind) || !SupplyKnown(u.Seat,o.X)) return false;
+                    u.RallyNode=o.X;
+                    u.HasRally=false;
+                    u.RallyX=u.RallyY=0;
+                    return true;
+                case Maneuver.Duty:
+                    Duty job=(Duty)o.X;
+                    if((u.Kind!=Hull.Worker && u.Kind!=Hull.Scout) || !RidgeStanding.ValidDuty(u.Kind,job)) return false;
+                    if(job==u.Duty && job!=Duty.Service) return true;
+                    // A carried load is never sold or dropped by a reassignment.
+                    // Allow the current haul to finish before changing its source.
+                    if((job==Duty.Service && u.Cargo>0) || (u.AmmoPack>0 && (job==Duty.Alloy || job==Duty.Rare))) return false;
+                    if(u.Kind==Hull.Worker)
+                    {
+                        bool same=u.NodeId>=0 && (job==Duty.Alloy || job==Duty.Rare) &&
+                            RidgeLayout.IsRare(layout.Site(u.NodeId).Type)==(job==Duty.Rare);
+                        if(!same && (u.Cargo==0 || job==Duty.Off))
+                        {
+                            RidgeStop(u);
+                            ReleaseTask(u);
+                        }
+                    }
+                    u.Duty=job;
+                    u.PostX=Round(u.X); u.PostY=Round(u.Y);
+                    break;
+                default: return false;
+            }
+            u.Standby=Standby.Ready;
+            u.CheckAt=0;
+            return true;
+        }
+
+        // All producers count the same live and paid units, including the
+        // tail of a queue. Each order is charged once by RidgeEnqueue.
+        private Standby MaintainStrength(Unit p)
+        {
+            int live=HousedCount(p.Seat,p.Product),total=HousedCount(p.Seat);
+            foreach(var mate in units)
+            {
+                if(mate.Seat!=p.Seat || mate.Health<=0) continue;
+                if(RidgeStats.Mobile(mate.Kind)) { total++; if(mate.Kind==p.Product) live++; }
+                foreach(var ticket in mate.Training) { total++; if(ticket.Kind==p.Product) live++; }
+            }
+            if(live>=p.Maintain) return Standby.Enough;
+            if(p.Training.Count>0) return p.State==Work.Blocked ? Standby.Stalled : Standby.Paid;
+            if(total>=Config.Capacity) return Standby.Capacity;
+            if(study[p.Seat].Site==p.Id) return Standby.Study;
+            if(!RidgeAdvance.Train(Config,study[p.Seat].Siege,p.Kind,p.Product)) return Standby.Research;
+            int alloyCost=Config.Price(p.Product), rareCost=Config.RareCost(p.Product);
+            if((alloyCost>0 && stock[p.Seat]-alloyCost<keepAlloy[p.Seat]) ||
+                (rareCost>0 && rare[p.Seat]-rareCost<keepRare[p.Seat])) return Standby.Budget;
+            return RidgeEnqueue(p,p.Product,0) ? Standby.Paid : Standby.Capacity;
+        }
+
+        private bool SupplyKnown(int seat,int id)
+        {
+            if((uint)id>=remaining.Length || !layout.Active(Config,id)) return false;
+            var site=layout.Site(id);
+            if(site.Seat!=seat || site.Type==0 && id!=RidgeLayout.HomeNode(homePads[seat])) return false;
+            return !RidgeVisible(seat,site.X,site.Y) || remaining[id]>0;
+        }
+
+        private bool Threat(int seat,int x,int y)
+        {
+            foreach(var enemy in units)
+                if(enemy.Seat!=seat && enemy.Damage>0 && enemy.BuildTicks==0 && enemy.Health>0 &&
+                   RidgeSees(enemy,x,y,LiveReach(enemy)) && RidgeVisible(seat,enemy)) return true;
+            return false;
+        }
+
+        // Knowledge is current seat sight, never another player's targets,
+        // the private opening draw or an omniscient traffic graph.
+        private bool SafeTrip(Unit u,Stack<(int X,int Y)>? path) => SafeTrip(u,path,Round(u.X),Round(u.Y));
+        private bool SafeTrip(Unit u,Stack<(int X,int Y)>? path,int x,int y)
+        {
+            if(path==null) return false;
+            if(Threat(u.Seat,x,y)) return false;
+            var map=PassagePlan(u.Seat,x,y);
+            foreach(var point in path)
+            {
+                if(!map.Clear(x,y,point.X,point.Y)) return false;
+                long dx=point.X-x,dy=point.Y-y;
+                int n=1+(int)(Math.Max(Math.Abs(dx),Math.Abs(dy))/WalkerGap);
+                for(int k=1;k<=n;k++)
+                {
+                    int a=x+(int)(dx*k/n), b=y+(int)(dy*k/n);
+                    if(!RidgeVisible(u.Seat,a,b) || Threat(u.Seat,a,b)) return false;
+                }
+                x=point.X; y=point.Y;
+            }
+            return true;
+        }
+
+        private Standby SeekSupply(Unit worker,int preferred=-1)
+        {
+            // Resume a stopped haul even when its source has since closed.
+            // Reserve a receiving lane independent of new extraction.
+            if(worker.Cargo>0 && worker.LoadNode>=0)
+            {
+                int lane=RidgeLane(worker,worker.LoadNode);
+                if(lane<0) return Standby.NoLane;
+                worker.NodeId=worker.LoadNode;
+                worker.Slot=lane;
+                RidgeReturn(worker);
+                return worker.Standby;
+            }
+            bool rareOre=worker.Duty==Duty.Rare;
+            int choice=-1;
+            double best=double.MaxValue;
+            var held=Standby.NoWork;
+            for(int id=0;id<remaining.Length;id++)
+            {
+                if(!SupplyKnown(worker.Seat,id)) continue;
+                var p=layout.Site(id);
+                if(RidgeLayout.IsRare(p.Type)!=rareOre || !RidgeVisible(worker.Seat,p.X,p.Y)) continue;
+                int slot=RidgeLane(worker,id);
+                if(slot<0) { held=Standby.NoLane; continue; }
+                var point=layout.PickupAt(id,slot);
+                double cost=id==preferred ? -1 : Distance2(worker,point.X,point.Y);
+                if(cost>=best) continue;
+                if(!SafeTrip(worker,FieldRoute(worker,point.X,point.Y))) { held=Standby.Unsafe; continue; }
+                bool receiver=false;
+                foreach(var home in units)
+                {
+                    if(home.Seat!=worker.Seat || home.BuildTicks>0 || !RidgeStanding.Producer(home.Kind)) continue;
+                    var dest=layout.DeliveryAt(home.Pad,slot,p.Type!=0);
+                    if(SafeTripFrom(worker,point,dest)) { receiver=true; break; }
+                }
+                if(!receiver) { held=Standby.NoReceiver; continue; }
+                best=cost;choice=id;
+            }
+            return choice<0 ? held : RidgeGather(worker,choice) ? Standby.Ready : Standby.NoLane;
+        }
+
+        private bool SafeTripFrom(Unit u,(int X,int Y) here,(int X,int Y) goal)
+        {
+            // Both sites belong to the worker's own bank.
+            var path=PassagePlan(u.Seat,here.X,here.Y).Route(here.X,here.Y,goal.X,goal.Y);
+            if(path==null) return false;
+            return SafeTrip(u,path,here.X,here.Y);
+        }
+
+        private Standby SeekService(Unit worker)
+        {
+            int radius=FieldSight(worker);
+            int bestId=-1;
+            double best=double.MaxValue;
+            var supply=SeekResupply(worker);
+            if(supply==Standby.Ready) return Standby.Ready;
+            Standby held=supply??Standby.NoWork;
+            foreach(var target in units)
+            {
+                if(!Repairable(worker,target) || Distance2(target,worker.PostX,worker.PostY)>(long)radius*radius) continue;
+                if(units.Exists(other=>other.Seat==worker.Seat && other.RepairId==target.Id)) continue;
+                double d=Distance2(worker,target.X,target.Y);
+                if(d>=best) continue;
+                if(Threat(worker.Seat,Round(target.X),Round(target.Y))) { held=Standby.Unsafe;continue; }
+                best=d; bestId=target.Id;
+            }
+            if(bestId<0) return held;
+            if(stock[worker.Seat]-Config.RepairCost<keepAlloy[worker.Seat]) return Standby.Budget;
+            if(!RidgeRepair(worker,bestId,true)) return Standby.NoLane;
+            return Standby.Ready;
+        }
+
+        private void StandingStep()
+        {
+            foreach(var u in units)
+            {
+                if(u.BuildTicks>0 || u.Health<=0 || (u.Duty==Duty.Off && u.Maintain==0) || Tick<u.CheckAt) continue;
+                u.CheckAt=Tick+Math.Max(1,Rate/2);
+                if(u.Maintain>0) { u.Standby=MaintainStrength(u); continue; }
+                if(u.Duty==Duty.ReturnOnContact)
+                {
+                    if(u.Standby==Standby.Returning && u.Path?.Count>0) continue;
+                    if(Threat(u.Seat,Round(u.X),Round(u.Y)))
+                    {
+                        if(RidgeRoute(u,u.PostX,u.PostY))
+                        {
+                            u.Standby=Standby.Returning;
+                            u.State=Work.Move;
+                        }
+                        else { RidgeStop(u);u.State=Work.Idle;u.Standby=Standby.Unsafe; }
+                    }
+                    else u.Standby=Standby.Ready;
+                    continue;
+                }
+                if(u.Path?.Count>0 && !SafeTrip(u,u.Path))
+                {
+                    RidgeStop(u);
+                    if(u.Returning && u.Cargo>0) RidgeReturn(u);
+                    else
+                    {
+                        ReleaseTask(u);
+                        u.Standby=Standby.Unsafe;
+                    }
+                    continue;
+                }
+                if(u.RepairId>=0 || u.ResupplyId>0 || u.NodeId>=0)
+                {
+                    if(!u.Returning || u.Receiver>=0)
+                        u.Standby=u.Stalled>Rate*2 ? Standby.Stalled : Standby.Ready;
+                    continue;
+                }
+                u.Standby=u.Duty==Duty.Service ? SeekService(u) : SeekSupply(u);
+            }
+        }
+    }
+}

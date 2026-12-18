@@ -1,0 +1,325 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        // Idle hulls can defend themselves. Explicit orders take precedence
+        // over a repair. A completed works can keep producing throughout.
+        private static bool Repairable(Unit worker, Unit target) =>
+            worker != target && worker.Seat == target.Seat && target.BuildTicks == 0 &&
+            target.Health > 0 && target.Health < target.Maximum &&
+            (!RidgeStats.Mobile(target.Kind) ||
+                (target.State == Work.Idle && !(target.Path?.Count > 0)));
+
+        private bool RidgeRepair(Unit worker, int id, bool automatic=false)
+        {
+            var target = Find(id);
+            if (target == null || !Repairable(worker, target)) return false;
+            if (worker.RepairId == id) return true;
+            if (stock[worker.Seat] + worker.Escrow < Config.RepairCost) return false;
+            // One job per target, including workers still approaching. No
+            // separate reservation survives cancellation or a worker death.
+            foreach (var other in units)
+                if (other.Seat == worker.Seat && other.RepairId == id) return false;
+
+            if (!RepairApproach(worker, target, automatic)) return false;
+            ReleaseTask(worker);
+            worker.State = Work.Repair;
+            worker.RepairId = id;
+            return true;
+        }
+
+        // Aiming and cooldown checks are free. Both kinds of fire commit at
+        // most one round, before this tick's service and after target checks.
+        private static bool HasRound(Unit u) => u.Kind != Hull.Heavy || u.Rounds > 0;
+
+        private static void SpendRound(Unit u)
+        {
+            if (u.Kind != Hull.Heavy) return;
+            if (!HasRound(u)) throw new InvalidOperationException("Heavy fired without a round");
+            u.Rounds--;
+        }
+
+        private bool NeedsRounds(Unit worker, Unit gun) =>
+            gun.Kind == Hull.Heavy && gun.Seat == worker.Seat && gun.Health > 0 &&
+            gun.Rounds < Config.Magazine && !(gun.Path?.Count > 0);
+
+        private bool SupplyPoint(Unit worker, Unit site) =>
+            site.Seat == worker.Seat && site.Health > 0 && site.BuildTicks == 0 &&
+            RidgeStanding.Producer(site.Kind) && GridRuns(site);
+
+        // The worker owns the claim. Cancellation releases the order and
+        // uncollected escrow, never a pack that already left the producer.
+        private bool ClaimedGun(Unit worker, int id)
+        {
+            foreach (var other in units)
+                if (other != worker && other.Seat == worker.Seat && other.ResupplyId == id)
+                    return true;
+            return false;
+        }
+
+        private bool StoredPack(Unit worker, Unit site)
+        {
+            if (site.AmmoPack == 0) return false;
+            foreach (var other in units)
+                if (other != worker && other.Seat == worker.Seat && other.ResupplyId > 0 &&
+                    other.Receiver == site.Id && other.Escrow == 0) return false;
+            return true;
+        }
+
+        private bool RidgeResupply(Unit worker, int id, bool automatic = false) =>
+            DispatchPack(worker, id, automatic) == Standby.Ready;
+
+        private Standby DispatchPack(Unit worker, int id, bool automatic)
+        {
+            var target = Find(id);
+            if (worker.Kind != Hull.Worker || worker.Cargo != 0 || target == null ||
+                target.Seat != worker.Seat || worker.Health <= 0) return Standby.NoWork;
+            bool deposit = worker.AmmoPack > 0 && SupplyPoint(worker, target) &&
+                target.AmmoPack < RidgeConfig.MagazineLimit;
+            if (!deposit && (!NeedsRounds(worker, target) || ClaimedGun(worker, id)))
+                return Standby.NoWork;
+            if (worker.ResupplyId == id) return Standby.Ready;
+            if (automatic && Threat(worker.Seat, Round(target.X), Round(target.Y)))
+                return Standby.Unsafe;
+
+            // A returned partial pack changes hands without a second bill.
+            // Only one incoming courier at a time can claim stored rounds.
+            Unit? source = null;
+            int fee = 0;
+            if (worker.AmmoPack == 0)
+            {
+                bool affordable = stock[worker.Seat] + worker.Escrow - Config.PackCost >=
+                    (automatic ? keepAlloy[worker.Seat] : 0);
+                var missing = Standby.NoReceiver;
+                var choices = new List<(Unit Site, int Fee, double Distance)>();
+                foreach (var site in units)
+                {
+                    if (!SupplyPoint(worker, site)) continue;
+                    bool stored = StoredPack(worker, site);
+                    if (!stored && !affordable) { missing = Standby.Budget; continue; }
+                    if (automatic && Threat(worker.Seat, Round(site.X), Round(site.Y)))
+                    { missing = Standby.Unsafe; continue; }
+                    choices.Add((site, stored ? 0 : Config.PackCost, Distance2(worker, site.X, site.Y)));
+                }
+                // Prefer already-paid stores, then the nearest reachable
+                // producer. A blocked pickup must not mask another clear yard.
+                choices.Sort((a,b) => a.Fee != b.Fee ? a.Fee.CompareTo(b.Fee) :
+                    a.Distance != b.Distance ? a.Distance.CompareTo(b.Distance) : a.Site.Id.CompareTo(b.Site.Id));
+                foreach (var choice in choices)
+                {
+                    if (!RepairApproach(worker, choice.Site, automatic))
+                    { missing = automatic ? Standby.Unsafe : Standby.NoLane; continue; }
+                    source = choice.Site;
+                    fee = choice.Fee;
+                    break;
+                }
+                if (source == null) return missing;
+            }
+            else if (!RepairApproach(worker, target, automatic))
+                return automatic ? Standby.Unsafe : Standby.NoLane;
+            ReleaseTask(worker);
+            worker.State = Work.Resupply;
+            worker.ResupplyId = id;
+            worker.Receiver = source?.Id ?? -1;
+            worker.RepairTerms = Config;
+            worker.Escrow = fee;
+            stock[worker.Seat] -= fee;
+            return Standby.Ready;
+        }
+
+        // Only an explicitly posted Service worker can initiate a standing
+        // delivery. Keep the same post and safety limits as field repairs.
+        private Standby? SeekResupply(Unit worker)
+        {
+            Unit? choice = null;
+            Standby? held = null;
+            int radius = FieldSight(worker);
+            double best = double.PositiveInfinity;
+            foreach (var gun in units)
+            {
+                if (!NeedsRounds(worker, gun) || gun.Rounds * 2 > Config.Magazine ||
+                    Distance2(gun, worker.PostX, worker.PostY) > (long)radius * radius ||
+                    ClaimedGun(worker, gun.Id)) continue;
+                double distance = Distance2(worker, gun.X, gun.Y);
+                if (choice != null && (choice.Rounds < gun.Rounds ||
+                    choice.Rounds == gun.Rounds && distance >= best)) continue;
+                if (Threat(worker.Seat, Round(gun.X), Round(gun.Y)))
+                { held = Standby.Unsafe; continue; }
+                best = distance;
+                choice = gun;
+            }
+            return choice == null ? held : DispatchPack(worker, choice.Id, true);
+        }
+
+        private void ResupplyStep(Unit worker)
+        {
+            void End(Standby state)
+            {
+                RidgeStop(worker);
+                ReleaseTask(worker);
+                worker.Standby = state;
+            }
+
+            var target = Find(worker.ResupplyId);
+            bool automatic = worker.Duty == Duty.Service;
+            if (target == null || !(NeedsRounds(worker, target) ||
+                worker.AmmoPack > 0 && SupplyPoint(worker, target)))
+            { End(Standby.NoWork); return; }
+            var site = Find(worker.Receiver);
+            if (worker.Receiver > 0 && (site == null || !SupplyPoint(worker, site)))
+            { End(Standby.NoReceiver); return; }
+            if (worker.Path?.Count > 0)
+            {
+                if (worker.Stalled >= 3 * Rate) End(Standby.Stalled);
+                return;
+            }
+            var stop = site ?? target;
+            if (!RepairReach(worker, stop)) { End(Standby.NoLane); return; }
+            if (automatic && (Threat(worker.Seat, Round(worker.X), Round(worker.Y)) ||
+                Threat(worker.Seat, Round(target.X), Round(target.Y))))
+            { End(Standby.Unsafe); return; }
+            if (site != null)
+            {
+                var terms = worker.RepairTerms!;
+                if (worker.WorkTicks == 0) worker.WorkTicks = terms.PackTicks;
+                if (--worker.WorkTicks > 0) return;
+                if (worker.Escrow > 0)
+                {
+                    worker.Escrow = 0;
+                    worker.AmmoPack = terms.Magazine;
+                }
+                else
+                {
+                    worker.AmmoPack = Math.Min(site.AmmoPack, terms.Magazine);
+                    site.AmmoPack -= worker.AmmoPack;
+                }
+                worker.Receiver = -1;
+                if (!RepairApproach(worker, target, automatic))
+                    End(automatic ? Standby.Unsafe : Standby.NoLane);
+                return;
+            }
+            bool gun = target.Kind == Hull.Heavy;
+            int room = gun ? Config.Magazine - target.Rounds :
+                RidgeConfig.MagazineLimit - target.AmmoPack;
+            int handoff = Math.Min(room, worker.AmmoPack);
+            if (gun) target.Rounds += handoff;
+            else target.AmmoPack += handoff;
+            worker.AmmoPack -= handoff;
+            End(worker.AmmoPack > 0 ? Standby.Carrying : Standby.Ready);
+        }
+
+        // Measure to the actual pad edge, or to a mobile's clearance circle.
+        // Use the same 1.30 m stand-off as delivery and construction.
+        private const int RepairStand = 1300;
+
+        private static (int X, int Y) RepairFootprint(Hull kind) =>
+            kind == Hull.Tower ? (RidgeLayout.TowerHalf, RidgeLayout.TowerHalf) :
+                (RidgeLayout.PadHalfX, RidgeLayout.PadHalfZ);
+
+        private bool RepairReach(Unit worker, Unit target)
+        {
+            int x = Round(worker.X), y = Round(worker.Y);
+            int tx = Round(target.X), ty = Round(target.Y);
+            if (!layout.Visible(x, y, tx, ty)) return false;
+            if (RidgeStats.Mobile(target.Kind))
+            {
+                int radius = Gap(worker, target) + 150;
+                return Distance2(worker, target.X, target.Y) <= radius * radius;
+            }
+            var half = RepairFootprint(target.Kind);
+            double dx = Math.Max(0, Math.Abs(worker.X - target.X) - half.X);
+            double dy = Math.Max(0, Math.Abs(worker.Y - target.Y) - half.Y);
+            return dx * dx + dy * dy <= RepairStand * RepairStand;
+        }
+
+        private bool RepairApproach(Unit worker, Unit target, bool automatic)
+        {
+            if (RepairReach(worker, target))
+            {
+                RidgeStop(worker);
+                return true;
+            }
+            // As for RidgeApproach, choose using public walls and our own
+            // reserved positions only. Hidden occupancy cannot affect acceptance.
+            int tx = Round(target.X), ty = Round(target.Y);
+            double nearest = double.PositiveInfinity;
+            (int X, int Y) best = default;
+            void Consider(int x, int y)
+            {
+                double d = Distance2(worker, x, y);
+                if (d >= nearest || TravelFor(worker.Seat).Blocked(x, y) ||
+                    !layout.Visible(x, y, tx, ty) || Assigned(worker, x, y)) return;
+                best = (x, y);
+                nearest = d;
+            }
+
+            if (RidgeStats.Mobile(target.Kind))
+            {
+                double bearing = Math.Atan2(worker.Y - target.Y, worker.X - target.X);
+                int radius = Gap(worker, target) + 100;
+                for (int i = 0; i < 16; i++)
+                {
+                    double angle = bearing + i * Math.PI / 8;
+                    Consider(tx + Round(radius * Math.Cos(angle)), ty + Round(radius * Math.Sin(angle)));
+                }
+            }
+            else
+            {
+                var half = RepairFootprint(target.Kind);
+                for (int sign = -1; sign <= 1; sign += 2)
+                for (int slot = -1; slot <= 1; slot++)
+                {
+                    Consider(tx + sign * (half.X + RepairStand), ty + slot * half.Y);
+                    Consider(tx + slot * Math.Min(1800, half.X), ty + sign * (half.Y + RepairStand));
+                }
+            }
+            return nearest < double.PositiveInfinity &&
+                (!automatic || SafeTrip(worker,FieldRoute(worker,best.X,best.Y))) &&
+                RidgeRoute(worker, best.X, best.Y);
+        }
+
+        // RidgeWork runs after the complete volley and casualty removal.
+        // Pin terms for one interval only. A paused edit affects the next
+        // interval. Charge once on completion, including a partial last patch.
+        private void RidgeService(Unit worker)
+        {
+            var target = Find(worker.RepairId);
+            var terms = worker.RepairTerms ?? Config;
+            if (target != null && Repairable(worker, target) && stock[worker.Seat]-terms.RepairCost >= (worker.Duty==Duty.Service ? keepAlloy[worker.Seat] : 0))
+            {
+                if (worker.Path?.Count > 0)
+                {
+                    if (worker.Stalled < 3 * Rate) return;
+                }
+                else if (RepairReach(worker, target))
+                {
+                    if (worker.WorkTicks == 0)
+                    {
+                        worker.RepairTerms = terms;
+                        worker.WorkTicks = Faster(worker.Seat, Side.Custodians, 1, terms.RepairTicks);
+                        if (sides[worker.Seat]==Side.Custodians && NetworkOn(worker.Seat))
+                            worker.WorkTicks = FasterCycle(worker.WorkTicks,terms.NetworkPercent);
+                    }
+                    if (--worker.WorkTicks > 0) return;
+                    int restored = Math.Min(terms.RepairAmount, target.Maximum - target.Health);
+                    if (restored > 0)
+                    {
+                        stock[worker.Seat] -= terms.RepairCost;
+                        target.Health += restored;
+                        if(restored>0 && RidgeStats.Mobile(target.Kind)) CrewRepair(target);
+                        RidgeCredit(worker);
+                        RidgeServiceEvent(worker, target, restored);
+                        worker.RepairTerms = null;
+                        if (target.Health < target.Maximum && stock[worker.Seat] >= Config.RepairCost) return;
+                    }
+                }
+            }
+            RidgeStop(worker);
+            ReleaseTask(worker);
+        }
+    }
+}

@@ -418,13 +418,23 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
     sun.shadowAttenuation = shadow;
     color += LightingPhysicallyBased(brdf, sun, f.normal, v, true, false);
     #if defined(_ADDITIONAL_LIGHTS)
-    uint lights = GetAdditionalLightsCount();
-    for (uint index = 0; index < lights; ++index)
+    InputData inputData = (InputData)0;
+    inputData.positionWS = i.world;
+    inputData.normalizedScreenSpaceUV = GetNormalizedScreenSpaceUV(i.positionCS);
+    #if USE_CLUSTER_LIGHT_LOOP
+    [loop] for (uint lightIndex = 0; lightIndex < min(URP_FP_DIRECTIONAL_LIGHTS_COUNT, MAX_VISIBLE_LIGHTS); ++lightIndex)
     {
-        Light lamp = GetAdditionalLight(index, i.world, half4(1,1,1,1), true);
+        CLUSTER_LIGHT_LOOP_SUBTRACTIVE_LIGHT_CHECK
+        Light lamp = GetAdditionalLight(lightIndex, i.world, half4(1,1,1,1), true);
+        color += LightingPhysicallyBased(brdf, lamp, f.normal, v, true, false);
+    }
+    #endif
+    uint lights = GetAdditionalLightsCount();
+    LIGHT_LOOP_BEGIN(lights)
+        Light lamp = GetAdditionalLight(lightIndex, i.world, half4(1,1,1,1), true);
         if (lamp.distanceAttenuation > 0.0001)
             color += LightingPhysicallyBased(brdf, lamp, f.normal, v, true, false);
-    }
+    LIGHT_LOOP_END
     #endif
     if (f.emission < 0)
     {

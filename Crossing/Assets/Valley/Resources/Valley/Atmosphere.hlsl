@@ -6,26 +6,76 @@
 TEXTURECUBE(_CrossingReflection);
 SAMPLER(sampler_CrossingReflection);
 #endif
+TEXTURE2D(_RidgeClouds);
+SAMPLER(sampler_RidgeClouds);
 float4 _ValleySun;
 
 float3 Dusk(float3 direction, float lod)
 {
-    float3 radiance = SAMPLE_TEXTURECUBE_LOD(_CrossingReflection, sampler_CrossingReflection, direction, lod).rgb;
+    float3 radiance;
+    if (_ValleySun.w > .5)
+    {
+        // The opening in Wasteland Clouds falls at (1228,468) in the
+        // 2048 x 1024 panorama. Turn that bearing onto the actual valley
+        // light, in sky, atmospheric perspective and all reflecting views.
+        float2 north = normalize(_ValleySun.xz);
+        float azimuth = atan2(dot(direction.xz,float2(north.y,-north.x)),
+                              dot(direction.xz,north)+.00001);
+        float elevation = asin(clamp(direction.y,-.99999,.99999)) - asin(_ValleySun.y);
+        float2 uv = float2(.59961,.54297) + float2(azimuth*.159155,elevation*.31831);
+        radiance = SAMPLE_TEXTURE2D_LOD(_RidgeClouds,sampler_RidgeClouds,uv,lod).rgb;
+        float value = dot(radiance,float3(.2126,.7152,.0722));
+        radiance *= .286/(1+.119*value);
+        radiance *= lerp(.085,1,smoothstep(-.20,.025,direction.y));
+    }
+    else radiance = SAMPLE_TEXTURECUBE_LOD(_CrossingReflection, sampler_CrossingReflection, direction, lod).rgb;
     float horizon = pow(1 - saturate(direction.y), 5);
     float alignment = saturate(dot(direction, _ValleySun.xyz));
     float3 sky = radiance * float3(.92, .89, .86);
-    return sky + horizon * float3(.12, .114, .103) + pow(alignment, 43) * float3(.71, .44, .175);
+    float hazePower = _ValleySun.w > .5 ? .06 : 1;
+    return sky + horizon * float3(.12, .114, .103) + pow(alignment, 43) * float3(.71, .44, .175)*hazePower;
 }
 
-float3 AerialPerspective(float3 color, float3 positionWS, float3 view)
+// Use the same radiance at the end of a sightline and at the skybox. Two
+// different horizon colours left a hard contour at the end of the river.
+float3 ValleySky(float3 d)
+{
+    float sun = saturate(dot(d, _ValleySun.xyz));
+    float3 haze = lerp(float3(.31,.414,.516), float3(.825,.623,.386), pow(sun, 5));
+    float3 sky = lerp(haze, Dusk(d, 0), smoothstep(-.035, .105, d.y) * .95);
+    if (_ValleySun.w > .5)
+    {
+        float warm = pow(sun,10);
+        sky = lerp(sky,sky*float3(1.09,.805,.723),warm);
+        sky += float3(.18,.089,.047) * pow(sun,580);
+        return sky + float3(13,7.42,3.8)*smoothstep(.999918,.999955,sun);
+    }
+    return sky + float3(9,6.34,3.28) * smoothstep(.99984,.99994,sun);
+}
+
+float3 AerialPerspective(float3 color, float3 positionWS, float3 view, float ridge)
 {
     // Haze belongs to the low river valley. Preserve the overhead command
     // camera's contrast even when a large army needs a very wide field of view.
     float depth = length(positionWS - _WorldSpaceCameraPos);
     float altitude = max(0, _WorldSpaceCameraPos.y);
-    float haze = saturate((depth - 8) / (170 + altitude * 4));
-    float sun = pow(saturate(dot(-view, _ValleySun.xyz)), 5);
-    float3 air = lerp(float3(.39, .46, .51), float3(.75, .55, .37), sun);
-    return lerp(color, air, haze * haze * (1 - .82 * saturate(view.y)));
+    float3 result = color;
+    if (ridge > .5)
+    {
+        // Let the first inhabited ledges keep their colour. Fade the whole
+        // outer valley continuously into the HDR horizon seen from this eye.
+        float lengthInAir = max(0,depth-12) / (184 + 2.6*altitude);
+        float air = 1 - exp2(-1.78*lengthInAir*lengthInAir);
+        air *= 1-.8*smoothstep(.18,.85,view.y);
+        result = lerp(color, ValleySky(-view), air);
+    }
+    else
+    {
+        float haze = saturate((depth - 8) / (170 + altitude * 4));
+        float sun = pow(saturate(dot(-view, _ValleySun.xyz)), 5);
+        float3 fog = lerp(float3(.39, .46, .51), float3(.75, .55, .37), sun);
+        result = lerp(color, fog, haze * haze * (1 - .82 * saturate(view.y)));
+    }
+    return result;
 }
 #endif

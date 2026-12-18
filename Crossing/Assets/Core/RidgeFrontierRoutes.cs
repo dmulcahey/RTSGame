@@ -1,0 +1,167 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    // Reconstruct legal point visibility from one seat, including an empty
+    // site. A hidden scout still requires the separate detection check.
+    public static class RidgeVision
+    {
+        public static bool Current(DuelView view,int x,int y)
+        {
+            if(!view.Config.Fog) return true;
+            bool Covers(int ox,int oy,int radius)
+            {
+                long dx=x-ox,dy=y-oy;
+                return dx*dx+dy*dy<=(long)radius*radius && view.Layout.FireLine(ox,oy,x,y);
+            }
+            foreach(var u in view.Units)
+                if(u.Seat==view.Seat && u.Health>0 && u.BuildTicks==0 &&
+                   Covers(u.X,u.Y,RidgeTactics.Sight(view,u,x,y))) return true;
+            int relay=RidgeFeature.Service(view.Seat);
+            if(relay>=view.Features.Length || view.Features[relay].Health<=0) return false;
+            var p=view.Layout.ServicePoint(view.Seat);
+            return Covers(p.X,p.Y,RidgeTactics.Ambient(view.Config,view.Tick,view.Config.RelaySight));
+        }
+    }
+
+    // Public route geometry plus the reporting seat's weapon sightings only.
+    // Each through road is paired with its own end of the protected strip.
+    internal static class FrontierCampus
+    {
+        internal const int ReactionSeconds=2;
+        internal static bool Applies(RidgeMap map,int seat,double x,double y,int tx,int ty) =>
+            map.Frontier && Math.Min(y,ty)<MinY && (x<OriginX)==(seat==0) && (tx<OriginX)==(seat==0);
+
+        internal static bool Safe(DuelView view,int speed,double x,double y,Stack<(int X,int Y)> path)
+        {
+            foreach(var p in path)
+            {
+                double dx=p.X-x,dy=p.Y-y;
+                foreach(var enemy in view.Units)
+                {
+                    if(enemy.Seat==view.Seat || enemy.BuildTicks!=0 || enemy.Health<=0 ||
+                        view.Config.Damage(enemy.Kind)<=0) continue;
+                    double a=enemy.X-x,b=enemy.Y-y;
+                    double radius=view.Config.Range(enemy.Kind)+speed*ReactionSeconds;
+                    double fraction=Math.Clamp((a*dx+b*dy)/Math.Max(1,dx*dx+dy*dy),0,1);
+                    a-=fraction*dx; b-=fraction*dy;
+                    if(a*a+b*b<=radius*radius) return false;
+                }
+                x=p.X; y=p.Y;
+            }
+            return true;
+        }
+
+        internal static Stack<(int X,int Y)>? TryPlan(DuelView view,Contact worker,(int X,int Y) goal) =>
+            Plan(view,worker.Speed,worker.X,worker.Y,goal.X,goal.Y);
+
+        internal static Stack<(int X,int Y)>? Plan(DuelView view,int speed,double x,double y,int tx,int ty,
+            List<(int L,int T,int R,int B)>? traffic=null)
+        {
+            var board=view.Layout;
+            bool Crosses(int row) => Math.Min(y,ty)<row-1 && Math.Max(y,ty)>row+1;
+            int gate=SouthY-(RidgeMap.ShelfEntry+RidgeMap.OldNorth)/2;
+            int spine=SouthY-board.Spine;
+            bool fork=board.Frontier && Crosses(gate), flank=board.Frontier && Crosses(spine);
+            double best=double.PositiveInfinity;
+            Stack<(int X,int Y)>? chosen=null;
+            for(int road=0;road<(fork || flank ? 2:1);road++)
+            {
+                var blocked=traffic==null ? new List<(int,int,int,int)>() :
+                    new List<(int,int,int,int)>(traffic);
+                void Close(int a,int b,int row)
+                {
+                    int l=board.SurveyPoint(view.Seat,a,0).X,r=board.SurveyPoint(view.Seat,b,0).X;
+                    blocked.Add((Math.Min(l,r),row,Math.Max(l,r),row));
+                }
+                if(fork)
+                {
+                    int other=board.GateRadius(1-road);
+                    Close(other-RidgeMap.GateHalf,other+RidgeMap.GateHalf,gate);
+                }
+                if(flank)
+                {
+                    if(road==0) Close(RidgeMap.BayOuter,board.FarEdge,spine);
+                    else Close(board.NearEdge,RidgeMap.BayInner,spine);
+                }
+                var path=board.Route(x,y,tx,ty,blocked);
+                if(path==null || !Safe(view,speed,x,y,path)) continue;
+                double cost=0,sx=x,sy=y;
+                foreach(var point in path)
+                {
+                    double dx=point.X-sx,dy=point.Y-sy;
+                    cost+=Math.Sqrt(dx*dx+dy*dy);
+                    sx=point.X; sy=point.Y;
+                }
+                if(cost<best) { best=cost; chosen=path; }
+            }
+            return chosen;
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        // Do not build a complete economy and roster packet during travel.
+        // Only today's visible gun centres and the public survey are needed.
+        private DuelView NorthReport(Unit worker)
+        {
+            var guns=new List<Contact>();
+            foreach(var u in units)
+                if(u.Seat!=worker.Seat && u.Health>0 && u.BuildTicks==0 && Config.Damage(u.Kind)>0 &&
+                   RidgeVisible(worker.Seat,u))
+                    guns.Add(new Contact { Seat=u.Seat,Kind=u.Kind,Health=u.Health,X=Round(u.X),Y=Round(u.Y) });
+            return new DuelView { Seat=worker.Seat,Config=Config,Layout=TravelFor(worker.Seat),Units=guns.ToArray() };
+        }
+
+        private bool NorthernJob(Unit u) => u.Kind==Hull.Worker && u.Duty==Duty.Off &&
+            (u.State==Work.Commission || u.State==Work.Gather || u.State==Work.Return) &&
+            FrontierCampus.Applies(layout,u.Seat,u.X,u.Y,u.TargetX,u.TargetY);
+
+        // Found and Gather are delegated round trips. March still uses the
+        // ordinary direct route and supersedes any suspended work.
+        private bool NorthRoute(Unit worker,int tx,int ty)
+        {
+            // A standing worker has already checked every sample on its fully
+            // observed FieldRoute. Never substitute an unexplored alternative.
+            if(worker.Duty!=Duty.Off || !FrontierCampus.Applies(layout,worker.Seat,worker.X,worker.Y,tx,ty))
+                return RidgeRoute(worker,tx,ty);
+            if(worker.Speed<=0) return false;
+            var path=FrontierCampus.Plan(NorthReport(worker),worker.Speed,worker.X,worker.Y,tx,ty);
+            if(path==null) return false;
+            worker.TargetX=tx; worker.TargetY=ty;
+            ResumeNorth(worker,path);
+            return true;
+        }
+
+        private static void WaitNorth(Unit worker,int tx,int ty)
+        {
+            worker.Path?.Clear();
+            worker.TargetX=tx; worker.TargetY=ty;
+            worker.RouteHeld=true; worker.Standby=Standby.Unsafe;
+        }
+
+        private static void ResumeNorth(Unit worker,Stack<(int X,int Y)> path)
+        {
+            worker.Path=path;
+            worker.Retry=worker.Stalled=worker.AvoidId=worker.Turn=0;
+            worker.RouteHeld=false; worker.Standby=Standby.Ready;
+        }
+
+        // A threat appearing after dispatch can invalidate a leg. Keep the
+        // quoted escrow, crew, destination and load while waiting for sight
+        // to clear, using the existing half-second duty cadence.
+        private void ReviewNorth(Unit worker)
+        {
+            if((Tick+worker.Id)%(Rate/2)!=0 || !NorthernJob(worker) ||
+               !worker.RouteHeld && !(worker.Path?.Count>0)) return;
+            var report=NorthReport(worker);
+            if(!worker.RouteHeld && FrontierCampus.Safe(report,worker.Speed,worker.X,worker.Y,worker.Path!)) return;
+            var alternate=FrontierCampus.Plan(report,worker.Speed,worker.X,worker.Y,worker.TargetX,worker.TargetY);
+            if(alternate!=null) ResumeNorth(worker,alternate);
+            else WaitNorth(worker,worker.TargetX,worker.TargetY);
+        }
+    }
+}

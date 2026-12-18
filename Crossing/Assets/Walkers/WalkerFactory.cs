@@ -19,6 +19,39 @@ namespace Crossing
             return new WalkerMesh(lod).Build();
         }
 
+        public static Mesh MakeCarrier() => new WalkerMesh(0).Build(carrier: true);
+
+        // Mirror WalkerPose.hlsl ChassisPoint for the one serial-zero carrier.
+        // The terminal is a separate film mesh. Match the carrier's _FieldTime,
+        // including during single-step inspection of a paused simulation.
+        internal static readonly Vector3 AprilSeat = new Vector3(0, 1.09f, .319f);
+
+        private static float Phase(float travel) => Mathf.Repeat(travel / .96f, 1) * (2 * Mathf.PI);
+
+        public static Quaternion AprilRotation(float travel, float motion) =>
+            AprilRotation(travel, motion, Time.time);
+
+        public static Quaternion AprilRotation(float travel, float motion, float seconds)
+        {
+            float pitch = Mathf.Lerp(.0028f * Mathf.Sin(1.69f * seconds),
+                .017f + .0047f * Mathf.Sin(2 * Phase(travel)), motion);
+            return Quaternion.AngleAxis(pitch * Mathf.Rad2Deg, Vector3.right);
+        }
+
+        public static Vector3 AprilMount(float travel, float motion) =>
+            AprilMount(travel, motion, Time.time);
+
+        public static Vector3 AprilMount(float travel, float motion, float seconds)
+        {
+            float phase = Phase(travel);
+            float bounce = Mathf.Lerp(.0017f * Mathf.Sin(1.69f * seconds),
+                .0033f * Mathf.Cos(2 * phase - .27f), motion);
+            float sway = .007f * Mathf.Sin(phase - .3f) * Mathf.Clamp01(motion);
+            var pivot = Vector3.up * .737f;
+            return pivot + new Vector3(sway, bounce, 0) +
+                AprilRotation(travel, motion, seconds) * (AprilSeat - pivot);
+        }
+
         public static Material Paint(bool veteran)
         {
             Shader shader = Resources.Load<Shader>("CrossingWalker");
