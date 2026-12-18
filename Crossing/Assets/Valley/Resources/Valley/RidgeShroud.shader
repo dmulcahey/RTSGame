@@ -56,7 +56,6 @@ Shader "Crossing/RidgeShroud"
                     bool farPlane = d >= 1;
                     d = lerp(UNITY_NEAR_CLIP_VALUE, 1, d);
                 #endif
-                if (farPlane && _SeaSurface.w < .5) return 0;
                 float3 world = ComputeWorldSpacePosition(uv, d, UNITY_MATRIX_I_VP);
                 // RidgeClustered copies depth after opaques. At low tilt the
                 // bed projects many metres past the wet sight cell. Start
@@ -74,36 +73,55 @@ Shader "Crossing/RidgeShroud"
                         farPlane = false;
                     }
                 }
-                if (farPlane) return 0;
                 float2 p = world.xz - _Survey.xy;
                 float2 outside = max(-p,p-_Survey.zw);
                 float edge = max(outside.x,outside.y);
-                if (edge >= 106 || world.y>=_Top) return 0;
+                // The sky and distant backdrop can share mist in front of
+                // the shore. Neither has a cell in the exploration sheet.
+                bool backdrop = farPlane || edge >= 106 || world.y >= _Top;
+                if (backdrop && eye.y >= _Top) return 0;
                 float2 mapUV = p/_Survey.zw;
                 half sight = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,mapUV,0).r;
                 half shoulder = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,mapUV,1.4).r;
-                half gate = 1-smoothstep(.04,.97,lerp(sight,shoulder,.35));
+                half gate = backdrop ? 1 : 1-smoothstep(.04,.97,lerp(sight,shoulder,.35));
                 if(gate<.008) return 0;
 
-                // Clip the eye segment to the top of the mist and the
-                // depth buffer. Sample back to front in world metres. Each
-                // column follows the actual loaded survey grade.
-                float3 delta = eye-world;
-                float farEye = max(length(delta),.001);
-                float3 ray=delta/farEye;
-                float span = min(min(farEye,74.),(_Top-world.y)/max(ray.y,.08));
-                float stepLen=span/10.;
+                // March from the eye. At grazing angles a leaf or a rock
+                // clips the last segment without shifting the foreground
+                // samples across the visibility boundary.
+                float3 delta = world-eye;
+                float depth = max(length(delta),.001);
+                float3 ray = delta/depth;
+                float entry = max(0.,eye.y-_Top)/max(-ray.y,.0001);
+                float end = ray.y > 0 ? min(depth,(_Top-eye.y)/max(ray.y,.0001)) : depth;
+                const float reach = 74.;
+                const int steps = 10;
+                // From above, retain the near-ground interval on long
+                // oblique rays. Low lenses share one foreground window.
+                float nearGround = (eye.y-.5*_Top)/max(-ray.y,.1);
+                float start = max(entry,min(end-reach,nearGround));
+                float span = clamp(end-start,0.,reach);
+                float3 origin = eye + ray*start;
+                float grazing = 1.-smoothstep(.12,.4,abs(ray.y));
+                float stepLen = lerp(span,reach,grazing)/steps;
+                // Filter only the volume to the footprint of its stride.
+                // The surface gate and ink remain at their original UV/LOD.
+                // Fixed jitter needs no temporal history across seat swaps.
+                float sightLod = 1.+grazing;
+                float phase = .5 + .6*grazing*(InterleavedGradientNoise(pixel.xy,0)-.5);
                 float2 wind=float2(-.26,.115)*_MistSeconds;
                 half3 sum=0;
                 half density=0;
-                [unroll] for(int i=0;i<10;++i)
+                [loop] for(int i=0;i<steps;++i)
                 {
-                    float3 at=world+ray*((i+.5)*stepLen);
+                    float segment = min(stepLen,span-i*stepLen);
+                    if(segment<=0. || density>=.998h) break;
+                    float3 at = origin+ray*(i*stepLen+phase*segment);
                     float2 local=at.xz-_Survey.xy;
                     float2 tc=local/_Survey.zw;
                     float h=at.y-SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,tc,0).r;
                     float2 boundary=max(-local,local-_Survey.zw);
-                    half known=SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tc,1).r;
+                    half known=SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tc,sightLod).r;
                     half3 sky=SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,(at.xz+wind)/367.,1.7).rgb;
                     half3 bank=SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,(at.zx+wind.yx*1.45+float2(.51,-.32)*h)/145.+.055*(sky.gr-.5),1.25).rgb;
                     half3 curl=SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,(at.xz+wind*2.+float2(-.61,.35)*h)/63.+.043*(bank.rg-.5),1.).rgb;
@@ -112,13 +130,18 @@ Shader "Crossing/RidgeShroud"
                     half cap=smoothstep(roof-6.,roof+1.,h);
                     half skirt=1-smoothstep(0.,27.+40.*sky.b+14.*plume,max(boundary.x,boundary.y));
                     half thickness=(1-cap)*(1-known)*skirt;
-                    half alpha=1.-exp2(-stepLen*thickness*(.185+.067*plume));
-                    half light=saturate(.18+.38*plume+.25*cap+.18*known+.12*(bank.r-.5)+.22*(curl.g-.5));
+                    half alpha=1.-exp2(-segment*thickness*(.185+.067*plume));
+                    // Shift some rim light to the vertical gradient at low
+                    // angles. Keep the command view's overhead lighting.
+                    half rim=lerp(.25*cap+.18*known,.20*cap+.12*known+.16*saturate(h/roof),grazing);
+                    half light=saturate(.18+.38*plume+rim+.12*(bank.r-.5)+.22*(curl.g-.5));
                     half3 tone=lerp(half3(.012,.028,.048),half3(.185,.265,.332),light);
-                    tone+=half3(.085,.094,.104)*saturate(4*cap*(1-cap)+2*known*(1-known));
-                    sum=lerp(sum,tone,alpha);
-                    density=lerp(density,1.,alpha);
+                    tone+=half3(.085,.094,.104)*saturate(4*cap*(1-cap)+(2-grazing)*known*(1-known));
+                    half contribution=(1.-density)*alpha;
+                    sum+=tone*contribution;
+                    density+=contribution;
                 }
+                if(backdrop) return half4(sum/max(density,.001h),density*smoothstep(0.,7.,_Top-eye.y));
                 // Same alpha as the north-up map. Ink is solid inside
                 // unsurveyed cells, even where a short ray misses the bank.
                 // Old ground retains relief under a cooler, thinner veil.
