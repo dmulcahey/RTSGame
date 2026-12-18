@@ -12,6 +12,41 @@ namespace Crossing
             Workshop = "CourtWorkshop", Gantry = "CourtGantry",
             Nursery = "CourtNursery", GreenhouseGlass = "CourtNurseryGlass";
         internal const float Rear = -2.46f, Floor = .005f;
+        // The arcade occupies a shared MarketRow. Its public entrance takes
+        // the place of the fourth glazed bay, next to the weighing counter.
+        internal const int DoorBay = 1; // signed column relative to the scale
+        internal const string DoorStock = "09 EastMarketBay", DoorPane = "10 EastShopGlass",
+            ProduceStand = "11 EastProduceStand";
+        internal static readonly Vector3 ProducePosition = new(5.14f,Floor,2.37f);
+        internal const float ProduceYaw = -79, ProduceScale = .82f;
+
+        // Also used on an isolated instance by the authoring clearance check.
+        // All coordinates are relative to MarketRow and its Counter socket.
+        internal static Transform Dress(Transform row,float wing)
+        {
+            Transform Slot(string name)
+            {
+                var part=row.Find(name);
+                if(!part)throw new System.InvalidOperationException("Missing market "+name);
+                return part;
+            }
+            // CU-W01. Remove the door bay and pane together, only on
+            // this instance. The other four windows still show stock.
+            Slot(DoorStock).gameObject.SetActive(false);
+            Slot(DoorPane).gameObject.SetActive(false);
+            Slot("06 EastProduceStand").gameObject.SetActive(false);
+            Slot("14 EastDryStand").gameObject.SetActive(false);
+            // The lower fruit table runs along the outer pier. Leave
+            // x 1.27..2.80 clear from the apron to the rear wall.
+            var produce=Slot(ProduceStand);
+            produce.SetLocalPositionAndRotation(ProducePosition,Quaternion.Euler(0,ProduceYaw,0));
+            produce.localScale=Vector3.one*ProduceScale;
+            float hand=Mathf.Sign(wing);
+            Slot("03 EastDryStand").SetLocalPositionAndRotation(
+                new Vector3(-wing-hand*1.69f,0,1.76f-Rear),Quaternion.Euler(0,90*hand,0));
+            return produce;
+        }
+
 #if UNITY_EDITOR
         internal const float Storey = 3.91f, Paving = .095f;
         internal static readonly Vector3 LoftDesk = new(.39f, Storey, .06f),
@@ -220,39 +255,22 @@ namespace Crossing
                 var arcade=Kit(RidgeCourtPlan.Arcade,0,Rear);
                 RidgeKit.PlaceMarketRow(arcade,Mount(arcade,"Counter"),Quaternion.identity,useLiveLayer:true);
                 RidgeGlass.Place(arcade,RidgeCourtPlan.Skylight);
-                // CU-W01. The small arch receives freight, the glazed one
-                // serves customers. Keep the stock bays paired with their
-                // panes. Only this courtyard uses two of the four kiosks.
-                Transform Stand(string name)
-                {
-                    var part=arcade.Find("MarketRow(Clone)/"+name);
-                    if(!part)throw new System.InvalidOperationException("Missing market "+name);
-                    return part;
-                }
-                Stand("06 EastProduceStand").gameObject.SetActive(false);
-                Stand("14 EastDryStand").gameObject.SetActive(false);
+                var produce=RidgeCourtPlan.Dress(arcade.Find("MarketRow(Clone)"),wing);
                 float hand=Mathf.Sign(wing);
                 const float floor=RidgeCourtPlan.Floor;
-                // Leave the full passage at x 1.27..2.80 clear, including
-                // its apron approach. The produce turns in under the glass.
-                var produce=Stand("11 EastProduceStand");
-                produce.SetLocalPositionAndRotation(At(4.55f,2.80f,floor),Turn(-17));
-                var dry=Stand("03 EastDryStand");
-                dry.SetLocalPositionAndRotation(At(-wing-hand*1.69f,1.76f-Rear),Turn(90*hand));
                 RidgeMarketLighting.Install(arcade);
-                // The two hands stay on each end of the existing tray. The
-                // staff stand on the raised flags, the reader on the apron.
+                // The shopkeeper hands the tray across the scale. Both pairs
+                // of grips stay centred on the transverse bars at x=.23.
                 for(int end=-1;end<=1;end+=2)
                     RidgeWaterfront.Resident(visitors,At(.23f,Rear+2.56f+end*.757f,floor),true,false,0,
-                        At(.23f,Rear+2.56f+end*.233f,1.168f));
-                var reader=produce.localRotation*At(-.22f,1.30f);
+                        At(.23f,Rear+2.56f+end*.233f,1.168f),giver:end<0);
+                var reader=produce.localRotation*At(0,1.30f);
                 var position=arcade.localPosition+produce.localPosition+reader;
-                RidgeWaterfront.Attendant(visitors,At(position.x,position.z),false,true,
-                    Mathf.Atan2(reader.x,-reader.z));
+                RidgeWaterfront.Attendant(visitors,position,false,true,Mathf.Atan2(reader.x,-reader.z));
                 // Park with bare tines inside the service arch. The carrier
                 // passes the nose of the pier, clear of the public aisle.
                 RidgeForklift.Place(court,works,RidgeForklift.Bay,RidgeForklift.BayYaw);
-                RidgeWaterfront.Attendant(visitors,At(-1.64f,1.55f),true,false,-1.13f);
+                RidgeWaterfront.Attendant(visitors,At(-1.90f,2.35f),false,false,-1.20f);
                 Lift(wing);
                 float tree=Mathf.Abs(wing)+.58f;
                 Bed(-hand*tree,-.44f,true);

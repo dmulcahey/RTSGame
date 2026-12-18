@@ -611,8 +611,9 @@ namespace Crossing
         internal static void Attendant(ValleyMesh m,Vector3 root,bool east,bool reading,float yaw)
             => Resident(m,root,east,reading,yaw,null);
 
-        internal static void Resident(ValleyMesh m,Vector3 root,bool east,bool reading,float yaw,Vector3? grip)
-            => m.AddPlacement((parent,material)=>PlaceResident(parent,material,root,east,reading,yaw,grip));
+        internal static void Resident(ValleyMesh m,Vector3 root,bool east,bool reading,float yaw,Vector3? grip,
+                                      bool? giver=null)
+            => m.AddPlacement((parent,material)=>PlaceResident(parent,material,root,east,reading,yaw,grip,giver:giver));
 
         internal static void Passenger(ValleyMesh m,Vector3 root,float yaw)
             => m.AddPlacement((parent,material)=>PlaceResident(parent,null,root,true,false,yaw,null));
@@ -669,10 +670,13 @@ namespace Crossing
             }
         }
 
-        static void PlaceResident(Transform parent,Material? surface,Vector3 feet,bool east,bool reading,float yaw,Vector3? grip,bool inspector=false)
+        static void PlaceResident(Transform parent,Material? surface,Vector3 feet,bool east,bool reading,float yaw,
+                                  Vector3? grip,bool inspector=false,bool? giver=null)
         {
             int n=Mathf.Abs(Mathf.RoundToInt(161*feet.x+73*feet.z+195*yaw));
-            bool giving=grip.HasValue && east && (grip.Value.x-feet.x)*feet.x>0;
+            // At a straight counter the feet and the bar share X. Use the
+            // assigned end of that counter to choose the handing-over pose.
+            bool giving=grip.HasValue && east && (giver ?? (grip.Value.x-feet.x)*feet.x>0);
             bool harbor=grip.HasValue ? giving || (!east && grip.Value.y-feet.y<1.08f)
                 : inspector || (reading ? (east || (n/5)%3!=0) : (n/7)%3==0);
             string key=(harbor ? "Harbor" : "Freight")+(east ? "East" : "West");
