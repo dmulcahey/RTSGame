@@ -211,8 +211,8 @@ Shader "Crossing/ValleyRiver"
                 return lerp(farSky, reflected, valid);
             }
 
-            float3 Refracted(float2 uv, float depth, float3 n, float3 v, float shadow, float light,
-                             float caustic, float3 sea, out float path, out float shorePath, out float shelfDepth)
+            float3 Refracted(float2 uv, float depth, float3 n, float3 v, float shadow, float daylight,
+                             float light, float caustic, float3 sea, out float path, out float shorePath, out float shelfDepth)
             {
                 float bottom = LinearEyeDepth(SampleSceneDepth(uv), _ZBufferParams);
                 float thickness = max(0, bottom-depth);
@@ -248,7 +248,7 @@ Shader "Crossing/ValleyRiver"
                     if (sea.x > 0)
                     {
                         float3 estuary = SeaBed(bed, path, min(sea.z,shelfDepth),
-                                                sea.y, shadow, caustic, light);
+                                                sea.y, shadow, daylight, caustic, light);
                         result = lerp(result,estuary,sea.x);
                     }
                 }
@@ -374,7 +374,8 @@ Shader "Crossing/ValleyRiver"
                                            + dot(n.xz,sun.direction.xz)*.89);
                 float path, shorePath, shelfDepth;
                 float daylight = lerp(1, saturate(dot(sun.color,float3(.25,.50,.25))), _Sheltered);
-                float3 water = Refracted(uv,i.depth,n,v,shadow*daylight,irradiance,caustic,sea,path,shorePath,shelfDepth);
+                float3 water = Refracted(uv,i.depth,n,v,shadow*daylight,daylight,irradiance,caustic,
+                                         sea,path,shorePath,shelfDepth);
                 float channel = smoothstep(.28,.72,swirl.b*.58 + rafts.b*.42);
                 float trail = pow(saturate(wake.a),.71);
                 // Separate floating bubbles from submerged milkiness.
