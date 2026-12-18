@@ -128,7 +128,7 @@ namespace Crossing
                 $"{t.Linked} of {t.Guards} guarding #{t.Ally!.Id}";
         }
 
-        private static string ConvoyLine(RidgeTotals t)
+        private static string ConvoyLine(DuelView v,RidgeTotals t)
         {
             string state=t.HeldGuard!=null ? "Escort held" : t.Linked==0 ? "No escort" : t.Linked==t.Guards ? "Escorting" :
                 $"{t.Linked}/{t.Guards} escorting";

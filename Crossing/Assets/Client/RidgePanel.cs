@@ -278,7 +278,7 @@ namespace Crossing
             ui.Fill(new Rect(x,y+42,144*ratio,5),ratio<.3f ? Coral : Mint);
             ui.Fit(new Rect(x+150,y+31,width-150,25),$"{t.Health} / {t.Maximum} HP",16,White,align:TextAnchor.MiddleRight);
             string detail=t.ShowConvoy ? RidgeStatus(v,t.Ally!) : t.Count==1 ? RidgeStatus(v,t.First) :
-                t.Convoy ? ConvoyLine(t) : t.Builders>0 ? GroupLoad(t) :
+                t.Convoy ? ConvoyLine(v,t) : t.Builders>0 ? GroupLoad(t) :
                 t.Count==t.Recon ? "Scouting group" : t.Count==t.Movers && t.Recon==0 ? "Combat group" :
                 t.Movers==0 ? "Buildings" : "Mixed group";
             ui.Fit(new Rect(x,y+54,width,24),detail,16,
