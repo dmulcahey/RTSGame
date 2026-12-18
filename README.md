@@ -4,7 +4,7 @@ A real-time strategy prototype for Apple silicon Macs. On Ridge, scout the oppos
 
 ## Play The Crossing · Revision 1
 
-Open **The Crossing.app**. In **Map**, use **Roll new map**. Compare the same terrain with a larger northern region, more work sites, or both. Save each variant as a new map to keep the original.
+Open **The Crossing.app**. In **Map**, use **Roll new map**. Compare the same terrain with a larger northern region, more work sites, or both. Save each variant as a new map to keep the original. New v10 maps put a removable wood on one side of a northern approach on each bank. Existing maps keep their earlier routes.
 
 New maps allow off-road approaches, removable groves and player-sited bridges. Select an unloaded worker, press **K** and choose **Middle**, **South** or **North**. Click between the marked banks, or use **Preview midpoint**, adjust with the arrow keys and press Enter. Keep a scout near the far landing. Once a crossing is complete, its foundations determine where it can be restored.
 
@@ -12,7 +12,7 @@ Standard rules allow both outer crossings. **Admin → Crossings → Outer bridg
 
 For a shortcut, select an armed unit and press **T** to inspect a **Blocking grove**. Destroying it opens ground. Cutting a tree screen on a rock leaves the rock in place. Orders can cross open ground directly. Roads help orient the view. Use **WASD** to pan, or hold **Shift** for faster travel.
 
-For a live AI match, choose the western faction and board, then **Watch AI vs AI**. Use **1** for the full map, **2** for AI A and **3** for AI B. Drag the speed slider from **1.0× to 8.0×** in tenths. Both opponents still scout under fog at every speed. Use **↑/↓** to tilt in play or while watching, **Home** for overview, and **Esc** to leave the simulation. Dark ground is unexplored. Blue ground shows earlier observations. Revisit a position to confirm whether a structure is still there.
+For a live AI match, choose the western faction and board, then **Watch AI vs AI**. Use **1** for the full map, **2** for AI A and **3** for AI B. Changing views keeps the camera in place. Press **4** to visit the western base or **5** for the eastern base. In a team view only that team’s shortcut works. Drag the speed slider from **1.0× to 8.0×** in tenths. Both opponents still scout under fog at every speed. Use **↑/↓** to tilt in play or while watching, **Home** for overview, and **Esc** to leave the simulation. Dark ground is unexplored. Blue ground shows earlier observations. Revisit a position to confirm whether a structure is still there.
 
 Choose a faction, **Skirmish vs AI**, then **Deploy**. Right-click nearby alloy with the selected workers. On a new expanded board press **V** to open the northern works. Far Shore needs to anchor its travelling shop to refine ore. The Custodians can connect civic service for free or save for independent production. Old boards keep their original bounds.
 

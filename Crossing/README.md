@@ -33,6 +33,8 @@ A worker waiting for a safe route needs visibility and a path clear of known thr
 
 ### Open a new route
 
+On a newly rolled v10 map, scout both approaches to the northern district. A woodlot along one edge of a pass narrows that route and screens the far side. Select an armed unit, press **T** and target the blocking grove to open that ground, or take the other pass. A tree screen on stone leaves the stone behind. Roads are landmarks. You can order units across any open ground. Loading an older map preserves its original terrain.
+
 On a new board, use **K** and **View banks**. The Middle, South and North strips are separate. Select the site button and click between the banks. Alternatively, **Preview midpoint** starts at the centre. Adjust by half a metre with the left and right arrows, then press Enter. Right-click or Esc cancels a preview.
 
 The worker reserves the quoted alloy on dispatch. Cancel before work starts to reclaim it. Once work starts, materials are committed. A rival can reach the same landing first. Scout it again if your order cannot proceed. A completed crossing fixes its footing, even if it is later destroyed. Restoring it uses that same site.
@@ -64,7 +66,7 @@ For a human match, both players need the same build. Select **This Mac only** or
 
 ### Watch a simulation
 
-Choose the board and western faction, then **Watch AI vs AI**. Press **1** for the unrestricted view, **2** for AI A or **3** for AI B. Each opponent has to discover the enemy for itself. Previously observed ground does not tell you whether an enemy is still there. Switch to full vision to compare the two armies.
+Choose the board and western faction, then **Watch AI vs AI**. Press **1** for the unrestricted view, **2** for AI A or **3** for AI B. Each opponent has to discover the enemy for itself. Previously observed ground does not tell you whether an enemy is still there. Switch to full vision to compare the two armies. Switching views preserves the same patch of ground, even in fog. Click a base button or press **4** for the western base and **5** for the eastern base. Each AI view permits only its own base shortcut.
 
 Drag the speed slider or click its minus and plus controls for tenths from 1.0× through 8.0×. The measured speed depends on the machine. Only the rate of advancing fixed simulation ticks changes. Press Home to frame the battlefield or Esc to return to setup.
 
