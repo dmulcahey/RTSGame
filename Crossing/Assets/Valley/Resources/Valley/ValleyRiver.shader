@@ -128,6 +128,10 @@ Shader "Crossing/ValleyRiver"
             // point changes. The UV.w crest never adds downstream velocity.
             float2 RidgeTrace(float2 uv, float2 flow, float outside, float dt)
             {
+                // On the outer reaches the mesh already supplies the entire
+                // drift. Avoid two clamped central-map reads in those pixels.
+                UNITY_BRANCH
+                if (outside >= 1) return flow * dt;
                 float2 midpoint = uv - flow * dt * float2(.025,.00625);
                 float4 field = Waterline(midpoint);
                 // Dry texels carry no useful velocity. Shorten a trace if
@@ -188,7 +192,8 @@ Shader "Crossing/ValleyRiver"
                 return lerp(farSky, reflected, valid);
             }
 
-            float3 Refracted(float2 uv, float depth, float3 n, float3 v, float shadow, float light, float caustic, out float path)
+            float3 Refracted(float2 uv, float depth, float3 n, float3 v, float shadow, float light,
+                             float caustic, out float path, out float shorePath, out float shelfDepth)
             {
                 float bottom = LinearEyeDepth(SampleSceneDepth(uv), _ZBufferParams);
                 float thickness = max(0, bottom-depth);
@@ -202,18 +207,21 @@ Shader "Crossing/ValleyRiver"
                 // of the image the optical path through the water is longer.
                 float rayScale = rcp(max(.25,abs(TransformWorldToViewDir(v,false).z)));
                 path = clamp((through-depth)*lerp(1,rayScale,_Sheltered),0,12);
+                // Use the unshifted visible bottom for shore contact. Otherwise
+                // a rippling normal drags the waterline up and down a quay.
+                shorePath = thickness * rayScale;
+                shelfDepth = shorePath * max(.36,v.y);
                 float3 bed = SampleSceneColor(query);
                 if (_Sheltered > .5)
                 {
-                    // Preserve the actual stone colour up to the wet line.
-                    // Silt warms the shallow shelf. Long optical paths lose
-                    // the red channel first and take on the deeper sky fill.
-                    float3 transmission = exp(-float3(.85,.48,.39)*path);
-                    float shelf = exp(-.64*path);
-                    float3 deep = lerp(float3(.020,.051,.062),float3(.052,.139,.160),shadow);
-                    float3 shallows = lerp(float3(.053,.076,.068),float3(.177,.212,.157),shadow);
+                    // Warm shallow silt follows the visible relief. Red light
+                    // attenuates first along the longer refracted path.
+                    float3 transmission = exp(-float3(.80,.42,.40)*path);
+                    float shelf = exp(-.80*shelfDepth);
+                    float3 deep = lerp(float3(.013,.038,.042),float3(.036,.111,.116),shadow);
+                    float3 shallows = lerp(float3(.049,.063,.049),float3(.161,.191,.116),shadow);
                     float3 haze = lerp(deep,shallows,shelf) * (.80+.39*light);
-                    bed *= 1 + .83*shadow*caustic*shelf;
+                    bed *= 1 + 1.08*shadow*caustic*shelf*smoothstep(.02,.32,shorePath);
                     return lerp(haze,bed,transmission);
                 }
                 float3 absorption = exp(-float3(.99,.405,.32)*path);
@@ -237,17 +245,13 @@ Shader "Crossing/ValleyRiver"
                 float2 p = i.world.xz;
                 float2 uv = GetNormalizedScreenSpaceUV(i.clip);
                 float4 bank = Waterline(i.uv);
-                // Each row carries signed distance from the centreline, wet
-                // half-width, tangent and whitewater from the exposed rocks.
-                // Retain the measured bank field inside the wake footprint.
+                // Blend the close bank scan into the mesh's shore distance,
+                // two-component current and standing rock wake on the bends.
                 float outside = _Sheltered * (1 - smoothstep(.035,.14,min(i.uv.y,1-i.uv.y))
                     * smoothstep(0,.07,min(i.uv.x,1-i.uv.x)));
-                float lane = i.channel.x;
-                float metres = lerp(bank.g * 4, clamp(i.channel.y-abs(lane),.18,4),outside);
+                float metres = lerp(bank.g * 4, clamp(i.channel.x,.08,4),outside);
                 float rapid = i.channel.w * _Sheltered;
-                float2 flow = bank.ba * 4 - 2;
-                float2 tangent = normalize(float2(i.channel.z,1));
-                flow = lerp(flow, -tangent * clamp(8.7/max(2,i.channel.y),.72,1.84),outside);
+                float2 flow = lerp(bank.ba * 4 - 2, i.channel.yz, outside);
                 float nearBank = 1-smoothstep(.04,1.37,metres);
                 float shear = saturate(bank.r / .47) * smoothstep(.02,.17,metres) * _Sheltered * (1-outside);
                 float4 wake = SAMPLE_TEXTURE2D_LOD(_ValleyWake,sampler_ValleyWake,i.uv,0) * _ValleyWakeOn;
@@ -284,6 +288,10 @@ Shader "Crossing/ValleyRiver"
                     float2 drift = q + .62*twist + .27*(silk.rg-.5);
                     rafts = lerp(SAMPLE_TEXTURE2D(_Detail,sampler_Detail,(drift-b)*float2(.147,.057)),
                                  SAMPLE_TEXTURE2D(_Detail,sampler_Detail,(drift-a)*float2(.147,.057)),weight);
+                    // The coarse outer strips cannot displace short waves.
+                    // Tilt their reflected facets with the broader advected
+                    // gradient, strongest across the fast part of each bend.
+                    slope += outside * transit * (float2(.062*(rafts.r-.5),0) - .095*flow*(rafts.g-.5));
                     swirl = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
                         (p + .51*(rafts.rg-.5) + float2(0,t*.13))*float2(.058,.035));
                 }
@@ -327,8 +335,9 @@ Shader "Crossing/ValleyRiver"
                 float caustic = saturate((1-abs(silk.b+fine.z-.92)*5.1)*.47+fine.w*.32);
                 float irradiance = saturate(.48+.85*(swirl.b-.5)+.54*(fine.z-.5)+.37*(silk.b-.5)
                                            + dot(n.xz,sun.direction.xz)*.89);
-                float path;
-                float3 water = Refracted(uv,i.depth,n,v,shadow,irradiance,caustic,path);
+                float path, shorePath, shelfDepth;
+                float daylight = lerp(1, saturate(dot(sun.color,float3(.25,.50,.25))), _Sheltered);
+                float3 water = Refracted(uv,i.depth,n,v,shadow*daylight,irradiance,caustic,path,shorePath,shelfDepth);
                 float channel = smoothstep(.28,.72,swirl.b*.58 + rafts.b*.42);
                 float trail = pow(saturate(wake.a),.71);
                 // Separate floating bubbles from submerged milkiness.
@@ -345,17 +354,22 @@ Shader "Crossing/ValleyRiver"
                     // receives only the broken tails of the passing streaks.
                     // Depth limits the wash on the actual visible geometry.
                     float approach = saturate(upstream-metres) * (1-outside);
-                    float edge = 1-smoothstep(.015,.19,min(path,metres));
-                    float wash = edge * (.09+.42*approach+.21*rapid);
-                    float breaker = saturate(1.46*rapid + .41*shear + .19*eddy);
+                    float edge = 1-smoothstep(.018,.25,min(shorePath,metres));
+                    float shoal = 1-smoothstep(.17,1.04,shelfDepth);
+                    float wash = edge * (.06+.42*approach+.21*rapid+.12*shear);
+                    float breaker = saturate(1.29*rapid + .37*shear + .19*eddy);
                     float fibre = smoothstep(.43,.68,.64*silk.b+.23*rafts.b+.13*fine.z+.07*silk.a);
                     float patches = saturate(.56*fibre+.32*bubbles+.23*patchiness+.17*silk.a-.13);
-                    foam = saturate(breaker*patches + wash*(.19+.81*patches));
+                    // Long broken rafts form over the shallow fast tongue.
+                    // Keep a dark gap between them and the attached bow.
+                    float streak = smoothstep(.43,.70,.58*rafts.b+.42*silk.b);
+                    float riffle = shoal * saturate(dot(flow,flow)-.28) * (.08+.29*streak);
+                    foam = saturate((breaker + riffle)*patches + wash*(.12+.88*patches));
                     // Diffuse submerged air follows the same torn edge. Keep
                     // quiet water transparent between adjacent rock groups.
                     water *= lerp(float3(.83,.88,.93),float3(1.14,1.10,1.05),channel);
-                    water += float3(.041,.067,.060) * breaker * (.14+.86*patches)
-                           * (.55+.45*shadow) * (1-_Still);
+                    water += float3(.041,.067,.060) * (breaker + riffle) * (.14+.86*patches)
+                           * (.47+.53*shadow*daylight) * (1-_Still);
                     // Dielectric water with an integrated sky return for
                     // unresolved facets. Keep the reflected light and bank
                     // silhouettes attached in the grazing waterfront view.
@@ -375,7 +389,7 @@ Shader "Crossing/ValleyRiver"
                     foam += (1-foam) * smoothstep(.49,.95,threads) * (.12+.48*eddy+.55*trail)*patchiness;
                 }
                 foam *= (1-_Still);
-                float anchor = smoothstep(.025,.85,min(path,metres));
+                float anchor = smoothstep(.025,.85,min(shorePath,metres));
                 float3 reflection = Reflected(i.world,n,v,max(wake.a,foam*_Sheltered),footprint,anchor);
                 float3 light = sun.color * shadow;
                 float3 h = SafeNormalize(sun.direction+v);
@@ -383,6 +397,7 @@ Shader "Crossing/ValleyRiver"
                 float glint = pow(saturate(dot(h,n)),740/spread) * (4.36/spread);
                 glint += pow(saturate(dot(h,n)),48) * .14;
                 float3 spray = float3(.58,.71,.72)*(.35+shadow*.65+fine.w*.19+.17*irradiance);
+                spray *= daylight;
                 float3 color = lerp(water,reflection,fresnel) + light*glint;
                 color += float3(.048,.083,.091) * trail * (1-_Still) * (.36+patchiness) * (1-fresnel);
                 #if defined(_ADDITIONAL_LIGHTS)

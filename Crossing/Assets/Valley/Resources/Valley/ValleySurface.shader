@@ -312,9 +312,20 @@ Shader "Crossing/ValleySurface"
                 float grooves = max(rut,shoulder*.28);
                 float traffic = max(compact,shoulder);
                 land = lerp(land,ballast*(1-.32*grooves),traffic);
+                // A shallow runoff line reaches the planted margins. Grit
+                // collects at its broken edges. Keep the travel surface dry
+                // enough to distinguish gravel from the wet hollows.
+                float border = plot.g*5;
+                float hollow = abs(border-.54+clamp(rubble,-.22,.22));
+                float seep = smoothstep(.29,.81,moisture+.32*rubble)*(1-shade)*(1-traffic)
+                    *(1-smoothstep(.68,.94,border));
+                float wash = (1-smoothstep(.08,.51+edge*.34,hollow))*seep;
+                float shingle = (1-smoothstep(.05,.41,abs(hollow-.46)))*seep;
+                land = lerp(land,ballast*float3(1,1.08,1.14),shingle*.66);
+                land = lerp(land,float3(.066,.113,.085)*grain,wash*.65);
                 float bare = plot.a*(1-paved);
-                meadow = lerp(meadow,.70*(1-traffic),bare);
-                wetness = lerp(wetness, (.064+.26*traffic)*moisture+.24*grooves,bare);
+                meadow = lerp(meadow,.70*(1-traffic)*(1-.79*wash-.24*shingle),bare);
+                wetness = lerp(wetness, (.064+.26*traffic)*moisture+.24*grooves+.46*wash,bare);
                 color = lerp(color,land,bare);
                 ridges = across*gap*drill*.66*bare*field*(1-traffic);
 
@@ -336,6 +347,29 @@ Shader "Crossing/ValleySurface"
                 float3 yard = lerp(color*1.39,grit,.21)*(1-slab);
                 color = lerp(color,lerp(path,yard,hardstand),paved*plot.a);
                 wetness *= 1-.42*paved*plot.a;
+
+                // The service beds drain just inside the paved edge. Follow
+                // the combined distance, including the two turns into each
+                // bay, so no channel cuts across an open loading apron.
+                UNITY_BRANCH
+                if (hardstand > 0)
+                {
+                    float inset = margin+.92;
+                    float iron = Stripe(inset,.16,edge);
+                    float rimWear = Stripe(abs(inset)-.19,.037,edge);
+                    float along = p.x+p.y;
+                    float slot = Stripe(frac(along*7)-.5,.16,edge*7);
+                    float band = 1-smoothstep(.14,1.62,abs(inset+.68*rubble));
+                    float scuff = saturate(.43+1.68*rubble+.31*moisture);
+                    float3 curb = lerp(color,grit*1.47,band*(.28+.48*scuff));
+                    float3 grate = float3(.074,.086,.086)*(1-.74*slot)*grain;
+                    float3 edgeMetal = lerp(float3(.24,.21,.153),float3(.53,.365,.143),scuff);
+                    curb = lerp(lerp(curb,grate,iron),edgeMetal,rimWear);
+                    float prepared = hardstand*plot.a*paved;
+                    color = lerp(color,curb,prepared);
+                    wetness = lerp(wetness,.31+.48*moisture,
+                        prepared*saturate(.63*band*scuff+iron+.62*rimWear));
+                }
             }
 
             float3 Apron(float2 p, float2 lanes, bool shelf, out float paved, out float wetness, out float meadow,
@@ -672,6 +706,26 @@ Shader "Crossing/ValleySurface"
                         albedo *= lerp(1, .51, damp);
                         roughness = lerp(.22 + .63*SAMPLE_TEXTURE2D(_StoneRough,sampler_Stone,uv*.214).r,.165,damp);
                         n = Relief(i.world, uv, n, UnpackNormal(SAMPLE_TEXTURE2D(_StoneBump,sampler_Stone,uv*.214)), .96);
+                        // The public landing carries ValleyMesh's cast-stone
+                        // paint byte. Continue the cap joints onto the wall.
+                        // Neither a proposed deck nor occupancy affects them.
+                        if (_Cultivated > .5 && i.color.a > .002 && i.color.a < .006)
+                        {
+                            emission = 0;
+                            float2 face = float2(i.world.z, i.normal.y > .7 ? abs(i.world.x) : i.world.y);
+                            float2 pixel = max(.002,fwidth(face));
+                            float2 scale = float2(1.84, i.normal.y > .7 ? 1.14 : .74);
+                            float2 block = face/scale;
+                            block.x += .5*floor(block.y);
+                            float2 seam = abs(frac(block+.5)-.5)*scale;
+                            float joint = max(Stripe(seam.x,.014,pixel.x),Stripe(seam.y,.014,pixel.y));
+                            float stain = smoothstep(.16,.34,vein.r+.31*grit.r);
+                            float run = (1-smoothstep(.021,.23,seam.x))*(1-stain);
+                            float3 ashlar = float3(.235,.239,.222)*(.39+1.65*vein+.68*grit);
+                            float film = saturate(damp+.44*run+.31*joint);
+                            albedo = lerp(albedo,ashlar,.48+.22*stain)*(1-.34*film-.28*joint);
+                            roughness = lerp(roughness,.23,film);
+                        }
                     }
                 }
                 else if (_Surface == 2 && _FlushDeck > .5 && i.color.a >= .0105 && i.color.a <= .013)

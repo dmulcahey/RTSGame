@@ -553,7 +553,7 @@ namespace Crossing
             if (wildWindbreaks != null) Active(wildWindbreaks,openBank);
             DrawWatershed(false, true);
             if (next == null || !next.Frontier) return;
-            northTiles.Add(Draw("Upper river divide",ValleyTerrain.Headwaters(),fieldStone,false));
+            northTiles.Add(Draw("Upper river divide",ValleyTerrain.Headwaters(next.Wilds),fieldStone,false));
             if (next.Wilds) return;
             for (int seat = 0; seat < RidgeMap.Players; seat++)
             {

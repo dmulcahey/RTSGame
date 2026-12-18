@@ -6,32 +6,101 @@ namespace Crossing
 {
     internal static partial class ValleyTerrain
     {
-        // Local metres, like the road grid. Crop rows share a contour with
-        // the verge planting. Stagger the turning ends within each band so
-        // that neighbouring farms don't read as a rectangular street grid.
-        private static float Plot(int district, float x, float z, out byte crop)
+        // One plan per public bank. Field colour, planting and the turning
+        // ends share local metres with the road mask. Nothing here reads a
+        // faction, occupied pad, observer, chosen crossing or clearance state.
+        private readonly struct FieldPlan
         {
-            int key = district & 255;
-            float slope = ((district >> 8) & 31)*.013f - .20f;
-            float a = Mathf.PerlinNoise(19 + key + x*.017f, 55 + z*.013f) - .5f;
-            float b = Mathf.PerlinNoise(27 + key + z*.022f, 91 + x*.014f) - .5f;
-            float depth = 24 + ((district >> 3) & 7);
-            float v = z - slope*x + b*11 + key;
-            int band = Mathf.FloorToInt(v/depth);
-            uint seed = unchecked((uint)(band*15485863 + district*982451653));
-            seed ^= seed>>16;
-            float span = 26 + seed%23;
-            float u = x + slope*z + a*14 + (seed>>8)%71;
-            int block = Mathf.FloorToInt(u/span);
-            // Public land use only. Never use the match seed or seat reports.
-            uint tint = unchecked((seed + (uint)block*0x9e3779b9u)*0x7feb352du);
-            crop = (byte)((tint ^ (tint>>16)) & 255);
-            float along = u-block*span, across = v-band*depth;
-            return Mathf.Min(Mathf.Min(along,span-along),Mathf.Min(across,depth-across));
+            private const float CutJitter = .28f;
+            // Above the wet margin and below the onset of drilled rows,
+            // in metres of nominal material fade in ValleySurface.
+            private const float GrassRim = 1.1f;
+            private readonly int climate, station;
+            private readonly uint district;
+            private readonly bool longFields;
+            private readonly float bankEdge, skew, breadth, phase;
+
+            public FieldPlan(RidgeMap map, int bank)
+            {
+                climate = map.Dress(bank);
+                station = map.Station;
+                bankEdge = map.NearEdge*.001f;
+                // Alternate long riverside holdings with shorter cross-slope
+                // fields. Even equal dressing rolls give different banks.
+                longFields = ((map.Dress(0)^map.Dress(1))&1) == bank;
+                district = Mix(unchecked((uint)climate),bank+1);
+                skew = ((district >> 8)&31)*.018f-.28f;
+                breadth = (longFields ? 20f : 29f) + (district&7);
+                phase = (district >> 16)&255;
+            }
+
+            private static uint Mix(uint key, int index)
+            {
+                unchecked
+                {
+                    uint h = key + (uint)index*0x9e3779b9u;
+                    h = (h^(h>>16))*0x7feb352du;
+                    h = (h^(h>>15))*0x846ca68bu;
+                    return h^(h>>16);
+                }
+            }
+
+            // Displace each shared cut by at most 28% of the mean spacing.
+            // The nearest nominal cut and one neighbour then bracket the
+            // sample, including at negative coordinates and across tile edges.
+            private static float Cut(int i, float spacing, uint key) =>
+                (i + ((Mix(key,i)&255)*(2*CutJitter/255)-CutJitter))*spacing;
+
+            private static float Division(float p, float spacing, uint key, out int index, out float size)
+            {
+                int i = Mathf.FloorToInt(p/spacing+.5f);
+                float line = Cut(i,spacing,key);
+                float d = p-line;
+                index = d < 0 ? i-1 : i;
+                float other = Cut(d < 0 ? i-1 : i+1,spacing,key);
+                size = Mathf.Abs(line-other);
+                return Mathf.Min(Mathf.Abs(d),Mathf.Abs(p-other));
+            }
+
+            // Return the true planting distance. Green stores how far the
+            // cultivated material develops. Cap it inside idle grassland,
+            // without turning that entire surface into a planted hedge.
+            public float Sample(float x, float z, out byte crop, out float cultivated)
+            {
+                float bend = Mathf.PerlinNoise(19+phase+x*.012f,55+z*.011f)-.5f;
+                float hollow = Hollow(climate,x,z)-.5f;
+                float u = x-skew*z + bend*26 + hollow*1.6f;
+                float v = z+skew*x - bend*14 + hollow*2.1f;
+                float cross = longFields ? u : v, run = longFields ? v : u;
+                float side = Division(cross+phase,breadth,district,out int strip,out float width);
+                uint row = Mix(district,strip);
+                float shear = ((row>>8)&31)*.019f-.29f;
+                float spacing = (longFields ? 43f : 23f) + row%17;
+                float end = Division(run+cross*shear+((row>>16)&63),spacing,row,out int lot,out float length);
+                uint farm = Mix(row,lot);
+
+                // A continuous unploughed ribbon widens into the same wet
+                // hollows that carry the nursery clusters. It crosses property
+                // lines. Higher, drier ground keeps longer planted reaches.
+                float rise = RidgeMap.NorthShelf(station,x,z)-RidgeMap.ShelfRise*.001f;
+                float flood = Mathf.Abs(x)-bankEdge-12-bend*29-hollow*5;
+                float swale = 10+rise*1.35f-bend*28-hollow*36;
+                float dry = Mathf.Min(flood,swale);
+                float edge = dry < 0 ? -dry : Mathf.Min(dry,Mathf.Min(side,end));
+                bool grass = dry < 0 || (farm>>24) < (longFields ? 38u : 63u);
+                cultivated = grass ? Mathf.Min(edge,GrassRim) : edge;
+
+                // R controls both maturity and furrow direction. Keep it
+                // constant within a holding and work its longer dimension.
+                int age = longFields ? 40+(int)((farm>>8)%88) : 7+(int)((farm>>8)%80);
+                bool north = longFields ? length>=width : width>length;
+                crop = (byte)(north ? 127-age : 128+age);
+                return edge;
+            }
         }
 
         internal static float ParcelEdge(RidgeMap map, float x, float z) =>
-            map.Wilds ? Plot(map.Dress(x<0 ? 0:1),x,z,out _) : 100;
+            map.Wilds ? new FieldPlan(map,x<0 ? 0:1).Sample(x,z,out _,out _) : 100;
 
         // Reuse the road texture's extent, pitch and lifetime. Red
         // describes the crop, green is the headland distance, blue is wear
@@ -55,6 +124,8 @@ namespace Crossing
 
             const float pitch=.5f; // ValleyScene.RoadMask, two texels per metre
             var paint=parcels.GetPixelData<Color32>(0);
+            var west = new FieldPlan(map,0);
+            var east = new FieldPlan(map,1);
             float gateA=map.GateRadius(0)*.001f, gateB=map.GateRadius(1)*.001f;
             float toe=RidgeMap.OldNorth*.001f, top=RidgeMap.ShelfEntry*.001f;
             for (int j=0;j<height;j++)
@@ -72,7 +143,7 @@ namespace Crossing
                         Mathf.Min(Mathf.Abs(r-gateA),Mathf.Abs(r-gateB)));
                     float fade=Smooth(-5,3,Mathf.Max(low,Mathf.Max(pass,high)));
                     if (fade<=0) { paint[k]=default; continue; }
-                    float d=Plot(map.Dress(x<0 ? 0:1),x,z,out byte crop);
+                    (x<0 ? west : east).Sample(x,z,out byte crop,out float d);
                     d=Mathf.Min(d,roads[k]*(8f/255)-1.65f);
                     paint[k]=new Color32(crop,(byte)(255*Mathf.Clamp01(d*.20f)),128,(byte)(255*fade));
                 }
