@@ -51,6 +51,9 @@ def analyze(folder, cycles, ticks):
         group = [r for r in frames if int(r["cycle"]) == c]
         if len(group) < 12 or int(group[0]["tick"]) != 1:
             raise ValueError(f"Cycle {c} lacks a full observation window")
+        first = int(group[0]["pollFrame"])
+        if any(int(row["pollFrame"]) != first + i for i, row in enumerate(group)):
+            raise ValueError(f"Missing or reordered poll in cycle {c}")
         rendered = int(group[-1]["rendered"]) - int(group[0]["rendered"])
         if rendered < .9 * (len(group) - 1):
             raise ValueError(f"Offscreen camera missing in cycle {c}")

@@ -81,3 +81,18 @@ class ProofTests(unittest.TestCase):
         rows = [discovery.observations(dict(status="incident", tick=8, kind="gameplay-exception",
                 exceptionType="System.InvalidOperationException", site=s), {})[0] for s in ("A", "B")]
         self.assertNotEqual(*map(discovery.signature, rows))
+
+    def test_extra_signals_and_independent_deadlines(self):
+        report = dict(status="incident", tick=550, seconds=2, lastAdvanceSeconds=1.995)
+        for mode, target, row, start in [
+                ("freeze", dict(phase="step"), dict(kind="no-progress", tick=15), 15),
+                ("blocked", dict(seat=0, actor=3, job=1), dict(kind="production-stall", age=30, tick=550), 1),
+                ("loop", dict(seat=0, actor=9, action="March"),
+                 dict(kind="repeated-refusal", count=4, tick=550), 1)]:
+            receipt = dict(fault=mode, tick=start, target=target)
+            with self.subTest(mode=mode):
+                self.assertEqual(scorecard.grade(mode, report, [dict(row, **target)], receipt)["result"], "invalid")
+        target = dict(actor=5, health=11, maximum=10)
+        rows = [dict(kind="health-range", tick=15, **target), dict(kind="loaded-hold", tick=1)]
+        receipt = dict(fault="diverge", tick=15, target=target)
+        self.assertEqual(scorecard.grade("diverge", report, rows, receipt)["result"], "false-positive")

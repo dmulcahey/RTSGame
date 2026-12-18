@@ -1,5 +1,6 @@
 """Run controlled challenges, then compare blind observations with receipts."""
 import argparse
+import math
 import os
 from pathlib import Path
 import sys
@@ -32,7 +33,19 @@ def matches(row, target):
     return all(row.get(k) == v for k, v in target.items())
 
 
-def grade(mode, report, rows, receipt, rate=30):
+def budgets(path):
+    case = runner.read(path / "case.json")
+    return dict(rate=case["rate"], think=case["thinkTicks"],
+                timeout=runner.read(path / "manifest.json")["timeout"])
+
+
+def expected_delay(mode, rate, think):
+    # Production first samples the new job one step after staging. The fourth
+    # rejection follows three decision intervals after the first order.
+    return {"blocked": rate + 1, "loop": 3 * think}.get(mode, 0)
+
+
+def grade(mode, report, rows, receipt, rate=30, think=60, timeout=2):
     expected = EXPECTED[mode]
     verdict = dict(expected=expected, observed=rows, trigger=None, target=None, latencyTicks=None)
     if report["status"] not in ("passed", "incident"):
@@ -59,6 +72,8 @@ def grade(mode, report, rows, receipt, rate=30):
         return dict(verdict, result="not-exercised")
     if not rows:
         return dict(verdict, result="missed")
+    if len(rows) != 1:
+        return dict(verdict, result="false-positive")
     row = rows[0]
     if row["kind"] != expected or not matches(row, target):
         return dict(verdict, result="misclassified")
@@ -67,11 +82,14 @@ def grade(mode, report, rows, receipt, rate=30):
     if mode in ("freeze", "crash"):
         if row["tick"] != tick or (mode == "crash" and report["exitCode"] != 17):
             return dict(verdict, result="invalid")
-        verdict["sinceProgressSeconds"] = report["seconds"] - report["lastAdvanceSeconds"]
+        elapsed = report["seconds"] - report["lastAdvanceSeconds"]
+        if not math.isfinite(elapsed) or elapsed < 0 or (mode == "freeze" and elapsed < timeout):
+            return dict(verdict, result="invalid")
+        verdict["sinceProgressSeconds"] = elapsed
     else:
         delay = row["tick"] - tick
-        if ((mode not in ("loop", "blocked") and delay != 0)
-                or (mode == "blocked" and (row.get("age") != rate or delay < rate))
+        if ((delay != expected_delay(mode, rate, think))
+                or (mode == "blocked" and row.get("age") != rate)
                 or (mode == "loop" and row.get("count") != 4)):
             return dict(verdict, result="invalid")
         verdict["latencyTicks"] = delay
@@ -84,10 +102,10 @@ def challenges(mode, path, score):
     receipt = path / "injection.json"
     receipt = runner.read(receipt) if receipt.exists() else None
     rows = score["observed"]
-    rate = runner.read(path / "case.json")["rate"]
+    limits = budgets(path)
 
     def check(data, evidence, expected):
-        return grade(mode, data, evidence, receipt, rate)["result"] == expected
+        return grade(mode, data, evidence, receipt, **limits)["result"] == expected
 
     if mode in ("none", "hold"):
         results = dict(falseAlarm=check(report, [dict(kind="production-stall")], "false-positive"))
@@ -99,6 +117,14 @@ def challenges(mode, path, score):
     checks = dict(suppressed=check(report, [], "missed"),
                   unrelated=check(report, [dict(kind="unrelated")], "misclassified"),
                   premature=check(report, [dict(rows[0], tick=score["trigger"]-1)], "invalid"))
+    checks["extraAlert"] = check(report, rows + [dict(kind="unrelated", tick=0)], "false-positive")
+    if mode == "freeze":
+        early = dict(report, seconds=report["lastAdvanceSeconds"] + limits["timeout"] / 2)
+        checks["earlyTimeout"] = check(early, rows, "invalid")
+    if mode in ("blocked", "loop"):
+        late = rows[0]["tick"] + 1
+        checks["late"] = check(dict(report, tick=max(report["tick"], late)),
+                               [dict(rows[0], tick=late)], "invalid")
     for key in TARGET[mode]:
         wrong = dict(rows[0])
         value = wrong[key]
@@ -114,7 +140,7 @@ def evaluate(mode, path):
     if report["status"] not in ("passed", "incident"):
         return grade(mode, report, rows, None)
     score = grade(mode, report, rows, runner.read(receipt) if receipt.exists() else None,
-                  runner.read(path / "case.json")["rate"])
+                  **budgets(path))
     if score["result"] not in ("clean", "detected") or mode in ("freeze", "crash", "exception"):
         return score
     # Verify the challenge actually exercised its intended condition on both runs.
@@ -143,12 +169,9 @@ def boundary(worker, root, mode, score):
         # The detached west obstruction must leave the other bank usable.
         banks = runner.read(root / mode / "audit.json")["map"]["banks"]
         return bool(banks[1]["complete"] and not banks[1]["issue"])
-    if mode == "blocked":
-        end = score["observed"][0]["tick"] - 1
-    elif mode == "loop":
-        end = score["observed"][0]["tick"]  # order is issued before the next step
-    else:
-        end = score["trigger"] - 1
+    limits = budgets(root / mode)
+    due = score["trigger"] + expected_delay(mode, limits["rate"], limits["think"])
+    end = due if mode == "loop" else due - 1
     if end < 1:
         return False
     edge = root / (mode + "-boundary")

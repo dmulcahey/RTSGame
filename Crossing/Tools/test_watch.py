@@ -73,6 +73,12 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(cycle["cpuHitches"]["longestRun"], 1)
         self.assertEqual(cycle["cpuHitches"]["peak"]["stamp"], 112)
 
+    def test_dropped_poll_cannot_bridge_hitches(self):
+        rows = self.frames.read_text().splitlines()
+        self.frames.write_text("\n".join(row for row in rows if not row.startswith("1,11,")))
+        with self.assertRaisesRegex(ValueError, "Missing or reordered poll"):
+            watch.analyze(self.folder, 3, 60)
+
     def test_no_camera(self):
         rows = self.frames.read_text().splitlines()
         self.frames.write_text(rows[0] + "\n" + "".join(

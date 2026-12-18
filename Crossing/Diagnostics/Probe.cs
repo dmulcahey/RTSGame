@@ -238,7 +238,7 @@ namespace Crossing
             var watch=new RidgeWatch(west,rules,map,starts);
             var game=watch.Match;
             Write("case.json",new {seed,compact,starts,west=west.ToString(),board=map.Blueprint(),code=map.Code,
-                rules=game.Config.Encode(),rulesDigest=game.Config.Digest,scenario,fault,trigger,ticks,speed,pace,interval,fields,lite,audit,rate=Duel.Rate,
+                rules=game.Config.Encode(),rulesDigest=game.Config.Digest,scenario,fault,trigger,ticks,speed,pace,interval,fields,lite,audit,rate=Duel.Rate,thinkTicks=game.Config.ThinkTicks,
                 runtime=Environment.Version.ToString(),freePlacement=true});
             using var trace=new StreamWriter(PathOf("checkpoints.jsonl"));
             // Share the last completed step even when the next one never returns.
