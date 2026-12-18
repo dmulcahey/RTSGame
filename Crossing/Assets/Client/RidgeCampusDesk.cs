@@ -25,8 +25,9 @@ namespace Crossing
             painted=Sheet.None;
         }
         private static string CampusStatus(CampusReport k,Side side) => k.Phase switch {
-            SitePhase.Moving => k.Target==RidgeMap.BayInner?"Rolling to inner berth":"Rolling to outer berth",
-            SitePhase.Cold => side==Side.FarShore?"Anchor to refine":"Choose a supply",
+            SitePhase.Moving => k.Target==RidgeMap.BayInner?"Rolling inward":"Rolling outward",
+            SitePhase.Cold => side!=Side.FarShore?"Choose a supply":
+                k.Radial==RidgeMap.BayInner?"At inner berth":k.Radial==RidgeMap.BayOuter?"At outer berth":"Between berths",
             SitePhase.Disabled => "Offline · send worker",
             SitePhase.Rebuilding => "Rebuilding",
             SitePhase.Seating => k.Independent?"Constructing":side==Side.FarShore?"Seating ring":"Connecting",
@@ -42,6 +43,10 @@ namespace Crossing
             long dx=a.X-p.X,dy=a.Y-p.Y;
             return dx*dx+dy*dy <= (long)a.Reach*a.Reach && v.Layout.FireLine(a.X,a.Y,p.X,p.Y);
         }
+
+        private static bool EmptyWorker(Contact c)=>c.Kind==Hull.Worker && c.Cargo==0 &&
+            c.AmmoPack==0 && c.Scrap==0 && c.BoardingId==0;
+
         private void DrawCampus(DuelView v)
         {
             var k=v.HomeWorks;
@@ -54,15 +59,16 @@ namespace Crossing
                     campusNotice=null;
                 }
             }
-            if(k.Phase==SitePhase.None || !CanCommand || planning || utilitiesOpen || rosterOpen || crossingsOpen || ordersOpen || tacticsOpen) return;
+            if(k.Phase==SitePhase.None || !CanCommand || planning) return;
             bool fs=v.Own==Side.FarShore;
             var cfg=v.Config;
             string state=CampusStatus(k,v.Own);
-            ui.Button(new Rect(806,119,337,33),campusOpen?"Hide works    V":$"Works   V    ·    {state}",ToggleCampus,
-                primary:campusOpen || !k.Online || k.Arrears>0,size:16);
+            CommandTab(CommandTool.Works, "V", "Works", ToggleCampus, campusOpen, state, !k.Online || k.Arrears>0);
             if(!campusOpen) return;
             bool Fresh()=>campusOpen && CanCommand && !planning && view!=null && view.Layout.Fingerprint==v.Layout.Fingerprint &&
-                view.ConfigRevision==v.ConfigRevision && view.Seat==v.Seat && view.HomeWorks.Phase==k.Phase;
+                view.ConfigRevision==v.ConfigRevision && view.Seat==v.Seat && view.HomeWorks.Phase==k.Phase &&
+                view.HomeWorks.Target==k.Target && view.HomeWorks.Builder==k.Builder &&
+                (k.Phase!=SitePhase.Cold || view.HomeWorks.Radial==k.Radial);
             void Issue(int mode,int actor)
             {
                 if(!Fresh() || view==null) return;
@@ -70,7 +76,8 @@ namespace Crossing
                 {
                     var c=RidgeSelection.Find(view,actor);
                     if(c==null || c.Seat!=v.Seat || !selected.Contains(actor) ||
-                        (mode==5?!CanFireAtWorks(view,c):c.Kind!=Hull.Worker || c.AmmoPack>0 || c.Cargo>0)) return;
+                        (mode==5?!CanFireAtWorks(view,c):!EmptyWorker(c))) return;
+                    if(mode==2 && view.Stock<view.Config.WorksBuildPrice) return;
                 }
                 if(Send(new Directive(Maneuver.Found,actor,mode)))
                     {
@@ -89,30 +96,36 @@ namespace Crossing
                 ToggleCampus();
             }
             int worker=0,gun=0;
+            bool idle=false,sponsor=false;
             foreach(var a in v.Units)
             {
-                if(a.Seat!=v.Seat || !selected.Contains(a.Id))continue;
-                if(worker==0 && a.Kind==Hull.Worker && a.Cargo==0 && a.AmmoPack==0 && a.BoardingId==0) worker=a.Id;
+                if(a.Seat!=v.Seat || a.Health<=0) continue;
+                idle|=OpeningWorker(a);
+                sponsor|=a.BuildTicks==0 && RidgeStanding.Producer(a.Kind);
+                if(!selected.Contains(a.Id)) continue;
+                if(worker==0 && EmptyWorker(a)) worker=a.Id;
                 if(gun==0 && CanFireAtWorks(v,a)) gun=a.Id;
             }
             ui.Card(new Rect(16,158,577,379));
-            void Row(int y,string text,Color tint,int size=16)=>ui.Text(new Rect(31,y,549,25),text,size,tint);
+            void Row(int y,string text,Color tint,int size=16)=>ui.Fit(new Rect(31,y,549,25),text,size,tint);
             void Key(int col,int y,string title,int mode,int actor=0,bool allow=true)
             {
                 ui.Button(new Rect(30+col*279,y,269,34),title,()=>Issue(mode,actor),enabled:allow,size:16);
             }
-            Row(166,fs?"FAR SHORE    /    TRAVELLING SHOP":"CUSTODIANS    /    TERRACE",Mint,17);
-            ui.Button(new Rect(420,164,158,32),"View support",()=>Frame(true),size:16);
-            Row(198,$"{state}    ·    {k.Health} / {k.Max} HP    ·    Support only",White,17);
+            Row(166,fs?"FAR SHORE    /    MOBILE FOUNDRY":"CUSTODIANS    /    TERRACE",Mint,17);
+            ui.Button(new Rect(420,164,158,32),"Locate works",()=>Frame(true),size:16);
+            Row(198,$"{state}    ·    {k.Health} / {k.Max} HP    ·    "+(sponsor?"Support only":"Needs a finished HQ or depot"),sponsor?White:Amber,17);
             if(k.Phase==SitePhase.Cold || k.Phase==SitePhase.Moving)
             {
                 if(fs)
                 {
                     bool moving=k.Phase==SitePhase.Moving;
                     bool inner=k.Radial==RidgeMap.BayInner, outer=k.Radial==RidgeMap.BayOuter;
-                    Row(231,"The surveyor and founding kit are reserved. Both berths are free.",Quiet);
-                    Row(257,$"Outer ore {cfg.WorksStock}    ·    Inner ore {cfg.WorksPrime}    ·    Site power +{cfg.WorksPower} MW",White);
-                    Row(283,"Anchor permanently at a berth to process waiting loads.",Amber);
+                    int target=moving?k.Target:inner?RidgeMap.BayOuter:RidgeMap.BayInner;
+                    float seconds=Math.Abs(target-k.Radial)/(float)cfg.WorksSpeed;
+                    Row(231,$"Outer {cfg.WorksStock} ore    ·    Inner {cfg.WorksPrime} ore    ·    Both free    ·    +{cfg.WorksPower} MW",White);
+                    Row(257,$"{(target==RidgeMap.BayInner?"Inward":"Outward")} trip {seconds:0.#} s   ·   Anchor in {JobTime(cfg.WorksSeat)}   ·   Gather while moving.",Quiet);
+                    Row(283,"Anchoring locks your berth. Loads pay only after it completes.",Amber);
                     if(moving || !inner && !outer)
                     {
                         Key(0,319,moving?"Stop here":"Continue inward",moving?3:2);
@@ -120,19 +133,25 @@ namespace Crossing
                     }
                     else
                     {
-                        Key(0,319,inner?$"Anchor inner   ·   {cfg.WorksPrime} ore":$"Anchor outer   ·   {cfg.WorksStock} ore",1);
+                        Key(0,319,inner?$"Anchor inner   ·   {cfg.WorksPrime} ore":$"Anchor outer   ·   {cfg.WorksStock} ore",1,allow:sponsor);
                         Key(1,319,inner?"Travel outward":"Travel inward",2);
                     }
-                    Row(359,$"26 m folded   ·   35 m ring   ·   {k.Radial*.001f:F1} m from the river axis",Quiet);
+                    Row(359,$"{v.Stock} alloy available    ·    {k.Radial*.001f:F1} m from the river axis",Quiet);
                 }
                 else
                 {
-                    Row(231,$"Civic   ·   Free   ·   {cfg.WorksStock} raw   ·   Residents need {cfg.WorksReserve} MW.",White);
-                    Row(257,"Linked workers protect held shelters while service is current.",Quiet);
-                    Row(283,$"Independent   ·   {cfg.WorksPrime} raw   ·   +{cfg.WorksPower} MW without civic demand.",White);
-                    Key(0,319,"Connect civic   ·   free",1);
-                    Key(1,319,$"Build   ·   {cfg.WorksBuildPrice} alloy",2,worker,worker!=0 && v.Stock>=cfg.WorksBuildPrice);
-                    Row(359,worker==0?"Select an empty worker for independent works.":$"Worker #{worker}    ·    {v.Stock} alloy available    ·    One permanent choice",Amber);
+                    int due=cfg.WorksBuildPrice-v.Stock;
+                    Row(231,$"Civic    ·    {cfg.WorksStock} raw    ·    +{cfg.WorksPower} MW    ·    Residents need {cfg.WorksReserve} MW.",White);
+                    Row(257,cfg.WorksReserve>cfg.WorksPower ? "Demand exceeds output. Civic debt will block the racks." :
+                        cfg.CoverPerGuard==0 ? "Civic supply draws on grid power before training." :
+                        "With power, sheltered workers help defend posts on Hold.",cfg.WorksReserve>cfg.WorksPower?Amber:Quiet);
+                    Row(283,$"Independent    ·    {cfg.WorksPrime} raw    ·    +{cfg.WorksPower} MW with no civic demand.",White);
+                    Key(0,319,"Connect civic   ·   free",1,allow:sponsor);
+                    Key(1,319,$"Independent   ·   {cfg.WorksBuildPrice} alloy",2,worker,sponsor && worker!=0 && due<=0);
+                    string need=due>0?$"Gather {due} more for independent works." :
+                        worker==0?"Select an empty worker.":$"Worker #{worker} can build.";
+                    Row(355,$"{v.Stock} alloy available    ·    {need}",White);
+                    Row(375,"Your choice becomes permanent when work is complete.",Amber);
                 }
             }
             else if(k.Busy || k.Phase==SitePhase.Disabled)
@@ -150,7 +169,7 @@ namespace Crossing
                 {
                     Row(242,"Rebuild with an empty worker and a surviving HQ or depot.",Quiet);
                     Row(273,$"{v.Stock} alloy available   ·   Previously spent stock stays spent.",White);
-                    Key(0,319,$"Rebuild   ·   {cost} alloy",4,worker,worker!=0 && v.Stock>=cost);
+                    Key(0,319,$"Rebuild   ·   {cost} alloy",4,worker,sponsor && worker!=0 && v.Stock>=cost);
                 }
             }
             else
@@ -159,7 +178,7 @@ namespace Crossing
                 if(fs)
                 {
                     Row(265,k.Builder==0?"Select an empty worker to work the northern ore face.":$"Worker #{k.Builder} assigned to the northern ore face.",Quiet);
-                    if(k.Builder==0) Key(0,306,"Harvest northern ore",6,worker,worker!=0 && k.Rack>0);
+                    if(k.Builder==0) Key(0,306,"Harvest northern ore",6,worker,sponsor && worker!=0 && k.Rack>0);
                     else Key(0,306,"Release worker",3);
                     Row(353,"Alloy arrives only when a worker unloads at the ring.",Quiet);
                 }
@@ -167,7 +186,9 @@ namespace Crossing
                 {
                     Row(266,k.Independent?"Independent supply. No residential demand.":$"Residential demand {cfg.WorksReserve} MW    ·    Missed service {k.Arrears} ticks",k.Arrears>0?Amber:Quiet);
                     Row(298,$"Each delivered alloy load draws up to {cfg.WorksRelease} raw from the racks.",White);
-                    Row(330,k.Arrears>0?"Reduce demand to clear service debt and reopen the racks.":"Alloy still requires physical delivery.",Quiet);
+                    Row(330,k.Arrears==0?"Alloy still requires physical delivery." :
+                        cfg.WorksReserve>cfg.WorksPower?"Civic demand exceeds site output. Racks are offline." :
+                        "Reduce demand to clear service debt and reopen the racks.",Quiet);
                 }
             }
             ui.Fill(new Rect(31,401,546,1),Hair);
@@ -179,7 +200,19 @@ namespace Crossing
                 Key(1,442,gun>0?$"Attack with #{gun}":"Select a gun in range",5,gun,gun!=0);
             }
             else Row(423,"Scout the opposite terrace to find hostile support.",Quiet);
-            Row(492,"Victory still requires destroying every enemy HQ, depot and post.",Quiet,15);
+            int alloy=firstOrdersDismissed || !idle || v.Delivered!=0 || v.AlloyFraction!=0 ? -1 : OpeningAlloy(v);
+            if (alloy<0) Row(492,"Destroy every completed enemy HQ, depot and post to win.",Quiet,15);
+            else
+            {
+                Row(492,"Find idle workers, then right-click Alloy.",Quiet,15);
+                ui.Button(new Rect(420,487,158,34),"Find alloy",()=>
+                {
+                    if(!Fresh() || view==null || firstOrdersDismissed || alloy!=OpeningAlloy(view) ||
+                        !Array.Exists(view.Units,u=>u.Seat==v.Seat && u.Health>0 && OpeningWorker(u))) return;
+                    ToggleCampus();
+                    FocusFirstOrder(view,FirstFocus.Alloy,alloy);
+                },size:15);
+            }
         }
     }
 }

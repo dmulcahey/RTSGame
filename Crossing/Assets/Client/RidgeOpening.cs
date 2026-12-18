@@ -1,0 +1,247 @@
+#nullable enable
+using UnityEngine;
+using static Crossing.FieldHud;
+
+namespace Crossing
+{
+    internal sealed partial class DuelDesk
+    {
+        private bool firstOrdersDismissed;
+
+        private static string OpeningBudget(RidgeConfig rules,int stock)
+        {
+            int cost=rules.Price(Hull.Depot);
+            string gap=cost>stock ? $"   ·   {cost-stock} short" : "";
+            return $"Start {stock} alloy   ·   Depot {cost}"+gap;
+        }
+
+        private static string OpeningBrief(RidgeConfig rules,Side team,bool works)
+        {
+            if (!works) return "Right-click Alloy with a worker to gather.";
+            return team==Side.FarShore
+                ? $"Anchor for {rules.WorksStock} ore or travel for {rules.WorksPrime}."
+                : $"Civic uses {rules.WorksReserve} MW or build for {rules.WorksBuildPrice} alloy.";
+        }
+
+        private static string OpeningChoice(Side team)=>team==Side.FarShore ?
+            "V   Pick one permanent berth to refine." : "V   Your power choice is permanent.";
+
+        private void OpeningChoices(float x,float y)
+        {
+            // The local preset describes a new solo game or host. A guest
+            // only gets a quote once the other host's rules have arrived.
+            bool local=session==null;
+            bool works=adminNext.WorksEnabled && (board==null || board.Extended);
+            void Line(int offset,string text,Color tint)=>ui.Fit(new Rect(x,y+offset,366,22),text,16,tint);
+            Line(104,"Destroy every completed enemy building.",White);
+            if (local)
+            {
+                Line(126,works ? OpeningChoice(side) : "No industrial works on this map.",Amber);
+                Line(148,OpeningBrief(adminNext,side,works),White);
+                Line(170,OpeningBudget(adminNext,adminNext.StartAlloy),Quiet);
+            }
+            else Line(143,"Check the host’s rules before you deploy.",Quiet);
+
+            void Choice(float left,Side team)
+            {
+                string title=NameOf(team);
+                if (local)
+                    title+=$"\nBridge {adminNext.BridgePrice(team,true)} alloy · {adminNext.BridgeTicks(team,true)/(float)Duel.Rate:0.#} s";
+                ui.Button(new Rect(left,y+199,176,46),title,()=>side=team,
+                    active:side==team,enabled:local,size:15);
+            }
+            Choice(x,Side.FarShore);
+            Choice(x+188,Side.Custodians);
+        }
+
+        private void OpeningPrompt(DuelView v,float x,float y)
+        {
+            bool works=v.HomeWorks.Phase!=SitePhase.None;
+            string brief=OpeningBrief(v.Config,v.Own,works);
+            if (works) brief=OpeningChoice(v.Own)+"   "+brief;
+            ui.Fit(new Rect(x+12,y+50,616,23),brief,16,White,false,TextAnchor.MiddleCenter);
+            ui.Fit(new Rect(x+12,y+73,616,22),OpeningBudget(v.Config,v.Stock)+"   ·   Losing your last completed building means defeat.",
+                15,Quiet,false,TextAnchor.MiddleCenter);
+        }
+
+        // Recompute from the seat's last report, even after a skipped snapshot.
+        // Only dismissal persists. No timer, simulated progress or wallet deltas.
+        private enum FirstFocus { None, Works, Alloy, Follow, Select, Pad, Complete }
+        private static bool OpeningWorker(Contact u) => EmptyWorker(u) && u.State==Work.Idle && u.Duty==Duty.Off;
+
+        private static int OpeningAlloy(DuelView v)
+        {
+            int home=RidgeLayout.HomeNode(v.HomePad);
+            if (RidgeSelection.KnownNode(v,home) && v.Remaining[home]>0) return home;
+            for (int i=0;i<v.Layout.SiteTotal;i++)
+            {
+                var site=v.Layout.Site(i);
+                if (site.Seat==v.Seat && !RidgeLayout.IsRare(site.Type) &&
+                    RidgeSelection.KnownNode(v,i) && v.Remaining[i]>0) return i;
+            }
+            return -1;
+        }
+
+        private (FirstFocus Focus,int Id,string Title,string Detail,string Link) FirstOrder(DuelView v)
+        {
+            if (firstOrdersDismissed || !CanCommand || clean || planning || placement.HasValue ||
+                campusOpen || tacticsOpen || crossingsOpen || ordersOpen || utilitiesOpen || rosterOpen) return default;
+            var works=v.HomeWorks;
+            bool fs=v.Own==Side.FarShore;
+            Contact? hauler=null,producer=null,scout=null;
+            bool free=false,depot=false,building=false,training=false;
+            int pausedPad=-1;
+            foreach (var u in v.Units)
+            {
+                if (u.Seat!=v.Seat || u.Health<=0) continue;
+                if (WaitingForOrders(u)) return default;
+                if (u.Kind==Hull.Depot)
+                {
+                    depot|=u.BuildTicks==0;
+                    if (u.BuildTicks>0 && !HasBuilder(v,u.Pad)) pausedPad=u.Pad;
+                }
+                if (u.Kind==Hull.Worker && u.State==Work.Build && u.Pad>=0 &&
+                    RidgeLayout.Structure(u.Pad)==Hull.Depot) building=true;
+                if (u.BuildTicks==0 && RidgeStanding.Producer(u.Kind))
+                {
+                    if (producer==null || !training && u.Queued<producer.Queued) producer=u;
+                    foreach (var job in u.Jobs)
+                        if (job.Kind==Hull.Scout && !job.Returning) { training=true; producer=u; }
+                }
+                if (u.Kind==Hull.Scout) scout??=u;
+                if (u.Kind!=Hull.Worker) continue;
+                free|=OpeningWorker(u);
+                if (u.Scrap==0 && u.AmmoPack==0 &&
+                    (u.State==Work.Gather || u.State==Work.Return || fs && works.Online && u.State==Work.Commission))
+                {
+                    if (hauler==null || hauler.Cargo==0 && u.Cargo>0) hauler=u;
+                }
+            }
+            bool alloy=v.Delivered>0 || v.AlloyFraction>0;
+            bool paid=alloy || v.DeliveredRare>0 || v.RareFraction>0;
+            string receipt=alloy ? StockAmount(v.Delivered,v.AlloyFraction)+" alloy credited" :
+                paid ? StockAmount(v.DeliveredRare,v.RareFraction)+" rare credited" : "";
+            if (producer==null && pausedPad<0) return default;
+            if (!depot && pausedPad>=0)
+                return (FirstFocus.Pad,pausedPad,"Depot needs a worker","Right-click it to resume for free.","Find depot");
+            if (works.Phase==SitePhase.Disabled && !works.Committed)
+                return (FirstFocus.Works,0,"Rebuild your works","Select an empty worker, then V.","View works");
+            if (works.Phase==SitePhase.Cold && fs)
+            {
+                bool stopped=works.Radial!=RidgeMap.BayInner && works.Radial!=RidgeMap.BayOuter;
+                return (FirstFocus.Works,0,stopped?"Resume travel to a berth":"Anchor your foundry",
+                    "V   Loads wait until you anchor.","View works");
+            }
+            int due=v.Config.WorksBuildPrice-v.Stock;
+            if (works.Phase==SitePhase.Cold && (paid || due<=0))
+                return (FirstFocus.Works,0,paid?receipt:"Choose your supply",
+                    due>0?$"Civic free or earn {due} more alloy.":"V   Civic or independent works.","View works");
+            if (hauler!=null && !paid)
+            {
+                string cargo=hauler.Cargo>0 ? $"{hauler.Cargo} raw aboard" :
+                    hauler.WorkTicks>0 ? "Loading ore" : "Heading to ore";
+                return (FirstFocus.Follow,hauler.Id,hauler.RouteHeld?"Route on hold":cargo,
+                    fs && works.Busy ? "Loads wait for anchoring." :
+                    works.Phase==SitePhase.Moving ? "V   Anchor before payment." :
+                    "Ore pays only on delivery.","Follow");
+            }
+            if (!paid && !free && works.Busy && works.Builder>0)
+                return (FirstFocus.Follow,works.Builder,"Worker assigned to works","Gather when your worker is free.","Follow");
+            if (alloy && (depot || building))
+            {
+                if (depot && scout?.State==Work.Move)
+                    return (FirstFocus.Complete,0,"","","");
+                if (scout!=null)
+                    return (FirstFocus.Select,scout.Id,receipt,"Right-click ground to scout.","Select scout");
+                if (producer!=null)
+                    return (FirstFocus.Select,producer.Id,receipt,training ? "Scout queued · check crews with J." :
+                        $"Scout {v.Config.Price(Hull.Scout)} alloy · train at HQ or depot.","Select base");
+            }
+            if (producer!=null && !free && hauler==null && !paid)
+                return (FirstFocus.Select,producer.Id,"No idle worker","Check crew and worker training.","Select base");
+            int price=v.Config.Price(Hull.Depot);
+            if (alloy && !depot && !building && v.Stock>=price)
+                return (FirstFocus.Pad,RidgeOrders.PadFor(v,Hull.Depot),receipt,
+                    "Worker · right-click a depot pad.","Find pad");
+            int node=OpeningAlloy(v);
+            if (node<0) return default;
+            string detail=works.Phase==SitePhase.Cold ? $"V   Civic free or earn {due} more." :
+                alloy ? $"Depot {price} · need {price-v.Stock} more alloy." :
+                paid ? "Right-click Alloy with a worker." : "Use idle workers for deliveries.";
+            return (FirstFocus.Alloy,node,paid?receipt:"Right-click Alloy to gather",detail,"Find alloy");
+        }
+
+        private void DrawFirstOrders(DuelView v,Rect area)
+        {
+            var cue=FirstOrder(v);
+            if (cue.Focus==FirstFocus.Complete) { firstOrdersDismissed=true; return; }
+            if (cue.Focus==FirstFocus.None) return;
+            ui.Surface(area);
+            ui.Fit(new Rect(area.x+8,area.y,area.width-195,19),cue.Title,15,Mint,true);
+            ui.Fit(new Rect(area.x+8,area.y+18,area.width-195,19),cue.Detail,14,White);
+            var link=new Rect(area.xMax-183,area.y,109,area.height);
+            var dismiss=new Rect(link.xMax,area.y,74,area.height);
+            Divider(link);
+            Divider(dismiss);
+            CommandKey(link,cue.Link,"",()=>
+            {
+                var now=view;
+                if (now==null || now.Seat!=v.Seat || now.Layout.Fingerprint!=v.Layout.Fingerprint ||
+                    now.ConfigRevision!=v.ConfigRevision) return;
+                var current=FirstOrder(now);
+                if (current.Focus!=cue.Focus || current.Id!=cue.Id) return;
+                FocusFirstOrder(now,current.Focus,current.Id);
+            });
+            CommandKey(dismiss,"Dismiss","",()=>firstOrdersDismissed=true);
+        }
+
+        // Focus is an explicit click. The real orders still go through V or
+        // the normal world resolver, including its placement and fee checks.
+        private void FocusFirstOrder(DuelView v,FirstFocus focus,int id)
+        {
+            if (focus==FirstFocus.Works)
+            {
+                var site=v.HomeWorks.Point(v.Layout,v.Seat);
+                ridge!.CameraPath.SurveyFocus(site.X,site.Y,true);
+                ToggleCampus();
+            }
+            else if (focus==FirstFocus.Alloy)
+            {
+                bool first=true;
+                foreach (var u in v.Units)
+                    if (u.Seat==v.Seat && u.Health>0 && OpeningWorker(u))
+                    {
+                        if (first) selected.Clear();
+                        first=false;
+                        selected.Add(u.Id);
+                    }
+                var node=v.Layout.Site(id);
+                ridge!.CameraPath.SurveyFocus(node.X,node.Y);
+            }
+            else if (focus==FirstFocus.Pad)
+            {
+                // Building pads are labelled only while a worker is selected.
+                if (!RidgeOrders.Build(v,selected,id,Hull.Depot).Allowed)
+                {
+                    Contact? gatherer=null;
+                    foreach (var u in v.Units)
+                        if (u.Seat==v.Seat && u.Health>0 && EmptyWorker(u))
+                        {
+                            if (OpeningWorker(u)) { gatherer=u; break; }
+                            if (u.State==Work.Gather && u.Duty==Duty.Off) gatherer??=u;
+                        }
+                    if (gatherer!=null) RidgeSelection.Toggle(selected,gatherer.Id,false);
+                }
+                var pad=v.Layout.Pad(id);
+                ridge!.CameraPath.SurveyFocus(pad.X,pad.Y);
+            }
+            else
+            {
+                if (RidgeSelection.Find(v,id)?.Seat!=v.Seat) return;
+                if (focus==FirstFocus.Select) RidgeSelection.Toggle(selected,id,false);
+                ridge!.Focus(id);
+            }
+            painted=Sheet.None;
+        }
+    }
+}

@@ -219,7 +219,7 @@ namespace Crossing
 
             for (int i = 0; i < RidgeLayout.MaxSites; i++)
             {
-                int left = i < view.Remaining.Length && view.Layout.Active(view.Config,i) && view.Observed(i) ? view.Remaining[i] : -1;
+                int left = RidgeSelection.KnownNode(view,i) && view.Observed(i) ? view.Remaining[i] : -1;
                 // Unknown leaves a neutral slab. Only an observed exhausted
                 // deposit shows all three empty trays.
                 Show(trays[i], left >= 0);

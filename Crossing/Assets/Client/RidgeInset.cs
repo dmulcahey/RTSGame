@@ -84,12 +84,19 @@ namespace Crossing
             insetCleared=source.ClearedMask;
         }
 
-        // Keep clear of Metal's upper-right overlay and of the private plan.
+        // The overview puts the east starting bank in the lower right. Move
+        // the chart clear of that bank using public lens distance only. Keep
+        // the compact chart clear of the private plan, the large chart above
+        // research, and both below the Metal overlay.
         private Rect InsetFrame(RidgeMap map)
         {
-            float w = insetLarge && !planning ? Mathf.Min(460,16+312*(2f*map.Margin)/(map.Bottom-map.Top)) : 246;
+            bool large=insetLarge && !planning;
+            float w = large ? Mathf.Min(460,16+312*(2f*map.Margin)/(map.Bottom-map.Top)) : 246;
             float height = (w-16)*(map.Bottom-map.Top)/(2f*map.Margin);
-            return new Rect(ui.W-w-16,Mathf.Max(225,ui.H*.23f),w,height+42);
+            float bottom=large ? ActionArea.y-93 : ui.H-FieldMargin;
+            float top=!large && ridge!.CameraPath.Distance>=map.Margin*.001f
+                ? Mathf.Max(225,ui.H*.23f) : bottom-height-42;
+            return new Rect(ui.W-w-FieldMargin,top,w,height+42);
         }
 
         private void InsetTeam(Vector2 point,bool own,float size)
@@ -138,7 +145,15 @@ namespace Crossing
                 bool inspect=(pointer-dot).sqrMagnitude<=100;
                 if(!inspect && (!inFrame || (pointer-anchor).sqrMagnitude>225)) continue;
                 var tip=new Rect(pointer.x-90,pointer.y-42,180,24);
-                if(inspect) tip.y=box.yMax+5;
+                if(inspect)
+                {
+                    tip.y=box.y-64;
+                    if (tip.y<225)
+                    {
+                        if (large) { tip.x=box.x-195; tip.y=box.y; }
+                        else tip.y=box.yMax+10;
+                    }
+                }
                 if(ui.Place(ref tip))
                 {
                     int age=Mathf.Max(0,v.Tick-record.Tick)/Duel.Rate;
@@ -156,29 +171,35 @@ namespace Crossing
             var box = new Rect(frame.x+8,frame.y+34,frame.width-16,frame.height-42);
             float left = box.x, row = frame.y+17;
             bool large = insetLarge && !planning;
-            ui.Card(frame);
+            ui.Surface(frame);
             InsetTeam(new Vector2(left+6,row),true,7);
             ui.Text(new Rect(left+16,row-12,45,24),watch==null ? "You" : SeatName(v.Seat),15,White,true);
             InsetTeam(new Vector2(left+65,row),false,9);
             ui.Text(new Rect(left+75,row-12,64,24),watch==null ? "Rival" : SeatName(1-v.Seat),15,White,true);
+            float north=box.xMax-112;
+            Line(new Vector2(north-4,row),new Vector2(north,row-6),Quiet,1.5f);
+            Line(new Vector2(north,row-6),new Vector2(north+4,row),Quiet,1.5f);
+            ui.Fill(new Rect(north-1,row-5,2,12),Quiet);
+            ui.Text(new Rect(north+7,row-10,15,20),"N",13,Quiet,true);
             if (large)
             {
-                ui.Edge(Center(new Vector2(left+138,row),7),White,2);
-                ui.Text(new Rect(left+149,row-12,51,24),"Alloy",15,White);
-                ui.Edge(Center(new Vector2(left+209,row),7),Amber,2);
-                ui.Text(new Rect(left+220,row-12,52,24),"Rare",15,White);
-                ui.Text(new Rect(left+271,row-12,83,24),"North up",15,Quiet);
+                ui.Edge(Center(new Vector2(left+128,row),7),White,2);
+                ui.Text(new Rect(left+138,row-12,42,24),"Alloy",15,White);
+                ui.Edge(Center(new Vector2(left+180,row),7),Amber,2);
+                ui.Text(new Rect(left+190,row-12,36,24),"Rare",15,White);
             }
             int code = map.Fingerprint, rev = v.ConfigRevision, seat = v.Seat, pov=watchPov;
             bool Fresh() => (CanCommand && CurrentSheet()==Sheet.Command || watch!=null && painted==Sheet.Watch) && !crossingsOpen &&
                 view!=null && view.Seat==seat && watchPov==pov && view.Layout.Fingerprint==code &&
                 view.ConfigRevision==rev && InsetFrame(view.Layout)==frame;
-            ui.Button(new Rect(box.xMax-85,row-13,85,26),large ? "Smaller" : "Larger",()=>
+            var resize=new Rect(box.xMax-82,row-15,82,30);
+            Divider(resize);
+            CommandKey(resize,large ? "Smaller" : "Larger","",()=>
             {
                 if (!Fresh() || planning) return;
                 insetLarge = !insetLarge;
                 painted = Sheet.None;
-            },enabled:!planning,size:15);
+            },enabled:!planning);
             GUI.DrawTexture(ui.Actual(box),insetLand!);
             var overlay=ridge!.Survey.Overlay(v);
             if(overlay!=null) GUI.DrawTexture(ui.Actual(box),overlay);

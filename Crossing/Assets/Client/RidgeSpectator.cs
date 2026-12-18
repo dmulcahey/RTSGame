@@ -116,53 +116,103 @@ namespace Crossing
             ridge!.Navigate(sliding || ui.Hit(pointer,false));
         }
 
+        private void WatchReport(DuelView report,float x,Color accent)
+        {
+            int deployed=0,workers=0,seen=0;
+            foreach (var unit in report.Units)
+            {
+                if(unit.Seat!=report.Seat) seen++;
+                else if(unit.Kind==Hull.Worker) workers++;
+                else if(RidgeStats.Mobile(unit.Kind)) deployed++;
+            }
+            var area=new Rect(x,HeaderY,474,HeaderHeight);
+            ui.Surface(area);
+            FactionMark(new Vector2(x+22,area.center.y),report.Own);
+            ui.Fit(new Rect(x+43,area.y+3,124,24),NameOf(report.Own),17,White,true);
+            string context=secondReport==null ? seen+" contacts" : report.Seat==0 ? "West" : "East";
+            ui.Fit(new Rect(x+43,area.y+27,124,21),SeatName(report.Seat)+" · "+context,14,accent,true);
+            void Stat(int offset,int width,string label,string value)
+            {
+                var cell=new Rect(x+offset,area.y,width,area.height);
+                Divider(cell);
+                ui.Text(new Rect(cell.x+2,area.y+3,width-4,18),label,14,Quiet,false,TextAnchor.MiddleCenter);
+                ui.Fit(new Rect(cell.x+2,area.y+20,width-4,29),value,20,White,true,TextAnchor.MiddleCenter);
+            }
+            Stat(170,81,"Alloy",StockAmount(report.Stock,report.AlloyFraction));
+            Stat(251,71,"Rare",StockAmount(report.Rare,report.RareFraction));
+            Stat(322,74,"Workers",workers.ToString());
+            Stat(396,78,"Deployed",deployed.ToString());
+        }
+
         private void DrawWatch(DuelView v)
         {
             if(watch==null) return;
             RidgeMarkers(v,false,default);
-            DrawInset(v);
-            void Report(DuelView r,float x)
+            string? survey=DrawInset(v);
+
+            // A seat gets only its own filtered ledger. The comparison and its
+            // second bank disappear atomically when leaving the audience view.
+            var identity=new Rect(FieldMargin,HeaderY,194,HeaderHeight);
+            ui.Surface(identity);
+            string result=v.Winner<0 ? "Live · AI vs AI" : v.Winner==2 ? "Draw" : SeatName(v.Winner)+" wins";
+            ui.Fit(new Rect(28,16,101,25),result,17,Mint,true);
+            ui.Fit(new Rect(28,40,105,21),watchPov<0 ? "Full vision" : SeatName(watchPov)+" sight only",14,White);
+            var leave=new Rect(136,HeaderY,74,HeaderHeight);
+            Divider(leave);
+            var ink=ui.Cell(leave,Leave);
+            ui.Text(new Rect(leave.x,16,leave.width,25),"Leave",16,ink,true,TextAnchor.MiddleCenter);
+            ui.Text(new Rect(leave.x,40,leave.width,21),"Esc",14,Quiet,false,TextAnchor.MiddleCenter,true);
+            WatchReport(v,220,Mint);
+            if (secondReport!=null) WatchReport(secondReport,704,Copper);
+
+            float left=WatchLeft,y=ui.H-52;
+            var pov=new Rect(left,y-46,384,82);
+            var playback=new Rect(left+396,y-46,670,82);
+            ui.Surface(pov);
+            ui.Surface(playback);
+            ui.Fit(new Rect(left+12,pov.y+2,360,24),"WASD pan   ·   Shift faster   ·   ↑↓ tilt   ·   Tab follow",
+                15,Quiet,align:TextAnchor.MiddleCenter);
+            void Lens(int bank,int dx,int width,string key,string name)
             {
-                int army=0,workers=0,seen=0;
-                foreach (var u in r.Units)
-                    if(u.Seat!=r.Seat) seen++;
-                    else if(u.Kind==Hull.Worker) workers++;
-                    else if(RidgeStats.Mobile(u.Kind)) army++;
-                Color accent=r.Seat==v.Seat ? Mint : Copper;
-                ui.Card(new Rect(x,16,405,82));
-                ui.Fill(new Rect(x,16,4,82),accent);
-                ui.Text(new Rect(x+17,21,235,32),SeatName(r.Seat)+"    /    "+NameOf(r.Own),19,accent,true);
-                ui.Text(new Rect(x+246,21,141,32),secondReport==null ? seen+" contacts" : r.Seat==0 ? "West bank" : "East bank",16,Quiet,false,TextAnchor.MiddleRight);
-                ui.Text(new Rect(x+17,55,384,28),$"{r.Stock} alloy    {r.Rare} rare    ·    {workers} workers    {army} deployed",16,White);
+                var cell=new Rect(left+dx,y-18,width,45);
+                if(dx>8) Divider(cell);
+                CommandKey(cell,name,key,()=>SwitchReport(bank),active:watchPov==bank);
             }
-            Report(v,16);
-            if (secondReport!=null) Report(secondReport,435);
-            float left=WatchLeft, bottom=ui.H-113;
-            ui.Card(new Rect(left,bottom,1252,97));
-            string result=v.Winner<0 ? "LIVE    /    AI vs AI" : v.Winner==2 ? "DRAW" : SeatName(v.Winner)+"   WINS";
-            ui.Label(left+18,bottom+7,result,Mint,254);
-            ui.Text(new Rect(left+268,bottom+5,834,28),
-                (watchPov<0 ? "Observer sees both banks" : SeatName(watchPov)+" sight only")+
-                "   ·   Both AIs scout   ·   WASD · Shift faster    ↑↓ tilt    Tab follow    Home overview",15,Quiet);
-            void Lens(int pov,int dx,int w,string name) =>
-                ui.Button(new Rect(left+dx,bottom+40,w,41),name,()=>SwitchReport(pov),active:watchPov==pov);
-            Lens(-1,18,138,"1    Full map");
-            Lens(0,164,102,"2    AI A");
-            Lens(1,274,102,"3    AI B");
+            Lens(-1,8,148,"1","Full map");
+            Lens(0,156,110,"2","AI A");
+            Lens(1,266,110,"3","AI B");
+
             int speed=watch.SpeedTenths;
-            ui.Text(new Rect(left+404,bottom+37,102,44),(speed/(float)RidgeWatch.Scale).ToString("0.0")+"×",26,Mint,true);
-            ui.Button(new Rect(left+504,bottom+40,43,41),"−",()=>SetWatchSpeed(speed-1),enabled:speed>RidgeWatch.Minimum,size:23);
-            float y=bottom+61;
+            ui.Text(new Rect(playback.x+12,playback.y+2,96,24),"Requested",15,Quiet);
+            ui.Fit(new Rect(playback.x+107,playback.y+2,388,24),"Q/E orbit   ·   Wheel zoom   ·   Home overview",
+                15,Quiet,align:TextAnchor.MiddleCenter);
+            ui.Fit(new Rect(playback.xMax-163,playback.y+2,150,24),v.Winner>=0 ? "Finished" :
+                achieved==0 ? "Measuring…" : $"Actual {achieved:0.0}×",15,White,align:TextAnchor.MiddleRight);
+            ui.Text(new Rect(playback.x+12,y-18,89,43),
+                (speed/(float)RidgeWatch.Scale).ToString("0.0")+"×",25,Mint,true);
+            void StepSpeed(int dx,int step,string glyph,bool enabled)
+            {
+                var cell=new Rect(left+dx,y-19,43,43);
+                ui.Fill(cell,Blue);
+                var tint=ui.Cell(cell,()=>SetWatchSpeed(speed+step),enabled);
+                ui.Text(cell,glyph,23,tint,true,TextAnchor.MiddleCenter);
+            }
+            StepSpeed(504,-1,"−",speed>RidgeWatch.Minimum);
             float fill=RailWidth*(speed-RidgeWatch.Minimum)/(RidgeWatch.Maximum-RidgeWatch.Minimum);
-            ui.Fill(new Rect(RailLeft,y-3,RailWidth,6),Hair);
-            ui.Fill(new Rect(RailLeft,y-3,fill,6),Mint);
+            ui.Fill(new Rect(RailLeft,y-2,RailWidth,4),Hair);
+            if(fill>0) ui.Fill(new Rect(RailLeft,y-2,fill,4),Mint);
             for(int t=RidgeWatch.Minimum;t<=RidgeWatch.Maximum;t+=RidgeWatch.Scale)
-                ui.Fill(new Rect(RailLeft+RailWidth*(t-RidgeWatch.Minimum)/(RidgeWatch.Maximum-RidgeWatch.Minimum)-1,y-7,2,14),t<=speed ? Mint : Quiet);
-            ui.Fill(new Rect(RailLeft+fill-7,y-15,14,30),White);
+                ui.Fill(new Rect(RailLeft+RailWidth*(t-RidgeWatch.Minimum)/(RidgeWatch.Maximum-RidgeWatch.Minimum)-1,
+                    y-6,2,12),t<=speed ? Mint : Quiet);
+            ui.Fill(new Rect(RailLeft+fill-6,y-13,12,26),White);
             ui.Block(new Rect(RailLeft-17,y-23,RailWidth+34,46),()=>{sliding=true; DragWatch(ui.PressPoint.x);});
-            ui.Button(new Rect(left+1011,bottom+40,43,41),"+",()=>SetWatchSpeed(speed+1),enabled:speed<RidgeWatch.Maximum,size:23);
-            ui.Button(new Rect(left+1084,bottom+40,151,41),"Esc    Leave",Leave);
-            ui.Text(new Rect(left+1056,bottom+5,179,28),v.Winner>=0 ? "Finished" : achieved==0 ? "Adjust speed" : $"Actual {achieved:0.0}×",15,Quiet,false,TextAnchor.MiddleRight);
+            StepSpeed(1011,1,"+",speed<RidgeWatch.Maximum);
+            if(survey!=null)
+            {
+                var tip=new Rect(left,ui.H-135,1066,32);
+                ui.Surface(tip);
+                ui.Fit(tip,survey,16,White,align:TextAnchor.MiddleCenter);
+            }
         }
     }
 }

@@ -1,0 +1,185 @@
+#nullable enable
+using System;
+using UnityEngine;
+using static Crossing.FieldHud;
+
+namespace Crossing
+{
+    internal sealed partial class DuelDesk
+    {
+        // Keep one drawing and hit rectangle per control. These positions use
+        // the FieldHud 1440×810 minimum, with the Metal overlay above the map.
+        private const float FieldMargin=16, HeaderY=14, HeaderHeight=52;
+        private const float CommandHeight=120, SelectionWidth=332, ActionWidth=800;
+        private static readonly Rect FirstOrderArea=new Rect(736,76,442,37);
+        private Rect SelectionArea=>new Rect(FieldMargin,ui.H-FieldMargin-CommandHeight,SelectionWidth,CommandHeight);
+        private Rect ActionArea=>new Rect((ui.W-1440)*.5f+360,SelectionArea.y,ActionWidth,CommandHeight);
+        private enum CommandTool { Orders, Roster, Services, Crossings, Tactics, Works }
+        private static readonly int[] ToolEdges={16,106,194,304,423,563,728};
+        private static Rect ToolArea(CommandTool tool)
+        {
+            int i=(int)tool;
+            return new Rect(ToolEdges[i],73,ToolEdges[i+1]-ToolEdges[i],42);
+        }
+
+        // Small line symbols use the same pixel-snapped strokes as the survey.
+        // Each retains a text name and a keyboard cue independently of colour.
+        private void ToolMark(CommandTool tool,Vector2 p,Color ink)
+        {
+            void Bar(int x,int y,int w,int h)=>ui.Fill(new Rect(p.x+x,p.y+y,w,h),ink);
+            void Stroke(int x,int y,int u,int v)=>Line(p+new Vector2(x,y),p+new Vector2(u,v),ink,1.6f);
+            switch(tool)
+            {
+                case CommandTool.Orders:
+                    Bar(-7,-8,2,16);
+                    Bar(-5,-8,9,2);
+                    Stroke(4,-7,8,-4);
+                    Stroke(8,-4,4,0);
+                    Bar(-5,-1,9,2);
+                    break;
+                case CommandTool.Roster:
+                    for(int i=-5;i<=5;i+=5)
+                    {
+                        Bar(-7,i-1,2,2);
+                        Bar(-2,i-1,10,2);
+                    }
+                    break;
+                case CommandTool.Services:
+                    Stroke(-8,0,0,-7);
+                    Stroke(0,-7,8,0);
+                    Bar(-6,0,2,7);
+                    Bar(4,0,2,7);
+                    Bar(-1,-1,2,7);
+                    Bar(-3,1,6,2);
+                    break;
+                case CommandTool.Crossings:
+                    Bar(-8,0,16,2);
+                    Bar(-6,-6,2,13);
+                    Bar(4,-6,2,13);
+                    Stroke(-5,-5,0,-2);
+                    Stroke(0,-2,5,-5);
+                    break;
+                case CommandTool.Tactics:
+                    Bar(-1,-8,2,5);
+                    Bar(-1,3,2,5);
+                    Bar(-8,-1,5,2);
+                    Bar(3,-1,5,2);
+                    Bar(-1,-1,2,2);
+                    break;
+                case CommandTool.Works:
+                    Bar(-7,-7,2,14);
+                    Bar(-7,5,15,2);
+                    Bar(6,-1,2,8);
+                    Stroke(-6,0,0,-4);
+                    Bar(-1,-4,2,5);
+                    Stroke(0,0,7,-3);
+                    break;
+            }
+        }
+
+        private void CommandTab(CommandTool tool,string key,string label,Action activate,
+            bool open,string detail="",bool warning=false)
+        {
+            var area=ToolArea(tool);
+            ui.Fill(area,Slate);
+            ui.Fill(new Rect(area.x,area.y+8,1,area.height-16),Rule);
+            Color title=ui.Cell(area,activate,current:open,warning:warning);
+            bool status=detail.Length!=0;
+            float y=area.y+(status ? 1 : 10);
+            ToolMark(tool,new Vector2(area.x+13,y+10),open || warning ? title : Quiet);
+            ui.Fit(new Rect(area.x+25,y,area.width-43,21),label,15,title,true);
+            ui.Text(new Rect(area.xMax-18,y,16,21),key,14,open ? White : Mint,true,TextAnchor.MiddleCenter,true);
+            if(status)
+                ui.Fit(new Rect(area.x+4,area.y+20,area.width-8,19),detail,14,warning ? Amber : Quiet,
+                    align:TextAnchor.MiddleCenter);
+        }
+
+        // Guide 1.0 CU-W01 arcades and FS-W01 folded vanes. These are
+        // identifiers for a faction, distinct from the seat's map colour.
+        private void FactionMark(Vector2 p,Side side)
+        {
+            Color tint=side==Side.FarShore ? Amber : new Color(.56f,.81f,1);
+            void Stroke(float x,float y,float u,float v)=>Line(p+new Vector2(x,y),p+new Vector2(u,v),tint,2);
+            if(side==Side.FarShore)
+            {
+                Stroke(-11,6,-12,-4);
+                Stroke(-12,-4,0,8);
+                Stroke(-7,-9,0,8);
+                Stroke(0,-11,0,8);
+                Stroke(7,-9,0,8);
+                Stroke(12,-4,0,8);
+                Stroke(11,6,12,-4);
+            }
+            else
+            {
+                for(int row=0;row<2;row++)
+                {
+                    float r=row==0 ? 11 : 6;
+                    Stroke(-r,9,-r,0);
+                    Stroke(-r,0,-r*.55f,-r*.75f);
+                    Stroke(-r*.55f,-r*.75f,r*.55f,-r*.75f);
+                    Stroke(r*.55f,-r*.75f,r,0);
+                    Stroke(r,0,r,9);
+                }
+            }
+        }
+
+        private enum StockMark { Alloy, Rare, Force, Queue }
+
+        private void StockSymbol(StockMark mark,Vector2 p,Color tint)
+        {
+            void Bar(int x,int y,int w,int h)=>ui.Fill(new Rect(p.x+x,p.y+y,w,h),tint);
+            switch(mark)
+            {
+                case StockMark.Alloy:
+                    Bar(-4,-6,9,5);
+                    Bar(-10,1,9,5);
+                    Bar(1,1,9,5);
+                    break;
+                case StockMark.Rare:
+                    for(int sign=-1;sign<=1;sign+=2)
+                    {
+                        Line(p+new Vector2(0,-9),p+new Vector2(7*sign,0),tint,2);
+                        Line(p+new Vector2(7*sign,0),p+new Vector2(0,9),tint,2);
+                    }
+                    Bar(-1,-3,2,6);
+                    break;
+                case StockMark.Force:
+                    Bar(-2,-8,5,5);
+                    Bar(-9,-1,5,5);
+                    Bar(5,-1,5,5);
+                    Bar(-2,3,5,5);
+                    break;
+                case StockMark.Queue:
+                    Bar(-7,-6,15,2);
+                    Bar(-7,-1,11,2);
+                    Bar(-7,4,7,2);
+                    break;
+            }
+        }
+
+        private void StockValue(Rect area,StockMark icon,string label,string value,Color tint)
+        {
+            StockSymbol(icon,new Vector2(area.x+21,area.center.y),tint);
+            ui.Text(new Rect(area.x+38,area.y+3,area.width-40,18),label,14,Quiet);
+            ui.Fit(new Rect(area.x+38,area.y+19,area.width-43,30),value,22,tint,true);
+        }
+
+        private static string StockAmount(int paid,int fraction)=>
+            fraction==0 ? paid.ToString() : $"{paid}.{fraction:00}";
+
+        private void Divider(Rect cell)=>ui.Fill(new Rect(cell.x,cell.y+7,1,cell.height-14),Rule);
+
+        private void CommandKey(Rect cell,string label,string key,Action action,bool enabled=true,
+            bool active=false,bool alert=false)
+        {
+            var color=ui.Cell(cell,action,enabled,active,alert);
+            float keyWidth=key.Length==0 ? 0 : key.Length*9+13;
+            var name=new Rect(cell.x+4,cell.y,cell.width-8-keyWidth,cell.height);
+            ui.Fit(name,label,16,color,enabled,TextAnchor.MiddleCenter);
+            if(keyWidth>0)
+                ui.Text(new Rect(name.xMax,cell.y,keyWidth-2,cell.height),key,14,
+                    enabled ? Mint : Quiet,true,TextAnchor.MiddleCenter,true);
+        }
+    }
+}

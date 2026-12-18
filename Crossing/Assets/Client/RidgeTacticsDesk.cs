@@ -76,15 +76,14 @@ namespace Crossing
         }
         private void TacticalPanel(DuelView v)
         {
-            if(rosterOpen || ordersOpen || utilitiesOpen || crossingsOpen || !CanCommand) return;
+            if(!CanCommand) return;
             var cfg=v.Config;
             int stage=RidgeTactics.Phase(cfg,v.Tick),light=RidgeTactics.Light(cfg,v.Tick);
             int remains=cfg.WeatherTicks==0?0:cfg.WeatherTicks-v.Tick%cfg.WeatherTicks;
             string sky=RidgeTactics.Sky(stage);
             string next=remains>0 && remains<=Duel.Rate*15?
-                $" → {RidgeTactics.Sky((stage+1)%4)} {(remains+Duel.Rate-1)/Duel.Rate}s":"";
-            ui.Button(new Rect(448,119,352,33),$"{(tacticsOpen?"Hide tactics":"Tactics")}   T    {sky} {light}%{(tacticsOpen?"":next)}",
-                ToggleTactics,active:tacticsOpen,size:15);
+                $"→{RidgeTactics.Sky((stage+1)%4)} {(remains+Duel.Rate-1)/Duel.Rate}s":"";
+            CommandTab(CommandTool.Tactics,"T","Tactics",ToggleTactics,tacticsOpen,$"{sky} {light}%{next}");
             if(!tacticsOpen) return;
             Contact? actor=null;
             foreach(var c in v.Units)

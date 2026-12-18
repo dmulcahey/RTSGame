@@ -41,8 +41,10 @@ namespace Crossing
         {
             ClearBridgeSite();
             ReleaseInset();
+            showFieldKeys=false;
             if (adminOpen) SetAdmin(false);
             campusOpen=tacticsOpen=crossingsOpen=rosterOpen=utilitiesOpen=ordersOpen=clean=ridgeStarted=false;
+            firstOrdersDismissed=false;
             shelterId=wreckId=0;
             supplyTarget=terrainTarget=-1;
             placement=null;
@@ -102,10 +104,6 @@ namespace Crossing
             selected.Clear();
             foreach (var u in v.Units)
                 if (u.Seat==v.Seat && u.Kind==Hull.Worker && u.Health>0) selected.Add(u.Id);
-            if(v.HomeWorks.Phase==SitePhase.Cold)
-                Notice(v.Own==Side.FarShore?"Press V to anchor your shop. Start gathering while it deploys.":
-                    "Press V to connect civic power or build independently. Right-click alloy to gather.");
-            else if (selected.Count!=0) Notice(RidgeOpeningHint);
         }
 
         private bool CanCommand => watch==null && view!=null && view.Tick>0 && view.Winner<0 && !confirming && !adminOpen &&
@@ -464,12 +462,15 @@ namespace Crossing
             bool done=v.Winner>=0;
             string heading=done ? (v.Winner==2 ? "Draw" : v.Winner==v.Seat ? "Victory" : "Defeat") :
                 confirming ? "Surrender this match?" : v.Plan==0 ? "Ready to deploy?" : "Waiting for your opponent";
-            string line=v.DeadPosition ? "Neither side can field a unit or attack a building." :
-                v.Winner==2 ? "Both sides lost their last building together." :
-                done ? "Match complete" : confirming ? "Your opponent wins if you surrender." :
-                "Gather resources. Train your force. Destroy every completed enemy building.";
             ui.Text(new Rect(x+15,y+12,610,43),heading,26,White,true,TextAnchor.MiddleCenter);
-            ui.Text(new Rect(x+12,y+53,616,34),line,17,Quiet,false,TextAnchor.MiddleCenter);
+            if (done || confirming)
+            {
+                string line=v.DeadPosition ? "Neither side can field a unit or attack a building." :
+                    v.Winner==2 ? "Both sides lost their last building together." :
+                    done ? "Match complete" : "Your opponent wins if you surrender.";
+                ui.Text(new Rect(x+12,y+53,616,34),line,17,Quiet,false,TextAnchor.MiddleCenter);
+            }
+            else OpeningPrompt(v,x,y);
             if (done)
                 ui.Button(new Rect(x+170,y+101,300,49),"Return to lobby",Leave,true,
                     Time.unscaledTime-resultTime>=1);
@@ -502,15 +503,10 @@ namespace Crossing
             ui.Card(new Rect(x-30,y-10,430,666));
             ui.Label(x,y+17,"THE CROSSING     /     RIDGE",Mint,360);
             ui.Text(new Rect(x-2,y+47,376,55),"Battle for the banks",34,White,true);
-            ui.Text(new Rect(x,y+109,366,77),
-                "Gather ore. Research at a depot.\nScout for the enemy and destroy every\ncompleted enemy building to win.",18,Quiet);
-            ui.Button(new Rect(x,y+199,176,46),"Far Shore",()=>side=Side.FarShore,
-                active:side==Side.FarShore,enabled:session==null);
-            ui.Button(new Rect(x+188,y+199,176,46),"Custodians",()=>side=Side.Custodians,
-                active:side==Side.Custodians,enabled:session==null);
+            OpeningChoices(x,y);
             if(session==null)
             {
-                ui.Button(new Rect(x,y+252,364,39),board==null?"Map    /    Random Ridge   ›":$"{board.Code}  ·  {board.Width} m  ·  {board.Capacity} starts  ›",
+                ui.Button(new Rect(x,y+252,364,39),board==null?"Map    /    Random Ridge   ›":$"Map   ·   {board.Capacity} possible homes   ·   {board.Width} m  ›",
                     ()=>boardOpen=!boardOpen,active:boardOpen);
                 if(boardOpen) BoardMenu(y);
             }

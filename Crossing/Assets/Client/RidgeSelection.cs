@@ -52,12 +52,12 @@ namespace Crossing
         {
             if ((uint)id>=v.Layout.SiteTotal || (uint)id>=v.Remaining.Length || v.Remaining[id]<0 || !v.Layout.Active(v.Config,id))
                 return false;
-            for (int i=0;i<3;i++)
-            {
-                int pad=RidgeLayout.Candidate(v.Seat,i);
-                if (pad!=v.HomePad && RidgeLayout.HomeNode(pad)==id) return false;
-            }
-            return true;
+            // A zero reading cannot distinguish a spent seam from a spare
+            // starting bay. Exclude spare bays only for a disclosed home.
+            var site=v.Layout.Site(id);
+            if (site.Type!=0) return true;
+            int home=site.Seat==v.Seat ? v.HomePad : v.RivalHomePad;
+            return home<0 || RidgeLayout.HomeNode(home)==id;
         }
 
         internal static Target TargetAt(RidgeField field,DuelView v,Vector2 pixel)
