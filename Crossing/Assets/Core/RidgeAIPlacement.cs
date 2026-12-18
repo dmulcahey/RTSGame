@@ -48,6 +48,7 @@ namespace Crossing
                     int work = 0;
                     for (int id=0; id<view.Layout.SiteTotal; ++id)
                     {
+                        if (view.Layout.WetNode(id)) continue;
                         var node=view.Layout.Site(id);
                         if (view.Remaining[id]<=0 || exhausted[id] || node.Seat!=view.Seat && !view.Observed(id)) continue;
                         if (overrun(node.X,node.Y)) continue;
@@ -154,7 +155,7 @@ namespace Crossing
                     out (int X,int Y,int Resume,int Node) focus)
                 {
                     focus=default;
-                    if (workers.Length==0 || ours.Any(c=>c.Placement)) return null;
+                    if (workers.Length==0 || ours.Any(c=>c.Placement && c.PlannedKind!=Hull.Dock)) return null;
                     foreach (var u in ours)
                     {
                         if (RidgeStats.Mobile(u.Kind) || u.BuildTicks<=0 || overrun(u.X,u.Y) ||
@@ -355,6 +356,7 @@ namespace Crossing
                 {
                     for (int id=0;id<map.SiteTotal;++id)
                     {
+                        if (map.WetNode(id)) continue;
                         var n=map.Site(id);
                         if (n.Seat!=view.Seat) search.Add(new Observation(n.X,n.Y));
                     }
@@ -364,7 +366,7 @@ namespace Crossing
                 // or retired report must not live on in a second AI cache.
                 foreach (var building in map.Structures)
                 {
-                    if (building.Seat==view.Seat) continue;
+                    if (building.Seat==view.Seat || building.Kind==Hull.Dock) continue;
                     var report=search.Find(p=>p.BuildingId==building.Id);
                     if (report==null)
                     {
@@ -393,7 +395,7 @@ namespace Crossing
                     int pitch=Math.Max(2*LaneHalfWidth,view.Config.Sight(Hull.Scout));
                     int dir=view.Seat==0 ? 1 : -1;
                     for (int x=Bank+pitch/2;x<map.Margin;x+=pitch)
-                    for (int y=map.Top+pitch/2;y<map.Bottom;y+=pitch)
+                    for (int y=(map.Coast?.BaseY??map.Top)+pitch/2;y<map.Bottom;y+=pitch)
                     {
                         int px=OriginX+dir*x;
                         if (!map.Blocked(px,y)) search.Add(new Observation(px,y));
