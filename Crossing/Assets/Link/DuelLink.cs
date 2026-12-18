@@ -9,6 +9,12 @@ using System.Threading;
 
 namespace Crossing
 {
+#if CROSSING_DIAGNOSTICS
+    public static class DiagnosticPacket
+    {
+        public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
+    }
+#endif
     // DL21 adds coastal hulls, shore orders and a 64-bit deposit observation mask.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.

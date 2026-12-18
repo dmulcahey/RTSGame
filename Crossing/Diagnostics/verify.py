@@ -70,6 +70,11 @@ def verify(worker, root, ticks):
             baseline = root / (name + "-1")
             count = compare(baseline, case)
             results.append(dict(case=case.name, checkpoints=count, **result))
+    # Separate real wall-clock pacing from the long virtual-clock comparisons.
+    for speed in (1, 10):
+        case = run(f"paced-{speed}", "--", "--speed", speed, "--ticks", 300, "--interval", 150)
+        count = compare(root / "paced-1", case)
+        results.append(dict(case=case.name, checkpoints=count, **runner.read(case / "result.json")))
     runner.save(root / "verified.json", results)
 
 

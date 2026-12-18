@@ -37,6 +37,7 @@ The other local workflows cover [player validation](.agents/skills/crossing-play
 
 ## Explore the project
 
+- [Simulation diagnostics](Crossing/Diagnostics/README.md) compares accelerated AI matches at equal ticks, reproduces failures and profiles the offscreen player and loopback server.
 - [Player guide](Crossing/README.md) covers orders, scouting, commissioning, LAN play and the rescue exercise.
 - [Shared mesh authoring](Crossing/Tools/KitTransfer/README.md) describes native prefabs, rig pivots and checking existing meshes in an isolated copy.
 - [Simulation](Crossing/Assets/Core) and [command link](Crossing/Assets/Link) are shared between the player and [local server](Crossing/Server/README.md).

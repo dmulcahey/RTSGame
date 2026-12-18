@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
@@ -24,6 +25,8 @@ namespace Crossing
         private static long started;
         private static double peak;
         private static string? problem;
+        private static MemoryMappedViewAccessor? progress;
+        internal static bool Failed => problem != null;
         private static readonly Stopwatch clock = new();
         private static long lastBeat;
         private static string PathOf(string file) => Path.Combine(folder,file);
@@ -32,7 +35,7 @@ namespace Crossing
             File.WriteAllText(PathOf(name+".tmp"),JsonSerializer.Serialize(data));
             File.Move(PathOf(name+".tmp"),PathOf(name),true);
         }
-        private static void Beat(int tick,string phase)
+        internal static void Beat(int tick,string phase)
         {
             Write("heartbeat.json",new {tick,phase});
             lastBeat=clock.ElapsedMilliseconds;
@@ -65,7 +68,6 @@ namespace Crossing
             if(!active) return;
             if(game.Tick==15 && fault is "freeze" or "crash")
             {
-                Beat(game.Tick,"step");
                 Write("recent.json",recent);
                 if(fault=="freeze") Thread.Sleep(Timeout.Infinite);
                 Environment.Exit(17);
@@ -78,6 +80,7 @@ namespace Crossing
         {
             if(!active) return;
             double cost=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            progress!.Write(0,game.Tick);
             costs.Add(cost);
             if(cost>peak) { peak=cost; peakTick=game.Tick; }
             if(clock.ElapsedMilliseconds-lastBeat>=250) Beat(game.Tick,"step");
@@ -126,8 +129,10 @@ namespace Crossing
             {
                 int cycles=Number("cycles",3,1,100);
                 if(flags.Count!=0) throw new ArgumentException("Unknown host options");
+                Beat(0,"host-start");
                 Loopback.Run(host,folder,cycles);
-                Write("result.json",new {status="passed",kind="host",tick=0,winner=-1,stateHash=Hash(File.ReadAllBytes(host)),detail="loopback"});
+                Beat(cycles*Duel.Rate,"host-complete");
+                Write("result.json",new {status="passed",kind="host",tick=cycles*Duel.Rate,winner=-1,stateHash=Hash(File.ReadAllBytes(host)),detail="loopback"});
                 return 0;
             }
             if(flags.Remove("--controls",out var controls) && controls=="1")
@@ -160,6 +165,10 @@ namespace Crossing
                 rules=game.View(0).Config.Encode(),scenario,fault,ticks,speed,pace,interval,lite,rate=Duel.Rate,
                 runtime=Environment.Version.ToString(),freePlacement=true});
             using var trace=new StreamWriter(PathOf("checkpoints.jsonl"));
+            // Share the last completed step even when the next one never returns.
+            using var shared=MemoryMappedFile.CreateFromFile(PathOf("progress.bin"),FileMode.CreateNew,null,4);
+            using var counter=shared.CreateViewAccessor();
+            progress=counter;
             active=true;
             watch.ProbeRate(speed==0?1:speed);
             clock.Start();
@@ -171,7 +180,7 @@ namespace Crossing
             while(game.Tick<ticks && game.Winner<0 && problem==null)
             {
                 int next=Math.Min(ticks,Math.Min(game.Tick+stride,(game.Tick/interval+1)*interval));
-                if(fault!="none") next=game.Tick+1;
+                if(fault=="diverge") next=game.Tick+1;
                 long target=((long)next*1000000+Duel.Rate*multiplier-1)/(Duel.Rate*multiplier);
                 if(pace && speed>0)
                 {
@@ -180,7 +189,7 @@ namespace Crossing
                 }
                 watch.Advance(target-micros);
                 micros=target;
-                if(game.Tick!=next && game.Winner<0) throw new InvalidOperationException("Clock mismatch");
+                if(game.Tick!=next && game.Winner<0 && !Failed) throw new InvalidOperationException("Clock mismatch");
                 if(speed!=0 && !lite) watch.Observe(RidgeWatch.All);
                 if(game.Tick%interval==0 || game.Tick==ticks || game.Winner>=0 || problem!=null)
                     Checkpoint(game,trace);

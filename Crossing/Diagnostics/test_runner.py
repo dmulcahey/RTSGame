@@ -8,9 +8,10 @@ import runner
 
 
 WORKER = """
-import json, sys, time
+import json, os, sys, time
 from pathlib import Path
 
+assert os.getsid(0) == os.getpid()
 out = Path(sys.argv[2])
 mode = sys.argv[3]
 def send(name, record):
@@ -25,6 +26,8 @@ if mode == 'freeze':
     for _ in range(200):
         send('heartbeat', dict(tick=15, phase='attack'))
         time.sleep(.01)
+if mode == 'bad-case':
+    sys.exit(3)
 if mode == 'crash':
     print('x' * 150000, 'failure')
     sys.exit(23)
@@ -82,7 +85,7 @@ class WatchdogTests(unittest.TestCase):
             self.run_case("fourth", "--replay", str(first))
 
     def test_corrupt_and_incomplete(self):
-        for mode in ("missing", "regression"):
+        for mode in ("missing", "regression", "bad-case"):
             self.assertEqual(self.run_case(mode, "--", mode, code=1)["status"], "invalid")
         cut = self.run_case("cut", "--limit", ".2", "--", "startup", code=1)
         self.assertEqual(cut["status"], "incomplete")

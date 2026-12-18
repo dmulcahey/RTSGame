@@ -10,6 +10,22 @@ from measure import ROOT, isolation, summary, values
 PLAYER = ROOT / "Crossing/Builds/Diagnostics/The Crossing.app/Contents/MacOS/The Crossing"
 
 
+def hitches(samples):
+    # A coverage gap interrupts a streak. Use raw native timestamps, never the poll tick.
+    over = worst = streak = 0
+    peak = None
+    for stamp, ms in samples:
+        if ms > 1000 / 30:
+            over += 1
+            streak += 1
+            worst = max(worst, streak)
+            if peak is None or ms > peak["cpuMs"]:
+                peak = dict(stamp=stamp, cpuMs=ms)
+        else:
+            streak = 0
+    return dict(over33ms=over, longestRun=worst, peak=peak)
+
+
 def analyze(folder, cycles, ticks):
     memory = values(folder / "memory.csv")
     frames = values(folder / "frames.csv")
@@ -36,12 +52,19 @@ def analyze(folder, cycles, ticks):
         rendered = int(group[-1]["rendered"]) - int(group[0]["rendered"])
         if rendered < .9 * (len(group) - 1):
             raise ValueError(f"Offscreen camera missing in cycle {c}")
-        elapsed = float(group[-1]["wallSeconds"]) - float(group[0]["wallSeconds"])
+        # The clock is sampled before rendering but the row is written afterwards.
+        # Exclude the first costly load from the rate and report its delayed timings separately.
+        elapsed = float(group[-1]["wallSeconds"]) - float(group[8]["wallSeconds"])
+        transition = [(int(r["stamp"]), float(r["cpuMs"])) for r in group[:8]
+                      if int(r["stamp"]) > 0 and float(r["cpuMs"]) > 0]
         samples = {}
+        cpu = []
         for row in group[8:]:
             stamp = int(row["stamp"])
-            if stamp <= 0 or stamp in seen:
+            if stamp <= 0 or stamp in seen or stamp in samples:
+                cpu.append((stamp, 0))
                 continue
+            cpu.append((stamp, float(row["cpuMs"])))
             sample = samples.setdefault(stamp, {})
             for name in ("cpuMs", "mainMs", "renderMs", "gpuMs"):
                 value = float(row[name])
@@ -58,7 +81,9 @@ def analyze(folder, cycles, ticks):
             measurements[name] = dict(valid=len(data), eligiblePolls=len(group)-8,
                                       count=summary(data) if len(data) >= .9*(len(group)-8) else None)
         results.append(dict(cycle=c, native=measurements, rendered=rendered,
-                            simulationTicksPerSecond=(int(group[-1]["tick"]) - 1) / elapsed,
+                            transitionCpuHitches=hitches(transition) if transition else None,
+                            cpuHitches=hitches(cpu) if measurements["cpuMs"]["timing"] else None,
+                            simulationTicksPerSecond=(int(group[-1]["tick"]) - int(group[8]["tick"])) / elapsed,
                             collections=int(group[-1]["collections"]) - int(group[0]["collections"])))
     return dict(cycles=results, memory=counters, notes=[
         "Offscreen camera, audio disabled. No displayed FPS measurement.",
@@ -99,7 +124,7 @@ def main():
         subprocess.run([PLAYER, "-batchmode", "-force-metal", "-noaudio", "-logFile", log],
                        cwd=PLAYER.parents[3], env=environment, timeout=args.timeout, check=True)
     finally:
-        isolation.check("watch-exit-preview")
+        isolation.check("watch-exit")
     if any(fragment in log.read_text(errors="replace") for fragment in
            ("Exception:", "Assertion failed", "Failed to initialize graphics")):
         raise RuntimeError(f"Unity reported a failure. Inspect {log}")

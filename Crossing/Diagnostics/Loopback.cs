@@ -92,6 +92,7 @@ namespace Crossing
                         DuelView? observed = null;
                         Wait(() => (observed = link.Latest)!.KeepAlloy == amount, "reserve acknowledgement");
                         double dispatchToReportMs = Stopwatch.GetElapsedTime(sent).TotalMilliseconds;
+                        Probe.Beat((cycle-1)*Duel.Rate+i,"host-ack");
                         samples.Add(new { before.Seat, amount, sentTick = before.Tick,
                             observedTick = observed!.Tick, dispatchToReportMs });
                     }

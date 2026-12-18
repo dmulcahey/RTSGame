@@ -32,6 +32,16 @@ class WatchTests(unittest.TestCase):
             self.assertIsNone(cycle["native"]["gpuMs"]["timing"])
             self.assertAlmostEqual(30, cycle["simulationTicksPerSecond"])
 
+    def test_cpu_hitches_and_missing_samples(self):
+        summary = watch.hitches([(1, 12), (2, 47), (3, 0), (4, 59), (5, 38)])
+        self.assertEqual(summary, dict(over33ms=3, longestRun=2, peak=dict(stamp=4, cpuMs=59)))
+
+    def test_transition_is_reported_separately(self):
+        self.frames.write_text(self.frames.read_text().replace(",104,11,5,", ",104,233,5,"))
+        cycle = watch.analyze(self.folder, 3, 60)["cycles"][0]
+        self.assertEqual(cycle["transitionCpuHitches"]["peak"]["cpuMs"], 233)
+        self.assertEqual(cycle["cpuHitches"]["over33ms"], 0)
+
     def test_no_camera(self):
         rows = self.frames.read_text().splitlines()
         self.frames.write_text(rows[0] + "\n" + "".join(

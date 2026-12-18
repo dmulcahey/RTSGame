@@ -11,6 +11,9 @@ namespace Crossing
         public const int All = -1, Minimum = 10, Maximum = 80, Scale = 10;
         private const long TickCost = 1000000L * Scale;
         private readonly Duel game;
+#if CROSSING_DIAGNOSTICS
+        public DuelView PrivateReport(int seat) => game.View(seat);
+#endif
 #if CROSSING_PROBE
         internal Duel Match => game;
         // Test the unchanged accumulator beyond the public slider range.
@@ -52,6 +55,9 @@ namespace Crossing
                 Probe.After(game);
 #endif
                 credit -= TickCost;
+#if CROSSING_PROBE
+                if(Probe.Failed) break;
+#endif
             }
             return game.Tick - before;
         }

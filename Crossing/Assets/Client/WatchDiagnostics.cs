@@ -58,6 +58,16 @@ namespace Crossing
         private static long ReadCounter(ProfilerRecorder recorder) =>
             recorder.Valid && recorder.Count > 0 ? recorder.LastValue : -1;
 
+        // Compare ordinary private packets with the checks worker outside the timed loop.
+        private static string PacketHash(DuelView report)
+        {
+            using var bytes = new MemoryStream();
+            using (var writer = new BinaryWriter(bytes, System.Text.Encoding.UTF8, true))
+                DiagnosticPacket.Write(writer, report);
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            return BitConverter.ToString(sha.ComputeHash(bytes.ToArray())).Replace("-", "");
+        }
+
         private IEnumerator RecordWatch()
         {
             string folder = Setting("OUTPUT");
@@ -102,9 +112,11 @@ namespace Crossing
                 $"board={board.Code} pov={pov} west={side} starts={starts} rules={RidgeConfig.Default.Digest}",
                 $"cpuTimerFrequency={FrameTimingManager.GetCpuTimerFrequency()}"
             });
+            using (var states = new StreamWriter(Path.Combine(folder, "seats.csv")))
             using (var memory = new StreamWriter(Path.Combine(folder, "memory.csv")))
             using (var frames = new StreamWriter(Path.Combine(folder, "frames.csv")))
             {
+                states.WriteLine("cycle,tick,winner,west,east");
                 memory.WriteLine("cycle,stage,tick,allocated,reserved,monoUsed,collections");
                 frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles");
                 // Cycle zero warms shaders and caches. No forced collections.
@@ -115,6 +127,7 @@ namespace Crossing
                     watch = new RidgeWatch(side, RidgeConfig.Default, board, starts);
                     watch.Advance((1000000L + Duel.Rate - 1) / Duel.Rate);
                     SwitchReport(pov);
+                    if (pov >= 0) WatchBase(pov);
                     MemoryPoint(memory, cycle, "open", watch.Tick);
                     while (watch.Tick < ticks && watch.Winner < 0)
                     {
@@ -137,6 +150,8 @@ namespace Crossing
                         yield return null;
                     }
                     MemoryPoint(memory, cycle, "active", watch.Tick);
+                    states.WriteLine($"{cycle},{watch.Tick},{watch.Winner},{PacketHash(watch.PrivateReport(0))},{PacketHash(watch.PrivateReport(1))}");
+                    states.Flush();
                     Leave();
                     for (int idle = 0; idle < 30; idle++) { Render(); yield return null; }
                     MemoryPoint(memory, cycle, "idle", 0);

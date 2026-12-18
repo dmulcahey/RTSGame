@@ -6,6 +6,7 @@ import math
 import os
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -64,7 +65,9 @@ def observe(process, out, timeout, limit, report):
             report.update(tick=current, phase=beat["phase"], lastAdvanceSeconds=advanced - started)
         if code is not None:
             if code not in (0, 2):
-                if previous < 0:
+                if code == 3:
+                    report.update(status="invalid", kind="worker-error")
+                elif previous < 0:
                     report.update(status="invalid", kind="launch-error")
                 else:
                     report.update(status="incident", kind="abnormal-exit")
@@ -96,16 +99,26 @@ def supervise(worker, out, manifest):
             launch = [dotnet, str(worker.with_suffix(".dll"))]
         with subprocess.Popen([*launch, "--out", str(out), *manifest["args"]],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL) as proc:
+                              stdin=subprocess.DEVNULL, start_new_session=True) as proc:
             reader = threading.Thread(target=log_tail, args=(proc.stdout, log), daemon=True)
             try:
                 reader.start()
                 observe(proc, out, manifest["timeout"], manifest["limit"], report)
             finally:
-                if proc.poll() is None:
-                    proc.kill()  # Only this non-interactive child.
+                # Include the owned loopback host if the worker could not dispose it.
+                if proc.poll() != 0:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                 report["exitCode"] = proc.wait()
                 reader.join(timeout=1)
+                counter = out / "progress.bin"
+                if report["status"] == "incident" and counter.exists():
+                    data = counter.read_bytes()
+                    if len(data) != 4:
+                        raise ValueError("Damaged progress counter")
+                    report["tick"] = int.from_bytes(data, sys.byteorder)
     except (OSError, ValueError, KeyError) as exc:
         report.update(status="invalid", kind="recorder-error", error=str(exc))
     (out / "worker.log").write_bytes(log)
@@ -132,6 +145,8 @@ def main(argv=None):
         if case["sha256"] != hashes:
             raise ValueError("Worker changed since recording")
         expected = read(opts.replay / "report.json")
+        if "--host" in case["args"]:
+            raise ValueError("Host draws fresh starts, use a new measurement")
         args, opts.timeout, opts.limit = case["args"], case["timeout"], case["limit"]
     if (not isinstance(args, list) or any(not isinstance(a, str) or a.split("=")[0] == "--out"
                                          for a in args)):
