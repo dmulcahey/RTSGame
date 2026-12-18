@@ -11,6 +11,11 @@ namespace Crossing
         public const int All = -1, Minimum = 10, Maximum = 80, Scale = 10;
         private const long TickCost = 1000000L * Scale;
         private readonly Duel game;
+#if CROSSING_PROBE
+        internal Duel Match => game;
+        // Test the unchanged accumulator beyond the public slider range.
+        internal void ProbeRate(int multiplier) => speed = checked(multiplier * Scale);
+#endif
         private long credit;
         private int speed = Minimum;
         public int Tick => game.Tick;
@@ -39,7 +44,13 @@ namespace Crossing
             credit = checked(credit + elapsedMicros * speed * Duel.Rate);
             while (credit >= TickCost && game.Winner < 0)
             {
+#if CROSSING_PROBE
+                Probe.Before(game);
+#endif
                 game.WatchTick();
+#if CROSSING_PROBE
+                Probe.After(game);
+#endif
                 credit -= TickCost;
             }
             return game.Tick - before;
@@ -85,6 +96,9 @@ namespace Crossing
         private void WatchRecord(int pov,BattleEvent item)
         {
             if(audience==null)return;
+#if CROSSING_PROBE
+            Probe.Event(pov,item);
+#endif
             var log=audience[pov+1];
             if(log.Count==BattleEvent.Backlog) log.Dequeue();
             log.Enqueue(item);

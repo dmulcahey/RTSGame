@@ -31,8 +31,9 @@ case "${1:-}" in
   pipeline) opts=(-noaudio);;
   # URP tests shader level and availability of multiple colour attachments
   # when filtering depth of field. A null graphics device strips the pass.
+  diagnostics) opts=(-quit -executeMethod Crossing.Editor.Package.BuildDiagnostics); graphics=(-force-metal);;
   build) opts=(-quit -executeMethod Crossing.Editor.Package.Build); graphics=(-force-metal);;
-  *) echo "Usage: Tools/editor.sh import|pipeline|build" >&2; exit 2;;
+  *) echo "Usage: Tools/editor.sh import|pipeline|build|diagnostics" >&2; exit 2;;
 esac
 "$engine" -batchmode "${graphics[@]}" -projectPath "$PWD" -logFile "$PWD/Logs/$1.log" "${opts[@]}"
 # The Pipeline quit reply precedes the package manager's own exit.

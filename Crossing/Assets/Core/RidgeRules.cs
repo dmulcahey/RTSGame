@@ -288,6 +288,10 @@ namespace Crossing
             if(layout.FreePlacement && layout.Extended && Config.WorksEnabled) RefreshBuildings();
             else ObserveBuildings();
             GridAllocate();
+#if CROSSING_PROBE
+            if(Probe.Hold) foreach(var unit in units)
+                if(unit.Seat==0 && unit.Kind==Hull.Base) grid[0].Held[unit.Id]=1;
+#endif
             if (survivors != 3)
             {
                 Winner = survivors == 0 ? 2 : survivors - 1;

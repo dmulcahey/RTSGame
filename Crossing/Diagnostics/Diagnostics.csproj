@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <StartupObject>Crossing.Probe</StartupObject>
+    <DefineConstants>$(DefineConstants);CROSSING_PROBE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Tests/*.cs" />
+    <Compile Include="../Assets/Core/*.cs" />
+    <Compile Include="../Assets/Link/*.cs" />
+    <Compile Include="../Server/DuelHost.cs" />
+    <Compile Include="../Assets/Client/WindowLayout.cs" />
+    <Compile Include="../Assets/Client/FilmTrack.cs" />
+  </ItemGroup>
+</Project>

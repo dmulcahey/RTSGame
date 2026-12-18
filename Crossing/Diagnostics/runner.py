@@ -1,0 +1,174 @@
+"""Supervise one diagnostic worker. Replay only trusted local case directories."""
+import argparse
+import hashlib
+import json
+import math
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+
+def identity(worker):
+    # A framework-dependent .NET apphost can stay unchanged when its code changes.
+    files = [worker, worker.with_suffix(".dll"), worker.with_suffix(".runtimeconfig.json"),
+             worker.with_suffix(".deps.json")]
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()}
+
+
+def save(path, record):
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+
+def read(path):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid record in {path}")
+    return data
+
+
+def log_tail(stream, log):
+    with stream:
+        while chunk := stream.read1(65536):
+            log.extend(chunk)
+            del log[:-65536]
+
+
+def tick(record):
+    value = record.get("tick")
+    if type(value) is not int or value < 0:
+        raise ValueError("Invalid worker tick")
+    return value
+
+
+def observe(process, out, timeout, limit, report):
+    started = advanced = time.monotonic()
+    previous = -1
+    while True:
+        code = process.poll()
+        now = time.monotonic()
+        elapsed = now - started
+        report["seconds"] = elapsed
+        heartbeat = out / "heartbeat.json"
+        if heartbeat.exists():
+            beat = read(heartbeat)
+            current = tick(beat)
+            if current < previous or not isinstance(beat.get("phase"), str):
+                raise ValueError("Invalid heartbeat or tick regression")
+            if current > previous:
+                previous, advanced = current, now
+            report.update(tick=current, phase=beat["phase"], lastAdvanceSeconds=advanced - started)
+        if code is not None:
+            if code not in (0, 2):
+                if previous < 0:
+                    report.update(status="invalid", kind="launch-error")
+                else:
+                    report.update(status="incident", kind="abnormal-exit")
+                return
+            result = read(out / "result.json")
+            if (result.get("status") != ("passed" if code == 0 else "incident")
+                    or not isinstance(result.get("kind"), str) or tick(result) < previous):
+                raise ValueError("Inconsistent worker result")
+            report.update(status=result["status"], kind=result["kind"], tick=result["tick"])
+            for field in ("stateHash", "winner", "detail"):
+                report[field] = result[field]
+            return
+        if elapsed >= limit:
+            report.update(status="incomplete", kind="time-limit")
+            return
+        if now - advanced >= timeout:
+            report.update(status="incident", kind="startup-timeout" if previous < 0 else "no-progress")
+            return
+        time.sleep(min(.05, timeout / 4))
+
+
+def supervise(worker, out, manifest):
+    report = dict(status="invalid", kind="recorder-error", tick=None, phase="startup", exitCode=None)
+    log = bytearray()
+    try:
+        launch = [str(worker)]
+        dotnet = shutil.which("dotnet")
+        if dotnet and worker.with_suffix(".runtimeconfig.json").exists():
+            launch = [dotnet, str(worker.with_suffix(".dll"))]
+        with subprocess.Popen([*launch, "--out", str(out), *manifest["args"]],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              stdin=subprocess.DEVNULL) as proc:
+            reader = threading.Thread(target=log_tail, args=(proc.stdout, log), daemon=True)
+            try:
+                reader.start()
+                observe(proc, out, manifest["timeout"], manifest["limit"], report)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()  # Only this non-interactive child.
+                report["exitCode"] = proc.wait()
+                reader.join(timeout=1)
+    except (OSError, ValueError, KeyError) as exc:
+        report.update(status="invalid", kind="recorder-error", error=str(exc))
+    (out / "worker.log").write_bytes(log)
+    return report
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--worker", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True, help="New case directory")
+    parser.add_argument("--timeout", type=float, help="Seconds without tick progress (default 10)")
+    parser.add_argument("--limit", type=float, help="Total seconds (default 3600)")
+    parser.add_argument("--replay", type=Path, help="Use saved arguments and check incident signature")
+    parser.add_argument("args", nargs=argparse.REMAINDER)
+    opts = parser.parse_args(argv)
+    worker = opts.worker.resolve(strict=True)
+    out = opts.out.resolve()
+    hashes = identity(worker)
+    args = opts.args[1:] if opts.args[:1] == ["--"] else opts.args
+    if opts.replay:
+        if args or opts.timeout is not None or opts.limit is not None:
+            raise ValueError("Replay requires unchanged worker arguments and timeouts")
+        case = read(opts.replay / "manifest.json")
+        if case["sha256"] != hashes:
+            raise ValueError("Worker changed since recording")
+        expected = read(opts.replay / "report.json")
+        args, opts.timeout, opts.limit = case["args"], case["timeout"], case["limit"]
+    if (not isinstance(args, list) or any(not isinstance(a, str) or a.split("=")[0] == "--out"
+                                         for a in args)):
+        raise ValueError("Invalid worker arguments or duplicate output directory")
+    timeout = 10 if opts.timeout is None else opts.timeout
+    limit = 3600 if opts.limit is None else opts.limit
+    if not all(math.isfinite(n) and n > 0 for n in (timeout, limit)):
+        raise ValueError("Timeout and limit must be positive and finite")
+    manifest = dict(worker=str(worker), args=args, sha256=hashes, platform=platform.platform(),
+                    timeout=timeout, limit=limit)
+    out.mkdir(parents=True, exist_ok=False)
+    save(out / "manifest.json", manifest)
+    report = supervise(worker, out, manifest)
+    if opts.replay:
+        fields = ("status", "kind", "tick", "phase", "exitCode")
+        if "stateHash" in expected or "stateHash" in report:
+            fields += ("stateHash", "winner", "detail")
+        report["replayedFrom"] = str(opts.replay.resolve())
+        report["reproduced"] = (report["status"] in ("incident", "passed")
+                                and all(k in report and report[k] == expected.get(k) and k in expected for k in fields))
+    save(out / "report.json", report)
+    print(json.dumps(report))
+    if opts.replay:
+        return 0 if report["reproduced"] else 1
+    return {"passed": 0, "incident": 2}.get(report["status"], 1)
+
+
+if __name__ == "__main__":
+    try:
+        if os.environ.get("MERIDIAN_OWNER"):
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmark"))
+            import isolation
+            isolation.check("diagnostics-start")
+            try:
+                sys.exit(main())
+            finally:
+                isolation.check("diagnostics-exit")
+        sys.exit(main())
+    except (OSError, KeyError, ValueError, TypeError) as error:
+        sys.exit(str(error))

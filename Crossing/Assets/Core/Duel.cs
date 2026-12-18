@@ -181,6 +181,9 @@ namespace Crossing
                         if(!suspended) u.Standby=Standby.Ready;
                     }
                 }
+#if CROSSING_PROBE
+                Probe.Order(Tick, seat, order, accepted);
+#endif
                 return accepted;
             }
             switch (order.Action)
