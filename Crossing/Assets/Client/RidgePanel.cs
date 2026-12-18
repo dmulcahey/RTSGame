@@ -15,7 +15,7 @@ namespace Crossing
             public int Mobile => Roster.Mobile;
             public int Queued => Roster.Queued;
             public int Workers, Idle, Army, Scouts;
-            public int Count, Movers, Builders, Recon, AlloyLoad, RareLoad, Health, Maximum;
+            public int Count, Movers, Builders, Recon, AlloyLoad, RareLoad, RoundsLoad, Health, Maximum;
             public Contact? First, Producer, Lab, Blocked, Unstaffed;
         }
 
@@ -60,6 +60,7 @@ namespace Crossing
                 if (u.Kind==Hull.Worker)
                 {
                     t.Builders++;
+                    t.RoundsLoad+=u.AmmoPack;
                     if (u.CargoKind==1) t.RareLoad+=u.Cargo;
                     else t.AlloyLoad+=u.Cargo;
                 }
@@ -249,8 +250,7 @@ namespace Crossing
             ui.Fill(new Rect(x,y+42,144,5),Hair);
             ui.Fill(new Rect(x,y+42,144*ratio,5),ratio<.3f ? Coral : Mint);
             ui.Fit(new Rect(x+150,y+31,width-150,25),$"{t.Health} / {t.Maximum} HP",16,White,align:TextAnchor.MiddleRight);
-            string detail=t.Count==1 ? RidgeStatus(v,t.First) : t.Builders>0 ?
-                (t.Builders==t.Count ? "Cargo" : t.Builders==1 ? "1 worker" : $"{t.Builders} workers")+$"   ·   {t.AlloyLoad} alloy   {t.RareLoad} rare" :
+            string detail=t.Count==1 ? RidgeStatus(v,t.First) : t.Builders>0 ? GroupLoad(t) :
                 t.Count==t.Recon ? "Scouting group" : t.Count==t.Movers && t.Recon==0 ? "Combat group" :
                 t.Movers==0 ? "Buildings" : "Mixed group";
             ui.Fit(new Rect(x,y+54,width,24),detail,16,Quiet);
@@ -259,6 +259,16 @@ namespace Crossing
                 ui.Fill(new Rect(x,y+79,width,3),Hair);
                 ui.Fill(new Rect(x,y+79,width*RidgeProgress(t.First)/100f,3),t.First.State==Work.Blocked ? Amber : Mint);
             }
+        }
+
+        private static string GroupLoad(RidgeTotals t)
+        {
+            string cargo=t.AlloyLoad>0 ? t.AlloyLoad+" alloy" : "";
+            if(t.RareLoad>0) cargo+=(cargo.Length==0 ? "" : " · ")+t.RareLoad+" rare";
+            if(t.RoundsLoad>0) cargo+=(cargo.Length==0 ? "" : " · ")+t.RoundsLoad+(t.RoundsLoad==1 ? " round" : " rounds");
+            if(cargo.Length==0) cargo="Empty cargo";
+            if(t.Builders==t.Count) return cargo;
+            return (t.Builders==1 ? "1 worker" : t.Builders+" workers")+" · "+cargo;
         }
 
         private static int StudyPercent(DuelView v) => v.ResearchTotal>0
@@ -538,7 +548,6 @@ namespace Crossing
         private readonly List<(Rect Box,int Id)> ridgePads=new List<(Rect,int)>(RidgeLayout.PadCount);
         private readonly List<(Rect Box,int Id)> ridgeContacts=new List<(Rect,int)>(12);
         private readonly List<Rect> ridgePins=new List<Rect>(352);
-        private readonly List<Bounds> ridgeShelters=new List<Bounds>(RidgeLayout.PadCount);
         private readonly List<(int Id,Vector2 Point,bool Pad,bool Compact)> ridgeSites=
             new List<(int,Vector2,bool,bool)>(RidgeLayout.SiteCount+RidgeLayout.PadCount);
 
@@ -573,7 +582,7 @@ namespace Crossing
             return true;
         }
 
-        private void RidgeTag(List<(Rect Box,int Id)> labels,int id,Vector2 anchor,float gap,
+        private void RidgeTag(List<(Rect Box,int Id)>? labels,int id,Vector2 anchor,float gap,
             string caption,float width,Color color,bool compact,bool chosen=false,float flank=0)
         {
             float h=compact ? 20 : 25;
@@ -594,8 +603,9 @@ namespace Crossing
                 for (int n=3;n<gap && n<=10;n+=4) ui.Fill(Center(near+n*toward,2),color);
                 ui.Fill(box,chosen ? color : Panel);
                 ui.Fill(new Rect(box.x,box.y,3,box.height),color);
-                ui.Text(box,caption,compact ? 13 : 15,chosen ? Ink : color,true,TextAnchor.MiddleCenter);
-                labels.Add((box,id));
+                ui.Fit(new Rect(box.x+3,box.y,box.width-4,box.height),caption,compact ? 13 : 15,
+                    chosen ? Ink : color,true,TextAnchor.MiddleCenter,12);
+                labels?.Add((box,id));
                 break;
             }
         }
@@ -614,10 +624,24 @@ namespace Crossing
                 var world=scene.Ground(node.X,node.Y)+Vector3.up*RidgeIndustry.SiteHeight;
                 if (!ui.Project(scene.Lens,world,out var p)) continue;
                 int left=v.Remaining[i];
-                Color tint=left==0 ? Quiet : RidgeLayout.IsRare(node.Type) ? Amber : White;
-                ui.Fill(Center(p,10),Ink);
-                ui.Edge(Center(p,8),tint,2);
-                ridgePins.Add(Center(p,14));
+                Color tint=v.Observed(i) && left==0 ? Quiet : RidgeLayout.IsRare(node.Type) ? Amber : White;
+                // Keep the two stock symbols distinct even without colour.
+                // An unobserved seam has no live balance to advertise.
+                ui.Fill(Center(p,14),Ink);
+                if (v.Observed(i) && left==0)
+                    ui.Fill(new Rect(p.x-4,p.y-1,8,2),Quiet);
+                else if (RidgeLayout.IsRare(node.Type))
+                {
+                    var delta=new Vector2(2.5f,2.5f);
+                    Line(p-delta,p+delta,tint,7);
+                }
+                else
+                {
+                    ui.Fill(new Rect(p.x-2,p.y-4,4,3),tint);
+                    ui.Fill(new Rect(p.x-5,p.y,4,3),tint);
+                    ui.Fill(new Rect(p.x+1,p.y,4,3),tint);
+                }
+                ridgePins.Add(Center(p,16));
                 ridgeSites.Add((i,p,false,RidgeCompact(scene.Lens,world,focal)));
             }
             if (!builders) return;
@@ -638,12 +662,29 @@ namespace Crossing
             }
         }
 
-        private void RidgeSiteTags(DuelView v)
+        private void RidgeSiteTags(DuelView v,bool builders,Vector2 pointer,int nodeLabel,int padLabel)
         {
-            foreach (var (i,p,pad,compact) in ridgeSites)
+            // Keep a hovered caption alive when the pointer moves from the
+            // site to its printed amount. Never use a prior balance or pose.
+            int focus=-1;
+            float nearest=float.PositiveInfinity;
+            for(int j=0;j<ridgeSites.Count;j++)
             {
+                var site=ridgeSites[j];
+                if(site.Id==(site.Pad ? padLabel : nodeLabel)) { focus=j; break; }
+                float distance=(site.Point-pointer).sqrMagnitude;
+                float reach=site.Compact ? 14 : 30;
+                if(distance>=nearest || distance>reach*reach) continue;
+                focus=j;
+                nearest=distance;
+            }
+            for(int j=0;j<ridgeSites.Count;j++)
+            {
+                var (i,p,pad,compact)=ridgeSites[j];
+                bool inspect=focus==j;
                 if (pad)
                 {
+                    if (!inspect && !placement.HasValue && !HasBuilder(v,i)) continue;
                     Hull kind=RidgeLayout.Structure(i);
                     bool ready=RidgeOrders.Build(v,selected,i,kind).Allowed;
                     string suffix=HasBuilder(v,i) ? " · assigned" : " pad";
@@ -652,14 +693,17 @@ namespace Crossing
                         ready ? Mint : Quiet,compact,ready && placement==kind);
                     continue;
                 }
+                if (!inspect && (!builders || compact || placement.HasValue)) continue;
                 int left=v.Remaining[i];
                 bool rare=RidgeLayout.IsRare(v.Layout.Site(i).Type);
                 string name=rare ? "Rare" : "Alloy";
                 string amount=v.Observed(i) ? left.ToString() : "?";
-                string text=left==0 ? "Depleted" : (compact ? (rare ? "R" : "A") : name)+" "+amount;
-                Color tint=left==0 ? Quiet : rare ? Amber : White;
-                RidgeTag(ridgeNodes,i,p,compact ? 10 : 15,text,
-                    15+text.Length*(compact?8:9),tint,compact);
+                bool empty=v.Observed(i) && left==0;
+                var site=v.Layout.Site(i);
+                bool spare=site.Type==0 && site.Seat!=v.Seat && v.RivalHomePad<0;
+                string text=empty ? (spare ? "No supply" : name+" depleted") : name+" "+amount;
+                Color tint=empty ? Quiet : rare ? Amber : White;
+                RidgeTag(ridgeNodes,i,p,compact ? 11 : 15,text,16+text.Length*8,tint,true);
             }
         }
 
@@ -675,11 +719,19 @@ namespace Crossing
             float scale=Scale;
             float focal=RidgeSelection.FocalPixels(lens)/scale;
             bool visible=false;
+            Vector2 pointer=Pointer/scale;
+            bool inspect=!dragging && !PlacingBridge && pointer.y>=120 && pointer.y<ui.H-142 &&
+                (crossingsOpen || !InsetFrame(v.Layout).Contains(pointer)) &&
+                !projects.Contains(pointer) && !(planning && PlanBox.Contains(pointer));
+            if (!inspect) pointer=new Vector2(-10000,-10000);
+            int nodeLabel=inspect ? RidgeNodeLabel(Input.mousePosition) : -1;
+            int padLabel=inspect ? RidgePadLabel(Input.mousePosition) : -1;
+            int unitLabel=inspect ? RidgeContactLabel(Input.mousePosition) : -1;
             ridgeNodes.Clear();
             ridgePads.Clear();
             ridgeContacts.Clear();
             ridgePins.Clear();
-            workerLabels.Clear();
+            mobileGroups.Clear();
             if (watch==null)
             {
                 ridgePins.Add(new Rect(FieldMargin,73,ToolEdges[ToolEdges.Length-1]-FieldMargin,42));
@@ -687,21 +739,13 @@ namespace Crossing
                 if (planning) ridgePins.Add(PlanBox);
             }
             if (!crossingsOpen) ridgePins.Add(InsetFrame(v.Layout));
-            ridgeShelters.Clear();
-            // Only seat-visible, completed structures can mask a crew. The
-            // render kits have no physics colliders. Use their service bounds.
-            foreach (var site in v.Units)
-            {
-                if (site.BuildTicks>0 || RidgeStats.Mobile(site.Kind)) continue;
-                float wide=RidgeField.Radius(v,site),high=RidgeField.Height(v,site);
-                float deep=site.Kind==Hull.Tower ? wide : RidgeLayout.PadHalfZ*.001f;
-                var centre=scene.Member(site)+Vector3.up*(RidgeIndustry.PadHeight+high);
-                ridgeShelters.Add(new Bounds(centre,new Vector3(wide,high,deep)*2));
-            }
             if (projects.width>0) ridgePins.Add(projects);
             RidgeGroundMarks(v,builders,focal);
             ridgeLeads[0]=ridgeLeads[1]=default;
             healthBars.Clear();
+            Contact? detail=null;
+            Vector2 detailPoint=default;
+            float detailGap=0,nearest=float.PositiveInfinity;
             for (int i=0;i<v.Units.Length;i++)
             {
                 var u=v.Units[i];
@@ -726,11 +770,21 @@ namespace Crossing
                 {
                     ridgePins.Add(Center(p,Mathf.Clamp(2*r,8,80)));
                     RidgeBody(u,p,r,radius,chosen,own ? Mint : Copper);
+                    if(mobile)
+                    {
+                        float d=(p-pointer).sqrMagnitude, range=Mathf.Max(r,10);
+                        if((d<=range*range && d<nearest) || (detail==null && scene.CameraPath.FocusId==u.Id))
+                        {
+                            detail=u;
+                            detailPoint=p;
+                            detailGap=r+6;
+                            if(d<=range*range) nearest=d;
+                        }
+                    }
                 }
-                if (u.Maximum>0 && (chosen || u.Health<u.Maximum)) RidgeHealth(u,p,r,lead || !mobile);
+                if (u.Maximum>0 && u.Health<u.Maximum) RidgeHealth(u,p,r,lead || !mobile);
             }
 
-            WorkerCaptions(v);
             // An HP meter is never the ownership indicator. Damage and maximum
             // come from the current contact, including changes to custom rules.
             for (int i=0;i<ridgeLeads.Length;i++)
@@ -757,8 +811,12 @@ namespace Crossing
                 }
                 else RidgeBody(u,body.center,body.width*.5f-6,radius,chosen,tint);
                 bool compact=radius<12;
+                bool inspectLead=unitLabel==u.Id || body.Contains(pointer) || scene.CameraPath.FocusId==u.Id;
+                bool named=chosen || inspectLead;
+                string label=(named ? "Lead · " : "")+Machine(side);
+                if(inspectLead && u.Maximum>0) label+=$"  {u.Health}/{u.Maximum}";
                 RidgeTag(ridgeContacts,u.Id,body.center,body.width*.5f+5,
-                    "Lead · "+Machine(side),compact ? 90 : 107,tint,compact,chosen,sign);
+                    label,16+label.Length*(compact || !named ? 8 : 9),tint,compact || !named,chosen,sign);
             }
             foreach (var u in v.Units)
             {
@@ -767,6 +825,11 @@ namespace Crossing
                 if (!ui.Project(lens,world,out var point)) continue;
                 bool compact=RidgeCompact(lens,world,focal);
                 bool own=u.Seat==v.Seat;
+                bool chosen=own && selected.Contains(u.Id);
+                float radius=RidgeField.Radius(v,u)*focal/lens.WorldToScreenPoint(world).z;
+                bool inspectSite=scene.CameraPath.FocusId==u.Id || unitLabel==u.Id ||
+                    (pointer-point).sqrMagnitude<=Mathf.Max(144,radius*radius);
+                bool expanded=chosen || inspectSite;
                 string name=RidgeTitle(u.Kind,own ? v.Own : v.Rival);
                 // The physical state is public on visible depots. Progress,
                 // payment and production stay with the owner.
@@ -777,11 +840,15 @@ namespace Crossing
                 if (own && u.BuildTicks>0) name+=HasBuilder(v,u.Pad) ? $" {RidgeProgress(u)}%" : " · paused";
                 else if (own && u.Id==v.ResearchSite && v.Research!=0) name+=$" · Tech {StudyPercent(v)}%";
                 else if (own && u.State==Work.Blocked) name+=" · blocked";
-                else if (own && u.Queued>0) name+=compact ? $" +{u.Queued}" : $" · {u.Queued} queued";
-                float radius=RidgeField.Radius(v,u)*focal/lens.WorldToScreenPoint(world).z;
-                float gap=Mathf.Clamp(radius+8,15,45);
-                RidgeTag(ridgeContacts,u.Id,point,gap,name,17+name.Length*(compact ? 8 : 9),
-                    own ? Mint : Copper,compact,own && selected.Contains(u.Id));
+                else if (own && u.Queued>0) name+=expanded ? $" · {u.Queued} queued" : $" +{u.Queued}";
+                if(inspectSite && u.Maximum>0 && name.Length<=10) name+=$"  {u.Health}/{u.Maximum}";
+                // At inspection height an axial caption sits on the roof
+                // or the loading doors. Try the outward edge of the pad first.
+                float gap=Mathf.Clamp(radius+(compact ? 8 : 14),15,128);
+                float flank=compact ? 0 : point.x<ui.W*.5f ? -1 : 1;
+                bool shortTag=compact || !expanded;
+                RidgeTag(ridgeContacts,u.Id,point,gap,name,17+name.Length*(shortTag ? 8 : 9),
+                    own ? Mint : Copper,shortTag,chosen,flank);
             }
             foreach(var w in v.Wrecks)
             {
@@ -804,7 +871,16 @@ namespace Crossing
                     }
                 }
             }
-            RidgeSiteTags(v);
+            RidgeSiteTags(v,builders,pointer,nodeLabel,padLabel);
+            if (detail!=null && detailGap<ui.H*.25f && !PlacingBridge)
+            {
+                bool mine=detail.Seat==v.Seat;
+                string title=RidgeTitle(detail.Kind,mine ? v.Own : v.Rival);
+                if(detail.Maximum>0) title+=$"  {detail.Health}/{detail.Maximum}";
+                // An inspection readout never becomes a new click target.
+                RidgeTag(null,detail.Id,detailPoint,detailGap,title,16+title.Length*8,mine ? Mint : Copper,true);
+            }
+            GroupCaptions(v);
             return visible;
         }
 
@@ -836,7 +912,7 @@ namespace Crossing
 
         private void RidgeHealth(Contact u,Vector2 p,float radius,bool landmark)
         {
-            float width=landmark ? 48 : Mathf.Clamp(2*radius,17,31);
+            float width=landmark ? 48 : Mathf.Clamp(2*radius,13,31);
             var bar=new Rect(p.x-width*.5f,p.y-radius-12,width,4);
             foreach (var old in healthBars)
                 if (bar.Overlaps(old)) bar.y=old.y-7;
@@ -846,99 +922,63 @@ namespace Crossing
             Meter(bar,u,u.Health*3<=u.Maximum ? Coral : White);
         }
 
-        // Group only currently reported workers behind the same completed
-        // structure on the same side. A label is a caption, never a group
-        // selector. Hit tests, selection rings, HP and load cues stay per ID.
-        private struct WorkerLabel
+        // Clusters are rebuilt from this report only. A cluster describes
+        // nearby symbols, never a team selection or an occlusion verdict.
+        private struct MobileGroup
         {
-            internal int Shelter,Seat,Count,Selected;
-            internal Vector2 Sum;
+            internal int Seat,Count;
+            internal Hull Kind;
+            internal Vector2 Low,High;
         }
-        private readonly List<WorkerLabel> workerLabels=new List<WorkerLabel>();
+        private readonly List<MobileGroup> mobileGroups=new List<MobileGroup>();
 
-        private bool CollectWorkers(Contact worker,Vector2 p,bool chosen,bool small)
+        private void GroupMobile(Contact u,Vector2 p)
         {
-            int front=-1;
-            if (small)
+            for(int i=0;i<mobileGroups.Count;i++)
             {
-                // At survey scale, combine only overlapping, unselected,
-                // unladen badges. No implied command group survives repaint.
-                if(chosen || worker.Health<worker.Maximum ||
-                    (worker.Seat==view?.Seat && (worker.Cargo>0 || worker.AmmoPack>0))) return false;
-            }
-            else
-            {
-                var lens=ridge!.Lens;
-                var ray=lens.ScreenPointToRay(new Vector3(p.x*Scale,(ui.H-p.y)*Scale,0));
-                float nearest=Vector3.Distance(ray.origin,ridge.Member(worker)+Vector3.up*RidgeField.Height(view!,worker));
-                for(int i=0;i<ridgeShelters.Count;i++)
-                    if(ridgeShelters[i].IntersectRay(ray,out float hit) && hit<nearest) { nearest=hit; front=i; }
-                if(front<0) return false;
-            }
-            for(int i=0;i<workerLabels.Count;i++)
-            {
-                var group=workerLabels[i];
-                if(group.Seat!=worker.Seat || group.Shelter!=front) continue;
-                if(front<0 && (group.Sum/group.Count-p).sqrMagnitude>14*14) continue;
+                var group=mobileGroups[i];
+                if(group.Seat!=u.Seat || group.Kind!=u.Kind) continue;
+                var low=Vector2.Min(group.Low,p);
+                var high=Vector2.Max(group.High,p);
+                // Bound the whole box so an extended column cannot be joined
+                // simply because every neighbouring pair is close together.
+                if(high.x-low.x>32 || high.y-low.y>32) continue;
+                group.Low=low;
+                group.High=high;
                 group.Count++;
-                if(chosen) group.Selected++;
-                group.Sum+=p;
-                workerLabels[i]=group;
-                return true;
+                mobileGroups[i]=group;
+                return;
             }
-            workerLabels.Add(new WorkerLabel { Shelter=front,Seat=worker.Seat,Count=1,Selected=chosen?1:0,Sum=p });
-            return true;
+            mobileGroups.Add(new MobileGroup { Seat=u.Seat, Kind=u.Kind, Count=1, Low=p, High=p });
         }
 
-        private void WorkerCaptions(DuelView v)
+        private static string RoleLetter(Hull kind) =>
+            kind==Hull.Worker ? "W" : kind==Hull.Scout ? "S" : kind==Hull.Heavy ? "H" : "G";
+
+        private void GroupCaptions(DuelView v)
         {
-            var lens=ridge!.Lens;
-            foreach(var group in workerLabels)
+            foreach(var group in mobileGroups)
             {
-                var p=group.Sum/group.Count;
-                var tint=group.Seat==v.Seat ? Mint : Copper;
-                string label=group.Count==1 ? "W" : $"W ×{group.Count}";
-                var badge=new Rect(p.x-8,p.y-7,16,14);
-                if(group.Shelter<0)
+                var centre=(group.Low+group.High)*.5f;
+                var span=(group.High-group.Low)*.5f;
+                Color tint=group.Seat==v.Seat ? Mint : Copper;
+                float w=group.Count==1 ? 16 : group.Count<10 ? 37 : 45;
+                string label=RoleLetter(group.Kind);
+                if(group.Count>1) label+=" ×"+group.Count;
+                // Move the small count around the cluster, never over a
+                // damage meter, work order, individual body or another count.
+                for(int i=0;i<4;i++)
                 {
-                    if(group.Count>1) badge=new Rect(p.x-19,p.y-8,38,16);
+                    float sign=i%2==0 ? 1 : -1;
+                    var p=centre+(i<2 ? Vector2.up*(sign*(span.y+19)) :
+                        Vector2.right*(sign*(span.x+10+w*.5f)));
+                    var badge=new Rect(p.x-w*.5f,p.y-8,w,16);
+                    if(!RidgeSpace(badge)) continue;
+                    ridgePins.Add(new Rect(badge.x-2,badge.y-2,w+4,20));
+                    ui.Fill(badge,Panel);
+                    ui.Fit(badge,label,13,tint,true,TextAnchor.MiddleCenter,11);
+                    break;
                 }
-                else
-                {
-                    var front=ridgeShelters[group.Shelter];
-                    float left=ui.W,right=0;
-                    var lo=front.min;
-                    var hi=front.max;
-                    for(int k=0;k<8;k++)
-                    {
-                        var corner=new Vector3((k&1)==0 ? lo.x : hi.x,(k&2)==0 ? lo.y : hi.y,(k&4)==0 ? lo.z : hi.z);
-                        var pixel=lens.WorldToScreenPoint(corner);
-                        if(pixel.z<lens.nearClipPlane) { left=0;right=ui.W;break; }
-                        left=Mathf.Min(left,pixel.x/Scale);
-                        right=Mathf.Max(right,pixel.x/Scale);
-                    }
-                    float sign=p.x-left<right-p.x ? -1 : 1;
-                    float width=group.Selected>0 ? 169 : 99;
-                    for(int i=0;i<10;i++)
-                    {
-                        float flank=i%2==0 ? sign : -sign;
-                        float dy=i<2 ? 0 : (i/2%2==1 ? -1 : 1)*23*((i+2)/4);
-                        var candidate=new Rect(flank>0 ? right+9 : left-9-width,p.y-10+dy,width,20);
-                        if(!RidgeSpace(candidate)) continue;
-                        badge=candidate;
-                        label+=" behind";
-                        if(group.Selected>0) label+=$" · {group.Selected} selected";
-                        // A short pointer terminates at the building edge.
-                        // Never draw one dotted line per worker across a roof.
-                        var edge=new Vector2(flank>0 ? badge.x : badge.xMax,badge.center.y);
-                        Line(edge,edge-Vector2.right*(flank*8),tint,1.5f);
-                        break;
-                    }
-                    if(badge.width<width && group.Count>1) badge=new Rect(p.x-20,p.y-8,40,16);
-                }
-                ridgePins.Add(badge);
-                ui.Fill(badge,Ink);
-                ui.Fit(badge,label,badge.height>=20 ? 13 : 12,tint,true,TextAnchor.MiddleCenter,11);
             }
         }
 
@@ -963,13 +1003,13 @@ namespace Crossing
             {
                 Rect ring=ui.Actual(Center(p,r*2));
                 Color stroke=White.linear;
-                stroke.a=ringAlpha;
+                stroke.a=ringAlpha*.9f;
                 GUI.DrawTexture(ring,Texture2D.whiteTexture,ScaleMode.StretchToFill,true,0,
-                    stroke,Mathf.Max(1,Scale*(r<6 ? 1 : 2)),ring.width*.5f);
+                    stroke,Mathf.Max(1,Scale*(r<6 ? 1 : 1.25f)),ring.width*.5f);
             }
             if (u.Kind==Hull.Lead)
             {
-                float alpha=Mathf.InverseLerp(28,10,radius);
+                float alpha=Mathf.InverseLerp(20,8,radius);
                 if (alpha<=0) return;
                 Color shadow=Ink;
                 shadow.a=tint.a=alpha;
@@ -978,32 +1018,39 @@ namespace Crossing
                 return;
             }
             if (r>ui.H*.25f || !RidgeStats.Mobile(u.Kind)) return;
-            // Foot badges use opposite contrast for workers and fighters. They
-            // do not alter the unit silhouette, projection or picking radius.
+            // Keep each position, damage, selection and paid load attached to
+            // its live ID. Only the role caption condenses at survey scale.
             bool worker=u.Kind==Hull.Worker;
-            bool small=radius<7.5f;
-            float size=small ? 14 : 17;
-            var foot=new Vector2(p.x,p.y+r+size*.5f+1);
-            if (worker && CollectWorkers(u,small ? foot : p,chosen,small))
+            if (radius<7.5f)
             {
-                if(!small)
+                var pin=Center(p,6);
+                ui.Fill(pin,Ink);
+                if (u.Seat==view?.Seat) ui.Fill(Center(p,4),tint);
+                else
                 {
-                    var pin=Center(p,chosen ? 8 : 6);
-                    ui.Edge(pin,tint);
-                    WorkerLoad(u,pin);
+                    ui.Fill(new Rect(p.x-3,p.y-1,6,2),tint);
+                    ui.Fill(new Rect(p.x-1,p.y-3,2,6),tint);
                 }
+                GroupMobile(u,p);
+                if(worker) WorkerLoad(u,pin);
                 return;
             }
-            float width=size;
-            var badge=new Rect(foot.x-width*.5f,foot.y-size*.5f,width,size);
-            var border=new Rect(badge.x-1,badge.y-1,width+2,size+2);
-            ridgePins.Add(border);
-            ui.Fill(border,Ink);
-            bool scout=u.Kind==Hull.Scout;
-            if (!worker && !scout) ui.Fill(badge,tint);
-            ui.Text(badge,worker ? "W" : scout ? "S" : u.Kind==Hull.Heavy ? "H" : "G",
-                small ? 11 : 13,worker || scout ? tint : Ink,true,TextAnchor.MiddleCenter);
-            if (worker) WorkerLoad(u,badge);
+            if (worker)
+            {
+                // A short pair of ticks below the feet identifies labour
+                // without a stack of opaque W tags over the next rank.
+                var tick=new Rect(p.x-6,p.y+r+3,12,5);
+                ridgePins.Add(tick);
+                ui.Fill(tick,Ink);
+                ui.Fill(new Rect(tick.x+1,tick.y+1,4,3),tint);
+                ui.Fill(new Rect(tick.x+7,tick.y+1,4,3),tint);
+                WorkerLoad(u,tick);
+                return;
+            }
+            var badge=new Rect(p.x-8,p.y+r+2,16,16);
+            ridgePins.Add(badge);
+            ui.Fill(badge,Ink);
+            ui.Text(badge,RoleLetter(u.Kind),13,tint,true,TextAnchor.MiddleCenter);
         }
     }
 }

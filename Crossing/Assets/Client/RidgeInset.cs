@@ -109,6 +109,20 @@ namespace Crossing
             }
         }
 
+        private void InsetOre(Vector2 at,bool rare,float size,Color tint,bool observed)
+        {
+            // The diamond repeats the rare-material silhouette on the stock
+            // bar. Keep a hollow centre on last reports.
+            ui.Fill(Center(at,size+2),Ink);
+            if(!rare) ui.Edge(Center(at,size),tint,observed && size>5 ? 2 : 1);
+            else
+            {
+                var half=Vector2.one*(size*.35f);
+                Line(at-half,at+half,tint,size*.7f);
+                if(!observed) ui.Fill(Center(at,2),Ink);
+            }
+        }
+
         // A hollow broken footprint never registers a hit. It has no
         // contact, health, occupancy or selectable identity behind it.
         private void OldFootprint(Vector2 p,float radius)
@@ -173,19 +187,20 @@ namespace Crossing
             bool large = insetLarge && !planning;
             ui.Surface(frame);
             InsetTeam(new Vector2(left+6,row),true,7);
-            ui.Text(new Rect(left+16,row-12,45,24),watch==null ? "You" : SeatName(v.Seat),15,White,true);
-            InsetTeam(new Vector2(left+65,row),false,9);
-            ui.Text(new Rect(left+75,row-12,64,24),watch==null ? "Rival" : SeatName(1-v.Seat),15,White,true);
-            float north=box.xMax-112;
-            Line(new Vector2(north-4,row),new Vector2(north,row-6),Quiet,1.5f);
-            Line(new Vector2(north,row-6),new Vector2(north+4,row),Quiet,1.5f);
-            ui.Fill(new Rect(north-1,row-5,2,12),Quiet);
-            ui.Text(new Rect(north+7,row-10,15,20),"N",13,Quiet,true);
+            ui.Text(new Rect(left+16,row-12,41,24),watch==null ? "You" : SeatName(v.Seat),14,White);
+            InsetTeam(new Vector2(left+61,row),false,9);
+            ui.Text(new Rect(left+71,row-12,42,24),watch==null ? "Rival" : SeatName(1-v.Seat),14,White);
+            // A separate compass column keeps the arrow off both names and
+            // clear of the terrain, even with the narrowest survey open.
+            float north=box.xMax-102;
+            Line(new Vector2(north-4,row-4),new Vector2(north,row-10),Quiet,1.5f);
+            Line(new Vector2(north,row-10),new Vector2(north+4,row-4),Quiet,1.5f);
+            ui.Text(new Rect(north-9,row-4,18,18),"N",12,Quiet,true,TextAnchor.MiddleCenter);
             if (large)
             {
-                ui.Edge(Center(new Vector2(left+128,row),7),White,2);
+                InsetOre(new Vector2(left+128,row),false,7,White,true);
                 ui.Text(new Rect(left+138,row-12,42,24),"Alloy",15,White);
-                ui.Edge(Center(new Vector2(left+180,row),7),Amber,2);
+                InsetOre(new Vector2(left+180,row),true,7,Amber,true);
                 ui.Text(new Rect(left+190,row-12,36,24),"Rare",15,White);
             }
             int code = map.Fingerprint, rev = v.ConfigRevision, seat = v.Seat, pov=watchPov;
@@ -251,8 +266,7 @@ namespace Crossing
                 var at = InsetPoint(map,box,site.X,site.Y);
                 Color tint = IsRare(site.Type) ? Amber : White;
                 if(!v.Observed(i)) tint=Color.Lerp(Quiet,tint,.3f);
-                ui.Fill(Center(at,large ? 9 : 6),Ink);
-                ui.Edge(Center(at,large ? 7 : 5),tint,v.Observed(i) && large ? 2 : 1);
+                InsetOre(at,IsRare(site.Type),large ? 7 : 5,tint,v.Observed(i));
             }
             // Opposing contacts remain legible over a crowded friendly column.
             for (int layer=0;layer<2;layer++)

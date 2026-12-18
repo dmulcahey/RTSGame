@@ -19,9 +19,73 @@ namespace Crossing
             return t;
         }
 
-        // FS-U01. The same six bogies pivot independently beneath the travelling
-        // carrier. Once seated, the low service ring replaces the travelling gear.
-        internal static Transform Foundry(Transform root,Material works,bool seated)
+        // FS-U01. Six mounts stay radial. Only the lower track turns about
+        // the standing brass bearing. The survey runs in both directions
+        // along one axis, so reversing the track drive never spins a mount.
+        internal sealed class RunningGear
+        {
+            internal const int Count=6;
+            internal const float Radius=RidgeMap.FoldedDiameter*.0005f-2.459f;
+            private readonly Transform[] mounts=new Transform[Count], bearings=new Transform[Count];
+            private int bound;
+            private Vector3 lastCourse;
+            private float lastFraction=-1;
+            private int brakeTick=-1,observer=-2,lastTick=-1;
+            private bool rolling;
+            internal void Bind(int i,Transform mount)
+            {
+                var pivot=mount.Find("Steering");
+                if(!pivot)throw new System.InvalidOperationException("CampusBogie missing steering bearing");
+                mounts[i]=mount;
+                bearings[i]=pivot;
+                bound++;
+            }
+
+            internal void Report(int tick,int pov,SitePhase phase,Vector3 course)
+            {
+                // Align at the first moving report. While stopped, let the
+                // unloaded bearing settle over six simulation ticks. Never
+                // interpolate through concealment, rewinds or a POV switch.
+                if(phase==SitePhase.None || pov!=observer || tick<lastTick)
+                {
+                    rolling=false;
+                    brakeTick=-1;
+                }
+                observer=pov;
+                lastTick=tick;
+                bool moving=phase==SitePhase.Moving;
+                if(!moving && rolling)brakeTick=tick;
+                if(moving || phase==SitePhase.Disabled)brakeTick=-1;
+                rolling=moving;
+                float amount=moving?1f:brakeTick<0?0f:1f-(tick-brakeTick)/6f;
+                Pose(course,amount);
+            }
+
+            internal void Pose(Vector3 course,float fraction)
+            {
+                if(bound!=Count)return;
+                fraction=Mathf.Clamp01(fraction);
+                if(lastFraction==fraction && (fraction==0 || course==lastCourse))return;
+                lastFraction=fraction;
+                lastCourse=fraction>0?course:Vector3.zero;
+                for(int i=0;i<Count;i++)
+                {
+                    var mount=mounts[i];
+                    var local=Quaternion.Inverse(mount.localRotation)*course;
+                    // Forward and reverse use the same undirected axle.
+                    if(local.x<0)local=-local;
+                    float angle=fraction*Mathf.Atan2(-local.z,local.x);
+                    // The outside cleat reaches r=13.0852 m around 16°.
+                    // Slide the rigid support into its socket before that
+                    // corner sweeps out. No scaling or change to the pivot.
+                    float retreat=Mathf.Min(.10f,.81f*Mathf.Abs(Mathf.Sin(angle)));
+                    mount.localPosition=(mount.localRotation*Vector3.right)*(Radius-retreat);
+                    bearings[i].localRotation=Quaternion.Euler(0,angle*Mathf.Rad2Deg,0);
+                }
+            }
+        }
+
+        internal static Transform Foundry(Transform root,Material works,bool seated,RunningGear? gear=null)
         {
             var t=Child(root,seated?"FS-K02 · Anchor ring":"FS-U01 · Travelling foundry");
             if(seated)
@@ -36,14 +100,18 @@ namespace Crossing
             else
             {
                 RidgeKit.Place(t,"CampusTower",Vector3.zero,works);
-                // End shoe projects 2.4345 m from pivot, with 785 mm
-                // either side. Keep even the outer corners in the sweep.
-                const float axle=RidgeMap.FoldedDiameter*.0005f-2.459f;
-                for(int i=0;i<6;i++)
+                string kit="CampusBogie";
+#if UNITY_EDITOR
+                // The original baked shoe remains available during the
+                // isolated import, before the split has been exported.
+                if(!Resources.Load<GameObject>("Valley/Kits/"+kit))kit="CampusShoe";
+#endif
+                for(int i=0;i<RunningGear.Count;i++)
                 {
-                    var d=ValleyMesh.Radial(i*Turn/6);
-                    var shoe=RidgeKit.Place(t,"CampusShoe",d*axle,works);
-                    shoe.localRotation=Quaternion.Euler(0,-60*i,0);
+                    var d=ValleyMesh.Radial(i*Turn/RunningGear.Count);
+                    var shoe=RidgeKit.Place(t,kit,d*RunningGear.Radius,works);
+                    shoe.localRotation=Quaternion.Euler(0,-360f*i/RunningGear.Count,0);
+                    if(kit=="CampusBogie")gear?.Bind(i,shoe);
                 }
                 // Lateral cassettes are separate from the folded entrance.
                 for(int side=-1;side<=1;side+=2)

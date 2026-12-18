@@ -13,6 +13,12 @@ namespace Crossing
     // Only the filmed concertina fabric deforms, via sampled blend shapes.
     internal sealed class RidgeFilm : IDisposable
     {
+        // FS-U06 remains 180 mm in the export and lobby. During play the
+        // 486 mm radius fits beside the carrier at minimum lead spacing.
+        internal const float LintelGameScale = 4.5f;
+        internal const float LintelGameHeight = .055f * LintelGameScale;
+        internal const float LintelGameRadius = .108f * LintelGameScale;
+
         public Transform Root { get; }
         private readonly List<Material> materials = new();
         private readonly List<SkinnedMeshRenderer> skins = new();
@@ -26,6 +32,7 @@ namespace Crossing
         private readonly List<(Transform Bone, UnityEngine.Pose[] Keys, string Part)> motion = new();
         private readonly int poses;
         private readonly float stride;
+        private float presentationScale = 1f;
 
         private static Vector3 V(BinaryReader r) => new(r.ReadSingle(),r.ReadSingle(),r.ReadSingle());
         private static string Label(BinaryReader r) => Encoding.UTF8.GetString(r.ReadBytes(r.ReadInt32()));
@@ -328,6 +335,25 @@ namespace Crossing
             return skin;
         }
 
+        // Scale the whole planted rig once per transition. The root carries
+        // both skins, their bones and the shadows into the mirrored view too.
+        internal void SetLintelGameplay(bool playing)
+        {
+            float scale=playing ? LintelGameScale : 1f;
+            if (presentationScale==scale) return;
+            presentationScale=scale;
+            Root.localScale=Vector3.one*scale;
+        }
+
+        // Convert distance to the exported gait's metres so each planted
+        // foot travels with the ground. Stop on the nearest half cycle.
+        internal float LintelTravel(float previous,float travel,bool moving,float dt)
+        {
+            if (moving) return travel/presentationScale;
+            float half=stride*.5f;
+            return Mathf.MoveTowards(previous,Mathf.Round(previous/half)*half,half*4f*dt);
+        }
+
         // FS-U06. As a 50 mm leaf shrinks from eight pixels to two, its
         // individual pleats stop resolving. Broaden the existing highlight
         // and return more gold through diffuse light. Keep the hub, gaps,
@@ -350,12 +376,13 @@ namespace Crossing
         // must restore the full source mesh in that same frame.
         public void SetLens(Camera lens)
         {
-            float span=poses>1 ? .18f : .36f;
+            float authoredSpan=poses>1 ? .18f : .36f;
+            float span=authoredSpan*presentationScale;
             float depth=Vector3.Dot(Root.position-lens.transform.position,lens.transform.forward);
             float size=lens.orthographic ? lens.orthographicSize :
                 Mathf.Max(.001f,depth-span)*Mathf.Tan(lens.fieldOfView*Mathf.Deg2Rad*.5f);
             float pixels=span*lens.pixelHeight/(2*size);
-            if (fanFinishes.Count>0) ResolveFans(pixels/span);
+            if (fanFinishes.Count>0) ResolveFans(pixels/authoredSpan);
             bool distant=pixels<(command ? 49 : 40);
             if(distant==command) return;
             command=distant;
