@@ -1,4 +1,5 @@
 #nullable enable
+using System.Collections.Generic;
 
 namespace Crossing
 {
@@ -155,13 +156,14 @@ namespace Crossing
         public Standby Check(Contact site, Hull product, bool convert = false) =>
             Check(new RidgeProducer(seat, site), product, convert);
 
+        internal bool RecoveryWorker(Contact worker) => worker.Seat == seat && worker.Health > 0 &&
+            worker.BuildTicks == 0 && CampusReport.EmptyWorker(worker.Kind, worker.Cargo, worker.Scrap, worker.AmmoPack);
+
         // A visible wreck uses a free roster place without entering a queue.
         // Only the selected worker's outstanding reservation can fund a switch.
         public Standby CheckCapture(Contact worker, Wreck wreck)
         {
-            if (!wreck.Reusable || worker.Seat != seat || worker.Health <= 0 ||
-                worker.Kind != Hull.Worker || worker.Cargo != 0 || worker.AmmoPack != 0)
-                return Standby.NoWork;
+            if (!wreck.Reusable || !RecoveryWorker(worker)) return Standby.NoWork;
             return CheckCapture(wreck.Kind, config, worker.PaidAlloy, worker.PaidRare);
         }
 
@@ -190,6 +192,64 @@ namespace Crossing
             if (cost > 0 && alloy - cost < keepAlloy || premium > 0 && rare - premium < keepRare)
                 return Standby.Budget;
             return Standby.Ready;
+        }
+    }
+
+    // Pick a crew per action. Stripping scrap must not displace a paid
+    // project just because a second worker can fund its own rebuild.
+    public readonly struct RidgeWreckRecovery
+    {
+        public readonly int Carrier, Builder;
+        public readonly bool Assigned, CanStrip;
+        public readonly Standby Rebuild;
+        public bool CanRebuild => !Assigned && Builder > 0;
+
+        public static RidgeWreckRecovery Preview(DuelView view, Wreck wreck, ISet<int> selected) =>
+            new RidgeWreckRecovery(view, wreck, selected, 0);
+
+        // Re-read the exact actor and visible wreck on click and plan replay.
+        // No other selected worker can contribute escrow or replace the actor.
+        public static bool Allows(DuelView view, Directive order)
+        {
+            if (order.Action != Maneuver.Recover ||
+                !RidgeStanding.Valid(order.Action, order.Unit, order.X, order.Y)) return false;
+            foreach (var wreck in view.Wrecks)
+            {
+                if (wreck.Id != order.X) continue;
+                var choice = new RidgeWreckRecovery(view, wreck, null, order.Unit);
+                return order.Y == 0 ? choice.CanStrip : choice.CanRebuild;
+            }
+            return false;
+        }
+
+        private RidgeWreckRecovery(DuelView view, Wreck wreck, ISet<int>? selected, int actor)
+        {
+            var roster = RidgeRecruitment.From(view);
+            Contact? carrier = null, builder = null;
+            Assigned = false;
+            Rebuild = Standby.NoWork;
+            foreach (var worker in view.Units)
+            {
+                if (worker.Seat != view.Seat) continue;
+                if (worker.WreckId == wreck.Id) { Assigned = true; break; }
+                if (worker.WreckId != 0 || !roster.RecoveryWorker(worker) ||
+                    !(selected?.Contains(worker.Id) ?? worker.Id == actor)) continue;
+                if (Prefer(worker, carrier)) carrier = worker;
+                var status = roster.CheckCapture(worker, wreck);
+                if (builder == null) Rebuild = status;
+                if (status == Standby.Ready && Prefer(worker, builder)) builder = worker;
+            }
+            Carrier = carrier?.Id ?? 0;
+            Builder = builder?.Id ?? 0;
+            CanStrip = !Assigned && Carrier > 0 && wreck.Amount > 0;
+        }
+
+        private static bool Prefer(Contact worker, Contact? current)
+        {
+            if (current == null) return true;
+            bool paid = worker.PaidAlloy > 0 || worker.PaidRare > 0;
+            bool committed = current.PaidAlloy > 0 || current.PaidRare > 0;
+            return paid != committed ? !paid : worker.Id < current.Id;
         }
     }
 
