@@ -4,6 +4,15 @@ using System;
 namespace Crossing
 {
     public enum SitePhase : byte { None, Cold, Moving, Seating, Active, Isolated, Disabled, Rebuilding }
+
+    // Maneuver.Found carries these exact values in Directive.X. The faction
+    // selects travel (Far Shore) or independent construction (Custodians).
+    public enum WorksAction
+    {
+        Commission = 1, TravelOrBuild = 2, Cancel = 3, Rebuild = 4,
+        Attack = 5, Harvest = 6, Reverse = 7
+    }
+
     // A support facility is not a production HQ. Damage and service use the
     // real industrial footprint. Do not inject a target into the unit roster.
     public struct CampusReport
@@ -13,6 +22,11 @@ namespace Crossing
         public bool Independent, Committed;
         public bool Online => Phase==SitePhase.Active || Phase==SitePhase.Isolated;
         public bool Busy => Phase==SitePhase.Seating || Phase==SitePhase.Rebuilding;
+        public bool AtBerth => Radial==RidgeMap.BayInner || Radial==RidgeMap.BayOuter;
+        public bool HasNorthernOre(Side side)=>side==Side.FarShore && Online && Rack>0;
+        public int RecoveryCost(RidgeConfig cfg)=>Committed?cfg.WorksRecovery:0;
+        public static bool EmptyWorker(Hull kind,int cargo,int scrap,int ammoPack)=>
+            kind==Hull.Worker && cargo==0 && scrap==0 && ammoPack==0;
         public int Width(Side side)=>side==Side.FarShore ? Committed ? RidgeMap.RingDiameter : RidgeMap.FoldedDiameter :
             Independent ? RidgeMap.PlantWidth : RidgeMap.CivicWidth;
         public int Depth(Side side)=>side==Side.FarShore ? Width(side) :
@@ -40,6 +54,15 @@ namespace Crossing
         public (int X,int Y) Door(RidgeMap m,int seat,bool north=false)=>
             m.SurveyPoint(seat,Radial,m.Spine+(north?1:-1)*(RidgeMap.RingDiameter/2+RidgeLayout.Clearance+900));
         public (int X,int Y) Ore(RidgeMap m,int seat)=>m.SurveyPoint(seat,Radial,RidgeMap.ShelfEnd-7000);
+        internal (int X,int Y) CrewGoal(RidgeMap m,int seat,WorksAction action)
+        {
+            if(action==WorksAction.Harvest) return Ore(m,seat);
+            // A new independent plant uses the outer door. Preview the trip
+            // without moving the actual works before the order is accepted.
+            var job=this;
+            if(action==WorksAction.TravelOrBuild) job.Radial=RidgeMap.BayOuter;
+            return job.Door(m,seat);
+        }
     }
 
     public sealed partial class Duel
@@ -132,17 +155,18 @@ namespace Crossing
         {
             ref var k=ref works[seat];
             if(k.Phase==SitePhase.None || !RidgeStanding.Valid(d.Action,d.Unit,d.X,d.Y)) return false;
+            var action=(WorksAction)d.X;
             bool shop=sides[seat]==Side.FarShore;
             Unit? a=d.Unit==0?null:Find(d.Unit);
             if(d.Unit!=0 && (a==null || a.Seat!=seat || a.Health<=0 || a.BuildTicks>0)) return false;
-            if(d.X==5)
+            if(action==WorksAction.Attack)
             {
                 if(a==null || !Stationary(a) || !RidgeStats.Mobile(a.Kind) || a.Damage<=0 || !HasRound(a) ||
                     works[1-seat].Health<=0 || !SeesWorks(a,1-seat,true) || ReportWorks(seat,1-seat).Phase==SitePhase.None) return false;
                 ReleaseTask(a);RidgeStop(a);a.Duty=Duty.Off;a.AimWorks=true;
                 return true;
             }
-            if(d.X==3)
+            if(action==WorksAction.Cancel)
             {
                 if(k.Phase==SitePhase.Moving) { k.Phase=SitePhase.Cold;k.Target=0;return true; }
                 if(k.Builder!=0 && Find(k.Builder) is Unit crew)
@@ -150,40 +174,39 @@ namespace Crossing
                 if(!k.Busy) return false;
                 CancelWorks(seat);return true;
             }
-            if((d.X==2 && shop) || d.X==7)
+            if((action==WorksAction.TravelOrBuild && shop) || action==WorksAction.Reverse)
             {
                 if(!shop || a!=null || (k.Phase!=SitePhase.Cold && k.Phase!=SitePhase.Moving)) return false;
                 int destination=k.Phase==SitePhase.Moving ? (k.Target==RidgeMap.BayInner ? RidgeMap.BayOuter : RidgeMap.BayInner) :
-                    d.X==7 || k.Radial==RidgeMap.BayInner ? RidgeMap.BayOuter:RidgeMap.BayInner;
-                if(k.Radial==destination || k.Phase==SitePhase.Moving && d.X!=7) return false;
+                    action==WorksAction.Reverse || k.Radial==RidgeMap.BayInner ? RidgeMap.BayOuter:RidgeMap.BayInner;
+                if(k.Radial==destination || k.Phase==SitePhase.Moving && action!=WorksAction.Reverse) return false;
                 k.Target=destination;
                 k.Phase=SitePhase.Moving;
                 return true;
             }
             if(k.Builder!=0 || k.Busy || k.Phase==SitePhase.Moving) return false;
-            if(d.X==1 && k.Phase!=SitePhase.Cold || d.X==2 && k.Phase!=SitePhase.Cold ||
-                d.X==4 && k.Phase!=SitePhase.Disabled) return false;
-            if(d.X==1 && shop && k.Radial!=RidgeMap.BayOuter && k.Radial!=RidgeMap.BayInner) return false;
-            if(d.X==6 && (!shop || !k.Online || k.Rack<=0)) return false;
+            bool build=action==WorksAction.TravelOrBuild;
+            if((action==WorksAction.Commission || build) && k.Phase!=SitePhase.Cold ||
+                action==WorksAction.Rebuild && k.Phase!=SitePhase.Disabled) return false;
+            if(action==WorksAction.Commission && shop && !k.AtBerth) return false;
+            if(action==WorksAction.Harvest && !k.HasNorthernOre(sides[seat])) return false;
             var sponsor=Sponsor(seat);
             if(sponsor==null) return false;
-            int cost=d.X==2?Config.WorksBuildPrice:d.X==4 && k.Committed?Config.WorksRecovery:0;
-            if(d.X!=1)
+            int cost=build?Config.WorksBuildPrice:action==WorksAction.Rebuild?k.RecoveryCost(Config):0;
+            if(action!=WorksAction.Commission)
             {
-                if(a==null || a.Kind!=Hull.Worker || a.Cargo>0 || a.Scrap>0 || a.AmmoPack>0 || stock[seat]<cost) return false;
-                var candidate=k;
-                if(d.X==2) candidate.Radial=RidgeMap.BayOuter;
-                var door=d.X==6?candidate.Ore(layout,seat):candidate.Door(layout,seat);
-                if(!NorthRoute(a,door.X,door.Y)) return false;
+                if(a==null || !CampusReport.EmptyWorker(a.Kind,a.Cargo,a.Scrap,a.AmmoPack) || stock[seat]<cost) return false;
+                var goal=k.CrewGoal(layout,seat,action);
+                if(!NorthRoute(a,goal.X,goal.Y)) return false;
                 ReleaseTask(a);a.Duty=Duty.Off;a.State=Work.Commission;a.Escrow=cost;
                 stock[seat]-=cost;k.Builder=a.Id;
-                if(d.X==6) return true;
+                if(action==WorksAction.Harvest) return true;
             }
             previousWorks[seat]=k.Phase;
             worksSponsor[seat]=sponsor.Id;
-            if(d.X==2){k.Radial=RidgeMap.BayOuter;k.Independent=true;}
-            k.Phase=d.X==4?SitePhase.Rebuilding:SitePhase.Seating;
-            k.Left=k.Total=d.X==2?Config.WorksBuild:Config.WorksSeat;
+            if(build){k.Radial=RidgeMap.BayOuter;k.Independent=true;}
+            k.Phase=action==WorksAction.Rebuild?SitePhase.Rebuilding:SitePhase.Seating;
+            k.Left=k.Total=build?Config.WorksBuild:Config.WorksSeat;
             k.Quote=cost;
             return true;
         }

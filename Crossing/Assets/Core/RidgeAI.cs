@@ -174,9 +174,9 @@ namespace Crossing
                 // Treasury must cover the subsequent construction and training pass.
                 var site=view.HomeWorks;
                 bool shop=view.Own==Side.FarShore;
-                bool hasRack=shop && site.Online && site.Rack>0;
+                bool hasRack=site.HasNorthernOre(view.Own);
                 bool needsCrew=site.Phase==SitePhase.Disabled || hasRack;
-                bool Eligible(Contact w) => w.Cargo==0 && w.AmmoPack==0 && w.Scrap==0 &&
+                bool Eligible(Contact w) => CampusReport.EmptyWorker(w.Kind,w.Cargo,w.Scrap,w.AmmoPack) &&
                     w.Duty==Duty.Off && w.WorkTicks==0 && !w.RouteHeld && OnBank(w) &&
                     (w.State==Work.Idle || w.State==Work.Gather);
 
@@ -189,17 +189,21 @@ namespace Crossing
                     var route=view.Layout.Route(w.X,w.Y,goal.X,goal.Y);
                     return route!=null && FrontierCampus.Safe(view,w.Speed,w.X,w.Y,route);
                 }
-                bool SendCrew(int order,int fee,CampusReport job,bool localOnly=false)
+                bool SendCrew(WorksAction action,int fee,bool localOnly=false)
                 {
                     if(alloy<fee) return false;
-                    var door=job.Door(view.Layout,seat,order==6);
-                    var goal=order==6 ? job.Ore(view.Layout,seat) : door;
-                    if(Exposed(goal.X,goal.Y) || Exposed(door.X,door.Y)) return false;
+                    var goal=site.CrewGoal(view.Layout,seat,action);
+                    if(Exposed(goal.X,goal.Y)) return false;
+                    if(action==WorksAction.Harvest)
+                    {
+                        var door=site.Door(view.Layout,seat,true);
+                        if(Exposed(door.X,door.Y)) return false;
+                    }
                     foreach(var w in workers.Where(Eligible)
                         .OrderBy(c=>c.State!=Work.Idle).ThenBy(c=>Distance(c,goal.X,goal.Y)).ThenBy(c=>c.Id))
                     {
                         if(localOnly && Distance(w,goal.X,goal.Y)>Squared(w.Speed*LocalHaulSeconds)) continue;
-                        if(!SafeApproach(w,goal) || !apply(seat,new Directive(Maneuver.Found,w.Id,order))) continue;
+                        if(!SafeApproach(w,goal) || !apply(seat,new Directive(Maneuver.Found,w.Id,(int)action))) continue;
                         alloy-=fee;
                         workers=Array.FindAll(workers,c=>c!=w);
                         return true;
@@ -214,8 +218,8 @@ namespace Crossing
                     {
                         // A cold wreck has no paid installation to replace. Hold a
                         // repair quote while an empty hand finishes unloading.
-                        int fee=site.Committed?cfg.WorksRecovery:0;
-                        if(!SendCrew(4,fee,site) && !raid && workers.Any(c=>c.Cargo>0 || c.WorkTicks>0))
+                        int fee=site.RecoveryCost(cfg);
+                        if(!SendCrew(WorksAction.Rebuild,fee) && !raid && workers.Any(c=>c.Cargo>0 || c.WorkTicks>0))
                             alloy=Math.Max(0,alloy-fee);
                         return;
                     }
@@ -224,10 +228,11 @@ namespace Crossing
                     if(shop)
                     {
                         // A stopped or disabled crawler can be between anchor bays.
-                        if(site.Radial!=RidgeMap.BayOuter && site.Radial!=RidgeMap.BayInner)
+                        if(!site.AtBerth)
                         {
                             bool outer=RidgeMap.BayOuter-site.Radial<=site.Radial-RidgeMap.BayInner;
-                            apply(seat,new Directive(Maneuver.Found,0,outer?7:2));
+                            var action=outer?WorksAction.Reverse:WorksAction.TravelOrBuild;
+                            apply(seat,new Directive(Maneuver.Found,0,(int)action));
                             return;
                         }
                         // Cold processing holds all receipts. Only a well supplied
@@ -235,7 +240,7 @@ namespace Crossing
                         if(site.Radial==RidgeMap.BayOuter && cfg.AIStyle==2 && !raid &&
                             workers.Length>=2 && cfg.WorksPrime>cfg.WorksStock &&
                             alloy>=cfg.Price(Hull.Depot)+defence+cfg.Price(Hull.Patrol) &&
-                            apply(seat,new Directive(Maneuver.Found,0,2))) return;
+                            apply(seat,new Directive(Maneuver.Found,0,(int)WorksAction.TravelOrBuild))) return;
                     }
                     else if(!raid && workers.Length>=2)
                     {
@@ -245,12 +250,10 @@ namespace Crossing
                         bool useful=cfg.WorksReserve>0 && demand>output-cfg.WorksReserve;
                         if(brownout || (cfg.AIStyle==2 && useful && alloy>=cfg.WorksBuildPrice+defence))
                         {
-                            var job=site;
-                            job.Radial=RidgeMap.BayOuter;
-                            if(SendCrew(2,cfg.WorksBuildPrice,job)) return;
+                            if(SendCrew(WorksAction.TravelOrBuild,cfg.WorksBuildPrice)) return;
                         }
                     }
-                    apply(seat,new Directive(Maneuver.Found,0,1));
+                    apply(seat,new Directive(Maneuver.Found,0,(int)WorksAction.Commission));
                 }
                 Commission();
 
@@ -332,7 +335,7 @@ namespace Crossing
                 if(hasRack && site.Builder==0 && (!raid || view.Layout.Frontier))
                 {
                     bool spare=workers.Length>RidgeLayout.SlotCount && alloy<view.Config.Price(Hull.Depot);
-                    SendCrew(6,0,site,source && !spare);
+                    SendCrew(WorksAction.Harvest,0,source && !spare);
                 }
                 // Only the seat's last observed losses justify diverting a
                 // crew. Leave a working economy, a rebuilding HQ and every
@@ -704,7 +707,7 @@ namespace Crossing
                         var face=rival.Face(view.Layout,1-seat,view.Rival,unit.X,unit.Y);
                         if(Distance(unit,face.X,face.Y)<=Squared(unit.Reach) &&
                             view.Layout.FireLine(unit.X,unit.Y,face.X,face.Y) &&
-                            apply(seat,new Directive(Maneuver.Found,unit.Id,5))) continue;
+                            apply(seat,new Directive(Maneuver.Found,unit.Id,(int)WorksAction.Attack))) continue;
                     }
 
                     // Form up at both mouths, covering the exposed north haul.

@@ -27,7 +27,13 @@ namespace Crossing
             Maneuver.Face => id>0 && x>=RidgeLayout.MinX && x<=RidgeLayout.MaxX && y>=RidgeMap.LowestY && y<=RidgeLayout.MaxY,
             Maneuver.Signal => id>0 && (uint)x<=1 && y==0,
             Maneuver.ClearSite => id>0 && (uint)x<RidgeFeature.Limit && y==0,
-            Maneuver.Found => y==0 && (x switch {1 or 3 or 7=>id==0,2=>id>=0,4 or 5 or 6=>id>0,_=>false}),
+            Maneuver.Found => y==0 && ((WorksAction)x switch
+            {
+                WorksAction.Commission or WorksAction.Cancel or WorksAction.Reverse => id==0,
+                WorksAction.TravelOrBuild => id>=0,
+                WorksAction.Rebuild or WorksAction.Attack or WorksAction.Harvest => id>0,
+                _ => false
+            }),
             Maneuver.Recover => id>0 && x>0 && (uint)y<=1,
             Maneuver.CancelJob or Maneuver.Resupply => id>0 && x>0 && y==0,
             Maneuver.Grid => id==0 && RidgeGrid.Valid(x) && y==0,

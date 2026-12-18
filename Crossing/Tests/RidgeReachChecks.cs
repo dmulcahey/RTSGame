@@ -26,6 +26,22 @@ namespace Crossing
     }
     public static partial class DuelChecks
     {
+        // Independent expectations from the shipped command format, including
+        // distinct interpretations of 2 and integers wider than a byte.
+        private static void WorksPacketShape()
+        {
+            int[] unassigned={1,2,3,7}, assigned={2,4,5,6};
+            foreach(int actor in new[]{-1,0,23})
+            foreach(int action in new[]{int.MinValue,-1,0,1,2,3,4,5,6,7,8,257,int.MaxValue})
+            foreach(int y in new[]{-1,0,1})
+            {
+                bool allowed=y==0 && actor>=0 && (actor==0 ? unassigned : assigned).Contains(action);
+                Require(RidgeStanding.Valid(Maneuver.Found,actor,action,y)==allowed,
+                    $"works format mismatch for actor={actor}, action={action}, y={y}");
+            }
+            Console.WriteLine("PASS works orders on all seven wire codes, actor and argument validation");
+        }
+
         internal static void ReachChecks()
         {
             for(int seed=0;seed<16;seed++)
@@ -45,6 +61,7 @@ namespace Crossing
             Console.WriteLine("PASS 16 Extended survey and road checks, saved geometry and mirrored landings");
             ReachClearance();
             WorksRecoveryEdges();
+            WorksPacketShape();
             ReachOrders();
             WatchParity();
             FrontierArea(); FrontierRoutes(); WatchPressure();
