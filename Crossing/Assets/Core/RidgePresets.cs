@@ -26,6 +26,8 @@ namespace Crossing
             "Before starting a game, open Admin with F2 and choose Load rules.txt.\n" +
             "Check the displayed values. The game rejects incomplete or invalid files.\n" +
             "Loading stages rules for your next solo or hosted game. It never changes a running match.\n" +
+            "Earlier presets inherit Standard building limits. Review them under Buildings before starting.\n" +
+            "During solo play, lower limits keep existing sites and paid orders. Each side has its own allowance.\n" +
             "Save a named copy to keep a numbered revision. Reusing a name adds a new revision.\n" +
             "To edit an older copy, copy its settings into rules.txt and load the file again.\n" +
             "Leave the numbered files intact so you can return to them.\n\n" +
