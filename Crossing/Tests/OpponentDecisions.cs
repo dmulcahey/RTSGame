@@ -63,7 +63,7 @@ namespace Crossing
                     var c = Preset((GridField("aiStyle"), style), (GridField("aiMemory"), memory),
                         (GridField("attackStrength"), 7), (GridField("weatherTicks"), 0));
                     int pair = otherStart ? (seat == 0 ? RidgeMap.StartsPerBank : 1) : 0;
-                    var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, c, false, RidgeMap.Reference, pair);
+                    var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, c, false, RidgeMap.Reference, pair, freePlacement:false);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Opponent readiness");
                     d.StaffTrial(seat, force, tick, sightings);
                     Order(d, seat, Maneuver.Gather, Own(d, seat, Hull.Worker).Id, RidgeLayout.HomeNode(d.View(seat).HomePad));

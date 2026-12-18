@@ -325,10 +325,10 @@ namespace Crossing
             // Reserve an ordinary unloading face before lifting the load.
             // This node identifies a lane, never an ore extraction.
             int node = RidgeLayout.HomeNode(homePads[seat]);
-            int slot = RidgeLane(worker, node);
+            int slot = layout.FreePlacement ? -1 : RidgeLane(worker, node);
             // A fully staffed home pit may already hold all of its berths.
             // Try the other receiving face without reading hidden ore totals.
-            for (int i = 0; slot < 0 && i < remaining.Length; ++i)
+            for (int i = 0; !layout.FreePlacement && slot < 0 && i < remaining.Length; ++i)
             {
                 var site = layout.Site(i);
                 if (site.Seat != seat || site.Type == 0 || RidgeLayout.IsRare(site.Type) ||
@@ -336,7 +336,7 @@ namespace Crossing
                 node = i;
                 slot = RidgeLane(worker, node);
             }
-            if (slot < 0)
+            if (!layout.FreePlacement && slot < 0)
             {
                 worker.Standby = Standby.NoLane;
                 worker.WorkTicks = 1;
@@ -346,6 +346,7 @@ namespace Crossing
             worker.CargoKind = worker.WreckId = worker.GatherLoad = 0;
             worker.LoadNode = worker.NodeId = node;
             worker.Slot = slot;
+            worker.DropOnly=layout.FreePlacement;
             wreck.Amount -= worker.Scrap;
             wreck.Reusable = false;
             if (wreck.Amount == 0) wrecks.RemoveAt(index);

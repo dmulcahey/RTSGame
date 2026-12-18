@@ -51,7 +51,7 @@ namespace Crossing
                 project==v.Fit || (project==Network && v.NetworkBuilt)) return "Already fitted";
             if (v.Research!=0) return "Study in progress";
             if (project>=3 && v.Doctrine==0) return "Choose a doctrine";
-            if (project==Network && !v.NetworkReady) return "Complete both depots";
+            if (project==Network && !v.NetworkReady) return "Complete two depots";
             if (producer.HasJobs) return "Finish recruitment";
             if (v.Delivered<c.RequiredAlloy(project) || v.DeliveredRare<c.RequiredRare(project))
                 return $"Deliver {c.RequiredAlloy(project)} alloy and {c.RequiredRare(project)} rare";
@@ -72,16 +72,18 @@ namespace Crossing
             internal void Clear() { Paid=PaidRare=Id=Left=Total=0; Site=-1; }
         }
         private readonly Study[] study = { new Study(),new Study() };
-        // The map permits exactly two distinct depot pads per seat. Count
-        // completed, living sites only. A foundation cannot hold the link.
+        // Count distinct completed depots. On freely sited maps a rebuilt
+        // depot can rejoin a link, but cannot inherit a dead lab's study.
         private bool LinkedSites(int seat)
         {
             int first=-1;
             foreach(var u in units)
             {
-                if(u.Seat!=seat || u.Kind!=Hull.Depot || u.Health<=0 || u.BuildTicks!=0 || u.Pad<0) continue;
-                if(first>=0 && u.Pad!=first) return true;
-                first=u.Pad;
+                if(u.Seat!=seat || u.Kind!=Hull.Depot || u.Health<=0 || u.BuildTicks!=0) continue;
+                int key=layout.FreePlacement ? u.Id : u.Pad;
+                if(key<0) continue;
+                if(first>=0 && key!=first) return true;
+                first=key;
             }
             return false;
         }

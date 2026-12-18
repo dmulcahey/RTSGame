@@ -118,7 +118,7 @@ namespace Crossing
             for (int seat=0;seat<RidgeMap.Players;seat++)
             for (int index=0;index<RidgeConfig.Default.StartingGuards;index++)
             {
-                var d = new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,null,true,map,5);
+                var d = new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,null,true,map,5, freePlacement:false);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Opening shelter readiness");
                 Advance(d,30);
                 var v = d.View(seat);

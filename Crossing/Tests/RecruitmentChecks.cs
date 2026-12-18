@@ -159,7 +159,7 @@ namespace Crossing
             var cfg=Preset((GridField("startAlloy"),260),(GridField("fog"),0),
                 (GridField("packCost"),8),(GridField("packTicks"),6),(GridField("magazine"),4));
             var map=RidgeMap.Generate(68231,seat!=0);
-            var d=new Duel(Arena.Ridge,seat==0?Side.Custodians:Side.FarShore,Side.Custodians,cfg,false,map,0);
+            var d=new Duel(Arena.Ridge,seat==0?Side.Custodians:Side.FarShore,Side.Custodians,cfg,false,map,0, freePlacement:false);
             Order(d,0,Maneuver.Commit,1);
             Order(d,1,Maneuver.Commit,1);
             int worker=Own(d,seat,Hull.Worker).Id;

@@ -25,8 +25,18 @@ namespace Crossing
 
         private static bool HasBuilder(DuelView v,int pad)
         {
+            if (v.Layout.FreePlacement) return false;
             foreach (var u in v.Units)
                 if (u.Seat==v.Seat && u.Kind==Hull.Worker && u.Pad==pad && u.State==Work.Build) return true;
+            return false;
+        }
+
+        private static bool HasBuilder(DuelView v,Contact site)
+        {
+            if (!v.Layout.FreePlacement) return HasBuilder(v,site.Pad);
+            foreach (var u in v.Units)
+                if (u.Seat==v.Seat && u.Kind==Hull.Worker && u.Health>0 && u.State==Work.Build &&
+                    u.FoundationId==site.Id) return true;
             return false;
         }
 
@@ -52,7 +62,7 @@ namespace Crossing
                         (u.Id==v.ResearchSite || t.Lab==null ||
                          t.Lab.Id!=v.ResearchSite && u.Queued<t.Lab.Queued)) t.Lab=u;
                     if (u.Queued>0 && u.State==Work.Blocked) t.Blocked=u;
-                    if (u.BuildTicks>0 && !HasBuilder(v,u.Pad)) t.Unstaffed=u;
+                    if (u.BuildTicks>0 && !HasBuilder(v,u)) t.Unstaffed=u;
                 }
                 if (!selected.Contains(u.Id)) continue;
                 t.First??=u;
@@ -100,19 +110,27 @@ namespace Crossing
         private bool showFieldKeys;
         private void RidgePanel(DuelView v)
         {
+            if (placement.HasValue && (campusOpen || ordersOpen || rosterOpen || tacticsOpen ||
+                utilitiesOpen || crossingsOpen)) CancelBuild();
             ObserveStudy(v);
             ObserveEscort(v);
             var t=CountRidge(v);
-            t.ShowConvoy=t.Convoy && !PlacingBridge && !placement.HasValue && (t.Builders==0 ||
+            bool targeting=PlacingCampus || PlacingBridge;
+            t.ShowConvoy=t.Convoy && !targeting && !placement.HasValue && (t.Builders==0 ||
                 !CanBuildSelection(v,Hull.Depot) && !CanBuildSelection(v,Hull.Tower) && !CanBuildSelection(v,Hull.Base));
             if (dragging) ui.Drag(Box(new Vector2(start.x,ui.H*Scale-start.y),Pointer));
-            bool study=!PlacingBridge && v.Config.Progression && t.Count==1 && t.First?.Kind==Hull.Depot &&
+            bool study=!targeting && v.Config.Progression && t.Count==1 && t.First?.Kind==Hull.Depot &&
                 t.First.BuildTicks==0 && !placement.HasValue;
             var selection=SelectionArea;
             var actions=ActionArea;
             float projectWidth=v.Doctrine!=0 && v.Research==0 ? 1144 : 960;
             var projects=new Rect(actions.xMax-projectWidth,actions.y-85,projectWidth,79);
-            bool onScreen=RidgeMarkers(v,t.Builders>0 && !PlacingBridge,study ? projects : default);
+            bool onScreen=RidgeMarkers(v,t.Builders>0 && !targeting,study ? projects : default);
+            // Draw construction below the HUD. Its paint never creates a
+            // click target, even when a footprint crosses a card or inset.
+            string? preview=v.Layout.FreePlacement && placement.HasValue && !siteOverHud ?
+                DrawSitePreview(v,placement.Value,Input.mousePosition) : null;
+            DrawCampusGhost(v);
             RidgeEconomyStrip(v,t);
             DrawFirstOrders(v,FirstOrderArea);
 
@@ -144,10 +162,10 @@ namespace Crossing
             // Inspecting an action must never silence a refusal or warning.
             bool notice=Time.unscaledTime<until && message.Length>0;
             bool field=!ui.Hit(Pointer,false) && !dragging && ridge!.Lens.pixelRect.Contains(Input.mousePosition);
-            string hint=notice ? message : PlacingBridge ? BridgeSiteHint :
-                advice ?? (field && t.Count>0 ? RidgeHint(v) : title);
+            string hint=notice ? message : PlacingCampus ? CampusSiteHint : PlacingBridge ? BridgeSiteHint :
+                (field ? preview : null) ?? advice ?? (field && t.Count>0 ? RidgeHint(v) : title);
             var strip=new Rect(actions.x+12,actions.y+1,actions.width-24,29);
-            if (showFieldKeys && !notice && !PlacingBridge && !placement.HasValue && advice==null)
+            if (showFieldKeys && !notice && !targeting && !placement.HasValue && advice==null)
             {
                 ui.Fit(new Rect(strip.x,strip.y-1,strip.width,16),
                     "WASD pan    Shift faster    ↑↓ tilt    Q/E orbit    Wheel zoom    Tab lead    "+
@@ -157,7 +175,7 @@ namespace Crossing
                     "Shift-click toggle    1–9 recall    Ctrl/Cmd + number save    Add Shift to detach    Ctrl/Cmd + A select all",
                     14,Quiet);
             }
-            else ui.Fit(strip,hint,17,PlacingBridge || notice ? Amber : advice!=null ? Mint : White);
+            else ui.Fit(strip,hint,17,targeting || notice ? Amber : advice!=null ? Mint : White);
         }
 
         private void RidgeEconomyStrip(DuelView v,RidgeTotals t)
@@ -225,7 +243,7 @@ namespace Crossing
                 return (u.Jamming?"Jamming":u.Concealed?"In cover":u.State==Work.Move?"Exposed · moving":"Exposed · listening")+$"   ·   {RidgeAdvance.Sight(v,u.Kind)/1000f:0.#} m sight";
             if (u.BuildTicks>0)
                 return $"Building {RidgeProgress(u)}%   ·   "+
-                    (HasBuilder(v,u.Pad) ? "Worker assigned" : "Needs worker");
+                    (HasBuilder(v,u) ? "Worker assigned" : "Needs worker");
             if (u.Queued>0)
             {
                 string next=RidgeTitle(u.Next,v.Own);
@@ -244,6 +262,8 @@ namespace Crossing
                     Work.Commission =>"Terrace works    ·    V",
                     Work.Resupply => u.AmmoPack>0?"Deliver to #"+u.ResupplyId:"Loading for #"+u.ResupplyId,
                     Work.Repair => (u.WorkTicks>0 ? "Repairing #" : "To repair #")+u.RepairId,
+                    Work.Build when u.Placement => u.FoundationId>0 ? $"Building #{u.FoundationId}" :
+                        "To "+RidgeOrders.Name(u.PlannedKind)+" site",
                     Work.Build => "Building", Work.Blocked => "Blocked", _ => "Idle"
                 };
                 if (u.Scrap>0) return $"{job}   ·   {u.Scrap} scrap";
@@ -306,7 +326,7 @@ namespace Crossing
 
         private string? RidgeShortcuts(DuelView v,RidgeTotals t,Rect selection,Rect actions,bool onScreen)
         {
-            string baseLabel=RidgeBuilding(v,v.HomePad)?.BuildTicks==0 ? "HQ" : t.Lab!=null ? "Depot" : "Tower";
+            string baseLabel=RidgeHomeBuilding(v)!=null ? "HQ" : t.Lab!=null ? "Depot" : "Tower";
             float y=selection.y+84;
             ui.Fill(new Rect(selection.x,y,selection.width,1),Rule);
             var overview=new Rect(selection.x,y,131,36);
@@ -436,8 +456,16 @@ namespace Crossing
 
         private static Contact? RidgeBuilding(DuelView v,int pad)
         {
+            if (v.Layout.FreePlacement) return pad==v.HomePad ? RidgeHomeBuilding(v) : null;
             foreach (var u in v.Units)
                 if (u.Seat==v.Seat && u.Pad==pad && !RidgeStats.Mobile(u.Kind)) return u;
+            return null;
+        }
+
+        private static Contact? RidgeHomeBuilding(DuelView v)
+        {
+            foreach (var u in v.Units)
+                if (u.Seat==v.Seat && u.Kind==Hull.Base && u.Health>0 && u.BuildTicks==0) return u;
             return null;
         }
 
@@ -446,11 +474,12 @@ namespace Crossing
             const float orderWidth=654;
             var band=new Rect(x,y+30,ActionWidth,52);
             ui.Fill(band,Blue);
-            if (PlacingBridge)
+            if (PlacingBridge || PlacingCampus)
             {
-                title=BridgeSiteHint;
+                title=PlacingCampus ? CampusSiteHint : BridgeSiteHint;
                 ui.Fit(new Rect(x+12,band.y,orderWidth-24,band.height),
-                    $"Worker #{bridgeWorker}   ·   Click the strip to build   ·   Right-click cancels",17,White,true);
+                    PlacingCampus ? "Left-click to place   ·   Right-click cancels" :
+                    $"Worker #{bridgeWorker}   ·   Click the marked river to place   ·   Right-click cancels",17,White,true);
                 CommandKey(new Rect(x+orderWidth,band.y,ActionWidth-orderWidth,band.height),
                     "Cancel","Esc",CancelBuild,active:true);
                 return null;
@@ -459,7 +488,9 @@ namespace Crossing
             bool train=(t.Producer!=null || studying) && !placement.HasValue;
             bool building=t.Builders>0 && !train;
             string? advice=null;
-            if (placement.HasValue)
+            if (placement.HasValue && v.Layout.FreePlacement)
+                title="Place "+RidgeTitle(placement.Value,v.Own)+"   ·   Left-click a clear footprint. Right-click or Esc cancels.";
+            else if (placement.HasValue)
                 title="Place "+RidgeTitle(placement.Value,v.Own)+" on its marked pad. Esc cancels.";
             else if (studying) title="Research in progress. Train at another depot or HQ.";
             else if (train && t.Producer!=null)
@@ -471,11 +502,13 @@ namespace Crossing
                     t.Movers>0 ? "Train   /   Right-click ground to move selected units." :
                     t.Count>1 ? "Train at "+RidgeTitle(t.Producer.Kind,v.Own)+"   /   Shortest queue first." :
                     t.Producer.Queued>0 ? "Train   /   First job paid "+RidgeFee(t.Producer)+"." :
-                    "Train   /   Right-click ground to set a rally point.";
+                    "Train   /   Right-click ground or a deposit to set a rally point.";
             else if (building && t.Count==1 && t.First!=null && t.First.State==Work.Build &&
                 (t.First.PaidAlloy>0 || t.First.PaidRare>0))
                 title="Build   /   Reserved "+RidgeFee(t.First)+".";
-            else if (building) title="Build   /   Right-click to gather or repair an ally.";
+            else if (building) title=v.Layout.FreePlacement ?
+                "Choose a building, then click terrain. Right-click a foundation to resume." :
+                "Build   /   Right-click to gather or repair an ally.";
             else if (t.First!=null && t.First.BuildTicks>0) title="Construction   /   Paid "+RidgeFee(t.First)+".";
             else if (t.Count>0 && t.Count==t.Recon) title="Scouts are unarmed. Right-click ground to explore.";
             else if (t.Count>0) title="Right-click a visible enemy to attack.";
@@ -508,7 +541,9 @@ namespace Crossing
                     if (studying) cost="Researching";
                     else if (techOnly) cost="Needs Siege";
                     else if (yardOnly) cost="Needs depot";
-                    if (building)
+                    if (building && v.Layout.FreePlacement)
+                        cost+=$"   ·   {RidgeSiting.Count(v,kind)}/{v.Config.BuildingLimit(kind)}";
+                    else if (building)
                     {
                         int pad=RidgeOrders.PadFor(v,kind);
                         var site=RidgeBuilding(v,pad);
@@ -526,7 +561,7 @@ namespace Crossing
                         else if (fighter!=null)
                             advice=$"This consumes {RidgeOrders.Name(fighter.Kind)} #{donor} to train a worker.";
                         else if (!enabled && building)
-                            advice=RidgeOrders.Build(v,selected,RidgeOrders.PadFor(v,kind),kind).Hint;
+                            advice=RidgeOrders.BuildNeed(v,selected,kind);
                         else if (!enabled && (v.Stock<price || v.Rare<rare))
                         {
                             int alloyDue=Mathf.Max(0,price-v.Stock),rareDue=Mathf.Max(0,rare-v.Rare);
@@ -535,6 +570,8 @@ namespace Crossing
                                 $"Need {alloyDue} more alloy and {rareDue} more rare ore.";
                         }
                         else if (!enabled) advice=title;
+                        else if (building && v.Layout.FreePlacement)
+                            advice=$"{label}   ·   {v.Config.Duration(kind)/(float)Duel.Rate:0.#} s to build   ·   Limit {v.Config.BuildingLimit(kind)}   ·   Click to choose a site.";
                         else if (kind==Hull.Scout) advice=$"Unarmed   ·   {RidgeAdvance.Sight(v,kind)/1000f:0.#} m sight   ·   Send scouts to find enemy positions.";
                         else if (rare>0 && !building) advice=$"Train {label} for {price} alloy and {rare} rare.";
                     }
@@ -561,7 +598,7 @@ namespace Crossing
             else
             {
                 string instruction=t.Count==0 ? "Select workers to gather alloy. Select HQ to train." :
-                    t.First!=null && t.First.BuildTicks>0 ? (HasBuilder(v,t.First.Pad) ?
+                    t.First!=null && t.First.BuildTicks>0 ? (HasBuilder(v,t.First) ?
                         "Foundations do not count toward victory." : "Select a worker and right-click here to resume.") :
                     t.First?.Kind==Hull.Tower ? "Towers fire automatically within range." :
                     "Right-click to move. Ctrl/Cmd + 1–9 saves a group.";
@@ -686,7 +723,7 @@ namespace Crossing
                 ridgePins.Add(Center(p,16));
                 ridgeSites.Add((i,p,false,RidgeCompact(scene.Lens,world,focal)));
             }
-            if (!builders) return;
+            if (!builders || v.Layout.FreePlacement) return;
             for (int i=0;i<RidgeLayout.PadCount;i++)
             {
                 if (!RidgeLayout.Allowed(v.Seat,v.HomePad,i)) continue;
@@ -762,12 +799,12 @@ namespace Crossing
             float focal=RidgeSelection.FocalPixels(lens)/scale;
             bool visible=false;
             Vector2 pointer=Pointer/scale;
-            bool inspect=!dragging && !PlacingBridge && pointer.y>=120 && pointer.y<ui.H-142 &&
+            bool inspect=!dragging && !PlacingBridge && !PlacingCampus && pointer.y>=120 && pointer.y<ui.H-142 &&
                 (crossingsOpen || !InsetFrame(v.Layout).Contains(pointer)) &&
                 !projects.Contains(pointer) && !(planning && PlanBox.Contains(pointer));
             if (!inspect) pointer=new Vector2(-10000,-10000);
             int nodeLabel=inspect ? RidgeNodeLabel(Input.mousePosition) : -1;
-            int padLabel=inspect ? RidgePadLabel(Input.mousePosition) : -1;
+            int padLabel=inspect && !v.Layout.FreePlacement ? RidgePadLabel(Input.mousePosition) : -1;
             int unitLabel=inspect ? RidgeContactLabel(Input.mousePosition) : -1;
             ridgeNodes.Clear();
             ridgePads.Clear();
@@ -783,6 +820,7 @@ namespace Crossing
             if (!crossingsOpen) ridgePins.Add(InsetFrame(v.Layout));
             if (projects.width>0) ridgePins.Add(projects);
             RidgeGroundMarks(v,builders,focal,pointer,nodeLabel);
+            if (v.Layout.FreePlacement && planning) DrawPlannedSites(v);
             ridgeLeads[0]=ridgeLeads[1]=default;
             healthBars.Clear();
             Contact? detail=null;
@@ -879,7 +917,7 @@ namespace Crossing
                 {
                     1=>" · Linking", 2=>" · Link held", 3=>" · Linked", 4=>" · Offline", _=>""
                 };
-                if (own && u.BuildTicks>0) name+=HasBuilder(v,u.Pad) ? $" {RidgeProgress(u)}%" : " · paused";
+                if (own && u.BuildTicks>0) name+=HasBuilder(v,u) ? $" {RidgeProgress(u)}%" : " · paused";
                 else if (own && u.Id==v.ResearchSite && v.Research!=0) name+=$" · Tech {StudyPercent(v)}%";
                 else if (own && u.State==Work.Blocked) name+=" · blocked";
                 else if (own && u.Queued>0) name+=expanded ? $" · {u.Queued} queued" : $" +{u.Queued}";
@@ -914,7 +952,7 @@ namespace Crossing
                 }
             }
             RidgeSiteTags(v,builders,pointer,nodeLabel,padLabel);
-            if (detail!=null && detailGap<ui.H*.25f && !PlacingBridge)
+            if (detail!=null && detailGap<ui.H*.25f && !PlacingBridge && !PlacingCampus)
             {
                 bool mine=detail.Seat==v.Seat;
                 string title=RidgeTitle(detail.Kind,mine ? v.Own : v.Rival);
@@ -931,6 +969,8 @@ namespace Crossing
             var scene=ridge!;
             if (mobile)
             {
+                if (u.Placement && u.FoundationId<=0 && u.State==Work.Build)
+                    DrawSiteFootprint(new RidgeSite(0,v.Seat,u.PlannedKind,u.PlannedX,u.PlannedY),Amber);
                 if ((u.X!=u.TargetX || u.Y!=u.TargetY) &&
                     ui.Project(scene.Lens,scene.Ground(u.TargetX,u.TargetY),out var goal))
                     ui.Edge(Center(goal,selected.Count==1 ? 13 : 7),Amber,1.5f);
@@ -938,14 +978,16 @@ namespace Crossing
             }
             if (u.Kind!=Hull.Base && u.Kind!=Hull.Depot) return;
             if (u.State==Work.Blocked)
-                for (int i=0;i<RidgeLayout.SlotCount;i++)
+                for (int i=0;i<(v.Layout.FreePlacement ? RidgeSite.ExitCount : RidgeLayout.SlotCount);i++)
                 {
-                    var exit=v.Layout.ExitAt(u.Pad,i);
+                    var exit=v.Layout.FreePlacement ? new RidgeSite(u).Exit(i) : v.Layout.ExitAt(u.Pad,i);
                     if (ui.Project(scene.Lens,scene.Ground(exit.X,exit.Y),out var mark))
                         ui.Edge(Center(mark,17),Coral,2);
                 }
-            if ((u.RallyX!=0 || u.RallyY!=0) &&
-                ui.Project(scene.Lens,scene.Ground(u.RallyX,u.RallyY),out var rally))
+            bool gather=u.RallyNode>=0 && RidgeSelection.KnownNode(v,u.RallyNode);
+            var dest=gather ? v.Layout.Site(u.RallyNode) : default;
+            if ((gather || u.HasRally) && ui.Project(scene.Lens,gather ? scene.Ground(dest.X,dest.Y) :
+                scene.Ground(u.RallyX,u.RallyY),out var rally))
             {
                 ui.Fill(new Rect(rally.x,rally.y-20,2,20),Amber);
                 ui.Fill(new Rect(rally.x+2,rally.y-20,13,8),Amber);

@@ -85,8 +85,13 @@ namespace Crossing
             if (watchPov!=RidgeWatch.All && bank!=watchPov) return;
             var report=bank==view.Seat ? view : secondReport;
             if (report==null || report.Seat!=bank || report.HomePad<0) return;
-            var p=report.Layout.Pad(report.HomePad);
-            ridge.CameraPath.SurveyFocus(p.X,p.Y);
+            var home=RidgeHomeBuilding(report);
+            if(home!=null) ridge.CameraPath.SurveyFocus(home.X,home.Y);
+            else
+            {
+                var ore=report.Layout.Site(RidgeLayout.HomeNode(report.HomePad));
+                ridge.CameraPath.SurveyFocus(ore.X,ore.Y);
+            }
         }
 
         private const float RailWidth=414;
@@ -161,7 +166,7 @@ namespace Crossing
             var home=new Rect(x+422,area.y,52,area.height);
             Divider(home);
             Color baseInk=ui.Cell(home,()=>WatchBase(bank));
-            string subject=RidgeBuilding(report,report.HomePad)==null ? "Start" : "Base";
+            string subject=RidgeHomeBuilding(report)==null ? "Alloy" : "Base";
             ui.Fit(new Rect(home.x,area.y+4,home.width,22),subject,15,baseInk,true,TextAnchor.MiddleCenter);
             ui.Text(new Rect(home.x,area.y+26,home.width,22),bank==0 ? "4" : "5",14,accent,true,TextAnchor.MiddleCenter,true);
         }

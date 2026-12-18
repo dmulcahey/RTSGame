@@ -15,6 +15,8 @@ namespace Crossing
         private readonly Transform?[,] shapes=new Transform?[2,5];
         private readonly RidgeCampusArt.RunningGear[] gear={new(),new()};
         private readonly Transform?[] ore=new Transform?[2],load=new Transform?[2],scar=new Transform?[2];
+        private readonly (int survey,int part,int x,int y,bool mine)?[] poses=new (int,int,int,int,bool)?[2];
+        private bool fog;
         internal RidgeCampusScene(Transform parent,Material works)
         {
             this.works=works;
@@ -42,11 +44,58 @@ namespace Crossing
         }
         private static Vector3 Ground(RidgeMap map,(int X,int Y) p) =>
             RidgeField.World(p.X,p.Y,map.Station)+Vector3.up*(.001f*map.Grade(p.X,p.Y));
+        private static int Part(CampusReport k,bool shop)=>shop?(k.Committed?1:0):k.Independent?4:2;
+
+        // Both receiving courts open toward -Z. A CU plant may turn
+        // end-for-end. Its 32 x 24 m walls stay aligned with the footprint
+        // when the crew works from a side instead of the loading court.
+        private static Quaternion Entrance(RidgeMap map,CampusReport k,int seat,int part,(int X,int Y) point)
+        {
+            if(!map.FreePlacement || part!=1 && part!=4)return Quaternion.identity;
+            var door=k.Door(map,seat);
+            if(part==4 && point.X!=door.X)return Quaternion.identity;
+            var back=new Vector3(point.X-door.X,0,door.Y-point.Y);
+            return back==Vector3.zero?Quaternion.identity:Quaternion.LookRotation(back);
+        }
+
+        private void PlaceOre(RidgeMap map,int seat,CampusReport k,(int X,int Y) point)
+        {
+            if(ore[seat]==null)
+            {
+                ore[seat]=RidgeKit.Place(root,"AssayTray",Vector3.zero,works);
+                var floor=ore[seat]!.Find("Load");
+                load[seat]=RidgeKit.Place(floor,"AssayAlloy",Vector3.zero,works);
+            }
+            var source=k.Ore(map,seat);
+            // Keep the worker's pickup point open on whichever cardinal
+            // side the accepted site supplies. Ground the skid at its feet.
+            int dx=map.FreePlacement?Math.Sign(source.X-point.X):0;
+            int dy=map.FreePlacement?Math.Sign(source.Y-point.Y):-1;
+            const int offset=2100;
+            var feet=map.FreePlacement ? Ground(map,(source.X+offset*dx,source.Y+offset*dy))
+                : Ground(map,source)+Vector3.forward*(offset*.001f);
+            var outward=new Vector3(dx,0,-dy);
+            ore[seat]!.SetLocalPositionAndRotation(feet,
+                outward==Vector3.zero?Quaternion.identity:Quaternion.LookRotation(outward));
+        }
+
+        // The recovery marker was once outside a permanently reserved
+        // apron. Keep it inside the actual works when neighbours can build
+        // alongside. The kit's feet are 15 mm above its authored origin.
+        private static Vector3 RepairStand(int part)=>part switch
+        {
+            0=>new Vector3(0,-.015f,-10.8f),
+            1=>new Vector3(0,.165f,-15.4f),
+            2=>new Vector3(4.31f,.165f,-4.68f),
+            _=>new Vector3(-4.17f,.165f,-9.85f)
+        };
+
         internal void Present(DuelView? view)
         {
             if(view==null || view.HomeWorks.Phase==SitePhase.None)
             {
                 foreach(var train in gear)train.Report(0,-1,SitePhase.None,Vector3.zero);
+                Array.Clear(poses,0,poses.Length);
                 Show(root,false);
                 return;
             }
@@ -58,44 +107,56 @@ namespace Crossing
                 var k=own?view.HomeWorks:view.AwayWorks;
                 bool shop=(own?view.Own:view.Rival)==Side.FarShore;
                 bool visible=k.Phase!=SitePhase.None;
-                int part=shop?(k.Committed?1:0):k.Independent?4:2;
+                // A pending CU crew order leaves the physical terrace and
+                // its linked service wing here until the report switches.
+                int part=Part(k,shop);
                 bool linked=part==2 && visible;
-                if(!visible || part!=0)gear[s].Report(view.Tick,view.Seat,SitePhase.None,Vector3.zero);
+                if(!visible || part!=0 || fog!=view.Config.Fog || poses[s]?.survey!=map.Fingerprint)
+                    gear[s].Report(view.Tick,view.Seat,SitePhase.None,Vector3.zero);
                 for(int j=0;j<5;j++)
                     Show(shapes[s,j],visible && (part==j || j==3 && linked));
-                bool mine=own && shop && k.Committed;
+                bool mine=visible && own && shop && k.Committed;
                 Show(ore[s],mine);
                 bool offline=k.Phase==SitePhase.Disabled || k.Phase==SitePhase.Rebuilding;
                 Show(scar[s],offline);
-                if(!visible)continue;
+                if(!visible){poses[s]=null;continue;}
                 var host=Shape(s,part);
-                var basePoint=Ground(map,k.Point(map,s));
-                host.localPosition=basePoint;
+                var point=k.Point(map,s);
+                // Public service-edge queries traverse survey obstacles.
+                // Resolve once per actual site, never once per rendered frame.
+                var pose=(survey:map.Fingerprint,part,x:point.X,y:point.Y,mine);
+                if(poses[s]!=pose)
+                {
+                    var floor=Ground(map,point);
+                    // The unscaled 180 mm kerb embeds at the uphill edge.
+                    // Ground the free-standing slab at the lowest corner.
+                    if(map.FreePlacement && part!=0)
+                        floor.y=k.Footprint(s,shop?Side.FarShore:Side.Custodians).Grade(map).Low*.001f;
+                    host.SetLocalPositionAndRotation(floor,Entrance(map,k,s,part,point));
+                    if(linked)Shape(s,3).localPosition=Ground(map,map.Campus(s,3));
+                    if(mine)PlaceOre(map,s,k,point);
+                    poses[s]=pose;
+                }
                 if(part==0)
                 {
-                    // Both public berths give the lane axis. Target is an
-                    // owner-only order and is deliberately never consulted.
-                    var a=map.Campus(s,0);var b=map.Campus(s,1);
-                    gear[s].Report(view.Tick,view.Seat,k.Phase,new Vector3(b.X-a.X,0,a.Y-b.Y));
-                }
-                if(linked)Shape(s,3).localPosition=Ground(map,map.Campus(s,3));
-                if(mine)
-                {
-                    if(ore[s]==null)
+                    if(map.FreePlacement)gear[s].Observe(view.Tick,view.Seat,k.Phase,point);
+                    else
                     {
-                        ore[s]=RidgeKit.Place(root,"AssayTray",Vector3.zero,works);
-                        var floor=ore[s]!.Find("Load");
-                        load[s]=RidgeKit.Place(floor,"AssayAlloy",Vector3.zero,works);
+                        var a=map.Campus(s,0);var b=map.Campus(s,1);
+                        gear[s].Report(view.Tick,view.Seat,k.Phase,new Vector3(b.X-a.X,0,a.Y-b.Y));
                     }
-                    ore[s]!.localPosition=Ground(map,k.Ore(map,s))+Vector3.forward*2.1f;
-                    Show(load[s],k.Rack>0);
                 }
+                if(mine)Show(load[s],k.Rack>0);
                 if(offline)
                 {
                     if(scar[s]==null)scar[s]=RidgeKit.Place(root,"FreightRack",Vector3.zero,works);
-                    scar[s]!.localPosition=basePoint-Vector3.forward*(k.Depth(shop?Side.FarShore:Side.Custodians)*.0005f+1);
+                    var stand=map.FreePlacement?RepairStand(part):
+                        Vector3.back*(k.Depth(shop?Side.FarShore:Side.Custodians)*.0005f+1);
+                    var facing=host.localRotation;
+                    scar[s]!.SetLocalPositionAndRotation(host.localPosition+facing*stand,facing);
                 }
             }
+            fog=view.Config.Fog;
         }
         // A mouse-up checks published, active renderer bounds only. This uses
         // the same transformed meshes at both LODs, with no simulation collider.
@@ -106,8 +167,12 @@ namespace Crossing
             {
                 var report=seat==view.Seat?view.HomeWorks:view.AwayWorks;
                 if(report.Phase==SitePhase.None)continue;
+                int current=Part(report,(seat==view.Seat?view.Own:view.Rival)==Side.FarShore);
+                if(poses[seat] is not { } shown || shown.survey!=view.Layout.Fingerprint ||
+                    shown.part!=current || current!=0 && (shown.x,shown.y)!=report.Point(view.Layout,seat))continue;
                 for(int i=0;i<5;i++)
                 {
+                    if(i!=current && !(i==3 && current==2))continue;
                     if(!(shapes[seat,i] is Transform site) || !site.gameObject.activeInHierarchy)continue;
                     foreach(var r in parts[seat,i]!)
                         if(r.enabled && r.gameObject.activeInHierarchy && r.bounds.IntersectRay(ray,out float d) && d>0)return true;

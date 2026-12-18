@@ -12,7 +12,7 @@ namespace Crossing
         // the current seat packet. Never paint a private choice into the cache.
         private Texture2D? insetLand;
         private int insetCode,insetCleared;
-        private bool insetLarge;
+        private bool insetLarge, insetFree;
         private static readonly Color SurveyWater = new Color(.085f,.325f,.403f);
         private static readonly Color SurveyRidge = new Color(.085f,.16f,.195f);
         private static readonly Color SurveyRoad = new Color(.46f,.525f,.49f);
@@ -35,11 +35,15 @@ namespace Crossing
 
         private void CacheSurvey(RidgeMap source)
         {
-            if (insetLand && insetCode == source.Fingerprint && insetCleared==source.ClearedMask) return;
+            if (insetLand && insetCode == source.Fingerprint && insetCleared==source.ClearedMask &&
+                insetFree == source.FreePlacement) return;
             if (insetLand) Destroy(insetLand);
             // Use the original neutral survey even when the first frame we
             // paint happens to be after demolition. Paths below are public.
             var map = source.Survey;
+            // Never cache a visible or remembered building in the shared
+            // land texture. Retain the seat's observed woodland clearances.
+            var ground = source.FreePlacement ? source.WithSites(System.Array.Empty<RidgeSite>()) : source;
             int w = 2 * map.Margin / 1000, h = (map.Bottom-map.Top)/1000;
             var pixels = new Color32[w*h];
             int top = (h-1)*w;
@@ -51,7 +55,7 @@ namespace Crossing
                     int y = map.Top + row*1000 + 500;
                     Color32 tint;
                     if (Mathf.Abs(x-OriginX) <= Bank && y >= map.Top) tint = SurveyWater;
-                    else if (source.Blocked(x,y)) tint = SurveyRidge;
+                    else if (ground.Blocked(x,y)) tint = SurveyRidge;
                     else
                     {
                         float grade = map.Grade(x,y) / (float)(FirstRise + FinalRise);
@@ -63,7 +67,7 @@ namespace Crossing
             // SetPixels32 coordinates begin at bottom left. Map Y grows south.
             var area = new Rect(0,0,w,h);
             for (int side=0;side<RidgeMap.Players;side++)
-            foreach (var (x,y,tx,ty) in map.Roads(side))
+            foreach (var (x,y,tx,ty) in (source.FreePlacement ? source : map).Roads(side))
             {
                 var a = InsetPoint(map,area,x,y);
                 var b = InsetPoint(map,area,tx,ty);
@@ -82,6 +86,7 @@ namespace Crossing
             insetLand.Apply(false,true);
             insetCode = map.Fingerprint;
             insetCleared=source.ClearedMask;
+            insetFree=source.FreePlacement;
         }
 
         // The overview puts the east starting bank in the lower right. Move
@@ -170,9 +175,9 @@ namespace Crossing
                 }
                 if(ui.Place(ref tip))
                 {
-                    int age=Mathf.Max(0,v.Tick-record.Tick)/Duel.Rate;
+                    string age=record.Tick<0 ? "last report" : $"seen {Mathf.Max(0,v.Tick-record.Tick)/Duel.Rate}s ago";
                     ui.Fill(tip,Panel);
-                    ui.Text(tip,$"{RidgeTitle(record.Kind,v.Rival)} · seen {age}s ago",14,Quiet,false,TextAnchor.MiddleCenter);
+                    ui.Text(tip,$"{RidgeTitle(record.Kind,v.Rival)} · {age}",14,Quiet,false,TextAnchor.MiddleCenter);
                 }
             }
         }
@@ -239,17 +244,20 @@ namespace Crossing
                     ui.Fill(new Rect(b.x-stub,a.y-h*.5f,stub,h),tint);
                 }
             }
-            // Both ends of each public heavy lane are equally discoverable.
-            if (map.Extended)
+            // Only legacy fixed lanes have public end markings. A movable
+            // works icon comes exclusively from this seat's current report.
             for (int side=0;side<RidgeMap.Players;side++)
             {
-                var outer = map.Campus(side,0);
-                var inner = map.Campus(side,1);
-                Vector2 a = InsetPoint(map,box,outer.X,outer.Y);
-                Vector2 b = InsetPoint(map,box,inner.X,inner.Y);
-                Line(a,b,SurveyRoad,2);
-                ui.Edge(Center(a,large ? 12 : 8),Quiet);
-                ui.Edge(Center(b,large ? 12 : 8),Quiet);
+                if(map.Extended && !map.FreePlacement)
+                {
+                    var outer = map.Campus(side,0);
+                    var inner = map.Campus(side,1);
+                    Vector2 a = InsetPoint(map,box,outer.X,outer.Y);
+                    Vector2 b = InsetPoint(map,box,inner.X,inner.Y);
+                    Line(a,b,SurveyRoad,2);
+                    ui.Edge(Center(a,large ? 12 : 8),Quiet);
+                    ui.Edge(Center(b,large ? 12 : 8),Quiet);
+                }
                 var report=side==v.Seat?v.HomeWorks:v.AwayWorks;
                 if(report.Phase!=SitePhase.None)
                 {

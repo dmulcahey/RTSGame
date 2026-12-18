@@ -10,7 +10,7 @@ namespace Crossing
     {
         private static Duel FreeStart(RidgeMap board)
         {
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,board);
+            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,board, freePlacement:false);
             Require(d.Apply(0, Ready) && d.Apply(1,Ready),"free survey deployment");
             return d;
         }

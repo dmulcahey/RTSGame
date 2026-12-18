@@ -19,12 +19,12 @@ namespace Crossing
         {
             if (!works) return "Right-click Alloy with a worker to gather.";
             return team==Side.FarShore
-                ? $"Anchor for {rules.WorksStock} ore or travel for {rules.WorksPrime}."
+                ? "Choose open ground and anchor to refine alloy."
                 : $"Civic uses {rules.WorksReserve} MW or build for {rules.WorksBuildPrice} alloy.";
         }
 
         private static string OpeningChoice(Side team)=>team==Side.FarShore ?
-            "V   Pick one permanent berth to refine." : "V   Your power choice is permanent.";
+            "V   Place your foundry." : "V   Choose your power supply.";
 
         private void OpeningChoices(float x,float y)
         {
@@ -60,13 +60,15 @@ namespace Crossing
             string brief=OpeningBrief(v.Config,v.Own,works);
             if (works) brief=OpeningChoice(v.Own)+"   "+brief;
             ui.Fit(new Rect(x+12,y+50,616,23),brief,16,White,false,TextAnchor.MiddleCenter);
-            ui.Fit(new Rect(x+12,y+73,616,22),OpeningBudget(v.Config,v.Stock)+"   ·   Losing your last completed building means defeat.",
+            string placement=v.Plan==0 && v.Layout.FreePlacement ? "Deploy where shown or use Place HQ." :
+                "Losing your last completed building means defeat.";
+            ui.Fit(new Rect(x+12,y+73,616,22),OpeningBudget(v.Config,v.Stock)+"   ·   "+placement,
                 15,Quiet,false,TextAnchor.MiddleCenter);
         }
 
         // Recompute from the seat's last report, even after a skipped snapshot.
         // Only dismissal persists. No timer, simulated progress or wallet deltas.
-        private enum FirstFocus { None, Works, Alloy, Follow, Select, Pad, Complete }
+        private enum FirstFocus { None, Works, Alloy, Follow, Select, Resume, Build, Complete }
         private static bool OpeningWorker(Contact u) => EmptyWorker(u) && u.State==Work.Idle && u.Duty==Duty.Off;
 
         private static int OpeningAlloy(DuelView v)
@@ -90,7 +92,7 @@ namespace Crossing
             bool fs=v.Own==Side.FarShore;
             Contact? hauler=null,producer=null,scout=null;
             bool free=false,depot=false,building=false,training=false;
-            int pausedPad=-1;
+            int pausedDepot=0;
             foreach (var u in v.Units)
             {
                 if (u.Seat!=v.Seat || u.Health<=0) continue;
@@ -103,10 +105,14 @@ namespace Crossing
                 if (u.Kind==Hull.Depot)
                 {
                     depot|=u.BuildTicks==0;
-                    if (u.BuildTicks>0 && !HasBuilder(v,u.Pad)) pausedPad=u.Pad;
+                    if (u.BuildTicks>0)
+                    {
+                        if (HasBuilder(v,u)) building=true;
+                        else pausedDepot=u.Id;
+                    }
                 }
-                if (u.Kind==Hull.Worker && u.State==Work.Build && u.Pad>=0 &&
-                    RidgeLayout.Structure(u.Pad)==Hull.Depot) building=true;
+                if (u.Kind==Hull.Worker && u.State==Work.Build && u.Placement && u.PlannedKind==Hull.Depot)
+                    building=true;
                 if (u.BuildTicks==0 && RidgeStanding.Producer(u.Kind))
                 {
                     if (producer==null || !training && u.Queued<producer.Queued) producer=u;
@@ -126,17 +132,14 @@ namespace Crossing
             bool paid=alloy || v.DeliveredRare>0 || v.RareFraction>0;
             string receipt=alloy ? StockAmount(v.Delivered,v.AlloyFraction)+" alloy credited" :
                 paid ? StockAmount(v.DeliveredRare,v.RareFraction)+" rare credited" : "";
-            if (producer==null && pausedPad<0) return default;
-            if (!depot && pausedPad>=0)
-                return (FirstFocus.Pad,pausedPad,"Depot needs a worker","Right-click it to resume for free.","Find depot");
+            if (producer==null && pausedDepot==0) return default;
+            if (!depot && pausedDepot>0)
+                return (FirstFocus.Resume,pausedDepot,"Depot needs a worker","Right-click it to resume for free.","Find depot");
             if (works.Phase==SitePhase.Disabled && !works.Committed)
                 return (FirstFocus.Works,0,"Rebuild your works","Select an empty worker, then V.","View works");
             if (works.Phase==SitePhase.Cold && fs)
-            {
-                bool stopped=works.Radial!=RidgeMap.BayInner && works.Radial!=RidgeMap.BayOuter;
-                return (FirstFocus.Works,0,stopped?"Resume travel to a berth":"Anchor your foundry",
-                    "V   Loads wait until you anchor.","View works");
-            }
+                return (FirstFocus.Works,0,"Anchor your foundry",
+                    "V   Pick clear ground. Loads wait for anchoring.","View works");
             int due=v.Config.WorksBuildPrice-v.Stock;
             if (works.Phase==SitePhase.Cold && (paid || due<=0))
                 return (FirstFocus.Works,0,paid?receipt:"Choose your supply",
@@ -166,8 +169,7 @@ namespace Crossing
                 return (FirstFocus.Select,producer.Id,"No idle worker","Check crew and worker training.","Select base");
             int price=v.Config.Price(Hull.Depot);
             if (alloy && !depot && !building && v.Stock>=price)
-                return (FirstFocus.Pad,RidgeOrders.PadFor(v,Hull.Depot),receipt,
-                    "Worker · right-click a depot pad.","Find pad");
+                return (FirstFocus.Build,0,receipt,$"Depot {price} alloy · left-click open ground.","Place depot");
             int node=OpeningAlloy(v);
             if (node<0) return default;
             string detail=works.Phase==SitePhase.Cold ? $"{due} more alloy for independent works." :
@@ -223,22 +225,28 @@ namespace Crossing
                 var node=v.Layout.Site(id);
                 ridge!.CameraPath.SurveyFocus(node.X,node.Y);
             }
-            else if (focus==FirstFocus.Pad)
+            else if (focus==FirstFocus.Resume || focus==FirstFocus.Build)
             {
-                // Building pads are labelled only while a worker is selected.
-                if (!RidgeOrders.Build(v,selected,id,Hull.Depot).Allowed)
+                Contact? foundation=focus==FirstFocus.Resume ? RidgeSelection.Find(v,id) : null;
+                if (focus==FirstFocus.Resume && (foundation==null || foundation.Seat!=v.Seat ||
+                    foundation.Kind!=Hull.Depot || foundation.BuildTicks==0 || HasBuilder(v,foundation))) return;
+                // Prefer idle crews. The action only selects and previews.
+                // Changing a worker's task always requires the world click.
+                Contact? worker=null;
+                foreach (var u in v.Units)
+                    if (u.Seat==v.Seat && u.Health>0 && EmptyWorker(u) && u.Duty==Duty.Off)
+                    {
+                        if (OpeningWorker(u)) { worker=u; break; }
+                        if (u.State==Work.Gather) worker??=u;
+                    }
+                if (worker!=null) RidgeSelection.Toggle(selected,worker.Id,false);
+                if (foundation!=null)
                 {
-                    Contact? gatherer=null;
-                    foreach (var u in v.Units)
-                        if (u.Seat==v.Seat && u.Health>0 && EmptyWorker(u))
-                        {
-                            if (OpeningWorker(u)) { gatherer=u; break; }
-                            if (u.State==Work.Gather && u.Duty==Duty.Off) gatherer??=u;
-                        }
-                    if (gatherer!=null) RidgeSelection.Toggle(selected,gatherer.Id,false);
+                    ridge!.CameraPath.SurveyFocus(foundation.X,foundation.Y);
+                    if (worker==null) Notice("Select an empty worker and right-click the depot.");
                 }
-                var pad=v.Layout.Pad(id);
-                ridge!.CameraPath.SurveyFocus(pad.X,pad.Y);
+                else if (worker!=null && CanBuildSelection(v,Hull.Depot)) StartBuild(Hull.Depot);
+                else Notice("Choose an empty worker to place a depot.");
             }
             else
             {

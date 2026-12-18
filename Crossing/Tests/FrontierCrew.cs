@@ -33,7 +33,7 @@ namespace Crossing
                 var m=RidgeMap.Generate(68231,seat==1).WithFrontier(true,true);
                 if(wilds) m=m.WithWilds();
                 var cfg=Preset((GridField("worksSeat"),30),(GridField("startAlloy"),0));
-                var d=new Duel(Arena.Ridge,seat==0?Side.FarShore:Side.Custodians,Side.FarShore,cfg,false,m);
+                var d=new Duel(Arena.Ridge,seat==0?Side.FarShore:Side.Custodians,Side.FarShore,cfg,false,m, freePlacement:false);
                 Require(d.Apply(0,Ready)&&d.Apply(1,Ready),"Ready");
                 Order(d,seat,Maneuver.Found,0,1);
                 Advance(d,30);

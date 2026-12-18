@@ -17,6 +17,7 @@ namespace Crossing
         private readonly int layer;
         private readonly Plane[] planes = new Plane[6];
         private bool captured;
+        private List<Rect>? clear, proposed;
 
         public RidgePlanting(Material foliage, int layer)
         {
@@ -45,6 +46,57 @@ namespace Crossing
             }
         }
 
+        // Only the open-ground verge batch receives this update. Never
+        // carve a plant from a public plan, a stale mark or a hidden site.
+        // Keep the original poses and LOD bins for immediate restoration.
+        internal void Occupied(DuelView? state)
+        {
+            if (clear == null && state?.Layout.FreePlacement != true) return;
+            clear ??= new List<Rect>();
+            proposed ??= new List<Rect>();
+            var areas = proposed;
+            areas.Clear();
+            if (state != null && state.Layout.FreePlacement)
+            {
+                var map = state.Layout;
+                void Reserve(int x,int y,int halfX,int halfY)
+                {
+                    Vector3 p = RidgeField.World(x,y,map.Station);
+                    // Allow the same wind margin as the nursery draw bounds.
+                    float dx = halfX * .001f + .32f, dz = halfY * .001f + .32f;
+                    areas.Add(Rect.MinMaxRect(p.x-dx,p.z-dz,p.x+dx,p.z+dz));
+                }
+                foreach (var u in state.Units)
+                {
+                    if (u.Health <= 0 || RidgeStats.Mobile(u.Kind)) continue;
+                    var site = new RidgeSite(u);
+                    Reserve(site.X,site.Y,site.HalfX,site.HalfY);
+                }
+                for (int seat=0; seat<RidgeMap.Players; seat++)
+                {
+                    bool own = seat == state.Seat;
+                    var report = own ? state.HomeWorks : state.AwayWorks;
+                    if (report.Phase == SitePhase.None) continue;
+                    var side = own ? state.Own : state.Rival;
+                    var p = report.Point(map,seat);
+                    Reserve(p.X,p.Y,report.Width(side)/2,report.Depth(side)/2);
+                    if (side != Side.Custodians || report.Independent) continue;
+                    var wing = CampusReport.Service(seat,map);
+                    Reserve(wing.X,wing.Y,wing.HalfX,wing.HalfY);
+                }
+            }
+            if (clear.Count == areas.Count)
+            {
+                int i = 0;
+                while (i < clear.Count && clear[i] == areas[i]) i++;
+                if (i == clear.Count) return;
+            }
+            foreach (var entry in stands)
+                if (entry.Key.key is "NurseryGreen" or "NurseryBloom")
+                    entry.Value.Occupied(areas);
+            (clear,proposed) = (areas,clear);
+        }
+
         // The mirrored river and the direct lens must see the same crown.
         // Let Unity cull each instanced draw for the actual camera/pass.
         public void Draw(Camera lens)
@@ -64,6 +116,7 @@ namespace Crossing
             private readonly Level[] levels;
             private readonly float size;
             private readonly Vector3 focus;
+            private bool[]? covered;
 
             private readonly RenderParams settings;
             internal Stand(string name, Material material, int layer)
@@ -96,10 +149,24 @@ namespace Crossing
                 foreach(var level in levels) level.CacheBounds(matrix);
             }
 
+            internal void Occupied(List<Rect> areas)
+            {
+                if (covered == null || covered.Length != sites.Count) covered = new bool[sites.Count];
+                for (int i=0; i<sites.Count; i++)
+                {
+                    var m = sites[i].matrix;
+                    var foot = new Vector2(m.m03,m.m23);
+                    covered[i] = false;
+                    foreach (var area in areas)
+                        if (area.Contains(foot)) { covered[i] = true; break; }
+                }
+            }
+
             internal void Draw(Vector3 eye, float scale, Plane[]? planes)
             {
                 for(int i=0;i<sites.Count;i++)
                 {
+                    if (covered != null && covered[i]) continue;
                     var (matrix,center,extent) = sites[i];
                     float projected = extent * scale;
                     float distance = (eye-center).sqrMagnitude;

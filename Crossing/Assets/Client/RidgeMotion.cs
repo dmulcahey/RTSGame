@@ -32,6 +32,8 @@ namespace Crossing
                 float facing = unit.Seat == 0 ? 90 : -90;
                 Vector3 point = RidgeField.World(unit.X,unit.Y,view.Layout.Station);
                 point.y = Surface(valley,point,unit.Kind);
+                if (!RidgeStats.Mobile(unit.Kind))
+                    point = RidgeIndustry.Bearing(view.Layout,unit,point,out _);
                 Pose = new Pose
                 {
                     Position = point, Heading = facing, Facing = facing,
@@ -71,7 +73,7 @@ namespace Crossing
 
         // Bound storage by concurrent observations, not the highest serial
         // ever produced. Removed IDs are absent from the next frame's map.
-        private const int Capacity = RidgeEconomy.Capacity * 2 + RidgeLayout.PadCount;
+        private const int Capacity = RidgeSiting.MaxContacts;
         private Dictionary<int,Track> live = new(Capacity), next = new(Capacity);
         private readonly Stack<Track> spare = new(Capacity);
         private readonly int[] leads = new int[2];
@@ -99,7 +101,13 @@ namespace Crossing
             foreach (var unit in view.Units)
             {
                 if (live.TryGetValue(unit.Id,out var track))
+                {
                     live.Remove(unit.Id);
+                    // A different opening site repositions the same IDs at
+                    // tick zero. It is a placement, not travel across the map.
+                    if (view.Tick == 0 && view.Layout.FreePlacement)
+                        track.Start(view,unit,valley);
+                }
                 else
                 {
                     track = spare.Count == 0 ? new Track() : spare.Pop();

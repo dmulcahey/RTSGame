@@ -71,10 +71,12 @@ namespace Crossing
         private readonly Transform desk, root;
         private readonly Material ink = new Material(Resources.Load<Shader>("Mark"));
         private readonly Material glints = new Material(Resources.Load<Shader>("Mark"));
-        private readonly List<ParticleSystem> particles = new(4 + RidgeLayout.PadCount);
+        private const int Works = RidgeSiting.MaxStructures * RidgeMap.Players;
+        private readonly List<ParticleSystem> particles = new(4 + Works);
         private readonly ParticleSystem muzzle, impact, fracture, weld;
-        private readonly ParticleSystem?[] smoke = new ParticleSystem?[RidgeLayout.PadCount];
-        private readonly int[] occupant = new int[RidgeLayout.PadCount], nextPuff = new int[RidgeLayout.PadCount];
+        private readonly Dictionary<int, (ParticleSystem Emitter,int Next)> smoke = new(Works);
+        private readonly Stack<ParticleSystem> unused = new(Works);
+        private readonly List<int> expired = new(Works);
         private readonly LineRenderer[] lines = new LineRenderer[BattleEvent.Limit];
         private readonly float[] expires = new float[BattleEvent.Limit], widths = new float[BattleEvent.Limit];
         private readonly AudioSource[] voices;
@@ -405,35 +407,36 @@ namespace Crossing
         private static Vector3 Vent(Hull kind) => kind == Hull.Tower
             ? new Vector3(.34f, 2.53f, 0) : new Vector3(1.58f, 3.625f, -1.27f);
 
-        // A pad keeps one plume only while its *same* completed, damaged
-        // occupant is visible. Never infer a structure from the fixed terrain.
+        private static bool Smoking(Contact unit) => !RidgeStats.Mobile(unit.Kind) &&
+            unit.BuildTicks == 0 && unit.Health > 0 && unit.Maximum > 0 && unit.Health <= .65f * unit.Maximum;
+
+        // Retire hidden, healed and destroyed actors before issuing a plume.
+        // Rebuilding at the very same point must start with a clean emitter.
         private void Maintenance(DuelView view)
         {
-            int observed = 0;
+            expired.Clear();
+            foreach (var current in smoke.Keys)
+            {
+                var body = RidgeSelection.Find(view,current);
+                if (body == null || !Smoking(body)) expired.Add(current);
+            }
+            foreach (int id in expired)
+            {
+                var system = smoke[id].Emitter;
+                system.Clear(false);
+                unused.Push(system);
+                smoke.Remove(id);
+            }
             foreach (var u in view.Units)
             {
-                int pad = u.Pad;
-                if ((uint)pad >= smoke.Length || RidgeStats.Mobile(u.Kind) || u.BuildTicks != 0 ||
-                    u.Health <= 0 || u.Maximum <= 0 || u.Health > .65f * u.Maximum) continue;
-                observed |= 1 << pad;
-                if (occupant[pad] != u.Id)
-                {
-                    smoke[pad]?.Clear(false);
-                    occupant[pad] = u.Id;
-                    nextPuff[pad] = view.Tick;
-                }
-                if (view.Tick < nextPuff[pad]) continue;
-                var emitter = smoke[pad] ??= Plume();
+                if (!Smoking(u)) continue;
+                bool continuing = smoke.TryGetValue(u.Id,out var state);
+                if (continuing && view.Tick < state.Next) continue;
+                var emitter = continuing ? state.Emitter : unused.Count != 0 ? unused.Pop() : Plume();
                 Vector3 vent = field.Member(u) + Vent(u.Kind);
                 bool critical = u.Health <= .3f * u.Maximum;
                 Burst(emitter, vent, new Vector3(.28f, 1, .12f), critical ? Soot : Vapour);
-                nextPuff[pad] = view.Tick + (critical ? 3 : 5);
-            }
-            for (int pad = 0; pad < smoke.Length; pad++)
-            {
-                if (occupant[pad] == 0 || (observed & (1 << pad)) != 0) continue;
-                smoke[pad]?.Clear(false);
-                occupant[pad] = 0;
+                smoke[u.Id] = (emitter,view.Tick + (critical ? 3 : 5));
             }
 
             var before = previous;
@@ -465,7 +468,14 @@ namespace Crossing
             var target = Body(view, action.Target);
             if (worker != null && (worker.Seat != view.Seat || worker.Kind != Hull.Worker)) return;
             if (target != null && target.Seat != view.Seat) return;
-            Repair(view, field.Ground(action.X, action.Y), field.Ground(action.TX, action.TY), target, true);
+            Repair(view, field.Ground(action.X, action.Y), At(view,target,action.TX,action.TY), target, true);
+        }
+
+        private Vector3 At(DuelView view, Contact? body, int x, int y)
+        {
+            var surface = field.Ground(x,y);
+            return body == null || body.X != x || body.Y != y ? surface :
+                RidgeIndustry.Bearing(view.Layout,body,surface,out _);
         }
 
         private void Repair(DuelView view, Vector3 origin, Vector3 center, Contact? target, bool restored)
@@ -513,13 +523,13 @@ namespace Crossing
         {
             var victim = Body(view, shot.Target);
             float height = victim == null ? .5f : RidgeField.Height(view, victim);
-            Vector3 target = field.Ground(shot.TX, shot.TY);
+            Vector3 target = At(view,victim,shot.TX,shot.TY);
             Vector3 hit = target + Vector3.up * height;
             Vector3 normal = Vector3.up;
             if (shot.Source > 0)
             {
                 var actor = Body(view, shot.Source);
-                Vector3 origin = field.Ground(shot.X, shot.Y);
+                Vector3 origin = At(view,actor,shot.X,shot.Y);
                 Vector3 aim = Vector3.ProjectOnPlane(hit - origin, Vector3.up).normalized;
                 Vector3 port = Port(view, actor, origin, aim);
                 if (!shot.Lethal && victim != null)
@@ -642,7 +652,8 @@ namespace Crossing
         private void ClearParticles()
         {
             foreach (var system in particles) system.Clear(false);
-            Array.Clear(occupant, 0, occupant.Length);
+            foreach (var state in smoke.Values) unused.Push(state.Emitter);
+            smoke.Clear();
         }
 
         public void Dispose()
