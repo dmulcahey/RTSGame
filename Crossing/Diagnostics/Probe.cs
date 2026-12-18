@@ -1,0 +1,305 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.MemoryMappedFiles;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        internal int LiveActorCount=>units.Count(unit=>unit.Health>0);
+    }
+
+    // One match per process. The callbacks exist only in this checks assembly.
+    internal static class Probe
+    {
+        private static string folder = "", scenario = "live";
+        private static Injection injector=null!;
+        private static bool active, lite, fields;
+        internal static object? Signal;
+        internal static readonly List<object> Denied=new();
+        internal static MatchAudit? Audit { get; private set; }
+        private static readonly Queue<string> recent = new();
+        private static readonly IncrementalHash history = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        private static readonly List<double> costs = new();
+        private static readonly int[] serials = new int[3];
+        private static int orders, events, missed, peakTick;
+        private static long started;
+        private static double peak, postWarmupPeak;
+        private const int WarmupTicks=300;
+        private static int damageEvents, postWarmupPeakTick, overBudget, firstOverBudgetTick;
+        private static string? problem;
+        private static MemoryMappedViewAccessor? progress;
+        internal static bool Failed => problem != null;
+        private static readonly Stopwatch clock = new();
+        private static long lastBeat;
+        private static string PathOf(string file) => Path.Combine(folder,file);
+        private static void Write(string name, object data)
+        {
+            File.WriteAllText(PathOf(name+".tmp"),JsonSerializer.Serialize(data));
+            File.Move(PathOf(name+".tmp"),PathOf(name),true);
+        }
+        internal static void Beat(int tick,string phase)
+        {
+            Write("heartbeat.json",new {tick,phase});
+            lastBeat=clock.ElapsedMilliseconds;
+        }
+        private static void Log(string line)
+        {
+            history.AppendData(Encoding.UTF8.GetBytes(line+"\n"));
+            if(recent.Count>=256) recent.Dequeue();
+            recent.Enqueue(line);
+        }
+        internal static void Order(int tick,int seat,Directive o,bool accepted)
+        {
+            if(!active || lite) return;
+            Audit?.ObserveOrder(tick,seat,o,accepted);
+            Coverage.Order(tick,seat,o,accepted);
+            orders++;
+            Log($"order {tick} {seat} {o.Action} {o.Unit} {o.X} {o.Y} {accepted}");
+        }
+        internal static bool CaptureEvents;
+        internal static readonly List<BattleEvent> Collected=new();
+        internal static bool Hold=>active && injector.Hold;
+        internal static void Event(int pov,BattleEvent e)
+        {
+            if(CaptureEvents && pov==-1) Collected.Add(e);
+            if(!active || lite) return;
+            Coverage.Event(pov,e);
+            if(pov==-1 && e.Damage>0) damageEvents++;
+            events++;
+            if(e.Serial!=++serials[pov+1]) missed++;
+            Log($"event {pov} {e.Tick} {e.Serial} {e.Source} {e.Target} {e.X} {e.Y} {e.TX} {e.TY} {e.Damage} {e.Repaired} {e.Lethal}");
+        }
+        internal static void Before(Duel game)
+        {
+            if(!active) return;
+            if(game.Tick==2 && scenario!="live") game.StageProbe(scenario);
+            injector.Before(game);
+            started=Stopwatch.GetTimestamp();
+        }
+        // Catch only the gameplay step. Configuration, snapshots, recording and
+        // the surrounding monitor stay on the invalid-worker path.
+        private sealed class StepFailure : Exception
+        {
+            internal readonly int Completed;
+            internal StepFailure(int tick,Exception cause):base("Gameplay step failed",cause)=>Completed=tick;
+        }
+
+        internal static void StepBoundary(int tick)
+        {
+            if(active) injector.InsideStep(tick);
+        }
+
+        internal static void PlayStep(Duel game)
+        {
+            if(!active) { game.WatchTick(); return; }
+            int tick=game.Tick;
+            try
+            {
+                game.WatchTick();
+            }
+            catch(Exception e) { throw new StepFailure(tick,e); }
+        }
+
+        private static int Run(string[] args)
+        {
+            try { return Execute(args); }
+            catch(StepFailure failure)
+            {
+                var error=failure.InnerException!;
+                var method=error.TargetSite;
+                string site=method?.DeclaringType?.FullName+"."+method?.Name;
+                string exceptionType=error.GetType().FullName!;
+                int tick=failure.Completed;
+                Console.Error.WriteLine(error);
+                Write("exception.json",new {tick,exceptionType,site,stack=error.ToString()});
+                Write("recent.json",recent);
+                Beat(tick,"gameplay");
+                Write("result.json",new {status="incident",kind="gameplay-exception",tick,
+                    exceptionType,site,detail=exceptionType+" at "+site,winner=-1,
+                    stateHash=Convert.ToHexString(history.GetCurrentHash())});
+                return 2;
+            }
+        }
+
+        internal static void After(Duel game)
+        {
+            if(!active) return;
+            double cost=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            progress!.Write(0,game.Tick);
+            costs.Add(cost);
+            if(cost>peak) { peak=cost; peakTick=game.Tick; }
+            if(game.Tick>WarmupTicks)
+            {
+                if(cost>postWarmupPeak) { postWarmupPeak=cost; postWarmupPeakTick=game.Tick; }
+                if(cost>1000.0/Duel.Rate)
+                {
+                    overBudget++;
+                    if(overBudget==1) firstOverBudgetTick=game.Tick;
+                }
+            }
+            if(clock.ElapsedMilliseconds-lastBeat>=250) Beat(game.Tick,"step");
+            injector.After(game);
+            Coverage.Step(game);
+            problem??=game.CheckActors();
+            problem??=Audit?.Check(game,game.Tick==1 ? injector.Opening(game) : null);
+        }
+
+        private static byte[] Snapshot(DuelView view)
+        {
+            if(problem==null) return DuelChecks.Packet(view);
+            // Preserve the evidence even if an invalid actor would fail wire decoding.
+            using var bytes=new MemoryStream();
+            using(var writer=new BinaryWriter(bytes,Encoding.UTF8,true)) DuelWire.WriteView(writer,view);
+            return bytes.ToArray();
+        }
+
+        internal static string Hash(byte[] data)=>Convert.ToHexString(SHA256.HashData(data));
+        private static void Checkpoint(Duel game,StreamWriter trace)
+        {
+            var state=Digest.Capture(game);
+            string digest=Hash(JsonSerializer.SerializeToUtf8Bytes(state));
+            var seats=new[]{0,1}.Select(i=>Hash(Snapshot(game.View(i)))).ToArray();
+            Log($"state {game.Tick} {game.Winner} {digest} {seats[0]} {seats[1]}");
+            trace.WriteLine(JsonSerializer.Serialize(new {tick=game.Tick,winner=game.Winner,digest,seats,fieldHashes=fields?state:null,
+                history=Convert.ToHexString(history.GetCurrentHash()),orders,events,missed,
+                deliveries=Audit?.Deliveries(),damageEvents=lite?(int?)null:damageEvents,units=game.LiveActorCount,
+                managed=GC.GetTotalMemory(false),allocated=GC.GetTotalAllocatedBytes(),collections=GC.CollectionCount(0),
+                workingSet=Environment.WorkingSet,seconds=clock.Elapsed.TotalSeconds}));
+            trace.Flush();
+            Write("coverage.json",Coverage.Report());
+            if(Audit!=null) Write("audit.json",Audit.Report(game.Tick));
+            Write("recent.json",recent);
+        }
+
+        public static int Main(string[] args)
+        {
+            if(args.Length==1 && args[0]=="--starts-per-bank") { Console.WriteLine(RidgeMap.StartsPerBank); return 0; }
+            try { return Run(args); }
+            catch(Exception e) { Console.Error.WriteLine(e); return 3; }
+        }
+        private static int Execute(string[] args)
+        {
+            var flags=new Dictionary<string,string>();
+            for(int i=0;i<args.Length;i+=2) flags.Add(args[i],args[i+1]);
+            string Read(string key,string fallback)=>flags.Remove("--"+key,out var v)?v:fallback;
+            int Number(string key,int fallback,int min,int max)
+            {
+                int value=int.Parse(Read(key,fallback.ToString()));
+                return value>=min && value<=max?value:throw new ArgumentException(key);
+            }
+            folder=Read("out","");
+            if(!Directory.Exists(folder)) throw new ArgumentException("Missing output directory");
+            if(flags.Remove("--route",out var route))
+            {
+                int seat=Number("seat",0,0,RidgeMap.Players-1);
+                if(flags.Count!=0 || route is not ("blocked" or "detour"))
+                    throw new ArgumentException("Expected --route blocked|detour [--seat 0|1]");
+                Beat(0,"route");
+                var trial=RouteTrial.Run(seat,route=="blocked",tick=>Beat(tick,"route"));
+                Write("route.json",trial.evidence);
+                Beat(trial.tick,"complete");
+                Write("result.json",new {status=trial.incident?"incident":"passed",kind="route",trial.tick,
+                    winner=-1,stateHash=Hash(File.ReadAllBytes(PathOf("route.json"))),trial.detail});
+                return trial.incident?2:0;
+            }
+            if(flags.Remove("--host",out var host))
+            {
+                int cycles=Number("cycles",3,1,100);
+                if(flags.Count!=0) throw new ArgumentException("Unknown host options");
+                Beat(0,"host-start");
+                Loopback.Run(host,folder,cycles);
+                Beat(cycles*Duel.Rate,"host-complete");
+                Write("result.json",new {status="passed",kind="host",tick=cycles*Duel.Rate,winner=-1,stateHash=Hash(File.ReadAllBytes(host)),detail="loopback"});
+                return 0;
+            }
+            if(flags.Remove("--controls",out var controls) && controls=="1")
+            {
+                DuelChecks.CarrierWindows();
+                DuelChecks.WatchParity();
+                DuelChecks.WatchPressure();
+                DuelChecks.EventWindows();
+                DuelChecks.TerminalVolley();
+                Write("result.json",new {status="passed",kind="controls",tick=0,winner=-1,stateHash="controls",detail="controls"});
+                return 0;
+            }
+            int speed=Number("speed",10,0,10), ticks=Number("ticks",300,1,216000);
+            int seed=Number("seed",68231,0,int.MaxValue);
+            int starts=Number("starts",0,0,RidgeMap.StartsPerBank*RidgeMap.StartsPerBank-1);
+            var west=Number("west",1,0,1)==1?Side.FarShore:Side.Custodians;
+            bool compact=Number("compact",0,0,1)==1, pace=Number("pace",1,0,1)==1;
+            fields=Number("fields",0,0,1)==1;
+            lite=Number("lite",0,0,1)==1;
+            int interval=Number("interval",300,1,1800);
+            scenario=Read("scenario","live");
+            string fault=Read("fault","none");
+            int trigger=Number("trigger",Injection.DefaultTrigger(fault),1,216000);
+            injector=new Injection(fault,trigger,Write,()=>Write("recent.json",recent));
+            bool audit=Number("audit",lite || scenario!="live"?0:1,0,1)==1;
+            if(audit && (lite || scenario!="live")) throw new ArgumentException("Audit requires full live tracing");
+            if(!audit && (fault is "credit" or "loop" or "map" || Injection.MeasurementFixture(fault))) throw new ArgumentException("Fault requires audit");
+            if(audit) Audit=new MatchAudit();
+            if(flags.Count>0 || scenario is not ("live" or "strike" or "draw") ||
+                !Injection.MeasurementFixture(fault) && fault is not ("none" or "freeze" or "crash" or "exception" or "diverge" or "blocked" or "hold" or "map" or "credit" or "loop"))
+                throw new ArgumentException("Unknown option or fixture");
+            Beat(0,"setup");
+            var map=RidgeMap.Generate(seed,compact);
+            var rules=scenario=="live"?RidgeConfig.Default:DuelChecks.StrikeRules();
+            var watch=new RidgeWatch(west,rules,map,starts);
+            var game=watch.Match;
+            Write("case.json",new {seed,compact,starts,west=west.ToString(),board=map.Blueprint(),code=map.Code,
+                rules=game.Config.Encode(),rulesDigest=game.Config.Digest,scenario,fault,trigger,ticks,speed,pace,interval,fields,lite,audit,rate=Duel.Rate,thinkTicks=game.Config.ThinkTicks,
+                runtime=Environment.Version.ToString(),freePlacement=true,measurementVersion=1});
+            using var trace=new StreamWriter(PathOf("checkpoints.jsonl"));
+            // Share the last completed step even when the next one never returns.
+            using var shared=MemoryMappedFile.CreateFromFile(PathOf("progress.bin"),FileMode.CreateNew,null,4);
+            using var counter=shared.CreateViewAccessor();
+            progress=counter;
+            active=true;
+            watch.ProbeRate(speed==0?1:speed);
+            clock.Start();
+            Beat(0,"step");
+            long micros=0;
+            int multiplier=Math.Max(1,speed);
+            int stride=speed==0?75:Math.Max(1,Duel.Rate*speed/20);
+            long allocated=GC.GetTotalAllocatedBytes();
+            while(game.Tick<ticks && game.Winner<0 && problem==null)
+            {
+                int next=Math.Min(ticks,Math.Min(game.Tick+stride,(game.Tick/interval+1)*interval));
+                long target=((long)next*1000000+Duel.Rate*multiplier-1)/(Duel.Rate*multiplier);
+                if(pace && speed>0)
+                {
+                    int delay=(int)((target-clock.Elapsed.TotalMicroseconds)/1000);
+                    if(delay>0) Thread.Sleep(delay);
+                }
+                watch.Advance(target-micros);
+                micros=target;
+                if(game.Tick!=next && game.Winner<0 && !Failed) throw new InvalidOperationException("Clock mismatch");
+                if(speed!=0 && !lite) watch.Observe(RidgeWatch.All);
+                if(game.Tick%interval==0 || game.Tick==ticks || game.Winner>=0 || problem!=null)
+                    Checkpoint(game,trace);
+            }
+            clock.Stop();
+            if(missed!=0) problem??="event serial gap";
+            Beat(game.Tick,"complete");
+            costs.Sort();
+            double Quantile(double p)=>costs[(int)Math.Ceiling(p*costs.Count)-1];
+            Write("result.json",new {status=problem==null?"passed":"incident",
+                kind=problem!=null?"invariant":game.Winner<0?"window":"terminal",detail=problem??"",signal=Signal,denied=Denied,
+                tick=game.Tick,winner=game.Winner,orders,events,missed,stateHash=Convert.ToHexString(history.GetCurrentHash()),
+                seconds=clock.Elapsed.TotalSeconds,achieved=game.Tick/(Duel.Rate*clock.Elapsed.TotalSeconds),
+                tickMs=new {median=Quantile(.50),p95=Quantile(.95),p99=Quantile(.99),peak,peakTick,
+                    warmupTicks=WarmupTicks,postWarmupPeak,postWarmupPeakTick,overBudget,firstOverBudgetTick},
+                allocatedBytes=GC.GetTotalAllocatedBytes()-allocated});
+            return problem==null?0:2;
+        }
+    }
+}

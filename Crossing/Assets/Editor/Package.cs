@@ -41,15 +41,25 @@ namespace Crossing.Editor
             AssetDatabase.SaveAssets();
         }
 
-        public static void Build()
+        public static void Build() => BuildPlayer(false);
+        public static void BuildDiagnostics() => BuildPlayer(true);
+
+        private static void BuildPlayer(bool diagnostics)
         {
             Prepare();
             ValleyProfiles.Prepare();
             WaterDetail.Prepare();
             AssetDatabase.SaveAssets();
-            var report = BuildPipeline.BuildPlayer(new[] { Scene },
-                Path.GetFullPath("Builds/Stage/The Crossing.app"), BuildTarget.StandaloneOSX,
-                BuildOptions.StrictMode);
+            string folder = diagnostics ? "Diagnostics" : "Stage";
+            Directory.CreateDirectory("Builds/" + folder);
+            var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
+            {
+                scenes = new[] { Scene },
+                locationPathName = Path.GetFullPath($"Builds/{folder}/The Crossing.app"),
+                target = BuildTarget.StandaloneOSX,
+                options = BuildOptions.StrictMode,
+                extraScriptingDefines = diagnostics ? new[] { "CROSSING_DIAGNOSTICS" } : Array.Empty<string>()
+            });
             if (report.summary.result != BuildResult.Succeeded)
                 throw new InvalidOperationException(report.summary.result.ToString());
             Debug.Log($"Crossing built with {report.summary.totalErrors} errors, {report.summary.totalWarnings} warnings");

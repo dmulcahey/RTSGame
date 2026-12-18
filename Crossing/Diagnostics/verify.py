@@ -1,0 +1,167 @@
+"""Exercise the actual worker, including the watchdog. One exclusive run."""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+import runner
+import scorecard
+import batch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmark"))
+import isolation
+
+
+def compare(reference, candidate):
+    """Check equal state, command/event history and both filtered reports."""
+    a, b = (runner.read(d / "case.json") for d in (reference, candidate))
+    for key in set(a) | set(b):
+        if key not in {"pace", "speed"} and a.get(key) != b.get(key):
+            raise ValueError(f"Different input {key}")
+
+    budget, interval = a.get("ticks"), a.get("interval")
+    if any(type(n) is not int or n <= 0 for n in (budget, interval)):
+        raise ValueError("Missing or invalid checkpoint schedule")
+
+    def checkpoints(folder):
+        result = runner.read(folder / "result.json")
+        end, winner = result["tick"], result["winner"]
+        if (result["status"] != "passed" or result["missed"] or
+                type(end) is not int or not 0 < end <= budget or
+                type(winner) is not int or winner not in (-1, 0, 1, 2) or
+                (winner == -1 and end != budget) or
+                result["kind"] != ("window" if winner == -1 else "terminal")):
+            raise ValueError(f"Invalid completion in {folder}")
+        with (folder / "checkpoints.jsonl").open() as stream:
+            tick = 0
+            for line in stream:
+                row = json.loads(line)
+                if tick == end or type(row["tick"]) is not int or row["tick"] != min(tick + interval, end):
+                    raise ValueError(f"Unexpected checkpoint after tick {tick} in {folder}")
+                tick = row["tick"]
+                if a.get("fields") and not (isinstance(row.get("fieldHashes"), dict) and row["fieldHashes"]):
+                    raise ValueError(f"Missing field hashes at tick {tick} in {folder}")
+                yield row
+                if row["missed"] or type(row["winner"]) is not int or row["winner"] != (winner if tick == end else -1):
+                    raise ValueError(f"Invalid checkpoint at tick {tick} in {folder}")
+            if (tick != end or result["stateHash"] != row["history"] or
+                    any(result[k] != row[k] for k in ("orders", "events"))):
+                raise ValueError(f"Incomplete trace in {folder}")
+
+    count = 0
+    for expected, actual in zip(checkpoints(reference), checkpoints(candidate), strict=True):
+        left, right = expected.get("fieldHashes"), actual.get("fieldHashes")
+        if left != right and left and right:
+            field = next(k for k in sorted(left.keys() | right.keys())
+                         if k not in left or k not in right or left[k] != right[k])
+            raise ValueError(f"{candidate} differs at tick {expected['tick']} in digest field {field}")
+        for key in ("tick", "winner", "digest", "seats", "orders", "events", "missed", "history"):
+            if expected[key] != actual[key]:
+                raise ValueError(f"{candidate} differs at tick {expected['tick']} in {key}")
+        count += 1
+    return count
+
+
+def route_controls(run):
+    for seat in (0, 1):
+        for mode, outcome in (("blocked", "blocked-return"), ("detour", "detour")):
+            name = f"{mode}-seat{seat}"
+            case = run(name, "--", "--route", mode, "--seat", seat, expected=2 if mode=="blocked" else 0)
+            route = runner.read(case / "route.json")
+            stages = [row["stage"] for row in route["trace"]]
+            expected = ["ready", "cut"]
+            if mode == "blocked":
+                expected += ["safe-hold", "manual-recovery"]
+            if stages != expected + ["crossed", outcome] or route["outcome"] != outcome:
+                raise ValueError(f"Unexpected route evidence in {case}")
+            holds = [lead for lead in route["leads"] if lead["kind"] == "loaded-hold"
+                     and lead["actor"] == route["worker"] and lead["reason"] == "route"]
+            if len(holds) != int(mode == "blocked"):
+                raise ValueError(f"Carrier hold misclassified in {case}")
+            first, last = route["trace"][0], route["trace"][-1]
+            if last["cargo"] or last["stock"] - first["stock"] != 7:
+                raise ValueError(f"Incorrect delivered amount in {case}")
+            run(name + "-repeat", "--replay", case)
+
+
+def exception_batch(worker, root):
+    """Exercise actual discovery and replay with a dedicated, non-resumable fixture."""
+    root.mkdir()
+    case = dict(fault="exception", trigger=15, interval=10, ticks=60, pace=0)
+    plan = dict(sha256=runner.identity(worker), cases=[case], options=batch.DEFAULTS)
+    runner.save(root / "fixture.json", plan)
+    if batch.execute(root, worker, plan):
+        raise ValueError("Exception control failed")
+    groups = runner.read(root / "summary.json")["groups"]
+    if len(groups) != 1:
+        raise ValueError("Missing exception control")
+    group = groups[0]
+    evidence = group["evidence"]
+    if (group["priority"] != 1 or group["result"] != "reproduced"
+            or evidence["kind"] != "gameplay-exception" or evidence["tick"] != 15
+            or evidence["exceptionType"] != "System.InvalidOperationException"
+            or "WatchTick" not in runner.read(root / group["case"] / "exception.json")["stack"]):
+        raise ValueError("Wrong gameplay exception evidence")
+
+
+def verify(worker, root, ticks):
+    root.mkdir(parents=True, exist_ok=False)
+
+    def run(name, *args, expected=0):
+        folder = root / name
+        code = runner.main(["--worker", str(worker), "--out", str(folder), *map(str, args)])
+        if code != expected:
+            raise ValueError(f"Unexpected outcome for {name}. Inspect {folder}/worker.log")
+        return folder
+
+    run("controls", "--timeout", 60, "--", "--controls", 1)
+    if not scorecard.exercise(worker, root / "scorecard"):
+        raise ValueError("Inspect scorecard/scorecard.md")
+    exception_batch(worker, root / "injected-exception-batch")
+    bad = run("invalid-option", "--", "--ticks", 0, expected=1)
+    if runner.read(bad / "report.json")["status"] != "invalid":
+        raise ValueError("Bad configuration treated as gameplay failure")
+    route_controls(run)
+    results = []
+    for name, scenario, west, compact, starts, winner in [
+            ("wide", "live", 1, 0, 0, None), ("compact", "live", 0, 1, 8, None),
+            ("strike", "strike", 0, 0, 0, 0), ("draw", "draw", 1, 0, 0, 2)]:
+        for speed in (1, 8, 10, 0):
+            case = run(f"{name}-{speed}", "--", "--ticks", ticks, "--speed", speed,
+                       "--pace", 0, "--scenario", scenario, "--west", west,
+                       "--compact", compact, "--starts", starts)
+            result = runner.read(case / "result.json")
+            if winner is not None and result["winner"] != winner:
+                raise ValueError(f"Wrong winner in {case}")
+            baseline = root / (name + "-1")
+            count = compare(baseline, case)
+            results.append(dict(case=case.name, checkpoints=count, **result))
+    for name in ("wide", "compact"):
+        audit = runner.read(root / (name+"-1") / "audit.json")
+        if audit["problem"] or not all(b["complete"] for b in audit["map"]["banks"]):
+            raise ValueError("No complete opening route")
+        for speed in (8, 10, 0):
+            if runner.read(root / f"{name}-{speed}" / "audit.json") != audit:
+                raise ValueError(f"{name} audit changed with speed")
+    # Separate real wall-clock pacing from the long virtual-clock comparisons.
+    for speed in (1, 10):
+        case = run(f"paced-{speed}", "--", "--speed", speed, "--ticks", 300, "--interval", 150, "--fields", 1)
+        count = compare(root / "paced-1", case)
+        results.append(dict(case=case.name, checkpoints=count, **runner.read(case / "result.json")))
+    runner.save(root / "verified.json", results)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--worker", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--ticks", type=int, default=900)
+    options = parser.parse_args()
+    if not os.getenv("MERIDIAN_OWNER"):
+        parser.error("Use benchmark/run-comparison.sh --verify-diagnostics")
+    isolation.check("verify-start")
+    try:
+        verify(options.worker, options.out, options.ticks)
+    finally:
+        isolation.check("verify-exit")

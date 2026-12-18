@@ -1,0 +1,170 @@
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+#nullable enable
+using System;
+using System.Collections;
+using System.IO;
+using System.Linq;
+using UnityEngine;
+using Unity.Profiling;
+using UnityEngine.Profiling;
+using UnityEngine.Rendering;
+
+namespace Crossing
+{
+    internal sealed partial class DuelDesk
+    {
+        // Batch mode normally starts the drill. Install the real lobby before Start,
+        // without a server, synthetic inputs or a second simulation clock.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        private static void RunDiagnostics()
+        {
+            try
+            {
+                var fieldOwner = UnityEngine.Object.FindAnyObjectByType<CommandPost>();
+                fieldOwner.enabled = false;
+                if (!Application.isBatchMode || SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
+                    throw new InvalidOperationException("Diagnostics requires offscreen graphics.");
+                var desk = new GameObject("Watch diagnostics").AddComponent<DuelDesk>();
+                desk.transform.SetParent(fieldOwner.transform, false);
+                desk.enabled = false;
+                desk.Open(fieldOwner, "", () => {});
+                desk.StartCoroutine(desk.RecordWatch());
+            }
+            catch (Exception error) { Debug.LogException(error); Application.Quit(2); }
+        }
+
+        private static string Setting(string name) =>
+            Environment.GetEnvironmentVariable("CROSSING_WATCH_" + name) ?? throw new ArgumentException(name);
+
+        private static void MemoryPoint(StreamWriter stream, int cycle, string stage, int tick)
+        {
+            stream.WriteLine($"{cycle},{stage},{tick},{Profiler.GetTotalAllocatedMemoryLong()},{Profiler.GetTotalReservedMemoryLong()},{Profiler.GetMonoUsedSizeLong()},{GC.CollectionCount(0)}");
+            stream.Flush();
+        }
+
+        private struct FrameSample
+        {
+            internal int Frame, Tick, Rendered, Collections;
+            internal double Wall;
+            internal FrameTiming Native;
+            internal long Draws, Triangles;
+
+            internal void Write(StreamWriter file, int cycle)
+            {
+                file.WriteLine(FormattableString.Invariant($"{cycle},{Frame},{Tick},{Wall:R},{Rendered},{(ulong)Native.frameStartTimestamp},{Native.cpuFrameTime:R},{Native.cpuMainThreadFrameTime:R},{Native.cpuRenderThreadFrameTime:R},{Native.gpuFrameTime:R},{Collections},{Draws},{Triangles}"));
+            }
+        }
+
+        private static long ReadCounter(ProfilerRecorder recorder) =>
+            recorder.Valid && recorder.Count > 0 ? recorder.LastValue : -1;
+
+        // Compare ordinary private packets with the checks worker outside the timed loop.
+        private static string PacketHash(DuelView report)
+        {
+            using var bytes = new MemoryStream();
+            using (var writer = new BinaryWriter(bytes, System.Text.Encoding.UTF8, true))
+                DiagnosticPacket.Write(writer, report);
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            return BitConverter.ToString(sha.ComputeHash(bytes.ToArray())).Replace("-", "");
+        }
+
+        private IEnumerator RecordWatch()
+        {
+            string folder = Setting("OUTPUT");
+            int cycles = int.Parse(Setting("CYCLES")), ticks = int.Parse(Setting("TICKS"));
+            var board = RidgeMap.Generate(int.Parse(Setting("SEED")), Setting("COMPACT") == "1");
+            int starts = int.Parse(Setting("STARTS"));
+            side = Setting("WEST") == "FarShore" ? Side.FarShore : Side.Custodians;
+            var lens = ridge!.Lens;
+            var texture = new RenderTexture(1440, 900, 24);
+            texture.Create();
+            lens.targetTexture = texture;
+            lens.aspect = (float)texture.width / texture.height;
+            var cameras = GetComponentsInChildren<Camera>(true).OrderBy(c => c.depth).ToArray();
+            var request = new RenderPipeline.StandardRequest();
+            // Batch players need explicit URP submissions, including reflection cameras.
+            void Render()
+            {
+                LateUpdate();
+                foreach(var camera in cameras)
+                {
+                    if(!camera.enabled || !camera.targetTexture) continue;
+                    request.destination = camera.targetTexture;
+                    RenderPipeline.SubmitRenderRequest(camera, request);
+                }
+            }
+            int rendered = 0;
+            void Rendered(ScriptableRenderContext context, Camera camera)
+            {
+                if (camera == lens && camera.targetTexture == texture) rendered++;
+            }
+            RenderPipelineManager.endCameraRendering += Rendered;
+            var timing = new FrameTiming[1];
+            var samples = new FrameSample[32768];
+            int pov = Setting("VIEW") switch { "west" => 0, "east" => 1, _ => RidgeWatch.All };
+            using var draws = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Draw Calls Count");
+            using var triangles = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Triangles Count");
+            File.WriteAllLines(Path.Combine(folder, "player.txt"), new[] {
+                Application.unityVersion, Application.buildGUID, SystemInfo.deviceModel,
+                SystemInfo.graphicsDeviceName, SystemInfo.graphicsDeviceVersion,
+                QualitySettings.names[QualitySettings.GetQualityLevel()],
+                $"vSync={QualitySettings.vSyncCount} target={Application.targetFrameRate} size={texture.width}x{texture.height}",
+                $"board={board.Code} pov={pov} west={side} starts={starts} rules={RidgeConfig.Default.Digest}",
+                $"cpuTimerFrequency={FrameTimingManager.GetCpuTimerFrequency()}"
+            });
+            using (var states = new StreamWriter(Path.Combine(folder, "seats.csv")))
+            using (var memory = new StreamWriter(Path.Combine(folder, "memory.csv")))
+            using (var frames = new StreamWriter(Path.Combine(folder, "frames.csv")))
+            {
+                states.WriteLine("cycle,tick,winner,west,east");
+                memory.WriteLine("cycle,stage,tick,allocated,reserved,monoUsed,collections");
+                frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles");
+                // Cycle zero warms shaders and caches. No forced collections.
+                for (int cycle = 0; cycle <= cycles; cycle++)
+                {
+                    int used = 0;
+                    lastFrame = 0;
+                    watch = new RidgeWatch(side, RidgeConfig.Default, board, starts);
+                    watch.Advance((1000000L + Duel.Rate - 1) / Duel.Rate);
+                    SwitchReport(pov);
+                    if (pov >= 0) WatchBase(pov);
+                    MemoryPoint(memory, cycle, "open", watch.Tick);
+                    while (watch.Tick < ticks && watch.Winner < 0)
+                    {
+                        WatchUpdate();
+                        Render();
+                        FrameTimingManager.CaptureFrameTimings();
+                        bool valid = FrameTimingManager.GetLatestTimings(1, timing) == 1;
+                        samples[used++] = new FrameSample
+                        {
+                            Frame = Time.frameCount, Tick = watch.Tick, Wall = Time.realtimeSinceStartupAsDouble,
+                            Rendered = rendered, Native = valid ? timing[0] : default,
+                            Collections = GC.CollectionCount(0), Draws = ReadCounter(draws), Triangles = ReadCounter(triangles)
+                        };
+                        // Short timing runs do all string formatting outside the measured interval.
+                        if (used == samples.Length)
+                        {
+                            for (int i = 0; i < used; i++) samples[i].Write(frames, cycle);
+                            used = 0;
+                        }
+                        yield return null;
+                    }
+                    MemoryPoint(memory, cycle, "active", watch.Tick);
+                    states.WriteLine($"{cycle},{watch.Tick},{watch.Winner},{PacketHash(watch.PrivateReport(0))},{PacketHash(watch.PrivateReport(1))}");
+                    states.Flush();
+                    Leave();
+                    for (int idle = 0; idle < 30; idle++) { Render(); yield return null; }
+                    MemoryPoint(memory, cycle, "idle", 0);
+                    for (int i = 0; i < used; i++) samples[i].Write(frames, cycle);
+                    frames.Flush();
+                }
+            }
+            RenderPipelineManager.endCameraRendering -= Rendered;
+            lens.targetTexture = null;
+            texture.Release();
+            Destroy(texture);
+            Application.Quit(0);
+        }
+    }
+}
+#endif

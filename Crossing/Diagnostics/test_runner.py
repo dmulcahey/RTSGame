@@ -1,0 +1,147 @@
+"""Watchdog controls using an owned fixture process, independent of game logic."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import runner
+
+
+WORKER = """
+import json, os, sys, time
+from pathlib import Path
+
+assert os.getsid(0) == os.getpid()
+out = Path(sys.argv[2])
+mode = sys.argv[3]
+def send(name, record):
+    temp = out / 'next'
+    temp.write_text(json.dumps(record))
+    temp.replace(out / (name + '.json'))
+
+if mode == 'startup':
+    time.sleep(30)
+send('heartbeat', dict(tick=15, phase='attack'))
+if mode == 'freeze':
+    for _ in range(200):
+        send('heartbeat', dict(tick=15, phase='attack'))
+        time.sleep(.01)
+if mode == 'bad-case':
+    sys.exit(3)
+if mode == 'crash':
+    print('x' * 150000, 'failure')
+    sys.exit(23)
+if mode == 'missing':
+    sys.exit(0)
+if mode == 'stale':
+    send('audit', dict(tick=12,leadCount=0))
+if mode == 'audited':
+    send('audit', dict(tick=30,leadCount=3))
+if mode == 'regression':
+    send('result', dict(status='passed', kind='ok', tick=0))
+    sys.exit(0)
+incident = mode == 'blocked'
+send('result', dict(status='incident' if incident else 'passed',
+                    kind='blocked' if incident else 'ok', tick=30, stateHash='123', winner=-1, detail='fixture'))
+sys.exit(2 if incident else 0)
+"""
+
+
+class WatchdogTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.exe = self.root / "worker"
+        self.exe.write_text(f"#!{sys.executable}\n" + WORKER)
+        self.exe.chmod(0o700)
+
+    def run_case(self, name, *args, code=0):
+        out = self.root / name
+        self.assertEqual(runner.main(["--worker", str(self.exe), "--out", str(out), *args]), code)
+        return runner.read(out / "report.json")
+
+    def observe_samples(self, counters, heartbeats):
+        # 25 ms polls, no real sleeps. The worker can complete multiple ticks
+        # before the next heartbeat, or be caught creating the shared file.
+        samples = iter(zip(counters, heartbeats, strict=True))
+        def poll():
+            value, beat = next(samples)
+            counter = self.root / "progress.bin"
+            if value is not None:
+                counter.write_bytes(value if isinstance(value, bytes) else value.to_bytes(4, sys.byteorder))
+            if beat is not None:
+                runner.save(self.root / "heartbeat.json", dict(tick=beat, phase="step"))
+            return 23 if value == 30 else None
+
+        report = {}
+        with patch.object(runner.time, "sleep"), patch.object(
+                runner.time, "monotonic", side_effect=[0] + [i / 40 for i in range(len(counters))]):
+            runner.observe(Mock(poll=poll), self.root, .1, 1, report)
+        return report
+
+    def test_progress_between_heartbeats(self):
+        result = self.observe_samples([None, b"", 1, 2, 4, 5, 6, 30], [0, 0, 0, 0, 0, 1, 1, 1])
+        self.assertEqual((result["kind"], result["tick"]), ("abnormal-exit", 30))
+
+    def test_lagging_heartbeat_does_not_extend_stall(self):
+        result = self.observe_samples([12] * 5, [0, 1, 2, 3, 4])
+        self.assertEqual((result["kind"], result["tick"]), ("no-progress", 12))
+
+    def test_damaged_counter(self):
+        with self.assertRaisesRegex(ValueError, "Damaged"):
+            self.observe_samples([12, b"x"], [0, 0])
+        with self.assertRaisesRegex(ValueError, "Negative"):
+            self.observe_samples([b"\xff" * 4], [0])
+
+    def test_progress_regression(self):
+        with self.assertRaisesRegex(ValueError, "regression"):
+            self.observe_samples([12, 10], [0, 0])
+        with self.assertRaisesRegex(ValueError, "regression"):
+            self.observe_samples([12, 14], [9, 8])
+
+    def test_startup_and_freeze(self):
+        for mode, kind in (("startup", "startup-timeout"), ("freeze", "no-progress")):
+            result = self.run_case(mode, "--timeout", ".5", "--", mode, code=2)
+            self.assertEqual(result["kind"], kind)
+        self.assertEqual((result["tick"], result["phase"]), (15, "attack"))
+        retry = self.run_case("again", "--replay", str(self.root / "freeze"))
+        self.assertTrue(retry["reproduced"])
+
+    def test_crash_then_recovery(self):
+        result = self.run_case("crash", "--", "crash", code=2)
+        self.assertEqual(result["exitCode"], 23)
+        log = (self.root / "crash" / "worker.log").read_bytes()
+        self.assertLessEqual(len(log), 65536)
+        self.assertTrue(log.endswith(b"failure\n"))
+        self.assertEqual(self.run_case("good", "--", "hold")["status"], "passed")
+
+    def test_replay_and_mismatch(self):
+        self.run_case("first", "--", "blocked", code=2)
+        first = self.root / "first"
+        self.assertTrue(self.run_case("second", "--replay", str(first))["reproduced"])
+        report = runner.read(first / "report.json")
+        runner.save(first / "report.json", dict(report, stateHash='124'))
+        self.assertFalse(self.run_case("third", "--replay", str(first), code=1)["reproduced"])
+        self.exe.with_suffix(".dll").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "Worker changed"):
+            self.run_case("fourth", "--replay", str(first))
+
+    def test_audit_replay(self):
+        first = self.run_case("audited", "--", "audited")
+        self.assertEqual(first["leadCount"], 3)
+        original = self.root / "audited"
+        runner.save(original / "report.json", dict(first, auditHash="wrong"))
+        self.assertFalse(self.run_case("retry", "--replay", str(original), code=1)["reproduced"])
+        self.assertEqual(self.run_case("stale", "--", "stale", code=1)["status"], "invalid")
+
+    def test_corrupt_and_incomplete(self):
+        for mode in ("missing", "regression", "bad-case"):
+            self.assertEqual(self.run_case(mode, "--", mode, code=1)["status"], "invalid")
+        cut = self.run_case("cut", "--limit", ".2", "--", "startup", code=1)
+        self.assertEqual(cut["status"], "incomplete")
+
+
+if __name__ == "__main__":
+    unittest.main()

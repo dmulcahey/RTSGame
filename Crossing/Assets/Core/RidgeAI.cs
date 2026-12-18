@@ -12,6 +12,9 @@ namespace Crossing
         private void RidgeThink(DuelView view)
         {
             var opponent = opponents[view.Seat] ??= new RidgeOpponent();
+#if CROSSING_PROBE
+            Probe.Audit?.Decision(view);
+#endif
             opponent.Think(view, Apply);
         }
 

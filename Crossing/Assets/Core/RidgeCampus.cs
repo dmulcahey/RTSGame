@@ -263,6 +263,9 @@ namespace Crossing
             if(Distance2(u,p.X,p.Y)>1) return;
             if(full)
             {
+#if CROSSING_PROBE
+                Probe.Audit?.Receive(Tick,seat,false,u.Cargo,Config);
+#endif
                 int amount=Config.Refine(false,u.Cargo,ref alloyFraction[seat]);
                 stock[seat]+=amount;study[seat].Delivered+=amount;
                 RidgeCredit(u);
