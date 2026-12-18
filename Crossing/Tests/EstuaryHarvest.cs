@@ -15,16 +15,25 @@ namespace Crossing
             foreach(var edge in sea.Shores)
             {
                 if(edge.Region!=seat || edge.DY!=-1 || edge.Length<2*RidgeCoast.DockHalf) continue;
-                int along=Math.Clamp(p.X-edge.X,RidgeCoast.DockHalf,edge.Length-RidgeCoast.DockHalf);
-                var at=edge.At(along);
-                if(Math.Abs(at.X-p.X)>18000 || !sea.TryDock(at.X,at.Y,out var site) ||
-                   !sea.Clear(p.X,p.Y,site.Exit.X,site.Exit.Y) ||
-                   !RidgeSiting.FitsDock(layout,RidgeSiting.Site(layout,0,seat,Hull.Dock,site.X,site.Y))) continue;
-                RidgeAdd(seat,Hull.Dock,(site.X,site.Y));
-                RefreshBuildings();
-                mined[node]=453;
-                RefreshSeams();
-                return (RidgeAdd(seat,Hull.Skimmer,(p.X,p.Y)).Id,site);
+                // The closest point on this beach may put the dry corner in
+                // a grove. Search the same lateral window for a real opening.
+                int low=RidgeCoast.DockHalf, high=edge.Length-low;
+                int nearest=Math.Clamp(p.X-edge.X,low,high);
+                for(int probe=0;probe<=144;probe++)
+                {
+                    int along=nearest+(probe%2==0?probe/2:-(probe+1)/2)*250;
+                    if(along<low || along>high) continue;
+                    var at=edge.At(along);
+                    if(Math.Abs(at.X-p.X)>18000 || !sea.TryDock(at.X,at.Y,out var site) ||
+                       !sea.Clear(p.X,p.Y,site.Exit.X,site.Exit.Y) ||
+                       !RidgeSiting.FitsDock(layout,RidgeSiting.Site(layout,0,seat,Hull.Dock,site.X,site.Y))) continue;
+                    Console.WriteLine($"Harvest berth {seat}: shore {site.X},{site.Y} lateral {at.X-p.X}mm");
+                    RidgeAdd(seat,Hull.Dock,(site.X,site.Y));
+                    RefreshBuildings();
+                    mined[node]=453;
+                    RefreshSeams();
+                    return (RidgeAdd(seat,Hull.Skimmer,(p.X,p.Y)).Id,site);
+                }
             }
             throw new InvalidOperationException("No clear outer mainland workboat berth");
         }
