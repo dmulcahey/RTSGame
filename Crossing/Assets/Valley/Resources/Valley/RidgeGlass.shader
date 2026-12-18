@@ -6,6 +6,8 @@ Shader "Crossing/RidgeGlass"
         _EdgeColor("Grazing tint", Color) = (.09,.32,.84,1)
         _Smoothness("Polish", Range(0,1)) = .91
         _LightGuide("Backlit cobalt insert", Range(0,2)) = 1
+        [ToggleUI] _CourtLaminate("Arcade laminated sheets", Float) = 0
+        [NoScaleOffset] _LaminateDetail("Rolled slopes and inclusions", 2D) = "gray" {}
     }
     SubShader
     {
@@ -39,8 +41,10 @@ Shader "Crossing/RidgeGlass"
 
             CBUFFER_START(UnityPerMaterial)
                 float4 _BaseColor, _EdgeColor;
-                float _Smoothness, _LightGuide;
+                float _Smoothness, _LightGuide, _CourtLaminate;
             CBUFFER_END
+            TEXTURE2D(_LaminateDetail);
+            SAMPLER(sampler_LaminateDetail);
 
             struct Input
             {
@@ -66,7 +70,31 @@ Shader "Crossing/RidgeGlass"
                 o.normal = TransformObjectToWorldNormal(i.normal);
                 o.coating = i.coating;
                 o.edges = i.edges;
+                // Each original stock display is a single vertical quad
+                // with blank UV0. Recover its distances from the actual
+                // renderer, even on the opposing bank. Leave curved tile
+                // and door measurements from the master untouched.
+                if (_CourtLaminate > .5 && dot(i.edges,i.edges) < 1e-6)
+                {
+                    float3 lo = GetCameraRelativePositionWS(unity_RendererBounds_Min.xyz);
+                    float3 hi = GetCameraRelativePositionWS(unity_RendererBounds_Max.xyz);
+                    float3 p = o.world - .5*(hi + lo);
+                    float3 size = .5*(hi - lo);
+                    float2 axis = float2(o.normal.z,-o.normal.x);
+                    float2 radius = float2(dot(abs(axis),size.xz),size.y);
+                    float2 local = float2(dot(axis,p.xz),p.y);
+                    o.edges = max(0,float4(radius+local,radius-local));
+                }
                 return o;
+            }
+
+            // The windows are fixed to the court. A stationary oblique
+            // projection follows the haunches and avoids repeating the
+            // same mark at every mullion. The imported detail is linear,
+            // mip-filtered slope (RG) and grain (B), shared with the river.
+            float2 SheetPoint(float3 p)
+            {
+                return float2(p.x + .47*p.z, p.y + .83*p.z);
             }
 
             half4 Fragment(Varying i, FRONT_FACE_TYPE facing : FRONT_FACE_SEMANTIC) : SV_Target
@@ -98,9 +126,48 @@ Shader "Crossing/RidgeGlass"
                 // Resolve the world-space surface gradient as in Shader Graph
                 // Normal From Height. It averages down with pixel footprint.
                 float height = .008*smoothstep(seal,seal+.022,min(dist.x,dist.y));
+                if (_CourtLaminate > .5)
+                {
+                    // A restrained crown between real pressure frames.
+                    // Cap deflection at 4 mm on the widest shop windows.
+                    float2 bow = 1-Sq(1-saturate(2*dist/max(.04,span)));
+                    height += bow.x*bow.y*min(.004,.005*min(span.x,span.y));
+                }
                 float3 sx = ddx(i.world), sy = ddy(i.world);
                 float area = dot(n,cross(sx,sy));
                 float3 slope = cross(ddx(height)*sy - ddy(height)*sx,n);
+                float3 grain = .5;
+                float3 guide = 0;
+                UNITY_BRANCH if (_CourtLaminate > .5)
+                {
+                    float2 q = SheetPoint(i.world);
+                    grain = SAMPLE_TEXTURE2D_GRAD(_LaminateDetail,sampler_LaminateDetail,
+                        q*.21,SheetPoint(sx)*.21,SheetPoint(sy)*.21).rgb;
+                    float2 tilt = (grain.rg-.5)*lerp(.032,.095,insert);
+                    float3 warp = float3(tilt.x,tilt.y,dot(tilt,float2(.47,.83)));
+                    n = normalize(n + warp - n*dot(warp,n));
+                    // Only sample the internal layer on the cobalt insert.
+                    // The ray travels through 24 mm of glass (IOR 1.5).
+                    // Sampling its inclusions instead of scene colour keeps
+                    // refraction local to this sheet on both lenses.
+                    UNITY_BRANCH if (insert > .5)
+                    {
+                        float3 inside = refract(-v,n,1.0/1.5);
+                        float3 shift = inside * (.024/max(.74,-dot(inside,n)));
+                        float2 bed = (q+SheetPoint(shift))*1.17;
+                        float3 frit = SAMPLE_TEXTURE2D_GRAD(_LaminateDetail,sampler_LaminateDetail,
+                            bed,SheetPoint(sx)*1.17,SheetPoint(sy)*1.17).rgb;
+                        float body = smoothstep(.34,.68,grain.b);
+                        float fleck = smoothstep(.58,.76,frit.b)*smoothstep(.35,.72,frit.r);
+                        float returnLight = lightReturn*(.32+.96*body);
+                        // CU-W01. Deep cobalt between ribs, with small
+                        // pale extraction points near the feeding edges.
+                        guide = i.coating.rgb * float3(.13,.42,1)
+                              * (.15 + .36*body + .94*returnLight);
+                        guide += float3(.13,.51,1) * (fleck + .2*body*returnLight)
+                               * (.39+1.65*returnLight);
+                    }
+                }
                 // Finish the screen derivatives before rejecting back faces.
                 UNITY_BRANCH if (side < 0 && insert < .5) return 0;
                 n = normalize(n - slope * (sign(area)/max(abs(area),1e-9)));
@@ -134,8 +201,10 @@ Shader "Crossing/RidgeGlass"
                         glint += LightingPhysicallyBased(finish, lamp, n, v, true, false);
                     LIGHT_LOOP_END
                 #endif
-                // Compress only the brightest, subpixel reflections of task lamps.
-                glint *= rcp(1 + .32 * max(0, Luminance(glint) - 1));
+                // Keep real lamp colour, falloff and shadows, but soften
+                // the point-source hotspot on the two overlapping sheets.
+                float peak = Luminance(glint);
+                glint *= rcp(1 + (_CourtLaminate > .5 ? 1.65*peak : .32*max(0,peak-1)));
 
                 float3 sky = Dusk(ray, 7*rough*(1.7-.7*rough));
                 float3 env = RidgeReflection(ray, i.world, uv, rough, sky);
@@ -144,11 +213,22 @@ Shader "Crossing/RidgeGlass"
                 float key = saturate(Luminance(sun.color));
                 float3 fill = max(0, SampleSH(n)) + .17*sun.color*saturate(dot(n,sun.direction))*sun.shadowAttenuation;
                 float reflected = lerp(finish.specular.r, 1, Pow4(edge)*edge);
+                if (_CourtLaminate > .5)
+                {
+                    // Single internal return. Cross the front face twice,
+                    // losing light in the tint. Reuse the filtered probe.
+                    density = saturate(density + lightReturn*.11 + .036*(grain.b-.5));
+                    reflected += reflected * Sq(1-reflected) * (1-density);
+                    fill *= 1-.72*insert;
+                }
                 float coating = density * (1 - reflected);
                 float opacity = reflected + coating;
                 float3 lit = (env*reflected + fill*tint*coating) * lerp(.38,1,key) + glint;
-                lit += insert * _LightGuide * i.coating.rgb * float3(.31,.44,1)
-                     * (.44 + 1.06*lightReturn) * coating;
+                if (_CourtLaminate > .5)
+                    lit += _LightGuide * guide * density * (1-.65*reflected);
+                else
+                    lit += insert * _LightGuide * i.coating.rgb * float3(.31,.44,1)
+                         * (.44 + 1.06*lightReturn) * coating;
                 lit *= 1 - .76*gasket;
                 opacity = lerp(opacity,1,.72*gasket);
                 // Apply aerial perspective only to this sheet's own radiance.

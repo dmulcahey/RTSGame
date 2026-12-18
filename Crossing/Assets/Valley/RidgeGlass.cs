@@ -17,8 +17,25 @@ namespace Crossing
         private static Material Smoke => Resources.Load<Material>("Valley/RidgeGlassSmoke")
             ?? throw new System.InvalidOperationException("Counter glazing is missing");
 
+        private static Material Court => Resources.Load<Material>("Valley/RidgeGlassCourt")
+            ?? throw new System.InvalidOperationException("Arcade glazing is missing");
+
         internal static void Place(Transform parent, string asset)
-            => Finish(RidgeKit.Place(parent,asset,Vector3.zero,Clear));
+        {
+            var clear = Clear;
+            var finish = clear;
+            if (asset == RidgeCourtPlan.Skylight)
+            {
+                // The public arcade already contains the linked MarketRow.
+                // Its five single-pane displays sit behind the vestibule.
+                // Never change the source prefab or a neighbouring row.
+                finish = Court;
+                if (parent.name == RidgeCourtPlan.Arcade)
+                    foreach (var part in parent.GetComponentsInChildren<MeshRenderer>(true))
+                        if (part.sharedMaterial == clear) part.sharedMaterial = finish;
+            }
+            Finish(RidgeKit.Place(parent,asset,Vector3.zero,finish));
+        }
 
         internal static void Finish(Transform panes)
         {
