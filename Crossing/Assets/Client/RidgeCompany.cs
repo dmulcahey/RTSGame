@@ -82,7 +82,7 @@ namespace Crossing
             river.Clear();
         }
 
-        public void Add(int id, Side faction, Vector3 position, Quaternion heading, float distance, float weight, bool heavy)
+        public void Add(int id, Side faction, Vector3 position, Quaternion heading, float distance, float weight, bool heavy, Vector4 plane=default, Vector4 flight=default)
         {
             var pose = Matrix4x4.TRS(position, heading, Vector3.one * Scale);
             // Project the actual animated mesh bounds onto world axes, including
@@ -93,7 +93,7 @@ namespace Crossing
                 Mathf.Abs(pose.m00) * size.x + Mathf.Abs(pose.m01) * size.y + Mathf.Abs(pose.m02) * size.z,
                 Mathf.Abs(pose.m10) * size.x + Mathf.Abs(pose.m11) * size.y + Mathf.Abs(pose.m12) * size.z,
                 Mathf.Abs(pose.m20) * size.x + Mathf.Abs(pose.m21) * size.y + Mathf.Abs(pose.m22) * size.z));
-            var walker = new Walker { Heavy = heavy, Pose = pose, Serial = id - 1, Stride = distance / Scale, Motion = weight };
+            var walker = new Walker { Heavy = heavy, Plane = plane, Flight = flight, Pose = pose, Serial = id - 1, Stride = distance / Scale, Motion = weight };
             int direct = main.Submit(faction, bounds, walker);
             int reflected = reflecting ? river.Submit(faction, bounds, walker) : Hidden;
             switch (direct)
@@ -132,6 +132,7 @@ namespace Crossing
             internal Matrix4x4 Pose;
             internal bool Heavy;
             internal int Serial, Next;
+            internal Vector4 Plane, Flight;
             internal float Stride, Motion;
         }
 
@@ -145,6 +146,9 @@ namespace Crossing
             private readonly List<(float cost, int serial, int index, int x, int z, Side side)> detail = new(Capacity);
             private static readonly int Identity = Shader.PropertyToID("_UnitSerial");
             private static readonly int Stride = Shader.PropertyToID("_Stride");
+            private static readonly int Plant = Shader.PropertyToID("_HeavyPlant");
+            private static readonly int Swing = Shader.PropertyToID("_HeavySwing");
+            private readonly Vector4[] contacts = new Vector4[Capacity], flights = new Vector4[Capacity];
             private static readonly int Motion = Shader.PropertyToID("_Motion");
             private readonly Plane[] planes = new Plane[6];
             private Dictionary<int,byte> previous = new(Capacity), current = new(Capacity);
@@ -264,11 +268,13 @@ namespace Crossing
                         poses[n] = walker.Pose;
                         serial[n] = walker.Serial;
                         stride[n] = walker.Stride;
+                        if(walker.Heavy){ contacts[n]=walker.Plane; flights[n]=walker.Flight; }
                         motion[n++] = walker.Motion;
                     }
                     properties.SetFloatArray(Identity, serial);
                     properties.SetFloatArray(Stride, stride);
                     properties.SetFloatArray(Motion, motion);
+                    if(pair.Key.heavy){ properties.SetVectorArray(Plant,contacts); properties.SetVectorArray(Swing,flights); }
                     var cell = pair.Key;
                     // Unity derives a tight combined bound per occupied cell.
                     // Layer 8 also keeps the walkers out of the static deck probe.

@@ -24,7 +24,7 @@ namespace Crossing
         private const uint Indigo = 0x102445, Sapphire = 0x103fac, Ochre = 0xd39445;
         private const uint Copper = 0xa46832, Bronze = 0x89572e, Foil = 0xe4a841;
         private const uint Gold = 0xf3be58, Amber = 0x9affb652;
-        private const float Seat = .223f, Turn = Mathf.PI * 2;
+        private const float Seat = RidgeCombatMount.Bearing, Turn = Mathf.PI * 2;
         private static readonly Vector3 GuardTube = new(0, .425f, .648f);
         private static readonly Vector3 GuardRail = new(0, .354f, .623f);
         private static readonly Vector3 HeavyTube = new(0, .346f, .795f);
@@ -35,9 +35,9 @@ namespace Crossing
         {
             PatrolCU => new[] { ("Muzzle", GuardTube) },
             PatrolFS => new[] { ("Muzzle", GuardRail) },
-            HeavyFS => new[] { ("Muzzle", HeavyTube), ("Magazine", Magazine) },
-            HeavyCU => new[] { ("Muzzle", CustodianTube), ("PortB", Mirror(CustodianTube)),
-                              ("Magazine", Magazine) },
+            HeavyFS => new[] { ("Muzzle", FitPoint(false,HeavyTube,true)), ("Magazine", FitPoint(false,Magazine)) },
+            HeavyCU => new[] { ("Muzzle", FitPoint(true,CustodianTube)), ("PortB", Mirror(FitPoint(true,CustodianTube))),
+                              ("Magazine", FitPoint(true,Magazine)) },
             MantleCU or MantleFS => Array.Empty<(string, Vector3)>(),
             _ => throw new ArgumentOutOfRangeException(nameof(key))
         };
@@ -56,7 +56,80 @@ namespace Crossing
                 case MantleFS: FarShoreMantle(m,lod); break;
                 default: throw new ArgumentOutOfRangeException(nameof(key));
             }
-            return m.Bake(key + "_LOD" + lod,true);
+            var mesh=m.Bake(key + "_LOD" + lod,true);
+            if(key==HeavyCU || key==HeavyFS) FitHead(mesh,key==HeavyCU,lod);
+            return mesh;
+        }
+
+        // Preserve the existing authored kit sections and transform the
+        // whole ring before shortening the projecting tube. Apply once at
+        // import. No runtime mesh copy or independent muzzle adjustment.
+        private static float Junction(bool flat) => flat ? .170f/.68f : .238f/.86f;
+        private static float RimZ(bool flat) => flat ? -.008f : -.009f;
+        private static float BarrelScale(bool flat)
+        {
+            float cut=Junction(flat), end=flat ? CustodianTube.z : HeavyTube.z;
+            float shoulder=RimZ(flat)+(cut+.032f)*RidgeCombatMount.RingScale(flat);
+            return ((flat ? .285f : .620f)-shoulder)/(end-cut);
+        }
+
+        private static Vector3 FitPoint(bool flat, Vector3 p, bool breech=false)
+        {
+            float radial=RidgeCombatMount.RingScale(flat),cut=Junction(flat);
+            float z=RimZ(flat)+(Mathf.Min(cut,p.z)+.032f)*radial;
+            if(p.z>cut) z+=(p.z-cut)*BarrelScale(flat);
+            return V(p.x*radial,Seat+(p.y-Seat)*RidgeCombatMount.RiseScale(flat)
+                     +(breech ? .059f : 0),z);
+        }
+
+        // The lower ceramic course is concentric with the winding. Its
+        // front edge now reaches just beyond the barrel fitting plane.
+        // Only the barrel uses axial compression there.
+        private static class Skirt
+        {
+            private static float InRise(float z) =>
+                Seat + (z-RidgeCombatMount.SeatHeight(true))/RidgeCombatMount.RiseScale(true);
+            public static readonly float Bottom = InRise(.7675f);
+            public const float Top = .312f;
+            public static readonly float Neck = InRise(.8054f);
+            public static readonly float Foot = .223f/RidgeCombatMount.RingScale(true);
+            public static readonly float Waist = .220f/RidgeCombatMount.RingScale(true);
+            public static bool Forward(Vector3 p)
+            {
+                if (p.z<=Junction(true)) return false;
+                float r = Mathf.Abs(p.y-Bottom)<1e-6f ? Foot :
+                    Mathf.Abs(p.y-Top)<1e-6f || Mathf.Abs(p.y-Neck)<1e-6f ? Waist : 0;
+                return r>0 && Mathf.Abs(p.x*p.x+(p.z+.032f)*(p.z+.032f)-r*r)<1e-6f;
+            }
+        }
+
+        private static void FitHead(Mesh mesh,bool flat,int lod)
+        {
+            var vertices=mesh.vertices;
+            var normals=mesh.normals;
+            int gun=vertices.Length;
+            if(!flat)
+            {
+                // The single gun begins at the first lower bevel after the
+                // receiver. Lift this complete subassembly to the FS crown.
+                Vector3 start=ReceiverJoint.Point(0,lod==2);
+                gun=Array.FindIndex(vertices,p=>(p-start).sqrMagnitude<1e-10f);
+                if(gun<=0) throw new InvalidOperationException("Missing FS fairing");
+            }
+            float radial=RidgeCombatMount.RingScale(flat), vertical=RidgeCombatMount.RiseScale(flat);
+            for(int i=0;i<vertices.Length;i++)
+            {
+                var p=vertices[i];
+                var n=normals[i];
+                bool skirt=flat && Skirt.Forward(p);
+                float forward=!skirt && p.z>Junction(flat) ? BarrelScale(flat) : radial;
+                vertices[i]=FitPoint(flat,p,i>=gun);
+                if(skirt) vertices[i].z=RimZ(true)+(p.z+.032f)*radial;
+                normals[i]=V(n.x/radial,n.y/vertical,n.z/forward).normalized;
+            }
+            mesh.vertices=vertices;
+            mesh.normals=normals;
+            mesh.RecalculateBounds();
         }
 
         private static Vector3 V(float x,float y,float z) => new(x,y,z);
@@ -445,7 +518,7 @@ namespace Crossing
             if(key!=HeavyCU && key!=HeavyFS) throw new ArgumentOutOfRangeException(nameof(key));
             var seat=new RidgeCombatMount.ReelSeat(key==HeavyCU);
             var full=seat.FullScale(native);
-            return (Magazine+seat.Offset,seat.Turn,RidgeCombatMount.ReelSeat.Loaded(full,rounds));
+            return (FitPoint(key==HeavyCU,Magazine)+seat.Offset,seat.Turn,RidgeCombatMount.ReelSeat.Loaded(full,rounds));
         }
 
         // FS-N12. Two opposed journals capture the longitudinal axle of the
@@ -455,7 +528,7 @@ namespace Crossing
         {
             bool near=lod==0,far=lod==2;
             int n=near ? 32 : far ? 10 : 16;
-            var seat=new RidgeCombatMount.ReelSeat(false);
+            var seat=new RidgeCombatMount.ReelSeat(false,authoring:true);
             var axle=Magazine+seat.Offset;
             var hub=axle-Y(seat.Offset.y);
             var floor=axle-Y(seat.Radius+.008f);
@@ -500,6 +573,8 @@ namespace Crossing
             }
         }
 
+        private static readonly Section ReceiverJoint = new(.197f,0,.077f,.286f,.417f);
+
         private static void FarShoreSingle(ValleyMesh m,int lod)
         {
             FarShoreReceiver(m,lod);
@@ -508,7 +583,7 @@ namespace Crossing
             // The breech sits directly on the forward ring. The only
             // luminous eye belongs in the lower glacis of the fixed body.
             Fairing(m,lod,Bronze,
-                new(.197f,0,.077f,.286f,.417f),
+                ReceiverJoint,
                 new(.242f,0,.093f,.278f,.431f),
                 new(.332f,0,.068f,.294f,.415f));
             m.Pipe(At(HeavyTube,.317f),At(HeavyTube,.371f),.053f,Gunmetal,sides);
@@ -538,7 +613,7 @@ namespace Crossing
         {
             bool near=lod==0, far=lod==2;
             int n=near ? 36 : far ? 12 : 20;
-            var seat=new RidgeCombatMount.ReelSeat(true);
+            var seat=new RidgeCombatMount.ReelSeat(true,authoring:true);
             var axle=Magazine+seat.Offset;
             var hub=axle-Y(seat.Offset.y);
             var foot=axle-Y(seat.HalfSpan);
@@ -557,7 +632,7 @@ namespace Crossing
                 }
             }
             m.Pipe(hub-Y(.005f),hub,.279f,Indigo,n);
-            Band(.279f,.313f,.285f,.329f,Rim);
+            Band(Skirt.Waist,Skirt.Neck,.285f,.329f,Enamel);
             Band(.285f,.329f,.273f,.41f,Enamel);
             Band(.273f,.41f,.245f,.449f,Pearl);
             Band(.245f,.449f,.222f,.46f,Enamel);
@@ -596,11 +671,11 @@ namespace Crossing
         {
             bool near=lod==0,far=lod==2;
             int n=near ? 36 : far ? 12 : 20;
-            var hub=Magazine+new RidgeCombatMount.ReelSeat(true).Offset;
+            var hub=Magazine+new RidgeCombatMount.ReelSeat(true,authoring:true).Offset;
             // A continuous ceramic skirt follows the journal, including
             // its setback from the mouth. The cartridge remains removable.
             m.Pipe(Y(Seat),Y(.258f),.201f,Boot,n);
-            m.Pipe(At(Y(.246f),hub.z),At(Y(.312f),hub.z),.266f,Enamel,n,1.05f);
+            m.Pipe(At(Y(Skirt.Bottom),hub.z),At(Y(Skirt.Top),hub.z),Skirt.Foot,Enamel,n,Skirt.Waist/Skirt.Foot);
             PorcelainSocket(m,lod);
             Fairing(m,lod,Enamel,
                 new(.184f,0,.161f,.26f,.427f),

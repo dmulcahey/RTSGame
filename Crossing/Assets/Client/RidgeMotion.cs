@@ -16,8 +16,76 @@ namespace Crossing
             public Hull Kind;
             public Side Faction;
             public int Seat;
+            internal Vector4 ContactPlane, Flight;
+            internal int Transfers;
             internal float Facing, TurnRate, Gait;
             public Quaternion Rotation => Quaternion.Euler(0,Heading,0);
+        }
+
+        // A diagonal carries one rigid plane. Keep the support plane in body
+        // coordinates, hand it to the other diagonal at the edge of travel.
+        internal static void Plant(ref Vector4 contact, ref Vector4 flight, ref int swaps, Vector3 delta,
+            float previous, float current, float dt, int id)
+        {
+            const float radius = .66f; // world m enclosing ankle pivots at .75 scale
+            const float limit = WalkerFactory.HeavyCycle * RidgeCompany.Scale * .25f;
+            float yaw = Mathf.DeltaAngle(previous,current) * Mathf.Deg2Rad;
+            float length = delta.magnitude + radius * Mathf.Abs(yaw);
+            if(length<.000001f && Mathf.Abs(contact.w)<=1) return;
+            float diagonal = contact.w == 0 ? ((id & 1) == 0 ? 1 : -1) : Mathf.Sign(contact.w);
+            Vector2 shift = new Vector2(contact.x,contact.y) * RidgeCompany.Scale;
+            Vector2 swing = new Vector2(flight.x,flight.y) * RidgeCompany.Scale;
+            float tilt = Mathf.Asin(flight.z), elapsed = flight.w;
+            const float edge = limit-.002f;
+            const float lead = limit-.009f;
+            float angle = Mathf.Asin(contact.z);
+            float extent = shift.magnitude + radius * Mathf.Abs(angle), remaining = edge;
+            // Subdivide only at a possible touchdown. Account for all travel
+            // between display frames without changing the actor or the clock.
+            int count = length + extent < edge ? 1 : Mathf.Clamp(Mathf.CeilToInt(length/.004f),1,192);
+            float step = yaw/count;
+            float c = Mathf.Cos(step), s = Mathf.Sin(step);
+            float initial = previous * Mathf.Deg2Rad;
+            Vector2 move = new Vector2(Mathf.Cos(initial)*delta.x - Mathf.Sin(initial)*delta.z,
+                Mathf.Sin(initial)*delta.x + Mathf.Cos(initial)*delta.z) / count;
+            Vector2 Rotate(Vector2 v) => new Vector2(c*v.x-s*v.y,s*v.x+c*v.y);
+            for(int i=0;i<count;i++)
+            {
+                move = Rotate(move);
+                Vector2 next = Rotate(shift)-move;
+                float turn = angle+step;
+                float size = next.magnitude + radius*Mathf.Abs(turn);
+                float h=length/count;
+                remaining=edge+(size<extent ? size : -size);
+                // A new direction must also retarget the airborne sole.
+                // Mirroring the previous stand would retain old offsets.
+                if(length>.00001f)
+                {
+                    float left=edge+(size<extent ? extent : -extent);
+                    float blend=Mathf.Clamp01(h/Mathf.Max(left,.000001f));
+                    swing+=(move*(lead/h)-swing)*blend;
+                    tilt+=(-step*(lead/h)-tilt)*blend;
+                    elapsed+=h;
+                }
+                if(size>=edge)
+                {
+                    diagonal=-diagonal;
+                    swaps++;
+                    float cap=Mathf.Min(1,limit/size);
+                    next*=cap; turn*=cap;
+                    (next,swing)=(swing,next);
+                    (turn,tilt)=(tilt,turn);
+                    size=next.magnitude + radius*Mathf.Abs(turn);
+                    elapsed=0;
+                }
+                shift=next; angle=turn; extent=size;
+            }
+            float phase=Mathf.Clamp01(2*Mathf.Min(elapsed,remaining)/(lead+edge));
+            float arc=phase*(2-phase);
+            float lift=length<=.00001f ? Mathf.Max(0,Mathf.Abs(contact.w)-1-dt*12) : arc*arc;
+            flight=new Vector4(swing.x/RidgeCompany.Scale,swing.y/RidgeCompany.Scale,Mathf.Sin(tilt),elapsed);
+            contact=new Vector4(shift.x/RidgeCompany.Scale,shift.y/RidgeCompany.Scale,
+                Mathf.Sin(angle),diagonal*(1+lift));
         }
 
         private sealed class Track
@@ -215,6 +283,7 @@ namespace Crossing
                     pose.Travel += delta.magnitude;
                     pose.Weight = Mathf.MoveTowards(pose.Weight, moving ? 1 : 0, dt * 10);
                 }
+                if (unit.Kind==Hull.Heavy) Plant(ref pose.ContactPlane,ref pose.Flight,ref pose.Transfers,delta,previous,pose.Heading,dt,unit.Id);
                 // Stopped actors retain the sampled height.
                 p.y = moving ? Surface(valley,p,unit.Kind) : pose.Position.y;
                 pose.Position = p;

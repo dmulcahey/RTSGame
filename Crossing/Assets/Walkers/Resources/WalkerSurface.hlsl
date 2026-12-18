@@ -33,6 +33,15 @@ WalkerVarying WalkerForward(WalkerVertex input)
     output.local = float4(input.positionOS, lod);
     output.rest.xyz = input.normalOS;
     output.detail = input.detail;
+    // The Heavy lens and its filament share a continuous optical centre.
+    // Build the crown normal in rest space so it follows pitch and heading.
+    if (_HeavyFinish > .5 && _InspectionMatte < .5 && _StripeTint.a > .5 && input.joint.x == 0 &&
+        input.positionOS.z > .691 && input.albedo.r > .8 && input.albedo.b < .03)
+    {
+        output.detail.y = 8;
+        output.detail.zw = (input.positionOS.xy - float2(0, .57004)) / float2(.04473, .03444);
+        input.normalOS = normalize(float3(.72 * output.detail.zw, 1));
+    }
     PoseWalker(input.positionOS, input.normalOS, input.joint);
     output.rest.w = input.positionOS.y;
     output.world = TransformObjectToWorld(input.positionOS);
@@ -52,8 +61,12 @@ WalkerVarying WalkerForward(WalkerVertex input)
         float shore = _StripeTint.a;
         if (input.detail.y == 0 && input.surface.y > .7 && input.albedo.r < input.albedo.b)
         {
-            output.color.rgb *= lerp(float3(.77, .72, .66), float3(1.56, .86, .34), shore);
-            output.surface.x = lerp(input.surface.x, .32, shore * .52);
+            // The cylinder is satin bronze. Keep the partly exposed rod
+            // lighter and smoother than the sleeve under grazing sun.
+            float sleeve = input.joint.x == 3 ? 1 : 0;
+            float3 bronze = lerp(float3(.98,.65,.33), float3(.63,.39,.18), sleeve);
+            output.color.rgb *= lerp(float3(.77,.72,.66), bronze, shore);
+            output.surface.x = lerp(input.surface.x, .39 + .15 * sleeve, shore);
         }
         if (input.detail.y == 1 && input.surface.z == 0)
         {
@@ -269,6 +282,30 @@ void FinishWalker(WalkerVarying i, float3 v, inout FinishData f)
         f.roughness = .094 + .082 * smoothstep(.72, 1, length(i.detail.zw));
         return;
     }
+    if (kind == 8)
+    {
+        // Dark annulus, amber reflector, white-hot centre. The curved
+        // normal above supplies view-dependent highlights from URP.
+        float radius = length(i.detail.zw);
+        float core = 1 - smoothstep(.08, .30, radius);
+        float halo = 1 - smoothstep(.18, .78, radius);
+        float ring = smoothstep(.69, .76, radius) * (1 - smoothstep(.76, .86, radius));
+        f.paint = lerp(float3(.058,.015,.002), float3(.68,.147,.006), halo);
+        f.paint += ring * float3(.084,.032,.008) + core * float3(.30,.36,.13);
+        f.emission = .08 + 1.72 * halo + 6.5 * core;
+        f.roughness = .135 + .16 * smoothstep(.74, 1, radius);
+        return;
+    }
+    if (_HeavyFinish > .5 && _StripeTint.a < .5 && f.emission > 0 && f.paint.b > f.paint.r)
+    {
+        // The blue insert is set behind the physical return. Preserve
+        // a dark reveal behind the lip, with richer light in the well.
+        float well = 1 - smoothstep(.624, .654, local.z);
+        f.paint = float3(.003, .028, .28);
+        f.emission = .29 + .47 * well;
+        f.roughness = .185;
+        return;
+    }
     // Protect the lamp glass, indicator output and readable lettering.
     if (f.emission != 0 || f.roughness < .145)
         return;
@@ -360,26 +397,27 @@ void FinishWalker(WalkerVarying i, float3 v, inout FinishData f)
     float grazingChip = smoothstep(.69, .91, film) * smoothstep(.64, .94, fleck);
     damage = max(damage, plate * grazingChip * (.22 + .57 * lip));
     float glaze = plate * (1-age);
-    damage = max(damage, glaze * lip * smoothstep(.51,.82,film+.23*grain) * .46);
-    // HeavyCU rest-space paint mask follows the deck gaskets and rolled
-    // shoulder returns. Keep the panel interiors clear of exposed primer.
-    float rim = min(abs(local.y-.693),abs(local.y-.774));
-    float2 deck = abs(local.xz);
-    float across = min(abs(deck.y-.410),abs(deck.y-.305));
-    float gasket = min(max(across,deck.x-.288),max(abs(deck.x-.256),deck.y-.41));
-    float jointWear = (1-smoothstep(.001,.009,gasket))*smoothstep(.78,.784,local.y);
-    float rolled = (1-smoothstep(.001,.010,rim))*smoothstep(.05,.13,raised);
-    float abrasion = max(jointWear,rolled)*glaze;
-    float breaks = smoothstep(.37,.78,film+.49*grain+.19*fleck);
+    // Recess dust and chipped paint are different signals. Keep the
+    // panel break continuous but restrict losses to isolated flecks.
+    float abrasion = 0;
     if (glaze > 0)
     {
-        // Independent patches interrupt the returns even on clean scans.
-        float cluster = sin(dot(local,float3(23,34,37))+seed*6.28)
-                      + .68*sin(dot(local,float3(53,91,-59)));
-        float corner = smoothstep(.24,.38,deck.x)*smoothstep(.32,.53,deck.y);
-        abrasion *= smoothstep(.73,1.28,cluster+.27*corner+.39*grain);
+        float shellY = .785 + (local.y - .765) / .85;
+        float rim = min(abs(shellY-.693),abs(shellY-.774));
+        float2 deck = abs(local.xz) / float2(.98, .933);
+        float across = min(abs(deck.y-.410),abs(deck.y-.305));
+        float gasket = min(max(across,deck.x-.288),max(abs(deck.x-.256),deck.y-.41));
+        float jointWear = (1-smoothstep(.001,.006,gasket))*smoothstep(.78,.784,shellY);
+        float rolled = (1-smoothstep(.0005,.003,rim))*smoothstep(.05,.13,raised);
+        abrasion = max(jointWear,rolled*.42)*glaze;
+        float breakUp = smoothstep(.63,.95,film+.46*grain);
+        damage = max(.63*damage, abrasion * (.057 + .39*breakUp));
+        f.roughness += .13 * jointWear;
     }
-    damage = max(damage, abrasion*(.14+.63*breaks));
+    // Scuff the lower corners of the toe blocks. The sheltered upper
+    // faces retain their finish and the dark tread stays rubber.
+    float scuff = plate * (1 - smoothstep(.028,.092,local.y)) * lip;
+    damage = max(damage, scuff * smoothstep(.32,.84,film+.51*grain)*.76);
     float steel = smoothstep(.61, .98, damage);
     float primer = smoothstep(.06, .56, damage);
     float3 undercoat = lerp(float3(.102, .068, .043), float3(.438, .419, .374), steel);
@@ -395,7 +433,8 @@ void FinishWalker(WalkerVarying i, float3 v, inout FinishData f)
     // Retain tonal headroom for the sunlit ceramic shoulder.
     f.paint = lerp(min(f.paint, .94 - .23 * glaze), undercoat, primer);
     f.paint *= 1 - glaze*(.14+.28*shelter+.14*raised+.21*(.53-film));
-    f.paint *= 1 - .28*abrasion;
+    f.paint *= 1 - .43*abrasion;
+    f.paint *= 1 - .12*glaze*smoothstep(.73,.763,local.y);
     f.paint = lerp(f.paint, float3(.211, .165, .119), powder);
     f.paint = lerp(f.paint, float3(.078, .053, .034), grease);
     f.metal = lerp(f.metal, .89, steel) * (1 - powder) * (1 - grease);
@@ -405,9 +444,12 @@ void FinishWalker(WalkerVarying i, float3 v, inout FinishData f)
     // Narrow reflected light on the glaze, broader on abraded areas.
     f.roughness -= plate * lerp(.075 * (1 - damage), .22 * polished, age);
     float brush = machined * (.31 * grain + .09 * scars.x);
+    f.roughness -= .14 * scuff;
     f.roughness = clamp(f.roughness + .196 * (film - .48) + .114 * grain + brush +
         .29 * powder - .124 * grease + .073 * primer - .26 * steel, .145, .93);
 
+    if (_HeavyFinish > .5 && age > .5 && machined > .5)
+        f.roughness = max(f.roughness, .33);
     // Screen derivatives convert relief in model metres to a world-space normal.
     // No view-locked grain, and no texture sliding as an actuator pivots.
     float height = .00038 * film + (.00023 + rubber * .00025) * grain
@@ -455,12 +497,26 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
     float contact = .29 + .71 * smoothstep(.002, .172, i.rest.w);
     f.visibility = i.color.a * contact;
     float3 ambient = lerp(float3(.108, .111, .12), float3(.36, .423, .508), .5 + n.y * .5);
-    if (i.local.w > 1.5)
+    // Keep Heavy armour, its independent turret and the lamp in the same
+    // lighting model. The distant rescue silhouettes retain their cheap path.
+    if (i.local.w > 1.5 && _HeavyFinish < .5)
     {
         float3 tactical = f.paint * (ambient + sun.color * saturate(dot(n, sun.direction)) * shadow);
         return half4(WalkerHaze(tactical, i.world, v, sun.direction), 1);
     }
-    if (i.local.w < .5)
+    // At reduced size retain the broad finish response without the
+    // six wear samples, scratches or relief. Use the same nominal glaze
+    // and oxide as FinishWalker with the grain at its neutral value.
+    if (_HeavyFinish > .5 && i.local.w > .5 && i.detail.y == 1)
+    {
+        float age = _StripeTint.a;
+        float3 glaze = min(f.paint * 1.07, .71) * .86 *
+                       (1 - .12 * smoothstep(.73, .763, i.local.y));
+        float3 iron = f.paint * (1.07 + .32);
+        f.paint = lerp(glaze, iron, age);
+        f.roughness -= .075 * (1 - age);
+    }
+    if (i.local.w < .5 || i.detail.y == 8)
     {
         FinishWalker(i, v, f);
         f.roughness = 1 - GeometricNormalFiltering(1 - f.roughness, f.normal, .121, .251);

@@ -22,7 +22,7 @@ namespace Crossing
             internal readonly Quaternion Turn;
             internal readonly float HalfSpan, Radius;
 
-            internal ReelSeat(bool flat)
+            internal ReelSeat(bool flat, bool authoring = false)
             {
                 // CU-N14 lies horizontal inside the blue liner. FS-N12
                 // runs fore and aft on the same heading as its single tube.
@@ -30,6 +30,15 @@ namespace Crossing
                 Turn = flat ? Quaternion.Euler(-90,0,0) : Quaternion.identity;
                 HalfSpan = flat ? .055f : .143f;
                 Radius = flat ? .171f : .106f;
+                if (!authoring)
+                {
+                    // A round winding uses the limiting section, while the
+                    // ends of the axle stay seated even as the load shrinks.
+                    float radial = RingScale(flat), height = RiseScale(flat);
+                    Offset = new Vector3(0, Offset.y * height, Offset.z * radial);
+                    HalfSpan *= flat ? height : radial;
+                    Radius *= flat ? radial : height;
+                }
             }
 
             internal Vector3 FullScale(Bounds drum)
@@ -54,15 +63,19 @@ namespace Crossing
         private bool second;
         private const float Scale = RidgeCompany.Scale;
 
-        // The race and all child sockets scale as a single assembly. Keep
-        // the actual bearing on the deck when reducing the source head.
-        private const float Bearing = .223f;
-        internal static readonly Vector3 HeavySocket = Vector3.up * (.810f - Bearing);
-        private readonly float headScale;
+        // Fixed rig anchor. The native kits and their socket transforms are
+        // already fitted to each deck in author metres, including the well.
+        internal const float Bearing = .223f;
+        private const float Anchor = .810f;
+        internal static readonly Vector3 HeavySocket = Vector3.up * (Anchor - Bearing);
+        internal static float SeatHeight(bool flat) => flat ? .744f : .679f;
+        internal static float RingScale(bool flat) => flat ? .171f / .222f : .306f / .283f;
+        internal static float RiseScale(bool flat) =>
+            ((flat ? .908f : .850f) - SeatHeight(flat)) / ((flat ? .460f : .457f) - Bearing);
+        private static Vector3 SeatOffset(Hull kind, Side faction) => kind == Hull.Heavy
+            ? Vector3.up * (SeatHeight(faction == Side.Custodians) - Anchor) : Vector3.zero;
         private readonly Vector3 seatOffset;
-        private static float HeadScale(Hull kind, Side faction) => kind != Hull.Heavy
-            ? 1f : faction == Side.Custodians ? .68f : .86f;
-        private static Vector3 SeatOffset(float ratio) => Vector3.up * (Bearing * (1 - ratio));
+        private readonly float recoilScale;
 
         private static string Key(Hull kind, Side faction) => (kind,faction) switch
         {
@@ -86,10 +99,10 @@ namespace Crossing
             heavy = kind == Hull.Heavy;
             // The Heavy chassis mesh now includes the fixed shoulder and bearing.
             head = RidgeKit.Place(deck, Key(kind,faction), Vector3.zero, surface);
-            headScale = HeadScale(kind,faction);
-            seatOffset = SeatOffset(headScale);
+            recoilScale = faction == Side.Custodians ? .68f : .86f;
+            seatOffset = SeatOffset(kind,faction);
             head.localPosition = seatOffset * Scale;
-            head.localScale = Vector3.one * (Scale * headScale);
+            head.localScale = Vector3.one * Scale;
             muzzle = Socket(head, "Muzzle");
             if (heavy)
             {
@@ -111,7 +124,7 @@ namespace Crossing
             local.y = 0;
             var yaw = local.sqrMagnitude < 1e-8f ? Quaternion.identity : Quaternion.LookRotation(local);
             head.localRotation = yaw;
-            head.localPosition = (seatOffset + yaw * (Vector3.back * (headScale * recoil))) * Scale;
+            head.localPosition = (seatOffset + yaw * (Vector3.back * (recoilScale * recoil))) * Scale;
         }
 
         internal void Track(Vector3 position, Vector3 aim, int rounds, float seconds)
@@ -158,8 +171,7 @@ namespace Crossing
             var asset = RidgeKit.RequirePrefab(key);
             Vector3 port = Socket(asset.transform,"Muzzle").localPosition;
             var yaw = aim.sqrMagnitude < 1e-8f ? Quaternion.identity : Quaternion.LookRotation(aim);
-            float ratio = HeadScale(kind,faction);
-            return ground + yaw * ((socket + SeatOffset(ratio) + port * ratio) * Scale);
+            return ground + yaw * ((socket + SeatOffset(kind,faction) + port) * Scale);
         }
     }
 }

@@ -3,6 +3,8 @@ import bpy,sys,struct
 from pathlib import Path
 from mathutils import Vector
 dest=Path(sys.argv[-1])
+expected={f'Heavy{side}_LOD{lod}' for side in ('CU','FS') for lod in range(3)}
+assert {c.name for c in bpy.data.collections if c.name.startswith('Heavy')}==expected
 dest.mkdir()
 scene=bpy.context.scene
 scene.render.engine='CYCLES'
@@ -45,6 +47,10 @@ for c in bpy.data.collections:
   mesh.calc_loop_triangles()
   for tri in mesh.loop_triangles:
    m=mesh.materials[tri.material_index]
+   a,b,d=(mesh.vertices[i].co for i in tri.vertices)
+   authored=sum((mesh.corner_normals[k].vector for k in tri.loops),Vector())
+   if (b-a).cross(d-a).dot(authored)<=0:
+    raise ValueError(f'{c.name} {ob.name} invalid triangle {tri.index}')
    for k in tri.loops:
     p=matrix@mesh.vertices[mesh.loops[k].vertex_index].co
     n=(normal@mesh.corner_normals[k].vector).normalized()
@@ -57,13 +63,14 @@ for c in bpy.data.collections:
   obj.to_mesh_clear()
  print(c.name,len(vertices),len(indices)//3,flush=True)
  assert len(vertices)<65536
+ assert {v[10:13] for v in vertices}=={(0,0,0)}|{(kind,f,s) for kind in range(2,6) for f in (-1,1) for s in (-1,1)}
  with (dest/(c.name+'.bin')).open('wb') as out:
   out.write(struct.pack('<ii',len(vertices),len(indices)))
   for v in vertices: out.write(struct.pack('<22f',*v))
   out.write(struct.pack('<%dH'%len(indices),*indices))
  for reverse in ([False,True] if level==0 else [False]):
   scene.view_layers[0].material_override=clay if not reverse else None
-  scene.camera.location=(2.36,2.1*(-1 if reverse else 1),1.91)
+  scene.camera.location=(2.62,2.33*(-1 if reverse else 1),2.07)
   scene.camera.rotation_euler=(Vector((0,0,.446))-scene.camera.location).to_track_quat('-Z','Y').to_euler()
   scene.render.filepath=str(dest/(c.name+('_back' if reverse else '')+'.png'))
   bpy.ops.render.render(write_still=True)

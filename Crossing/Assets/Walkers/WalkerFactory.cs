@@ -68,11 +68,9 @@ namespace Crossing
                 AprilRotation(travel, motion, seconds) * (AprilSeat - pivot);
         }
 
-        // Rest centres in local Y,Z. Mirror Z for the rear assembly.
-        public const float HeavyCycle = .60f;
-        public static readonly Vector2 HeavyHip = new(.590f, .320f);
-        public static readonly Vector2 HeavyKnee = new(.330f, .580f);
-        public static readonly Vector2 HeavyAnkle = new(.089f, .675f);
+        // All measurements are in the Heavy master's metres, before company scale.
+        // The longer rescue cycle would exceed the telescopic sleeve overlap.
+        public const float HeavyCycle = .40f;
 
         // Only the two Heavy chassis use these finishes. Keep the legacy
         // carrier, formation and shared light hulls on their authored paint.
@@ -81,8 +79,16 @@ namespace Crossing
             var paint = Paint(farShore);
             paint.name = farShore ? "Heavy | Blackened steel" : "Heavy | Ivory enamel";
             paint.SetFloat("_HeavyFinish", 1f);
-            paint.SetVector("_HeavyLink", new Vector4(HeavyHip.x, HeavyHip.y, HeavyKnee.x, HeavyKnee.y));
-            paint.SetVector("_HeavyFoot", new Vector4(HeavyAnkle.x, HeavyAnkle.y, HeavyCycle, 0f));
+            // Hip, knee and ankle in forward local Y,Z. The rear CU pair
+            // opens 47 mm at the ankle. Both Far Shore pairs open 76 mm.
+            Vector2 hip = farShore ? new Vector2(.570f, .334f) : new Vector2(.588f, .320f);
+            Vector2 knee = farShore ? new Vector2(.383f, .589f) : new Vector2(.350f, .600f);
+            Vector2 ankle = farShore ? new Vector2(.110f, .714f) : new Vector2(.089f, .737f);
+            paint.SetVector("_HeavyLink", new Vector4(hip.x, hip.y, knee.x, knee.y));
+            paint.SetVector("_HeavyFoot", new Vector4(ankle.x, ankle.y, HeavyCycle, .050f));
+            paint.SetVector("_HeavySplay", farShore
+                ? new Vector4(.424f, .076f, .076f, .32f)
+                : new Vector4(.385f, 0f, .047f, .32f));
             return paint;
         }
 

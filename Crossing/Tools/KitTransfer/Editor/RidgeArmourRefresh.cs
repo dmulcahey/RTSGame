@@ -20,17 +20,17 @@ namespace Crossing.Editor
 
         private const string HeavyFS="CombatHeavyFS", MantleFS="CombatMantleFS", PatrolFS="CombatPatrolFS";
 
-        // Freeze DL21's post-axle CU masters and the corresponding FS
+        // Freeze the pre-fit CU masters and the corresponding FS
         // originals. A complete, already-matching set is an idempotent no-op.
         // Unknown edits or an interrupted export require a clean authoring copy.
         private static readonly (string key,int lod,string guid,string sha)[] Previous =
         {
-            (Heavy,0,"1fe82718e44954d63bcd267e2b1c0844","689d8263403d81a66301116a8d2fe4a46819a4a08a72346fdb41b60c11d18a79"),
-            (Heavy,1,"d23cf2feecbaf4ff9a3ec00ddaea5e05","96641e8dab43efc5b4ff7fd94d8d9bb12ed2d5bf864aae1ad0a57b9d3569c822"),
-            (Heavy,2,"aac2e4e2987cc468a8f8b3811092660a","002ba1fc46166a42de84f7cf93a594ce07d8658cb935f0637ffab976c34fcbae"),
-            (HeavyFS,0,"4eabb13d380ca4692a08635953cef41d","a2b292bf7cfe8b8d10c2e86641d845ecba8214474d2996fc54c49d1bddfd7592"),
-            (HeavyFS,1,"7abfd6b5332b6476f816efb119df4350","65222c5af13c346227d403396744bf5f1642b50c08126c4b80250919af8519b5"),
-            (HeavyFS,2,"05e6ada12992847ee95742c576144c53","72e26b2afa6732b0ea6d674df0927165ef21702b8cc7b8544be6c5d16dd778c7"),
+            (Heavy,0,"1fe82718e44954d63bcd267e2b1c0844","6461f0aea5150b4b38a842353cbcaf1ae303081bcc3e55b2d2afdf87beaa226e"),
+            (Heavy,1,"d23cf2feecbaf4ff9a3ec00ddaea5e05","ee6cedf1c6a407210b264e80961b73d32119919a93acff2dc1366d2b4f11b929"),
+            (Heavy,2,"aac2e4e2987cc468a8f8b3811092660a","fe7be307881cfbade4b897ebfa1c2e4ab10d23a27b5fb0db63fb6fb295c36953"),
+            (HeavyFS,0,"4eabb13d380ca4692a08635953cef41d","45b43661ac9702ef663f54e8dab6f9b8fec47585c5b4697cd8bef09d61c9b814"),
+            (HeavyFS,1,"7abfd6b5332b6476f816efb119df4350","d4d293fe24980704a60adbcb53eea20bb3b7519ddcefe72ed2f40e309be9e185"),
+            (HeavyFS,2,"05e6ada12992847ee95742c576144c53","fb1c16ee9c8f011afd7a4194132bc224172de872db5304caf260401a352dc735"),
             (Mantle,0,"56c1ba35686004d899eedb917fcfbf36","9fd299e05536c9bc0d1f7ed6d7d555a19dcd511755de20629c66de84f28fb4ed"),
             (Mantle,1,"e7cbc01ef8ede4a6ab8883ade167210f","170bb482d395838859632d7651a7517f46c1d1fe99996a3e5760301ccba96fca"),
             (Mantle,2,"2a3b3082c6cf845de937d7fec0375a38","9e6108d5be0b755c19287f2d273c025e15a719eb801736296db87ec57f905a2c"),
@@ -43,6 +43,18 @@ namespace Crossing.Editor
             (PatrolFS,0,"8b2dcac5fcd884fbc8a0635010041614","df1288af72055fdefb19a862fcb43b64bacf3f90caa4c8168625f8cfcb0fd565"),
             (PatrolFS,1,"9f5831fa7ee9c472290e6fcdd2dd572b","8753fd9b9e400db5818e0c6e15c950a6b4d6951d1b69e80910587b9dca724d95"),
             (PatrolFS,2,"20342a95c130f45cb9728bd7779e1f20","0cbda5fa9254ff3cc9972e30d1cdb9059bc1c5deb802b529287ca649ee012698")
+        };
+
+        // Full11 fitted input. Require all six matching before permitting
+        // the CU-only migration. Never accept a mixed or interrupted set.
+        private static readonly string[] Fitted =
+        {
+            "44cd332768f76be89559c11e4059a928fabeee8efb177d0d87a8cd091d88b475",
+            "7f7511d468e165f508eddaf171ee8cfc23bf7eb1a193d874e34308caaa74aa5a",
+            "7e5eff48794859a0141df7aa260891b5684087cbbf3bb9206f1e32620c0b47e9",
+            "ffe783566ab78e9b038b5097205a2d427e3add5d1d8c81cc65b237fd7cee3648",
+            "0c624434f1da19c07080f75bc7bf9d54334140779ea4b02ae91847731ee80ecc",
+            "efb7900b41d6a3912a5ff95cff33e80f3aa3aefa213667d3f589515941f8a0a8"
         };
 
         public static void Export() => Process(true);
@@ -95,14 +107,15 @@ namespace Crossing.Editor
         private static void FitCartridge(string key,Mesh head,Vector3[] points)
         {
             bool flat=key==Heavy;
-            var center=new Vector3(0,flat ? .384f : .397f,-.032f);
+            var center=new Vector3(0,flat ? .33440928f : .35015385f,flat ? -.008f : -.009f);
             Vector3 axis=flat ? Vector3.up : Vector3.forward;
-            float half=flat ? .055f : .143f, radius=flat ? .171f : .106f;
+            float half=flat ? .03805907f : .15462191f, radius=flat ? .13171622f : .07746154f;
+            float journal=flat ? .00069198f : .00108127f;
             // Both native spool LODs include their own axle. Verify the
             // authored end seats touch it, without a second shaft through
-            // the empty well. Allow one millimetre of bearing engagement.
+            // the empty well. Allow the transformed one-millimetre bearing engagement.
             bool Touch(float sign) => points.Any(p=>
-                (p-center-axis*(sign*(half-.001f))).sqrMagnitude<1e-8f);
+                (p-center-axis*(sign*(half-journal))).sqrMagnitude<1e-8f);
             Require(Touch(-1) && (flat || Touch(1)),head.name+" reel seating");
             foreach(var p in points)
             {
@@ -151,15 +164,19 @@ namespace Crossing.Editor
                 Vector3 a=p[t[i]], b=p[t[i+1]], c=p[t[i+2]];
                 Require(Vector3.Cross(b-a,c-a).sqrMagnitude>1e-15f,mesh.name+" degenerate face");
             }
-            if(key==Heavy || key==HeavyFS) FitCartridge(key,mesh,p);
+            if(key==Heavy || key==HeavyFS)
+            {
+                Require(Mathf.Abs(mesh.bounds.min.y-.223f)<.0001f,mesh.name+" bearing");
+                FitCartridge(key,mesh,p);
+            }
             if(key==Heavy)
             {
-                Require(mesh.bounds.max.y<=.465f && p.Any(v=>v.y>.45f && v.x>.19f) &&
-                        p.Any(v=>v.y>.45f && v.x<-.19f),mesh.name+" low spindle or cobalt lip");
-                Require(p.Any(v=>v.z>.361f && v.y>.37f) && p.Any(v=>v.z>.361f && v.y<.335f),
+                Require(Mathf.Abs(mesh.bounds.max.y-.387f)<.0001f && p.Any(v=>v.y>.381f && v.x>.15f) &&
+                        p.Any(v=>v.y>.381f && v.x<-.15f),mesh.name+" low spindle or cobalt lip");
+                Require(p.Any(v=>v.z>.284f && v.y>.33f) && p.Any(v=>v.z>.284f && v.y<.296f),
                         mesh.name+" two lip returns");
-                foreach(float x in new[]{-.058f,.058f})
-                    ClearPort(p,t,new Vector3(x,.353f,.362f),mesh.name);
+                foreach(float x in new[]{-.04467568f,.04467568f})
+                    ClearPort(p,t,new Vector3(x,.31295781f,.285f),mesh.name);
             }
             if(key==Patrol)
             {
@@ -170,7 +187,7 @@ namespace Crossing.Editor
             if(key==HeavyFS || key==PatrolFS)
             {
                 bool isGuard=key==PatrolFS;
-                var end=isGuard ? new Vector3(0,.354f,.623f) : new Vector3(0,.346f,.795f);
+                var end=isGuard ? new Vector3(0,.354f,.623f) : new Vector3(0,.37188461f,.620f);
                 Require(Mathf.Abs(mesh.bounds.max.z-end.z)<.0001f,mesh.name+" tip");
                 if(isGuard)
                 {
@@ -179,8 +196,8 @@ namespace Crossing.Editor
                 }
                 else
                 {
-                    Require(p.Any(v=>v.x>.22f && v.y>.435f && v.z<0) &&
-                            p.Any(v=>v.x<-.22f && v.y>.435f && v.z<0),
+                    Require(p.Any(v=>v.x>.26f && v.y>.38f && v.z<0) &&
+                            p.Any(v=>v.x<-.26f && v.y>.38f && v.z<0),
                             mesh.name+" raised receiver");
                 }
                 ClearPort(p,t,end,mesh.name);
@@ -199,7 +216,9 @@ namespace Crossing.Editor
             RidgeKitTransfer.Verify();
             var pending=new List<(Mesh master,Mesh next,string path,string guid,string meta)>();
             var fresh=new List<Mesh>();
-            int previous=0;
+            var changed=new HashSet<string>();
+            var heavyFiles=Previous.Where(p=>p.key==Heavy || p.key==HeavyFS).ToArray();
+            bool fitted=heavyFiles.Select(p=>Digest(Kits+p.key+"_LOD"+p.lod+".asset")).SequenceEqual(Fitted);
             try
             {
                 foreach(var (key,lod,guid,sha) in Previous)
@@ -216,24 +235,27 @@ namespace Crossing.Editor
                     Fit(key,next);
                     if(!Same(master,next))
                     {
-                        Require(write && (key==Heavy || key==HeavyFS) && Digest(path)==sha && AssetDatabase.IsOpenForEdit(path) &&
+                        bool eligible=fitted ? key==Heavy && Digest(path)==Fitted[lod] :
+                            (key==Heavy || key==HeavyFS) && Digest(path)==sha;
+                        Require(write && eligible && AssetDatabase.IsOpenForEdit(path) &&
                             (File.GetAttributes(path)&(FileAttributes.ReadOnly|FileAttributes.ReparsePoint))==0,
                             "unrecognized original "+path);
-                        previous++;
+                        changed.Add(path);
                     }
                     pending.Add((master,next,path,guid,Digest(path+".meta")));
                 }
-                Require(previous==0 || previous==Previous.Count(item=>item.key==Heavy || item.key==HeavyFS),"partial transfer");
+                int previous=changed.Count;
+                Require(previous==0 || previous==(fitted ? 3 : heavyFiles.Length),"partial transfer");
                 if(previous>0)
                 {
-                    foreach(var item in pending)
+                    foreach(var item in pending.Where(p=>changed.Contains(p.path)))
                     {
                         EditorUtility.CopySerialized(item.next,item.master);
                         EditorUtility.SetDirty(item.master);
                     }
                     foreach(var item in pending)
                         Require(Same(item.master,item.next),"in-memory transfer "+item.path);
-                    foreach(var item in pending)
+                    foreach(var item in pending.Where(p=>changed.Contains(p.path)))
                         AssetDatabase.SaveAssetIfDirty(item.master);
                 }
                 foreach(var item in pending)

@@ -446,7 +446,7 @@ namespace Crossing
                     if (c.Kind == Hull.Lead || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;
                     ref readonly var pose = ref motion[c.Id];
                     Quaternion rotation = pose.Rotation;
-                    Company.Add(c.Id,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,c.Kind == Hull.Heavy);
+                    Company.Add(c.Id,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,c.Kind == Hull.Heavy,pose.ContactPlane,pose.Flight);
                     // The head may traverse independently of a Heavy's armoured
                     // front. Only use a visible contact, never order coordinates.
                     int focus = c.FiringAt > 0 ? c.FiringAt : c.AttackId;

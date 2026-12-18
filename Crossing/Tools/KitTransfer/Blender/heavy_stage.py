@@ -7,6 +7,7 @@ landmarks(repo, asset) also works outside Blender for camera registration.
 """
 from pathlib import Path
 import re
+import runpy
 import struct
 
 
@@ -33,9 +34,16 @@ class _Mount:
         def pair(prefix):
             return float(_match(prefix + r'\s*\?\s*([.\d]+)f\s*:\s*([.\d]+)f', code)[choice])
 
-        self.ratio = pair('faction == Side.Custodians')
         self.bearing = float(_match(r'const float Bearing = ([.\d]+)f', code)[0])
-        self.seat = float(_match(r'HeavySocket = Vector3.up \* \(([.\d]+)f - Bearing', code)[0])
+        self.seat = pair(r'SeatHeight\(bool flat\) => flat')
+        radial = list(map(float, _match(
+            r'RingScale\(bool flat\) => flat \? (.*?)f / (.*?)f : (.*?)f / (.*?)f', code)))
+        self.rim_radius = radial[2*choice]
+        width = self.rim_radius / radial[2*choice+1]
+        crown = list(map(float, _match(
+            r'\(flat \? ([.\d]+)f : ([.\d]+)f\) - SeatHeight\(flat\)\) / \(\(flat \? (.*?)f : (.*?)f\) - Bearing', code)))
+        self.rim_height = crown[choice]
+        rise = (self.rim_height - self.seat) / (crown[2+choice] - self.bearing)
         self.sockets = {}
         for key in ['Magazine', 'Muzzle'] + (['PortB'] if self.flat else []):
             xyz = _match(r'm_Name: ' + key + r'\s+[\s\S]*?m_LocalPosition: \{x: (.*?), y: (.*?), z: (.*?)\}', prefab)
@@ -43,36 +51,28 @@ class _Mount:
         x, y, z = self.sockets['Magazine']
         dx, cu, fs, dz = map(float, _match(
             r'Offset = new Vector3\((.*?),flat \? (.*?)f : (.*?)f,(.*?)f\)', code))
-        self.reel = x + dx*self.ratio, y + dz*self.ratio, z + (cu if self.flat else fs)*self.ratio
+        self.reel = x + dx*width, y + dz*width, z + (cu if self.flat else fs)*rise
         rounds = int(_match(r'"Heavy magazine",\s*(\d+)', config)[0])
         limit = int(_match(r'MagazineLimit = (\d+)', config)[0])
         lo, hi = map(float, _match(r'Mathf.Lerp\(([.\d]+)f, ([.\d]+)f, rounds /', roles))
-        self.radius = pair('Radius = flat') * self.ratio * (lo + (hi-lo)*rounds/limit) / hi
-        self.span = pair('HalfSpan = flat') * self.ratio
+        self.radius = pair('Radius = flat') * (width if self.flat else rise) * (lo + (hi-lo)*rounds/limit) / hi
+        self.span = pair('HalfSpan = flat') * (rise if self.flat else width)
 
     def head(self, x, y, z):
-        return x*self.ratio, z*self.ratio, self.seat + (y-self.bearing)*self.ratio
+        return x, z, self.seat + y - self.bearing
 
 
 def landmarks(root, asset):
     """LOD0 registration marks. Left and right mean -X and +X, not tangents."""
     mount = _Mount(root, asset)
-    cu = mount.flat
-    points = {'muzzle': mount.sockets['Muzzle'], 'magazine': mount.sockets['Magazine'],
-              'reel': mount.reel, 'nose': (0, .714, .668) if cu else (0, .673, .607)}
-    if cu:
-        points.update(port_b=mount.sockets['PortB'], near_vent=(.424, .102, .733),
-                      far_vent=(-.424, .102, .733))
-    radius, height = (.222, .460) if cu else (.283, .457)
+    body = runpy.run_path(str(Path(__file__).with_name('heavy_body.py')))
+    points = dict(body['body_landmarks'](asset))
+    points.update(muzzle=mount.sockets['Muzzle'], magazine=mount.sockets['Magazine'], reel=mount.reel)
+    if mount.flat:
+        points['port_b'] = mount.sockets['PortB']
+    radius = mount.rim_radius
     for key, x in [('rim', 0), ('rim_left', -radius), ('rim_right', radius)]:
-        points[key] = mount.head(x, height, -.032)
-    for side, s in [('near', 1), ('far', -1)]:
-        for end, f in [('fore', 1), ('aft', -1)]:
-            for key, x, y, z in [('foot', .424, .675, 0), ('ankle', .424, .675, .089),
-                                 ('ankle_stud', .47112 if cu else .503, .675, .089),
-                                 ('hip', .424, .32, .590),
-                                 ('cap', .578, .32, .590), ('knee', .424, .58, .33)]:
-                points[f'{side}_{end}_{key}'] = (s*x, f*y, z)
+        points[key] = (x, mount.reel[1], mount.rim_height)
     return points
 
 
