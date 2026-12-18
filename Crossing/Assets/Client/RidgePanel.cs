@@ -1042,8 +1042,21 @@ namespace Crossing
                 Rect ring=ui.Actual(Center(p,r*2));
                 Color stroke=White.linear;
                 stroke.a=ringAlpha*.9f;
-                GUI.DrawTexture(ring,Texture2D.whiteTexture,ScaleMode.StretchToFill,true,0,
-                    stroke,Mathf.Max(1,Scale*(r<6 ? 1 : 1.25f)),ring.width*.5f);
+                // Leave the top of the gun silhouette clear on close views.
+                // Clip only the painted ring. Picking still uses the full body.
+                bool open=radius>=14 && (u.Kind==Hull.Patrol || u.Kind==Hull.Heavy);
+                if(open)
+                {
+                    float cut=Mathf.Ceil(ring.height*.085f);
+                    GUI.BeginGroup(new Rect(ring.x,ring.y+cut,ring.width,ring.height-cut));
+                    ring.position=new Vector2(0,-cut);
+                }
+                try
+                {
+                    GUI.DrawTexture(ring,Texture2D.whiteTexture,ScaleMode.StretchToFill,true,0,
+                        stroke,Mathf.Max(1,Scale*(r<6 ? 1 : 1.25f)),ring.width*.5f);
+                }
+                finally { if(open) GUI.EndGroup(); }
             }
             if (u.Kind==Hull.Lead)
             {

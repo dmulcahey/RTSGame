@@ -34,7 +34,7 @@ namespace Crossing
         private AudioClip orderSound = null!, shotSound = null!;
         private static string NameOf(Side value) => value == Side.Custodians ? "Custodians" : "Far Shore";
         private Vector2 Pointer => new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
-        private float Scale => Mathf.Min(Screen.width / 1440f, Screen.height / 810f);
+        private float Scale => FieldHud.LayoutScale(Screen.width, Screen.height);
         private Rect Board => new Rect((ui.W - 1350) * .5f, (ui.H - 600) * .5f, 1000, 600);
 
         internal void Open(CommandPost owner, string path, Action window)

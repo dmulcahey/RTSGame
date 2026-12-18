@@ -45,6 +45,8 @@ namespace Crossing
         internal Vector2 PressPoint { get; private set; }
         public float W { get; private set; }
         public float H { get; private set; }
+        internal static float LayoutScale(float width, float height) =>
+            Mathf.Min(width / 1440f, height / 810f);
         private static Color Rgb(int rgb, float alpha = 1) =>
             new Color((rgb >> 16) / 255f, (rgb >> 8 & 255) / 255f, (rgb & 255) / 255f, alpha);
 
@@ -56,7 +58,7 @@ namespace Crossing
                 mono = Font.CreateDynamicFontFromOSFont(new[] { "Menlo", "Courier New" }, 14);
                 title = Font.CreateDynamicFontFromOSFont(new[] { "Avenir Next", "Helvetica Neue", "Arial" }, 24);
             }
-            scale = Mathf.Min(Screen.width / 1440f, Screen.height / 810f);
+            scale = LayoutScale(Screen.width, Screen.height);
             W = Screen.width / scale;
             H = Screen.height / scale;
             pointer = mouse / scale;
