@@ -1,7 +1,10 @@
 """Classify ordinary observations without access to fixture inputs or receipts."""
 from collections import Counter
 
+import baseline
 import coverage_registry
+import pairs
+import trends
 import runner
 
 
@@ -65,9 +68,18 @@ NEXT = {
 }
 
 
-def analyze(root, cases):
+def measured(record, reference):
+    status, regression = baseline.compare(record, reference)
+    alerts = trends.local(record)
+    if regression:
+        alerts.append(regression)
+    return status, alerts
+
+
+def analyze(root, cases, reference=None):
     groups, outcomes, winners = {}, Counter(), Counter()
-    successful, records = [], []
+    successful, records, measured_cases = [], [], []
+    comparisons = Counter()
     omitted = 0
     for path in cases:
         report = runner.read(path / "report.json")
@@ -76,28 +88,64 @@ def analyze(root, cases):
         records.append(dict(case=key, status=report["status"], kind=report["kind"],
                             tick=report["tick"], winner=report.get("winner"),
                             leads=report.get("leadCount")))
+        observations = findings(path)
         if report["status"] == "passed":
             successful.append(path)
+            if (path / "case.json").exists() and "auditHash" in report:
+                data = trends.record(path, key)
+                status, alerts = measured(data, reference)
+                comparisons[status] += 1
+                records[-1]["comparison"] = status
+                records[-1]["signals"] = alerts
+                records[-1]["samples"] = len(data.pop("samples", []))
+                records[-1]["tickMs"] = data["result"]["tickMs"]
+                # Only the paired bank fields and fixed-age sample survive collection.
+                audit = data["audit"]
+                data["audit"] = dict(banks=audit["banks"], map=dict(banks=[
+                    dict(pad=b["pad"], bestTripMm=b.get("bestTripMm")) for b in audit["map"]["banks"]]))
+                measured_cases.append(data)
+                for row in alerts:
+                    observations.append(dict(row, measured=True))
             if report["kind"] == "terminal":
                 winners[str(report["winner"])] += 1
         if "auditHash" in report:
             omitted += runner.read(path / "audit.json")["omitted"]
-        for row in findings(path):
+        for row in observations:
             sig = signature(row)
             group = groups.setdefault(sig, dict(signature=sig, case=key, evidence=row,
                 priority=1 if row.get("incident") else 2, occurrences=0, cases=[],
-                next=NEXT.get(row["kind"], "Inspect the first failing tick and compare a matched control.")))
+                next=row.get("next") or NEXT.get(row["kind"], "Inspect the first failing tick and compare a matched control.")))
             group["occurrences"] += 1
             if not group["cases"] or group["cases"][-1] != key:
                 group["cases"].append(key)
+    paired = pairs.analyze(measured_cases)
+    peer_alerts, eligible = trends.outliers(measured_cases)
+    # These depend on a population. A single replay cannot confirm them.
+    cohort = paired["alerts"] + peer_alerts
+    sampling = Counter()
+    for r in records:
+        if r["status"] == "passed":
+            sampling["measured"] += bool(r.get("samples"))
+            sampling["memory"] += r.get("samples", 0) >= 9
+            sampling["budget"] += r.get("samples", 0) > 0 and r["tick"] > 300
     ranked = sorted(groups.values(), key=lambda g: (g["priority"], -len(g["cases"]),
                                                     -g["occurrences"], g["signature"]))
     runner.save(root / "collection.json", dict(count=len(cases), cases=records, outcomes=outcomes, winners=winners,
-                omitted=omitted, coverage=coverage_registry.summarize(successful), passed=len(successful)))
+                omitted=omitted, paired=paired, openingOutliers=peer_alerts, eligibleOpenings=eligible,
+                cohortCount=len(cohort), comparisons=comparisons, sampling=sampling,
+                legacyReference=bool(reference and any(not c["sealedInputs"] for c in reference["cases"].values())),
+                baseline=reference["root"] if reference else None,
+                coverage=coverage_registry.summarize(successful), passed=len(successful)))
     return ranked
 
 
-def finish(root, groups, repeats):
+def population_cases(summary):
+    """Spend spare replay slots on examples without adding votes to the population."""
+    for row in summary["openingOutliers"] + summary["paired"]["alerts"]:
+        yield from row.get("cases", [row["case"]])[:2]
+
+
+def finish(root, groups, repeats, reference=None):
     summary = runner.read(root / "collection.json")
     outcomes = ", ".join(f"{n} {kind}" for kind, n in summary["outcomes"].items())
     winners = summary["winners"]
@@ -105,7 +153,7 @@ def finish(root, groups, repeats):
              f"West wins {winners.get('0', 0)} · East wins {winners.get('1', 0)} · Draws {winners.get('2', 0)}",
              f"Omitted lead details {summary['omitted']}. Counts cover retained evidence only.",
              "", "## Investigation queue", "", "P1 incidents precede P2 leads. Replay verifies recurrence, not cause.", ""]
-    if not groups:
+    if not groups and not summary["cohortCount"]:
         lines.append("No retained findings. Check run outcomes and missing coverage below.")
     for group in groups:
         key = group["case"]
@@ -113,24 +161,69 @@ def finish(root, groups, repeats):
         group["result"] = "untried"
         if key in repeats:
             path = root / repeats[key]
-            matched = runner.read(path / "report.json").get("reproduced") and group["evidence"] in findings(path)
-            group["result"] = "reproduced" if matched else "mismatch"
+            matched = runner.read(path / "report.json").get("reproduced")
+            signal = group["evidence"]
+            if matched and signal.get("measured"):
+                _, candidates = measured(trends.record(path, key), reference)
+                hit = next((r for r in candidates if trends.identity(r) == trends.identity(signal)), None)
+                group["repeatObservation"] = hit
+                if signal["kind"] in trends.NOISY:
+                    group["result"] = "observed again" if hit else "not observed again"
+                else:
+                    group["result"] = "reproduced" if hit and hit["tick"] == signal["tick"] else "mismatch"
+            else:
+                group["result"] = "reproduced" if matched and signal in findings(path) else "mismatch"
         evidence = group["evidence"]
-        link = "report" if evidence.get("incident") else "audit"
+        link = "result" if evidence.get("measured") else "report" if evidence.get("incident") else "audit"
         count = len(group["cases"])
         details = " · ".join(f"{k} {evidence[k]}" for k in ("tick", "actor", "x", "y", "receiver")
                              if k in evidence)
+        if evidence.get("measured"):
+            details += " · " + evidence["detail"]
         result = group["result"]
         if key in repeats:
             result = f"[{result}]({repeats[key]}/report.json)"
         lines += [f"- P{group['priority']} **{group['signature']}** · {count} affected "
                   f"{'run' if count == 1 else 'runs'} · {group['occurrences']} observations. "
                   f"[{key}]({key}/{link}.json) · {details} · {result}. {group['next']}"]
-    lines += ["", "## Original runs", "", "|Case|Status|Outcome|Tick|Leads|", "|---|---|---|---:|---:|"]
+    lines += ["", "## Core measurements", "",
+              "Tick timing and process growth are leads. Replays check recurrence, not displayed FPS or leaks.",
+              f"Memory screening · {summary['sampling'].get('memory',0)} runs with nine or more samples. "
+              f"Tick budget · {summary['sampling'].get('budget',0)} runs beyond the first 300 ticks.",
+              f"Reference batch {summary['baseline'] or 'disabled'} · " +
+              ", ".join(f"{k} {v}" for k, v in summary["comparisons"].items()), ""]
+    if summary["legacyReference"]:
+        lines += ["The reference predates saved timing-file checksums. Verify its local provenance.", ""]
+    lines += pairs.markdown(summary["paired"])
+    lines += ["## Population leads", "",
+              f"{summary['eligibleOpenings']} eligible openings · five boards required per width, west faction and checkpoint.",
+              "Recheck on fresh paired boards. A single replay cannot confirm a population finding.", ""]
+    for row in summary["paired"]["alerts"] + summary["openingOutliers"]:
+        examples = []
+        row["sampleReplays"] = {}
+        for key in row.get("cases", [row["case"]])[:2]:
+            examples.append(f"[{key}]({key}/audit.json)")
+            if key not in repeats:
+                continue
+            path = root / repeats[key]
+            matched = runner.read(path / "report.json").get("reproduced")
+            if matched and row["kind"] == "opening-outlier":
+                opening = trends.record(path, key)["opening"]
+                matched = opening["tick"] == row["tick"] and opening[row["metric"]] == row["value"]
+            label = "sample matched" if matched else "mismatch"
+            row["sampleReplays"][key] = label
+            examples.append(f"[{label}]({repeats[key]}/report.json)")
+        lines.append(f"- **{row['kind']}** · {' · '.join(examples)} · tick {row['tick']} · "
+                     f"{row['detail']} · {row['next']}")
+    if not summary["cohortCount"]:
+        lines.append("No population flags in eligible samples.")
+    lines += ["", "## Original runs", "", "|Case|Status|Outcome|Tick|Audit leads|Core leads|p99 ms|Comparison|", "|---|---|---|---:|---:|---:|---:|---|"]
     for case in summary["cases"]:
         key = case["case"]
         lines.append(f"|[{key}]({key}/report.json)|{case['status']}|{case['kind']}|{case['tick']}|"
-                     f"{case['leads'] if case['leads'] is not None else '—'}|")
+                     f"{case['leads'] if case['leads'] is not None else '—'}|"
+                     f"{len(case['signals']) if case.get('samples') else '—'}|"
+                     f"{case.get('tickMs',{}).get('p99','—')}|{case.get('comparison','—')}|")
     lines += ["", "## Coverage", "", f"Exposure across {summary['passed']} passing runs, including windows. "
               "Exercise does not prove correctness.", "", "|System|Status|Runs|Events|Unit|Next scenario|",
               "|---|---|---:|---:|---|---|"]
@@ -138,3 +231,5 @@ def finish(root, groups, repeats):
         lines.append(f"|{name}|{row['status']}|{row['cases']}|{row['events']}|{row.get('unit','—')}|{row['scenario']}|")
     runner.save(root / "summary.json", dict(summary, groups=groups, replays=repeats))
     (root / "summary.md").write_text("\n".join(lines)+"\n")
+    return sum("mismatch" in row["sampleReplays"].values()
+               for row in summary["paired"]["alerts"] + summary["openingOutliers"])

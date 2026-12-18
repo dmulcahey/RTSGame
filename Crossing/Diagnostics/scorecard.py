@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 import discovery
+import discovery_proof
 import runner
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmark"))
@@ -206,8 +207,9 @@ def exercise(worker, root):
     for mode, expected in EXPECTED.items():
         if expected:
             scores[mode]["accepted"] &= scores["none"]["accepted"] and scores["hold"]["accepted"]
-    passed = all(s["accepted"] for s in scores.values())
-    runner.save(root / "scorecard.json", dict(passed=passed, scores=scores))
+    discovery_passed = discovery_proof.exercise(worker, root / "discovery")
+    passed = discovery_passed and all(s["accepted"] for s in scores.values())
+    runner.save(root / "scorecard.json", dict(passed=passed, scores=scores, discoveryPassed=discovery_passed))
     lines = ["# Detector controls", "", f"Overall {'PASS' if passed else 'FAIL'}", "",
              "|Fixture|Expected|Observed|Verdict|Trigger|Delay (ticks)|Replay|Accepted|",
              "|---|---|---|---|---:|---:|---|---|"]
@@ -217,7 +219,8 @@ def exercise(worker, root):
         lines.append(f"|[{mode}]({mode}/report.json)|{score['expected'] or 'quiet'}|{observed or 'quiet'}|"
                      f"{score['result']}|{score['trigger'] or '—'}|{delay if delay is not None else '—'}|"
                      f"{score['reproduced']}|{score['accepted']}|")
-    lines += ["", "Scope limited to this worker, opening and targets. Both quiet controls must pass.",
+    lines += ["", f"[Discovery proof](discovery/proof.md) · {'PASS' if discovery_passed else 'FAIL'}", "",
+              "Scope limited to this worker, opening and targets. Both quiet controls must pass.",
               "See scorecard.json for target, independent control checks and seconds since last observed progress.",
               "Replay alone does not establish correct attribution. Other systems remain unverified."]
     (root / "scorecard.md").write_text("\n".join(lines)+"\n")

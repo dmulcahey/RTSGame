@@ -1,6 +1,6 @@
 ---
 name: crossing-simulation
-description: Run or interpret The Crossing's Watch AI vs AI diagnostics for fault injection and detector certification, unattended simulation batches, system coverage, replay, speed parity, gameplay anomalies and performance investigations in RTSGame.
+description: Run or interpret The Crossing's Watch AI vs AI diagnostics for fault injection and detector certification, unattended simulation batches, system coverage, replay, speed parity, gameplay outliers, memory growth, performance regressions, paired map and balance investigations in RTSGame.
 ---
 
 # Investigate a simulation
@@ -9,6 +9,7 @@ First locate the requested checkout. Check `git status -sb`, `git rev-parse HEAD
 
 Choose the shortest workflow that answers the question.
 
+- [Screen a population of matches](references/trends.md) for tick regressions, growth, unusual gameplay, map effects and faction or bank skew.
 - [Certify or extend a detector](references/certification.md) for evidence requirements, negative controls and the limits of a pass.
 - [Prove detection and discover issues](references/discovery.md) for fault controls, batch runs, interruption recovery, coverage gaps and prioritized replay.
 - [Record, replay and compare](references/cases.md) for a freeze, crash, different result, speed claim, or complete verification.

@@ -49,6 +49,8 @@ benchmark/run-comparison.sh --batch --worker "$worker" --out "$batch" --count 8 
 benchmark/run-comparison.sh --batch --worker "$worker" --out "$batch" --resume
 ```
 
+Use the [survey and baseline workflow](trends.md) for measured signals, comparison statuses, population leads and evidence limits. The optional `--baseline` takes a completed batch directory on a new run.
+
 ## Review and follow up
 
 1. Read `summary.md` and `summary.json`. Check requested versus completed counts and separate terminal games, tick windows, incidents and unusable evidence. A successful batch exit can include incidents. An incomplete case or replay mismatch needs investigation even if most matches passed.

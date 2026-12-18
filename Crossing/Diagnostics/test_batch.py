@@ -23,7 +23,7 @@ class BatchTests(unittest.TestCase):
         self.tick = 90
         for mock in (patch.object(batch, "starts_per_bank", return_value=3),
                      patch.object(runner, "supervise", side_effect=self.simulate),
-                     patch.object(batch.discovery, "finish")):
+                     patch.object(batch.discovery, "finish", return_value=0)):
             mock.start()
             self.addCleanup(mock.stop)
         analyze = patch.object(batch.discovery, "analyze", return_value=[])
@@ -83,6 +83,21 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(archive.read(), b"{}\n" * 1024)
         self.assertEqual(batch.main(self.args + ["--resume"]), 1)
         self.assertEqual(len(self.runs), 4)
+
+    def test_spare_replays_check_distinct_population_examples(self):
+        def analyze(root, completed, reference):
+            first, second, third = [str(p.relative_to(root)) for p in completed]
+            runner.save(root / "collection.json", dict(
+                openingOutliers=[dict(case=second), dict(case=second)],
+                paired=dict(alerts=[dict(case=first, cases=[first, third])])))
+            return [dict(case=first)]
+
+        self.analyze.side_effect = analyze
+        self.assertEqual(batch.main(self.args + ["--count", "3"]), 0)
+        self.assertEqual(len(self.runs), 6)
+        self.assertEqual(len(runner.read(self.root / "replays.json")), 3)
+        self.assertEqual(batch.main(self.args + ["--resume"]), 0)
+        self.assertEqual(len(self.runs), 6)
 
     def test_incident_is_not_compacted(self):
         self.status = "incident"

@@ -13,11 +13,27 @@ namespace Crossing
         private readonly Action<string,object> write;
         private readonly Action flush;
         private bool fired;
+        private const int DelayMs=40, SlowPeriod=10, SlowCount=18;
+        private const int ChunkBytes=4*1024*1024, RetainPeriod=300, ChunkCount=10;
+        private readonly System.Collections.Generic.List<byte[]> retained=new();
+        private bool delayed;
+
+        internal static bool MeasurementFixture(string name)=>name is "slow" or "retain" or "drought";
+        internal static int DefaultTrigger(string name)=>name switch
+        {
+            "freeze" or "crash" or "exception" or "diverge"=>15,
+            "slow"=>601,
+            "retain"=>600,
+            _=>1
+        };
+
         internal bool Hold {get; private set;}
 
         internal Injection(string fault,int trigger,Action<string,object> write,Action flush)
         {
             if(fault=="map" && trigger!=1) throw new ArgumentException("Map fixture requires opening tick 1");
+            if(MeasurementFixture(fault) && trigger!=DefaultTrigger(fault))
+                throw new ArgumentException("Measurement fixture requires its fixed trigger");
             this.fault=fault;
             this.trigger=trigger;
             this.write=write;
@@ -34,6 +50,12 @@ namespace Crossing
         internal void InsideStep(int tick)
         {
             if(fault=="exception" && tick>=trigger) ThrowStepException();
+            // WatchTick runs this hook before incrementing the completed tick.
+            if(fault=="slow" && Due(tick+1,SlowPeriod,SlowCount))
+            {
+                Thread.Sleep(DelayMs);
+                delayed=true;
+            }
         }
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -45,6 +67,11 @@ namespace Crossing
             if(tick<trigger) return;
             switch(fault)
             {
+                case "drought":
+                    if(tick>=3600) break;
+                    bool held=game.DelayWestHarvest();
+                    if(held && !fired) Record(tick,new {seat=0});
+                    break;
                 case "exception":
                     Record(tick,new {exceptionType=typeof(InvalidOperationException).FullName,
                         site=typeof(Injection).FullName+"."+nameof(ThrowStepException)});
@@ -74,8 +101,27 @@ namespace Crossing
             }
         }
 
+        private bool Due(int tick,int period,int count)
+        {
+            int age=tick-trigger;
+            return age>=0 && age<period*count && age%period==0;
+        }
+
         internal void After(Duel game)
         {
+            // Keep receipt I/O and allocation work outside the step timer.
+            if(delayed)
+            {
+                if(!fired) Record(game.Tick,new {delayMs=DelayMs,every=SlowPeriod,count=SlowCount});
+                delayed=false;
+            }
+            if(fault=="retain" && Due(game.Tick,RetainPeriod,ChunkCount))
+            {
+                var chunk=new byte[ChunkBytes];
+                Array.Fill(chunk,(byte)1);
+                retained.Add(chunk);
+                if(!fired) Record(game.Tick,new {bytes=ChunkBytes,every=RetainPeriod,count=ChunkCount});
+            }
             if(fired || game.Tick<trigger) return;
             if(fault=="diverge") Record(game.Tick,game.InjectHealth());
             else if(fault=="credit" && game.InjectCredit()) Record(game.Tick,new {seat=0,deltaAlloy=100L});
@@ -105,6 +151,20 @@ namespace Crossing
                 .Select(i=>layout.PickupAt(node,i))
                 .Select((p,i)=>new RidgeSite(-1-i,0,Hull.Tower,p.X,p.Y));
             return field.WithSites(field.Structures.Concat(obstacles).ToArray(),field.Supports);
+        }
+
+        // Prevent completion before cargo, finite reserves or ledgers are mutated.
+        internal bool DelayWestHarvest()
+        {
+            bool changed=false;
+            foreach(var unit in units)
+            {
+                if(unit.Seat!=0 || unit.Health<=0 || unit.State!=Work.Gather ||
+                   unit.GatherLoad<=0 || unit.WorkTicks!=1) continue;
+                unit.WorkTicks++;
+                changed=true;
+            }
+            return changed;
         }
 
         internal object InjectHealth()

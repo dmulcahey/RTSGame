@@ -30,6 +30,8 @@ namespace Crossing
         private object? map;
         private string? failure;
 
+        internal int[] Deliveries()=>new[]{banks[0].deliveries,banks[1].deliveries};
+
         internal void Decision(DuelView view)
         {
             var bank=banks[view.Seat];

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+import baseline
 import discovery
 import runner
 
@@ -56,7 +57,11 @@ def inputs(options, starts_per_bank):
 
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    checksum = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(chunk)
+    return checksum.hexdigest()
 
 
 def attempt(worker, plan, slot, case, replay=None):
@@ -68,6 +73,9 @@ def attempt(worker, plan, slot, case, replay=None):
     if marker.exists():
         receipt = runner.read(marker)
         path = slot / f"{receipt['attempt']:03d}"
+        for key in ("case", "result"):
+            if key in receipt and receipt[key] != digest(path / (key + ".json")):
+                raise ValueError(f"Changed {key} in {path}")
         if receipt["report"] != digest(path / "report.json"):
             raise ValueError(f"Report changed in {path}")
     else:
@@ -89,7 +97,13 @@ def attempt(worker, plan, slot, case, replay=None):
         if key in report and digest(path / name) != report[key]:
             raise ValueError(f"Changed {name} in {path}")
     if not marker.exists():
-        atomic(marker, dict(attempt=number, report=digest(path / "report.json")))
+        seal = dict(attempt=number, report=digest(path / "report.json"))
+        for name in ("case", "result"):
+            if (path / (name + ".json")).exists():
+                seal[name] = digest(path / (name + ".json"))
+        if report["status"] == "passed" and (path / "checkpoints.jsonl").exists():
+            seal["trace"] = digest(path / "checkpoints.jsonl")
+        atomic(marker, seal)
     return path, report
 
 
@@ -122,13 +136,16 @@ def execute(root, worker, plan):
         completed.append(path)
         failures += report["status"] in ("invalid", "incomplete")
         atomic(root / "progress.json", dict(completed=i, requested=len(plan["cases"]), phase="collect"))
-    groups = discovery.analyze(root, completed)
+    groups = discovery.analyze(root, completed, plan.get("reference"))
     representatives = dict(zip((str(p.relative_to(root)) for p in completed), plan["cases"]))
     repeats = {}
-    for group in groups:
+    queue = [g["case"] for g in groups]
+    collection = root / "collection.json"
+    if collection.exists():
+        queue.extend(discovery.population_cases(runner.read(collection)))
+    for key in queue:
         if len(repeats) >= plan["options"]["replay_top"]:
             break
-        key = group["case"]
         if key in repeats:
             continue
         case = representatives[key]
@@ -139,9 +156,11 @@ def execute(root, worker, plan):
         repeats[key] = str(path.relative_to(root))
         failures += not report.get("reproduced", False)
         atomic(root / "replays.json", repeats)
-    discovery.finish(root, groups, repeats)
+    mismatches = discovery.finish(root, groups, repeats, plan.get("reference"))
+    if not failures and (mismatches or any(g.get("result") == "mismatch" for g in groups)):
+        failures += 1
     if plan["options"]["keep"] == "compact":
-        protected = {group["case"] for group in groups}
+        protected = set(queue)
         for path in completed:
             if str(path.relative_to(root)) not in protected:
                 compact(path)
@@ -155,6 +174,7 @@ def main(argv=None):
                                      epilog="Use --count for a new batch or --resume with only --worker and --out.")
     parser.add_argument("--worker", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--baseline", type=Path, help="Completed natural reference batch, absolute path")
     parser.add_argument("--resume", action="store_true")
     for name in ("count", *DEFAULTS):
         kind = str if name == "keep" else float if name in ("limit", "timeout") else int
@@ -165,9 +185,9 @@ def main(argv=None):
     if not opts.out.is_absolute() or not opts.worker.is_absolute():
         parser.error("Use absolute worker and output paths")
     root, worker = opts.out.resolve(), opts.worker.resolve(strict=True)
-    supplied = {k: v for k, v in vars(opts).items() if k not in ("worker", "out", "resume") and v is not None}
+    supplied = {k: v for k, v in vars(opts).items() if k not in ("worker", "out", "resume", "baseline") and v is not None}
     if opts.resume:
-        if supplied:
+        if supplied or opts.baseline:
             parser.error("Resume uses the saved options")
         plan = runner.read(root / "plan.json")
         if plan["version"] != 1 or plan["cases"] != inputs(plan["options"], plan["startsPerBank"]):
@@ -179,6 +199,10 @@ def main(argv=None):
         starts = starts_per_bank(worker)
         plan = dict(version=1, sha256=runner.identity(worker), options=options,
                     startsPerBank=starts, cases=inputs(options, starts))
+        if opts.baseline:
+            if not opts.baseline.is_absolute():
+                parser.error("Use an absolute baseline path")
+            plan["reference"] = baseline.load(opts.baseline.resolve(strict=True))
         root.mkdir(parents=True, exist_ok=False)
         atomic(root / "plan.json", plan)
     return execute(root, worker, plan)

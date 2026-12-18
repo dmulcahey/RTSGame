@@ -29,6 +29,19 @@ benchmark/run-comparison.sh --batch --worker "$worker" --out "$cases/search" --c
 * **Triage** — Start with `summary.md` or inspect `summary.json` for affected cases and representative evidence. P1 incidents precede P2 leads. Replay targets distinct representative cases. Reproducing a lead confirms recurrence, leaving its cause open. Discovery can exit successfully with incidents. Check `progress.json` for incomplete work and failures.
 * **System coverage** — `registry.json` maps activity signals to units, scenarios and available checks. Coverage aggregates passing original cases including tick windows. Consult each case’s `coverage.json` for first ticks and counts. Activity alone cannot certify correctness. Use the [discovery workflow](../../.agents/skills/crossing-simulation/references/discovery.md) for missing coverage, retention and investigation steps.
 
+## Screen for unusual behavior
+
+Ordinary batches now check post-warm-up tick budget misses, persistent managed and resident growth, delivery droughts and extended quiet periods. Compare five-minute openings within each width and west faction. Review faction swaps for geography and directional sweeps. See [thresholds, sample requirements and follow-up](../../.agents/skills/crossing-simulation/references/trends.md). These screens are advisory.
+
+```sh
+benchmark/run-comparison.sh --batch --worker "$worker" --out "$cases/survey" --count 20 --ticks 126000 --keep compact
+benchmark/run-comparison.sh --batch --worker "$worker" --out "$cases/repeat" --count 20 --ticks 126000 --baseline "$cases/survey"
+```
+
+A baseline pins comparable original costs and workload identities. For a different build archive its original worker first. A gameplay replay can match even if noisy measurements do not recur. Population findings appear separately because replay adds no independent sample. New case seals cover inputs, results and the uncompressed checkpoint stream.
+
+The scorecard includes `discovery/proof.json`. It separately runs bounded `--fault slow|retain|drought` cases with full live tracing and synthetic population checks. The [certification workflow](../../.agents/skills/crossing-simulation/references/certification.md) explains how to interpret their scope. Keep diagnostics and injected faults out of production.
+
 ## Investigate a case
 
 ```sh

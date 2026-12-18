@@ -11,7 +11,7 @@ Use the [scorecard workflow](discovery.md) on a fresh worker. Run [full verifica
 5. Confirm detection latency and replay. Use ticks for game checks. The first powered sample is one tick after staging, so the stall is due after `rate + 1` ticks. The fourth refusal is due after `3 × thinkTicks`. Verify those inputs in case.json. Require fresh evidence if an older case lacks them. Use seconds since last observed progress for watchdog cases, allowing polling uncertainty. A freeze must reach the recorded timeout on both runs. A process exit can be observed in the same poll as its last tick. A repeated miss fails. A case may reproduce even when a detector fails certification.
 6. Report the case directory, build fingerprint, outcome, target, latency, replay and remaining blind spots. Stop at the first failed gate and preserve the evidence.
 
-The automated scorecard covers its listed fixtures only. Other opening failures, carrier advisories, event loss, timing, memory and system coverage have separate checks or remain exploratory. A carrier fixture or synthetic timing sample alone cannot prove every natural incident. No score establishes absence of defects, leak freedom or human balance.
+The overall pass also requires `discoveryPassed`. Review the [discovery proof](trends.md) separately. It distinguishes live bounded worker faults from counterfactual data checks. The automated scorecard covers its listed fixtures only. Other opening failures, carrier advisories, event loss, timing, memory and system coverage have separate checks or remain exploratory. A carrier fixture or synthetic timing sample alone cannot prove every natural incident. No score establishes absence of defects, leak freedom or human balance.
 
 ## Extend coverage
 
