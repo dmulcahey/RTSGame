@@ -87,22 +87,31 @@ namespace Crossing
 
     public struct RidgeFeature
     {
-        public const int PerBank=RidgeMap.Breaks+1, Fixed=RidgeMap.Players*PerBank, GroveSlots=8,
-            Limit=Fixed+RidgeMap.Players*GroveSlots;
-        public static int Grove(int seat,int index)=>Fixed+GroveSlots*seat+index;
+        // Preserve both banks' original feature IDs. The estuary appends
+        // west/east pairs to the same bounded report and clearing mask.
+        public const int PerBank=RidgeMap.Breaks+1, Fixed=RidgeMap.Players*PerBank,
+            Limit=sizeof(ulong)*8, GroveSlots=(Limit-Fixed)/RidgeMap.Players;
+        private const int InlandSlots=8, FirstExtra=Fixed+RidgeMap.Players*InlandSlots;
+        public static int Grove(int seat,int index)=>index<InlandSlots
+            ? Fixed+InlandSlots*seat+index : FirstExtra+(index-InlandSlots)*RidgeMap.Players+seat;
         public static bool IsGrove(int id)=>(uint)(id-Fixed)<Limit-Fixed;
-        public static int Bank(int id)=>IsGrove(id)?(id-Fixed)/GroveSlots:id/PerBank;
+        public static int Bank(int id)=>id<Fixed ? id/PerBank :
+            id<FirstExtra ? (id-Fixed)/InlandSlots : (id-FirstExtra)%RidgeMap.Players;
+        public static int GroveIndex(int id)=>id<FirstExtra ? (id-Fixed)%InlandSlots :
+            InlandSlots+(id-FirstExtra)/RidgeMap.Players;
+        public static (int X,int Y,int Width,int Depth) Woodlot(RidgeMap map,int id)=>
+            map.Grove(Bank(id),GroveIndex(id));
         public int Health;
         public bool Seen;
         public static int Service(int seat)=>seat*PerBank+RidgeMap.Breaks;
         public static bool Relay(int id)=>id<Fixed && id%PerBank==RidgeMap.Breaks;
         public static int Strength(RidgeConfig config,int id)=>Relay(id)?config.RelayHealth:config.TreeHealth;
         public static bool Exists(RidgeMap map,int id)=>(uint)id<Limit &&
-            (IsGrove(id)? map.Wilds && (id-Fixed)%GroveSlots<map.GroveCount : Relay(id)||id%PerBank<map.CoverCount);
+            (IsGrove(id)? map.Wilds && GroveIndex(id)<map.GroveCount : Relay(id)||id%PerBank<map.CoverCount);
         public static (int X,int Y) Point(RidgeMap map,int id,int x,int y)
         {
             if(Relay(id)) return map.ServicePoint(id/PerBank);
-            var p=IsGrove(id)?map.Grove(Bank(id),(id-Fixed)%GroveSlots):map.Cover(id/PerBank,id%PerBank);
+            var p=IsGrove(id)?Woodlot(map,id):map.Cover(id/PerBank,id%PerBank);
             int dx=x-p.X, dy=y-p.Y;
             int px=Math.Clamp(dx,-p.Width,p.Width),py=Math.Clamp(dy,-p.Depth,p.Depth);
             if(Math.Abs(dx)-p.Width>Math.Abs(dy)-p.Depth) px=(dx>0?1:-1)*(p.Width+1);
@@ -143,6 +152,7 @@ namespace Crossing
                 return true;
             }
             int id=order.X;
+            if(u.Kind==Hull.Worker) return FellOrder(u,id);
             if(id==RidgeFeature.Service(u.Seat)||!RidgeStats.Mobile(u.Kind)||u.Damage<=0||!Stationary(u)||!HasRound(u)||
                 !RidgeFeature.Exists(layout,id)||FeatureHealth(id)==0||!SiteReach(u,id,LiveReach(u))) return false;
             ReleaseTask(u);
@@ -218,6 +228,7 @@ namespace Crossing
         }
         private bool FireOnFeature(Unit u)
         {
+            if(u.State==Work.Fell) return false;
             int id=u.AimSite;
             if(id<0) return false;
             if(FeatureHealth(id)==0||!SiteReach(u,id,LiveReach(u))) { u.AimSite=-1; return true; }
@@ -262,17 +273,26 @@ namespace Crossing
         }
         private void ResolveFeatures()
         {
+            ResolveFelling();
             foreach(var u in units)
-                if(u.AimSite>=0 && (!HasRound(u) || siteVolley[u.AimSite]>=FeatureHealth(u.AimSite))) u.AimSite=-1;
+                if(u.State!=Work.Fell && u.AimSite>=0 &&
+                    (!HasRound(u) || siteVolley[u.AimSite]>=FeatureHealth(u.AimSite))) u.AimSite=-1;
+            ulong open=CurrentPassages.ClearedMask;
             for(int i=0;i<RidgeFeature.Limit;i++)
             {
-                if(!RidgeFeature.Exists(layout,i)) continue;
+                if(siteVolley[i]==0) continue;
                 siteHits[i]=Math.Min(RidgeFeature.Strength(Config,i),siteHits[i]+siteVolley[i]);
                 siteVolley[i]=0;
-                if (RidgeFeature.IsGrove(i) && FeatureHealth(i)==0 && !CurrentPassages.Cleared(i))
-                    physicalSpans=CurrentPassages.WithGround(CurrentPassages.OpenMask,-1,0,CurrentPassages.ClearedMask|(1<<i));
+                if(RidgeFeature.IsGrove(i) && FeatureHealth(i)==0) open|=1UL<<i;
+            }
+            // Simultaneously felled stands open one physical terrain snapshot.
+            // Knowledge is still earned independently by each observer.
+            if(open!=CurrentPassages.ClearedMask) physicalSpans=CurrentPassages.WithClearings(open);
+            for(int i=0;i<RidgeFeature.Limit;i++)
+            {
+                if(siteHits[i]==0) continue;
                 for(int s=0;s<RidgeMap.Players;s++)
-                    if(SeesFeature(s,i)) witnessed[s,i]=siteHits[i];
+                    if(witnessed[s,i]!=siteHits[i] && SeesFeature(s,i)) witnessed[s,i]=siteHits[i];
             }
         }
         private RidgeFeature[] SurveyFeatures(int seat,bool all)

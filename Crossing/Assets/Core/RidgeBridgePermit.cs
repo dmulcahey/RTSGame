@@ -107,8 +107,11 @@ namespace Crossing
         internal static bool Worker(Hull kind, int speed, int cargo, int scrap, int pack) =>
             kind == Hull.Worker && speed > 0 && cargo == 0 && scrap == 0 && pack == 0;
 
+        // A breach requires the inland approach. The coastal basin has no
+        // navigable connection to the river spans.
         internal static bool Gun(Hull kind, int speed, int damage) =>
-            speed > 0 && damage > 0 && RidgeStanding.Armed(kind) && RidgeStats.Mobile(kind);
+            speed > 0 && damage > 0 && RidgeStanding.Armed(kind) &&
+            RidgeStats.Mobile(kind) && !RidgeStats.Marine(kind);
         public static bool Gun(Contact actor) => Gun(actor.Kind, actor.Speed, actor.Damage);
 
         private bool Eligible(Contact actor) => actor.Seat == seat && actor.Health > 0 && actor.BuildTicks == 0 &&

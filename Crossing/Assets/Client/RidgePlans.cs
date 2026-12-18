@@ -20,13 +20,18 @@ namespace Crossing
             v=view;
             if (!groups.TryGetValue(key,out var ids)) groups[key]=ids=new HashSet<int>();
             var hosts=new HashSet<int>();
-            int aboard=0;
+            int aboard=0,passengers=0;
             ids.RemoveWhere(id=>
             {
                 if (RidgeSelection.Find(v,id)?.Seat==v.Seat) return false;
                 foreach (var r in v.Residents)
-                    if (r.Id==id && r.Health>0 && RidgeSelection.Find(v,r.Host)?.Seat==v.Seat)
-                    { hosts.Add(r.Host); aboard++; return false; }
+                    if (r.Id==id && r.Health>0 && RidgeSelection.Find(v,r.Host) is Contact host && host.Seat==v.Seat)
+                    {
+                        hosts.Add(r.Host);
+                        aboard++;
+                        if (host.Kind==Hull.Ferry) passengers++;
+                        return false;
+                    }
                 return true;
             });
             if (save)
@@ -45,8 +50,9 @@ namespace Crossing
             if (aboard==ids.Count) selected.UnionWith(hosts);
             else foreach (int id in ids)
                 if (RidgeSelection.Find(v,id)?.Seat==v.Seat) selected.Add(id);
-            Notice($"Group {key}   ·   {ids.Count-aboard} deployed   ·   {aboard} sheltered"+
-                (aboard==ids.Count ? "   ·   Shelter selected" : ""));
+            string riding=passengers>0 ? $"   ·   {passengers} aboard" : "";
+            Notice($"Group {key}   ·   {ids.Count-aboard} deployed   ·   {aboard-passengers} sheltered"+riding+
+                (aboard==ids.Count ? hosts.Count==1 ? "   ·   Host selected" : "   ·   Hosts selected" : ""));
         }
 
         // A row is one gesture, including the individually routed members of
@@ -156,7 +162,7 @@ namespace Crossing
         }
 
         private static bool RouteOrder(Maneuver action) => RidgeSiting.IsPlacement(action) ||
-            action is Maneuver.March or Maneuver.Gather or Maneuver.ResumeSite or
+            action is Maneuver.March or Maneuver.Land or Maneuver.Gather or Maneuver.ResumeSite or
             Maneuver.Build or Maneuver.Attack or Maneuver.Shelter or Maneuver.Repair or Maneuver.Recover or
             Maneuver.Breach or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite;
 
@@ -215,7 +221,7 @@ namespace Crossing
                 case Maneuver.Train:
                     return RidgeOrders.Train(v,one,(Hull)d.X,o=>o.Y==d.Y)>0;
                 case Maneuver.CancelJob:
-                    return d.Y==0 && IsShelter(v,u) && d.X>0 &&
+                    return d.Y==0 && ProductionSite(v,u) && d.X>0 &&
                         Array.Exists(u.Jobs,j=>j.Id==d.X && !j.Returning);
                 case Maneuver.Research: return d.Y==0 && RidgeOrders.Study(v,one,d.Unit,d.X,_=>true);
                 case Maneuver.CancelResearch: return RidgeOrders.CancelStudy(v,one,d.Unit,_=>true);
@@ -234,15 +240,19 @@ namespace Crossing
                     (d.Y==0 || RidgeAdvance.CanTrain(v,u.Kind,(Hull)d.X));
                 case Maneuver.Shelter:
                     var site=RidgeSelection.Find(v,d.X);
-                    return RidgeStats.Mobile(u.Kind) && site!=null && site.Seat==v.Seat &&
-                        site.BuildTicks==0 && RidgeStanding.Producer(site.Kind);
+                    if (site?.Kind==Hull.Ferry) return RidgeOrders.CanBoard(v,u,site);
+                    return RidgeStats.Mobile(u.Kind) && !RidgeStats.Marine(u.Kind) && site!=null &&
+                        site.Seat==v.Seat && site.BuildTicks==0 && RidgeStanding.Producer(site.Kind);
                 case Maneuver.HoldPost: return RidgeStanding.Producer(u.Kind);
-                case Maneuver.Evacuate: return RidgeStanding.Producer(u.Kind) &&
+                case Maneuver.Land:
+                    return u.Kind==Hull.Ferry && RidgeFleet.TryLanding(v.Layout,d.X,d.Y,out _);
+                case Maneuver.Evacuate: return (RidgeStanding.Producer(u.Kind) || RidgeOrders.AtRamp(v,u)) &&
                     (d.X==0 || Array.Exists(v.Residents,r=>r.Host==d.Unit && r.Id==d.X));
             }
             Target target=d.Action switch
             {
-                Maneuver.March or Maneuver.Rally=>new Target(Subject.Ground,-1,d.X,d.Y),
+                Maneuver.March or Maneuver.Rally=>new Target(RidgeStats.Marine(u.Kind) || u.Kind==Hull.Dock ?
+                    Subject.Water : Subject.Ground,-1,d.X,d.Y),
                 Maneuver.Gather or Maneuver.RallyNode=>new Target(Subject.Node,d.X),
                 Maneuver.Attack or Maneuver.Repair=>new Target(Subject.Unit,d.X),
                 _=>default
@@ -260,6 +270,7 @@ namespace Crossing
                 return $"{who} build {RidgeOrders.Name(RidgeSiting.Kind(d.Action))}";
             return d.Action switch
             {
+                Maneuver.Land=>$"Land ferry {actor}",
                 Maneuver.March=>$"Move {actor}", Maneuver.Stop=>$"Stop {actor}",
                 Maneuver.Train=>$"Train {RidgeOrders.Name((Hull)d.X)} at {actor}",
                 Maneuver.CancelJob=>$"Cancel job #{d.X} at {actor}",
@@ -284,7 +295,7 @@ namespace Crossing
                 Maneuver.Stance=>$"{(FirePolicy)d.X} · {actor}",
                 Maneuver.Duty=>$"{(Duty)d.X} · {actor}",
                 Maneuver.Maintain=>$"Keep {d.Y} {RidgeOrders.Name((Hull)d.X)}",
-                Maneuver.Shelter=>$"{who} → {(RidgeSelection.Find(v,d.X)?.Kind==Hull.Base ? "HQ" : "Depot")} #{d.X}",
+                Maneuver.Shelter=>$"{who} board #{d.X}",
                 Maneuver.Attack=>$"{who} attack #{d.X}",
                 Maneuver.Escort=>$"{who} escort #{d.X}",
                 Maneuver.Repair=>$"{who} repair #{d.X}",

@@ -25,6 +25,7 @@ namespace Crossing
         private RenderTexture[]? radiance;
         private readonly RidgeFilm april, lintel;
         private readonly RidgeIndustry industry;
+        private readonly RidgeFleetView fleet;
         private readonly RidgeCampusScene campuses;
         private readonly RidgeRoles roles;
         private readonly RidgeEffects effects;
@@ -106,6 +107,7 @@ namespace Crossing
             RenderSettings.ambientGroundColor = new Color(.41f,.378f,.328f);
             Company = new RidgeCompany(valley);
             industry = new RidgeIndustry(root,this,valley.CampusFoliage);
+            fleet = new RidgeFleetView(root);
             campuses=new RidgeCampusScene(root,valley.CampusMaterial);
             roles = new RidgeRoles(root);
             effects = new RidgeEffects(root,this);
@@ -199,10 +201,18 @@ namespace Crossing
         // Update may see a reinforcement before LateUpdate has its first
         // pose. Resolve the authorized contact, never the former array slot.
         public Vector3 Member(Contact unit) => motion.Visible(unit.Id)
-            ? motion[unit.Id].Position : Ground(unit.X,unit.Y);
+            ? motion[unit.Id].Position : RidgeFleetView.Afloat(unit.Kind)
+            ? RidgeFleetView.Centre(layout,unit) : Ground(unit.X,unit.Y);
+
+        internal bool FleetHit(DuelView v,Contact c,Ray ray,out float depth) =>
+            fleet.Hit(v,c,ray,out depth);
+
+        internal Vector3 FleetHitPoint(DuelView v,Contact c,Vector3 ground,Vector3 from) =>
+            fleet.Surface(v,c,ground,from);
 
         internal Vector3 CombatPort(DuelView view, Contact unit, Vector3 ground, Vector3 aim) =>
-            roles.CombatPort(view,unit,ground,aim);
+            unit.Kind==Hull.Cutter ? fleet.Fire(view,unit,ground,aim,UnitTime)
+                                  : roles.CombatPort(view,unit,ground,aim);
 
         internal UnityEngine.Pose? SupplySocket(DuelView view, Contact receiver) =>
             roles.SupplySocket(view, receiver);
@@ -214,9 +224,11 @@ namespace Crossing
         // camera inspection and hit effects. Screen-space assistance is separate.
         public static float Height(DuelView view, Contact unit) => unit.Kind == Hull.Lead
             ? (Small(view,unit) ? RidgeFilm.LintelGameHeight : .77f)
+            : RidgeFleetView.Afloat(unit.Kind) ? RidgeFleetView.Height(unit.Kind)
             : RidgeStats.Mobile(unit.Kind) ? .56f : RidgeIndustry.Height(unit.Kind);
         public static float Radius(DuelView view, Contact unit) => unit.Kind == Hull.Lead
             ? (Small(view,unit) ? RidgeFilm.LintelGameRadius : .82f)
+            : RidgeFleetView.Afloat(unit.Kind) ? RidgeFleetView.HalfLength(unit.Kind,Small(view,unit))
             : RidgeStats.Mobile(unit.Kind) ? .51f : RidgeIndustry.Radius(unit.Kind);
         internal static Vector3 SpanPoint(RidgeMap map,int x,int y)
         {
@@ -236,6 +248,26 @@ namespace Crossing
 
         public bool TryTarget(Vector2 screen, out int x, out int y) =>
             TryGround(screen,out x,out y) && !layout.Blocked(x,y);
+
+        // A quay is surveyed at the top of its lip. A ship sails on the
+        // lower plane, irrespective of its draft or the visible sea floor.
+        // Ignore vessel, foliage and dock renderers in both projections.
+        internal bool CoastPick(Vector2 pixel,out int x,out int y,bool shore=false)
+        {
+            x=y=0;
+            var coast=layout.Coast;
+            if (coast==null || !Lens.pixelRect.Contains(pixel)) return false;
+            var ray=Lens.ScreenPointToRay(pixel);
+            if (ray.direction.y>=-.001f) return false;
+            float level=(shore ? RidgeCoast.BankHeight : RidgeCoast.Water)*.001f;
+            float distance=(level-ray.origin.y)/ray.direction.y;
+            if (distance<0 || distance>Lens.farClipPlane) return false;
+            var hit=ray.GetPoint(distance);
+            x=RidgeLayout.OriginX+Mathf.RoundToInt(hit.x*1000);
+            y=layout.MainY-Mathf.RoundToInt(hit.z*1000);
+            if (shore) return x>=coast.Left && x<=coast.Right && y>=coast.Top && y<=coast.ShelfTop;
+            return coast.Wet(x,y) && valley.Ground(ray).y<=level+.001f;
+        }
 
         // Construction needs the actual surface point even when a worker
         // could not stand on it. The seat's footprint probe decides fitness.
@@ -297,6 +329,7 @@ namespace Crossing
             // ResetRidge / Present(null) owns session teardown.
             shroud.CutDisplay();
             industry.Present(null);
+            fleet.Clear();
             effects.CutView(through);
             campuses.Present(null); // Audience and west share seat 0. Retire the outgoing steering sample.
             roles.Begin(null);
@@ -402,6 +435,7 @@ namespace Crossing
             if (radiance == null) CaptureDeck();
             industry.Present(match);
             campuses.Present(match);
+            fleet.Present(match,motion);
             rig.Reflect();
             roles.Begin(match);
             if (match != null)
@@ -409,7 +443,7 @@ namespace Crossing
                 Company.Begin(Lens,rig.DeckMirror);
                 foreach (var c in match.Units)
                 {
-                    if (c.Kind == Hull.Lead || !RidgeStats.Mobile(c.Kind)) continue;
+                    if (c.Kind == Hull.Lead || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;
                     ref readonly var pose = ref motion[c.Id];
                     Quaternion rotation = pose.Rotation;
                     Company.Add(c.Id,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight);
@@ -420,6 +454,7 @@ namespace Crossing
                         ? motion[focus].Position - pose.Position : Vector3.zero;
                     roles.Add(c,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,aim);
                 }
+                fleet.Riders(match,Company,roles);
                 Company.Draw();
                 roles.Draw();
             }
@@ -446,6 +481,7 @@ namespace Crossing
             Object.Destroy(skyVolume.gameObject);
             shroud.Dispose();
             effects.Dispose();
+            fleet.Dispose();
             roles.Dispose();
             campuses.Dispose();
             industry.Dispose();

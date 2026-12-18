@@ -248,13 +248,14 @@ namespace Crossing
                     or Maneuver.Grid or Maneuver.Shelter or Maneuver.HoldPost or Maneuver.Evacuate or Maneuver.Recover or Maneuver.CancelJob or Maneuver.Breach or Maneuver.Engineer or Maneuver.Escort
                     or Maneuver.Face or Maneuver.Signal or Maneuver.Resupply or Maneuver.ClearSite or Maneuver.Found or Maneuver.SiteBridge
                     or Maneuver.PlaceBase or Maneuver.PlaceDepot or Maneuver.PlaceTower or Maneuver.ResumeSite
-                    or Maneuver.SiteWorks or Maneuver.FoundHome
+                    or Maneuver.SiteWorks or Maneuver.FoundHome or Maneuver.PlaceDock or Maneuver.Land
                     => RidgeStanding.Valid(action,unit,x,y),
                 Maneuver.Gather => unit > 0 && (uint)x < RidgeLayout.MaxSites && y == 0,
                 Maneuver.Attack or Maneuver.Repair => unit > 0 && x > 0 && y == 0,
                 Maneuver.Research => unit > 0 && x>=1 && x<=RidgeAdvance.LastProject && y==0,
                 Maneuver.CancelResearch => unit>0 && x==0 && y==0,
-                Maneuver.Train => unit > 0 && (uint)x <= (int)Hull.Scout &&
+                Maneuver.Train => unit > 0 && (uint)x <= (int)Hull.Ferry &&
+                    RidgeStanding.Recruit((Hull)x) &&
                     (y == 0 || (x == (int)Hull.Worker && y > 0)),
                 Maneuver.Build => false, // the public host accepts world-space orders only
                 Maneuver.Stop => unit > 0 && x == 0 && y == 0,

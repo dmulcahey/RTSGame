@@ -61,14 +61,15 @@ namespace Crossing
             for (int seat = 0; seat < RidgeMap.Players; seat++)
             {
                 var known=TravelFor(seat);
-                int mask=known.OpenMask, built=known.BuiltMask, cleared=known.ClearedMask;
-                int changedTrees=CurrentPassages.ClearedMask&~cleared;
+                int mask=known.OpenMask, built=known.BuiltMask;
+                ulong cleared=known.ClearedMask;
+                ulong changedTrees=CurrentPassages.ClearedMask&~cleared;
                 if(changedTrees!=0)
                     for(int id=RidgeFeature.Fixed;id<RidgeFeature.Limit;id++)
-                        if((changedTrees&(1<<id))!=0 && (witnessed[seat,id]==RidgeFeature.Strength(Config,id) || SeesFeature(seat,id)))
+                        if((changedTrees&(1UL<<id))!=0 && (witnessed[seat,id]==RidgeFeature.Strength(Config,id) || SeesFeature(seat,id)))
                         {
                             witnessed[seat,id]=siteHits[id];
-                            cleared|=1<<id;
+                            cleared|=1UL<<id;
                         }
                 bool changed = false;
                 for (int i = 0; i < layout.SpanCount; i++)
@@ -111,7 +112,7 @@ namespace Crossing
             // boundary as the new collision map. Bank traffic stays put.
             foreach (var actor in units)
             {
-                if (actor.Health <= 0 || !RidgeStats.Mobile(actor.Kind) ||
+                if (actor.Health <= 0 || !RidgeStats.Mobile(actor.Kind) || RidgeStats.Marine(actor.Kind) ||
                     Math.Abs(Round(actor.X) - OriginX) > RidgeMap.GapHalf(span) ||
                     Math.Abs(Round(actor.Y) - CurrentPassages.SpanY(span)) > LaneHalfWidth) continue;
                 sawBreak[actor.Seat] |= bit;
@@ -337,10 +338,10 @@ namespace Crossing
                 if (info.Built) built|=1<<i;
                 sites[i]=info.Y;
             }
-            int cleared=v.Layout.ClearedMask;
+            ulong cleared=v.Layout.ClearedMask;
             if(layout.Wilds)
                 for(int id=RidgeFeature.Fixed;id<v.Features.Length;id++)
-                    if(v.Features[id].Health==0 && RidgeFeature.Exists(layout,id))cleared|=1<<id;
+                    if(v.Features[id].Health==0 && RidgeFeature.Exists(layout,id))cleared|=1UL<<id;
             v.Layout=v.Layout.WithReportedWorks(mask,sites,built,cleared);
             foreach (var c in v.Units)
             {

@@ -14,12 +14,12 @@ namespace Crossing
             public RidgeRecruitment Roster;
             public int Mobile => Roster.Mobile;
             public int Queued => Roster.Queued;
-            public int Workers, Idle, Army, Scouts;
+            public int Workers, Idle, Army, Scouts, Vessels;
             public int Count, Movers, Builders, Recon, AlloyLoad, RareLoad, RoundsLoad, Health, Maximum;
             public Contact? First, Producer, Lab, Blocked, Unstaffed;
             public int Guards, Linked, ScrapLoad;
             public Contact? Guard, Ally, HeldGuard;
-            public bool MixedFire, ShowConvoy;
+            public bool MixedFire, ShowConvoy, Skimmer;
             public bool Convoy => Guards>0 && Ally!=null && Count==Guards+1 && Movers==Count;
         }
 
@@ -54,7 +54,7 @@ namespace Crossing
                         if (u.State==Work.Idle) t.Idle++;
                     }
                     else if (u.Kind==Hull.Scout) t.Scouts++;
-                    else t.Army++;
+                    else if (!RidgeStats.Marine(u.Kind) || u.Kind==Hull.Cutter) t.Army++;
                 }
                 else
                 {
@@ -68,6 +68,8 @@ namespace Crossing
                 t.First??=u;
                 t.Count++;
                 if (RidgeStats.Mobile(u.Kind)) t.Movers++;
+                if (RidgeStats.Marine(u.Kind)) t.Vessels++;
+                if (u.Kind==Hull.Skimmer) { t.Skimmer=true; t.AlloyLoad+=u.Cargo; }
                 if (u.Kind==Hull.Patrol)
                 {
                     t.Guards++;
@@ -117,7 +119,8 @@ namespace Crossing
             var t=CountRidge(v);
             bool targeting=PlacingCampus || PlacingBridge;
             t.ShowConvoy=t.Convoy && !targeting && !placement.HasValue && (t.Builders==0 ||
-                !CanBuildSelection(v,Hull.Depot) && !CanBuildSelection(v,Hull.Tower) && !CanBuildSelection(v,Hull.Base));
+                !CanBuildSelection(v,Hull.Depot) && !CanBuildSelection(v,Hull.Tower) && !CanBuildSelection(v,Hull.Base) &&
+                (!v.Layout.Coastal || !CanBuildSelection(v,Hull.Dock)));
             if (dragging) ui.Drag(Box(new Vector2(start.x,ui.H*Scale-start.y),Pointer));
             bool study=!targeting && v.Config.Progression && t.Count==1 && t.First?.Kind==Hull.Depot &&
                 t.First.BuildTicks==0 && !placement.HasValue;
@@ -125,11 +128,12 @@ namespace Crossing
             var actions=ActionArea;
             float projectWidth=v.Doctrine!=0 && v.Research==0 ? 1144 : 960;
             var projects=new Rect(actions.xMax-projectWidth,actions.y-85,projectWidth,79);
-            bool onScreen=RidgeMarkers(v,t.Builders>0 && !targeting,study ? projects : default);
+            bool onScreen=RidgeMarkers(v,t.Builders>0 && !targeting,study ? projects : default,t.Skimmer && !targeting);
             // Draw construction below the HUD. Its paint never creates a
             // click target, even when a footprint crosses a card or inset.
             string? preview=v.Layout.FreePlacement && placement.HasValue && !siteOverHud ?
                 DrawSitePreview(v,placement.Value,Input.mousePosition) : null;
+            DrawFellingPreview(v);
             DrawCampusGhost(v);
             RidgeEconomyStrip(v,t);
             DrawFirstOrders(v,FirstOrderArea);
@@ -239,6 +243,8 @@ namespace Crossing
                 return RidgeAdvance.Name(v.Own,v.Research)+"   ·   "+StudyPercent(v)+"%";
             if(u.Kind==Hull.Patrol && (u.EscortId>0 || u.RouteHeld || u.Standby==Standby.NoWork))
                 return RidgeStanding.Support(v,u).Status;
+            if (RidgeStats.Marine(u.Kind)) return VesselStatus(v,u);
+            if (u.State==Work.Board) return "Boarding #"+u.BoardingId;
             if (u.Kind==Hull.Scout)
                 return (u.Jamming?"Jamming":u.Concealed?"In cover":u.State==Work.Move?"Exposed · moving":"Exposed · listening")+$"   ·   {RidgeAdvance.Sight(v,u.Kind)/1000f:0.#} m sight";
             if (u.BuildTicks>0)
@@ -257,7 +263,7 @@ namespace Crossing
                     Work.Gather => u.WorkTicks>0 ? "Loading" : "To deposit", Work.Return => "Returning", Work.Move => "Moving",
                     Work.Breach => "Attacking a crossing",
                     Work.Engineer => u.WorkTicks>0 ? "Engineering a crossing" : "To the landing",
-                    Work.Board => "Boarding #"+u.BoardingId,
+                    Work.Fell => u.WorkTicks>0 ? "Clearing   ·   "+JobTime(u.WorkTicks)+" left" : "To woodlot",
                     Work.Salvage => (u.Capturing?"Rebuilding #":"Stripping #")+u.WreckId,
                     Work.Commission =>"Terrace works    ·    V",
                     Work.Resupply => u.AmmoPack>0?"Deliver to #"+u.ResupplyId:"Loading for #"+u.ResupplyId,
@@ -274,7 +280,7 @@ namespace Crossing
             if(u.AimSite>=0) return "Clearing site #"+(u.AimSite+1);
             if (u.FiringAt>0) return "Firing";
             if (u.State==Work.Attack || u.AttackId>0) return "Attacking";
-            if (u.Kind==Hull.Base || u.Kind==Hull.Depot) return "Queue empty";
+            if (RidgeEconomy.Trainer(u.Kind)) return "Queue empty";
             if (u.State==Work.Move) return "Moving";
             return u.State==Work.Blocked ? "Blocked" : "Standing by";
         }
@@ -289,6 +295,8 @@ namespace Crossing
                 return;
             }
             string title=SelectionTitle(v,t);
+            if (t.Count==1 && RidgeStats.Marine(t.First.Kind))
+                title=VesselName(v.Own,t.First.Kind)+"   ·   "+title;
             if (t.Count==1 && t.First.Veteran>0 && v.Config.Progression)
                 title+="   ·   Rank "+t.First.Veteran;
             ui.Fit(new Rect(x,y+5,onScreen ? width : width-86,27),title,20,White,true);
@@ -299,6 +307,7 @@ namespace Crossing
             ui.Fit(new Rect(x+150,y+31,width-150,25),$"{t.Health} / {t.Maximum} HP",16,White,align:TextAnchor.MiddleRight);
             string detail=t.ShowConvoy ? RidgeStatus(v,t.Ally!) : t.Count==1 ? RidgeStatus(v,t.First) :
                 t.Convoy ? ConvoyLine(v,t) : t.Builders>0 ? GroupLoad(t) :
+                t.Vessels>0 ? $"{t.Vessels} at sea   ·   {t.AlloyLoad} alloy aboard" :
                 t.Count==t.Recon ? "Scouting group" : t.Count==t.Movers && t.Recon==0 ? "Combat group" :
                 t.Movers==0 ? "Buildings" : "Mixed group";
             ui.Fit(new Rect(x,y+54,width,24),detail,16,
@@ -474,6 +483,20 @@ namespace Crossing
             const float orderWidth=654;
             var band=new Rect(x,y+30,ActionWidth,52);
             ui.Fill(band,Blue);
+            if (placement is Hull.Ferry or Hull.Dock)
+            {
+                Hull mode=placement.Value;
+                title="Click a clear shore. Right-click or press Esc to cancel.";
+                string task=mode==Hull.Ferry ? $"Ferry #{landingFerry}   ·   Leave room for the ramp" :
+                    $"Dock   ·   {v.Config.Price(mode)} alloy   ·   {JobTime(v.Config.Duration(mode))} to build";
+                ui.Fit(new Rect(x+12,band.y,orderWidth-178,band.height),task,17,White,true);
+                var locate=new Rect(x+orderWidth-156,band.y,156,band.height);
+                Divider(locate);
+                CommandKey(locate,"View coast","",()=>ViewCoast(mode));
+                CommandKey(new Rect(x+orderWidth,band.y,ActionWidth-orderWidth,band.height),
+                    "Cancel","Esc",CancelBuild,active:true);
+                return null;
+            }
             if (PlacingBridge || PlacingCampus)
             {
                 title=PlacingCampus ? CampusSiteHint : BridgeSiteHint;
@@ -487,6 +510,7 @@ namespace Crossing
             bool studying=v.Research>0 && t.Count==1 && t.First?.Id==v.ResearchSite;
             bool train=(t.Producer!=null || studying) && !placement.HasValue;
             bool building=t.Builders>0 && !train;
+            bool launching=train && t.Producer?.Kind==Hull.Dock;
             string? advice=null;
             if (placement.HasValue && v.Layout.FreePlacement)
                 title="Place "+RidgeTitle(placement.Value,v.Own)+"   ·   Left-click a clear footprint. Right-click or Esc cancels.";
@@ -497,6 +521,7 @@ namespace Crossing
                 title=t.Producer.DeployTicks>0 ? $"Deploying {RidgeOrders.Name(t.Producer.Next)}  ·  {t.Producer.DeployTicks/(float)Duel.Rate:0.0}s left.  Orders   J" :
                     t.Producer.State==Work.Blocked ? "Clear the exits. Paid "+RidgeFee(t.Producer)+"." :
                     t.Producer.Queued>=v.Config.QueueLimit ? "Training queue full." :
+                    launching ? "Launch   /   Right-click open water to set a rally. J shows paid jobs." :
                     t.Roster.RetrainId>0 ? "Convert one unit to restore your workforce." :
                     t.Roster.Full ? "Unit limit reached, including queued units." :
                     t.Movers>0 ? "Train   /   Right-click ground to move selected units." :
@@ -506,16 +531,29 @@ namespace Crossing
             else if (building && t.Count==1 && t.First!=null && t.First.State==Work.Build &&
                 (t.First.PaidAlloy>0 || t.First.PaidRare>0))
                 title="Build   /   Reserved "+RidgeFee(t.First)+".";
+            else if (building && v.Layout.Coastal) title="Choose a building or right-click a deposit, woodlot or foundation.";
             else if (building) title=v.Layout.FreePlacement ?
                 "Choose a building, then click terrain. Right-click a foundation to resume." :
                 "Build   /   Right-click to gather or repair an ally.";
             else if (t.First!=null && t.First.BuildTicks>0) title="Construction   /   Paid "+RidgeFee(t.First)+".";
             else if (t.Count>0 && t.Count==t.Recon) title="Scouts are unarmed. Right-click ground to explore.";
+            else if (t.Vessels>0) title="Right-click open water to sail. Select one vessel to berth at a friendly dock.";
             else if (t.Count>0) title="Right-click a visible enemy to attack.";
-            else title="Destroy every completed enemy building.";
+            else title=v.Layout.Coastal ? "Destroy all completed enemy land buildings." : "Destroy every completed enemy building.";
             // A live build, resume or paid order always keeps its normal
             // button. An unavailable construction row can describe the team.
-            if(t.ShowConvoy)
+            if (t.Count==1 && t.First?.Kind==Hull.Ferry)
+                FerryActions(v,t.First,new Rect(x,band.y,orderWidth,band.height),out title);
+            else if (t.Count==1 && t.First is Contact boat && boat.Kind==Hull.Skimmer &&
+                boat.State!=Work.Return && RidgeOrders.HasLastLoad(v,boat,boat.NodeId))
+            {
+                title="Only delivered alloy is credited. A working dock must be reachable.";
+                var button=new Rect(x,band.y,177,band.height);
+                CommandKey(button,"Return load","",()=>ReturnSkimmer(boat.Id,boat.NodeId));
+                ui.Fit(new Rect(button.xMax+12,band.y,orderWidth-button.width-24,band.height),
+                    "Returns cargo and resumes work if the shoal is available.",15,White);
+            }
+            else if(t.ShowConvoy)
             {
                 title=t.Linked>0 ? "Move the protected unit alone to keep its escort." :
                     "Select Orders to assign an escort.";
@@ -523,10 +561,12 @@ namespace Crossing
             }
             else if (train || building)
             {
-                for (int i=0;i<(train ? 4 : 3);i++)
+                int count=launching ? 3 : train || v.Layout.Coastal ? 4 : 3;
+                for (int i=0;i<count;i++)
                 {
-                    Hull kind=train ? (i==0 ? Hull.Worker : i==1 ? Hull.Patrol : i==2 ? Hull.Scout : Hull.Heavy) :
-                        (i==0 ? Hull.Depot : i==1 ? Hull.Tower : Hull.Base);
+                    Hull kind=launching ? (i==0 ? Hull.Skimmer : i==1 ? Hull.Cutter : Hull.Ferry) :
+                        train ? (i==0 ? Hull.Worker : i==1 ? Hull.Patrol : i==2 ? Hull.Scout : Hull.Heavy) :
+                        (i==0 ? Hull.Depot : i==1 ? Hull.Tower : i==2 ? Hull.Base : Hull.Dock);
                     string label=RidgeTitle(kind,v.Own);
                     bool enabled=train ? RidgeOrders.CanTrain(v,selected,kind,t.Roster) : CanBuildSelection(v,kind);
                     int price=v.Config.Price(kind),rare=v.Config.RareCost(kind);
@@ -550,7 +590,7 @@ namespace Crossing
                         if (HasBuilder(v,pad)) cost="In progress";
                         else if (site!=null) cost=site.BuildTicks==0 ? "Built" : "Resume free";
                     }
-                    float stride=orderWidth/(train ? 4 : 3);
+                    float stride=orderWidth/count;
                     var button=new Rect(x+i*stride,band.y,stride,band.height);
                     if(i>0) Divider(button);
                     if (button.Contains(Pointer/Scale))
@@ -570,6 +610,10 @@ namespace Crossing
                                 $"Need {alloyDue} more alloy and {rareDue} more rare ore.";
                         }
                         else if (!enabled) advice=title;
+                        else if (launching)
+                            advice=VesselPurpose(v,kind)+$"   ·   {JobTime(v.Config.Duration(kind))} to build";
+                        else if (kind==Hull.Dock)
+                            advice=$"Dock   ·   {JobTime(v.Config.Duration(kind))}   ·   Choose a shore with dry access and a clear launch.";
                         else if (building && v.Layout.FreePlacement)
                             advice=$"{label}   ·   {v.Config.Duration(kind)/(float)Duel.Rate:0.#} s to build   ·   Limit {v.Config.BuildingLimit(kind)}   ·   Click to choose a site.";
                         else if (kind==Hull.Scout) advice=$"Unarmed   ·   {RidgeAdvance.Sight(v,kind)/1000f:0.#} m sight   ·   Send scouts to find enemy positions.";
@@ -591,7 +635,7 @@ namespace Crossing
                         enabled:enabled && !studying,current:placement==kind);
                     var caption=new Rect(button.x+4,button.y+2,stride-8,25);
                     var subline=new Rect(button.x+4,button.y+25,stride-8,23);
-                    ui.Fit(caption,(train ? "Train " : "Build ")+label,17,tint,true,TextAnchor.MiddleCenter);
+                    ui.Fit(caption,(launching ? "Launch " : train ? "Train " : "Build ")+label,17,tint,true,TextAnchor.MiddleCenter);
                     ui.Fit(subline,cost,15,enabled ? White : Quiet,align:TextAnchor.MiddleCenter);
                 }
             }
@@ -601,6 +645,8 @@ namespace Crossing
                     t.First!=null && t.First.BuildTicks>0 ? (HasBuilder(v,t.First) ?
                         "Foundations do not count toward victory." : "Select a worker and right-click here to resume.") :
                     t.First?.Kind==Hull.Tower ? "Towers fire automatically within range." :
+                    t.Count==1 && t.First!=null && RidgeStats.Marine(t.First.Kind) ? VesselPurpose(v,t.First.Kind) :
+                    t.Vessels>0 ? "Water orders move vessels. Land orders move ground units." :
                     "Right-click to move. Ctrl/Cmd + 1–9 saves a group.";
                 ui.Fit(new Rect(x+12,band.y,orderWidth-24,band.height),instruction,17,White);
             }
@@ -741,7 +787,7 @@ namespace Crossing
             }
         }
 
-        private void RidgeSiteTags(DuelView v,bool builders,Vector2 pointer,int nodeLabel,int padLabel)
+        private void RidgeSiteTags(DuelView v,bool builders,bool skimmers,Vector2 pointer,int nodeLabel,int padLabel)
         {
             // Keep a hovered caption alive when the pointer moves from the
             // site to its printed amount. Never use a prior balance or pose.
@@ -772,10 +818,11 @@ namespace Crossing
                         ready ? Mint : Quiet,compact,ready && placement==kind);
                     continue;
                 }
-                if (!inspect && (!builders || compact || placement.HasValue)) continue;
+                bool wet=v.Layout.WetNode(i);
+                if (!inspect && (!(wet ? skimmers : builders) || compact || placement.HasValue)) continue;
                 int left=v.Remaining[i];
                 bool rare=RidgeLayout.IsRare(v.Layout.Site(i).Type);
-                string name=rare ? "Rare" : "Alloy";
+                string name=wet ? "Shoal · alloy" : rare ? "Rare" : "Alloy";
                 string amount=v.Observed(i) ? left.ToString() : "?";
                 bool empty=v.Observed(i) && left==0;
                 var site=v.Layout.Site(i);
@@ -791,7 +838,7 @@ namespace Crossing
         private readonly (Rect Body,float Radius,Contact? Unit)[] ridgeLeads=
             new (Rect,float,Contact?)[2];
 
-        private bool RidgeMarkers(DuelView v,bool builders,Rect projects)
+        private bool RidgeMarkers(DuelView v,bool builders,Rect projects,bool skimmers=false)
         {
             var scene=ridge!;
             var lens=scene.Lens;
@@ -951,7 +998,7 @@ namespace Crossing
                     }
                 }
             }
-            RidgeSiteTags(v,builders,pointer,nodeLabel,padLabel);
+            RidgeSiteTags(v,builders,skimmers,pointer,nodeLabel,padLabel);
             if (detail!=null && detailGap<ui.H*.25f && !PlacingBridge && !PlacingCampus)
             {
                 bool mine=detail.Seat==v.Seat;
@@ -970,14 +1017,21 @@ namespace Crossing
             if (mobile)
             {
                 if (u.Placement && u.FoundationId<=0 && u.State==Work.Build)
-                    DrawSiteFootprint(new RidgeSite(0,v.Seat,u.PlannedKind,u.PlannedX,u.PlannedY),Amber);
+                {
+                    if (u.PlannedKind==Hull.Dock) DrawShorePlan(v,false,u.PlannedX,u.PlannedY);
+                    else DrawSiteFootprint(new RidgeSite(0,v.Seat,u.PlannedKind,u.PlannedX,u.PlannedY),Amber);
+                }
                 if ((u.X!=u.TargetX || u.Y!=u.TargetY) &&
                     ui.Project(scene.Lens,scene.Ground(u.TargetX,u.TargetY),out var goal))
                     ui.Edge(Center(goal,selected.Count==1 ? 13 : 7),Amber,1.5f);
                 return;
             }
-            if (u.Kind!=Hull.Base && u.Kind!=Hull.Depot) return;
-            if (u.State==Work.Blocked)
+            if (!RidgeEconomy.Trainer(u.Kind)) return;
+            if (u.Kind==Hull.Dock)
+            {
+                if (u.BuildTicks==0 && u.State==Work.Blocked) DrawShorePlan(v,false,u.X,u.Y,Coral);
+            }
+            else if (u.State==Work.Blocked)
                 for (int i=0;i<(v.Layout.FreePlacement ? RidgeSite.ExitCount : RidgeLayout.SlotCount);i++)
                 {
                     var exit=v.Layout.FreePlacement ? new RidgeSite(u).Exit(i) : v.Layout.ExitAt(u.Pad,i);
@@ -1037,7 +1091,8 @@ namespace Crossing
         }
 
         private static string RoleLetter(Hull kind) =>
-            kind==Hull.Worker ? "W" : kind==Hull.Scout ? "S" : kind==Hull.Heavy ? "H" : "G";
+            kind switch { Hull.Worker=>"W", Hull.Scout=>"S", Hull.Heavy=>"H", Hull.Cutter=>"C",
+                Hull.Ferry=>"F", Hull.Skimmer=>"Sk", _=>"G" };
 
         private void GroupCaptions(DuelView v)
         {
@@ -1129,7 +1184,7 @@ namespace Crossing
                     ui.Fill(new Rect(p.x-1,p.y-3,2,6),tint);
                 }
                 GroupMobile(u,p);
-                if(worker) WorkerLoad(u,pin);
+                if(worker || u.Kind==Hull.Skimmer) WorkerLoad(u,pin);
                 return;
             }
             if (worker)
@@ -1148,11 +1203,12 @@ namespace Crossing
             // exposing a rival's standing order or labelling the whole line.
             bool held=u.Seat==view?.Seat && u.Kind==Hull.Patrol && u.EscortId>0 &&
                 (u.RouteHeld || u.Standby!=Standby.Ready);
-            float width=held ? (u.Id<100 ? 46 : 56) : 16;
+            float width=held ? (u.Id<100 ? 46 : 56) : u.Kind==Hull.Skimmer ? 24 : 16;
             var badge=new Rect(p.x-width*.5f,p.y+r+2,width,16);
             ridgePins.Add(badge);
             ui.Fill(badge,Ink);
             ui.Text(badge,held ? $"G #{u.Id}" : RoleLetter(u.Kind),13,held ? Amber : tint,true,TextAnchor.MiddleCenter);
+            if (u.Kind==Hull.Skimmer) WorkerLoad(u,badge);
         }
     }
 }

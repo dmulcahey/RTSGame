@@ -1,0 +1,191 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    public readonly struct RidgeFellOffer
+    {
+        public readonly int X, Y, Ticks;
+        public readonly string Reason;
+        public bool Allowed => Ticks > 0;
+        internal RidgeFellOffer(string reason) { X=Y=Ticks=0; Reason=reason; }
+        internal RidgeFellOffer(int x,int y,int ticks) { X=x; Y=y; Ticks=ticks; Reason=""; }
+    }
+
+    // The player, opponent and order handler use the same seat report.
+    // A grove is public geography. Its condition must be observed.
+    public static class RidgeFelling
+    {
+        public static bool Ready(Contact u) =>
+            u.Health>0 && u.BuildTicks==0 && u.Speed>0 && u.BoardingId==0 &&
+            CampusReport.EmptyWorker(u.Kind,u.Cargo,u.Scrap,u.AmmoPack);
+
+        public static bool Visible(DuelView view,int id) =>
+            (uint)id<view.Features.Length && RidgeFeature.IsGrove(id) &&
+            RidgeFeature.Exists(view.Layout,id) && view.Features[id].Seen && view.Features[id].Health>0;
+
+        public static RidgeFellOffer Preview(DuelView view,int workerId,int featureId)
+        {
+            if (!RidgeFeature.IsGrove(featureId))
+                return new RidgeFellOffer("Workers can clear woodland. Rock and relays need weapons.");
+            if (!Visible(view,featureId)) return new RidgeFellOffer("Choose a standing grove in sight.");
+            Contact? worker=null;
+            foreach (var u in view.Units)
+                if (u.Id==workerId && u.Seat==view.Seat && u.Kind==Hull.Worker) { worker=u; break; }
+            if (worker==null) return new RidgeFellOffer("Select a worker.");
+            if (!Ready(worker)) return new RidgeFellOffer("Use an empty worker. Deliver any load first.");
+            int ticks=view.Config.FellTicks;
+            if (worker.State==Work.Fell && worker.AimSite==featureId)
+                return new RidgeFellOffer(worker.TargetX,worker.TargetY,worker.WorkTicks>0 ? worker.WorkTicks : ticks);
+
+            // The same closure warning which rules out a new march must
+            // not route a cutter across a failing deck. Allow stepping off.
+            int open=view.Layout.OpenMask;
+            for (int i=0;i<view.Passages.Length;i++)
+                if (view.Passages[i].Warning>0 && (Math.Abs(worker.X-OriginX)>RidgeMap.GapHalf(i) ||
+                    Math.Abs(worker.Y-view.Layout.SpanY(i))>LaneHalfWidth)) open &= ~(1<<i);
+            return view.Layout.WithPassages(open).FellFace(view.Units,worker,featureId,ticks);
+        }
+    }
+
+    public sealed partial class RidgeMap
+    {
+        // Stand clear of the crowns at the same reach used for repairs.
+        // Project onto the four faces and onto the ends of gaps left by
+        // nearby walls. This also finds narrow irregular approaches where
+        // both a face centre and its corners are blocked.
+        internal RidgeFellOffer FellFace(Contact[] contacts,Contact worker,int id,int ticks)
+        {
+            var g=RidgeFeature.Woodlot(this,id);
+            var stands=new List<(int X,int Y,long Distance)>();
+            void Face(bool across,int side)
+            {
+                int edge=across ? g.X+side*g.Width : g.Y+side*g.Depth;
+                int at=edge+side*RidgeSite.Access;
+                int middle=across ? g.Y : g.X, radius=across ? g.Depth : g.Width;
+                int low=middle-radius, high=middle+radius;
+                void Add(int along)
+                {
+                    if (along<low || along>high) return;
+                    int x=across ? at : along, y=across ? along : at;
+                    foreach (var old in stands) if (old.X==x && old.Y==y) return;
+                    if (Blocked(x,y)) return;
+                    var lip=RidgeFeature.Point(this,id,x,y);
+                    if (!Clear(x,y,lip.X,lip.Y) || !FireLine(x,y,lip.X,lip.Y)) return;
+                    foreach (var other in contacts)
+                    {
+                        if (other.Id==worker.Id || !RidgeStats.Mobile(other.Kind) || RidgeStats.Marine(other.Kind))
+                            continue;
+                        bool booked=other.Seat==worker.Seat && other.State==Work.Fell;
+                        int dx=x-(booked ? other.TargetX : other.X);
+                        int dy=y-(booked ? other.TargetY : other.Y);
+                        int gap=Duel.OpeningClearance(other.Kind==Hull.Lead);
+                        if ((long)dx*dx+(long)dy*dy<(long)gap*gap) return;
+                    }
+                    long a=x-worker.X, b=y-worker.Y;
+                    stands.Add((x,y,a*a+b*b));
+                }
+                Add(Math.Clamp(across ? worker.Y : worker.X,low,high));
+                Add(middle);
+                Add(low);
+                Add(high);
+                int start=Math.Min(at,edge+side), end=Math.Max(at,edge+side);
+                foreach (var w in walls)
+                {
+                    if ((across ? w.L : w.T)>end || (across ? w.R : w.B)<start) continue;
+                    Add((across ? w.T : w.L)-1);
+                    Add((across ? w.B : w.R)+1);
+                }
+            }
+            Face(true,-1); Face(true,1); Face(false,-1); Face(false,1);
+            stands.Sort((a,b)=>a.Distance!=b.Distance ? a.Distance.CompareTo(b.Distance) :
+                a.X!=b.X ? a.X.CompareTo(b.X) : a.Y.CompareTo(b.Y));
+            double best=double.PositiveInfinity;
+            var offer=new RidgeFellOffer("No clear route to a working edge.");
+            foreach (var p in stands)
+            {
+                if (p.Distance>=best*best) break;
+                if (Clear(worker.X,worker.Y,p.X,p.Y))
+                    return new RidgeFellOffer(p.X,p.Y,ticks);
+                var path=Duel.FieldRoute(worker.X,worker.Y,p.X,p.Y,this);
+                if (path==null) continue;
+                double walk=RidgeStanding.RouteLength(worker.X,worker.Y,path);
+                if (walk>=best) continue;
+                best=walk;
+                offer=new RidgeFellOffer(p.X,p.Y,ticks);
+            }
+            return offer;
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        private bool FellOrder(Unit u,int id)
+        {
+            var offer=RidgeFelling.Preview(RidgeView(u.Seat),u.Id,id);
+            if (!offer.Allowed) return false;
+            if (u.State==Work.Fell && u.AimSite==id) return true;
+            if (!RidgeRoute(u,offer.X,offer.Y)) return false;
+            ReleaseTask(u);
+            u.State=Work.Fell;
+            u.AimSite=id;
+            u.Duty=Duty.Off;
+            u.Standby=Standby.Ready;
+            return true;
+        }
+
+        private void FinishFelling(Unit u,Standby status)
+        {
+            RidgeStop(u);
+            ReleaseTask(u);
+            u.Standby=status;
+        }
+
+        // Combat has already resolved casualties. A completed cut provides
+        // the remaining work to the ordinary feature volley. The existing
+        // witness and movement layers publish a single opening per grove.
+        private void ResolveFelling()
+        {
+            bool active=false;
+            foreach (var u in units)
+            {
+                if (u.State!=Work.Fell || u.Health<=0) continue;
+                active=true;
+                if (u.Path?.Count>0)
+                {
+                    // Match a stalled service worker. Wait for real contact
+                    // with an obstruction before releasing the assignment.
+                    if (u.Stalled>=3*Rate) FinishFelling(u,Standby.Stalled);
+                    continue;
+                }
+                int id=u.AimSite;
+                int x=Round(u.X),y=Round(u.Y);
+                var lip=RidgeFeature.Point(layout,id,x,y);
+                if (Distance2(u,u.TargetX,u.TargetY)>1 ||
+                    Distance2(u,lip.X,lip.Y)>(long)RidgeSite.Access*RidgeSite.Access ||
+                    !CurrentPassages.Clear(x,y,lip.X,lip.Y) || !SiteReach(u,id,RidgeSite.Access))
+                {
+                    FinishFelling(u,Standby.NoLane);
+                    continue;
+                }
+                int left=FeatureHealth(id);
+                if (siteVolley[id]>=left) { FinishFelling(u,Standby.Ready); continue; }
+                SetHull(u,lip.X-x,lip.Y-y);
+                if (u.WorkTicks==0) u.WorkTicks=Config.FellTicks;
+                if (--u.WorkTicks>0) continue;
+                siteVolley[id]=left;
+                FinishFelling(u,Standby.Ready);
+            }
+            if (!active) return;
+            // A rival or gun may finish first. Only an authorized observation
+            // can retire a remote worker's still valid approach.
+            foreach (var u in units)
+                if (u.State==Work.Fell && u.Health>0 &&
+                    (TravelFor(u.Seat).Cleared(u.AimSite) ||
+                     siteVolley[u.AimSite]>=FeatureHealth(u.AimSite) && SeesFeature(u.Seat,u.AimSite)))
+                    FinishFelling(u,Standby.Ready);
+        }
+    }
+}

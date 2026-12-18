@@ -15,7 +15,7 @@ namespace Crossing
         private readonly RidgeMap? original;
         public RidgeMap Survey=>original??this;
         public int SpanCount=>Wilds?MaxPassages:PassageCount;
-        public int ClearedMask { get; }
+        public ulong ClearedMask { get; }
         public int BuiltMask { get; }=OriginalPassages;
         private readonly int[]? deckSites;
         public const int SouthReach=24000, NorthReach=53000;
@@ -23,7 +23,7 @@ namespace Crossing
         // Decommissioning a deck never moves its abutments.
         public (int Min,int Max) NorthBand => (MainY-217000,MainY-210000);
         public (int Min,int Max) NorthLip => (NorthBand.Min-6000,NorthBand.Max+6000);
-        public bool UpperBank(int y)=>FreeBanks ? y>=Top && y<=SouthY-ShelfEntry :
+        public bool UpperBank(int y)=>FreeBanks ? y>=ShelfTop && y<=SouthY-ShelfEntry :
             Wilds && y>=NorthLip.Min && y<=NorthLip.Max;
         public int DeckHeight(int y)=>UpperBank(y)?ShelfRise:0;
         // Legacy placement and the unbuilt coordinates required by older
@@ -56,10 +56,10 @@ namespace Crossing
             }
             return true;
         }
-        public bool Cleared(int id)=>RidgeFeature.IsGrove(id) && (ClearedMask&(1<<id))!=0;
+        public bool Cleared(int id)=>RidgeFeature.IsGrove(id) && (ClearedMask&(1UL<<id))!=0;
         // Slot positions are indexed like the contacts on a seat report.
         // Retain an immutable copy only when the physical geometry changes.
-        public RidgeMap WithWorks(int mask, ReadOnlySpan<int> sites, int built, int cleared)
+        public RidgeMap WithWorks(int mask, ReadOnlySpan<int> sites, int built, ulong cleared)
         {
             if (sites.Length!=SpanCount || (uint)built>=(1u<<SpanCount) ||
                 (mask&~built)!=0 || (built&OriginalPassages)!=OriginalPassages)
@@ -74,9 +74,9 @@ namespace Crossing
                 moved=true;
             }
             if(!moved && mask==OpenMask && built==BuiltMask && cleared==ClearedMask) return this;
-            int valid=0;
+            ulong valid=0;
             if(Wilds)
-                for(int s=0;s<Players;s++) for(int g=0;g<GroveCount;g++) valid|=1<<RidgeFeature.Grove(s,g);
+                for(int s=0;s<Players;s++) for(int g=0;g<GroveCount;g++) valid|=1UL<<RidgeFeature.Grove(s,g);
             if((cleared & ~valid)!=0) throw new ArgumentException("Unknown obstruction");
             return new RidgeMap(this,mask,moved?sites.ToArray():deckSites,built,cleared);
         }
@@ -85,15 +85,17 @@ namespace Crossing
         // on the opposite shore is scouted again. Validate that discovery on
         // public terrain and known footings. Keep the old obstacle until the
         // seat actually sees it go. Physical handoff always uses WithWorks.
-        internal RidgeMap WithReportedWorks(int mask,ReadOnlySpan<int> sites,int built,int cleared)
+        internal RidgeMap WithReportedWorks(int mask,ReadOnlySpan<int> sites,int built,ulong cleared)
         {
             if (!FreeBanks || built==BuiltMask || Structures.Length==0 && Supports.Length==0)
                 return WithWorks(mask,sites,built,cleared);
             var ground=WithSites(Array.Empty<RidgeSite>());
             return ground.WithWorks(mask,sites,built,cleared).WithSites(Structures,Supports);
         }
-        public RidgeMap WithClearings(int cleared)=>WithGround(OpenMask,-1,0,cleared);
-        internal RidgeMap WithGround(int mask,int id,int y,int cleared)
+        // Old survey callers use an int bit pattern. Never sign-extend bit 31.
+        public RidgeMap WithClearings(int cleared)=>WithClearings((ulong)(uint)cleared);
+        public RidgeMap WithClearings(ulong cleared)=>WithGround(OpenMask,-1,0,cleared);
+        internal RidgeMap WithGround(int mask,int id,int y,ulong cleared)
         {
             Span<int> positions=stackalloc int[SpanCount];
             for(int i=0;i<positions.Length;i++) positions[i]=id==i?y:SpanY(i);
@@ -105,7 +107,8 @@ namespace Crossing
         {
             var list=new List<(int,int,int,int)>(terrain.Length+inflated.Length+2*SpanCount+1);
             list.AddRange(terrain);list.AddRange(inflated);
-            int cursor=Top;
+            Coast?.AddWaterWalls(list);
+            int cursor=ShelfTop;
             void Water(int half,int top,int bottom)
             {
                 if(top<=bottom) list.Add((OriginX-half,top,OriginX+half,bottom));

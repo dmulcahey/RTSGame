@@ -11,7 +11,7 @@ namespace Crossing
         public const int WildVersion=9, FeederVersion=10;
         private const int BaseGroves=4;
         public bool Wilds=>ProfileOffset!=0;
-        public bool FeederWoods=>ProfileOffset==FeederOffset;
+        public bool FeederWoods=>ProfileOffset>=FeederOffset;
         public RidgeMap WithWilds()=>Wilds ? this : WithWilds(FeederVersion);
 
         // Reproduce either generation from the same accepted v8 survey.

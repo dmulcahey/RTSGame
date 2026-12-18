@@ -68,14 +68,17 @@ namespace Crossing
             reflected.targetTexture = view;
         }
 
-        internal void Prepare()
+        internal void Prepare(Bounds? sea = null)
         {
             reflected.enabled = false;
             Shader.SetGlobalVector(eye, Vector4.zero);
             if (!source.enabled || Disabled) return;
             GeometryUtility.CalculateFrustumPlanes(source, planes);
+            // Both water surfaces share one elevation and the same authorized
+            // camera. The sea may fill the frame while the river is offscreen.
             if (!GeometryUtility.TestPlanesAABB(planes, Channel) &&
-                !(wideRiver && GeometryUtility.TestPlanesAABB(planes, Bends))) return;
+                !(wideRiver && GeometryUtility.TestPlanesAABB(planes, Bends)) &&
+                !(sea.HasValue && GeometryUtility.TestPlanesAABB(planes, sea.Value))) return;
             if (!view.IsCreated()) view.Create();
             Vector3 origin = source.transform.position;
             Vector3 mirror = origin;

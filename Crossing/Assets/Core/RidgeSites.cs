@@ -113,13 +113,25 @@ namespace Crossing
         // cursor. Worker access and mobile obstruction are separate decisions.
         public bool Fits(RidgeSite candidate)
         {
+            if (candidate.Kind==Hull.Dock) return RidgeSiting.FitsDock(this,candidate);
             int x=candidate.X,y=candidate.Y,hx=candidate.HalfX,hy=candidate.HalfY;
             if ((uint)candidate.Seat>=Players ||
                 (candidate.Id>=0 && candidate.Kind is not (Hull.Base or Hull.Depot or Hull.Tower)) ||
                 hx<=0 || hy<=0 || hx>Margin || hy>(Bottom-Top)/2 ||
                 x<OriginX-Margin+hx || x>OriginX+Margin-hx || y<Top+hy || y>Bottom-hy ||
-                Math.Abs(x-OriginX)<Bank+hx) return false;
+                y+hy>=ShelfTop && Math.Abs(x-OriginX)<Bank+hx) return false;
+            if (Coast is RidgeCoast sea && !sea.Dry(x,y,hx,hy)) return false;
             if (FreePlacement && BridgeOverlap(x,y,hx,hy)) return false;
+            if (!SiteObstaclesClear(candidate)) return false;
+            var grade=candidate.Grade(this);
+            return grade.High-grade.Low<=RidgeSite.MaxRelief;
+        }
+
+        // Dry lots and shoreline slips share the same observed or physical
+        // obstacles. Their bearing surfaces have different requirements.
+        internal bool SiteObstaclesClear(RidgeSite candidate)
+        {
+            int x=candidate.X,y=candidate.Y,hx=candidate.HalfX,hy=candidate.HalfY;
             int l=x-hx,r=x+hx,t=y-hy,b=y+hy;
             bool Touches((int L,int T,int R,int B) box) =>
                 l<=box.R && r>=box.L && t<=box.B && b>=box.T;
@@ -135,8 +147,7 @@ namespace Crossing
                 if (candidate.Id<0 && candidate.Id==site.Id && candidate.Seat==site.Seat) continue;
                 if (Touches((site.X-site.HalfX,site.Y-site.HalfY,site.X+site.HalfX,site.Y+site.HalfY))) return false;
             }
-            var grade=candidate.Grade(this);
-            return grade.High-grade.Low<=RidgeSite.MaxRelief;
+            return true;
         }
     }
 }

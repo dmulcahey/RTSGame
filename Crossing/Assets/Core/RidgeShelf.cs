@@ -18,7 +18,8 @@ namespace Crossing
             PlantWidth=32000,PlantDepth=24000;
         public const int SurveyMinY=SouthY-ShelfEnd;
         public bool Extended=>plan[Extension]!=0;
-        public int Top=>Extended?SouthY-NorthEnd:MinY;
+        public int ShelfTop=>Extended?SouthY-NorthEnd:MinY;
+        public int Top=>Coastal ? ShelfTop-RidgeCoast.Reach : ShelfTop;
         public int Bottom=>MaxY;
         public int Height=>(Bottom-Top)/1000;
         public int Spine=>200000+(ShelfShape-3)*500;
@@ -37,6 +38,7 @@ namespace Crossing
         }
         public int Grade(int x,int y)
         {
+            if(Coastal && y<ShelfTop) return Coast!.Grade(x,y);
             int ground=RidgeTactics.Ground(x);
             if(!Extended || y>=MinY) return ground;
             int n=SouthY-y;
@@ -84,6 +86,7 @@ namespace Crossing
                 Wall(GateRadius(0)+GateHalf+1,GateRadius(1)-GateHalf-1,OldNorth+1,ShelfEntry-1);
                 Wall(GateRadius(1)+GateHalf+1,Margin,OldNorth+1,ShelfEntry-1);
             }
+            Coast?.AddRocks(list);
         }
     }
 }

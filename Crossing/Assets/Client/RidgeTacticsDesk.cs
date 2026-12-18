@@ -10,11 +10,15 @@ namespace Crossing
     {
         private bool tacticsOpen;
         private int supplyTarget=-1, terrainTarget=-1;
+        private readonly List<(long Distance,int Id)> woodlots=new List<(long,int)>();
+        private int woodWorker,woodChoice=-1,woodIndex,woodJob=-1;
+        private RidgeFellOffer woodOffer;
 
         private void ToggleTactics()
         {
             if(!CanCommand) return;
             campusOpen=false;tacticsOpen=!tacticsOpen;
+            woodWorker=0;
             crossingsOpen=ordersOpen=utilitiesOpen=rosterOpen=clean=dragging=false;
             painted=Sheet.None;
         }
@@ -49,7 +53,8 @@ namespace Crossing
                     RidgeTactics.CanFace(v.Layout,u.X,u.Y,d.X,d.Y),
                 Maneuver.Signal=>u.Kind==Hull.Scout && u.State==Work.Idle && u.Jamming!=(d.X!=0),
                 Maneuver.Resupply=>CanEquip(v,u,RidgeSelection.Find(v,d.X)),
-                Maneuver.ClearSite=>CanClear(v,u,d.X),
+                Maneuver.ClearSite=>u.Kind==Hull.Worker ?
+                    RidgeFelling.Preview(v,u.Id,d.X).Allowed : CanClear(v,u,d.X),
                 _=>false
             };
         }
@@ -58,7 +63,112 @@ namespace Crossing
             if(!CanCommand || !tacticsOpen || view==null || !selected.Contains(d.Unit)) return;
             var actor=RidgeSelection.Find(view,d.Unit);
             if(actor==null || !TacticalValid(view,actor,d)) { Acknowledge("Order unavailable. Check position and supplies.");return; }
-            if(Send(d)) Acknowledge(planning?"Tactical order added.":"Order sent. Check the crew response.");
+            if(Send(d)) Acknowledge(d.Action==Maneuver.ClearSite && actor.Kind==Hull.Worker ?
+                $"Clearing requested   ·   Worker #{d.Unit}   ·   Woodlot #{d.X+1}" :
+                planning?"Tactical order added.":"Order sent. Check the crew response.");
+        }
+
+        private Contact? TacticalActor(DuelView v)
+        {
+            Contact? actor=null;
+            foreach(var c in v.Units)
+                if(c.Seat==v.Seat && c.Health>0 && selected.Contains(c.Id) && RidgeStats.Mobile(c.Kind))
+                {
+                    if(actor!=null) return null;
+                    actor=c;
+                }
+            return actor;
+        }
+
+        // The panel and the ground outline consume one current, seat-filtered
+        // quote. Only the selected woodlot needs a route and a work face.
+        private void DrawFellingPreview(DuelView v)
+        {
+            woodlots.Clear();
+            if(!tacticsOpen || !CanCommand || !v.Layout.Wilds) return;
+            var u=TacticalActor(v);
+            if(u==null || u.Kind!=Hull.Worker) { woodWorker=0; return; }
+            int job=u.State==Work.Fell ? u.AimSite : -1;
+            if(woodWorker!=u.Id || job!=woodJob) woodChoice=job;
+            woodWorker=u.Id;
+            woodJob=job;
+            if(u.State==Work.Fell && !RidgeFelling.Visible(v,job)) return;
+            for(int id=RidgeFeature.Fixed;id<v.Features.Length;id++)
+                if(RidgeFelling.Visible(v,id))
+                    woodlots.Add((RidgeOrders.GroveDistance2(v,u,id),id));
+            if(woodlots.Count==0) { woodChoice=-1; return; }
+            woodlots.Sort();
+            woodIndex=Math.Max(0,woodlots.FindIndex(t=>t.Id==woodChoice));
+            woodChoice=woodlots[woodIndex].Id;
+            woodOffer=RidgeFelling.Preview(v,u.Id,woodChoice);
+            var scene=ridge;
+            if(scene==null) return;
+            var lot=RidgeOrders.WoodlotFootprint(v,woodChoice);
+            DrawSiteFootprint(lot,woodOffer.Allowed ? Mint : Amber);
+            if(!woodOffer.Allowed ||
+                !ui.Project(scene.Lens,scene.Ground(woodOffer.X,woodOffer.Y),out var point)) return;
+            ui.Fill(Center(point,10),Ink);
+            ui.Fill(Center(point,6),Mint);
+            RidgeTag(null,0,point,10,$"Cut #{woodChoice+1}",76,Mint,true);
+        }
+
+        private void FellingControls(DuelView v,Contact u)
+        {
+            void Row(int y,string line,Color color,bool bold=false) =>
+                ui.Fit(new Rect(31,y,534,25),line,16,color,bold);
+            bool SameCrew() => tacticsOpen && CanCommand && view!=null && view.Seat==v.Seat &&
+                view.ConfigRevision==v.ConfigRevision && view.Layout.Fingerprint==v.Layout.Fingerprint &&
+                TacticalActor(view)?.Id==u.Id;
+            void StopCut()
+            {
+                if(!SameCrew()) return;
+                var now=RidgeSelection.Find(view!,u.Id);
+                if(now!=null && now.State==Work.Fell && now.AimSite==u.AimSite &&
+                    Send(new Directive(Maneuver.Stop,u.Id))) Acknowledge($"Stop requested   ·   Worker #{u.Id}");
+            }
+            ui.Fill(new Rect(31,414,533,1),Hair);
+            if(u.State==Work.Fell && !RidgeFelling.Visible(v,u.AimSite))
+            {
+                Row(424,"Clearing order    ·    Woodlot out of sight",White,true);
+                Row(456,"Your worker still has the order. Scout the site to inspect it.",Quiet);
+                ui.Button(new Rect(317,481,247,36),"Stop clearing",StopCut,size:15);
+            }
+            else if(woodlots.Count==0)
+            {
+                Row(424,"Clear land    ·    No woodlots in sight",White,true);
+                Row(456,"Scout a blocking woodlot, then right-click it with an empty worker.",Quiet);
+                Row(488,"Trees over rock are cover. The rock stays in place.",Quiet);
+            }
+            else
+            {
+                int id=woodChoice;
+                int next=woodlots[(woodIndex+1)%woodlots.Count].Id;
+                bool active=u.State==Work.Fell && u.AimSite==id;
+                double distance=Math.Sqrt(woodlots[woodIndex].Distance)*.001;
+                Row(420,$"Woodlot #{id+1}    ·    {distance:0.#} m to edge    ·    {woodIndex+1} of {woodlots.Count} visible",White,true);
+                Row(448,active ? u.WorkTicks>0 ? $"Clearing   ·   {JobTime(u.WorkTicks)} left" : "Heading to the edge." :
+                    woodOffer.Allowed ? $"{JobTime(woodOffer.Ticks)} on site   ·   No alloy cost or yield." :
+                    woodOffer.Reason,active || woodOffer.Allowed ? Mint : Amber);
+                bool Current() => SameCrew() && woodChoice==id && RidgeFelling.Visible(view!,id);
+                ui.Button(new Rect(31,481,152,36),"Next woodlot",()=>
+                {
+                    if(Current() && RidgeFelling.Visible(view!,next)) woodChoice=next;
+                },enabled:woodlots.Count>1,size:15);
+                ui.Button(new Rect(191,481,118,36),"Locate",()=>
+                {
+                    if(!Current()) return;
+                    var g=RidgeFeature.Woodlot(view!.Layout,id);
+                    ridge?.CameraPath.SurveyFocus(g.X,g.Y);
+                },size:15);
+                ui.Button(new Rect(317,481,247,36),active ? "Stop clearing" : "Clear woodlot",()=>
+                {
+                    if(!Current()) { Notice("Recheck the selected worker and woodlot."); return; }
+                    if(active) StopCut();
+                    else FieldCommand(new Directive(Maneuver.ClearSite,u.Id,id));
+                },enabled:active || woodOffer.Allowed,active:active,size:15);
+                Row(521,"Right-click a woodlot to clear it. Rock stays in place.",Quiet);
+            }
+            Row(550,"O    Local resupply         U    Recover a wreck",Quiet);
         }
 
         private static readonly string[] Compass={"N","NE","E","SE","S","SW","W","NW"};
@@ -78,13 +188,7 @@ namespace Crossing
                 $"→{RidgeTactics.Sky((stage+1)%4)} {(remains+Duel.Rate-1)/Duel.Rate}s":"";
             CommandTab(CommandTool.Tactics,"T","Tactics",ToggleTactics,tacticsOpen,$"{sky} {light}%{next}");
             if(!tacticsOpen) return;
-            Contact? actor=null;
-            foreach(var c in v.Units)
-                if(c.Seat==v.Seat && selected.Contains(c.Id) && RidgeStats.Mobile(c.Kind))
-                {
-                    if(actor!=null){ actor=null;break; }
-                    actor=c;
-                }
+            var actor=TacticalActor(v);
             ui.Card(new Rect(16,161,566,425));
             void Line(int y,string t,Color col,int size=16,bool strong=false)=>
                 ui.Text(new Rect(31,y,536,26),t,size,col,strong);
@@ -95,7 +199,8 @@ namespace Crossing
             {
                 Line(248,"Select one mobile unit to give field orders.",White,18,true);
                 Line(295,"Heavy     Face its armour toward an approach.",Quiet);
-                Line(330,"Worker   Bring ammunition or return a paid pack.",Quiet);
+                Line(330,v.Layout.Wilds ? "Worker   Clear a visible woodlot or move ammunition." :
+                    "Worker   Bring ammunition or return a paid pack.",Quiet);
                 Line(365,"Scout      Hide at a wooded edge, scan or jam.",Quiet);
                 Line(400,"Gun         Strip a nearby screen or cut a civil relay.",Quiet);
                 Line(460,"Use U at a wreck to strip scrap or rebuild the chassis.",Mint,15);
@@ -103,7 +208,27 @@ namespace Crossing
             }
             Contact u=actor;
             int actorId=u.Id;
-            Line(232,$"#{u.Id}    {RidgeTitle(u.Kind,v.Own)}   ·   {v.Layout.Grade(u.X,u.Y)/1000f:0.0} m elevation   ·   {RidgeAdvance.Sight(v,u.Kind)/1000f:0.#} m level sight",Mint,17,true);
+            int elevation=RidgeStats.Marine(u.Kind) ? RidgeCoast.Water : v.Layout.Grade(u.X,u.Y);
+            Line(232,$"#{u.Id}    {RidgeTitle(u.Kind,v.Own)}   ·   {elevation/1000f:0.0} m elevation   ·   {RidgeAdvance.Sight(v,u.Kind)/1000f:0.#} m level sight",Mint,17,true);
+            if(u.Kind is Hull.Skimmer or Hull.Ferry)
+            {
+                Line(270,VesselStatus(v,u),White,17,true);
+                if(u.Kind==Hull.Ferry)
+                {
+                    Line(311,"Choose a landing on the command bar. Wait for the ramp.",Quiet);
+                    Line(342,"Select ground units and right-click the ferry to board.",Quiet);
+                    Line(373,$"Heavy units take {RidgeFleet.Weight(Hull.Heavy)} spaces. Leave a clear beach to unload.",Quiet);
+                }
+                else
+                {
+                    Line(311,"Right-click a visible shoal to collect alloy.",Quiet);
+                    Line(342,"Stop keeps the load. Use Return load to resume delivery.",Quiet);
+                    Line(373,"Your stock increases when the skimmer reaches a dock.",Quiet);
+                }
+                Line(426,"To repair, right-click your dock with this vessel selected.",White);
+                Line(457,"Once berthed, select a worker and right-click the vessel.",Quiet);
+                return;
+            }
             if(u.Kind==Hull.Heavy)
             {
                 Line(265,$"Facing {ArmourDirection(u)}    ·   {u.Rounds}/{cfg.Magazine} rounds    ·    front −{cfg.FrontalGuard}%    rear +{cfg.FlankExposure}%",White);
@@ -139,6 +264,7 @@ namespace Crossing
                 }
                 else Line(305,"No Heavy needs ammunition.",Quiet);
                 Line(384,u.ResupplyId>0?$"Serving #{u.ResupplyId}. Stop keeps collected rounds.":"Unload ore first. The receiving Heavy must stop.",Quiet,15);
+                if(v.Layout.Wilds) { FellingControls(v,u); return; }
                 Line(431,"Standing orders   O    Assign Service for local resupply.",White,16,true);
                 Line(467,"After collection the pack travels with its worker.",Quiet);
                 Line(497,"Stop and bring leftovers back to a powered producer.",Quiet);

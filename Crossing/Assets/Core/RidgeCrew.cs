@@ -112,7 +112,7 @@ namespace Crossing
             CrewRank(u, crew);
         }
 
-        private int CrewThreshold(Hull kind) => kind == Hull.Worker ? Config.VeteranWork : Config.VeteranKills;
+        private int CrewThreshold(Hull kind) => kind is Hull.Worker or Hull.Skimmer ? Config.VeteranWork : Config.VeteranKills;
 
         // Only the existing first-lethal, completed delivery and paid work
         // paths call RidgeCredit. Each living member learns once per event.

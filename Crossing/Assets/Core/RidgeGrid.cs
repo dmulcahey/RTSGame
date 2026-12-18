@@ -68,10 +68,11 @@ namespace Crossing
         {
             // Replace extracted raw material, never issue stock or delivery
             // credit. A disabled seam cannot accrue renewal while hidden.
+            // Submerged salvage is finite even with land renewal enabled.
             if (Config.RenewTicks > 0)
             {
                 bool changed = false;
-                for (int i = 0; i < mined.Length; ++i)
+                for (int i = 0; i < layout.DrySites; ++i)
                 {
                     if (mined[i] <= 0 || !layout.Active(Config, i)) continue;
                     // Split fields share the original renewal budget, with
@@ -328,7 +329,7 @@ namespace Crossing
             int slot = layout.FreePlacement ? -1 : RidgeLane(worker, node);
             // A fully staffed home pit may already hold all of its berths.
             // Try the other receiving face without reading hidden ore totals.
-            for (int i = 0; !layout.FreePlacement && slot < 0 && i < remaining.Length; ++i)
+            for (int i = 0; !layout.FreePlacement && slot < 0 && i < layout.DrySites; ++i)
             {
                 var site = layout.Site(i);
                 if (site.Seat != seat || site.Type == 0 || RidgeLayout.IsRare(site.Type) ||

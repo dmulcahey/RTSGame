@@ -35,7 +35,7 @@ namespace Crossing
                 u.Kind==Hull.Patrol && (u.RouteHeld || u.Standby==Standby.NoWork));
 
         private static bool EscortTarget(DuelView v,Contact? c) => c!=null && c.Seat==v.Seat &&
-            c.Health>0 && c.Kind!=Hull.Patrol && RidgeStats.Mobile(c.Kind);
+            c.Health>0 && c.Kind!=Hull.Patrol && RidgeStats.Mobile(c.Kind) && !RidgeStats.Marine(c.Kind);
 
         private static bool ValidEscort(DuelView v,Contact guard,Directive d) =>
             guard.Seat==v.Seat && guard.Kind==Hull.Patrol && guard.Health>0 && guard.Id==d.Unit &&

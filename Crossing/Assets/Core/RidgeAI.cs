@@ -82,6 +82,15 @@ namespace Crossing
                 return dx * dx + dy * dy;
             }
 
+            private static bool UnderFire(DuelView v,int x,int y,int buffer=0)
+            {
+                foreach(var c in v.Units)
+                    if(c.Seat!=v.Seat && c.BuildTicks==0 && v.Config.Damage(c.Kind)>0 &&
+                        Distance(c,x,y)<=Squared(v.Config.Reach(c.Kind)+buffer) &&
+                        (buffer>0 || v.Layout.FireLine(c.X,c.Y,x,y))) return true;
+                return false;
+            }
+
             internal void Think(DuelView view, Func<int, Directive, bool> apply)
             {
                 int seat = view.Seat;
@@ -91,24 +100,20 @@ namespace Crossing
                 bool free = view.Layout.FreePlacement;
                 bool Available(Contact c) => c.BoardingId == 0 && c.State != Work.Board;
                 Contact[] workers = Array.FindAll(ours, c => c.Kind == Hull.Worker && Available(c) &&
-                    c.State != Work.Engineer && c.State != Work.Commission &&
+                    c.State != Work.Engineer && c.State != Work.Commission && c.State!=Work.Fell &&
+                    !(c.Placement && c.PlannedKind==Hull.Dock) &&
                     !(view.Layout.Frontier && c.RouteHeld && c.NodeId>=0));
                 Contact[] scouts = Array.FindAll(ours, c => c.Kind == Hull.Scout && Available(c));
-                Contact[] army = Array.FindAll(ours, c => Available(c) && RidgeStats.Mobile(c.Kind) && view.Config.Damage(c.Kind) > 0);
+                Contact[] army = Array.FindAll(ours, c => Available(c) && RidgeStats.Mobile(c.Kind) &&
+                    !RidgeStats.Marine(c.Kind) && view.Config.Damage(c.Kind) > 0);
                 bool OnBank(Contact c) => seat == 0 ? c.X < RidgeLayout.OriginX : c.X > RidgeLayout.OriginX;
                 bool severed = view.Layout.OpenMask == 0;
                 bool Across(Contact c, int x) => severed &&
                     (c.X < RidgeLayout.OriginX) != (x < RidgeLayout.OriginX);
                 bool Fighting(Contact c) => view.Config.Damage(c.Kind) > 0 && c.BuildTicks == 0;
-                bool raid = seen.Any(c => Fighting(c) && (OnBank(c) || free &&
+                bool raid = seen.Any(c => Fighting(c) && (OnBank(c) && !RidgeStats.Marine(c.Kind) || free &&
                     ours.Any(u => RidgeStanding.Producer(u.Kind) && Distance(c,u.X,u.Y)<=Squared(AlertRange))));
-                bool Exposed(int x, int y, int buffer = 0)
-                {
-                    foreach (var enemy in seen)
-                        if (Fighting(enemy) && Distance(enemy, x, y) <= Squared(view.Config.Reach(enemy.Kind) + buffer)
-                            && (buffer > 0 || view.Layout.FireLine(enemy.X, enemy.Y, x, y))) return true;
-                    return false;
-                }
+                bool Exposed(int x,int y,int buffer=0)=>UnderFire(view,x,y,buffer);
                 bool ReadyWorks(Contact c) => c.BuildTicks == 0 && RidgeStanding.Producer(c.Kind);
                 void Prioritise(int category)
                 {
@@ -147,7 +152,7 @@ namespace Crossing
                 {
                     if (resident.Leaving) continue;
                     var host = Array.Find(ours, c => c.Id == resident.Host);
-                    if (host != null && !host.HoldPost && !Exposed(host.X, host.Y) &&
+                    if (host != null && host.Kind!=Hull.Ferry && !host.HoldPost && !Exposed(host.X, host.Y) &&
                         DoorsSafe(host, view.Config.Speed(resident.Kind, view.Own) * ChaseSeconds))
                         apply(seat, new Directive(Maneuver.Evacuate, host.Id, resident.Id));
                 }
@@ -355,7 +360,7 @@ namespace Crossing
                 int reserve = free ? -1 : seat * 3 + 1, mineral = reserve + 1;
                 bool ScoutedOre(int id)
                 {
-                    if (view.Remaining[id] <= 0) return false;
+                    if (view.Layout.WetNode(id) || view.Remaining[id] <= 0) return false;
                     var node = view.Layout.Site(id);
                     return node.Seat != seat && !RidgeLayout.IsRare(node.Type);
                 }
@@ -364,7 +369,8 @@ namespace Crossing
                 // The new sites share the inland budget. Use only this seat's
                 // survey and last confirmed depletion. Preserve opening lanes.
                 var extra=free ? Array.Empty<int>() : Enumerable.Range(RidgeLayout.SiteCount,view.Layout.SiteTotal-RidgeLayout.SiteCount)
-                    .Where(id=>view.Layout.Site(id).Seat==seat && view.Remaining[id]>0 && !exhausted[id])
+                    .Where(id=>!view.Layout.WetNode(id) && view.Layout.Site(id).Seat==seat &&
+                        view.Remaining[id]>0 && !exhausted[id])
                     .ToArray();
                 bool source = logistics?.LocalAlloy ?? (homeOre || inland || reserves ||
                     extra.Any(id=>!RidgeLayout.IsRare(view.Layout.Site(id).Type)));
@@ -381,6 +387,36 @@ namespace Crossing
                 {
                     bool spare=workers.Length>RidgeLayout.SlotCount && alloy<view.Config.Price(Hull.Depot);
                     SendCrew(WorksAction.Harvest,0,source && !spare);
+                }
+                if (free && view.Layout.Coast is RidgeCoast coast)
+                {
+                    // One treasury and population ledger. A hired hand or
+                    // boarding guard must not get a second order this pass.
+                    var embarked=FleetOrders(view,coast,ours,seen,army,apply);
+                    if (embarked!=null) army=Array.FindAll(army,c=>c!=embarked);
+                    if (ours.Any(ReadyWorks) && workforce>=3 && !raid)
+                    {
+                        bool dock=RidgeSiting.Count(view,Hull.Dock)>0;
+                        bool invest=dock || logistics!.Mills>0 || severed ||
+                            alloy>=view.Config.Price(Hull.Depot)+view.Config.Price(Hull.Dock);
+                        if (invest)
+                        {
+                            var hand=BeachWork(view,coast,workers,dock,CanPay(Hull.Dock),apply,out bool paid);
+                            if (hand!=null) workers=Array.FindAll(workers,c=>c!=hand);
+                            if (paid) Spend(Hull.Dock);
+                            else if (!dock && view.Config.BuildingLimit(Hull.Dock)>0 && !CanPay(Hull.Dock) &&
+                                workers.Any(c=>c.Cargo>0 || c.NodeId>=0) && logistics!.Mills>0)
+                                alloy=Math.Max(0,alloy-view.Config.Price(Hull.Dock));
+                            var ship=OrderShip(view,ours,army,recruitment,alloy,rare,apply,out int shipReserve);
+                            if (ship.HasValue)
+                            {
+                                Spend(ship.Value);
+                                recruitment.AddJob(ship.Value);
+                            }
+                            else if(shipReserve>0 && workers.Any(c=>c.Cargo>0 || c.NodeId>=0))
+                                alloy=Math.Max(0,alloy-shipReserve);
+                        }
+                    }
                 }
                 // Only the seat's last observed losses justify diverting a
                 // crew. Leave a working economy, a rebuilding HQ and every
@@ -680,6 +716,7 @@ namespace Crossing
                 foreach (var works in ours.OrderBy(c => logistics?.Priority(c) ??
                     (c.Pad == reserve && holdFront ? 0 : c.Pad == yard && holdYard ? 1 : c.Kind == Hull.Base ? 2 : 3)))
                 {
+                    if (works.Kind==Hull.Dock) continue;
                     recruitment.Plan(alloy, rare, studying);
                     if (!recruitment.Accepting(works, emergency) ||
                         (works.Queued > 0 && (!raid || works.Queued >= 2 || works.QueueTicks == 0))) continue;
@@ -909,6 +946,8 @@ namespace Crossing
                             Distance(c,enemy.X,enemy.Y)<=Squared(AlertRange)))) continue;
                     bool building = !RidgeStats.Mobile(enemy.Kind);
                     long distance = Distance(unit, enemy.X, enemy.Y);
+                    if ((RidgeStats.Marine(enemy.Kind) || enemy.Kind==Hull.Dock) &&
+                        (distance>Squared(reach) || !view.Layout.FireLine(unit.X,unit.Y,enemy.X,enemy.Y))) continue;
                     if (enemy.Kind == Hull.Scout && distance > (long)reach * reach) continue;
                     if (defend && distance > Squared(RidgeAdvance.Sight(view,unit.Kind)+ChaseSeconds*unit.Speed)) continue;
                     int priority = building && unit.Kind == Hull.Heavy || unit.Kind == Hull.Patrol && enemy.Kind == Hull.Heavy ? 0 :

@@ -98,11 +98,14 @@ namespace Crossing
                         Config.HighSight!=next.HighSight || Config.CloseDetect!=next.CloseDetect ||
                         Config.ScanRadius!=next.ScanRadius || Config.JamRadius!=next.JamRadius ||
                         Config.EdgeDepth!=next.EdgeDepth || Config.RelaySight!=next.RelaySight;
+                    var field = RidgeConfig.Setting(index);
+                    int sightChange = field.Stat == RidgeStat.Sight && field.Role is Hull observer
+                        ? next.Sight(observer) - Config.Sight(observer) : 0;
                     bool tighter = next.Fog && (!Config.Fog || tactical || Config.SightPercent > next.SightPercent ||
-                        Config.Sight(Hull.Scout) > next.Sight(Hull.Scout) ||
+                        sightChange < 0 ||
                         Config.OpticsPercent > next.OpticsPercent || Config.NetworkPercent > next.NetworkPercent);
                     bool reviewFire = tactical || Config.Fog != next.Fog || Config.SightPercent != next.SightPercent ||
-                        Config.Sight(Hull.Scout) != next.Sight(Hull.Scout) ||
+                        sightChange != 0 ||
                         Config.OpticsPercent != next.OpticsPercent || Config.NetworkPercent != next.NetworkPercent ||
                         units.Exists(u => u.Range != next.Range(u.Kind));
                     bool reset=RefreshProfiles(index,order.X);

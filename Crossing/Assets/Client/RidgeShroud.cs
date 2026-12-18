@@ -31,7 +31,8 @@ namespace Crossing
             private Dictionary<int,Footprint> prior=new(RidgeSiting.MaxRemembered),
                 next=new(RidgeSiting.MaxRemembered);
             internal readonly List<Footprint> Buildings=new(RidgeSiting.MaxRemembered);
-            internal int Last=-1, Sample=-1, Revision, Phase, Spans, Cleared, Fit, Service, Sources;
+            internal int Last=-1, Sample=-1, Revision, Phase, Spans, Fit, Service, Sources;
+            internal ulong Cleared;
             internal bool Linked;
 
             internal void Reset(int size)
@@ -54,10 +55,13 @@ namespace Crossing
                 next.Clear();
                 foreach(var c in v.Units)
                     if(c.Seat!=v.Seat && c.Health>0 && !RidgeStats.Mobile(c.Kind))
+                    {
+                        var p=RidgeFleetView.FootprintCentre(v.Layout,c);
                         next[c.Id]=new Footprint
                         {
-                            Known=true,Live=true,Tick=v.Tick,X=c.X,Y=c.Y,Kind=c.Kind
+                            Known=true,Live=true,Tick=v.Tick,X=p.X,Y=p.Y,Kind=c.Kind
                         };
+                    }
                 if(v.Layout.FreePlacement)
                 {
                     // A complete authorized snapshot can retire a stale shape
@@ -146,6 +150,11 @@ namespace Crossing
             mist.SetFloat("_Top",peak+21);
             Vector3 origin=RidgeField.World(left,bottom,map.Station);
             mist.SetVector("_Survey",new Vector4(origin.x,origin.z,width*Cell*.001f,height*Cell*.001f));
+            // Transparent water may leave a much deeper bed in camera depth.
+            // Give the shader just the public wet station and the water plane.
+            mist.SetVector("_SeaSurface",map.Coast is { } coast
+                ? new Vector4(RidgeFleetView.Water,(map.MainY-coast.ShelfTop)*.001f,
+                              (map.MainY-coast.Top)*.001f,1) : Vector4.zero);
         }
 
         // The same elevation, sloped ground, obstruction, optical fit and
@@ -184,6 +193,26 @@ namespace Crossing
             {
                 long dx=left+i*Cell+Cell/2-x, dy=bottom-j*Cell-Cell/2-y;
                 if(!round || dx*dx+dy*dy<=(long)rx*rx) image[j*width+i]=255;
+            }
+        }
+
+        private void ExposeVessel(DuelView v, Contact c)
+        {
+            // Use the actual oriented hull plus a grid-cell cushion. Its
+            // navigation circle includes water on either side of the beam.
+            bool fs=(c.Seat==v.Seat ? v.Own : v.Rival)==Side.FarShore;
+            float half=RidgeFleetView.Beam(c.Kind,fs)*500+Cell;
+            float length=RidgeFleetView.HalfLength(c.Kind,fs)*1000+Cell;
+            float yaw=RidgeFleetView.Heading(v.Layout,c,0)*Mathf.Deg2Rad;
+            float x=Mathf.Sin(yaw), y=-Mathf.Cos(yaw);
+            int range=Mathf.CeilToInt(Mathf.Sqrt(half*half+length*length));
+            int x0=Math.Max(0,(c.X-left-range)/Cell), x1=Math.Min(width-1,(c.X-left+range)/Cell);
+            int z0=Math.Max(0,(bottom-c.Y-range)/Cell), z1=Math.Min(height-1,(bottom-c.Y+range)/Cell);
+            for(int j=z0;j<=z1;j++)
+            for(int i=x0;i<=x1;i++)
+            {
+                int dx=left+i*Cell+Cell/2-c.X, dy=bottom-j*Cell-Cell/2-c.Y;
+                if(Mathf.Abs(x*dx+y*dy)<=length && Mathf.Abs(x*dy-y*dx)<=half) image[j*width+i]=255;
             }
         }
 
@@ -307,6 +336,30 @@ namespace Crossing
                 Array.Copy(sheet.Sight,image,image.Length);
                 foreach(var c in v.Units)
                 {
+                    if(c.Kind==Hull.Dock)
+                    {
+                        // Cut the visible quay and its two fingers into this
+                        // frame only. The open slip grants no sight or memory.
+                        if(v.Layout.Coast is RidgeCoast coast && coast.TryDock(c.X,c.Y,out var shore))
+                        {
+                            void Strip(int start,int end,int half,int lateral)
+                            {
+                                var p=shore.At((start+end)/2,lateral);
+                                int length=(end-start)/2;
+                                Expose(p.X,p.Y,shore.DX==0?half:length,shore.DX==0?length:half,false);
+                            }
+                            Strip(-RidgeCoast.DryLength,0,RidgeCoast.DockHalf,0);
+                            const int finger=(RidgeCoast.DockHalf-RidgeCoast.SlipHalf)/2;
+                            Strip(0,RidgeCoast.WetLength,finger,RidgeCoast.SlipHalf+finger);
+                            Strip(0,RidgeCoast.WetLength,finger,-RidgeCoast.SlipHalf-finger);
+                        }
+                        continue;
+                    }
+                    if(RidgeStats.Marine(c.Kind))
+                    {
+                        ExposeVessel(v,c);
+                        continue;
+                    }
                     if(!RidgeStats.Mobile(c.Kind))
                     {
                         var site=new RidgeSite(c);
@@ -323,7 +376,12 @@ namespace Crossing
                     if(v.Observed(i) && RidgeSelection.KnownNode(v,i))
                     {
                         var tray=v.Layout.Site(i);
-                        Expose(tray.X,tray.Y,PadHalfX,NodeHalfZ,false);
+                        if(v.Layout.WetNode(i))
+                        {
+                            int r=Mathf.CeilToInt(RidgeIndustry.WetRadius*1000);
+                            Expose(tray.X,tray.Y,r,r,true);
+                        }
+                        else Expose(tray.X,tray.Y,PadHalfX,NodeHalfZ,false);
                     }
                 // A tree patch hides its centre from the sight grid even
                 // when its edge is visible and can be attacked. Unmask only

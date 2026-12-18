@@ -19,7 +19,7 @@ namespace Crossing
         // bank-to-bank deck with its shoe partway up the feeder slope.
         private (int Min,int Max)[]? shores;
         private (int Min,int Max)[] DryGround() => FreeBanks
-            ? new[] { (Top, SouthY-ShelfEntry), (MinY, Bottom) }
+            ? new[] { (ShelfTop, SouthY-ShelfEntry), (MinY, Bottom) }
             : Wilds ? new[] { NorthLip, (MainY-NorthReach, MainY+SouthReach) }
             : new[] { (MainY-34000, MainY+8000) };
         // Terrain may sample this presentation copy many times per tile.
@@ -54,7 +54,7 @@ namespace Crossing
             if (!Wilds || span<2) return y==SpanY(span);
             if (!FreePlacement) return CanBridge(span,y);
             if (DecksOverlap(MainY,y) || DecksOverlap(BypassY,y)) return false;
-            return y>=Top+BridgeHalfWidth && y<=SouthY-ShelfEntry-BridgeHalfWidth ||
+            return y>=ShelfTop+BridgeHalfWidth && y<=SouthY-ShelfEntry-BridgeHalfWidth ||
                 y>=MinY+BridgeHalfWidth && y<=Bottom-BridgeHalfWidth;
         }
 

@@ -9,7 +9,7 @@ namespace Crossing
         // neither owns the protected unit's orders nor assigns enemy targets.
         private static bool Escortable(Unit? target, int seat) =>
             target != null && target.Seat == seat && target.Health > 0 &&
-            target.Kind != Hull.Patrol && RidgeStats.Mobile(target.Kind);
+            target.Kind != Hull.Patrol && RidgeStats.Mobile(target.Kind) && !RidgeStats.Marine(target.Kind);
 
         private bool EscortOrder(Unit guard, int id)
         {
