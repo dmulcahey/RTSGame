@@ -720,7 +720,8 @@ namespace Crossing
 
             private void Shopfront(Section[] profile,bool glass)
             {
-                // EastShopGlass closes the five original displays at z=0.
+                // EastShopGlass closes four displays at z=0. The fourth
+                // column is a walk-in, right through to the service wall.
                 // The fore-screen has two folded leaves and a clear centre.
                 // The transoms follow each vault, including the lower west end.
                 const float rail=2.41f;
@@ -784,6 +785,35 @@ namespace Crossing
                     // The inboard light is backed and recessed above the stock.
                     m.Box(mid,2.658f,.268f,2.16f,.135f,.292f,Graphite);
                     m.Box(mid,2.602f,.377f,1.974f,.063f,.138f,ShelfLight);
+                    if(i==Plan.DoorBay)
+                    {
+                        // Pair the missing display and its glass with an
+                        // uninterrupted floor. The existing service door
+                        // backs onto this room at z=-1.735. Return the top,
+                        // jambs and cill right to that face at every LOD.
+                        m.Box(mid,2.699f,-.873f,2.5f,.101f,1.747f,0x26755e4b);
+                        m.Box(mid,Plan.Floor-.003f,-1.721f,2.5f,.006f,.044f,Iron);
+                        for(int s=-1;s<=1;s+=2)
+                        {
+                            float edge=mid+s*1.24f;
+                            m.Box(edge,1.327f,-.852f,.016f,2.654f,1.774f,0x24695343);
+                            if(Mid)m.Box(edge,.997f,.039f,.018f,1.994f,.027f,Satin);
+                        }
+                        if(Mid)
+                        {
+                            // Lit recess and the inside face of the paired
+                            // doors, flush to within 3 cm of the rear wall.
+                            m.Box(mid,2.601f,-.916f,1.48f,.097f,.143f,Graphite);
+                            m.Box(mid,2.548f,-.916f,1.398f,.027f,.101f,ShelfLight);
+                            m.Box(mid,1.205f,-1.725f,2.46f,2.41f,.022f,0x2069533d);
+                            for(int s=-1;s<=1;s+=2)
+                            {
+                                m.Box(mid+s*.609f,1.21f,-1.711f,1.184f,2.342f,.009f,Pearl);
+                                m.Box(mid+s*.111f,1.086f,-1.704f,.082f,.424f,.006f,Brass);
+                            }
+                        }
+                        continue;
+                    }
                     if(!Mid)continue;
                     for(int s=-1;s<=1;s+=2)
                         m.Box(mid+s*1.13f,1.484f,.088f,.066f,2.953f,.048f,i==0?Brass:Iron);
@@ -800,54 +830,69 @@ namespace Crossing
                     }
                 }
                 if(!Mid)return;
-                Stock(-4.755f,true);
-                Stock(-2.579f,false);
-                Stock(4.714f,true);
+                Stock(-4.755f,.586f,flasks:true,low:false);
+                Stock(-2.579f,.559f,flasks:false,low:true);
+                Stock(4.714f,.627f,flasks:true,low:true);
+                Stock(3.46f,-.839f,flasks:false,low:false,returning:true);
             }
 
-            private void Stock(float x,bool flasks)
+            // One cabinet in two heights. The inner dry-goods return faces
+            // across the room, leaving the full width of the public aisle.
+            private void Stock(float x,float z,bool flasks,bool low,bool returning=false)
             {
-                // The apothecary and dry goods use the stock-room wall for
-                // support. Items sit on the shelf surface, in front of the
-                // recessed displays, with varying headroom for the taller jars.
-                float z=x>0?.627f:flasks?.586f:.559f;
-                m.Box(x,.266f,z,1.245f,.532f,.449f,Iron);
-                m.Box(x,.088f,z,.992f,.152f,.501f,Seal);
-                m.Box(x,2.142f,z,1.245f,.086f,.382f,0x784f32);
-                m.Box(x,2.108f,z+.168f,1.117f,.033f,.042f,ShelfLight);
+                Vector3 Point(float u,float y,float v) =>
+                    returning ? P(x-v,y,z+u) : P(x+u,y,z+v);
+                void Box(float u,float y,float v,float w,float h,float d,uint tint) =>
+                    m.Prism(Point(u,y,v),P(w,h,d),tint,returning?Quaternion.Euler(0,-90,0):Quaternion.identity);
+
+                int rows=low?2:3;
+                float cap=low?(flasks?1.758f:1.578f):2.142f;
+                Box(0,.266f,0,1.245f,.532f,.449f,Iron);
+                Box(0,.088f,0,.992f,.152f,.501f,Seal);
+                Box(0,cap,0,1.245f,.086f,.382f,0x784f32);
+                Box(0,cap-.034f,.168f,1.117f,.033f,.042f,ShelfLight);
+                if(returning)Box(0,cap*.5f,-.243f,1.238f,cap,.031f,0x29674735);
                 if(Fine)for(int side=-1;side<=1;side+=2)
                 {
-                    float knot=x+side*.298f;
-                    m.Box(knot,.317f,z+.229f,.553f,.326f,.044f,0x4c5d61);
-                    m.Box(knot,.369f,z+.257f,.179f,.041f,.044f,Satin);
+                    float knot=side*.298f;
+                    Box(knot,.317f,.229f,.553f,.326f,.044f,0x4c5d61);
+                    Box(knot,.369f,.257f,.179f,.041f,.044f,Satin);
                 }
                 for(int s=-1;s<=1;s+=2)
-                    m.Box(x+s*.59f,1.315f,z,.041f,1.66f,.332f,Steel);
-                for(int shelf=0;shelf<3;shelf++)
+                    Box(s*.59f,(cap+.49f)*.5f,0,.041f,cap-.49f,.332f,Steel);
+                for(int shelf=0;shelf<rows;shelf++)
                 {
-                    float top=.591f+.533f*shelf;
-                    m.Box(x,top-.031f,z,1.27f,.062f,.474f,0x755137);
-                    m.Box(x,top-.024f,z+.228f,1.244f,.039f,.062f,Satin);
-                    int count=flasks?4:3;
+                    float top=.591f+(low && flasks?.619f:.518f)*shelf;
+                    Box(0,top-.031f,0,1.27f,.062f,.474f,0x755137);
+                    Box(0,top-.024f,.228f,1.244f,.039f,.062f,Satin);
+                    int count=flasks?(low && shelf==1?3:4):3;
                     for(int j=0;j<count;j++)
                     {
-                        float u=x+(j-(count-1)*.5f)*1.04f/count;
+                        float u=(j-(count-1)*.5f)*1.04f/count;
                         int type=(j+2*shelf+(x>0?1:0))%5;
-                        if(type==4 && shelf==0 && x>0)continue;
-                        float h=.19f+.035f*type;
+                        if(type==4 && shelf==0 && flasks && low)continue;
+                        float h=.187f+.031f*type;
                         uint paint=type switch { 0=>Satin, 1=>PearlBlue, 2=>Chalk, 3=>0x537259u, _=>0x995236u };
                         if(flasks && Fine)
                         {
-                            m.Drum(P(u,top+h*.5f,z),.097f,.092f,h,paint,7);
-                            m.Drum(P(u,top+h+.034f,z),.092f,.046f,.068f,paint,7);
-                            m.Drum(P(u,top+h+.087f,z),.048f,.048f,.038f,Satin,7);
-                            m.Box(u,top+h*.55f,z+.092f,.092f,.064f,.013f,WarmWhite);
+                            // Wide stoppered jars above the low counter and
+                            // taller bottle necks in the freight cabinet.
+                            bool jar=low && shelf==1;
+                            float r=jar?.125f:.097f;
+                            float depth=j%2==0?.044f:-.041f;
+                            float shoulder=jar?.029f:.068f;
+                            float neck=jar?.083f:.046f;
+                            m.Drum(Point(u,top+h*.5f,depth),r,r-.005f,h,paint,8);
+                            m.Drum(Point(u,top+h+shoulder*.5f,depth),r-.005f,neck,shoulder,paint,8);
+                            m.Drum(Point(u,top+h+shoulder+.019f,depth),neck+.002f,neck+.002f,.038f,Satin,8);
+                            Box(u,top+h*.55f,depth+r-.006f,.092f,.064f,.013f,WarmWhite);
                         }
                         else
                         {
-                            float w=flasks?.167f:.264f;
-                            m.Box(u,top+h*.5f,z,w,h,.219f,paint);
-                            if(Fine)m.Box(u,top+h*.5f,z,.026f,h+.002f,.23f,Steel);
+                            float w=flasks?.167f:low?.264f:.292f;
+                            float d=(shelf+j)%2==0?.032f:-.047f;
+                            Box(u,top+h*.5f,d,w,h,.219f,paint);
+                            if(Fine)Box(u,top+h*.5f,d,.026f,h+.002f,.23f,Steel);
                         }
                     }
                 }
