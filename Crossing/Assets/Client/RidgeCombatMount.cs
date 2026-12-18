@@ -1,0 +1,125 @@
+#nullable enable
+using System;
+using UnityEngine;
+
+namespace Crossing
+{
+    // Runtime uses only linked, authored assets. The moving deck stays at the
+    // exact same pitch and phase as its walker. Its Y axis is the bearing.
+    internal sealed class RidgeCombatMount
+    {
+        private readonly Transform deck, head, muzzle;
+        private readonly Transform? portB, reel;
+        private readonly float halfReel;
+        private readonly bool heavy;
+        private Vector3 chassis, eventAim;
+        private float shotTime = float.NegativeInfinity;
+        private int load = -1;
+        private bool second;
+        private const float Scale = RidgeCompany.Scale;
+
+        private static string Key(Hull kind, Side faction) => (kind,faction) switch
+        {
+            (Hull.Patrol,Side.Custodians) => "CombatPatrolCU",
+            (Hull.Patrol,Side.FarShore) => "CombatPatrolFS",
+            (Hull.Heavy,Side.Custodians) => "CombatHeavyCU",
+            (Hull.Heavy,Side.FarShore) => "CombatHeavyFS",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+
+        private static Transform Socket(Transform model, string name)
+        {
+            var socket = model.Find(name);
+            if (!socket) throw new InvalidOperationException(model.name + " needs its " + name + " socket");
+            return socket;
+        }
+
+        internal RidgeCombatMount(Transform deck, Hull kind, Side faction, Material surface)
+        {
+            this.deck = deck;
+            heavy = kind == Hull.Heavy;
+            if (heavy)
+            {
+                // This part must follow Face and travel, never a firing target.
+                var mantle = faction == Side.FarShore ? "CombatMantleFS" : "CombatMantleCU";
+                RidgeKit.Place(deck, mantle, Vector3.zero, surface).localScale = Vector3.one * Scale;
+            }
+            head = RidgeKit.Place(deck, Key(kind,faction), Vector3.zero, surface);
+            head.localScale = Vector3.one * Scale;
+            muzzle = Socket(head, "Muzzle");
+            if (heavy)
+            {
+                if (faction == Side.Custodians) portB = Socket(head, "PortB");
+                var spindle = Socket(head, "Magazine");
+                spindle.gameObject.layer = deck.gameObject.layer;
+                reel = RidgeKit.Place(spindle, "QuayReel", Vector3.zero, surface);
+                reel.localRotation = Quaternion.Euler(-90,0,0);
+                halfReel = -reel.GetComponentInChildren<MeshFilter>(true).sharedMesh.bounds.min.z;
+                reel.gameObject.SetActive(false);
+            }
+        }
+
+        private void Point(Vector3 aim, float recoil)
+        {
+            aim.y = 0;
+            var local = deck.InverseTransformDirection(aim);
+            local.y = 0;
+            var yaw = local.sqrMagnitude < 1e-8f ? Quaternion.identity : Quaternion.LookRotation(local);
+            head.localRotation = yaw;
+            head.localPosition = yaw * (Vector3.back * (Scale * recoil));
+        }
+
+        internal void Track(Vector3 position, Vector3 aim, int rounds, float seconds)
+        {
+            chassis = position;
+            // Replay only the short response to an already authorized exposure.
+            // A simulation pause freezes the movement. Roster loss resets it.
+            float t = (seconds - shotTime) / .16f;
+            bool kick = t >= 0 && t < 1;
+            float slide = kick && heavy ? .014f * (4*t*(1-t)) : 0;
+            Point(kick ? eventAim : aim,slide);
+            if (reel == null || load == rounds) return;
+            load = rounds;
+            reel.gameObject.SetActive(rounds > 0);
+            if (rounds <= 0) return;
+            // Same pack as on the carrier. The inner flange is along local Z,
+            // mounted vertically here on the socket floor.
+            float size = RidgeRoles.ReelScale(rounds);
+            reel.localScale = Vector3.one * size;
+            reel.localPosition = Vector3.up * (halfReel * size);
+        }
+
+        // Called only by the non-redacted event branch. Keep the authorized
+        // ground point even if the visible body has since taken another step.
+        internal Vector3 Fire(Vector3 ground, Vector3 aim, float seconds)
+        {
+            eventAim = aim;
+            shotTime = seconds;
+            Point(aim,0);
+            Transform port = second && portB != null ? portB : muzzle;
+            second = !second;
+            return ground + (port.position - chassis);
+        }
+
+        internal void Reset()
+        {
+            shotTime = float.NegativeInfinity;
+            eventAim = Vector3.zero;
+            second = false;
+        }
+
+        // Simultaneous losses may remove both bodies in one update. No old
+        // transform survives a visibility break. Resolve only the neutral
+        // offset from that source's own authored socket and event bearing.
+        internal static Vector3 LastPort(Hull kind, Side faction, Vector3 socket,
+                                         Vector3 ground, Vector3 aim)
+        {
+            string key = Key(kind,faction);
+            var asset = Resources.Load<GameObject>("Valley/Kits/" + key);
+            if (!asset) throw new InvalidOperationException("Missing Ridge kit " + key);
+            Vector3 port = Socket(asset.transform,"Muzzle").localPosition;
+            var yaw = aim.sqrMagnitude < 1e-8f ? Quaternion.identity : Quaternion.LookRotation(aim);
+            return ground + yaw * ((socket + port) * Scale);
+        }
+    }
+}

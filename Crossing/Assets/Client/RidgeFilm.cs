@@ -17,6 +17,11 @@ namespace Crossing
         private readonly List<Material> materials = new();
         private readonly List<SkinnedMeshRenderer> skins = new();
         private readonly List<(SkinnedMeshRenderer Detail,SkinnedMeshRenderer Command)> levels = new();
+        private static readonly int Metallic = Shader.PropertyToID("_Metallic");
+        private static readonly int Smoothness = Shader.PropertyToID("_Smoothness");
+        private static readonly int BumpScale = Shader.PropertyToID("_BumpScale");
+        private readonly List<(Material Paint,float Metal,float Gloss,float Relief)> fanFinishes = new(2);
+        private float fanBlend;
         private bool command;
         private readonly List<(Transform Bone, UnityEngine.Pose[] Keys, string Part)> motion = new();
         private readonly int poses;
@@ -104,8 +109,10 @@ namespace Crossing
                 }
                 var linear=new Color(color.x,color.y,color.z);
                 m.SetColor("_BaseColor",linear.gamma);
-                m.SetFloat("_Metallic",Mathf.Clamp01(metal));
-                m.SetFloat("_Smoothness",1f-Mathf.Clamp01(rough));
+                metal=Mathf.Clamp01(metal);
+                float gloss=1f-Mathf.Clamp01(rough);
+                m.SetFloat(Metallic,metal);
+                m.SetFloat(Smoothness,gloss);
                 m.SetFloat("_Cull",(float)CullMode.Off);
                 m.SetShaderPassEnabled("MotionVectors",true);
                 m.SetColor("_EmissionColor",new Color(color.x*glow,color.y*glow,color.z*glow));
@@ -135,9 +142,10 @@ namespace Crossing
                         m.SetFloat("_ClearCoatMask",.91f);
                         m.SetFloat("_ClearCoatSmoothness",.91f);
                     }
-                    m.SetFloat("_BumpScale",relief);
+                    m.SetFloat(BumpScale,relief);
                     bool ceramic=m.name=="FS Gallery / Vesicular ceramic";
                     bool foil=m.name=="FS Gallery / Pinched foil" || m.name=="FS Gallery / Folded repair";
+                    if (lintel && foil) fanFinishes.Add((m,metal,gloss,relief));
                     // Negative values select the continuous scan in RidgePatina.
                     m.SetFloat("_DetailAlbedoMapScale",ceramic ? 1f : foil ? .24f : glaze ? -.31f : brass ? -.67f : 0f);
                     m.SetTexture("_BumpMap",ceramic ? grain : foil || glaze || brass ? folds : normal);
@@ -320,6 +328,24 @@ namespace Crossing
             return skin;
         }
 
+        // FS-U06. As a 50 mm leaf shrinks from eight pixels to two, its
+        // individual pleats stop resolving. Broaden the existing highlight
+        // and return more gold through diffuse light. Keep the hub, gaps,
+        // shadows and authored close finish. Both skins share these paints.
+        private void ResolveFans(float pixelsPerMetre)
+        {
+            const float leafMetres=.05f;
+            float blend=Mathf.SmoothStep(0,1,Mathf.InverseLerp(8,2,leafMetres*pixelsPerMetre));
+            if (blend==fanBlend) return;
+            fanBlend=blend;
+            foreach (var (paint,metal,gloss,relief) in fanFinishes)
+            {
+                paint.SetFloat(Metallic,metal*Mathf.Lerp(1f,.55f,blend));
+                paint.SetFloat(Smoothness,Mathf.Lerp(gloss,Mathf.Min(gloss,.60f),blend));
+                paint.SetFloat(BumpScale,relief*Mathf.Lerp(1f,.2f,blend));
+            }
+        }
+
         // Call after positioning the live lens. A camera cut back to macro
         // must restore the full source mesh in that same frame.
         public void SetLens(Camera lens)
@@ -329,6 +355,7 @@ namespace Crossing
             float size=lens.orthographic ? lens.orthographicSize :
                 Mathf.Max(.001f,depth-span)*Mathf.Tan(lens.fieldOfView*Mathf.Deg2Rad*.5f);
             float pixels=span*lens.pixelHeight/(2*size);
+            if (fanFinishes.Count>0) ResolveFans(pixels/span);
             bool distant=pixels<(command ? 49 : 40);
             if(distant==command) return;
             command=distant;

@@ -3,6 +3,24 @@ using UnityEngine;
 
 namespace Crossing
 {
+    // Names and bearing points shared by the native prefabs and the transfer.
+    // All court-local metres, +Z towards the surveyed road. No team bindings.
+    internal static class RidgeCourtPlan
+    {
+        internal const string Apron = "CourtApron", Arcade = "CourtArcade",
+            Skylight = "CourtArcadeGlass", Loft = "CourtLoft", Windows = "CourtGlass",
+            Workshop = "CourtWorkshop", Gantry = "CourtGantry",
+            Nursery = "CourtNursery", GreenhouseGlass = "CourtNurseryGlass";
+        internal const float Rear = -2.46f;
+#if UNITY_EDITOR
+        internal const float Storey = 3.91f, Paving = .095f;
+        internal static readonly Vector3 LoftDesk = new(.39f, Storey, .06f),
+            Reader = new(-.59f, Storey, -.63f), UpperLamp = new(-.60f, Storey+2.77f, -.53f),
+            MarketLamp = new(0, 3.46f, 2.27f), CounterLamp = new(0, 2.89f, 1.48f),
+            GreenhouseLamp = new(0, 2.76f, .10f);
+#endif
+    }
+
     // Public, static survey lots. Neither the programme of a building nor the
     // clothes of its visitors depend on an occupied start, faction or report.
     // All placements belong to the returned root, including people and plants.
@@ -17,6 +35,13 @@ namespace Crossing
             t.SetParent(parent,false);
             t.SetLocalPositionAndRotation(point,Turn(yaw));
             return t;
+        }
+
+        private static Vector3 Mount(Transform room,string name)
+        {
+            var socket=room.Find(name);
+            if(!socket)throw new System.InvalidOperationException("Missing "+room.name+" attachment "+name);
+            return socket.localPosition;
         }
 
         internal static Transform Build(Transform basin,RidgeMap map,Material works,Material foliage)
@@ -38,8 +63,10 @@ namespace Crossing
                 int seed=unchecked(map.Dress(bank)*3571+bank*101+i*701);
                 var draw=new System.Random(seed);
                 var yard=new Court(court,works,foliage,draw);
-                // Local +Z meets the public road. Fit the two wings inside
-                // the surveyed side returns and leave the centre apron open.
+                // The apron top is the zero for wheels, feet, doorways and wells.
+                // The leading edge slopes down within the existing public lot.
+                var paving=RidgeKit.Place(court,RidgeCourtPlan.Apron,Vector3.zero,works);
+                court.localPosition-=Vector3.up*Mount(paving,"Road").y;
                 float wing=lot.Width*.001f-2.98f;
                 int hand=draw.Next(2)==0?-1:1;
                 if(market) yard.Market(hand*wing);
@@ -51,9 +78,7 @@ namespace Crossing
 
         private sealed class Court
         {
-            // CU-W01 public lifts and shops, FS-W01 collector handling. The
-            // linked kits share the shaft's original 3.91 m floor interval.
-            private const float Storey=3.91f, DockTop=3.455f, Rear=-2.46f;
+            private const float Rear=RidgeCourtPlan.Rear;
             private readonly Transform court;
             private readonly Material works,leaves;
             private readonly System.Random draw;
@@ -74,12 +99,21 @@ namespace Crossing
                 return t;
             }
 
-            private void Hood(float x,float z,bool pale,float y=0,float yaw=180,bool landing=false)
+            // As in RidgeWaterfront.Pool, one short unshadowed cone per active
+            // room, at its physical fitting. Never add a per-pane camera.
+            private static void Practical(Transform room,float floor=0)
             {
-                var roof=Kit(pale?"DockCanopyCU":"DockCanopyFS",x,z,y,yaw);
-                // Extend the posts vertically to meet the upper sill. Both
-                // authored hood levels have the same 3.455 m bearing plane.
-                if(landing)roof.localScale=new Vector3(1,Storey/DockTop,1);
+                var point=Mount(room,"Pendant");
+                var fixture=Group(room,"Counter light",point);
+                fixture.localRotation=Quaternion.Euler(90,0,0);
+                var lamp=fixture.gameObject.AddComponent<Light>();
+                lamp.type=LightType.Spot;
+                lamp.innerSpotAngle=56;
+                lamp.spotAngle=93;
+                lamp.range=point.y-floor+.73f;
+                lamp.intensity=6.3f;
+                lamp.color=new Color(1,.71f,.43f);
+                lamp.shadows=LightShadows.None;
             }
 
             private void Planter(float x,float z,float yaw=0,float floor=0)
@@ -91,44 +125,51 @@ namespace Crossing
 
             private void Bed(float x,float z,bool tree=false)
             {
-                // The tree and bedding share the soil cap of the saved well.
                 var rim=Kit("GardenWell",x,z,.005f);
                 var soil=Vector3.up*.439f;
                 var plant=RidgeKit.Place(rim,draw.Next(2)==0?"GardenBedGold":"GardenBedViolet",soil,leaves);
                 plant.localScale=new Vector3(1,draw.Next(85,109)*.01f,1);
                 plant.localRotation=Turn(draw.Next(4)*90);
                 if(!tree)return;
-                // Long branches point into the courtyard. Keep both crown
-                // and trunk in the same frame through all native LODs.
-                bool broad=draw.Next(2)==0;
-                var design=RidgeEast.TreeDesign(broad?1:0);
+                // Limit inward spread to the space left by the widest portal.
+                // Face the longer crown towards the court on each hand.
+                var design=RidgeEast.TreeDesign(draw.Next(2));
                 var anchor=Group(rim,"Orchard shade",soil,x>0?0:180);
-                float spread=draw.Next(62,73)*.01f;
+                float spread=draw.Next(43,49)*.01f;
                 anchor.localScale=new Vector3(spread,draw.Next(81,103)*.01f,spread);
                 RidgeKit.Place(anchor,design.name+"Wood",Vector3.zero,works);
                 RidgeKit.Place(anchor,design.name+"Leaf",Vector3.zero,leaves);
             }
 
-            private void Window(float x,float y,bool scale)
+            private void Counter(float x)
             {
-                var shop=Kit(scale?"EastWeighBay":"EastMarketBay",x,Rear,y);
+                var hall=Kit(RidgeCourtPlan.Workshop,x,Rear);
+                var shop=RidgeKit.Place(hall,"EastWeighBay",Mount(hall,"Counter"),works);
                 RidgeGlass.Place(shop,"EastShopGlass");
+                Practical(hall);
             }
 
-            private void Lift(float x,bool pale)
+            private void Lift(float x)
             {
-                // Street access is on -Z of the original CU shaft. Its upper
-                // door faces the loaded roof, not the street or an open drop.
-                Hood(x,Rear,pale,landing:true);
-                Kit("FreightRack",x,Rear+.35f,-.015f);
-                var sill=Kit("CampusShaft",x,1.02f,0,180);
+                // The lower passage is open for unloading. The shaft's
+                // original upper door and landing meet at the street sill.
+                var room=Kit(RidgeCourtPlan.Loft,x,Rear);
+                RidgeGlass.Place(room,RidgeCourtPlan.Windows);
+                var landing=Mount(room,"Landing");
+                var sill=Kit("CampusShaft",x,Rear+landing.z+1.53f,0,180);
                 RidgeGlass.Place(sill,"CampusGlazing");
                 var car=RidgeKit.Place(sill,"PublicLift",Vector3.zero,works);
                 RidgeGlass.Place(car,RidgeGlass.PublicCar);
-                Window(x,Storey,false);
-                Hood(x,Rear,pale,Storey);
-                Planter(x+1.82f,Rear+.35f,90,Storey);
-                Planter(x-1.82f,Rear+.35f,90,Storey);
+                Kit("FreightRack",x,Rear+.35f,-.015f);
+                // Turn the stock to one side. The rear window now looks into
+                // the checking aisle instead of the solid back of the shelf.
+                var desk=RidgeKit.Place(room,"EastMarketBay",Mount(room,"Stock"),works);
+                desk.localRotation=Turn(-90);
+                RidgeGlass.Place(desk,"EastShopGlass");
+                RidgeWaterfront.Attendant(visitors,room.localPosition+Mount(room,"Clerk"),true,true,-1.43f);
+                Planter(x-1.73f,Rear+.11f,90,landing.y);
+                Planter(x+.64f,Rear-1.565f,0,landing.y);
+                Practical(room,landing.y);
             }
 
             private void Truck(float x,float z,bool nursery)
@@ -149,38 +190,39 @@ namespace Crossing
             {
                 // Preserve all fourteen nested slots and the five transparent
                 // material bindings. RidgeKit.Place is for single finishes.
-                var row=Object.Instantiate(Resources.Load<GameObject>("Valley/Assemblies/MarketRow"),court,false);
-                row.transform.SetLocalPositionAndRotation(At(0,Rear),Quaternion.identity);
+                var arcade=Kit(RidgeCourtPlan.Arcade,0,Rear);
+                var row=Object.Instantiate(Resources.Load<GameObject>("Valley/Assemblies/MarketRow"),arcade,false);
+                row.transform.SetLocalPositionAndRotation(Mount(arcade,"Counter"),Quaternion.identity);
                 foreach(var part in row.GetComponentsInChildren<Transform>(true))part.gameObject.layer=8;
-                // Crosswise hoods put the rear posts *behind* the display
-                // backs, with clear access on both sides of the weigh bar.
-                for(int bay=-1;bay<=1;bay++)
-                    Hood(4.23f*bay,Rear-.09f,bay!=0,yaw:bay<0?-90:90);
+                RidgeGlass.Place(arcade,RidgeCourtPlan.Skylight);
+                Practical(arcade);
                 for(int end=-1;end<=1;end+=2)
                     RidgeWaterfront.Resident(visitors,At(.23f,Rear+2.56f+end*.757f),true,false,0,
                         At(.23f,Rear+2.56f+end*.233f,1.168f));
-                Lift(wing,true);
-                Bed(-wing,-.44f,true);
+                Lift(wing);
+                float tree=Mathf.Abs(wing)+.58f;
+                Bed(-Mathf.Sign(wing)*tree,-.44f,true);
                 Bed(-wing,-3.48f);
                 Truck(-wing,2.46f,true);
                 Planter(-4.46f,3.97f);
                 Planter(4.46f,3.97f);
                 RidgeWaterfront.Attendant(visitors,At(wing*.54f,2.35f),false,true,3.06f);
+                // Keep the scale pair clear and the opposite stall occupied.
+                RidgeWaterfront.Attendant(visitors,At(-wing*.55f,-.52f),true,false,.09f);
                 visitors.PlaceChildren(court,works);
             }
 
             internal void Exchange(float wing)
             {
                 float hand=Mathf.Sign(wing);
-                Lift(0,false);
+                Lift(0);
                 float dock=4.79f*hand;
-                Hood(dock,Rear,false,landing:true);
-                Kit("FreightRack",dock,Rear+.31f,-.015f);
-                Kit("FreightRack",dock,Rear-.66f,Storey-.015f);
-                Planter(dock,Rear+1.52f,0,Storey);
-                Hood(-dock,Rear,true);
-                Window(-dock,0,true);
-                Bed(-wing,-.36f,true);
+                var gantry=Kit(RidgeCourtPlan.Gantry,dock,Rear);
+                RidgeKit.Place(gantry,"FreightRack",Mount(gantry,"Lower rack"),works);
+                RidgeKit.Place(gantry,"FreightRack",Mount(gantry,"Upper rack"),works);
+                Planter(dock,Rear+1.52f,0,Mount(gantry,"Landing").y);
+                Counter(-dock);
+                Bed(-wing-hand*.58f,-.36f,true);
                 Bed(-wing,2.48f);
                 Truck(wing,-2.72f,false);
                 Kit("QuayReel",wing-.53f*hand,.38f,.51f,90);
@@ -198,16 +240,17 @@ namespace Crossing
 
             internal void Nursery(float wing)
             {
-                // A shaded propagating bench facing the cart lane, open beds
-                // at the opposite end and a low sales row between two trees.
                 float hand=Mathf.Sign(wing);
-                Bed(wing,-.41f,true);
-                Bed(-wing,.08f,true);
-                Hood(0,Rear,true);
-                Window(0,0,true);
+                Bed(wing+hand*.58f,-.41f,true);
+                Bed(-wing-hand*.58f,.08f,true);
+                Counter(0);
                 float stall=4.84f*hand;
-                Hood(stall,Rear,false);
-                Kit("EastProduceStand",stall,Rear+.16f);
+                var shade=Kit(RidgeCourtPlan.Nursery,stall,Rear);
+                RidgeGlass.Place(shade,RidgeCourtPlan.GreenhouseGlass);
+                Practical(shade);
+                RidgeKit.Place(shade,"EastProduceStand",Mount(shade,"Propagation"),works);
+                // A second propagating bench is visible from the field side.
+                Planter(stall,Rear-1.45f);
                 for(int k=0;k<3;k++)
                 {
                     Bed(-stall,Rear-.53f+k*2.05f);
@@ -218,6 +261,7 @@ namespace Crossing
                 Truck(-stall,3.38f,true);
                 RidgeWaterfront.Attendant(visitors,At(stall,Rear+1.35f),true,true,2.98f);
                 RidgeWaterfront.Attendant(visitors,At(.78f,1.29f),false,false,2.85f);
+                RidgeWaterfront.Attendant(visitors,At(stall-hand*1.48f,Rear-1.17f),false,false,-hand*1.62f);
                 visitors.PlaceChildren(court,works);
             }
         }
