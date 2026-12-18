@@ -9,6 +9,12 @@ namespace Crossing
         {
             var cfg=Preset((GridField("worksSeat"),30),(GridField("worksBuild"),30),(GridField("worksSpeed"),4500),
                 (GridField("startAlloy"),500),(GridField("basePower"),2),(GridField("trainPower"),2));
+            var harvest=Preset((GridField("worksSeat"),30),(GridField("worksStock"),20),
+                (GridField("startAlloy"),500),(GridField("startRare"),50),(GridField("startingWorkers"),1),
+                (GridField("doctrine.ticks"),30),(GridField("doctrine.requiredAlloy"),10),(GridField("doctrine.requiredRare"),5),
+                (GridField("fit.ticks"),30),(GridField("fit.requiredAlloy"),10),(GridField("fit.requiredRare"),5),
+                (GridField("gatherTicks"),30),(GridField("alloyLoad"),8),(GridField("toolsPercent"),25),
+                (GridField("veteranWork"),1),(GridField("veteranPercent"),25),(GridField("fog"),0));
             foreach(int seat in new[]{0,1})
             {
                 Duel Start(bool solo=false,RidgeConfig? preset=null)
@@ -104,7 +110,64 @@ namespace Crossing
                 var off=Start(false,Preset((GridField("worksEnabled"),0)));
                 Require(!off.Apply(seat,new Directive(Maneuver.Found,0,1)) && ShelterPacket(off,seat).HomeWorks.Phase==SitePhase.None,"disabled opening active");
                 Console.WriteLine($"PASS Reach FS {seat} on 110m course, reversal, abort, seal, 8 ore in {walking} return ticks, CU paid build, quote lock, cancellation, arrears, reserve retention, AI, hidden choice");
+                ReachHarvest(Start(true,harvest),seat);
             }
+        }
+
+        private static void ReachHarvest(Duel d,int seat)
+        {
+            int worker=Own(d,seat,Hull.Worker).Id, lab=d.ExtraWorks(seat);
+            DuelView V() => d.View(seat);
+            Contact W() => Actor(d,seat,worker);
+            Order(d,seat,Maneuver.Found,0,1);
+            Advance(d,30);
+            d.FieldDelivery(seat,lab,false,10);
+            d.FieldDelivery(seat,lab,true,5);
+            Order(d,seat,Maneuver.Research,lab,1);
+            Advance(d,30);
+            Order(d,seat,Maneuver.Research,lab,RidgeAdvance.Tools);
+            Advance(d,30);
+            Require(V().Fit==RidgeAdvance.Tools && W().Veteran==2,"Missing earned rank or Tools");
+
+            // The same crew first extracts at home. +25% speed means 24 ticks,
+            // and two ranks at +25% each raise the eight-unit load to twelve.
+            int home=RidgeLayout.HomeNode(V().HomePad);
+            d.FieldPickup(worker,home);
+            Order(d,seat,Maneuver.Gather,worker,home);
+            Advance(d,23);
+            Require(W().WorkTicks==1 && W().Cargo==0,"Home gather duration");
+            d.Step();
+            Require(W().Cargo==12,"Home veteran load");
+            Until(d,180,()=>W().Cargo==0,"Home delivery");
+            d.StageReach(worker,V().HomeWorks.Ore(V().Layout,seat));
+            Order(d,seat,Maneuver.Found,worker,6);
+            d.Step();
+            Order(d,seat,Maneuver.Stop,worker);
+            Require(W().WorkTicks==0 && V().HomeWorks.Builder==0 && V().HomeWorks.Rack==20,"Interrupted northern quote");
+            Order(d,seat,Maneuver.Found,worker,6);
+            foreach(int load in new[]{12,6,2})
+            {
+                var before=V();
+                Until(d,395,()=>W().WorkTicks>0,"No northern gather");
+                int ticks=load==12 ? 24 : 48;
+                Require(W().WorkTicks==ticks-1,"Northern Tools duration");
+                Advance(d,ticks-2);
+                if(load==12)
+                {
+                    Adjust(d,GridField("gatherTicks"),60);
+                    Adjust(d,GridField("alloyLoad"),4);
+                }
+                var rival=Actor(d,1-seat,worker);
+                Require(W().WorkTicks==1 && W().Cargo==0 && V().HomeWorks.Rack==before.HomeWorks.Rack &&
+                    rival.WorkTicks==0 && rival.Veteran==0,"Early pickup or disclosed quote");
+                d.Step();
+                Require(W().Cargo==load && V().HomeWorks.Rack==before.HomeWorks.Rack-load &&
+                    V().Stock==before.Stock && V().Delivered==before.Delivered,"Northern load, clamp or early credit");
+                Until(d,395,()=>W().Cargo==0,"No northern delivery");
+                Require(V().Stock==before.Stock+load && V().Delivered==before.Delivered+load,"Northern receipt");
+            }
+            Require(V().HomeWorks.Rack==0 && V().HomeWorks.Builder==0,"Northern rack not exhausted");
+            Console.WriteLine($"PASS Reach FS {seat} veteran Tools at home and north, interrupted and live quotes, 12+6+2 on delivery");
         }
     }
 }

@@ -74,7 +74,7 @@ namespace Crossing
             RidgeHarvest();
             RidgeProduction();
             RidgeRepairs();
-            for(int seat=0;seat<RidgeMap.Players;seat++) Progression(seat,1,true);
+            CheckAllDoctrines();
         }
 
         private static void RidgeMatch()
