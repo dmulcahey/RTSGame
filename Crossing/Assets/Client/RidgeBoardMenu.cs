@@ -24,10 +24,15 @@ namespace Crossing
         private RidgeMap FreshBoard(bool compact)
         {
             int seed=System.Guid.NewGuid().GetHashCode()&int.MaxValue;
-            var survey=RidgeMap.Generate(seed,compact,adminNext.CoverCount).WithCapacity(board?.Capacity??RidgeMap.MaxStarts);
-            var candidate=survey.WithFrontier(board==null || !board.Frontier || board.Expanded,board==null || !board.Frontier || board.Rich);
-            if(!candidate.Playable()) throw new System.InvalidOperationException("Survey blocked. Try another roll.");
-            return candidate;
+            for(int attempt=0;attempt<12;attempt++)
+            {
+                var survey=RidgeMap.Generate((seed+attempt)&int.MaxValue,compact,adminNext.CoverCount)
+                    .WithCapacity(board?.Capacity??RidgeMap.MaxStarts);
+                var candidate=survey.WithFrontier(board==null || !board.Frontier || board.Expanded,
+                    board==null || !board.Frontier || board.Rich).WithWilds();
+                if(candidate.Playable())return candidate;
+            }
+            throw new System.InvalidOperationException("Survey blocked. Try another roll.");
         }
 
         private void Variant(bool extended, bool dense)
@@ -51,7 +56,7 @@ namespace Crossing
         private void RollBoard(bool compact)
         {
             boardSlot=0;
-            UseBoard(FreshBoard(compact),"New terrain. Save a copy to play it again.");
+            UseBoard(FreshBoard(compact),"Free ground · v9. Save to play this layout again.");
         }
 
         private void ChangeBoard(bool compact,int offset)
@@ -134,7 +139,7 @@ namespace Crossing
             ui.Button(new Rect(x+127,y+516,119,35),"Richer",()=>Variant(false,true),active:current&&!large&&rich,size:16);
             ui.Button(new Rect(x+254,y+516,119,35),"Larger",()=>Variant(true,false),active:current&&large&&!rich,size:16);
             ui.Button(new Rect(x+381,y+516,119,35),"Combined",()=>Variant(true,true),active:current&&large&&rich,size:16);
-            ui.Text(new Rect(x,y+553,503,37),boardNote.Length==0?"Richer splits ore across more worksites. Larger opens the north.":boardNote,15,Amber);
+            ui.Text(new Rect(x,y+553,503,37),boardNote.Length==0?"Richer splits ore. Larger adds ground. Roll for v9 clearable groves.":boardNote,15,Amber);
             ui.Button(new Rect(x,y+593,500,43),"Done",()=>boardOpen=false,true);
         }
     }

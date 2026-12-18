@@ -71,11 +71,16 @@ namespace Crossing
                     var p=At(seat,a,low);var q=At(seat,b,high);
                     list.Add((Math.Min(p.X,q.X),q.Y,Math.Max(p.X,q.X),p.Y));
                 }
-                Wall(0,NearEdge-1,ShelfEntry,NorthEnd);
+                if(Wilds)
+                {
+                    Wall(0,NearEdge-1,ShelfEntry,SouthY-NorthLip.Max-1);
+                    Wall(0,NearEdge-1,SouthY-NorthLip.Min+1,NorthEnd);
+                }
+                else Wall(0,NearEdge-1,ShelfEntry,NorthEnd);
                 Wall(FarEdge+1,Margin,ShelfEntry,NorthEnd);
-                Wall(0,InnerGate-GateHalf-1,OldNorth+1,ShelfEntry-1);
-                Wall(InnerGate+GateHalf+1,OuterGate-GateHalf-1,OldNorth+1,ShelfEntry-1);
-                Wall(OuterGate+GateHalf+1,Margin,OldNorth+1,ShelfEntry-1);
+                Wall(0,GateRadius(0)-GateHalf-1,OldNorth+1,ShelfEntry-1);
+                Wall(GateRadius(0)+GateHalf+1,GateRadius(1)-GateHalf-1,OldNorth+1,ShelfEntry-1);
+                Wall(GateRadius(1)+GateHalf+1,Margin,OldNorth+1,ShelfEntry-1);
             }
         }
     }

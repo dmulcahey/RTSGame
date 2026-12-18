@@ -105,7 +105,7 @@ namespace Crossing
             RenderSettings.ambientEquatorColor = new Color(.52f,.49f,.44f);
             RenderSettings.ambientGroundColor = new Color(.41f,.378f,.328f);
             Company = new RidgeCompany(valley);
-            industry = new RidgeIndustry(root,this);
+            industry = new RidgeIndustry(root,this,valley.CampusFoliage);
             campuses=new RidgeCampusScene(root,valley.CampusMaterial);
             roles = new RidgeRoles(root);
             effects = new RidgeEffects(root,this);
@@ -212,6 +212,13 @@ namespace Crossing
         public static float Radius(DuelView view, Contact unit) => unit.Kind == Hull.Lead
             ? (Small(view,unit) ? .108f : .82f)
             : RidgeStats.Mobile(unit.Kind) ? .51f : RidgeIndustry.Radius(unit.Kind);
+        internal static Vector3 SpanPoint(RidgeMap map,int x,int y)
+        {
+            Vector3 p=World(x,y,map.Station);
+            p.y=map.DeckHeight(y)*.001f;
+            return p;
+        }
+
         public Vector3 Ground(int x, int y)
         {
             Vector3 p = World(x,y,layout.Station);

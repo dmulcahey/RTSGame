@@ -48,6 +48,8 @@ namespace Crossing
             ReachOrders();
             WatchParity();
             FrontierArea(); FrontierRoutes(); WatchPressure();
+            WildChecks(); PlayerSpan(); FreeTerrain(); NorthConvoy();
+            CrewThrough(); CrewThrough(true);
             CommandOpening();
             CommandService();
             LiveOpening();

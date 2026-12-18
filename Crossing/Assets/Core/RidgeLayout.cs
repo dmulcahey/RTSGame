@@ -94,21 +94,22 @@ namespace Crossing
         public int OpenMask { get; }
         public int SpanY(int i) => i switch
         {
-            0 => MainY, 1 => BypassY, 2 => MiddleY,
+            0 => MainY, 1 => BypassY, 2 => chosenMiddle??MiddleY,
+            3 when Wilds => chosenSouth??(MainY+15000),
             _ => throw new ArgumentOutOfRangeException(nameof(i))
         };
         public static int GapHalf(int i) => i switch
         {
-            0 or 1 => BreakHalf, 2 => ThirdHalf,
+            0 or 1 => BreakHalf, 2 or 3 => ThirdHalf,
             _ => throw new ArgumentOutOfRangeException(nameof(i))
         };
-        public bool Open(int i) => (uint)i<PassageCount && (OpenMask & (1<<i))!=0;
+        public bool Open(int i) => (uint)i<SpanCount && (OpenMask & (1<<i))!=0;
         public (int X,int Y) Approach(int i,int bank) =>
             (OriginX+BankSign(bank)*ApproachOffset, SpanY(i));
         public RidgeMap WithPassages(int mask)
         {
-            if ((uint)mask >= (1<<PassageCount)) throw new ArgumentOutOfRangeException(nameof(mask));
-            return mask==OpenMask ? this : new RidgeMap(this,mask);
+            if ((uint)mask >= (1<<SpanCount)) throw new ArgumentOutOfRangeException(nameof(mask));
+            return mask==OpenMask ? this : new RidgeMap(this,mask,SpanY(2),Wilds?SpanY(3):0,BuiltMask,ClearedMask);
         }
         public static int WidthMetres(bool compact) => (FieldHalfWidth-(compact ? CompactInset : 0))/500;
         public static readonly RidgeMap Reference = new RidgeMap(new int[Fields]);
@@ -209,6 +210,11 @@ namespace Crossing
             double lo=double.MaxValue, hi=0;
             for (int seat=0;seat<2;seat++)
             {
+                for(int i=0;i<WorkyardCount;i++)
+                {
+                    var door=WorkyardEntrance(seat,i);
+                    if(Blocked(door.X,door.Y)) return false;
+                }
                 for(int i=0;i<PadCount;i++) if (Owner(i)==seat)
                 {
                     var build=BuildAt(i);
@@ -279,11 +285,14 @@ namespace Crossing
             OpenMask = OriginalPassages;
             walls = MovementWalls();
         }
-        private RidgeMap(RidgeMap survey,int mask)
+        private RidgeMap(RidgeMap survey,int mask,int middle,int south,int built,int cleared)
         {
+            original=survey.Survey;
             plan=survey.plan;
             Fingerprint=survey.Fingerprint;
-            terrain=survey.terrain;
+            chosenMiddle=middle; chosenSouth=south;
+            BuiltMask=built; ClearedMask=cleared;
+            terrain=survey.ClearedMask==cleared ? survey.terrain : Terrain();
             footprints=survey.footprints;
             OpenMask=mask;
             walls=MovementWalls();
@@ -293,6 +302,7 @@ namespace Crossing
         private (int L,int T,int R,int B)[] MovementWalls()
         {
             var inflated = Footprints(Clearance);
+            if(Wilds) return RiverWalls(inflated);
             int count=terrain.Length+inflated.Length;
             for(int i=0;i<PassageCount;i++) if (!Open(i)) count++;
             var result = new (int,int,int,int)[count];
@@ -337,7 +347,7 @@ namespace Crossing
                 13500+strip*34500+D(seat,3+slot)*1150);
         }
         private (int X,int Y) Facing(int seat,int across,int z) => At(seat,across,z+Station);
-        private int Forward(int seat) => 26000 + D(seat,6)*350;
+        private int Forward(int seat) => Wilds ? WildForward(seat) : 26000 + D(seat,6)*350;
         public (int X,int Y) Home(int seat) => Basin(seat,0);
         public (int X,int Y) Expansion(int seat) => Facing(seat,Forward(seat),19000 + D(seat,7)*350);
         public (int X,int Y) Tower(int seat) => Facing(seat,Forward(seat),6000 + D(seat,7)*500);
@@ -507,8 +517,8 @@ namespace Crossing
             }
             var obstacles=new List<(int,int,int,int)>
             {
-                (OriginX-Neck+1,MinY,OriginX+Neck-1,MainY-34001),
-                (OriginX-Neck+1,MainY+8001,OriginX+Neck-1,MaxY),
+                (OriginX-Neck+1,MinY,OriginX+Neck-1,MainY-(Wilds?NorthReach:34000)-1),
+                (OriginX-Neck+1,MainY+(Wilds?SouthReach:8000)+1,OriginX+Neck-1,MaxY),
                 (left, MinY, right, BypassY - LaneHalfWidth - 1),
                 (left, BypassY + LaneHalfWidth + 1, right, SpanY(2) - LaneHalfWidth - 1),
                 (left, SpanY(2) + LaneHalfWidth + 1, right, MainY - LaneHalfWidth - 1),
@@ -517,10 +527,13 @@ namespace Crossing
                 (OriginX - 66500, -16150-Station, -37850, -850-Station),
                 (51850, -16150-Station, OriginX + 66500, 1150-Station)
             };
+            // The old boards keep their exact fixed three river cuts.
+            if(Wilds) obstacles.RemoveRange(2,4);
             for(int seat=0;seat<2;seat++) for(int i=0;i<CoverCount;i++) obstacles.Add(Cut(seat,i));
             if(Extended) AddNorthernLimits(obstacles);
             for(int seat=0;seat<Players;seat++) for(int i=0;i<GroveCount;i++)
             {
+                if(Wilds && Cleared(RidgeFeature.Grove(seat,i)))continue;
                 var g=Grove(seat,i);
                 obstacles.Add((g.X-g.Width,g.Y-g.Depth,g.X+g.Width,g.Y+g.Depth));
             }
@@ -529,7 +542,7 @@ namespace Crossing
 
         internal (int L, int T, int R, int B)[] Footprints(int clearance)
         {
-            var walls = new (int L, int T, int R, int B)[PadCount + SiteTotal+(Extended && clearance>0?Players:0)];
+            var walls = new (int L, int T, int R, int B)[PadCount + SiteTotal + Players*WorkyardCount+(Extended && clearance>0?Players:0)];
             (int, int, int, int) Box(int x, int y, int halfX, int halfZ) =>
                 (x - halfX - clearance, y - halfZ - clearance, x + halfX + clearance, y + halfZ + clearance);
             for (int i = 0; i < PadCount; i++)
@@ -553,6 +566,13 @@ namespace Crossing
                     var mid=SurveyPoint(seat,(right+left)/2,Spine);
                     walls[PadCount+SiteTotal+seat]=Box(mid.X,mid.Y,(right-left)/2,RingDiameter/2);
                 }
+            int next=walls.Length-Players*WorkyardCount;
+            for(int seat=0;seat<Players;seat++)
+            for(int i=0;i<WorkyardCount;i++)
+            {
+                var lot=Workyard(seat,i);
+                walls[next++]=Box(lot.X,lot.Y,lot.Width,lot.Depth);
+            }
             return walls;
         }
     }

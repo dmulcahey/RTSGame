@@ -39,6 +39,7 @@ namespace Crossing
 
         private void ResetRidge()
         {
+            ClearBridgeSite();
             ReleaseInset();
             if (adminOpen) SetAdmin(false);
             campusOpen=tacticsOpen=crossingsOpen=rosterOpen=utilitiesOpen=ordersOpen=clean=ridgeStarted=false;
@@ -112,6 +113,7 @@ namespace Crossing
 
         private void ShowAdmin()
         {
+            ClearBridgeSite();
             if (planning) { Notice("Resume your plan with P before opening Admin."); return; }
             if (adminOpen || view?.Winner>=0 || (session!=null && view==null)) return;
             placement=null;
@@ -121,6 +123,7 @@ namespace Crossing
 
         private void ConfirmConcede()
         {
+            ClearBridgeSite();
             if (view==null || view.Winner>=0 || adminOpen) return;
             dragging=clean=false;
             placement=null;
@@ -129,6 +132,7 @@ namespace Crossing
 
         private void CancelBuild()
         {
+            ClearBridgeSite();
             placement=null;
             dragging=false;
             message="";
@@ -268,6 +272,7 @@ namespace Crossing
 
         private void StartBuild(Hull kind)
         {
+            ClearBridgeSite();
             if (!CanCommand) return;
             var v=view!;
             var order=RidgeOrders.Build(v,selected,RidgeOrders.PadFor(v,kind),kind);
@@ -307,6 +312,7 @@ namespace Crossing
 
         private string RidgeHint(DuelView v)
         {
+            if (PlacingBridge) return BridgeSiteHint;
             const string help="Shift-click toggles    1–9 recall    Ctrl/Cmd + number saves    Add Shift to detach selected";
             var pixel=(Vector2)Input.mousePosition;
             if (dragging || !ridge!.Lens.pixelRect.Contains(pixel) || ui.Hit(Pointer,false)) return help;
@@ -335,7 +341,7 @@ namespace Crossing
             if (Input.GetKeyDown(KeyCode.Escape))
             {
                 if (adminOpen) SetAdmin(false);
-                else if (placement.HasValue) CancelBuild();
+                else if (placement.HasValue || PlacingBridge) CancelBuild();
                 else if (ordersOpen) ToggleOrders();
                 else if (campusOpen) ToggleCampus();
                 else if (utilitiesOpen) ToggleUtilities();
@@ -402,6 +408,7 @@ namespace Crossing
             if (!chord && Input.GetKeyDown(KeyCode.I)) { SelectIdle(); return; }
             if (!chord && Input.GetKeyDown(KeyCode.B)) { SelectHQ(); return; }
 
+            if (BridgeSiteInput(v,pixel,blocked)) return;
             if (Input.GetMouseButtonDown(1))
             {
                 dragging=false;

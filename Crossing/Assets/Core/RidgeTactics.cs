@@ -87,18 +87,22 @@ namespace Crossing
 
     public struct RidgeFeature
     {
-        public const int PerBank=RidgeMap.Breaks+1, Limit=RidgeMap.Players*PerBank;
+        public const int PerBank=RidgeMap.Breaks+1, Fixed=RidgeMap.Players*PerBank, GroveSlots=8,
+            Limit=Fixed+RidgeMap.Players*GroveSlots;
+        public static int Grove(int seat,int index)=>Fixed+GroveSlots*seat+index;
+        public static bool IsGrove(int id)=>(uint)(id-Fixed)<Limit-Fixed;
+        public static int Bank(int id)=>IsGrove(id)?(id-Fixed)/GroveSlots:id/PerBank;
         public int Health;
         public bool Seen;
         public static int Service(int seat)=>seat*PerBank+RidgeMap.Breaks;
-        public static bool Relay(int id)=>id%PerBank==RidgeMap.Breaks;
+        public static bool Relay(int id)=>id<Fixed && id%PerBank==RidgeMap.Breaks;
         public static int Strength(RidgeConfig config,int id)=>Relay(id)?config.RelayHealth:config.TreeHealth;
         public static bool Exists(RidgeMap map,int id)=>(uint)id<Limit &&
-            (Relay(id)||id%PerBank<map.CoverCount);
+            (IsGrove(id)? map.Wilds && (id-Fixed)%GroveSlots<map.GroveCount : Relay(id)||id%PerBank<map.CoverCount);
         public static (int X,int Y) Point(RidgeMap map,int id,int x,int y)
         {
             if(Relay(id)) return map.ServicePoint(id/PerBank);
-            var p=map.Cover(id/PerBank,id%PerBank);
+            var p=IsGrove(id)?map.Grove(Bank(id),(id-Fixed)%GroveSlots):map.Cover(id/PerBank,id%PerBank);
             int dx=x-p.X, dy=y-p.Y;
             int px=Math.Clamp(dx,-p.Width,p.Width),py=Math.Clamp(dy,-p.Depth,p.Depth);
             if(Math.Abs(dx)-p.Width>Math.Abs(dy)-p.Depth) px=(dx>0?1:-1)*(p.Width+1);
@@ -152,10 +156,11 @@ namespace Crossing
             if(!RidgeStats.Mobile(u.Kind)) return -1;
             int x=Round(u.X),y=Round(u.Y),edge=Config.EdgeDepth;
             for(int seat=0;seat<RidgeMap.Players;seat++)
-            for(int i=0;i<layout.CoverCount;i++)
+            for(int i=0;i<layout.CoverCount+(layout.Wilds?layout.GroveCount:0);i++)
             {
-                int id=seat*RidgeFeature.PerBank+i;
-                var p=layout.Cover(seat,i);
+                int g=i-layout.CoverCount;
+                int id=g<0?seat*RidgeFeature.PerBank+i:RidgeFeature.Grove(seat,g);
+                var p=g<0?layout.Cover(seat,i):layout.Grove(seat,g);
                 int dx=Math.Max(0,Math.Abs(x-p.X)-p.Width);
                 int dy=Math.Max(0,Math.Abs(y-p.Y)-p.Depth);
                 if(dx<=edge && dy<=edge && dx*dx+dy*dy<=edge*edge && FeatureHealth(id)>0) return id;
@@ -230,7 +235,7 @@ namespace Crossing
             var p=layout.ServicePoint(seat);
             int reach=RidgeTactics.Ambient(Config,Tick,Config.RelaySight);
             return RidgeSpan(p.X,p.Y,x,y)<=(long)reach*reach &&
-                layout.FireLine(p.X,p.Y,x,y);
+                CurrentPassages.FireLine(p.X,p.Y,x,y);
         }
         private bool SeesFeature(int seat,int id)
         {
@@ -264,6 +269,8 @@ namespace Crossing
                 if(!RidgeFeature.Exists(layout,i)) continue;
                 siteHits[i]=Math.Min(RidgeFeature.Strength(Config,i),siteHits[i]+siteVolley[i]);
                 siteVolley[i]=0;
+                if (RidgeFeature.IsGrove(i) && FeatureHealth(i)==0 && !CurrentPassages.Cleared(i))
+                    physicalSpans=CurrentPassages.WithGround(CurrentPassages.OpenMask,-1,0,CurrentPassages.ClearedMask|(1<<i));
                 for(int s=0;s<RidgeMap.Players;s++)
                     if(SeesFeature(s,i)) witnessed[s,i]=siteHits[i];
             }

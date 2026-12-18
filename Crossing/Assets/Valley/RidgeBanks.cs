@@ -14,6 +14,7 @@ namespace Crossing
         private readonly Random random;
         private readonly RiverBanks? islands;
         private bool clearIntake;
+        private RidgeMap? survey;
         private readonly Vector3[] rim = new Vector3[9];
         private readonly Vector3[] crown = new Vector3[9];
         private readonly Vector3[] foot = new Vector3[9];
@@ -34,9 +35,9 @@ namespace Crossing
         private float Range(float a, float b) => Mathf.Lerp(a, b, (float)random.NextDouble());
         private static float Span(float z) => Mathf.Min(Mathf.Abs(z), Mathf.Abs(z - 26));
 
-        internal static void Dress(ValleyMesh cliffs, ValleyMesh leaves, bool districts = true)
+        internal static void Dress(ValleyMesh cliffs, ValleyMesh leaves, bool districts = true, RidgeMap? survey = null)
         {
-            var shelf = new RidgeBanks(cliffs, leaves, 81931) { clearIntake = districts };
+            var shelf = new RidgeBanks(cliffs, leaves, 81931) { clearIntake = districts, survey = survey };
             shelf.Bank(-1);
             shelf.Bank(1);
         }
@@ -232,7 +233,7 @@ namespace Crossing
                     crown[i].y += Weather(-.25f, .89f) * (crown[i].y - rim[i].y);
                 }
             }
-            bool landing = bank && ValleyTerrain.PermitCut(centre.z, width + length);
+            bool landing = bank && ValleyTerrain.PermitCut(centre.z, width + length, survey);
             if (landing || (clearIntake && bank && centre.x > 0 && Mathf.Abs(centre.z - ValleyTerrain.IntakeZ) < 6))
             {
                 // Check the actual fractured rings after every original
@@ -252,7 +253,7 @@ namespace Crossing
                 }
                 float bed = landing ? ValleyTerrain.PermitBed : ValleyTerrain.IntakeBed;
                 if (bounds.max.y > bed && (landing
-                    ? ValleyTerrain.PermitCut(bounds.center.z, bounds.extents.z)
+                    ? ValleyTerrain.PermitCut(bounds.center.z, bounds.extents.z, survey)
                     : bounds.max.z >= ValleyTerrain.IntakeZ - ValleyTerrain.IntakeHalfWidth &&
                     bounds.min.z <= ValleyTerrain.IntakeZ + ValleyTerrain.IntakeHalfWidth &&
                     bounds.min.x <= ValleyTerrain.IntakeHead + .05f && bounds.max.x >= ValleyTerrain.IntakeHead - 3.85f))

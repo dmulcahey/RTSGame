@@ -14,7 +14,7 @@ namespace Crossing
     public static class RidgeStanding
     {
         public const int ReserveMax = 10000, ReserveStep = 10;
-        public const Maneuver Last = Maneuver.Found;
+        public const Maneuver Last = Maneuver.SiteBridge;
         public static bool Producer(Hull h) => RidgeEconomy.CanTrain(h,Hull.Worker);
         public static bool Armed(Hull h) => h==Hull.Base || h==Hull.Tower || h==Hull.Patrol ||
             h==Hull.Heavy || h==Hull.Lead;
@@ -22,7 +22,8 @@ namespace Crossing
         public static bool Valid(Maneuver op,int id,int x,int y) => op switch
         {
             Maneuver.Escort => id>0 && x>0 && id!=x && y==0,
-            Maneuver.Breach or Maneuver.Engineer => id>0 && (uint)x<RidgeMap.PassageCount && y==0,
+            Maneuver.Breach or Maneuver.Engineer => id>0 && (uint)x<RidgeMap.MaxPassages && y==0,
+            Maneuver.SiteBridge => id>0 && x>=2 && x<RidgeMap.MaxPassages && y>=RidgeMap.LowestY && y<=RidgeLayout.MaxY,
             Maneuver.Face => id>0 && x>=RidgeLayout.MinX && x<=RidgeLayout.MaxX && y>=RidgeMap.LowestY && y<=RidgeLayout.MaxY,
             Maneuver.Signal => id>0 && (uint)x<=1 && y==0,
             Maneuver.ClearSite => id>0 && (uint)x<RidgeFeature.Limit && y==0,

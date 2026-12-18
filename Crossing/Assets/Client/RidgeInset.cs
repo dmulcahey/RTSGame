@@ -11,7 +11,7 @@ namespace Crossing
         // the texture. Contacts, deposits and passage reports are drawn from
         // the current seat packet. Never paint a private choice into the cache.
         private Texture2D? insetLand;
-        private int insetCode;
+        private int insetCode,insetCleared;
         private bool insetLarge;
         private static readonly Color SurveyWater = new Color(.085f,.325f,.403f);
         private static readonly Color SurveyRidge = new Color(.085f,.16f,.195f);
@@ -35,11 +35,11 @@ namespace Crossing
 
         private void CacheSurvey(RidgeMap source)
         {
-            if (insetLand && insetCode == source.Fingerprint) return;
+            if (insetLand && insetCode == source.Fingerprint && insetCleared==source.ClearedMask) return;
             if (insetLand) Destroy(insetLand);
             // Use the original neutral survey even when the first frame we
             // paint happens to be after demolition. Paths below are public.
-            var map = source.WithPassages(RidgeMap.OriginalPassages);
+            var map = source.Survey;
             int w = 2 * map.Margin / 1000, h = (map.Bottom-map.Top)/1000;
             var pixels = new Color32[w*h];
             int top = (h-1)*w;
@@ -51,7 +51,7 @@ namespace Crossing
                     int y = map.Top + row*1000 + 500;
                     Color32 tint;
                     if (Mathf.Abs(x-OriginX) <= Bank && y >= map.Top) tint = SurveyWater;
-                    else if (map.Blocked(x,y)) tint = SurveyRidge;
+                    else if (source.Blocked(x,y)) tint = SurveyRidge;
                     else
                     {
                         float grade = map.Grade(x,y) / (float)(FirstRise + FinalRise);
@@ -81,6 +81,7 @@ namespace Crossing
             insetLand.SetPixels32(pixels);
             insetLand.Apply(false,true);
             insetCode = map.Fingerprint;
+            insetCleared=source.ClearedMask;
         }
 
         // Keep clear of Metal's upper-right overlay and of the private plan.
@@ -188,7 +189,7 @@ namespace Crossing
             for (int i=0;i<v.Passages.Length;i++)
             {
                 var span = v.Passages[i];
-                int y = map.SpanY(i);
+                int y = ReportedBridgeY(v,i);
                 Vector2 a = InsetPoint(map,box,OriginX-Bank,y);
                 Vector2 b = InsetPoint(map,box,OriginX+Bank,y);
                 Color tint = span.Warning>0 ? Amber : span.Seen ? White : Quiet;
@@ -196,7 +197,7 @@ namespace Crossing
                 float stub = (b.x-a.x)*.23f;
                 if (span.Open)
                     ui.Fill(new Rect(a.x,a.y-h*.5f,b.x-a.x,h),tint);
-                else if ((RidgeMap.OriginalPassages & (1<<i))!=0 || span.LastSeen>=0)
+                else if (map.Wilds ? span.Built || span.Builder>0 : (RidgeMap.OriginalPassages & (1<<i))!=0 || span.LastSeen>=0)
                 {
                     ui.Fill(new Rect(a.x,a.y-h*.5f,stub,h),tint);
                     ui.Fill(new Rect(b.x-stub,a.y-h*.5f,stub,h),tint);

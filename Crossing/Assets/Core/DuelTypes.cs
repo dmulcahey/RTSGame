@@ -3,7 +3,7 @@ namespace Crossing
 {
     public enum Side : byte { Custodians, FarShore }
     public enum Arena : byte { Narrows, Divide, Ridge }
-    public enum Maneuver : byte { Commit, Train, March, Concede, Gather, Build, Attack, Rally, Stop, Tune, Pause, Step, Repair, Research, CancelResearch, Stance, Duty, Maintain, Reserve, RallyNode, Shelter, Evacuate, HoldPost, Grid, Recover, CancelJob, Breach, Engineer, Escort, TuneActor, TuneFuture, Face, Signal, Resupply, ClearSite, Found }
+    public enum Maneuver : byte { Commit, Train, March, Concede, Gather, Build, Attack, Rally, Stop, Tune, Pause, Step, Repair, Research, CancelResearch, Stance, Duty, Maintain, Reserve, RallyNode, Shelter, Evacuate, HoldPost, Grid, Recover, CancelJob, Breach, Engineer, Escort, TuneActor, TuneFuture, Face, Signal, Resupply, ClearSite, Found, SiteBridge }
     public enum Hull : byte { Base, Patrol, Heavy, Lead, Worker, Depot, Tower, Scout }
     public enum Work : byte { Idle, Move, Gather, Return, Build, Attack, Train, Blocked, Repair, Board, Salvage, Breach, Engineer, Resupply, Commission }
 

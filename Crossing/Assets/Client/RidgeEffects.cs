@@ -227,7 +227,7 @@ namespace Crossing
                 {
                     var before=previous.Features[i]; var current=view.Features[i];
                     if(!before.Seen || !current.Seen || current.Health>=before.Health) continue;
-                    var relay=view.Layout.ServicePoint(i/RidgeFeature.PerBank);
+                    var relay=view.Layout.ServicePoint(RidgeFeature.Bank(i));
                     // Direction comes from the viewer, never an unobserved attacker.
                     bool civil=RidgeFeature.Relay(i);
                     var eye=field.Lens.transform.position;

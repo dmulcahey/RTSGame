@@ -127,11 +127,11 @@ namespace Crossing
             ui.Fill(foot,Panel);
             ui.Block(foot);
             bool notice=Time.unscaledTime<until && message.Length>0;
-            string hint=advice ?? (notice ? message : RidgeHint(v));
+            string hint=PlacingBridge ? BridgeSiteHint : advice ?? (notice ? message : RidgeHint(v));
             ui.Text(new Rect(x,foot.y,918,34),hint,18,notice || advice!=null ? Amber : White);
             ui.Text(new Rect(x+920,foot.y,488,34),
-                "WASD pan   ↑↓ tilt   Q/E orbit   Wheel zoom   H hide   Esc "+(placement.HasValue ? "cancel" : "menu"),
-                16,Quiet,false,TextAnchor.MiddleRight);
+                "WASD · Shift faster   ↑↓ tilt   Q/E orbit   Wheel zoom   H hide   Esc "+(placement.HasValue || PlacingBridge ? "cancel" : "menu"),
+                14,Quiet,false,TextAnchor.MiddleRight);
         }
 
         private void RidgeEconomyStrip(DuelView v,RidgeTotals t)

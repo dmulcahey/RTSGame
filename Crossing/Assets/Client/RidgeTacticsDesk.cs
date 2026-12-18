@@ -188,14 +188,15 @@ namespace Crossing
                 terrainTarget=choice;
                 var p=RidgeFeature.Point(v.Layout,choice,u.X,u.Y);
                 float dist=Vector2.Distance(new Vector2(p.X,p.Y),new Vector2(u.X,u.Y))*.001f;
-                string item=RidgeFeature.Relay(choice)?"Civil relay":"Tree screen";
+                string item=RidgeFeature.Relay(choice)?"Civil relay":RidgeFeature.IsGrove(choice)?"Blocking grove":"Tree screen";
                 Line(438,$"{item} #{choice+1}   ·   {dist:0.0} m   ·   {v.Features[choice].Health} HP",White,17,true);
                 ui.Button(new Rect(31,474,168,37),"Next site",()=>terrainTarget=following,enabled:total>1,size:15);
                 var d=new Directive(Maneuver.ClearSite,actorId,choice);
                 ui.Button(new Rect(208,474,352,37),u.AimSite==choice?"Firing   ·   Stop to cancel":"Attack "+item.ToLowerInvariant(),()=>FieldCommand(d),
                     active:u.AimSite==choice,enabled:u.AimSite!=choice,size:15);
             }
-            Line(533,"Trees hide scouts. Relays watch the bank. Rock stays solid.",Quiet,15);
+            Line(533,v.Layout.Wilds?"Clear a blocking grove to pass. Rock under tree screens stays solid.":
+                "Trees hide scouts. Relays watch the bank. Rock stays solid.",Quiet,15);
         }
     }
 }

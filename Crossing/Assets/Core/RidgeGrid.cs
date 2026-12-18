@@ -195,7 +195,7 @@ namespace Crossing
             double d = Distance2(u, w.X, w.Y);
             int reach = capture ? AssemblyStand + 1 : RepairStand;
             return (!capture || d >= WalkerGap * WalkerGap) && d <= reach * reach &&
-                layout.Visible(Round(u.X), Round(u.Y), w.X, w.Y);
+                CurrentPassages.Visible(Round(u.X), Round(u.Y), w.X, w.Y);
         }
 
         private Standby CaptureCheck(Unit worker, Hull kind, RidgeConfig terms)
@@ -241,7 +241,7 @@ namespace Crossing
                     double angle = bearing + (i % 2 == 0 ? i / 2 : -(i + 1) / 2) * Math.PI / 8;
                     int x = wreck.X + Round(stand * Math.Cos(angle));
                     int y = wreck.Y + Round(stand * Math.Sin(angle));
-                    if (Assigned(worker, x, y) || !layout.Visible(x, y, wreck.X, wreck.Y) ||
+                    if (Assigned(worker, x, y) || !CurrentPassages.Visible(x, y, wreck.X, wreck.Y) ||
                         !RidgeRoute(worker, x, y)) continue;
                     routed = true;
                     break;

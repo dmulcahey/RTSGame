@@ -28,7 +28,9 @@ namespace Crossing
     }
 
     // Public route geometry plus the reporting seat's weapon sightings only.
-    // Each through road is paired with its own end of the protected strip.
+    // Old surveys pair roads and ends. On a free survey, try the direct
+    // navigation graph first. Under visible threats try each combination
+    // of open feeder and final flank, always including live traffic.
     internal static class FrontierCampus
     {
         internal const int ReactionSeconds=2;
@@ -68,8 +70,15 @@ namespace Crossing
             bool fork=board.Frontier && Crosses(gate), flank=board.Frontier && Crosses(spine);
             double best=double.PositiveInfinity;
             Stack<(int X,int Y)>? chosen=null;
-            for(int road=0;road<(fork || flank ? 2:1);road++)
+            if(board.Wilds)
             {
+                var free=board.Route(x,y,tx,ty,traffic);
+                if(free!=null && Safe(view,speed,x,y,free)) return free;
+                if(!fork && !flank)return null;
+            }
+            for(int route=0;route<(board.Wilds && fork && flank ? 4 : fork || flank ? 2:1);route++)
+            {
+                int road=route&1, end=route>=2 ? 1-road : road;
                 var blocked=traffic==null ? new List<(int,int,int,int)>() :
                     new List<(int,int,int,int)>(traffic);
                 void Close(int a,int b,int row)
@@ -84,7 +93,7 @@ namespace Crossing
                 }
                 if(flank)
                 {
-                    if(road==0) Close(RidgeMap.BayOuter,board.FarEdge,spine);
+                    if(end==0) Close(RidgeMap.BayOuter,board.FarEdge,spine);
                     else Close(board.NearEdge,RidgeMap.BayInner,spine);
                 }
                 var path=board.Route(x,y,tx,ty,blocked);

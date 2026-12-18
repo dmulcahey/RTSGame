@@ -133,7 +133,7 @@ namespace Crossing
             if ((order.Action is Maneuver.Research or Maneuver.CancelResearch) &&
                 plans.Exists(p=>p.Orders.Exists(d=>d.Action==order.Action)))
             { Notice("Remove the pending research order before changing it."); return false; }
-            if (order.Action==Maneuver.Engineer && PlannedEngineer(order.X)>0)
+            if ((order.Action is Maneuver.Engineer or Maneuver.SiteBridge) && PlannedEngineer(order.X)>0)
             { Notice("Remove the earlier bridge order before changing workers."); return false; }
             if (addingPlan && plans[plans.Count-1].Orders.Exists(d=>d.Unit==order.Unit || d.Action!=order.Action))
                 PlannedNotice();
@@ -157,7 +157,7 @@ namespace Crossing
 
         private static bool RouteOrder(Maneuver action) => action is Maneuver.March or Maneuver.Gather or
             Maneuver.Build or Maneuver.Attack or Maneuver.Shelter or Maneuver.Repair or Maneuver.Recover or
-            Maneuver.Breach or Maneuver.Engineer or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite;
+            Maneuver.Breach or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite;
 
         private void PlannedNotice()
         {
@@ -206,6 +206,7 @@ namespace Crossing
                 case Maneuver.Face: case Maneuver.Signal: case Maneuver.Resupply: case Maneuver.ClearSite:
                     return TacticalValid(v,u,d);
                 case Maneuver.Breach:
+                case Maneuver.SiteBridge:
                 case Maneuver.Engineer:
                     return PassageAllowed(v,u,d);
                 case Maneuver.Train:
@@ -263,7 +264,9 @@ namespace Crossing
                 Maneuver.ClearSite=>$"{who} clear #{d.X+1}",
                 Maneuver.Resupply=>$"{who} ammunition #{d.X}",
                 Maneuver.Breach=>$"{who} breach {PassageName(d.X)}",
-                Maneuver.Engineer=>$"{who} build {PassageName(d.X)}",
+                Maneuver.Engineer=>v.Layout.Wilds && NewSpan(d.X)
+                    ? $"{who} repair {BridgePosition(v.Layout,v.Layout.SpanY(d.X))}" : $"{who} build {PassageName(d.X)}",
+                Maneuver.SiteBridge=>$"{who} span {BridgePosition(v.Layout,d.Y)}",
                 Maneuver.Research=>RidgeAdvance.Name(v.Own,d.X),
                 Maneuver.CancelResearch=>"Cancel research",
                 Maneuver.HoldPost=>d.X==1 ? $"Hold {actor}" : $"Auto evacuate {actor}",
@@ -283,7 +286,7 @@ namespace Crossing
             };
         }
 
-        private Rect PlanBox=>new Rect(900,119,270,73+37*plans.Count);
+        private Rect PlanBox=>new Rect(PlacingBridge ? ui.W-286 : 900,119,270,73+37*plans.Count);
 
         private void DrawPlans(DuelView v)
         {
@@ -293,21 +296,22 @@ namespace Crossing
                 v.Paused ? $"Resume   P   ·   {plans.Count} pending" : "Pause & plan    P";
             ui.Button(new Rect(900,75,270,37),label,TogglePlanning,primary:v.Paused,enabled:!waiting);
             if (!planning || !v.Paused || resumeRequested) return;
-            ui.Card(PlanBox);
-            ui.Text(new Rect(912,124,246,25),"PAUSED   /   PRIVATE PLAN",14,Amber,true);
+            var box=PlanBox;
+            ui.Card(box);
+            ui.Text(new Rect(box.x+12,124,246,25),"PAUSED   /   PRIVATE PLAN",14,Amber,true);
             for (int i=0;i<plans.Count;i++)
             {
                 int index=i;
                 var row=plans[i];
                 float y=154+37*i;
                 string text=$"{i+1}.  {IntentLabel(v,row)}";
-                ui.Text(new Rect(912,y,182,32),text,text.Length>23 ? 13 : 15,White);
-                ui.Button(new Rect(1098,y,61,32),"Cancel",()=>
+                ui.Text(new Rect(box.x+12,y,182,32),text,text.Length>23 ? 13 : 15,White);
+                ui.Button(new Rect(box.x+198,y,61,32),"Cancel",()=>
                 {
                     if (index<plans.Count && plans[index]==row) CancelPlan(index);
                 },enabled:!waiting,size:14);
             }
-            ui.Text(new Rect(912,153+37*plans.Count,246,30),"Orders are checked on resume.",15,Quiet);
+            ui.Text(new Rect(box.x+12,153+37*plans.Count,246,30),"Orders are checked on resume.",15,Quiet);
         }
     }
 }

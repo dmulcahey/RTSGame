@@ -55,6 +55,7 @@ namespace Crossing
             internal int EscortId;
             internal RidgeConfig? Stats, SiteTerms;
             internal bool RouteHeld;
+            internal int SpanSite;
             internal int Span=-1,SpanBank=-1;
             internal int DeployTicks;
             internal CrewRecord? Crew;
@@ -159,7 +160,7 @@ namespace Crossing
                 if (order.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Pause or Maneuver.Step)
                     return RidgeAdmin(seat, order);
                 bool accepted=RidgeOrder(seat,order);
-                if(accepted && order.Action is Maneuver.Gather or Maneuver.Build or Maneuver.Repair or Maneuver.March or Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.Breach or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite)
+                if(accepted && order.Action is Maneuver.Gather or Maneuver.Build or Maneuver.Repair or Maneuver.March or Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Breach or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite)
                 {
                     var u=Find(order.Unit);
                     if(u!=null)

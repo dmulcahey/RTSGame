@@ -40,7 +40,7 @@ namespace Crossing
             return site;
         }
 
-        internal static void Build(Transform basin, Material alloy, Material foliage, RidgePlanting stands)
+        internal static RidgeWaterfront Build(Transform basin, Material alloy, Material foliage, RidgePlanting stands)
         {
             var site=Site(basin,"Ridge | water access",alloy,foliage,stands);
             site.glazing=new Material(Resources.Load<Material>("RiverLit").shader) {name="Quay | blue frit"};
@@ -49,6 +49,22 @@ namespace Crossing
             site.glazing.SetFloat("_Smoothness",.94f);
             foreach(int shore in new[]{-1,1})
             foreach(int end in new[]{-1,1}) site.Landing(shore,end);
+            return site;
+        }
+
+        // Keep the two landings together on their measured shore, beyond
+        // either selectable approach. Local crews and lights follow the root.
+        readonly List<(Transform Root,float Z)> landingRoots=new();
+        bool outerBanks;
+        internal void BindBanks(RidgeMap map)
+        {
+            if(outerBanks==map.Wilds)return;
+            outerBanks=map.Wilds;
+            foreach(var item in landingRoots)
+            {
+                float z=outerBanks?(item.Z>0?RidgeMap.NorthReach*.001f+3:-RidgeMap.SouthReach*.001f-3):item.Z;
+                item.Root.localPosition=P(0,0,z);
+            }
         }
 
         internal static void Ward(Transform root, Material alloy, Material foliage, int shore, int end, RidgePlanting stands)
@@ -128,6 +144,7 @@ namespace Crossing
                               : (north ? "Intake winch" : "Coil transfer");
             Transform pier=Child(transform,label);
             pier.localPosition=P(0,0,north ? 39.5f : -13.5f);
+            landingRoots.Add((pier,pier.localPosition.z));
             if(!east) pier.localRotation=Quaternion.Euler(0,180,0);
             var frame=new ValleyMesh();
             var trim=new ValleyMesh();

@@ -27,7 +27,7 @@ namespace Crossing
         {
             internal byte[] Seen=Array.Empty<byte>(), Sight=Array.Empty<byte>();
             internal readonly Footprint[] Buildings=new Footprint[PadCount];
-            internal int Last=-1, Sample=-1, Revision, Phase, Spans, Fit, Service, Sources;
+            internal int Last=-1, Sample=-1, Revision, Phase, Spans, Cleared, Fit, Service, Sources;
             internal bool Linked;
 
             internal void Reset(int size)
@@ -214,13 +214,13 @@ namespace Crossing
                         sources=(sources*397)^((bottom-c.Y)/Cell);
                     }
             bool reset=sheet.Sample<0 || sheet.Revision!=v.ConfigRevision ||
-                sheet.Phase!=light || sheet.Spans!=map.OpenMask || sheet.Fit!=v.Fit ||
+                sheet.Phase!=light || sheet.Spans!=map.OpenMask || sheet.Cleared!=map.ClearedMask || sheet.Fit!=v.Fit ||
                 sheet.Linked!=v.NetworkActive || sheet.Service!=active || sheet.Sources!=sources;
             bool update=reset || (v.Tick!=sheet.Sample && (v.Paused || v.Winner>=0 ||
                 v.Tick-sheet.Sample>=Math.Max(1,Duel.Rate/10)));
             if(update)
             {
-                sheet.Revision=v.ConfigRevision; sheet.Phase=light; sheet.Spans=map.OpenMask;
+                sheet.Revision=v.ConfigRevision; sheet.Phase=light; sheet.Spans=map.OpenMask; sheet.Cleared=map.ClearedMask;
                 sheet.Fit=v.Fit; sheet.Linked=v.NetworkActive; sheet.Service=active; sheet.Sources=sources;
                 sheet.Sample=v.Tick;
                 var sight=sheet.Sight;
@@ -276,6 +276,27 @@ namespace Crossing
                     int r=Mathf.CeilToInt(RidgeField.Radius(v,c)*1000);
                     Expose(c.X,c.Y,r,r,true);
                 }
+                // A mine blocks rays toward the ground behind it. Preserve
+                // its footprint while the report authorizes the actual ore
+                // tray. Public estimates never expose an unseen working.
+                for(int i=0;i<v.Remaining.Length;i++)
+                    if(v.Observed(i) && RidgeSelection.KnownNode(v,i))
+                    {
+                        var tray=v.Layout.Site(i);
+                        Expose(tray.X,tray.Y,PadHalfX,NodeHalfZ,false);
+                    }
+                // A tree patch hides its centre from the sight grid even
+                // when its edge is visible and can be attacked. Unmask only
+                // the reported patch. Do not write to sight or explored land.
+                if(v.Layout.Wilds)
+                    for(int bank=0;bank<RidgeMap.Players;bank++)
+                    for(int j=0;j<v.Layout.GroveCount;j++)
+                    {
+                        int feature=RidgeFeature.Grove(bank,j);
+                        if(feature>=v.Features.Length || !v.Features[feature].Seen || v.Features[feature].Health<=0)continue;
+                        var wood=v.Layout.Grove(bank,j);
+                        Expose(wood.X,wood.Y,Math.Max(0,wood.Width-Cell),Math.Max(0,wood.Depth-Cell),false);
+                    }
                 Campus(v,v.HomeWorks,v.Seat,v.Own);
                 Campus(v,v.AwayWorks,1-v.Seat,v.Rival);
                 for(int i=0;i<image.Length;i++)

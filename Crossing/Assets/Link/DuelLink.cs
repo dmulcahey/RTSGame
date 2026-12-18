@@ -9,13 +9,13 @@ using System.Threading;
 
 namespace Crossing
 {
-    // DL17 bounds work sites against the loaded survey and admits the deeper terrace.
+    // DL18 carries surveyed bridge alignments and reported grove openings.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x37314C44;
+        public const uint Version = 0x38314C44;
         public const int HelloBytes = 37, OrderBytes = 13, OrderLimit = 128;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
 
@@ -206,39 +206,51 @@ namespace Crossing
         // parameters contribute to the board agreement and the saved survey.
         private static void WriteSpans(BinaryWriter w,DuelView v)
         {
-            if(v.Passages.Length!=RidgeMap.PassageCount) throw new InvalidDataException();
-            foreach(var p in v.Passages)
+            if(v.Passages.Length!=v.Layout.SpanCount) throw new InvalidDataException();
+            for(int i=0;i<v.Passages.Length;i++)
             {
+                var p=v.Passages[i];
+                w.Write(v.Layout.SpanY(i));
+                w.Write(p.Built);
                 w.Write(p.Seen); w.Write(p.Open); w.Write(p.Health); w.Write(p.Warning); w.Write(p.LastSeen);
                 w.Write(p.Builder);
-                if(p.Builder>0) { w.Write((byte)p.Side); w.Write(p.Left); w.Write(p.Total); }
+                if(p.Builder>0) { w.Write(p.Y); w.Write((byte)p.Side); w.Write(p.Left); w.Write(p.Total); }
             }
         }
 
         private static void ReadSpans(BinaryReader r,DuelView v)
         {
-            v.Passages=new RidgePassage[RidgeMap.PassageCount];
-            int mask=0;
+            v.Passages=new RidgePassage[v.Layout.SpanCount];
+            int mask=0,built=0,middle=0,south=0;
             for(int i=0;i<v.Passages.Length;i++)
             {
-                var p=new RidgePassage { Seen=Flag(r),Open=Flag(r),Maximum=v.Config.SpanHP,Health=r.ReadInt32(),
+                bool Valid(int y)=>i<2 || !v.Layout.Wilds ? y==v.Layout.SpanY(i) : v.Layout.CanBridge(i,y);
+                int value=r.ReadInt32();
+                if(!Valid(value)) throw new InvalidDataException();
+                if(i==2) middle=value;
+                if(i==3) south=value;
+                var p=new RidgePassage { Y=value,Built=Flag(r),Seen=Flag(r),Open=Flag(r),Maximum=v.Config.SpanHP,Health=r.ReadInt32(),
                     Warning=r.ReadInt32(),LastSeen=r.ReadInt32(),Builder=r.ReadInt32(),Side=-1 };
+                if(p.Built)built|=1<<i;
+                if(!p.Built && (p.Open || i<2 || value!=v.Layout.Survey.SpanY(i)))throw new InvalidDataException();
                 if(p.LastSeen < -1 || p.LastSeen>v.Tick || p.Seen && p.LastSeen!=v.Tick ||
                     p.Warning<0 || p.Health<0 || p.Health>p.Maximum || p.Builder<0 ||
                     p.Open!=(p.Health>0 || p.Warning>0) || p.Warning>0 && p.Health>0)
                     throw new InvalidDataException();
                 if(p.Builder>0)
                 {
+                    p.Y=r.ReadInt32();
+                    if(!Valid(p.Y) || p.Built && p.Y!=value) throw new InvalidDataException();
                     p.Side=r.ReadByte(); p.Left=r.ReadInt32(); p.Total=r.ReadInt32();
                     if(p.Side>=RidgeMap.Players || p.Left<0 || p.Total<p.Left ||
-                        p.Side!=v.Seat && (!p.Seen || p.Left!=0 || p.Total!=0) ||
+                        p.Side!=v.Seat && (!p.Seen && (!v.Layout.Wilds || i<2 || p.Built) || p.Left!=0 || p.Total!=0) ||
                         !Array.Exists(v.Units,x=>x.Id==p.Builder && x.Kind==Hull.Worker && x.Seat==p.Side))
                         throw new InvalidDataException();
                 }
                 v.Passages[i]=p;
                 if(p.Open) mask|=1<<i;
             }
-            v.Layout=v.Layout.WithPassages(mask);
+            v.Layout=v.Layout.WithWorks(mask,middle,south,built,0);
         }
 
         // Scoped stat edits are private to a solo session. The preset stays
@@ -340,6 +352,7 @@ namespace Crossing
                 return b;
             }
             v.HomeWorks=Campus(true);v.AwayWorks=Campus(false);
+            int cleared=0;
             v.Features=new RidgeFeature[RidgeFeature.Limit];
             for(int i=0;i<v.Features.Length;i++)
             {
@@ -347,7 +360,10 @@ namespace Crossing
                 if(f.Health>RidgeFeature.Strength(v.Config,i) || !RidgeFeature.Exists(v.Layout,i) && (f.Seen||f.Health!=0))
                     throw new InvalidDataException();
                 v.Features[i]=f;
+                if(f.Health==0 && RidgeFeature.IsGrove(i) && RidgeFeature.Exists(v.Layout,i))cleared|=1<<i;
             }
+            if(cleared!=0)
+                v.Layout=v.Layout.WithWorks(v.Layout.OpenMask,v.Layout.SpanY(2),v.Layout.SpanY(3),v.Layout.BuiltMask,cleared);
             v.PowerSupply=Amount(r); v.PowerDemand=Amount(r); v.PowerUsed=Amount(r);
             v.ComputeSupply=Amount(r); v.ComputeDemand=Amount(r); v.ComputeUsed=Amount(r);
             v.GridPriority=r.ReadByte(); v.Salvaged=Amount(r);
@@ -392,7 +408,7 @@ namespace Crossing
                            RidgeStats.Mobile(target.Kind)) { eligible=true; break; }
                     if(u.Kind!=Hull.Patrol || !eligible) throw new InvalidDataException();
                 }
-                if(u.Span>=RidgeMap.PassageCount || (u.Span>=0)!=(u.State==Work.Engineer || u.State==Work.Breach)) throw new InvalidDataException();
+                if(u.Span>=v.Layout.SpanCount || (u.Span>=0)!=(u.State==Work.Engineer || u.State==Work.Breach)) throw new InvalidDataException();
                 if(RidgeStats.Mobile(u.Kind)) onField++;
                 if((u.GridHeld & ~(RidgeGrid.Power|RidgeGrid.Compute))!=0 ||
                    u.GridHeld!=0 && RidgeStats.Mobile(u.Kind) ||

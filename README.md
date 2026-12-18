@@ -2,9 +2,13 @@
 
 A real-time strategy prototype for Apple silicon Macs. On Ridge, scout the opposing bank, bring ore home, develop your faction and cut supply routes across the river. Play solo against AI or host a private 1v1 on a trusted local network. The original bridge rescue remains a separate exercise.
 
-## Play Ridge Frontier · Revision 1
+## Play The Crossing · Revision 1
 
 Open **The Crossing.app**. In **Map**, use **Roll new map**. Compare the same terrain with a larger northern region, more work sites, or both. Save each variant as a new map to keep the original.
+
+New maps allow off-road approaches, removable groves and player-sited bridges. From a worker, press **K** and choose **Middle** or **Outer permit**. The outer permit can use the high bank in the north or the opening in the south. Choose the exact alignment in the marked band. Once a crossing is completed, its foundations determine where it can be restored. Keep a scout near the far landing.
+
+For a shortcut, select an armed unit and press **T** to inspect a **Blocking grove**. Destroying it opens ground. Cutting a tree screen on a rock leaves the rock in place. Orders can cross open ground directly. Roads help orient the view. Use **WASD** to pan, or hold **Shift** for faster travel.
 
 For a live AI match, choose the western faction and board, then **Watch AI vs AI**. Use **1** for the full map, **2** for AI A and **3** for AI B. Drag the speed slider from **1.0× to 8.0×** in tenths. Both opponents still scout under fog at every speed. Use **↑/↓** to tilt in play or while watching, **Home** for overview, and **Esc** to leave the simulation. Dark ground is unexplored. Blue ground shows earlier observations. Revisit a position to confirm whether a structure is still there.
 

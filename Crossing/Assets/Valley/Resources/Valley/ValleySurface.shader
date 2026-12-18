@@ -11,6 +11,8 @@ Shader "Crossing/ValleySurface"
         _Bark("Bark", 2D) = "grey" {}
         [Normal] _BarkBump("Bark relief", 2D) = "bump" {}
         _RouteMap("Surveyed road distance", 2D) = "white" {}
+        _Parcels("Field edges and loading marks", 2D) = "black" {}
+        _Cultivated("Worked ground", Float) = 0
         _RouteExtent("Survey size and origin", Vector) = (512,160,256,64)
         _ShelfBays("Industrial bay centres and half width", Vector) = (0,0,0,0)
         _ShelfLanes("Spine half width and service street", Vector) = (0,0,0,0)
@@ -59,7 +61,7 @@ Shader "Crossing/ValleySurface"
             };
 
             CBUFFER_START(UnityPerMaterial)
-                float _Surface, _FlushDeck, _BypassZ;
+                float _Surface, _FlushDeck, _BypassZ, _Cultivated;
                 float4 _RouteExtent, _ShelfBays, _ShelfLanes;
                 float4 _VergeMap, _InlandWorks, _InlandEast, _OuterWorks, _OuterEast;
             CBUFFER_END
@@ -167,6 +169,7 @@ Shader "Crossing/ValleySurface"
             TEXTURE2D(_PlateBump); TEXTURE2D(_PlateRough);
             TEXTURE2D(_Soil);
             TEXTURE2D(_RouteMap);
+            TEXTURE2D(_Parcels); SAMPLER(sampler_Parcels);
             TEXTURE2D(_Verge); SAMPLER(sampler_Verge);
 
             float Stripe(float distanceToLine, float width, float aa)
@@ -187,8 +190,10 @@ Shader "Crossing/ValleySurface"
             // Signed metres on the existing road grid. The two steel mouths
             // stay 9.7 m wide through the river walks, then fan into dressed
             // paving, crushed stone and turf. No change to the travel shelf.
-            float QuayDistance(float2 p, float z, bool shelf, out float through, out float street)
+            float QuayDistance(float2 p, float z, bool shelf, out float through, out float street,
+                out float distanceToRoad, out float hardstand)
             {
+                hardstand = 0;
                 float x = abs(p.x);
                 float middle = _BypassZ*.5;
                 float end = abs(p.y - middle);
@@ -212,7 +217,7 @@ Shader "Crossing/ValleySurface"
                 float service = min(min(connectors.x,connectors.y),min(connectors.z,connectors.w));
                 service = min(service,min(min(inlets.x,inlets.y),min(inlets.z,inlets.w)));
                 float2 uv = (p + _RouteExtent.zw)/_RouteExtent.xy;
-                float distanceToRoad = SAMPLE_TEXTURE2D(_RouteMap,sampler_Verge,uv).r*8;
+                distanceToRoad = SAMPLE_TEXTURE2D(_RouteMap,sampler_Verge,uv).r*8;
                 // Keep the authored truss and stone landings. Generated rights of
                 // way take over inland. Loading aprons serve all possible bases.
                 float transition = smoothstep(13,20,x)*(1-smoothstep(228,256,x))*(shelf ? 1 : 1-smoothstep(68,78,end));
@@ -227,7 +232,9 @@ Shader "Crossing/ValleySurface"
                     float yard = max(min(bays.x,bays.y),side) - _ShelfBays.w;
                     float spine = max(max(_ShelfBays.x-x,x-_ShelfBays.y),side-_ShelfLanes.x);
                     float assembly = max(max(_ShelfBays.x-x,x-_ShelfLanes.w),abs(p.y-_ShelfLanes.y)-_ShelfLanes.z);
-                    road = min(road,min(assembly,min(yard,spine)));
+                    float envelope = min(assembly,min(yard,spine));
+                    hardstand = 1-smoothstep(-1.14,.12,envelope);
+                    road = min(road,envelope);
                 }
                 street = min(inside,service+1.85);
                 float spur = min(max(inside - (2-.43*bend),end-middle-1),service);
@@ -259,8 +266,82 @@ Shader "Crossing/ValleySurface"
                 return lerp(turf,shale*float3(1.2,1.27,1.19),.16+.59*silt) * (.57+1.85*fines);
             }
 
-            float3 Apron(float2 p, float2 lanes, bool shelf, out float paved, out float wetness, out float meadow)
+            // Only the public survey paints this mask. Whole fields read from
+            // above, pairs of turning tracks at command range and individual
+            // ridges at ground level. Fade each frequency before it aliases.
+            void Cultivation(float2 p, float road, float hardstand, float edge, float margin, float fine, float gravel,
+                float3 sediment, float moisture, float paved, inout float3 color, inout float wetness,
+                inout float meadow, out float2 ridges)
             {
+                float4 plot = SAMPLE_TEXTURE2D(_Parcels,sampler_Parcels,(p+_RouteExtent.zw)/_RouteExtent.xy);
+                float crop = abs(2*plot.r-1);
+                float2 across = lerp(float2(.995,.11),float2(-.18,.98),step(.5,plot.r));
+                across += (crop-.5)*.37*float2(-across.y,across.x);
+                float bearing = dot(p,float2(-across.y,across.x));
+                float run = dot(p,across)+.67*sin(bearing*.133+crop*13)+.14*(moisture-.5);
+                float row = run/(.74+.52*crop);
+                float pixel = max(.002,fwidth(row));
+                float gap = frac(row)-.5;
+                float drill = Stripe(gap,.15,pixel)*(1-smoothstep(.25,.68,pixel));
+                float tram = abs(frac(run*.112+.5)-.5)/.112;
+                float wheels = Stripe(tram-.78,.19,max(.046,fwidth(run)));
+                float grain = clamp(.55+1.25*fine+.82*gravel+.57*sediment.r,.56,1.54);
+                float rubble = 1.87*(fine-.23)+1.4*(gravel-.21)+1.34*(sediment.r-.10);
+                float wear = saturate((plot.b-.505)*2.1);
+                float shade = saturate(1-plot.b*2);
+                float rim = plot.g*5 + rubble;
+                float field = smoothstep(1.25,2.94,rim)*(1-shade);
+
+                // Mineral soil, young green, seed heads and stubble. A short
+                // strip of mixed grass turns into darker duff under the woods.
+                float3 harvest = lerp(float3(.049,.147,.061),float3(.19,.256,.057),smoothstep(.09,.54,crop));
+                harvest = lerp(harvest,float3(.426,.297,.070),smoothstep(.42,.81,crop));
+                harvest = lerp(harvest,float3(.189,.109,.055),smoothstep(.78,.96,crop));
+                harvest *= (1-.37*drill-.22*wheels)*lerp(1.14,.80,moisture);
+                float3 grass = lerp(float3(.186,.208,.069),float3(.056,.136,.053),moisture);
+                grass *= .69+.37*smoothstep(.23,1.38,rim);
+                grass = lerp(grass,float3(.064,.074,.033),shade);
+                float3 land = lerp(grass,harvest,field)*grain;
+                // Graded loose shoulders bleed into the verge. Long traces
+                // come from actual pickup, return, deployment and service
+                // points. They survive through an empty or inactive site.
+                float compact = saturate(wear*1.86+rubble*.25*wear);
+                float shoulder = 1-smoothstep(.18,1.88,margin+rubble*.90);
+                float3 ballast = (float3(.245,.176,.096)+.37*sediment)*grain;
+                float rut = smoothstep(.82,1,wear+.11*rubble);
+                float grooves = max(rut,shoulder*.28);
+                float traffic = max(compact,shoulder);
+                land = lerp(land,ballast*(1-.32*grooves),traffic);
+                float bare = plot.a*(1-paved);
+                meadow = lerp(meadow,.70*(1-traffic),bare);
+                wetness = lerp(wetness, (.064+.26*traffic)*moisture+.24*grooves,bare);
+                color = lerp(color,land,bare);
+                ridges = across*gap*drill*.66*bare*field*(1-traffic);
+
+                // The public service street and the transport bed are broader
+                // than a field track. Keep the whole envelope visibly paved,
+                // but weather the turning circles and the lines of travel.
+                float x = abs(p.x);
+                float end = min(abs(x-_ShelfBays.x),abs(x-_ShelfBays.y));
+                float bay = abs(p.y-_ShelfBays.z);
+                float avenue = abs(p.y-_ShelfLanes.y);
+                float skid = abs(road-.81+rubble*.12);
+                float wheel = 1-smoothstep(.08,.34+edge*.48,skid);
+                float3 grit = (float3(.175,.152,.116)+.47*sediment)*grain;
+                float3 path = grit*(1-.25*wheel-.18*shoulder);
+                float turn = length(float2(end,bay));
+                float radial = Stripe(turn-_ShelfLanes.x*.73,.47,edge);
+                float stripe = Stripe(bay-_ShelfLanes.x*.61,.50,edge)+Stripe(avenue-2.18,.30,edge);
+                float slab = saturate(radial+stripe)*(.17+.14*moisture);
+                float3 yard = lerp(color*1.39,grit,.21)*(1-slab);
+                color = lerp(color,lerp(path,yard,hardstand),paved*plot.a);
+                wetness *= 1-.42*paved*plot.a;
+            }
+
+            float3 Apron(float2 p, float2 lanes, bool shelf, out float paved, out float wetness, out float meadow,
+                out float2 ridges)
+            {
+                ridges = 0;
                 float2 aa = max(.002, fwidth(p));
                 float edge = max(aa.x, aa.y);
                 float x = abs(p.x);
@@ -274,9 +355,9 @@ Shader "Crossing/ValleySurface"
                     float bypass = lerp(p.y-_BypassZ,lanes.y,smoothstep(20,54,x));
                     z = min(abs(lanes.x),abs(bypass));
                 }
-                float through = 1, street = 0, ramp;
+                float through = 1, street = 0, ramp, road = 8, hardstand = 0;
                 if (_FlushDeck > .5)
-                    ramp = QuayDistance(p,z,shelf,through,street);
+                    ramp = QuayDistance(p,z,shelf,through,street,road,hardstand);
                 else
                     ramp = RoadDistance(p,z);
                 float relay = length(p - float2(32, -7));
@@ -489,6 +570,8 @@ Shader "Crossing/ValleySurface"
                     color = lerp(color,grit,.66*toe);
                     wetness = lerp(wetness,.29*rain+.22*flood,toe);
                     meadow *= 1-toe;
+                    if (_Cultivated > .5)
+                        Cultivation(p,road,hardstand,edge,margin,fine,gravel.r,sediment,moisture,paved,color,wetness,meadow,ridges);
                 }
                 color *= 1 - .44 * wetness;
                 return color * occlusion;
@@ -525,14 +608,16 @@ Shader "Crossing/ValleySurface"
                          abs(i.world.x) < 243 && (abs(i.world.z-13) < 69 || i.edges.w < -1.5)))
                 {
                     float paved, meadow;
-                    albedo = Apron(i.world.xz, i.edges.xy, i.edges.w < -1.5, paved, wetness, meadow);
+                    float2 ridges;
+                    albedo = Apron(i.world.xz, i.edges.xy, i.edges.w < -1.5, paved, wetness, meadow,ridges);
                     if (_FlushDeck < .5) albedo *= lerp(i.color.rgb,float3(1,1,1),meadow);
                     float2 s = i.world.xz * .258 + float2(.44,.08), t = i.world.xz * .121;
                     float3 gravelN = UnpackNormal(SAMPLE_TEXTURE2D(_SoilBump,sampler_Stone,s));
                     float3 laneN = UnpackNormal(SAMPLE_TEXTURE2D(_AsphaltBump,sampler_Stone,t));
                     float3 relief = lerp(gravelN, laneN, paved);
                     float strength = lerp(.86,_FlushDeck > .5 ? .32 : .62,paved);
-                    n = normalize(n + float3(relief.x,0,relief.y) * strength * (1-.93*wetness) * (1-.79*meadow));
+                    n = normalize(n + float3(relief.x,0,relief.y) * strength * (1-.93*wetness) * (1-.79*meadow)
+                        + float3(ridges.x,0,ridges.y));
                     float grit = SAMPLE_TEXTURE2D(_SoilRough,sampler_Stone,s).r;
                     float road = SAMPLE_TEXTURE2D(_AsphaltRough,sampler_Stone,t).r;
                     roughness = lerp(.31 + .63 * lerp(grit,road,paved), .122, wetness);

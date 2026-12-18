@@ -143,7 +143,7 @@ namespace Crossing
             ui.Label(left+18,bottom+7,result,Mint,254);
             ui.Text(new Rect(left+268,bottom+5,834,28),
                 (watchPov<0 ? "Observer sees both banks" : SeatName(watchPov)+" sight only")+
-                "     ·     Both AIs scout    ·    WASD pan    ↑↓ tilt    Tab follow    Home overview",15,Quiet);
+                "   ·   Both AIs scout   ·   WASD · Shift faster    ↑↓ tilt    Tab follow    Home overview",15,Quiet);
             void Lens(int pov,int dx,int w,string name) =>
                 ui.Button(new Rect(left+dx,bottom+40,w,41),name,()=>SwitchReport(pov),active:watchPov==pov);
             Lens(-1,18,138,"1    Full map");

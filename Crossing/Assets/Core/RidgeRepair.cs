@@ -224,7 +224,7 @@ namespace Crossing
         {
             int x = Round(worker.X), y = Round(worker.Y);
             int tx = Round(target.X), ty = Round(target.Y);
-            if (!layout.Visible(x, y, tx, ty)) return false;
+            if (!CurrentPassages.Visible(x, y, tx, ty)) return false;
             if (RidgeStats.Mobile(target.Kind))
             {
                 int radius = Gap(worker, target) + 150;
@@ -252,7 +252,7 @@ namespace Crossing
             {
                 double d = Distance2(worker, x, y);
                 if (d >= nearest || TravelFor(worker.Seat).Blocked(x, y) ||
-                    !layout.Visible(x, y, tx, ty) || Assigned(worker, x, y)) return;
+                    !CurrentPassages.Visible(x, y, tx, ty) || Assigned(worker, x, y)) return;
                 best = (x, y);
                 nearest = d;
             }

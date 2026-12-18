@@ -145,6 +145,7 @@ namespace Crossing
                     return u.Kind==Hull.Worker && RidgeStanding.Valid(order.Action,u.Id,order.X,order.Y) && RidgeResupply(u,order.X);
                 case Maneuver.Escort:
                     return RidgeStanding.Valid(order.Action,u.Id,order.X,order.Y) && EscortOrder(u,order.X);
+                case Maneuver.SiteBridge:
                 case Maneuver.Engineer:
                 case Maneuver.Breach:
                     return EngineeringOrder(u,order);

@@ -47,7 +47,7 @@ namespace Crossing
         public string Code => ((uint)Fingerprint).ToString("X8", CultureInfo.InvariantCulture);
         public int Fingerprint { get; private set; }
         private const int CapacityVersion=5, SpacingVersion=6;
-        private int BoardVersion => Frontier ? FrontierVersion : Extended ? Version : plan[GapIndex]==0 ? CapacityVersion : SpacingVersion;
+        private int BoardVersion => Wilds ? WildVersion : Frontier ? FrontierVersion : Extended ? Version : plan[GapIndex]==0 ? CapacityVersion : SpacingVersion;
         private int GeometryHash(bool legacy=false)
         {
             int hash=legacy ? 4*31+Players : BoardVersion*31+Capacity;
@@ -77,7 +77,7 @@ namespace Crossing
             }
             if(Extended)
             {
-                foreach (int gate in new[]{InnerGate,OuterGate})
+                foreach (int gate in new[]{GateRadius(0),GateRadius(1)})
                 {
                     var foot=SurveyPoint(seat,gate,OldNorth);
                     foreach(var edge in Join(yard,foot)) yield return edge;
@@ -85,7 +85,7 @@ namespace Crossing
                         yield return edge;
                 }
                 foreach(int n in new[]{Street,Spine-RingDiameter/2-5000})
-                    foreach(var edge in Join(SurveyPoint(seat,BayInner,n),SurveyPoint(seat,OuterGate,n))) yield return edge;
+                    foreach(var edge in Join(SurveyPoint(seat,BayInner,n),SurveyPoint(seat,GateRadius(1),n))) yield return edge;
             }
             if(Frontier)
             {
@@ -94,7 +94,7 @@ namespace Crossing
                 var a=At(seat,NearEdge+5400,NorthEnd-10400);
                 var b=At(seat,FarEdge-3600,NorthEnd-10400);
                 foreach(var e in Join(At(seat,BayInner,Spine-RingDiameter/2-5000),left)) yield return e;
-                foreach(var e in Join(At(seat,OuterGate,Spine-RingDiameter/2-5000),right)) yield return e;
+                foreach(var e in Join(At(seat,GateRadius(1),Spine-RingDiameter/2-5000),right)) yield return e;
                 foreach(var e in Join(left,a)) yield return e;
                 foreach(var e in Join(right,b)) yield return e;
                 foreach(var e in Join(a,b)) yield return e;
@@ -103,8 +103,16 @@ namespace Crossing
                     var p=Site(i);
                     if(p.Seat!=seat)continue;
                     var start=At(seat,Math.Abs(p.X-RidgeLayout.OriginX),p.Y<RidgeLayout.SouthY-ShelfEnd ? NorthEnd-10400 : Street);
+                    if(Wilds && Expanded && Blocked(start.X,start.Y)) start=WorkyardEntrance(seat,2);
                     foreach(var e in Join(start,PickupAt(i,2)))yield return e;
                 }
+            }
+            for(int k=0;k<WorkyardCount;k++)
+            {
+                var target=WorkyardEntrance(seat,k);
+                var join=k==2 ? At(seat,NearEdge+5400,NorthEnd-10400) :
+                    (RidgeLayout.OriginX+direction*69000,k==0?MainY:BypassY);
+                foreach(var e in Join(join,target)) yield return e;
             }
             for(int lane=0;lane<2;lane++)
             {
@@ -143,7 +151,7 @@ namespace Crossing
             // V4's second field meant required participants. Those maps had
             // six physical basins. Preserve their identity when reading old files.
             bool legacy=numbers[0]=="4";
-            bool extended=numbers[0]==FrontierVersion.ToString(CultureInfo.InvariantCulture) || numbers[0]==Version.ToString(CultureInfo.InvariantCulture);
+            bool extended=numbers[0]==WildVersion.ToString(CultureInfo.InvariantCulture) || numbers[0]==FrontierVersion.ToString(CultureInfo.InvariantCulture) || numbers[0]==Version.ToString(CultureInfo.InvariantCulture);
             bool spaced=extended || numbers[0]==SpacingVersion.ToString(CultureInfo.InvariantCulture);
             if(numbers.Length!=LandFields+2+(extended ? 2 : spaced ? 1 : 0) ||
                (!legacy && !spaced && numbers[0]!=CapacityVersion.ToString(CultureInfo.InvariantCulture)) ||

@@ -46,7 +46,7 @@ namespace Crossing
         public void Begin(Camera lens, Camera mirror)
         {
             Close = Medium = Far = Culled = MirrorOnly = ShadowOnly = 0;
-            main.Begin(lens);
+            main.Begin(lens, true);
             reflecting = mirror.enabled;
             if (reflecting) river.Begin(mirror);
             else river.Clear();
@@ -88,6 +88,9 @@ namespace Crossing
 
         public void Draw()
         {
+            int promoted = main.ResolveDetail();
+            Close += promoted;
+            Medium -= promoted;
             main.Draw(meshes, cobalt, gold);
             if (reflecting) river.Draw(meshes, cobalt, gold);
         }
@@ -110,6 +113,10 @@ namespace Crossing
         // list for each lens. The river has its own resolution and oblique clip.
         private sealed class View
         {
+            // Keep the existing inspection mesh, material and gait. Bound the
+            // additional precision hardware drawn across a dense command view.
+            private const int ExtraDetail = 8;
+            private readonly List<(float cost, int serial, int index, int x, int z, Side side)> detail = new(Capacity);
             private static readonly int Identity = Shader.PropertyToID("_UnitSerial");
             private static readonly int Stride = Shader.PropertyToID("_Stride");
             private static readonly int Motion = Shader.PropertyToID("_Motion");
@@ -123,21 +130,23 @@ namespace Crossing
             private readonly float[] serial = new float[Capacity], stride = new float[Capacity], motion = new float[Capacity];
             private Camera lens = null!;
             private Vector3 eye, forward;
-            private float focalPixels;
+            private float focalPixels, detailedHeight, articulatedHeight;
             private bool orthographic;
             private int count;
 
             internal void Clear()
             {
                 cells.Clear();
+                detail.Clear();
                 count = 0;
                 current.Clear();
                 previous.Clear();
             }
 
-            internal void Begin(Camera camera)
+            internal void Begin(Camera camera, bool primary = false)
             {
                 cells.Clear();
+                detail.Clear();
                 count = 0;
                 (previous,current) = (current,previous);
                 current.Clear();
@@ -146,6 +155,14 @@ namespace Crossing
                 forward = camera.transform.forward;
                 orthographic = camera.orthographic;
                 focalPixels = .5f * camera.pixelHeight * Mathf.Abs(camera.projectionMatrix.m11);
+                // Use the same screen-height bias as the prefab LODGroups.
+                // The reflected image and offscreen casters keep their former
+                // cutoffs. Never demote an existing high-resolution inspection.
+                float height = camera.pixelHeight / Mathf.Max(.01f, QualitySettings.lodBias);
+                // At native desktop resolution even an inset jump to 65 m
+                // can leave enough pixels to resolve the hardware.
+                detailedHeight = primary ? Mathf.Clamp(.070f * height, 24, 48) : float.PositiveInfinity;
+                articulatedHeight = primary ? Mathf.Max(8, .022f * height) : float.PositiveInfinity;
                 GeometryUtility.CalculateFrustumPlanes(camera, planes);
             }
 
@@ -172,13 +189,42 @@ namespace Crossing
                 previous.TryGetValue(walker.Serial,out byte prior);
                 float close = prior == 1 ? 144 : 168;
                 float medium = prior == 3 ? 17 : 14;
+                if (visible) medium = Mathf.Min(medium, articulatedHeight * (prior == 2 || prior == 1 ? .85f : 1));
                 int lod = pixels >= close ? 0 : pixels >= medium ? 1 : 2;
-                current[walker.Serial] = (byte)(lod + 1);
-                var cell = (Mathf.FloorToInt(center.x / 12), Mathf.FloorToInt(center.z / 12), faction, lod, !visible);
-                walker.Next = cells.TryGetValue(cell, out int head) ? head : -1;
-                instances[count] = walker;
-                cells[cell] = count++;
+                int x = Mathf.FloorToInt(center.x / 12), z = Mathf.FloorToInt(center.z / 12);
+                int index = count++;
+                instances[index] = walker;
+                if (visible && lod == 1 && pixels >= detailedHeight * (prior == 1 ? .85f : 1))
+                {
+                    // Prioritize the formation under the reticle. Break ties by
+                    // stable ID and favour the last frame through small pans.
+                    float cost = (center - eye - forward * depth).sqrMagnitude + .04f * depth * depth;
+                    detail.Add((prior == 1 ? cost * .9f : cost, walker.Serial, index, x, z, faction));
+                }
+                else Group(index, x, z, faction, lod, !visible);
                 return visible ? lod : Shadow;
+            }
+
+            internal int ResolveDetail()
+            {
+                if (detail.Count > ExtraDetail) detail.Sort();
+                int promoted = Mathf.Min(ExtraDetail, detail.Count);
+                for (int i = 0; i < detail.Count; i++)
+                {
+                    var item = detail[i];
+                    Group(item.index, item.x, item.z, item.side, i < promoted ? 0 : 1, false);
+                }
+                detail.Clear();
+                return promoted;
+            }
+
+            private void Group(int index, int x, int z, Side faction, int lod, bool shadow)
+            {
+                ref var walker = ref instances[index];
+                current[walker.Serial] = (byte)(lod + 1);
+                var cell = (x, z, faction, lod, shadow);
+                walker.Next = cells.TryGetValue(cell, out int head) ? head : -1;
+                cells[cell] = index;
             }
 
             internal void Draw(Mesh[] meshes, Material cobalt, Material gold)

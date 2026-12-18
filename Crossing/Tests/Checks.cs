@@ -15,6 +15,8 @@ internal static class Checks
 
     public static void Main()
     {
+        if (Environment.GetEnvironmentVariable("CROSSING_TRAIL") == "1") { DuelChecks.NorthConvoy(); DuelChecks.FreeTerrain(); DuelChecks.PlayerSpan(); DuelChecks.WildChecks(); DuelChecks.CrewThrough(); DuelChecks.CrewThrough(true); return; }
+        if (Environment.GetEnvironmentVariable("CROSSING_TRAIL_HOST") == "1") { NetworkChecks.LiveCrossings(System.IO.Path.GetFullPath("Builds/Host/CrossingServer")); return; }
         if (Environment.GetEnvironmentVariable("CROSSING_FRONTIER") == "1") { NetworkChecks.Frontier(System.IO.Path.GetFullPath("Builds/Host/CrossingServer")); DuelChecks.FrontierArea(); DuelChecks.FrontierRoutes(); DuelChecks.WatchPressure(); DuelChecks.WatchParity(); return; }
         if (Environment.GetEnvironmentVariable("CROSSING_REACH") == "1")
         {

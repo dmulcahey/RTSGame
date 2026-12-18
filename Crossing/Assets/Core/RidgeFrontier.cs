@@ -10,8 +10,9 @@ namespace Crossing
     {
         public const int FrontierVersion=8, LongEnd=321000, LowestY=SouthY-LongEnd;
         private const int WidenedNear=23000;
-        private const int Extensions=5*ShelfVariants;
-        private int ShelfProfile=>plan[Extension]==0 ? 0 : (plan[Extension]-1)/ShelfVariants;
+        private const int Extensions=(1+2*FrontierProfiles)*ShelfVariants;
+        private int ExtensionGroup=>plan[Extension]==0 ? 0 : (plan[Extension]-1)/ShelfVariants;
+        private int ShelfProfile=>Wilds ? ExtensionGroup-FrontierProfiles : ExtensionGroup;
         private int ShelfShape=>plan[Extension]==0 ? 0 : (plan[Extension]-1)%ShelfVariants+1;
         public bool Frontier=>ShelfProfile!=0;
         public bool Expanded=>ShelfProfile>=3;
@@ -21,14 +22,16 @@ namespace Crossing
         public int NorthEnd=>Expanded?LongEnd:ShelfEnd;
         public int GateRadius(int gate)=>gate switch
         {
-            0=>InnerGate,1=>OuterGate,_=>throw new ArgumentOutOfRangeException(nameof(gate))
+            0=>Wilds?WildRange(0,85000,132000):InnerGate,
+            1=>Wilds?WildRange(1,158000,185000):OuterGate,
+            _=>throw new ArgumentOutOfRangeException(nameof(gate))
         };
 
         public RidgeMap WithFrontier(bool expanded,bool rich)
         {
             if(!Extended)throw new InvalidOperationException("Roll a survey with a northern district first.");
             var raw=(int[])plan.Clone();
-            raw[Extension]=ShelfShape+ShelfVariants*(1+(expanded?2:0)+(rich?1:0));
+            raw[Extension]=ShelfShape+ShelfVariants*((Wilds?FrontierProfiles:0)+1+(expanded?2:0)+(rich?1:0));
             return new RidgeMap(raw);
         }
         public RidgeMap OriginalShelf()
@@ -44,7 +47,7 @@ namespace Crossing
         private const int PairSize=4;
         public int Pairs=>(Rich?1:0)+(Expanded?1:0);
         public int SiteTotal=>SiteCount+Pairs*PairSize;
-        public int GroveCount=>Pairs*2;
+        public int GroveCount=>(Wilds?BaseGroves:0)+Pairs*2;
         private int Region(int i)=>i+(Rich?0:2);
         // Jitter comes from the frozen public roll, paired across banks.
         private int Nudge(int i,int axis)
@@ -56,6 +59,12 @@ namespace Crossing
         {
             int offset=id-SiteCount,seat=offset%PairSize/2;
             int i=Region(2*(offset/PairSize)+offset%2);
+            if(Wilds)
+            {
+                var area=WildPocket(seat,i,false);
+                var pos=At(seat,area.R,area.N);
+                return (seat,3+i%2,pos.X,pos.Y);
+            }
             var (r,n)=i switch { 0=>(81000,124000),1=>(116000,168000),
                 2=>(65000,275000),_=>(158000,290000) };
             var p=At(seat,r+Nudge(i,0),n+Nudge(i,1));
@@ -64,6 +73,7 @@ namespace Crossing
         public (int X,int Y,int Width,int Depth) Grove(int seat,int id)
         {
             if((uint)id>=GroveCount)throw new ArgumentOutOfRangeException(nameof(id));
+            if(Wilds) return WildGrove(seat,id);
             int i=Region(id);
             var (r,n)=i switch { 0=>(37000,126000),1=>(84000,168000),
                 2=>(104000,262000),_=>(119000,299000) };

@@ -10,6 +10,9 @@ namespace Crossing
         // Depression from horizontal. Keep inspection and river looks independent
         // while using the same projection for command, overview fitting and dolly.
         private const float DefaultPitch = 41;
+        // Distance-relative keyboard speed in lens ranges per real second.
+        // Keep precision at inspection scale. Shift raises the cruise limit too.
+        private const float CommandPan = 1.6f, PanLimit = 170f, FastPan = 1.65f;
         private float CommandPitch = DefaultPitch;
         private readonly Camera lens;
         private readonly ViewRig rig;
@@ -103,17 +106,38 @@ namespace Crossing
                   pose.Heading + (followSmall ? 139 : 148));
         }
 
-        // K frames the selected public alignment, leaving the orders card
-        // on the left clear of both abutments. No actor or site is queried.
-        public void InspectSpan(int slot)
+        // K uses only this seat's survey and its reported work alignment.
+        public void InspectSpan(int slot,bool? north=null)
         {
-            if (!active || view==null || (uint)slot>=RidgeMap.PassageCount) return;
+            if (!active || view == null || (uint)slot >= view.Layout.SpanCount) return;
             Mode = FocusId = 0;
             followSmall = false;
-            commandAim = RidgeField.World(RidgeLayout.OriginX,view.Layout.SpanY(slot),view.Layout.Station);
+            int y = view.Layout.SpanY(slot);
+            bool custom = (RidgeMap.OriginalPassages & (1 << slot)) == 0;
+            if (custom && view.Layout.Wilds && slot < view.Passages.Length)
+            {
+                var work = view.Passages[slot];
+                if (work.Builder > 0 && (work.Side == view.Seat || work.Seen)) y = work.Y;
+            }
+            if (north.HasValue && view.Layout.Wilds && slot==RidgeMap.SouthSite)
+            {
+                var band=north.Value?view.Layout.NorthBand:view.Layout.BridgeBand(slot);
+                y=(band.Min+band.Max)/2;
+            }
+            commandAim = RidgeField.SpanPoint(view.Layout,RidgeLayout.OriginX,y);
+            if (custom && view.Layout.Wilds)
+            {
+                // Both approaches occupy 34% of the HUD's design width.
+                // Centre them at 60%, between the orders and planning cards.
+                float width = 2 * RidgeMap.ApproachOffset * .001f / .34f;
+                float aspect = Mathf.Min(16f / 9, lens.aspect);
+                commandAim.x -= .10f * width;
+                FlyTo(width / (2 * aspect * Mathf.Tan(.5f * Mathf.Deg2Rad * lens.fieldOfView)), 54, 0);
+                return;
+            }
             const float heading = -16;
             commandAim -= Quaternion.Euler(0,heading,0)*Vector3.right*7.3f;
-            FlyTo(38f*AspectScale,slot==2 ? 54 : 41,heading);
+            FlyTo(38f*AspectScale,custom ? 54 : 41,heading);
         }
 
         // Brackets inspect the two banks. Until an opposing HQ has been
@@ -161,9 +185,9 @@ namespace Crossing
             targetYaw = startYaw + Mathf.DeltaAngle(startYaw,heading);
             float route = Vector3.Distance(origin, Aim);
             lift = Mathf.Max(0, route - Mathf.Max(startDistance, targetDistance));
-            duration = .72f + .24f * Mathf.Abs(Mathf.Log(targetDistance / startDistance));
-            duration = Mathf.Max(duration, Mathf.Lerp(.72f, 1.9f, Mathf.InverseLerp(6, 80, route)));
-            if (FocusId == 0 && commandAim == Span && startDistance > Overview) duration = Mathf.Min(duration, .95f);
+            duration = .50f + .16f * Mathf.Abs(Mathf.Log(targetDistance / startDistance));
+            duration = Mathf.Max(duration, Mathf.Lerp(.50f, 1.25f, Mathf.InverseLerp(6, 80, route)));
+            if (FocusId == 0 && commandAim == Span && startDistance > Overview) duration = Mathf.Min(duration, .7f);
             offset = Vector3.zero;
             pan = panVelocity = Vector2.zero;
             wheel = 0;
@@ -186,7 +210,10 @@ namespace Crossing
 
         // Reuse ViewRig's screen-relative movement at the current range. Its
         // rescue view has no tether to an individual Ridge support to release.
-        public void Pan(Vector2 motion, float dt)
+        public void Pan(Vector2 motion, float dt) => Pan(motion, dt, motion != Vector2.zero &&
+            (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)));
+
+        internal void Pan(Vector2 motion, float dt, bool boost)
         {
             if (!active || dt <= 0) return;
             if (motion == Vector2.zero && pan.sqrMagnitude < .000001f)
@@ -196,10 +223,11 @@ namespace Crossing
             }
             if (FocusId != 0 || progress < 1 || commandAim != Span) Detach();
             dt = Mathf.Min(dt, .1f);
-            pan = Vector2.SmoothDamp(pan, Vector2.ClampMagnitude(motion, 1), ref panVelocity,
-                .074f, Mathf.Infinity, dt);
+            Vector2 input = Vector2.ClampMagnitude(motion, 1) * (boost ? FastPan : 1);
+            pan = Vector2.SmoothDamp(pan, input, ref panVelocity, .045f, Mathf.Infinity, dt);
             Vector3 direction = Quaternion.Euler(0, yaw, 0) * new Vector3(pan.x, 0, pan.y);
-            Vector3 next = centre + direction * (Mathf.Clamp(distance * .85f, .35f, 65) * dt);
+            float rate = Mathf.Lerp(.85f, CommandPan, Mathf.InverseLerp(4, 18, distance));
+            Vector3 next = centre + direction * (Mathf.Clamp(distance * rate, .35f, PanLimit) * dt);
             // Leave room on each approach. An off-centre wheel move can put
             // the pivot farther out, so let it travel back without a snap.
             var layout=view?.Layout ?? RidgeMap.Reference;

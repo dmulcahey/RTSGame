@@ -45,7 +45,7 @@ namespace Crossing
         {
             var known = TravelFor(seat);
             int mask = known.OpenMask;
-            for (int i = 0; i < RidgeMap.PassageCount; i++)
+            for (int i = 0; i < known.SpanCount; i++)
             {
                 if (!known.Open(i) || !PassageHazard(seat, i)) continue;
                 if (Math.Abs(Round(x) - RidgeLayout.OriginX) <= RidgeMap.GapHalf(i) &&
@@ -66,7 +66,7 @@ namespace Crossing
             const int laneEnd = bank - 3000;
             int dir = u.X <= centre - bank && x >= centre + bank ? 1 :
                 u.X >= centre + bank && x <= centre - bank ? -1 : 0;
-            if (dir == 0) return map.Route(u.X, u.Y, x, y);
+            if (dir == 0 || map.Wilds && map.Clear(u.X,u.Y,x,y)) return map.Route(u.X, u.Y, x, y);
             if (map.OpenMask == 0) return null;
             int entry = centre - dir * laneEnd, exit = centre + dir * laneEnd;
             double Cost(int lane)
@@ -77,7 +77,7 @@ namespace Crossing
             }
             double best = double.PositiveInfinity;
             int lane = 0;
-            for (int i = 0; i < RidgeMap.PassageCount; i++)
+            for (int i = 0; i < map.SpanCount; i++)
             {
                 if (!map.Open(i)) continue;
                 int candidate = map.SpanY(i) + dir * (i == 0 ? 2400 : 1800);
@@ -119,7 +119,7 @@ namespace Crossing
                     path = null;
                     // The cheapest route may be threatened while the other
                     // bridge is both observed and safe.
-                    for (int i = 0; i < RidgeMap.PassageCount; i++)
+                    for (int i = 0; i < map.SpanCount; i++)
                     {
                         if (!map.Open(i) || map.OpenMask == (1 << i)) continue;
                         var alternate = FieldRoute(u, u.TargetX, u.TargetY, map.WithPassages(1 << i));
@@ -240,9 +240,9 @@ namespace Crossing
                     // A parked vehicle next to a rail can only be passed on
                     // its open side. Decide before turning into the pinch.
                     int lane = layout.MainY;
-                    for (int i = 1; i < RidgeMap.PassageCount; i++)
-                        if (Math.Abs(other.Y - layout.SpanY(i)) < Math.Abs(other.Y - lane))
-                            lane = layout.SpanY(i);
+                    for (int i = 1; i < layout.SpanCount; i++)
+                        if (Math.Abs(other.Y - TravelFor(u.Seat).SpanY(i)) < Math.Abs(other.Y - lane))
+                            lane = TravelFor(u.Seat).SpanY(i);
                     int room = RidgeLayout.LaneHalfWidth - Gap(u, other);
                     if (other.Y - lane < -room) u.Turn = Math.Sign(nx);
                     else if (other.Y - lane > room) u.Turn = -Math.Sign(nx);
@@ -291,7 +291,7 @@ namespace Crossing
                 // Only contact with the actual gap can stop an order based
                 // on stale information. Never inspect a hidden future step.
                 var known = TravelFor(u.Seat);
-                if (known.OpenMask != CurrentPassages.OpenMask && known.Clear(u.X, u.Y, x, y))
+                if (known!=CurrentPassages && known.Clear(u.X, u.Y, x, y))
                 {
                     HoldRoute(u);
                     return;
@@ -337,7 +337,7 @@ namespace Crossing
                 var u = units[(Tick + i) % units.Count];
                 double x=u.X, y=u.Y;
                 if(layout.Frontier) ReviewNorth(u);
-                RidgeMove(u);
+                if (!EscortRegroup(u)) RidgeMove(u);
                 if(u.X!=x || u.Y!=y) SetHull(u,u.X-x,u.Y-y);
                 if (u.State == Work.Move && !(u.Path?.Count > 0)) u.State = Work.Idle;
             }

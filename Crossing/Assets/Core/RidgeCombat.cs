@@ -52,7 +52,7 @@ namespace Crossing
                 return false;
             int ox = Round(observer.X), oy = Round(observer.Y);
             return RidgeSpan(ox, oy, x, y) <= (long)reach * reach &&
-                layout.FireLine(ox, oy, x, y);
+                CurrentPassages.FireLine(ox, oy, x, y);
         }
 
         private bool RidgeVisible(int seat, int x, int y)
@@ -121,7 +121,7 @@ namespace Crossing
                 // Keep a valid route while its endpoint still covers the target.
                 if (u.Path?.Count > 0 &&
                     RidgeSpan(u.TargetX, u.TargetY, tx, ty) <= (long)reach * reach &&
-                    layout.FireLine(u.TargetX, u.TargetY, tx, ty)) continue;
+                    CurrentPassages.FireLine(u.TargetX, u.TargetY, tx, ty)) continue;
                 RidgeApproach(u, target, reach);
             }
         }
@@ -144,7 +144,7 @@ namespace Crossing
                 double angle = bearing + (slot % 2 == 0 ? slot / 2 : -(slot + 1) / 2) * Math.PI / 8;
                 int x = tx + Round(radius * Math.Cos(angle));
                 int y = ty + Round(radius * Math.Sin(angle));
-                if (TravelFor(u.Seat).Blocked(x, y) || !layout.FireLine(x, y, tx, ty)) continue;
+                if (TravelFor(u.Seat).Blocked(x, y) || !CurrentPassages.FireLine(x, y, tx, ty)) continue;
                 if (!Assigned(u, x, y) && RidgeRoute(u, x, y)) return;
             }
         }
@@ -173,7 +173,7 @@ namespace Crossing
                     (d > nearest || (d == nearest && other.Id > best.Id))) continue;
                 // Reach includes the gun's own sight under fog. Even with
                 // full disclosure no projectile can travel through terrain.
-                if (!layout.FireLine(x, y, tx, ty) || (!potential && Concealed(other) && !Detect(u.Seat,other))) continue;
+                if (!CurrentPassages.FireLine(x, y, tx, ty) || (!potential && Concealed(other) && !Detect(u.Seat,other))) continue;
                 if (focus) return other;
                 danger = armed;
                 nearest = d;

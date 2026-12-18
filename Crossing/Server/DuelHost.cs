@@ -246,7 +246,7 @@ namespace Crossing
                 Maneuver.March or Maneuver.Rally => unit > 0 && x >= RidgeLayout.MinX && x <= RidgeLayout.MaxX && y >= RidgeMap.LowestY && y <= RidgeLayout.MaxY,
                 Maneuver.Stance or Maneuver.Duty or Maneuver.Maintain or Maneuver.RallyNode or Maneuver.Reserve
                     or Maneuver.Grid or Maneuver.Shelter or Maneuver.HoldPost or Maneuver.Evacuate or Maneuver.Recover or Maneuver.CancelJob or Maneuver.Breach or Maneuver.Engineer or Maneuver.Escort
-                    or Maneuver.Face or Maneuver.Signal or Maneuver.Resupply or Maneuver.ClearSite or Maneuver.Found
+                    or Maneuver.Face or Maneuver.Signal or Maneuver.Resupply or Maneuver.ClearSite or Maneuver.Found or Maneuver.SiteBridge
                     => RidgeStanding.Valid(action,unit,x,y),
                 Maneuver.Gather => unit > 0 && (uint)x < RidgeLayout.MaxSites && y == 0,
                 Maneuver.Attack or Maneuver.Repair => unit > 0 && x > 0 && y == 0,

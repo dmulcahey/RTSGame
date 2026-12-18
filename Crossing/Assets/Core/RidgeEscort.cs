@@ -65,6 +65,49 @@ namespace Crossing
             }
         }
 
+        private static int EscortInterval => Math.Max(1, Rate / 5);
+
+        // A delegated haul can wait for its close escort. March, player
+        // targets and a distant, threatened or held guard never gate travel.
+        private bool ConvoyLeg(Unit u) => layout.Frontier && u.Kind == Hull.Worker &&
+            u.Duty == Duty.Off && u.Path?.Count > 0 && !u.RouteHeld &&
+            (u.State == Work.Gather || u.State == Work.Return || u.State == Work.Commission);
+
+        // Advance no farther than the next actual corner. A turn can break
+        // contact on the first step even with both centres inside the leash.
+        private static (int X, int Y) EscortPreview(Unit worker, int ticks)
+        {
+            var p = worker.Path!.Peek();
+            double x = p.X - worker.X, y = p.Y - worker.Y;
+            double distance = Math.Sqrt(x*x + y*y), step = (double)worker.Speed * ticks / Rate;
+            return distance <= step ? p :
+                (Round(worker.X + x*step/distance), Round(worker.Y + y*step/distance));
+        }
+
+        private bool EscortRegroup(Unit worker)
+        {
+            if (!ConvoyLeg(worker)) return false;
+            foreach (var guard in units)
+            {
+                if (guard.EscortId != worker.Id || guard.Health <= 0 || guard.Standby != Standby.Ready ||
+                    guard.Stalled > 0) continue;
+                int x = Round(worker.X), y = Round(worker.Y), gap = Config.EscortGap;
+                long reach = gap + (worker.Speed + guard.Speed) * EscortInterval / Rate;
+                double distance = Distance2(guard, x, y);
+                if (distance > reach*reach || !RidgeSees(guard, x, y, FieldSight(guard))) continue;
+                var step = EscortPreview(worker, 1);
+                bool closing = Distance2(guard, step.X, step.Y) < distance;
+                if ((closing || distance <= (long)gap*gap) &&
+                    TravelFor(guard.Seat).FireLine(Round(guard.X), Round(guard.Y), step.X, step.Y))
+                    continue;
+                // Wake steering immediately. Keep the carrier's existing
+                // path, load, job and reservations through this movement tick.
+                if (!(guard.Path?.Count > 0)) guard.CheckAt = Tick;
+                return true;
+            }
+            return false;
+        }
+
         private void FollowEscort(Unit guard, Unit target)
         {
             int x = Round(target.X), y = Round(target.Y);
@@ -77,7 +120,7 @@ namespace Crossing
                 return;
             }
             if (guard.CheckAt > Tick) return;
-            int interval = Math.Max(1, Rate / 5);
+            int interval = EscortInterval;
             guard.CheckAt = Tick + interval;
             if (Threat(guard.Seat, Round(guard.X), Round(guard.Y)) || Threat(guard.Seat, x, y))
             {
@@ -92,25 +135,31 @@ namespace Crossing
 
             // Reserve one update of motion inside the configured leash. Use
             // the real mixed-hull gap, including the wider lead clearance.
-            int radius = Math.Max(Gap(guard, target) + 2,
-                Config.EscortGap - (target.Speed * interval + Rate - 1) / Rate);
+            bool convoy = ConvoyLeg(target);
+            int stride = (target.Speed * interval + Rate - 1) / Rate;
+            int leash = convoy ? Config.EscortGap - stride : Config.EscortGap;
+            int radius = Math.Max(Gap(guard, target) + 2, leash - stride);
             double dx = guard.X - x, dy = guard.Y - y;
             double bearing = Math.Atan2(dy, dx);
+            double heading = 0;
             bool ahead = false;
             if (target.Path != null && target.Path.Count > 0)
             {
                 var next = target.Path.Peek();
                 double vx = next.X - target.X, vy = next.Y - target.Y;
+                heading = Math.Atan2(vy, vx);
                 // Clear the aisle when the protected actor turns back.
                 if (dx * vx + dy * vy > 0 && Math.Abs(dx * vy - dy * vx) <
                     Gap(guard, target) * Math.Sqrt(vx * vx + vy * vy))
                 {
                     ahead = true;
-                    bearing = Math.Atan2(vy, vx) + (guard.Seat == 0 ? 1 : -1) * Math.PI / 2;
+                    bearing = heading + (guard.Seat == 0 ? 1 : -1) * Math.PI / 2;
                 }
             }
             var plan = PassagePlan(guard.Seat, guard.X, guard.Y);
-            if (!ahead && Distance2(guard, x, y) <= (long)Config.EscortGap * Config.EscortGap &&
+            var preview = convoy ? EscortPreview(target, interval) : (X:x, Y:y);
+            bool blind = convoy && !plan.FireLine(Round(guard.X), Round(guard.Y), preview.X, preview.Y);
+            if (!ahead && !blind && Distance2(guard, x, y) <= (long)leash * leash &&
                 plan.Clear(guard.X, guard.Y, x, y))
             {
                 EscortHold(guard, Standby.Ready);
@@ -121,10 +170,26 @@ namespace Crossing
             // No hidden blockers are queried in deciding a guard's slot.
             bool unsafeTrip = false;
             const int slots = 16;
-            for (int slot = 0; slot < slots; slot++)
+            // At a turnaround in a one-wide loading aisle, take point
+            // within sight before trying to step through a parked crew.
+            int first = convoy && ahead && !blind ? -1 : 0;
+            for (int slot = first; slot < slots + (convoy ? 1 : 0); slot++)
             {
-                double angle = bearing + (slot % 2 == 0 ? slot / 2 : -(slot + 1) / 2) * (2 * Math.PI / slots);
-                int px = x + Round(radius * Math.Cos(angle)), py = y + Round(radius * Math.Sin(angle));
+                // A receiving lane can be narrower than the gap between
+                // radial samples. Also try trailing the actual haul line.
+                double angle = slot < 0 ? heading : slot == slots ? heading + Math.PI :
+                    bearing + (slot % 2 == 0 ? slot / 2 : -(slot + 1) / 2) * (2 * Math.PI / slots);
+                int offset = slot < 0 ? Config.EscortGap : radius;
+                int px = x + Round(offset * Math.Cos(angle)), py = y + Round(offset * Math.Sin(angle));
+                // At a blind bend choose the open shoulder, never a slot
+                // in the worker's outgoing aisle or behind the next lip.
+                if (convoy)
+                {
+                    double vx = preview.X - x, vy = preview.Y - y;
+                    if (slot >= 0 && (px-x)*vx + (py-y)*vy > 0 &&
+                        Math.Abs((px-x)*vy - (py-y)*vx) < Gap(guard,target)*Math.Sqrt(vx*vx + vy*vy)) continue;
+                    if (!plan.FireLine(px,py,preview.X,preview.Y)) continue;
+                }
                 if (plan.Blocked(px, py) || Assigned(guard, px, py) || !plan.Clear(px, py, x, y) ||
                     !RidgeSees(guard, px, py, sight)) continue;
                 var route = FieldRoute(guard, px, py, plan);
