@@ -289,6 +289,7 @@ namespace Crossing
             // ResetRidge / Present(null) owns session teardown.
             shroud.CutDisplay();
             effects.CutView(through);
+            campuses.Present(null); // Audience and west share seat 0. Retire the outgoing steering sample.
             roles.Begin(null);
             preserveLens=preserve;
             motion.Clear();
