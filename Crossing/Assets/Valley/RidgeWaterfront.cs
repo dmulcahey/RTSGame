@@ -40,9 +40,9 @@ namespace Crossing
             return site;
         }
 
-        internal static RidgeWaterfront Build(Transform basin, Material alloy, Material foliage, RidgePlanting stands)
+        internal static RidgeWaterfront Build(Transform basin, Material alloy, Material foliage)
         {
-            var site=Site(basin,"Ridge | water access",alloy,foliage,stands);
+            var site=Site(basin,"Ridge | water access",alloy,foliage,new RidgePlanting(foliage,basin.gameObject.layer));
             site.glazing=new Material(Resources.Load<Material>("RiverLit").shader) {name="Quay | blue frit"};
             site.glazing.SetColor("_BaseColor",new Color(.086f,.286f,.535f));
             site.glazing.SetFloat("_Metallic",.31f);
@@ -55,17 +55,34 @@ namespace Crossing
         // Keep the two landings together on their measured shore, beyond
         // either selectable approach. Local crews and lights follow the root.
         readonly List<(Transform Root,float Z)> landingRoots=new();
+        readonly List<(ValleyMesh Plants,Transform Root,Material Material)> planters=new();
         bool outerBanks;
+        int? bankStation;
         internal void BindBanks(RidgeMap map)
         {
-            if(outerBanks==map.Wilds)return;
+            int? station=map.FreeBanks ? map.Station : (int?)null;
+            if(outerBanks==map.Wilds && station==bankStation)return;
             outerBanks=map.Wilds;
+            bankStation=station;
+            float north=RidgeMap.NorthReach*.001f, south=-RidgeMap.SouthReach*.001f;
+            if (station.HasValue)
+            {
+                var lower=map.BridgeShores[1];
+                north=(map.MainY-lower.Min)*.001f;
+                south=(map.MainY-lower.Max)*.001f;
+            }
             foreach(var item in landingRoots)
             {
-                float z=outerBanks?(item.Z>0?RidgeMap.NorthReach*.001f+3:-RidgeMap.SouthReach*.001f-3):item.Z;
+                float z=outerBanks ? (item.Z>0 ? north+3 : south-3) : item.Z;
                 item.Root.localPosition=P(0,0,z);
             }
+            // Planting caches world poses. Rebind only the two terraced
+            // gardens when the landing roots change, never on a POV switch.
+            stands=new RidgePlanting(leaves,gameObject.layer);
+            foreach(var item in planters) stands.Add(item.Plants,item.Root,item.Material);
         }
+
+        internal void DrawBanks(Camera lens) => stands.Draw(lens);
 
         internal static void Ward(Transform root, Material alloy, Material foliage, int shore, int end, RidgePlanting stands)
         {
@@ -76,6 +93,8 @@ namespace Crossing
         Transform Batch(Transform parent,string label,ValleyMesh data,Material material,bool fine=false)
         {
             var child=Child(parent,label);
+            if(landingRoots.Count>0 && data.Plants!=null)
+                planters.Add((data,child,material));
             if(!data.HasFaces)
             {
                 data.PlaceChildren(child,material);
