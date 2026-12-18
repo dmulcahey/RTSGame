@@ -130,7 +130,7 @@ namespace Crossing
                     left=Socket(gun,"Muzzle");
                     if(!fs) right=Socket(gun,"MuzzleB");
                 }
-                wake=new Wake(shell,spray);
+                wake=new Wake(shell,spray,kind,fs);
             }
 
             internal void Hide()
