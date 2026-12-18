@@ -19,14 +19,16 @@ namespace Crossing
 
         internal static void Install(Transform arcade)
         {
-            // Arcade-local metres. Skim the cabinet faces from opposite sides
-            // of the mullions and let the short cones die out before the cart.
-            Aim(arcade, West, new Vector3(-4.55f, 1.08f, .60f), 4.1f, 15f, 26, 80);
-            Aim(arcade, East, new Vector3(3.12f, 1.08f, .60f), 4.5f, 18f, 34, 92);
+            // Arcade-local metres. Aim through the glass toward the recessed
+            // stock. West spans both racks in the freight bay. East picks up
+            // the flasks outside the folded door and leaves the aisle clear.
+            Aim(arcade, West, new Vector3(-3.77f, 1.33f, -.12f), 4.1f, 27f, 58, 100);
+            Aim(arcade, East, new Vector3(4.35f, 1.22f, -.06f), 4.5f, 28f, 38, 92);
 
-            // Aim across the approach to the open door. The scale and the
-            // hands at x=.23 catch the penumbra instead of the beam centre.
-            Light key = Aim(arcade, Centre, new Vector3(2.16f, 0, 2.56f), 5.8f, 23f, 24, 84);
+            // Centre the pool on the flags just outside the sill at z=1.19.
+            // The scale sits in the feathered edge of the same shadow cone.
+            Light key = Aim(arcade, Centre, new Vector3(2.16f, RidgeCourtPlan.Floor, 1.57f),
+                5.8f, 34f, 34, 84);
             if (!Application.isPlaying) return;
             key.GetUniversalAdditionalLightData().additionalLightsShadowResolutionTier =
                 UniversalAdditionalLightData.AdditionalLightsShadowResolutionTierMedium;
