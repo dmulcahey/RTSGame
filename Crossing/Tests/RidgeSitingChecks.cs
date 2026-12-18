@@ -19,6 +19,8 @@ namespace Crossing
         internal static void FreeSites()
         {
             FreeDeployment();
+            HistoricalLots();
+            AutonomousSites();
             foreach(int bank in new[]{0,1})
             {
                 FreeReservations(bank);
@@ -71,6 +73,86 @@ namespace Crossing
                 }
             }
             Console.WriteLine($"PASS DL20 {reports} exact personal HQ changes, private preview and commitment on reloaded v7–10, both widths, banks and all nine paired allocations");
+        }
+
+        private static void HistoricalLots()
+        {
+            foreach(bool compact in new[]{false,true})
+            {
+                var chart=RidgeMap.Generate(615,compact,extended:false).WithGap(RidgeMap.DefaultGapMetres);
+                foreach(int version in new[]{4,5,6})
+                {
+                    var old=version==6 ? chart.WithGap(RidgeMap.MaxGapMetres) : chart;
+                    string save=old.Blueprint(version==4);
+                    Require(save.StartsWith(version+",",StringComparison.Ordinal),"Expected archived version "+version);
+                    Require(RidgeMap.TryBlueprint(save,out var restored) && restored.Blueprint(version==4)==save &&
+                        restored.Code==old.Code,"Historic survey identity changed");
+                    var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,
+                        Preset((GridField("startAlloy"),1800)),false,restored);
+                    foreach(int seat in new[]{0,1})
+                    {
+                        var home=Own(game,seat,Hull.Base);
+                        var hidden=SeatPacket(game.View(1-seat));
+                        int x=home.X+(seat==0?931:-931),y=home.Y-327;
+                        Require(game.Apply(seat,new Directive(Maneuver.FoundHome,0,x,y)) &&
+                            SeatPacket(game.View(1-seat)).SequenceEqual(hidden) && game.Apply(seat,Ready),
+                            $"v{version} private deployment {seat}");
+                    }
+                    game.Step();
+                    foreach(int seat in new[]{0,1})
+                    {
+                        var hand=Own(game,seat,Hull.Worker);
+                        var p=LotPoint(game,seat,hand.Id,Hull.Depot,seat==0?1:-1);
+                        int cash=game.View(seat).Stock;
+                        Require(game.Apply(seat,new Directive(Maneuver.PlaceDepot,hand.Id,p.X,p.Y)),
+                            $"v{version} seat {seat} unmarked site {p}");
+                        var report=ShelterPacket(game,seat);
+                        var builder=report.Units.Single(c=>c.Id==hand.Id);
+                        Require(report.Stock==cash-report.Config.Price(Hull.Depot) && builder.Placement &&
+                            builder.PlannedX==p.X && builder.PlannedY==p.Y && report.Layout.FreePlacement &&
+                            report.Layout.Structures.All(s=>s.Id>0),"Historical paid ground order");
+                    }
+                    Until(game,1800,()=>new[]{0,1}.All(seat=>game.View(seat).Units.Any(c=>
+                        c.Seat==seat && c.Kind==Hull.Depot && c.BuildTicks==0 && c.Pad==-1)),
+                        "Historic depot completion v"+version);
+                    foreach(int seat in new[]{0,1})
+                        Require(ShelterPacket(game,seat).Layout.Structures.Length==2,"Historic walls match built sites");
+                    Console.WriteLine($"PASS v{version} {old.Code} compact={compact} real reloaded HQ and paid off-lot depot built by workers on each bank");
+                }
+            }
+        }
+
+        private static void AutonomousSites()
+        {
+            foreach(bool compact in new[]{true,false})
+            {
+                var board=RidgeMap.Generate(68231,compact).WithFrontier(true,true).WithWilds();
+                var game=new Duel(Arena.Ridge,compact?Side.FarShore:Side.Custodians,
+                    compact?Side.Custodians:Side.FarShore,Preset((GridField("startAlloy"),1500)),false,board);
+                var starts=new int[2];var reached=new int[2];
+                // Allow the longest funded opening to travel about 100 m at actual worker speed, then assemble.
+                for(int n=0;n<Duel.Rate*90;n++)
+                {
+                    game.Think(0);game.Think(1);game.Step();
+                    if(n%6!=0)continue;
+                    for(int seat=0;seat<2;seat++)
+                    {
+                        var v=game.View(seat);
+                        if(starts[seat]==0 && v.Units.Any(c=>c.Seat==seat&&c.Placement))starts[seat]=game.Tick;
+                        if(reached[seat]!=0)continue;
+                        var post=v.Units.FirstOrDefault(c=>c.Seat==seat && (c.Kind is Hull.Depot or Hull.Tower) && c.BuildTicks==0);
+                        if(post==null) continue;
+                        Require(post.Pad==-1 && !Enumerable.Range(0,PadCount).Any(i=>v.Layout.Pad(i)==(post.X,post.Y)) &&
+                            ShelterPacket(game,seat).Layout.Structures.Any(s=>s.Id==post.Id),"CPU built on a historical pad");
+                        reached[seat]=game.Tick;
+                        Console.WriteLine($"AI {board.Code} {v.Own} bank {seat} actual {post.Kind} #{post.Id} at {post.X},{post.Y} ordered by {starts[seat]} completed by {reached[seat]}");
+                    }
+                    if(reached.All(t=>t>0))break;
+                }
+                Require(starts.All(t=>t>0) && reached.All(t=>t>0),
+                    $"Autonomous physical opening {board.Code} dispatch {string.Join("/",starts)} built {string.Join("/",reached)}");
+            }
+            Console.WriteLine("PASS both funded unassisted CPU openings through first free structure on both widths and banks");
         }
 
         private static Duel LotGame(int seat,bool solo,int count)
