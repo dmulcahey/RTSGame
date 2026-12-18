@@ -52,8 +52,13 @@ namespace Crossing
         // In a compact district use the same proportion and the same stock.
         private const int PairSize=4;
         public int Pairs=>(Rich?1:0)+(Expanded?1:0);
-        public int SiteTotal=>SiteCount+Pairs*PairSize;
-        public int GroveCount=>(Wilds?BaseGroves:0)+Pairs*2;
+        private int InlandSites=>SiteCount+Pairs*PairSize;
+        public int DrySites=>InlandSites+(Coastal?RidgeCoast.SeamCount:0);
+        public int SiteTotal=>DrySites+(Coastal?RidgeCoast.ShoalCount:0);
+        public bool CoastNode(int id)=>Coastal && id>=InlandSites && id<SiteTotal;
+        public bool WetNode(int id)=>Coastal && id>=DrySites && id<SiteTotal;
+        private int InlandGroves=>(Wilds?BaseGroves:0)+Pairs*2;
+        public int GroveCount=>InlandGroves+(Coastal?EstuaryGroves.Length:0);
         private int Region(int i)=>i+(Rich?0:2);
         // Jitter comes from the frozen public roll, paired across banks.
         private int Nudge(int i,int axis)
@@ -63,6 +68,20 @@ namespace Crossing
         }
         private (int Seat,int Type,int X,int Y) NorthernSite(int id)
         {
+            if(CoastNode(id))
+            {
+                // Dry trays retain the inland ordering by bank, then by
+                // material. Shoals follow in survey order, alternating banks.
+                if(WetNode(id))
+                {
+                    int shoal=id-DrySites;
+                    var water=Coast!.Shoals[shoal];
+                    return (shoal%Players,3,water.X,water.Y);
+                }
+                int index=id-InlandSites,bank=index/2,material=index%2;
+                var seam=Coast!.Seams[material*Players+bank];
+                return (bank,3+material,seam.X,seam.Y);
+            }
             int offset=id-SiteCount,seat=offset%PairSize/2;
             int i=Region(2*(offset/PairSize)+offset%2);
             if(Wilds)
@@ -79,6 +98,7 @@ namespace Crossing
         public (int X,int Y,int Width,int Depth) Grove(int seat,int id)
         {
             if((uint)id>=GroveCount)throw new ArgumentOutOfRangeException(nameof(id));
+            if(id>=InlandGroves)return EstuaryGroves[id-InlandGroves].At(seat);
             if(Wilds) return WildGrove(seat,id);
             int i=Region(id);
             var (r,n)=i switch { 0=>(37000,126000),1=>(84000,168000),
@@ -88,10 +108,14 @@ namespace Crossing
         }
         public const int FrontierHeight=(MaxY-LowestY)/1000;
         public static int ReserveBase(int id)=>id<SiteCount?id:6+(id-SiteCount)%PairSize;
-        public int Shares(int id)=>ReserveBase(id)>=6 && ReserveBase(id)<10?Pairs+1:1;
+        public int Shares(int id)=>!CoastNode(id) && ReserveBase(id)>=6 && ReserveBase(id)<10?Pairs+1:1;
         public int Deposit(RidgeConfig config,int id)
         {
             if((uint)id>=SiteTotal) throw new ArgumentOutOfRangeException(nameof(id));
+            // Coastal sources have independent budgets. A denser coast
+            // must not take stock from established inland routes.
+            if(WetNode(id)) return config.ShoalAlloy;
+            if(CoastNode(id)) return IsRare(Site(id).Type) ? config.CoastRare : config.CoastAlloy;
             if(Pairs==0 || id<6 || id>=10 && id<SiteCount) return config.Deposit(id);
             // Linked parts share active/density settings. Leave any integer
             // remainder at the old receiver. No new raw stock on a larger map.

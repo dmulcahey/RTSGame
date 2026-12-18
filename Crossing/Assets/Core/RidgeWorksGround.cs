@@ -34,7 +34,7 @@ namespace Crossing
         // or remaining stock. The works has one finite rack for its lifetime.
         public static bool PrimeAt(RidgeMap m,int x,int y)
         {
-            for(int i=SiteCount;i<m.SiteTotal;i++)
+            for(int i=SiteCount;i<m.DrySites;i++)
             {
                 var seam=m.Site(i);
                 if(IsRare(seam.Type)) continue;
@@ -194,7 +194,7 @@ namespace Crossing
             }
             if(preferPrime && shop)
             {
-                for(int i=SiteCount;i<m.SiteTotal;i++)
+                for(int i=SiteCount;i<m.DrySites;i++)
                 {
                     var p=m.Site(i);
                     if(!IsRare(p.Type) && (p.X<OriginX)==(start.X<OriginX))

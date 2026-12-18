@@ -14,17 +14,19 @@ namespace Crossing
     public static class RidgeStanding
     {
         public const int ReserveMax = 10000, ReserveStep = 10;
-        public const Maneuver Last = Maneuver.FoundHome;
+        public const Maneuver Last = Maneuver.Land;
         public static bool Producer(Hull h) => RidgeEconomy.CanTrain(h,Hull.Worker);
         public static bool Armed(Hull h) => h==Hull.Base || h==Hull.Tower || h==Hull.Patrol ||
-            h==Hull.Heavy || h==Hull.Lead;
-        public static bool Recruit(Hull h) => h==Hull.Patrol || h==Hull.Heavy || h==Hull.Worker || h==Hull.Scout;
+            h==Hull.Heavy || h==Hull.Lead || h==Hull.Cutter;
+        public static bool Recruit(Hull h) => h==Hull.Patrol || h==Hull.Heavy || h==Hull.Worker ||
+            h==Hull.Scout || RidgeStats.Marine(h);
         public static bool Valid(Maneuver op,int id,int x,int y) => op switch
         {
             Maneuver.Escort => id>0 && x>0 && id!=x && y==0,
             Maneuver.Breach or Maneuver.Engineer => id>0 && (uint)x<RidgeMap.MaxPassages && y==0,
             Maneuver.SiteBridge => id>0 && x>=2 && x<RidgeMap.MaxPassages && y>=RidgeMap.LowestY && y<=RidgeLayout.MaxY,
-            Maneuver.PlaceBase or Maneuver.PlaceDepot or Maneuver.PlaceTower or Maneuver.Face => id>0 && Point(x,y),
+            Maneuver.PlaceBase or Maneuver.PlaceDepot or Maneuver.PlaceTower or Maneuver.PlaceDock or
+                Maneuver.Land or Maneuver.Face => id>0 && Point(x,y),
             Maneuver.SiteWorks => id>=0 && Point(x,y),
             Maneuver.FoundHome => id==0 && Point(x,y),
             Maneuver.ResumeSite => id>0 && x>0 && x!=id && y==0,
@@ -97,7 +99,8 @@ namespace Crossing
             {
                 if(u.State==Work.Blocked && u.Queued>0) return ("Queue held · clear the exit","");
                 if(u.Standby==Standby.NoReceiver)
-                    return (u.Duty==Duty.Service ? "No supply point · check HQ or depot" :
+                    return (u.Kind==Hull.Skimmer ? "No usable berth · check docks" :
+                        u.Duty==Duty.Service ? "No supply point · check HQ or depot" :
                         u.Kind==Hull.Worker ? "No safe drop-off · check HQ or depot" : "Producer unavailable · check site","");
                 return (Reason(u.Standby),"");
             }
@@ -212,9 +215,9 @@ namespace Crossing
 
         private bool SupplyKnown(int seat,int id)
         {
-            if((uint)id>=remaining.Length || !layout.Active(Config,id)) return false;
+            if((uint)id>=layout.DrySites || !layout.Active(Config,id)) return false;
             var site=layout.Site(id);
-            if(site.Seat!=seat)
+            if(site.Seat!=seat || layout.CoastNode(id))
                 return layout.FreePlacement && RidgeVisible(seat,site.X,site.Y) && remaining[id]>0;
             if(site.Type==0 && id!=RidgeLayout.HomeNode(homePads[seat])) return false;
             return !RidgeVisible(seat,site.X,site.Y) || remaining[id]>0;
@@ -277,7 +280,7 @@ namespace Crossing
             int choice=-1;
             double best=double.MaxValue;
             var held=Standby.NoWork;
-            for(int id=0;id<remaining.Length;id++)
+            for(int id=0;id<layout.DrySites;id++)
             {
                 if(!SupplyKnown(worker.Seat,id)) continue;
                 var p=layout.Site(id);
