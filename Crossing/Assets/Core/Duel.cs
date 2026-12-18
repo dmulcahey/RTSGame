@@ -55,7 +55,7 @@ namespace Crossing
             internal int EscortId;
             internal RidgeConfig? Stats, SiteTerms;
             internal bool RouteHeld;
-            internal int SpanSite;
+            internal int SpanSite, SpanLimit;
             internal int Span=-1,SpanBank=-1;
             internal int DeployTicks;
             internal CrewRecord? Crew;

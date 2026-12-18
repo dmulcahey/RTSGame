@@ -601,6 +601,7 @@ namespace Crossing
                 "recovery" => "Emergency worker",
                 "heavyYard" => cfg.HeavyYard ? "Depot only" : "HQ and depot",
                 "spanHP" => $"{cfg.SpanHP} HP",
+                "outerLimit" => cfg.OuterLimit == 1 ? "North or South" : "North and South",
                 "collapseTicks" => $"{cfg.CollapseTicks/(float)Duel.Rate:0.#} s to clear",
                 "deployTicks" => $"{cfg.DeployTicks/(float)Duel.Rate:0.0} s before exit",
                 "salvagePercent" => cfg.SalvagePercent==0 ? "Off" : $"{cfg.SalvagePercent}% of paid alloy",
@@ -629,6 +630,7 @@ namespace Crossing
         {
             if (!field.Live) return "Only at match start.";
             string key = field.Key;
+            if (key == "outerLimit") return "Paid jobs, footings and repairs stay.";
             if (field.Group=="Crossings") return "New work or new warning only.";
             if (field.Group == "Power" || field.Group == "Compute") return "Now. Paused work keeps its progress.";
             if (field.Group == "Shelter") return "Next defence or evacuation check.";
@@ -685,12 +687,13 @@ namespace Crossing
             ui.Label(x + 425, y + 43, live && adminScope==EditScope.Future ? "EFFECTIVE BASE" : "IN PLAY", Quiet, 170);
 
             var page = adminPages[adminGroup];
-            bool hasLive = false;
+            bool hasLive = false, outerPage = false;
             for (int row = 0; row < page.Count; row++)
             {
                 int k = page[row];
                 var field = RidgeConfig.Setting(k);
                 hasLive |= field.Live;
+                outerPage |= field.Key == "outerLimit";
                 float top = y + FieldTop + FieldPitch * row;
                 var scope = live ? FieldScope(k) : EditScope.Type;
                 int id = scope == EditScope.Actor ? adminId : 0;
@@ -743,6 +746,8 @@ namespace Crossing
                 live && !hasLive ? "Set these values in match setup before hosting or playing solo." :
                 live && adminPending != null ? "Values shown here come from the last confirmed match state." :
                 live && !canEdit ? "Setup values stay locked for this match." :
+                outerPage && view != null && !view.Layout.Wilds ? "This map has no outer bridge sites. Middle remains independent." :
+                outerPage ? "Shared outer limit. Middle is separate. Paid jobs, footings and repairs stay." :
                 live && adminScope == EditScope.Actor && AdminActor(soloView!,adminId) == null ?
                     "Pick a completed unit or site you own. Global rows affect both sides." :
                 live ? "Global rows affect both sides. Click a value to type. Shift takes larger steps." :

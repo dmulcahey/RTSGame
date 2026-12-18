@@ -258,7 +258,7 @@ namespace Crossing
                 bypass.localPosition = ValleyCollapse.Center(i) + Vector3.forward * (flushDeck ? RidgeMap.Reference.BypassZ : 26);
                 if (crossings == null) continue;
                 // Layer 8 participates in the actual river mirror, never the
-                // static cubemaps. The third site shares the five flush deck
+                // static cubemaps. Field sites share the five flush deck
                 // meshes and material. Only the originals own mesh lifetime.
                 spans[i].gameObject.layer = bypass.gameObject.layer = 8;
                 crossings[1][i] = bypass;
@@ -337,8 +337,8 @@ namespace Crossing
             if (crossings == null) return;
             var map = v?.Layout ?? RidgeMap.Reference;
             if(waterfront!=null)waterfront.BindBanks(map);
-            elevatedDeck=map.Open(RidgeMap.SouthSite) && map.UpperBank(map.SpanY(RidgeMap.SouthSite)) ?
-                RidgeField.SpanPoint(map,RidgeLayout.OriginX,map.SpanY(RidgeMap.SouthSite)):(Vector3?)null;
+            elevatedDeck=map.Open(RidgeMap.NorthSite) && map.UpperBank(map.SpanY(RidgeMap.NorthSite)) ?
+                RidgeField.SpanPoint(map,RidgeLayout.OriginX,map.SpanY(RidgeMap.NorthSite)):(Vector3?)null;
             foreach (var lamp in inspection) Active(lamp, map.Open(0));
             for (int i = 0; i < crossings.Length; i++)
             {

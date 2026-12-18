@@ -17,6 +17,7 @@ internal static class Checks
     {
         if (Environment.GetEnvironmentVariable("CROSSING_TRAIL") == "1")
         {
+            DuelChecks.RidgeAdminV2();
             DuelChecks.BridgePermits();
             DuelChecks.RecruitmentChecks();
             DuelChecks.NorthConvoy();

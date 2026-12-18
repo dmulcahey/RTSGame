@@ -116,6 +116,9 @@ namespace Crossing
                     ConfigRevision++;
                     foreach (var u in units)
                     {
+                        // Access acquired before a live reduction survives
+                        // for the duration of that paid job, even in transit.
+                        if (u.State==Work.Engineer) u.SpanLimit=Math.Max(u.SpanLimit,Config.OuterLimit);
                         RidgeApplyStats(u);
                         foreach(var job in u.Training)
                             if(job.Donor!=null) RidgeApplyStats(job.Donor);

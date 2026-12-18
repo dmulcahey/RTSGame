@@ -24,27 +24,27 @@ namespace Crossing
                 var board=RidgeMap.Generate(68231,seat!=0).WithFrontier(true,true).WithWilds();
                 int sign=seat==0?-1:1;
                 int lo=board.MainY-217000,hi=board.MainY-210000;
-                Require(board.CanBridge(3,lo) && board.CanBridge(3,hi) &&
-                    !board.CanBridge(3,lo-1)&&!board.CanBridge(3,hi+1),"north band");
+                Require(board.CanBridge(RidgeMap.NorthSite,lo) && board.CanBridge(RidgeMap.NorthSite,hi) &&
+                    !board.CanBridge(RidgeMap.NorthSite,lo-1)&&!board.CanBridge(RidgeMap.NorthSite,hi+1),"north band");
                 foreach(int y in new[]{lo,hi})
                 foreach(int s in new[]{-1,1})
                 foreach(int edge in new[]{-3600,3600})
                     Require(board.Clear(OriginX+s*10001,y+edge,OriginX+s*25300,y+edge) &&
                         board.Grade(OriginX+s*10600,y+edge)==3250,"upper bank approach");
                 int spanY=seat==0?lo+127:hi-913;
-                int dy=spanY-board.SpanY(3);
+                int dy=spanY-board.SpanY(RidgeMap.NorthSite);
                 var d=FreeStart(board); var quiet=FreeStart(board);
-                int crew=d.SpanFixture(seat,Hull.Worker,3,sign*11000,dy);
-                quiet.SpanFixture(seat,Hull.Worker,3,sign*11000,dy);
+                int crew=d.SpanFixture(seat,Hull.Worker,RidgeMap.NorthSite,sign*11000,dy);
+                quiet.SpanFixture(seat,Hull.Worker,RidgeMap.NorthSite,sign*11000,dy);
                 Require(!board.Clear(OriginX-18000,spanY,OriginX+18000,spanY),"upper daylight shortcut");
-                Order(d,seat,Maneuver.SiteBridge,crew,3,spanY);
+                Order(d,seat,Maneuver.SiteBridge,crew,RidgeMap.NorthSite,spanY);
                 int cost=seat==0?120:150, ticks=seat==0?90:60;
                 Advance(d,ticks);Advance(quiet,ticks);
                 var v=ShelterPacket(d,seat);
                 Require(SeatPacket(quiet.View(1-seat)).SequenceEqual(SeatPacket(d.View(1-seat))) &&
-                    v.Layout.SpanY(3)==spanY && v.Layout.Open(3) && v.Stock==1000-cost,"shelf secrecy");
+                    v.Layout.SpanY(RidgeMap.NorthSite)==spanY && v.Layout.Open(RidgeMap.NorthSite) && v.Stock==1000-cost,"shelf secrecy");
                 d.StageReach(crew,(OriginX+sign*12000,spanY+2900));
-                int tank=d.SpanFixture(seat,Hull.Heavy,3,sign*18000,dy);
+                int tank=d.SpanFixture(seat,Hull.Heavy,RidgeMap.NorthSite,sign*18000,dy);
                 var target=(X:OriginX-sign*18000,Y:spanY);
                 March(d,seat,tank,target);
                 bool used=false;
@@ -60,20 +60,20 @@ namespace Crossing
                     if(At(c,target)) break;
                 }
                 Require(used && budget>0,"heavy failed northern crossing");
-                var scout=d.SpanFixture(1-seat,Hull.Scout,3,-sign*15500,dy+3000);
+                var scout=d.SpanFixture(1-seat,Hull.Scout,RidgeMap.NorthSite,-sign*15500,dy+3000);
                 var seen=ShelterPacket(d,1-seat);
-                Require(seen.Layout.SpanY(3)==spanY && seen.Passages[3].Seen && seen.Passages[3].Built,"unreported crossing");
+                Require(seen.Layout.SpanY(RidgeMap.NorthSite)==spanY && seen.Passages[RidgeMap.NorthSite].Seen && seen.Passages[RidgeMap.NorthSite].Built,"unreported crossing");
                 d.StageReach(scout,(OriginX-sign*16300,board.MainY-2000));
-                int siege=d.SpanFixture(seat,Hull.Heavy,3,sign*11000,dy-2100);
-                Order(d,seat,Maneuver.Breach,siege,3);
+                int siege=d.SpanFixture(seat,Hull.Heavy,RidgeMap.NorthSite,sign*11000,dy-2100);
+                Order(d,seat,Maneuver.Breach,siege,RidgeMap.NorthSite);
                 Advance(d,55);
-                Require(!ShelterPacket(d,seat).Layout.Open(3) && ShelterPacket(d,1-seat).Layout.Open(3) &&
-                    !d.Apply(seat,new Directive(Maneuver.SiteBridge,crew,3,board.MainY+13500)),"lost deck, stale visibility or relocation");
+                Require(!ShelterPacket(d,seat).Layout.Open(RidgeMap.NorthSite) && ShelterPacket(d,1-seat).Layout.Open(RidgeMap.NorthSite) &&
+                    !d.Apply(seat,new Directive(Maneuver.SiteBridge,crew,RidgeMap.NorthSite,board.MainY+13500)),"lost deck, stale visibility or relocation");
                 d.StageReach(crew,(OriginX+sign*11000,spanY));
-                Order(d,seat,Maneuver.Engineer,crew,3);
+                Order(d,seat,Maneuver.Engineer,crew,RidgeMap.NorthSite);
                 Advance(d,ticks);
-                Require(ShelterPacket(d,seat).Layout.Open(3) && d.View(seat).Stock==1000-2*cost &&
-                    d.View(seat).Layout.SpanY(3)==spanY,"upper restoration");
+                Require(ShelterPacket(d,seat).Layout.Open(RidgeMap.NorthSite) && d.View(seat).Stock==1000-2*cost &&
+                    d.View(seat).Layout.SpanY(RidgeMap.NorthSite)==spanY,"upper restoration");
                 Console.WriteLine($"PASS upper field bridge bank {seat}, {spanY} mm, unseen, heavy crossed, scouted, cut out of sight and restored at reserved footings");
                 OpenGrove(seat,board);
                 FreeTurns(seat,board);

@@ -351,18 +351,50 @@ namespace Crossing
                     {
                         bool Free(Contact c) => c.State == Work.Idle && c.Duty == Duty.Off &&
                             c.Cargo == 0 && c.NodeId < 0 && c.WorkTicks == 0;
-                        var choice = (from worker in workers
-                                      where Free(worker) && !Exposed(worker.X, worker.Y)
-                                      from span in lost
-                                      let point = view.Layout.Approach(span, worker.X < RidgeLayout.OriginX ? 0 : 1)
-                                      where !Exposed(point.X, point.Y)
-                                      orderby Distance(worker, point.X, point.Y), worker.Id, span
-                                      select new { worker, span }).FirstOrDefault();
-                        if (workers.Length > 1 && choice != null && alloy >= fee &&
-                            apply(seat, new Directive(Maneuver.Engineer, choice.worker.Id, choice.span)))
+                        // Repairs still win ties. On free surveys a worker can also
+                        // restore a local field deck or lay one where it has sight.
+                        // Compare the walk and quoted work, without remote probing.
+                        Contact? fitter = null;
+                        Directive bridge = default;
+                        double best = double.PositiveInfinity;
+                        int quoted = 0;
+                        foreach (var worker in workers)
                         {
-                            alloy -= fee;
-                            workers = Array.FindAll(workers, c => c != choice.worker);
+                            if (!Free(worker) || worker.Speed<=0 || Exposed(worker.X,worker.Y)) continue;
+                            int bank=RidgeBridgePermit.BankOf(worker.X);
+                            for (int i=0; i<view.Passages.Length; i++)
+                            {
+                                bool field=RidgeBridgePermit.IsField(i);
+                                if (field && !view.Layout.Wilds || view.Passages[i].Builder!=0) continue;
+                                var quote=RidgeBridgePermit.Preview(view,i);
+                                if (alloy<quote.Alloy || !quote.CanSelect(worker)) continue;
+                                var point=view.Layout.Approach(i,bank);
+                                if (quote.ChooseSite)
+                                {
+                                    var band=view.Layout.BridgeBand(i);
+                                    point.Y=Math.Max(band.Min,Math.Min(band.Max,worker.Y));
+                                }
+                                if (Exposed(point.X,point.Y)) continue;
+                                if (field && (quote.UnavailableAtBank(worker) ||
+                                    !RidgeVision.Current(view,RidgeLayout.OriginX,point.Y) ||
+                                    !view.Layout.Clear(worker.X,worker.Y,point.X,point.Y))) continue;
+                                var order=quote.ChooseSite ? new Directive(Maneuver.SiteBridge,worker.Id,i,point.Y)
+                                                           : new Directive(Maneuver.Engineer,worker.Id,i);
+                                if (!RidgeBridgePermit.Allows(view,order)) continue;
+                                double walk=Math.Sqrt(Distance(worker,point.X,point.Y));
+                                double score=view.Layout.Wilds ? walk*Rate/worker.Speed+quote.Ticks : walk;
+                                if (score>best || score==best && fitter!=null &&
+                                    (i>bridge.X || i==bridge.X && worker.Id>=fitter.Id)) continue;
+                                best=score;
+                                bridge=order;
+                                quoted=quote.Alloy;
+                                fitter=worker;
+                            }
+                        }
+                        if (workers.Length>1 && fitter!=null && apply(seat,bridge))
+                        {
+                            alloy-=quoted;
+                            workers=Array.FindAll(workers,c=>c!=fitter);
                         }
                         else if (!raid && (workers.Length == 1 || !workers.Any(Free)))
                         {

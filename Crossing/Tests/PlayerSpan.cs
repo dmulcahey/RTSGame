@@ -14,7 +14,7 @@ namespace Crossing
             var v8 = RidgeMap.Generate(68231, false).WithFrontier(true, true);
             var map = v8.WithWilds();
             var cfg = RiverSettings();
-            Require(map.Wilds && map.SpanCount == 4 && v8.SpanCount == 3,
+            Require(map.Wilds && map.SpanCount == 5 && v8.SpanCount == 3,
                 "The new survey changed the old river");
             Duel Start(RidgeMap m)
             {
