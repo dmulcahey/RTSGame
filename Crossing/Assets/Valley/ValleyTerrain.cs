@@ -327,13 +327,19 @@ namespace Crossing
         // Carry the surrounding watershed behind the long survey. The
         // channel continues behind the spurs. Sink their skirts below water
         // so the ends of the old straight horizon strip cannot show through.
-        public static ValleyMesh Headwaters()
+        public static ValleyMesh Headwaters(bool wilds = false)
         {
             const float edge = (RidgeMap.LongEnd + RidgeMap.MaxStation) * .001f;
             var high = new Landscape(new ValleyMesh(),23717,true);
-            high.Moraine(new Site("West divide",-128, edge+131, 132, 86, 47, 0), ValleyFall.Water);
-            high.Moraine(new Site("River spur",89, edge+169, 162, 110, 58, 0), ValleyFall.Water);
-            high.Moraine(new Site("Headwater saddle",-87, edge+238, 194, 132, 72, 0), ValleyFall.Water);
+            // Overlap the tapered end of the real gorge at the 400 m seam.
+            // Moraine's grid, including jitter, reaches less than 1.4 radii.
+            // Even the nearest skirt stays beyond the longest surveyed bank.
+            high.Moraine(wilds ? new Site("West divide",-121, edge+108, 170, 72, 47, 0)
+                               : new Site("West divide",-128, edge+131, 132, 86, 47, 0), ValleyFall.Water);
+            high.Moraine(wilds ? new Site("River spur",108, edge+134, 202, 92, 58, 0)
+                               : new Site("River spur",89, edge+169, 162, 110, 58, 0), ValleyFall.Water);
+            high.Moraine(wilds ? new Site("Headwater saddle",-51, edge+181, 267, 124, 72, 0)
+                               : new Site("Headwater saddle",-87, edge+238, 194, 132, 72, 0), ValleyFall.Water);
             return high.Rock;
         }
 
@@ -1490,9 +1496,14 @@ namespace Crossing
                         // to and past every legal edge, including the tile seam.
                         if (shelfMap != null && shelfMap.Wilds && z > gateToe && z < crest)
                         {
-                            float rise = Smooth(3,12,Mathf.Min(gap,z-gateToe)) * Smooth(near,near+12,r);
                             float fold = Hollow(shelfMap.Dress(side<0 ? 0 : 1),x,z);
-                            heights[a,b] += rise*(2.4f+6.4f*fold);
+                            // The same washes that feed the planted bank cut
+                            // into its shoulder. Only lower the existing rise.
+                            // Preserve the 3 m apron around each public edge.
+                            float wash = Mathf.Clamp01(drains[a,b]+Smooth(.45f,.77f,fold));
+                            float rise = Smooth(3+3*wash,12+6*wash,Mathf.Min(gap,z-gateToe))
+                                       * Smooth(near,near+12,r);
+                            heights[a,b] += rise*(2.4f+6.4f*fold)*(1-.34f*wash);
                         }
                         farms[a,b] *= 1-grade;
                         drains[a,b] *= 1-grade;
@@ -1586,10 +1597,17 @@ namespace Crossing
                     // Continue the river stone onto the level head of the
                     // quay. Leave a public, unmarked choice of deck position.
                     bool quay = upper && point.x*side < near && LipGap(z) <= Pitch*.5f;
-                    int p = quay
-                        ? Rock.Add(point,n,Weather(point,n,LinearTint(0xaaa59b),.91f))
-                        : Rock.Add(point, n, Color.Lerp(new Color(.5f,.5f,.5f,0), ground, fade),
-                            new Vector4(lanes.x, lanes.y, farm, surveyed ? -2 : -1));
+                    int p;
+                    if (quay)
+                    {
+                        // Tag only the public cap as cast stone. The same
+                        // material continues down its retaining face below.
+                        Color cap = Weather(point,n,LinearTint(0xaaa59b),.91f);
+                        cap.a = 1f/255;
+                        p = Rock.Add(point,n,cap);
+                    }
+                    else p = Rock.Add(point, n, Color.Lerp(new Color(.5f,.5f,.5f,0), ground, fade),
+                        new Vector4(lanes.x, lanes.y, farm, surveyed ? -2 : -1));
                     if (i == 0 || j == 0) continue;
                     int a = p - Depth - 2;
                     if (side > 0) Rock.Face(a, a + 1, p, p - 1);
@@ -1626,9 +1644,35 @@ namespace Crossing
                         Vector3 a = Vertex(0,j), b = Vertex(0,j+1);
                         if (Mathf.Max(a.y,b.y) <= 0) continue;
                         if (side < 0) (a,b) = (b,a);
-                        if (a.y <= 0) Rock.Triangle(a, Foot(b), b, 0x847c74);
-                        else if (b.y <= 0) Rock.Triangle(a, Foot(a), b, 0x847c74);
-                        else Rock.Quad(a, Foot(a), Foot(b), b, 0x847c74);
+                        float gap = LipGap((a.z+b.z)*.5f);
+                        uint paint = upper && gap < Pitch ? 0x01847c74u : 0x847c74u;
+                        if (a.y <= 0) Rock.Triangle(a, Foot(b), b, paint);
+                        else if (b.y <= 0) Rock.Triangle(a, Foot(a), b, paint);
+                        else Rock.Quad(a, Foot(a), Foot(b), b, paint);
+
+                        // CU-W01 trailing plants take root in damp cracks in
+                        // the lip. Leave the full public landing, its blend
+                        // and a clear strip inland of every root untouched.
+                        if (!upper || shelfMap == null || gap < 3 || a.y <= 0 || b.y <= 0 ||
+                            Mathf.Min(a.z,b.z) < crest || Mathf.Max(a.z,b.z) > end-stationMetres ||
+                            Mathf.Max(side*a.x,side*b.x) > near-2) continue;
+                        int district = shelfMap.Dress(side < 0 ? 0 : 1);
+                        float damp = Hollow(district,(a.x+b.x)*.5f,(a.z+b.z)*.5f);
+                        if (damp < .42f) continue;
+                        var seam = new Random(unchecked(district*173 + row*7537 + j*739));
+                        int clumps = damp > .62f ? 2 : 1;
+                        for (int k = 0; k < clumps; k++)
+                        {
+                            // This segment belongs to the rendered surface.
+                            // Interpolate in 3D so a bend cannot detach a root.
+                            var root = Vector3.Lerp(a,b,(k + seam.Next(16,85)*.01f)/clumps);
+                            float size = seam.Next(63,113)*.01f;
+                            var lean = Quaternion.AngleAxis(side*seam.Next(20,49),Vector3.forward);
+                            var turn = Quaternion.Euler(0,seam.Next(360),0);
+                            var stretch = new Vector3(1.18f,.39f+.53f*damp,1.03f)*size;
+                            leaves.AddStand(k == 1 && seam.Next(4) == 0 ? "NurseryBloom" : "NurseryGreen",
+                                Matrix4x4.TRS(root-Up(.065f),lean*turn,stretch));
+                        }
                     }
                 }
 

@@ -193,7 +193,7 @@ namespace Crossing
                 float width = right[z] - left[z];
                 float westPocket = ridge ? Shelter(left, z, 1) : 0;
                 float eastPocket = ridge ? Shelter(right, z, -1) : 0;
-                float flux = 15.6f / Mathf.Max(9, width);
+                float flux = ChannelFlux(width);
                 for (int i = 0; i < Width; i++)
                 {
                     int k = z * Width + i;
@@ -201,8 +201,7 @@ namespace Crossing
                     float u = Mathf.Clamp01((x - left[z]) / Mathf.Max(1, width));
                     float slope = Mathf.Lerp(left[upstream] - left[downstream], right[upstream] - right[downstream], u)
                                   / ((upstream - downstream) * Step);
-                    float speed = Mathf.Min(1.94f, flux * (.67f + u * (1 - u) * 2.06f));
-                    speed *= .4f + .6f * Mathf.Clamp01(edge[k] / 1.7f);
+                    float speed = ChannelSpeed(flux, u, edge[k]);
                     // Red > .5 stays dry for ValleyWake. Encode the shear
                     // line on wet texels without another texture or sampler.
                     float boundary = edge[k] <= 0 ? 1 : 0;
@@ -231,6 +230,28 @@ namespace Crossing
         private static float Falloff(float distance) =>
             Mathf.SmoothStep(1, 0, Mathf.Abs(distance));
 
+        private static float ChannelFlux(float width) => 15.6f / Mathf.Max(9, width);
+
+        private static float ChannelSpeed(float flux, float u, float shore) =>
+            Mathf.Min(1.94f, flux * (.67f + u * (1 - u) * 2.06f)) * (.4f + .6f * Mathf.Clamp01(shore / 1.7f));
+
+        private static (float split, float join) BarTurn(float aft) =>
+            (Falloff((aft + .85f) / 2.05f), Falloff((aft - 1.95f) / 3.8f));
+
+        // Use the same shoulder and recirculation profile for the surveyed
+        // current texture and the coarser reaches carried by the mesh.
+        private static Vector2 AroundBar(Vector2 flow, float across, float aft, float split, float join)
+        {
+            float shoulder = Falloff((Mathf.Abs(across) - 1.1f) / 1.56f);
+            float middle = Falloff(across / 1.49f);
+            float lee = middle * Falloff((aft - .86f) / 3.2f);
+            float deflect = Mathf.Clamp(across * 2.3f, -1, 1) * shoulder;
+            float vx = flow.x * (1 - lee) + deflect * (.93f * split - .44f * join);
+            float speed = -flow.y * (1 - middle * .83f * split) * (1 - 1.1f * lee)
+                          + .52f * shoulder * Falloff(aft / 1.65f);
+            return new Vector2(Mathf.Clamp(vx, -1.94f, 1.94f), -Mathf.Clamp(speed, -1.94f, 1.94f));
+        }
+
         // +Z upstream. Carry the current around the two shoulders, leave a
         // slow pocket in their shadow, then bring the two strands back in.
         // BA has the same units as the established bank and wake shaders.
@@ -246,24 +267,16 @@ namespace Crossing
                 for (int row = first; row <= last; row++)
                 {
                     float aft = (bar.z + 34 - (row + .5f) * Step) / r;
-                    float split = Falloff((aft + .85f) / 2.05f);
-                    float join = Falloff((aft - 1.95f) / 3.8f);
+                    var (split, join) = BarTurn(aft);
                     for (int i = left; i <= right; i++)
                     {
                         int index = row * Width + i;
                         Color p = pixels[index];
                         if (p.r > .5f) continue;
                         float across = ((i + .5f) * Step - 10 - bar.x) / r;
-                        float shoulder = Falloff((Mathf.Abs(across) - 1.1f) / 1.56f);
-                        float middle = Falloff(across / 1.49f);
-                        float lee = middle * Falloff((aft - .86f) / 3.2f);
-                        float speed = 2 - 4 * p.a;
-                        float deflect = Mathf.Clamp(across * 2.3f, -1, 1) * shoulder;
-                        float vx = (4 * p.b - 2) * (1 - lee) + deflect * (.93f * split - .44f * join);
-                        float vz = speed * (1 - middle * .83f * split) * (1 - 1.1f * lee)
-                                   + .52f * shoulder * Falloff(aft / 1.65f);
-                        p.b = .5f + .25f * Mathf.Clamp(vx, -1.94f, 1.94f);
-                        p.a = .5f - .25f * Mathf.Clamp(vz, -1.94f, 1.94f);
+                        Vector2 flow = AroundBar(new Vector2(4 * p.b - 2, 4 * p.a - 2), across, aft, split, join);
+                        p.b = .5f + .25f * flow.x;
+                        p.a = .5f + .25f * flow.y;
                         pixels[index] = p;
                     }
                 }
@@ -298,6 +311,14 @@ namespace Crossing
             return (row - 1) * .125f - 34;
         }
 
+        // Follow each shore independently as the river opens into a bay.
+        // Sample across three outer rows to smooth the short rock teeth.
+        private static Vector2 ShoreCurrent(int side, float z)
+        {
+            float dx = ValleyTerrain.Shore(side, z - 3) - ValleyTerrain.Shore(side, z + 3);
+            return new Vector2(dx, -6).normalized;
+        }
+
         private static Mesh Surface(int first, int last, bool ridge = false, int across = 160)
         {
             // Dense in the playable channel. Taper vertex motion to still
@@ -314,15 +335,27 @@ namespace Crossing
                 float right = ridge ? ValleyTerrain.RiverX(10, down) : 10;
                 float westLip = ridge ? ValleyTerrain.Shore(-1, down) : left;
                 float eastLip = ridge ? ValleyTerrain.Shore(1, down) : right;
-                float slope = ridge ? (ValleyTerrain.RiverX(0, down + 2) - ValleyTerrain.RiverX(0, down - 2)) / 4 : 0;
+                float bend = ridge ? ValleyTerrain.RiverX(0, down) : 0;
+                Vector2 westFlow = ridge ? ShoreCurrent(-1, down) : Vector2.zero;
+                Vector2 eastFlow = ridge ? ShoreCurrent(1, down) : Vector2.zero;
+                float width = Mathf.Max(1, eastLip - westLip);
+                float flux = Mathf.Max(.72f, ChannelFlux(width));
                 int offset = (z - first) * stride;
                 for (int x = 0; x <= across; x++)
                 {
                     int a = offset + x;
                     float cross = Mathf.Lerp(left, right, (float)x / across);
                     points[a] = new Vector3(cross, ValleyFall.Water, down);
-                    current[a] = new Vector4(cross - .5f * (westLip + eastLip),
-                        .5f * (eastLip - westLip), slope, 0);
+                    // UV0.x is shore distance in metres, yz is drift in m/s,
+                    // w is standing turbulence. Keep the original vertex stride.
+                    if (ridge)
+                    {
+                        float edge = Mathf.Min(cross - westLip, eastLip - cross);
+                        float u = Mathf.Clamp01((cross - westLip) / width);
+                        Vector2 flow = Vector2.LerpUnclamped(westFlow, eastFlow, u) * ChannelSpeed(flux, u, edge);
+                        current[a] = new Vector4(edge, flow.x, flow.y, 0);
+                    }
+                    else current[a] = new Vector4(cross, 10, 0, 0);
                     if (x == across || z == last) continue;
                     indices[k++] = a; indices[k++] = a + stride; indices[k++] = a + stride + 1;
                     indices[k++] = a; indices[k++] = a + stride + 1; indices[k++] = a + 1;
@@ -336,10 +369,16 @@ namespace Crossing
                     if (behind < -1.8f || behind > 5.4f) continue;
                     float bow = Falloff((behind + .76f) / .99f);
                     float trail = Falloff((behind - .38f) / 5);
+                    var (split, join) = BarTurn(behind);
+                    float axis = bar.x + (bend - ValleyTerrain.RiverX(0, bar.z));
                     float strength = Mathf.Clamp(.23f + .51f * bar.radius, .4f, .87f);
                     for (int a = offset; a < offset + stride; a++)
                     {
-                        float lateral = (points[a].x - bar.x) / bar.radius + slope * behind;
+                        float lateral = (points[a].x - axis) / bar.radius;
+                        if (Mathf.Abs(lateral) > 3) continue;
+                        Vector2 flow = AroundBar(new Vector2(current[a].y, current[a].z), lateral, behind, split, join);
+                        current[a].y = flow.x;
+                        current[a].z = flow.y;
                         float wing = Mathf.Abs(lateral) - 1 - .08f * behind;
                         float rim = Falloff(wing / (.59f + .07f * behind));
                         float rapid = .86f * bow * Falloff(lateral / 1.57f) + rim * trail * .78f;
