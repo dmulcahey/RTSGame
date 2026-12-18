@@ -1,0 +1,184 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        // The numbers below are independent probes of the deck, not centres
+        // returned by the placement helper. They deliberately permute the
+        // historical order of the permits along the channel.
+        private const int HighField = SouthY-156347, HighExtra = SouthY-189821;
+
+        public static void FreeBankChecks()
+        {
+            for (int bank=0;bank<2;bank++)
+            {
+                var survey=RidgeMap.Generate(68231,bank!=0).WithFrontier(true,true).WithWilds();
+                BankGeometry(survey,bank);
+                FieldAndExtras(survey,bank);
+                CompetingLandings(survey,bank);
+                Console.WriteLine($"PASS free banks {bank}, full-width edge and supports, five crossings, " +
+                    "independent positions, paid limits, physical crossing, collapse, repair and private contention");
+            }
+        }
+
+        private static void BankGeometry(RidgeMap survey,int bank)
+        {
+            var free=survey.WithSites(Array.Empty<RidgeSite>());
+            int lo=survey.MainY-41037, end=free.Top+5750;
+            Require(free.FreeBanks && !survey.FreePlacement && free.Survey==survey &&
+                !survey.CanBridge(2,HighField) && !survey.CanBridge(3,HighExtra) && !survey.CanBridge(4,lo),
+                "Legacy survey inherited player construction");
+            Require(free.DeckHeight(HighField)==3250 && free.DeckHeight(lo)==0 &&
+                !free.CanBridge(2,SouthY-82000) && !free.CanBridge(4,end-1) && free.CanBridge(4,end) &&
+                free.CanBridge(2,free.Bottom-5750) && !free.CanBridge(2,free.Bottom-5749) &&
+                !free.CanBridge(3,survey.MainY-11499) && free.CanBridge(3,survey.MainY-11500) &&
+                !free.CanBridge(4,survey.BypassY-11499) && free.CanBridge(4,survey.BypassY-11500),
+                "Missing dry bank, unsupported slope or clipped legacy abutment");
+            for (int slot=2;slot<5;slot++)
+            {
+                Require(free.CanBridge(slot,HighField) && free.CanBridge(slot,lo) &&
+                    free.TryBridgeSite(slot,HighField,out int aim) && aim==HighField &&
+                    free.TryBridgeSite(slot,int.MinValue,out int first) && first==end,
+                    "Permit still selects one strip");
+                foreach (var run in free.BridgeRanges(slot))
+                    Require(free.CanBridge(slot,run.Min) && free.CanBridge(slot,run.Max) &&
+                        !free.CanBridge(slot,run.Min-1) && !free.CanBridge(slot,run.Max+1) &&
+                        free.DeckHeight(run.Min)==free.DeckHeight(run.Max),"Non-maximal or sloping interval");
+            }
+
+            int x=OriginX+(bank==0?-14500:14500);
+            var tower=new RidgeSite(130,bank,Hull.Tower,x,HighField);
+            var support=new RidgeSite(-1,bank,Hull.Depot,x,HighExtra,1150,1150);
+            Require(free.Fits(tower),"Unoccupied landing must permit an ordinary shore tower");
+            var busy=survey.WithSites(new[]{tower},new[]{support});
+            // 5.75 m steel + 1.15 m half tower + 1.15 m unit clearance.
+            foreach (var y in new[]{HighField,HighExtra})
+                Require(!busy.CanBridge(4,y+8050) && busy.CanBridge(4,y+8051) &&
+                    busy.TryBridgeSite(4,y+8050,out int near) && near==y+8051 &&
+                    !busy.WithPassages(0).CanBridge(4,y) && free.CanBridge(4,y),
+                    "Known occupation must trim both deck edges on only the supplied map");
+            var placed=busy.WithGround(19,4,lo,0);
+            Require(!placed.CanBridge(2,HighField) && !placed.CanBridge(3,HighExtra) &&
+                placed.Structures.Length==1 && placed.Supports.Length==1,
+                "Passage overlay dropped a building or support");
+            int[] ys=Enumerable.Range(0,5).Select(survey.SpanY).ToArray();
+            ys[2]=HighField;
+            ys[3]=HighField+11499;
+            bool refused=false;
+            try { free.WithWorks(15,ys,15,0); }
+            catch (ArgumentException) { refused=true; }
+            Require(refused,"One report created two overlapping decks");
+            ys[3]++;
+            var pair=free.WithWorks(15,ys,15,0);
+            Require(!pair.Fits(tower) && !pair.WithPassages(3).Fits(tower) &&
+                pair.Clear(OriginX-11000,HighField,OriginX+11000,HighField) &&
+                !pair.Clear(OriginX-11000,HighField+5750,OriginX+11000,HighField+5750) &&
+                pair.Clear(OriginX-11000,ys[3],OriginX+11000,ys[3]), "Joined separate lanes or lost a footing");
+        }
+
+        private static Duel NewFreeRiver(RidgeMap survey,bool single=false)
+        {
+            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,
+                single?SingleLimit():RiverSettings(),false,survey,freePlacement:true);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Free crossing readiness");
+            return d;
+        }
+
+        private static void FieldAndExtras(RidgeMap survey,int bank)
+        {
+            int sign=bank==0?-1:1, cost=bank==0?120:150, ticks=bank==0?90:60;
+            int lo=survey.MainY-41037;
+            int Place(Duel d,int slot,int y) => d.SpanFixture(bank,Hull.Worker,slot,sign*11000,y-survey.SpanY(slot));
+            foreach (bool single in new[]{true,false})
+            {
+                var d=NewFreeRiver(survey,single);
+                int a=Place(d,2,HighField), b=Place(d,3,HighExtra), c=Place(d,4,lo);
+                var opening=ShelterPacket(d,bank);
+                var selected=new HashSet<int>{a,b,c};
+                var offer=RidgeBridgePermit.Preview(opening,2);
+                Require(offer.SelectAt(opening.Units,selected,HighExtra,out _)?.Id==b &&
+                    offer.SelectAt(opening.Units,selected,lo,out _)?.Id==c &&
+                    offer.SelectAt(opening.Units,selected,survey.MainY,out _)==null,
+                    "Worker was bound to a permit instead of the requested point");
+                CheckPermit(d,1-bank,new Directive(Maneuver.SiteBridge,a,2,HighField),false);
+                CheckPermit(d,bank,new Directive(Maneuver.SiteBridge,a,2,HighField),true);
+                CheckPermit(d,bank,new Directive(Maneuver.SiteBridge,b,3,HighField+11499),false);
+                CheckPermit(d,bank,new Directive(Maneuver.SiteBridge,b,3,HighExtra),true);
+                CheckPermit(d,bank,new Directive(Maneuver.SiteBridge,c,4,lo),!single);
+                int debit=cost*(single?2:3);
+                Advance(d,ticks-1);
+                var held=ShelterPacket(d,bank);
+                Require(held.Stock==1000-debit && held.Layout.OpenMask==3 && held.Passages[2].Left==1 &&
+                    held.Passages[3].Left==1 && held.Passages[4].Left==(single?0:1),"Quote, cap or premature deck");
+                d.Step();
+                var v=ShelterPacket(d,bank);
+                Require(v.Layout.OpenMask==(single?15:31) && v.Layout.BuiltMask==v.Layout.OpenMask &&
+                    v.Layout.SpanY(2)==HighField && v.Layout.SpanY(3)==HighExtra && v.Stock==1000-debit &&
+                    v.Layout.Blueprint()==survey.Blueprint() && !v.Layout.Clear(OriginX-11000,survey.MiddleY,
+                        OriginX+11000,survey.MiddleY),"A fixed hole, extra charge or saved footing remained");
+                if (single) continue;
+                Require(v.Layout.SpanY(4)==lo,"Lower placement shifted");
+                foreach (int y in new[]{HighField,HighExtra,lo,survey.MainY,survey.BypassY})
+                    Require(v.Layout.Clear(OriginX-11000,y,OriginX+11000,y),"Incorrect river ordering at "+y);
+                int exit=OriginX-sign*11000;
+                March(d,bank,b,(exit,HighExtra));
+                int budget=Duel.Rate*(22000/Math.Max(1,Actor(d,bank,b).Speed)+9);
+                while (budget-->0 && !At(Actor(d,bank,b),(exit,HighExtra))) d.Step();
+                Require(At(Actor(d,bank,b),(exit,HighExtra)),"Real worker failed to cross raised deck");
+                int gun=d.SpanFixture(bank,Hull.Heavy,2,sign*11000,HighField-survey.SpanY(2)-2100);
+                CheckPermit(d,bank,new Directive(Maneuver.Breach,gun,2),true);
+                Advance(d,55);
+                var gap=ShelterPacket(d,bank).Layout;
+                Require(!gap.Open(2) && gap.SpanY(2)==HighField && gap.Open(3) &&
+                    !gap.CanBridge(2,HighField+1) && !gap.CanBridge(4,HighField) &&
+                    !gap.Clear(OriginX-11000,HighField,OriginX+11000,HighField),"Collapse moved or erased a footing");
+                CheckPermit(d,bank,new Directive(Maneuver.SiteBridge,a,2,HighField+1),false);
+                CheckPermit(d,bank,new Directive(Maneuver.Engineer,a,2),true);
+                Advance(d,ticks);
+                var fixedDeck=ShelterPacket(d,bank);
+                Require(fixedDeck.Layout.OpenMask==31 && fixedDeck.Layout.SpanY(2)==HighField &&
+                    fixedDeck.Stock==1000-4*cost,"Paid repair moved or charged wrong rate");
+            }
+        }
+
+        private static void CompetingLandings(RidgeMap survey,int bank)
+        {
+            int rival=1-bank, sign=bank==0?-1:1;
+            var live=NewFreeRiver(survey);
+            var quiet=NewFreeRiver(survey);
+            (int First,int Second) Stage(Duel game) =>
+                (game.SpanFixture(bank,Hull.Worker,2,sign*11000,HighField-survey.SpanY(2)),
+                 game.SpanFixture(rival,Hull.Worker,3,-sign*11000,HighField-survey.SpanY(3)));
+            var team=Stage(live);
+            Require(team==Stage(quiet),"Different paired starts");
+            var first=new Directive(Maneuver.SiteBridge,team.First,2,HighField);
+            var second=new Directive(Maneuver.SiteBridge,team.Second,3,HighField);
+            CheckPermit(live,bank,first,true);
+            bool Same()=>SeatPacket(live.View(rival)).SequenceEqual(SeatPacket(quiet.View(rival)));
+            Require(Same(),"Hidden proposal leaked to opposite shore");
+            foreach (var d in new[]{live,quiet}) CheckPermit(d,rival,second,true);
+            Require(Same(),"Remote overlap exposed the private booking");
+            foreach (var d in new[]{live,quiet}) Order(d,rival,Maneuver.Stop,team.Second);
+            Require(Same() && live.View(rival).Stock==1000,"Cancellation probed the opposing order");
+            CheckPermit(live,rival,second,true);
+            Advance(live,2);
+            var held=ShelterPacket(live,rival);
+            Require(held.Stock==1000 && Actor(live,rival,team.Second).Standby==Standby.NoLane &&
+                held.Units.All(x=>x.Id!=team.First) && held.Passages[2].Builder==0 &&
+                held.Passages[2].Total==0 && held.Passages[2].Y==survey.SpanY(2) &&
+                RidgeBridgePermit.Preview(held,3).UnavailableAtBank(Actor(live,rival,team.Second)),
+                "Contested footing leaked an occupant or failed to give a persistent generic refund");
+            Order(live,bank,Maneuver.Stop,team.First);
+            CheckPermit(live,rival,second,true);
+            Advance(live,bank==0?60:90);
+            var retry=ShelterPacket(live,rival);
+            Require(retry.Stock==1000-(bank==0?150:120) && retry.Layout.Open(3) &&
+                !retry.Layout.Open(2) && retry.Layout.SpanY(3)==HighField,"Released shore could not be reused");
+        }
+    }
+}

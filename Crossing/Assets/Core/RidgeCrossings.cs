@@ -23,8 +23,11 @@ namespace Crossing
         // Decommissioning a deck never moves its abutments.
         public (int Min,int Max) NorthBand => (MainY-217000,MainY-210000);
         public (int Min,int Max) NorthLip => (NorthBand.Min-6000,NorthBand.Max+6000);
-        public bool UpperBank(int y)=>Wilds && y>=NorthLip.Min && y<=NorthLip.Max;
+        public bool UpperBank(int y)=>FreeBanks ? y>=Top && y<=SouthY-ShelfEntry :
+            Wilds && y>=NorthLip.Min && y<=NorthLip.Max;
         public int DeckHeight(int y)=>UpperBank(y)?ShelfRise:0;
+        // Legacy placement and the unbuilt coordinates required by older
+        // reports. New permits use BridgeRanges and never target these values.
         public (int Min,int Max) BridgeBand(int i) => i switch
         {
             2 when Wilds => (BypassY+9000,MainY-9000),
@@ -40,6 +43,7 @@ namespace Crossing
         public bool CanBridge(int i,int y)
         {
             if(!Wilds || i<2 || i>=SpanCount) return false;
+            if(FreePlacement) return FreeBridgeFits(i,y);
             var band=BridgeBand(i);
             if(y<band.Min || y>band.Max) return false;
             // Check each full-width access strip from shore to construction
@@ -60,6 +64,7 @@ namespace Crossing
             if (sites.Length!=SpanCount || (uint)built>=(1u<<SpanCount) ||
                 (mask&~built)!=0 || (built&OriginalPassages)!=OriginalPassages)
                 throw new ArgumentException("Unknown crossing");
+            if (FreeBanks && built!=BuiltMask) ValidateFootings(sites,built);
             bool moved=false;
             for(int i=0;i<SpanCount;i++)
             {
@@ -93,8 +98,33 @@ namespace Crossing
             {
                 if(top<=bottom) list.Add((OriginX-half,top,OriginX+half,bottom));
             }
-            foreach(int i in RiverOrder)
+            // A permit is an accounting slot. Its number says nothing
+            // about its position along the channel on a free survey.
+            Span<int> ordered=stackalloc int[MaxPassages];
+            int count=0;
+            if (FreePlacement)
             {
+                for (int i=0;i<SpanCount;i++)
+                {
+                    // A field gap blocks the same width as open water.
+                    if (i>=2 && (!Open(i) || (BuiltMask & (1<<i))==0)) continue;
+                    int j=count++;
+                    while (j>0 && SpanY(ordered[j-1])>SpanY(i))
+                    {
+                        ordered[j]=ordered[j-1];
+                        j--;
+                    }
+                    ordered[j]=i;
+                }
+            }
+            else
+            {
+                RiverOrder.AsSpan().CopyTo(ordered);
+                count=RiverOrder.Length;
+            }
+            for(int index=0;index<count;index++)
+            {
+                int i=ordered[index];
                 int y=SpanY(i);
                 Water(ThirdHalf,cursor,y-LaneHalfWidth-1);
                 if(!Open(i)) Water(GapHalf(i),y-LaneHalfWidth,y+LaneHalfWidth);

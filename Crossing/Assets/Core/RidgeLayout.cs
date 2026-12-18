@@ -533,8 +533,11 @@ namespace Crossing
                 (OriginX - 66500, -16150-Station, -37850, -850-Station),
                 (51850, -16150-Station, OriginX + 66500, 1150-Station)
             };
-            // The old boards keep their exact fixed three river cuts.
-            if(Wilds) obstacles.RemoveRange(2,4);
+            // The two flat banks on a free survey run to the edges of
+            // their terrain. Only the sloping feeder cuts separate them.
+            // Previous surveys retain their exact neck and water geometry.
+            if(FreeBanks) obstacles.RemoveRange(0,6);
+            else if(Wilds) obstacles.RemoveRange(2,4);
             for(int seat=0;seat<2;seat++) for(int i=0;i<CoverCount;i++) obstacles.Add(Cut(seat,i));
             if(Extended) AddNorthernLimits(obstacles);
             for(int seat=0;seat<Players;seat++) for(int i=0;i<GroveCount;i++)

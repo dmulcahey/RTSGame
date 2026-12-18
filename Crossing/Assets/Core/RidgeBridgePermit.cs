@@ -9,10 +9,11 @@ namespace Crossing
     public readonly struct RidgeBridgePermit
     {
         private readonly RidgeMap known;
-        private readonly int span, seat, stock, builder, assignedY;
+        private readonly int span, seat, stock;
+        private readonly Bookings bookings;
         public readonly int Alloy, Ticks, OuterCount;
         public bool LimitReached { get; }
-        public bool Assigned => builder > 0;
+        public bool Assigned => bookings.Builder > 0;
         public bool FieldDeck => IsField(span);
         public bool ChooseSite => known.Wilds && !Built && !known.Open(span) && !Assigned;
         private bool Built => (known.BuiltMask & (1 << span)) != 0;
@@ -24,7 +25,31 @@ namespace Crossing
         // A lost field deck locks its original footing for future repairs.
         // Use the seat's known map except at actual physical handoff.
         internal static bool Unavailable(RidgeMap map, int span, int y) => map.Open(span) ||
-            (map.BuiltMask & (1 << span)) != 0 && map.SpanY(span) != y;
+            (map.BuiltMask & (1 << span)) != 0 && map.SpanY(span) != y ||
+            map.FreeBanks && IsField(span) && !map.CanBridge(span,y);
+
+        // Capture only a seat's own reservations. An overlapping job on a
+        // different permit has to move or release its commitment first.
+        // Reassigning the same worker releases the old job atomically.
+        internal struct Bookings
+        {
+            internal int Owned, Builder, AssignedY;
+            private (int Worker,int Y) first, second;
+
+            internal void Add(int requested, int other, int worker, int y)
+            {
+                Owned |= 1 << other;
+                if (other == requested) { Builder=worker; AssignedY=y; return; }
+                if (!IsField(other) || !IsField(requested)) return;
+                // There are at most two other field permits.
+                if (first.Worker==0) first=(worker,y);
+                else second=(worker,y);
+            }
+
+            internal readonly bool Overlaps(int worker,int y) =>
+                first.Worker!=0 && first.Worker!=worker && RidgeMap.DecksOverlap(first.Y,y) ||
+                second.Worker!=0 && second.Worker!=worker && RidgeMap.DecksOverlap(second.Y,y);
+        }
 
         // Count a footing only once, even during its repair. Each seat can
         // budget against its own assignments and its last confirmed survey.
@@ -36,16 +61,15 @@ namespace Crossing
             CountOuter(map.BuiltMask | pending) >= limit;
 
         internal RidgeBridgePermit(RidgeMap known, int span, RidgeConfig config, Side side,
-            int seat, int stock, int builder, int assignedY, int owned)
+            int seat, int stock, Bookings bookings)
         {
             this.known = known;
             this.span = span;
             this.seat = seat;
             this.stock = stock;
-            this.builder = builder;
-            this.assignedY = assignedY;
-            OuterCount = CountOuter(known.BuiltMask | owned);
-            LimitReached = builder == 0 && Full(known, span, config.OuterLimit, owned);
+            this.bookings = bookings;
+            OuterCount = CountOuter(known.BuiltMask | bookings.Owned);
+            LimitReached = bookings.Builder == 0 && Full(known, span, config.OuterLimit, bookings.Owned);
             bool field = IsField(span);
             Alloy = config.BridgePrice(side, field);
             Ticks = config.BridgeTicks(side, field);
@@ -55,13 +79,12 @@ namespace Crossing
         // projections only and never modify the surveyed map or the purse.
         public static RidgeBridgePermit Preview(DuelView view, int span, int planned = 0)
         {
-            int owned = planned;
+            var reservations = new Bookings { Owned=planned };
             for (int i = 0; i < view.Passages.Length; i++)
                 if (view.Passages[i].Builder != 0 && view.Passages[i].Side == view.Seat)
-                    owned |= 1 << i;
-            var p = view.Passages[span];
+                    reservations.Add(span, i, view.Passages[i].Builder, view.Passages[i].Y);
             return new RidgeBridgePermit(view.Layout, span, view.Config, view.Own, view.Seat,
-                view.Stock, p.Side == view.Seat ? p.Builder : 0, p.Y, owned);
+                view.Stock, reservations);
         }
 
         internal static bool Worker(Hull kind, int speed, int cargo, int scrap, int pack) =>
@@ -84,7 +107,7 @@ namespace Crossing
         {
             if (actor.Standby != Standby.NoLane || actor.State != Work.Idle || actor.Duty != Duty.Off ||
                 !Eligible(actor) || System.Math.Abs(actor.X - known.Approach(span, BankOf(actor.X)).X) > 1) return false;
-            return known.Wilds && FieldDeck ? known.CanBridge(span, actor.Y) :
+            return known.Wilds && FieldDeck ? known.BridgeCoordinate(span, actor.Y) :
                 System.Math.Abs(actor.Y - known.SpanY(span)) <= 1;
         }
 
@@ -100,8 +123,8 @@ namespace Crossing
                 y = order.Y;
             }
             else if (order.Action != Maneuver.Engineer || known.Wilds && !Built) return false;
-            if (Unavailable(known, span, y)) return false;
-            return Assigned ? builder == order.Unit && assignedY == y : CanStart(escrow);
+            if (Unavailable(known, span, y) || known.FreeBanks && bookings.Overlaps(order.Unit,y)) return false;
+            return Assigned ? bookings.Builder == order.Unit && bookings.AssignedY == y : CanStart(escrow);
         }
 
         // Sight of just the lip is enough for a condition report. A breach
@@ -131,17 +154,19 @@ namespace Crossing
             return false;
         }
 
-        // Until the pointer chooses a site, rank against the midpoint of
-        // the requested strip. Once built, use the known footing for repairs.
-        public Contact? Select(Contact[] actors, ISet<int> selected, out bool unloaded)
+        public Contact? Select(Contact[] actors, ISet<int> selected, out bool unloaded) =>
+            SelectWorker(actors, selected, null, out unloaded);
+
+        public Contact? SelectAt(Contact[] actors, ISet<int> selected, int y, out bool unloaded) =>
+            SelectWorker(actors, selected, y, out unloaded);
+
+        // With no pointer position, prefer a worker near any legal landing.
+        // The midpoint on previous surveys and a known repair stay unchanged.
+        private Contact? SelectWorker(Contact[] actors, ISet<int> selected, int? target, out bool unloaded)
         {
             unloaded = false;
-            int y = known.SpanY(span);
-            if (ChooseSite)
-            {
-                var strip = known.BridgeBand(span);
-                y = (strip.Min + strip.Max) / 2;
-            }
+            int y = target ?? known.SpanY(span);
+            if (target.HasValue && (ChooseSite ? !known.CanBridge(span,y) : y!=known.SpanY(span))) return null;
             long best = long.MaxValue;
             Contact? choice = null;
             foreach (var actor in actors)
@@ -149,6 +174,11 @@ namespace Crossing
                 if (!selected.Contains(actor.Id) || !Eligible(actor)) continue;
                 unloaded = true;
                 if (!CanStart(actor.PaidAlloy)) continue;
+                if (ChooseSite && known.FreePlacement)
+                {
+                    if (!target.HasValue && !known.TryBridgeSite(span,actor.Y,out y)) continue;
+                    if (target.HasValue && bookings.Overlaps(actor.Id,y)) continue;
+                }
                 long dx = actor.X - known.Approach(span, BankOf(actor.X)).X, dy = actor.Y - y;
                 long distance = dx * dx + dy * dy;
                 if (choice != null)
