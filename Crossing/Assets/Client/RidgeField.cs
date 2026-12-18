@@ -201,6 +201,9 @@ namespace Crossing
         public Vector3 Member(Contact unit) => motion.Visible(unit.Id)
             ? motion[unit.Id].Position : Ground(unit.X,unit.Y);
 
+        internal Vector3 CombatPort(DuelView view, Contact unit, Vector3 ground, Vector3 aim) =>
+            roles.CombatPort(view,unit,ground,aim);
+
         private static bool Small(DuelView view, Contact unit) =>
             (unit.Seat == view.Seat ? view.Own : view.Rival) == Side.FarShore;
 
@@ -286,6 +289,7 @@ namespace Crossing
             // ResetRidge / Present(null) owns session teardown.
             shroud.CutDisplay();
             effects.CutView(through);
+            roles.Begin(null);
             preserveLens=preserve;
             motion.Clear();
             Company.Clear();
@@ -388,7 +392,6 @@ namespace Crossing
             if (radiance == null) CaptureDeck();
             industry.Present(match);
             campuses.Present(match);
-            effects.Present(match,speed);
             rig.Reflect();
             roles.Begin(match);
             if (match != null)
@@ -400,11 +403,18 @@ namespace Crossing
                     ref readonly var pose = ref motion[c.Id];
                     Quaternion rotation = pose.Rotation;
                     Company.Add(c.Id,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight);
-                    roles.Add(c,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight);
+                    // The head may traverse independently of a Heavy's armoured
+                    // front. Only use a visible contact, never order coordinates.
+                    int focus = c.FiringAt > 0 ? c.FiringAt : c.AttackId;
+                    var aim = (c.Kind is Hull.Patrol or Hull.Heavy) && focus > 0 && motion.Visible(focus)
+                        ? motion[focus].Position - pose.Position : Vector3.zero;
+                    roles.Add(c,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,aim);
                 }
                 Company.Draw();
                 roles.Draw();
             }
+            // Authorized exposures now sample this frame's mounted sockets.
+            effects.Present(match,speed);
         }
 
         public void Dispose()

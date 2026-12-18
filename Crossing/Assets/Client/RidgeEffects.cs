@@ -13,6 +13,60 @@ namespace Crossing
     {
         private const float Exposure = .105f;
         private const int FreshTicks = 9;
+
+        // One response spends one particle on the point of contact. The rest
+        // leave that point under the stock emitter's cone, gravity and fade.
+        // Diameters are in metres. The renderer caps their close-up coverage.
+        private readonly struct Response
+        {
+            internal readonly int Count;
+            internal readonly float Diameter;
+            internal readonly Color Contact, Ejecta;
+
+            internal Response(int count, float diameter, Color contact, Color ejecta)
+            {
+                Count = count;
+                Diameter = diameter;
+                Contact = contact;
+                Ejecta = ejecta;
+            }
+
+            internal Response Resize(int count, float diameter) => new(count, diameter, Contact, Ejecta);
+        }
+
+        private readonly struct Shell
+        {
+            internal readonly Response Hit, Failure;
+
+            internal Shell(Color chip, Color debris)
+            {
+                Hit = new Response(7, .18f, new Color(1, .88f, .61f), chip);
+                Failure = new Response(26, .27f, new Color(1, .68f, .26f), debris);
+            }
+        }
+
+        // Paint belongs to the observed shell, never to the side of the map.
+        private static readonly Shell
+            Ivory = new(new Color(.89f, .90f, .87f), new Color(.74f, .80f, .89f)),
+            Basalt = new(new Color(.78f, .60f, .27f), new Color(.47f, .40f, .32f)),
+            Metal = new(new Color(.79f, .76f, .68f), new Color(.59f, .54f, .48f));
+
+        private static readonly Response
+            ShotFlash = new(4, .16f, new Color(1, .96f, .81f), new Color(1, .73f, .35f)),
+            Splinters = new(7, .12f, new Color(.83f, .66f, .38f), new Color(.63f, .49f, .27f)),
+            Branches = new(26, .22f, new Color(.84f, .68f, .41f), new Color(.44f, .51f, .24f)),
+            ShortCircuit = new(7, .17f, new Color(.86f, .95f, 1), new Color(1, .66f, .24f)),
+            RelayFailure = ShortCircuit.Resize(26, .26f),
+            Working = new(5, .10f, new Color(.83f, .95f, 1), new Color(.48f, .80f, 1)),
+            Restored = new(13, .14f, new Color(.78f, 1, .91f), new Color(.44f, .94f, .76f)),
+            Fitting = Working.Resize(12, .12f),
+            Pickup = new(7, .10f, new Color(1, .91f, .63f), new Color(.75f, .56f, .31f)),
+            Delivery = Pickup.Resize(12, .13f),
+            Listening = new(3, .07f, new Color(.68f, .92f, 1), new Color(.35f, .85f, 1)),
+            Jamming = new(10, .10f, new Color(1, .78f, .40f), new Color(1, .48f, .08f)),
+            Vapour = new(4, 0, Color.clear, new Color(.33f, .35f, .37f)),
+            Soot = new(6, 0, Color.clear, new Color(.10f, .094f, .085f));
+
         private readonly RidgeField field;
         private readonly Transform desk, root;
         private readonly Material ink = new Material(Resources.Load<Shader>("Mark"));
@@ -62,10 +116,14 @@ namespace Crossing
             root = new GameObject("Ridge | observed fire") { layer = 8 }.transform;
             root.SetParent(parent, false);
             glints.SetFloat("_Feather", 1);
-            muzzle = Emitter("Discharge", 16, .078f, 3.7f, .035f, 0);
-            impact = Emitter("Armour chips", 57, .23f, 3.2f, .032f, 1);
-            fracture = Emitter("Hull failure", 82, .48f, 5.3f, .064f, 1);
-            weld = Emitter("Service arc", 46, .135f, 1.31f, .011f, 1);
+            muzzle = Emitter("Discharge", arc: 14, duration: .096f, speed: 3.7f, size: .048f,
+                             gravity: 0, stretch: .018f, screenLimit: .016f);
+            impact = Emitter("Armour chips", arc: 51, duration: .29f, speed: 3.4f, size: .054f,
+                             gravity: 1, stretch: .021f, screenLimit: .017f);
+            fracture = Emitter("Hull failure", arc: 79, duration: .61f, speed: 4.7f, size: .088f,
+                               gravity: 1, stretch: .012f, screenLimit: .021f);
+            weld = Emitter("Service arc", arc: 41, duration: .185f, speed: 1.47f, size: .023f,
+                           gravity: 1, stretch: .021f, screenLimit: .011f);
             level = Detail;
 
             if (AudioSettings.outputSampleRate <= 0)
@@ -110,7 +168,8 @@ namespace Crossing
             renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
         }
 
-        private ParticleSystem Emitter(string label, float arc, float duration, float speed, float size, float gravity)
+        private ParticleSystem Emitter(string label, float arc, float duration, float speed, float size,
+            float gravity, float stretch, float screenLimit, bool plume = false)
         {
             var system = Child(label).AddComponent<ParticleSystem>();
             system.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
@@ -121,7 +180,7 @@ namespace Crossing
             main.cullingMode = ParticleSystemCullingMode.AlwaysSimulate;
             main.useUnscaledTime = true;
             main.gravityModifier = gravity;
-            main.maxParticles = 1024;
+            main.maxParticles = plume ? 128 : 1024;
             main.startLifetime = new ParticleSystem.MinMaxCurve(duration * .55f, duration);
             main.startSpeed = new ParticleSystem.MinMaxCurve(speed * .4f, speed);
             main.startSize = new ParticleSystem.MinMaxCurve(size * .41f, size);
@@ -130,19 +189,30 @@ namespace Crossing
             var shape = system.shape;
             shape.enabled = true;
             shape.shapeType = ParticleSystemShapeType.Cone;
-            shape.radius = .026f;
+            shape.radius = plume ? .026f : .012f;
             shape.angle = arc;
             var shrink = system.sizeOverLifetime;
             shrink.enabled = true;
-            shrink.size = new ParticleSystem.MinMaxCurve(1, AnimationCurve.EaseInOut(0, 1, 1, 0));
+            shrink.size = new ParticleSystem.MinMaxCurve(1, plume
+                ? AnimationCurve.EaseInOut(0, .36f, 1, 1.48f)
+                : AnimationCurve.EaseInOut(0, 1, 1, .24f));
+            // Let a visible chip cool away even where the renderer enforces
+            // a minimum diameter. No additive layer, light or depth copy.
+            var gradient = new Gradient();
+            gradient.SetKeys(new[] { new GradientColorKey(Color.white, 0), new GradientColorKey(Color.gray, 1) },
+                new[] { new GradientAlphaKey(plume ? .19f : 1, 0),
+                        new GradientAlphaKey(plume ? .12f : .83f, .39f), new GradientAlphaKey(0, 1) });
+            var fade = system.colorOverLifetime;
+            fade.enabled = true;
+            fade.color = new ParticleSystem.MinMaxGradient(gradient);
             var renderer = system.GetComponent<ParticleSystemRenderer>();
             Configure(renderer);
             renderer.sharedMaterial = glints;
-            renderer.renderMode = ParticleSystemRenderMode.Stretch;
+            renderer.renderMode = plume ? ParticleSystemRenderMode.Billboard : ParticleSystemRenderMode.Stretch;
             renderer.lengthScale = 1;
-            renderer.velocityScale = .011f;
-            renderer.minParticleSize = .0009f;
-            renderer.maxParticleSize = size < .025f ? .006f : .025f;
+            renderer.velocityScale = stretch;
+            renderer.minParticleSize = plume ? .0009f : .00135f;
+            renderer.maxParticleSize = screenLimit;
             system.Play(false);
             if (paused) system.Pause(false);
             particles.Add(system);
@@ -227,16 +297,20 @@ namespace Crossing
                 {
                     var before=previous.Features[i]; var current=view.Features[i];
                     if(!before.Seen || !current.Seen || current.Health>=before.Health) continue;
-                    var relay=view.Layout.ServicePoint(RidgeFeature.Bank(i));
                     // Direction comes from the viewer, never an unobserved attacker.
                     bool civil=RidgeFeature.Relay(i);
                     var eye=field.Lens.transform.position;
-                    var edge=RidgeFeature.Point(view.Layout,i,RidgeLayout.OriginX+Mathf.RoundToInt(eye.x*1000),
+                    var edge=civil ? view.Layout.ServicePoint(RidgeFeature.Bank(i))
+                        : RidgeFeature.Point(view.Layout,i,RidgeLayout.OriginX+Mathf.RoundToInt(eye.x*1000),
                         RidgeLayout.SouthY-view.Layout.Station-Mathf.RoundToInt(eye.z*1000));
-                    var point=civil?field.Ground(relay.X,relay.Y):field.Ground(edge.X,edge.Y);
+                    var point=field.Ground(edge.X,edge.Y);
                     point+=Vector3.up*(civil?1.5f:2.2f);
-                    Burst(current.Health==0?fracture:impact,point,Vector3.up,
-                        civil?new Color(1,.63f,.18f):new Color(.54f,.48f,.18f),current.Health==0?26:7);
+                    // A relay shorts at its fitting. Torn foliage falls from
+                    // the exposed edge without a flash or an incoming trail.
+                    if (civil)
+                        Burst(impact, point, Vector3.up, current.Health == 0 ? RelayFailure : ShortCircuit);
+                    else
+                        Burst(fracture, point, Vector3.up, current.Health == 0 ? Branches : Splinters);
                     Sound(1,point);
                 }
             if(level>0 && previous!=null && previous.ConfigRevision==view.ConfigRevision && view!=previous &&
@@ -279,14 +353,14 @@ namespace Crossing
                 {
                     bool pulse=ticks>0 && old.Tick/Duel.Rate!=next.Tick/Duel.Rate;
                     if(!pulse && !unit.Jamming) continue;
-                    var prior=Body(old,unit.Id);
+                    var prior=RidgeSelection.Find(old,unit.Id);
                     if(prior==null || unit.State!=Work.Idle || (!pulse && prior.Jamming)) continue;
                     var antenna=field.Ground(unit.X,unit.Y)+Vector3.up*(RidgeField.Height(next,unit)+.34f);
-                    Burst(weld,antenna,Vector3.up,unit.Jamming?new Color(1,.48f,.08f):new Color(.35f,.85f,1),unit.Jamming?10:3);
+                    Burst(weld, antenna, Vector3.up, unit.Jamming ? Jamming : Listening);
                     continue;
                 }
                 if(unit.Kind!=Hull.Worker || ticks<=0) continue;
-                var previousCrew=Body(old,unit.Id);
+                var previousCrew=RidgeSelection.Find(old,unit.Id);
                 if(previousCrew==null) continue;
                 if(previousCrew.ResupplyId>0 && unit.AmmoPack!=previousCrew.AmmoPack)
                 {
@@ -295,7 +369,7 @@ namespace Crossing
                     if(receiver!=null && receiver.Seat==next.Seat)
                     {
                         var point=field.Ground(receiver.X,receiver.Y)+Vector3.up*RidgeField.Height(next,receiver);
-                        Burst(weld,point,Vector3.up,new Color(1,.74f,.33f),load?7:12);
+                        Burst(weld, point, Vector3.up, load ? Pickup : Delivery);
                     }
                 }
                 if(!unit.Capturing || unit.WorkTicks<=0 || unit.State!=Work.Salvage ||
@@ -304,7 +378,7 @@ namespace Crossing
                 foreach(var wreck in next.Wrecks)
                     if(wreck.Id==unit.WreckId && wreck.Reusable)
                     {
-                        Burst(weld,field.Ground(wreck.X,wreck.Y)+Vector3.up*.24f,Vector3.up,new Color(.38f,.8f,1),12);
+                        Burst(weld, field.Ground(wreck.X, wreck.Y) + Vector3.up * .24f, Vector3.up, Fitting);
                         break;
                     }
             }
@@ -314,26 +388,22 @@ namespace Crossing
         {
             // The URP default particle material is Editor-only. Layer faint,
             // rotating wisps in the same runtime depth-tested material as fire.
-            var system = Emitter("Damaged works", 14, 1.65f, 1.45f, .49f, 0);
+            var system = Emitter("Damaged works", arc: 14, duration: 1.65f, speed: 1.45f, size: .49f,
+                                 gravity: 0, stretch: 0, screenLimit: .025f, plume: true);
             var main = system.main;
-            main.maxParticles = 128;
             main.startRotation = new ParticleSystem.MinMaxCurve(0, 2 * Mathf.PI);
-            var growth = system.sizeOverLifetime;
-            growth.size = new ParticleSystem.MinMaxCurve(1, AnimationCurve.EaseInOut(0, .36f, 1, 1.48f));
-            var gradient = new Gradient();
-            gradient.SetKeys(new[] { new GradientColorKey(Color.white, 0), new GradientColorKey(Color.gray, 1) },
-                new[] { new GradientAlphaKey(.12f, 0), new GradientAlphaKey(.08f, .41f), new GradientAlphaKey(0, 1) });
-            var fade = system.colorOverLifetime;
-            fade.enabled = true;
-            fade.color = new ParticleSystem.MinMaxGradient(gradient);
             var noise = system.noise;
             noise.enabled = true;
             noise.quality = ParticleSystemNoiseQuality.Low;
             noise.strength = .22f;
             noise.frequency = .55f;
-            system.GetComponent<ParticleSystemRenderer>().renderMode = ParticleSystemRenderMode.Billboard;
             return system;
         }
+
+        // Fixed tower bearing or the weathered corner of the canopy. This
+        // exposed fitting has no dependence on an attacker's position.
+        private static Vector3 Vent(Hull kind) => kind == Hull.Tower
+            ? new Vector3(.34f, 2.53f, 0) : new Vector3(1.58f, 3.625f, -1.27f);
 
         // A pad keeps one plume only while its *same* completed, damaged
         // occupant is visible. Never infer a structure from the fixed terrain.
@@ -354,12 +424,9 @@ namespace Crossing
                 }
                 if (view.Tick < nextPuff[pad]) continue;
                 var emitter = smoke[pad] ??= Plume();
-                // Fixed tower bearing or the weathered corner of the canopy.
-                Vector3 vent = field.Member(u) + (u.Kind == Hull.Tower
-                    ? new Vector3(.34f, 2.53f, 0) : new Vector3(1.58f, 3.625f, -1.27f));
+                Vector3 vent = field.Member(u) + Vent(u.Kind);
                 bool critical = u.Health <= .3f * u.Maximum;
-                Burst(emitter, vent, new Vector3(.28f, 1, .12f),
-                    critical ? new Color(.05f, .047f, .043f) : new Color(.25f, .26f, .27f), critical ? 6 : 4);
+                Burst(emitter, vent, new Vector3(.28f, 1, .12f), critical ? Soot : Vapour);
                 nextPuff[pad] = view.Tick + (critical ? 3 : 5);
             }
             for (int pad = 0; pad < smoke.Length; pad++)
@@ -429,20 +496,16 @@ namespace Crossing
             else
                 point = center + Vector3.up * RidgeField.Height(view, target) +
                     from.normalized * RidgeField.Radius(view, target);
-            Burst(weld, point, Vector3.up + from.normalized * .55f,
-                restored ? new Color(.5f, 1, .71f) : new Color(.47f, .84f, 1), restored ? 13 : 5);
+            Burst(weld, point, Vector3.up + from.normalized * .55f, restored ? Restored : Working);
         }
 
-        private static Vector3 Port(DuelView view, Contact? unit, Vector3 ground, Vector3 aim)
+        private Vector3 Port(DuelView view, Contact? unit, Vector3 ground, Vector3 aim)
         {
             if (unit == null) return ground + Vector3.up * .5f;
             if (unit.Kind == Hull.Tower || unit.Kind == Hull.Base)
                 return RidgeIndustry.Muzzle(unit.Kind, ground, aim);
             if (unit.Kind == Hull.Patrol || unit.Kind == Hull.Heavy)
-            {
-                // Front optic of the shared walker at its .75 field scale.
-                return ground + Vector3.up * .84f + aim * .479f + Vector3.Cross(Vector3.up, aim) * .064f;
-            }
+                return field.CombatPort(view, unit, ground, aim);
             return ground + Vector3.up * RidgeField.Height(view, unit) + aim * RidgeField.Radius(view, unit);
         }
 
@@ -450,7 +513,8 @@ namespace Crossing
         {
             var victim = Body(view, shot.Target);
             float height = victim == null ? .5f : RidgeField.Height(view, victim);
-            Vector3 hit = field.Ground(shot.TX, shot.TY) + Vector3.up * height;
+            Vector3 target = field.Ground(shot.TX, shot.TY);
+            Vector3 hit = target + Vector3.up * height;
             Vector3 normal = Vector3.up;
             if (shot.Source > 0)
             {
@@ -464,27 +528,44 @@ namespace Crossing
                 if ((hit - port).sqrMagnitude > .001f)
                 {
                     Streak(port, hit, now);
-                    Burst(muzzle, port, hit - port, new Color(1, .89f, .51f), 4);
+                    Burst(muzzle, port, hit - port, ShotFlash);
                 }
                 Sound(0, port);
             }
-            else
-            {
-                // No lookup, bearing, launch cue or audio for a redacted source.
-                // A symmetric upward burst still reads over the struck housing.
-                // The contact already includes the observed body's height.
-            }
-            Burst(impact, hit, normal, new Color(1, .68f, .25f), 7);
-            if (shot.Lethal)
-                Burst(fracture, hit, Vector3.up, new Color(1, .36f, .074f), 26);
+            // A redacted source has no lookup, bearing, launch cue or tracer.
+            // A standing roof would hide a burst inside the crew compartment.
+            // Use the same fixed exterior fitting as its visible condition.
+            Vector3 surface = shot.Source <= 0 && !shot.Lethal && victim != null &&
+                victim.BuildTicks == 0 && !RidgeStats.Mobile(victim.Kind)
+                ? target + Vent(victim.Kind) : hit;
+            var shell = victim == null ? Metal :
+                (victim.Seat == view.Seat ? view.Own : view.Rival) == Side.Custodians ? Ivory : Basalt;
+            Burst(impact, surface, normal, shell.Hit);
+            if (shot.Lethal) Burst(fracture, hit, Vector3.up, shell.Failure);
             Sound(shot.Lethal ? 2 : 1, hit);
         }
 
-        private void Burst(ParticleSystem system, Vector3 point, Vector3 direction, Color color, int count)
+        private void Burst(ParticleSystem system, Vector3 point, Vector3 direction, in Response response)
         {
             if (level == 0) return;
             system.transform.SetPositionAndRotation(point, Quaternion.FromToRotation(Vector3.forward, direction));
-            system.Emit(new ParticleSystem.EmitParams { startColor = color }, level == 2 ? count : (count + 2) / 3);
+            int count = level == 2 ? response.Count : (response.Count + 2) / 3;
+            if (response.Diameter > 0)
+            {
+                // Stock world-space emission fixes the contact to its event
+                // coordinate while the same pool immediately serves other actors.
+                system.Emit(new ParticleSystem.EmitParams
+                {
+                    position = point,
+                    velocity = direction.normalized * .12f,
+                    startLifetime = Exposure,
+                    startSize = response.Diameter,
+                    startColor = response.Contact
+                }, 1);
+                count--;
+            }
+            if (count > 0)
+                system.Emit(new ParticleSystem.EmitParams { startColor = response.Ejecta }, count);
         }
 
         private void Streak(Vector3 start, Vector3 end, float now)
