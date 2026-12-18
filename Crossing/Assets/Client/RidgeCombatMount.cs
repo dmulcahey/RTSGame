@@ -9,8 +9,13 @@ namespace Crossing
     internal sealed class RidgeCombatMount
     {
         private readonly Transform deck, head, muzzle;
+        internal Transform? Magazine => reel;
         private readonly Transform? portB, reel;
         private readonly float halfReel;
+        private readonly Vector3 uprightScale;
+        // CU-Y41 and CU-Y46. The cartridge sits on a transverse pin between
+        // the two braces. The same local dimensions drive the offline master.
+        internal const float AxleRise = .244f, AxleShoulder = .189f, FlangeRadius = .232f;
         private readonly bool heavy;
         private Vector3 chassis, eventAim;
         private float shotTime = float.NegativeInfinity;
@@ -53,8 +58,20 @@ namespace Crossing
                 var spindle = Socket(head, "Magazine");
                 spindle.gameObject.layer = deck.gameObject.layer;
                 reel = RidgeKit.Place(spindle, "QuayReel", Vector3.zero, surface);
-                reel.localRotation = Quaternion.Euler(-90,0,0);
-                halfReel = -reel.GetComponentInChildren<MeshFilter>(true).sharedMesh.bounds.min.z;
+                Bounds drum = reel.GetComponentInChildren<MeshFilter>(true).sharedMesh.bounds;
+                if (faction == Side.Custodians)
+                {
+                    // QuayReel is centred, with its axle along local Z.
+                    reel.localRotation = Quaternion.Euler(0,90,0);
+                    reel.localPosition = Vector3.up * AxleRise;
+                    float radial = FlangeRadius / Mathf.Max(drum.extents.x,drum.extents.y);
+                    uprightScale = new Vector3(radial,radial,AxleShoulder/drum.extents.z);
+                }
+                else
+                {
+                    reel.localRotation = Quaternion.Euler(-90,0,0);
+                    halfReel = -drum.min.z;
+                }
                 reel.gameObject.SetActive(false);
             }
         }
@@ -82,11 +99,19 @@ namespace Crossing
             load = rounds;
             reel.gameObject.SetActive(rounds > 0);
             if (rounds <= 0) return;
-            // Same pack as on the carrier. The inner flange is along local Z,
-            // mounted vertically here on the socket floor.
             float size = RidgeRoles.ReelScale(rounds);
-            reel.localScale = Vector3.one * size;
-            reel.localPosition = Vector3.up * (halfReel * size);
+            if (uprightScale.z > 0)
+            {
+                // The supply gauge changes the wound radius, never the span
+                // between bearings. Empty reels retire with their owner data.
+                float fill = size / RidgeRoles.ReelScale(RidgeConfig.MagazineLimit);
+                reel.localScale = new Vector3(uprightScale.x*fill,uprightScale.y*fill,uprightScale.z);
+            }
+            else
+            {
+                reel.localScale = Vector3.one * size;
+                reel.localPosition = Vector3.up * (halfReel * size);
+            }
         }
 
         // Called only by the non-redacted event branch. Keep the authorized

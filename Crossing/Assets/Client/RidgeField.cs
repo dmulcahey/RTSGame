@@ -214,6 +214,9 @@ namespace Crossing
             unit.Kind==Hull.Cutter ? fleet.Fire(view,unit,ground,aim,UnitTime)
                                   : roles.CombatPort(view,unit,ground,aim);
 
+        internal UnityEngine.Pose? SupplySocket(DuelView view, Contact receiver) =>
+            roles.SupplySocket(view, receiver);
+
         private static bool Small(DuelView view, Contact unit) =>
             (unit.Seat == view.Seat ? view.Own : view.Rival) == Side.FarShore;
 

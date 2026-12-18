@@ -4,8 +4,8 @@ using UnityEngine.Rendering;
 
 namespace Crossing
 {
-    // CU-W01 and CW-W01. Only the external face is polished. The frame,
-    // passengers and room contents remain ordinary, shadow-casting geometry.
+    // CU-W01 windows, FS-M01 screens and CW-W01 counters. Only the backlit
+    // canopy has a visible underside. Frames and occupants cast shadows.
     internal static class RidgeGlass
     {
         internal const string PublicCar = "PublicLiftGlass", EastCar = "EastLiftGlass",
@@ -14,15 +14,23 @@ namespace Crossing
         internal static Material Clear => Resources.Load<Material>("Valley/RidgeGlass")
             ?? throw new System.InvalidOperationException("Ridge glazing is missing");
 
+        private static Material Smoke => Resources.Load<Material>("Valley/RidgeGlassSmoke")
+            ?? throw new System.InvalidOperationException("Counter glazing is missing");
+
         internal static void Place(Transform parent, string asset)
             => Finish(RidgeKit.Place(parent,asset,Vector3.zero,Clear));
 
         internal static void Finish(Transform panes)
         {
+            // RidgeKit.Place preserves the key as the root name. Both the
+            // FS receiving jamb and the west booking counter use smoke glass.
+            // Rear stock windows, including the FS depot's, stay clear.
+            var guard = panes.name == Counter ? Smoke : null;
             // Layer 8 reaches both the main lens and the river camera, but
             // never the one-time cubemap capture. Leave the host layer alone.
             foreach (var part in panes.GetComponentsInChildren<MeshRenderer>(true))
             {
+                if (guard != null) part.sharedMaterial = guard;
                 part.gameObject.layer = 8;
                 part.shadowCastingMode = ShadowCastingMode.Off;
                 part.reflectionProbeUsage = ReflectionProbeUsage.BlendProbesAndSkybox;
