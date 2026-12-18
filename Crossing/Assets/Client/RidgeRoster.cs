@@ -60,9 +60,7 @@ namespace Crossing
 
         private void DrawRoster(DuelView v)
         {
-            if (ordersOpen || utilitiesOpen) return;
-            ui.Button(new Rect(16,119,210,33),rosterOpen ? "Close roster    J" : "Jobs & crews    J",
-                ToggleRoster,active:rosterOpen,size:15);
+            CommandTab(CommandTool.Roster,"J","Crews",ToggleRoster,rosterOpen);
             if (!rosterOpen) return;
             ui.Card(new Rect(16,158,554,422));
             ui.Button(new Rect(30,168,258,32),"Production",()=>RosterTab(false),active:!rosterCrew);

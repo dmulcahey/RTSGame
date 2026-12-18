@@ -180,12 +180,14 @@ namespace Crossing
                 else holding++;
             }
 
-            ui.Button(new Rect(16,75,210,37),ordersOpen ? "Close orders    O" : "Standing orders    O",ToggleOrders,active:ordersOpen);
+            CommandTab(CommandTool.Orders,"O","Orders",ToggleOrders,ordersOpen);
             if(warning!=null)
             {
                 int id=warning.Id;
-                ui.Button(new Rect(232,75,442,37),$"{waits} waiting   ·   #{id}  "+StandingReason(warning),
-                    ()=>SelectContact(id),active:true,size:14);
+                ui.Fill(FirstOrderArea,Slate);
+                ui.Cell(FirstOrderArea,()=>SelectContact(id),warning:true);
+                ui.Fit(FirstOrderArea,$"{waits} waiting   ·   #{id}  "+StandingReason(warning),
+                    15,Amber,true,TextAnchor.MiddleCenter);
             }
             if(!ordersOpen) return;
             ui.Card(new Rect(16,119,500,451));

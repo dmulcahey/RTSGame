@@ -74,47 +74,40 @@ namespace Crossing
             _ => kind.ToString()
         };
 
-        private const string RidgeOpeningHint="Workers selected. Right-click an alloy deposit to start deliveries.";
-
+        private bool showFieldKeys;
         private void RidgePanel(DuelView v)
         {
             ObserveStudy(v);
             var t=CountRidge(v);
-            if (message==RidgeOpeningHint && (t.Workers==0 || t.Workers!=t.Idle ||
-                t.Count!=t.Workers || t.Builders!=t.Workers || placement.HasValue))
-            {
-                message="";
-                until=0;
-            }
             if (dragging) ui.Drag(Box(new Vector2(start.x,ui.H*Scale-start.y),Pointer));
-            bool study=v.Config.Progression && t.Count==1 && t.First?.Kind==Hull.Depot &&
+            bool study=!PlacingBridge && v.Config.Progression && t.Count==1 && t.First?.Kind==Hull.Depot &&
                 t.First.BuildTicks==0 && !placement.HasValue;
-            float projectWidth=v.Doctrine!=0 && v.Research==0 ? 1200 : 960;
-            var projects=new Rect((ui.W-projectWidth)*.5f,ui.H-220,projectWidth,79);
-            bool onScreen=RidgeMarkers(v,t.Builders>0,study ? projects : default);
+            var selection=SelectionArea;
+            var actions=ActionArea;
+            float projectWidth=v.Doctrine!=0 && v.Research==0 ? 1144 : 960;
+            var projects=new Rect(actions.xMax-projectWidth,actions.y-85,projectWidth,79);
+            bool onScreen=RidgeMarkers(v,t.Builders>0 && !PlacingBridge,study ? projects : default);
             RidgeEconomyStrip(v,t);
+            DrawFirstOrders(v,FirstOrderArea);
 
-            // FieldHud scales to at least 1440 x 810 points. Keep the action
-            // group together on wide monitors, with the whole strip absorbing
-            // clicks before registering its children (Hit searches in reverse).
-            float x=(ui.W-1408)*.5f,y=ui.H-136;
-            ui.Card(new Rect(x,y,1408,96));
-            ui.Fill(new Rect(x+346,y+10,1,76),Hair);
-            ui.Fill(new Rect(x+1002,y+10,1,76),Hair);
-            RidgeSelectionInfo(v,t,onScreen,x+15,y);
-            string? advice=RidgeActions(v,t,x+361,y+9);
+            // Parent hits go before their children. Unpainted gutters remain
+            // available for panning, drag selection and ordinary field orders.
+            ui.Surface(selection);
+            ui.Surface(actions);
+            RidgeSelectionInfo(v,t,onScreen,selection.x+12,selection.y);
+            string? advice=RidgeActions(v,t,actions.x,actions.y,out string title);
             if (study) advice=RidgeProjects(v,t.First!,projects) ?? advice;
-            advice=RidgeShortcuts(v,t,x+1016,y+8) ?? advice;
+            advice=RidgeShortcuts(v,t,selection,actions) ?? advice;
             StandingPanel(v,t);
             Utilities(v);
             DrawRoster(v);
             DrawCrossings(v);
-            if(!campusOpen) TacticalPanel(v);
+            TacticalPanel(v);
             DrawCampus(v);
             DrawPlans(v);
             if (!crossingsOpen) advice=DrawInset(v) ?? advice;
             if (t.Count==1 && t.First!=null && v.Config.Progression &&
-                new Rect(x,y,346,96).Contains(Pointer/Scale))
+                new Rect(selection.x,selection.y,selection.width,84).Contains(Pointer/Scale))
             {
                 var u=t.First;
                 if (u.Kind==Hull.Worker)
@@ -122,44 +115,65 @@ namespace Crossing
                 else if (u.Kind==Hull.Patrol || u.Kind==Hull.Heavy || u.Kind==Hull.Lead)
                     advice=$"Rank {u.Veteran}/2   ·   +{u.Veteran*v.Config.VeteranPercent}% damage   ·   {v.Config.VeteranKills} {(v.Config.VeteranKills==1 ? "kill" : "kills")} per rank.";
             }
-            var foot=new Rect(0,ui.H-34,ui.W,34);
-            ui.Fill(foot,Panel);
-            ui.Block(foot);
+            // Inspecting an action must never silence a refusal or warning.
             bool notice=Time.unscaledTime<until && message.Length>0;
-            string hint=PlacingBridge ? BridgeSiteHint : advice ?? (notice ? message : RidgeHint(v));
-            ui.Text(new Rect(x,foot.y,918,34),hint,18,notice || advice!=null ? Amber : White);
-            ui.Text(new Rect(x+920,foot.y,488,34),
-                "WASD · Shift faster   ↑↓ tilt   Q/E orbit   Wheel zoom   H hide   Esc "+(placement.HasValue || PlacingBridge ? "cancel" : "menu"),
-                14,Quiet,false,TextAnchor.MiddleRight);
+            bool field=!ui.Hit(Pointer,false) && !dragging && ridge!.Lens.pixelRect.Contains(Input.mousePosition);
+            string hint=notice ? message : PlacingBridge ? BridgeSiteHint :
+                advice ?? (field && t.Count>0 ? RidgeHint(v) : title);
+            var strip=new Rect(actions.x+12,actions.y+1,actions.width-24,29);
+            if (showFieldKeys && !notice && !PlacingBridge && !placement.HasValue && advice==null)
+            {
+                ui.Fit(new Rect(strip.x,strip.y-1,strip.width,16),
+                    "WASD pan    Shift faster    ↑↓ tilt    Q/E orbit    Wheel zoom    Tab lead    "+
+                    (planning ? "P resume" : "H hide HUD")+"    Esc close or surrender",
+                    14,White);
+                ui.Fit(new Rect(strip.x,strip.y+13,strip.width,16),
+                    "Shift-click toggle    1–9 recall    Ctrl/Cmd + number save    Add Shift to detach    Ctrl/Cmd + A select all",
+                    14,Quiet);
+            }
+            else ui.Fit(strip,hint,17,PlacingBridge || notice ? Amber : advice!=null ? Mint : White);
         }
 
         private void RidgeEconomyStrip(DuelView v,RidgeTotals t)
         {
-            // Keep the upper right clear for the platform's Metal display.
-            ui.Card(new Rect(16,12,1000,55));
-            ui.Fill(new Rect(16,12,4,55),Mint);
-            ui.Text(new Rect(34,13,145,28),NameOf(v.Own),20,Mint,true);
-            ui.Text(new Rect(34,39,145,23),"vs "+NameOf(v.Rival),16,Quiet);
-            void Readout(float x,string title,string value,Color color)
+            var faction=new Rect(FieldMargin,HeaderY,192,HeaderHeight);
+            ui.Surface(faction);
+            FactionMark(new Vector2(42,faction.center.y),v.Own);
+            ui.Text(new Rect(68,16,135,27),NameOf(v.Own),19,White,true);
+            ui.Text(new Rect(68,41,135,21),"vs "+NameOf(v.Rival),15,Quiet);
+
+            var ledger=new Rect(218,HeaderY,660,HeaderHeight);
+            ui.Surface(ledger);
+            Rect Slot(int x,int w)
             {
-                ui.Fill(new Rect(x-12,22,1,35),Hair);
-                ui.Text(new Rect(x,15,94,21),title,16,Quiet);
-                ui.Text(new Rect(x,33,94,32),value,22,color,true);
+                var slot=new Rect(x,ledger.y,w,ledger.height);
+                if(x>ledger.x) Divider(slot);
+                return slot;
             }
-            Readout(193,"Alloy",v.AlloyFraction==0 ? v.Stock.ToString() : $"{v.Stock}.{v.AlloyFraction:00}",White);
-            Readout(299,"Rare",v.RareFraction==0 ? v.Rare.ToString() : $"{v.Rare}.{v.RareFraction:00}",Amber);
-            Readout(405,"Forces",$"{t.Roster.Live} / {v.Config.Capacity}",White);
+            int used=t.Roster.Live;
+            StockValue(Slot(218,134),StockMark.Alloy,"Alloy",StockAmount(v.Stock,v.AlloyFraction),White);
+            StockValue(Slot(352,128),StockMark.Rare,"Rare",StockAmount(v.Rare,v.RareFraction),Amber);
+            StockValue(Slot(480,128),StockMark.Force,"Forces",$"{used} / {v.Config.Capacity}",White);
+            var queue=Slot(608,136);
             var flagged=t.Blocked??t.Unstaffed;
             if (flagged!=null)
             {
                 int id=flagged.Id;
                 string issue=t.Blocked!=null ? "Exit blocked" : "Needs worker";
-                ui.Button(new Rect(504,19,190,41),$"{t.Queued} queued\n"+RidgeTitle(flagged.Kind,v.Own)+" · "+issue,
-                    ()=>SelectContact(id),active:true,size:15);
+                ui.Cell(queue,()=>SelectContact(id),warning:true);
+                ui.Fit(new Rect(queue.x+4,17,128,21),$"{RidgeTitle(flagged.Kind,v.Own)} · {t.Queued} queued",
+                    15,White,align:TextAnchor.MiddleCenter);
+                ui.Text(new Rect(queue.x,37,queue.width,23),issue,16,Amber,true,TextAnchor.MiddleCenter);
             }
-            else Readout(515,"Queued",t.Queued.ToString(),White);
-            ui.Button(new Rect(702,19,176,41),$"Idle workers   {t.Idle}    I",SelectIdle,enabled:t.Idle>0,active:t.Idle>0,size:17);
-            ui.Button(new Rect(886,19,121,41),planning?"Plan · P":v.Paused?"Paused · F2":"Admin   F2",ShowAdmin,enabled:!planning,primary:v.Paused,size:17);
+            else StockValue(queue,StockMark.Queue,"Queued",t.Queued.ToString(),White);
+            var idle=Slot(744,134);
+            var tint=ui.Cell(idle,SelectIdle,t.Idle>0,t.Idle>0);
+            ui.Text(new Rect(idle.x+14,17,110,18),"Idle workers",14,Quiet);
+            ui.Text(new Rect(idle.x+14,33,69,30),t.Idle.ToString(),22,tint,true);
+            ui.Text(new Rect(idle.xMax-32,26,22,28),"I",15,tint,true,TextAnchor.MiddleCenter,true);
+            var admin=new Rect(888,HeaderY,110,HeaderHeight);
+            ui.Fill(admin,Slate);
+            CommandKey(admin,v.Paused && !planning ? "Paused" : "Admin","F2",ShowAdmin,!planning,v.Paused && !planning);
         }
 
         // Paid orders retain their own duration and fee across live edits.
@@ -217,56 +231,79 @@ namespace Crossing
 
         private void RidgeSelectionInfo(DuelView v,RidgeTotals t,bool onScreen,float x,float y)
         {
+            const float width=SelectionWidth-24;
             if (t.First==null)
             {
-                ui.Text(new Rect(x,y+8,315,35),"Select a unit or building",21,White,true);
-                ui.Text(new Rect(x,y+43,315,43),"Drag to select a group.\nShift-click to add or remove.",17,Quiet);
+                ui.Text(new Rect(x,y+6,width,28),"Select a unit or building",20,White,true);
+                ui.Text(new Rect(x,y+34,width,42),"Drag to select a group.\nShift-click to add or remove.",16,Quiet);
                 return;
             }
-            string title=t.Count==1 ? RidgeTitle(t.First.Kind,v.Own)+"  #"+t.First.Id : $"{t.Count} selected";
+            string title=t.Count==1 ? RidgeTitle(t.First.Kind,v.Own)+"  #"+t.First.Id :
+                t.Builders==t.Count ? $"{t.Count} workers" : t.Recon==t.Count ? $"{t.Count} scouts" : $"{t.Count} selected";
             if (t.Count==1 && t.First.Veteran>0 && v.Config.Progression)
                 title+="   ·   Rank "+t.First.Veteran;
-            ui.Text(new Rect(x,y+5,210,29),title,title.Length>15 ? 17 : 21,Mint,true);
-            if (!onScreen) ui.Text(new Rect(x+210,y+5,106,29),"Offscreen",16,Amber,true,TextAnchor.MiddleRight);
+            ui.Fit(new Rect(x,y+5,onScreen ? width : width-86,27),title,20,White,true);
+            if (!onScreen) ui.Text(new Rect(x+width-86,y+5,86,27),"Offscreen",15,Amber,true,TextAnchor.MiddleRight);
             float ratio=t.Maximum>0 ? Mathf.Clamp01(t.Health/(float)t.Maximum) : 0;
-            ui.Fill(new Rect(x,y+44,142,7),Hair);
-            ui.Fill(new Rect(x,y+44,142*ratio,7),ratio<.3f ? Coral : White);
-            ui.Text(new Rect(x+151,y+34,166,27),$"{t.Health} / {t.Maximum} HP",17,White);
+            ui.Fill(new Rect(x,y+42,144,5),Hair);
+            ui.Fill(new Rect(x,y+42,144*ratio,5),ratio<.3f ? Coral : Mint);
+            ui.Fit(new Rect(x+150,y+31,width-150,25),$"{t.Health} / {t.Maximum} HP",16,White,align:TextAnchor.MiddleRight);
             string detail=t.Count==1 ? RidgeStatus(v,t.First) : t.Builders>0 ?
-                $"{t.Builders} {(t.Builders==1 ? "worker" : "workers")}   ·   {t.AlloyLoad} alloy   {t.RareLoad} rare" :
+                (t.Builders==t.Count ? "Cargo" : t.Builders==1 ? "1 worker" : $"{t.Builders} workers")+$"   ·   {t.AlloyLoad} alloy   {t.RareLoad} rare" :
                 t.Count==t.Recon ? "Scouting group" : t.Count==t.Movers && t.Recon==0 ? "Combat group" :
                 t.Movers==0 ? "Buildings" : "Mixed group";
-            ui.Text(new Rect(x,y+60,320,29),detail,17,Quiet);
+            ui.Fit(new Rect(x,y+54,width,24),detail,16,Quiet);
             if (t.Count==1 && (t.First.BuildTicks>0 || t.First.Queued>0))
             {
-                ui.Fill(new Rect(x,y+88,315,3),Hair);
-                ui.Fill(new Rect(x,y+88,3.15f*RidgeProgress(t.First),3),t.First.State==Work.Blocked ? Amber : Mint);
+                ui.Fill(new Rect(x,y+79,width,3),Hair);
+                ui.Fill(new Rect(x,y+79,width*RidgeProgress(t.First)/100f,3),t.First.State==Work.Blocked ? Amber : Mint);
             }
         }
 
         private static int StudyPercent(DuelView v) => v.ResearchTotal>0
             ? Mathf.Clamp((int)(100L*(v.ResearchTotal-v.ResearchTicks)/v.ResearchTotal),0,100) : 0;
 
-        private string? RidgeShortcuts(DuelView v,RidgeTotals t,float x,float y)
+        private string? RidgeShortcuts(DuelView v,RidgeTotals t,Rect selection,Rect actions)
         {
             string baseLabel=RidgeBuilding(v,v.HomePad)?.BuildTicks==0 ? "HQ" : t.Lab!=null ? "Depot" : "Tower";
-            Rect Key(int col,int row) => new Rect(x+col*96,y+row*43,91,37);
-            ui.Button(Key(0,0),baseLabel+"   B",SelectHQ,size:15);
-            ui.Button(Key(1,0),$"Workers {t.Workers}",SelectWorkers,enabled:t.Workers>0,size:14);
-            ui.Button(Key(2,0),$"Army {t.Army}  F",SelectArmy,enabled:t.Army>0,size:14);
-            ui.Button(Key(3,0),$"Scouts {t.Scouts}  G",SelectScouts,enabled:t.Scouts>0,size:14);
-            ui.Button(Key(0,1),"All units",()=>SelectAll(v),enabled:t.Mobile>0,size:15);
-            ui.Button(Key(1,1),"Overview",()=>ridge!.SetMode(0),size:15);
-            ui.Button(Key(2,1),"Follow",()=>FocusSelection(v),enabled:t.Count>0,size:15);
+            float y=selection.y+84;
+            ui.Fill(new Rect(selection.x,y,selection.width,1),Rule);
+            var overview=new Rect(selection.x,y,131,36);
+            var follow=new Rect(overview.xMax,y,132,36);
+            var keys=new Rect(follow.xMax,y,selection.xMax-follow.xMax,36);
+            CommandKey(overview,"Overview","Home",()=>ridge!.SetMode(0));
+            Divider(follow);
+            CommandKey(follow,"Follow","Space",()=>FocusSelection(v),t.Count>0);
+            Divider(keys);
+            CommandKey(keys,"Keys","",()=>showFieldKeys=!showFieldKeys,active:showFieldKeys);
+
+            ui.Fill(new Rect(actions.x,y,actions.width,1),Rule);
+            Rect Key(float left,float width)
+            {
+                var key=new Rect(actions.x+left,y,width,36);
+                if(left>0) Divider(key);
+                return key;
+            }
+            CommandKey(Key(0,96),baseLabel,"B",SelectHQ);
+            CommandKey(Key(96,110),$"Workers {t.Workers}","",SelectWorkers,t.Workers>0);
+            CommandKey(Key(206,110),$"Army {t.Army}","F",SelectArmy,t.Army>0);
+            var scouts=Key(316,110);
+            CommandKey(scouts,$"Scouts {t.Scouts}","G",SelectScouts,t.Scouts>0);
+            CommandKey(Key(426,99),"All units","",()=>SelectAll(v),t.Mobile>0);
             int id=t.Lab?.Id ?? -1;
             string status=v.Research>0 ? $"Tech {StudyPercent(v)}%" :
                 v.NetworkBuilt && !v.NetworkActive ? "Link down" : "Tech";
-            ui.Button(Key(3,1),status,()=>SelectContact(id),enabled:id>0 && v.Config.Progression,
-                active:v.Research>0,size:14);
+            var tech=Key(525,135);
+            CommandKey(tech,status,"",()=>SelectContact(id),id>0 && v.Config.Progression,
+                v.Research>0,v.NetworkBuilt && !v.NetworkActive);
+            bool escCloses=placement.HasValue || ordersOpen || utilitiesOpen || rosterOpen || crossingsOpen ||
+                tacticsOpen || campusOpen || dragging;
+            CommandKey(Key(660,140),"Surrender…",escCloses ? "" : "Esc",ConfirmConcede);
             var p=Pointer/Scale;
-            if (Key(2,1).Contains(p)) return "Space follows the selection.";
-            if (Key(3,0).Contains(p)) return "Scouts are fast and unarmed. Send them to reveal enemy positions.";
-            if (!Key(3,1).Contains(p)) return null;
+            if (overview.Contains(p)) return "Home shows the whole map. Tab follows a visible lead.";
+            if (follow.Contains(p)) return "Space follows the selection. Move the camera to release it.";
+            if (scouts.Contains(p)) return "Scouts are fast and unarmed. Send them to reveal enemy positions.";
+            if (!tech.Contains(p)) return null;
             if (!v.Config.Progression) return "Progression is off in these match rules.";
             if (v.Research>0) return RidgeAdvance.Name(v.Own,v.Research)+$"   ·   Depot #{id}   ·   {StudyPercent(v)}%";
             if (v.NetworkBuilt && !v.NetworkActive) return "Restore the network with two completed depots.";
@@ -277,7 +314,7 @@ namespace Crossing
 
         private string? RidgeProjects(DuelView v,Contact site,Rect box)
         {
-            ui.Card(box);
+            ui.Surface(box);
             float x=box.x+14,y=box.y+6;
             var c=v.Config;
             string Fee(int project) => $"{c.ProjectAlloy(project)} alloy + {c.ProjectRare(project)} rare";
@@ -292,9 +329,9 @@ namespace Crossing
                 string state=partner ? "Held until a second depot is complete" :
                     lab!=null && lab.GridHeld!=0 ? "Held for "+UtilityHold(lab.GridHeld) : $"Training paused at Depot #{id}";
                 string paid=$"{v.StudyPaidAlloy} alloy + {v.StudyPaidRare} rare";
-                ui.Text(new Rect(x,y,630,26),RidgeAdvance.Name(v.Own,project)+
+                ui.Fit(new Rect(x,y,630,26),RidgeAdvance.Name(v.Own,project)+
                     $"   ·   {pct}%   ·   "+state,17,partner || lab!=null && lab.GridHeld!=0 ? Amber : Mint,true);
-                ui.Text(new Rect(x,y+27,636,24),$"Paid {paid}   ·   Losing Depot #{id} forfeits payment.",16,White);
+                ui.Fit(new Rect(x,y+27,636,24),$"Paid {paid}   ·   Losing Depot #{id} forfeits payment.",16,White);
                 ui.Fill(new Rect(x,y+58,600,5),Hair);
                 ui.Fill(new Rect(x,y+58,6*pct,5),Mint);
                 ui.Button(new Rect(x+646,y+5,284,54),here ? "Cancel research\nRefund "+paid : $"Select research depot #{id}",
@@ -328,8 +365,12 @@ namespace Crossing
                 string benefit=RidgeAdvance.Benefit(v.Own,project);
                 string terms=!earned ? Fee(project) : network ? v.NetworkActive ? "Linked" : "Offline · need two depots" :
                     fit ? "Fitted" : "Complete";
-                string caption=RidgeAdvance.Name(v.Own,project)+"\n"+benefit+"\n"+terms;
-                ui.Button(button,caption,()=>Study(site.Id,project),enabled:allowed,active:earned,size:choosing ? 15 : 14);
+                ui.Fill(button,Blue);
+                var tint=ui.Cell(button,()=>Study(site.Id,project),allowed,earned,network && earned && !v.NetworkActive);
+                Rect Row(int offset)=>new Rect(button.x+4,button.y+offset,button.width-8,21);
+                ui.Fit(Row(0),RidgeAdvance.Name(v.Own,project),16,earned ? Mint : tint,true,TextAnchor.MiddleCenter);
+                ui.Fit(Row(20),benefit,15,Quiet,align:TextAnchor.MiddleCenter);
+                ui.Fit(Row(40),terms,15,network && earned && !v.NetworkActive ? Amber : White,align:TextAnchor.MiddleCenter);
                 if (!button.Contains(Pointer/Scale)) continue;
                 if (earned)
                 {
@@ -346,9 +387,9 @@ namespace Crossing
                 if (allowed) detail=effect;
                 need=reason;
             }
-            ui.Text(new Rect(x,y,left-6,23),heading,17,Mint,true);
-            ui.Text(new Rect(x,y+23,left-6,22),delivered,15,White);
-            ui.Text(new Rect(x,y+45,left-6,22),need.Length>0 ? need : detail,15,need.Length>0 ? Amber : Quiet);
+            ui.Fit(new Rect(x,y,left-6,23),heading,17,Mint,true);
+            ui.Fit(new Rect(x,y+23,left-6,22),delivered,15,White);
+            ui.Fit(new Rect(x,y+45,left-6,22),need.Length>0 ? need : detail,15,need.Length>0 ? Amber : Quiet);
             return hover;
         }
 
@@ -359,13 +400,24 @@ namespace Crossing
             return null;
         }
 
-        private string? RidgeActions(DuelView v,RidgeTotals t,float x,float y)
+        private string? RidgeActions(DuelView v,RidgeTotals t,float x,float y,out string title)
         {
+            const float orderWidth=654;
+            var band=new Rect(x,y+30,ActionWidth,52);
+            ui.Fill(band,Blue);
+            if (PlacingBridge)
+            {
+                title=BridgeSiteHint;
+                ui.Fit(new Rect(x+12,band.y,orderWidth-24,band.height),
+                    $"Worker #{bridgeWorker}   ·   Click the strip to build   ·   Right-click cancels",17,White,true);
+                CommandKey(new Rect(x+orderWidth,band.y,ActionWidth-orderWidth,band.height),
+                    "Cancel","Esc",CancelBuild,active:true);
+                return null;
+            }
             bool studying=v.Research>0 && t.Count==1 && t.First?.Id==v.ResearchSite;
             bool train=(t.Producer!=null || studying) && !placement.HasValue;
             bool building=t.Builders>0 && !train;
             string? advice=null;
-            string title;
             if (placement.HasValue)
                 title="Place "+RidgeTitle(placement.Value,v.Own)+" on its marked pad. Esc cancels.";
             else if (studying) title="Research in progress. Train at another depot or HQ.";
@@ -387,7 +439,6 @@ namespace Crossing
             else if (t.Count>0 && t.Count==t.Recon) title="Scouts are unarmed. Right-click ground to explore.";
             else if (t.Count>0) title="Right-click a visible enemy to attack.";
             else title="Destroy every completed enemy building.";
-            ui.Text(new Rect(x,y,482,27),title,17,White,true);
             if (train || building)
             {
                 for (int i=0;i<(train ? 4 : 3);i++)
@@ -415,8 +466,9 @@ namespace Crossing
                         if (HasBuilder(v,pad)) cost="In progress";
                         else if (site!=null) cost=site.BuildTicks==0 ? "Built" : "Resume free";
                     }
-                    float stride=train ? 120 : 161;
-                    var button=new Rect(x+i*stride,y+29,stride-6,49);
+                    float stride=orderWidth/(train ? 4 : 3);
+                    var button=new Rect(x+i*stride,band.y,stride,band.height);
+                    if(i>0) Divider(button);
                     if (button.Contains(Pointer/Scale))
                     {
                         if (studying) advice=title;
@@ -437,7 +489,7 @@ namespace Crossing
                         else if (kind==Hull.Scout) advice=$"Unarmed   ·   {RidgeAdvance.Sight(v,kind)/1000f:0.#} m sight   ·   Send scouts to find enemy positions.";
                         else if (rare>0 && !building) advice=$"Train {label} for {price} alloy and {rare} rare.";
                     }
-                    ui.Button(button,label+"\n"+cost,
+                    Color tint=ui.Cell(button,
                         ()=>{
                             var now=view;
                             if (now==null || now.ConfigRevision!=v.ConfigRevision) return;
@@ -450,7 +502,11 @@ namespace Crossing
                             }
                             if (train) Train(kind); else StartBuild(kind);
                         },
-                        enabled:enabled && !studying,active:placement==kind,size:train && cost.Length>12 ? 13 : 15);
+                        enabled:enabled && !studying,current:placement==kind);
+                    var caption=new Rect(button.x+4,button.y+2,stride-8,25);
+                    var subline=new Rect(button.x+4,button.y+25,stride-8,23);
+                    ui.Fit(caption,(train ? "Train " : "Build ")+label,17,tint,true,TextAnchor.MiddleCenter);
+                    ui.Fit(subline,cost,15,enabled ? White : Quiet,align:TextAnchor.MiddleCenter);
                 }
             }
             else
@@ -460,18 +516,18 @@ namespace Crossing
                         "Foundations do not count toward victory." : "Select a worker and right-click here to resume.") :
                     t.First?.Kind==Hull.Tower ? "Towers fire automatically within range." :
                     "Right-click to move. Ctrl/Cmd + 1–9 saves a group.";
-                ui.Text(new Rect(x,y+30,485,45),instruction,17,Quiet);
+                ui.Fit(new Rect(x+12,band.y,orderWidth-24,band.height),instruction,17,White);
             }
+            var stop=new Rect(x+orderWidth,band.y,ActionWidth-orderWidth,band.height);
+            Divider(stop);
             if (placement.HasValue)
-                ui.Button(new Rect(x+491,y,134,36),"Cancel   Esc",CancelBuild,primary:true);
+                CommandKey(stop,"Cancel","Esc",CancelBuild,active:true);
             else
             {
-                var stop=new Rect(x+491,y,134,36);
                 if (train && stop.Contains(Pointer/Scale))
                     advice="Stop clears rally and targeting orders. Paid training continues.";
-                ui.Button(stop,"Stop",StopSelection,enabled:CanStopSelection(v));
+                CommandKey(stop,"Stop","",StopSelection,CanStopSelection(v));
             }
-            ui.Button(new Rect(x+491,y+42,134,36),"Surrender…",ConfirmConcede);
             return advice;
         }
 
@@ -622,6 +678,13 @@ namespace Crossing
             ridgePads.Clear();
             ridgeContacts.Clear();
             ridgePins.Clear();
+            workerLabels.Clear();
+            if (watch==null)
+            {
+                ridgePins.Add(new Rect(FieldMargin,73,ToolEdges[ToolEdges.Length-1]-FieldMargin,42));
+                ridgePins.Add(FirstOrderArea);
+                if (planning) ridgePins.Add(PlanBox);
+            }
             if (!crossingsOpen) ridgePins.Add(InsetFrame(v.Layout));
             ridgeShelters.Clear();
             // Only seat-visible, completed structures can mask a crew. The
@@ -666,6 +729,7 @@ namespace Crossing
                 if (u.Maximum>0 && (chosen || u.Health<u.Maximum)) RidgeHealth(u,p,r,lead || !mobile);
             }
 
+            WorkerCaptions(v);
             // An HP meter is never the ownership indicator. Damage and maximum
             // come from the current contact, including changes to custom rules.
             for (int i=0;i<ridgeLeads.Length;i++)
@@ -781,44 +845,112 @@ namespace Crossing
             Meter(bar,u,u.Health*3<=u.Maximum ? Coral : White);
         }
 
-        // Move the badge alone, never the actor, hit region, ring or HP bar.
-        private bool WorkerEdge(Contact worker,Vector2 p,Color tint,out Vector2 foot)
+        // Group only currently reported workers behind the same completed
+        // structure on the same side. A label is a caption, never a group
+        // selector. Hit tests, selection rings, HP and load cues stay per ID.
+        private struct WorkerLabel
         {
-            foot=default;
-            var lens=ridge!.Lens;
-            var ray=lens.ScreenPointToRay(new Vector3(p.x*Scale,(ui.H-p.y)*Scale,0));
-            float nearest=Vector3.Distance(ray.origin,ridge.Member(worker)+Vector3.up*RidgeField.Height(view!,worker));
-            Bounds front=default;
-            foreach (var site in ridgeShelters)
-                if (site.IntersectRay(ray,out float hit) && hit<nearest) { nearest=hit; front=site; }
-            if (front.size.x==0) return false;
-            float left=ui.W,right=0;
-            var lo=front.min;
-            var hi=front.max;
-            for (int k=0;k<8;k++)
+            internal int Shelter,Seat,Count,Selected;
+            internal Vector2 Sum;
+        }
+        private readonly List<WorkerLabel> workerLabels=new List<WorkerLabel>();
+
+        private bool CollectWorkers(Contact worker,Vector2 p,bool chosen,bool small)
+        {
+            int front=-1;
+            if (small)
             {
-                var corner=new Vector3((k&1)==0 ? lo.x : hi.x,(k&2)==0 ? lo.y : hi.y,(k&4)==0 ? lo.z : hi.z);
-                var pixel=lens.WorldToScreenPoint(corner);
-                if (pixel.z<lens.nearClipPlane) return false;
-                left=Mathf.Min(left,pixel.x/Scale);
-                right=Mathf.Max(right,pixel.x/Scale);
+                // At survey scale, combine only overlapping, unselected,
+                // unladen badges. No implied command group survives repaint.
+                if(chosen || worker.Health<worker.Maximum ||
+                    (worker.Seat==view?.Seat && (worker.Cargo>0 || worker.AmmoPack>0))) return false;
             }
-            float sign=p.x-left<right-p.x ? -1 : 1;
-            for (int i=0;i<6;i++)
+            else
             {
-                float flank=i<3 ? sign : -sign;
-                var edge=new Vector2(flank>0 ? right+40 : left-40,p.y+(i%3==1 ? -23 : i%3==2 ? 23 : 0));
-                var badge=new Rect(edge.x-33,edge.y-10,66,20);
-                if (!RidgeSpace(badge)) continue;
-                Vector2 end=edge-Vector2.right*(flank*33);
-                Vector2 line=end-p;
-                int dots=Mathf.Clamp(Mathf.CeilToInt(line.magnitude/9),2,32);
-                for (int j=1;j<dots;j++) ui.Fill(Center(p+line*(j/(float)dots),2),tint);
-                ui.Edge(Center(p,5),tint,1);
-                foot=edge;
+                var lens=ridge!.Lens;
+                var ray=lens.ScreenPointToRay(new Vector3(p.x*Scale,(ui.H-p.y)*Scale,0));
+                float nearest=Vector3.Distance(ray.origin,ridge.Member(worker)+Vector3.up*RidgeField.Height(view!,worker));
+                for(int i=0;i<ridgeShelters.Count;i++)
+                    if(ridgeShelters[i].IntersectRay(ray,out float hit) && hit<nearest) { nearest=hit; front=i; }
+                if(front<0) return false;
+            }
+            for(int i=0;i<workerLabels.Count;i++)
+            {
+                var group=workerLabels[i];
+                if(group.Seat!=worker.Seat || group.Shelter!=front) continue;
+                if(front<0 && (group.Sum/group.Count-p).sqrMagnitude>14*14) continue;
+                group.Count++;
+                if(chosen) group.Selected++;
+                group.Sum+=p;
+                workerLabels[i]=group;
                 return true;
             }
-            return false;
+            workerLabels.Add(new WorkerLabel { Shelter=front,Seat=worker.Seat,Count=1,Selected=chosen?1:0,Sum=p });
+            return true;
+        }
+
+        private void WorkerCaptions(DuelView v)
+        {
+            var lens=ridge!.Lens;
+            foreach(var group in workerLabels)
+            {
+                var p=group.Sum/group.Count;
+                var tint=group.Seat==v.Seat ? Mint : Copper;
+                string label=group.Count==1 ? "W" : $"W ×{group.Count}";
+                var badge=new Rect(p.x-8,p.y-7,16,14);
+                if(group.Shelter<0)
+                {
+                    if(group.Count>1) badge=new Rect(p.x-19,p.y-8,38,16);
+                }
+                else
+                {
+                    var front=ridgeShelters[group.Shelter];
+                    float left=ui.W,right=0;
+                    var lo=front.min;
+                    var hi=front.max;
+                    for(int k=0;k<8;k++)
+                    {
+                        var corner=new Vector3((k&1)==0 ? lo.x : hi.x,(k&2)==0 ? lo.y : hi.y,(k&4)==0 ? lo.z : hi.z);
+                        var pixel=lens.WorldToScreenPoint(corner);
+                        if(pixel.z<lens.nearClipPlane) { left=0;right=ui.W;break; }
+                        left=Mathf.Min(left,pixel.x/Scale);
+                        right=Mathf.Max(right,pixel.x/Scale);
+                    }
+                    float sign=p.x-left<right-p.x ? -1 : 1;
+                    float width=group.Selected>0 ? 169 : 99;
+                    for(int i=0;i<10;i++)
+                    {
+                        float flank=i%2==0 ? sign : -sign;
+                        float dy=i<2 ? 0 : (i/2%2==1 ? -1 : 1)*23*((i+2)/4);
+                        var candidate=new Rect(flank>0 ? right+9 : left-9-width,p.y-10+dy,width,20);
+                        if(!RidgeSpace(candidate)) continue;
+                        badge=candidate;
+                        label+=" behind";
+                        if(group.Selected>0) label+=$" · {group.Selected} selected";
+                        // A short pointer terminates at the building edge.
+                        // Never draw one dotted line per worker across a roof.
+                        var edge=new Vector2(flank>0 ? badge.x : badge.xMax,badge.center.y);
+                        Line(edge,edge-Vector2.right*(flank*8),tint,1.5f);
+                        break;
+                    }
+                    if(badge.width<width && group.Count>1) badge=new Rect(p.x-20,p.y-8,40,16);
+                }
+                ridgePins.Add(badge);
+                ui.Fill(badge,Ink);
+                ui.Fit(badge,label,badge.height>=20 ? 13 : 12,tint,true,TextAnchor.MiddleCenter,11);
+            }
+        }
+
+        private void WorkerLoad(Contact u,Rect badge)
+        {
+            if(u.Seat!=view?.Seat) return;
+            if (u.AmmoPack>0)
+            {
+                ui.Fill(new Rect(badge.x,badge.yMax-2,badge.width,3),Amber);
+                ui.Fill(new Rect(badge.x+badge.width*.45f,badge.yMax-3,2,5),Ink);
+            }
+            else if (u.Cargo>0)
+                ui.Fill(new Rect(badge.x,badge.yMax-1,badge.width,2),u.CargoKind==1 ? Amber : White);
         }
 
         private void RidgeBody(Contact u,Vector2 p,float r,float radius,bool chosen,Color tint)
@@ -851,27 +983,26 @@ namespace Crossing
             bool small=radius<7.5f;
             float size=small ? 14 : 17;
             var foot=new Vector2(p.x,p.y+r+size*.5f+1);
-            float width=size;
-            if (worker && !small && WorkerEdge(u,p,tint,out var edge))
+            if (worker && CollectWorkers(u,small ? foot : p,chosen,small))
             {
-                foot=edge;
-                width=64;
+                if(!small)
+                {
+                    var pin=Center(p,chosen ? 8 : 6);
+                    ui.Edge(pin,tint);
+                    WorkerLoad(u,pin);
+                }
+                return;
             }
+            float width=size;
             var badge=new Rect(foot.x-width*.5f,foot.y-size*.5f,width,size);
             var border=new Rect(badge.x-1,badge.y-1,width+2,size+2);
             ridgePins.Add(border);
             ui.Fill(border,Ink);
             bool scout=u.Kind==Hull.Scout;
             if (!worker && !scout) ui.Fill(badge,tint);
-            ui.Text(badge,worker ? (width>size ? "W behind" : "W") : scout ? "S" : u.Kind==Hull.Heavy ? "H" : "G",
+            ui.Text(badge,worker ? "W" : scout ? "S" : u.Kind==Hull.Heavy ? "H" : "G",
                 small ? 11 : 13,worker || scout ? tint : Ink,true,TextAnchor.MiddleCenter);
-            if (worker && u.Seat==view?.Seat && u.AmmoPack>0)
-            {
-                ui.Fill(new Rect(badge.x,badge.yMax-2,width,3),Amber);
-                ui.Fill(new Rect(badge.x+width*.45f,badge.yMax-3,2,5),Ink);
-            }
-            else if (worker && u.Seat==view?.Seat && u.Cargo>0)
-                ui.Fill(new Rect(badge.x,badge.yMax-1,width,2),u.CargoKind==1 ? Amber : White);
+            if (worker) WorkerLoad(u,badge);
         }
     }
 }

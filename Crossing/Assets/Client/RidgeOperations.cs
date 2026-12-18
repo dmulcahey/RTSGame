@@ -159,9 +159,10 @@ namespace Crossing
             }
             string alert=blocked==null ? "" : blocked.BlockedExit ? "Exit blocked" :
                 blocked.Evacuating ? "Evacuating" : "Needs "+UtilityHold(blocked.GridHeld);
-            ui.Button(new Rect(680,75,214,37),utilitiesOpen ? "Close services    U" :
-                blocked!=null ? alert+"   U" : "Shelter & grid    U",ToggleUtilities,
-                active:utilitiesOpen || blocked!=null,size:15);
+            string status=blocked==null || blocked.BlockedExit || blocked.Evacuating ? alert :
+                blocked.GridHeld==RidgeGrid.Power ? "Low power" :
+                blocked.GridHeld==RidgeGrid.Compute ? "Low compute" : "Power + compute";
+            CommandTab(CommandTool.Services,"U","Services",ToggleUtilities,utilitiesOpen,status,blocked!=null);
             if(!utilitiesOpen) return;
             ui.Card(new Rect(16,119,554,461));
             void Line(int y,string text,Color tint,int size=16,bool bold=false) =>

@@ -106,8 +106,7 @@ namespace Crossing
             Block(box);
         }
 
-        public void Text(Rect box, string text, int size, Color color, bool bold = false,
-            TextAnchor align = TextAnchor.MiddleLeft, bool fixedWidth = false)
+        private GUIStyle Style(int size,bool bold,TextAnchor align,bool fixedWidth)
         {
             int pixels = Mathf.Max(8, Mathf.RoundToInt(size * scale));
             int key = pixels * 100 + (bold ? 10 : 0) + (fixedWidth ? 20 : 0) + (int)align;
@@ -121,8 +120,48 @@ namespace Crossing
                 };
                 styles.Add(key, style);
             }
+            return style;
+        }
+
+        public void Text(Rect box, string text, int size, Color color, bool bold = false,
+            TextAnchor align = TextAnchor.MiddleLeft, bool fixedWidth = false)
+        {
+            var style=Style(size,bold,align,fixedWidth);
             style.normal.textColor = color;
             GUI.Label(Actual(box), text, style);
+        }
+
+        // Quotes, rank names and fractional balances vary with the rules.
+        // Measure with the same OS face and pixel size as the final label.
+        private readonly GUIContent measure = new GUIContent();
+        public void Fit(Rect box,string text,int size,Color color,bool bold=false,
+            TextAnchor align=TextAnchor.MiddleLeft,int minimum=13)
+        {
+            measure.text=text;
+            float width=Actual(box).width-2;
+            while(size>minimum && Style(size,bold,align,false).CalcSize(measure).x>width) size--;
+            Text(box,text,size,color,bold,align);
+        }
+
+        // Command surfaces leave the world visible between independent
+        // groups. Only a painted rectangle can consume a pointer event.
+        public static readonly Color Slate=Rgb(0x0A1820,.91f), Rule=Rgb(0xABCED4,.24f);
+        public void Surface(Rect area)
+        {
+            Fill(area,Slate);
+            Fill(new Rect(area.x,area.y,area.width,1),Rule);
+            Block(area);
+        }
+
+        public Color Cell(Rect area,Action action,bool enabled=true,bool current=false,bool warning=false)
+        {
+            bool over=enabled && area.Contains(pointer);
+            if(over || current) Fill(area,over ? Rgb(0x35555F) : Rgb(0x1C4148));
+            else if(!enabled) Fill(area,Rgb(0x041218,.48f));
+            if(current || over || warning)
+                Fill(new Rect(area.x+5,area.yMax-3,area.width-10,3),warning ? Amber : Mint);
+            Block(area,enabled ? action : null);
+            return !enabled ? Quiet : warning ? Amber : over || current ? Mint : White;
         }
 
         public void Label(float x, float y, string text, Color color, float width = 240) =>

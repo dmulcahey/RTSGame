@@ -119,7 +119,7 @@ namespace Crossing
         private void DrawCrossings(DuelView v)
         {
             ObserveBridgeOrder(v);
-            if (rosterOpen || ordersOpen || utilitiesOpen || v.Passages.Length!=v.Layout.SpanCount) return;
+            if (v.Passages.Length!=v.Layout.SpanCount) return;
             int held=0,first=0,next=0;
             bool past=false;
             foreach (var u in v.Units)
@@ -133,9 +133,8 @@ namespace Crossing
             int danger=Array.FindIndex(v.Passages,p=>p.Seen && p.Warning>0);
             bool damaged=Array.Exists(v.Passages,p=>p.Seen && p.Open && p.Health<p.Maximum);
             string title=danger>=0 ? PassageName(danger)+" falling" : held>0 ? held==1 ? "1 route held" : $"{held} routes held" :
-                crossingsOpen ? "Hide panel" : damaged ? "Bridge damaged" : "Crossings";
-            ui.Button(new Rect(232,119,210,33),title+"    K",ToggleCrossings,
-                active:crossingsOpen || danger>=0 || held>0 || damaged,size:15);
+                damaged ? "Bridge damaged" : "";
+            CommandTab(CommandTool.Crossings,"K","Crossings",ToggleCrossings,crossingsOpen,title,title.Length>0);
             if (!crossingsOpen) return;
             if ((uint)crossing>=v.Passages.Length) { ClearBridgeSite(); crossing=0; }
             var card=new Rect(16,158,554,422);
