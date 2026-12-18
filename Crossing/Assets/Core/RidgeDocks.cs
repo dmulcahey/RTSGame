@@ -82,36 +82,73 @@ namespace Crossing
         {
             exit=default;
             if(layout.Coast==null || !layout.Coast.TryDock(Round(dock.X),Round(dock.Y),out var shore) ||
-                SkimmerInbound(dock) || !SeaLaunch(dock,shore)) return false;
+                SkimmerInbound(dock,shore) || !SeaLaunch(dock,shore) ||
+                !Departure(dock,shore,out _)) return false;
             exit=shore.Berth;
             return true;
         }
 
-        private void Launch(Unit dock,Unit ship)
+        // Check before consuming the ticket. Reuse the same test for a
+        // collector clearing its berth after the last receipt. Only friendly
+        // plans and currently visible bodies can influence the departure.
+        private bool Departure(Unit owner,ShoreSite site,out (int X,int Y) goal,Unit? newborn=null)
         {
-            // LaunchDoor already certified the hull at this berth. SeaRoute
-            // takes it through the mouth before turning toward any waypoint.
-            if(layout.Coast==null || !layout.Coast.TryDock(Round(dock.X),Round(dock.Y),out var shore)) return;
-            FaceOffshore(ship,shore);
-            bool Sail((int X,int Y) p)
+            goal=default;
+            int seat=owner.Seat;
+            var map=TravelFor(seat);
+            var a=site.Berth;
+            var b=site.Exit;
+            if(!RidgeFleet.Clear(map,seat,a.X,a.Y,b.X,b.Y)) return false;
+            bool Free((int X,int Y) p,bool ordered)
             {
-                if(Assigned(ship,p.X,p.Y) || !SeaRoute(ship,p.X,p.Y)) return false;
-                ship.State=Work.Move;
+                var turn=p;
+                if(ordered)
+                {
+                    var route=RidgeFleet.Plan(map,b.X,b.Y,p.X,p.Y,seat);
+                    if(route==null) return false;
+                    if(route.Count>0) turn=route.Peek();
+                }
+                else
+                {
+                    if(!RidgeFleet.Clear(map,seat,b.X,b.Y,p.X,p.Y)) return false;
+                    foreach(var building in map.Structures)
+                        if(RidgeSiting.TryShore(map,building,out var slip) &&
+                           RidgeFleet.InApproach(slip,p.X,p.Y)) return false;
+                }
+                foreach(var other in units)
+                {
+                    if(other==owner || other==newborn || other.Health<=0 || !RidgeStats.Marine(other.Kind)) continue;
+                    if(other.Seat!=seat && !RidgeVisible(seat,other)) continue;
+                    if(HullConflict(other,a.X,a.Y,b.X,b.Y) || HullConflict(other,b.X,b.Y,turn.X,turn.Y)) return false;
+                    if(other.Seat!=seat) continue;
+                    if(RidgeFleet.Obstructs(p.X,p.Y,other.TargetX,other.TargetY,other.TargetX,other.TargetY)) return false;
+                    if(ordered || other.Kind!=Hull.Skimmer || other.NodeId<0 ||
+                       other.State is not (Work.Gather or Work.Return)) continue;
+                    // Do not park across a working boat's next approach,
+                    // even if it is still loading while this ship launches.
+                    var source=layout.Site(other.NodeId);
+                    if(RidgeFleet.Obstructs(p.X,p.Y,b.X,b.Y,source.X,source.Y) ||
+                       other.Returning && RidgeFleet.Obstructs(p.X,p.Y,b.X,b.Y,other.X,other.Y)) return false;
+                }
                 return true;
             }
-            if(dock.HasRally && Sail((dock.RallyX,dock.RallyY))) return;
-
-            // Keep the slip free for the next launch. Spread idle hulls by
-            // their actual clearance, without claiming hidden traffic.
-            const int pitch=RidgeFleet.Separation;
-            for(int rank=1;rank<=3;rank++)
+            if(owner.Kind==Hull.Dock && owner.HasRally && Free((owner.RallyX,owner.RallyY),true))
             {
-                int distance=RidgeCoast.ExitDistance+rank*pitch;
-                if(Sail(shore.At(distance))) return;
-                for(int side=1;side<=rank;side++)
-                    if(Sail(shore.At(distance,side*pitch)) || Sail(shore.At(distance,-side*pitch))) return;
+                goal=(owner.RallyX,owner.RallyY);
+                return true;
             }
-            Sail(shore.Exit);
+            foreach(var p in RidgeFleet.ExitOptions(site))
+                if(Free(p,false)) { goal=p; return true; }
+            return false;
+        }
+
+        private void Launch(Unit dock,Unit ship)
+        {
+            // LaunchDoor checked this departure immediately before RidgeAdd.
+            // The ship leaves via the mouth before turning toward the goal.
+            if(layout.Coast==null || !layout.Coast.TryDock(Round(dock.X),Round(dock.Y),out var shore)) return;
+            FaceOffshore(ship,shore);
+            if(Departure(dock,shore,out var p,ship) && SeaRoute(ship,p.X,p.Y)) ship.State=Work.Move;
         }
     }
 }

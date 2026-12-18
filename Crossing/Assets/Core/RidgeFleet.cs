@@ -9,6 +9,39 @@ namespace Crossing
     public static class RidgeFleet
     {
         public const int Separation=2*RidgeCoast.HullRadius+2;
+
+        // The same swept disc protects motion, launch clearance and a
+        // reported approach. A target exactly one hull spacing away is legal.
+        public static bool Obstructs(double x,double y,double ax,double ay,double bx,double by)
+        {
+            double dx=bx-ax,dy=by-ay;
+            x-=ax; y-=ay;
+            double step=dx*dx+dy*dy;
+            double t=step==0?0:Math.Clamp((x*dx+y*dy)/step,0,1);
+            x-=t*dx; y-=t*dy;
+            return x*x+y*y<(long)Separation*Separation;
+        }
+
+        public static bool InApproach(ShoreSite site,double x,double y)=>
+            Obstructs(x,y,site.Berth.X,site.Berth.Y,site.Exit.X,site.Exit.Y);
+
+        // Turn *after* the surveyed mouth. Prefer a broadside stop so the
+        // next ship can approach straight in. Callers check the water and
+        // traffic they actually know before choosing any of these points.
+        public static IEnumerable<(int X,int Y)> ExitOptions(ShoreSite site)
+        {
+            const int pitch=Separation+300;
+            for(int rank=1;rank<=3;rank++)
+                for(int forward=0;forward<=rank;forward++)
+                {
+                    int distance=RidgeCoast.ExitDistance+forward*pitch;
+                    yield return site.At(distance,rank*pitch);
+                    yield return site.At(distance,-rank*pitch);
+                }
+            for(int rank=1;rank<=3;rank++)
+                yield return site.At(RidgeCoast.ExitDistance+rank*pitch);
+        }
+
         public static int Weight(Hull kind)=>kind switch
         {
             Hull.Heavy=>2,
@@ -153,14 +186,8 @@ namespace Crossing
 
         // A hull-sized separation disc sweeps the complete segment. This
         // also protects the launch lane from a boat crossing between ends.
-        private static bool HullConflict(Unit other,double x,double y,double tx,double ty)
-        {
-            double dx=tx-x,dy=ty-y,ax=other.X-x,ay=other.Y-y;
-            double step=dx*dx+dy*dy;
-            double t=step==0?0:Math.Clamp((ax*dx+ay*dy)/step,0,1);
-            ax-=t*dx;ay-=t*dy;
-            return ax*ax+ay*ay<(long)RidgeFleet.Separation*RidgeFleet.Separation;
-        }
+        private static bool HullConflict(Unit other,double x,double y,double tx,double ty)=>
+            RidgeFleet.Obstructs(other.X,other.Y,x,y,tx,ty);
 
         private bool SeaLaunch(Unit dock,ShoreSite site)
         {
