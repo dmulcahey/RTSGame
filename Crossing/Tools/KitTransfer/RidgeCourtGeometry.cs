@@ -121,48 +121,96 @@ namespace Crossing
                 m.Box(0,-.065f,back-.038f,2*half,.13f,.076f,Shade);
             }
 
-            // CU-W01. Two unsupported openings in one porcelain-metal shell.
-            // Each section carries the external crown and the internal reveal.
-            // The long right-hand reveal projects past the skin as a glass hood.
+            // CU-W01, lower market. Each station follows a rolled plate from
+            // the sheltered stock room out to the return enclosing the lens.
+            // The subdivided curved skin, the frame, and the inset all meet on
+            // the same station lines, including the end cheeks over the piers.
             private const uint Porcelain=0xe4e5df, WarmWhite=0xeceae3, Chalk=0xd8dcd9,
                 Steel=0xabb6bb, Seal=0x182533, PearlBlue=0x285b88, Satin=0xb99c68,
-                ShelfLight=0xcfffbd78;
+                ShelfLight=RidgeMarketLighting.Trim;
             private const float Spring=2.24f, FaceZ=2.12f, SpineZ=-2.12f, CabinetZ=.53f;
-            private const int WestStart=3, WestEnd=11, EastStart=12, EastEnd=24;
+            private const int WestStart=3, WestEnd=11, EastStart=12, EastEnd=24, End=27;
+            private const int LightBack=4,LightFront=8,Toe=15;
+            private const int CutStart=EastStart+2,CutEnd=EastEnd-2;
+
             private readonly struct Section
             {
-                internal readonly float x, head, roof, throat, lip;
-                internal Section(float x,float head,float roof)
+                internal readonly float x,head,roof,lip,rise;
+                internal Section(float station)
                 {
-                    this.x=x;
-                    this.head=head;
-                    this.roof=roof;
-                    float rise=head-Spring;
-                    throat=FaceZ+rise*(x< -1f?.49f:-.42f);
-                    lip=x< -1f?throat:FaceZ+rise*.51f;
+                    float arch=0;
+                    bool east=station>=EastStart && station<=EastEnd;
+                    if(east || station>=WestStart && station<=WestEnd)
+                    {
+                        float t=east?(station-EastStart)/(EastEnd-EastStart):
+                            (station-WestStart)/(WestEnd-WestStart);
+                        float c=Mathf.Cos(t*Mathf.PI);
+                        float s=t<=0 || t>=1?0:Mathf.Sin(t*Mathf.PI);
+                        arch=s*Mathf.Sqrt(1+.75f*c*c);
+                        x=east?Mathf.Lerp(-.69f,5.84f,(1-c)*.5f):
+                            Mathf.Lerp(-5.84f,-1.79f,(1-c)*.5f);
+                    }
+                    else if(station<WestStart)x=Mathf.Lerp(-6.52f,-5.84f,station/WestStart);
+                    else if(station>EastEnd)x=Mathf.Lerp(5.84f,6.52f,(station-EastEnd)/(End-EastEnd));
+                    else x=Mathf.Lerp(-1.79f,-.69f,station-WestEnd);
+                    float e=x/6.565f;
+                    roof=3.28f+2.765f*Mathf.Sqrt(1-e*e*e*e)+.045f*e;
+                    head=Spring+arch*(east?1.745f:1.58f);
+                    lip=FaceZ+arch*(east?1.38f:.75f);
+                    rise=east?1.32f*arch:0;
                 }
-                internal Vector3 Crown(float t) =>
-                    P(x,roof-.23f*(1-t)*(1-t),Mathf.Lerp(SpineZ,throat-.255f,t));
-                internal Vector3 Edge(float t) => P(x,head,Mathf.Lerp(throat,lip,t));
-                internal Vector3 Fold(float v) =>
-                    P(x,Mathf.Lerp(head+.12f,roof-.24f,v),throat+.045f*v);
+
+                // The low end of each glass course sits over the inner
+                // transom. The projecting end turns upwards to catch light.
+                internal Vector3 Edge(float t) =>
+                    P(x,head+rise*t*(.83f+.17f*t),Mathf.Lerp(.98f,lip,t));
+
+                // The shoulder forms one curved piece with the fascia.
+                // Leave the front light well open over the cobalt roof.
+                internal Vector3 SkinPoint(int k)
+                {
+                    float rim=head+rise;
+                    switch(k)
+                    {
+                        case 0: return P(x,roof-.354f,SpineZ);
+                        case 1: return P(x,roof-.132f,-1.34f+.021f*x);
+                        case 2: return P(x,roof-.025f,-.28f+.016f*x);
+                        case 3: return P(x,roof,.56f);
+                        case 4: return P(x,roof-.034f,1.19f);
+                        case 8: return P(x,rim+.43f,lip-.335f);
+                        case 9: return P(x,rim+.33f,lip-.163f);
+                        case 10:return P(x,rim+.214f,lip-.044f);
+                        case 11:return P(x,rim+.117f,lip+.038f);
+                        case 12:return P(x,rim+.018f,lip+.061f);
+                        case 13:return P(x,rim-.047f,lip+.042f);
+                        case 14:return P(x,rim-.056f,lip-.024f);
+                        case 15:return Edge(1);
+                    }
+                    // A tangent-preserving cubic on the turn into the pier.
+                    float f=(k-LightBack)/(float)(LightFront-LightBack);
+                    float g=1-f;
+                    Vector3 a=SkinPoint(LightBack),d=SkinPoint(LightFront);
+                    float dz=d.z-a.z, dy=d.y-a.y;
+                    Vector3 b=a+P(0,-.042f,dz*.56f);
+                    Vector3 c=d-P(0,dy*.29f,dz*.077f);
+                    return a*(g*g*g)+b*(3*g*g*f)+c*(3*g*f*f)+d*(f*f*f);
+                }
             }
-            private static readonly Section[] Arch =
+
+            private int Steps=>Fine?4:Mid?2:1;
+            private const int Courses=4;
+            private static Color32 Tint(uint paint)
             {
-                new(-6.52f,Spring,3.67f),new(-6.43f,Spring,4.07f),new(-6.21f,Spring,4.46f),
-                new(-5.84f,Spring,4.81f),new(-5.73f,2.85f,4.88f),new(-5.40f,3.31f,5.07f),
-                new(-4.74f,3.64f,5.32f),new(-3.82f,3.77f,5.53f),new(-2.94f,3.70f,5.66f),
-                new(-2.32f,3.47f,5.71f),new(-1.98f,3.06f,5.74f),new(-1.79f,Spring,5.75f),
-                new(-.69f,Spring,5.79f),new(-.58f,3.13f,5.80f),new(-.38f,3.86f,5.81f),
-                new(-.01f,4.28f,5.82f),new(.52f,4.53f,5.83f),new(1.21f,4.68f,5.84f),
-                new(2.09f,4.76f,5.83f),new(3.04f,4.79f,5.77f),new(4.12f,4.75f,5.60f),
-                new(4.90f,4.55f,5.39f),new(5.46f,4.16f,5.14f),new(5.73f,3.54f,4.98f),
-                new(5.84f,Spring,4.90f),new(6.19f,Spring,4.53f),new(6.42f,Spring,4.10f),
-                new(6.52f,Spring,3.67f)
+                Color color=new Color32((byte)(paint>>16),(byte)(paint>>8),(byte)paint,(byte)(paint>>24));
+                return color.linear;
+            }
+            private static uint Skin(int cell) => (cell%13) switch
+            {
+                0 or 5 => 0xe0dfd8, 3 or 7 or 10 => 0xd2d7d6, _ => 0xdadcda
             };
 
-            // Distances in metres to each opposite pair, following the
-            // sloping pane. Every facet resets the optical edge treatment.
+            // Distances to the four true tile edges, in metres. Adjacent
+            // subdivisions of one curved pane share its edge coordinates.
             private void Sheet(Vector3 a,Vector3 b,Vector3 c,Vector3 d,Color32 color)
             {
                 float width=((b-a).magnitude+(c-d).magnitude)*.5f;
@@ -175,29 +223,22 @@ namespace Crossing
                 m.Face(i,i+1,i+2,i+3);
             }
 
-            private void Pane(Vector3 a,Vector3 b,Vector3 c,Vector3 d,bool cobalt=false) =>
-                Sheet(a,b,c,d,cobalt?new Color32(6,32,159,255):new Color32(255,255,255,0));
+            private void Pane(Vector3 a,Vector3 b,Vector3 c,Vector3 d) =>
+                Sheet(a,b,c,d,new Color32(255,255,255,0));
 
-            private static uint Skin(int cell) => (cell%13) switch
-            {
-                0 or 5 => WarmWhite, 3 or 7 or 10 => Chalk, _ => Porcelain
-            };
-
-            // A recessed bedding strip sits between pressed sheets. The tall
-            // returns catch raking light, including at the edge of a shadow.
+            // Pressed access panels at the foot of the structural skin.
             private void Press(Vector3 a,Vector3 b,Vector3 c,Vector3 d,uint paint)
             {
                 if(!Mid){m.Quad(a,b,c,d,paint);return;}
                 Vector3 n=Vector3.Cross(b-a,d-a).normalized;
                 Vector3 Offset(Vector3 p,Vector3 along,Vector3 up) =>
-                    p+(along-p).normalized*.009f+(up-p).normalized*.009f+n*.021f;
+                    p+(along-p).normalized*.006f+(up-p).normalized*.006f+n*.009f;
                 var p=Offset(a,b,d);
                 var q=Offset(b,c,a);
                 var r=Offset(c,d,b);
                 var s=Offset(d,a,c);
                 m.Quad(a,b,c,d,Iron);
-                Color raw=new Color32((byte)(paint>>16),(byte)(paint>>8),(byte)paint,0);
-                Sheet(p,q,r,s,raw.linear);
+                Sheet(p,q,r,s,Tint(paint));
                 if(!Fine)return;
                 m.Quad(a,b,q,p,Steel);
                 m.Quad(b,c,r,q,Steel);
@@ -207,185 +248,371 @@ namespace Crossing
 
             internal void Arcade(bool glass)
             {
-                for(int i=0;i<Arch.Length-1;i++)
+                int steps=Steps;
+                var profile=new Section[End*steps+1];
+                for(int k=0;k<profile.Length;k++)profile[k]=new Section(k/(float)steps);
+                for(int k=0;k<profile.Length-1;k++)
                 {
-                    Section a=Arch[i],b=Arch[i+1];
-                    RoofBay(i,a,b,glass);
-                    if(i>=EastStart && i<EastEnd) BlueHood(i,a,b,glass);
+                    int i=k/steps;
+                    Section a=profile[k],b=profile[k+1];
+                    Shell(profile,k,glass);
+                    if(i>=EastStart && i<EastEnd)BlueHood(profile,k,glass);
                     if(glass)continue;
-
-                    // The flange comes down the haunch without a joint at
-                    // the spring. A second, inboard seal outlines the recess.
-                    Vector3 l=a.Edge(0),r=b.Edge(0);
-                    m.Quad(l,r,b.Fold(0),a.Fold(0),Enamel);
-                    var gasket=P(0,.031f,.012f);
-                    var chrome=P(0,.065f,.018f);
-                    m.Quad(l+gasket,r+gasket,r+chrome,l+chrome,Satin);
-                    int parts=Mid && a.roof+b.roof-a.head-b.head>3.85f?2:1;
-                    for(int j=0;j<parts;j++)
-                    {
-                        float lo=j/(float)parts,hi=(j+1f)/parts;
-                        Press(a.Fold(lo),b.Fold(lo),b.Fold(hi),a.Fold(hi),Skin(i+3*j));
-                    }
-                    var shoulder=P(0,.155f,-.079f);
-                    Vector3 u=a.Fold(1),v=b.Fold(1);
-                    m.Quad(u,v,v+shoulder,u+shoulder,Porcelain);
-                    m.Quad(u+shoulder,v+shoulder,b.Crown(1),a.Crown(1),WarmWhite);
-
-                    // Only the underside of the west vault is solid to its
-                    // leading edge. The east lining ends at the glass rebate.
                     if(i>=WestStart && i<WestEnd || i>=EastStart && i<EastEnd)
                     {
                         var p=P(a.x,a.head,CabinetZ);
                         var q=P(b.x,b.head,CabinetZ);
-                        m.Quad(p,q,r,l,i<EastStart?0x8c7b64u:PearlBlue);
-                        if(Mid)
+                        Vector3 left=a.Edge(0),right=b.Edge(0);
+                        m.Quad(p,q,right,left,Graphite);
+                        if(i<WestEnd)
                         {
-                            m.Beam(p,q,.086f,.078f,Graphite);
-                            if(i%2==0)m.Beam(p,l,.045f,.052f,Iron);
+                            m.Quad(left,right,b.Edge(1),a.Edge(1),0x1f957960);
+                            if(Mid && k%steps==0 && (i&1)==0)
+                                m.Beam(left,a.Edge(1),.031f,.045f,Steel);
                         }
+                        if(Mid)m.Beam(p,q,.045f,.061f,Iron);
+                    }
+                    else
+                    {
+                        // Continuous cap over the whole pier including the
+                        // cut corners. No daylight slot behind the front lip.
+                        m.Quad(P(a.x,Spring,.425f),P(b.x,Spring,.425f),b.Edge(1),a.Edge(1),Iron);
                     }
                 }
-                for(int side=-1;side<=1;side+=2) Cheek(side,glass);
-                Shopfront(glass);
+                for(int side=-1;side<=1;side+=2)Cheek(side,glass);
+                Shopfront(profile,glass);
                 if(glass)return;
+                UpperRoom(profile);
+                Threshold();
                 Pier(-6.52f,-5.84f,false);
                 Pier(-1.79f,-.69f,true);
                 Pier(5.84f,6.52f,false);
                 for(int i=-2;i<=2;i++)Service(i*2.50f,-1.83f,i==0 || i==-2);
                 m.Box(0,3.18f,-1.94f,12.64f,.16f,.40f,Pearl);
-                HangingStrip(Plan.MarketLamp,.35f,1.24f);
-                HangingStrip(WestLamp,0,1.76f);
-                HangingStrip(EastLamp,0,2.18f);
+                HangingStrip(profile,Plan.MarketLamp,.35f,1.24f);
+                HangingStrip(profile,WestLamp,0,1.76f);
+                HangingStrip(profile,EastLamp,0,2.18f);
             }
 
-            private void RoofBay(int i,Section a,Section b,bool glass)
+            // One unbroken normal field across the formed outer sheets.
+            // A seam is added only at an actual joint, never per facet.
+            private static Vector3 CrownNormal(Section[] profile,int k,int row)
             {
-                // One narrow cut in the broad crown. Real inclined returns
-                // separate the roof lights from the weatherproof metal.
-                const int first=8, last=17;
-                bool light=i>=first && i<last;
-                float Cut(int j,Section s) => j switch
+                int l=Mathf.Max(k-1,0),r=Mathf.Min(profile.Length-1,k+1);
+                Vector3 side=profile[r].SkinPoint(row)-profile[l].SkinPoint(row);
+                Section a=profile[k];
+                Vector3 roll=a.SkinPoint(Mathf.Min(row+1,Toe))-a.SkinPoint(Mathf.Max(0,row-1));
+                return Vector3.Cross(roll,side).normalized;
+            }
+
+            private void Joint(Vector3 a,Vector3 b,Vector3 an,Vector3 bn,float width)
+            {
+                Vector3 along=(b-a).normalized;
+                var left=Vector3.Cross(an,along).normalized*width;
+                var right=Vector3.Cross(bn,along).normalized*width;
+                a+=an*.004f;
+                b+=bn*.004f;
+                m.Quad(a-left,b-right,b+right,a+left,0x566064);
+                if(Fine)m.Quad(a+left,b+right,b+right*1.41f,a+left*1.41f,0xb8c2c1);
+            }
+
+            private void Shell(Section[] profile,int k,bool glass)
+            {
+                int steps=Steps,i=k/steps;
+                Section a=profile[k],b=profile[k+1];
+                bool slot=i>=8 && i<17;
+                bool glazing=i>=CutStart && i<CutEnd;
+                if(glass)
                 {
-                    0=>0, 1=>.258f+.009f*s.x, 2=>.561f+.006f*s.x, _=>1
-                };
-                var recess=Vector3.down*.082f;
-                int rows=Mid||light?3:1;
-                for(int j=0;j<rows;j++)
-                {
-                    Vector3 p=a.Crown(Cut(j,a)),q=b.Crown(Cut(j,b));
-                    Vector3 u=a.Crown(Cut(rows==1?3:j+1,a)),v=b.Crown(Cut(rows==1?3:j+1,b));
-                    if(light && j==1)
+                    if(slot)
                     {
-                        if(glass)Pane(p+recess,u+recess,v+recess,q+recess);
-                        else
+                        Vector3 inset=Vector3.down*.068f;
+                        ClearStrip(profile,k,a.SkinPoint(1)+inset,a.SkinPoint(2)+inset,
+                             b.SkinPoint(2)+inset,b.SkinPoint(1)+inset);
+                    }
+                    var lo=P(a.x,3.205f,SpineZ+.054f);
+                    var to=P(b.x,3.205f,SpineZ+.054f);
+                    var top=P(0,-.12f,.054f);
+                    ClearStrip(profile,k,lo,a.SkinPoint(0)+top,b.SkinPoint(0)+top,to);
+                    return;
+                }
+
+                Vector3 rear=P(0,-.12f,.054f);
+                m.Quad(a.SkinPoint(0)+rear,a.SkinPoint(0),b.SkinPoint(0),b.SkinPoint(0)+rear,Chalk);
+                if(Mid && (k%(2*steps))==0)
+                    m.Beam(P(a.x,3.205f,SpineZ+.054f),a.SkinPoint(0)+rear,.056f,.105f,Iron);
+
+                for(int row=0;row<Toe;row++)
+                {
+                    Vector3 p=a.SkinPoint(row),q=b.SkinPoint(row);
+                    Vector3 u=a.SkinPoint(row+1),v=b.SkinPoint(row+1);
+                    if(slot && row==1)
+                    {
+                        var drop=Vector3.down*.068f;
+                        m.Quad(p,p+drop,q+drop,q,Enamel);
+                        m.Quad(u,v,v+drop,u+drop,Enamel);
+                        if(k==8*steps)m.Quad(p,u,u+drop,p+drop,Enamel);
+                        if(k==17*steps-1)m.Quad(q,q+drop,v+drop,v,Enamel);
+                        if(Mid && k%(2*steps)==0)m.Beam(p+drop,u+drop,.059f,.088f,Graphite);
+                        continue;
+                    }
+                    if(glazing && row>=LightBack && row<LightFront)
+                    {
+                        // Splayed reveals in the roof opening return all the
+                        // way to the glazing. The same four curves bound both.
+                        if(row==LightBack)m.Quad(p,a.Edge(0),b.Edge(0),q,Enamel);
+                        if(row==LightFront-1)m.Quad(u,v,b.Edge(1),a.Edge(1),Graphite);
+                        if(k==CutStart*steps || k==CutEnd*steps-1)
                         {
-                            m.Quad(p,p+recess,q+recess,q,Enamel);
-                            m.Quad(u,v,v+recess,u+recess,Enamel);
-                            if(i==first)m.Quad(p,u,u+recess,p+recess,Enamel);
-                            if(i==last-1)m.Quad(q,q+recess,v+recess,v,Enamel);
-                            if(i==first || Mid && i%2==0)m.Beam(p+recess,u+recess,.063f,.095f,Graphite);
-                            if(Mid)
-                            {
-                                m.Beam(p,q,.07f,.054f,Steel);
-                                m.Beam(u,v,.07f,.054f,Steel);
-                            }
+                            Section end=k==CutStart*steps?a:b;
+                            float t=(row-LightBack)/(float)(LightFront-LightBack);
+                            float next=t+1f/(LightFront-LightBack);
+                            Vector3 x=end.SkinPoint(row),y=end.SkinPoint(row+1);
+                            if(k==CutStart*steps)m.Quad(x,y,end.Edge(next),end.Edge(t),Steel);
+                            else m.Quad(y,x,end.Edge(t),end.Edge(next),Steel);
+                        }
+                        continue;
+                    }
+
+                    Vector3 np=CrownNormal(profile,k,row),nu=CrownNormal(profile,k,row+1);
+                    Vector3 nq=CrownNormal(profile,k+1,row),nv=CrownNormal(profile,k+1,row+1);
+                    uint paint=row>=13?Enamel:row==12?Satin:row>=10?Porcelain:
+                        Skin((i+1)/2+(row>=9?7:row>=5?3:row>=2?5:0));
+                    var color=Tint(paint);
+                    int start=m.Add(p,np,color);
+                    m.Add(u,nu,color);m.Add(v,nv,color);m.Add(q,nq,color);
+                    m.Face(start,start+1,start+2,start+3);
+                    bool joint=k%steps==0 && (i&1)==1;
+                    if(Mid && joint && row<12)Joint(p,u,np,nu,.0055f);
+                    if(Mid && (row==2 || row==5 || row==9))Joint(p,q,np,nq,.006f);
+                    if(Fine && joint && (row==2 || row==9))
+                        m.Pipe(p+np*.004f,p+np*.011f,.016f,Zinc,7);
+                }
+            }
+            // The roof vent and rear windows are curved individual panes.
+            // Keep one UV rectangle per framed window across all subdivisions.
+            private void ClearStrip(Section[] profile,int k,Vector3 a,Vector3 b,Vector3 c,Vector3 d)
+            {
+                int begin=k-k%Steps;
+                float left=profile[begin].x,right=profile[begin+Steps].x;
+                var normal=Vector3.Cross(b-a,d-a).normalized;
+                var clear=new Color32(255,255,255,0);
+                float h=((b-a).magnitude+(c-d).magnitude)*.5f;
+                int i=m.Add(a,normal,clear,new Vector4(0,a.x-left,h,right-a.x));
+                m.Add(b,normal,clear,new Vector4(h,b.x-left,0,right-b.x));
+                m.Add(c,normal,clear,new Vector4(h,c.x-left,0,right-c.x));
+                m.Add(d,normal,clear,new Vector4(0,d.x-left,h,right-d.x));
+                m.Face(i,i+1,i+2,i+3);
+            }
+
+            private static Vector3 HoodNormal(Section[] profile,int k,float t)
+            {
+                Section a=profile[k];
+                var across=profile[Mathf.Min(k+1,profile.Length-1)].Edge(t)-
+                    profile[Mathf.Max(k-1,0)].Edge(t);
+                return Vector3.Cross(a.Edge(t+.01f)-a.Edge(t-.01f),across).normalized;
+            }
+
+            private void BlueHood(Section[] profile,int k,bool glass)
+            {
+                int count=Steps,begin=k-k%count;
+                Section a=profile[k],b=profile[k+1];
+                bool rib=k==begin;
+                // Swept edges share one metric rectangle and one smooth
+                // vertex normal. Leave a gasket only at a physical division.
+                var cobalt=new Color32(6,32,159,255);
+                float Length(int from,int to,float t)
+                {
+                    float distance=0;
+                    for(int j=from;j<to;j++)
+                        distance+=(profile[j+1].Edge(t)-profile[j].Edge(t)).magnitude;
+                    return distance;
+                }
+                int Tile(float t,float h,float end,int index)
+                {
+                    float lo=Length(begin,index,t),hi=Length(index,begin+count,t);
+                    return m.Add(profile[index].Edge(t),HoodNormal(profile,index,t),cobalt,
+                        new Vector4(h,lo,end,hi));
+                }
+                for(int j=0;j<Courses;j++)
+                {
+                    float t=j/(float)Courses,next=(j+1f)/Courses;
+                    var p=a.Edge(t);
+                    var q=b.Edge(t);
+                    var u=a.Edge(next);
+                    if(glass)
+                    {
+                        float h=(u-p).magnitude,w=(b.Edge(next)-q).magnitude;
+                        int first=Tile(t,0,h,k);
+                        Tile(next,h,0,k);
+                        Tile(next,w,0,k+1);
+                        Tile(t,0,w,k+1);
+                        m.Face(first,first+1,first+2,first+3);
+                        continue;
+                    }
+                    if(rib && (Mid || (begin/count)%2==0))
+                    {
+                        float taper=.087f-.038f*t;
+                        var overlap=(u-p).normalized*.013f;
+                        m.Beam(p-overlap,u+overlap,taper,.08f,Enamel);
+                        if(Fine)
+                        {
+                            var inset=Vector3.down*.044f;
+                            m.Beam(p+inset,u+inset,taper*.39f,.016f,Steel);
+                            if(j==1 || j==3)
+                                m.Pipe(p+inset,p+inset*1.31f,.023f,Brass,7);
                         }
                     }
-                    else if(!glass)Press(p,u,v,q,Skin(i*5+j));
-                }
-
-                // The high, rear-facing strip is transparent above the
-                // working shutters. Keep the sill independent of the glass.
-                var lo=P(a.x,3.205f,SpineZ+.054f);
-                var to=P(b.x,3.205f,SpineZ+.054f);
-                var top=P(0,-.12f,.054f);
-                var left=a.Crown(0)+top;
-                var right=b.Crown(0)+top;
-                if(glass){Pane(lo,left,right,to);return;}
-                m.Quad(left,a.Crown(0),b.Crown(0),right,Chalk);
-                if(Mid && i%2==0)m.Beam(lo,left,.056f,.11f,Iron);
-                if(Fine && i%4==2)m.Beam(lo,to,.092f,.046f,Satin);
-            }
-
-            private void BlueHood(int i,Section a,Section b,bool glass)
-            {
-                // Under the edge cap a single outward-curved skin carries
-                // the dedicated linear cobalt tint. The live glass shader
-                // supplies both surfaces for this inset alone.
-                var p=a.Edge(0);
-                var q=b.Edge(0);
-                var u=a.Edge(1);
-                var v=b.Edge(1);
-                if(i==EastStart || i==EastEnd-1)
-                {
-                    if(!glass)
+                    if(j==0 || Mid && (Fine || j==2))
                     {
-                        if(i==EastStart)m.Triangle(p,v,q,PearlBlue);
-                        else m.Triangle(p,u,q,PearlBlue);
+                        float w=j==0?.073f:.037f;
+                        Vector3 reach=(q-p).normalized*.009f;
+                        m.Beam(p-reach,q+reach,w,.052f,Enamel);
                     }
                 }
-                else
-                {
-                    int courses=Fine?4:Mid?3:1;
-                    for(int j=0;j<courses;j++)
-                    {
-                        float t=j/(float)courses,next=(j+1f)/courses;
-                        if(glass)Pane(a.Edge(t),a.Edge(next),b.Edge(next),b.Edge(t),true);
-                        else if(j>0)
-                            m.Beam(a.Edge(t),b.Edge(t),.046f,.055f,Enamel);
-                    }
-                }
-                if(glass)return;
-                if(i>EastStart)m.Beam(p,u,Mid?.067f:.085f,.094f,Enamel);
-                if(Fine && i>EastStart && (i&1)==0)
-                    m.Beam(p+Vector3.up*.054f,u+Vector3.up*.054f,.03f,.022f,Steel);
-                // Fold back over the lead edge, with a real dark slot under
-                // the ivory lip. This is the brightest line of the silhouette.
-                var foot=P(0,-.073f,.018f);
-                var nose=P(0,.007f,.072f);
-                var crown=P(0,.139f,.069f);
-                var back=P(0,.169f,-.065f);
-                m.Quad(u+foot,v+foot,v+nose,u+nose,Enamel);
-                m.Quad(u+nose,v+nose,v+crown,u+crown,Porcelain);
-                m.Quad(u+crown,v+crown,v+back,u+back,WarmWhite);
-                m.Quad(u+back,v+back,v+foot,u+foot,Iron);
-                if(Mid)m.Beam(u+foot,v+foot,.062f,.033f,PearlBlue);
             }
 
             private void Cheek(int side,bool glass)
             {
-                // The windows return round the end cabinets, inside the
-                // casing. The lift-side joint has 100 mm of spare width.
-                const float x=6.52f;
-                float outboard=x*side;
-                Vector3 Jamb(float y,float z) => P(outboard,y,z);
+                // Close the cap to exactly the same curved hem as the roof.
+                float outboard=6.52f*side;
                 float from=side==1?-1.47f:.40f,to=side==1?.40f:-1.47f;
                 if(glass)
                 {
-                    float l=side*6.472f;
-                    Pane(P(l,.72f,from),P(l,3.09f,from),P(l,3.09f,to),P(l,.72f,to));
+                    float x=side*6.472f;
+                    Pane(P(x,.72f,from),P(x,3.09f,from),P(x,3.09f,to),P(x,.72f,to));
                     return;
                 }
-                m.Box(side*6.399f,.36f,-.846f,.242f,.72f,2.547f,Chalk);
-                m.Box(side*6.391f,1.92f,-1.794f,.258f,2.47f,.652f,Porcelain);
+                Section end=new(side<0?0:End);
+                var hub=P(outboard,3.018f,.637f);
+                void Close(Vector3 p,Vector3 q)
+                {
+                    if(Vector3.Cross(p-hub,q-hub).x*side>0)m.Triangle(hub,p,q,Chalk);
+                    else m.Triangle(hub,q,p,Chalk);
+                }
+                for(int j=0;j<Toe;j++)Close(end.SkinPoint(j),end.SkinPoint(j+1));
+                Vector3 a=P(outboard,Spring,.49f),b=P(outboard,2.993f,.49f);
+                Vector3 c=P(outboard,2.993f,SpineZ);
+                Close(end.SkinPoint(Toe),a);
+                Close(a,b);
+                Close(b,c);
+                Close(c,end.SkinPoint(0));
+                // Backing extends under the entire side return. The small
+                // overlap at the sill hides the shadow joint from underneath.
+                m.Box(side*6.395f,.36f,-.846f,.242f,.72f,2.547f,Chalk);
+                m.Box(side*6.387f,1.92f,-1.794f,.258f,2.47f,.652f,Porcelain);
                 m.Box(side*6.412f,1.88f,.472f,.188f,2.42f,.148f,Steel);
                 m.Box(side*6.408f,.727f,-.535f,.278f,.086f,1.881f,Satin);
-                m.Box(side*6.416f,2.63f,1.32f,.208f,.79f,1.60f,Chalk);
-                Section end=Arch[side<0?0:Arch.Length-1];
-                void Side(Vector3 a,Vector3 b,Vector3 c,Vector3 d)
-                {
-                    if(side>0)Press(a,b,c,d,Chalk);
-                    else Press(d,c,b,a,Chalk);
-                }
-                Side(Jamb(3.02f,SpineZ),end.Crown(0),end.Crown(1),Jamb(3.02f,FaceZ-.255f));
-                Side(Jamb(3.02f,FaceZ-.255f),end.Crown(1),end.Fold(1),Jamb(3.02f,FaceZ));
+                m.Box(side*6.420f,3.000f,-.531f,.216f,.092f,2.08f,Steel);
+                m.Box(side*6.420f,2.282f,.506f,.213f,1.483f,.178f,Iron);
                 if(!Mid)return;
                 m.Box(side*6.489f,1.87f,-.497f,.092f,2.28f,.056f,Iron);
                 m.Box(side*6.513f,.215f,-.828f,.112f,.43f,2.583f,Graphite);
                 m.Pipe(P(side*6.55f,.21f,-1.85f),P(side*6.55f,3.27f,-1.85f),.064f,Zinc,8);
                 if(Fine)for(int j=0;j<5;j++)
                     m.Box(side*6.549f,2.033f+.128f*j,-1.642f,.069f,.044f,.254f,Steel);
+            }
+
+            private void UpperRoom(Section[] profile)
+            {
+                // Upper storage and service ceiling. Both rear windows and
+                // front transoms have a real, independently enclosed reveal.
+                // The backing also survives with all transparent draws off.
+                for(int k=0;k<profile.Length-1;k++)
+                {
+                    Section a=profile[k],b=profile[k+1];
+                    float ha=a.roof-.366f,hb=b.roof-.366f;
+                    Vector3 p=P(a.x,3.06f,-1.314f),q=P(b.x,3.06f,-1.314f);
+                    Vector3 u=P(a.x,ha,-1.314f),v=P(b.x,hb,-1.314f);
+                    m.Quad(p,q,v,u,0x25775842);
+                    var depth=Vector3.back*.208f;
+                    m.Quad(p+depth,u+depth,v+depth,q+depth,Graphite);
+                    m.Quad(u,v,v+depth,u+depth,Graphite);
+                    // Underside of the roof well and a lower acoustic liner.
+                    var wallA=P(a.x,ha,.59f);
+                    var wallB=P(b.x,hb,.59f);
+                    m.Quad(u,v,wallB,wallA,0x258a7158);
+                    m.Quad(wallA,wallB,v,u,Iron);
+                    float aa=Mathf.Min(4.12f,ha-.075f),bb=Mathf.Min(4.12f,hb-.075f);
+                    var l=P(a.x,aa,.58f);
+                    var r=P(b.x,bb,.58f);
+                    m.Quad(P(a.x,aa,-1.344f),P(b.x,bb,-1.344f),r,l,0x26927c60);
+                    m.Quad(l,r,wallB,wallA,0x27725c46);
+                    // A downstand closes the gap to the inner arch at every
+                    // station, even at the two different spring heights.
+                    float topA=Mathf.Min(a.head,aa-.018f),topB=Mathf.Min(b.head,bb-.018f);
+                    var la=P(a.x,topA,.582f);
+                    var rb=P(b.x,topB,.582f);
+                    m.Quad(la,rb,r,l,0x185e4b39);
+                    m.Quad(la,P(a.x,topA,CabinetZ),P(b.x,topB,CabinetZ),rb,Enamel);
+                }
+                for(int s=-1;s<=1;s+=2)
+                {
+                    // Close the side view through the last bay and rear sill.
+                    m.Box(s*6.296f,1.718f,-.574f,.068f,3.436f,2.247f,0x1549382e);
+                    m.Box(s*6.342f,3.227f,-1.578f,.216f,.365f,.88f,Graphite);
+                }
+                m.Box(0,3.21f,-.51f,12.52f,.11f,1.701f,0x544339);
+                m.Box(0,3.176f,.363f,12.55f,.115f,.095f,0x8e7149);
+                m.Box(0,3.137f,.412f,12.467f,.029f,.038f,ShelfLight);
+                for(int i=0;i<5;i++)
+                {
+                    float x=(i-2)*2.5f;
+                    m.Box(x,3.54f,-.954f,2.42f,.574f,.189f,i==1?0x19574538u:0x2355402au);
+                    if(!Mid)continue;
+                    m.Box(x,3.78f,-.47f,2.42f,.054f,.873f,0x986a40);
+                    m.Box(x,3.737f,-.04f,2.277f,.034f,.062f,ShelfLight);
+                    for(int s=-1;s<=1;s+=2)
+                        m.Box(x+s*1.186f,3.524f,-.425f,.042f,.566f,.845f,Steel);
+                    for(int j=0;j<6;j++)
+                    {
+                        int item=(i*7+j*3)%11;
+                        float dx=x-1.00f+.375f*j;
+                        float h=.157f+.021f*item;
+                        float z=-.319f-.035f*(item%4);
+                        uint tint=(item%4) switch {0=>0x345758u,1=>0xe2c185u,2=>0x952f23u,_=>0x345389u};
+                        m.Box(dx,3.265f+h*.5f,z,.264f,h,.33f,tint);
+                        if(Fine)
+                        {
+                            m.Box(dx,3.265f+h*.48f,z+.169f,.137f,.057f,.01f,Porcelain);
+                            m.Box(dx,3.263f+h,z,.297f,.032f,.353f,Satin);
+                        }
+                    }
+                }
+                foreach(float x in new[]{1.08f,3.72f})
+                {
+                    m.Box(x,3.814f,-.11f,1.719f,.124f,.278f,Seal);
+                    m.Box(x,3.752f,-.019f,1.592f,.066f,.148f,ShelfLight);
+                    if(!Mid)continue;
+                    for(int s=-1;s<=1;s+=2)m.Box(x+s*.679f,3.986f,-.11f,.038f,.27f,.054f,Satin);
+                }
+            }
+
+            private void Threshold()
+            {
+                // Flush wet slabs, recess darkening and a turned sill in
+                // front of both openings. All grilles stay below 10 mm.
+                const float plane=Plan.Floor;
+                const float left=-6.45f,right=6.45f,rear=-1.70f,front=3.55f;
+                m.Box(0,plane-.009f,(rear+front)*.5f,right-left,.010f,front-rear,0x0256514d);
+                int nx=Mid?9:6,nz=Mid?4:3;
+                for(int i=0;i<nx;i++)
+                for(int j=0;j<nz;j++)
+                {
+                    float x=Mathf.Lerp(left,right,i/(float)nx)+.003f;
+                    float end=Mathf.Lerp(left,right,(i+1f)/nx)-.003f;
+                    float z=Mathf.Lerp(rear,front,j/(float)nz)+.003f;
+                    float to=Mathf.Lerp(rear,front,(j+1f)/nz)-.003f;
+                    uint tint=((i*2+j)%5) switch { 0=>0x02767166u,1=>0x0272746fu,_=>0x0279776fu };
+                    m.Quad(P(x,plane,z),P(x,plane,to),P(end,plane,to),P(end,plane,z),tint);
+                }
+                m.Quad(P(left,plane,front),P(left,.001f,3.61f),P(right,.001f,3.61f),P(right,plane,front),Satin);
+                m.Box(2.047f,plane+.001f,1.193f,1.634f,.002f,.141f,Graphite);
+                if(!Mid)return;
+                for(int s=-1;s<=1;s+=2)
+                    m.Box(2.047f,plane+.002f,1.193f+s*.063f,1.661f,.003f,.013f,Satin);
+                if(Fine)for(int j=0;j<18;j++)
+                    m.Box(1.302f+.087f*j,plane+.003f,1.193f,.049f,.002f,.087f,Steel);
             }
 
             private void Pier(float left,float right,bool partition)
@@ -446,14 +673,16 @@ namespace Crossing
                 }
             }
 
-            private void HangingStrip(Vector3 socket,float offset,float width)
+            private void HangingStrip(Section[] profile,Vector3 socket,float offset,float width)
             {
                 // Aim origins are just below the diffuser. A down-facing
                 // panel and an inclined front facet remain visible in orbit.
                 float x=socket.x+offset,y=socket.y,z=socket.z;
                 float l=x-width*.5f,r=x+width*.5f;
                 const uint light=RidgeMarketLighting.Diffuser;
-                m.Box(x,y+.151f,z,width+.088f,.104f,.251f,Graphite);
+                if(Fine)m.Housing(P(x,y+.151f,z),P(width+.088f,.104f,.251f),.045f,.028f,Graphite);
+                else m.Box(x,y+.151f,z,width+.088f,.104f,.251f,Graphite);
+                m.Box(x,y+.127f,z+.131f,width+.034f,.029f,.041f,ShelfLight);
                 m.Box(x,y+.063f,z,width,.086f,.205f,light);
                 m.Quad(P(l,y+.02f,z+.103f),P(r,y+.02f,z+.103f),
                     P(r,y+.107f,z+.155f),P(l,y+.107f,z+.155f),light);
@@ -464,12 +693,18 @@ namespace Crossing
                 {
                     float pin=x+s*width*.365f;
                     int i=0;
-                    while(Arch[i+1].x<pin)i++;
-                    Section a=Arch[i],b=Arch[i+1];
+                    while(profile[i+1].x<pin)i++;
+                    Section a=profile[i],b=profile[i+1];
                     float t=(pin-a.x)/(b.x-a.x);
                     // Attach to the vault, or to a travelling rail immediately
                     // under the glazed tiles, at the corresponding station.
-                    float head=Mathf.Lerp(a.head,b.head,t);
+                    float Along(Section column)
+                    {
+                        float h=Mathf.Clamp01((z-.98f)/(column.lip-.98f))*Courses;
+                        int j=Mathf.Min((int)h,Courses-1);
+                        return Mathf.Lerp(column.Edge(j/(float)Courses).y,column.Edge((j+1f)/Courses).y,h-j);
+                    }
+                    float head=Mathf.Lerp(Along(a),Along(b),t);
                     if(Mid)
                     {
                         m.Pipe(P(pin,y+.20f,z),P(pin,head-.035f,z),.021f,Steel,Fine?7:4,1,false);
@@ -483,16 +718,17 @@ namespace Crossing
                 }
             }
 
-            private void Shopfront(bool glass)
+            private void Shopfront(Section[] profile,bool glass)
             {
                 // EastShopGlass closes the five original displays at z=0.
                 // The fore-screen has two folded leaves and a clear centre.
                 // The transoms follow each vault, including the lower west end.
                 const float rail=2.41f;
-                for(int i=0;i<Arch.Length-1;i++)
+                for(int k=0;k<profile.Length-1;k++)
                 {
+                    int i=k/Steps;
                     if(!(i>WestStart && i<WestEnd-1 || i>EastStart && i<EastEnd-1))continue;
-                    Section a=Arch[i],b=Arch[i+1];
+                    Section a=profile[k],b=profile[k+1];
                     var p=P(a.x,rail,CabinetZ);
                     var q=P(b.x,rail,CabinetZ);
                     var u=P(a.x,a.head,CabinetZ);
@@ -500,9 +736,10 @@ namespace Crossing
                     if(glass)Pane(p,q,v,u);
                     else
                     {
-                        if(i==WestStart+1 || i==EastStart+1 || Mid && i%3==0)
+                        if(k%Steps==0 && (i==WestStart+1 || i==EastStart+1 || Mid && i%3==0))
                             m.Beam(p,u,.063f,.081f,Steel);
-                        if(i==WestEnd-2 || i==EastEnd-2)m.Beam(q,v,.063f,.081f,Steel);
+                        if((k+1)%Steps==0 && (i==WestEnd-2 || i==EastEnd-2))
+                            m.Beam(q,v,.063f,.081f,Steel);
                     }
                 }
                 void Leaf(float x,float z,float to,float end)
@@ -536,7 +773,7 @@ namespace Crossing
                 {
                     float x=2.048f+s*.846f;
                     m.Beam(P(x,rail,CabinetZ),P(x,rail,1.18f),.056f,.091f,Graphite);
-                    m.Box(x,.003f,1.992f,.042f,.006f,1.592f,Satin);
+                    m.Box(x,Plan.Floor+.001f,1.992f,.042f,.003f,1.592f,Satin);
                     if(!Mid)continue;
                     m.Pipe(P(x,1.08f,1.224f),P(x,1.47f,1.224f),.021f,Brass,6);
                     m.Box(x,.216f,1.176f,.092f,.432f,.104f,Steel);
@@ -573,8 +810,17 @@ namespace Crossing
                 // The apothecary and dry goods use the stock-room wall for
                 // support. Items sit on the shelf surface, in front of the
                 // recessed displays, with varying headroom for the taller jars.
-                const float z=.603f;
+                float z=x>0?.627f:flasks?.586f:.559f;
                 m.Box(x,.266f,z,1.245f,.532f,.449f,Iron);
+                m.Box(x,.088f,z,.992f,.152f,.501f,Seal);
+                m.Box(x,2.142f,z,1.245f,.086f,.382f,0x784f32);
+                m.Box(x,2.108f,z+.168f,1.117f,.033f,.042f,ShelfLight);
+                if(Fine)for(int side=-1;side<=1;side+=2)
+                {
+                    float knot=x+side*.298f;
+                    m.Box(knot,.317f,z+.229f,.553f,.326f,.044f,0x4c5d61);
+                    m.Box(knot,.369f,z+.257f,.179f,.041f,.044f,Satin);
+                }
                 for(int s=-1;s<=1;s+=2)
                     m.Box(x+s*.59f,1.315f,z,.041f,1.66f,.332f,Steel);
                 for(int shelf=0;shelf<3;shelf++)
@@ -587,6 +833,7 @@ namespace Crossing
                     {
                         float u=x+(j-(count-1)*.5f)*1.04f/count;
                         int type=(j+2*shelf+(x>0?1:0))%5;
+                        if(type==4 && shelf==0 && x>0)continue;
                         float h=.19f+.035f*type;
                         uint paint=type switch { 0=>Satin, 1=>PearlBlue, 2=>Chalk, 3=>0x537259u, _=>0x995236u };
                         if(flasks && Fine)
