@@ -16,6 +16,17 @@ A successful handoff gives the next artist one editable source and a reproducibl
 
 After intake use [surfaces](../crossing-atlas-surfaces/SKILL.md) for textures, materials and shader response, and [effects](../crossing-atlas-effects/SKILL.md) for event timing, particles, contact and visibility. Keep one assembled review. Test the smallest affected case first, then verify shared consumers. A proven workflow never grants automatic approval to a new resource.
 
+## Required order for modeled assets
+
+Follow the [camera and geometry procedure](references/correspondence.md) and keep the [review sheet](references/review.md). Resume at the first affected stage when correcting a master. Preserve earlier evidence only if the inputs still match.
+
+1. Annotate the full reference, visible boundaries, voids, dimensions as ratios, angles, moving centers, thickness, transitions, supports and uncertainty.
+2. Estimate the Atlas camera and check it against landmarks excluded from fitting. Preserve the independent gameplay cameras.
+3. Assemble the whole design at low detail with every silhouette-bearing attachment in its true pose. Compare competing interpretations now.
+4. Render matched clay, overlay, difference and landmark offsets, reverse and orthographic views. An independent reviewer must verify the assembled geometry against the published art before adding surface detail or integrating it. Hold unresolved primary form. A convincing close-up, successful transfer or passing number cannot waive this.
+5. Introduce secondary construction, then fine detail and materials, then production LODs. Repeat the comparison and independent review after each change of scale. Return to the earliest failing stage.
+6. Reopen and verify in Unity with the matched pose, normal play views, light, motion, interactions and native rendering costs.
+
 ## Make each iteration count
 
 Use the [assembly review](references/assembly.md) at intake, export and first light. The published Atlas is the minimum for each visible resource. Name one owner for the assembled view across geometry, materials, effects, occupants and surroundings. The independent reviewer records a verdict before reading the owner's conclusion.

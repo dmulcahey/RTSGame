@@ -27,3 +27,5 @@ The Blender file is the source. Export its saved geometry in a background proces
 Use a fresh absolute directory in DEST. The diagnostic report gives nominal dimensions, material counts, the triangle counts for each level and an FBX digest. The FBX writer can include a new creation time on every run. Verify its current transfer digest and compare the decoded geometry from the native reopen.
 
 Restrict the one-time authoring step to a throwaway project. After the editor script has compiled, import the FBX, run Crossing.Editor.RidgeCutwaterTransfer.Export, remove the temporary file and its meta from that copy, reopen with Crossing.Editor.RidgeCutwaterTransfer.Verify and compare the six native mesh hashes. Preserve every GUID. Only the two native triplets transfer into the client. A successful import still requires a mounted review at 16 and 38 metres and a threshold-level reflected view with the live camera.
+
+Use [the Atlas comparator](Atlas.md) for assembled geometry review before transfer.
