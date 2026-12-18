@@ -229,7 +229,11 @@ Shader "Crossing/ValleyRiver"
                 // Use the unshifted visible bottom for shore contact. Otherwise
                 // a rippling normal drags the waterline up and down a quay.
                 shorePath = thickness * rayScale;
-                shelfDepth = shorePath * max(.36,v.y);
+                // A submerged hull or pile shortens the optical path and
+                // catches the contact fringe. It does not raise the seabed.
+                // Blend to the public sounding over the same reach as the
+                // sea material so neither silt colour nor surf follows it.
+                shelfDepth = lerp(shorePath * max(.36,v.y),sea.z,sea.x);
                 float3 bed = SampleSceneColor(query);
                 // Keep one defined result across the nested Metal branches.
                 float3 result = bed;
