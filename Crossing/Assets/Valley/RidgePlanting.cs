@@ -12,7 +12,11 @@ namespace Crossing
     {
         // RenderMeshInstanced includes inverse matrices for nonuniform scale.
         private const int Capacity = 511;
+        internal const float WindMargin = .16f;
         private readonly Dictionary<(string key,Material material,int sector), Stand> stands = new();
+        // Draw flushes every LOD before visiting the next stand. Share only
+        // its temporary matrices, never the bounds, order or visibility.
+        private readonly List<Matrix4x4[]> buffers = new();
         private readonly Material canopy;
         private readonly int layer;
         private readonly Plane[] planes = new Plane[6];
@@ -41,7 +45,7 @@ namespace Crossing
                 int sector = (anchor.x < 0 ? 4 : 0) + reach;
                 var key = (name,material,sector);
                 if (!stands.TryGetValue(key,out var stand))
-                    stands.Add(key,stand = new Stand(name,material,layer));
+                    stands.Add(key,stand = new Stand(name,material,layer,buffers));
                 stand.Add(origin * matrix);
             }
         }
@@ -63,7 +67,7 @@ namespace Crossing
                 {
                     Vector3 p = RidgeField.World(x,y,map.Station);
                     // Allow the same wind margin as the nursery draw bounds.
-                    float dx = halfX * .001f + .32f, dz = halfY * .001f + .32f;
+                    float dx = halfX * .001f + 2*WindMargin, dz = halfY * .001f + 2*WindMargin;
                     areas.Add(Rect.MinMaxRect(p.x-dx,p.z-dz,p.x+dx,p.z+dz));
                 }
                 foreach (var u in state.Units)
@@ -119,7 +123,7 @@ namespace Crossing
             private bool[]? covered;
 
             private readonly RenderParams settings;
-            internal Stand(string name, Material material, int layer)
+            internal Stand(string name, Material material, int layer, List<Matrix4x4[]> buffers)
             {
                 settings = new RenderParams(material) {
                     layer = layer, shadowCastingMode = ShadowCastingMode.On,
@@ -137,7 +141,8 @@ namespace Crossing
                 {
                     Mesh mesh = lods[i].renderers[0].GetComponent<MeshFilter>().sharedMesh;
                     bool casts = i==0 || (i<lods.Length-1 && !name.StartsWith("Nursery",System.StringComparison.Ordinal));
-                    levels[i] = new Level(mesh,lods[i].screenRelativeTransitionHeight,casts);
+                    if (i == buffers.Count) buffers.Add(new Matrix4x4[Capacity]);
+                    levels[i] = new Level(mesh,lods[i].screenRelativeTransitionHeight,casts,buffers[i]);
                 }
             }
 
@@ -184,17 +189,18 @@ namespace Crossing
         private sealed class Level
         {
             private readonly Mesh mesh;
-            private readonly Matrix4x4[] poses = new Matrix4x4[Capacity];
+            private readonly Matrix4x4[] poses;
             internal readonly float threshold;
             private int count;
             private Bounds bounds;
             private readonly bool casts;
             private readonly List<Bounds> boxes = new();
 
-            internal Level(Mesh mesh, float ratio, bool casts)
+            internal Level(Mesh mesh, float ratio, bool casts, Matrix4x4[] poses)
             {
                 this.mesh = mesh;
                 this.casts = casts;
+                this.poses = poses;
                 threshold = ratio * ratio;
             }
 
@@ -211,7 +217,7 @@ namespace Crossing
                 }
                 Vector3 e=Axis(Vector3.right*span.x) + Axis(Vector3.up*span.y)
                     + Axis(Vector3.forward*span.z);
-                boxes.Add(new Bounds(matrix.MultiplyPoint3x4(b.center),2*e+Vector3.one*.32f));
+                boxes.Add(new Bounds(matrix.MultiplyPoint3x4(b.center),2*e+Vector3.one*(2*WindMargin)));
             }
 
             internal void Add(RenderParams settings, Matrix4x4 matrix, int index, Plane[]? planes)
@@ -241,6 +247,129 @@ namespace Crossing
                 Graphics.RenderMeshInstanced(settings,mesh,0,poses,count);
                 count=0;
             }
+        }
+    }
+
+    internal static partial class ValleyTerrain
+    {
+        // An off-centre crown can be wider at a distant LOD. Use the actual
+        // masters and include the paired trunk, independent of planting yaw.
+        private static readonly Dictionary<string,float> crownRadii = new();
+        private static float PlantRadius(string key)
+        {
+            if (crownRadii.TryGetValue(key,out float radius)) return radius;
+            var group = RidgeKit.RequirePrefab(key).GetComponent<LODGroup>();
+            foreach (var lod in group.GetLODs())
+            {
+                var b = lod.renderers[0].GetComponent<MeshFilter>().sharedMesh.bounds;
+                var corner = new Vector2(Mathf.Abs(b.center.x)+b.extents.x,
+                                         Mathf.Abs(b.center.z)+b.extents.z);
+                radius = Mathf.Max(radius,corner.magnitude);
+            }
+            return crownRadii[key] = radius;
+        }
+
+        // CU-N01 and FS-N01 share an irregular broadleaf skyline, darker
+        // sheltered trees and low growth at the water. Plant the public lot
+        // once. The seat's feature report controls its entire life cycle.
+        private static ValleyMesh CoastalWoodlot(RidgeMap map,int seat,int index,ValleyMesh wood)
+        {
+            var leaves = new ValleyMesh();
+            var g = map.Grove(seat,index);
+            int climate = map.Dress(seat);
+            var roll = new System.Random(unchecked(climate*379 + g.X*73 + g.Y*43));
+            float Range(float a,float b) => Mathf.Lerp(a,b,(float)roll.NextDouble());
+            float w = (g.Width-RidgeLayout.Clearance)*.001f;
+            float d = (g.Depth-RidgeLayout.Clearance)*.001f;
+            Vector3 Root(Vector2 offset,out float room)
+            {
+                int x = g.X + Mathf.RoundToInt(offset.x*1000);
+                int y = g.Y - Mathf.RoundToInt(offset.y*1000);
+                room = Mathf.Min(g.Width-Mathf.Abs(x-g.X),g.Depth-Mathf.Abs(y-g.Y))*.001f
+                    - RidgePlanting.WindMargin;
+                return new Vector3(x-RidgeLayout.OriginX,map.Grade(x,y)-65,map.MainY-y)*.001f;
+            }
+
+            // Follow the public saddle down towards the lower shore. Keep
+            // the inland colour breaks tied to the recurring meadow washes.
+            float coast = g.Y < map.ShelfTop ? Mathf.Clamp01((map.ShelfTop-g.Y)/(float)RidgeCoast.Slope) : 0;
+            float Moisture(Vector3 p) => Mathf.Lerp(Hollow(climate,p.x,p.z),.74f,.46f*coast);
+            float wet = Moisture(Root(Vector2.zero,out _));
+            bool lowland = wet > .52f;
+            int form = lowland ? 1 : roll.Next(2)*2;
+            var (name,original,_) = RidgeEast.TreeDesign(form);
+            float radius = Mathf.Max(PlantRadius(name+"Wood"),PlantRadius(name+"Leaf"));
+            string pine = wet < .4f && roll.Next(2)==0 ? "Larch" : wet > .56f ? "FirWide" : "Fir";
+            float pineRadius = PlantRadius(pine);
+
+            // Straddle the long axis. Mature trees occupy the interior;
+            // smaller stands still get one distinct crown at command height.
+            int count = Mathf.Clamp(Mathf.CeilToInt(4*w*d/(lowland ? 40 : 60)),1,3);
+            var trunks = new (Vector2 point,float shade)[count];
+            float bend = roll.Next(2)==0 ? 1 : -1;
+            for (int i=0;i<trunks.Length;i++)
+            {
+                float along = 1.52f*((i+Range(.35f,.65f))/trunks.Length-.5f);
+                float across = Range(.07f,.33f)*bend;
+                bend = -bend;
+                var point = w>d ? new Vector2(along*w,across*d) : new Vector2(across*w,along*d);
+                var foot = Root(point,out float room);
+                float spread = Range(.77f,.96f);
+                float height = Mathf.Min(original*Range(.83f,1.14f),original*room/(spread*radius));
+                trunks[i] = (point,Mathf.Max(1.1f,.52f*height*spread*radius/original));
+                Crown(wood,leaves,foot,form,height,roll.Next(360),spread);
+            }
+
+            // Bend the young edge with the same moisture field as the bank.
+            // Leave light wells under the largest crowns. Cluster the scrub
+            // just beyond these, including the flower banks in wet hollows.
+            const float pitch = 2;
+            int cols = Mathf.Clamp(Mathf.RoundToInt(2*w/pitch),3,7);
+            int rows = Mathf.Clamp(Mathf.RoundToInt(2*d/pitch),3,7);
+            float Sprig(float at,float limit)
+            {
+                float shift = Range(-.65f,.65f);
+                return Mathf.Abs(at+shift)>limit ? at-shift : at+shift;
+            }
+            for (int j=0;j<rows;j++)
+            {
+                float drift = Range(-.18f,.18f);
+                for (int i=0;i<cols;i++)
+                {
+                    float u = (i+drift+Range(.21f,.79f))*2/cols-1;
+                    float v = (j+Range(.09f,.91f))*2/rows-1;
+                    var point = new Vector2(w*u,d*v);
+                    var foot = Root(point,out float room);
+                    float hollow = Moisture(foot);
+                    float edge = Mathf.Sqrt(u*u+v*v);
+                    bool shaded = false;
+                    foreach (var trunk in trunks)
+                        if ((point-trunk.point).sqrMagnitude < trunk.shade*trunk.shade) { shaded = true; break; }
+                    if (!shaded)
+                    {
+                        float growth = Smooth(.30f,.70f,hollow);
+                        float high = Mathf.Lerp(8.5f,5.3f,growth);
+                        float height = Mathf.Lerp(high,2.3f,Smooth(.28f,1.1f,edge))*Range(.73f,1.23f);
+                        height = Mathf.Min(height,room/pineRadius);
+                        leaves.AddStand(pine,Matrix4x4.TRS(foot,Quaternion.Euler(0,roll.Next(360),0),
+                            Vector3.one*height));
+                    }
+                    if (edge<.50f && !shaded) continue;
+                    bool flowers = wet>.48f && hollow>.51f && roll.Next(3)==0;
+                    string brush = flowers ? "NurseryBloom" : "NurseryGreen";
+                    float spread = PlantRadius(brush);
+                    int stems = hollow>.52f ? 2 : 1;
+                    for (int k=0;k<stems;k++)
+                    {
+                        var p = new Vector2(Sprig(point.x,w),Sprig(point.y,d));
+                        var basePoint = Root(p,out float space);
+                        float wide = Mathf.Min(Range(1.08f,1.83f),space/spread);
+                        var scale = new Vector3(wide,wide*Range(.58f,.96f),wide*Range(.73f,1));
+                        leaves.AddStand(brush,Matrix4x4.TRS(basePoint,Quaternion.Euler(0,roll.Next(360),0),scale));
+                    }
+                }
+            }
+            return leaves;
         }
     }
 }
