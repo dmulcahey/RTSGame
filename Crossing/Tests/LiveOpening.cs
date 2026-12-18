@@ -24,7 +24,7 @@ namespace Crossing
                 {
                     string label = $"Seat {seat} {faction} live investment {scenario}";
                     var map = RidgeMap.Generate(68231, seat != 0);
-                    var d = new Duel(Arena.Ridge, west, Side.FarShore, setup, true, map, 0);
+                    var d = new Duel(Arena.Ridge, west, Side.FarShore, setup, true, map, 0, freePlacement:false);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), label + " readiness");
                     d.Step();
                     d.Think(seat);

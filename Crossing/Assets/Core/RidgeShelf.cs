@@ -71,12 +71,14 @@ namespace Crossing
                     var p=At(seat,a,low);var q=At(seat,b,high);
                     list.Add((Math.Min(p.X,q.X),q.Y,Math.Max(p.X,q.X),p.Y));
                 }
-                if(Wilds)
+                // The high terrace reaches the real water line. RiverWalls
+                // controls walking over water independently of sight.
+                if(Wilds && !FreeBanks)
                 {
                     Wall(0,NearEdge-1,ShelfEntry,SouthY-NorthLip.Max-1);
                     Wall(0,NearEdge-1,SouthY-NorthLip.Min+1,NorthEnd);
                 }
-                else Wall(0,NearEdge-1,ShelfEntry,NorthEnd);
+                else if (!FreeBanks) Wall(0,NearEdge-1,ShelfEntry,NorthEnd);
                 Wall(FarEdge+1,Margin,ShelfEntry,NorthEnd);
                 Wall(0,GateRadius(0)-GateHalf-1,OldNorth+1,ShelfEntry-1);
                 Wall(GateRadius(0)+GateHalf+1,GateRadius(1)-GateHalf-1,OldNorth+1,ShelfEntry-1);

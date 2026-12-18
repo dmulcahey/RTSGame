@@ -60,18 +60,23 @@ namespace Crossing
         private Stack<(int X, int Y)>? FieldRoute(Unit u, int x, int y) =>
             FieldRoute(u, x, y, PassagePlan(u.Seat, u.X, u.Y));
 
-        private static Stack<(int X, int Y)>? FieldRoute(Unit u, int x, int y, RidgeMap map)
+        private static Stack<(int X, int Y)>? FieldRoute(Unit u, int x, int y, RidgeMap map) =>
+            FieldRoute(u.X, u.Y, x, y, map);
+
+        // Price the same directional lanes from an intended pickup or a
+        // producer door without moving the actor or replacing its orders.
+        internal static Stack<(int X, int Y)>? FieldRoute(double sx, double sy, int x, int y, RidgeMap map)
         {
             const int centre = RidgeLayout.OriginX, bank = RidgeLayout.Bank;
             const int laneEnd = bank - 3000;
-            int dir = u.X <= centre - bank && x >= centre + bank ? 1 :
-                u.X >= centre + bank && x <= centre - bank ? -1 : 0;
-            if (dir == 0 || map.Wilds && map.Clear(u.X,u.Y,x,y)) return map.Route(u.X, u.Y, x, y);
+            int dir = sx <= centre - bank && x >= centre + bank ? 1 :
+                sx >= centre + bank && x <= centre - bank ? -1 : 0;
+            if (dir == 0 || map.Wilds && map.Clear(sx,sy,x,y)) return map.Route(sx, sy, x, y);
             if (map.OpenMask == 0) return null;
             int entry = centre - dir * laneEnd, exit = centre + dir * laneEnd;
             double Cost(int lane)
             {
-                double a = u.X - entry, b = u.Y - lane;
+                double a = sx - entry, b = sy - lane;
                 double c = x - exit, d = y - lane;
                 return Math.Sqrt(a * a + b * b) + Math.Sqrt(c * c + d * d);
             }
@@ -86,10 +91,10 @@ namespace Crossing
                 best = cost;
                 lane = candidate;
             }
-            var approach = map.Route(u.X, u.Y, entry, lane);
+            var approach = map.Route(sx, sy, entry, lane);
             var path = map.Route(exit, lane, x, y);
             if (path == null || approach == null || !map.Clear(entry, lane, exit, lane))
-                return map.Route(u.X, u.Y, x, y);
+                return map.Route(sx, sy, x, y);
             path.Push((exit, lane));
             var inOrder = approach.ToArray();
             for (int i = inOrder.Length - 1; i >= 0; i--) path.Push(inOrder[i]);

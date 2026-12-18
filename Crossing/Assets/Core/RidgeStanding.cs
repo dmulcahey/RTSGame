@@ -14,7 +14,7 @@ namespace Crossing
     public static class RidgeStanding
     {
         public const int ReserveMax = 10000, ReserveStep = 10;
-        public const Maneuver Last = Maneuver.SiteBridge;
+        public const Maneuver Last = Maneuver.FoundHome;
         public static bool Producer(Hull h) => RidgeEconomy.CanTrain(h,Hull.Worker);
         public static bool Armed(Hull h) => h==Hull.Base || h==Hull.Tower || h==Hull.Patrol ||
             h==Hull.Heavy || h==Hull.Lead;
@@ -24,7 +24,10 @@ namespace Crossing
             Maneuver.Escort => id>0 && x>0 && id!=x && y==0,
             Maneuver.Breach or Maneuver.Engineer => id>0 && (uint)x<RidgeMap.MaxPassages && y==0,
             Maneuver.SiteBridge => id>0 && x>=2 && x<RidgeMap.MaxPassages && y>=RidgeMap.LowestY && y<=RidgeLayout.MaxY,
-            Maneuver.Face => id>0 && x>=RidgeLayout.MinX && x<=RidgeLayout.MaxX && y>=RidgeMap.LowestY && y<=RidgeLayout.MaxY,
+            Maneuver.PlaceBase or Maneuver.PlaceDepot or Maneuver.PlaceTower or Maneuver.Face => id>0 && Point(x,y),
+            Maneuver.SiteWorks => id>=0 && Point(x,y),
+            Maneuver.FoundHome => id==0 && Point(x,y),
+            Maneuver.ResumeSite => id>0 && x>0 && x!=id && y==0,
             Maneuver.Signal => id>0 && (uint)x<=1 && y==0,
             Maneuver.ClearSite => id>0 && (uint)x<RidgeFeature.Limit && y==0,
             Maneuver.Found => y==0 && ((WorksAction)x switch
@@ -47,9 +50,26 @@ namespace Crossing
             Maneuver.RallyNode => id>0 && (uint)x<RidgeLayout.MaxSites && y==0,
             _=> false
         };
+        private static bool Point(int x,int y) => x>=RidgeLayout.MinX && x<=RidgeLayout.MaxX &&
+            y>=RidgeMap.LowestY && y<=RidgeLayout.MaxY;
         public static bool ValidDuty(Hull kind,Duty job) => job==Duty.Off ||
             (kind==Hull.Worker && (job==Duty.Alloy || job==Duty.Rare || job==Duty.Service)) ||
             (kind==Hull.Scout && job==Duty.ReturnOnContact);
+
+        // Preserve the route for the actor. A graph corner can make the
+        // closest point on paper the longest trip on this seat's survey.
+        internal static double RouteLength(double x,double y,Stack<(int X,int Y)> path)
+        {
+            double length=0;
+            foreach(var p in path)
+            {
+                double dx=p.X-x,dy=p.Y-y;
+                length+=Math.Sqrt(dx*dx+dy*dy);
+                x=p.X; y=p.Y;
+            }
+            return length;
+        }
+
         public static string Reason(Standby state) => state switch
         {
             Standby.Enough => "Target met incl. paid orders",
@@ -194,7 +214,9 @@ namespace Crossing
         {
             if((uint)id>=remaining.Length || !layout.Active(Config,id)) return false;
             var site=layout.Site(id);
-            if(site.Seat!=seat || site.Type==0 && id!=RidgeLayout.HomeNode(homePads[seat])) return false;
+            if(site.Seat!=seat)
+                return layout.FreePlacement && RidgeVisible(seat,site.X,site.Y) && remaining[id]>0;
+            if(site.Type==0 && id!=RidgeLayout.HomeNode(homePads[seat])) return false;
             return !RidgeVisible(seat,site.X,site.Y) || remaining[id]>0;
         }
 
@@ -233,11 +255,20 @@ namespace Crossing
         {
             // Resume a stopped haul even when its source has since closed.
             // Reserve a receiving lane independent of new extraction.
-            if(worker.Cargo>0 && worker.LoadNode>=0)
+            if(worker.Cargo>0 && (worker.LoadNode>=0 || layout.FreePlacement))
             {
-                int lane=RidgeLane(worker,worker.LoadNode);
-                if(lane<0) return Standby.NoLane;
-                worker.NodeId=worker.LoadNode;
+                // An interrupted final load owes no further pickup. If the
+                // source has closed or all lanes are claimed, reserve only
+                // the receiving terminal and let the next duty poll replan.
+                int node=worker.LoadNode>=0 ? worker.LoadNode : RidgeLayout.HomeNode(homePads[worker.Seat]);
+                var source=layout.Site(node);
+                bool resume=!layout.FreePlacement || worker.LoadNode>=0 && SupplyKnown(worker.Seat,node) &&
+                    RidgeVisible(worker.Seat,source.X,source.Y) &&
+                    RidgeLayout.IsRare(source.Type)==(worker.Duty==Duty.Rare);
+                int lane=resume ? RidgeLane(worker,node) : -1;
+                if(lane<0 && !layout.FreePlacement) return Standby.NoLane;
+                worker.DropOnly=lane<0;
+                worker.NodeId=node;
                 worker.Slot=lane;
                 RidgeReturn(worker);
                 return worker.Standby;
@@ -254,6 +285,21 @@ namespace Crossing
                 int slot=RidgeLane(worker,id);
                 if(slot<0) { held=Standby.NoLane; continue; }
                 var point=layout.PickupAt(id,slot);
+                if(layout.FreePlacement)
+                {
+                    // A rally is an explicit preference, never permission to
+                    // cross an unobserved approach or use a hidden receiver.
+                    if(id!=preferred && Distance2(worker,point.X,point.Y)>=best*best) continue;
+                    var leg=FieldRoute(worker,point.X,point.Y);
+                    if(!SafeTrip(worker,leg)) { held=Standby.Unsafe; continue; }
+                    double outward=RidgeStanding.RouteLength(worker.X,worker.Y,leg!);
+                    if(id!=preferred && outward>=best) continue;
+                    if(!TryReceiver(worker,id,slot,point.X,point.Y,out _,out _,out _,out double inward))
+                    { held=Standby.NoReceiver; continue; }
+                    if(id==preferred) { choice=id; break; }
+                    if(outward+inward<best) { best=outward+inward; choice=id; }
+                    continue;
+                }
                 double cost=id==preferred ? -1 : Distance2(worker,point.X,point.Y);
                 if(cost>=best) continue;
                 if(!SafeTrip(worker,FieldRoute(worker,point.X,point.Y))) { held=Standby.Unsafe; continue; }

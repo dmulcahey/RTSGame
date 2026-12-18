@@ -12,6 +12,7 @@ namespace Crossing
             RoleBindings();
             RidgeFiles();
             RidgeOuterEdits();
+            BuildingLimits();
             RidgePaidWork();
             RidgeActiveTimers();
             RidgeLastLoads();
@@ -65,7 +66,7 @@ namespace Crossing
                 RidgeConfig.TryImportText(textV3, out var named3, out _) && named3.Equals(upgraded3) &&
                 upgraded3.ToArray().SequenceEqual(draft.Take(v3Fields).Concat(legacyDefaults.Skip(v3Fields))),
                 "Existing encounter settings should survive the inland expansion");
-            foreach(var (number,count) in new[]{(4,82),(5,102),(6,109),(7,124),(8,125),(9,149),(10,171),(11,183)})
+            foreach(var (number,count) in new[]{(4,82),(5,102),(6,109),(7,124),(8,125),(9,149),(10,171),(11,183),(12,184)})
             {
                 string compact=number+","+string.Join(",",draft.Take(count));
                 string named="version="+number+"\n"+string.Join("\n",text.Split('\n')
@@ -86,7 +87,7 @@ namespace Crossing
             string missing = string.Join("\n", text.Split('\n').Where(s => s.Split('=')[0].Trim() != key));
             foreach (string invalid in new[] { missing, text + "\nunknown=1", text + $"\n{key}=1",
                 missing + $"\n{key}=2", missing + $"\n{key}=2147483648", text.Replace(version, "version=99"),
-                text.Replace(version, "version=11"), text.Replace("outerLimit=1", ""),
+                text.Replace(version, "version=11"), text.Replace(version, "version=12"), text.Replace("outerLimit=1", ""),
                 text.Replace("outerLimit=1", "outerLimit=0"), text.Replace("outerLimit=1", "outerLimit=3"),
                 version + "\n" + v2Lines, v2Text + "\nstartingGuards=0", text + "\nattackStrength=6" })
                 Require(!RidgeConfig.TryImportText(invalid, out _, out error) && error.Length > 0,
@@ -188,7 +189,7 @@ namespace Crossing
                     "Oversize draft or damaged revision was silently accepted or damaged a later revision");
             }
             finally { root.Delete(recursive: true); }
-            Console.WriteLine($"PASS Ridge {draft.Length} fields, maxima, V1–V11 migration, validation, private defaults and history");
+            Console.WriteLine($"PASS Ridge {draft.Length} fields, maxima, V1–V12 migration, validation, private defaults and history");
         }
 
         private static void RidgeOuterEdits()

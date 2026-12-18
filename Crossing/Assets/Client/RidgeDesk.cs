@@ -40,6 +40,8 @@ namespace Crossing
         private void ResetRidge()
         {
             ClearBridgeSite();
+            ClearCampusSite();
+            ResetHomestead();
             ReleaseInset();
             showFieldKeys=false;
             if (adminOpen) SetAdmin(false);
@@ -48,6 +50,7 @@ namespace Crossing
             shelterId=wreckId=0;
             supplyTarget=terrainTarget=-1;
             placement=null;
+            siteNotice=null;
             lastIdle=0;
             studyRequest=escortRequest=recoveryNotice=campusNotice=null;
             requestedGuards.Clear();
@@ -86,10 +89,21 @@ namespace Crossing
             // Effective settings come from the host. Joining with an invite
             // does not accept them or expose the host's editing privileges.
             if (first && v.Tick==0 && !v.Solo && v.Plan==0) ShowAdmin();
+            ObserveHomestead(v);
+            ObserveSiteOrder(v);
             int before=selected.Count;
             RidgeSelection.Prune(v,selected);
             if (before!=selected.Count) painted=Sheet.None;
-            if (placement.HasValue)
+            if (placement.HasValue && v.Layout.FreePlacement)
+            {
+                if (!HasSelectedWorker(v) || placementRevision!=v.ConfigRevision)
+                {
+                    CancelBuild();
+                    painted=Sheet.None;
+                    Notice("Placement cancelled. Check your worker and the current rules.");
+                }
+            }
+            else if (placement.HasValue)
             {
                 var active=RidgeOrders.Build(v,selected,RidgeOrders.PadFor(v,placement.Value));
                 int foundation=active.Target.What==Subject.Unit ? active.Target.Id : 0;
@@ -113,6 +127,7 @@ namespace Crossing
         private void ShowAdmin()
         {
             ClearBridgeSite();
+            ClearCampusSite();
             if (planning) { Notice("Resume your plan with P before opening Admin."); return; }
             if (adminOpen || view?.Winner>=0 || (session!=null && view==null)) return;
             placement=null;
@@ -123,6 +138,7 @@ namespace Crossing
         private void ConfirmConcede()
         {
             ClearBridgeSite();
+            ClearCampusSite();
             if (view==null || view.Winner>=0 || adminOpen) return;
             dragging=clean=false;
             placement=null;
@@ -132,6 +148,7 @@ namespace Crossing
         private void CancelBuild()
         {
             ClearBridgeSite();
+            ClearCampusSite();
             placement=null;
             dragging=false;
             message="";
@@ -206,7 +223,7 @@ namespace Crossing
 
         private bool CanTrainSelection(DuelView v,Hull kind)=>RidgeOrders.CanTrain(v,selected,kind);
         private bool CanBuildSelection(DuelView v,Hull kind)=>
-            RidgeOrders.Build(v,selected,RidgeOrders.PadFor(v,kind),kind).Allowed;
+            RidgeOrders.BuildNeed(v,selected,kind).Length==0;
         private bool CanStopSelection(DuelView v)=>RidgeOrders.CanStop(v,selected);
 
         private void Acknowledge(string text)
@@ -272,8 +289,22 @@ namespace Crossing
         private void StartBuild(Hull kind)
         {
             ClearBridgeSite();
+            ClearCampusSite();
             if (!CanCommand) return;
             var v=view!;
+            if (v.Layout.FreePlacement)
+            {
+                string need=RidgeOrders.BuildNeed(v,selected,kind);
+                if (need.Length!=0) { Notice(need); return; }
+                campusOpen=tacticsOpen=crossingsOpen=rosterOpen=utilitiesOpen=ordersOpen=false;
+                dragging=clean=false;
+                placement=kind;
+                placementRevision=v.ConfigRevision;
+                siteOverHud=true;
+                painted=Sheet.None;
+                message="";
+                return;
+            }
             var order=RidgeOrders.Build(v,selected,RidgeOrders.PadFor(v,kind),kind);
             if (!order.Allowed) { Notice(order.Hint); return; }
             dragging=clean=false;
@@ -300,17 +331,22 @@ namespace Crossing
                 if (id>0) return new Target(Subject.Unit,id);
                 id=RidgeNodeLabel(pixel);
                 if (id>=0) return new Target(Subject.Node,id);
-                id=RidgePadLabel(pixel);
-                if (id>=0) return new Target(Subject.Pad,id);
+                if (!v.Layout.FreePlacement)
+                {
+                    id=RidgePadLabel(pixel);
+                    if (id>=0) return new Target(Subject.Pad,id);
+                }
             }
             return RidgeSelection.TargetAt(ridge!,v,pixel);
         }
 
         private RidgeOrders.Order ResolveRidge(DuelView v,Vector2 pixel) =>
-            RidgeOrders.Resolve(v,selected,RidgeTarget(v,pixel),placement);
+            RidgeOrders.Resolve(v,selected,placement.HasValue && v.Layout.FreePlacement ?
+                RidgeSelection.SiteAt(ridge!,pixel) : RidgeTarget(v,pixel),placement);
 
         private string RidgeHint(DuelView v)
         {
+            if (PlacingCampus) return CampusSiteHint;
             if (PlacingBridge) return BridgeSiteHint;
             const string help="Shift-click toggles    1–9 recall    Ctrl/Cmd + number saves    Add Shift to detach selected";
             var pixel=(Vector2)Input.mousePosition;
@@ -322,12 +358,20 @@ namespace Crossing
 
         private void DispatchRidge(DuelView v,Vector2 pixel)
         {
-            if (!CanCommand) return;
+            if (!CanCommand || view!=v || ui.Hit(new Vector2(pixel.x,Screen.height-pixel.y),false)) return;
+            if (placement.HasValue && v.Layout.FreePlacement && placementRevision!=v.ConfigRevision)
+            { CancelBuild(); Notice("Rules changed. Choose the building again."); return; }
             var order=ResolveRidge(v,pixel);
             if (!order.Allowed) { Notice(order.Hint); return; }
             int n=RidgeOrders.Issue(v,selected,order,Send);
             if (n==0) { Notice("No orders sent. Check the selection and target."); return; }
             placement=null;
+            if (RidgeSiting.IsPlacement(order.Action) || order.Action==Maneuver.ResumeSite)
+            {
+                RequestSiteOrder(v,order);
+                painted=Sheet.None;
+                return;
+            }
             string action=order.Action==Maneuver.March ? "Move" : order.Action.ToString();
             Acknowledge(n==order.Eligible ? $"{action} requested   ·   {n} ordered" :
                 $"{action} requested   ·   {n} of {order.Eligible} ordered");
@@ -340,7 +384,8 @@ namespace Crossing
             if (Input.GetKeyDown(KeyCode.Escape))
             {
                 if (adminOpen) SetAdmin(false);
-                else if (placement.HasValue || PlacingBridge) CancelBuild();
+                else if (ExitHomestead()) return;
+                else if (placement.HasValue || PlacingBridge || PlacingCampus) CancelBuild();
                 else if (ordersOpen) ToggleOrders();
                 else if (campusOpen) ToggleCampus();
                 else if (utilitiesOpen) ToggleUtilities();
@@ -369,6 +414,7 @@ namespace Crossing
             if (Input.GetMouseButtonDown(0) && ui.Hit(pointer,false))
             {
                 dragging=false;
+                siteOverHud=true;
                 ui.Hit(pointer,true);
                 return;
             }
@@ -378,6 +424,7 @@ namespace Crossing
                     ridge!.Navigate(AdminBlocksCamera(pointer));
                 return;
             }
+            if (v!=null && HomesteadInput(v,pointer)) return;
             if (!CanCommand || v==null) return;
             OrderOnRidge(v,pointer);
         }
@@ -389,6 +436,7 @@ namespace Crossing
                 || Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
             var pixel=(Vector2)Input.mousePosition;
             bool blocked=ui.Hit(pointer,false) || !fieldView.Lens.pixelRect.Contains(pixel);
+            siteOverHud=blocked;
             if (!chord) fieldView.Navigate(blocked);
             if (!chord && Input.GetKeyDown(KeyCode.P) && SoloAdmin(v)) { TogglePlanning(); return; }
             if (!chord && Input.GetKeyDown(KeyCode.V)) { ToggleCampus();return; }
@@ -407,13 +455,12 @@ namespace Crossing
             if (!chord && Input.GetKeyDown(KeyCode.I)) { SelectIdle(); return; }
             if (!chord && Input.GetKeyDown(KeyCode.B)) { SelectHQ(); return; }
 
-            if (BridgeSiteInput(v,pixel,blocked)) return;
+            if (CampusSiteInput(v,pixel,blocked) || BridgeSiteInput(v,pixel,blocked)) return;
             if (Input.GetMouseButtonDown(1))
             {
                 dragging=false;
-                if (blocked) return;
                 if (placement.HasValue) CancelBuild();
-                else DispatchRidge(v,pixel);
+                else if (!blocked) DispatchRidge(v,pixel);
                 return;
             }
             if (Input.GetMouseButtonDown(0) && !blocked)
@@ -444,6 +491,7 @@ namespace Crossing
             if (adminOpen) { DrawAdmin(v); return; }
             if (painted==Sheet.Clean) return;
             if (v!=null && painted==Sheet.Command) { RidgePanel(v); return; }
+            if (v!=null && painted==Sheet.Ready && DrawHomestead(v)) return;
             if (v==null) RidgeLobby(ui.W,ui.H);
             else RidgePrompt(v);
 
@@ -485,16 +533,21 @@ namespace Crossing
             }
             else
             {
-                ui.Button(new Rect(x+32,y+101,202,49),"Leave lobby",Leave);
+                bool ready=v.Plan==0;
+                ui.Button(ready ? new Rect(x+18,y+101,142,49) : new Rect(x+32,y+101,202,49),"Leave lobby",Leave);
+                if (ready)
+                    ui.Button(new Rect(x+168,y+101,162,49),"Place HQ",BeginHomestead,
+                        enabled:v.Layout.FreePlacement && !homePending);
+                var accept=ready ? new Rect(x+338,y+101,284,49) : new Rect(x+250,y+101,358,49);
                 if (v.Plan==0 && v.Solo)
-                    ui.Button(new Rect(x+250,y+101,358,49),"Deploy   /   "+NameOf(v.Own),()=>
+                    ui.Button(accept,"Deploy   /   "+NameOf(v.Own),()=>
                     {
                         var current=view;
-                        if (current!=null && current.Tick==0 && current.Plan==0 && current.Solo &&
+                        if (!homePending && current!=null && current.Tick==0 && current.Plan==0 && current.Solo &&
                             current.Winner<0) Send(new Directive(Maneuver.Commit,1));
-                    },true);
-                else ui.Button(new Rect(x+250,y+101,358,49),v.Plan==0 ? "Review rules & ready" : "View rules",
-                    ShowAdmin,v.Plan==0);
+                    },true,enabled:!homePending);
+                else ui.Button(accept,ready ? "Review rules & ready" : "View rules",
+                    ShowAdmin,ready,enabled:!homePending);
             }
         }
 

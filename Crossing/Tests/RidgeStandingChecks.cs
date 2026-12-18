@@ -142,7 +142,7 @@ namespace Crossing
             // worker cannot see. Remove those observers for the unknown case.
             for(int deployment=0;deployment<=RidgeMap.StartsPerBank;deployment+=RidgeMap.StartsPerBank)
             {
-                d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,null,deployment);
+                d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,null,deployment, freePlacement:false);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"policy ready");
                 worker=Own(d,0,Hull.Worker).Id;
                 Require(d.SeesRare(0),"test needs forward observer");

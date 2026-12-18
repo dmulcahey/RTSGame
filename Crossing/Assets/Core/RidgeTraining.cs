@@ -130,6 +130,44 @@ namespace Crossing
             return true;
         }
 
+        private int SiteExitCount => layout.FreePlacement ? RidgeSite.ExitCount : RidgeLayout.SlotCount;
+        private (int X,int Y) SiteExit(Unit site,int index) =>
+            layout.FreePlacement ? SiteOf(site).Exit(index) : layout.ExitAt(site.Pad,index);
+
+        // Evacuation and training use the same physical openings. A rally
+        // influences the door, never whether a crew can get out. A route
+        // cut after the rally was set still permits local deployment.
+        private bool ReleaseDoor(Unit host,Unit occupant,Hull kind,bool protect,
+            out (int X,int Y) exit)
+        {
+            exit=default;
+            bool directs=layout.FreePlacement && host.HasRally;
+            int x=host.RallyX,y=host.RallyY;
+            if(layout.FreePlacement && kind==Hull.Worker && host.RallyNode>=0)
+            {
+                (x,y)=layout.PickupAt(host.RallyNode,RidgeLayout.SlotCount/2);
+                directs=true;
+            }
+            bool clear=false;
+            double best=double.PositiveInfinity;
+            for(int i=0;i<SiteExitCount;i++)
+            {
+                var door=SiteExit(host,i);
+                if(!RidgeOpen(occupant,door.X,door.Y) ||
+                    layout.FreePlacement && Assigned(occupant,door.X,door.Y) ||
+                    protect && Threat(host.Seat,door.X,door.Y)) continue;
+                if(!clear) { exit=door; clear=true; }
+                if(!directs) return true;
+                double dx=door.X-x,dy=door.Y-y;
+                if(dx*dx+dy*dy>=best*best) continue;
+                var route=FieldRoute(door.X,door.Y,x,y,PassagePlan(host.Seat,door.X,door.Y));
+                if(route==null) continue;
+                double length=RidgeStanding.RouteLength(door.X,door.Y,route);
+                if(length<best) { best=length; exit=door; }
+            }
+            return clear;
+        }
+
         // Called only after casualty removal and the normal grid allocation.
         // A zero-delay job may leave on its final production tick. Otherwise
         // the first tick of deployment is the following simulation step.
@@ -144,41 +182,40 @@ namespace Crossing
             }
             else if (producer.DeployTicks > 0 && --producer.DeployTicks > 0) return;
 
-            for (int i = 0; i < RidgeLayout.SlotCount; ++i)
+            // All trainable hulls use the walker clearance. A donor returning
+            // on cancellation keeps its crew and avoids known hostile fire.
+            Hull kind=job.Returning ? job.Donor!.Kind : job.Kind;
+            if (!ReleaseDoor(producer,job.Donor ?? producer,kind,job.Returning,out var exit))
             {
-                var exit = layout.ExitAt(producer.Pad, i);
-                // Trainable hulls use the walker clearance. A returning donor
-                // must have both an open exit and no known fire on that exit.
-                if (!RidgeOpen(job.Donor ?? producer, exit.X, exit.Y)) continue;
-                Unit child;
-                if (job.Returning)
-                {
-                    if (Threat(producer.Seat, exit.X, exit.Y)) continue;
-                    child = job.Donor!;
-                    RidgeApplyStats(child);
-                    child.X = exit.X;
-                    child.Y = exit.Y;
-                    RidgeStop(child);
-                    units.Add(child);
-                }
-                else
-                {
-                    child = RidgeAdd(producer.Seat, job.Kind, exit,job.Stats);
-                    child.SalvageBasis = job.Alloy;
-                    if (job.Donor != null) CrewTransfer(job.Donor, child);
-                }
-                producer.Training.Dequeue();
-                PromoteTraining(producer);
-                RidgeDispatch(producer, child);
+                producer.State = Work.Blocked;
                 return;
             }
-            producer.State = Work.Blocked;
+            Unit child;
+            if (job.Returning)
+            {
+                child = job.Donor!;
+                RidgeApplyStats(child);
+                child.X = exit.X;
+                child.Y = exit.Y;
+                RidgeStop(child);
+                units.Add(child);
+            }
+            else
+            {
+                child = RidgeAdd(producer.Seat, job.Kind, exit,job.Stats);
+                child.SalvageBasis = job.Alloy;
+                if (job.Donor != null) CrewTransfer(job.Donor, child);
+            }
+            producer.Training.Dequeue();
+            PromoteTraining(producer);
+            RidgeDispatch(producer, child);
         }
 
         // Called only while projecting an owned actor. Copy the queue so a
         // later cancellation cannot rewrite an earlier snapshot.
         private void TrainingView(Unit u, Contact c)
         {
+            if (u.BuildTicks > 0) c.BuildTotal = u.ConstructionTicks;
             c.QueueTicks = u.QueueTicks;
             c.DeployTicks = u.DeployTicks;
             c.Queued = u.Training.Count;

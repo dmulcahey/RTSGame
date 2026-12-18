@@ -130,7 +130,7 @@ namespace Crossing
                     }
                     ShelterRetune();
                     RefreshSeams();
-                    if (reviewFire) { RidgeReviewFire(); ObservePassages(); }
+                    if (reviewFire) { RidgeReviewFire(); ObservePassages(); ObserveBuildings(); }
                     return true;
 
                 default: return false;

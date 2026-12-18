@@ -12,10 +12,11 @@ namespace Crossing
         private int crossing;
         private readonly List<(Rect Box,int Id)> spanTags=new List<(Rect,int)>(RidgeMap.MaxPassages);
 
-        private static string PassageName(int span) => span switch
+        private static string PassageName(RidgeMap map,int span) => span switch
         {
-            0=>"Main", 1=>"Bypass", 2=>"Middle",
-            RidgeMap.SouthSite=>"South", RidgeMap.NorthSite=>"North", _=>"Crossing"
+            0=>"Main", 1=>"Bypass", 2=>map.FreePlacement ? "Field" : "Middle",
+            RidgeMap.SouthSite=>map.FreePlacement ? "Extra A" : "South",
+            RidgeMap.NorthSite=>map.FreePlacement ? "Extra B" : "North", _=>"Crossing"
         };
 
         private static bool NewSpan(int span) => RidgeBridgePermit.IsField(span);
@@ -37,19 +38,36 @@ namespace Crossing
             return RidgeBridgePermit.Preview(v,span,pending);
         }
 
+        private int BridgeAssignment(DuelView v,int worker)
+        {
+            for (int i=0;i<v.Passages.Length;i++)
+            {
+                var p=v.Passages[i];
+                if ((p.Side==v.Seat && p.Builder==worker) || PlannedEngineer(i)==worker) return i;
+            }
+            return -1;
+        }
+
         // A second order from the same group should not pull its first
         // engineer off a deck when another eligible worker can take the job.
         // Keep the ordinary, explicit reassignment option and its warning.
         private Contact? BridgeCrew(DuelView v,RidgeBridgePermit permit,out bool unloaded,out int replaces)
         {
-            var first=permit.Select(v.Units,selected,out unloaded);
+            // A chosen reach can help rank a group. Once the preview opens,
+            // the command stays bound to the exact worker on the button.
+            Contact? Crew(ISet<int> ids,out bool empty)
+            {
+                if (permit.ChooseSite && !PlacingBridge && bridgeFocus.HasValue)
+                {
+                    var near=permit.SelectAt(v.Units,ids,bridgeFocus.Value,out empty);
+                    if (near!=null) return near;
+                }
+                return permit.Select(v.Units,ids,out empty);
+            }
+            var first=Crew(selected,out unloaded);
             replaces=-1;
             if (first==null) return null;
-            for (int i=0;i<v.Passages.Length;i++)
-            {
-                var p=v.Passages[i];
-                if ((p.Side==v.Seat && p.Builder==first.Id) || PlannedEngineer(i)==first.Id) { replaces=i; break; }
-            }
+            replaces=BridgeAssignment(v,first.Id);
             if (replaces<0 || selected.Count==1) return first;
             var free=new HashSet<int>(selected);
             for (int i=0;i<v.Passages.Length;i++)
@@ -58,7 +76,7 @@ namespace Crossing
                 if (p.Side==v.Seat) free.Remove(p.Builder);
                 free.Remove(PlannedEngineer(i));
             }
-            var next=permit.Select(v.Units,free,out _);
+            var next=Crew(free,out _);
             if (next==null) return first;
             replaces=-1;
             return next;
@@ -110,13 +128,20 @@ namespace Crossing
                 if (!Send(new Directive(action,id,span))) break;
                 sent++;
             }
-            if (sent>0) Acknowledge($"{PassageName(span)}   ·   {sent} of {actors.Count} orders requested.");
+            if (sent>0) Acknowledge($"{PassageName(v.Layout,span)}   ·   {sent} of {actors.Count} orders requested.");
         }
 
         private string PassageReport(DuelView v,int i)
         {
             var p=v.Passages[i];
             int planned=PlannedEngineer(i);
+            if (v.Layout.FreePlacement && NewSpan(i) && !p.Built && p.Builder==0 && planned==0)
+            {
+                var permit=PanelPermit(v,i);
+                string option=permit.LimitReached ? "Limit reached" :
+                    v.Layout.TryBridgeSite(i,v.Layout.MainY,out _) ? "Choose on the river" : "No room in survey";
+                return $"{PassageName(v.Layout,i)}   ·   No footing reported   ·   {option}";
+            }
             string source=p.Builder>0 ? (p.Side==v.Seat ? $"Your worker #{p.Builder}" : "Rival at work") :
                 p.Seen ? "In sight" : p.LastSeen<0 ? "Opening survey" :
                 $"Last seen {JobTime(Math.Max(0,v.Tick-p.LastSeen))} ago";
@@ -128,7 +153,7 @@ namespace Crossing
                 v.Layout.Wilds ? (RidgeMap.IsOuter(i) ? "Choose site" : "Independent site") : "Gap";
             string site=v.Layout.Wilds && NewSpan(i) && (p.Built || p.Builder>0 || planned!=0)
                 ? "   "+BridgePosition(v.Layout,GuideBridgeY(v,i)) : "";
-            return $"{PassageName(i)}{site}   ·   {source}   ·   {state}";
+            return $"{PassageName(v.Layout,i)}{site}  ·  {source}  ·  {state}";
         }
 
         private void PassagePins(DuelView v,Rect card)
@@ -144,7 +169,7 @@ namespace Crossing
             for (int j=0;j<v.Passages.Length;j++)
             {
                 int i=(crossing+j)%v.Passages.Length;
-                if ((PlacingBridge && i==crossing) || (RidgeMap.IsOuter(i) && !v.Passages[i].Built &&
+                if ((PlacingBridge && i==crossing) || ((RidgeMap.IsOuter(i) || v.Layout.FreePlacement && NewSpan(i)) && !v.Passages[i].Built &&
                     v.Passages[i].Builder==0 && PlannedEngineer(i)==0)) continue;
                 var anchor=RidgeField.SpanPoint(v.Layout,RidgeLayout.OriginX,GuideBridgeY(v,i));
                 if (!ui.Project(scene.Lens,anchor,out var point)) continue;
@@ -152,7 +177,8 @@ namespace Crossing
                 Color tint=!p.Seen ? Quiet : p.Warning>0 ? Coral : p.Open ? Mint : Amber;
                 string status=PlannedEngineer(i)!=0 ? " plan" : p.Builder>0 ? " work" : !p.Seen ? " ?" :
                     p.Warning>0 ? " !" : !p.Open ? " gap" : "";
-                RidgeTag(spanTags,i,point,6,PassageName(i)+status,86,tint,true,i==crossing);
+                int width=v.Layout.FreePlacement && RidgeMap.IsOuter(i) ? 108 : 86;
+                RidgeTag(spanTags,i,point,6,PassageName(v.Layout,i)+status,width,tint,true,i==crossing);
             }
         }
 
@@ -172,7 +198,7 @@ namespace Crossing
             }
             int danger=Array.FindIndex(v.Passages,p=>p.Seen && p.Warning>0);
             bool damaged=Array.Exists(v.Passages,p=>p.Seen && p.Open && p.Health<p.Maximum);
-            string title=danger>=0 ? PassageName(danger)+" falling" : held>0 ? held==1 ? "1 route held" : $"{held} routes held" :
+            string title=danger>=0 ? PassageName(v.Layout,danger)+" falling" : held>0 ? held==1 ? "1 route held" : $"{held} routes held" :
                 damaged ? "Bridge damaged" : "";
             CommandTab(CommandTool.Crossings,"K","Crossings",ToggleCrossings,crossingsOpen,title,title.Length>0);
             if (!crossingsOpen) return;
@@ -184,44 +210,53 @@ namespace Crossing
             var permit=PanelPermit(v,span);
             bool fresh=permit.FieldDeck,target=RidgeBridgePermit.Target(v,span);
             bool choose=permit.ChooseSite,limited=permit.LimitReached;
-            if (choose && !limited) DrawBridgeSurvey(v);
+            bool room=!choose || BridgeReaches(v.Layout,span).Length>0;
+            if (choose && !limited && room) DrawBridgeSurvey(v);
             PassagePins(v,card);
             ui.Card(card);
             RosterLine(172,"River crossings",White,18,true);
             if (v.Layout.Wilds)
-                ui.Fit(new Rect(174,168,222,34),$"North + South   {permit.OuterCount} known / {v.Config.OuterLimit}",15,
+                ui.Fit(new Rect(174,168,222,34),$"{(v.Layout.FreePlacement ? "Extras" : "North + South")}   {permit.OuterCount} known / {v.Config.OuterLimit}",15,
                     permit.OuterCount>=v.Config.OuterLimit ? Amber : Quiet,align:TextAnchor.MiddleRight);
             ui.Button(new Rect(410,168,144,34),choose ? "View banks" : "View span",()=>
             {
                 if (view!=null) ViewBridgeSite(view,span);
-            },size:15);
+            },enabled:room,size:15);
             int spacing=v.Layout.Wilds ? 31 : 38;
             for (int i=0;i<v.Passages.Length;i++)
             {
                 int index=i;
-                ui.Button(new Rect(30,213+spacing*i,524,v.Layout.Wilds ? 28 : 34),PassageReport(v,i),()=>
+                string summary=PassageReport(v,i);
+                ui.Button(new Rect(30,213+spacing*i,524,v.Layout.Wilds ? 28 : 34),summary,()=>
                 {
                     if (!CanCommand || !crossingsOpen || view==null || index>=view.Passages.Length) return;
                     ClearBridgeSite();
                     crossing=index;
                     painted=Sheet.None;
-                },active:i==crossing,size:15);
+                },active:i==crossing,size:summary.Length>60 ? 14 : 15);
             }
             int price=permit.Alloy,duration=permit.Ticks;
             int planned=PlannedEngineer(span),exposed=0,attacking=0;
             bool threat=false,unavailable=false;
             var guns=new List<int>();
             var worker=BridgeCrew(v,permit,out bool unloaded,out int replaces);
+            bool located=!choose || p.Builder!=0 || planned!=0;
+            if (PlacingBridge)
+            {
+                located=BridgePreview(v,out y);
+                replaces=BridgeAssignment(v,bridgeWorker);
+            }
+            else if (located && choose) y=GuideBridgeY(v,span);
             foreach (var u in v.Units)
             {
                 if (u.Health<=0 || u.BuildTicks!=0) continue;
                 if (u.Seat!=v.Seat)
                 {
-                    if (p.Seen && RidgeStanding.Armed(u.Kind) &&
+                    if (located && (p.Seen || PlacingBridge) && RidgeStanding.Armed(u.Kind) &&
                         InSpanRange(v,u,centre,y,v.Config.Reach(u.Kind))) threat=true;
                     continue;
                 }
-                if (Math.Abs(u.X-centre)<=RidgeMap.GapHalf(span) &&
+                if (located && Math.Abs(u.X-centre)<=RidgeMap.GapHalf(span) &&
                     Math.Abs(u.Y-y)<=RidgeLayout.LaneHalfWidth && RidgeStats.Mobile(u.Kind)) exposed++;
                 if (u.State==Work.Breach && u.Span==span) { attacking++; continue; }
                 if (!selected.Contains(u.Id)) continue;
@@ -229,7 +264,7 @@ namespace Crossing
                 if (permit.UnavailableAtBank(u)) unavailable=true;
             }
             bool own=permit.Assigned;
-            bool build=planned==0 && worker!=null && !limited;
+            bool build=planned==0 && worker!=null && !limited && room;
             bool breach=target && guns.Count>0;
             string job=fresh && !p.Built ? "Build" : "Restore";
             string report=p.Warning>0 ? p.Seen ? $"Move off the failing section now.   {exposed} of yours at risk." :
@@ -248,41 +283,52 @@ namespace Crossing
                     $"Paid   ·   {(p.Total-p.Left)*100/Math.Max(1,p.Total)}% built   ·   {JobTime(p.Left)} left";
                 RosterLine(top+27,$"Worker #{p.Builder}{hp}    ·    {stage}",Mint);
             }
+            else if (choose && !limited && planned==0 && (PlacingBridge || p.Builder==0))
+                DrawBridgeRange(v,top+27);
             else RosterLine(top+27,p.Builder>0 ? "Opposing worker building at the crossing." :
                 planned!=0 ? $"Worker #{planned} assigned in your plan." :
                 p.Warning>0 ? "New routes avoid the threatened section." :
                 p.Open ? $"At zero HP the evacuation window is {JobTime(v.Config.CollapseTicks)}." :
-                choose ? BridgeRange(v.Layout,span) : "Alloy is reserved on dispatch and spent when work begins.",Quiet);
-            RosterLine(top+54,limited ? "Outer limit reached. Existing projects and repairs can continue." :
+                limited ? "Check the other permits for a repair or another site." :
+                "Alloy is reserved on dispatch and spent when work begins.",Quiet);
+            bool conflict=PlacingBridge && located && !BridgeAvailable(v,y);
+            RosterLine(top+54,limited ? "Bridge limit reached. Existing projects and repairs can continue." :
                 PlacingBridge ? BridgePreviewLabel(v) :
-                build && replaces>=0 ? $"Reassigning #{worker!.Id} cancels their {PassageName(replaces)} order." :
+                build && replaces>=0 ? $"Reassigning #{worker!.Id} cancels their {PassageName(v.Layout,replaces)} order." :
                 threat ? "A visible enemy weapon covers the centre." :
                 unavailable ? RidgeStanding.Reason(Standby.NoLane)+". Check the crossing before retrying." :
                 planned!=0 ? "No alloy reserved until the plan is sent and accepted." :
-                choose ? "Alloy is reserved on dispatch and spent at the bank." :
+                choose ? "Green shows terrain fit. Alloy is spent when work begins." :
                 own ? "Scout the far landing before you move across." :
                 !p.Seen ? "Outside sight. Send a scout to refresh this report." :
                 "A break removes all units still on the failed section.",
-                PlacingBridge ? Mint : limited || threat || unavailable || replaces>=0 ? Amber : Quiet);
+                conflict ? Coral : PlacingBridge ? Mint : limited || threat || unavailable || replaces>=0 ? Amber : Quiet);
             RosterLine(top+81,p.Warning>0 ? "Move units to a landing before the deck falls." :
                 p.Open ? (!target ? "You need a clear view of the centre to breach." :
                     guns.Count==0 ? "Select armed mobile units to breach the crossing." :
                     "A breach order directs the selected guns to this crossing.") :
                 own ? p.Left==p.Total ? "Stop returns alloy only if received before work starts." :
                     "Stop cancels this job. Alloy spent at the bank is lost." :
-                limited ? "Middle is separate. A broken outer bridge keeps its permit." :
+                limited ? (v.Layout.FreePlacement ? "Field is separate. A lost bridge keeps its permit for repairs." :
+                    "Middle is separate. A broken outer bridge keeps its permit.") :
                 planned!=0 ? "Cancel that plan entry to change the assigned worker." :
+                !room ? "Choose another permit or check again after obstacles are cleared." :
+                conflict ? "Check your other orders or choose a different position." :
+                PlacingBridge && replaces>=0 ? $"Reassigning #{bridgeWorker} cancels their {PassageName(v.Layout,replaces)} order." :
+                PlacingBridge && threat ? "A visible enemy may cover this position. Check the landings." :
+                PlacingBridge ? (planning ? "Click to plan. No alloy reserved before orders are accepted." :
+                    "Click to order. Check both landings. Right-click or Esc cancels.") :
                 !unloaded ? "Select an unloaded worker to build from its bank." :
                 worker==null ? $"You need {price} alloy to start work." :
-                PlacingBridge ? "Click inside the strip to build. Right-click or Esc cancels." :
-                choose ? $"Choose a site for worker #{worker.Id}. Completing it fixes the location." :
+                choose ? $"Worker #{worker.Id}   ·   The first completed deck fixes the location." :
                 v.Layout.Wilds && fresh && p.Built ? $"Restore the foundations at {BridgePosition(v.Layout,y)} of Main." :
-                "The crossing opens only when work finishes.",Quiet);
+                "The crossing opens only when work finishes.",
+                PlacingBridge && (threat || replaces>=0 || conflict) ? Amber : Quiet);
             if (choose) BridgeChoiceButtons(v,span,worker?.Id??0,build);
             else
             {
                 var builder=worker==null ? new List<int>() : new List<int>{worker.Id};
-                ui.Button(new Rect(30,473,258,38),breach ? $"Breach {PassageName(span)}   ·   {guns.Count}" : "Breach",
+                ui.Button(new Rect(30,473,258,38),breach ? $"Breach {PassageName(v.Layout,span)}   ·   {guns.Count}" : "Breach",
                     ()=>PassageOrder(Maneuver.Breach,span,guns,v.ConfigRevision),enabled:CanCommand && breach,size:15);
                 ui.Button(new Rect(296,473,258,38),build ? $"{job} with #{worker!.Id}" : job,
                     ()=>PassageOrder(Maneuver.Engineer,span,builder,v.ConfigRevision),enabled:CanCommand && build,size:15);

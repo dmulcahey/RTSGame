@@ -234,7 +234,12 @@ namespace Crossing
         internal bool PickSupport(DuelView v,Vector2 pixel) =>
             Lens.pixelRect.Contains(pixel) && campuses.Pick(v,Lens.ScreenPointToRay(pixel));
 
-        public bool TryTarget(Vector2 screen, out int x, out int y)
+        public bool TryTarget(Vector2 screen, out int x, out int y) =>
+            TryGround(screen,out x,out y) && !layout.Blocked(x,y);
+
+        // Construction needs the actual surface point even when a worker
+        // could not stand on it. The seat's footprint probe decides fitness.
+        internal bool TryGround(Vector2 screen, out int x, out int y)
         {
             x = y = 0;
             // ValleyScene's rescue camera clamps sky rays to a long horizontal
@@ -244,7 +249,7 @@ namespace Crossing
             var hit = rig.Ground(screen);
             x = RidgeLayout.OriginX + Mathf.RoundToInt(hit.x*1000);
             y = layout.MainY - Mathf.RoundToInt(hit.z*1000);
-            return !layout.Blocked(x,y);
+            return true;
         }
         public Transform Actor(Side side) => side == Side.FarShore ? lintel.Root : walker;
         // Resolve input against this frame's roster, even when a reveal or
@@ -291,7 +296,9 @@ namespace Crossing
             // tick. Remove the outgoing overlay without erasing either bank.
             // ResetRidge / Present(null) owns session teardown.
             shroud.CutDisplay();
+            industry.Present(null);
             effects.CutView(through);
+            campuses.Present(null); // Audience and west share seat 0. Retire the outgoing steering sample.
             roles.Begin(null);
             preserveLens=preserve;
             motion.Clear();

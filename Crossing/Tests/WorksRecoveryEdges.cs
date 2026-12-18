@@ -20,7 +20,7 @@ namespace Crossing
                 int other=1-seat;
                 var map=RidgeMap.Generate(reverse ? 731 : 615,reverse);
                 var d=new Duel(Arena.Ridge,reverse?Side.Custodians:Side.FarShore,
-                    reverse?Side.FarShore:Side.Custodians,cfg,false,map,0);
+                    reverse?Side.FarShore:Side.Custodians,cfg,false,map,0, freePlacement:false);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Support readiness");
                 var start=d.View(seat);
                 int worker=Own(d,seat,Hull.Worker).Id, sponsor=Own(d,seat,Hull.Base).Id;

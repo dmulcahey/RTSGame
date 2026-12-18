@@ -8,7 +8,7 @@ namespace Crossing
 {
     // A role binding describes the meaning of a row, independent of its wire
     // position, display group or spelling in a saved preset.
-    public enum RidgeStat : byte { None, Health, Damage, Range, Period, Speed, Alloy, Rare, Duration, Sight }
+    public enum RidgeStat : byte { None, Health, Damage, Range, Period, Speed, Alloy, Rare, Duration, Sight, BuildingLimit }
 
     // The panel, personal presets and server all use the same bounds and steps.
     public readonly struct RidgeSetting
@@ -53,6 +53,15 @@ namespace Crossing
             FutureScope = ActorScope && role != Hull.Lead;
         }
 
+        // A side's building allowance belongs to the rules, never to an
+        // individual actor or a future trainee's quoted stats.
+        internal RidgeSetting(Hull building, string key, string label, int initial, int maximum)
+            : this("Buildings", key, label, initial, 1, maximum, 1, "")
+        {
+            Role = building;
+            Stat = RidgeStat.BuildingLimit;
+        }
+
         internal bool Accepts(int n) => n >= Min && n <= Max && (n - Min) % Step == 0;
         public string Format(int value) => Key=="aiStyle" ? RidgeConfig.Style(value) : Min == 0 && Max == 1
             ? (value == 1 ? "On" : "Off")
@@ -63,8 +72,12 @@ namespace Crossing
     // change, including changes to the base stats from which percentages derive.
     public sealed class RidgeConfig : IEquatable<RidgeConfig>
     {
-        public const int MagazineLimit = 60, Version = 12, Count = 184, CoverIndex=106;
+        public const int MagazineLimit = 60, Version = 13, Count = 187, CoverIndex=106;
         private const int OuterLimitIndex = 183;
+        private const int PermitCount = OuterLimitIndex + 1;
+        private const int MaxHeadquarters = 4, MaxDepots = 12, MaxTowers = 8;
+        // Protocol capacity must accommodate a roster after a live reduction.
+        public const int MaxBuildingsPerSide = MaxHeadquarters + MaxDepots + MaxTowers;
         private const int LegacyCount = 10, BalanceCount = 69, EncounterCount = 73, DepthCount = 82, StudyCount = 102, StandardCount = 109;
         public const int MaxTextLength = 16384;
 
@@ -263,7 +276,10 @@ namespace Crossing
             new RidgeSetting("Terrace supply","worksPrime","Front deposit",200,10,1500,10," raw"),
             new RidgeSetting("Terrace supply","worksRelease","Rack draw per return",2,1,10,1," raw"),
             new RidgeSetting("Terrace supply","worksBuildPrice","Independent price",260,0,1000,10," alloy"),
-            new RidgeSetting("Crossings","outerLimit","Outer bridge limit",2,1,2,1,"")
+            new RidgeSetting("Crossings","outerLimit","Outer bridge limit",2,1,2,1,""),
+            new RidgeSetting(Hull.Base, "hqLimit", "HQs per side", 2, MaxHeadquarters),
+            new RidgeSetting(Hull.Depot, "depotLimit", "Depots per side", 6, MaxDepots),
+            new RidgeSetting(Hull.Tower, "towerLimit", "Towers per side", 6, MaxTowers)
         };
 
         public static RidgeConfig Default { get; } =
@@ -473,10 +489,11 @@ namespace Crossing
         private static int SizeFor(int version) => version switch
         {
             1 => LegacyCount, 2 => BalanceCount, 3 => EncounterCount, 4 => DepthCount, 5 => StudyCount, 6 => StandardCount, 7 => 124, 8 => 125, 9 => 149,
-            10 => 171, 11 => OuterLimitIndex, Version => Count, _ => 0
+            10 => 171, 11 => OuterLimitIndex, 12 => PermitCount, Version => Count, _ => 0
         };
 
-        // Compact launch records and named personal copies must upgrade alike.
+        // Older imports inherit the new building allowances from Default.
+        // Only fields with historical defaults need fixes.
         private static void RestoreLegacyDefaults(int[] draft, int supplied)
         {
             if (supplied == BalanceCount) draft[72] = 5;
@@ -538,6 +555,7 @@ namespace Crossing
             text.AppendLine("# Turning a site off releases empty workers. Loads in transit still arrive. Restoring a site never resets mined stock.");
             text.AppendLine("# Deposit sizes are total raw budgets. Changes subtract all ore already mined. Density only changes availability.");
             text.AppendLine("# Population and queue limits govern new orders. Paid research keeps the original duration and refund.");
+            text.AppendLine("# Building limits count paid orders, foundations and completed sites per side. Lower limits block new orders only.");
             text.AppendLine("# Recovery pays stock per 100 raw delivered. Each seat carries separate hundredths, including after rate changes.");
             text.AppendLine("# Research counts credited stock. The fee and training gates apply when the order is placed.");
             text.AppendLine("# Heavy ammunition is spent per committed shot. Lower magazines cap remaining rounds. Raising capacity gives no free refill.");
@@ -659,8 +677,8 @@ namespace Crossing
             {
                 int slot = (int)role * stride + (int)stat;
                 if (slot < slots.Length) return slots[slot];
-                // These two queries supply defaults even for an unknown hull.
-                if (stat is RidgeStat.Sight or RidgeStat.Rare) return -1;
+                // These queries supply defaults even for an unknown hull.
+                if (stat is RidgeStat.Sight or RidgeStat.Rare or RidgeStat.BuildingLimit) return -1;
                 throw new ArgumentOutOfRangeException(nameof(role));
             }
         }
@@ -675,6 +693,7 @@ namespace Crossing
             return stat == RidgeStat.Sight ? RidgeStats.Sight(kind) : 0;
         }
 
+        public int BuildingLimit(Hull kind) => BaseStat(kind, RidgeStat.BuildingLimit);
         public int Price(Hull kind) => Scale(BaseStat(kind, RidgeStat.Alloy), CostPercent);
         public int RareCost(Hull kind) => Scale(BaseStat(kind, RidgeStat.Rare), CostPercent);
         public int Duration(Hull kind) => Scale(BaseStat(kind, RidgeStat.Duration),

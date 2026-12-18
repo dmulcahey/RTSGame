@@ -554,6 +554,9 @@ namespace Crossing
             {
                 return field.Stat switch
                 {
+                    RidgeStat.BuildingLimit when hull == Hull.Base => "Includes starting HQ",
+                    RidgeStat.BuildingLimit when hull == Hull.Depot && cfg.Progression && cfg.BuildingLimit(hull) == 1 => "Links need 2 depots",
+                    RidgeStat.BuildingLimit => "Paid orders count",
                     RidgeStat.Health => cfg.Hits(hull).ToString() + " HP",
                     RidgeStat.Damage => cfg.Damage(hull).ToString() + " per hit",
                     RidgeStat.Range => (cfg.Reach(hull) * .001f).ToString("0.##") + " m reach",
@@ -629,6 +632,7 @@ namespace Crossing
         private static string AdminTiming(RidgeSetting field)
         {
             if (!field.Live) return "Only at match start.";
+            if (field.Stat == RidgeStat.BuildingLimit) return "New builds only. Paid work stays.";
             string key = field.Key;
             if (key == "outerLimit") return "Paid jobs, footings and repairs stay.";
             if (field.Group=="Crossings") return "New work or new warning only.";
@@ -687,13 +691,14 @@ namespace Crossing
             ui.Label(x + 425, y + 43, live && adminScope==EditScope.Future ? "EFFECTIVE BASE" : "IN PLAY", Quiet, 170);
 
             var page = adminPages[adminGroup];
-            bool hasLive = false, outerPage = false;
+            bool hasLive = false, outerPage = false, buildingPage = false;
             for (int row = 0; row < page.Count; row++)
             {
                 int k = page[row];
                 var field = RidgeConfig.Setting(k);
                 hasLive |= field.Live;
                 outerPage |= field.Key == "outerLimit";
+                buildingPage |= field.Stat == RidgeStat.BuildingLimit;
                 float top = y + FieldTop + FieldPitch * row;
                 var scope = live ? FieldScope(k) : EditScope.Type;
                 int id = scope == EditScope.Actor ? adminId : 0;
@@ -748,6 +753,7 @@ namespace Crossing
                 live && !canEdit ? "Setup values stay locked for this match." :
                 outerPage && view != null && !view.Layout.Wilds ? "This map has no outer bridge sites. Middle remains independent." :
                 outerPage ? "Shared outer limit. Middle is separate. Paid jobs, footings and repairs stay." :
+                buildingPage ? "Lower limits keep paid orders, foundations and completed buildings." :
                 live && adminScope == EditScope.Actor && AdminActor(soloView!,adminId) == null ?
                     "Pick a completed unit or site you own. Global rows affect both sides." :
                 live ? "Global rows affect both sides. Click a value to type. Shift takes larger steps." :
@@ -851,15 +857,17 @@ namespace Crossing
                 ui.Text(new Rect(x, y + 5, 610, 58), locked, 17, Quiet);
                 if (v.Tick == 0 && v.Plan == 0)
                 {
-                    AdminButton(new Rect(x, y + 79, 185, 48), "Leave lobby", Leave);
-                    AdminButton(new Rect(x + 196, y + 79, 414, 48), "Accept rules & ready", () =>
+                    AdminButton(new Rect(x, y + 79, 142, 48), "Leave lobby", Leave);
+                    AdminButton(new Rect(x + 150, y + 79, 162, 48), "Place HQ", BeginHomestead,
+                        enabled:v.Layout.FreePlacement && !homePending);
+                    AdminButton(new Rect(x + 320, y + 79, 290, 48), "Accept rules & ready", () =>
                     {
                         var current = view;
-                        if (current == null || current.Plan != 0 || current.Tick != 0 ||
+                        if (homePending || current == null || current.Plan != 0 || current.Tick != 0 ||
                             current.ConfigRevision != v.ConfigRevision || !cfg.Equals(current.Config)) return;
                         if (Send(new Directive(Maneuver.Commit, 1))) SetAdmin(false);
                         else adminNote = "Ready was not sent. Try again.";
-                    }, true);
+                    }, true, enabled:!homePending);
                 }
                 else AdminButton(new Rect(x, y + 79, 610, 48), "Back", () => SetAdmin(false), true);
             }

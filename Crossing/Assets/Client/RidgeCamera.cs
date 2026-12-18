@@ -157,17 +157,33 @@ namespace Crossing
             Mode = FocusId = 0;
             followSmall = false;
             int bank = east ? 1 : 0;
-            int pad = bank == Seat ? view.HomePad : view.RivalHomePad;
-            if (pad < 0)
+            var home=RidgeHomestead.FoundingHQ(view,bank);
+            if (home==null)
             {
                 commandAim = Span;
                 FlyTo(65,CommandPitch,east?75:-75);
                 return;
             }
-            var home=view.Layout.Pad(pad);
             float sign=east ? 1 : -1;
             commandAim = new Vector3(sign*(view.Layout.Margin*.001f + 5), RidgeLayout.Level(view.Layout.Margin*.001f)+3.6f, (view.Layout.MainY-home.Y)*.001f);
             FlyTo(39,12,sign*77);
+        }
+
+        // Fit the entire opening choice on both banks, including the
+        // near edge and the protected alloy. Reuse the command lens.
+        internal void InspectHome()
+        {
+            if(!active || view==null) return;
+            var ore=view.Layout.Site(RidgeLayout.HomeNode(view.HomePad));
+            Mode=FocusId=0;
+            followSmall=false;
+            commandAim=RidgeField.World(ore.X,ore.Y,view.Layout.Station);
+            commandAim.y=view.Layout.Grade(ore.X,ore.Y)*.001f;
+            const float tilt=55f;
+            float radius=RidgeHomestead.Radius*.001f;
+            float half=Mathf.Max(1f/lens.aspect,Mathf.Sin(tilt*Mathf.Deg2Rad));
+            float range=radius*(Mathf.Cos(tilt*Mathf.Deg2Rad)+1.46f*half/Mathf.Tan(lens.fieldOfView*Mathf.Deg2Rad*.5f));
+            FlyTo(range,tilt,0);
         }
 
         internal Vector3 SurveyCentre => centre;
@@ -305,10 +321,15 @@ namespace Crossing
             pan = panVelocity = Vector2.zero;
             // Start with the allied yard, workers and supply route.
             // Home remains a single action to see the entire map.
-            var home = entry.Layout.Pad(entry.HomePad);
-            var lead = entry.Layout.StartAt(Seat,entry.HomePad,0);
-            centre = Vector3.Lerp(RidgeField.World(home.X,home.Y,entry.Layout.Station),RidgeField.World(lead.X,lead.Y,entry.Layout.Station),.48f);
-            centre.y=view?.Layout.Extended==true ? RidgeMap.NorthShelf(view.Layout.Station,centre.x,centre.z):RidgeLayout.Level(centre.x);
+            var home=RidgeHomestead.FoundingHQ(entry,Seat);
+            var seam=entry.Layout.Site(RidgeLayout.HomeNode(entry.HomePad));
+            // Arrival after a loss must never reveal an old location.
+            int x=home?.X??seam.X, y=home?.Y??seam.Y;
+            int lead=motion.Lead(Seat);
+            centre=RidgeField.World(x,y,entry.Layout.Station);
+            if(lead!=0) centre=Vector3.Lerp(centre,motion[lead].Position,.35f);
+            centre.y=entry.Layout.Grade(RidgeLayout.OriginX+Mathf.RoundToInt(centre.x*1000),
+                entry.Layout.MainY-Mathf.RoundToInt(centre.z*1000))*.001f;
             offset = centre - Span;
             if (whole) { centre=Span; offset=Vector3.zero; }
             targetDistance = distance = whole ? Overview : 38f * AspectScale;

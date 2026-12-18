@@ -28,7 +28,7 @@ namespace Crossing
                     string label = $"Seat {seat} {faction}, style {style}, {funds} alloy, {field} {value}";
                     (byte[] Input, Directive[] Orders) Decide(int deployment)
                     {
-                        var d = new Duel(Arena.Ridge, west, Side.FarShore, cfg, false, board, deployment);
+                        var d = new Duel(Arena.Ridge, west, Side.FarShore, cfg, false, board, deployment, freePlacement:false);
                         Require(d.Apply(0, Ready) && d.Apply(1, Ready), label + " readiness");
                         var view = d.View(seat);
                         Require(view.Own == faction && view.AwayWorks.Phase == SitePhase.None &&

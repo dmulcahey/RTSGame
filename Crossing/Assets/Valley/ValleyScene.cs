@@ -25,6 +25,7 @@ namespace Crossing
         private readonly Transform basin;
         private readonly Material fieldStone, fieldWorks, fieldTrees;
         private readonly GameObject?[] homes = new GameObject?[2];
+        private readonly (int X,int Y)[] wardSites = new (int,int)[RidgeMap.Players];
         private readonly List<Transform> forks = new();
         // Retain the planting batches by actual outcrop. Cull the standing
         // timber independently for each seat without touching the stone.
@@ -49,6 +50,7 @@ namespace Crossing
         private readonly Transform? bankPines, innerPines;
         private readonly Transform ravine, windbreaks;
         private Transform? wildRavine, wildWindbreaks;
+        private int? freeBankStation;
         private readonly Transform[] spans = new Transform[ValleyCollapse.Sections];
         private readonly Transform[][]? crossings;
         private readonly ValleyMesh? bypassWorks;
@@ -57,7 +59,7 @@ namespace Crossing
         private readonly Texture2D flow;
         private readonly Transform?[,] service = new Transform?[RidgeMap.MaxPassages, 2]; // Float and reel kits
         private readonly Transform[,] spools = new Transform[RidgeMap.MaxPassages, 2];
-        private readonly (bool, int, Side, float, float)?[] shown = new (bool, int, Side, float, float)?[RidgeMap.MaxPassages];
+        private readonly (bool, int, Side, float, float, float, bool)?[] shown = new (bool, int, Side, float, float, float, bool)?[RidgeMap.MaxPassages];
         private readonly List<Transform> inspection = new();
         private readonly Transform gate;
         private readonly Transform antenna;
@@ -149,7 +151,7 @@ namespace Crossing
                 alloy.SetTexture("_BarkBump", Load<Texture2D>("pine_tree_01_bark_nor_gl_1k"));
                 planting = new RidgePlanting(foliage,basin.gameObject.layer);
                 // Public landings never encode the civilization or occupied basin.
-                waterfront=RidgeWaterfront.Build(basin, alloy, foliage, planting);
+                waterfront=RidgeWaterfront.Build(basin, alloy, foliage);
                 RidgeVerge.Build(basin, alloy, foliage, stone);
             }
             Draw("Approaches", ValleyTerrain.Aprons(flushDeck), apron, false);
@@ -328,8 +330,9 @@ namespace Crossing
         // Only the seat's known map may change a physical deck. A concealed
         // worksite cannot keep an active crew, shadow or reflection. Movement
         // and picking already use this map, so no new colliders are involved.
-        private Vector3? elevatedDeck;
-        private bool OnElevatedDeck(Vector3 point) => elevatedDeck is { } deck &&
+        private readonly Vector3[] elevatedDecks = new Vector3[RidgeMap.MaxPassages];
+        private int elevatedCount;
+        private static bool OnElevatedDeck(Vector3 point, Vector3 deck) =>
             Mathf.Abs(point.x)<=RidgeMap.ThirdHalf*.001f+.001f &&
             Mathf.Abs(point.z-deck.z)<=RidgeLayout.LaneHalfWidth*.001f+.001f;
         public void PresentPassages(DuelView? v)
@@ -337,8 +340,7 @@ namespace Crossing
             if (crossings == null) return;
             var map = v?.Layout ?? RidgeMap.Reference;
             if(waterfront!=null)waterfront.BindBanks(map);
-            elevatedDeck=map.Open(RidgeMap.NorthSite) && map.UpperBank(map.SpanY(RidgeMap.NorthSite)) ?
-                RidgeField.SpanPoint(map,RidgeLayout.OriginX,map.SpanY(RidgeMap.NorthSite)):(Vector3?)null;
+            elevatedCount=0;
             foreach (var lamp in inspection) Active(lamp, map.Open(0));
             for (int i = 0; i < crossings.Length; i++)
             {
@@ -356,6 +358,9 @@ namespace Crossing
                 var site = v != null && i < v.Passages.Length ? v.Passages[i] : default;
                 int y=site.Builder>0 && !open ? site.Y : map.SpanY(i);
                 float z=(map.MainY-y)*.001f, height=map.DeckHeight(y)*.001f;
+                // Rebuild the pick list before the pose cache. Any number of
+                // the known open decks can share the upper level.
+                if (open && height>0) elevatedDecks[elevatedCount++]=new Vector3(0,height,z);
                 int bank = 0;
                 Side faction = default;
                 float progress = 0;
@@ -377,16 +382,21 @@ namespace Crossing
                         }
                     }
                 }
-                var pose = (open, bank, faction, progress, z);
+                bool ends = !map.Wilds || site.Built || bank!=0;
+                var pose = (open, bank, faction, progress, z, height, ends);
                 if (shown[i] is { } old && old == pose) continue;
                 shown[i] = pose;
-                StageService(i, z, bank, faction, progress, map.Wilds && i>=2 ? 4.75f : map.MiddleZ*.5f, height);
+                // A new deck can touch either civil alignment's outer steel.
+                // Keep the trolley within its own service strip on that map.
+                float serviceOffset=map.FreeBanks || (map.Wilds && i>=2)
+                    ? (RidgeLayout.LaneHalfWidth+RidgeLayout.Clearance)*.001f : map.MiddleZ*.5f;
+                StageService(i, z, bank, faction, progress, serviceOffset, height);
                 float gap = RidgeMap.GapHalf(i) * .001f;
                 var parts = crossings[i];
                 for (int j = 0; j < parts.Length; j++)
                 {
                     Vector3 p = ValleyCollapse.Center(j) + new Vector3(0,height,z);
-                    bool show = open || (!map.Wilds || site.Built || bank!=0) && Mathf.Abs(p.x)>=gap;
+                    bool show = open || ends && Mathf.Abs(p.x)>=gap;
                     Quaternion rotation = Quaternion.identity;
                     if (!show && bank != 0)
                     {
@@ -504,7 +514,7 @@ namespace Crossing
         private static bool SameSurvey(RidgeMap? a, RidgeMap b)
         {
             if (a == b) return true;
-            if (a == null || a.Fingerprint != b.Fingerprint) return false;
+            if (a == null || a.FreePlacement != b.FreePlacement || a.Fingerprint != b.Fingerprint) return false;
             for (int j = 0; j < RidgeMap.Fields; j++)
                 if (a[j] != b[j]) return false;
             return true;
@@ -533,10 +543,26 @@ namespace Crossing
             shelfMap = next;
             if (bankPines != null) Active(bankPines, next == null);
             if (innerPines != null) Active(innerPines, next?.Frontier != true);
-            // All new surveys share the same dry bank envelope, regardless of
-            // where an engineer builds. Keep the original ravine for reloads.
-            // Only the dry profile changes. Both use the same wet perimeter.
+            // Free shores extend to the public plain's edges. Only a different
+            // station (or a return to legacy bands) changes the dry cut.
             bool openBank = next?.Wilds == true;
+            int? station = next?.FreeBanks == true ? next.Station : (int?)null;
+            if (openBank && freeBankStation != station)
+            {
+                void Retire(Transform? part)
+                {
+                    if (part == null) return;
+                    Active(part,false);
+                    var mesh=part.GetComponent<MeshFilter>().sharedMesh;
+                    owned.Remove(mesh);
+                    Object.Destroy(mesh);
+                    Object.Destroy(part.gameObject);
+                }
+                Retire(wildRavine);
+                Retire(wildWindbreaks);
+                wildRavine=wildWindbreaks=null;
+                freeBankStation=station;
+            }
             if (openBank && wildRavine == null)
             {
                 var hidden = new ValleyTerrain.Outcrop("Setback",new ValleyMesh(),new ValleyMesh());
@@ -567,7 +593,8 @@ namespace Crossing
         // placement and picking, excluding foliage and the other bank furniture.
         public float SurfaceY(float x, float z)
         {
-            if(OnElevatedDeck(new Vector3(x,0,z)))return RidgeMap.ShelfRise*.001f;
+            for(int i=0;i<elevatedCount;i++)
+                if(OnElevatedDeck(new Vector3(x,0,z),elevatedDecks[i]))return elevatedDecks[i].y;
             if (!landscape.Contains(new Vector3(x, 0, z))) return 0;
             float y = 0;
             foreach (var ridge in ridges)
@@ -588,10 +615,11 @@ namespace Crossing
             float distance = -ray.origin.y / Mathf.Min(ray.direction.y, -.001f);
             foreach (var ridge in ridges)
                 if (ridge.surface.Raycast(ray, out RaycastHit hit, distance)) distance = hit.distance;
-            if(elevatedDeck is { } deck && ray.direction.y<-.001f)
+            for(int i=0;ray.direction.y<-.001f && i<elevatedCount;i++)
             {
+                var deck=elevatedDecks[i];
                 float at=(deck.y-ray.origin.y)/ray.direction.y;
-                if(at>=0 && at<distance && OnElevatedDeck(ray.GetPoint(at)))distance=at;
+                if(at>=0 && at<distance && OnElevatedDeck(ray.GetPoint(at),deck))distance=at;
             }
             return ray.GetPoint(distance);
         }
@@ -716,12 +744,13 @@ namespace Crossing
             // The crop texture is visual only. Roads and traversability stay independent.
             if (layout.Wilds) fieldStone.SetTexture("_Canopy",Load<Texture2D>("Canopy"));
             fieldStone.SetFloat("_CanopyMix",layout.Wilds ? 1f : 0f);
-            // Neither the ring nor the assembly street carries private
-            // occupation data. Both banks have identical civil preparation.
-            fieldStone.SetVector("_ShelfBays",layout.Extended ? new Vector4(
+            // Only a fixed survey assigns bearing rings and a haul street.
+            // The free terrain never records a player's position or intent.
+            bool fixedBays=layout.Extended && !layout.FreePlacement;
+            fieldStone.SetVector("_ShelfBays",fixedBays ? new Vector4(
                 RidgeMap.BayInner, RidgeMap.BayOuter, layout.Spine-layout.Station, RidgeMap.BayWidth*.5f)*.001f
                 : Vector4.zero);
-            fieldStone.SetVector("_ShelfLanes",layout.Extended ? new Vector4(
+            fieldStone.SetVector("_ShelfLanes",fixedBays ? new Vector4(
                 RidgeMap.SpinalWidth*.5f, RidgeMap.Street-layout.Station, RidgeMap.StreetWidth*.5f, layout.GateRadius(1))*.001f
                 : Vector4.zero);
         }
@@ -755,6 +784,7 @@ namespace Crossing
             {
                 Vector4 Pair(int a,int b)
                 {
+                    if(layout.FreePlacement) return Vector4.zero;
                     var p=layout.Pad(a);
                     var q=layout.Pad(b);
                     return new Vector4(Mathf.Abs(p.X-RidgeLayout.OriginX),layout.MainY-p.Y,
@@ -807,11 +837,16 @@ namespace Crossing
                     homes[side]=null;
                 }
                 chart=state?.Layout;
-                BindShelf(chart?.Survey);
-                if (chart==null || state==null) { BindStreets(RidgeMap.Reference);return; }
+                // The placement mode is match data. Preserve it on the public
+                // terrain copy without importing either seat's footing or crew.
+                var publicMap=chart?.Survey;
+                if (chart?.FreePlacement==true)
+                    publicMap=chart.Survey.WithSites(Array.Empty<RidgeSite>());
+                BindShelf(publicMap);
+                if (chart==null || state==null || publicMap==null) { BindStreets(RidgeMap.Reference);return; }
                 chartSeat=state.Seat;
                 chartSide=state.Own;
-                BindStreets(chart.Survey);
+                BindStreets(publicMap);
 
                 for (int side=0;side<2;side++)
                 {
@@ -865,20 +900,44 @@ namespace Crossing
                 standing[i]=show;
                 if(features[i]!=null) Active(features[i]!,show);
             }
+            northTrees?.Occupied(state);
             for(int seat=0;seat<2;seat++)
             {
-                int pad=seat==state.Seat ? state.HomePad : state.RivalHomePad;
                 var ward=homes[seat];
-                if(pad<0)
+                (int X,int Y) site;
+                if (state.Layout.FreePlacement)
                 {
-                    if (ward!=null && ward.activeSelf) ward.SetActive(false);
-                    continue;
+                    var home=RidgeHomestead.FoundingHQ(state,seat);
+                    if(home==null)
+                    {
+                        if (ward!=null && ward.activeSelf) ward.SetActive(false);
+                        continue;
+                    }
+                    site=(home.X,home.Y);
+                }
+                else
+                {
+                    int pad=seat==state.Seat ? state.HomePad : state.RivalHomePad;
+                    if(pad<0)
+                    {
+                        if (ward!=null && ward.activeSelf) ward.SetActive(false);
+                        continue;
+                    }
+                    site=state.Layout.Pad(pad);
+                }
+                if(ward!=null && wardSites[seat]!=site)
+                {
+                    // Setup can move a founding HQ several times at tick
+                    // zero. The ward caches world poses, including its trees.
+                    ward.SetActive(false);
+                    Object.Destroy(ward);
+                    ward=null;
                 }
                 if(ward==null)
                 {
-                    var p=state.Layout.Pad(pad);
+                    wardSites[seat]=site;
                     Vector3 entry=new Vector3((seat==0?-1:1)*state.Layout.Margin*.001f,RidgeLayout.Level(state.Layout.Margin*.001f),
-                        (chart.MainY-p.Y)*.001f);
+                        (state.Layout.MainY-site.Y)*.001f);
                     homes[seat]=RidgeSettlements.HomeWard(basin,fieldWorks,fieldTrees,
                         seat==state.Seat ? state.Own : state.Rival,seat,entry);
                 }
@@ -891,6 +950,7 @@ namespace Crossing
             RidgeSettlements.DrawHome(homes[1],lens);
             for(int i=0;i<forkTrees.Length;i++) if(standing[i]) forkTrees[i]?.Draw(lens);
             planting?.Draw(lens);
+            waterfront?.DrawBanks(lens);
             northTrees?.Draw(lens);
             Vector3 worldEye = lens.transform.position;
             Vector3 eye = basin.InverseTransformPoint(worldEye);

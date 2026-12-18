@@ -85,7 +85,7 @@ namespace Crossing
             }
 
             var spare = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians,
-                Preset((0, 0), (18, 9), (69, 1), (70, 0)), solo: true);
+                Preset((0, 0), (18, 9), (69, 1), (70, 0)), solo: true, freePlacement:false);
             Require(spare.Apply(0, Ready), "Small solo opening");
             for (int i = 0; i < 9000; i++)
             {
