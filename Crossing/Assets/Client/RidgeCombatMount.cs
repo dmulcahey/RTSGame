@@ -115,8 +115,7 @@ namespace Crossing
                                          Vector3 ground, Vector3 aim)
         {
             string key = Key(kind,faction);
-            var asset = Resources.Load<GameObject>("Valley/Kits/" + key);
-            if (!asset) throw new InvalidOperationException("Missing Ridge kit " + key);
+            var asset = RidgeKit.RequirePrefab(key);
             Vector3 port = Socket(asset.transform,"Muzzle").localPosition;
             var yaw = aim.sqrMagnitude < 1e-8f ? Quaternion.identity : Quaternion.LookRotation(aim);
             return ground + yaw * ((socket + port) * Scale);

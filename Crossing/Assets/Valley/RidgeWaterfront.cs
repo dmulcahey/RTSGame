@@ -657,8 +657,7 @@ namespace Crossing
             bool harbor=grip.HasValue ? giving || (!east && grip.Value.y-feet.y<1.08f)
                 : inspector || (reading ? (east || (n/5)%3!=0) : (n/7)%3==0);
             string key=(harbor ? "Harbor" : "Freight")+(east ? "East" : "West");
-            var prefab=Resources.Load<GameObject>("Valley/Kits/"+key);
-            if(!prefab) throw new System.InvalidOperationException("Missing citizen prefab "+key);
+            var prefab=RidgeKit.RequirePrefab(key);
             var actor=Instantiate(prefab,parent,false).transform;
             actor.name=key;
             actor.localPosition=feet;

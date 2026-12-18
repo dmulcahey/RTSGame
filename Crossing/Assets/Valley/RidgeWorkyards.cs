@@ -191,9 +191,7 @@ namespace Crossing
                 // Preserve all fourteen nested slots and the five transparent
                 // material bindings. RidgeKit.Place is for single finishes.
                 var arcade=Kit(RidgeCourtPlan.Arcade,0,Rear);
-                var row=Object.Instantiate(Resources.Load<GameObject>("Valley/Assemblies/MarketRow"),arcade,false);
-                row.transform.SetLocalPositionAndRotation(Mount(arcade,"Counter"),Quaternion.identity);
-                foreach(var part in row.GetComponentsInChildren<Transform>(true))part.gameObject.layer=8;
+                RidgeKit.PlaceMarketRow(arcade,Mount(arcade,"Counter"),Quaternion.identity,useLiveLayer:true);
                 RidgeGlass.Place(arcade,RidgeCourtPlan.Skylight);
                 Practical(arcade);
                 for(int end=-1;end<=1;end+=2)

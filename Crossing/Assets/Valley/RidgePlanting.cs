@@ -72,7 +72,7 @@ namespace Crossing
                     layer = layer, shadowCastingMode = ShadowCastingMode.On,
                     receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
                 };
-                var prefab = Resources.Load<GameObject>("Valley/Kits/"+name);
+                var prefab = RidgeKit.RequirePrefab(name);
                 var group = prefab.GetComponent<LODGroup>();
                 size = group.size;
                 focus = group.localReferencePoint;

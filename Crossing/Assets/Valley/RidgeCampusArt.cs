@@ -104,7 +104,7 @@ namespace Crossing
 #if UNITY_EDITOR
                 // The original baked shoe remains available during the
                 // isolated import, before the split has been exported.
-                if(!Resources.Load<GameObject>("Valley/Kits/"+kit))kit="CampusShoe";
+                if(RidgeKit.FindPrefab(kit)==null)kit="CampusShoe";
 #endif
                 for(int i=0;i<RunningGear.Count;i++)
                 {
@@ -157,9 +157,7 @@ namespace Crossing
             LiftBay(t,works,0,-6.29f);
             // The artist-authored threshold has an open street face at +Z.
             // Retain its per-slot materials, including all five glass panes.
-            var row=Object.Instantiate(Resources.Load<GameObject>("Valley/Assemblies/MarketRow"),t,false);
-            row.transform.SetLocalPositionAndRotation(V(-15,Kerb,-4.42f),Quaternion.Euler(0,180,0));
-            foreach(var part in row.GetComponentsInChildren<Transform>(true))part.gameObject.layer=8;
+            RidgeKit.PlaceMarketRow(t,V(-15,Kerb,-4.42f),Quaternion.Euler(0,180,0),useLiveLayer:true);
             Kit(t,"DockCanopyCU",works,17.4f,Kerb,-6.47f);
             Desk(t,works,10.4f,-4.56f);
             Kit(t,"FreightRack",works,17.4f,Kerb-.015f,-5.17f);
