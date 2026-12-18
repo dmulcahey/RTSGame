@@ -25,12 +25,18 @@ namespace Crossing
             {
                 // Civic stores feed land receiving yards only.
                 int rack=carrier.Kind==Hull.Worker ? DrawRack(seat) : 0;
+#if CROSSING_PROBE
+                Probe.Audit?.Receive(Tick,seat,false,carrier.Cargo+rack,Config);
+#endif
                 int credit=Config.Refine(false,carrier.Cargo+rack,ref alloyFraction[seat]);
                 stock[seat]+=credit;
                 study[seat].Delivered+=credit;
             }
             else
             {
+#if CROSSING_PROBE
+                Probe.Audit?.Receive(Tick,seat,true,carrier.Cargo,Config);
+#endif
                 int credit=Config.Refine(true,carrier.Cargo,ref rareFraction[seat]);
                 rare[seat]+=credit;
                 study[seat].Rare+=credit;

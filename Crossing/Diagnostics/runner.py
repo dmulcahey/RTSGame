@@ -77,6 +77,13 @@ def observe(process, out, timeout, limit, report):
                     or not isinstance(result.get("kind"), str) or tick(result) < previous):
                 raise ValueError("Inconsistent worker result")
             report.update(status=result["status"], kind=result["kind"], tick=result["tick"])
+            audit = out / "audit.json"
+            if audit.exists():
+                record = read(audit)
+                if tick(record) != tick(result):
+                    raise ValueError("Stale gameplay audit")
+                report["auditHash"] = hashlib.sha256(audit.read_bytes()).hexdigest()
+                report["leadCount"] = record["leadCount"]
             for field in ("stateHash", "winner", "detail"):
                 report[field] = result[field]
             return
@@ -164,6 +171,8 @@ def main(argv=None):
         fields = ("status", "kind", "tick", "phase", "exitCode")
         if "stateHash" in expected or "stateHash" in report:
             fields += ("stateHash", "winner", "detail")
+        if "auditHash" in expected or "auditHash" in report:
+            fields += ("auditHash",)
         report["replayedFrom"] = str(opts.replay.resolve())
         report["reproduced"] = (report["status"] in ("incident", "passed")
                                 and all(k in report and report[k] == expected.get(k) and k in expected for k in fields))

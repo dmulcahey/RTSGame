@@ -31,6 +31,24 @@ Choose `--seed`, combined `--starts` (west index + starts per bank × east index
 * recent.json contains up to 256 recent records at the last checkpoint. worker.log keeps the last 64 KiB. Inspect the last complete checkpoint on a crash. The mapped counter records completed ticks between heartbeat writes. The external watchdog remains active even if the simulation thread stops. Adjust `--timeout` (no progress) and `--limit` (whole run) before the separator. A time limit is incomplete. A freeze cannot establish its own cause.
 * Diagnostic-only controls after the separator are `--fault freeze|crash|blocked|hold|diverge`. Freeze blocks before tick 16. Crash exits abnormally. Blocked holds a paid job fixed while powered. Hold simulates grid denial. Diverge mutates health and compares field hashes before and after. The normal monitor checks for one game second without progress on the same powered training ticket. It ignores deployment waits. The comparison command reports the first differing checkpoint and category. Reduce both intervals for finer localization.
 
+## Gameplay investigations
+
+The [crossing-simulation skill](../../.agents/skills/crossing-simulation/SKILL.md) gives detailed workflows. A full live trace now writes audit.json at checkpoints. Run a matched control using `--audit 0` when checking instrumentation effects. The audit uses the resolved start pair and the game's actual decision and delivery paths. It adds no orders in a normal match. Reduced logging and the staged terminal checks disable this audit.
+
+* **Opening map** checks each bank’s active home alloy, available pickup lanes, outbound travel and return to a receiver. The signed travel difference is east minus west in mm. Each worker is tested independently against the opening reservations. A reachable path alone cannot establish carrying capacity, long-term balance or naval access.
+* **Economy** compares recovery from actual loads in hundredths against both cumulative delivery ledgers and their remainders, including civic rack material and campus deliveries. It flags negative balances. This does not reconcile every purchase, cancellation or refund.
+* **AI and movement** count scheduled decisions and commands per bank. Four consecutive refusals of the same request, a loaded hold, or a stationary returning worker or skimmer warrant investigation. Stationarity uses the longer of one gather period or four decision intervals. The first 64 leads are retained with an omitted count. A lead alone does not fail the match. `report.json` includes the count and a fingerprint of the full audit for replay.
+* **Independent controls** include `--fault map` for a detached obstruction, `--fault loop` for an invalid recurring command and `--fault credit` for corruption after a real delivery. Use `--ticks 6000 --pace 0` with the default survey. Confirm the expected cause in audit.json before interpreting exit 2. Archive the original executable separately before rebuilding, since replay checks binary identity.
+
+For a staged ground crossing comparison on the fixed reference survey, issue each command separately. Repeat with seat 1.
+
+```sh
+benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/detour" -- --route detour --seat 0
+benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/cut" -- --route blocked --seat 0
+```
+
+Inspect route.json. The blocked control intentionally returns 2 for the loss of every link. Verify the hold, explicit recovery after reopening and a single seven-unit delivery. The detour control requires automatic routing through the remaining middle span. The checks stage a carrier with cargo under no fog, without autonomous enemy play. Only the normal live case measures autonomous orders.
+
 ## Normal-speed verification
 
 Follow [the offscreen build instructions](../Tools/Watch.md). For the default case these commands compare both ordinary private seat packets at the final tick of every measured Unity cycle to the fast worker above.

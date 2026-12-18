@@ -37,6 +37,41 @@ def compare(reference, candidate):
     return count
 
 
+def audit_controls(run):
+    for mode, symptom in (("map", "pickup lanes"), ("credit", "delivery or stock"),
+                          ("loop", "repeated rejected")):
+        case = run(mode, "--", "--ticks", 6000, "--pace", 0, "--fault", mode, expected=2)
+        audit = runner.read(case / "audit.json")
+        if symptom not in audit["problem"]:
+            raise ValueError(f"Wrong incident in {mode}")
+        if mode == "map":
+            west, east = audit["map"]["banks"]
+            if west["openPickupLanes"] or not east["complete"]:
+                raise ValueError("Map obstruction leaked across banks")
+        if mode == "credit" and not audit["banks"][0]["deliveries"]:
+            raise ValueError("Credit control did not follow a real delivery")
+        run(mode + "-repeat", "--replay", case)
+    for seat in (0, 1):
+        for mode, outcome in (("blocked", "blocked-return"), ("detour", "detour")):
+            name = f"{mode}-seat{seat}"
+            case = run(name, "--", "--route", mode, "--seat", seat, expected=2 if mode=="blocked" else 0)
+            route = runner.read(case / "route.json")
+            stages = [row["stage"] for row in route["trace"]]
+            expected = ["ready", "cut"]
+            if mode == "blocked":
+                expected += ["safe-hold", "manual-recovery"]
+            if stages != expected + ["crossed", outcome] or route["outcome"] != outcome:
+                raise ValueError(f"Unexpected route evidence in {case}")
+            holds = [lead for lead in route["leads"] if lead["kind"] == "loaded-hold"
+                     and lead["actor"] == route["worker"] and lead["reason"] == "route"]
+            if len(holds) != int(mode == "blocked"):
+                raise ValueError(f"Carrier hold misclassified in {case}")
+            first, last = route["trace"][0], route["trace"][-1]
+            if last["cargo"] or last["stock"] - first["stock"] != 7:
+                raise ValueError(f"Incorrect delivered amount in {case}")
+            run(name + "-repeat", "--replay", case)
+
+
 def verify(worker, root, ticks):
     root.mkdir(parents=True, exist_ok=False)
 
@@ -56,6 +91,7 @@ def verify(worker, root, ticks):
             raise ValueError(f"Wrong classification for {fault}")
         run(fault + "-repeat", "--replay", case)
 
+    audit_controls(run)
     results = []
     for name, scenario, west, compact, starts, winner in [
             ("wide", "live", 1, 0, 0, None), ("compact", "live", 0, 1, 8, None),
@@ -70,6 +106,13 @@ def verify(worker, root, ticks):
             baseline = root / (name + "-1")
             count = compare(baseline, case)
             results.append(dict(case=case.name, checkpoints=count, **result))
+    for name in ("wide", "compact"):
+        audit = runner.read(root / (name+"-1") / "audit.json")
+        if audit["problem"] or not all(b["complete"] for b in audit["map"]["banks"]):
+            raise ValueError("No complete opening route")
+        for speed in (8, 10, 0):
+            if runner.read(root / f"{name}-{speed}" / "audit.json") != audit:
+                raise ValueError(f"{name} audit changed with speed")
     # Separate real wall-clock pacing from the long virtual-clock comparisons.
     for speed in (1, 10):
         case = run(f"paced-{speed}", "--", "--speed", speed, "--ticks", 300, "--interval", 150)

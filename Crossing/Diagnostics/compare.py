@@ -15,6 +15,13 @@ def rendered(core, player):
     for key in ("seed", "compact", "west", "starts", "ticks"):
         if expected[key] != actual[key]:
             raise ValueError("Input differs at " + key)
+    metadata = (player / "player.txt").read_text().splitlines()
+    fingerprints = next(line for line in metadata if line.startswith("board="))
+    fields = dict(item.split("=", 1) for item in fingerprints.split())
+    view = {"all": "-1", "west": "0", "east": "1"}[actual["view"]]
+    if fields["board"] != expected["code"] or fields["pov"] != view or (
+            "rulesDigest" in expected and fields["rules"] != expected["rulesDigest"]):
+        raise ValueError("Rendered board, rules or viewpoint differ")
     verify.compare(core, core)
     with (core / "checkpoints.jsonl").open() as trace:
         checkpoints = {r["tick"]: r for r in map(json.loads, trace)}

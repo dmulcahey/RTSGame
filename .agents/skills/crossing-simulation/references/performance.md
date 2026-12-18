@@ -1,0 +1,29 @@
+# Performance investigation
+
+Use the root and fresh case directories from SKILL.md. Use separate runs for Core, the native host and Unity. Do not run compilers, editors, profilers or other heavy workloads alongside timed comparisons. Check that owned processes exit afterward and preserve unrelated sessions.
+
+## Measure a rendered problem
+
+On a clean isolated checkout with Unity 6000.7.0f1 and Metal, build the dedicated batch player. The build may regenerate project assets. Never replace the installed game or reuse the release player.
+
+```sh
+Crossing/Tools/editor.sh diagnostics
+benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/core" -- --ticks 150 --speed 10
+benchmark/run-comparison.sh --watch --cycles 3 --ticks 150 --view all --output "$cases/render"
+python3 Crossing/Diagnostics/compare.py --rendered "$cases/core" "$cases/render"
+```
+
+Repeat with `--view west` or `east` for a command view in another directory. Keep the same seed, start pair, board width, quality and resolution. Unity uses `--west FarShore` or `Custodians` and a presence-only `--compact` flag. The worker uses numeric flags. Match the actual terminal tick and both seat reports in seats.csv. An overshoot or missing camera invalidates the comparison. Confirm the board code, viewpoint, start pair and rules in player.txt. Older worker cases lack a rules fingerprint, so the comparator skips that check. A matching packet pair cannot establish hidden cross-runtime equality.
+
+- Read player.txt and summary.json. Check actual camera completions and positive unique timing coverage. Under 90 percent coverage, leave the reported metric unknown. Use Unity Profiler and Frame Debugger for attribution and Instruments or a Metal capture where needed. Profile separately from the baseline.
+- Compare transition CPU hitches during the first eight polls with steady-frame medians, tails, longest streak and peaks. Frame timings arrive late. An opening spike may include lobby work. Inspect the native timestamp and adjacent frames in frames.csv. Do not assign a delayed spike to the current tick. A 33.33 ms crossing is a diagnostic lead. Offscreen runs cannot prove displayed FPS.
+- Read memory.csv at equivalent idle stages after warm-up. Compare allocated, reserved and Mono used bytes separately. Look for sustained increases across repeated cycles and compare fresh processes with longer real-time sessions. Check collection counts and checkpoint allocations separately. A rise or plateau alone cannot establish or exclude a leak. Confirm retained objects with matched snapshots outside timed runs.
+
+## Separate network response from rendering
+
+```sh
+Crossing/Tools/host.sh
+benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/host" --timeout 30 -- --host "$root/Crossing/Builds/Host/CrossingServer" --cycles 3
+```
+
+Inspect host.json for actual pads, matching reserve values, tick progression, dispatch-to-report time and resident bytes. The client process persists across fresh hosts. Progress counts acknowledgements. Latency includes polling and excludes physical input and presentation. Hosts draw their own starts. Measure a fresh repeat instead of exact replay.

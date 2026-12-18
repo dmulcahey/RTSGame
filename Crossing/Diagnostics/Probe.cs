@@ -17,6 +17,7 @@ namespace Crossing
     {
         private static string folder = "", fault = "none", scenario = "live";
         private static bool active, lite;
+        internal static MatchAudit? Audit { get; private set; }
         private static readonly Queue<string> recent = new();
         private static readonly IncrementalHash history = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         private static readonly List<double> costs = new();
@@ -49,6 +50,7 @@ namespace Crossing
         internal static void Order(int tick,int seat,Directive o,bool accepted)
         {
             if(!active || lite) return;
+            Audit?.ObserveOrder(tick,seat,o,accepted);
             orders++;
             Log($"order {tick} {seat} {o.Action} {o.Unit} {o.X} {o.Y} {accepted}");
         }
@@ -74,6 +76,7 @@ namespace Crossing
             }
             if(game.Tick==2 && scenario!="live") game.StageProbe(scenario);
             if(fault=="blocked" || fault=="hold") game.StageWait(fault=="hold");
+            Audit?.Before(game);
             started=Stopwatch.GetTimestamp();
         }
         internal static void After(Duel game)
@@ -91,6 +94,7 @@ namespace Crossing
                 problem=Digest.FirstDifference(prior,Digest.Capture(game));
             }
             problem??=game.BlockedJob();
+            problem??=Audit?.Check(game);
         }
 
         internal static string Hash(byte[] data)=>Convert.ToHexString(SHA256.HashData(data));
@@ -105,6 +109,7 @@ namespace Crossing
                 managed=GC.GetTotalMemory(false),allocated=GC.GetTotalAllocatedBytes(),collections=GC.CollectionCount(0),
                 workingSet=Environment.WorkingSet,seconds=clock.Elapsed.TotalSeconds}));
             trace.Flush();
+            if(Audit!=null) Write("audit.json",Audit.Report(game.Tick));
             Write("recent.json",recent);
         }
 
@@ -125,6 +130,19 @@ namespace Crossing
             }
             folder=Read("out","");
             if(!Directory.Exists(folder)) throw new ArgumentException("Missing output directory");
+            if(flags.Remove("--route",out var route))
+            {
+                int seat=Number("seat",0,0,RidgeMap.Players-1);
+                if(flags.Count!=0 || route is not ("blocked" or "detour"))
+                    throw new ArgumentException("Expected --route blocked|detour [--seat 0|1]");
+                Beat(0,"route");
+                var trial=RouteTrial.Run(seat,route=="blocked",tick=>Beat(tick,"route"));
+                Write("route.json",trial.evidence);
+                Beat(trial.tick,"complete");
+                Write("result.json",new {status=trial.incident?"incident":"passed",kind="route",trial.tick,
+                    winner=-1,stateHash=Hash(File.ReadAllBytes(PathOf("route.json"))),trial.detail});
+                return trial.incident?2:0;
+            }
             if(flags.Remove("--host",out var host))
             {
                 int cycles=Number("cycles",3,1,100);
@@ -153,8 +171,12 @@ namespace Crossing
             int interval=Number("interval",300,1,1800);
             scenario=Read("scenario","live");
             fault=Read("fault","none");
+            bool audit=Number("audit",lite || scenario!="live"?0:1,0,1)==1;
+            if(audit && (lite || scenario!="live")) throw new ArgumentException("Audit requires full live tracing");
+            if(fault is "credit" or "loop" or "map" && !audit) throw new ArgumentException("Fault requires audit");
+            if(audit) Audit=new MatchAudit(fault);
             if(flags.Count>0 || scenario is not ("live" or "strike" or "draw") ||
-                fault is not ("none" or "freeze" or "crash" or "diverge" or "blocked" or "hold"))
+                fault is not ("none" or "freeze" or "crash" or "diverge" or "blocked" or "hold" or "map" or "credit" or "loop"))
                 throw new ArgumentException("Unknown option or fixture");
             Beat(0,"setup");
             var map=RidgeMap.Generate(seed,compact);
@@ -162,7 +184,7 @@ namespace Crossing
             var watch=new RidgeWatch(west,rules,map,starts);
             var game=watch.Match;
             Write("case.json",new {seed,compact,starts,west=west.ToString(),board=map.Blueprint(),code=map.Code,
-                rules=game.View(0).Config.Encode(),scenario,fault,ticks,speed,pace,interval,lite,rate=Duel.Rate,
+                rules=game.Config.Encode(),rulesDigest=game.Config.Digest,scenario,fault,ticks,speed,pace,interval,lite,audit,rate=Duel.Rate,
                 runtime=Environment.Version.ToString(),freePlacement=true});
             using var trace=new StreamWriter(PathOf("checkpoints.jsonl"));
             // Share the last completed step even when the next one never returns.
@@ -195,6 +217,8 @@ namespace Crossing
                     Checkpoint(game,trace);
             }
             clock.Stop();
+            if(fault is "credit" or "loop" or "map" && problem==null)
+                throw new InvalidOperationException("Fault not detected within the selected window");
             if(missed!=0) problem??="event serial gap";
             Beat(game.Tick,"complete");
             costs.Sort();

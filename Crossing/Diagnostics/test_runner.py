@@ -33,6 +33,10 @@ if mode == 'crash':
     sys.exit(23)
 if mode == 'missing':
     sys.exit(0)
+if mode == 'stale':
+    send('audit', dict(tick=12,leadCount=0))
+if mode == 'audited':
+    send('audit', dict(tick=30,leadCount=3))
 if mode == 'regression':
     send('result', dict(status='passed', kind='ok', tick=0))
     sys.exit(0)
@@ -83,6 +87,14 @@ class WatchdogTests(unittest.TestCase):
         self.exe.with_suffix(".dll").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "Worker changed"):
             self.run_case("fourth", "--replay", str(first))
+
+    def test_audit_replay(self):
+        first = self.run_case("audited", "--", "audited")
+        self.assertEqual(first["leadCount"], 3)
+        original = self.root / "audited"
+        runner.save(original / "report.json", dict(first, auditHash="wrong"))
+        self.assertFalse(self.run_case("retry", "--replay", str(original), code=1)["reproduced"])
+        self.assertEqual(self.run_case("stale", "--", "stale", code=1)["status"], "invalid")
 
     def test_corrupt_and_incomplete(self):
         for mode in ("missing", "regression", "bad-case"):
