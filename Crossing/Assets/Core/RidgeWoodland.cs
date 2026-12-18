@@ -1,0 +1,156 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    public sealed partial class RidgeMap
+    {
+        // One public roll per survey. Match and observer overlays can remove
+        // these rectangles, never move them or resample the other bank.
+        private WoodPair[]? estuaryLots;
+        private WoodPair[] EstuaryGroves=>Survey.estuaryLots??=Survey.PlantWoods();
+
+        private readonly struct WoodPair
+        {
+            private readonly (int X,int Y) west,east;
+            private readonly int width,depth;
+            public WoodPair((int X,int Y) west,(int X,int Y) east,int width,int depth)
+            {
+                this.west=west; this.east=east; this.width=width; this.depth=depth;
+            }
+            public (int X,int Y,int Width,int Depth) At(int bank)
+            {
+                var p=bank==0?west:east;
+                return (p.X,p.Y,width,depth);
+            }
+        }
+
+        // Dimensions include actor clearance, as in WildGrove. Keep an
+        // accessible edge around each belt. Only consecutive compartments
+        // within a belt touch. Either one can be cut independently.
+        private WoodPair[] PlantWoods()
+        {
+            var sea=Coast!;
+            var woods=new List<WoodPair>(RidgeFeature.GroveSlots-InlandGroves);
+            const int key=20000;
+            // The longest projection extends beyond the other headlands.
+            // Occupy its dry apron, keeping the inland work face free.
+            (int X,int Y) Headland(int bank)
+            {
+                ShoreEdge cape=default;
+                foreach(var shore in sea.Shores)
+                    if(shore.Region==bank && shore.DY<0 && (cape.Length==0 || shore.Y<cape.Y))
+                        cape=shore;
+                return cape.At(cape.Length/2+WildRange(key+bank,-2400,2400)).At(-6000);
+            }
+            woods.Add(new WoodPair(Headland(0),Headland(1),WildRange(key+2,7200,9100),3800));
+
+            // The saddle between the two rock shoulders is a second useful
+            // cut. Keep a working approach on either side even before felling.
+            (int X,int Y) Saddle(int bank)
+            {
+                int inner=Margin,outer=0;
+                foreach(var rock in sea.Rocks)
+                {
+                    if(rock.T<=sea.BaseY || (rock.L<OriginX?0:1)!=bank) continue;
+                    int a=Math.Abs(rock.L-OriginX),b=Math.Abs(rock.R-OriginX);
+                    inner=Math.Min(inner,Math.Max(a,b));
+                    outer=Math.Max(outer,Math.Min(a,b));
+                }
+                int x=OriginX+BankSign(bank)*((inner+outer)/2);
+                return (x,ShelfTop-WildRange(key+3+bank,37000,53000));
+            }
+            woods.Add(new WoodPair(Saddle(0),Saddle(1),7100,WildRange(key+5,7100,8800)));
+
+            // Reserve every possible opening, mining face and public shop.
+            // Sampling only the chosen home would disclose private starts.
+            var obstacles=new List<(int X,int Y,int W,int D)>();
+            for(int seat=0;seat<Players;seat++)
+            {
+                for(int i=0;i<InlandGroves;i++) obstacles.Add(WildGrove(seat,i));
+                for(int i=0;i<CoverCount;i++) obstacles.Add(Cover(seat,i));
+                for(int i=0;i<WorkyardCount;i++)
+                {
+                    var p=Workyard(seat,i);
+                    obstacles.Add((p.X,p.Y,p.Width,p.Depth+3500));
+                }
+                var yard=Pad(Yard(seat));
+                obstacles.Add((yard.X,yard.Y,16000,14500));
+            }
+            for(int i=0;i<DrySites;i++)
+            {
+                var p=Site(i);
+                if(p.Type==0) obstacles.Add((p.X,p.Y,RidgeHomestead.Radius,RidgeHomestead.Radius));
+                else obstacles.Add((p.X,p.Y,6000,6000));
+            }
+            foreach(var rock in sea.Rocks)
+                obstacles.Add(((rock.L+rock.R)/2,(rock.T+rock.B)/2,
+                    (rock.R-rock.L)/2+Clearance,(rock.B-rock.T)/2+Clearance));
+
+            const int gap=2*Clearance;
+            bool Free(int bank,int x,int y,int w,int d,int companion)
+            {
+                foreach(var o in obstacles)
+                    if(Math.Abs(x-o.X)<=w+o.W+gap && Math.Abs(y-o.Y)<=d+o.D+gap) return false;
+                for(int i=0;i<woods.Count;i++)
+                {
+                    if(i==companion) continue;
+                    var o=woods[i].At(bank);
+                    if(Math.Abs(x-o.X)<=w+o.Width+gap && Math.Abs(y-o.Y)<=d+o.Depth+gap) return false;
+                }
+                return true;
+            }
+
+            // Draw paired areas but allow each bank its own spacing and bends.
+            // Retry within one strip only. A crowded strip cannot move a seam,
+            // a gate, a starting area or another region's random stream.
+            void Belt(int stream,int count,int lo,int hi,int top,int bottom)
+            {
+                int previous=-1;
+                for(int i=0;i<count;i++)
+                {
+                    int seed=key+stream*10000+i*400;
+                    int w=WildRange(seed,6500,9300),d=WildRange(seed+1,6100,8700);
+                    bool Place(int bank,out (int X,int Y) p)
+                    {
+                        for(int attempt=0;attempt<48;attempt++)
+                        {
+                            int k=seed+10+bank*180+attempt*3;
+                            int companion=i%2==1 && attempt<8?previous:-1;
+                            int r,y;
+                            if(companion>=0)
+                            {
+                                var prior=woods[companion].At(bank);
+                                r=Math.Abs(prior.X-OriginX)+(attempt%2==0?1:-1)*(w+prior.Width);
+                                y=prior.Y+WildRange(k,-4800,4800);
+                            }
+                            else
+                            {
+                                r=WildRange(k,lo+w,hi-w);
+                                y=WildRange(k+1,top+d,bottom-d);
+                            }
+                            if(r-w<lo || r+w>hi || y-d<top || y+d>bottom) continue;
+                            int x=OriginX+BankSign(bank)*r;
+                            if(!Free(bank,x,y,w,d,companion)) continue;
+                            p=(x,y);
+                            return true;
+                        }
+                        p=default;
+                        return false;
+                    }
+                    if(!Place(0,out var a) || !Place(1,out var b)) { previous=-1;continue; }
+                    previous=woods.Count;
+                    woods.Add(new WoodPair(a,b,w,d));
+                }
+            }
+            // Leave the clear inner and outer beaches, both gate throats,
+            // uphill mining approaches and the upper return road navigable.
+            Belt(1,Rich?11:9,NearEdge,Margin-gap,sea.BaseY+18000,ShelfTop-gap);
+            Belt(2,4,Neck+gap,Margin-gap,MinY+GateHalf,MaxY-gap);
+            if(Expanded) Belt(3,2,NearEdge+10000,FarEdge-10000,ShelfTop+18000,SouthY-ShelfEnd-gap);
+            return woods.ToArray();
+        }
+    }
+}

@@ -292,7 +292,7 @@ namespace Crossing
             OpenMask = OriginalPassages;
             walls = MovementWalls();
         }
-        private RidgeMap(RidgeMap survey,int mask,int[]? sites,int built,int cleared,
+        private RidgeMap(RidgeMap survey,int mask,int[]? sites,int built,ulong cleared,
             RidgeSite[]? structures=null,RidgeSite[]? supports=null)
         {
             original=survey.Survey;
