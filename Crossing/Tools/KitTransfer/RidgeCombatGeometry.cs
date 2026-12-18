@@ -28,7 +28,7 @@ namespace Crossing
         private static readonly Vector3 GuardTube = new(0, .425f, .648f);
         private static readonly Vector3 GuardRail = new(0, .354f, .623f);
         private static readonly Vector3 HeavyTube = new(0, .346f, .795f);
-        private static readonly Vector3 CustodianTube = new(.058f, .353f, .795f);
+        private static readonly Vector3 CustodianTube = new(.058f, .353f, .362f);
         private static readonly Vector3 Magazine = new(0, .313f, -.079f);
 
         public static (string name, Vector3 point)[] Sockets(string key) => key switch
@@ -505,54 +505,29 @@ namespace Crossing
             FarShoreReceiver(m,lod);
             bool near=lod==0,far=lod==2;
             int sides=near ? 16 : far ? 6 : 9;
-            // The forward block keys into the copper ring above the brake.
-            Fairing(m,lod,Ash,
-                new(.198f,0,.147f,.275f,.352f),
-                new(.242f,0,.206f,.254f,.449f),
-                new(.413f,0,.154f,.269f,.439f),
-                new(.501f,0,.109f,.291f,.409f));
-            for(int s=-1;s<=1;s+=2)
-            {
-                // A continuous gap and a staggered over-plate above each
-                // journal distinguish this low housing from a flat tray.
-                Fairing(m,lod,Basalt,
-                    new(-.211f,.216f*s,.059f,.244f,.308f),
-                    new(-.044f,.301f*s,.061f,.241f,.347f),
-                    new(.171f,.259f*s,.092f,.251f,.357f),
-                    new(.361f,.203f*s,.062f,.262f,.324f));
-                Fairing(m,lod,Slate,
-                    new(.072f,.292f*s,.04f,.315f,.349f),
-                    new(.182f,.269f*s,.081f,.316f,.396f),
-                    new(.289f,.217f*s,.059f,.301f,.375f));
-                m.Beam(V(.229f*s,.401f,.186f),V(.183f*s,.368f,.277f),.029f,.013f,Ochre);
-                if(far) continue;
-                var pin=V(.179f*s,.34f,.302f);
-                var d=Vector3.right*s;
-                m.Pipe(pin,pin+d*.065f,.056f,Copper,sides);
-                m.Pipe(pin+d*.059f,pin+d*.073f,.034f,Gold,sides);
-                if(!near) continue;
-                for(int i=0;i<4;i++)
-                {
-                    var bolt=V(s*(.299f-.02f*i),.391f-.006f*i,.179f+.03f*i);
-                    m.Pipe(bolt-Y(.009f),bolt+Y(.006f),.009f,Bronze,6);
-                }
-            }
-            // Preserve the offset warm lens and working dark muzzle.
-            var eye=V(.124f,.351f,.442f);
-            m.Pipe(eye,eye+Vector3.forward*.051f,.046f,Boot,sides);
-            m.Pipe(eye+Vector3.forward*.051f,eye+Vector3.forward*.062f,.032f,Amber,sides,.75f);
-            m.Pipe(At(HeavyTube,.469f),At(HeavyTube,.563f),.071f,Steel,sides,.897f);
-            Bore(m,lod,HeavyTube,.542f,.052f,Nickel);
+            // The breech sits directly on the forward ring. The only
+            // luminous eye belongs in the lower glacis of the fixed body.
+            Fairing(m,lod,Bronze,
+                new(.197f,0,.077f,.286f,.417f),
+                new(.242f,0,.093f,.278f,.431f),
+                new(.332f,0,.068f,.294f,.415f));
+            m.Pipe(At(HeavyTube,.317f),At(HeavyTube,.371f),.053f,Gunmetal,sides);
+            Bore(m,lod,HeavyTube,.355f,.032f,Bronze);
             if(far) return;
-            m.Pipe(At(HeavyTube,.525f),At(HeavyTube,.551f),.071f,Bronze,sides);
-            for(int i=0;i<4;i++)
-                m.Box(0,.449f-.0018f*i,.277f+i*.027f,.156f,.008f,.015f,Boot);
-            if(!near) return;
+            m.Pipe(At(HeavyTube,.362f),At(HeavyTube,.378f),.039f,Copper,sides);
+            m.Pipe(At(HeavyTube,.671f),At(HeavyTube,.687f),.037f,Gunmetal,sides);
             for(int s=-1;s<=1;s+=2)
             {
-                m.Beam(V(.124f*s,.441f,.311f),V(.091f*s,.421f,.46f),.019f,.017f,Steel);
-                var p=V(.167f*s,.402f,.308f);
-                m.Pipe(p,p+Vector3.right*s*.021f,.01f,Nickel,8);
+                var ear=V(.079f*s,.35f,.259f);
+                var axis=Vector3.right*s;
+                m.Pipe(ear,ear+axis*.031f,.031f,Copper,sides);
+                if(!near) continue;
+                m.Pipe(ear+axis*.031f,ear+axis*.036f,.018f,Gold,8);
+                for(int row=0;row<3;row++)
+                {
+                    var bolt=V(s*.045f,.407f,.236f+.032f*row);
+                    m.Pipe(bolt,bolt+Y(.023f),.007f,Steel,6);
+                }
             }
         }
 
@@ -620,40 +595,30 @@ namespace Crossing
         private static void CustodianHeavy(ValleyMesh m,int lod)
         {
             bool near=lod==0,far=lod==2;
-            m.Pipe(Y(Seat),Y(.269f),.174f,Boot,near ? 20 : far ? 7 : 10,.94f);
-            Fairing(m,lod,Enamel,
-                new(-.315f,0,.201f,.263f,.309f),
-                new(-.194f,0,.337f,.24f,.312f),
-                new(.151f,0,.32f,.25f,.312f),
-                new(.282f,0,.195f,.264f,.307f));
+            int n=near ? 36 : far ? 12 : 20;
+            var hub=Magazine+new RidgeCombatMount.ReelSeat(true).Offset;
+            // A continuous ceramic skirt follows the journal, including
+            // its setback from the mouth. The cartridge remains removable.
+            m.Pipe(Y(Seat),Y(.258f),.201f,Boot,n);
+            m.Pipe(At(Y(.246f),hub.z),At(Y(.312f),hub.z),.266f,Enamel,n,1.05f);
             PorcelainSocket(m,lod);
-            // Keep both bores exposed. A clipped, ivory wedge ends behind
-            // the paired silver mouths, with deep cobalt in the lower break.
             Fairing(m,lod,Enamel,
-                new(.172f,0,.188f,.262f,.376f),
-                new(.284f,0,.237f,.251f,.441f),
-                new(.49f,0,.205f,.257f,.42f),
-                new(.607f,0,.147f,.283f,.398f));
-            m.Box(0,.351f,.61f,.251f,.096f,.028f,Shadow);
-            m.Beam(V(0,.293f,.571f),V(0,.303f,.651f),.223f,.016f,Cobalt);
+                new(.184f,0,.161f,.26f,.427f),
+                new(.225f,0,.148f,.266f,.434f),
+                new(.265f,0,.123f,.28f,.412f));
             for(int side=-1;side<=1;side+=2)
             {
                 var end=side<0 ? Mirror(CustodianTube) : CustodianTube;
-                int n=near ? 16 : far ? 6 : 9;
-                m.Pipe(At(end,.606f),At(end,.664f),.055f,Alloy,n,.956f);
-                Bore(m,lod,end,.646f,.043f,Brush);
-                m.Beam(V(side*.102f,.419f,.477f),V(side*.085f,.402f,.597f),.029f,.021f,Pearl);
-                if(far) continue;
-                m.Pipe(At(end,.65f),At(end,.667f),.051f,Nickel,n);
-                var a=V(.223f*side,.338f,.327f);
-                var b=V(.201f*side,.327f,.492f);
-                m.Beam(a,b,.021f,.049f,Indigo);
+                int sides=near ? 20 : far ? 6 : 10;
+                m.Pipe(At(end,.248f),At(end,.275f),.056f,Gunmetal,sides);
+                m.Pipe(At(end,.27f),At(end,.288f),.053f,Brush,sides);
+                Bore(m,lod,end,.278f,.044f,Nickel);
                 if(!near) continue;
-                m.Beam(a+Vector3.right*(side*.011f),b+Vector3.right*(side*.011f),.005f,.014f,Glint);
-                for(int row=0;row<3;row++)
+                m.Pipe(At(end,.289f),At(end,.298f),.047f,Alloy,sides);
+                foreach(float h in new[]{.302f,.398f})
                 {
-                    var p=V(side*(.213f-.006f*row),.342f,.332f+.051f*row);
-                    m.Pipe(p,p+Vector3.right*side*.022f,.009f,Steel,8);
+                    var point=V(side*.102f,h,.255f);
+                    m.Pipe(point,point+Vector3.forward*.014f,.006f,Bronze,6);
                 }
             }
         }

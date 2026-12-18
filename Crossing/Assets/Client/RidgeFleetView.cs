@@ -74,6 +74,7 @@ namespace Crossing
             spray=new Material(Resources.Load<Shader>("RidgeWhitewater")
                 ?? throw new InvalidOperationException("Missing RidgeWhitewater shader"));
             spray.SetTexture("_Detail",detail);
+            spray.SetFloat("_Waterline",Water);
         }
 
         private static Transform Child(Transform parent,string name)

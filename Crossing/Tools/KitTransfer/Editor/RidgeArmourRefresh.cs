@@ -20,17 +20,17 @@ namespace Crossing.Editor
 
         private const string HeavyFS="CombatHeavyFS", MantleFS="CombatMantleFS", PatrolFS="CombatPatrolFS";
 
-        // Freeze harbour01's post-axle CU masters and the corresponding FS
+        // Freeze DL21's post-axle CU masters and the corresponding FS
         // originals. A complete, already-matching set is an idempotent no-op.
         // Unknown edits or an interrupted export require a clean authoring copy.
         private static readonly (string key,int lod,string guid,string sha)[] Previous =
         {
-            (Heavy,0,"1fe82718e44954d63bcd267e2b1c0844","11cc55ce8acc6780e395c7a399f25a1d4e1890ad7845023b1ab461ccbd340edd"),
-            (Heavy,1,"d23cf2feecbaf4ff9a3ec00ddaea5e05","34a6006979a8275c25bb040b5745e328461addf7d702264ad788225903ec9b4b"),
-            (Heavy,2,"aac2e4e2987cc468a8f8b3811092660a","16fd5671e0ee9e3fb7efbc69ad33310d135d072975970dcd757df0b9ec53fc52"),
-            (HeavyFS,0,"4eabb13d380ca4692a08635953cef41d","c766bb2348a5688e06093dd03d73a96a901643d8a5c89eb277edae2c948eb8eb"),
-            (HeavyFS,1,"7abfd6b5332b6476f816efb119df4350","2e9dcab5326e28d5f1c5e469143c4abdd37a46f1d3e6a9ed681e5ab081758ec5"),
-            (HeavyFS,2,"05e6ada12992847ee95742c576144c53","292234a8fcc564aa44bb89fd0c1e36a29c42c2aeb100fcdc6a5f56bda28267f5"),
+            (Heavy,0,"1fe82718e44954d63bcd267e2b1c0844","689d8263403d81a66301116a8d2fe4a46819a4a08a72346fdb41b60c11d18a79"),
+            (Heavy,1,"d23cf2feecbaf4ff9a3ec00ddaea5e05","96641e8dab43efc5b4ff7fd94d8d9bb12ed2d5bf864aae1ad0a57b9d3569c822"),
+            (Heavy,2,"aac2e4e2987cc468a8f8b3811092660a","002ba1fc46166a42de84f7cf93a594ce07d8658cb935f0637ffab976c34fcbae"),
+            (HeavyFS,0,"4eabb13d380ca4692a08635953cef41d","a2b292bf7cfe8b8d10c2e86641d845ecba8214474d2996fc54c49d1bddfd7592"),
+            (HeavyFS,1,"7abfd6b5332b6476f816efb119df4350","65222c5af13c346227d403396744bf5f1642b50c08126c4b80250919af8519b5"),
+            (HeavyFS,2,"05e6ada12992847ee95742c576144c53","72e26b2afa6732b0ea6d674df0927165ef21702b8cc7b8544be6c5d16dd778c7"),
             (Mantle,0,"56c1ba35686004d899eedb917fcfbf36","9fd299e05536c9bc0d1f7ed6d7d555a19dcd511755de20629c66de84f28fb4ed"),
             (Mantle,1,"e7cbc01ef8ede4a6ab8883ade167210f","170bb482d395838859632d7651a7517f46c1d1fe99996a3e5760301ccba96fca"),
             (Mantle,2,"2a3b3082c6cf845de937d7fec0375a38","9e6108d5be0b755c19287f2d273c025e15a719eb801736296db87ec57f905a2c"),
@@ -97,7 +97,7 @@ namespace Crossing.Editor
             bool flat=key==Heavy;
             var center=new Vector3(0,flat ? .384f : .397f,-.032f);
             Vector3 axis=flat ? Vector3.up : Vector3.forward;
-            float half=flat ? .055f : .143f, radius=flat ? .128f : .106f;
+            float half=flat ? .055f : .143f, radius=flat ? .171f : .106f;
             // Both native spool LODs include their own axle. Verify the
             // authored end seats touch it, without a second shaft through
             // the empty well. Allow one millimetre of bearing engagement.
@@ -156,10 +156,10 @@ namespace Crossing.Editor
             {
                 Require(mesh.bounds.max.y<=.465f && p.Any(v=>v.y>.45f && v.x>.19f) &&
                         p.Any(v=>v.y>.45f && v.x<-.19f),mesh.name+" low spindle or cobalt lip");
-                Require(p.Any(v=>v.z>.790f && v.y>.37f) && p.Any(v=>v.z>.790f && v.y<.335f),
+                Require(p.Any(v=>v.z>.361f && v.y>.37f) && p.Any(v=>v.z>.361f && v.y<.335f),
                         mesh.name+" two lip returns");
                 foreach(float x in new[]{-.058f,.058f})
-                    ClearPort(p,t,new Vector3(x,.353f,.795f),mesh.name);
+                    ClearPort(p,t,new Vector3(x,.353f,.362f),mesh.name);
             }
             if(key==Patrol)
             {
@@ -216,14 +216,14 @@ namespace Crossing.Editor
                     Fit(key,next);
                     if(!Same(master,next))
                     {
-                        Require(write && Digest(path)==sha && AssetDatabase.IsOpenForEdit(path) &&
+                        Require(write && (key==Heavy || key==HeavyFS) && Digest(path)==sha && AssetDatabase.IsOpenForEdit(path) &&
                             (File.GetAttributes(path)&(FileAttributes.ReadOnly|FileAttributes.ReparsePoint))==0,
                             "unrecognized original "+path);
                         previous++;
                     }
                     pending.Add((master,next,path,guid,Digest(path+".meta")));
                 }
-                Require(previous==0 || previous==Previous.Length,"partial transfer");
+                Require(previous==0 || previous==Previous.Count(item=>item.key==Heavy || item.key==HeavyFS),"partial transfer");
                 if(previous>0)
                 {
                     foreach(var item in pending)

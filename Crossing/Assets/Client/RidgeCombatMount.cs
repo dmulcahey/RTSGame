@@ -29,7 +29,7 @@ namespace Crossing
                 Offset = new Vector3(0,flat ? .071f : .084f,.047f);
                 Turn = flat ? Quaternion.Euler(-90,0,0) : Quaternion.identity;
                 HalfSpan = flat ? .055f : .143f;
-                Radius = flat ? .128f : .106f;
+                Radius = flat ? .171f : .106f;
             }
 
             internal Vector3 FullScale(Bounds drum)
@@ -54,6 +54,16 @@ namespace Crossing
         private bool second;
         private const float Scale = RidgeCompany.Scale;
 
+        // The race and all child sockets scale as a single assembly. Keep
+        // the actual bearing on the deck when reducing the source head.
+        private const float Bearing = .223f;
+        internal static readonly Vector3 HeavySocket = Vector3.up * (.810f - Bearing);
+        private readonly float headScale;
+        private readonly Vector3 seatOffset;
+        private static float HeadScale(Hull kind, Side faction) => kind != Hull.Heavy
+            ? 1f : faction == Side.Custodians ? .68f : .86f;
+        private static Vector3 SeatOffset(float ratio) => Vector3.up * (Bearing * (1 - ratio));
+
         private static string Key(Hull kind, Side faction) => (kind,faction) switch
         {
             (Hull.Patrol,Side.Custodians) => "CombatPatrolCU",
@@ -70,18 +80,16 @@ namespace Crossing
             return socket;
         }
 
-        internal RidgeCombatMount(Transform deck, Hull kind, Side faction, Material surface)
+        internal RidgeCombatMount(Transform deck, Hull kind, Side faction, Material surface, Material drum)
         {
             this.deck = deck;
             heavy = kind == Hull.Heavy;
-            if (heavy)
-            {
-                // This part must follow Face and travel, never a firing target.
-                var mantle = faction == Side.FarShore ? "CombatMantleFS" : "CombatMantleCU";
-                RidgeKit.Place(deck, mantle, Vector3.zero, surface).localScale = Vector3.one * Scale;
-            }
+            // The Heavy chassis mesh now includes the fixed shoulder and bearing.
             head = RidgeKit.Place(deck, Key(kind,faction), Vector3.zero, surface);
-            head.localScale = Vector3.one * Scale;
+            headScale = HeadScale(kind,faction);
+            seatOffset = SeatOffset(headScale);
+            head.localPosition = seatOffset * Scale;
+            head.localScale = Vector3.one * (Scale * headScale);
             muzzle = Socket(head, "Muzzle");
             if (heavy)
             {
@@ -89,7 +97,7 @@ namespace Crossing
                 var spindle = Socket(head, "Magazine");
                 spindle.gameObject.layer = deck.gameObject.layer;
                 var seat = new ReelSeat(faction == Side.Custodians);
-                reel = RidgeKit.Place(spindle,"QuayReel",seat.Offset,surface);
+                reel = RidgeKit.Place(spindle,"QuayReel",seat.Offset,drum);
                 reel.localRotation = seat.Turn;
                 fullScale = seat.FullScale(reel.GetComponentInChildren<MeshFilter>(true).sharedMesh.bounds);
                 reel.gameObject.SetActive(false);
@@ -103,7 +111,7 @@ namespace Crossing
             local.y = 0;
             var yaw = local.sqrMagnitude < 1e-8f ? Quaternion.identity : Quaternion.LookRotation(local);
             head.localRotation = yaw;
-            head.localPosition = yaw * (Vector3.back * (Scale * recoil));
+            head.localPosition = (seatOffset + yaw * (Vector3.back * (headScale * recoil))) * Scale;
         }
 
         internal void Track(Vector3 position, Vector3 aim, int rounds, float seconds)
@@ -150,7 +158,8 @@ namespace Crossing
             var asset = RidgeKit.RequirePrefab(key);
             Vector3 port = Socket(asset.transform,"Muzzle").localPosition;
             var yaw = aim.sqrMagnitude < 1e-8f ? Quaternion.identity : Quaternion.LookRotation(aim);
-            return ground + yaw * ((socket + port) * Scale);
+            float ratio = HeadScale(kind,faction);
+            return ground + yaw * ((socket + SeatOffset(ratio) + port * ratio) * Scale);
         }
     }
 }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "The Crossing · Atlas surfaces"
+  short_description: "Trace texture bindings and verify shared finishes in play"
+  default_prompt: "Use $crossing-atlas-surfaces to trace the named material through the shader and compare the assembled player asset against its Atlas plate."

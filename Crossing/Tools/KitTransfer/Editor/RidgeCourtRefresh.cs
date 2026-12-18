@@ -18,15 +18,15 @@ namespace Crossing.Editor
         private const string Kits="Assets/Valley/Resources/Valley/Kits/";
         private const string Shell="CourtArcade", Glass="CourtArcadeGlass";
 
-        // Pin e56066c. Only transom UVs may change in the glass masters.
+        // Pin DL21. Only the three opaque shells may change.
         private static readonly (string key,int lod,string guid,string sha)[] Previous =
         {
-            (Shell,0,"1c504076ac93244e6a9e7d0db7849502","4bd7b9abd0a50ef2d3c8126f0d8d5bf5b76938ecd821433bfdbc628982aa1016"),
-            (Shell,1,"95245c518eaa34487862f0ee84f67d0e","0f17cb7c0deacbb7ef8dedf8184410ca070ab78b55d77ad93595a0d6f886a763"),
-            (Shell,2,"5582ad5c95d764d9cb642a32249d18a7","69e2c882782907d344eed42fe575018782998ac2fc00ba53a23556f3ae79c30d"),
-            (Glass,0,"91649dc1c721f4582a35a72625bfffb8","f5d6ce4da8489a443080a16dc008ff7db26cdeebeef5221a93d68a6668258078"),
-            (Glass,1,"472a4f33db8654d9e8fa4116daaa6f13","1c909ccacae54338a2a4c84a498183ca2f584f57e564a64ceb150e955f50db35"),
-            (Glass,2,"df69f3445fbc14727bcef56f7bd6e7de","c12b59dfebf4ce9c84e9d08f5b67b91f8ad57a20fe23d0dec6f7089df30eb1f7")
+            (Shell,0,"1c504076ac93244e6a9e7d0db7849502","1e1343e4bc6a28d6e4b5fcc0120cba0824a6df0fb9cc6f9cf19caa5a5e58dd4d"),
+            (Shell,1,"95245c518eaa34487862f0ee84f67d0e","3c9730887d78de92ca483dbf3831deb22192a3d63002e38dc2a2477217d734ed"),
+            (Shell,2,"5582ad5c95d764d9cb642a32249d18a7","875685b322ca6247231a52f0000ca4d632958437241817ae54c4aa581c4ea9b9"),
+            (Glass,0,"91649dc1c721f4582a35a72625bfffb8","702f3ebc3ba859fcb109b061e0920c58dbb8bc87f8b98c91920179cfe1474d78"),
+            (Glass,1,"472a4f33db8654d9e8fa4116daaa6f13","b58378df3c0d83d67d27c5e472a2533864a51770d82409a9c94b10ca3b377b22"),
+            (Glass,2,"df69f3445fbc14727bcef56f7bd6e7de","6c0e922f8a46ea699040865238a3def15bfdeb2024165d279335ba790d28f578")
         };
         private static readonly (string key,string guid,string sha)[] Prefabs =
         {
@@ -414,7 +414,7 @@ namespace Crossing.Editor
                     var next=RidgeCourtGeometry.Take(key,lod);
                     fresh.Add(next);
                     Fit(key,lod,next);
-                    if(key==Glass)Transoms(old,next,lod);
+                    if(key==Glass){Require(Digest(path)==sha && Same(old,next),"glazing changed "+path); Transoms(old,next,lod);}
                     if(!Same(old,next))
                     {
                         Require(write && old.bounds.Equals(next.bounds),"content or bounds "+path);
@@ -423,7 +423,7 @@ namespace Crossing.Editor
                     }
                     pending.Add((old,next,path,guid,Digest(path+".meta"),FileId(old,guid)));
                 }
-                Require(changed.Count==0 || changed.Count==Previous.Length,"partial shell or glazing transfer");
+                Require(changed.Count==0 || changed.Count==3 && changed.All(x=>x.old.name.StartsWith(Shell+"_LOD",StringComparison.Ordinal)),"partial shell or glazing transfer");
                 foreach(var item in pending.Where(x=>x.next.name.StartsWith(Glass+"_",StringComparison.Ordinal)))
                     Roll(pending.Single(x=>x.next.name==item.next.name.Replace(Glass,Shell)).next,item.next);
                 MarketRows();

@@ -29,7 +29,8 @@ WalkerVarying WalkerForward(WalkerVertex input)
 {
     UNITY_SETUP_INSTANCE_ID(input);
     WalkerVarying output;
-    output.local = float4(input.positionOS, input.joint.w);
+    float lod = input.joint.w < 0 ? -input.joint.w - 1 : input.joint.w;
+    output.local = float4(input.positionOS, lod);
     output.rest.xyz = input.normalOS;
     output.detail = input.detail;
     PoseWalker(input.positionOS, input.normalOS, input.joint);
@@ -44,6 +45,22 @@ WalkerVarying WalkerForward(WalkerVertex input)
     // bands, exposed brackets, hinges and stencil backing separate from this coat.
     if (input.detail.y == 7)
         output.color.rgb = lerp(input.albedo.rgb, float3(.728, .281, .029), _StripeTint.a);
+    if (_HeavyFinish > .5)
+    {
+        // Shared hinges and ram heads are steel in the original rescue kit.
+        // Replace neutral alloys only. Preserve copper, lamps and optics.
+        float shore = _StripeTint.a;
+        if (input.detail.y == 0 && input.surface.y > .7 && input.albedo.r < input.albedo.b)
+        {
+            output.color.rgb *= lerp(float3(.77, .72, .66), float3(1.56, .86, .34), shore);
+            output.surface.x = lerp(input.surface.x, .32, shore * .52);
+        }
+        if (input.detail.y == 1 && input.surface.z == 0)
+        {
+            // A warm white glaze over primer versus browned iron oxide.
+            output.color.rgb *= lerp(float3(1, .955, .891), float3(1.34, 1.19, 1.08), shore);
+        }
+    }
     float serial = input.joint.w > 1.5 ? 0 : UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _UnitSerial);
     output.identity = float2(serial, frac(serial * .618034));
     return output;
@@ -325,18 +342,68 @@ void FinishWalker(WalkerVarying i, float3 v, inout FinishData f)
     float chip = scars.y * saturate(.31 + .47 * age + .55 * raised + .37 * grain);
     float cut = scars.x * (.60 + .37 * age);
     float damage = enamel * saturate(max(edge, chip) + cut);
+    float plate = _HeavyFinish * enamel * (1 - i.surface.z);
+    float iron = plate * age;
+    // Break up the chamfers with the existing scan. Keep intact areas of
+    // glaze between isolated chips and a rubbed land on cast iron.
+    float rubbed = raised * smoothstep(.31, .86, film + .28 * grain);
+    // Glazed shoulders keep a continuous coating. Restrict exposed
+    // primer to isolated impacts where both scan scales coincide.
+    float fracture = smoothstep(.63, .96, fleck) * smoothstep(.61, .95, film);
+    float chipped = max(rubbed * lerp(.055 + .54 * fracture, .64, age),
+                        scars.y * lerp(.36, .82, age) * (.64 + .36 * raised));
+    damage = lerp(damage, saturate(chipped + lerp(.22, .47, age) * cut), plate);
+    // Chips collect on convex lips. The cast shoulders develop fine
+    // buffed patches where a hard edge meets the rough oxide layer.
+    float lip = smoothstep(.05, .91, raised);
+    float polished = lip * smoothstep(.36, .81, film + .27 * grain);
+    float grazingChip = smoothstep(.69, .91, film) * smoothstep(.64, .94, fleck);
+    damage = max(damage, plate * grazingChip * (.22 + .57 * lip));
+    float glaze = plate * (1-age);
+    damage = max(damage, glaze * lip * smoothstep(.51,.82,film+.23*grain) * .46);
+    // HeavyCU rest-space paint mask follows the deck gaskets and rolled
+    // shoulder returns. Keep the panel interiors clear of exposed primer.
+    float rim = min(abs(local.y-.693),abs(local.y-.774));
+    float2 deck = abs(local.xz);
+    float across = min(abs(deck.y-.410),abs(deck.y-.305));
+    float gasket = min(max(across,deck.x-.288),max(abs(deck.x-.256),deck.y-.41));
+    float jointWear = (1-smoothstep(.001,.009,gasket))*smoothstep(.78,.784,local.y);
+    float rolled = (1-smoothstep(.001,.010,rim))*smoothstep(.05,.13,raised);
+    float abrasion = max(jointWear,rolled)*glaze;
+    float breaks = smoothstep(.37,.78,film+.49*grain+.19*fleck);
+    if (glaze > 0)
+    {
+        // Independent patches interrupt the returns even on clean scans.
+        float cluster = sin(dot(local,float3(23,34,37))+seed*6.28)
+                      + .68*sin(dot(local,float3(53,91,-59)));
+        float corner = smoothstep(.24,.38,deck.x)*smoothstep(.32,.53,deck.y);
+        abrasion *= smoothstep(.73,1.28,cluster+.27*corner+.39*grain);
+    }
+    damage = max(damage, abrasion*(.14+.63*breaks));
     float steel = smoothstep(.61, .98, damage);
     float primer = smoothstep(.06, .56, damage);
     float3 undercoat = lerp(float3(.102, .068, .043), float3(.438, .419, .374), steel);
+    undercoat = lerp(undercoat, lerp(float3(.048, .032, .019), float3(.337, .249, .163), steel), iron);
     float carbon = enamel * (1 - smoothstep(.13, .24, f.paint.g)) * (1 - i.surface.z);
     // The old ochre fades most where exposed between fasteners.
     float fade = kind == 7 ? age * (.22 + .43 * film) * (1 - shelter) : 0;
     f.paint = lerp(f.paint, float3(.884, .405, .062), fade);
     f.paint *= 1.07 + .32 * carbon + .30 * (film - .43) + .22 * grain + .064 * (seed - .5);
-    f.paint = lerp(min(f.paint, .94), undercoat, primer);
+    // The broad faces should read as intact enamel at command distance.
+    // Rough cast scales get a stronger grain response than the glaze.
+    f.paint *= 1 + iron * (.48 * (film - .43) + .43 * grain);
+    // Retain tonal headroom for the sunlit ceramic shoulder.
+    f.paint = lerp(min(f.paint, .94 - .23 * glaze), undercoat, primer);
+    f.paint *= 1 - glaze*(.14+.28*shelter+.14*raised+.21*(.53-film));
+    f.paint *= 1 - .28*abrasion;
     f.paint = lerp(f.paint, float3(.211, .165, .119), powder);
     f.paint = lerp(f.paint, float3(.078, .053, .034), grease);
     f.metal = lerp(f.metal, .89, steel) * (1 - powder) * (1 - grease);
+    float oxide = iron * saturate(.24 + .66 * polished + .31 * scars.y);
+    f.paint = lerp(f.paint, float3(.188, .122, .068), oxide * (.36 + .42 * grain));
+    f.metal = lerp(f.metal, .72, oxide);
+    // Narrow reflected light on the glaze, broader on abraded areas.
+    f.roughness -= plate * lerp(.075 * (1 - damage), .22 * polished, age);
     float brush = machined * (.31 * grain + .09 * scars.x);
     f.roughness = clamp(f.roughness + .196 * (film - .48) + .114 * grain + brush +
         .29 * powder - .124 * grease + .073 * primer - .26 * steel, .145, .93);
@@ -345,6 +412,7 @@ void FinishWalker(WalkerVarying i, float3 v, inout FinishData f)
     // No view-locked grain, and no texture sliding as an actuator pivots.
     float height = .00038 * film + (.00023 + rubber * .00025) * grain
                  + .00027 * powder - .00029 * damage - .00012 * machined * scars.x;
+    height += iron * (.00066 * film + .00054 * grain - .00041 * damage);
     float3 dx = ddx(i.world), dy = ddy(i.world);
     float3 a = cross(dy, f.normal), b = cross(f.normal, dx);
     float det = dot(dx, a);

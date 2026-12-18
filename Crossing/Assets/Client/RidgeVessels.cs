@@ -275,7 +275,7 @@ namespace Crossing
                     if(slot<0) continue;
                     aboard[slot]=r.Id;
                     Transform mount=seats[slot];
-                    company.Add(r.Id,Side,mount.position,mount.rotation,0,0);
+                    company.Add(r.Id,Side,mount.position,mount.rotation,0,0,r.Kind == Hull.Heavy);
                     roles.Aboard(r,Side,mount.position,mount.rotation);
                 }
             }

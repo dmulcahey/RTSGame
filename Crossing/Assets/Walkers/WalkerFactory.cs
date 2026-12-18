@@ -68,6 +68,24 @@ namespace Crossing
                 AprilRotation(travel, motion, seconds) * (AprilSeat - pivot);
         }
 
+        // Rest centres in local Y,Z. Mirror Z for the rear assembly.
+        public const float HeavyCycle = .60f;
+        public static readonly Vector2 HeavyHip = new(.590f, .320f);
+        public static readonly Vector2 HeavyKnee = new(.330f, .580f);
+        public static readonly Vector2 HeavyAnkle = new(.089f, .675f);
+
+        // Only the two Heavy chassis use these finishes. Keep the legacy
+        // carrier, formation and shared light hulls on their authored paint.
+        public static Material HeavyPaint(bool farShore)
+        {
+            var paint = Paint(farShore);
+            paint.name = farShore ? "Heavy | Blackened steel" : "Heavy | Ivory enamel";
+            paint.SetFloat("_HeavyFinish", 1f);
+            paint.SetVector("_HeavyLink", new Vector4(HeavyHip.x, HeavyHip.y, HeavyKnee.x, HeavyKnee.y));
+            paint.SetVector("_HeavyFoot", new Vector4(HeavyAnkle.x, HeavyAnkle.y, HeavyCycle, 0f));
+            return paint;
+        }
+
         public static Material Paint(bool veteran)
         {
             Shader shader = Resources.Load<Shader>("CrossingWalker");

@@ -3,6 +3,9 @@ Shader "Crossing/RescueWalker"
     Properties
     {
         _StripeTint("Signal enamel", Vector) = (1, .343, .014, 1)
+        [HideInInspector] _HeavyLink("Hip and knee", Vector) = (0,0,0,0)
+        [HideInInspector] _HeavyFoot("Ankle and gait", Vector) = (0,0,0,0)
+        [ToggleUI] _HeavyFinish("Heavy armour finish", Float) = 0
         _Wear("Surface wear", 2D) = "gray" {}
         _Stride("Travel in metres", Float) = 0
         _Motion("Walking weight", Float) = 1

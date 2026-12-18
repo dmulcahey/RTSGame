@@ -1,0 +1,70 @@
+"""Blender background export for RidgeHeavyTransfer. Origin at floor, +Y forward."""
+import bpy,sys,struct
+from pathlib import Path
+from mathutils import Vector
+dest=Path(sys.argv[-1])
+dest.mkdir()
+scene=bpy.context.scene
+scene.render.engine='CYCLES'
+scene.cycles.samples=3
+scene.cycles.use_denoising=True
+scene.render.resolution_x=720
+scene.render.resolution_y=570
+scene.render.resolution_percentage=100
+scene.world=bpy.data.worlds.new('Neutral')
+scene.world.color=(.32,.32,.32)
+def place(name,data,loc):
+ o=bpy.data.objects.new(name,data)
+ scene.collection.objects.link(o)
+ o.location=loc
+ o.rotation_euler=(Vector((0,0,.446))-o.location).to_track_quat('-Z','Y').to_euler()
+ return o
+scene.camera=place('View',bpy.data.cameras.new('Camera'),(2.36,2.1,1.91))
+scene.camera.data.lens=48
+lamp=place('Raking',bpy.data.lights.new('Key','AREA'),(3,2,2))
+lamp.data.energy=145
+lamp.data.shape='DISK'
+lamp.data.size=1.5
+clay=bpy.data.materials.new('Neutral clay')
+clay.diffuse_color=(.55,.55,.55,1)
+for c in bpy.data.collections:
+ c.hide_render=c.hide_viewport=True
+for c in bpy.data.collections:
+ if not c.name.startswith('Heavy'):continue
+ c.hide_render=c.hide_viewport=False
+ level=int(c.name[-1])
+ graph=bpy.context.evaluated_depsgraph_get()
+ vertices={}
+ indices=[]
+ for ob in sorted(c.all_objects,key=lambda o:o.name):
+  obj=ob.evaluated_get(graph)
+  mesh=obj.to_mesh()
+  matrix=obj.matrix_world
+  normal=matrix.to_3x3().inverted().transposed()
+  assert matrix.to_3x3().determinant()>0
+  mesh.calc_loop_triangles()
+  for tri in mesh.loop_triangles:
+   m=mesh.materials[tri.material_index]
+   for k in tri.loops:
+    p=matrix@mesh.vertices[mesh.loops[k].vertex_index].co
+    n=(normal@mesh.corner_normals[k].vector).normalized()
+    edge=float(.02 < abs(mesh.corner_normals[k].vector.z)<.98)
+    # Broad formed shoulders are painted surfaces. Restrict the
+    # exposed wear mask to small chamfers rather than every slope.
+    if ob.name.startswith('Lower tub'): edge*=.14
+    vals=(p.x,p.z,p.y,n.x,n.z,n.y,*m.diffuse_color,*ob['link'],(-1,-2,2)[level],m.roughness,m.metallic,0,m['light'],edge,m['finish'],0,0)
+    indices.append(vertices.setdefault(vals,len(vertices)))
+  obj.to_mesh_clear()
+ print(c.name,len(vertices),len(indices)//3,flush=True)
+ assert len(vertices)<65536
+ with (dest/(c.name+'.bin')).open('wb') as out:
+  out.write(struct.pack('<ii',len(vertices),len(indices)))
+  for v in vertices: out.write(struct.pack('<22f',*v))
+  out.write(struct.pack('<%dH'%len(indices),*indices))
+ for reverse in ([False,True] if level==0 else [False]):
+  scene.view_layers[0].material_override=clay if not reverse else None
+  scene.camera.location=(2.36,2.1*(-1 if reverse else 1),1.91)
+  scene.camera.rotation_euler=(Vector((0,0,.446))-scene.camera.location).to_track_quat('-Z','Y').to_euler()
+  scene.render.filepath=str(dest/(c.name+('_back' if reverse else '')+'.png'))
+  bpy.ops.render.render(write_still=True)
+ c.hide_render=c.hide_viewport=True

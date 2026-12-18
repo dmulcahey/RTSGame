@@ -135,9 +135,11 @@ namespace Crossing
 
             private readonly struct Section
             {
-                internal readonly float x,head,roof,lip,rise;
+                internal readonly float x,head,roof,lip,rise,opening;
+                private readonly float index;
                 internal Section(float station)
                 {
+                    index=station;
                     float arch=0;
                     bool east=station>=EastStart && station<=EastEnd;
                     if(east || station>=WestStart && station<=WestEnd)
@@ -153,6 +155,9 @@ namespace Crossing
                     else if(station<WestStart)x=Mathf.Lerp(-6.52f,-5.84f,station/WestStart);
                     else if(station>EastEnd)x=Mathf.Lerp(5.84f,6.52f,(station-EastEnd)/(End-EastEnd));
                     else x=Mathf.Lerp(-1.79f,-.69f,station-WestEnd);
+                    // Fade the rolled reveal out before it reaches a support.
+                    // Only the opening carries the return hem and the blue inset.
+                    opening=east?Mathf.SmoothStep(0,1,arch/.55f):0;
                     float e=x/6.565f;
                     roof=3.28f+2.765f*Mathf.Sqrt(1-e*e*e*e)+.045f*e;
                     head=Spring+arch*(east?1.745f:1.58f);
@@ -168,6 +173,63 @@ namespace Crossing
                 // The shoulder rolls into the fascia over the cobalt inset.
                 // Only the rear skylight interrupts the outer skin.
                 internal Vector3 SkinPoint(int k)
+                {
+                    if(k<=RollBack || k==Toe)return Hood(k);
+                    // The glass ends above a post. Span that whole post
+                    // and the two inset panels with a tangent-matched patch.
+                    // Never displace the glass contact, cheek or rear eave.
+                    bool left=index<(EastStart+EastEnd)*.5f;
+                    float outside=left?WestEnd:End;
+                    float inside=left?EastStart+2:EastEnd-2;
+                    float t=(index-outside)/(inside-outside);
+                    if(t<=0 || t>=1)return Form(k);
+                    Vector3 a=new Section(outside).Form(k),d=new Section(inside).Form(k);
+                    Vector3 b=Vector3.Lerp(a,d,1f/3);
+                    // Keep the lower bay's belt level across its pier.
+                    if(left)b=P(b.x,a.y,a.z);
+                    float direction=left?1:-1;
+                    Vector3 tangent=new Section(inside+direction*.25f).Form(k)-d;
+                    Vector3 c=d-tangent*Mathf.Min(2.4f,Mathf.Abs((d.x-a.x)/(3*tangent.x)));
+                    c.x=Mathf.Lerp(a.x,d.x,2f/3);
+                    float u=1-t;
+                    Vector3 patch=a*(u*u*u)+b*(3*u*u*t)+c*(3*u*t*t)+d*(t*t*t);
+                    float weight=Mathf.SmoothStep(0,1,(k-RollBack)/2f)
+                                *Mathf.SmoothStep(0,1,(Toe-k)/4f);
+                    return Vector3.Lerp(Form(k),patch,weight);
+                }
+
+                private Vector3 Form(int k)
+                {
+                    // A common belt follows the crown above the piers instead
+                    // of tracing every arch. Only the final courses drop to
+                    // the inner reveal. Retain the cobalt vault at its apex.
+                    float distance=Mathf.Min(index-EastStart,EastEnd-index);
+                    if(distance>=2)return Hood(k);
+                    Vector3 top=Hood(RollBack),foot=Edge(1);
+                    float h=top.y-Spring;
+                    Vector3 belt=P(x,Spring+.535f*h,FaceZ+.345f*.535f*h);
+                    float run=belt.z-top.z;
+                    float drop=belt.y-foot.y;
+                    Vector3 a,b,c,d;
+                    float t;
+                    if(k<=RollFront)
+                    {
+                        t=(k-RollBack)/(float)(RollFront-RollBack);
+                        a=top;b=a+P(0,-.04f,.56f*run);
+                        d=belt;c=d-P(0,-.33f*(top.y-belt.y),.17f*run);
+                    }
+                    else
+                    {
+                        t=(k-RollFront)/(float)(Toe-RollFront);
+                        a=belt;b=a+P(0,-.28f*drop,.15f*run);
+                        d=foot;c=d+P(0,.35f*drop,.13f*drop);
+                    }
+                    float u=1-t;
+                    Vector3 formed=a*(u*u*u)+b*(3*u*u*t)+c*(3*u*t*t)+d*(t*t*t);
+                    return Vector3.Lerp(formed,Hood(k),Mathf.SmoothStep(0,1,distance/2));
+                }
+
+                private Vector3 Hood(int k)
                 {
                     float rim=head+rise;
                     switch(k)
@@ -189,7 +251,7 @@ namespace Crossing
                     // A tangent-preserving cubic on the turn into the pier.
                     float f=(k-RollBack)/(float)(RollFront-RollBack);
                     float g=1-f;
-                    Vector3 a=SkinPoint(RollBack),d=SkinPoint(RollFront);
+                    Vector3 a=Hood(RollBack),d=Hood(RollFront);
                     float dz=d.z-a.z, dy=d.y-a.y;
                     Vector3 b=a+P(0,-.042f,dz*.56f);
                     Vector3 c=d-P(0,dy*.29f,dz*.077f);
@@ -299,6 +361,7 @@ namespace Crossing
             private static Vector3 CrownNormal(Section[] profile,int k,int row)
             {
                 int l=Mathf.Max(k-1,0),r=Mathf.Min(profile.Length-1,k+1);
+                if(row==Toe && profile[k].head==Spring)return Vector3.forward;
                 Vector3 side=profile[r].SkinPoint(row)-profile[l].SkinPoint(row);
                 Section a=profile[k];
                 Vector3 roll=a.SkinPoint(Mathf.Min(row+1,Toe))-a.SkinPoint(Mathf.Max(0,row-1));
@@ -360,14 +423,19 @@ namespace Crossing
                     Vector3 nq=CrownNormal(profile,k+1,row),nv=CrownNormal(profile,k+1,row+1);
                     uint paint=row>=13?Enamel:row==12?Satin:row>=10?Porcelain:
                         Skin((i+1)/2+(row>=9?7:row>=5?3:row>=2?5:0));
+                    // Carry ivory through the shoulder, without a brass band
+                    // or blue lining wrapping across the structural pier.
                     var color=Tint(paint);
-                    int start=m.Add(p,np,color);
-                    m.Add(u,nu,color);m.Add(v,nv,color);m.Add(q,nq,color);
+                    var ivory=Tint(Skin((i+1)/2+7));
+                    var west=row>=10?Color32.Lerp(ivory,color,a.opening):color;
+                    var east=row>=10?Color32.Lerp(ivory,color,b.opening):color;
+                    int start=m.Add(p,np,west);
+                    m.Add(u,nu,west);m.Add(v,nv,east);m.Add(q,nq,east);
                     m.Face(start,start+1,start+2,start+3);
                     bool joint=k%steps==0 && (i&1)==1;
-                    if(Mid && joint && row<12)Joint(p,u,np,nu,.0055f);
-                    if(Mid && (row==2 || row==5 || row==9))Joint(p,q,np,nq,.006f);
-                    if(Fine && joint && (row==2 || row==9))
+                    if(Mid && joint && row<(a.opening>0?12:Toe))Joint(p,u,np,nu,.0055f);
+                    if(Mid && (row==2 || row==RollFront))Joint(p,q,np,nq,.006f);
+                    if(Fine && joint && (row==2 || row==RollFront))
                         m.Pipe(p+np*.004f,p+np*.011f,.016f,Zinc,7);
                 }
             }
@@ -636,11 +704,12 @@ namespace Crossing
                     float l=left+tuck,r=right-tuck;
                     float run=FaceZ-.42f*tuck;
                     const float bevel=.115f;
+                    float front=y==Spring?0:bevel;
                     return k switch
                     {
-                        0=>P(l,y,back+bevel),1=>P(l,y,run-bevel),
-                        2=>P(l+bevel,y,run),3=>P(r-bevel,y,run),
-                        4=>P(r,y,run-bevel),5=>P(r,y,back+bevel),
+                        0=>P(l,y,back+bevel),1=>P(l,y,run-front),
+                        2=>P(l+front,y,run),3=>P(r-front,y,run),
+                        4=>P(r,y,run-front),5=>P(r,y,back+bevel),
                         6=>P(r-bevel,y,back),_=>P(l+bevel,y,back)
                     };
                 }
@@ -653,7 +722,11 @@ namespace Crossing
                     {
                         int next=(k+1)%8;
                         Vector3 a=Corner(k,lower),b=Corner(next,lower),c=Corner(next,upper),d=Corner(k,upper);
-                        if(k==0 || k==2 || k==4)Press(a,b,c,d,Skin(k+5*j));
+                        // Terminate the two clipped corners at the spring line,
+                        // so the whole upper edge seats against the formed skin.
+                        if(upper==Spring && (k==1 || k==3))m.Triangle(a,b,c,Chalk);
+                        else if(upper==Spring && k==2)m.Quad(a,b,c,d,Skin(2+5*j));
+                        else if(k==0 || k==2 || k==4)Press(a,b,c,d,Skin(k+5*j));
                         else m.Quad(a,b,c,d,k==6?Iron:Chalk);
                     }
                     lower=upper;

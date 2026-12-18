@@ -14,6 +14,8 @@ Trace outer contour, negative spaces and the inside return. Inspect a section ac
 
 Keep linked parts editable in the master. Record units, transforms, attribute names, dimensions, channel meanings, readers, material slots, normals, tangent convention, sockets, rig, bounds, collision and LOD for each exported group. UV0 can carry rest coordinates or selectors. Read the shader before unwrapping. Compare the evaluated export and reopened asset against the master, including mirrored seams and moving extremes.
 
+Test handedness after all axis and mirror conversions. Compare the signed dot of each triangle cross product with the authored normals to a known outward-facing native mesh. Flag degenerate faces and inconsistent signs. In the Heavy pilot the Y/Z exchange preserved the exact buffers while reversing every face. Reverse index order once for a handedness flip, verify the reopened mesh and inspect with production backface culling. Keep a deliberately reversed triangle as a negative control. Never make an unintended inside-out shell double-sided to pass review.
+
 Group opaque static pieces only when material, visibility, movement, culling and LOD agree. Preserve transparent sorting, articulation, destruction and selection boundaries. Compare draws, bounds and culling before accepting a merge. Check every reuse at the LOD transitions.
 
 ## Inspect the assembled view

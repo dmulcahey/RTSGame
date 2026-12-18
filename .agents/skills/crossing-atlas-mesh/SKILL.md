@@ -14,6 +14,8 @@ A successful handoff gives the next artist one editable source and a reproducibl
 3. Find the current editable source, shared meshes, prefab identities, materials, sockets, animation, collision and every consumer. Record the baseline commit, actual player setup, camera and the details that fail. Reuse built-in engine and Blender features first. State any remaining gap before adding tooling. Prefer fixing the relevant shared master. Put site-specific changes on the instance.
 4. Assign one source owner and a separate reviewer. Isolate editor and player work in a disposable copy. Hold one build slot. Keep the user's desktop untouched. No foreground launches, clipboard access, uploads, add-on installs or changes to user settings.
 
+After intake use [surfaces](../crossing-atlas-surfaces/SKILL.md) for textures, materials and shader response, and [effects](../crossing-atlas-effects/SKILL.md) for event timing, particles, contact and visibility. Keep one assembled review. Test the smallest affected case first, then verify shared consumers. A proven workflow never grants automatic approval to a new resource.
+
 ## Make each iteration count
 
 Use the [assembly review](references/assembly.md) at intake, export and first light. The published Atlas is the minimum for each visible resource. Name one owner for the assembled view across geometry, materials, effects, occupants and surroundings. The independent reviewer records a verdict before reading the owner's conclusion.

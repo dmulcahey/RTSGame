@@ -25,7 +25,20 @@ namespace Crossing
         };
         private readonly Material cobalt = WalkerFactory.Paint(false);
         private readonly Material gold = WalkerFactory.Paint(true);
-        private readonly Bounds swept;
+        private readonly Mesh[] heavyCU = Heavy(false), heavyFS = Heavy(true);
+        private readonly Material ivory = WalkerFactory.HeavyPaint(false), basalt = WalkerFactory.HeavyPaint(true);
+        private static Mesh[] Heavy(bool shore)
+        {
+            var meshes = new Mesh[3];
+            for (int level = 0; level < meshes.Length; level++)
+            {
+                string path = "Valley/Kits/Heavy" + (shore ? "FS" : "CU") + "_LOD" + level;
+                meshes[level] = Resources.Load<Mesh>(path);
+                if (!meshes[level]) throw new InvalidOperationException("Missing chassis " + path);
+            }
+            return meshes;
+        }
+        private readonly Bounds swept, heavySweep;
         private readonly View main = new View(), river = new View();
         private bool reflecting;
 
@@ -46,6 +59,10 @@ namespace Crossing
             foreach (Mesh mesh in custodians) allLevels.Encapsulate(mesh.bounds);
             foreach (Mesh mesh in farShore) allLevels.Encapsulate(mesh.bounds);
             swept = allLevels;
+            allLevels = heavyCU[0].bounds;
+            foreach (Mesh mesh in heavyCU) allLevels.Encapsulate(mesh.bounds);
+            foreach (Mesh mesh in heavyFS) allLevels.Encapsulate(mesh.bounds);
+            heavySweep = allLevels;
         }
 
         public void Begin(Camera lens, Camera mirror)
@@ -65,17 +82,18 @@ namespace Crossing
             river.Clear();
         }
 
-        public void Add(int id, Side faction, Vector3 position, Quaternion heading, float distance, float weight)
+        public void Add(int id, Side faction, Vector3 position, Quaternion heading, float distance, float weight, bool heavy)
         {
             var pose = Matrix4x4.TRS(position, heading, Vector3.one * Scale);
             // Project the actual animated mesh bounds onto world axes, including
             // toe travel through a turn. One test per actor precedes batching.
-            Vector3 size = swept.size;
-            var bounds = new Bounds(pose.MultiplyPoint3x4(swept.center), new Vector3(
+            Bounds envelope = heavy ? heavySweep : swept;
+            Vector3 size = envelope.size;
+            var bounds = new Bounds(pose.MultiplyPoint3x4(envelope.center), new Vector3(
                 Mathf.Abs(pose.m00) * size.x + Mathf.Abs(pose.m01) * size.y + Mathf.Abs(pose.m02) * size.z,
                 Mathf.Abs(pose.m10) * size.x + Mathf.Abs(pose.m11) * size.y + Mathf.Abs(pose.m12) * size.z,
                 Mathf.Abs(pose.m20) * size.x + Mathf.Abs(pose.m21) * size.y + Mathf.Abs(pose.m22) * size.z));
-            var walker = new Walker { Pose = pose, Serial = id - 1, Stride = distance / Scale, Motion = weight };
+            var walker = new Walker { Heavy = heavy, Pose = pose, Serial = id - 1, Stride = distance / Scale, Motion = weight };
             int direct = main.Submit(faction, bounds, walker);
             int reflected = reflecting ? river.Submit(faction, bounds, walker) : Hidden;
             switch (direct)
@@ -96,8 +114,8 @@ namespace Crossing
             int promoted = main.ResolveDetail();
             Close += promoted;
             Medium -= promoted;
-            main.Draw(custodians, farShore, cobalt, gold);
-            if (reflecting) river.Draw(custodians, farShore, cobalt, gold);
+            main.Draw(this);
+            if (reflecting) river.Draw(this);
         }
 
         public void Dispose()
@@ -105,11 +123,14 @@ namespace Crossing
             // The shared meshes belong to Resources. Only the paints are local.
             Object.Destroy(cobalt);
             Object.Destroy(gold);
+            Object.Destroy(ivory);
+            Object.Destroy(basalt);
         }
 
         private struct Walker
         {
             internal Matrix4x4 Pose;
+            internal bool Heavy;
             internal int Serial, Next;
             internal float Stride, Motion;
         }
@@ -128,8 +149,8 @@ namespace Crossing
             private readonly Plane[] planes = new Plane[6];
             private Dictionary<int,byte> previous = new(Capacity), current = new(Capacity);
             private readonly Walker[] instances = new Walker[Capacity];
-            private readonly Dictionary<(int x, int z, Side side, int lod, bool shadow), int> cells =
-                new Dictionary<(int, int, Side, int, bool), int>(Capacity);
+            private readonly Dictionary<(int x, int z, Side side, int lod, bool shadow, bool heavy), int> cells =
+                new Dictionary<(int, int, Side, int, bool, bool), int>(Capacity);
             private readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
             private readonly Matrix4x4[] poses = new Matrix4x4[Capacity];
             private readonly float[] serial = new float[Capacity], stride = new float[Capacity], motion = new float[Capacity];
@@ -227,12 +248,12 @@ namespace Crossing
             {
                 ref var walker = ref instances[index];
                 current[walker.Serial] = (byte)(lod + 1);
-                var cell = (x, z, faction, lod, shadow);
+                var cell = (x, z, faction, lod, shadow, walker.Heavy);
                 walker.Next = cells.TryGetValue(cell, out int head) ? head : -1;
                 cells[cell] = index;
             }
 
-            internal void Draw(Mesh[] custodians, Mesh[] farShore, Material cobalt, Material gold)
+            internal void Draw(RidgeCompany company)
             {
                 foreach (var pair in cells)
                 {
@@ -252,13 +273,17 @@ namespace Crossing
                     // Unity derives a tight combined bound per occupied cell.
                     // Layer 8 also keeps the walkers out of the static deck probe.
                     bool shore = cell.side == Side.FarShore;
-                    var draw = new RenderParams(shore ? gold : cobalt)
+                    Material paint = cell.heavy ? (shore ? company.basalt : company.ivory)
+                        : (shore ? company.gold : company.cobalt);
+                    var draw = new RenderParams(paint)
                     {
                         camera = lens, layer = 8, matProps = properties,
                         shadowCastingMode = cell.shadow ? ShadowCastingMode.ShadowsOnly : ShadowCastingMode.On,
                         receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
                     };
-                    var hull = (shore ? farShore : custodians)[cell.lod];
+                    Mesh[] levels = cell.heavy ? (shore ? company.heavyFS : company.heavyCU)
+                        : (shore ? company.farShore : company.custodians);
+                    var hull = levels[cell.lod];
                     Graphics.RenderMeshInstanced(draw, hull, 0, poses, n);
                 }
             }

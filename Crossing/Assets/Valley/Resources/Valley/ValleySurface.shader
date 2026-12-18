@@ -2,6 +2,7 @@ Shader "Crossing/ValleySurface"
 {
     Properties
     {
+        [Enum(None,0,Bearing,1,Winding,2)] _BronzeFinish("Heavy bronze", Float) = 0
         _Stone("River rock", 2D) = "gray" {}
         _Asphalt("Asphalt", 2D) = "gray" {}
         _Plate("Deck", 2D) = "gray" {}
@@ -70,7 +71,7 @@ Shader "Crossing/ValleySurface"
                 float4 _RouteExtent, _ShelfBays, _ShelfLanes, _WorksPlan;
                 float4 _HighBank, _LowBanks;
                 float4 _VergeMap, _InlandWorks, _InlandEast, _OuterWorks, _OuterEast;
-                float _CanopyMix;
+                float _CanopyMix, _BronzeFinish;
             CBUFFER_END
 
             float _ValleyQuality, _ValleySeconds, _ValleyCollapse;
@@ -935,6 +936,30 @@ Shader "Crossing/ValleySurface"
                     roughness = clamp(.128 + .57 * finish + .15 * oxidized - bright * .18, .13, .82);
                     n = Relief(i.world, uv, n, UnpackNormal(SAMPLE_TEXTURE2D(_PlateBump,sampler_Stone,uv*.49)), .57);
                     float stain = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,uv * float2(.63,.14)).r;
+                    if (_BronzeFinish > .5)
+                    {
+                        // Age the broad bronze band and its bright lands together.
+                        float rub = saturate(.23 + .52 * sheen + .46 * stain - .48 * finish);
+                        float warm = smoothstep(.01,.18,i.color.r-i.color.b);
+                        float alloy = saturate(bright + warm + .36 * sheen);
+                        albedo = lerp(albedo, float3(.29,.141,.055)*(.46+.91*rub), .74*alloy);
+                        metal = lerp(metal,.69,alloy);
+                        roughness = lerp(roughness,.61-.29*rub,alloy);
+                        if (_BronzeFinish > 1.5)
+                        {
+                            // QuayReel runs along local Z. Fade subpixel turns
+                            // to the mean and leave the axle and flanges intact.
+                            float turn = i.local.z * 13;
+                            float detail = 1-smoothstep(.16,.48,fwidth(turn));
+                            float band = (1-smoothstep(.39,.45,abs(i.local.z))) *
+                                         smoothstep(.10,.22,length(i.local.xy));
+                            float wave = cos(6.2831853*turn)*detail;
+                            albedo *= 1+band*(.54*wave-.13);
+                            roughness += band*(.04-.09*wave);
+                            float3 axis = TransformObjectToWorldDir(float3(0,0,1));
+                            n = normalize(n+.41*band*detail*sin(6.2831853*turn)*axis);
+                        }
+                    }
                     float waterMark = -3.81 + 1.26*stain + reach*(1.61 + 1.24*stain);
                     if (_FlushDeck > .5 && abs(i.world.z) > 45)
                         waterMark = -3.86 + .53*stain;

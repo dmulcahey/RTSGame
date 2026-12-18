@@ -17,6 +17,7 @@ namespace Crossing
         private const float Scale = RidgeCompany.Scale;
         private static readonly int FieldTime = Shader.PropertyToID("_FieldTime");
         private readonly Transform root;
+        private readonly Material bronze, winding;
         private readonly ObjectPool<Fitting> cups, hoppers, fans, paddles;
         private readonly ObjectPool<Fitting> patrolCU, patrolFS, heavyCU, heavyFS;
         private Dictionary<int, Fitting> live = new(Limit), next = new(Limit);
@@ -33,6 +34,11 @@ namespace Crossing
         {
             var surface = Resources.Load<Material>("Valley/RidgeWorks");
             if (!surface) throw new InvalidOperationException("Missing Valley/RidgeWorks");
+            // One finish per shared part across all Far Shore Heavy instances.
+            bronze = new Material(surface) { name = "Heavy | worn bronze" };
+            winding = new Material(surface) { name = "Heavy | winding" };
+            bronze.SetFloat("_BronzeFinish", 1);
+            winding.SetFloat("_BronzeFinish", 2);
             root = new GameObject("Ridge | walker equipment") { layer = MovingLayer }.transform;
             root.SetParent(parent, false);
             cups = Pool(Hull.Worker, Side.FarShore);
@@ -45,7 +51,9 @@ namespace Crossing
             paddles = Pool(Hull.Scout, Side.Custodians);
 
             ObjectPool<Fitting> Pool(Hull kind, Side faction = default) => new(
-                () => new Fitting(root, kind, faction, surface),
+                () => kind == Hull.Heavy && faction == Side.FarShore
+                    ? new Fitting(root, kind, faction, bronze, winding)
+                    : new Fitting(root, kind, faction, surface, surface),
                 actionOnRelease: item => item.Hide(),
                 actionOnDestroy: item => Object.Destroy(item.Deck.gameObject),
                 defaultCapacity: 8, maxSize: Limit);
@@ -127,7 +135,7 @@ namespace Crossing
             if (live.TryGetValue(unit.Id,out var item) && item.Kind == unit.Kind &&
                 item.Faction == faction && item.Weapon != null)
                 return item.Weapon.Fire(ground, aim, time);
-            return RidgeCombatMount.LastPort(unit.Kind, faction, Fitting.Socket, ground, aim);
+            return RidgeCombatMount.LastPort(unit.Kind, faction, Fitting.Socket(unit.Kind), ground, aim);
         }
 
         // Called only on an observed change of pack. Draw has already
@@ -182,6 +190,8 @@ namespace Crossing
             patrolFS.Dispose();
             fans.Dispose();
             paddles.Dispose();
+            Object.Destroy(bronze);
+            Object.Destroy(winding);
             Object.Destroy(root.gameObject);
         }
 
@@ -195,7 +205,9 @@ namespace Crossing
             private const int FullAlloy = 200, FullRare = 200;
             private const float BatchScale = .266f, HalfPitch = .173f;
             private static readonly Vector3 Pivot = new(0, .737f, 0);
-            internal static readonly Vector3 Socket = new(0, 1.081f, -.152f);
+            // The Heavy bearing rises .223 above its prefab origin.
+            internal static Vector3 Socket(Hull kind) => kind == Hull.Heavy
+                ? RidgeCombatMount.HeavySocket : new Vector3(0, 1.081f, -.152f);
             private readonly Transform? alloy, rare;
             private readonly float reelRadius;
             private Transform? secondAlloy, secondRare, pack;
@@ -206,7 +218,7 @@ namespace Crossing
             internal readonly Hull Kind;
             internal readonly Side Faction;
 
-            internal Fitting(Transform parent, Hull kind, Side faction, Material surface)
+            internal Fitting(Transform parent, Hull kind, Side faction, Material surface, Material drum)
             {
                 Kind = kind;
                 Faction = faction;
@@ -238,7 +250,7 @@ namespace Crossing
                     string key = faction == Side.FarShore ? "ScoutFanFS" : "ScoutPaddleCU";
                     RidgeKit.Place(Deck, key, Vector3.zero, surface).localScale = Scale * Vector3.one;
                 }
-                else Weapon = new RidgeCombatMount(Deck,kind,faction,surface);
+                else Weapon = new RidgeCombatMount(Deck,kind,faction,surface,drum);
             }
 
             internal void Load(int amount, bool isRare, int rounds)
@@ -296,14 +308,14 @@ namespace Crossing
                 // Like WalkerFactory.AprilMount, follow WalkerPose.hlsl's rigid
                 // deck. The instanced walkers also have a per-serial gait seed.
                 float seed = Mathf.Repeat((id - 1) * .618034f, 1f);
-                float phase = Mathf.Repeat(travel / Scale / .96f + seed, 1f) * (2 * Mathf.PI);
+                float phase = Mathf.Repeat(travel / Scale / (Kind == Hull.Heavy ? WalkerFactory.HeavyCycle : .96f) + seed, 1f) * (2 * Mathf.PI);
                 float idle = Mathf.Sin(1.69f * seconds + 2 * Mathf.PI * seed);
                 float weight = Mathf.Clamp01(motion);
                 float bounce = Mathf.Lerp(.0017f * idle, .0033f * Mathf.Cos(2 * phase - .27f), weight);
                 float sway = .007f * Mathf.Sin(phase - .3f) * weight;
                 float pitch = Mathf.Lerp(.0028f * idle, .017f + .0047f * Mathf.Sin(2 * phase), weight);
                 var tilt = Quaternion.AngleAxis(pitch * Mathf.Rad2Deg, Vector3.right);
-                var socket = Pivot + new Vector3(sway, bounce, 0) + tilt * (Socket - Pivot);
+                var socket = Pivot + new Vector3(sway, bounce, 0) + tilt * (Socket(Kind) - Pivot);
                 Deck.SetPositionAndRotation(position + heading * (socket * Scale), heading * tilt);
                 if (!Deck.gameObject.activeSelf) Deck.gameObject.SetActive(true);
             }

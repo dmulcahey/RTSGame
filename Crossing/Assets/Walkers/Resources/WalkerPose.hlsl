@@ -5,6 +5,9 @@
 
 CBUFFER_START(UnityPerMaterial)
     float4 _StripeTint;
+    float _HeavyFinish;
+    float4 _HeavyLink;
+    float4 _HeavyFoot;
 CBUFFER_END
 
 UNITY_INSTANCING_BUFFER_START(WalkerInstance)
@@ -55,7 +58,11 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     float weight = saturate(UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _Motion));
     float serial = UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _UnitSerial);
     float seed = frac(serial * .618034);
-    float cycle = frac(travelMeters / .96 + seed);
+    // Heavy uses -1 and -2 for its two articulated levels. The shared
+    // positive value 2 remains the nonmoving tactical silhouette.
+    bool heavy = joint.w < 0;
+    float travelCycle = heavy ? _HeavyFoot.z : .96;
+    float cycle = frac(travelMeters / travelCycle + seed);
     float idle = sin(1.69 * _FieldTime + 2.0 * PI * seed);
     float strideAngle = cycle * 2.0 * PI;
     // The load frame stays damped at speed. The upper and lower links absorb
@@ -92,13 +99,20 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     float2 hip = float2(.737, .329 * fore);
     float2 knee = float2(.425, .548 * fore);
     float2 ankle = float2(.089, .382 * fore);
+    if (heavy)
+    {
+        float2 mirror = float2(1, fore);
+        hip = _HeavyLink.xy * mirror;
+        knee = _HeavyLink.zw * mirror;
+        ankle = _HeavyFoot.xy * mirror;
+    }
 
     // Diagonal trot. The planted half-cycle moves back exactly as far as the
     // machine travels. Lift and pitch both approach zero smoothly at contact.
     float phase = frac(cycle + (side * fore < 0 ? .5 : 0));
     float swing = saturate(phase * 2.0 - 1.0);
     float arc = 4.0 * swing * (1.0 - swing);
-    float travel = .96 * (.25 - phase + swing * swing * (3.0 - 2.0 * swing));
+    float travel = travelCycle * (.25 - phase + swing * swing * (3.0 - 2.0 * swing));
     float lift = weight * arc * arc;
     float2 footTravel = float2(.083 * lift * (1.095 - .19 * swing), weight * travel);
     if (joint.x > 3.5 && joint.x < 4.5)
@@ -116,13 +130,31 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     float2 newAnkle = ankle + footTravel;
     float2 delta = newAnkle - newHip;
     float d2 = dot(delta, delta);
-    float projection = .5 + .5 * (dot(upper, upper) - dot(lower, lower)) / d2;
+    // Heavy lower links use a sliding piston between two rigid bearings.
+    // Keep the elbow bent at long reach and stop compression at its collar.
+    float lowerSquared = dot(lower,lower);
+    if (heavy)
+    {
+        float extension = max(0, length(delta) - length(ankle - hip));
+        float piston = length(lower) + extension;
+        lowerSquared = piston * piston;
+    }
+    float projection = .5 + .5 * (dot(upper, upper) - lowerSquared) / d2;
     float bend = sqrt(max(0.0, dot(upper, upper) / d2 - projection * projection));
     float2 newKnee = newHip + delta * projection + float2(delta.y, -delta.x) * (fore * bend);
 
     p.x += sway * saturate((p.y - ankle.x) / (hip.x - ankle.x));
     if (joint.x < 2.5)
         FitLink(p, n, hip, newHip, upper, newKnee - newHip);
+    else if (heavy)
+    {
+        float2 axis = normalize(lower);
+        float2 moved = normalize(newAnkle - newKnee);
+        if (joint.x < 3.5)
+            FitLink(p,n,knee,newKnee,axis,moved);
+        else
+            FitLink(p,n,ankle,newAnkle,axis,moved);
+    }
     else if (joint.x < 3.5)
         FitLink(p, n, knee, newKnee, lower, newAnkle - newKnee);
     else

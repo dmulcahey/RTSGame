@@ -17,6 +17,7 @@ namespace Crossing
             private readonly Renderer nearHull;
             private readonly float halfBeam,entryWidth,entrySetback,throwScale;
             private readonly Vector3 drift;
+            private readonly bool cutter,splitBow;
             private uint random;
             private float distance,drip,fetch;
 
@@ -28,6 +29,8 @@ namespace Crossing
                 // Measure from the existing waterline sockets. The tips are dry,
                 // and Beachcomb's long projection belongs to the rake alone.
                 halfBeam=Beam(kind,fs)*.5f;
+                cutter=kind==Hull.Cutter;
+                splitBow=cutter && !fs;
                 nearHull=hull.GetComponent<LODGroup>().GetLODs()[0].renderers[0];
                 var wind=ValleySea.Bearing;
                 drift=new Vector3(-wind.x,0,-wind.y)*.24f;
@@ -51,7 +54,7 @@ namespace Crossing
                 spray=Emitter(hull,material,true,streams);
             }
 
-            private static ParticleSystem Emitter(Transform hull,Material material,bool airborne,
+            private ParticleSystem Emitter(Transform hull,Material material,bool airborne,
                                                   List<ParticleSystemVertexStream> streams)
             {
                 var root=Child(hull,airborne ? "Breaking spray" : "Slipstream");
@@ -66,6 +69,7 @@ namespace Crossing
                 main.simulationSpace=ParticleSystemSimulationSpace.World;
                 main.maxParticles=airborne ? 88 : 304;
                 if(airborne) main.gravityModifier=1;
+                if(airborne && splitBow) main.startSize3D=true;
                 var emission=system.emission;
                 emission.enabled=false;
                 var shape=system.shape;
@@ -89,7 +93,7 @@ namespace Crossing
                 // Keep the wash on the sea plane. The separate fine spray
                 // can cross a crest and fall behind it at a grazing angle.
                 if(!airborne) renderer.renderMode=ParticleSystemRenderMode.HorizontalBillboard;
-                renderer.maxParticleSize=airborne ? .024f : .13f;
+                renderer.maxParticleSize=airborne ? (splitBow ? .114f : cutter ? .043f : .024f) : .13f;
                 return system;
             }
 
@@ -108,14 +112,33 @@ namespace Crossing
                 return (random>>8)*(1f/16777216f);
             }
 
-            private void Drop(ParticleSystem system,Vector3 point,Vector3 velocity,float diameter,float lifetime,float alpha)
+            private void Drop(ParticleSystem system,Vector3 point,Vector3 velocity,float diameter,float lifetime,float alpha,Vector3 filament=default)
             {
+                float spin=Scatter();
+                bool plume=cutter && system==spray;
+                bool strand=cutter && filament.sqrMagnitude>.0001f;
+                // Align the long axis of a horizontal billboard with the
+                // outgoing arm of the wake. Heading stays in world space.
+                float angle=strand ? Mathf.Atan2(filament.x,filament.z)*Mathf.Rad2Deg+6*spin-3
+                                   : plume ? 62*spin-31 : 360*spin;
                 var particle=new ParticleSystem.EmitParams
                 {
                     position=point,velocity=velocity,startSize=diameter,startLifetime=lifetime,
-                    rotation=360*Scatter(),
-                    startColor=new Color(.88f,.96f,1,alpha)
+                    rotation=angle,
+                    // The cutter's overlapping sizes cannot identify which
+                    // layer a particle belongs to. Zero red marks the wash,
+                    // zero green marks spray. RidgeWhitewater restores tint.
+                    // Quarter red identifies the wide split-bow spray.
+                    startColor=new Color(cutter && system==foam ? 0 : plume && splitBow ? .25f : .88f,
+                                         plume ? 0 : .96f,plume ? spin : strand ? 0 : 1,alpha)
                 };
+                // A broad, shallow sheet overlaps the adjacent wavelets.
+                // Keep the vertical scale independent of the visible span.
+                if(plume && splitBow)
+                {
+                    particle.startSize3D=new Vector3(2.62f*diameter,.82f*diameter,diameter);
+                    particle.rotation=spin*19-9.5f;
+                }
                 system.Emit(particle,1);
                 // An explicit Emit can resume Shuriken after Simulate returns.
                 // Latch every path here, including a receipt after Advance.
@@ -137,52 +160,124 @@ namespace Crossing
             }
 
             private void Break(Vector3 entry,Vector3 shoulder,Vector3 exit,Vector3 along,
-                               Vector3 outboard,float speed,bool fine,float roll)
+                               Vector3 outboard,float speed,bool fine,float roll,float spacing)
             {
                 // Pressure builds on one chine as the other unloads. The
                 // split CU-N03 stem throws outward, FS-N11 hugs the hull.
                 float push=speed*throwScale;
                 float width=(fine ? 1 : 1.25f)*(.56f+.44f*push);
+                // Maintain an overlapping footprint through the bow and
+                // shoulder without increasing the particle count.
+                if(cutter) width*=.94f+.49f*push;
                 float lift=.81f+.19f*roll;
                 var trail=drift-along*(.23f+.46f*Scatter());
                 var burst=entry+outboard*(.10f+.1f*Scatter())+along*(.23f*Scatter()-.12f);
                 var surge=outboard*(.60f+push*lift*(.49f+.81f*Scatter()));
-                Drop(foam,burst,trail+surge,(.87f+.31f*Scatter())*width,1.16f,(.54f+.42f*push)*lift);
+                Drop(foam,burst,trail+surge,(.87f+.31f*Scatter())*width,cutter ? .88f : 1.16f,(.54f+.42f*push)*lift);
                 // Feed the rolling sheet where the side flares, then pull
                 // it away from the hull. The upper froth shears downwind.
                 var bank=shoulder+along*(.61f*Scatter()-.30f)+outboard*(.16f*Scatter());
-                Drop(foam,bank,trail+outboard*(.29f+.47f*push),(.81f+.69f*Scatter())*width,
-                     1.26f,(.74f-.15f*roll)*speed);
+                float shoulderWidth=width*(splitBow ? 1+.42f*push*lift : 1);
+                Drop(foam,bank,trail+outboard*(.29f+.47f*push),(.81f+.69f*Scatter())*shoulderWidth,
+                     cutter ? 1.04f : 1.26f,(.74f-.15f*roll)*speed,
+                     cutter && !splitBow ? exit-shoulder : default);
                 // The V opens at different rates on either side. A tilted
                 // bank of foam marks the outside edge of each rolling eddy.
                 var turn=exit+outboard*(.65f*Scatter()+.28f*roll)+along*(.64f*Scatter()-.30f);
                 var churn=outboard*(.52f+.84f*Scatter()+.36f*roll)+trail;
-                Drop(foam,turn,churn,(1.41f+1.08f*Scatter())*width,1.43f+Scatter()*.81f,
-                     (.49f+.16f*roll)*speed);
+                // Keep Cutwater's outer filament coherent while the inner
+                // fold breaks apart. Limit lateral scatter to prevent holes
+                // developing between adjacent eddies at the end of a run.
+                float crestWidth=(1.41f+1.08f*Scatter())*width;
+                // Bias persistence towards the existing maximum at speed.
+                // Extending the maximum left foam after the hull had settled.
+                const float shortest=1.43f, longest=2.24f;
+                float crestLife=Mathf.Lerp(shortest,longest,Scatter());
+                float crestAlpha=.49f+.16f*roll;
+                if(splitBow)
+                {
+                    churn=Vector3.Lerp(churn,drift+outboard*.91f-along*.83f,.74f);
+                    crestLife=Mathf.Lerp(crestLife,longest,.64f*push);
+                    crestAlpha+=.13f*push;
+                }
+                if(cutter)
+                {
+                    turn=Vector3.Lerp(turn,exit+outboard*.28f,.55f);
+                    churn=Vector3.Lerp(churn,drift+outboard*.94f-along*.73f,.63f);
+                    crestWidth=1.2f+crestWidth*.93f;
+                }
+                Drop(foam,turn,churn,crestWidth,crestLife,crestAlpha*speed,-along+outboard*.25f);
                 if(!fine) return;
 
                 // A second return current draws entrained air into the
                 // hollow astern.
                 var fold=exit-outboard*(.56f*Scatter())-along*(.31f*Scatter());
                 var draw=drift-outboard*(.18f+.61f*Scatter())-along*(.46f+.66f*Scatter());
-                Drop(foam,fold,draw,(.89f+1.18f*Scatter())*width,1.12f+Scatter()*.71f,
-                     (.36f-.16f*roll)*speed);
+                float foldWidth=(.89f+1.18f*Scatter())*width;
+                float foldLife=1.12f+Scatter()*.71f;
+                Drop(foam,fold,draw,foldWidth,cutter ? foldLife*.72f : foldLife,
+                     (.36f-.16f*roll)*speed,-along-outboard*.14f);
                 var lip=Vector3.Lerp(entry,shoulder,.12f+.76f*Scatter())+outboard*(.12f+.19f*Scatter());
-                Drop(foam,lip,trail+outboard*(.38f+.51f*Scatter()),.29f+.53f*Scatter(),.68f+.34f*Scatter(),.88f*speed);
-                // Keep a few breaks round the afterbody where the stern
-                // tapers back inside the shoulder. Leave dark water between.
-                if(Scatter()<.79f)
+                if(cutter)
                 {
-                    var aft=Vector3.Lerp(shoulder,exit,.35f+.53f*Scatter())+outboard*(.28f+.44f*Scatter());
-                    Drop(foam,aft,trail+outboard*(.27f+.58f*Scatter()),.48f+.64f*Scatter(),.97f,.63f*speed);
+                    // Interleave short-lived cells down the entire wetted
+                    // section. Advance a fraction of one station each sample
+                    // so neighbouring cells overlap in the moving hull frame.
+                    // The two random long-lived tufts previously left holes.
+                    const int stations=8;
+                    float offset=Mathf.Repeat(fetch*halfBeam/spacing*.45f,1f);
+                    for(int n=0;n<stations;n++)
+                    {
+                        float t=(n+offset)/stations;
+                        var seam=t<.34f ? Vector3.Lerp(entry,shoulder,t/.34f)
+                                        : Vector3.Lerp(shoulder,exit,(t-.34f)/.66f);
+                        // The hull carries most of its beam aft of the shoulder.
+                        float flare=t<.34f ? 1.6f*t*(1-t/.34f) : 1.9f*(t-.34f)*(1-t);
+                        seam+=outboard*(flare+.17f+.10f*Scatter());
+                        // Lay overlapping streaks along the local waterline.
+                        // Round patches here made the contact look scalloped.
+                        Vector3 tangent=t<.34f ? shoulder-entry : exit-shoulder;
+                        Drop(foam,seam,trail+outboard*(.41f+.48f*push),
+                             1.65f+.75f*push+.22f*Scatter(),.25f,(.32f+.37f*push+.09f*roll)*speed,tangent);
+                    }
                 }
-                if(Scatter()>push+.22f) return;
+                else
+                {
+                    Drop(foam,lip,trail+outboard*(.38f+.51f*Scatter()),.29f+.53f*Scatter(),.68f+.34f*Scatter(),.88f*speed);
+                    if(Scatter()<.79f)
+                    {
+                        var aft=Vector3.Lerp(shoulder,exit,.35f+.53f*Scatter())+outboard*(.28f+.44f*Scatter());
+                        Drop(foam,aft,trail+outboard*(.27f+.58f*Scatter()),.48f+.64f*Scatter(),.97f,.63f*speed);
+                    }
+                }
+                if(Scatter()>push+(cutter ? .46f : .22f)) return;
                 for(int i=0;i<3;i++)
                 {
                     float vertical=(1.2f+1.55f*Scatter())*push*lift;
+                    if(cutter) vertical=.45f*speed+.79f*vertical;
+                    if(splitBow && i==1) vertical+=.34f*push*lift;
                     var velocity=trail+drift+outboard*(.86f+1.68f*Scatter())+Vector3.up*vertical;
                     var p=i==0 ? burst : i==1 ? lip : turn;
-                    Drop(spray,p,velocity,i==0 ? .17f+.19f*Scatter() : .051f+.084f*Scatter(),
+                    float diameter=i==0 ? .17f+.19f*Scatter() : .051f+.084f*Scatter();
+                    if(cutter)
+                    {
+                        // Let the rising sheet peel away from the shoulder,
+                        // with the smallest fragments lifting off the stern.
+                        if(i==1) p=Vector3.Lerp(bank,lip,.37f*Scatter())+outboard*.17f;
+                        if(i==2) p=Vector3.Lerp(bank,turn,(splitBow ? .86f : .58f)*Scatter())+outboard*.28f;
+                        diameter+=.20f*speed+(i==0 ? .29f : .71f)*push;
+                        if(splitBow && i!=0)
+                        {
+                            diameter+=.58f*push*lift;
+                            velocity+=Vector3.up*(.12f*push*lift);
+                            if(i==1) p=Vector3.Lerp(entry,bank,.62f+.34f*Mathf.Sin(13*fetch))+outboard*.32f;
+                            // Spread shoulder lift down the side in rolling
+                            // groups rather than recurring point bursts.
+                            p+=along*(roll*.39f+.63f*Mathf.Sin(3*fetch));
+                            velocity-=along*(1.62f+.54f*roll);
+                        }
+                    }
+                    Drop(spray,p,velocity,diameter,
                         .13f+.20f*vertical,.96f*speed);
                 }
             }
@@ -233,7 +328,7 @@ namespace Crossing
                             var nose=front+lateral*entryWidth+back;
                             var rear=(j<0 ? port : starboard).position+back;
                             var side=waist+lateral*halfBeam+back;
-                            Break(reverse ? rear : nose,side,reverse ? nose : rear,along,lateral,speed,fine,roll*j);
+                            Break(reverse ? rear : nose,side,reverse ? nose : rear,along,lateral,speed,fine,roll*j,spacing);
                         }
                     }
                 }
