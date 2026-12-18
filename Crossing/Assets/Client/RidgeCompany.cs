@@ -18,7 +18,11 @@ namespace Crossing
         // Scale travel with the legs.
         internal const float Scale = .75f;
         private const int Hidden = -2, Shadow = -1;
-        private readonly Mesh[] meshes = { WalkerFactory.Make(0), WalkerFactory.Make(1), WalkerFactory.Make(2) };
+        private readonly Mesh[] custodians = Chassis(false), farShore = Chassis(true);
+        private static Mesh[] Chassis(bool farShore) => new[]
+        {
+            WalkerFactory.Ridge(farShore, 0), WalkerFactory.Ridge(farShore, 1), WalkerFactory.Ridge(farShore, 2)
+        };
         private readonly Material cobalt = WalkerFactory.Paint(false);
         private readonly Material gold = WalkerFactory.Paint(true);
         private readonly Bounds swept;
@@ -38,8 +42,9 @@ namespace Crossing
             if (valley == null) throw new ArgumentNullException(nameof(valley));
             cobalt.SetVector("_StripeTint", new Vector4(.045f, .19f, .62f, 0));
             // Keep one conservative envelope through LOD changes and turns.
-            Bounds allLevels = meshes[0].bounds;
-            for (int i = 1; i < meshes.Length; i++) allLevels.Encapsulate(meshes[i].bounds);
+            Bounds allLevels = custodians[0].bounds;
+            foreach (Mesh mesh in custodians) allLevels.Encapsulate(mesh.bounds);
+            foreach (Mesh mesh in farShore) allLevels.Encapsulate(mesh.bounds);
             swept = allLevels;
         }
 
@@ -91,13 +96,13 @@ namespace Crossing
             int promoted = main.ResolveDetail();
             Close += promoted;
             Medium -= promoted;
-            main.Draw(meshes, cobalt, gold);
-            if (reflecting) river.Draw(meshes, cobalt, gold);
+            main.Draw(custodians, farShore, cobalt, gold);
+            if (reflecting) river.Draw(custodians, farShore, cobalt, gold);
         }
 
         public void Dispose()
         {
-            foreach (Mesh mesh in meshes) Object.Destroy(mesh);
+            // The shared meshes belong to Resources. Only the paints are local.
             Object.Destroy(cobalt);
             Object.Destroy(gold);
         }
@@ -183,7 +188,7 @@ namespace Crossing
                 float pixels = bounds.size.y * focalPixels / depth;
                 // Hysteresis follows the unit's ID across cells, regardless of
                 // submission order. Full rig for inspection, articulated hull
-                // at command scale, 24-triangle walker only at tiny sizes.
+                // at command scale, cut-down silhouette only at tiny sizes.
                 // Only a submission on the immediately preceding frame can
                 // supply hysteresis. Recruits need no fixed fleet index.
                 previous.TryGetValue(walker.Serial,out byte prior);
@@ -227,7 +232,7 @@ namespace Crossing
                 cells[cell] = index;
             }
 
-            internal void Draw(Mesh[] meshes, Material cobalt, Material gold)
+            internal void Draw(Mesh[] custodians, Mesh[] farShore, Material cobalt, Material gold)
             {
                 foreach (var pair in cells)
                 {
@@ -246,13 +251,15 @@ namespace Crossing
                     var cell = pair.Key;
                     // Unity derives a tight combined bound per occupied cell.
                     // Layer 8 also keeps the walkers out of the static deck probe.
-                    var draw = new RenderParams(cell.side == Side.FarShore ? gold : cobalt)
+                    bool shore = cell.side == Side.FarShore;
+                    var draw = new RenderParams(shore ? gold : cobalt)
                     {
                         camera = lens, layer = 8, matProps = properties,
                         shadowCastingMode = cell.shadow ? ShadowCastingMode.ShadowsOnly : ShadowCastingMode.On,
                         receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
                     };
-                    Graphics.RenderMeshInstanced(draw, meshes[cell.lod], 0, poses, n);
+                    var hull = (shore ? farShore : custodians)[cell.lod];
+                    Graphics.RenderMeshInstanced(draw, hull, 0, poses, n);
                 }
             }
         }
