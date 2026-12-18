@@ -168,8 +168,7 @@ namespace Crossing
                 bool receipt=false;
                 if(Kind==Hull.Ferry)
                 {
-                    Deployed=stopped && (RidgeFleet.TryRamp(v.Layout,c.X,c.Y,out var site) ||
-                                         RidgeFleet.TryBerth(v.Layout,c.X,c.Y,out site)) &&
+                    Deployed=stopped && RidgeOrders.AtRamp(v,c,out var site) &&
                         Vector3.Dot(Root.forward,new Vector3(-site.DX,0,site.DY))>.999f;
                     // The server can discharge immediately at a legal landing.
                     // Use the actual deck plane on that frame, with no visual wait.
