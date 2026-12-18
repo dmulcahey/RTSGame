@@ -142,9 +142,15 @@ namespace Crossing.Editor
                     }
                     Require(front && down,mesh.name+" missing diffuser near "+source);
                 }
-                Require(p.Any(v=>v.x< -5.8f && v.y<.15f) && p.Any(v=>v.x>5.8f && v.y<.15f) &&
-                        p.Any(v=>v.x> -1.8f && v.x<-.66f && v.y<.15f && v.z>2) &&
-                        p.Any(v=>v.y>5.8f) && p.Any(v=>v.z>3.44f),mesh.name+" pier or overhang");
+                int west=p.Count(v=>v.x< -5.8f && v.y<.15f);
+                int east=p.Count(v=>v.x>5.8f && v.y<.15f);
+                int centre=p.Count(v=>v.x> -1.8f && v.x<-.66f && v.y<.15f && v.z>2);
+                float crown=p.Max(v=>v.y), overhang=p.Max(v=>v.z);
+                string measured=$"{mesh.name} low pier vertices west={west} centre={centre} east={east} " +
+                    $"crown={crown:F4}m overhang={overhang:F4}m";
+                Debug.Log("COURT PROFILE "+measured);
+                Require(west>0 && east>0 && centre>0 && crown>5.8f && overhang>3.44f,
+                        measured+" required each pier>0, crown>5.8m, overhang>3.44m");
             }
             Debug.Log($"COURT MASTER {mesh.name} vertices={p.Length} triangles={mesh.GetIndexCount(0)/3} min={mesh.bounds.min:F4} max={mesh.bounds.max:F4}");
         }

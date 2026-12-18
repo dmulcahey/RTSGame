@@ -424,12 +424,12 @@ namespace Crossing
                     lower=upper;
                 }
                 float runIn=(back+FaceZ)*.5f;
-                if(Mid)
-                {
-                    m.Housing(P(centre,.126f,runIn),P(width+.096f,.252f,FaceZ-back+.098f),.152f,.035f,Iron);
-                    m.Housing(P(centre,.298f,runIn),P(width+.032f,.110f,FaceZ-back+.045f),.119f,.021f,Steel);
-                }
-                else m.Box(centre,.13f,runIn,width+.068f,.26f,FaceZ-back+.052f,Iron);
+                // The survey mesh keeps the full clipped load footprint.
+                // Only the upper chamfer and steel collar drop out at distance.
+                m.Housing(P(centre,.126f,runIn),P(width+.096f,.252f,FaceZ-back+.098f),
+                    .152f,Mid?.035f:0,Iron);
+                if(Mid)m.Housing(P(centre,.298f,runIn),P(width+.032f,.110f,FaceZ-back+.045f),
+                    .119f,.021f,Steel);
                 // Recessed bell and an offset brass guard. No discontinuity
                 // between the clear approach and the working apron.
                 if(!Mid)return;
