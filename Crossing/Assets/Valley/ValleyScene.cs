@@ -833,12 +833,21 @@ namespace Crossing
             pavement = layout;
             if(publicWorks!=null)
             {
+                var retiring=publicWorks;
+                shopLights.RemoveAll(item=>!item.lamp || item.lamp.transform.IsChildOf(retiring));
                 publicWorks.gameObject.SetActive(false);
                 Object.Destroy(publicWorks.gameObject);
                 publicWorks=null;
             }
             if(layout.WorkyardCount!=0)
+            {
                 publicWorks=RidgeWorkyards.Build(basin,layout,fieldWorks,fieldTrees);
+                // Resolve the market keys once per survey, after mounting
+                // and turning each court. FrameShops works in basin metres.
+                foreach(var key in publicWorks.GetComponentsInChildren<Light>(true))
+                    if(key.shadows==LightShadows.Soft && key.name==RidgeMarketLighting.Centre)
+                        shopLights.Add((key,basin.InverseTransformPoint(key.transform.position)));
+            }
             // The standing scene outlives the match. Update the existing
             // solver and water material together only on a new alignment.
             if (bypassSeat != null && bypassWorks != null && fixedBanks != null &&
@@ -1027,6 +1036,7 @@ namespace Crossing
             Vector3 eye = basin.InverseTransformPoint(worldEye);
             foreach (var (lamp, centre) in shopLights)
             {
+                if (!lamp || !lamp.isActiveAndEnabled) continue;
                 float distance = Vector3.Distance(eye,centre);
                 float strength = Mathf.SmoothStep(.95f,0f,Mathf.InverseLerp(47,68,distance));
                 var mode = strength > 0 ? LightShadows.Soft : LightShadows.None;
@@ -1094,6 +1104,8 @@ namespace Crossing
                 RenderSettings.defaultReflectionMode = priorMode;
                 RenderSettings.customReflectionTexture = priorCube;
             }
+            if (publicWorks!=null) publicWorks.gameObject.SetActive(false);
+            shopLights.Clear();
             if (basin) Object.Destroy(basin.gameObject);
             foreach (Object asset in owned) Object.Destroy(asset);
             owned.Clear();
