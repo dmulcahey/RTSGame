@@ -16,7 +16,7 @@ namespace Crossing
         private const int Step = 3000;
         private const float MirrorMargin = 140;
         private const float WindX = .32f;
-        private static readonly Vector2 Bearing = new Vector2(WindX, 1).normalized;
+        internal static readonly Vector2 Bearing = new Vector2(WindX, 1).normalized;
 
         internal static Bounds MirrorBounds(RidgeMap map, RidgeCoast coast)
         {

@@ -69,8 +69,11 @@ namespace Crossing
             root=Child(parent,"Ridge | observed shipping");
             works=Resources.Load<Material>("Valley/RidgeWorks")
                 ?? throw new InvalidOperationException("Missing RidgeWorks material");
-            spray=new Material(Resources.Load<Shader>("Mark"));
-            spray.SetFloat("_Feather",1);
+            var detail=Resources.Load<Texture2D>("CurrentDetail")
+                ?? throw new InvalidOperationException("Missing CurrentDetail texture");
+            spray=new Material(Resources.Load<Shader>("RidgeWhitewater")
+                ?? throw new InvalidOperationException("Missing RidgeWhitewater shader"));
+            spray.SetTexture("_Detail",detail);
         }
 
         private static Transform Child(Transform parent,string name)
