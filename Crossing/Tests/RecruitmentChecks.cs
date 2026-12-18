@@ -173,6 +173,16 @@ namespace Crossing
             }
             Order(d,seat,Maneuver.Found,worker,2);
             Held(260,0);
+            // A quote alone neither claims a wreck nor releases a reservation.
+            var report=ShelterPacket(d,seat);
+            var roster=RidgeRecruitment.From(report);
+            var chassis=new Wreck { Kind=Hull.Patrol, Reusable=true };
+            var other=report.Units.First(c=>c.Seat==seat && c.Kind==Hull.Worker && c.Id!=worker);
+            Require(roster.CheckCapture(Packet(seat),chassis)==Standby.Ready &&
+                roster.CheckCapture(other,chassis)==Standby.Budget &&
+                RidgeRecruitment.From(ShelterPacket(d,1-seat)).CheckCapture(Packet(seat),chassis)==Standby.NoWork,
+                "Capture preview borrowed another worker's escrow or accepted another seat's worker");
+            Held(260,0);
             Order(d,seat,Maneuver.Engineer,worker,2);
             Held(150,110);
             Order(d,seat,Maneuver.Stop,worker);

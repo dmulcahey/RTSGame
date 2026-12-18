@@ -104,6 +104,13 @@ namespace Crossing
 
         private static void RetakeLimits()
         {
+            // Read only the same worker, wreck and occupied places available
+            // to the owner's Services panel, including jobs paid this tick.
+            static Standby Preview(Duel match, int seat, int actor)
+            {
+                var v = ShelterPacket(match, seat);
+                return RidgeRecruitment.From(v).CheckCapture(v.Units.Single(c => c.Id == actor), v.Wrecks.Single());
+            }
             var d = Match(Preset((GridField("captureTicks"), 3), (GridField("capacity"), 12)));
             var (id, worker, _) = RetakeSite(d, 0, Hull.Patrol);
             var empty = ShelterPacket(d, 0).Wrecks.Single();
@@ -111,7 +118,8 @@ namespace Crossing
                 !d.Apply(0, new Directive(Maneuver.Recover, worker, id)), "Zero scrap became cargo");
             var claim = new Directive(Maneuver.Recover, worker, id, 1);
             int blocker = d.SpanFixture(1, Hull.Scout, 0, 0);
-            Require(d.Apply(0, claim), "Order validation probed actual deployment occupancy");
+            Require(Preview(d, 0, worker) == Standby.Ready && d.Apply(0, claim),
+                "Order validation probed actual deployment occupancy");
             Advance(d, 3);
             Require(Actor(d, 0, worker).Standby == Standby.NoLane && d.View(0).Wrecks.Single().Equals(empty) &&
                 d.View(0).Stock == d.Config.StartAlloy, "Blocked chassis spawned, charged or vanished");
@@ -120,6 +128,7 @@ namespace Crossing
             Require(d.Apply(0, claim), "Clear site could not be retried");
             d.Step();
             Order(d, 0, Maneuver.Train, Own(d, 0, Hull.Base).Id, (int)Hull.Worker);
+            Require(Preview(d, 0, worker) == Standby.Capacity, "Preview ignored a paid final place");
             Advance(d, 2);
             Require(Actor(d, 0, worker).Standby == Standby.Capacity && !d.Apply(0, claim) &&
                 d.View(0).Stock == d.Config.StartAlloy - d.Config.Price(Hull.Worker) &&
@@ -134,9 +143,11 @@ namespace Crossing
                 (GridField("captureTicks"), 3)), solo: true);
             heavy = RetakeSite(d, 0, Hull.Heavy);
             var refit = new Directive(Maneuver.Recover, heavy.Worker, heavy.HullId, 1);
-            Require(!d.Apply(0, refit), "Heavy assembled with no qualified works");
+            Require(Preview(d, 0, heavy.Worker) == Standby.Research && !d.Apply(0, refit),
+                "Heavy assembled with no qualified works");
             d.ExtraWorks(0);
-            Require(d.Apply(0, refit), "Eligible heavy recovery rejected");
+            Require(Preview(d, 0, heavy.Worker) == Standby.Ready && d.Apply(0, refit),
+                "Eligible heavy recovery rejected");
             d.Step();
             Adjust(d, GridField("capturePercent"), 100);
             Advance(d, 2);
@@ -146,7 +157,8 @@ namespace Crossing
 
             d = Match(Preset((GridField("startAlloy"), 0)));
             var unfunded = RetakeSite(d, 1, Hull.Patrol);
-            Require(!d.Apply(1, new Directive(Maneuver.Recover, unfunded.Worker, unfunded.HullId, 1)) &&
+            Require(Preview(d, 1, unfunded.Worker) == Standby.Budget &&
+                !d.Apply(1, new Directive(Maneuver.Recover, unfunded.Worker, unfunded.HullId, 1)) &&
                 d.View(1).Stock == 0 && d.View(1).Wrecks.Single().Reusable, "Unfunded refit held the hull");
         }
 

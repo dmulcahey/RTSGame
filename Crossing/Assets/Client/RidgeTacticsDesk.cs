@@ -19,13 +19,6 @@ namespace Crossing
             painted=Sheet.None;
         }
 
-        private static bool CanRestore(DuelView v,Wreck w)
-        {
-            if(!w.Reusable || v.Stock<RidgeGrid.CaptureCost(v.Config.Price(w.Kind),v.Config) ||
-                v.Rare<RidgeGrid.CaptureCost(v.Config.RareCost(w.Kind),v.Config)) return false;
-            return Array.Exists(v.Units,c=>c.Seat==v.Seat && c.BuildTicks==0 &&
-                RidgeStanding.Producer(c.Kind) && RidgeAdvance.CanTrain(v,c.Kind,w.Kind));
-        }
         private static bool CanEquip(DuelView v,Contact w,Contact? c)
         {
             if(w.Kind!=Hull.Worker || w.Cargo!=0 || c==null || c.Seat!=v.Seat ||
