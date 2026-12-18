@@ -41,3 +41,29 @@ For a changed-input and restored-input trial omit sequences. Use sequences solel
 ## Registration
 
 Use `atlas_registration.edge_distances(quads, tolerance)` on native or evaluated panel strips using paired edge-distance attributes. Supply separate bottom-left, bottom-right, top-right and top-left corners in each quad. Each corner carries XYZ in metres and left, bottom, right and top edge distances in metres. Specify tolerance in metres from known export precision. Compare all four physical edge lengths against increments of both paired channels, count reset corners against independently surveyed panel counts, and inject a known scale or offset error. Reject stale or displaced origins separately. Equal increments alone cannot exclude constant offsets. This test is specific to metre-distance mappings. For other projections verify the equivalent rest-space anchors and sampled physical footprint. Recheck masks and bindings after geometry or LOD changes. Compare actual rendered motion, transitions and shared consumers before approval.
+
+## Compare detail levels and isolate visible features
+
+Use one camera, one light and one coverage per manifest. Run twice. Use `fixed` for controlled geometry and appearance diagnosis, then `gameplay` at real command-scale coverage. Register separate polygons on the native frames. Do not resize a near image to stand in for play. Validate render participation with the [Unity inspection tools](../inspection/README.md). Compare the original plate independently.
+
+For the assembly harness, supply a configuration file like this and an unused output path. The example polygon demonstrates syntax. Trace the actual region on the intended camera first.
+
+```json
+{
+  "asset": "FS-N02", "coverage": "gameplay", "levels": 3, "size": [1440,900],
+  "regions": {
+    "rake": {"kind":"support", "include":[[[710,410],[745,410],[745,435],[710,435]]], "noise_floor":4}
+  },
+  "alerts":[{"frame":"play-2","region":"rake","metric":"response_coverage","min":0.12}]
+}
+```
+
+```sh
+"$V" -B "$D/atlas_regions.py" features.json play-report.json --harness "$RUN/atlas-frames.jsonl"
+```
+
+The importer joins `close-auto` or `play-auto` and contiguous numbered levels starting at 0. Set `levels` to detect a missing final level. It rejects inconsistent cameras, duplicate cases, missing automatic samples, stale frame associations and mismatched dimensions. Automatic vs forced and adjacent pairs are compared. Omit regions only for whole-view diagnostics. `absent` is a matched removal image. The fraction of pixels changing by more than the declared 8-bit noise floor in any channel measures visible response including cast shadows, reflections and transparency. Inspect a receiver region separately from the attachment itself. No response can indicate occlusion or an invalid test. Isolate the actual emitter or material with off/on/restored captures and compare regional `luma_delta` and `luma_mae` before attributing light changes.
+
+Manual manifests use the frame format above. Optionally set each frame's `silhouette` to a same-size grayscale or alpha mask from the renderer or comparator. Threshold is 128. Compare signed losses and gains, intersection over union, and `void_fraction` inside outlined openings, supports and attachment regions. Provide masks for every frame in that comparison. Do not infer the object silhouette from the absent control. Add a region `rgb_range` such as `[[121,0,0],[255,255,104]]` for a calibrated visible color proxy. Use an isolated color ID pass to measure actual material coverage. Check faction cues separately. Sequences report the largest adjacent discontinuity and its two frame IDs as well as temporal averages. Actual transition checks require consecutive aligned captures, including frames on both sides of the switch.
+
+Alerts use `frame` or `pair` (two names from compare), region, dotted metric and min and/or max. Examples are `color_coverage`, `luma_span`, `detail.3.abs_p99`, `silhouette.lost_pixels`, `response.iou`. Calibrate each bound against that view's approved evidence and a known failure. Missing metrics block evaluation. Findings are review prompts. A successful command indicates a completed measurement only.

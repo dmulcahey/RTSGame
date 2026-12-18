@@ -8,7 +8,9 @@ Compare the complete machine with heavy_stage.py and the locked Atlas cameras us
 
 Use the isolated benchmark slot with the Blender executable in background mode, automatic execution disabled. Supply the master, then --python-exit-code 17 --python heavy_export.py -- and an absolute, new output directory. Review the whole clay frame at every level and material reverse. The transfer uses evaluated per-corner normals, linear color, per-material roughness, metallic, finish and emission plus object link IDs. Preserve the current single opaque submesh. Blender FBX alone cannot convey the four-component joint and finish channels expected here.
 
-Use the existing disposable editor workflow. Stage RidgeHeavyTransfer.cs in Assets/Editor. Set HEAVY_SOURCE to the absolute directory of exported binaries. Invoke Crossing.Editor.RidgeHeavyTransfer.Export then reopen without the interchange and run Crossing.Editor.RidgeHeavyTransfer.Verify. Review every mesh and GUID against the previous release before copying only the six native assets and their metadata into the project.
+Use the existing disposable editor workflow. Stage RidgeHeavyTransfer.cs in Assets/Editor. Set HEAVY_SOURCE to the absolute directory of exported binaries. Invoke Crossing.Editor.RidgeHeavyTransfer.Export then reopen with the same signed-off input folder and run Crossing.Editor.RidgeHeavyTransfer.Verify. Review every mesh and GUID against the previous release before copying only the six native assets and their metadata into the project.
+
+Set ATLAS_MOTION_CAPTURE before Blender export to include the recorded trace described below. Each binary requires its matching .bounds.json from the same export. Keep all six pairs for the independent reopen. See [motion envelopes](../../Atlas/motion/README.md) for measured expansion and controls.
 
 ## Rig
 

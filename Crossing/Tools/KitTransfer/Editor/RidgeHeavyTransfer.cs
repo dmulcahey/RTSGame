@@ -11,6 +11,52 @@ namespace Crossing.Editor
     // mesh corners with link IDs and finish masks that stock FBX drops.
     public static class RidgeHeavyTransfer
     {
+        [Serializable]
+        private sealed class Envelope
+        {
+            public int version = 0, samples = 0;
+            public string key = "", sha256 = "";
+            public string[] rig = Array.Empty<string>();
+            public float[] center = Array.Empty<float>(), size = Array.Empty<float>(), required = Array.Empty<float>();
+        }
+
+        private static string Digest(string path)
+        {
+            using var input = File.OpenRead(path);
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            return BitConverter.ToString(sha.ComputeHash(input)).Replace("-","").ToLowerInvariant();
+        }
+
+        // Check the entire cohort before changing any asset. Mesh bounds only.
+        private static Dictionary<string,Bounds> ReadBounds(string folder)
+        {
+            var inputs = new[] { Digest("Assets/Walkers/WalkerFactory.cs"),
+                Digest("Assets/Walkers/Resources/WalkerPose.hlsl"), Digest("Assets/Client/RidgeMotion.cs") };
+            var result = new Dictionary<string,Bounds>();
+            foreach (string faction in new[] {"CU","FS"})
+            {
+                for (int level=0; level<3; level++)
+                {
+                    string key = $"Heavy{faction}_LOD{level}";
+                    var path = Path.Combine(folder,key+".bounds.json");
+                    var e = JsonUtility.FromJson<Envelope>(File.ReadAllText(path));
+                    if (e == null || e.version != 1 || e.key != key || e.samples < (level==2 ? 1 : 13) ||
+                        e.sha256 != Digest(Path.Combine(folder,key+".bin")) ||
+                        e.rig.Length!=3 || e.center.Length!=3 || e.size.Length!=3 || e.required.Length!=3)
+                        throw new InvalidDataException("Missing or stale motion envelope "+key);
+                    for (int i=0; i<3; i++)
+                        if (inputs[i]!=e.rig[i] || !(e.required[i]>0 && e.size[i]>=2*e.required[i] && e.size[i]<10))
+                            throw new InvalidDataException("Stale rig or invalid motion extent "+key);
+                    var center = new Vector3(e.center[0],e.center[1],e.center[2]);
+                    var size = new Vector3(e.size[0],e.size[1],e.size[2]);
+                    if (center != new Vector3(0,.43f,0) || (level>0 && size!=result[$"Heavy{faction}_LOD0"].size))
+                        throw new InvalidDataException("Inconsistent motion envelope "+key);
+                    result.Add(key,new Bounds(center,size));
+                }
+            }
+            return result;
+        }
+
         public static void Export() => Process(true);
         public static void Verify() => Process(false);
 
@@ -19,17 +65,14 @@ namespace Crossing.Editor
             if (!Application.isBatchMode || EditorApplication.isPlayingOrWillChangePlaymode)
                 throw new InvalidOperationException("Batch authoring only");
             var folder = Environment.GetEnvironmentVariable("HEAVY_SOURCE");
+            var envelopes = ReadBounds(folder);
             foreach (string faction in new[] {"CU","FS"})
             {
-                // A planted FS toe reaches 0.768 m off center during a turn.
-                // Reserve lateral travel in mesh space for the entire gait.
-                // This controls render culling only, including nested levels.
-                var motionBounds = new Bounds(new Vector3(0,.43f,0),
-                    new Vector3(faction == "FS" ? 1.60f : 1.42f,1.02f,2.20f));
                 int previous = int.MaxValue;
                 for (int level = 0; level < 3; level++)
                 {
                     string key = $"Heavy{faction}_LOD{level}";
+                    var motionBounds = envelopes[key];
                     string path = "Assets/Valley/Resources/Valley/Kits/" + key + ".asset";
                     if (export)
                     {

@@ -1,0 +1,30 @@
+[
+  {
+    "labels": [
+      "FS-N10-play-auto",
+      "FS-N10-play-0",
+      "FS-N10-play-1",
+      "FS-N10-play-2"
+    ],
+    "baseline": "patrol1-recovered.jpg",
+    "size": [
+      1440,
+      900
+    ],
+    "regions": {
+      "CU legs": [
+        1040,
+        379,
+        1244,
+        486
+      ],
+      "FS feet": [
+        195,
+        437,
+        432,
+        511
+      ]
+    },
+    "max_rgb_mae": 10
+  }
+]

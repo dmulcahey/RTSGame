@@ -75,3 +75,10 @@ for c in bpy.data.collections:
   scene.render.filepath=str(dest/(c.name+('_back' if reverse else '')+'.png'))
   bpy.ops.render.render(write_still=True)
  c.hide_render=c.hide_viewport=True
+
+# Emit the swept culling envelope for this exact batch before native transfer.
+import os
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'Atlas/motion'))
+from heavy_bounds import bake
+capture=os.environ.get('ATLAS_MOTION_CAPTURE')
+bake(dest,dest,Path(capture) if capture else None)

@@ -74,3 +74,39 @@ Every append records UTC, asset, revision, event, fingerprint set, prior reusabl
 Use unique interval IDs with `start` and `stop` for `author`, `render`, `import`, `compile`, `wait`, `review` and `build`. For known intervals measured by other tools use a time event such as `{"kind":"time","category":"render","seconds":7.21,"note":"unchanged rerun from saved elapsed.txt","duplicate":true}`. Flag redundant renders explicitly. Record a shared build once per involved asset with the same `build_id` on each time event, including failed builds. Mark defects reopening accepted features with `"reopened":true`. Keep deliberate control repeats separate. Record first clay, first player view and first independent review as named checks or notes.
 
 The reporting window starts with the first recorded event. Start the author timer at intake. Logs imported after the fact cannot establish original elapsed acceptance time. `seconds_to_first_acceptance` is historical, while `accepted_seconds` is empty for a current hold. `report` combines distinct assets, first `complete_review` pass rate over reviewed cases (missing reviews excluded, later sign-off never overwrites the first judgment) and deduplicated build count per currently accepted asset if build coverage exists. Corrections by component, opened integration defects, reopened defects, duplicate time and open timers remain visible per case. Track omitted measurements as unknown. Do not sum overlapping intervals or infer displayed frame rate. Only compare matched conditions and comparable complexity, separating the established and revised cohorts.
+
+## Incremental records
+
+Use [revisions.py](revisions.py) through the Atlas command or import it alongside the recorder. Keep one private folder per asset. `sync(folder, write=False)` plans without writes. `sync(folder)` appends the current contract, content revision, dependency membership, file hashes, changed paths, open defects and reusable checks to the linked history only when the manifest changes. The human revision label stays separate from the content hash. Call it at intake, before changing a source and after producing a revision. An unsaved earlier state cannot be recovered. Store actual sources in version control or immutable snapshots.
+
+A private `dependencies.json` optionally narrows or adds a check. Supply every consumed input and verifier. In this example the three files are relative to the private folder.
+
+```json
+{
+  "resources": {
+    "body.lod0": ["exports/body0.bin"],
+    "body.lod2": ["exports/body2.bin"],
+    "section.tool": ["tools/measure.py"]
+  },
+  "checks": {
+    "component": ["body.lod0", "section.tool", "transforms", "camera"],
+    "component.far": ["body.lod2", "section.tool", "transforms", "camera"]
+  }
+}
+```
+
+An override replaces the named dependency list. References and shared contract terms always apply. Include the master and extraction code in generation checks. Regenerate affected outputs before reusing checks on their bytes. The example assumes the measurements read only those exported streams. If an operation reads the master, include it directly. Keep a separate per-component file for independently evaluated sections, sockets and material bindings when those change independently. Unmodified legacy checks retain their broad tool dependency. Narrowing a dependency requires new evidence once. Component-only reuse never approves the full assembly.
+
+The matching `commands.json` check adds its own recipe and the content of its file-valued `config`, `stage`, `camera`, `previous`, `effects`, `materials`, `regions`, `assembly`, `spec`, `trace` and `geometry` fields. List any other inputs in `files` and verifier implementations in `tools`. Use absolute paths or paths relative to the asset folder. Point directories at immutable inputs only. Their file trees are checked recursively, including additions and deletions. Keep output, history and cache directories outside them.
+
+```python
+from revisions import sync, record_result
+plan = sync(folder)
+# After a successful execution on this revision, retain the real output.
+updated = record_result(folder, "component", "pass", ["runs/a/section.json"],
+                        "Verified the measured section", revision=plan["revision"])
+```
+
+Use a new evidence path per attempt and always supply the planned revision at completion. Changed inputs reject late results. Altered or missing output bytes invalidate the check. A deliberate failure must be recorded as `hold` or `unverified`. Use `record_event(folder, event, revision=...)` for the independent written `complete_review`, defect, attempt, resolution, timing and final `unity` events described above. Always retain a separate defect record for an artistic hold. No automatic result can close a defect or sign off a reserved check. Continue using the scoped planner for scoped histories. The original CLI cannot interpret narrowed signatures and will conservatively request another check.
+
+A recipe's `requires` entries must identify other named recipes. Their signatures propagate through the prerequisite chain. Missing prerequisite evidence blocks dependent reuse until restored or verified again. Player actions require an explicit `player` executable. Include the rest of the deployed data and assemblies in `files`, for example the complete Unity app's `Contents` directory.

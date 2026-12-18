@@ -71,3 +71,37 @@ Replay with the same plan by absolute path. Keep the signed test binary fixed, s
 For each market neutral shot check ATLASWORKERS names and count, inspect every visible worker against the final restoration, and check representative jacket patches for loss and recovery of chroma. Isolate unsupported paths rather than accepting a partial neutral frame. Do not compare benchmark timings under concurrent activity.
 
 Run `benchmark/.venv/bin/python -B "$I/check_workers.py" "$PROOF_OUT"` on the paired 1440 × 900 market inspections. Three preselected patches test the pier, customer and display worker. Inspect the occluded seller manually. The control with a color worker in a gray scene must fail. Run `benchmark/.venv/bin/python -B "$I/test_inspection.py"` for staging and evidence tests independent of Unity.
+
+## Reusable assembly, surface and event harness
+
+Use the existing offscreen proof fixture under the isolation wrapper. Run the following before compiling in a disposable checkout with the standard assembled proof driver. Replace P, B and OUT with absolute paths under the private temporary workspace. Keep the checked-in production project and signed installation untouched.
+
+```sh
+I="$PWD/Crossing/Tools/Atlas/inspection"
+python3 -B "$I/harness.py" stage "$P" "$B/originals" --effects
+# Perform the existing isolated build. Set these variables on the offscreen measure process.
+export ATLAS_ASSEMBLY="$I/assemblies.json"
+export ATLAS_EFFECTS="/absolute/path/to/selected/patrol.json"
+export PROOF_FILTER=Wharf1,FerryTrip1,Harvest0,PatrolFX
+export PROOF_OUT="$OUT"
+# After the measured process exits, run the binding and observation checks.
+benchmark/.venv/bin/python -B "$I/assembly_check.py" "$OUT" "$ATLAS_ASSEMBLY" --controls "$I/patrol-controls.json"
+python3 -B "$I/harness.py" restore "$P" "$B/originals"
+```
+
+Compose once. The staging command first exercises the existing surface and optional event adapters against temporary source copies. It adds the assembly hooks at proof startup, frame submission and the existing image save boundary. Staging records original files and before/after digests. Restoration checks every changed file first and refuses to overwrite later edits. No runtime script is installed in normal project sources. After the first build, change the plan and use a fresh output directory on the same binary. The original `ATLAS_INSPECTION` and [effect presets](../effects/README.md) remain available. Verify effects separately and include the appropriate groups for the selected preset. Omit `--effects` for material or vessel-only builds and remove PatrolFX and associated cases.
+
+The [example plan](assemblies.json) chooses active production kits inside actual gameplay groups. Each case identifies an existing driver `view`, a unique `asset` and `name` pair, and the `kit` hierarchy closest to the main camera center. Use `forced: -1` for natural selection, 0 through 2 for controlled tests. Nested groups clamp to their last available tier. `only` filters by renderer path substring. The Patrol has an instanced body outside the mount hierarchy. Its visible mount is covered by the tier and absence controls. Do not treat this as a whole Patrol mask. To test a single linked kit at the actor location, specify `standalone` with a Valley/Kits prefab key. This hides the anchor hierarchy and uses its first mesh material. A replacement omitting special glazing, attachments or contextual materials is a diagnostic only.
+
+A saved `camera` contains seven numbers, Unity eye XYZ, target XYZ and vertical FOV degrees. Set `local: true` for kit-relative coordinates. Optional `shift` contains two normalized projection offsets in Unity image width units. For a centered camera, supply neither shift nor projection adjustments. To change a material provide `material`, `property` and either `value` or a Resources `texture` path. Make one causal change at a time. Keep a natural baseline and returned control. Registered images and ordinary coverage serve different purposes. Do not infer a correct pose or accurate registration from an accepted plan.
+
+Each shot makes a synchronous URP submission and saves a PNG plus a matched hidden-assembly PNG. The end-camera callback and readback must occur in the same frame. Per-renderer witnesses observe that lens only. Inspect renderer activity, group memberships, bindings and contributed pixels together. A callback is insufficient to establish visible coverage. The hidden-assembly difference can include changed shadows and transparent receivers. The native CSV contains the existing profiler recorders' most recent counters, which may precede the synchronous repeat. Measure actual cost in ordinary, unchanged player groups. Do not infer per-shot GPU timing.
+
+The motion log follows submitted proof frames of the current project orders, recording transforms and world bounds for active children. Verify submission inventory and frustum classification via [observations.py](observations.py). This does not cover skin deformation inside the bounds, submissions from other callees or every native display interval. Missing renders, empty controls, absent bindings or unverified motions cannot establish approval. Keep recovery diagnostics and independent visual review separate.
+
+Schedule expensive readbacks after transient events have recovered. A live fixture reported no muzzle or chip particles after sixteen PNG captures just before firing. The extra readback time may have delayed the next player frame beyond their lifetime. Keep that failed trial, inspect the live receipt and recovery checks, and repeat with the readbacks outside the event. The Patrol preset uses the recovered state. Its close camera is a diagnostic derived from the measured mount position. Its play camera is the original order fixture at 7 m. Neither establishes registration to the plate or acceptance at normal army distance.
+
+Compare the driver image with the natural control before interpreting the tier series. In the first Patrol run the instanced bodies were absent on synchronous re-renders, even though the mount rendered. A single submission also missed bodies on subsequent cameras in the same frame. Queue the production company batch immediately before every render request, including the mount-absent controls. Check its presence through the entire series. A changed lens leaves that batch's prior selection intact. Only the explicitly recorded LODGroup tiers are measured. The validator rejects captures where every observed mesh center lies outside the image, including the original narrow Patrol crop. Inspect edge clipping and missing supporting geometry separately. Run `benchmark/.venv/bin/python -B "$I/test_harness.py"` for the staging, restoration, coverage and crop controls.
+
+
+The optional [Patrol controls](patrol-controls.json) compare two lower-body patches to the registered driver image in all four play cases and their hidden-mount controls. The initial missing-body run changed these by 23.88 and 30.77 RGB levels on average. The 10-level diagnostic limit allows compression noise and must be revalidated for new framing or lighting. Omit or replace the controls for other presets. Inspect the close camera separately.

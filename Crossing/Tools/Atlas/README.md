@@ -13,3 +13,24 @@ Use the [mesh intake](../../../.agents/skills/crossing-atlas-mesh/SKILL.md) firs
 ## Operating boundaries
 
 Run engine operations one at a time using the project benchmark wrapper on a disposable project. Use offscreen rendering only. Apply inspection overlays after the standard private proof fixture. Preserve the exact input hash and fail on a stale patch. No inspection scripts, probes or substituted materials belong in a shipping build. For the skills' shared source of truth see [production](../../../.agents/skills/crossing-atlas-mesh/references/production-contract.md), [correction](../../../.agents/skills/crossing-atlas-mesh/references/correction.md) and [verification](../../../.agents/skills/crossing-atlas-mesh/references/verification.md).
+
+## Run a production case
+
+The [command](atlas) resolves ID under `ATLAS_CASES` or the private increments directory. Use `--cases DIR` to choose a separate history. Keep the working directory private. The standard isolated project slot and absolute Blender executable must be configured for engine jobs. The selected player must be a disposable app under /private/tmp. The runner always invokes run-comparison.sh. Coordinate the slot with other benchmark owners.
+
+```sh
+A=Crossing/Tools/Atlas/atlas
+"$A" state CU-N01
+"$A" plan CU-N01
+"$A" compare CU-N01 --dry-run
+"$A" verify CU-N01 --changed --check component
+"$A" preview FS-N10 --effects
+"$A" library bearing
+"$A" usage --usage-map "$MAP" > "$PRIVATE/stage-usage.json"
+```
+
+Use [the journal](evidence/README.md) to register a contract, scopes and reviewed defects. In commands.json set source and checks keyed by scoped name. Resolve paths from that case. A compare or preflight needs config, stage and lod. Compare can bind camera and previous. For [motion](motion/README.md) bind spec for bounds or geometry and trace for Heavy bounds and motion. Use trace for frames. [Inspection](inspection/README.md) recipes use player, files including the entire app Contents, groups and assembly, optional controls, materials with regions or effects. Use playback for [events](effects/README.md). Bind each implementation and transitive inputs via tools and files including all external resources read by the stage. For [regions](regions/README.md) bind config and optional harness trace. Check declarations against actual consumers. An undeclared file cannot invalidate a result. Use trusted local scripts only.
+
+Assign requires for prerequisites and cost for ordering. Use inspect for all inputs, review for verdicts, state for the compact current snapshot, plan to record the revision, verify for all adapters and --check for a subset. Add --force for a paid control, --full for commands and changed paths. A failed operation stops the chain. A completed diagnostic comparison can still show geometry Hold. Only preflight can gate a dependent export on a clean geometry result. Measurements cannot resolve an artistic hold. Finish with the complete player and an independent decision. Use [the component index](library/README.md) only within each entry's review limits.
+
+For stage accounting supply --usage-map with a private mapping of worker scopes, interval, session root, and independent review dates to attach [counter totals](evidence/usage.py) to the timed JSON outcome. Never commit session records. Use nonoverlapping windows. The state.json cache is regenerable. Private focus.json can carry owner, objective, confirmed features, review path, issues and next_action. It never changes a verdict.
