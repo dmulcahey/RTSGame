@@ -18,19 +18,31 @@ namespace Crossing.Editor
         private const string Kits="Assets/Valley/Resources/Valley/Kits/";
         private const string Heavy="CombatHeavyCU", Mantle="CombatMantleCU", Patrol="CombatPatrolCU";
 
-        // Independent locks on the nine previous serialized files. Never
-        // overwrite edited assets or a partially updated set on a retry.
+        private const string HeavyFS="CombatHeavyFS", MantleFS="CombatMantleFS", PatrolFS="CombatPatrolFS";
+
+        // Freeze harbour01's post-axle CU masters and the corresponding FS
+        // originals. A complete, already-matching set is an idempotent no-op.
+        // Unknown edits or an interrupted export require a clean authoring copy.
         private static readonly (string key,int lod,string guid,string sha)[] Previous =
         {
-            (Heavy,0,"1fe82718e44954d63bcd267e2b1c0844","f107b27cf69b6805f16a91a6f32cdba7f1113e33ecf3c8dd71eb9630676c5362"),
-            (Heavy,1,"d23cf2feecbaf4ff9a3ec00ddaea5e05","fdf64540d144c4b78d5b904d9a1c7ff202e0aecf8eeb692a2e177ce296f8f75c"),
-            (Heavy,2,"aac2e4e2987cc468a8f8b3811092660a","41a35cdd853fda338bf355b2f1dff3cac060338530a4e535e77a9e1c716ad30b"),
-            (Mantle,0,"56c1ba35686004d899eedb917fcfbf36","ef95263c4bd6f04eac63941a27c074cb5e65206ac1a58486432e57bb813225cf"),
-            (Mantle,1,"e7cbc01ef8ede4a6ab8883ade167210f","b699b334e8f2286bdcdb62b3f0924935f654342676dbe38392c6bd1f5815c59f"),
-            (Mantle,2,"2a3b3082c6cf845de937d7fec0375a38","0eb94f2796d6e66f06da6c53816a6441e2567919a19e6b16165f7d3becc3c74b"),
-            (Patrol,0,"e198bcae91af94b22af99ab086113f46","b7a840be2764c9af94a4818071647fc456a67b19ad9c3fc8953117d212da4025"),
-            (Patrol,1,"e5381ff3f8a01436dba162bdd244d3f9","924694c93c2d8128367aff10f2524744d8b4da8a1fa0d4adfd0f0ea217962150"),
-            (Patrol,2,"8118f12a729ee4a6bb6bbbd14645aade","db996ab983944804532101cc99a79d41cfab08693567624d419c4626819aa764")
+            (Heavy,0,"1fe82718e44954d63bcd267e2b1c0844","11cc55ce8acc6780e395c7a399f25a1d4e1890ad7845023b1ab461ccbd340edd"),
+            (Heavy,1,"d23cf2feecbaf4ff9a3ec00ddaea5e05","34a6006979a8275c25bb040b5745e328461addf7d702264ad788225903ec9b4b"),
+            (Heavy,2,"aac2e4e2987cc468a8f8b3811092660a","16fd5671e0ee9e3fb7efbc69ad33310d135d072975970dcd757df0b9ec53fc52"),
+            (HeavyFS,0,"4eabb13d380ca4692a08635953cef41d","c766bb2348a5688e06093dd03d73a96a901643d8a5c89eb277edae2c948eb8eb"),
+            (HeavyFS,1,"7abfd6b5332b6476f816efb119df4350","2e9dcab5326e28d5f1c5e469143c4abdd37a46f1d3e6a9ed681e5ab081758ec5"),
+            (HeavyFS,2,"05e6ada12992847ee95742c576144c53","292234a8fcc564aa44bb89fd0c1e36a29c42c2aeb100fcdc6a5f56bda28267f5"),
+            (Mantle,0,"56c1ba35686004d899eedb917fcfbf36","9fd299e05536c9bc0d1f7ed6d7d555a19dcd511755de20629c66de84f28fb4ed"),
+            (Mantle,1,"e7cbc01ef8ede4a6ab8883ade167210f","170bb482d395838859632d7651a7517f46c1d1fe99996a3e5760301ccba96fca"),
+            (Mantle,2,"2a3b3082c6cf845de937d7fec0375a38","9e6108d5be0b755c19287f2d273c025e15a719eb801736296db87ec57f905a2c"),
+            (MantleFS,0,"2f27666a9893e43358528a6f8b1430b6","e4654d20acd604f57851d977313c2b56ac3410652c618bcc96c39aab96b0815b"),
+            (MantleFS,1,"b32bc7d525b2c4388aa5ad77a4d6479c","ae64a42fbe150c67a745913d0c2c6ed547f67e1d3a243a992c576c36439b4932"),
+            (MantleFS,2,"11155264b55cf4b6dbf878036b96b132","c95fff1fc2ae472dc8ea4a818c43eb87b2049b914c1270852862bb1850ba3543"),
+            (Patrol,0,"e198bcae91af94b22af99ab086113f46","b2b63072329b75890eeff14ccd3561e7e0130870ddf5d099453290cdaa5b1d0d"),
+            (Patrol,1,"e5381ff3f8a01436dba162bdd244d3f9","e3d7a02043ddb2fa4923b228073fb3e0c48ae0f246dc4f12e08d9118646d2f10"),
+            (Patrol,2,"8118f12a729ee4a6bb6bbbd14645aade","c28fd028a501c725f527e24ac456794bc898105e23e81ed06a83f6f669688b83"),
+            (PatrolFS,0,"8b2dcac5fcd884fbc8a0635010041614","df1288af72055fdefb19a862fcb43b64bacf3f90caa4c8168625f8cfcb0fd565"),
+            (PatrolFS,1,"9f5831fa7ee9c472290e6fcdd2dd572b","8753fd9b9e400db5818e0c6e15c950a6b4d6951d1b69e80910587b9dca724d95"),
+            (PatrolFS,2,"20342a95c130f45cb9728bd7779e1f20","0cbda5fa9254ff3cc9972e30d1cdb9059bc1c5deb802b529287ca649ee012698")
         };
 
         public static void Export() => Process(true);
@@ -112,6 +124,27 @@ namespace Crossing.Editor
                         mesh.name+" crescent or muzzle");
                 ClearPort(p,t,new Vector3(0,.425f,.648f),mesh.name);
             }
+            if(key==HeavyFS || key==PatrolFS)
+            {
+                bool isGuard=key==PatrolFS;
+                var end=isGuard ? new Vector3(0,.354f,.623f) : new Vector3(0,.346f,.795f);
+                Require(Mathf.Abs(mesh.bounds.max.z-end.z)<.0001f,mesh.name+" tip");
+                if(isGuard)
+                {
+                    Require(mesh.bounds.size.x>.80f && p.Any(v=>v.y>.46f),
+                            mesh.name+" folded sector or hub");
+                }
+                else
+                {
+                    Require(p.Any(v=>v.x>.22f && v.y>.435f && v.z<0) &&
+                            p.Any(v=>v.x<-.22f && v.y>.435f && v.z<0),
+                            mesh.name+" raised receiver");
+                }
+                ClearPort(p,t,end,mesh.name);
+            }
+            if(key==Mantle || key==MantleFS)
+                Require(mesh.bounds.size.x>.86f && mesh.bounds.max.y<=.224f && mesh.bounds.max.z>.45f,
+                        mesh.name+" chipped shoulders or bearing clearance");
             Debug.Log($"ARMOUR MASTER {mesh.name} vertices={p.Length} triangles={t.Length/3} min={mesh.bounds.min:F4} max={mesh.bounds.max:F4}");
         }
 
