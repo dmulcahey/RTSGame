@@ -428,7 +428,10 @@ namespace Crossing
                 bool continuing = smoke.TryGetValue(u.Id,out var state);
                 if (continuing && view.Tick < state.Next) continue;
                 var emitter = continuing ? state.Emitter : unused.Count != 0 ? unused.Pop() : Plume();
-                Vector3 vent = field.Member(u) + Vent(u.Kind);
+                Vector3 vent = u.Kind == Hull.Dock
+                    ? field.FleetHitPoint(view, u, field.Member(u),
+                        Quaternion.Euler(0, RidgeFleetView.Heading(view.Layout, u, 0), 0) * Vector3.right)
+                    : field.Member(u) + Vent(u.Kind);
                 bool critical = u.Health <= .3f * u.Maximum;
                 VentSmoke(view, u, emitter, vent, critical);
                 smoke[u.Id] = (emitter,view.Tick + (critical ? 3 : 5));
@@ -468,6 +471,10 @@ namespace Crossing
 
         private Vector3 At(DuelView view, Contact? body, int x, int y)
         {
+            // Contacts use exact awarded coordinates, including the last
+            // visible shot of a moving vessel. Unknown hulls stay anonymous.
+            if (body != null ? RidgeFleetView.Afloat(body.Kind) : view.Layout.Coast?.Wet(x, y) == true)
+                return RidgeField.World(x, y, view.Layout.Station) + Vector3.up * RidgeFleetView.Water;
             var surface = field.Ground(x,y);
             return body == null || body.X != x || body.Y != y ? surface :
                 RidgeIndustry.Bearing(view.Layout,body,surface,out _);
@@ -485,7 +492,9 @@ namespace Crossing
         {
             Vector3 from = Vector3.ProjectOnPlane(origin - center, Vector3.up);
             Vector3 point;
+            bool marine = target != null && RidgeFleetView.Afloat(target.Kind);
             if (target == null) point = center + Vector3.up * .5f;
+            else if (marine) point = field.FleetHitPoint(view, target, center, from);
             else if (target.Kind == Hull.Base || target.Kind == Hull.Depot)
                 point = ServicePost(target.Kind, center, from);
             else if (target.Kind == Hull.Tower)
@@ -505,7 +514,7 @@ namespace Crossing
                 point = center + Vector3.up * RidgeField.Height(view, target) +
                     from.normalized * RidgeField.Radius(view, target);
             Service(view.Own, point, Vector3.up + from.normalized * .55f,
-                restored ? ActionCue.Paid : ActionCue.Working);
+                restored ? ActionCue.Paid : ActionCue.Working, marine);
         }
 
         private Vector3 Port(DuelView view, Contact? unit, Vector3 ground, Vector3 aim)
@@ -513,7 +522,7 @@ namespace Crossing
             if (unit == null) return ground + Vector3.up * .5f;
             if (unit.Kind == Hull.Tower || unit.Kind == Hull.Base)
                 return RidgeIndustry.Muzzle(unit.Kind, ground, aim);
-            if (unit.Kind == Hull.Patrol || unit.Kind == Hull.Heavy)
+            if (unit.Kind is Hull.Patrol or Hull.Heavy or Hull.Cutter)
                 return field.CombatPort(view, unit, ground, aim);
             return ground + Vector3.up * RidgeField.Height(view, unit) + aim * RidgeField.Radius(view, unit);
         }
@@ -525,32 +534,45 @@ namespace Crossing
             Vector3 target = At(view,victim,shot.TX,shot.TY);
             Vector3 hit = target + Vector3.up * height;
             Vector3 normal = Vector3.up;
+            bool marine = victim != null && RidgeFleetView.Afloat(victim.Kind);
             if (shot.Source > 0)
             {
                 var actor = Body(view, shot.Source);
                 Vector3 origin = At(view,actor,shot.X,shot.Y);
-                Vector3 aim = Vector3.ProjectOnPlane(hit - origin, Vector3.up).normalized;
-                Vector3 port = Port(view, actor, origin, aim);
-                if (!shot.Lethal && victim != null)
+                if (marine) hit = field.FleetHitPoint(view, victim!, target, Vector3.ProjectOnPlane(origin - target, Vector3.up));
+                Vector3 displacement = Vector3.ProjectOnPlane(hit - origin, Vector3.up);
+                Vector3 aim = displacement.normalized;
+                // Only the Cutter needs the full horizontal distance to aim
+                // from the turret bearing ahead of its hull centre. This call
+                // owns recoil and alternating ports. Never sample it twice.
+                Vector3 port = Port(view, actor, origin, actor?.Kind == Hull.Cutter ? displacement : aim);
+                if (!marine && !shot.Lethal && victim != null)
                     hit -= aim * Mathf.Min(RidgeField.Radius(view, victim), .45f * Vector3.Distance(port, hit));
                 normal = (Vector3.up - aim * .88f).normalized;
                 if ((hit - port).sqrMagnitude > .001f)
-                {
                     Discharge(view, actor, origin, port, hit, now);
-                }
                 Sound(0, port);
             }
-            // A redacted source has no lookup, bearing, launch cue or tracer.
-            // A standing roof would hide a burst inside the crew compartment.
-            // Use the same fixed exterior fitting as its visible condition.
-            Vector3 surface = shot.Source <= 0 && !shot.Lethal && victim != null &&
+            else if (marine)
+            {
+                // A hidden origin must not choose a facing, a fender or a
+                // reflected launch. Use the neutral surface on this body.
+                hit = field.FleetHitPoint(view, victim!, target, Vector3.zero);
+            }
+            Vector3 surface = !marine && shot.Source <= 0 && !shot.Lethal && victim != null &&
                 victim.BuildTicks == 0 && !RidgeStats.Mobile(victim.Kind)
                 ? target + Vent(victim.Kind) : hit;
             if (level > 0)
             {
                 var shell = Finish(view, victim);
-                Strike(shell, surface, normal);
-                if (shot.Lethal) Collapse(view, victim, shell, target, hit);
+                float force = marine ? Mathf.Lerp(.86f, 1.62f,
+                    shot.Damage * 10f / Mathf.Max(1, victim!.Maximum)) : 1;
+                Strike(shell, surface, normal, force);
+                if (shot.Lethal)
+                {
+                    if (marine) Founder(view, victim!, shell, target, hit);
+                    else Collapse(view, victim, shell, target, hit);
+                }
             }
             Sound(shot.Lethal ? 2 : 1, hit);
         }

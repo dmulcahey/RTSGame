@@ -40,7 +40,7 @@ namespace Crossing
                 bool slate = finish == FinishKind.Basalt;
                 Heavy = mount == Hull.Heavy;
                 Weight = Heavy ? 1.28f : mount == Hull.Base || mount == Hull.Tower ? 1.10f :
-                    mount == Hull.Patrol ? .88f : .73f;
+                    mount == Hull.Cutter ? (slate ? .97f : 1.22f) : mount == Hull.Patrol ? .88f : .73f;
                 Taper = slate ? Rail : Slit;
                 Breech = slate ? new Color(1, .49f, .13f, .40f) : new Color(1, .88f, .52f, .90f);
                 Tip = slate ? new Color(1, .89f, .59f, .98f) : new Color(.81f, .93f, 1, .62f);
@@ -110,6 +110,11 @@ namespace Crossing
             if (count == 0) return;
 
             Vector3 bore = (hit - port).normalized;
+            if (actor?.Kind == Hull.Cutter)
+            {
+                CutterFlash(port, bore, count, finish == FinishKind.Ceramic);
+                return;
+            }
             Vector3 side = Across(bore);
             float flash = Apparent(port, .18f * gun.Weight);
             bool slit = finish == FinishKind.Ceramic;
@@ -158,23 +163,140 @@ namespace Crossing
             }
         }
 
-        private void Strike(FinishKind shell, Vector3 point, Vector3 normal)
+        private void Strike(FinishKind shell, Vector3 point, Vector3 normal, float force)
         {
             int count = Mathf.Min(receiptLimit, Quantity(7));
             bool ceramic = shell == FinishKind.Ceramic;
             Color face = ceramic ? Porcelain : shell == FinishKind.Basalt ? Graphite : Steel;
             Element(impact, point, normal * .12f, shell == FinishKind.Basalt ? new Color(1, .76f, .36f) : Spark,
-                Apparent(point, .205f), Exposure);
+                Apparent(point, .205f * force), Exposure);
             if (count == 1) return;
             // In the absence of a witnessed launch the only axis is up.
             if (ceramic)
-                Element(impact, point, normal * 1.30f, Chalk, .40f, .218f);
+                Element(impact, point, normal * (1.30f * force), Chalk, .40f * force, .218f);
             else
-                Element(impact, point, normal * 2.24f, shell == FinishKind.Basalt ? Brass : Steel, .095f, .15f);
+                Element(impact, point, normal * (2.24f * force), shell == FinishKind.Basalt ? Brass : Steel, .095f, .15f);
             if (count <= 2) return;
-            Element(impact, point, normal * (ceramic ? 2.18f : .94f),
-                face, ceramic ? .142f : .129f, .327f, ceramic ? 290 : -176);
+            Element(impact, point, normal * ((ceramic ? 2.18f : .94f) * force),
+                face, (ceramic ? .142f : .129f) * force, .327f, ceramic ? 290 : -176);
             Grain(impact, point, normal, face, count - 3, ceramic ? 335 : -202);
+        }
+
+        // Actual ship muzzle only. CU-N03 has a single white core and a brief
+        // smoke collar. FS-N11 puts the heat along the uncovered bronze rail.
+        private void CutterFlash(Vector3 port, Vector3 bore, int count, bool ivory)
+        {
+            Element(muzzle, port, bore * .12f, ivory ? Spark : new Color(1, .74f, .34f),
+                Apparent(port, ivory ? .25f : .17f), ivory ? .086f : .061f);
+            if (count < 2) return;
+            Element(muzzle, port, bore * (ivory ? 6.6f : 13f), ivory ? Spark : Brass,
+                ivory ? .13f : .064f, ivory ? .075f : .088f);
+            if (count < 3) return;
+            if (ivory)
+            {
+                Element(muzzle, port, bore * 2.15f + Vector3.up * .7f, Chalk, .55f, .186f);
+                if (count > 3) Element(muzzle, port, bore * 3.1f, Brass, .165f, .056f);
+            }
+            else
+            {
+                Element(muzzle, port, bore * 7.7f, Spark, .058f, .063f);
+                if (count > 3) Element(muzzle, port, bore * 18f, Brass, .038f, .069f);
+            }
+        }
+
+        // Waterline effects only at points on the public wet survey. Hull
+        // attitude and the struck surface are sufficient. No cargo, occupants,
+        // private approach or attack direction feed this response.
+        private static bool WaterUnder(RidgeMap layout, Vector3 point)
+        {
+            var coast = layout.Coast;
+            if (coast == null) return false;
+            int x = RidgeLayout.OriginX + Mathf.RoundToInt(point.x * 1000);
+            int y = layout.MainY - Mathf.RoundToInt(point.z * 1000);
+            if (!coast.Wet(x, y)) return false;
+            foreach (var rock in coast.Rocks)
+                if (x >= rock.L && x <= rock.R && y >= rock.T && y <= rock.B) return false;
+            return true;
+        }
+
+        private void Founder(DuelView view, Contact victim, FinishKind shell, Vector3 rootPoint, Vector3 hit)
+        {
+            int left = Mathf.Min(receiptLimit, Quantity(26));
+            if (left <= 0) return;
+            bool ivory = shell == FinishKind.Ceramic;
+            bool dock = victim.Kind == Hull.Dock;
+            var attitude = Quaternion.Euler(0, RidgeFleetView.Heading(view.Layout, victim, 0), 0);
+            Vector3 side = attitude * Vector3.right, bow = attitude * Vector3.forward;
+            float halfBeam = RidgeFleetView.Beam(victim.Kind, !ivory) * .5f;
+            float halfLength = RidgeFleetView.HalfLength(victim.Kind, !ivory);
+            float g = Mathf.Max(.1f, -Physics.gravity.y);
+            var plate = ivory ? Porcelain : Graphite;
+            var wash = new Color(.80f, .92f, .95f, .51f);
+
+            // Fragments stop at the first crossing of the free surface.
+            // Dark side scales drop first. A lifted foil falls last.
+            void Fall(Vector3 start, Vector3 velocity, Color tint, float diameter, float spin)
+            {
+                if (left == 0) return;
+                float height = Mathf.Max(.01f, start.y - RidgeFleetView.Water);
+                float lift = velocity.y;
+                float time = (lift + Mathf.Sqrt(lift * lift + 2 * g * height)) / g;
+                Element(fracture, start, velocity, tint, diameter, time, spin);
+                left--;
+            }
+
+            void Sheet(Vector3 at, Vector3 outwards, float rise)
+            {
+                if (left == 0 || !WaterUnder(view.Layout, at)) return;
+                at.y = RidgeFleetView.Water + .042f;
+                float lift = Mathf.Sqrt(2 * g * rise);
+                Fall(at, outwards * 1.3f + Vector3.up * lift, wash, .83f, 0);
+                Fall(at, outwards * 2.8f + Vector3.up * (lift * .55f), wash, .60f, 0);
+                Fall(at, outwards * 1.7f + Vector3.up * (lift * .82f), new Color(.88f, .95f, 1, .73f), .11f, 0);
+            }
+
+            if (dock)
+            {
+                // A commissioning rack has neither a full roof nor occupied
+                // pier arms. Only completed works can break at the fenders.
+                if (victim.BuildTicks == 0)
+                {
+                    for (int i = -1; i <= 1; i += 2)
+                    {
+                        var lamp = field.FleetHitPoint(view, victim, rootPoint, side * i);
+                        var fender = field.FleetHitPoint(view, victim, rootPoint, bow + side * i);
+                        Fall(lamp, Vector3.up * 1.2f + side * i, plate, .89f, ivory ? 241 : -164);
+                        Sheet(fender, -side * i, .50f);
+                    }
+                }
+            }
+            else
+            {
+                // CU-N05 splits amidships, FS-N05 floods by the bow. Other
+                // vessels displace water at the cradle or boarding threshold.
+                float station = victim.Kind switch
+                {
+                    Hull.Ferry => .78f,
+                    Hull.Skimmer => .28f,
+                    _ => ivory ? .04f : .71f
+                };
+                Vector3 split = rootPoint + bow * (halfLength * station);
+                float spread = halfBeam * (station > .6f ? .56f : .79f);
+                float lift = ivory ? 3.76f : -.39f;
+                for (int i = -1; i <= 1; i += 2)
+                {
+                    Vector3 edge = rootPoint + side * (i * halfBeam * .81f);
+                    Fall(edge + Vector3.up * .88f, side * (1.27f * i) + Vector3.up * lift,
+                        plate, i < 0 ? .83f : .63f, ivory ? 262 : -151);
+                }
+                if (!ivory && victim.Kind == Hull.Cutter)
+                    Fall(rootPoint - bow * (.64f * halfLength) + Vector3.up * 1.61f,
+                        Vector3.up * 2.26f - side * .52f, Brass, .84f, -84);
+                for (int i = -1; i <= 1; i += 2)
+                    Sheet(split + side * (spread * i), side * i + bow * station, ivory ? 1.04f : .79f);
+            }
+            // Keep the small fragments inside the same receipt allocation.
+            Grain(fracture, hit, Vector3.up, plate, left, ivory ? 315 : -169);
         }
 
         private readonly struct Breakup
@@ -294,7 +416,7 @@ namespace Crossing
             }
         }
 
-        private void Service(Side side, Vector3 point, Vector3 outwards, ActionCue cue)
+        private void Service(Side side, Vector3 point, Vector3 outwards, ActionCue cue, bool marine = false)
         {
             bool ivory = side == Side.Custodians;
             bool paid = cue == ActionCue.Paid;
@@ -307,7 +429,7 @@ namespace Crossing
             if (paid) count = Mathf.Min(receiptLimit, count);
             if (count == 0) return;
             Vector3 axis = outwards.normalized;
-            Color pin = paid ? new Color(.68f, 1, .88f) : ivory ? Spark : new Color(1, .74f, .41f);
+            Color pin = paid && !marine ? new Color(.68f, 1, .88f) : ivory ? Spark : new Color(1, .74f, .41f);
             Element(weld, point, axis * .12f, pin, Apparent(point, paid ? .16f : .114f), paid ? .145f : .082f);
             if (count == 1) return;
 
