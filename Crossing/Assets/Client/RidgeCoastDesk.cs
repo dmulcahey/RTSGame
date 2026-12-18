@@ -16,13 +16,10 @@ namespace Crossing
         {
             var v=view;
             if (!CanCommand || v==null || !SelectedFerry(v,id) || v.ConfigRevision!=revision) return;
-            CancelBuild();
-            campusOpen=tacticsOpen=crossingsOpen=rosterOpen=utilitiesOpen=ordersOpen=clean=false;
-            siteOverHud=true;
-            placement=Hull.Ferry;
-            placementRevision=revision;
+            ClearBridgeSite();
+            ClearCampusSite();
+            BeginFreePreview(Hull.Ferry,revision);
             landingFerry=id;
-            painted=Sheet.None;
         }
 
         private void RetryLanding(int id)
@@ -137,18 +134,6 @@ namespace Crossing
                 inbound>0 ? $"{inbound} on the way" : "Passengers are lost if the ferry sinks.",14,Quiet);
         }
 
-        private string DrawCoastPreview(DuelView v,RidgeSelection.Target target,RidgeOrders.Order order,Hull kind)
-        {
-            bool landing=kind==Hull.Ferry;
-            if (target.What==RidgeSelection.Subject.None) return order.Hint;
-            if (DrawShorePlan(v,landing,target.X,target.Y,order.Allowed ? Mint : Coral))
-            {
-                if (!order.Allowed) return order.Hint;
-                return "Left-click   ·   "+order.Hint;
-            }
-            return "Choose a shoreline with clear space on both sides.";
-        }
-
         // The same shore anchor drives the preview, plan and paid worker.
         // Keep dry access, the working berth and the exit separate on screen.
         private bool DrawShorePlan(DuelView v,bool landing,int x,int y,Color? preview=null)
@@ -198,8 +183,8 @@ namespace Crossing
             if (ui.Project(lens,exit,out var q)) ui.Edge(Center(q,11),ink,2);
             if (preview.HasValue && ui.Project(lens,berth,out var pin))
             {
-                string caption=ink==Coral ? "Blocked" : landing ? "Ramp" : "Berth";
-                RidgeTag(null,0,pin,12,caption,84,ink,true,true);
+                string caption=ink==Coral ? "Blocked" : ink==Amber ? "Clear site" : landing ? "Ramp" : "Berth";
+                RidgeTag(null,0,pin,12,caption,Mathf.Max(84,22+caption.Length*8),ink,true,true);
             }
             return true;
         }

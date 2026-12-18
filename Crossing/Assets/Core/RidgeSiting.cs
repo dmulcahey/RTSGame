@@ -1,6 +1,8 @@
 #nullable enable
 using System;
+using System.Buffers;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Crossing
 {
@@ -88,9 +90,61 @@ namespace Crossing
         {
             string error=Ready(v,worker,kind);
             if(error.Length!=0) return error;
-            var site=Site(v.Layout,0,v.Seat,kind,x,y);
-            if(!v.Layout.Fits(site)) return kind==Hull.Dock ?
+            RidgeSite? site=null;
+            return CheckPosition(v,Worker(v,worker)!,kind,x,y,ref site,out _);
+        }
+
+        // One pointer position, one seat report. A nearer worker may be on
+        // an island or across a closed span. Check routes in preference order
+        // and stop at the first reachable crew, including on paid resumes.
+        public static Contact? SelectBuilder(DuelView v,IReadOnlyCollection<int> selected,
+            Hull kind,int x,int y,out string reason,int foundation=0)
+        {
+            var pool=ArrayPool<(int Rank,long Distance,int Id,int Index)>.Shared;
+            var candidates=pool.Rent(v.Units.Length);
+            try
+            {
+                int count=0;
+                for(int i=0;i<v.Units.Length;i++)
+                {
+                    var u=v.Units[i];
+                    if(u.Seat!=v.Seat || u.Kind!=Hull.Worker || u.Health<=0 || u.BuildTicks!=0 ||
+                        !selected.Contains(u.Id)) continue;
+                    long dx=(long)u.X-x,dy=(long)u.Y-y;
+                    int rank=u.State==Work.Idle ? 0 : u.State is Work.Build or Work.Repair ? 2 : 1;
+                    candidates[count++]=(rank,dx*dx+dy*dy,u.Id,i);
+                }
+                if(count>1) Array.Sort(candidates,0,count);
+                RidgeSite? site=null;
+                string? unavailable=null, blocked=null;
+                for(int i=0;i<count;i++)
+                {
+                    var crew=v.Units[candidates[i].Index];
+                    reason=foundation==0 ? Ready(v,crew.Id,kind) : ResumeProbe(v,crew.Id,foundation);
+                    if(reason.Length>0) { unavailable??=reason; continue; }
+                    if(foundation!=0) return crew;
+                    reason=CheckPosition(v,crew,kind,x,y,ref site,out bool sharedBlock);
+                    if(reason.Length==0) return crew;
+                    if(sharedBlock) return null;
+                    blocked??=reason;
+                }
+                reason=blocked ?? unavailable ?? "Select a worker.";
+                return null;
+            }
+            finally { pool.Return(candidates,clearArray:true); }
+        }
+
+        // Fit is common to the group. A reservation can be released only
+        // by its own worker, and reachability depends on the worker's bank.
+        private static string CheckPosition(DuelView v,Contact crew,Hull kind,int x,int y,
+            ref RidgeSite? checkedSite,out bool sharedBlock)
+        {
+            var site=checkedSite ?? Site(v.Layout,0,v.Seat,kind,x,y);
+            sharedBlock=!checkedSite.HasValue && !v.Layout.Fits(site);
+            if(sharedBlock) return kind==Hull.Dock ?
                 "Needs a clear shore, service face and launch lane." : "Needs clear, level land.";
+            checkedSite=site;
+            int worker=crew.Id;
             if(RidgeBridgePermit.ReservesGround(v,worker,site)) return "Conflicts with a bridge crew.";
             foreach(var c in v.Units)
             {
@@ -99,7 +153,7 @@ namespace Crossing
                 if(Math.Abs(other.X-site.X)<=site.HalfX+other.HalfX && Math.Abs(other.Y-site.Y)<=site.HalfY+other.HalfY)
                     return "Another worker has reserved this site.";
             }
-            return Access(v,Worker(v,worker)!,site);
+            return Access(v,crew,site,out sharedBlock);
         }
 
         public static string ResumeProbe(DuelView v,int worker,int id)
@@ -114,21 +168,45 @@ namespace Crossing
                 if(c.Id!=worker && c.Placement && c.FoundationId==id) return "A worker is already building here.";
             }
             return foundation==null ? "Choose an unfinished building." :
-                Access(v,crew,Site(v.Layout,id,v.Seat,foundation.Kind,foundation.X,foundation.Y));
+                Access(v,crew,Site(v.Layout,id,v.Seat,foundation.Kind,foundation.X,foundation.Y),out _);
         }
 
-        private static string Access(DuelView v,Contact crew,RidgeSite site)
+        private static string Access(DuelView v,Contact crew,RidgeSite site,out bool noFace)
         {
             // Check cheap geometry first. A narrow approach can be enough.
             // Moving actors and unreported rivals cannot reserve land by
             // causing a global connectivity test to fail.
             var map=v.Layout;
+            // No land route crosses the sea. Use the public shore boxes to
+            // avoid a full corner search for each member of a stranded group.
+            static bool Island(RidgeCoast coast,int x,int y)
+            {
+                foreach(var box in coast.Islands)
+                    if(x>=box.L && x<=box.R && y>=box.T && y<=box.B) return true;
+                return false;
+            }
+            var sea=map.Coast;
+            bool offshore=sea!=null && Island(sea,crew.X,crew.Y);
+            noFace=true;
             foreach(var p in WorkFaces(map,site))
             {
+                noFace=false;
+                if(sea!=null && Island(sea,p.X,p.Y)!=offshore) continue;
                 if(map.Clear(crew.X,crew.Y,p.X,p.Y) || Duel.FieldRoute(crew.X,crew.Y,p.X,p.Y,map)!=null)
                     return "";
             }
             return "No reachable work face.";
+        }
+
+        // A transient occupant may leave before the builder arrives. Only
+        // disclosed occupants warn, and the preview never vetoes dispatch.
+        public static bool InUse(DuelView v,RidgeSite site,int builder)
+        {
+            foreach(var u in v.Units)
+                if(u.Id!=builder && u.Health>0 && Duel.OccupiesSite(site,u.Kind,u.X,u.Y)) return true;
+            foreach(var wreck in v.Wrecks)
+                if(site.Contains(wreck.X,wreck.Y)) return true;
+            return false;
         }
     }
 
@@ -266,20 +344,21 @@ namespace Crossing
             return false;
         }
 
+        internal static bool OccupiesSite(RidgeSite site,Hull kind,double x,double y)
+        {
+            if(!RidgeStats.Mobile(kind)) return false;
+            return RidgeStats.Marine(kind) ?
+                Math.Abs(x-site.X)<=site.HalfX+RidgeCoast.HullRadius &&
+                Math.Abs(y-site.Y)<=site.HalfY+RidgeCoast.HullRadius :
+                site.Blocks(Round(x),Round(y));
+        }
+
         private bool CanCommitSite(Unit worker)
         {
             var site=RidgeSiting.Site(layout,0,worker.Seat,worker.PlannedKind,worker.PlannedX,worker.PlannedY);
             if(!CurrentPassages.Fits(site) || MeetsActiveBridge(site)) return false;
             foreach(var actor in units)
-            {
-                if(actor.Health<=0 || !RidgeStats.Mobile(actor.Kind)) continue;
-                if(RidgeStats.Marine(actor.Kind))
-                {
-                    if(Math.Abs(actor.X-site.X)<=site.HalfX+RidgeCoast.HullRadius &&
-                       Math.Abs(actor.Y-site.Y)<=site.HalfY+RidgeCoast.HullRadius) return false;
-                }
-                else if(site.Blocks(Round(actor.X),Round(actor.Y))) return false;
-            }
+                if(actor.Health>0 && OccupiesSite(site,actor.Kind,actor.X,actor.Y)) return false;
             foreach(var wreck in wrecks) if(site.Contains(wreck.X,wreck.Y)) return false;
             return true;
         }
