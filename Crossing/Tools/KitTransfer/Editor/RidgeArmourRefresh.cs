@@ -92,6 +92,48 @@ namespace Crossing.Editor
             }
         }
 
+        private static void FitCartridge(string key,Mesh head,Vector3[] points)
+        {
+            bool flat=key==Heavy;
+            var center=new Vector3(0,flat ? .384f : .397f,-.032f);
+            Vector3 axis=flat ? Vector3.up : Vector3.forward;
+            float half=flat ? .055f : .143f, radius=flat ? .128f : .106f;
+            // Both native spool LODs include their own axle. Verify the
+            // authored end seats touch it, without a second shaft through
+            // the empty well. Allow one millimetre of bearing engagement.
+            bool Touch(float sign) => points.Any(p=>
+                (p-center-axis*(sign*(half-.001f))).sqrMagnitude<1e-8f);
+            Require(Touch(-1) && (flat || Touch(1)),head.name+" reel seating");
+            foreach(var p in points)
+            {
+                var q=p-center;
+                float along=Vector3.Dot(q,axis);
+                Require(Mathf.Abs(along)>=half-.002f ||
+                        (q-axis*along).sqrMagnitude>radius*radius,head.name+" well intrusion");
+            }
+            for(int lod=0;lod<2;lod++)
+            {
+                string path=Kits+"QuayReel_LOD"+lod+".asset";
+                var source=AssetDatabase.LoadAssetAtPath<Mesh>(path);
+                RidgeKitTransfer.RequireObject(source,path);
+                Bounds drum=source.bounds;
+                Require(drum.center.sqrMagnitude<1e-8f && (drum.extents-
+                        new Vector3(.51f,.51f,.58f)).sqrMagnitude<1e-8f,path+" spindle bounds");
+                float previous=0;
+                foreach(int count in new[]{1,16,60})
+                {
+                    var pose=RidgeCombatGeometry.Cartridge(key,drum,count);
+                    var extent=Vector3.Scale(drum.extents,pose.scale);
+                    Require((pose.center-center).sqrMagnitude<1e-8f &&
+                        Vector3.Dot(pose.turn*Vector3.forward,axis)>.99999f &&
+                        Mathf.Abs(extent.z-half)<.00001f && Mathf.Abs(extent.x-extent.y)<.00001f &&
+                        extent.x>previous,head.name+" cartridge pose "+count);
+                    previous=extent.x;
+                }
+                Require(Mathf.Abs(previous-radius)<.00001f,head.name+" reel flange");
+            }
+        }
+
         private static void Fit(string key,Mesh mesh)
         {
             // Independent endpoint values guard against an accidentally
@@ -109,10 +151,11 @@ namespace Crossing.Editor
                 Vector3 a=p[t[i]], b=p[t[i+1]], c=p[t[i+2]];
                 Require(Vector3.Cross(b-a,c-a).sqrMagnitude>1e-15f,mesh.name+" degenerate face");
             }
+            if(key==Heavy || key==HeavyFS) FitCartridge(key,mesh,p);
             if(key==Heavy)
             {
-                Require(p.Any(v=>v.y>.52f && v.x>.19f) && p.Any(v=>v.y>.52f && v.x<-.19f),
-                        mesh.name+" axle support");
+                Require(mesh.bounds.max.y<=.465f && p.Any(v=>v.y>.45f && v.x>.19f) &&
+                        p.Any(v=>v.y>.45f && v.x<-.19f),mesh.name+" low spindle or cobalt lip");
                 Require(p.Any(v=>v.z>.790f && v.y>.37f) && p.Any(v=>v.z>.790f && v.y<.335f),
                         mesh.name+" two lip returns");
                 foreach(float x in new[]{-.058f,.058f})
