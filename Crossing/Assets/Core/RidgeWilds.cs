@@ -8,15 +8,27 @@ namespace Crossing
     {
         // Each family retains the same four size/density profiles and the
         // accepted survey's spine. Never include private basin occupancy.
-        public const int WildVersion=9;
-        private const int FrontierProfiles=4, BaseGroves=4;
-        public bool Wilds=>ExtensionGroup>FrontierProfiles;
-        public RidgeMap WithWilds()
+        public const int WildVersion=9, FeederVersion=10;
+        private const int BaseGroves=4;
+        public bool Wilds=>ProfileOffset!=0;
+        public bool FeederWoods=>ProfileOffset==FeederOffset;
+        public RidgeMap WithWilds()=>Wilds ? this : WithWilds(FeederVersion);
+
+        // Reproduce either generation from the same accepted v8 survey.
+        // Loading a saved board or changing its density never upgrades it.
+        public RidgeMap WithWilds(int version)
         {
-            if(Wilds) return this;
+            int offset=version switch
+            {
+                WildVersion=>WildOffset,
+                FeederVersion=>FeederOffset,
+                _=>throw new ArgumentOutOfRangeException(nameof(version))
+            };
+            if(Wilds && version==BoardVersion) return this;
+            if(Wilds) throw new InvalidOperationException("Choose the original Frontier survey to change generations.");
             if(!Frontier) throw new InvalidOperationException("Choose a Frontier profile first.");
             var raw=(int[])plan.Clone();
-            raw[Extension]+=FrontierProfiles*ShelfVariants;
+            raw[Extension]+=offset*ShelfVariants;
             return new RidgeMap(raw);
         }
 
@@ -110,14 +122,35 @@ namespace Crossing
             return (r,n,WildRange(k+2,3600,far?7200:5100),WildRange(k+3,3400,far?7100:4900));
         }
 
+        // The lower half of a feeder is clear of every home and pickup face
+        // on both widths. A woodlot against the wall screens one approach.
+        // Preserve the centre road, the mid-gate observation point and the
+        // other feeder. Removing the trees opens the full surveyed width.
+        private (int R,int N,int W,int D) FeederWood(int seat)
+        {
+            int gate=WildRange(300+seat*2,0,100)/100;
+            int side=WildRange(301+seat*2,0,100)==0 ? -1 : 1;
+            int width=WildRange(304,2700,3200), depth=WildRange(305,3300,4700);
+            int mouth=GateRadius(gate);
+            int centre=mouth+side*(GateHalf-width);
+            int first=OldNorth+depth+Clearance*2;
+            int last=(ShelfEntry+OldNorth)/2-depth-Clearance*2;
+            if(first>last || GateHalf-2*width<Clearance*2 ||
+               GateRadius(0)-GateHalf<Neck || GateRadius(1)+GateHalf>FieldHalfWidth-CompactInset ||
+               GateRadius(1)-GateRadius(0)<=2*GateHalf)
+                return ValleyCut(1);
+            return (centre,WildRange(306,first,last),width,depth);
+        }
+
         private (int R,int N,int W,int D)[]? valleyCuts;
         private (int X,int Y,int Width,int Depth) WildGrove(int seat,int id)
         {
             (int R,int N,int W,int D) pocket;
             if(id<2)
             {
-                valleyCuts??=new[]{ValleyCut(0),ValleyCut(1)};
-                pocket=valleyCuts[id];
+                valleyCuts??=FeederWoods ? new[]{ValleyCut(0),FeederWood(0),FeederWood(1)}
+                                         : new[]{ValleyCut(0),ValleyCut(1)};
+                pocket=valleyCuts[id==1 && FeederWoods ? 1+seat : id];
             }
             else if(id==2)
                 pocket=(WildRange(90,33000,39000),WildRange(91,117000,132000),
