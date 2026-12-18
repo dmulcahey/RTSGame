@@ -18,12 +18,12 @@ namespace Crossing.Editor
         private const string Kits="Assets/Valley/Resources/Valley/Kits/";
         private const string Shell="CourtArcade", Glass="CourtArcadeGlass";
 
-        // Only the three opaque e104af81 masters can be upgraded. Keep all GUIDs and mounts.
+        // Pin e56066c. Only transom UVs may change in the glass masters.
         private static readonly (string key,int lod,string guid,string sha)[] Previous =
         {
-            (Shell,0,"1c504076ac93244e6a9e7d0db7849502","998b265bf08f61e0969300aa102c7d9f291da9b03480cc4e363f82964f09ee2a"),
-            (Shell,1,"95245c518eaa34487862f0ee84f67d0e","9860051c67da642cda4839c679de8e6ddb19725bbc8becf34fdffa196d1598d7"),
-            (Shell,2,"5582ad5c95d764d9cb642a32249d18a7","7af19a716eb426410c9e114f2a0574d734b1b319d81d72b4987a235a022b2f63"),
+            (Shell,0,"1c504076ac93244e6a9e7d0db7849502","4bd7b9abd0a50ef2d3c8126f0d8d5bf5b76938ecd821433bfdbc628982aa1016"),
+            (Shell,1,"95245c518eaa34487862f0ee84f67d0e","0f17cb7c0deacbb7ef8dedf8184410ca070ab78b55d77ad93595a0d6f886a763"),
+            (Shell,2,"5582ad5c95d764d9cb642a32249d18a7","69e2c882782907d344eed42fe575018782998ac2fc00ba53a23556f3ae79c30d"),
             (Glass,0,"91649dc1c721f4582a35a72625bfffb8","f5d6ce4da8489a443080a16dc008ff7db26cdeebeef5221a93d68a6668258078"),
             (Glass,1,"472a4f33db8654d9e8fa4116daaa6f13","1c909ccacae54338a2a4c84a498183ca2f584f57e564a64ceb150e955f50db35"),
             (Glass,2,"df69f3445fbc14727bcef56f7bd6e7de","c12b59dfebf4ce9c84e9d08f5b67b91f8ad57a20fe23d0dec6f7089df30eb1f7")
@@ -63,18 +63,65 @@ namespace Crossing.Editor
                     "unknown or protected original "+path);
         }
 
+        private static bool SameGeometry(Mesh master,Mesh source)
+        {
+            return master.name==source.name && master.isReadable && master.subMeshCount==1 &&
+                   master.indexFormat==IndexFormat.UInt16 && master.bounds.Equals(source.bounds) &&
+                   master.GetVertexAttributeDimension(VertexAttribute.TexCoord0)==4 &&
+                   master.vertices.SequenceEqual(source.vertices) && master.normals.SequenceEqual(source.normals) &&
+                   master.colors32.SequenceEqual(source.colors32) && master.triangles.SequenceEqual(source.triangles);
+        }
+
         private static bool Same(Mesh master,Mesh source)
         {
             var a=new List<Vector4>();
             var b=new List<Vector4>();
             master.GetUVs(0,a);
             source.GetUVs(0,b);
-            return master.name==source.name && master.isReadable && master.subMeshCount==1 &&
-                   master.indexFormat==IndexFormat.UInt16 && master.bounds.Equals(source.bounds) &&
-                   master.GetVertexAttributeDimension(VertexAttribute.TexCoord0)==4 &&
-                   master.vertices.SequenceEqual(source.vertices) && master.normals.SequenceEqual(source.normals) &&
-                   master.colors32.SequenceEqual(source.colors32) && a.SequenceEqual(b) &&
-                   master.triangles.SequenceEqual(source.triangles);
+            return SameGeometry(master,source) && a.SequenceEqual(b);
+        }
+
+        // The old front arch had a gasket on each curve subdivision. Only
+        // the UV distances on the clear vertical transoms may be replaced.
+        // The canopy, folded leaves, returns and all glass geometry are fixed.
+        private static void Transoms(Mesh master,Mesh source,int lod)
+        {
+            Require(SameGeometry(master,source),source.name+" changed glass geometry");
+            var before=new List<Vector4>();
+            var after=new List<Vector4>();
+            master.GetUVs(0,before);
+            source.GetUVs(0,after);
+            var points=source.vertices;
+            var normals=source.normals;
+            var colors=source.colors32;
+            Require(before.Count==points.Length && after.Count==points.Length,source.name+" glass UV count");
+            // Independently measured post centres in arcade-local metres.
+            var spans=new (float left,float right,int sections)[] {
+                (-5.686f,-3.815f,3),(-3.815f,-1.944f,3),
+                (-.579f,.9425f,3),(.9425f,3.420f,3),(3.420f,5.729f,4)
+            };
+            int[] counts=new int[spans.Length];
+            int changes=0;
+            for(int i=0;i<points.Length;i++)
+            {
+                var p=points[i];
+                var uv=after[i];
+                bool altered=!uv.Equals(before[i]);
+                if(Mathf.Abs(p.z-.53f)>.0001f || p.y<2.4099f || normals[i].z<.999f || colors[i].a!=0)
+                {
+                    Require(!altered,source.name+" changed glazing away from the transoms "+i);
+                    continue;
+                }
+                int panel=Array.FindIndex(spans,s=>Mathf.Abs(p.x-uv.x-s.left)<.001f &&
+                                                    Mathf.Abs(p.x+uv.z-s.right)<.001f);
+                Require(panel>=0 && Mathf.Abs(p.y-uv.y-2.41f)<.0001f && Mathf.Min(uv.y,uv.w)<.0001f,
+                        source.name+" glass edge without a jamb "+i);
+                counts[panel]++;
+                if(altered)changes++;
+            }
+            for(int panel=0;panel<counts.Length;panel++)
+                Require(counts[panel]==spans[panel].sections*4*(4>>lod),source.name+" transom "+panel);
+            Debug.Log($"COURT TRANSOMS {source.name} west=2 east=3 measured={counts.Sum()} UV-only edits={changes}");
         }
 
         // The clear strip continues through the folded doors to the rear service wall.
@@ -367,16 +414,16 @@ namespace Crossing.Editor
                     var next=RidgeCourtGeometry.Take(key,lod);
                     fresh.Add(next);
                     Fit(key,lod,next);
-                    if(key==Glass)Require(Digest(path)==sha,"glass bytes "+path);
+                    if(key==Glass)Transoms(old,next,lod);
                     if(!Same(old,next))
                     {
-                        Require(write && key==Shell && old.bounds.Equals(next.bounds),"content or bounds "+path);
+                        Require(write && old.bounds.Equals(next.bounds),"content or bounds "+path);
                         Writable(path,sha);
                         changed.Add((old,next));
                     }
                     pending.Add((old,next,path,guid,Digest(path+".meta"),FileId(old,guid)));
                 }
-                Require(changed.Count==0 || changed.Count==3,"partial shell transfer");
+                Require(changed.Count==0 || changed.Count==Previous.Length,"partial shell or glazing transfer");
                 foreach(var item in pending.Where(x=>x.next.name.StartsWith(Glass+"_",StringComparison.Ordinal)))
                     Roll(pending.Single(x=>x.next.name==item.next.name.Replace(Glass,Shell)).next,item.next);
                 MarketRows();
@@ -391,7 +438,13 @@ namespace Crossing.Editor
                 {
                     foreach(var item in changed)
                     {
-                        EditorUtility.CopySerialized(item.next,item.old);
+                        if(item.next.name.StartsWith(Glass+"_",StringComparison.Ordinal))
+                        {
+                            var uv=new List<Vector4>();
+                            item.next.GetUVs(0,uv);
+                            item.old.SetUVs(0,uv);
+                        }
+                        else EditorUtility.CopySerialized(item.next,item.old);
                         EditorUtility.SetDirty(item.old);
                     }
                     foreach(var item in pending)
@@ -404,8 +457,6 @@ namespace Crossing.Editor
                     Require(Digest(item.path+".meta")==item.meta && FileId(item.old,item.guid)==item.id &&
                             Same(item.old,item.next),"final mesh "+item.path);
                 }
-                foreach(var (key,lod,_,sha) in Previous)
-                    if(key==Glass)Require(Digest(Kits+key+"_LOD"+lod+".asset")==sha,"changed glass "+lod);
                 foreach(var (key,guid,sha) in Prefabs)
                 {
                     string path=Kits+key+".prefab";
