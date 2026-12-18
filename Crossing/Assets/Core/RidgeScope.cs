@@ -8,31 +8,16 @@ namespace Crossing
     // immutable snapshots as ordinary rules; neither overlay is a preset.
     public static class RidgeScope
     {
-        private static readonly Hull?[] roles=ReadRoles();
-        private static Hull?[] ReadRoles()
-        {
-            var table=new Hull?[RidgeConfig.Count];
-            for(int i=0;i<table.Length;i++)
-            {
-                var field=RidgeConfig.Setting(i);
-                int dot=field.Key.IndexOf('.');
-                if(dot<0 || !field.Live || field.Min<0 || field.Max>ushort.MaxValue ||
-                    !Enum.TryParse<Hull>(field.Key.Substring(0,dot),out var role)) continue;
-                if(field.Key.Substring(dot+1) is "hp" or "speedMm" or "cuSpeedMm" or "fsSpeedMm" or
-                    "damage" or "rangeMm" or "periodTicks") table[i]=role;
-            }
-            return table;
-        }
+        private static RidgeSetting Field(int index) =>
+            (uint)index < RidgeConfig.Count ? RidgeConfig.Setting(index) : default;
 
-        public static bool Supported(int index) => (uint)index<roles.Length && roles[index].HasValue;
-        public static bool Renewable(int index) => Supported(index) && roles[index]!=Hull.Lead;
-        public static bool Matches(int index,Hull kind,Side side) =>
-            Supported(index) && roles[index]==kind && RidgeConfig.Setting(index).Key switch
-            {
-                "Lead.cuSpeedMm" => side==Side.Custodians,
-                "Lead.fsSpeedMm" => side==Side.FarShore,
-                _ => true
-            };
+        public static bool Supported(int index) => Field(index).ActorScope;
+        public static bool Renewable(int index) => Field(index).FutureScope;
+        public static bool Matches(int index, Hull kind, Side side)
+        {
+            var field = Field(index);
+            return field.ActorScope && field.Role == kind && (!field.Faction.HasValue || field.Faction == side);
+        }
 
         // One bounded field/value pair fits the current directive without
         // truncating either the target ID or the expected revision.

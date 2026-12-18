@@ -550,24 +550,23 @@ namespace Crossing
         // edits, using the same rounded queries as the authoritative simulation.
         private static string AdminExample(RidgeConfig cfg, RidgeSetting field)
         {
-            string key = field.Key;
-            int split = key.IndexOf('.');
-            if (split > 0 && Enum.TryParse<Hull>(key.Substring(0, split), out var hull))
+            if (field.Role is Hull hull)
             {
-                return key.Substring(split + 1) switch
+                return field.Stat switch
                 {
-                    "hp" => $"{cfg.Hits(hull)} HP",
-                    "damage" => $"{cfg.Damage(hull)} per hit",
-                    "rangeMm" => $"{cfg.Reach(hull) * .001f:0.##} m reach",
-                    "periodTicks" => $"{cfg.Period(hull) / (float)Duel.Rate:0.##} s per shot",
-                    "fsSpeedMm" => $"{cfg.Speed(hull, Side.FarShore) * .001f:0.##} m/s",
-                    "cuSpeedMm" or "speedMm" => $"{cfg.Speed(hull, Side.Custodians) * .001f:0.##} m/s",
-                    "alloy" => $"{cfg.Price(hull)} alloy",
-                    "rare" => $"{cfg.RareCost(hull)} rare",
-                    "ticks" => $"{cfg.Duration(hull) / (float)Duel.Rate:0.##} s",
+                    RidgeStat.Health => cfg.Hits(hull).ToString() + " HP",
+                    RidgeStat.Damage => cfg.Damage(hull).ToString() + " per hit",
+                    RidgeStat.Range => (cfg.Reach(hull) * .001f).ToString("0.##") + " m reach",
+                    RidgeStat.Period => (cfg.Period(hull) / (float)Duel.Rate).ToString("0.##") + " s per shot",
+                    RidgeStat.Speed => (cfg.Speed(hull, field.Faction ?? Side.Custodians) * .001f).ToString("0.##") + " m/s",
+                    RidgeStat.Alloy => cfg.Price(hull).ToString() + " alloy",
+                    RidgeStat.Rare => cfg.RareCost(hull).ToString() + " rare",
+                    RidgeStat.Duration => (cfg.Duration(hull) / (float)Duel.Rate).ToString("0.##") + " s",
+                    RidgeStat.Sight => (cfg.Sight(hull) * .001f).ToString("0.##") + " m sight",
                     _ => ""
                 };
             }
+            string key = field.Key;
             return key switch
             {
                 "doctrine.ticks" or "siege.ticks" => $"{cfg.ProjectTicks(key[0]=='d'?1:3)/(float)Duel.Rate:0.##} s",
@@ -644,10 +643,13 @@ namespace Crossing
             if (field.Group == "Processing") return "Next delivery. Fractions carry over.";
             if (field.Group == "Harvest" || key == "yieldPercent" || key == "gatherPercent")
                 return "From the next pickup cycle.";
-            if (key == "healthPercent" || key.EndsWith(".hp", StringComparison.Ordinal))
+            if (key == "healthPercent" || field.Stat == RidgeStat.Health)
                 return "Keeps current health percentage.";
-            if (key == "fireRatePercent" || key.EndsWith(".periodTicks", StringComparison.Ordinal))
+            if (key == "fireRatePercent" || field.Stat == RidgeStat.Period)
                 return "Current cooldowns finish first.";
+            if (field.Role.HasValue)
+                return field.Stat is RidgeStat.Alloy or RidgeStat.Rare or RidgeStat.Duration
+                    ? "New orders only." : "Takes effect immediately.";
             if (key == "costPercent" || key == "trainPercent" || key == "buildPercent" ||
                 key.EndsWith(".alloy", StringComparison.Ordinal) || key.EndsWith(".rare", StringComparison.Ordinal) ||
                 key.EndsWith(".ticks", StringComparison.Ordinal)) return "New orders only.";
@@ -656,14 +658,14 @@ namespace Crossing
 
         private static string ActorExample(Contact c, RidgeSetting field)
         {
-            string key = field.Key;
-            return key.Substring(key.IndexOf('.')+1) switch
+            return field.Stat switch
             {
-                "hp" => $"{c.Maximum} HP",
-                "damage" => $"{c.Damage} per hit",
-                "rangeMm" => $"{c.Reach * .001f:0.###} m reach",
-                "periodTicks" => $"{c.Period / (float)Duel.Rate:0.##} s per shot",
-                _ => $"{c.Speed * .001f:0.###} m/s"
+                RidgeStat.Health => c.Maximum.ToString() + " HP",
+                RidgeStat.Damage => c.Damage.ToString() + " per hit",
+                RidgeStat.Range => (c.Reach * .001f).ToString("0.###") + " m reach",
+                RidgeStat.Period => (c.Period / (float)Duel.Rate).ToString("0.##") + " s per shot",
+                RidgeStat.Speed => (c.Speed * .001f).ToString("0.###") + " m/s",
+                _ => ""
             };
         }
 

@@ -11,7 +11,10 @@ namespace Crossing
         // stock are different things. Nothing here advances a simulation clock.
         private struct RidgeTotals
         {
-            public int Mobile, Workers, Idle, Army, Scouts, Queued;
+            public RidgeRecruitment Roster;
+            public int Mobile => Roster.Mobile;
+            public int Queued => Roster.Queued;
+            public int Workers, Idle, Army, Scouts;
             public int Count, Movers, Builders, Recon, AlloyLoad, RareLoad, Health, Maximum;
             public Contact? First, Producer, Lab, Blocked, Unstaffed;
         }
@@ -25,13 +28,12 @@ namespace Crossing
 
         private RidgeTotals CountRidge(DuelView v)
         {
-            RidgeTotals t=default;
+            var t=new RidgeTotals { Roster=RidgeRecruitment.From(v) };
             foreach (var u in v.Units)
             {
                 if (u.Seat!=v.Seat) continue;
                 if (RidgeStats.Mobile(u.Kind))
                 {
-                    t.Mobile++;
                     if (u.Kind==Hull.Worker)
                     {
                         t.Workers++;
@@ -42,7 +44,6 @@ namespace Crossing
                 }
                 else
                 {
-                    t.Queued+=u.Queued;
                     if (u.Kind==Hull.Depot && u.BuildTicks==0 &&
                         (u.Id==v.ResearchSite || t.Lab==null ||
                          t.Lab.Id!=v.ResearchSite && u.Queued<t.Lab.Queued)) t.Lab=u;
@@ -62,9 +63,7 @@ namespace Crossing
                     if (u.CargoKind==1) t.RareLoad+=u.Cargo;
                     else t.AlloyLoad+=u.Cargo;
                 }
-                if (u.Id!=v.ResearchSite && RidgeAdvance.CanTrain(v,u.Kind,Hull.Worker) && u.BuildTicks==0 &&
-                    (t.Producer==null || u.Queued<t.Producer.Queued ||
-                     u.Queued==t.Producer.Queued && u.Id<t.Producer.Id)) t.Producer=u;
+                if (t.Roster.Available(u) && RidgeRecruitment.Prefer(u,t.Producer)) t.Producer=u;
             }
             return t;
         }
@@ -149,7 +148,7 @@ namespace Crossing
             }
             Readout(193,"Alloy",v.AlloyFraction==0 ? v.Stock.ToString() : $"{v.Stock}.{v.AlloyFraction:00}",White);
             Readout(299,"Rare",v.RareFraction==0 ? v.Rare.ToString() : $"{v.Rare}.{v.RareFraction:00}",Amber);
-            Readout(405,"Forces",$"{t.Mobile+v.Residents.Length} / {v.Config.Capacity}",White);
+            Readout(405,"Forces",$"{t.Roster.Live} / {v.Config.Capacity}",White);
             var flagged=t.Blocked??t.Unstaffed;
             if (flagged!=null)
             {
@@ -374,8 +373,8 @@ namespace Crossing
                 title=t.Producer.DeployTicks>0 ? $"Deploying {RidgeOrders.Name(t.Producer.Next)}  ·  {t.Producer.DeployTicks/(float)Duel.Rate:0.0}s left.  Orders   J" :
                     t.Producer.State==Work.Blocked ? "Clear the exits. Paid "+RidgeFee(t.Producer)+"." :
                     t.Producer.Queued>=v.Config.QueueLimit ? "Training queue full." :
-                    RidgeEconomy.CanRetrain(v) ? "Convert one unit to restore your workforce." :
-                    t.Mobile+v.Residents.Length+t.Queued>=v.Config.Capacity ? "Unit limit reached, including queued units." :
+                    t.Roster.RetrainId>0 ? "Convert one unit to restore your workforce." :
+                    t.Roster.Full ? "Unit limit reached, including queued units." :
                     t.Movers>0 ? "Train   /   Right-click ground to move selected units." :
                     t.Count>1 ? "Train at "+RidgeTitle(t.Producer.Kind,v.Own)+"   /   Shortest queue first." :
                     t.Producer.Queued>0 ? "Train   /   First job paid "+RidgeFee(t.Producer)+"." :
@@ -396,10 +395,10 @@ namespace Crossing
                     Hull kind=train ? (i==0 ? Hull.Worker : i==1 ? Hull.Patrol : i==2 ? Hull.Scout : Hull.Heavy) :
                         (i==0 ? Hull.Depot : i==1 ? Hull.Tower : Hull.Base);
                     string label=RidgeTitle(kind,v.Own);
-                    bool enabled=train ? CanTrainSelection(v,kind) : CanBuildSelection(v,kind);
+                    bool enabled=train ? RidgeOrders.CanTrain(v,selected,kind,t.Roster) : CanBuildSelection(v,kind);
                     int price=v.Config.Price(kind),rare=v.Config.RareCost(kind);
                     string cost=rare>0 ? $"{price} A + {rare} R" : $"{price} alloy";
-                    int donor=train && kind==Hull.Worker ? RidgeEconomy.RetrainId(v) : -1;
+                    int donor=train && kind==Hull.Worker ? t.Roster.RetrainId : -1;
                     var fighter=RidgeSelection.Find(v,donor);
                     if (fighter!=null) cost=$"Use {RidgeOrders.Name(fighter.Kind)} #{donor}";
                     bool techOnly=train && kind==Hull.Heavy && v.Config.Progression && !v.Siege;

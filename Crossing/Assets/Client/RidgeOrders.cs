@@ -70,35 +70,29 @@ namespace Crossing
             Hull.Tower=>"tower", Hull.Worker=>"worker", Hull.Scout=>"scout", _=>"lead"
         };
 
-        private static bool Affordable(DuelView v,Hull kind) =>
-            v.Stock>=v.Config.Price(kind) && v.Rare>=v.Config.RareCost(kind);
-
-        private static Contact? Producer(DuelView v,IReadOnlyCollection<int> ids,Hull kind)
+        private static Contact? Producer(DuelView v,IReadOnlyCollection<int> ids,Hull kind,
+            RidgeRecruitment roster,out int donor)
         {
-            if (!Active(v) || !(kind==Hull.Worker || kind==Hull.Patrol || kind==Hull.Heavy || kind==Hull.Scout)) return null;
-            bool conversion=kind==Hull.Worker && RidgeEconomy.CanRetrain(v);
-            if (!conversion && !Affordable(v,kind)) return null;
-            int used=v.Residents.Length;
+            donor=kind==Hull.Worker ? Math.Max(0,roster.RetrainId) : 0;
+            if (!Active(v) || !RidgeStanding.Recruit(kind)) return null;
             Contact? producer=null;
             foreach (var u in v.Units)
             {
-                if (u.Seat!=v.Seat || u.Health<=0) continue;
-                used+=RidgeStats.Mobile(u.Kind) ? 1 : u.Queued;
-                if (!Selected(v,ids,u) || u.Id==v.ResearchSite || !RidgeAdvance.CanTrain(v,u.Kind,kind) ||
-                    u.Queued>=v.Config.QueueLimit) continue;
-                if (producer==null || u.Queued<producer.Queued ||
-                    (u.Queued==producer.Queued && u.Id<producer.Id)) producer=u;
+                if (Selected(v,ids,u) && roster.Check(u,kind,donor>0)==Standby.Ready &&
+                    RidgeRecruitment.Prefer(u,producer)) producer=u;
             }
-            return conversion || used<v.Config.Capacity ? producer : null;
+            return producer;
         }
 
         internal static bool CanTrain(DuelView v,IReadOnlyCollection<int> ids,Hull kind) =>
-            Producer(v,ids,kind)!=null;
+            CanTrain(v,ids,kind,RidgeRecruitment.From(v));
+
+        internal static bool CanTrain(DuelView v,IReadOnlyCollection<int> ids,Hull kind,RidgeRecruitment roster) =>
+            Producer(v,ids,kind,roster,out _)!=null;
 
         internal static int Train(DuelView v,IReadOnlyCollection<int> ids,Hull kind,Func<Directive,bool> send)
         {
-            var producer=Producer(v,ids,kind);
-            int donor=kind==Hull.Worker ? Math.Max(0,RidgeEconomy.RetrainId(v)) : 0;
+            var producer=Producer(v,ids,kind,RidgeRecruitment.From(v),out int donor);
             return producer!=null && send(new Directive(Maneuver.Train,producer.Id,(int)kind,donor)) ? 1 : 0;
         }
 

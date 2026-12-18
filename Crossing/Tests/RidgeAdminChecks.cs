@@ -9,6 +9,7 @@ namespace Crossing
     {
         private static void RidgeAdminV2()
         {
+            RoleBindings();
             RidgeFiles();
             RidgePaidWork();
             RidgeActiveTimers();
