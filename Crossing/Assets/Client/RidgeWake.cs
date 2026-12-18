@@ -1,4 +1,5 @@
 #nullable enable
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -15,8 +16,9 @@ namespace Crossing
             private readonly ParticleSystem foam,spray;
             private readonly Renderer nearHull;
             private readonly float halfBeam,entryWidth,entrySetback,throwScale;
+            private readonly Vector3 drift;
             private uint random;
-            private float distance,drip;
+            private float distance,drip,fetch;
 
             internal Wake(Transform hull,Material material,Hull kind,bool fs)
             {
@@ -27,6 +29,8 @@ namespace Crossing
                 // and Beachcomb's long projection belongs to the rake alone.
                 halfBeam=Beam(kind,fs)*.5f;
                 nearHull=hull.GetComponent<LODGroup>().GetLODs()[0].renderers[0];
+                var wind=ValleySea.Bearing;
+                drift=new Vector3(-wind.x,0,-wind.y)*.24f;
                 // CU-N03 breaks twice, on the outer edge of each forefoot.
                 // FS-N11 parts a much narrower crest around its single stem.
                 (entrySetback,entryWidth,throwScale)=kind switch
@@ -35,11 +39,20 @@ namespace Crossing
                     Hull.Skimmer => fs ? (3.65f,1.68f,.59f) : (.47f,1.93f,.69f),
                     _ => (.48f,halfBeam-.13f,.68f)
                 };
-                foam=Emitter(hull,material,false);
-                spray=Emitter(hull,material,true);
+                // Pack actual size and age into TEXCOORD0.zw, as for the
+                // native impulse streams. Set once while assembling the pool.
+                var streams=new List<ParticleSystemVertexStream>
+                {
+                    ParticleSystemVertexStream.Position, ParticleSystemVertexStream.Color,
+                    ParticleSystemVertexStream.UV, ParticleSystemVertexStream.SizeX,
+                    ParticleSystemVertexStream.AgePercent
+                };
+                foam=Emitter(hull,material,false,streams);
+                spray=Emitter(hull,material,true,streams);
             }
 
-            private static ParticleSystem Emitter(Transform hull,Material material,bool airborne)
+            private static ParticleSystem Emitter(Transform hull,Material material,bool airborne,
+                                                  List<ParticleSystemVertexStream> streams)
             {
                 var root=Child(hull,airborne ? "Breaking spray" : "Slipstream");
                 root.gameObject.layer=4;
@@ -48,6 +61,8 @@ namespace Crossing
                 var main=system.main;
                 main.playOnAwake=false;
                 main.loop=true;
+                // Never catch up from wall time on a camera or LOD change.
+                main.cullingMode=ParticleSystemCullingMode.AlwaysSimulate;
                 main.simulationSpace=ParticleSystemSimulationSpace.World;
                 main.maxParticles=airborne ? 88 : 304;
                 if(airborne) main.gravityModifier=1;
@@ -66,6 +81,7 @@ namespace Crossing
                 fade.color=new ParticleSystem.MinMaxGradient(gradient);
                 var renderer=system.GetComponent<ParticleSystemRenderer>();
                 renderer.sharedMaterial=material;
+                renderer.SetActiveVertexStreams(streams);
                 renderer.shadowCastingMode=ShadowCastingMode.Off;
                 renderer.receiveShadows=false;
                 renderer.reflectionProbeUsage=ReflectionProbeUsage.Off;
@@ -82,7 +98,7 @@ namespace Crossing
                 foam.Clear(false);
                 spray.Clear(false);
                 random=0;
-                distance=drip=0;
+                distance=drip=fetch=0;
             }
 
             private float Scatter()
@@ -92,14 +108,18 @@ namespace Crossing
                 return (random>>8)*(1f/16777216f);
             }
 
-            private static void Drop(ParticleSystem system,Vector3 point,Vector3 velocity,float diameter,float lifetime,float alpha)
+            private void Drop(ParticleSystem system,Vector3 point,Vector3 velocity,float diameter,float lifetime,float alpha)
             {
                 var particle=new ParticleSystem.EmitParams
                 {
                     position=point,velocity=velocity,startSize=diameter,startLifetime=lifetime,
-                    startColor=new Color(.86f,.95f,1,alpha)
+                    rotation=360*Scatter(),
+                    startColor=new Color(.88f,.96f,1,alpha)
                 };
                 system.Emit(particle,1);
+                // An explicit Emit can resume Shuriken after Simulate returns.
+                // Latch every path here, including a receipt after Advance.
+                system.Pause(false);
             }
 
             internal void Receipt(Transform sluice)
@@ -117,45 +137,53 @@ namespace Crossing
             }
 
             private void Break(Vector3 entry,Vector3 shoulder,Vector3 exit,Vector3 along,
-                               Vector3 outboard,float speed,bool fine)
+                               Vector3 outboard,float speed,bool fine,float roll)
             {
-                // A dense base under the broken advancing lip. The shorter
-                // white flecks spill over the foamy, slower blue-white wash.
+                // Pressure builds on one chine as the other unloads. The
+                // split CU-N03 stem throws outward, FS-N11 hugs the hull.
                 float push=speed*throwScale;
-                float width=(fine ? 1 : 1.24f)*(.65f+.35f*push);
-                var trail=-along*(.24f+.45f*Scatter());
-                var burst=entry+outboard*(.14f*Scatter())+along*(.21f*Scatter()-.1f);
-                var surge=outboard*(.58f+push*(.56f+.55f*Scatter()));
-                Drop(foam,burst,trail+surge,.77f*width,.89f,.43f+.33f*push);
-                // Each station also sheds a thin sheet where the hull widens.
-                var bank=shoulder+along*(.48f*Scatter()-.24f)+outboard*(.19f*Scatter());
-                Drop(foam,bank,trail+outboard*(.37f+.4f*push),(.57f+.47f*Scatter())*width,1.15f,.42f*speed);
-                var turn=exit+outboard*(.56f*Scatter()-.21f)+along*(.38f*Scatter()-.16f);
-                var churn=outboard*(.4f+.59f*Scatter())+trail;
-                Drop(foam,turn,churn,(1.1f+.72f*Scatter())*width,1.54f+Scatter()*.73f,.38f*speed);
+                float width=(fine ? 1 : 1.25f)*(.56f+.44f*push);
+                float lift=.81f+.19f*roll;
+                var trail=drift-along*(.23f+.46f*Scatter());
+                var burst=entry+outboard*(.10f+.1f*Scatter())+along*(.23f*Scatter()-.12f);
+                var surge=outboard*(.60f+push*lift*(.49f+.81f*Scatter()));
+                Drop(foam,burst,trail+surge,(.87f+.31f*Scatter())*width,1.16f,(.54f+.42f*push)*lift);
+                // Feed the rolling sheet where the side flares, then pull
+                // it away from the hull. The upper froth shears downwind.
+                var bank=shoulder+along*(.61f*Scatter()-.30f)+outboard*(.16f*Scatter());
+                Drop(foam,bank,trail+outboard*(.29f+.47f*push),(.81f+.69f*Scatter())*width,
+                     1.26f,(.74f-.15f*roll)*speed);
+                // The V opens at different rates on either side. A tilted
+                // bank of foam marks the outside edge of each rolling eddy.
+                var turn=exit+outboard*(.65f*Scatter()+.28f*roll)+along*(.64f*Scatter()-.30f);
+                var churn=outboard*(.52f+.84f*Scatter()+.36f*roll)+trail;
+                Drop(foam,turn,churn,(1.41f+1.08f*Scatter())*width,1.43f+Scatter()*.81f,
+                     (.49f+.16f*roll)*speed);
                 if(!fine) return;
 
-                // Scatter small high-contrast pockets inside and beyond the
-                // broad plume. No continuous strip joins opposite propulsors.
-                Drop(foam,turn-outboard*(.52f*Scatter()),churn*.54f,(.35f+.5f*Scatter())*width,
-                    .62f+Scatter(),(.49f+.27f*Scatter())*speed);
-                Drop(foam,bank+outboard*(.34f*Scatter()),trail+outboard*(.5f+.9f*Scatter()),
-                    .14f+.38f*Scatter(),.59f+.57f*Scatter(),.61f*speed);
+                // A second return current draws entrained air into the
+                // hollow astern.
+                var fold=exit-outboard*(.56f*Scatter())-along*(.31f*Scatter());
+                var draw=drift-outboard*(.18f+.61f*Scatter())-along*(.46f+.66f*Scatter());
+                Drop(foam,fold,draw,(.89f+1.18f*Scatter())*width,1.12f+Scatter()*.71f,
+                     (.36f-.16f*roll)*speed);
+                var lip=Vector3.Lerp(entry,shoulder,.12f+.76f*Scatter())+outboard*(.12f+.19f*Scatter());
+                Drop(foam,lip,trail+outboard*(.38f+.51f*Scatter()),.29f+.53f*Scatter(),.68f+.34f*Scatter(),.88f*speed);
                 // Keep a few breaks round the afterbody where the stern
                 // tapers back inside the shoulder. Leave dark water between.
-                if(Scatter()<.72f)
+                if(Scatter()<.79f)
                 {
-                    var aft=Vector3.Lerp(shoulder,exit,.51f+.36f*Scatter())+outboard*(.54f*Scatter());
-                    Drop(foam,aft,trail+outboard*(.37f+.46f*Scatter()),.24f+.53f*Scatter(),.80f,.37f*speed);
+                    var aft=Vector3.Lerp(shoulder,exit,.35f+.53f*Scatter())+outboard*(.28f+.44f*Scatter());
+                    Drop(foam,aft,trail+outboard*(.27f+.58f*Scatter()),.48f+.64f*Scatter(),.97f,.63f*speed);
                 }
                 if(Scatter()>push+.22f) return;
                 for(int i=0;i<3;i++)
                 {
-                    float height=(.8f+1.77f*Scatter())*push;
-                    var velocity=trail+outboard*(.78f+1.32f*Scatter())+Vector3.up*height;
-                    var p=i==0 ? burst : i==1 ? bank : turn;
-                    Drop(spray,p,velocity,i==0 ? .12f+.13f*Scatter() : .033f+.086f*Scatter(),
-                        .14f+.20f*height,.80f*speed);
+                    float vertical=(1.2f+1.55f*Scatter())*push*lift;
+                    var velocity=trail+drift+outboard*(.86f+1.68f*Scatter())+Vector3.up*vertical;
+                    var p=i==0 ? burst : i==1 ? lip : turn;
+                    Drop(spray,p,velocity,i==0 ? .17f+.19f*Scatter() : .051f+.084f*Scatter(),
+                        .13f+.20f*vertical,.96f*speed);
                 }
             }
 
@@ -185,7 +213,7 @@ namespace Crossing
                     var along=delta/travelled;
                     var front=bow.position-bow.forward*entrySetback;
                     var stern=(port.position+starboard.position)*.5f;
-                    var waist=Vector3.Lerp(front,stern,.34f);
+                    var waist=Vector3.Lerp(front,stern,reverse ? .58f : .34f);
                     float speed=Mathf.Clamp(travelled/dt/(RidgeStats.Speed(Hull.Cutter)*.001f),.16f,1);
                     // Sample the latest section of a coalesced update and
                     // bound emission during accelerated spectator play.
@@ -195,13 +223,17 @@ namespace Crossing
                     {
                         // SeaSwell is at most 57 mm in the open channel.
                         var back=-along*(distance+k*spacing)+Vector3.up*.063f;
+                        // Phase follows metres travelled. Both frequencies
+                        // join exactly when wrapped and freeze under pause.
+                        fetch=Mathf.Repeat(fetch+spacing/halfBeam,Mathf.PI*2);
+                        float roll=.67f*Mathf.Sin(4*fetch)+.33f*Mathf.Sin(7*fetch);
                         for(int j=-1;j<=1;j+=2)
                         {
                             var lateral=bow.right*j;
                             var nose=front+lateral*entryWidth+back;
                             var rear=(j<0 ? port : starboard).position+back;
                             var side=waist+lateral*halfBeam+back;
-                            Break(reverse ? rear : nose,side,reverse ? nose : rear,along,lateral,speed,fine);
+                            Break(reverse ? rear : nose,side,reverse ? nose : rear,along,lateral,speed,fine,roll*j);
                         }
                     }
                 }
