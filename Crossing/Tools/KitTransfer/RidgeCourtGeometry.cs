@@ -66,6 +66,7 @@ namespace Crossing
             return mesh;
         }
 
+        public static void FitActiveRow(Transform row,float wing) => Plan.Dress(row,wing);
         private static Vector3 P(float x,float y,float z) => new(x,y,z);
 
         private sealed class Court
@@ -130,8 +131,7 @@ namespace Crossing
                 ShelfLight=RidgeMarketLighting.Trim;
             private const float Spring=2.24f, FaceZ=2.12f, SpineZ=-2.12f, CabinetZ=.53f;
             private const int WestStart=3, WestEnd=11, EastStart=12, EastEnd=24, End=27;
-            private const int LightBack=4,LightFront=8,Toe=15;
-            private const int CutStart=EastStart+2,CutEnd=EastEnd-2;
+            private const int RollBack=4,RollFront=8,Toe=15;
 
             private readonly struct Section
             {
@@ -165,8 +165,8 @@ namespace Crossing
                 internal Vector3 Edge(float t) =>
                     P(x,head+rise*t*(.83f+.17f*t),Mathf.Lerp(.98f,lip,t));
 
-                // The shoulder forms one curved piece with the fascia.
-                // Leave the front light well open over the cobalt roof.
+                // The shoulder rolls into the fascia over the cobalt inset.
+                // Only the rear skylight interrupts the outer skin.
                 internal Vector3 SkinPoint(int k)
                 {
                     float rim=head+rise;
@@ -187,9 +187,9 @@ namespace Crossing
                         case 15:return Edge(1);
                     }
                     // A tangent-preserving cubic on the turn into the pier.
-                    float f=(k-LightBack)/(float)(LightFront-LightBack);
+                    float f=(k-RollBack)/(float)(RollFront-RollBack);
                     float g=1-f;
-                    Vector3 a=SkinPoint(LightBack),d=SkinPoint(LightFront);
+                    Vector3 a=SkinPoint(RollBack),d=SkinPoint(RollFront);
                     float dz=d.z-a.z, dy=d.y-a.y;
                     Vector3 b=a+P(0,-.042f,dz*.56f);
                     Vector3 c=d-P(0,dy*.29f,dz*.077f);
@@ -321,7 +321,6 @@ namespace Crossing
                 int steps=Steps,i=k/steps;
                 Section a=profile[k],b=profile[k+1];
                 bool slot=i>=8 && i<17;
-                bool glazing=i>=CutStart && i<CutEnd;
                 if(glass)
                 {
                     if(slot)
@@ -354,23 +353,6 @@ namespace Crossing
                         if(k==8*steps)m.Quad(p,u,u+drop,p+drop,Enamel);
                         if(k==17*steps-1)m.Quad(q,q+drop,v+drop,v,Enamel);
                         if(Mid && k%(2*steps)==0)m.Beam(p+drop,u+drop,.059f,.088f,Graphite);
-                        continue;
-                    }
-                    if(glazing && row>=LightBack && row<LightFront)
-                    {
-                        // Splayed reveals in the roof opening return all the
-                        // way to the glazing. The same four curves bound both.
-                        if(row==LightBack)m.Quad(p,a.Edge(0),b.Edge(0),q,Enamel);
-                        if(row==LightFront-1)m.Quad(u,v,b.Edge(1),a.Edge(1),Graphite);
-                        if(k==CutStart*steps || k==CutEnd*steps-1)
-                        {
-                            Section end=k==CutStart*steps?a:b;
-                            float t=(row-LightBack)/(float)(LightFront-LightBack);
-                            float next=t+1f/(LightFront-LightBack);
-                            Vector3 x=end.SkinPoint(row),y=end.SkinPoint(row+1);
-                            if(k==CutStart*steps)m.Quad(x,y,end.Edge(next),end.Edge(t),Steel);
-                            else m.Quad(y,x,end.Edge(t),end.Edge(next),Steel);
-                        }
                         continue;
                     }
 

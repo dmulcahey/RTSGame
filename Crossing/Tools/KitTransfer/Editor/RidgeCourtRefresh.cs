@@ -18,20 +18,20 @@ namespace Crossing.Editor
         private const string Kits="Assets/Valley/Resources/Valley/Kits/";
         private const string Shell="CourtArcade", Glass="CourtArcadeGlass";
 
-        // Upgrade from the complete harbour01 set, with all four sockets.
+        // Only the three opaque e104af81 masters can be upgraded. Keep all GUIDs and mounts.
         private static readonly (string key,int lod,string guid,string sha)[] Previous =
         {
-            (Shell,0,"1c504076ac93244e6a9e7d0db7849502","04dccedfc418cc4949c240bd30e80f875c727e9ce8f1b3322379515f4a28c78b"),
-            (Shell,1,"95245c518eaa34487862f0ee84f67d0e","b8771ac06fac142523e81b76f035557675c14a908678e3e389c894f602795e02"),
-            (Shell,2,"5582ad5c95d764d9cb642a32249d18a7","8181f28abf298a1b8b9d792656539a4bc98634e7480008da2dadb9f570a34535"),
-            (Glass,0,"91649dc1c721f4582a35a72625bfffb8","534ad57f5e4a54cb1b736bb47864a7f096510ad38e46cb148684e68063f1f5a8"),
-            (Glass,1,"472a4f33db8654d9e8fa4116daaa6f13","c5f42a8456b46c5e6a8974242d9235ac9e8b81a0c4a96750524328823882d69f"),
-            (Glass,2,"df69f3445fbc14727bcef56f7bd6e7de","b2bcd4269d84b875eeb4ba42ee4e8396ba7a3a581212cba57468f8a65171fbb9")
+            (Shell,0,"1c504076ac93244e6a9e7d0db7849502","998b265bf08f61e0969300aa102c7d9f291da9b03480cc4e363f82964f09ee2a"),
+            (Shell,1,"95245c518eaa34487862f0ee84f67d0e","9860051c67da642cda4839c679de8e6ddb19725bbc8becf34fdffa196d1598d7"),
+            (Shell,2,"5582ad5c95d764d9cb642a32249d18a7","7af19a716eb426410c9e114f2a0574d734b1b319d81d72b4987a235a022b2f63"),
+            (Glass,0,"91649dc1c721f4582a35a72625bfffb8","f5d6ce4da8489a443080a16dc008ff7db26cdeebeef5221a93d68a6668258078"),
+            (Glass,1,"472a4f33db8654d9e8fa4116daaa6f13","1c909ccacae54338a2a4c84a498183ca2f584f57e564a64ceb150e955f50db35"),
+            (Glass,2,"df69f3445fbc14727bcef56f7bd6e7de","c12b59dfebf4ce9c84e9d08f5b67b91f8ad57a20fe23d0dec6f7089df30eb1f7")
         };
         private static readonly (string key,string guid,string sha)[] Prefabs =
         {
-            (Shell,"14a4efb5cfc0b47fd9495c53e10e651f","c58ab33058bac4e2607c8e627cdafed507a4e6793a7fe94345918514340408fd"),
-            (Glass,"f840a52ad7814430eaa3bab0cd62dd91","828e1ad53020ff7927eaa35c4bfd6cba7072475ec4e0f206eca5e2f7e556fad3")
+            (Shell,"14a4efb5cfc0b47fd9495c53e10e651f","1b2cae6d05b72630bc2afb0c4807878cd009bb0fae5d25312d1dd06aa4bc558b"),
+            (Glass,"f840a52ad7814430eaa3bab0cd62dd91","80a5aab050916a411f4afca4287aaca4acc378dc39ab2fe8e82f331216949898")
         };
 
         public static void Export() => Process(true);
@@ -77,8 +77,7 @@ namespace Crossing.Editor
                    master.triangles.SequenceEqual(source.triangles);
         }
 
-        // Reject even broad-phase overlaps with the central route. At the
-        // stand the retained slab ends at x=1.21, the turned stand at 2.825.
+        // The clear strip continues through the folded doors to the rear service wall.
         private static void Aisle(Vector3[] p,int[] t,string name)
         {
             for(int i=0;i<t.Length;i+=3)
@@ -87,9 +86,110 @@ namespace Crossing.Editor
                 Require(Vector3.Cross(b-a,c-a).sqrMagnitude>1e-15f,name+" collapsed triangle "+i/3);
                 var low=Vector3.Min(Vector3.Min(a,b),c);
                 var high=Vector3.Max(Vector3.Max(a,b),c);
-                Require(high.x<=1.27f || low.x>=2.80f || high.z<=.45f || low.z>=4.48f ||
-                        high.y<=.01f || low.y>=2.12f,name+" aisle overlap "+i/3);
+                Require(high.x<=1.27f || low.x>=2.80f || high.z<=-1.70f || low.z>=4.48f ||
+                        high.y<=.01f || low.y>=2.12f,$"{name} aisle overlap {i/3} low={low:F4} high={high:F4}");
             }
+        }
+
+        // Exercise the same nested source, slot names and placements as the
+        // player. Inspect every LOD, including meshes with a disabled renderer.
+        private static void MarketRows()
+        {
+            const string path="Assets/Valley/Resources/Valley/Assemblies/MarketRow.prefab";
+            var source=AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            RidgeKitTransfer.RequireObject(source,path);
+            foreach(float wing in new[]{-9.02f,9.02f})
+            {
+                var row=UnityEngine.Object.Instantiate(source);
+                try
+                {
+                    RidgeCourtGeometry.FitActiveRow(row.transform,wing);
+                    var parts=row.GetComponentsInChildren<MeshFilter>();
+                    int active=0;
+                    foreach(Transform slot in row.transform)
+                        if(slot.gameObject.activeSelf)active++;
+                    Require(active==10 && parts.Length>=active,$"wing={wing} slots={active} meshes={parts.Length}");
+                    foreach(var part in parts)
+                    {
+                        var mesh=part.sharedMesh;
+                        RidgeKitTransfer.RequireObject(mesh,part.name);
+                        var p=mesh.vertices;
+                        var local=row.transform.worldToLocalMatrix*part.transform.localToWorldMatrix;
+                        for(int i=0;i<p.Length;i++)p[i]=local.MultiplyPoint3x4(p[i]);
+                        Aisle(p,mesh.triangles,$"wing={wing} {part.name}");
+                    }
+                    Debug.Log($"COURT FOYER wing={wing} active={active} nestedMeshes={parts.Length} aisle=1.53m");
+                }
+                finally {UnityEngine.Object.DestroyImmediate(row);}
+            }
+        }
+
+        // Compare real vertices at the cobalt stations. The rising glass
+        // never exceeds its lip. Over each station interval both triangulated
+        // surfaces interpolate between the same two X coordinates, so this
+        // endpoint bound also protects the interior of every restored face.
+        private static void Roll(Mesh shell,Mesh glass)
+        {
+            var blue=glass.colors32;
+            var lips=glass.vertices.Where((v,i)=>blue[i].a==255).GroupBy(v=>v.x)
+                .Select(g=>g.OrderByDescending(v=>v.y).ThenByDescending(v=>v.z).First())
+                .OrderBy(v=>v.x).ToArray();
+            var p=shell.vertices;
+            var normal=shell.normals;
+            var color=shell.colors32;
+            var indices=shell.triangles;
+            var faces=new HashSet<(Vector3,Vector3,Vector3)>();
+            for(int i=0;i<indices.Length;i+=3)
+                faces.Add((p[indices[i]],p[indices[i+1]],p[indices[i+2]]));
+            int steps=(lips.Length-1)/12,panels=0;
+            float gap=float.PositiveInfinity,lowest=float.PositiveInfinity;
+            Vector3[] prior=Array.Empty<Vector3>();
+            for(int k=0;k<lips.Length;k++)
+            {
+                var rim=lips[k];
+                Require(p.Contains(rim),$"{shell.name} open return at {rim:F5}");
+                if(k<2*steps || k>10*steps)continue;
+                var column=new Dictionary<Vector3,Vector3>();
+                for(int i=0;i<p.Length;i++)
+                {
+                    var q=p[i];
+                    if(Mathf.Abs(q.x-rim.x)>.00001f || q.z<1.1899f || q.z>rim.z-.3349f ||
+                        q.y<4.4f || color[i].a!=0 || color[i].r<155)continue;
+                    Require(normal[i].y>0 && (!column.TryGetValue(q,out var prev) ||
+                        Vector3.Dot(prev,normal[i])>.9999f),$"{shell.name} roll normal {q:F5}");
+                    column[q]=normal[i];
+                    gap=Mathf.Min(gap,q.y-rim.y);
+                    lowest=Mathf.Min(lowest,q.y);
+                }
+                var row=column.Keys.OrderBy(v=>v.z).ToArray();
+                Require(row.Length==5,$"{shell.name} roll x={rim.x:F5} points={row.Length}");
+                if(prior.Length>0)for(int j=0;j<4;j++)
+                {
+                    Require(faces.Contains((prior[j],prior[j+1],row[j+1])) &&
+                            faces.Contains((prior[j],row[j+1],row[j])),
+                            $"{shell.name} open roll x={rim.x:F5} row={j}");
+                    panels++;
+                }
+                prior=row;
+            }
+            Require(gap>.425f && panels==32*steps,$"{shell.name} gap={gap:F5} panels={panels}");
+            // The two inner straps of each lamp finish on a mounting pad
+            // or, on the coarse mesh, directly on the end of a square pin.
+            // Even the lowest corner of the roll must clear all six tops.
+            float dx=steps==1?.0155f:.081f, dz=steps==1?.0155f:.049f;
+            float highest=0;
+            foreach(var (x,z,span) in new[]{(.35f,2.27f,1.24f),(-3.93f,1.38f,1.76f),(3.51f,1.83f,2.18f)})
+            for(int s=-1;s<=1;s+=2)
+            {
+                float pin=x+s*span*.365f,top=0;
+                for(int i=0;i<p.Length;i++)
+                    if(normal[i].y>.999f && Mathf.Abs(Mathf.Abs(p[i].x-pin)-dx)<.0001f &&
+                       Mathf.Abs(Mathf.Abs(p[i].z-z)-dz)<.0001f)top=Mathf.Max(top,p[i].y);
+                Require(top>3.36f && top<lowest,$"{shell.name} pin={pin:F4} top={top:F4} roof={lowest:F4}");
+                highest=Mathf.Max(highest,top);
+            }
+            Debug.Log($"COURT ROLL {shell.name} panels={panels} returns={lips.Length} minimumRimClearance={gap:F4}m " +
+                $"hangers=6 highest={highest:F4}m lowestRoll={lowest:F4}m clearance={lowest-highest:F4}m");
         }
 
         // Inspect the opaque master alone. A clear glass pass must never
@@ -208,8 +308,7 @@ namespace Crossing.Editor
             return id;
         }
 
-        // Existing GameObjects and components must survive SaveAsPrefabAsset
-        // with their exact file IDs, including all four existing mounts.
+        // The linked prefabs, all component IDs and all four mounts stay untouched.
         private static Dictionary<string,long> Links(string key,string guid)
         {
             string path=Kits+key+".prefab";
@@ -247,32 +346,13 @@ namespace Crossing.Editor
             return ids;
         }
 
-        private static void SaveBoundsAndMounts(string key)
-        {
-            string path=Kits+key+".prefab";
-            var root=PrefabUtility.LoadPrefabContents(path);
-            try
-            {
-                foreach(var (name,point) in RidgeCourtGeometry.Sockets(key))
-                {
-                    var old=root.transform.Find(name);
-                    Require(old && old.localPosition==point,"socket "+name);
-                }
-                root.GetComponent<LODGroup>().RecalculateBounds();
-                PrefabUtility.SaveAsPrefabAsset(root,path,out bool ok);
-                Require(ok,"save "+key);
-            }
-            finally {PrefabUtility.UnloadPrefabContents(root);}
-            AssetDatabase.ImportAsset(path,ImportAssetOptions.ForceSynchronousImport);
-        }
-
         private static void Process(bool write)
         {
             Require(Application.isBatchMode && !EditorApplication.isPlayingOrWillChangePlaymode,"editor state");
             var fresh=new List<Mesh>();
             var pending=new List<(Mesh old,Mesh next,string path,string guid,string meta,long id)>();
             var references=new Dictionary<string,(Dictionary<string,long> ids,string meta)>();
-            int previous=0;
+            var changed=new List<(Mesh old,Mesh next)>();
             try
             {
                 // Finish validation for every source asset before the first edit.
@@ -287,33 +367,36 @@ namespace Crossing.Editor
                     var next=RidgeCourtGeometry.Take(key,lod);
                     fresh.Add(next);
                     Fit(key,lod,next);
+                    if(key==Glass)Require(Digest(path)==sha,"glass bytes "+path);
                     if(!Same(old,next))
                     {
-                        Require(write,"mismatch "+path);
+                        Require(write && key==Shell && old.bounds.Equals(next.bounds),"content or bounds "+path);
                         Writable(path,sha);
-                        previous++;
+                        changed.Add((old,next));
                     }
                     pending.Add((old,next,path,guid,Digest(path+".meta"),FileId(old,guid)));
                 }
-                Require(previous==0 || previous==Previous.Length,"partial transfer");
+                Require(changed.Count==0 || changed.Count==3,"partial shell transfer");
+                foreach(var item in pending.Where(x=>x.next.name.StartsWith(Glass+"_",StringComparison.Ordinal)))
+                    Roll(pending.Single(x=>x.next.name==item.next.name.Replace(Glass,Shell)).next,item.next);
+                MarketRows();
                 foreach(var (key,guid,sha) in Prefabs)
                 {
                     string path=Kits+key+".prefab";
                     Lock(path,guid);
-                    if(previous>0)Writable(path,sha);
+                    Require(Digest(path)==sha,"prefab bytes "+path);
                     references.Add(key,(Links(key,guid),Digest(path+".meta")));
                 }
-                if(previous>0)
+                if(changed.Count>0)
                 {
-                    foreach(var item in pending)
+                    foreach(var item in changed)
                     {
                         EditorUtility.CopySerialized(item.next,item.old);
                         EditorUtility.SetDirty(item.old);
                     }
                     foreach(var item in pending)
                         Require(Same(item.old,item.next),"in-memory transfer "+item.path);
-                    foreach(var item in pending)AssetDatabase.SaveAssetIfDirty(item.old);
-                    foreach(var (key,_,_) in Prefabs)SaveBoundsAndMounts(key);
+                    foreach(var item in changed)AssetDatabase.SaveAssetIfDirty(item.old);
                 }
                 foreach(var item in pending)
                 {
@@ -321,19 +404,21 @@ namespace Crossing.Editor
                     Require(Digest(item.path+".meta")==item.meta && FileId(item.old,item.guid)==item.id &&
                             Same(item.old,item.next),"final mesh "+item.path);
                 }
-                foreach(var (key,guid,_) in Prefabs)
+                foreach(var (key,lod,_,sha) in Previous)
+                    if(key==Glass)Require(Digest(Kits+key+"_LOD"+lod+".asset")==sha,"changed glass "+lod);
+                foreach(var (key,guid,sha) in Prefabs)
                 {
                     string path=Kits+key+".prefab";
                     Lock(path,guid);
                     var original=references[key];
                     var after=Links(key,guid);
-                    Require(Digest(path+".meta")==original.meta &&
+                    Require(Digest(path)==sha && Digest(path+".meta")==original.meta && after.Count==original.ids.Count &&
                             original.ids.All(pair=>after.TryGetValue(pair.Key,out long id) && id==pair.Value),
                             "changed prefab reference "+key);
                     Debug.Log($"COURT LINKS {key} preserved={original.ids.Count} final={after.Count}");
                 }
                 RidgeKitTransfer.Verify();
-                Debug.Log($"COURT PASS mode={(write?"export":"verify")} meshes={pending.Count} changed={previous} aisle=1.53m");
+                Debug.Log($"COURT PASS mode={(write?"export":"verify")} meshes={pending.Count} changed={changed.Count} aisle=1.53m z=-1.70..4.48m");
             }
             finally
             {
