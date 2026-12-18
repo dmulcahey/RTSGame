@@ -292,8 +292,12 @@ namespace Crossing
             for (int i=0;i<n*turns;i++)
                 m.Pipe(Loop((float)i/n),Loop((float)(i+1)/n),r,
                        i/n==1 ? Tarnish : Copper,sides,1,false);
-            m.Pipe(start,V(.096f,.021f,-.125f),r,Tarnish,sides);
-            m.Pipe(V(.096f,.021f,-.125f),V(.052f,.026f,-.165f),.024f,Pewter,sides);
+            // The wider ferrule lifts the end of the cable. Keep even a
+            // continuous round section tangent to or above the ground plane.
+            const float collarRadius = .024f;
+            var collar = V(.096f,collarRadius,-.125f);
+            m.Pipe(start,collar,r,Tarnish,sides);
+            m.Pipe(collar,V(.052f,.026f,-.165f),collarRadius,Pewter,sides);
             var high=V(.141f,.157f,.106f);
             var ferrule=V(.029f,.132f,.156f);
             m.Pipe(end,high,r,Copper,sides);
