@@ -47,7 +47,7 @@ namespace Crossing
         public string Code => ((uint)Fingerprint).ToString("X8", CultureInfo.InvariantCulture);
         public int Fingerprint { get; private set; }
         private const int CapacityVersion=5, SpacingVersion=6;
-        public int BoardVersion => FeederWoods ? FeederVersion : Wilds ? WildVersion :
+        public int BoardVersion => Coastal ? CoastVersion : FeederWoods ? FeederVersion : Wilds ? WildVersion :
             Frontier ? FrontierVersion : Extended ? Version : plan[GapIndex]==0 ? CapacityVersion : SpacingVersion;
         private int GeometryHash(bool legacy=false)
         {
@@ -152,7 +152,7 @@ namespace Crossing
             // V4's second field meant required participants. Those maps had
             // six physical basins. Preserve their identity when reading old files.
             if(!int.TryParse(numbers[0],NumberStyles.None,CultureInfo.InvariantCulture,out int version) ||
-                version<4 || version>FeederVersion || numbers[0]!=version.ToString(CultureInfo.InvariantCulture)) return false;
+                version<4 || version>CoastVersion || numbers[0]!=version.ToString(CultureInfo.InvariantCulture)) return false;
             bool legacy=version==4, extended=version>=Version, spaced=version>=SpacingVersion;
             if(numbers.Length!=LandFields+2+(extended ? 2 : spaced ? 1 : 0) ||
                (legacy && numbers[1]!="2") ||

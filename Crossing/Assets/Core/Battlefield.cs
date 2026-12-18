@@ -76,10 +76,12 @@ namespace Crossing
         // independent obstacles. Search just their corners when a new order arrives.
         internal static Stack<(int X, int Y)>? Route(Arena map, double x, double y, int tx, int ty,
             List<(int L, int T, int R, int B)>? parked = null, RidgeMap? survey = null,
-            (int L,int T,int R,int B)[]? geometry = null)
+            (int L,int T,int R,int B)[]? geometry = null, RidgeCoast? sea = null)
         {
-            if (map == Arena.Ridge && survey == null) return RidgeMap.Reference.Route(x,y,tx,ty,parked);
-            if (survey != null && survey.Blocked(tx, ty)) return null;
+            if (map == Arena.Ridge && survey == null && sea == null) return RidgeMap.Reference.Route(x,y,tx,ty,parked);
+            bool Forbidden(int px,int py)=>sea!=null ? !sea.Navigable(px,py) :
+                survey?.Blocked(px,py) ?? Blocked(map,px,py);
+            if ((sea!=null || survey!=null) && Forbidden(tx,ty)) return null;
             var walls = geometry ?? Walls[(int)map];
             if (parked != null && parked.Count > 0)
             {
@@ -95,7 +97,7 @@ namespace Crossing
             var points = new List<(int X, int Y)> { (tx,ty) };
             void Add(int px, int py)
             {
-                if (!(survey?.Blocked(px,py) ?? Blocked(map,px,py)) && Clear(walls, px, py, px, py)) points.Add((px, py));
+                if (!Forbidden(px,py) && Clear(walls, px, py, px, py)) points.Add((px, py));
             }
             foreach (var w in walls)
             {
