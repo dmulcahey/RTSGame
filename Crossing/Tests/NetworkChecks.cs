@@ -250,7 +250,7 @@ internal static class NetworkChecks
                 int ended=pair.owner.Latest!.Tick;
                 Wait(()=>pair.peer.Latest!.Tick>=ended,"order barrier");
             }
-            Console.WriteLine("PASS DL19 v9 native pair, two private outer coordinates and payments, independent refunds on both banks");
+            Console.WriteLine($"PASS DL19 v{survey.BoardVersion} native pair, two private outer coordinates and payments, independent refunds on both banks");
             return;
         }
         Console.WriteLine("PASS DL19 Frontier native pair, 22 seams and both northern claims, private reports");

@@ -41,14 +41,15 @@ namespace Crossing
             var shelf=RidgeMap.Generate(68231,true);
             var frontier=shelf.WithFrontier(true,true);
             var records=new[]{old.Blueprint(true),old.Blueprint(),old.WithGap(28).Blueprint(),
-                shelf.Blueprint(),frontier.Blueprint(),frontier.WithWilds().Blueprint()};
+                shelf.Blueprint(),frontier.Blueprint(),frontier.WithWilds(RidgeMap.WildVersion).Blueprint(),
+                frontier.WithWilds().Blueprint()};
             int cases=0;
-            for(int v=4;v<=9;v++)
+            for(int v=4;v<=RidgeMap.FeederVersion;v++)
             {
                 string line=records[v-4];
                 Require(RidgeMap.TryBlueprint(line,out var map) && line.StartsWith(v+","),"Missing board v"+v);
                 int firstCase=cases;
-                for(int i=0;i<(v==9?2:3);i++)
+                for(int i=0;i<(v>=RidgeMap.WildVersion?2:3);i++)
                 foreach(int first in new[]{0,1})
                 foreach(bool reverse in new[]{false,true})
                 {
@@ -473,7 +474,7 @@ namespace Crossing
                  game.SpanFixture(seat,Hull.Worker,2,sign*11000,mid-m.SpanY(2)),
                  game.SpanFixture(seat,Hull.Worker,N,sign*13000,n-m.SpanY(N)));
             var crew=Stage(d);
-            Require(crew==Stage(quiet) && d.Config.OuterLimit==2 && m.SpanCount==5,"Default v9 outer permits");
+            Require(crew==Stage(quiet) && d.Config.OuterLimit==2 && m.SpanCount==5,$"Default v{m.BoardVersion} outer permits");
             CheckPermit(d,seat,new Directive(Maneuver.SiteBridge,crew.North,S,n),false);
             CheckPermit(d,seat,new Directive(Maneuver.SiteBridge,crew.South,N,s),false);
             CheckPermit(d,seat,new Directive(Maneuver.SiteBridge,crew.North,N,n),true);

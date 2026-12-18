@@ -10,9 +10,13 @@ namespace Crossing
     {
         public const int FrontierVersion=8, LongEnd=321000, LowestY=SouthY-LongEnd;
         private const int WidenedNear=23000;
-        private const int Extensions=(1+2*FrontierProfiles)*ShelfVariants;
+        // The first five values describe v7. Each newer survey family owns
+        // four groups of five shapes, ordered Base, Richer, Larger, Combined.
+        private const int FrontierProfiles=4, WildOffset=FrontierProfiles, FeederOffset=WildOffset+FrontierProfiles;
+        private const int Extensions=(1+FeederOffset+FrontierProfiles)*ShelfVariants;
         private int ExtensionGroup=>plan[Extension]==0 ? 0 : (plan[Extension]-1)/ShelfVariants;
-        private int ShelfProfile=>Wilds ? ExtensionGroup-FrontierProfiles : ExtensionGroup;
+        private int ProfileOffset=>ExtensionGroup>FeederOffset ? FeederOffset : ExtensionGroup>WildOffset ? WildOffset : 0;
+        private int ShelfProfile=>ExtensionGroup-ProfileOffset;
         private int ShelfShape=>plan[Extension]==0 ? 0 : (plan[Extension]-1)%ShelfVariants+1;
         public bool Frontier=>ShelfProfile!=0;
         public bool Expanded=>ShelfProfile>=3;
@@ -31,7 +35,7 @@ namespace Crossing
         {
             if(!Extended)throw new InvalidOperationException("Roll a survey with a northern district first.");
             var raw=(int[])plan.Clone();
-            raw[Extension]=ShelfShape+ShelfVariants*((Wilds?FrontierProfiles:0)+1+(expanded?2:0)+(rich?1:0));
+            raw[Extension]=ShelfShape+ShelfVariants*(ProfileOffset+1+(expanded?2:0)+(rich?1:0));
             return new RidgeMap(raw);
         }
         public RidgeMap OriginalShelf()

@@ -47,7 +47,8 @@ namespace Crossing
         public string Code => ((uint)Fingerprint).ToString("X8", CultureInfo.InvariantCulture);
         public int Fingerprint { get; private set; }
         private const int CapacityVersion=5, SpacingVersion=6;
-        private int BoardVersion => Wilds ? WildVersion : Frontier ? FrontierVersion : Extended ? Version : plan[GapIndex]==0 ? CapacityVersion : SpacingVersion;
+        public int BoardVersion => FeederWoods ? FeederVersion : Wilds ? WildVersion :
+            Frontier ? FrontierVersion : Extended ? Version : plan[GapIndex]==0 ? CapacityVersion : SpacingVersion;
         private int GeometryHash(bool legacy=false)
         {
             int hash=legacy ? 4*31+Players : BoardVersion*31+Capacity;
@@ -150,11 +151,10 @@ namespace Crossing
             var numbers=input.Split(',');
             // V4's second field meant required participants. Those maps had
             // six physical basins. Preserve their identity when reading old files.
-            bool legacy=numbers[0]=="4";
-            bool extended=numbers[0]==WildVersion.ToString(CultureInfo.InvariantCulture) || numbers[0]==FrontierVersion.ToString(CultureInfo.InvariantCulture) || numbers[0]==Version.ToString(CultureInfo.InvariantCulture);
-            bool spaced=extended || numbers[0]==SpacingVersion.ToString(CultureInfo.InvariantCulture);
+            if(!int.TryParse(numbers[0],NumberStyles.None,CultureInfo.InvariantCulture,out int version) ||
+                version<4 || version>FeederVersion || numbers[0]!=version.ToString(CultureInfo.InvariantCulture)) return false;
+            bool legacy=version==4, extended=version>=Version, spaced=version>=SpacingVersion;
             if(numbers.Length!=LandFields+2+(extended ? 2 : spaced ? 1 : 0) ||
-               (!legacy && !spaced && numbers[0]!=CapacityVersion.ToString(CultureInfo.InvariantCulture)) ||
                (legacy && numbers[1]!="2") ||
                !int.TryParse(numbers[1],NumberStyles.None,CultureInfo.InvariantCulture,out int count) ||
                count<Players || count>MaxStarts) return false;
@@ -166,10 +166,11 @@ namespace Crossing
             if (spaced && (!int.TryParse(numbers[LandFields+2],NumberStyles.AllowLeadingSign,
                 CultureInfo.InvariantCulture,out raw[GapIndex]) || (!extended && raw[GapIndex]==0))) return false;
             if(extended && (!int.TryParse(numbers[LandFields+3],NumberStyles.None,
-                CultureInfo.InvariantCulture,out raw[Extension]) || raw[Extension]==0)) return false;
+                CultureInfo.InvariantCulture,out raw[Extension]) || raw[Extension]<1 || raw[Extension]>Extensions)) return false;
             try
             {
                 var board=new RidgeMap(raw);
+                if(!legacy && board.BoardVersion!=version) return false;
                 if(board.Blueprint(legacy)!=input || !board.Playable()) return false;
                 layout=board;
                 return true;

@@ -56,7 +56,8 @@ namespace Crossing
         private void RollBoard(bool compact)
         {
             boardSlot=0;
-            UseBoard(FreshBoard(compact),"Free ground · v9. Save to play this layout again.");
+            var fresh=FreshBoard(compact);
+            UseBoard(fresh,$"Free ground · v{fresh.BoardVersion}. Save to play this layout again.");
         }
 
         private void ChangeBoard(bool compact,int offset)
@@ -139,7 +140,7 @@ namespace Crossing
             ui.Button(new Rect(x+127,y+516,119,35),"Richer",()=>Variant(false,true),active:current&&!large&&rich,size:16);
             ui.Button(new Rect(x+254,y+516,119,35),"Larger",()=>Variant(true,false),active:current&&large&&!rich,size:16);
             ui.Button(new Rect(x+381,y+516,119,35),"Combined",()=>Variant(true,true),active:current&&large&&rich,size:16);
-            ui.Text(new Rect(x,y+553,503,37),boardNote.Length==0?"Richer splits ore. Larger adds ground. Roll for v9 clearable groves.":boardNote,15,Amber);
+            ui.Text(new Rect(x,y+553,503,37),boardNote.Length==0?$"Richer splits ore. Larger adds ground. Roll for v{RidgeMap.FeederVersion} feeder groves.":boardNote,15,Amber);
             ui.Button(new Rect(x,y+593,500,43),"Done",()=>boardOpen=false,true);
         }
     }
