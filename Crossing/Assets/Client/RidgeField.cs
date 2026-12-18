@@ -204,6 +204,9 @@ namespace Crossing
         internal Vector3 CombatPort(DuelView view, Contact unit, Vector3 ground, Vector3 aim) =>
             roles.CombatPort(view,unit,ground,aim);
 
+        internal UnityEngine.Pose? SupplySocket(DuelView view, Contact receiver) =>
+            roles.SupplySocket(view, receiver);
+
         private static bool Small(DuelView view, Contact unit) =>
             (unit.Seat == view.Seat ? view.Own : view.Rival) == Side.FarShore;
 
