@@ -43,7 +43,7 @@ namespace Crossing.Editor
         private static string Asset(string key,int lod) => Folder+key+"_LOD"+lod+".asset";
         private static string Prefab(string key) => Folder+key+".prefab";
 
-        private static void RequireObject(UnityEngine.Object value,string key)
+        internal static void RequireObject(UnityEngine.Object value,string key)
         {
             if (!value) throw new InvalidOperationException("Missing kit object "+key);
         }

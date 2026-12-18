@@ -101,7 +101,7 @@ namespace Crossing
             }
             // Look across the working side without following a sudden heading
             // reversal. The higher elevation clears the raised folding shoes.
-            FlyTo(Support ? 3.1f : followSmall ? .341f : 3.35f,
+            FlyTo(Support ? 3.1f : followSmall ? .341f * RidgeFilm.LintelGameScale : 3.35f,
                   Support ? 48 : followSmall ? 52 : 14,
                   pose.Heading + (followSmall ? 139 : 148));
         }
@@ -346,7 +346,7 @@ namespace Crossing
                 if ((targetDistance - distance) * wheel > 0) targetDistance = distance;
                 targetDistance = Mathf.Clamp(targetDistance * Mathf.Exp(-wheel * .115f),
                     Mode == 0 ? .19f : Structure ? 2.4f * motion[FocusId].Radius :
-                    Support ? 1.04f : followSmall ? .136f : .64f, MaximumDistance);
+                    Support ? 1.04f : followSmall ? .136f * RidgeFilm.LintelGameScale : .64f, MaximumDistance);
                 wheel = 0;
             }
             if (progress < 1)
@@ -446,7 +446,7 @@ namespace Crossing
 
         private static bool Intersects(Vector3 eye, Vector3 step, Transform actor, Vector3 half) =>
             actor.gameObject.activeInHierarchy &&
-            Intersects(actor.InverseTransformPoint(eye), actor.InverseTransformDirection(step), half);
+            Intersects(actor.InverseTransformPoint(eye), actor.InverseTransformVector(step), half);
 
         private static bool Intersects(Vector3 start, Vector3 step, Vector3 half)
         {

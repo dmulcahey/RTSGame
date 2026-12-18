@@ -13,6 +13,7 @@ namespace Crossing
         private readonly Material works;
         private readonly Renderer[,][] parts=new Renderer[2,5][];
         private readonly Transform?[,] shapes=new Transform?[2,5];
+        private readonly RidgeCampusArt.RunningGear[] gear={new(),new()};
         private readonly Transform?[] ore=new Transform?[2],load=new Transform?[2],scar=new Transform?[2];
         internal RidgeCampusScene(Transform parent,Material works)
         {
@@ -24,7 +25,7 @@ namespace Crossing
         {
             if(shapes[seat,part] is Transform cached) return cached;
             var t=part switch {
-                0=>RidgeCampusArt.Foundry(root,works,false),
+                0=>RidgeCampusArt.Foundry(root,works,false,gear[seat]),
                 1=>RidgeCampusArt.Foundry(root,works,true),
                 2=>RidgeCampusArt.Terrace(root,works),
                 3=>RidgeCampusArt.Service(root,works),
@@ -43,7 +44,12 @@ namespace Crossing
             RidgeField.World(p.X,p.Y,map.Station)+Vector3.up*(.001f*map.Grade(p.X,p.Y));
         internal void Present(DuelView? view)
         {
-            if(view==null || view.HomeWorks.Phase==SitePhase.None){ Show(root,false);return; }
+            if(view==null || view.HomeWorks.Phase==SitePhase.None)
+            {
+                foreach(var train in gear)train.Report(0,-1,SitePhase.None,Vector3.zero);
+                Show(root,false);
+                return;
+            }
             Show(root,true);
             var map=view.Layout;
             for(int s=0;s<2;s++)
@@ -54,6 +60,7 @@ namespace Crossing
                 bool visible=k.Phase!=SitePhase.None;
                 int part=shop?(k.Committed?1:0):k.Independent?4:2;
                 bool linked=part==2 && visible;
+                if(!visible || part!=0)gear[s].Report(view.Tick,view.Seat,SitePhase.None,Vector3.zero);
                 for(int j=0;j<5;j++)
                     Show(shapes[s,j],visible && (part==j || j==3 && linked));
                 bool mine=own && shop && k.Committed;
@@ -64,6 +71,13 @@ namespace Crossing
                 var host=Shape(s,part);
                 var basePoint=Ground(map,k.Point(map,s));
                 host.localPosition=basePoint;
+                if(part==0)
+                {
+                    // Both public berths give the lane axis. Target is an
+                    // owner-only order and is deliberately never consulted.
+                    var a=map.Campus(s,0);var b=map.Campus(s,1);
+                    gear[s].Report(view.Tick,view.Seat,k.Phase,new Vector3(b.X-a.X,0,a.Y-b.Y));
+                }
                 if(linked)Shape(s,3).localPosition=Ground(map,map.Campus(s,3));
                 if(mine)
                 {

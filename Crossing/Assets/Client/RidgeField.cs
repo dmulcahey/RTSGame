@@ -210,10 +210,10 @@ namespace Crossing
         // One physical centre and selection radius for picking, indicators,
         // camera inspection and hit effects. Screen-space assistance is separate.
         public static float Height(DuelView view, Contact unit) => unit.Kind == Hull.Lead
-            ? (Small(view,unit) ? .055f : .77f)
+            ? (Small(view,unit) ? RidgeFilm.LintelGameHeight : .77f)
             : RidgeStats.Mobile(unit.Kind) ? .56f : RidgeIndustry.Height(unit.Kind);
         public static float Radius(DuelView view, Contact unit) => unit.Kind == Hull.Lead
-            ? (Small(view,unit) ? .108f : .82f)
+            ? (Small(view,unit) ? RidgeFilm.LintelGameRadius : .82f)
             : RidgeStats.Mobile(unit.Kind) ? .51f : RidgeIndustry.Radius(unit.Kind);
         internal static Vector3 SpanPoint(RidgeMap map,int x,int y)
         {
@@ -309,6 +309,7 @@ namespace Crossing
             float poseDelta = dt;
             float walking = 0, weight = 0, active = 0;
             float aprilDamage = 0, lintelDamage = 0;
+            lintel.SetLintelGameplay(match != null);
             if (match == null)
             {
                 motion.Clear();
@@ -346,8 +347,7 @@ namespace Crossing
                     lintel.Root.SetPositionAndRotation(far.Position,far.Rotation);
                     active = far.Weight;
                     lintelDamage = far.Damage;
-                    if (active > 0) crawling = far.Travel;
-                    else crawling = Mathf.MoveTowards(crawling,Mathf.Round(crawling/.03f)*.03f,.12f*poseDelta);
+                    crawling = lintel.LintelTravel(crawling,far.Travel,active > 0,poseDelta);
                 }
                 else { crawling = 0; fold = .075f; }
                 if (carrierId != 0)

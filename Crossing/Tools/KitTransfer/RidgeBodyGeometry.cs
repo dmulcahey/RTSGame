@@ -11,6 +11,8 @@ namespace Crossing
     public static class RidgeBodyGeometry
     {
         public static readonly string[] Keys = { "CollectorCU", "CollectorFS", "ScoutPaddleCU", "ScoutFanFS" };
+        // FS-Y38. Worn metal lining on the load-bearing face only.
+        public const uint CollectorBed = 0xa49784;
         private const float Floor = .0495f;
         private const uint
             Porcelain = 0xe8e8e4, Opal = 0xfcf6e7, Ceramic = 0xd8c8aa, Gasket = 0x242931,
@@ -128,7 +130,7 @@ namespace Crossing
                 Surface(Rim(cuts,.118f,.367f,.191f,.199f,.022f), Gold);
             }
             Surface(Rim(cuts,Floor,.352f,.186f,.192f,.014f), civic ? Steel : Iron);
-            Cap(true, civic ? Iron : Basalt);
+            Cap(true, civic ? Iron : CollectorBed);
             if (civic) Inspection(m, lod);
             else Rails(m, lod);
         }

@@ -82,16 +82,20 @@ namespace Crossing
         {
             var area=ToolArea(tool);
             ui.Fill(area,Slate);
-            ui.Fill(new Rect(area.x,area.y+8,1,area.height-16),Rule);
+            if(tool!=CommandTool.Orders) Divider(area);
             Color title=ui.Cell(area,activate,current:open,warning:warning);
-            bool status=detail.Length!=0;
-            float y=area.y+(status ? 1 : 10);
-            ToolMark(tool,new Vector2(area.x+13,y+10),open || warning ? title : Quiet);
-            ui.Fit(new Rect(area.x+25,y,area.width-43,21),label,15,title,true);
-            ui.Text(new Rect(area.xMax-18,y,16,21),key,14,open ? White : Mint,true,TextAnchor.MiddleCenter,true);
+            // Never squeeze a glyph, its name and its hotkey into 88 points.
+            // Keep the name present when a hazard needs the second line.
+            float x=area.center.x, y=area.y+11;
+            bool status=detail.Length>0;
+            if(!status || area.width>=135)
+                ToolMark(tool,new Vector2(x-(status?53:13),y),open || warning ? title : Quiet);
             if(status)
-                ui.Fit(new Rect(area.x+4,area.y+20,area.width-8,19),detail,14,warning ? Amber : Quiet,
-                    align:TextAnchor.MiddleCenter);
+                ui.Fit(new Rect(x-47,y-10,76,20),label,14,title,true,TextAnchor.MiddleCenter);
+            var cue=new Rect(x+(status?27:4),y-10,18,20);
+            ui.Text(cue,key,14,open ? White : Mint,true,TextAnchor.MiddleCenter,true);
+            ui.Fit(new Rect(area.x+4,area.y+20,area.width-8,19),status ? detail : label,14,
+                status ? warning ? Amber : Quiet : title,align:TextAnchor.MiddleCenter,minimum:12);
         }
 
         // Guide 1.0 CU-W01 arcades and FS-W01 folded vanes. These are
@@ -176,9 +180,9 @@ namespace Crossing
             var color=ui.Cell(cell,action,enabled,active,alert);
             float keyWidth=key.Length==0 ? 0 : key.Length*9+13;
             var name=new Rect(cell.x+4,cell.y,cell.width-8-keyWidth,cell.height);
-            ui.Fit(name,label,16,color,enabled,TextAnchor.MiddleCenter);
+            ui.Fit(name,label,15,color,active,TextAnchor.MiddleCenter);
             if(keyWidth>0)
-                ui.Text(new Rect(name.xMax,cell.y,keyWidth-2,cell.height),key,14,
+                ui.Text(new Rect(name.xMax,cell.y,keyWidth-2,cell.height),key,13,
                     enabled ? Mint : Quiet,true,TextAnchor.MiddleCenter,true);
         }
     }
