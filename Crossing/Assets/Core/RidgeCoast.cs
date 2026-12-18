@@ -143,7 +143,7 @@ namespace Crossing
             int cape=Roll(3,38000,47000), spit=Roll(4,22000,31000);
             int beach=Roll(5,-4000,3000), cove=Roll(6,6500,12000);
             int wind=Roll(7,0,100)/100;
-            for(int bank=0;bank<Players;bank++)
+            for(int bank=0;bank<RidgeMap.Players;bank++)
             {
                 int sign=bank==0?-1:1;
                 int X(int r)=>OriginX+sign*r;
@@ -185,7 +185,7 @@ namespace Crossing
             int middle=(top+bottom)/2;
             stone.Add((OriginX-6500,middle-4200,OriginX+6500,middle+4200));
             int radial=Roll(34,126000,144000), arm=Roll(35,18800,24600);
-            for(int bank=0;bank<Players;bank++)
+            for(int bank=0;bank<RidgeMap.Players;bank++)
             {
                 int sign=bank==0?-1:1;
                 int center=OriginX+sign*radial;

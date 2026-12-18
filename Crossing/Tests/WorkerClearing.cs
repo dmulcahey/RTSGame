@@ -127,6 +127,17 @@ namespace Crossing
 
         private static void FellRace(RidgeMap survey,int seat,int id)
         {
+            var redirect=CutBoard(survey);
+            int moving=AtWood(redirect,survey,seat,id,1300);
+            Order(redirect,seat,Maneuver.ClearSite,moving,id);
+            redirect.Step();
+            var stand=Actor(redirect,seat,moving);
+            March(redirect,seat,moving,(stand.X,stand.Y+700));
+            var order=ShelterPacket(redirect,seat).Units.Single(c=>c.Id==moving);
+            Require(order.AimSite==-1 && order.WorkTicks==0 && order.State==Work.Move,
+                "An accepted march retained the old cutting job");
+            Advance(redirect,6);
+            Require(!redirect.View(seat).Layout.Cleared(id),"A displaced worker finished remotely");
             var killed=CutBoard(survey);
             int hand=AtWood(killed,survey,seat,id,1300);
             int gun=AtWood(killed,survey,1-seat,id,1900,Hull.Patrol,3900);

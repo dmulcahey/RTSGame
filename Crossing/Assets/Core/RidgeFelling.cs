@@ -76,7 +76,8 @@ namespace Crossing
                     if (!Clear(x,y,lip.X,lip.Y) || !FireLine(x,y,lip.X,lip.Y)) return;
                     foreach (var other in contacts)
                     {
-                        if (other.Id==worker.Id || !RidgeStats.Mobile(other.Kind)) continue;
+                        if (other.Id==worker.Id || !RidgeStats.Mobile(other.Kind) || RidgeStats.Marine(other.Kind))
+                            continue;
                         bool booked=other.Seat==worker.Seat && other.State==Work.Fell;
                         int dx=x-(booked ? other.TargetX : other.X);
                         int dy=y-(booked ? other.TargetY : other.Y);
