@@ -63,7 +63,7 @@ namespace Crossing
             // SetPixels32 coordinates begin at bottom left. Map Y grows south.
             var area = new Rect(0,0,w,h);
             for (int side=0;side<RidgeMap.Players;side++)
-            foreach (var (x,y,tx,ty) in map.Roads(side))
+            foreach (var (x,y,tx,ty) in (source.FreePlacement ? source : map).Roads(side))
             {
                 var a = InsetPoint(map,area,x,y);
                 var b = InsetPoint(map,area,tx,ty);
