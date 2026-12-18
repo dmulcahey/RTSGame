@@ -18,19 +18,20 @@ namespace Crossing.Editor
         private const string Kits="Assets/Valley/Resources/Valley/Kits/";
         private const string Shell="CourtArcade", Glass="CourtArcadeGlass";
 
+        // Upgrade from the complete harbour01 set, with all four sockets.
         private static readonly (string key,int lod,string guid,string sha)[] Previous =
         {
-            (Shell,0,"1c504076ac93244e6a9e7d0db7849502","1921d26736cae2cf4dad67443241abef6048c9cf4700fa223414b3d5cf3a11bc"),
-            (Shell,1,"95245c518eaa34487862f0ee84f67d0e","7986903276834f282704560225d8a4d725e75161cbdaef69cd409605a5d45c6d"),
-            (Shell,2,"5582ad5c95d764d9cb642a32249d18a7","4ed5c1e1489bf0b661e8fa1bab3e533893dc40cb1bea4594c7da199ff66ab682"),
-            (Glass,0,"91649dc1c721f4582a35a72625bfffb8","9f343624c0e070b96e5e812b35e7649f10429a8c7f51f3eb78dcbf4b5df0e35a"),
-            (Glass,1,"472a4f33db8654d9e8fa4116daaa6f13","9ab9b633b0db45c7d054c0fe27595908ec9a979f248afbd7a29448c0ff0b28d0"),
-            (Glass,2,"df69f3445fbc14727bcef56f7bd6e7de","5a334e4077961d3f8e29aa15f83ee8f9414d2a6d99fdc5b03038be661664ad76")
+            (Shell,0,"1c504076ac93244e6a9e7d0db7849502","04dccedfc418cc4949c240bd30e80f875c727e9ce8f1b3322379515f4a28c78b"),
+            (Shell,1,"95245c518eaa34487862f0ee84f67d0e","b8771ac06fac142523e81b76f035557675c14a908678e3e389c894f602795e02"),
+            (Shell,2,"5582ad5c95d764d9cb642a32249d18a7","8181f28abf298a1b8b9d792656539a4bc98634e7480008da2dadb9f570a34535"),
+            (Glass,0,"91649dc1c721f4582a35a72625bfffb8","534ad57f5e4a54cb1b736bb47864a7f096510ad38e46cb148684e68063f1f5a8"),
+            (Glass,1,"472a4f33db8654d9e8fa4116daaa6f13","c5f42a8456b46c5e6a8974242d9235ac9e8b81a0c4a96750524328823882d69f"),
+            (Glass,2,"df69f3445fbc14727bcef56f7bd6e7de","b2bcd4269d84b875eeb4ba42ee4e8396ba7a3a581212cba57468f8a65171fbb9")
         };
         private static readonly (string key,string guid,string sha)[] Prefabs =
         {
-            (Shell,"14a4efb5cfc0b47fd9495c53e10e651f","9151413472508b6df56260aa05ed9f17785e0cc7a2d545941fc790809f93b93e"),
-            (Glass,"f840a52ad7814430eaa3bab0cd62dd91","f6fb97943acd9e7157b113ae6c4d023ff127379642c29167b9340e9e77b8bc98")
+            (Shell,"14a4efb5cfc0b47fd9495c53e10e651f","c58ab33058bac4e2607c8e627cdafed507a4e6793a7fe94345918514340408fd"),
+            (Glass,"f840a52ad7814430eaa3bab0cd62dd91","828e1ad53020ff7927eaa35c4bfd6cba7072475ec4e0f206eca5e2f7e556fad3")
         };
 
         public static void Export() => Process(true);
@@ -91,6 +92,35 @@ namespace Crossing.Editor
             }
         }
 
+        // Inspect the opaque master alone. A clear glass pass must never
+        // be needed to hide sky through the storage loft or its ceiling.
+        private static void Enclosure(string name,Vector3[] positions,int[] triangles)
+        {
+            void Surface(Vector3 point,Vector3 facing)
+            {
+                for(int i=0;i<triangles.Length;i+=3)
+                {
+                    Vector3 a=positions[triangles[i]],b=positions[triangles[i+1]],c=positions[triangles[i+2]];
+                    Vector3 ab=b-a,ac=c-a,delta=point-a;
+                    float area=Vector3.Dot(facing,Vector3.Cross(ab,ac));
+                    if(area<1e-8f)continue;
+                    float u=Vector3.Dot(facing,Vector3.Cross(delta,ac))/area;
+                    float v=Vector3.Dot(facing,Vector3.Cross(ab,delta))/area;
+                    if(u<-.00001f || v<-.00001f || u+v>1.00001f)continue;
+                    if((point-(a+u*ab+v*ac)).sqrMagnitude<.000004f)return;
+                }
+                Require(false,$"{name} missing opaque surface at {point:F4} facing {facing}");
+            }
+            foreach(float x in new[]{-4.35f,-3.28f,.23f,1.71f,2.63f,3.98f,4.86f})
+            {
+                Surface(new Vector3(x,3.44f,-1.314f),Vector3.forward);
+                Surface(new Vector3(x,4.12f,-.653f),Vector3.down);
+            }
+            Surface(new Vector3(1.943f,.005f,1.85f),Vector3.up);
+            Surface(new Vector3(.23f,.005f,2.56f),Vector3.up);
+            Debug.Log($"COURT ROOM {name} backing=7 ceiling=7 floor=2");
+        }
+
         private static void Fit(string key,int lod,Mesh mesh)
         {
             var p=mesh.vertices;
@@ -101,33 +131,45 @@ namespace Crossing.Editor
             Require(mesh.isReadable && mesh.indexFormat==IndexFormat.UInt16 && mesh.subMeshCount==1 &&
                     p.Length>0 && p.All(v=>float.IsFinite(v.sqrMagnitude) && Mathf.Abs(v.x)<=6.65f &&
                     v.y>=-.01f && v.y<=6.54f && v.z>=-2.4f && v.z<=3.62f),mesh.name+" envelope");
-            Require(n.Length==p.Length && n.All(v=>Mathf.Abs(v.sqrMagnitude-1)<.002f) &&
+            int bad=Array.FindIndex(n,v=>!(Mathf.Abs(v.sqrMagnitude-1)<.002f));
+            if(bad>=0)Require(false,$"{mesh.name} normal {bad} at {p[bad]:F5} = {n[bad]:F5}");
+            Require(n.Length==p.Length &&
                     colors.Length==p.Length && mesh.GetVertexAttributeDimension(VertexAttribute.TexCoord0)==4 &&
                     uv.Count==p.Length && uv.All(v=>float.IsFinite(v.sqrMagnitude)),mesh.name+" streams");
             Aisle(p,mesh.triangles,mesh.name);
             if(key==Glass)
             {
                 int blue=0;
+                float lower=float.PositiveInfinity,lip=float.NegativeInfinity;
                 for(int i=0;i<p.Length;i++)
                 {
                     var c=colors[i];
                     var d=uv[i];
                     Require(d.x+d.z>.02f && d.y+d.w>.02f && Mathf.Min(d.x,d.y,d.z,d.w)>=0,
-                            mesh.name+" tile widths");
+                            $"{mesh.name} tile widths {i} at {p[i]:F5} uv={d:F5}");
                     if(c.a==255)
                     {
                         Require(c.r==6 && c.g==32 && c.b==159 && n[i].y>0 && p[i].z>.93f,
-                                mesh.name+" cobalt facing or color");
+                                $"{mesh.name} cobalt {i} at {p[i]:F5} normal {n[i]:F5} color {c}");
+                        if(Mathf.Abs(p[i].x-2.575f)<.003f)
+                        {
+                            if(p[i].z<1)lower=Mathf.Min(lower,p[i].y);
+                            if(p[i].z>3.46f)lip=Mathf.Max(lip,p[i].y);
+                        }
                         blue++;
                     }
                     else Require(c.a==0 && c.r==255 && c.g==255 && c.b==255,mesh.name+" clear color");
                 }
-                Require(blue==40*(lod==0?4:lod==1?3:1) && p.Length>blue+36 &&
-                        p.Any(v=>v.y>5.5f) && p.Any(v=>v.z>3.4f),mesh.name+" roof aperture or hood");
-                Debug.Log($"COURT GLAZING {mesh.name} cobalt={blue/4} clear={(p.Length-blue)/4}");
+                string measured=$"{mesh.name} cobalt facets={blue/4} clear={(p.Length-blue)/4} " +
+                    $"inner={lower:F4}m lip={lip:F4}m rise={lip-lower:F4}m";
+                Debug.Log("COURT GLAZING "+measured);
+                Require(blue==192*(lod==0?4:lod==1?2:1) && p.Length>blue+36 &&
+                        p.Any(v=>v.y>5.5f) && p.Any(v=>v.z>3.4f) &&
+                        lip-lower>1.26f && lip>5.25f && lower>3.90f,measured+" roof aperture or hood");
             }
             else
             {
+                Enclosure(mesh.name,p,mesh.triangles);
                 foreach(var source in new[]{new Vector3(0,3.46f,2.27f),
                         new Vector3(-3.93f,3.16f,1.38f),new Vector3(3.51f,3.32f,1.83f)})
                 {
@@ -135,17 +177,21 @@ namespace Crossing.Editor
                     for(int i=0;i<p.Length;i++)
                     {
                         var d=p[i]-source;
-                        if(colors[i].a!=223 || Mathf.Abs(d.x)>1.31f || d.y<0 || d.y>.13f ||
+                        if(colors[i].a!=255 || colors[i].r<96 || colors[i].r>112 || colors[i].g<25 ||
+                            colors[i].g>40 || colors[i].b>15 || Mathf.Abs(d.x)>1.31f || d.y<0 || d.y>.13f ||
                             Mathf.Abs(d.z)>.17f)continue;
                         front|=n[i].z>.75f;
                         down|=n[i].y<-.9f;
                     }
-                    Require(front && down,mesh.name+" missing diffuser near "+source);
+                    Require(front && down,$"{mesh.name} diffuser near {source:F3} front={front} down={down}");
                 }
-                int west=p.Count(v=>v.x< -5.8f && v.y<.15f);
-                int east=p.Count(v=>v.x>5.8f && v.y<.15f);
-                int centre=p.Count(v=>v.x> -1.8f && v.x<-.66f && v.y<.15f && v.z>2);
-                float crown=p.Max(v=>v.y), overhang=p.Max(v=>v.z);
+                // Exclude the floor and bevelled threshold as witnesses
+                // for both the three feet and the projecting metal rim.
+                bool Shoe(Vector3 v)=>Mathf.Abs(v.y)<.0001f && v.z>2 && v.z<2.21f;
+                int west=p.Count(v=>v.x< -5.8f && Shoe(v));
+                int east=p.Count(v=>v.x>5.8f && Shoe(v));
+                int centre=p.Count(v=>v.x> -1.8f && v.x<-.66f && Shoe(v));
+                float crown=p.Max(v=>v.y), overhang=p.Where(v=>v.y>5.21f).Select(v=>v.z).DefaultIfEmpty(-1).Max();
                 string measured=$"{mesh.name} low pier vertices west={west} centre={centre} east={east} " +
                     $"crown={crown:F4}m overhang={overhang:F4}m";
                 Debug.Log("COURT PROFILE "+measured);
@@ -163,8 +209,8 @@ namespace Crossing.Editor
         }
 
         // Existing GameObjects and components must survive SaveAsPrefabAsset
-        // with their exact file IDs, including the original two mounts.
-        private static Dictionary<string,long> Links(string key,string guid,bool expanded)
+        // with their exact file IDs, including all four existing mounts.
+        private static Dictionary<string,long> Links(string key,string guid)
         {
             string path=Kits+key+".prefab";
             var root=AssetDatabase.LoadAssetAtPath<GameObject>(path);
@@ -178,14 +224,13 @@ namespace Crossing.Editor
                 foreach(var part in tr.GetComponents<Component>())
                     ids.Add(tr.name+"/"+part.GetType().Name,FileId(part,guid));
             }
-            Require(root.transform.childCount==(key==Glass?3:expanded?7:5),key+" child count");
+            Require(root.transform.childCount==(key==Glass?3:7),key+" child count");
             if(key==Shell)
             {
                 Require(root.transform.Find("Counter").localPosition==Vector3.zero &&
                         root.transform.Find("Pendant").localPosition==new Vector3(0,3.46f,2.27f),
                         "changed original mounts");
-                if(expanded)
-                    Require(root.transform.Find("PendantWest").localPosition==new Vector3(-3.93f,3.16f,1.38f) &&
+                Require(root.transform.Find("PendantWest").localPosition==new Vector3(-3.93f,3.16f,1.38f) &&
                             root.transform.Find("PendantEast").localPosition==new Vector3(3.51f,3.32f,1.83f),
                             "side mounts");
             }
@@ -211,11 +256,7 @@ namespace Crossing.Editor
                 foreach(var (name,point) in RidgeCourtGeometry.Sockets(key))
                 {
                     var old=root.transform.Find(name);
-                    if(old){Require(old.localPosition==point,"socket "+name);continue;}
-                    Require(name=="PendantWest" || name=="PendantEast","unexpected socket "+name);
-                    var t=new GameObject(name){layer=root.layer}.transform;
-                    t.SetParent(root.transform,false);
-                    t.localPosition=point;
+                    Require(old && old.localPosition==point,"socket "+name);
                 }
                 root.GetComponent<LODGroup>().RecalculateBounds();
                 PrefabUtility.SaveAsPrefabAsset(root,path,out bool ok);
@@ -260,7 +301,7 @@ namespace Crossing.Editor
                     string path=Kits+key+".prefab";
                     Lock(path,guid);
                     if(previous>0)Writable(path,sha);
-                    references.Add(key,(Links(key,guid,previous==0),Digest(path+".meta")));
+                    references.Add(key,(Links(key,guid),Digest(path+".meta")));
                 }
                 if(previous>0)
                 {
@@ -285,7 +326,7 @@ namespace Crossing.Editor
                     string path=Kits+key+".prefab";
                     Lock(path,guid);
                     var original=references[key];
-                    var after=Links(key,guid,true);
+                    var after=Links(key,guid);
                     Require(Digest(path+".meta")==original.meta &&
                             original.ids.All(pair=>after.TryGetValue(pair.Key,out long id) && id==pair.Value),
                             "changed prefab reference "+key);
