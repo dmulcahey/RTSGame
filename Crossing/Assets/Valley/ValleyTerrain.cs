@@ -1630,19 +1630,11 @@ namespace Crossing
                     // The old catchment material remains on the surrounding
                     // slopes. Mark only surveyed ground for the road mask.
                     bool surveyed = station.HasValue && Clearance(point.x * side,z) <= 8;
-                    // Continue the river stone onto the level head of the
-                    // quay. Leave a public, unmarked choice of deck position.
-                    bool quay = upper && point.x*side < near && LipGap(z) <= Pitch*.5f;
-                    int p;
-                    if (quay)
-                    {
-                        // Tag only the public cap as cast stone. The same
-                        // material continues down its retaining face below.
-                        Color cap = Weather(point,n,LinearTint(0xaaa59b),.91f);
-                        cap.a = 1f/255;
-                        p = Rock.Add(point,n,cap);
-                    }
-                    else p = Rock.Add(point, n, Color.Lerp(new Color(.5f,.5f,.5f,0), ground, fade),
+                    // Keep the level quay on the same continuous surface as
+                    // its approach. Switching the top to wall UVs here would
+                    // cross both shader cutoffs within one triangle. The wall
+                    // keeps its stone tag and the surveyed lip carries the bond.
+                    int p = Rock.Add(point, n, Color.Lerp(new Color(.5f,.5f,.5f,0), ground, fade),
                         new Vector4(lanes.x, lanes.y, farm, surveyed ? -2 : -1));
                     if (i == 0 || j == 0) continue;
                     int a = p - Depth - 2;
