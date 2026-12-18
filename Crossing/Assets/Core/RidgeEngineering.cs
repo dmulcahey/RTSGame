@@ -147,8 +147,13 @@ namespace Crossing
             // CurrentPassages or an opponent's order to answer a permit query.
             var bookings = new RidgeBridgePermit.Bookings();
             foreach (var actor in units)
+            {
                 if (actor.Seat == seat && actor.State == Work.Engineer && actor.Span >= 0)
                     bookings.Add(span,actor.Span,actor.Id,actor.SpanSite);
+                if (actor.Seat==seat && actor.Kind==Hull.Worker && actor.State==Work.Build &&
+                    actor.Foundation<0 && layout.FreeBanks && RidgeBridgePermit.IsField(span))
+                    bookings.AddLot(actor.Id,seat,actor.PlannedKind,actor.PlannedX,actor.PlannedY);
+            }
             return new RidgeBridgePermit(TravelFor(seat), span, Config, sides[seat], seat,
                 stock[seat], bookings);
         }

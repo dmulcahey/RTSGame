@@ -21,6 +21,7 @@ namespace Crossing
                 BankGeometry(survey,bank);
                 FieldAndExtras(survey,bank);
                 CompetingLandings(survey,bank);
+                FacilityLanding(survey,bank);
                 Console.WriteLine($"PASS free banks {bank}, full-width edge and supports, five crossings, " +
                     "independent positions, paid limits, physical crossing, collapse, repair and private contention");
             }
@@ -79,6 +80,16 @@ namespace Crossing
                 pair.Clear(OriginX-11000,HighField,OriginX+11000,HighField) &&
                 !pair.Clear(OriginX-11000,HighField+5750,OriginX+11000,HighField+5750) &&
                 pair.Clear(OriginX-11000,ys[3],OriginX+11000,ys[3]), "Joined separate lanes or lost a footing");
+            // A report of steel on the opposite lip is authoritative about
+            // that bridge only. It must not erase a dark remembered tower.
+            refused=false;
+            try { busy.WithWorks(15,ys,15,0); }
+            catch (ArgumentException) { refused=true; }
+            var partial=busy.WithReportedWorks(15,ys,15,0);
+            Require(refused && partial.Open(2) && partial.SpanY(2)==HighField &&
+                partial.Structures.Single().Id==130 && partial.Supports.Single().Id==-1 &&
+                partial.Blocked(x,HighField) && busy.BuiltMask==3,
+                "Physical overlap accepted or an unobserved tower disappeared on sight of a bridge");
         }
 
         private static Duel NewFreeRiver(RidgeMap survey,bool single=false)
@@ -179,6 +190,64 @@ namespace Crossing
             var retry=ShelterPacket(live,rival);
             Require(retry.Stock==1000-(bank==0?150:120) && retry.Layout.Open(3) &&
                 !retry.Layout.Open(2) && retry.Layout.SpanY(3)==HighField,"Released shore could not be reused");
+        }
+
+        // A builder and an engineer can reach opposite banks in the same
+        // tick. Only the first physical handoff spends the materials.
+        private static void FacilityLanding(RidgeMap survey,int bank)
+        {
+            int sign=bank==0?-1:1, rival=1-bank, dy=HighField-survey.SpanY(2);
+            var live=NewFreeRiver(survey);
+            var quiet=NewFreeRiver(survey);
+            (int Crew,int Local,int Away) Stage(Duel d) =>
+                (d.SpanFixture(bank,Hull.Worker,2,sign*11000,dy),
+                 d.SpanFixture(bank,Hull.Worker,2,sign*14500,dy-2450),
+                 d.SpanFixture(rival,Hull.Worker,2,-sign*14500,dy-2450));
+            var team=Stage(live);
+            Require(team==Stage(quiet),"Different mixed starts");
+            int near=OriginX+sign*14500, far=OriginX-sign*14500;
+            var local=new Directive(Maneuver.PlaceTower,team.Local,near,HighField);
+            var away=new Directive(Maneuver.PlaceTower,team.Away,far,HighField);
+            var bridge=new Directive(Maneuver.SiteBridge,team.Crew,2,HighField);
+            // A known paid order protects its landing in either order.
+            Require(live.Apply(bank,local),"Owned tower reservation");
+            CheckPermit(live,bank,bridge,false);
+            Order(live,bank,Maneuver.Stop,team.Local);
+            CheckPermit(live,bank,bridge,true);
+            Require(RidgeSiting.Probe(ShelterPacket(live,bank),team.Local,Hull.Tower,near,HighField).Length>0 &&
+                !live.Apply(bank,local),"Own bridge crew and foundation both reserved");
+            // A hidden rival proposal is never a map obstacle.
+            foreach (var d in new[]{live,quiet})
+                Require(RidgeSiting.Probe(ShelterPacket(d,rival),team.Away,Hull.Tower,far,HighField).Length==0 &&
+                    d.Apply(rival,away),"Opposite bank exposed remote bridge order");
+            Require(SeatPacket(live.View(rival)).SequenceEqual(SeatPacket(quiet.View(rival))),
+                "Unequal hidden mixed booking receipts");
+            Advance(live,2);
+            int spent=1000-(bank==0?120:150);
+            var bounced=ShelterPacket(live,rival);
+            Require(live.View(bank).Stock==spent && bounced.Stock==1000 &&
+                Actor(live,rival,team.Away).Standby==Standby.NoLane && bounced.Passages[2].Builder==0 &&
+                bounced.Layout.Structures.All(s=>s.X!=far || s.Y!=HighField),
+                "Late tower charged twice, replaced paid steel or disclosed an unseen crew");
+            Order(live,bank,Maneuver.Stop,team.Crew);
+            Require(live.Apply(rival,away),"Stopped crew did not release landing");
+            Advance(live,2);
+            var foundation=ShelterPacket(live,rival);
+            Require(foundation.Stock==1000-live.Config.Price(Hull.Tower) &&
+                foundation.Layout.Structures.Any(s=>s.X==far && s.Y==HighField),
+                "Reissued foundation missing or incorrectly charged");
+            // Reverse the race. The tower is beyond the builder's sight.
+            CheckPermit(live,bank,bridge,true);
+            Advance(live,2);
+            var noLane=ShelterPacket(live,bank);
+            Require(noLane.Stock==spent && Actor(live,bank,team.Crew).Standby==Standby.NoLane &&
+                noLane.Layout.CanBridge(2,HighField) && noLane.Layout.Structures.All(s=>s.X!=far || s.Y!=HighField),
+                "Hidden foundation leaked or the wrong reservation was refunded");
+            live.SpanFixture(bank,Hull.Scout,2,-sign*20500,dy);
+            live.Step();
+            Require(!ShelterPacket(live,bank).Layout.CanBridge(2,HighField),
+                "Scouted foundation did not obstruct the landing");
+            CheckPermit(live,bank,bridge,false);
         }
     }
 }

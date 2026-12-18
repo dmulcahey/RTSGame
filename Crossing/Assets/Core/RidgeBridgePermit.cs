@@ -35,6 +35,7 @@ namespace Crossing
         {
             internal int Owned, Builder, AssignedY;
             private (int Worker,int Y) first, second;
+            private List<RidgeSite>? lots;
 
             internal void Add(int requested, int other, int worker, int y)
             {
@@ -46,9 +47,21 @@ namespace Crossing
                 else second=(worker,y);
             }
 
-            internal readonly bool Overlaps(int worker,int y) =>
-                first.Worker!=0 && first.Worker!=worker && RidgeMap.DecksOverlap(first.Y,y) ||
-                second.Worker!=0 && second.Worker!=worker && RidgeMap.DecksOverlap(second.Y,y);
+            // Only a seat's own pending placements are known. A foundation
+            // that has actually arrived is already in the map's footprint set.
+            internal void AddLot(int worker,int seat,Hull kind,int x,int y) =>
+                (lots ??= new List<RidgeSite>()).Add(new RidgeSite(worker,seat,kind,x,y));
+
+            internal readonly bool Overlaps(int worker,int y)
+            {
+                if (first.Worker!=0 && first.Worker!=worker && RidgeMap.DecksOverlap(first.Y,y) ||
+                    second.Worker!=0 && second.Worker!=worker && RidgeMap.DecksOverlap(second.Y,y))
+                    return true;
+                if (lots!=null)
+                    foreach (var lot in lots)
+                        if (lot.Id!=worker && RidgeMap.MeetsLanding(y,lot)) return true;
+                return false;
+            }
         }
 
         // Count a footing only once, even during its repair. Each seat can
@@ -83,6 +96,10 @@ namespace Crossing
             for (int i = 0; i < view.Passages.Length; i++)
                 if (view.Passages[i].Builder != 0 && view.Passages[i].Side == view.Seat)
                     reservations.Add(span, i, view.Passages[i].Builder, view.Passages[i].Y);
+            if (view.Layout.FreeBanks && IsField(span))
+                foreach (var actor in view.Units)
+                    if (actor.Seat==view.Seat && actor.Placement && actor.FoundationId==0)
+                        reservations.AddLot(actor.Id,actor.Seat,actor.PlannedKind,actor.PlannedX,actor.PlannedY);
             return new RidgeBridgePermit(view.Layout, span, view.Config, view.Own, view.Seat,
                 view.Stock, reservations);
         }
