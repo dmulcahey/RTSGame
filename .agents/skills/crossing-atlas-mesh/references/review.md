@@ -1,0 +1,24 @@
+# One review record per master
+
+Keep this record in private review evidence. Keep approved player images in their original size with their camera and run metadata. Never use screenshots as geometry.
+
+## Inputs and review order
+
+| Keep | Evidence for the reviewer |
+|---|---|
+| Identity | Faction and plate ID, original path, revision or SHA-256, approved selection, variants, explicit departures and inferred surfaces |
+| Known good | Git revision, prefab and mesh IDs, game build, map code, start, seat, actor, angle, field of view, distance, resolution, light, tick, motion and detail setting |
+| Expected shape | Three distinctive landmarks, openings, cutbacks, layer thickness, visible joins, court or hull datum, reference metres, attachment axes |
+| Source | One editable master and hash, evaluated transforms, material and channel contract, preview and corrections, full and reduced levels |
+| Transfer | Tool versions, intended changed paths, pre/post kit inventory, original GUIDs, native re-open proof, exact bounds, contacts, no duplicate renderer or collider |
+| Player | Same-lens before and after, motion or real use, selection, opposing seat, obscured view, paused and resumed result, mirror or light controls |
+| Cost | Native CPU, GPU coverage, calls, triangles, SetPass, memory and test conditions. Report missing counters explicitly |
+| Outcome | For each check give pass, fail, unverified or irrelevant with a reason. Record first useful preview, first corrected player view, acceptance time, reviewer, remaining defect, rollback and next cheapest discriminating check |
+
+## Concrete regression cases
+
+**CU-N03 Cutwater** uses the selected plate in `studio/factions/guide-r1/coast/CU/CU-N03.png` and the existing player gun. The split forefoot, downward-sloping cockpit, triangular recessed service opening with visible side glazing, deep intake, low rotating bearing and stern grille are distinct checks. At 11.5 × 4 metres, retain the waterline and the original weapon and wake sockets. Check full slew, recoil, the source of each flash, stationary and moving bow contact, stern foam, stop, reverse and paused contact loss. Request the same projected approach at 16 and 38 metres. Use both sides of the ship and a low angle. Set the final pose before reflecting and compare the published eye to the actual eye. A stale mirror test is not a glass failure.
+
+**CU-W01 market** uses the original plate in `studio/factions/guide/CU/CU-W01.png`. Open the supplied crop as well. Check the two unequal rolls, substantial ivory pier, segmented cap over cobalt soffit, lit products, glass frontage, independent silhouettes of the loader and crew, threshold and flooring. Walk the sightline through the opening at eye height. Verify the whole approach between the jambs, through the door and past all child stands at every LOD. Compare both courtyard orientations, street reverse and command height. Check unchanged shared stand users and the nursery. Turn only the named panes off and back on. Repeat for the three real luminaires. Confirm actual counter lighting and hand contacts. A valid aisle or nonzero light count can coexist with a failed image.
+
+**Generalize only the method.** Carry reference dimensions, fusing constraints and gates from the asset under review. The Cutwater envelope, market aperture and specific camera offsets above are not defaults for new assets. Mark any intentional game-scale exception explicitly.

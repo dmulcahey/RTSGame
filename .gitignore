@@ -2,6 +2,12 @@
 /*
 !/.gitignore
 !/README.md
+# Keep the project mesh instructions only. Never include local tool state.
+!/.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/crossing-atlas-mesh/
 !/Crossing/
 !/benchmark/
 /benchmark/*
