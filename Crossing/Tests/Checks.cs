@@ -15,6 +15,18 @@ internal static class Checks
 
     public static void Main()
     {
+        if (Environment.GetEnvironmentVariable("CROSSING_SITING_HOST") == "1")
+        {
+            NetworkChecks.FreeHost();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("CROSSING_SITING") == "1")
+        {
+            DuelChecks.RidgeAdminV2();
+            DuelChecks.SiteTrial();
+            DuelChecks.WatchParity();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("CROSSING_TRAIL") == "1")
         {
             DuelChecks.RidgeAdminV2();
@@ -46,6 +58,7 @@ internal static class Checks
         // network fixtures without running unattended matches to completion.
         if (Environment.GetEnvironmentVariable("CROSSING_RIDGE_FOCUS") == "1")
         {
+            DuelChecks.SiteTrial();
             DuelChecks.ReachChecks();
             DuelChecks.RidgeFocus();
             NetworkChecks.Run();

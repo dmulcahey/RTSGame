@@ -139,9 +139,11 @@ namespace Crossing
             return config;
         }
 
+        // Historical fixed-coordinate scenarios retain the surveyed pads,
+        // never selected by a running host, guest or spectator.
         private static Duel Match(RidgeConfig? config = null, bool solo = false)
         {
-            var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, config, solo);
+            var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, config, solo, freePlacement:false);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Ridge readiness");
             return d;
         }

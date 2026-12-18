@@ -8,11 +8,29 @@ namespace Crossing
     internal sealed partial class DuelDesk
     {
         private int bridgeWorker,bridgeChoice,bridgeRevision;
-        private int? bridgeNudge;
+        private int? bridgeNudge,bridgeFocus;
         private Vector2 bridgePointer;
         private bool bridgeOverHud;
         private bool PlacingBridge=>crossingsOpen && bridgeWorker>0 && crossing==bridgeChoice;
-        private const string BridgeSiteHint="Click between the marked banks to build. Adjust with ← / → and press Enter. Right-click or Esc cancels.";
+        private const string BridgeSiteHint="Click between the marked banks or use ← / → and Enter   ·   Right-click or Esc cancels";
+        private RidgeMap? bridgeSurvey;
+        private int bridgeSlot;
+        private (int Min,int Max)[] bridgeReaches=Array.Empty<(int,int)>();
+        private readonly Plane[] bridgeFrustum=new Plane[6];
+
+        // Keep only the ranges in this seat's immutable survey. A new report
+        // may reveal foundations or buildings, including while K is open.
+        private (int Min,int Max)[] BridgeReaches(RidgeMap map,int span)
+        {
+            if (!ReferenceEquals(bridgeSurvey,map) || bridgeSlot!=span)
+            {
+                bridgeSurvey=map;
+                bridgeSlot=span;
+                bridgeReaches=map.BridgeRanges(span);
+            }
+            return bridgeReaches;
+        }
+
         private static int ReportedBridgeY(DuelView v,int i)
         {
             var p=v.Passages[i];
@@ -30,17 +48,50 @@ namespace Crossing
         private static string BridgePosition(RidgeMap map,int y)=>
             $"{Math.Abs(map.MainY-y)*.001f:0.###} m {(y<map.MainY ? "N" : "S")}";
 
-        private static string BridgeRange(RidgeMap map,int i)
+        private int CameraLatitude(RidgeMap map) =>
+            ridge==null ? map.MainY : map.MainY-Mathf.RoundToInt(ridge.CameraPath.SurveyCentre.z*1000);
+
+        private int ReachIndex(DuelView v,(int Min,int Max)[] ranges)
         {
-            var band=map.BridgeBand(i);
-            var (near,far)=band.Min<map.MainY ? (band.Max,band.Min) : (band.Min,band.Max);
-            return $"{PassageName(i)} strip   ·   {BridgePosition(map,near)} to {BridgePosition(map,far)} of Main";
+            int y=PlacingBridge && BridgePreview(v,out int site) ? site : CameraLatitude(v.Layout);
+            if (!v.Layout.TryBridgeSite(crossing,y,out int at)) return -1;
+            return Array.FindIndex(ranges,r=>at>=r.Min && at<=r.Max);
+        }
+
+        private void DrawBridgeRange(DuelView v,int top)
+        {
+            var ranges=BridgeReaches(v.Layout,crossing);
+            int index=ReachIndex(v,ranges);
+            if (index<0) { RosterLine(top,"No space for both landings in the current survey.",Amber); return; }
+            var r=ranges[index];
+            string extent=BridgePosition(v.Layout,r.Min);
+            if (r.Max!=r.Min) extent+=" to "+BridgePosition(v.Layout,r.Max);
+            string text=$"Reach {index+1}/{ranges.Length}   ·   {extent} of Main";
+            if (ranges.Length==1) { RosterLine(top,text,Quiet); return; }
+            ui.Fit(new Rect(103,top,378,26),text,15,White,align:TextAnchor.MiddleCenter);
+            int span=crossing;
+            void Visit(int step)
+            {
+                var now=view;
+                if (now==null || !CanCommand || !crossingsOpen || crossing!=span ||
+                    (uint)span>=now.Passages.Length || now.ConfigRevision!=v.ConfigRevision) return;
+                var permit=PanelPermit(now,span);
+                if (!permit.ChooseSite || permit.LimitReached) return;
+                var next=ranges[(index+step+ranges.Length)%ranges.Length];
+                int y=next.Min+(next.Max-next.Min)/2;
+                if (!now.Layout.CanBridge(span,y)) return;
+                bridgeFocus=y;
+                if (PlacingBridge) bridgeNudge=y;
+                ridge?.CameraPath.InspectSpan(span,y);
+            }
+            ui.Button(new Rect(30,top,70,26),"Prev",()=>Visit(-1),size:14);
+            ui.Button(new Rect(484,top,70,26),"Next",()=>Visit(1),size:14);
         }
 
         private void ClearBridgeSite()
         {
             bridgeWorker=0;
-            bridgeNudge=null;
+            bridgeFocus=bridgeNudge=null;
         }
 
         private void CancelBridgePreview()
@@ -59,8 +110,9 @@ namespace Crossing
             {
                 var permit=PanelPermit(v,crossing);
                 if (permit.LimitReached)
-                { Notice("Outer limit reached. No new site ordered."); return false; }
-                if (permit.ChooseSite && permit.CanSelect(worker)) return true;
+                { Notice("Bridge limit reached. No new site ordered."); return false; }
+                if (permit.ChooseSite && permit.CanSelect(worker) && BridgeReaches(v.Layout,crossing).Length>0)
+                    return true;
             }
             Notice("Site selection ended. Check your worker, the crossing and available alloy.");
             return false;
@@ -69,44 +121,78 @@ namespace Crossing
         private void ViewBridgeSite(DuelView v,int span)
         {
             if (!CanCommand || !crossingsOpen || span!=crossing || (uint)span>=v.Passages.Length) return;
-            // An uncommitted proposal belongs to this player. Never use a
-            // rival's last route or an old placement to move the camera.
-            int? proposal=PlacingBridge ? bridgeNudge :
-                planning && PlannedEngineer(span)!=0 ? GuideBridgeY(v,span) : (int?)null;
+            var p=v.Passages[span];
+            int? proposal=null;
+            if (v.Layout.Wilds && NewSpan(span) && !p.Built)
+            {
+                if (PlacingBridge && bridgeNudge.HasValue && v.Layout.CanBridge(span,bridgeNudge.Value)) proposal=bridgeNudge;
+                else if (planning && PlannedEngineer(span)!=0) proposal=GuideBridgeY(v,span);
+                else if (p.Builder>0 && (p.Side==v.Seat || p.Seen))
+                {
+                    // A visible worker retains their location even if a
+                    // newly observed obstacle now prevents a fresh order.
+                    ridge?.CameraPath.InspectSpan(span);
+                    return;
+                }
+                else if (bridgeFocus.HasValue && v.Layout.CanBridge(span,bridgeFocus.Value)) proposal=bridgeFocus;
+                else
+                {
+                    var worker=PlacingBridge ? RidgeSelection.Find(v,bridgeWorker) :
+                        BridgeCrew(v,PanelPermit(v,span),out _,out _);
+                    if (v.Layout.TryBridgeSite(span,worker?.Y??CameraLatitude(v.Layout),out int y)) proposal=y;
+                }
+                // SpanY for an empty permit is not a usable location.
+                if (!proposal.HasValue || !v.Layout.CanBridge(span,proposal.Value))
+                { Notice("No confirmed position here. Check the current survey."); return; }
+            }
             ridge?.CameraPath.InspectSpan(span,proposal);
         }
 
-        private void BeginBridgeSite(int span,int worker,int revision,bool midpoint=false)
+        private void BeginBridgeSite(int span,int worker,int revision,bool preview=false)
         {
             var v=view;
             if (!CanCommand || v==null || !crossingsOpen || crossing!=span || !v.Layout.Wilds ||
                 (uint)span>=v.Passages.Length || revision!=v.ConfigRevision) return;
+            int? focus=bridgeFocus;
             CancelBuild();
             bridgeWorker=worker;
             bridgeChoice=span;
             bridgeRevision=revision;
             bridgeOverHud=true;
             if (!CheckBridgeWorker(v)) { ClearBridgeSite(); return; }
-            if (midpoint) bridgeNudge=v.Layout.Survey.SpanY(span);
-            ViewBridgeSite(v,span);
+            var crew=RidgeSelection.Find(v,worker);
+            if (crew==null || !v.Layout.TryBridgeSite(span,preview ? crew.Y : (focus??crew.Y),out int site))
+            { ClearBridgeSite(); Notice("No space for both landings in the current survey."); return; }
+            bridgeFocus=site;
+            if (preview) bridgeNudge=site;
+            ridge?.CameraPath.InspectSpan(span,site);
             painted=Sheet.None;
         }
 
-        // Walkable ground picks reject water. Intersect the straight surveyed
-        // channel at deck height instead. Never snap an invalid click to land.
+        private Rect BridgeGuideArea=>new Rect(0,154,ui.W,ui.H-292);
+
+        // Water is not a walking target. Intersect every reported level and
+        // pick the nearest painted reach. Never shift a click onto valid land.
         private bool BridgeHit(RidgeMap map,int span,Camera lens,Vector2 pixel,out int y)
         {
             y=0;
-            if (!lens.pixelRect.Contains(pixel)) return false;
+            if (!lens.pixelRect.Contains(pixel) ||
+                !ui.Actual(BridgeGuideArea).Contains(new Vector2(pixel.x,Screen.height-pixel.y))) return false;
             var ray=lens.ScreenPointToRay(pixel);
-            var band=map.BridgeBand(span);
-            var deck=new Plane(Vector3.up,Vector3.up*(map.DeckHeight(band.Min)*.001f));
-            if (ray.direction.y>=0 || !deck.Raycast(ray,out float depth)) return false;
-            var hit=ray.GetPoint(depth);
-            if (Mathf.Abs(hit.x)*1000>RidgeLayout.Bank+.5f ||
-                hit.z*1000<map.MainY-band.Max-.5f || hit.z*1000>map.MainY-band.Min+.5f) return false;
-            y=map.MainY-Mathf.RoundToInt(hit.z*1000);
-            return map.CanBridge(span,y);
+            if (ray.direction.y>=0) return false;
+            float nearest=float.PositiveInfinity;
+            foreach (var reach in BridgeReaches(map,span))
+            {
+                var plane=new Plane(Vector3.up,Vector3.up*(map.DeckHeight(reach.Min)*.001f));
+                if (!plane.Raycast(ray,out float depth) || depth>=nearest) continue;
+                var hit=ray.GetPoint(depth);
+                if (Mathf.Abs(hit.x)*1000>RidgeLayout.Bank+.5f) continue;
+                int at=map.MainY-Mathf.RoundToInt(hit.z*1000);
+                if (at<reach.Min || at>reach.Max || !map.BridgeCoordinate(span,at) || !map.CanBridge(span,at)) continue;
+                nearest=depth;
+                y=at;
+            }
+            return nearest<float.PositiveInfinity;
         }
 
         private bool BridgePreview(DuelView v,out int y)
@@ -116,18 +202,44 @@ namespace Crossing
             return !bridgeOverHud && ridge!=null && BridgeHit(v.Layout,crossing,ridge.Lens,bridgePointer,out y);
         }
 
-        private string BridgePreviewLabel(DuelView v)=>BridgePreview(v,out int y)
-            ? $"Worker #{bridgeWorker}   ·   {BridgePosition(v.Layout,y)} of Main   ·   Amber line"
-            : $"Worker #{bridgeWorker}   ·   Aim inside the green strip or adjust below.";
+        private bool BridgeAvailable(DuelView v,int y)
+        {
+            if (planning && v.Layout.FreePlacement)
+                foreach (var row in plans)
+                    foreach (var d in row.Orders)
+                        if (d.Action==Maneuver.SiteBridge && d.Unit!=bridgeWorker && d.X!=crossing &&
+                            RidgeMap.DecksOverlap(d.Y,y)) return false;
+            return RidgeBridgePermit.Allows(v,new Directive(Maneuver.SiteBridge,bridgeWorker,crossing,y));
+        }
+
+        private string BridgePreviewLabel(DuelView v)
+        {
+            if (!BridgePreview(v,out int y)) return bridgeNudge.HasValue ?
+                "Survey changed. Adjust the position before ordering." :
+                $"Worker #{bridgeWorker}   ·   Aim the centre line between the green banks.";
+            string state=BridgeAvailable(v,y) ? "Proposed" : "Order conflict";
+            return $"Worker #{bridgeWorker}   ·   {BridgePosition(v.Layout,y)} of Main   ·   {state}";
+        }
 
         private void ShiftBridgeSite(DuelView v,int direction)
         {
             if (!PlacingBridge || !CanCommand || view!=v) return;
             if (!CheckBridgeWorker(v)) { ClearBridgeSite(); return; }
-            var band=v.Layout.BridgeBand(crossing);
-            if (!BridgePreview(v,out int from)) from=v.Layout.Survey.SpanY(crossing);
-            int y=Math.Clamp(from+direction*500,band.Min,band.Max);
-            if (v.Layout.CanBridge(crossing,y)) bridgeNudge=y;
+            var ranges=BridgeReaches(v.Layout,crossing);
+            int index=ReachIndex(v,ranges);
+            if (index<0) return;
+            var r=ranges[index];
+            bool aimed=BridgePreview(v,out int from);
+            if (!aimed) from=Math.Clamp(CameraLatitude(v.Layout),r.Min,r.Max);
+            int y=Math.Clamp(from+direction*500,r.Min,r.Max);
+            if (!v.Layout.CanBridge(crossing,y)) return;
+            bridgeFocus=bridgeNudge=y;
+            if (ridge!=null)
+            {
+                var point=RidgeField.SpanPoint(v.Layout,RidgeLayout.OriginX,y);
+                if (!aimed || !ui.Project(ridge.Lens,point,out var projected) || !BridgeGuideArea.Contains(projected) ||
+                    ui.Hit(projected*Scale,false)) ridge.CameraPath.InspectSpan(crossing,y);
+            }
         }
 
         private bool BridgeSiteInput(DuelView v,Vector2 pixel,bool blocked)
@@ -152,8 +264,15 @@ namespace Crossing
         private bool ConfirmBridgeSite(DuelView v,Vector2 pixel)
         {
             if (!PlacingBridge || ridge==null || ui.Hit(new Vector2(pixel.x,Screen.height-pixel.y),false)) return false;
-            if (BridgeHit(v.Layout,crossing,ridge.Lens,pixel,out int y)) return IssueBridgeSite(v,y);
-            Notice("Outside the surveyed strip. Click between the marked banks or press Esc.");
+            if (BridgeHit(v.Layout,crossing,ridge.Lens,pixel,out int y))
+            {
+                // A keyboard adjustment can leave the pointer over a
+                // different position. Never send an unmarked coordinate.
+                if (bridgeNudge.HasValue && bridgeNudge.Value!=y)
+                { Notice("Press Enter for the adjusted position or move the pointer to aim again."); return false; }
+                return IssueBridgeSite(v,y);
+            }
+            Notice("Centre outside a marked reach. Choose a clear position or press Esc.");
             return false;
         }
 
@@ -162,9 +281,9 @@ namespace Crossing
             if (!PlacingBridge)
             {
                 bool ready=available && worker>0;
-                ui.Button(new Rect(30,473,258,38),"Preview midpoint",
-                    ()=>BeginBridgeSite(span,worker,v.ConfigRevision,midpoint:true),enabled:CanCommand && ready,size:15);
-                string label=ready ? $"{PassageName(span)} site   ·   #{worker}…" : "Choose site…";
+                ui.Button(new Rect(30,473,258,38),"Preview near worker",
+                    ()=>BeginBridgeSite(span,worker,v.ConfigRevision,preview:true),enabled:CanCommand && ready,size:15);
+                string label=ready ? $"Choose site   ·   Worker #{worker}" : "Choose site…";
                 ui.Button(new Rect(296,473,258,38),label,
                     ()=>BeginBridgeSite(span,worker,v.ConfigRevision),primary:ready,enabled:CanCommand && ready,size:15);
                 return;
@@ -172,10 +291,13 @@ namespace Crossing
             ui.Button(new Rect(30,473,114,38),"←  0.5 m north",()=>ShiftBridgeSite(view!,-1),size:14);
             ui.Button(new Rect(150,473,114,38),"0.5 m south  →",()=>ShiftBridgeSite(view!,1),size:14);
             int? chosen=bridgeNudge;
-            ui.Button(new Rect(270,473,189,38),chosen.HasValue ? "Build at "+BridgePosition(v.Layout,chosen.Value) : "Build after adjustment",
+            int owner=bridgeWorker;
+            bool readyHere=chosen.HasValue && BridgeAvailable(v,chosen.Value);
+            ui.Button(new Rect(270,473,189,38),chosen.HasValue ? (planning ? "Plan " : "Order ")+BridgePosition(v.Layout,chosen.Value) : (planning ? "Click river to plan" : "Click river to order"),
                 ()=>{
-                    if (chosen.HasValue && bridgeNudge==chosen && view!=null) IssueBridgeSite(view,chosen.Value);
-                },primary:chosen.HasValue,enabled:chosen.HasValue,size:14);
+                    if (chosen.HasValue && bridgeNudge==chosen && bridgeWorker==owner && span==crossing &&
+                        view!=null) IssueBridgeSite(view,chosen.Value);
+                },primary:readyHere,enabled:readyHere,size:14);
             ui.Button(new Rect(465,473,89,38),"Cancel",CancelBridgePreview,size:15);
         }
 
@@ -186,13 +308,12 @@ namespace Crossing
         {
             if (!PlacingBridge || view!=v || !CheckBridgeWorker(v)) { ClearBridgeSite(); return false; }
             var d=new Directive(Maneuver.SiteBridge,bridgeWorker,crossing,y);
-            var band=v.Layout.BridgeBand(crossing);
-            if (y<band.Min || y>band.Max || !RidgeBridgePermit.Allows(v,d))
-            { Notice("That site is outside the permit. Choose a marked position."); return false; }
+            if (!v.Layout.CanBridge(crossing,y) || !BridgeAvailable(v,y))
+            { Notice("Site unavailable. Check the terrain and your other bridge orders."); return false; }
             if (!Send(d)) return false;
             ClearBridgeSite();
             painted=Sheet.None;
-            Acknowledge($"Worker #{d.Unit}   ·   Requested {PassageName(d.X)} at {BridgePosition(v.Layout,d.Y)} of Main.");
+            Acknowledge($"Worker #{d.Unit}   ·   Requested {PassageName(v.Layout,d.X)} at {BridgePosition(v.Layout,d.Y)} of Main.");
             if (!planning) { bridgeRequest=d; bridgeNotice=message; }
             return true;
         }
@@ -207,9 +328,9 @@ namespace Crossing
             { bridgeNotice=null; return; }
             var p=v.Passages[d.X];
             if (p.Builder==d.Unit && p.Side==v.Seat && p.Y==d.Y)
-                Notice($"Worker #{d.Unit} assigned   ·   {PassageName(d.X)} at {BridgePosition(v.Layout,d.Y)} of Main.");
+                Notice($"Worker #{d.Unit} assigned   ·   {PassageName(v.Layout,d.X)} at {BridgePosition(v.Layout,d.Y)} of Main.");
             else if (p.Open && p.Seen && v.Layout.SpanY(d.X)==d.Y)
-                Notice($"{PassageName(d.X)} is open at {BridgePosition(v.Layout,d.Y)} of Main.");
+                Notice($"{PassageName(v.Layout,d.X)} is open at {BridgePosition(v.Layout,d.Y)} of Main.");
             else if (Time.unscaledTime>=until)
                 Notice("Bridge order unconfirmed. Check the worker, route and alloy before retrying.");
             else return;
@@ -225,7 +346,8 @@ namespace Crossing
             int y=GuideBridgeY(v,crossing);
             bool aimed=PlacingBridge ? BridgePreview(v,out y) :
                 PlannedEngineer(crossing)!=0 || v.Passages[crossing].Builder>0;
-            var area=new Rect(0,154,ui.W,ui.H-292);
+            var area=BridgeGuideArea;
+            GeometryUtility.CalculateFrustumPlanes(lens,bridgeFrustum);
             GUI.BeginGroup(ui.Actual(area));
             try
             {
@@ -233,10 +355,18 @@ namespace Crossing
                 Vector2 Point(Vector3 p)=>new Vector2(p.x,Screen.height-p.y)/Scale-area.position;
                 void Stroke(int a,int b,int c,int d,Color color,float width)
                 {
-                    var p=Project(a,b);
-                    var q=Project(c,d);
-                    if (p.z<=lens.nearClipPlane || q.z<=lens.nearClipPlane) return;
-                    Line(Point(p),Point(q),color,width);
+                    // A long bank may begin behind the camera while the
+                    // middle is in view. Clip in space before projection.
+                    var p=RidgeField.SpanPoint(m,a,b);
+                    var q=RidgeField.SpanPoint(m,c,d);
+                    foreach (var plane in bridgeFrustum)
+                    {
+                        float start=plane.GetDistanceToPoint(p),end=plane.GetDistanceToPoint(q);
+                        if (start<0 && end<0) return;
+                        if (start<0) p=Vector3.Lerp(p,q,start/(start-end));
+                        else if (end<0) q=Vector3.Lerp(p,q,start/(start-end));
+                    }
+                    Line(Point(lens.WorldToScreenPoint(p)),Point(lens.WorldToScreenPoint(q)),color,width);
                 }
                 int left=RidgeLayout.OriginX-RidgeLayout.Bank,right=RidgeLayout.OriginX+RidgeLayout.Bank;
                 void Outline((int Min,int Max) band)
@@ -246,20 +376,22 @@ namespace Crossing
                     Stroke(left,band.Min,right,band.Min,Mint,2);
                     Stroke(left,band.Max,right,band.Max,Mint,2);
                 }
-                Outline(m.BridgeBand(crossing));
+                foreach (var reach in BridgeReaches(m,crossing)) Outline(reach);
                 if (!aimed) return;
-                Color flank=Amber;
+                Color guide=PlacingBridge && !BridgeAvailable(v,y) ? Coral : Amber;
+                Color flank=guide;
                 flank.a=.65f;
-                Stroke(left,y-RidgeLayout.LaneHalfWidth,right,y-RidgeLayout.LaneHalfWidth,flank,1);
-                Stroke(left,y+RidgeLayout.LaneHalfWidth,right,y+RidgeLayout.LaneHalfWidth,flank,1);
+                int half=m.FreePlacement ? RidgeMap.BridgeHalfWidth : RidgeLayout.LaneHalfWidth;
+                Stroke(left,y-half,right,y-half,flank,2);
+                Stroke(left,y+half,right,y+half,flank,2);
                 Stroke(left,y,right,y,Ink,7);
-                Stroke(left,y,right,y,Amber,3);
+                Stroke(left,y,right,y,guide,3);
                 for (int bank=0;bank<2;bank++)
                 {
                     var p=Project(bank==0 ? west : east,y);
                     if (p.z<=lens.nearClipPlane) continue;
                     ui.Fill(Center(Point(p),13),Ink);
-                    ui.Edge(Center(Point(p),13),Amber,3);
+                    ui.Edge(Center(Point(p),13),guide,3);
                 }
             }
             finally { GUI.EndGroup(); }

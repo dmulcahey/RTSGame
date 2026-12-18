@@ -20,8 +20,8 @@ namespace Crossing
         }
 
         // FS-U01. Six mounts stay radial. Only the lower track turns about
-        // the standing brass bearing. The survey runs in both directions
-        // along one axis, so reversing the track drive never spins a mount.
+        // the standing brass bearing. The tracks can drive in either
+        // direction, so reversing course never spins a mount.
         internal sealed class RunningGear
         {
             internal const int Count=6;
@@ -29,6 +29,7 @@ namespace Crossing
             private readonly Transform[] mounts=new Transform[Count], bearings=new Transform[Count];
             private int bound;
             private Vector3 lastCourse;
+            private (int X,int Y)? observed;
             private float lastFraction=-1;
             private int brakeTick=-1,observer=-2,lastTick=-1;
             private bool rolling;
@@ -41,11 +42,32 @@ namespace Crossing
                 bound++;
             }
 
+            // A moving report can be the first sight of the shop. Wait for
+            // a second visible position before steering. Owners and rivals
+            // use the same evidence, including on Stop and anchor orders.
+            internal void Observe(int tick,int pov,SitePhase phase,(int X,int Y) point)
+            {
+                var course=Vector3.zero;
+                if(observed is { } prior && pov==observer && tick>=lastTick)
+                {
+                    course=lastCourse;
+                    if(tick>lastTick && phase==SitePhase.Moving && prior!=point)
+                    {
+                        var step=new Vector3(point.X-prior.X,0,prior.Y-point.Y);
+                        if(Vector3.Dot(step,course)<0)step=-step;
+                        course=step.normalized;
+                    }
+                }
+                Report(tick,pov,phase,course);
+                if(phase!=SitePhase.None)observed=point;
+            }
+
             internal void Report(int tick,int pov,SitePhase phase,Vector3 course)
             {
                 // Align at the first moving report. While stopped, let the
                 // unloaded bearing settle over six simulation ticks. Never
                 // interpolate through concealment, rewinds or a POV switch.
+                observed=null;
                 if(phase==SitePhase.None || pov!=observer || tick<lastTick)
                 {
                     rolling=false;
@@ -53,7 +75,7 @@ namespace Crossing
                 }
                 observer=pov;
                 lastTick=tick;
-                bool moving=phase==SitePhase.Moving;
+                bool moving=phase==SitePhase.Moving && course!=Vector3.zero;
                 if(!moving && rolling)brakeTick=tick;
                 if(moving || phase==SitePhase.Disabled)brakeTick=-1;
                 rolling=moving;
@@ -73,7 +95,13 @@ namespace Crossing
                     var mount=mounts[i];
                     var local=Quaternion.Inverse(mount.localRotation)*course;
                     // Forward and reverse use the same undirected axle.
-                    if(local.x<0)local=-local;
+                    // At a right angle the millimetre rounding of successive
+                    // steps can alternate signs. Stay on the nearer bearing
+                    // through that narrow band instead of flipping 180°.
+                    var reference=Mathf.Abs(local.x)<.1f*Mathf.Abs(local.z)
+                        ?bearings[i].localRotation*Vector3.right:Vector3.right;
+                    float along=Vector3.Dot(reference,local);
+                    if(along<0 || along==0 && local.z<0)local=-local;
                     float angle=fraction*Mathf.Atan2(-local.z,local.x);
                     // The outside cleat reaches r=13.0852 m around 16°.
                     // Slide the rigid support into its socket before that

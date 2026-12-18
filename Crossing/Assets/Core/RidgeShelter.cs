@@ -6,6 +6,9 @@ namespace Crossing
 {
     public static class RidgeShelter
     {
+        public static bool ProvidesCover(Hull kind, Side faction, CampusReport works) =>
+            RidgeStanding.Armed(kind) || kind==Hull.Worker && works.LinkedCivic(faction) && works.Arrears==0;
+
         // Protection affects the post, never a passenger's damage or sight.
         public static int Reduction(int guards, RidgeConfig cfg) =>
             (int)Math.Min(50L, (long)Math.Max(0, guards) * cfg.CoverPerGuard);
@@ -65,7 +68,7 @@ namespace Crossing
             if (q == null || !q.Hold) return incoming;
             int guards = 0;
             foreach (var g in q.Guests)
-                if (RidgeStanding.Armed(g.Crew.Kind) || CivicOnline(target.Seat) && g.Crew.Kind==Hull.Worker) guards++;
+                if (RidgeShelter.ProvidesCover(g.Crew.Kind, sides[target.Seat], works[target.Seat])) guards++;
             int reduction = RidgeShelter.Reduction(guards, Config);
             return Math.Max(1, (int)(((long)incoming * (100 - reduction) + 50) / 100));
         }
@@ -90,17 +93,26 @@ namespace Crossing
         {
             int slot = -1;
             double best = double.PositiveInfinity;
-            for (int i = 0; i < RidgeLayout.SlotCount; i++)
+            var known=TravelFor(crew.Seat);
+            for (int i = 0; i < SiteExitCount; i++)
             {
                 if (i == avoid) continue;
-                var p = layout.ExitAt(host.Pad, i);
+                var p = SiteExit(host,i);
                 double d = Distance2(crew, p.X, p.Y);
-                if (d >= best || Assigned(crew, p.X, p.Y) || layout.Blocked(p.X, p.Y)) continue;
+                if (d >= best || Assigned(crew, p.X, p.Y) || known.Blocked(p.X, p.Y)) continue;
+                if (layout.FreePlacement)
+                {
+                    var route=FieldRoute(crew,p.X,p.Y);
+                    if(route==null) continue;
+                    double length=RidgeStanding.RouteLength(crew.X,crew.Y,route);
+                    d=length*length;
+                    if(d>=best) continue;
+                }
                 best = d;
                 slot = i;
             }
             if (slot < 0) return false;
-            var door = layout.ExitAt(host.Pad, slot);
+            var door = SiteExit(host,slot);
             if (!RidgeRoute(crew, door.X, door.Y)) return false;
             ReleaseTask(crew);
             crew.State = Work.Board;
@@ -173,7 +185,7 @@ namespace Crossing
         {
             var host = Find(crew.Receiver);
             if (host == null || host.Health <= 0 || host.BuildTicks != 0 || host.Seat != crew.Seat ||
-                !RidgeStanding.Producer(host.Kind) || (uint)crew.Slot >= RidgeLayout.SlotCount)
+                !RidgeStanding.Producer(host.Kind) || (uint)crew.Slot >= SiteExitCount)
             {
                 CancelBoarding(crew);
                 return;
@@ -184,7 +196,7 @@ namespace Crossing
                 CancelBoarding(crew);
                 return;
             }
-            var p = layout.ExitAt(host.Pad, crew.Slot);
+            var p = SiteExit(host,crew.Slot);
             if (crew.Path?.Count > 0)
             {
                 if (crew.Stalled >= Rate)
@@ -214,36 +226,30 @@ namespace Crossing
 
         private bool TryLeave(Quarters q, Unit crew)
         {
-            for (int i = 0; i < RidgeLayout.SlotCount; i++)
+            if(!ReleaseDoor(q.Host,crew,crew.Kind,false,out var p)) return false;
+            RidgeApplyStats(crew);
+            crew.X = p.X;
+            crew.Y = p.Y;
+            RidgeStop(crew);
+            units.Add(crew);
+            // Clear one footprint beyond the actual side used, at normal
+            // speed. A resident never takes on a production rally or job.
+            bool vertical=layout.FreePlacement && Math.Abs(p.Y-q.Host.Y)>SiteOf(q.Host).HalfY;
+            int direction=vertical ? Math.Sign(p.Y-q.Host.Y) : Math.Sign(p.X-q.Host.X);
+            var known=TravelFor(crew.Seat);
+            bool ClearTo(int forward,int across)
             {
-                var p = layout.ExitAt(q.Host.Pad, i);
-                // Probe with the actual evacuee. Leads need a different gap.
-                if (!RidgeOpen(crew, p.X, p.Y)) continue;
-                RidgeApplyStats(crew);
-                crew.X = p.X;
-                crew.Y = p.Y;
-                RidgeStop(crew);
-                units.Add(crew);
-                // Clear one footprint beyond the doorway at normal speed.
-                // Never inherit a production rally, discard cargo or restart
-                // an old task merely because the crew has left a building.
-                int direction = Math.Sign(p.X - q.Host.X);
-                bool ClearTo(int dx, int dy)
-                {
-                    int x = p.X + direction * dx, y = p.Y + dy;
-                    return layout.Clear(p.X,p.Y,x,y) && !Assigned(crew,x,y) &&
-                        !Threat(crew.Seat,x,y) && RidgeRoute(crew,x,y);
-                }
-                // The neighbouring gun pad can leave less than a full
-                // footprint straight ahead. Try both open diagonals too.
-                int diagonal = (int)Math.Ceiling((MixedGap + 1) / Math.Sqrt(2));
-                if (ClearTo(MixedGap + 1,0) || ClearTo(diagonal,diagonal) ||
-                    ClearTo(diagonal,-diagonal)) crew.State = Work.Move;
-                evacuated[crew.Seat]++;
-                q.NoticeUntil = Tick + BattleEvent.Lifetime;
-                return true;
+                int x=p.X+(vertical ? across : direction*forward);
+                int y=p.Y+(vertical ? direction*forward : across);
+                return known.Clear(p.X,p.Y,x,y) && !Assigned(crew,x,y) &&
+                    !Threat(crew.Seat,x,y) && RidgeRoute(crew,x,y);
             }
-            return false;
+            int diagonal = (int)Math.Ceiling((MixedGap + 1) / Math.Sqrt(2));
+            if (ClearTo(MixedGap + 1,0) || ClearTo(diagonal,diagonal) ||
+                ClearTo(diagonal,-diagonal)) crew.State = Work.Move;
+            evacuated[crew.Seat]++;
+            q.NoticeUntil = Tick + BattleEvent.Lifetime;
+            return true;
         }
 
         // After the entire volley and before production. Even a pending

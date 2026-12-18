@@ -68,6 +68,7 @@ internal static class NetworkChecks
 
     private static Contact Opening(DuelView view, int index)
     {
+        if(view.Layout.FreePlacement) return Actor(view,RidgeHomestead.OpeningId(view.Seat,index));
         var point = view.Layout.StartAt(view.Seat,view.HomePad,index);
         return Array.Find(view.Units, c => c.Seat == view.Seat && c.X == point.X && c.Y == point.Y) ??
             throw new InvalidOperationException($"seat {view.Seat} missing opening actor at {point}");
@@ -91,6 +92,7 @@ internal static class NetworkChecks
                 c.QueueTicks == 0 && c.NodeId == -1 && c.AttackId == -1 && c.RepairId == -1 &&
                 c.BoardingId == 0 && !c.HoldPost && !c.BlockedExit && !c.Evacuating &&
                 c.GridHeld == 0 && c.Scrap == 0 && c.WreckId == 0 &&
+                !c.Placement && c.PlannedX==0 && c.PlannedY==0 && c.FoundationId==0 && c.BuildTotal==0 &&
                 c.QueueTotal == 0 && c.PaidAlloy == 0 && c.PaidRare == 0 &&
                 c.State == Work.Idle && c.RallyX == 0 && c.RallyY == 0 && c.WorkTicks == 0,
                 $"opponent orders or economy leaked for {c.Id}");
@@ -250,10 +252,31 @@ internal static class NetworkChecks
                 int ended=pair.owner.Latest!.Tick;
                 Wait(()=>pair.peer.Latest!.Tick>=ended,"order barrier");
             }
-            Console.WriteLine($"PASS DL19 v{survey.BoardVersion} native pair, two private outer coordinates and payments, independent refunds on both banks");
+            Console.WriteLine($"PASS DL20 v{survey.BoardVersion} native pair, two private outer coordinates and payments, independent refunds on both banks");
             return;
         }
-        Console.WriteLine("PASS DL19 Frontier native pair, 22 seams and both northern claims, private reports");
+        Console.WriteLine("PASS DL20 Frontier native pair, 22 seams and both northern claims, private reports");
+    }
+
+    private static (int X,int Y) NetworkLot(DuelView view,int worker)
+    {
+        var baseSite=Headquarters(view);
+        for(int distance=12197;distance<=38000;distance+=3047)
+        foreach(var offset in new[]{(1,0),(-1,0),(0,-1),(0,1),(1,-1),(-1,-1)})
+        {
+            var lot=new RidgeSite(0,view.Seat,Hull.Depot,baseSite.X+offset.Item1*distance,baseSite.Y+offset.Item2*distance);
+            if(RidgeSiting.Probe(view,worker,Hull.Depot,lot.X,lot.Y).Length==0 &&
+               !Array.Exists(view.Units,c=>lot.Blocks(c.X,c.Y) || lot.Blocks(c.TargetX,c.TargetY)))
+                return (lot.X,lot.Y);
+        }
+        throw new InvalidOperationException("No free lot in the lobby expansion trial");
+    }
+
+    internal static void FreeHost()
+    {
+        var exe=System.IO.Path.GetFullPath("Builds/Host/CrossingServer");
+        Frontier(exe,true);
+        Ridge(exe);
     }
 
     private static void Ridge(string exe)
@@ -293,6 +316,23 @@ internal static class NetworkChecks
             Require(lead.Kind == Hull.Lead && lead.Maximum == RidgeStats.Hits(Hull.Lead) / 2 &&
                 lead.Health == lead.Maximum, "host HP not applied or stock substituted for health");
         }
+        // Same signed client path as the field chooser. Its first
+        // authorized report acknowledges the exact point before commitment.
+        foreach(var link in new[]{a,b})
+        {
+            var prior=link.Latest!;
+            var current=Headquarters(prior);
+            int dx=prior.Seat==0?931:-931;
+            int x=current.X+dx, y=current.Y-327;
+            Require(prior.Layout.FreePlacement && RidgeHomestead.Survey(prior,x,y).Allowed &&
+                link.Send(new Directive(Maneuver.FoundHome,0,x,y)),"Relocate an opening HQ");
+            Wait(()=>Headquarters(link.Latest!).X==x,"opening HQ confirmation");
+            var changed=link.Latest!;
+            Require(changed.Layout.Structures.Length==1 && changed.Tick==0 && changed.Plan==0 &&
+                changed.RivalHomePad<0 && Headquarters(changed).Y==y &&
+                Headquarters(changed).Id==current.Id && changed.Layout.Blocked(x,y),"private setup lost its chosen centre");
+        }
+        west=a.Latest!;east=b.Latest!;
         var ready = new Directive(Maneuver.Commit, 1);
         Require(b.Send(ready), "guest ready");
         Wait(() => b.Latest!.Plan == 1, "guest commitment");
@@ -351,7 +391,7 @@ internal static class NetworkChecks
             a.Send(new Directive(Maneuver.Reserve,0)) && b.Send(new Directive(Maneuver.Reserve,0)), "clear policies");
         Wait(()=>a.Latest!.KeepAlloy==0 && b.Latest!.KeepAlloy==0 && Actor(a.Latest!,attacker).Fire==FirePolicy.Free &&
             Actor(b.Latest!,defender).Fire==FirePolicy.Free, "clear acknowledgement");
-        Console.WriteLine("DL19 standing orders acknowledged on both clients, foreign stop refused, production reserves held.");
+        Console.WriteLine("DL20 standing orders acknowledged on both clients, foreign stop refused, production reserves held.");
 
         int westX = RidgeLayout.OriginX - 6000, eastX = RidgeLayout.OriginX + 6000;
         Require(a.Send(new Directive(Maneuver.Gather, eastIdle, RidgeLayout.HomeNode(east.HomePad))) &&
@@ -373,9 +413,10 @@ internal static class NetworkChecks
             Actor(loaded, gatherer).CargoKind == 0, "pickup credited undelivered alloy");
         Wait(() => a.Latest!.Stock == west.Stock + cargo, "cargo failed to reach the depot");
         int hq = Headquarters(west).Id;
+        var site=NetworkLot(a.Latest!,builder);
         Require(a.Send(new Directive(Maneuver.Stop, gatherer)) &&
             a.Send(new Directive(Maneuver.Train, hq, (int)Hull.Patrol)) &&
-            a.Send(new Directive(Maneuver.Build, builder, RidgeLayout.Yard(0), (int)Hull.Depot)), "production and expansion");
+            a.Send(new Directive(Maneuver.PlaceDepot, builder, site.X, site.Y)), "production and expansion");
         Wait(() => Actor(a.Latest!, hq).Queued == 1 && Actor(a.Latest!, builder).State == Work.Build,
             "training queue or worker build");
         int paid = west.Stock + cargo - rules.Price(Hull.Patrol) - rules.Price(Hull.Depot);
@@ -409,7 +450,7 @@ internal static class NetworkChecks
         Require(!Array.Exists(b.Latest!.Units, c => c.Id == defender) &&
             Actor(b.Latest!, eastIdle).Kind == Hull.Worker && b.Latest!.Winner == -1,
             "patrol loss ended the match or changed surviving identities");
-        Wait(() => Array.Exists(a.Latest!.Units, c => c.Kind == Hull.Depot && c.Pad == RidgeLayout.Yard(0) && c.BuildTicks == 0) &&
+        Wait(() => Array.Exists(a.Latest!.Units, c => c.Kind == Hull.Depot && c.Pad == -1 && c.X==site.X && c.Y==site.Y && c.BuildTicks == 0) &&
             Array.Exists(a.Latest!.Units, c => c.Seat == 0 && c.Kind == Hull.Patrol &&
                 !Array.Exists(west.Units, old => old.Id == c.Id)), "new identities or build completion", 55);
         Require(a.Latest!.Stock == paid && b.Latest!.Stock == east.Stock && a.Latest!.Winner == -1 &&
@@ -418,7 +459,7 @@ internal static class NetworkChecks
             a.Latest!.RivalHomePad<0 && b.Latest!.RivalHomePad<0, "patrol contact revealed private HQ");
         for(int i=0;i<RidgeMap.Fields;i++)
             Require(a.Latest!.Layout[i]==b.Latest!.Layout[i],"survey disagreement");
-        Console.WriteLine("PASS DL19 paired rules, fog, legal commands, physical delivery, training, expansion, focused fire and loss");
+        Console.WriteLine("PASS DL20 paired rules, fog, legal commands, physical delivery, training, expansion, focused fire and loss");
         if (siege)
         {
             SiegeOverTcp(a, b);
@@ -605,7 +646,7 @@ internal static class NetworkChecks
             first.Events[0].Source==rival && first.Events[0].Target==guard &&
             Actor(first,rival).Health==Actor(first,rival).Maximum, "unwanted first volley on resume");
         Read(fence.Action,fence.Unit,fence.X);
-        Console.WriteLine("DL19 two commands once before resume, only the opposing guard fired on the first tick.");
+        Console.WriteLine("DL20 two commands once before resume, only the opposing guard fired on the first tick.");
     }
 
     // Use exactly the same authority, sender, TCP client and consumer that play
@@ -808,8 +849,8 @@ internal static class NetworkChecks
         string[] invite = host.Invite.Split('/');
         // DUL4 expects a fixed roster and DUL5 cannot interpret repairs.
         // An otherwise valid invite must leave the guest seat available.
-        Require(DuelWire.Version == 0x39314C44u, "expected DL19");
-        foreach (uint version in new[] { 0x334C5544u, 0x344C5544u, 0x354C5544u, 0x364C5544u, 0x374C5544u, 0x384C5544u, 0x394C5544u, 0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u, 0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u })
+        Require(DuelWire.Version == 0x30324C44u, "expected DL20");
+        foreach (uint version in new[] { 0x334C5544u, 0x344C5544u, 0x354C5544u, 0x364C5544u, 0x374C5544u, 0x384C5544u, 0x394C5544u, 0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u, 0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u, 0x39314C44u })
         using (var old = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = 2000 })
         {
             old.Connect(IPAddress.Loopback, int.Parse(invite[3]));
@@ -980,7 +1021,7 @@ internal static class NetworkChecks
         Require(link.Send(new Directive(Maneuver.Concede)), "Ridge rematch end");
         Wait(() => link.Closed, "Ridge rematch closure");
         Require(link.Latest!.Winner == 1, "Ridge closure hid the final result");
-        Console.WriteLine("PASS startup/lobby cancel, AI rematch, live pause, edit, revision lock, step and DL19 plan before resume");
+        Console.WriteLine("PASS startup/lobby cancel, AI rematch, live pause, edit, revision lock, step and DL20 plan before resume");
     }
 
     private static DuelView RoundTrip(DuelView source, Action<BinaryWriter>? corrupt = null)
@@ -994,7 +1035,7 @@ internal static class NetworkChecks
         using var input = new BinaryReader(bytes);
         Require(input.ReadByte() == DuelWire.Playing, "missing view marker");
         var result = DuelWire.ReadView(input);
-        Require(bytes.Position == bytes.Length, "trailing data in DL19 frame");
+        Require(bytes.Position == bytes.Length, "trailing data in DL20 frame");
         return result;
     }
 
@@ -1028,7 +1069,7 @@ internal static class NetworkChecks
             "rival saw private service details or a hidden event serial gap");
 
         // Exercise the read validator independently, after the encoder has
-        // accepted the genuine frame. A DL19 event ends in int, bool, int.
+        // accepted the genuine frame. A DL20 event ends in int, bool, int.
         var single = owner.WithEvents(new[] { patch });
         single.EventSerial = patch.Serial;
         foreach (var bad in new[] { (1, false, 7), (0, true, 7), (0, false, 0), (0, false, -1), (0, false, 101) })
@@ -1036,7 +1077,7 @@ internal static class NetworkChecks
             var mixed = patch;
             (mixed.Damage, mixed.Lethal, mixed.Repaired) = bad;
             Invalid(single.WithEvents(new[] { mixed }), "invalid repair accepted by codec");
-            Invalid(single, "invalid repair accepted by DL19 reader", output =>
+            Invalid(single, "invalid repair accepted by DL20 reader", output =>
             {
                 output.BaseStream.Seek(-9, SeekOrigin.End);
                 output.Write(mixed.Damage);
@@ -1048,7 +1089,7 @@ internal static class NetworkChecks
         single.Events[0].X = patch.TX;
         single.Events[0].Y = patch.TY;
         Invalid(single, "anonymous repair accepted");
-        Console.WriteLine("PASS DL19 owner-only service, visible recovery, exact charge and malformed repair refusals");
+        Console.WriteLine("PASS DL20 owner-only service, visible recovery, exact charge and malformed repair refusals");
     }
 
     // Exercise the production codec independently of pathfinding. The late
@@ -1091,7 +1132,7 @@ internal static class NetworkChecks
         view.EventSerial = 0;
         rival.Id = mine.Id;
         Invalid(view, "duplicate contact identity accepted");
-        Console.WriteLine("PASS DL19 sparse identities, private targets, retained impacts and malformed frame checks");
+        Console.WriteLine("PASS DL20 sparse identities, private targets, retained impacts and malformed frame checks");
     }
 
     private static void InvalidRidgePreset(string exe, string encoded)
@@ -1167,7 +1208,7 @@ internal static class NetworkChecks
             Array.FindAll(east.Units,u=>u.Id==worker.Id).Length==1 &&
             Actor(east,worker.Id).Health==worker.Health && Actor(east,worker.Id).Kind==worker.Kind,
             "evacuation leaked or changed crew identity");
-        Console.WriteLine($"DL19 private grids and hold policies, worker #{worker.Id} sheltered at tick {inside.Tick}, out at {east.Tick}.");
+        Console.WriteLine($"DL20 private grids and hold policies, worker #{worker.Id} sheltered at tick {inside.Tick}, out at {east.Tick}.");
     }
 
     private static void PresetLimits(string exe)
@@ -1288,7 +1329,7 @@ namespace Crossing
         // Recreate the pressure03 terminal economy without replaying it.
         internal static Duel NoForces(int capable, bool depleted, Hull? survivor=null, bool crossfire=false)
         {
-            var d = new Duel(Arena.Ridge,Side.FarShore,Side.Custodians);
+            var d = new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,freePlacement:false);
             d.units.Clear();
             foreach (int pad in new[]{0,6,7,8,3,9,10,5,11})
             {

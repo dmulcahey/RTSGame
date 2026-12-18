@@ -218,14 +218,14 @@ namespace Crossing
                         // Both clients must have been sent the first live tick before
                         // orders can count, even for a batch containing the last commit.
                         if (duel.Tick == 0 && action != (byte)Maneuver.Commit &&
-                            action != (byte)Maneuver.Concede) continue;
+                            action != (byte)Maneuver.Concede && action != (byte)Maneuver.FoundHome) continue;
                         if (duel.Map == Arena.Ridge && action == (byte)Maneuver.Commit)
                         {
                             if (unit != 1 || x != duel.BoardAgreement || y != duel.ConfigRevision) continue;
                             changed |= duel.Apply(seat, new Directive(Maneuver.Commit, 1));
                             continue;
                         }
-                        // Only March and Rally carry map coordinates. Do not
+                        // Follow each directive’s typed frame. Do not
                         // interpret IDs, costs or rule values as destinations.
                         if (duel.Map == Arena.Ridge
                             ? !RidgeFrame((Maneuver)action, unit, x, y, duel.Solo && seat == 0)
@@ -247,6 +247,8 @@ namespace Crossing
                 Maneuver.Stance or Maneuver.Duty or Maneuver.Maintain or Maneuver.RallyNode or Maneuver.Reserve
                     or Maneuver.Grid or Maneuver.Shelter or Maneuver.HoldPost or Maneuver.Evacuate or Maneuver.Recover or Maneuver.CancelJob or Maneuver.Breach or Maneuver.Engineer or Maneuver.Escort
                     or Maneuver.Face or Maneuver.Signal or Maneuver.Resupply or Maneuver.ClearSite or Maneuver.Found or Maneuver.SiteBridge
+                    or Maneuver.PlaceBase or Maneuver.PlaceDepot or Maneuver.PlaceTower or Maneuver.ResumeSite
+                    or Maneuver.SiteWorks or Maneuver.FoundHome
                     => RidgeStanding.Valid(action,unit,x,y),
                 Maneuver.Gather => unit > 0 && (uint)x < RidgeLayout.MaxSites && y == 0,
                 Maneuver.Attack or Maneuver.Repair => unit > 0 && x > 0 && y == 0,
@@ -254,7 +256,7 @@ namespace Crossing
                 Maneuver.CancelResearch => unit>0 && x==0 && y==0,
                 Maneuver.Train => unit > 0 && (uint)x <= (int)Hull.Scout &&
                     (y == 0 || (x == (int)Hull.Worker && y > 0)),
-                Maneuver.Build => unit > 0 && (uint)x < RidgeLayout.PadCount && (uint)y <= (int)Hull.Tower,
+                Maneuver.Build => false, // the public host accepts world-space orders only
                 Maneuver.Stop => unit > 0 && x == 0 && y == 0,
                 Maneuver.TuneActor => solo && unit>0 && RidgeScope.Supported(RidgeScope.Index(x)) && y>=0,
                 Maneuver.TuneFuture => solo && RidgeScope.Renewable(unit) && y>=0,

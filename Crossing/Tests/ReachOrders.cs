@@ -20,7 +20,7 @@ namespace Crossing
                 Duel Start(bool solo=false,RidgeConfig? preset=null)
                 {
                     var map=RidgeMap.Generate(68231,seat!=0);
-                    var d=new Duel(Arena.Ridge,seat==0?Side.FarShore:Side.Custodians,Side.FarShore,preset??cfg,solo,map,0);
+                    var d=new Duel(Arena.Ridge,seat==0?Side.FarShore:Side.Custodians,Side.FarShore,preset??cfg,solo,map,0, freePlacement:false);
                     Order(d,0,Maneuver.Commit,1);Order(d,1,Maneuver.Commit,1);
                     return d;
                 }
@@ -92,8 +92,13 @@ namespace Crossing
                 Adjust(active,GridField("worksPower"),7);
                 Advance(active,29);
                 Require(active.View(other).HomeWorks.Arrears==1,"incorrect service repayment");
+                Require(!RidgeShelter.ProvidesCover(Hull.Worker,Side.Custodians,active.View(other).HomeWorks) &&
+                    RidgeShelter.ProvidesCover(Hull.Patrol,Side.Custodians,active.View(other).HomeWorks),"arrears cover");
                 active.Step();
                 Require(active.View(other).HomeWorks.Arrears==0,"arrears did not clear");
+                Require(RidgeShelter.ProvidesCover(Hull.Worker,Side.Custodians,active.View(other).HomeWorks) &&
+                    !RidgeShelter.ProvidesCover(Hull.Worker,Side.FarShore,active.View(other).HomeWorks) &&
+                    !RidgeShelter.ProvidesCover(Hull.Worker,Side.Custodians,v.HomeWorks),"linked service cover");
                 Order(active,seat,Maneuver.Found,0,1);
                 Advance(active,30);
                 k=active.View(seat).HomeWorks;

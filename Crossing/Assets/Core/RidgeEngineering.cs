@@ -84,7 +84,7 @@ namespace Crossing
                     mask = report.Open ? mask | bit : mask & ~bit;
                 }
                 sawBreak[seat] = 0;
-                var observed = known.WithWorks(mask,sites,built,cleared);
+                var observed = known.WithReportedWorks(mask,sites,built,cleared);
                 reports[seat] = observed;
                 // A newly spotted deck, even a collapsed one, can invalidate
                 // a proposal on the other strip. A paused sight edit can do
@@ -145,16 +145,17 @@ namespace Crossing
         {
             // Only an owned assignment blocks a second dispatch. Never use
             // CurrentPassages or an opponent's order to answer a permit query.
-            Unit? builder = null;
-            int owned = 0;
+            var bookings = new RidgeBridgePermit.Bookings();
             foreach (var actor in units)
+            {
                 if (actor.Seat == seat && actor.State == Work.Engineer && actor.Span >= 0)
-                {
-                    owned |= 1 << actor.Span;
-                    if (actor.Span == span) builder = actor;
-                }
+                    bookings.Add(span,actor.Span,actor.Id,actor.SpanSite);
+                if (actor.Seat==seat && actor.Kind==Hull.Worker && actor.State==Work.Build &&
+                    actor.Foundation<0 && layout.FreeBanks && RidgeBridgePermit.IsField(span))
+                    bookings.AddLot(actor.Id,seat,actor.PlannedKind,actor.PlannedX,actor.PlannedY);
+            }
             return new RidgeBridgePermit(TravelFor(seat), span, Config, sides[seat], seat,
-                stock[seat], builder?.Id ?? 0, builder?.SpanSite ?? 0, owned);
+                stock[seat], bookings);
         }
 
         // Check sight before consulting a private warning or a physical
@@ -235,15 +236,28 @@ namespace Crossing
             return true;
         }
 
+        // Physical building handoff only. A hidden worker en route never
+        // claims ground. An installed first section holds its clear approach.
+        private bool MeetsActiveBridge(RidgeSite site)
+        {
+            if (!CurrentPassages.FreeBanks) return false;
+            foreach (var u in units)
+                if (u.State==Work.Engineer && u.Health>0 && u.Span>=2 &&
+                    u.WorkTicks<u.ConstructionTicks && RidgeMap.MeetsLanding(u.SpanSite,site))
+                    return true;
+            return false;
+        }
+
         private void EngineerAtBank(Unit u)
         {
             int i = u.Span;
             var p = layout.Approach(i, u.SpanBank);
             if (Distance2(u, p.X, u.SpanSite) > 1)
             {
-                // ObservePassages handles legal discovery en route. A hidden
-                // competing footing cannot decide a remote order or refund.
-                if (!(u.Path?.Count > 0)) WorkUnavailable(u);
+                // A visible facility can also close access between updates
+                // to the passage mask. Never query physical occupancy here.
+                if (!(u.Path?.Count > 0) ||
+                    RidgeBridgePermit.Unavailable(TravelFor(u.Seat),i,u.SpanSite)) WorkUnavailable(u);
                 return;
             }
             // One physical handoff per crossing, including the original
@@ -252,6 +266,7 @@ namespace Crossing
             // against a new lower-limit order, even while travelling.
             // Resolve only here, never on a remote reservation request.
             int occupied = 0;
+            bool overlaps = false;
             if (u.WorkTicks == u.ConstructionTicks)
                 foreach (var other in units)
                 {
@@ -260,8 +275,12 @@ namespace Crossing
                         other.SpanLimit>u.SpanLimit && other.Escrow>0;
                     if (other.WorkTicks<other.ConstructionTicks || earlierTerms)
                         occupied |= 1 << other.Span;
+                    // Distinct free permits can intersect physically. An
+                    // unseen walking crew does not reserve a piece of bank.
+                    if (CurrentPassages.FreeBanks && i>=2 && other.Span>=2 && other.WorkTicks<other.ConstructionTicks &&
+                        RidgeMap.DecksOverlap(u.SpanSite,other.SpanSite)) overlaps=true;
                 }
-            if ((occupied & (1 << i)) != 0 ||
+            if (overlaps || (occupied & (1 << i)) != 0 ||
                 RidgeBridgePermit.Unavailable(CurrentPassages, i, u.SpanSite) ||
                 RidgeBridgePermit.Full(CurrentPassages, i, u.SpanLimit, occupied))
             {
@@ -322,7 +341,7 @@ namespace Crossing
             if(layout.Wilds)
                 for(int id=RidgeFeature.Fixed;id<v.Features.Length;id++)
                     if(v.Features[id].Health==0 && RidgeFeature.Exists(layout,id))cleared|=1<<id;
-            v.Layout=v.Layout.WithWorks(mask,sites,built,cleared);
+            v.Layout=v.Layout.WithReportedWorks(mask,sites,built,cleared);
             foreach (var c in v.Units)
             {
                 if (c.Kind != Hull.Worker && c.State != Work.Breach) continue;

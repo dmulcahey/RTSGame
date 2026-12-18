@@ -233,13 +233,17 @@ Shader "Crossing/ValleySurface"
                 float4 connectors = max(toWorks-1.45, loading-5);
                 float service = min(min(connectors.x,connectors.y),min(connectors.z,connectors.w));
                 service = min(service,min(min(inlets.x,inlets.y),min(inlets.z,inlets.w)));
+                // A zero apron vector means the road mask stands alone.
+                // Never infer a loading face at the old pad or world origin.
+                bool fixedAprons = farms.x > 0;
+                if (!fixedAprons) service = 1e4;
                 float2 uv = (p + _RouteExtent.zw)/_RouteExtent.xy;
                 distanceToRoad = SAMPLE_TEXTURE2D(_RouteMap,sampler_Verge,uv).r*8;
                 // Keep the authored truss and stone landings. Generated rights of
                 // way take over inland. Loading aprons serve all possible bases.
                 float transition = smoothstep(13,20,x)*(1-smoothstep(228,256,x))*(shelf ? 1 : 1-smoothstep(68,78,end));
                 road = lerp(road,distanceToRoad-halfWidth,transition);
-                if (shelf)
+                if (shelf && _ShelfBays.w > 0)
                 {
                     // The wide haul surfaces use the same surveyed metres as
                     // the transport clearances. Keep the two narrower feeder
@@ -257,7 +261,8 @@ Shader "Crossing/ValleySurface"
                 float spur = min(max(inside - (2-.43*bend),end-middle-1),service);
                 // The surveyed landing remains neutral even with no field
                 // bridge. Taper it into the same service street as both ramps.
-                spur = min(spur,max(x-18,end-lerp(4.85,1.65,smoothstep(12.45,18,x))));
+                if (fixedAprons)
+                    spur = min(spur,max(x-18,end-lerp(4.85,1.65,smoothstep(12.45,18,x))));
                 float turn = saturate(.5 + (road-spur)/4.4);
                 through = 1-turn;
                 return lerp(road,spur,turn) - 2.2*turn*(1-turn);
@@ -390,7 +395,8 @@ Shader "Crossing/ValleySurface"
                 float bias = p.x < 0 ? _WorksPlan.x : _WorksPlan.y;
                 float bankRun = (_ShelfBays.x+_ShelfBays.y-2*x)/max(1,_ShelfBays.y-_ShelfBays.x);
                 float haul = smoothstep(-.64,.64,bias*bankRun);
-                float returnLeg = (1-haul)*smoothstep(_ShelfLanes.y-_ShelfLanes.z*3,_ShelfLanes.y,p.y);
+                float returnLeg = _ShelfLanes.z > 0 ? (1-haul)*
+                    smoothstep(_ShelfLanes.y-max(.001,_ShelfLanes.z*3),_ShelfLanes.y,p.y) : 0;
                 shoulder *= 1-.65*returnLeg*(1-hardstand);
                 float3 ballast = (float3(.29,.221,.136)+.63*sediment)*grain;
                 float rut = smoothstep(.81,.99,wear+.22*rubble-.14*drift);

@@ -3,7 +3,7 @@ namespace Crossing
 {
     public enum Side : byte { Custodians, FarShore }
     public enum Arena : byte { Narrows, Divide, Ridge }
-    public enum Maneuver : byte { Commit, Train, March, Concede, Gather, Build, Attack, Rally, Stop, Tune, Pause, Step, Repair, Research, CancelResearch, Stance, Duty, Maintain, Reserve, RallyNode, Shelter, Evacuate, HoldPost, Grid, Recover, CancelJob, Breach, Engineer, Escort, TuneActor, TuneFuture, Face, Signal, Resupply, ClearSite, Found, SiteBridge }
+    public enum Maneuver : byte { Commit, Train, March, Concede, Gather, Build, Attack, Rally, Stop, Tune, Pause, Step, Repair, Research, CancelResearch, Stance, Duty, Maintain, Reserve, RallyNode, Shelter, Evacuate, HoldPost, Grid, Recover, CancelJob, Breach, Engineer, Escort, TuneActor, TuneFuture, Face, Signal, Resupply, ClearSite, Found, SiteBridge, PlaceBase, PlaceDepot, PlaceTower, ResumeSite, SiteWorks, FoundHome }
     public enum Hull : byte { Base, Patrol, Heavy, Lead, Worker, Depot, Tower, Scout }
     public enum Work : byte { Idle, Move, Gather, Return, Build, Attack, Train, Blocked, Repair, Board, Salvage, Breach, Engineer, Resupply, Commission }
 
@@ -51,6 +51,11 @@ namespace Crossing
         public CrewInfo Crew;
         public int Veteran;
         public int QueueTotal, BuildTotal, PaidAlloy, PaidRare;
+        // Plans are known to the ordering seat. Only committed foundations
+        // take up physical space or acquire a public actor identity.
+        public bool Placement;
+        public Hull PlannedKind;
+        public int PlannedX, PlannedY, FoundationId;
         public Hull Next;
         public FirePolicy Fire;
         public Duty Duty;
@@ -76,9 +81,9 @@ namespace Crossing
     // Repairs carry the actual health restored and always identify their worker.
     public struct BattleEvent
     {
-        // A single volley can contain all 100 mobiles and four armed buildings.
+        // Reserve for a simultaneous volley from every mobile and structure.
         // Local previews retain a short history. Transport uses a separate bound.
-        public const int Limit = 128, Lifetime = 60, Backlog = 1024;
+        public const int Limit = RidgeSiting.MaxContacts, Lifetime = 60, Backlog = 1024;
         public int Serial, Tick, Source, Target, X, Y, TX, TY, Damage, Repaired;
         public bool Lethal;
     }

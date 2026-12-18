@@ -1,0 +1,434 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        private sealed partial class RidgeOpponent
+        {
+            // A one-decision projection from the owner's report. The map supplies
+            // geography, never a list of places where buildings must go. Prices,
+            // authority, collision on arrival and cargo routing remain in Core.
+            private sealed class SupplyMap
+            {
+                private readonly DuelView view;
+                private readonly Contact[] ours, safe;
+                private readonly List<int> seams = new List<int>();
+                private readonly double[] haul;
+                private readonly int local;
+                private readonly bool noReceiver;
+                private readonly Func<int,int,bool> overrun;
+                internal readonly Contact? Rear, Front;
+                internal readonly bool LocalAlloy;
+                internal readonly int Mills, Wanted;
+                internal readonly (int X, int Y) Forward;
+
+                internal SupplyMap(DuelView v, Contact[] team, bool[] exhausted, Func<int,int,bool> overrunAt)
+                {
+                    view = v;
+                    ours = team;
+                    overrun = overrunAt;
+                    noReceiver = !team.Any(c=>RidgeStanding.Producer(c.Kind) && c.BuildTicks==0);
+                    safe = Array.FindAll(ours, c => RidgeStanding.Producer(c.Kind) && c.BuildTicks == 0 &&
+                        !overrun(c.X,c.Y));
+                    var depots = safe.Where(c => c.Kind == Hull.Depot)
+                        .OrderBy(c => FrontDistance(c)).ThenBy(c => c.Id).ToArray();
+                    Mills = depots.Length;
+                    Front = depots.FirstOrDefault();
+                    Rear = depots.LastOrDefault();
+                    var reserve = Front ?? safe.FirstOrDefault() ?? team.FirstOrDefault();
+                    if (reserve != null) Forward = (reserve.X,reserve.Y);
+
+                    local = Math.Max(2*Clearance,view.Config.Speed(Hull.Worker,view.Own)*LocalHaulSeconds);
+                    haul = new double[view.Layout.SiteTotal];
+                    int work = 0;
+                    for (int id=0; id<view.Layout.SiteTotal; ++id)
+                    {
+                        var node=view.Layout.Site(id);
+                        if (view.Remaining[id]<=0 || exhausted[id] || node.Seat!=view.Seat && !view.Observed(id)) continue;
+                        if (overrun(node.X,node.Y)) continue;
+                        if (node.Seat==view.Seat && !IsRare(node.Type)) LocalAlloy=true;
+                        seams.Add(id);
+                        double distance=double.PositiveInfinity;
+                        foreach (var receiver in safe)
+                            distance=Math.Min(distance,DeliveryLeg(id,new RidgeSite(receiver)));
+                        haul[id]=distance;
+                        if (distance<=local && !IsRare(node.Type)) work++;
+                    }
+                    // One short shift per served alloy vein. The conventional
+                    // recruitment cap and queued workers still count elsewhere.
+                    Wanted = LocalAlloy ? Math.Max(work,1)*SlotCount : seams.Count>0 ? 2 : 0;
+                }
+
+                // A straight clear segment is already a shortest legal leg. Try
+                // both actual receiving faces. Longer detours are left to the
+                // delivery planner, not replanned for every unit every decision.
+                private double DeliveryLeg(int id, RidgeSite receiver)
+                {
+                    var pickup=view.Layout.PickupAt(id,SlotCount/2);
+                    double best=double.PositiveInfinity;
+                    for (int face=0;face<2;++face)
+                    {
+                        bool north=face==0;
+                        if (north ? pickup.Y>receiver.Y : pickup.Y<receiver.Y) continue;
+                        var p=receiver.Delivery(SlotCount/2,north);
+                        if (receiver.Blocks(pickup.X,pickup.Y) ||
+                            !view.Layout.Clear(pickup.X,pickup.Y,p.X,p.Y)) continue;
+                        double leg=Math.Sqrt(Squared((long)p.X-pickup.X)+Squared((long)p.Y-pickup.Y));
+                        best=Math.Min(best,leg);
+                    }
+                    return best;
+                }
+
+                private long FrontDistance(Contact site)
+                {
+                    long cost=long.MaxValue;
+                    for (int i=0;i<view.Layout.SpanCount;++i)
+                    {
+                        if (!view.Layout.Open(i)) continue;
+                        cost=Math.Min(cost,Distance(site,OriginX,view.Layout.SpanY(i)));
+                    }
+                    return cost;
+                }
+
+                internal int Priority(Contact works) => works == Front ? 0 : works == Rear ? 1 :
+                    works.Kind == Hull.Base ? 2 : 3;
+
+                internal int AlloyHands(int[] assigned)
+                {
+                    int result=0;
+                    for (int i=0;i<assigned.Length;++i)
+                        if (assigned[i]>0 && !IsRare(view.Layout.Site(i).Type)) result+=assigned[i];
+                    return result;
+                }
+
+                internal bool Assign(Contact worker,int[] assigned,int oreHands,Func<int,int,bool> assign)
+                {
+                    if (worker.Placement || worker.AmmoPack!=0 || worker.Scrap!=0 || worker.Duty!=Duty.Off) return false;
+                    int rareHands=assigned.Sum()-oreHands;
+                    bool seekRare=oreHands>=3 && rareHands<Math.Max(1,Mills);
+                    // Prefer a short walk and a clear return, then permit longer
+                    // hauls on our own survey. Enemy ore needs a current sighting.
+                    double Cost(int id)
+                    {
+                        var n=view.Layout.Site(id);
+                        double walk=Math.Sqrt(Distance(worker,n.X,n.Y));
+                        double leg=haul[id];
+                        if (double.IsInfinity(leg))
+                            leg=safe.Length==0 ? local : local + Math.Sqrt(safe.Min(c=>Distance(c,n.X,n.Y)));
+                        return walk+2*leg;
+                    }
+                    bool Candidate(int id)
+                    {
+                        var n=view.Layout.Site(id);
+                        if (assigned[id]>=SlotCount) return false;
+                        if (n.Seat!=view.Seat && LocalAlloy && Distance(worker,n.X,n.Y)>Squared(local)) return false;
+                        if (worker.Cargo>0) return IsRare(n.Type)==(worker.CargoKind!=0);
+                        return !IsRare(n.Type) || seekRare && haul[id]<=local;
+                    }
+                    foreach (int id in seams.Where(Candidate).OrderBy(i=>seekRare && !IsRare(view.Layout.Site(i).Type))
+                        .ThenBy(Cost).ThenBy(i=>i))
+                        if (assign(id,SlotCount)) return true;
+                    return false;
+                }
+
+                private bool Eligible(Contact w)
+                {
+                    if (w.Placement || w.RouteHeld || w.Duty!=Duty.Off || w.WorkTicks!=0) return false;
+                    // After losing the last receiver a laden worker cannot
+                    // deliver first. Construction preserves that physical load.
+                    if (noReceiver && w.Cargo>0 && w.State is Work.Idle or Work.Return) return true;
+                    return CampusReport.EmptyWorker(w.Kind,w.Cargo,w.Scrap,w.AmmoPack) &&
+                        w.State is Work.Idle or Work.Move or Work.Gather;
+                }
+
+                internal bool CanAssign(Contact[] workers) => workers.Any(Eligible);
+
+                // Coordinates here are objectives (veins, occupied facilities
+                // or an available crew), never implied construction locations.
+                internal Hull? Plan(Contact[] workers, Contact? threatened, bool raid, bool power,
+                    out (int X,int Y,int Resume,int Node) focus)
+                {
+                    focus=default;
+                    if (workers.Length==0 || ours.Any(c=>c.Placement)) return null;
+                    foreach (var u in ours)
+                    {
+                        if (RidgeStats.Mobile(u.Kind) || u.BuildTicks<=0 || overrun(u.X,u.Y) ||
+                            ours.Any(c=>c.FoundationId==u.Id)) continue;
+                        focus=(u.X,u.Y,u.Id,-1);
+                        return u.Kind;
+                    }
+                    bool CanAdd(Hull kind)=>RidgeSiting.Count(view,kind)<view.Config.BuildingLimit(kind);
+                    if (!ours.Any(c=>c.Kind==Hull.Base) && CanAdd(Hull.Base))
+                    {
+                        var crew=workers.OrderBy(c=>!Eligible(c)).ThenBy(c=>c.Id).First();
+                        int id=seams.Where(i=>!IsRare(view.Layout.Site(i).Type))
+                            .OrderBy(i=>Distance(crew,view.Layout.Site(i).X,view.Layout.Site(i).Y))
+                            .DefaultIfEmpty(-1).First();
+                        if (id>=0)
+                        {
+                            var p=view.Layout.Site(id);
+                            focus=(p.X,p.Y,0,id);
+                        }
+                        else focus=(crew.X,crew.Y,0,-1);
+                        return Hull.Base;
+                    }
+                    if (power && CanAdd(Hull.Tower) && (raid || threatened!=null || workers.Length>=7))
+                    {
+                        int reach=view.Config.Reach(Hull.Tower);
+                        var defend=safe.Where(c=>!ours.Any(t=>t.Kind==Hull.Tower && Distance(t,c.X,c.Y)<=Squared(reach)))
+                            .OrderBy(c=>c!=threatened).ThenBy(Priority).ThenBy(c=>c.Id).FirstOrDefault();
+                        if (defend!=null && (raid || threatened!=null || Mills>0))
+                        {
+                            focus=(defend.X,defend.Y,0,-1);
+                            return Hull.Tower;
+                        }
+                    }
+
+                    // The first working mill enables research. Later sites must
+                    // remove a long haul or provide a missing research resource.
+                    if (!CanAdd(Hull.Depot) || workers.Length<4 && LocalAlloy &&
+                        seams.Any(id=>haul[id]<=local && !IsRare(view.Layout.Site(id).Type))) return null;
+                    int served=seams.Count(id=>haul[id]<=local && !IsRare(view.Layout.Site(id).Type));
+                    bool needsRare=!seams.Any(id=>haul[id]<=local && IsRare(view.Layout.Site(id).Type));
+                    if (Mills>0 && served>0 && workers.Length<SlotCount+Mills+2 && !needsRare) return null;
+                    int target=-1;
+                    double best=double.PositiveInfinity;
+                    foreach (int id in seams)
+                    {
+                        var p=view.Layout.Site(id);
+                        bool rare=IsRare(p.Type);
+                        if (haul[id]<=local && (Mills>0 || !rare) || rare && !needsRare) continue;
+                        double walk=Math.Sqrt(workers.Min(c=>Distance(c,p.X,p.Y)));
+                        if (p.Seat!=view.Seat && LocalAlloy && walk>local) continue;
+                        // A crew already at an exposed resource has a reason to
+                        // build there, including across the river. Avoid paying
+                        // for a tail of ore once research facilities exist.
+                        int partner=Partner(id);
+                        int fraction=0;
+                        if (!rare && Mills>=2 && partner<0 && view.Config.Refine(false,view.Remaining[id],ref fraction)
+                            < view.Config.Price(Hull.Depot)) continue;
+                        double cost=walk+(rare?local:0)-(partner>=0?local:0)-
+                            (view.Observed(id)?local:0);
+                        if (cost>=best) continue;
+                        best=cost; target=id;
+                    }
+                    if (target<0) return null;
+                    var goal=view.Layout.Site(target);
+                    focus=(goal.X,goal.Y,0,target);
+                    return Hull.Depot;
+                }
+
+                private int Partner(int id)
+                {
+                    var a=view.Layout.Site(id);
+                    int partner=-1;
+                    long best=Squared(local);
+                    foreach (int other in seams)
+                    {
+                        var b=view.Layout.Site(other);
+                        if (a.Seat!=b.Seat || IsRare(a.Type)==IsRare(b.Type)) continue;
+                        long d=Squared(a.X-b.X)+Squared(a.Y-b.Y);
+                        if (d>=best) continue;
+                        best=d; partner=other;
+                    }
+                    return partner;
+                }
+
+                internal Contact? Dispatch(Hull kind,(int X,int Y,int Resume,int Node) focus,
+                    Contact[] workers, Func<int,Directive,bool> apply)
+                {
+                    var hands=workers.Where(Eligible).OrderBy(c=>c.State==Work.Gather)
+                        .ThenBy(c=>Distance(c,focus.X,focus.Y)).ThenBy(c=>c.Id).ToArray();
+                    if (hands.Length==0) return null;
+                    if (focus.Resume!=0)
+                    {
+                        foreach (var hand in hands.Take(2))
+                            if (RidgeSiting.ResumeProbe(view,hand.Id,focus.Resume).Length==0 &&
+                                apply(view.Seat,new Directive(Maneuver.ResumeSite,hand.Id,focus.Resume))) return hand;
+                        return null;
+                    }
+
+                    var map=view.Layout;
+                    int near=focus.Node>=0 ? Partner(focus.Node) : -1;
+                    var shape=new RidgeSite(0,view.Seat,kind,0,0);
+                    int step=2*Clearance;
+                    int cx=focus.X,cy=focus.Y;
+                    if (focus.Node>=0)
+                    {
+                        var take=map.PickupAt(focus.Node,SlotCount/2);
+                        int direction=Math.Sign(take.Y-cy);
+                        cx=near>=0 ? (take.X+map.PickupAt(near,SlotCount/2).X)/2 : take.X;
+                        cy=take.Y+direction*(shape.HalfY+RidgeSite.Access+step*2);
+                    }
+                    else
+                    {
+                        int facing=focus.X<OriginX ? 1 : -1;
+                        int spacing=kind==Hull.Tower ? view.Config.Reach(kind)*3/4 : shape.HalfX+2*step;
+                        cx+=facing*spacing;
+                    }
+
+                    // Cheap fit, working lanes, visibility and exits rank a
+                    // bounded neighborhood. Only finalists ask for a path.
+                    var choices=new List<(double Score,int X,int Y)>();
+                    void Consider(int x,int y)
+                    {
+                        var site=new RidgeSite(0,view.Seat,kind,x,y);
+                        if (!map.Fits(site) || overrun(x,y)) return;
+                        foreach (var c in view.Units)
+                            if (RidgeStats.Mobile(c.Kind) && site.Blocks(c.X,c.Y)) return;
+                        foreach (var wreck in view.Wrecks)
+                            if (site.Contains(wreck.X,wreck.Y)) return;
+                        int exits=0;
+                        for (int i=0;i<RidgeSite.ExitCount;++i)
+                        {
+                            var exit=site.Exit(i);
+                            if (!map.Blocked(exit.X,exit.Y)) exits++;
+                        }
+                        if (exits==0) return;
+                        double score=Math.Sqrt(Squared(cx-x)+Squared(cy-y)) + (RidgeSite.ExitCount-exits)*Clearance;
+                        if (!RidgeVision.Current(view,x,y)) score+=step;
+                        if (focus.Node>=0)
+                        {
+                            // Keep the pickup and unloading rows distinct. A
+                            // coincident lane is not a useful short return.
+                            var pickup=map.PickupAt(focus.Node,SlotCount/2);
+                            if (Math.Abs(pickup.Y-y)<shape.HalfY+RidgeSite.Access+step) return;
+                            double leg=DeliveryLeg(focus.Node,site);
+                            if (double.IsInfinity(leg)) return;
+                            score+=2*leg;
+                            if (near>=0) score+=Math.Min(local,DeliveryLeg(near,site));
+                        }
+                        if (kind==Hull.Tower && (Squared(x-focus.X)+Squared(y-focus.Y)>Squared(view.Config.Reach(kind)) ||
+                            !map.FireLine(x,y,focus.X,focus.Y))) return;
+                        choices.Add((score,x,y));
+                    }
+                    for (int ring=0;ring<=4;++ring)
+                    {
+                        for (int i=-ring;i<=ring;++i)
+                        {
+                            Consider(cx+step*i,cy+step*ring);
+                            if (ring>0) Consider(cx+step*i,cy-step*ring);
+                            if (Math.Abs(i)==ring) continue;
+                            Consider(cx+step*ring,cy+step*i);
+                            Consider(cx-step*ring,cy+step*i);
+                        }
+                        if (ring>=2 && choices.Count>=4) break;
+                    }
+                    // No location may be reused as a permission. The same
+                    // player probe and order validator own every attempt.
+                    foreach (var point in choices.OrderBy(p=>p.Score).Take(3))
+                    foreach (var crew in hands.Take(2))
+                    {
+                        if (RidgeSiting.Probe(view,crew.Id,kind,point.X,point.Y).Length!=0) continue;
+                        if (apply(view.Seat,new Directive(RidgeSiting.Action(kind),crew.Id,point.X,point.Y))) return crew;
+                    }
+                    return null;
+                }
+            }
+
+            // Positions in this list are search goals only. An attack still
+            // needs a present contact, even when this report is very recent.
+            private sealed class Observation
+            {
+                internal readonly (int X,int Y) Point;
+                internal readonly int BuildingId;
+                internal int Last, RetryAfter;
+                internal Observation(int x,int y,int id=0)
+                { Point=(x,y); BuildingId=id; }
+            }
+            private readonly List<Observation> search = new List<Observation>();
+            private bool sweeping;
+            private int observedTick;
+
+            private void ObserveTerrain(DuelView view, Contact[] seen)
+            {
+                var map=view.Layout;
+                observedTick=view.Tick;
+                // The neutral geology is public, including vacant basins.
+                // Only an actual report can add an occupied coordinate.
+                if (search.Count==0)
+                {
+                    for (int id=0;id<map.SiteTotal;++id)
+                    {
+                        var n=map.Site(id);
+                        if (n.Seat!=view.Seat) search.Add(new Observation(n.X,n.Y));
+                    }
+                }
+                // Use exactly the geometry the player may remember. A last
+                // sighting between decisions must not vanish, and a cleared
+                // or retired report must not live on in a second AI cache.
+                foreach (var building in map.Structures)
+                {
+                    if (building.Seat==view.Seat) continue;
+                    var report=search.Find(p=>p.BuildingId==building.Id);
+                    if (report==null)
+                    {
+                        report=new Observation(building.X,building.Y,building.Id);
+                        search.Add(report);
+                    }
+                    if (seen.Any(c=>c.Id==building.Id)) report.Last=view.Tick+1;
+                }
+                bool swept=true;
+                for (int i=search.Count-1;i>=0;--i)
+                {
+                    var p=search[i];
+                    if (p.BuildingId!=0)
+                    {
+                        if (!map.Structures.Any(c=>c.Id==p.BuildingId)) search.RemoveAt(i);
+                        continue;
+                    }
+                    if (RidgeVision.Current(view,p.Point.X,p.Point.Y)) p.Last=view.Tick+1;
+                    else if (p.Last==0) swept=false;
+                }
+                // A base no longer has to be next to ore. After the initial
+                // resource sweep, include open land at scout sight spacing.
+                if (!sweeping && swept)
+                {
+                    sweeping=true;
+                    int pitch=Math.Max(2*LaneHalfWidth,view.Config.Sight(Hull.Scout));
+                    int dir=view.Seat==0 ? 1 : -1;
+                    for (int x=Bank+pitch/2;x<map.Margin;x+=pitch)
+                    for (int y=map.Top+pitch/2;y<map.Bottom;y+=pitch)
+                    {
+                        int px=OriginX+dir*x;
+                        if (!map.Blocked(px,y)) search.Add(new Observation(px,y));
+                    }
+                }
+            }
+
+            private int ScoutTerrain(Contact? scout,HashSet<int>? claimed)
+            {
+                int best=-1, oldest=int.MaxValue;
+                long nearest=long.MaxValue;
+                for (int i=0;i<search.Count;++i)
+                {
+                    var area=search[i];
+                    if (claimed?.Contains(i)==true || area.RetryAfter>=observedTick && area.RetryAfter>0) continue;
+                    int priority=scout==null && area.BuildingId!=0 ? -1 : area.Last;
+                    var p=area.Point;
+                    long distance=scout==null ? Math.Abs(p.X-OriginX) : Distance(scout,p.X,p.Y);
+                    if (priority>oldest || priority==oldest && distance>=nearest) continue;
+                    best=i; nearest=distance; oldest=priority;
+                }
+                return best;
+            }
+
+            private static (int X,int Y) GuardPoint(DuelView view,Contact guard,Contact? producer,int index)
+            {
+                if (producer==null) return (guard.X,guard.Y);
+                var site=new RidgeSite(producer);
+                for (int slot=0;slot<BerthCount;++slot)
+                {
+                    var p=site.Muster((slot+index)%BerthCount);
+                    if (!view.Layout.Blocked(p.X,p.Y)) return p;
+                }
+                return (guard.X,guard.Y);
+            }
+        }
+    }
+}

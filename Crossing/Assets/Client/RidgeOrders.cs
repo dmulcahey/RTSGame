@@ -17,13 +17,13 @@ namespace Crossing
         {
             internal readonly Target Target;
             internal readonly Maneuver Action;
-            internal readonly int X, Y, Eligible, WorkerId;
+            internal readonly int X, Y, Eligible, WorkerId, Revision;
             internal readonly string Hint;
             internal bool Allowed => Eligible>0;
             internal Order(string reason)
-            { Target=default; Action=default; X=Y=Eligible=WorkerId=0; Hint=reason; }
-            internal Order(Target target,Maneuver action,int x,int y,int count,string hint,int worker=0)
-            { Target=target; Action=action; X=x; Y=y; Eligible=count; Hint=hint; WorkerId=worker; }
+            { Target=default; Action=default; X=Y=Eligible=WorkerId=Revision=0; Hint=reason; }
+            internal Order(Target target,Maneuver action,int x,int y,int count,string hint,int worker=0,int revision=0)
+            { Target=target; Action=action; X=x; Y=y; Eligible=count; Hint=hint; WorkerId=worker; Revision=revision; }
         }
 
         private static bool Active(DuelView v) => v.Map==Arena.Ridge && v.Tick>0 && v.Winner<0;
@@ -41,6 +41,7 @@ namespace Crossing
         // actual site. A busy forward pad cannot disable an empty inland one.
         internal static int PadFor(DuelView v,Hull kind)
         {
+            if (v.Layout.FreePlacement) return -1;
             int fallback=-1,open=-1;
             for (int pad=0;pad<RidgeLayout.PadCount;pad++)
             {
@@ -182,6 +183,7 @@ namespace Crossing
 
         internal static Order Build(DuelView v,IReadOnlyCollection<int> ids,int pad,Hull? requested=null)
         {
+            if (v.Layout.FreePlacement) return new Order("Choose a building, then click the ground.");
             if (!Active(v) || (uint)pad>=RidgeLayout.PadCount || !RidgeLayout.Allowed(v.Seat,v.HomePad,pad))
                 return new Order("Choose an available pad on your bank.");
             Hull kind=RidgeLayout.Structure(pad);
@@ -208,18 +210,91 @@ namespace Crossing
             return new Order(target,Maneuver.Build,pad,(int)kind,1,hint,worker.Id);
         }
 
+        // The palette asks only about this crew and its budget. No map
+        // coordinate or hidden obstacle enters the answer before a pick.
+        internal static string BuildNeed(DuelView v,IReadOnlyCollection<int> ids,Hull kind)
+        {
+            if (!v.Layout.FreePlacement)
+            {
+                var legacy=Build(v,ids,PadFor(v,kind),kind);
+                return legacy.Allowed ? "" : legacy.Hint;
+            }
+            if (!Active(v)) return "Match inactive.";
+            string? reason=null;
+            foreach (var u in v.Units)
+            {
+                if (u.Kind!=Hull.Worker || !Selected(v,ids,u)) continue;
+                string need=RidgeSiting.Ready(v,u.Id,kind);
+                if (need.Length==0) return "";
+                reason??=need;
+            }
+            return reason ?? "Select a worker.";
+        }
+
+        // Prefer an idle worker, then the nearest available member. Keep
+        // the selected ID, centre and rule revision for final validation.
+        private static Order SiteOrder(DuelView v,IReadOnlyCollection<int> ids,Target target,
+            Hull kind,Contact? foundation=null)
+        {
+            if (foundation==null && target.What!=Subject.Ground)
+                return new Order("Point at terrain to preview the footprint.");
+            int x=foundation?.X ?? target.X,y=foundation?.Y ?? target.Y;
+            Contact? best=null;
+            int priority=int.MaxValue;
+            long nearest=long.MaxValue;
+            string? reason=null;
+            foreach (var u in v.Units)
+            {
+                if (u.Kind!=Hull.Worker || !Selected(v,ids,u)) continue;
+                int rank=u.State==Work.Idle ? 0 : u.State is Work.Build or Work.Repair ? 2 : 1;
+                long cost=Distance2(u.X-x,u.Y-y);
+                if (rank>priority || (rank==priority &&
+                    (cost>nearest || cost==nearest && best!=null && u.Id>best.Id))) continue;
+                string need=foundation!=null ? RidgeSiting.ResumeProbe(v,u.Id,foundation.Id) :
+                    RidgeSiting.Ready(v,u.Id,kind);
+                if (need.Length>0) { reason??=need; continue; }
+                best=u;
+                priority=rank;
+                nearest=cost;
+            }
+            if (best==null) return new Order(reason ?? "Select a worker.");
+            string name=Name(kind);
+            if (foundation!=null)
+                return new Order(target,Maneuver.ResumeSite,foundation.Id,0,1,
+                    $"Worker #{best.Id}   ·   Resume {name} #{foundation.Id}   ·   Already paid",best.Id,v.ConfigRevision);
+            string problem=RidgeSiting.Probe(v,best.Id,kind,x,y);
+            if (problem.Length!=0) return new Order(problem);
+            int rare=v.Config.RareCost(kind);
+            string costText=v.Config.Price(kind)+" alloy"+(rare>0 ? $" + {rare} rare" : "");
+            return new Order(target,RidgeSiting.Action(kind),x,y,1,
+                $"Worker #{best.Id}   ·   Place {name}   ·   {costText}   ·   Esc cancels",best.Id,v.ConfigRevision);
+        }
+
+        internal static bool ValidSiteOrder(DuelView v,Directive d)
+        {
+            if (!Active(v) || !v.Layout.FreePlacement) return false;
+            if (d.Action==Maneuver.ResumeSite)
+                return d.Y==0 && RidgeSiting.ResumeProbe(v,d.Unit,d.X).Length==0;
+            return RidgeSiting.IsPlacement(d.Action) &&
+                RidgeSiting.Probe(v,d.Unit,RidgeSiting.Kind(d.Action),d.X,d.Y).Length==0;
+        }
+
         internal static Order Resolve(RidgeField field,DuelView v,IReadOnlyCollection<int> ids,
                                       Vector2 pixel,Hull? placement=null) =>
-            Resolve(v,ids,RidgeSelection.TargetAt(field,v,pixel),placement);
+            Resolve(v,ids,v.Layout.FreePlacement && placement.HasValue ?
+                RidgeSelection.SiteAt(field,pixel) : RidgeSelection.TargetAt(field,v,pixel),placement);
 
         internal static Order Resolve(DuelView v,IReadOnlyCollection<int> ids,Target target,Hull? placement=null)
         {
             if (!Active(v)) return new Order("Match inactive.");
+            if (v.Layout.FreePlacement && placement.HasValue)
+                return SiteOrder(v,ids,target,placement.Value);
             var picked=target.What==Subject.Unit ? RidgeSelection.Find(v,target.Id) : null;
             if (target.What==Subject.Unit && picked==null) return new Order("Contact lost.");
             if (target.What==Subject.Pad) return Build(v,ids,target.Id,placement);
             if (picked!=null && picked.Seat==v.Seat && picked.BuildTicks>0)
-                return Build(v,ids,picked.Pad,placement);
+                return v.Layout.FreePlacement ? SiteOrder(v,ids,target,picked.Kind,picked) :
+                    Build(v,ids,picked.Pad,placement);
             if (placement.HasValue)
                 return new Order($"Left-click the {Name(placement.Value)} pad. Esc or right-click cancels.");
             if (target.What==Subject.Node)
@@ -233,7 +308,7 @@ namespace Crossing
                 if (v.Remaining[node]==0)
                     return workers==0 ? new Order("Deposit exhausted. Choose another source.") :
                         new Order(target,Maneuver.Gather,node,0,workers,"Return the last load to a working depot");
-                if(workers==0 && v.Layout.Site(node).Seat==v.Seat)
+                if(workers==0 && (v.Layout.Site(node).Seat==v.Seat || v.Layout.FreePlacement && v.Observed(node)))
                 {
                     int supply=0;
                     foreach(var u in v.Units)
@@ -275,6 +350,15 @@ namespace Crossing
         internal static int Issue(DuelView v,IReadOnlyCollection<int> ids,Order order,Func<Directive,bool> send)
         {
             if (!order.Allowed) return 0;
+            if (RidgeSiting.IsPlacement(order.Action) || order.Action==Maneuver.ResumeSite)
+            {
+                if (order.Revision!=v.ConfigRevision || !Includes(ids,order.WorkerId)) return 0;
+                bool resume=order.Action==Maneuver.ResumeSite;
+                if (resume ? order.Target.What!=Subject.Unit || order.Target.Id!=order.X || order.Y!=0 :
+                    order.Target.What!=Subject.Ground || order.Target.X!=order.X || order.Target.Y!=order.Y) return 0;
+                var command=new Directive(order.Action,order.WorkerId,order.X,order.Y);
+                return ValidSiteOrder(v,command) && send(command) ? 1 : 0;
+            }
             var current=Resolve(v,ids,order.Target);
             if (!current.Allowed || current.Action!=order.Action || current.X!=order.X || current.Y!=order.Y) return 0;
             if (current.Action==Maneuver.March) return Write(v,ids,current.X,current.Y,send);

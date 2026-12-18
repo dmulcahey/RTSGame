@@ -1,12 +1,13 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
 namespace Crossing
 {
-    // Ridge's service pads and ore faces are terrain obstacles.
-    // Their occupants, loads and firing bearings come only from this seat's view.
+    // Ore faces belong to the survey. A foundation, its fittings and even
+    // its bearing plate exist only for an authorized live building contact.
     internal sealed class RidgeIndustry : IDisposable
     {
         internal const float PadHeight = .17f, SiteHeight = .60f;
@@ -18,7 +19,6 @@ namespace Crossing
         private readonly Mesh slab;
         private readonly RidgeField ground;
         private RidgeMap? survey;
-        private readonly Transform[] pads = new Transform[RidgeLayout.PadCount];
         private readonly Transform[] trays = new Transform[RidgeLayout.MaxSites];
         private readonly Transform[,] loads = new Transform[RidgeLayout.MaxSites, Batches];
         private readonly Transform?[] wrecks = new Transform?[RidgeEconomy.Capacity];
@@ -26,12 +26,30 @@ namespace Crossing
         private readonly Transform?[] chassis = new Transform?[RidgeEconomy.Capacity];
         private readonly Wreck[] placed = new Wreck[RidgeEconomy.Capacity];
         private int visibleWrecks;
-        private readonly Building?[] buildings = new Building?[RidgeLayout.PadCount];
-        private readonly Contact?[] contacts = new Contact?[RidgeLayout.PadCount];
+        private const int Capacity = RidgeMap.Players * RidgeSiting.MaxStructures;
+        private Dictionary<int, Building> buildings = new(Capacity), next = new(Capacity);
+        private readonly List<Building> idle = new(Capacity);
+        private bool fog;
         private int seat = -1, tick = -1;
 
         internal static float Height(Hull kind) => kind == Hull.Base ? 2.35f : 1.82f;
         internal static float Radius(Hull kind) => kind == Hull.Tower ? RidgeLayout.TowerHalf * .001f : SiteRadius;
+
+        // Reference ground for the kit, picking, effects and labels. Keep
+        // the loading sill at its usual height on level soil. On a slope,
+        // lift it clear of the uphill lip and extend only the skirt below.
+        internal static Vector3 Bearing(RidgeMap map, Contact u, Vector3 surface, out float depth)
+        {
+            depth = PlateDepth;
+            if (!map.FreePlacement || RidgeStats.Mobile(u.Kind)) return surface;
+            var grade = new RidgeSite(u).Grade(map);
+            float top = Mathf.Max(surface.y + PadHeight, grade.High * .001f + .02f);
+            depth = Mathf.Max(depth, top - grade.Low * .001f + .025f);
+            surface.y = top - PadHeight;
+            return surface;
+        }
+
+        private const float PlateDepth = .30f;
 
         // Same bearing and socket as the authored WatchTower Turret/Muzzle.
         internal static Vector3 Muzzle(Hull kind, Vector3 ground, Vector3 direction) =>
@@ -63,23 +81,15 @@ namespace Crossing
             // One site join. Valley's wet paving needs its paint byte and edge UVs.
             // Size instances to the navigation footprints without scaling any kit.
             var plate = new ValleyMesh();
-            plate.Housing(Vector3.down * .15f,
-                new Vector3(SiteRadius * 2, .30f, RidgeLayout.PadHalfZ * .002f),
+            plate.Housing(Vector3.down * (PlateDepth * .5f),
+                new Vector3(SiteRadius * 2, PlateDepth, RidgeLayout.PadHalfZ * .002f),
                 .15f, .022f, 0x027a7f80);
             slab = plate.Bake("Ridge | shared loading slab");
-            for (int i = 0; i < pads.Length; i++)
-            {
-                var pad = RidgeMap.Reference.Pad(i);
-                bool tower = RidgeLayout.Structure(i) == Hull.Tower;
-                pads[i] = Pad(field.Ground(pad.X, pad.Y), "Service pad " + i,
-                    tower ? RidgeLayout.TowerHalf : RidgeLayout.PadHalfX,
-                    tower ? RidgeLayout.TowerHalf : RidgeLayout.PadHalfZ);
-            }
             for (int i = 0; i < RidgeLayout.MaxSites; i++)
             {
                 var site = RidgeMap.Reference.Site(RidgeMap.ReserveBase(i));
                 var face = Pad(field.Ground(site.X, site.Y), "Assay face " + i,
-                    RidgeLayout.PadHalfX, RidgeLayout.NodeHalfZ);
+                    RidgeLayout.PadHalfX, RidgeLayout.NodeHalfZ, out _);
                 // The open ends face the five pickup lanes. Home ore loads north,
                 // the two exposed deposits load south toward the upper crossing.
                 trays[i] = Child(face, "Assay skids");
@@ -144,11 +154,11 @@ namespace Crossing
             visibleWrecks = slot;
         }
 
-        private Transform Pad(Vector3 ground, string label, int halfX, int halfZ)
+        private Transform Pad(Vector3 ground, string label, int halfX, int halfZ, out Transform basePlate)
         {
             var site = Child(root, label);
             site.localPosition = ground + Vector3.up * PadHeight;
-            var basePlate = Child(site, "Bearing plate");
+            basePlate = Child(site, "Bearing plate");
             basePlate.localScale = new Vector3((float)halfX / RidgeLayout.PadHalfX, 1,
                                                (float)halfZ / RidgeLayout.PadHalfZ);
             basePlate.gameObject.AddComponent<MeshFilter>().sharedMesh = slab;
@@ -156,28 +166,51 @@ namespace Crossing
             return site;
         }
 
+        private Building Acquire(Contact contact, Side faction)
+        {
+            // Keep the linked kit and its LOD groups. A crew, its colours
+            // and the bearing's rest direction belong to one bank and role.
+            for (int i = idle.Count - 1; i >= 0; i--)
+            {
+                var candidate = idle[i];
+                if (candidate.Seat != contact.Seat || candidate.Faction != faction || candidate.Kind != contact.Kind)
+                    continue;
+                idle.RemoveAt(i);
+                return candidate;
+            }
+            var shape = new RidgeSite(contact);
+            var plate = Pad(Vector3.zero, "Foundation", shape.HalfX, shape.HalfY, out var skirt);
+            return new Building(plate, skirt, faction, contact, works, foliage);
+        }
+
+        private void RetireMissing()
+        {
+            foreach (var old in buildings.Values)
+            {
+                old.Hide();
+                if (idle.Count < Capacity) idle.Add(old);
+                else old.Remove();
+            }
+            buildings.Clear();
+        }
+
         internal void Present(DuelView? view)
         {
             // A new match may reuse every numerical id from the previous one.
-            if (seat >= 0 && (view == null || view.Map != Arena.Ridge || view.Seat != seat || view.Tick < tick))
+            if (seat >= 0 && (view == null || view.Map != Arena.Ridge || view.Seat != seat || view.Tick < tick ||
+                view.Config.Fog != fog || survey != view.Layout.Survey))
             {
                 Show(root, false);
                 PresentWrecks(Array.Empty<Wreck>());
-                foreach (var building in buildings) building?.Hide();
-                Array.Clear(contacts, 0, contacts.Length);
+                RetireMissing();
                 seat = tick = -1;
             }
             if (view == null || view.Map != Arena.Ridge)
                 return;
-            if (!ReferenceEquals(survey,view.Layout))
+            if (!ReferenceEquals(survey,view.Layout.Survey))
             {
                 PresentWrecks(Array.Empty<Wreck>());
-                survey = view.Layout;
-                for (int i = 0; i < pads.Length; i++)
-                {
-                    var p = survey.Pad(i);
-                    pads[i].localPosition = ground.Ground(p.X,p.Y) + Vector3.up * PadHeight;
-                }
+                survey = view.Layout.Survey;
                 for (int i = 0; i < trays.Length; i++)
                 {
                     bool supported=i<survey.SiteTotal;
@@ -189,33 +222,23 @@ namespace Crossing
             }
             seat = view.Seat;
             tick = view.Tick;
+            fog = view.Config.Fog;
             PresentWrecks(view.Wrecks);
 
-            // A builder also carries the pad index. Only its structure can occupy
-            // the socket. Never use array position or infer visibility from seat.
-            Array.Clear(contacts, 0, contacts.Length);
-            foreach (var c in view.Units)
-                if (c.Health > 0 && (uint)c.Pad < contacts.Length &&
-                    c.Kind is Hull.Base or Hull.Depot or Hull.Tower)
-                    contacts[c.Pad] = c;
-
-            for (int i = 0; i < contacts.Length; i++)
+            // Layout.Structures can contain remembered enemy locations.
+            // Only today's contacts can create a renderer, lamp or shadow.
+            foreach (var u in view.Units)
             {
-                var u = contacts[i];
-                var building = buildings[i];
-                if (u == null)
-                {
-                    building?.Hide();
-                    continue;
-                }
-                Side side = u.Seat == view.Seat ? view.Own : view.Rival;
-                if (building == null || building.Faction != side || building.Kind != u.Kind)
-                {
-                    building?.Remove();
-                    buildings[i] = building = new Building(pads[i], side, u, works, foliage);
-                }
-                building.Present(u, view);
+                if (u.Health <= 0 || RidgeStats.Mobile(u.Kind)) continue;
+                if (buildings.TryGetValue(u.Id, out var building))
+                    buildings.Remove(u.Id);
+                else
+                    building = Acquire(u, u.Seat == view.Seat ? view.Own : view.Rival);
+                building.Present(u, view, ground);
+                next.Add(u.Id, building);
             }
+            RetireMissing();
+            (buildings, next) = (next, buildings);
 
             for (int i = 0; i < RidgeLayout.MaxSites; i++)
             {
@@ -238,7 +261,8 @@ namespace Crossing
             private const float RackFeet = .015f, RackTop = 1.38f;
             internal readonly Side Faction;
             internal readonly Hull Kind;
-            private readonly Transform site, delivery, frame, fittings;
+            internal readonly int Seat;
+            private readonly Transform plate, skirt, site, delivery, frame, fittings;
             private readonly Transform? head;
             private readonly Transform? fieldRack, payOut, receiver, cases, lid;
             private readonly Transform? sampleTray, alloySample, rareSample;
@@ -246,12 +270,15 @@ namespace Crossing
             private readonly SkinnedMeshRenderer[] bodies = Array.Empty<SkinnedMeshRenderer>();
             private readonly Light? loadingLight;
             private readonly Quaternion rest;
-            private int id = -1, buildTime, lastShot;
+            private int id = -1, x, y, buildTime, lastShot;
 
-            internal Building(Transform pad, Side side, Contact u, Material works, Material foliage)
+            internal Building(Transform pad, Transform skirt, Side side, Contact u, Material works, Material foliage)
             {
                 Faction = side;
                 Kind = u.Kind;
+                Seat = u.Seat;
+                plate = pad;
+                this.skirt = skirt;
                 bool custodian = side == Side.Custodians;
                 bool watch = Kind == Hull.Tower;
                 bool office = Kind == Hull.Base;
@@ -496,13 +523,22 @@ namespace Crossing
                 return false;
             }
 
-            internal void Present(Contact u, DuelView view)
+            internal void Present(Contact u, DuelView view, RidgeField field)
             {
-                if (id != u.Id)
+                // The founding HQ may move in place while choosing a start.
+                if (id != u.Id || x != u.X || y != u.Y)
                 {
                     id = u.Id;
-                    buildTime = Math.Max(u.BuildTicks, view.Config.Duration(u.Kind));
-                    lastShot = 0;
+                    x = u.X;
+                    y = u.Y;
+                    var point = Bearing(view.Layout, u, field.Ground(x,y), out float depth);
+                    plate.localPosition = point + Vector3.up * PadHeight;
+                    var scale = skirt.localScale;
+                    scale.y = depth / PlateDepth;
+                    skirt.localScale = scale;
+                    buildTime = Math.Max(u.BuildTicks, u.Seat == view.Seat && u.BuildTotal > 0 ?
+                        u.BuildTotal : view.Config.Duration(u.Kind));
+                    lastShot = view.EffectsThrough;
                     if (head != null) head.localRotation = rest;
                 }
                 bool complete = u.BuildTicks == 0;
@@ -525,6 +561,7 @@ namespace Crossing
                 Show(fittings, complete);
                 if (Kind == Hull.Depot) FieldService(complete ? u.FieldStage : 0, view.Tick);
                 Show(site, true);
+                Show(plate, true);
                 if (complete && loadingLight != null)
                 {
                     // Reuse the existing threshold practical. Only the owner
@@ -537,6 +574,11 @@ namespace Crossing
                     if (loadingLight.color != color) loadingLight.color = color;
                 }
                 if (!complete || head == null) return;
+                if (lastShot < view.EffectsThrough)
+                {
+                    lastShot = view.EffectsThrough;
+                    head.localRotation = rest;
+                }
 
                 // The shaft turns only on an authorized fire event. Never follow
                 // an unseen target's live position or a hidden shooter's bearing.
@@ -554,14 +596,14 @@ namespace Crossing
 
             internal void Hide()
             {
-                Show(site, false);
+                Show(plate, false);
                 id = -1;
             }
 
             internal void Remove()
             {
                 Hide();
-                Object.Destroy(site.gameObject);
+                Object.Destroy(plate.gameObject);
             }
         }
 

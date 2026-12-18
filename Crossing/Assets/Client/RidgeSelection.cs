@@ -60,6 +60,9 @@ namespace Crossing
             return home<0 || RidgeLayout.HomeNode(home)==id;
         }
 
+        internal static Target SiteAt(RidgeField field,Vector2 pixel) =>
+            field.TryGround(pixel,out int x,out int y) ? new Target(Subject.Ground,-1,x,y) : default;
+
         internal static Target TargetAt(RidgeField field,DuelView v,Vector2 pixel)
         {
             var lens=field.Lens;
@@ -105,7 +108,9 @@ namespace Crossing
                 else
                 {
                     if ((uint)u.Pad<RidgeLayout.PadCount) occupied|=1<<u.Pad;
-                    Consider(Subject.Unit,u.Id,center,0,Footprint(u.Kind==Hull.Tower,h));
+                    var site=new RidgeSite(u);
+                    Consider(Subject.Unit,u.Id,center,0,new Vector3(
+                        .002f*site.HalfX,Mathf.Max(.12f,2*h),.002f*site.HalfY));
                 }
             }
             for (int id=0;id<v.Layout.SiteTotal;id++)
@@ -118,7 +123,7 @@ namespace Crossing
             }
             // Only own empty pads are actionable. A hidden opposing building
             // and its empty pad must produce exactly the same local answer.
-            for (int id=0;id<RidgeLayout.PadCount;id++)
+            for (int id=0;!v.Layout.FreePlacement && id<RidgeLayout.PadCount;id++)
             {
                 if (!RidgeLayout.Allowed(v.Seat,v.HomePad,id)) continue;
                 if ((occupied&(1<<id))!=0) continue;

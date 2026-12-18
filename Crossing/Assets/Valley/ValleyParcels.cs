@@ -114,7 +114,8 @@ namespace Crossing
         {
             stone.SetFloat("_Cultivated", map.Wilds ? 1 : 0);
             if (!map.Wilds) return;
-            map=map.Survey;
+            // BindStreets already supplied an empty, public map in the
+            // selected placement mode. Survey alone drops that mode.
             int height = roads.Length/width;
             if (parcels == null)
             {
@@ -206,16 +207,15 @@ namespace Crossing
             // permitted interval, including the lane at either extreme.
             // Follow the closest service road already rasterised for this
             // survey. Never use a match's privately selected abutment.
-            Vector2 Landing(int slot)
+            Vector2 Landing((int Min,int Max) band)
             {
-                var band=map.BridgeBand(slot);
                 int middle=(band.Min+band.Max)/2;
                 float lane=RidgeLayout.LaneHalfWidth*.001f;
                 for (int seat=0;seat<RidgeMap.Players;seat++)
                 {
-                    int x=map.Approach(slot,seat).X;
+                    int sign=seat==0 ? -1 : 1;
+                    int x=RidgeLayout.OriginX+sign*RidgeMap.ApproachOffset;
                     Trace(Texel(x,band.Min),Texel(x,band.Max),lane,.42f,landing:true);
-                    int sign=x<RidgeLayout.OriginX ? -1 : 1;
                     var stand=Texel(x,middle);
                     // Find the connection from the inland end of the approach.
                     // Looking from the water would select the tip of the next
@@ -238,6 +238,13 @@ namespace Crossing
                         best=score;
                         join=target;
                     }
+                    // Do not draw the long diagonals of an assigned berth
+                    // across an entire free bank. Join the nearest road once.
+                    if (map.FreeBanks)
+                    {
+                        if (join!=stand) Trace(join,stand,1.52f,.86f,rut:true,landing:true);
+                        continue;
+                    }
                     // A splayed turn enters the working strip from either end.
                     Vector2 turn=Vector2.Lerp(stand,join,.43f);
                     Trace(join,turn,1.52f,1,rut:true,landing:true);
@@ -246,9 +253,26 @@ namespace Crossing
                 }
                 return new Vector2((map.MainY-middle)*.001f,(band.Max-band.Min)*.0005f+lane);
             }
-            var highBank=Landing(RidgeMap.NorthSite);
-            var southBank=Landing(RidgeMap.SouthSite);
-            var middleBank=Landing(2);
+            Vector2 highBank, southBank, middleBank;
+            if (map.FreeBanks)
+            {
+                // All three orders share the same neutral reaches. Bound the
+                // lip by the dry ground and the wear by the available widths.
+                // Neither endpoint nor slot identifies a selected crossing.
+                Vector2 Shore((int Min,int Max) s) => new Vector2(
+                    (map.MainY-(s.Min+s.Max)/2)*.001f, (s.Max-s.Min)*.0005f);
+                highBank=Shore(map.BridgeShores[0]);
+                southBank=middleBank=Shore(map.BridgeShores[1]);
+                const int shoulder=RidgeMap.BridgeHalfWidth-RidgeLayout.LaneHalfWidth;
+                foreach (var reach in map.BridgeRanges(2))
+                    Landing((reach.Min-shoulder,reach.Max+shoulder));
+            }
+            else
+            {
+                highBank=Landing(map.BridgeBand(RidgeMap.NorthSite));
+                southBank=Landing(map.BridgeBand(RidgeMap.SouthSite));
+                middleBank=Landing(map.BridgeBand(2));
+            }
             stone.SetVector("_HighBank",new Vector4(highBank.x,highBank.y,
                 RidgeMap.ThirdHalf*.001f,RidgeLayout.Bank*.001f));
             stone.SetVector("_LowBanks",new Vector4(southBank.x,southBank.y,middleBank.x,middleBank.y));
@@ -261,6 +285,7 @@ namespace Crossing
                     var p=Texel(g.X,g.Y);
                     Trace(p,p,Mathf.Max(g.Width,g.Depth)*.001f+.7f,-1);
                 }
+                if (map.FreePlacement) continue;
                 // Prepare both faces for both factions, even if the workshop
                 // never travels there. No active-campus information is read.
                 for (int i=0;i<2;i++)
@@ -325,7 +350,7 @@ namespace Crossing
                 }
                 Trace(Corner(-1,back),Corner(1,back),.45f,.58f,rut:true);
             }
-            for (int id=0;id<RidgeLayout.PadCount;id++)
+            for (int id=0;!map.FreePlacement && id<RidgeLayout.PadCount;id++)
             {
                 var b=map.Pad(id);
                 var p=Texel(b.X,b.Y);
@@ -341,7 +366,7 @@ namespace Crossing
                     RidgeLayout.NodeHalfZ*.001f+.84f,.77f);
                 var load=map.PickupAt(id,RidgeLayout.SlotCount/2);
                 Track(load,(node.X,node.Y));
-                if (node.Type==0 || id>=RidgeLayout.SiteCount) continue;
+                if (map.FreePlacement || node.Type==0 || id>=RidgeLayout.SiteCount) continue;
                 int pad=node.Type<=2 ? node.Seat*3+1 : RidgeLayout.Yard(node.Seat);
                 Track(load,map.DeliveryAt(pad,RidgeLayout.SlotCount/2,true));
             }

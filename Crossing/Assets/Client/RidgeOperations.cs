@@ -195,7 +195,7 @@ namespace Crossing
                 foreach(var c in v.Units) if(c.Seat==v.Seat && c.BoardingId==host) inbound++;
                 foreach(var r in v.Residents) if(r.Host==host)
                 {
-                    count++; if(RidgeStanding.Armed(r.Kind)) armed++;
+                    count++; if(RidgeShelter.ProvidesCover(r.Kind,v.Own,v.HomeWorks)) armed++;
                 }
                 Line(232,$"Shelter   {RidgeTitle(post.Kind,v.Own)} #{host}    {count}/{v.Config.Bunks}    ·    {inbound} inbound",White,16,true);
                 ui.Button(new Rect(427,228,125,33),"Next site",()=>shelterId=nextId,enabled:sites>1,size:15);
@@ -210,7 +210,7 @@ namespace Crossing
                 ui.Button(new Rect(382,267,170,36),"Evacuate all",
                     ()=>Utility(new Directive(Maneuver.Evacuate,host)),enabled:count>0,size:15);
                 Line(308,hold ? $"HOLD    ·    {RidgeShelter.Reduction(armed,v.Config)}% protection. Crews die if this site falls." :
-                    $"Auto exit below {v.Config.EvacPercent}% HP. Hold to protect the site with armed crews.",hold ? Amber : Quiet,15);
+                    $"Auto exit below {v.Config.EvacPercent}% HP. Hold to protect the site with eligible crews.",hold ? Amber : Quiet,15);
                 int slot=0;
                 foreach(var r in v.Residents)
                 {

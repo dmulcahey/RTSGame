@@ -15,7 +15,7 @@ namespace Crossing
             {
                 var m = RidgeMap.Generate(68231, compact).WithFrontier(true, true).WithWilds();
                 var cfg = RiverSettings();
-                var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, m);
+                var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, m, freePlacement:false);
                 Require(d.Apply(0, Ready) && d.Apply(1, Ready), "North readiness");
                 const int link = RidgeMap.NorthSite;
                 int sign = seat == 0 ? -1 : 1, y = m.MainY - 213347;

@@ -212,33 +212,30 @@ namespace Crossing
             End(worker.AmmoPack > 0 ? Standby.Carrying : Standby.Ready);
         }
 
-        // Measure to the actual pad edge, or to a mobile's clearance circle.
-        // Use the same 1.30 m stand-off as delivery and construction.
-        private const int RepairStand = 1300;
+        // Measure to the actual building edge, or to a mobile's clearance
+        // circle. Construction, service and delivery share their stand-off.
+        private const int RepairStand = RidgeSite.Access;
 
-        private static (int X, int Y) RepairFootprint(Hull kind) =>
-            kind == Hull.Tower ? (RidgeLayout.TowerHalf, RidgeLayout.TowerHalf) :
-                (RidgeLayout.PadHalfX, RidgeLayout.PadHalfZ);
-
-        private bool RepairReach(Unit worker, Unit target)
+        private bool RepairReach(Unit worker, Unit target, bool planning=false)
         {
             int x = Round(worker.X), y = Round(worker.Y);
             int tx = Round(target.X), ty = Round(target.Y);
-            if (!CurrentPassages.Visible(x, y, tx, ty)) return false;
+            var map = planning ? TravelFor(worker.Seat) : CurrentPassages;
+            if (!map.Visible(x, y, tx, ty)) return false;
             if (RidgeStats.Mobile(target.Kind))
             {
                 int radius = Gap(worker, target) + 150;
                 return Distance2(worker, target.X, target.Y) <= radius * radius;
             }
-            var half = RepairFootprint(target.Kind);
-            double dx = Math.Max(0, Math.Abs(worker.X - target.X) - half.X);
-            double dy = Math.Max(0, Math.Abs(worker.Y - target.Y) - half.Y);
+            var site = SiteOf(target);
+            double dx = Math.Max(0, Math.Abs(worker.X - target.X) - site.HalfX);
+            double dy = Math.Max(0, Math.Abs(worker.Y - target.Y) - site.HalfY);
             return dx * dx + dy * dy <= RepairStand * RepairStand;
         }
 
         private bool RepairApproach(Unit worker, Unit target, bool automatic)
         {
-            if (RepairReach(worker, target))
+            if (RepairReach(worker, target, planning:true))
             {
                 RidgeStop(worker);
                 return true;
@@ -246,13 +243,22 @@ namespace Crossing
             // As for RidgeApproach, choose using public walls and our own
             // reserved positions only. Hidden occupancy cannot affect acceptance.
             int tx = Round(target.X), ty = Round(target.Y);
+            var known = TravelFor(worker.Seat);
             double nearest = double.PositiveInfinity;
             (int X, int Y) best = default;
             void Consider(int x, int y)
             {
                 double d = Distance2(worker, x, y);
-                if (d >= nearest || TravelFor(worker.Seat).Blocked(x, y) ||
-                    !CurrentPassages.Visible(x, y, tx, ty) || Assigned(worker, x, y)) return;
+                if (d >= nearest || known.Blocked(x, y) ||
+                    !known.Visible(x, y, tx, ty) || Assigned(worker, x, y)) return;
+                if (layout.FreePlacement)
+                {
+                    var route=FieldRoute(worker,x,y);
+                    if(route==null || automatic && !SafeTrip(worker,route)) return;
+                    double length=RidgeStanding.RouteLength(worker.X,worker.Y,route);
+                    d=length*length;
+                    if(d>=nearest) return;
+                }
                 best = (x, y);
                 nearest = d;
             }
@@ -267,18 +273,27 @@ namespace Crossing
                     Consider(tx + Round(radius * Math.Cos(angle)), ty + Round(radius * Math.Sin(angle)));
                 }
             }
+            else if (layout.FreePlacement)
+            {
+                var site=SiteOf(target);
+                for(int i=0;i<RidgeSite.Faces;i++)
+                {
+                    var p=site.Approach(i);
+                    Consider(p.X,p.Y);
+                }
+            }
             else
             {
-                var half = RepairFootprint(target.Kind);
+                var site=SiteOf(target);
                 for (int sign = -1; sign <= 1; sign += 2)
                 for (int slot = -1; slot <= 1; slot++)
                 {
-                    Consider(tx + sign * (half.X + RepairStand), ty + slot * half.Y);
-                    Consider(tx + slot * Math.Min(1800, half.X), ty + sign * (half.Y + RepairStand));
+                    Consider(tx + sign * (site.HalfX + RepairStand), ty + slot * site.HalfY);
+                    Consider(tx + slot * Math.Min(1800, site.HalfX), ty + sign * (site.HalfY + RepairStand));
                 }
             }
             return nearest < double.PositiveInfinity &&
-                (!automatic || SafeTrip(worker,FieldRoute(worker,best.X,best.Y))) &&
+                (layout.FreePlacement || !automatic || SafeTrip(worker,FieldRoute(worker,best.X,best.Y))) &&
                 RidgeRoute(worker, best.X, best.Y);
         }
 

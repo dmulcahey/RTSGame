@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
@@ -15,7 +16,8 @@ namespace Crossing
         private const int Cell = 2000; // millimetres
         private readonly Material mist = new Material(Resources.Load<Shader>("Valley/RidgeShroud"));
         // Each sheet receives ordinary filtered reports, even when the
-        // spectator looks elsewhere. Never copy contacts, IDs or HP into it.
+        // spectator looks elsewhere. ID keys match reports within a single
+        // sheet. Neither the markers nor the overlay carry selectable actors.
         internal struct Footprint
         {
             internal int X,Y,Tick;
@@ -26,7 +28,9 @@ namespace Crossing
         private sealed class Survey
         {
             internal byte[] Seen=Array.Empty<byte>(), Sight=Array.Empty<byte>();
-            internal readonly Footprint[] Buildings=new Footprint[PadCount];
+            private Dictionary<int,Footprint> prior=new(RidgeSiting.MaxRemembered),
+                next=new(RidgeSiting.MaxRemembered);
+            internal readonly List<Footprint> Buildings=new(RidgeSiting.MaxRemembered);
             internal int Last=-1, Sample=-1, Revision, Phase, Spans, Cleared, Fit, Service, Sources;
             internal bool Linked;
 
@@ -39,26 +43,46 @@ namespace Crossing
                     Array.Clear(Seen,0,size);
                     Array.Clear(Sight,0,size);
                 }
-                Array.Clear(Buildings,0,Buildings.Length);
+                prior.Clear();
+                next.Clear();
+                Buildings.Clear();
             }
 
             internal void Record(DuelView v)
             {
-                for(int i=0;i<Buildings.Length;i++) Buildings[i].Live=false;
+                Buildings.Clear();
+                next.Clear();
                 foreach(var c in v.Units)
-                    if(c.Seat!=v.Seat && c.Health>0 && !RidgeStats.Mobile(c.Kind) &&
-                        (uint)c.Pad<Buildings.Length)
-                        Buildings[c.Pad]=new Footprint
+                    if(c.Seat!=v.Seat && c.Health>0 && !RidgeStats.Mobile(c.Kind))
+                        next[c.Id]=new Footprint
                         {
                             Known=true,Live=true,Tick=v.Tick,X=c.X,Y=c.Y,Kind=c.Kind
                         };
-                // An empty resurvey retires a frozen mark. Check its exact
-                // point, never the nearest coarse mist cell or an aperture.
-                for(int i=0;i<Buildings.Length;i++)
+                if(v.Layout.FreePlacement)
                 {
-                    ref var b=ref Buildings[i];
-                    if(b.Known && !b.Live && RidgeVision.Current(v,b.X,b.Y)) b=default;
+                    // A complete authorized snapshot can retire a stale shape
+                    // or supply one first observed between network frames.
+                    // Never invent a time, or inherit it across a rebuild.
+                    foreach(var site in v.Layout.Structures)
+                    {
+                        if(site.Seat==v.Seat || next.ContainsKey(site.Id)) continue;
+                        int tick=prior.TryGetValue(site.Id,out var old) ? old.Tick : -1;
+                        next[site.Id]=new Footprint
+                        {
+                            Known=true,Tick=tick,X=site.X,Y=site.Y,Kind=site.Kind
+                        };
+                    }
                 }
+                else
+                    foreach(var entry in prior)
+                    {
+                        var old=entry.Value;
+                        if(next.ContainsKey(entry.Key) || RidgeVision.Current(v,old.X,old.Y)) continue;
+                        old.Live=false;
+                        next[entry.Key]=old;
+                    }
+                (prior,next)=(next,prior);
+                foreach(var mark in prior.Values) Buildings.Add(mark);
                 Last=v.Tick;
             }
         }
@@ -170,8 +194,8 @@ namespace Crossing
             Expose(p.X,p.Y,report.Width(faction)/2,report.Depth(faction)/2,faction==Side.FarShore);
             if(faction==Side.Custodians && !report.Independent)
             {
-                var wing=v.Layout.Campus(bank,3);
-                Expose(wing.X,wing.Y,RidgeMap.DepotWidth/2,RidgeMap.DepotDepth/2,false);
+                var wing=CampusReport.Service(bank,v.Layout);
+                Expose(wing.X,wing.Y,wing.HalfX,wing.HalfY,false);
             }
         }
 
@@ -213,6 +237,15 @@ namespace Crossing
                         sources=(sources*397)^((c.X-left)/Cell);
                         sources=(sources*397)^((bottom-c.Y)/Cell);
                     }
+            // A new foundation can interrupt a stationary observer's view
+            // even at the same paused tick. Include known walls in the key.
+            foreach(var site in map.Structures) unchecked
+            {
+                sources=(sources*397)^site.Id;
+                sources=(sources*397)^site.X;
+                sources=(sources*397)^site.Y;
+            }
+            if(v.Tick==0 && sheet.Last==0 && sheet.Sources!=sources) sheet.Reset(image.Length);
             bool reset=sheet.Sample<0 || sheet.Revision!=v.ConfigRevision ||
                 sheet.Phase!=light || sheet.Spans!=map.OpenMask || sheet.Cleared!=map.ClearedMask || sheet.Fit!=v.Fit ||
                 sheet.Linked!=v.NetworkActive || sheet.Service!=active || sheet.Sources!=sources;
@@ -257,7 +290,8 @@ namespace Crossing
         }
 
         internal Texture2D? Overlay(DuelView v) => displayed==v ? ink : null;
-        internal Footprint[] Reports(DuelView v) => displayed==v ? surveys[v.Seat].Buildings : Array.Empty<Footprint>();
+        internal IReadOnlyList<Footprint> Reports(DuelView v) =>
+            displayed==v ? surveys[v.Seat].Buildings : Array.Empty<Footprint>();
 
         internal void Present(DuelView? state, Camera lens, bool fullMap)
         {
@@ -273,6 +307,12 @@ namespace Crossing
                 Array.Copy(sheet.Sight,image,image.Length);
                 foreach(var c in v.Units)
                 {
+                    if(!RidgeStats.Mobile(c.Kind))
+                    {
+                        var site=new RidgeSite(c);
+                        Expose(site.X,site.Y,site.HalfX,site.HalfY,false);
+                        continue;
+                    }
                     int r=Mathf.CeilToInt(RidgeField.Radius(v,c)*1000);
                     Expose(c.X,c.Y,r,r,true);
                 }

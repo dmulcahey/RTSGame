@@ -44,9 +44,11 @@ namespace Crossing
             internal bool Capturing, Jamming;
             internal int LoadNode = -1, Slot = -1, Receiver = -1, ServiceAt, GatherLoad, RallyX, RallyY;
             internal int Escrow, RareEscrow, Foundation = -1, ConstructionTicks;
+            internal int PlannedX, PlannedY, DeliveryX, DeliveryY;
+            internal Hull PlannedKind;
             internal int RepairId = -1;
             internal RidgeConfig? RepairTerms;
-            internal bool Returning, HasRally;
+            internal bool Returning, HasRally, DropOnly;
             internal FirePolicy Fire;
             internal Duty Duty;
             internal Standby Standby;
@@ -110,13 +112,14 @@ namespace Crossing
         private readonly RidgeMap layout;
         private readonly int[] homePads = new int[2], discovered = { -1, -1 };
         public Duel(Arena map, Side first, Side second, RidgeConfig? config = null, bool solo = false,
-            RidgeMap? survey = null, int deployments = 0)
+            RidgeMap? survey = null, int deployments = 0, bool freePlacement = true)
         {
             if ((byte)first > 1) throw new ArgumentOutOfRangeException(nameof(first));
             if ((byte)second > 1) throw new ArgumentOutOfRangeException(nameof(second));
             this.map = map;
             layout = survey ?? (map==Arena.Ridge && config!=null && config.CoverCount!=RidgeMap.Breaks ?
                 RidgeMap.Generate(0,false,config.CoverCount) : RidgeMap.Reference);
+            if (map==Arena.Ridge && freePlacement) layout=layout.Survey.WithSites(Array.Empty<RidgeSite>());
             if ((uint)deployments >= RidgeMap.StartsPerBank*RidgeMap.StartsPerBank) throw new ArgumentOutOfRangeException(nameof(deployments));
             homePads[0] = RidgeLayout.Candidate(0, deployments % RidgeMap.StartsPerBank);
             homePads[1] = RidgeLayout.Candidate(1, deployments / RidgeMap.StartsPerBank);
@@ -160,7 +163,7 @@ namespace Crossing
                 if (order.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Pause or Maneuver.Step)
                     return RidgeAdmin(seat, order);
                 bool accepted=RidgeOrder(seat,order);
-                if(accepted && order.Action is Maneuver.Gather or Maneuver.Build or Maneuver.Repair or Maneuver.March or Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Breach or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite)
+                if(accepted && order.Action is Maneuver.Gather or Maneuver.Build or Maneuver.PlaceBase or Maneuver.PlaceDepot or Maneuver.PlaceTower or Maneuver.ResumeSite or Maneuver.SiteWorks or Maneuver.Repair or Maneuver.March or Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Breach or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite)
                 {
                     var u=Find(order.Unit);
                     if(u!=null)

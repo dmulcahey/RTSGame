@@ -155,7 +155,8 @@ namespace Crossing
             return true;
         }
 
-        private static bool RouteOrder(Maneuver action) => action is Maneuver.March or Maneuver.Gather or
+        private static bool RouteOrder(Maneuver action) => RidgeSiting.IsPlacement(action) ||
+            action is Maneuver.March or Maneuver.Gather or Maneuver.ResumeSite or
             Maneuver.Build or Maneuver.Attack or Maneuver.Shelter or Maneuver.Repair or Maneuver.Recover or
             Maneuver.Breach or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite;
 
@@ -198,6 +199,8 @@ namespace Crossing
             if (d.Action is Maneuver.Reserve or Maneuver.Grid) return true;
             var u=RidgeSelection.Find(v,d.Unit);
             if (u==null || u.Seat!=v.Seat || u.BuildTicks!=0) return false;
+            if (RidgeSiting.IsPlacement(d.Action) || d.Action==Maneuver.ResumeSite)
+                return RidgeOrders.ValidSiteOrder(v,d);
             int[] one={d.Unit};
             switch (d.Action)
             {
@@ -217,7 +220,7 @@ namespace Crossing
                 case Maneuver.Research: return d.Y==0 && RidgeOrders.Study(v,one,d.Unit,d.X,_=>true);
                 case Maneuver.CancelResearch: return RidgeOrders.CancelStudy(v,one,d.Unit,_=>true);
                 case Maneuver.Build:
-                    return (RidgeBuilding(v,d.X)?.Id ?? 0)==plan.Foundation &&
+                    return !v.Layout.FreePlacement && (RidgeBuilding(v,d.X)?.Id ?? 0)==plan.Foundation &&
                         RidgeOrders.Build(v,one,d.X,(Hull)d.Y).Allowed;
                 case Maneuver.Recover: return u.Kind==Hull.Worker && u.Cargo==0 &&
                     u.AmmoPack==0 && Array.Exists(v.Wrecks,w=>w.Id==d.X && (d.Y==0?w.Amount>0:
@@ -253,20 +256,23 @@ namespace Crossing
             var d=item.Orders[0];
             string actor=item.Orders.Count>1 ? $"{item.Orders.Count} units" : $"#{d.Unit}";
             string who=item.Orders.Count>1 ? item.Orders.Count.ToString() : actor;
+            if (RidgeSiting.IsPlacement(d.Action))
+                return $"{who} build {RidgeOrders.Name(RidgeSiting.Kind(d.Action))}";
             return d.Action switch
             {
                 Maneuver.March=>$"Move {actor}", Maneuver.Stop=>$"Stop {actor}",
                 Maneuver.Train=>$"Train {RidgeOrders.Name((Hull)d.X)} at {actor}",
                 Maneuver.CancelJob=>$"Cancel job #{d.X} at {actor}",
                 Maneuver.Build=>$"Build {RidgeOrders.Name((Hull)d.Y)}",
+                Maneuver.ResumeSite=>$"{who} resume #{d.X}",
                 Maneuver.Recover=>$"{who} {(d.Y==0?"strip":"rebuild")} #{d.X}",
                 Maneuver.Face=>$"{who} face {d.X},{d.Y}",
                 Maneuver.Signal=>$"{who} {(d.X==0?"listen":"jam")}",
                 Maneuver.ClearSite=>$"{who} clear #{d.X+1}",
                 Maneuver.Resupply=>$"{who} ammunition #{d.X}",
-                Maneuver.Breach=>$"{who} breach {PassageName(d.X)}",
-                Maneuver.Engineer=>$"{who} {(NewSpan(d.X) && !v.Layout.Wilds ? "build" : "repair")} {PassageName(d.X)}",
-                Maneuver.SiteBridge=>$"{who} {PassageName(d.X)} {BridgePosition(v.Layout,d.Y)}",
+                Maneuver.Breach=>$"{who} breach {PassageName(v.Layout,d.X)}",
+                Maneuver.Engineer=>$"{who} {(NewSpan(d.X) && !v.Layout.Wilds ? "build" : "repair")} {PassageName(v.Layout,d.X)}",
+                Maneuver.SiteBridge=>$"{who} {PassageName(v.Layout,d.X)} {BridgePosition(v.Layout,d.Y)}",
                 Maneuver.Research=>RidgeAdvance.Name(v.Own,d.X),
                 Maneuver.CancelResearch=>"Cancel research",
                 Maneuver.HoldPost=>d.X==1 ? $"Hold {actor}" : $"Auto evacuate {actor}",

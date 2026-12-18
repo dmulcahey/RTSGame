@@ -212,6 +212,7 @@ namespace Crossing
         public bool Playable()
         {
             // Certification is for the initial survey, independent of later damage.
+            if (FreePlacement) return Survey.Playable();
             if (OpenMask!=OriginalPassages) return WithPassages(OriginalPassages).Playable();
             double lo=double.MaxValue, hi=0;
             for (int seat=0;seat<2;seat++)
@@ -249,7 +250,7 @@ namespace Crossing
                     int pad=Candidate(seat,j);
                     var home=Pad(pad);
                     if(Math.Abs(home.X-OriginX)<195000-Span) return false;
-                    for(int i=0;i<=8;i++)
+                    for(int i=0;i<=SlotCount+GuardStartCount;i++)
                     {
                         var start=StartAt(seat,pad,i);
                         if (Blocked(start.X,start.Y)) return false;
@@ -291,16 +292,22 @@ namespace Crossing
             OpenMask = OriginalPassages;
             walls = MovementWalls();
         }
-        private RidgeMap(RidgeMap survey,int mask,int[]? sites,int built,int cleared)
+        private RidgeMap(RidgeMap survey,int mask,int[]? sites,int built,int cleared,
+            RidgeSite[]? structures=null,RidgeSite[]? supports=null)
         {
             original=survey.Survey;
             plan=survey.plan;
             Fingerprint=survey.Fingerprint;
             deckSites=sites;
             BuiltMask=built; ClearedMask=cleared;
-            terrain=survey.ClearedMask==cleared ? survey.terrain : Terrain();
-            footprints=survey.footprints;
             OpenMask=mask;
+            FreePlacement=survey.FreePlacement || structures!=null;
+            Structures=structures??survey.Structures;
+            Supports=supports??survey.Supports;
+            terrain=FreePlacement==survey.FreePlacement && survey.ClearedMask==cleared
+                ? survey.terrain : Terrain();
+            footprints=FreePlacement==survey.FreePlacement && ReferenceEquals(Structures,survey.Structures)
+                ? survey.footprints : Footprints(0);
             walls=MovementWalls();
         }
         // Missing deck blocks travel, never rays. Use the same closed interval
@@ -403,7 +410,7 @@ namespace Crossing
             var p = SitePoint(id);
             return (id<6 ? id/3 : id<10 ? (id-6)/2 : id%2, id<6 ? id%3 : id<10 ? 3+id%2 : 0,p.X,p.Y);
         }
-        private static int Lane(int seat, int slot, bool north)
+        internal static int Lane(int seat, int slot, bool north)
         {
             if ((uint)slot >= SlotCount) throw new ArgumentOutOfRangeException(nameof(slot));
             // The 4 m lateral offset over the 6.4 m northern shuttle leaves
@@ -422,7 +429,7 @@ namespace Crossing
         {
             var p=Site(node);
             int seat=p.Seat,type=p.Type;
-            return (p.X + Lane(seat, slot, type != 0), p.Y + (type == 0 ? -1 : 1) * (NodeHalfZ + 1300));
+            return (p.X + Lane(seat, slot, type != 0), p.Y + (type == 0 ? -1 : 1) * (NodeHalfZ + RidgeSite.Access));
         }
 
         public (int X, int Y) Delivery(int seat, bool expansion, int slot, bool north = false)
@@ -433,7 +440,7 @@ namespace Crossing
             int seat = Owner(pad);
             var p = Pad(pad);
             bool fromNorth = Structure(pad) == Hull.Depot || north;
-            return (p.X + Lane(seat, slot, fromNorth), p.Y + (fromNorth ? -1 : 1) * (PadHalfZ + 1300));
+            return (p.X + Lane(seat, slot, fromNorth), p.Y + (fromNorth ? -1 : 1) * (PadHalfZ + RidgeSite.Access));
         }
 
         public (int X, int Y) Build(int seat, bool expansion)
@@ -445,7 +452,7 @@ namespace Crossing
         {
             if (Structure(pad) == Hull.Base) return DeliveryAt(pad, 2, true);
             var p = Pad(pad);
-            return (p.X, p.Y + (Structure(pad) == Hull.Depot ? PadHalfZ + 1300 : -TowerHalf - 1350));
+            return (p.X, p.Y + (Structure(pad) == Hull.Depot ? PadHalfZ + RidgeSite.Access : -TowerHalf - 1350));
         }
 
         // Central exit first, then the four adjacent openings. Stay on the
@@ -470,6 +477,13 @@ namespace Crossing
 
         // Deployment index is local to this opening only, never a unit ID.
         public (int X, int Y) Start(int seat, int index) => StartAt(seat,seat * 3,index);
+        public const int GuardStartCount=3;
+        public (int X,int Y) GuardStart(int seat,int rank)
+        {
+            if ((uint)rank>=GuardStartCount) throw new ArgumentOutOfRangeException(nameof(rank));
+            return At(seat,Inland(seat)-17500,YardZ(seat)-9500+rank*5500);
+        }
+
         public (int X,int Y) StartAt(int seat, int homePad, int index)
         {
             var home = Pad(homePad);
@@ -479,14 +493,9 @@ namespace Crossing
                 var unload = DeliveryAt(homePad, index - 1, false);
                 return (load.X, (load.Y + unload.Y) / 2);
             }
-            return index switch
-            {
-                0 => (home.X - BankSign(seat)*12000, home.Y + 3500),
-                6 => At(seat, Inland(seat) - 17500, YardZ(seat)-9500),
-                7 => At(seat, Inland(seat) - 17500, YardZ(seat)-4000),
-                8 => At(seat, Inland(seat) - 17500, YardZ(seat)+1500),
-                _ => throw new ArgumentOutOfRangeException(nameof(index))
-            };
+            if(index==0) return (home.X - BankSign(seat)*12000, home.Y + 3500);
+            if ((uint)(index-SlotCount-1)<GuardStartCount) return GuardStart(seat,index-SlotCount-1);
+            throw new ArgumentOutOfRangeException(nameof(index));
         }
 
         // Spread the muster positions across both approaches and the inner
@@ -533,8 +542,11 @@ namespace Crossing
                 (OriginX - 66500, -16150-Station, -37850, -850-Station),
                 (51850, -16150-Station, OriginX + 66500, 1150-Station)
             };
-            // The old boards keep their exact fixed three river cuts.
-            if(Wilds) obstacles.RemoveRange(2,4);
+            // The two flat banks on a free survey run to the edges of
+            // their terrain. Only the sloping feeder cuts separate them.
+            // Previous surveys retain their exact neck and water geometry.
+            if(FreeBanks) obstacles.RemoveRange(0,6);
+            else if(Wilds) obstacles.RemoveRange(2,4);
             for(int seat=0;seat<2;seat++) for(int i=0;i<CoverCount;i++) obstacles.Add(Cut(seat,i));
             if(Extended) AddNorthernLimits(obstacles);
             for(int seat=0;seat<Players;seat++) for(int i=0;i<GroveCount;i++)
@@ -548,22 +560,45 @@ namespace Crossing
 
         internal (int L, int T, int R, int B)[] Footprints(int clearance)
         {
-            var walls = new (int L, int T, int R, int B)[PadCount + SiteTotal + Players*WorkyardCount+(Extended && clearance>0?Players:0)];
+            int buildings=FreePlacement ? Structures.Length : PadCount;
+            int equipment=clearance==0 ? 0 : FreePlacement ? Supports.Length : Extended ? Players : 0;
+            var walls = new (int L, int T, int R, int B)[buildings + SiteTotal + Players*WorkyardCount + equipment];
             (int, int, int, int) Box(int x, int y, int halfX, int halfZ) =>
                 (x - halfX - clearance, y - halfZ - clearance, x + halfX + clearance, y + halfZ + clearance);
-            for (int i = 0; i < PadCount; i++)
+            if (FreePlacement && clearance>0)
             {
-                var pad = Pad(i);
-                walls[i] = Structure(i) == Hull.Tower ? Box(pad.X, pad.Y, TowerHalf, TowerHalf)
-                                      : Box(pad.X, pad.Y, PadHalfX, PadHalfZ);
+                // A travelling support can move every tick. Inflate the
+                // already resolved sight boxes without re-rolling any lots.
+                for (int i=0;i<footprints.Length;i++)
+                {
+                    var p=footprints[i];
+                    walls[i]=(p.L-clearance,p.T-clearance,p.R+clearance,p.B+clearance);
+                }
+                // Block travel only. Observation can reach any facade point.
+                for (int i=0;i<Supports.Length;i++)
+                {
+                    var site=Supports[i];
+                    walls[footprints.Length+i]=Box(site.X,site.Y,site.HalfX,site.HalfY);
+                }
+                return walls;
+            }
+            for (int i = 0; i < buildings; i++)
+            {
+                RidgeSite site;
+                if (FreePlacement) site=Structures[i];
+                else
+                {
+                    var pad = Pad(i);
+                    site=new RidgeSite(i,Owner(i),Structure(i),pad.X,pad.Y);
+                }
+                walls[i]=Box(site.X,site.Y,site.HalfX,site.HalfY);
             }
             for (int i = 0; i < SiteTotal; i++)
             {
                 var site = Site(i);
-                walls[PadCount + i] = Box(site.X, site.Y, PadHalfX, NodeHalfZ);
+                walls[buildings + i] = Box(site.X, site.Y, PadHalfX, NodeHalfZ);
             }
-            // Both sides reserve exactly the same civilian clearance strip. A
-            // moving workshop can never disclose its position through a path.
+            // Preserve the continuous reservation for historical surveys.
             if(Extended && clearance>0)
                 for(int seat=0;seat<Players;seat++)
                 {

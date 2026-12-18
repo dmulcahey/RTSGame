@@ -10,7 +10,7 @@ namespace Crossing
     internal static partial class ValleyTerrain
     {
         private const float Extent = 6200;
-        private const float Bank = 10;
+        private const float Bank = RidgeMap.ThirdHalf*.001f;
         private const int TileDepth = 50, GridPitch = 2, TerraceBlend = 36;
         private const int WestEdge = 88, SouthEdge = -48, NorthEdge = 68;
 
@@ -19,9 +19,20 @@ namespace Crossing
         internal const float PermitBed = -.89f;
         internal static bool PermitCut(float z, float margin = 0, RidgeMap? survey = null)
         {
-            const float steel = 5.75f;
+            const float steel = RidgeMap.BridgeHalfWidth*.001f;
             if (survey != null && survey.Wilds)
             {
+                if (survey.FreeBanks)
+                {
+                    // Cut the full dry shore before either seat has a job.
+                    // The other level is built by the surveyed shelf below.
+                    // Include the row bracketing an odd-metre end, as on
+                    // the upper shelf. The two-metre lattice must not taper
+                    // into the last metre of a legal landing.
+                    var lower = survey.BridgeShores[1];
+                    return z + margin >= (survey.MainY-lower.Max)*.001f - GridPitch*.5f &&
+                           z - margin <= (survey.MainY-lower.Min)*.001f + GridPitch*.5f;
+                }
                 bool Covers((int Min, int Max) band) =>
                     z + margin >= (survey.MainY - band.Max)*.001f - steel &&
                     z - margin <= (survey.MainY - band.Min)*.001f + steel;
@@ -191,15 +202,15 @@ namespace Crossing
                 int sign = seat == 0 ? -1 : 1;
                 // Reserve both ends for both civilizations, even if the
                 // viewer has yet to learn where a workshop will operate.
-                var inner = new CampusReport { Radial=RidgeMap.BayInner }.Ore(map,seat);
-                var outer = new CampusReport { Radial=RidgeMap.BayOuter }.Ore(map,seat);
+                (int X,int Y) inner = map.FreePlacement ? default : new CampusReport { Radial=RidgeMap.BayInner }.Ore(map,seat);
+                (int X,int Y) outer = map.FreePlacement ? default : new CampusReport { Radial=RidgeMap.BayOuter }.Ore(map,seat);
                 // Cache the public footprints once per bank. Reconstructing
                 // every site and grove for each individual root is expensive.
                 var clear = new List<(int X,int Y,int Width,int Depth)>();
                 var holdings = new List<Vector2>();
                 if (map.Wilds)
                 {
-                    for (int i=0;i<RidgeLayout.PadCount;i++)
+                    for (int i=0;!map.FreePlacement && i<RidgeLayout.PadCount;i++)
                     {
                         if (RidgeLayout.Owner(i)!=seat) continue;
                         var pad=map.Pad(i);
@@ -231,7 +242,7 @@ namespace Crossing
                 }
                 bool WorkFace(int x, int y)
                 {
-                    if (Mathf.Abs(x - inner.X) < 6000 || Mathf.Abs(x - outer.X) < 6000)
+                    if (!map.FreePlacement && (Mathf.Abs(x - inner.X) < 6000 || Mathf.Abs(x - outer.X) < 6000))
                         if (y <= RidgeLayout.SouthY - map.Spine && y >= Mathf.Min(inner.Y,outer.Y) - 5000)
                             return true;
                     for (int i=y>=RidgeLayout.MinY ? 0 : lowerOnly;i<clear.Count;i++)
@@ -248,8 +259,8 @@ namespace Crossing
                     for (int n = RidgeMap.ShelfEntry + 2000; n <= map.NorthEnd - 2000; n += 1500)
                     for (int r = map.NearEdge + 2000; r <= map.FarEdge - 2000; r += 1500)
                     {
-                        if (Mathf.Abs(n-map.Spine) <= RidgeMap.BayWidth/2 + 2000 ||
-                            Mathf.Abs(n-RidgeMap.Street) <= RidgeMap.StreetWidth/2 + 2000) continue;
+                        if (!map.FreePlacement && (Mathf.Abs(n-map.Spine) <= RidgeMap.BayWidth/2 + 2000 ||
+                            Mathf.Abs(n-RidgeMap.Street) <= RidgeMap.StreetWidth/2 + 2000)) continue;
                         int x = sign*r + random.Next(-640,641), z = n - map.Station + random.Next(-640,641);
                         int texel = width * (south + Mathf.FloorToInt(z*.002f)) + width/2 + Mathf.FloorToInt(x*.002f);
                         float shoulder = roads[texel] * (8f/255);
@@ -280,8 +291,8 @@ namespace Crossing
                             (r > map.NearEdge+500 && !map.Blocked(RidgeLayout.OriginX+sign*r,RidgeLayout.SouthY-n)));
                     if (n < RidgeMap.ShelfEntry) return GateDistance(r) <= RidgeMap.GateHalf-1000;
                     return r >= map.NearEdge+1000 && r <= map.FarEdge-1000 &&
-                        Mathf.Abs(n-map.Spine) >= RidgeMap.BayWidth/2+2000 &&
-                        Mathf.Abs(n-RidgeMap.Street) >= RidgeMap.StreetWidth/2+2000;
+                        (map.FreePlacement || (Mathf.Abs(n-map.Spine) >= RidgeMap.BayWidth/2+2000 &&
+                        Mathf.Abs(n-RidgeMap.Street) >= RidgeMap.StreetWidth/2+2000));
                 }
                 float Road(int x,int z) => roads[width*(south+Mathf.FloorToInt(z*.002f))
                     + width/2 + Mathf.FloorToInt(x*.002f)] * (8f/255);
@@ -804,8 +815,25 @@ namespace Crossing
                                 Vector3 LipAt(Vector3 edge) => PermitCut(edge.z, 0, survey)
                                     ? new Vector3(side * Mathf.Min(Bank, side * edge.x), 0, edge.z) : edge;
                                 Vector3 u = LipAt(a), v = LipAt(b);
-                                if (u != a) Rock.Triangle(u, b, a, 0x998e80);
-                                if (v != b) Rock.Triangle(u, v, b, 0x998e80);
+                                if (survey.FreeBanks)
+                                {
+                                    // Extend the real pavement UVs around
+                                    // the bend instead of a strip of blank
+                                    // cliff stone at the end of each deck.
+                                    int Top(Vector3 p)
+                                    {
+                                        var lanes=Routes(p.x,p.z);
+                                        return Rock.Add(p,Vector3.up,new Color32(128,128,128,0),
+                                            new Vector4(lanes.x,lanes.y,0,-2));
+                                    }
+                                    if (u != a) Rock.Face(Top(u),Top(b),Top(a));
+                                    if (v != b) Rock.Face(Top(u),Top(v),Top(b));
+                                }
+                                else
+                                {
+                                    if (u != a) Rock.Triangle(u, b, a, 0x998e80);
+                                    if (v != b) Rock.Triangle(u, v, b, 0x998e80);
+                                }
                                 if (u != a || v != b)
                                     Rock.Quad(u, u + Up(PermitBed), v + Up(PermitBed), v, 0x847c74);
                             }
@@ -851,7 +879,7 @@ namespace Crossing
                     {
                         // Replant along the lowered ledge, preserving the
                         // original stream of random draws for both banks.
-                        if (cutting) return new Vector3(edge - side * reach * .31f, -.73f, z + offset);
+                        if (cutting && y > -3) return new Vector3(edge - side * reach * .31f, -.73f, z + offset);
                         float x = edge - side * reach * depth;
                         // The short verge below the pavement must stop at
                         // the stair mouth. Retain its random draws.
@@ -863,9 +891,14 @@ namespace Crossing
                     // exposed rock. Keep the original fill farther upriver.
                     if (!ridge || Mathf.Abs(z) > 72)
                     {
+                        // Free surveys can extend beyond the dressed central
+                        // reach. Compress those slabs around the original
+                        // waterline as well, leaving their submerged roots.
+                        bool landing=survey?.FreeBanks==true && PermitCut(z,radius*2,survey);
                         Slab(Origin(.71f, -3.9f), Mathf.Min(reach * .45f, radius),
                              3.79f + high * Range(.8f, 2.35f), radius * 1.26f, Range(-.26f, .29f),
-                             Granite(random.Next(6)), quay: quay, shelf: districts ? Shelf(z,side) : 0);
+                             Granite(random.Next(6)), quay: quay, shelf: districts ? Shelf(z,side) : 0,
+                             landing: landing);
                         Slab(Origin(1.06f, -4.48f), radius * .86f, Range(.81f, 2.16f), radius,
                              Range(-.64f, .43f), Granite(random.Next(6)));
                     }
@@ -936,12 +969,18 @@ namespace Crossing
                         bool behindQuay = upstream && side*pine.x > RidgeMap.ShelfNear*.001f - 6;
                         // The newer inner lane can also cover the remaining
                         // river pines. Its own roots follow the displaced bank.
+                        bool dryCut = survey?.FreeBanks == true && PermitCut(root,4,survey);
                         Pine(pine, Range(3.1f, 7.6f), 13, false, ridge,
-                            behindQuay ? bankPines : upstream ? innerPines : null);
+                            behindQuay ? bankPines : upstream || dryCut ? innerPines : null);
                     }
                 }
                 var log = new Vector3(side * 8.91f, .4f, side < 0 ? (ridge ? -30 : -13) : 14);
-                if (ridge && side > 0)
+                if (ridge && survey?.FreeBanks == true)
+                {
+                    float z = (survey.MainY-survey.BridgeShores[1].Max)*.001f - 9;
+                    log = new Vector3(RiverX(side*Bank,z) - side*.31f*Reach(z,side,true), Lip(z,side)-.04f,z);
+                }
+                else if (ridge && side > 0)
                 {
                     // Seat the displaced timber on the crest of a dry reach.
                     const float z = -34;
@@ -953,7 +992,7 @@ namespace Crossing
             // Form the original contact rings first. A ring may be reshaped
             // only where every face touching it clears the water plane.
             private void Slab(Vector3 foot, float width, float height, float depth, float yaw,
-                              uint paint, int sides = 8, bool quay = false, float shelf = 0)
+                              uint paint, int sides = 8, bool quay = false, float shelf = 0, bool landing = false)
             {
                 Vector3 along = Radial(yaw);
                 Vector3 across = new Vector3(-along.z, 0, along.x);
@@ -1040,9 +1079,15 @@ namespace Crossing
 
                 // Compress each exposed outcrop around the water plane. This
                 // leaves the original intersection on every edge unchanged.
-                if (shelf > 0)
+                if (shelf > 0 || landing)
                 {
                     float scale = 1 - .61f * shelf;
+                    if (landing)
+                    {
+                        float peakY=apex.y;
+                        for (int i=0; i<sides; i++) peakY=Mathf.Max(peakY,Mathf.Max(shoulder[i].y,crown[i].y));
+                        if (peakY > PermitBed) scale=(PermitBed-ValleyFall.Water)/(peakY-ValleyFall.Water);
+                    }
                     float Low(float y) => ValleyFall.Water + (y - ValleyFall.Water) * scale;
                     apex.y = Low(apex.y);
                     tilt *= scale;
@@ -1460,7 +1505,7 @@ namespace Crossing
                 float lipStart = 0, lipEnd = 0;
                 if (shelfMap != null && upper)
                 {
-                    var lip = shelfMap.NorthLip;
+                    var lip = shelfMap.FreeBanks ? shelfMap.BridgeShores[0] : shelfMap.NorthLip;
                     lipStart = (shelfMap.MainY - lip.Max) / 1000f;
                     lipEnd = (shelfMap.MainY - lip.Min) / 1000f;
                 }
@@ -1484,9 +1529,10 @@ namespace Crossing
                         // by 2 mm, within the flush plate's 3 mm edge recess.
                         // Foot below continues the new lip into the bed.
                         const float shoe = RidgeMap.ThirdHalf*.001f - .002f;
-                        // A bend beyond the work apron can be narrower than
-                        // the shoe. Never pull the wall back from that seam.
-                        shift = Mathf.Lerp(shift,Mathf.Max(0,shore-shoe),Landing(z));
+                        // On the free shelf the full channel remains open
+                        // between the two shoes, even around a tight meander.
+                        float inset = shelfMap?.FreeBanks==true ? shore-shoe : Mathf.Max(0,shore-shoe);
+                        shift = Mathf.Lerp(shift,inset,Landing(z));
                     }
                     return original - side * shift * Mathf.Clamp01((65 - Mathf.Abs(x))/(65 - Bank));
                 }
@@ -1657,15 +1703,15 @@ namespace Crossing
                     return a * (1 - Mathf.Max(u,v)) + b * Mathf.Abs(u - v) + c * Mathf.Min(u,v);
                 }
 
-                if (station.HasValue && column == 0)
+                if (shelfMap != null && column == 0)
                 {
                     // Join the exposed cut to the waterline. Stop at the old
                     // upper seam unless the quay overhangs it, so the original
                     // vertical backing never competes for the same pixels.
-                    Vector3 Foot(Vector3 lip)
+                    Vector3 Foot(Vector3 lip,out Vector3 rim)
                     {
-                        float original = RiverX(side*Bank,lip.z);
-                        return new Vector3(lip.x, Mathf.Abs(lip.x-original) > .001f ? -6 : 0, lip.z);
+                        rim=new Vector3(RiverX(side*Bank,lip.z),0,lip.z);
+                        return new Vector3(lip.x,Mathf.Abs(lip.x-rim.x)>.001f ? -6 : 0,lip.z);
                     }
                     for (int j = 0; j < Depth; j++)
                     {
@@ -1674,14 +1720,32 @@ namespace Crossing
                         if (side < 0) (a,b) = (b,a);
                         float gap = LipGap((a.z+b.z)*.5f);
                         uint paint = upper && gap < Pitch ? 0x01847c74u : 0x847c74u;
-                        if (a.y <= 0) Rock.Triangle(a, Foot(b), b, paint);
-                        else if (b.y <= 0) Rock.Triangle(a, Foot(a), b, paint);
-                        else Rock.Quad(a, Foot(a), Foot(b), b, paint);
+                        Vector3 footA=Foot(a,out var toeA), footB=Foot(b,out var toeB);
+                        if (a.y <= 0) Rock.Triangle(a, footB, b, paint);
+                        else if (b.y <= 0) Rock.Triangle(a, footA, b, paint);
+                        else Rock.Quad(a, footA, footB, b, paint);
+                        if (shelfMap.FreeBanks)
+                        {
+                            // On an inside bend, close the shelf back to
+                            // the wet rock below the deck girders. Clip the
+                            // join where the two surveyed edges intersect.
+                            float da=side*(a.x-toeA.x), db=side*(b.x-toeB.x);
+                            Vector3 Heel(Vector3 p,float d) =>
+                                new Vector3(p.x,Mathf.Min(p.y*.25f,d*.5f),p.z);
+                            if (da>0 && db>0)
+                                Rock.Quad(Heel(a,da),toeA,toeB,Heel(b,db),0x847c74);
+                            else if (da>0 || db>0)
+                            {
+                                var meeting=Vector3.Lerp(toeA,toeB,da/(da-db));
+                                if (da>0) Rock.Triangle(Heel(a,da),toeA,meeting,0x847c74);
+                                else Rock.Triangle(meeting,toeB,Heel(b,db),0x847c74);
+                            }
+                        }
 
                         // CU-W01 trailing plants take root in damp cracks in
                         // the lip. Leave the full public landing, its blend
                         // and a clear strip inland of every root untouched.
-                        if (!upper || shelfMap == null || gap < 3 || a.y <= 0 || b.y <= 0 ||
+                        if (!upper || gap < 3 || a.y <= 0 || b.y <= 0 ||
                             Mathf.Min(a.z,b.z) < crest || Mathf.Max(a.z,b.z) > end-stationMetres ||
                             Mathf.Max(side*a.x,side*b.x) > near-2) continue;
                         int district = shelfMap.Dress(side < 0 ? 0 : 1);

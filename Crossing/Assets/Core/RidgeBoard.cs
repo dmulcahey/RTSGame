@@ -61,11 +61,23 @@ namespace Crossing
 
         // Two arterial roads leave the bridgeheads. The first leg respects the
         // certified approaches. Beyond those, use the same corner graph as orders.
-        // Every possible base gets a spur whether it is occupied or not.
+        // A public road must never disclose an opening or bend as new sites appear.
         public IEnumerable<(int X,int Y,int U,int V)> Roads(int seat)
         {
             int direction=BankSign(seat);
-            var yard=ExitAt(RidgeLayout.Yard(seat),0);
+            if (FreePlacement && (Structures.Length!=0 || Supports.Length!=0 ||
+                BuiltMask!=Survey.BuiltMask || OpenMask!=Survey.OpenMask || ClearedMask!=Survey.ClearedMask))
+            {
+                foreach(var road in Survey.WithSites(Array.Empty<RidgeSite>()).Roads(seat)) yield return road;
+                yield break;
+            }
+
+            // Join the two bridgeheads to the resources and the civilian works.
+            // Leave the unoccupied house plots alone. Both possible bends are on
+            // the public survey, chosen without consulting a player's buildings.
+            int centreSlot=RidgeLayout.SlotCount/2;
+            var yard=FreePlacement ? PickupAt(RidgeLayout.Mine(seat)+(D(seat,7)&1),centreSlot)
+                                   : ExitAt(RidgeLayout.Yard(seat),0);
             IEnumerable<(int,int,int,int)> Join((int X,int Y) a,(int X,int Y) b)
             {
                 var chain=Route(a.X,a.Y,b.X,b.Y);
@@ -122,6 +134,19 @@ namespace Crossing
                 var junction=(RidgeLayout.OriginX+direction*69000,centre+(lane==0? -2200:0)+D(seat,7)*320);
                 foreach(var edge in Join(mouth,junction)) yield return edge;
                 foreach(var edge in Join(junction,yard)) yield return edge;
+            }
+            if (FreePlacement)
+            {
+                // A through route follows the public outcrop line instead of
+                // ending at any of the historical production door positions.
+                var centre=PickupAt(seat*3,centreSlot);
+                foreach(var edge in Join(yard,centre)) yield return edge;
+                for(int i=1;i<StartsPerBank;i++)
+                {
+                    var end=PickupAt(RidgeLayout.HomeNode(RidgeLayout.Candidate(seat,i)),centreSlot);
+                    foreach(var edge in Join(centre,end)) yield return edge;
+                }
+                yield break;
             }
             foreach(var edge in Join(ExitAt(3*seat+1,0),yard)) yield return edge;
             for(int i=0;i<StartsPerBank;i++)
