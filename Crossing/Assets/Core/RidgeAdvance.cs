@@ -45,14 +45,14 @@ namespace Crossing
         {
             RidgeConfig c=v.Config;
             if (!c.Progression || project < 1 || project > LastProject) return "Research disabled";
-            if (site.Kind!=Hull.Depot || site.Seat!=v.Seat || site.BuildTicks>0 || site.Health<=0)
-                return "Complete a depot";
+            var producer = new RidgeProducer(v.Seat, site);
+            if (!producer.CanStudy) return "Complete a depot";
             if ((project==3 && v.Siege) || (project<=2 && v.Doctrine!=0) ||
                 project==v.Fit || (project==Network && v.NetworkBuilt)) return "Already fitted";
             if (v.Research!=0) return "Study in progress";
             if (project>=3 && v.Doctrine==0) return "Choose a doctrine";
             if (project==Network && !v.NetworkReady) return "Complete both depots";
-            if (site.Queued!=0) return "Finish recruitment";
+            if (producer.HasJobs) return "Finish recruitment";
             if (v.Delivered<c.RequiredAlloy(project) || v.DeliveredRare<c.RequiredRare(project))
                 return $"Deliver {c.RequiredAlloy(project)} alloy and {c.RequiredRare(project)} rare";
             if (v.Stock<c.ProjectAlloy(project) || v.Rare<c.ProjectRare(project))

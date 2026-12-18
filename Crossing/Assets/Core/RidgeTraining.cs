@@ -50,22 +50,27 @@ namespace Crossing
             producer.State = Work.Train;
         }
 
-        private bool RidgeEnqueue(Unit producer, Hull kind, int donorId)
+        private bool RidgeEnqueue(Unit producer, Hull kind, int donorId) =>
+            RidgeEnqueue(producer, kind, donorId, Recruitment(producer.Seat)) == Standby.Paid;
+
+        private Standby RidgeEnqueue(Unit producer, Hull kind, int donorId, RidgeRecruitment roster,
+            int keepStock = 0, int keepPremium = 0)
         {
             int seat = producer.Seat;
-            if (!RidgeAdvance.Train(Config, study[seat].Siege, producer.Kind, kind) ||
-                study[seat].Site == producer.Id || producer.Training.Count >= Config.QueueLimit ||
-                donorId < 0 || lastJobId[seat] == int.MaxValue) return false;
+            if (donorId < 0 || lastJobId[seat] == int.MaxValue) return Standby.Capacity;
+            var site = new RidgeProducer(producer.Kind, producer.Id, producer.Training.Count,
+                producer.Health > 0 && producer.BuildTicks == 0);
+            var status = roster.Check(site, kind, donorId > 0, keepStock, keepPremium);
+            if (status != Standby.Ready) return status;
 
             int cost = Config.Price(kind), premium = Config.RareCost(kind);
             Unit? donor = null;
             if (donorId > 0)
             {
-                if (kind != Hull.Worker || !RidgeEconomy.CanRetrain(RidgeView(seat))) return false;
                 donor = Find(donorId);
                 if (donor == null || donor.Seat != seat || donor.Health <= 0 ||
                     (donor.Kind != Hull.Patrol && donor.Kind != Hull.Heavy && donor.Kind != Hull.Scout))
-                    return false;
+                    return Standby.NoWork;
                 // Move this crew into its ticket. Its one reserved place now
                 // belongs to the queue, even if a later exit is obstructed.
                 RidgeStop(donor);
@@ -79,11 +84,6 @@ namespace Crossing
             }
             else
             {
-                int reserved = HousedCount(seat);
-                foreach (var u in units)
-                    if (u.Seat == seat)
-                        reserved += RidgeStats.Mobile(u.Kind) ? 1 : u.Training.Count;
-                if (reserved >= Config.Capacity || stock[seat] < cost || rare[seat] < premium) return false;
                 stock[seat] -= cost;
                 rare[seat] -= premium;
             }
@@ -93,7 +93,7 @@ namespace Crossing
             producer.Training.Enqueue(new TrainingOrder(++lastJobId[seat], kind, duration,
                 cost, premium, Config.DeployTicks, donor) { Stats=QuoteStats(seat,kind) });
             if (producer.Training.Count == 1) PromoteTraining(producer);
-            return true;
+            return Standby.Paid;
         }
 
         private bool CancelJob(Unit producer, int id)
@@ -193,10 +193,11 @@ namespace Crossing
                 int i = 0;
                 foreach (var job in u.Training) c.Jobs[i++] = job.Snapshot();
             }
-            else if (u.State == Work.Engineer) c.PaidAlloy = u.Escrow;
-            else if (u.State == Work.Build)
+            else if (u.State is Work.Engineer or Work.Build or Work.Resupply or Work.Commission)
             {
-                c.BuildTotal = u.ConstructionTicks;
+                // Only refundable money held by this worker is available
+                // on reassignment. Ammunition already loaded is physical.
+                if (u.State == Work.Build) c.BuildTotal = u.ConstructionTicks;
                 c.PaidAlloy = u.Escrow;
                 c.PaidRare = u.RareEscrow;
             }

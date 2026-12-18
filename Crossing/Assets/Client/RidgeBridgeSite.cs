@@ -1,6 +1,5 @@
 #nullable enable
 using System;
-using System.Collections.Generic;
 using UnityEngine;
 using static Crossing.FieldHud;
 
@@ -14,8 +13,6 @@ namespace Crossing
         private bool bridgeOverHud,bridgeNorth;
         private bool PlacingBridge=>crossingsOpen && bridgeWorker>0 && crossing==bridgeChoice;
         private const string BridgeSiteHint="Click between the marked banks to build. Adjust with ← / → and press Enter. Esc cancels.";
-        private static bool BridgeWorker(Contact c)=>c.Kind==Hull.Worker && c.Health>0 && c.BuildTicks==0 &&
-            c.Speed>0 && c.Cargo==0 && c.Scrap==0 && c.AmmoPack==0;
         private static int ReportedBridgeY(DuelView v,int i)=>v.Passages[i].Builder>0
             ? v.Passages[i].Y : v.Layout.SpanY(i);
         private int GuideBridgeY(DuelView v,int i)
@@ -31,7 +28,7 @@ namespace Crossing
             $"{Math.Abs(map.MainY-y)*.001f:0.###} m {(y<map.MainY ? "N" : "S")}";
 
         private (int Min,int Max) BridgeStrip(RidgeMap map,int i)=>
-            i==RidgeMap.SouthSite && bridgeNorth ? map.NorthBand : map.BridgeBand(i);
+            RidgeBridgePermit.Strip(map,i,bridgeNorth);
 
         private string BridgeRange(RidgeMap map,int i)
         {
@@ -56,11 +53,13 @@ namespace Crossing
         private bool CheckBridgeWorker(DuelView v)
         {
             var worker=RidgeSelection.Find(v,bridgeWorker);
-            if (CanCommand && PlacingBridge && v.Layout.Wilds && bridgeRevision==v.ConfigRevision &&
+            if (CanCommand && PlacingBridge && bridgeRevision==v.ConfigRevision &&
                 worker!=null && selected.Contains(worker.Id) && (uint)crossing<v.Passages.Length &&
-                !v.Passages[crossing].Built && PlannedEngineer(crossing)==0 &&
-                CanFundBridge(v,worker,crossing))
-                return true;
+                PlannedEngineer(crossing)==0)
+            {
+                var permit=RidgeBridgePermit.Preview(v,crossing);
+                if (permit.ChooseSite && permit.CanSelect(worker)) return true;
+            }
             Notice("Site selection ended. Check your worker, the crossing and available alloy.");
             return false;
         }
@@ -77,14 +76,14 @@ namespace Crossing
             ridge?.CameraPath.InspectSpan(span,north);
         }
 
-        private void BeginBridgeSite(int span,int worker,bool north=false)
+        private void BeginBridgeSite(int span,int worker,int revision,bool north=false)
         {
             var v=view;
             if (!CanCommand || v==null || !crossingsOpen || crossing!=span || !v.Layout.Wilds) return;
             CancelBuild();
             bridgeWorker=worker;
             bridgeChoice=span;
-            bridgeRevision=v.ConfigRevision;
+            bridgeRevision=revision;
             bridgeOverHud=true;
             bridgeNorth=span==RidgeMap.SouthSite && north;
             if (!CheckBridgeWorker(v)) { ClearBridgeSite(); return; }
@@ -156,22 +155,25 @@ namespace Crossing
             return false;
         }
 
-        private void BridgeChoiceButtons(DuelView v,int span,List<int> crew,bool ready)
+        private void BridgeChoiceButtons(DuelView v,int span,int worker,int north,bool available)
         {
             if (!PlacingBridge)
             {
                 bool outer=span==RidgeMap.SouthSite;
+                bool ready=available && worker>0;
+                bool northReady=available && north>0;
                 if (outer)
-                    ui.Button(new Rect(30,473,258,38),"North site…",
-                        ()=>BeginBridgeSite(span,crew[0],true),primary:ready,enabled:CanCommand && ready,size:15);
+                    ui.Button(new Rect(30,473,258,38),northReady ? $"North site   ·   #{north}…" : "North site…",
+                        ()=>BeginBridgeSite(span,north,v.ConfigRevision,true),primary:northReady,enabled:CanCommand && northReady,size:15);
                 else
                     ui.Button(new Rect(30,473,258,38),"Preview midpoint",()=>
                     {
-                        BeginBridgeSite(span,crew[0]);
+                        BeginBridgeSite(span,worker,v.ConfigRevision);
                         if (PlacingBridge && crossing==span) bridgeNudge=v.Layout.SpanY(span);
                     },enabled:CanCommand && ready,size:15);
-                ui.Button(new Rect(296,473,258,38),outer ? "South site…" : "Choose site…",
-                    ()=>BeginBridgeSite(span,crew[0]),primary:ready,enabled:CanCommand && ready,size:15);
+                string label=outer && ready ? $"South site   ·   #{worker}…" : outer ? "South site…" : "Choose site…";
+                ui.Button(new Rect(296,473,258,38),label,
+                    ()=>BeginBridgeSite(span,worker,v.ConfigRevision),primary:ready,enabled:CanCommand && ready,size:15);
                 return;
             }
             ui.Button(new Rect(30,473,114,38),"←  0.5 m north",()=>ShiftBridgeSite(view!,-1),size:14);
@@ -192,7 +194,7 @@ namespace Crossing
             if (!PlacingBridge || view!=v || !CheckBridgeWorker(v)) { ClearBridgeSite(); return false; }
             var d=new Directive(Maneuver.SiteBridge,bridgeWorker,crossing,y);
             var band=BridgeStrip(v.Layout,crossing);
-            if (y<band.Min || y>band.Max || !PassageAllowed(v,RidgeSelection.Find(v,bridgeWorker)!,d))
+            if (y<band.Min || y>band.Max || !RidgeBridgePermit.Allows(v,d))
             { Notice("That site is outside the permit. Choose a marked position."); return false; }
             if (!Send(d)) return false;
             ClearBridgeSite();

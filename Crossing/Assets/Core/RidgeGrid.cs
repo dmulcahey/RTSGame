@@ -200,17 +200,10 @@ namespace Crossing
 
         private Standby CaptureCheck(Unit worker, Hull kind, RidgeConfig terms)
         {
-            int seat = worker.Seat, reserved = HousedCount(seat);
-            bool licensed = false;
-            foreach (var u in units)
-            {
-                if (u.Seat != seat || u.Health <= 0) continue;
-                reserved += RidgeStats.Mobile(u.Kind) ? 1 : u.Training.Count;
-                if (u.BuildTicks == 0 && RidgeAdvance.Train(Config, study[seat].Siege, u.Kind, kind))
-                    licensed = true;
-            }
-            if (!licensed) return Standby.Research;
-            if (reserved >= Config.Capacity) return Standby.Capacity;
+            int seat = worker.Seat;
+            var roster = Recruitment(seat);
+            if (!roster.Licensed(kind)) return Standby.Research;
+            if (roster.Full) return Standby.Capacity;
             if (stock[seat] + worker.Escrow < RidgeGrid.CaptureCost(terms.Price(kind), terms) ||
                 rare[seat] + worker.RareEscrow < RidgeGrid.CaptureCost(terms.RareCost(kind), terms))
                 return Standby.Budget;

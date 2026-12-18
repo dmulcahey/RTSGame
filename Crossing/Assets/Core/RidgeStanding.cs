@@ -123,25 +123,13 @@ namespace Crossing
         }
 
         // All producers count the same live and paid units, including the
-        // tail of a queue. Each order is charged once by RidgeEnqueue.
+        // tail of a queue. RidgeEnqueue commits at most one payment.
         private Standby MaintainStrength(Unit p)
         {
-            int live=HousedCount(p.Seat,p.Product),total=HousedCount(p.Seat);
-            foreach(var mate in units)
-            {
-                if(mate.Seat!=p.Seat || mate.Health<=0) continue;
-                if(RidgeStats.Mobile(mate.Kind)) { total++; if(mate.Kind==p.Product) live++; }
-                foreach(var ticket in mate.Training) { total++; if(ticket.Kind==p.Product) live++; }
-            }
-            if(live>=p.Maintain) return Standby.Enough;
+            var roster=Recruitment(p.Seat);
+            if(roster.Strength(p.Product)>=p.Maintain) return Standby.Enough;
             if(p.Training.Count>0) return p.State==Work.Blocked ? Standby.Stalled : Standby.Paid;
-            if(total>=Config.Capacity) return Standby.Capacity;
-            if(study[p.Seat].Site==p.Id) return Standby.Study;
-            if(!RidgeAdvance.Train(Config,study[p.Seat].Siege,p.Kind,p.Product)) return Standby.Research;
-            int alloyCost=Config.Price(p.Product), rareCost=Config.RareCost(p.Product);
-            if((alloyCost>0 && stock[p.Seat]-alloyCost<keepAlloy[p.Seat]) ||
-                (rareCost>0 && rare[p.Seat]-rareCost<keepRare[p.Seat])) return Standby.Budget;
-            return RidgeEnqueue(p,p.Product,0) ? Standby.Paid : Standby.Capacity;
+            return RidgeEnqueue(p,p.Product,0,roster,keepAlloy[p.Seat],keepRare[p.Seat]);
         }
 
         private bool SupplyKnown(int seat,int id)

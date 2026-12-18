@@ -6,12 +6,20 @@ using System.Text;
 
 namespace Crossing
 {
+    // A role binding describes the meaning of a row, independent of its wire
+    // position, display group or spelling in a saved preset.
+    public enum RidgeStat : byte { None, Health, Damage, Range, Period, Speed, Alloy, Rare, Duration, Sight }
+
     // The panel, personal presets and server all use the same bounds and steps.
     public readonly struct RidgeSetting
     {
         public readonly string Group, Key, Label, Suffix;
         public readonly int Min, Max, Step, Initial;
         public readonly bool Live;
+        public readonly Hull? Role;
+        public readonly RidgeStat Stat;
+        public readonly Side? Faction;
+        internal readonly bool ActorScope, FutureScope;
 
         internal RidgeSetting(string group, string key, string label, int initial = 100,
             int min = 50, int max = 200, int step = 10, string suffix = "%", bool live = true)
@@ -25,6 +33,24 @@ namespace Crossing
             Step = step;
             Live = live;
             Suffix = suffix;
+            Role = null;
+            Stat = RidgeStat.None;
+            Faction = null;
+            ActorScope = FutureScope = false;
+        }
+
+        internal RidgeSetting(Hull role, RidgeStat stat, string group, string key, string label,
+            int initial, int min, int max, int step, string suffix, Side? faction = null)
+            : this(group, role + "." + key, label, initial, min, max, step, suffix)
+        {
+            Role = role;
+            Stat = stat;
+            Faction = faction;
+            // Personal values travel in the low 16 bits of a directive.
+            // Price, time and sight remain shared. The lead cannot be trained.
+            ActorScope = Live && Min >= 0 && Max <= ushort.MaxValue &&
+                stat is RidgeStat.Health or RidgeStat.Speed or RidgeStat.Damage or RidgeStat.Range or RidgeStat.Period;
+            FutureScope = ActorScope && role != Hull.Lead;
         }
 
         internal bool Accepts(int n) => n >= Min && n <= Max && (n - Min) % Step == 0;
@@ -44,19 +70,20 @@ namespace Crossing
         // The original per-role tables are the single source for stock stats.
         // Their limits and edit increments are shared by all three entry paths.
         private static RidgeSetting HealthField(string label, Hull k) =>
-            new RidgeSetting(label, k + ".hp", label + " HP", RidgeStats.Hits(k), 20, 1800, 5, "");
+            new RidgeSetting(k, RidgeStat.Health, label, "hp", label + " HP", RidgeStats.Hits(k), 20, 1800, 5, "");
         private static RidgeSetting DamageField(string label, Hull k) =>
-            new RidgeSetting(label, k + ".damage", label + " damage", RidgeStats.Damage(k), 1, 48, 1, "");
+            new RidgeSetting(k, RidgeStat.Damage, label, "damage", label + " damage", RidgeStats.Damage(k), 1, 48, 1, "");
         private static RidgeSetting RangeField(string label, Hull k) =>
-            new RidgeSetting(label, k + ".rangeMm", label + " range", RidgeStats.Range(k), 8000, 12500, 500, " mm");
+            new RidgeSetting(k, RidgeStat.Range, label, "rangeMm", label + " range", RidgeStats.Range(k), 8000, 12500, 500, " mm");
         private static RidgeSetting PeriodField(string label, Hull k) =>
-            new RidgeSetting(label, k + ".periodTicks", label + " interval", RidgeStats.Period(k), 12, 120, 3, " t");
+            new RidgeSetting(k, RidgeStat.Period, label, "periodTicks", label + " interval", RidgeStats.Period(k), 12, 120, 3, " t");
         private static RidgeSetting SpeedField(string label, Hull k) =>
-            new RidgeSetting(label, k + ".speedMm", label + " speed", RidgeStats.Speed(k), 300, 1500, 50, " mm/s");
+            new RidgeSetting(k, RidgeStat.Speed, label, "speedMm", label + " speed", RidgeStats.Speed(k),
+                300, k == Hull.Scout ? 3000 : 1500, 50, " mm/s");
         private static RidgeSetting PriceField(string label, Hull k, string? group = null) =>
-            new RidgeSetting(group ?? label, k + ".alloy", label + " alloy", RidgeEconomy.Price(k), 5, 500, 5, "");
+            new RidgeSetting(k, RidgeStat.Alloy, group ?? label, "alloy", label + " alloy", RidgeEconomy.Price(k), 5, 500, 5, "");
         private static RidgeSetting TimeField(string label, Hull k, string? group = null) =>
-            new RidgeSetting(group ?? label, k + ".ticks", label + " time", RidgeEconomy.Duration(k), 30, 1800, 30, " t");
+            new RidgeSetting(k, RidgeStat.Duration, group ?? label, "ticks", label + " time", RidgeEconomy.Duration(k), 30, 1800, 30, " t");
 
         private static readonly RidgeSetting[] settings = new RidgeSetting[Count]
         {
@@ -95,8 +122,8 @@ namespace Crossing
             // 29..34 lead, 35..38 worker.
             HealthField("Lead", Hull.Lead), DamageField("Lead", Hull.Lead),
             RangeField("Lead", Hull.Lead), PeriodField("Lead", Hull.Lead),
-            new RidgeSetting("Lead", "Lead.cuSpeedMm", "CU lead speed", RidgeStats.Speed(Hull.Lead), 150, 1200, 10, " mm/s"),
-            new RidgeSetting("Lead", "Lead.fsSpeedMm", "FS lead speed", 480, 150, 1200, 10, " mm/s"),
+            new RidgeSetting(Hull.Lead, RidgeStat.Speed, "Lead", "cuSpeedMm", "CU lead speed", RidgeStats.Speed(Hull.Lead), 150, 1200, 10, " mm/s", Side.Custodians),
+            new RidgeSetting(Hull.Lead, RidgeStat.Speed, "Lead", "fsSpeedMm", "FS lead speed", 480, 150, 1200, 10, " mm/s", Side.FarShore),
             HealthField("Worker", Hull.Worker), SpeedField("Worker", Hull.Worker),
             PriceField("Worker", Hull.Worker), TimeField("Worker", Hull.Worker),
             // 39..48 mobile weapons, 49..53 recruiting.
@@ -106,7 +133,7 @@ namespace Crossing
             RangeField("Heavy", Hull.Heavy), PeriodField("Heavy", Hull.Heavy), SpeedField("Heavy", Hull.Heavy),
             PriceField("Guard", Hull.Patrol, "Recruit"), TimeField("Guard", Hull.Patrol, "Recruit"),
             PriceField("Heavy", Hull.Heavy, "Recruit"), TimeField("Heavy", Hull.Heavy, "Recruit"),
-            new RidgeSetting("Recruit", "Heavy.rare", "Heavy rare", RidgeEconomy.RareCost(Hull.Heavy), 1, 100, 1, ""),
+            new RidgeSetting(Hull.Heavy, RidgeStat.Rare, "Recruit", "rare", "Heavy rare", RidgeEconomy.RareCost(Hull.Heavy), 1, 100, 1, ""),
             // 54..59 HQ, 60..65 tower, 66..68 depot.
             HealthField("HQ", Hull.Base), DamageField("HQ", Hull.Base),
             RangeField("HQ", Hull.Base), PeriodField("HQ", Hull.Base),
@@ -132,9 +159,9 @@ namespace Crossing
             new RidgeSetting("Counterplay", "guardVsBuilding", "Guard vs buildings", 20, 10, 200, 10),
             // 82..86 unarmed scout. Stock values come from the same role tables as the player.
             HealthField("Scout", Hull.Scout),
-            new RidgeSetting("Scout", "Scout.speedMm", "Scout speed", RidgeStats.Speed(Hull.Scout), 300, 3000, 50, " mm/s"),
+            SpeedField("Scout", Hull.Scout),
             PriceField("Scout", Hull.Scout), TimeField("Scout", Hull.Scout),
-            new RidgeSetting("Scout", "Scout.sightMm", "Scout sight", RidgeStats.Sight(Hull.Scout), 10000, 30000, 500, " mm"),
+            new RidgeSetting(Hull.Scout, RidgeStat.Sight, "Scout", "sightMm", "Scout sight", RidgeStats.Sight(Hull.Scout), 10000, 30000, 500, " mm"),
             // 87..96. Qualification is by cumulative deliveries. Only the fee is spent.
             new RidgeSetting("Doctrine", "doctrine.alloy", "Alloy cost", 160, 10, 2000, 10, ""),
             new RidgeSetting("Doctrine", "doctrine.rare", "Rare cost", 20, 0, 500, 5, ""),
@@ -588,23 +615,58 @@ namespace Crossing
         private static int Scale(int basis, int percent) =>
             checked((int)(((long)basis * percent + 50) / 100));
 
-        // No role can gain a weapon or mobility by applying a multiplier.
-        private (int HP, int Shot, int Reach, int Cycle, int Speed, int Fee, int Time) BaseStats(Hull kind) => kind switch
+        // Bind once for all immutable snapshots, including personal and future
+        // quotes. Only speed varies by faction. Holes represent passive stats.
+        private sealed class RoleIndex
         {
-            Hull.Lead   => (this[29], this[30], this[31], this[32], this[33], 0, 0),
-            Hull.Worker => (this[35], 0, 0, 0, this[36], this[37], this[38]),
-            Hull.Patrol => (this[39], this[40], this[41], this[42], this[43], this[49], this[50]),
-            Hull.Heavy  => (this[44], this[45], this[46], this[47], this[48], this[51], this[52]),
-            Hull.Base   => (this[54], this[55], this[56], this[57], 0, this[58], this[59]),
-            Hull.Tower  => (this[60], this[61], this[62], this[63], 0, this[64], this[65]),
-            Hull.Depot  => (this[66], 0, 0, 0, 0, this[67], this[68]),
-            Hull.Scout  => (this[82], 0, 0, 0, this[83], this[84], this[85]),
-            _ => throw new ArgumentOutOfRangeException(nameof(kind))
-        };
+            private readonly int stride;
+            private readonly int[] slots;
 
-        public int Price(Hull kind) => Scale(BaseStats(kind).Fee, CostPercent);
-        public int RareCost(Hull kind) => kind == Hull.Heavy ? Scale(values[53], CostPercent) : 0;
-        public int Duration(Hull kind) => Scale(BaseStats(kind).Time,
+            internal RoleIndex(Side faction)
+            {
+                int roles = 0;
+                foreach (var field in settings)
+                {
+                    if (field.Role is not Hull role) continue;
+                    roles = Math.Max(roles, (int)role + 1);
+                    stride = Math.Max(stride, (int)field.Stat + 1);
+                }
+                slots = new int[roles * stride];
+                Array.Fill(slots, -1);
+                for (int i = 0; i < settings.Length; i++)
+                {
+                    var field = settings[i];
+                    if (field.Role is not Hull role || field.Faction is Side side && side != faction) continue;
+                    int slot = (int)role * stride + (int)field.Stat;
+                    if (slots[slot] >= 0 || field.Stat == RidgeStat.None)
+                        throw new InvalidOperationException($"Invalid role binding for {field.Key}.");
+                    slots[slot] = i;
+                }
+            }
+
+            internal int Get(Hull role, RidgeStat stat)
+            {
+                int slot = (int)role * stride + (int)stat;
+                if (slot < slots.Length) return slots[slot];
+                // These two queries supply defaults even for an unknown hull.
+                if (stat is RidgeStat.Sight or RidgeStat.Rare) return -1;
+                throw new ArgumentOutOfRangeException(nameof(role));
+            }
+        }
+
+        private static readonly RoleIndex custodians = new RoleIndex(Side.Custodians);
+        private static readonly RoleIndex farShore = new RoleIndex(Side.FarShore);
+
+        private int BaseStat(Hull kind, RidgeStat stat, Side side = Side.Custodians)
+        {
+            int index = (side == Side.FarShore ? farShore : custodians).Get(kind, stat);
+            if (index >= 0) return values[index];
+            return stat == RidgeStat.Sight ? RidgeStats.Sight(kind) : 0;
+        }
+
+        public int Price(Hull kind) => Scale(BaseStat(kind, RidgeStat.Alloy), CostPercent);
+        public int RareCost(Hull kind) => Scale(BaseStat(kind, RidgeStat.Rare), CostPercent);
+        public int Duration(Hull kind) => Scale(BaseStat(kind, RidgeStat.Duration),
             RidgeStats.Mobile(kind) ? TrainPercent : BuildPercent);
         public int GatherTicks => Scale(values[26], GatherPercent);
         public int Load(bool rare) => Scale(rare ? values[28] : values[27], YieldPercent);
@@ -616,13 +678,13 @@ namespace Crossing
             _ => throw new ArgumentOutOfRangeException(nameof(siteId))
         };
 
-        public int Damage(Hull kind) => Scale(BaseStats(kind).Shot, DamagePercent);
-        public int Hits(Hull kind) => Scale(BaseStats(kind).HP, HealthPercent);
+        public int Damage(Hull kind) => Scale(BaseStat(kind, RidgeStat.Damage), DamagePercent);
+        public int Hits(Hull kind) => Scale(BaseStat(kind, RidgeStat.Health), HealthPercent);
         public int Speed(Hull kind, Side side) =>
-            Scale(kind == Hull.Lead && side == Side.FarShore ? values[34] : BaseStats(kind).Speed, SpeedPercent);
-        public int Sight(Hull kind) => Scale(kind == Hull.Scout ? values[86] : RidgeStats.Sight(kind), SightPercent);
-        public int Range(Hull kind) => Scale(BaseStats(kind).Reach, RangePercent);
+            Scale(BaseStat(kind, RidgeStat.Speed, side), SpeedPercent);
+        public int Sight(Hull kind) => Scale(BaseStat(kind, RidgeStat.Sight), SightPercent);
+        public int Range(Hull kind) => Scale(BaseStat(kind, RidgeStat.Range), RangePercent);
         public int Reach(Hull kind) => Fog ? Math.Min(Range(kind), Sight(kind)) : Range(kind);
-        public int Period(Hull kind) => (BaseStats(kind).Cycle * 100 + FireRatePercent / 2) / FireRatePercent;
+        public int Period(Hull kind) => (BaseStat(kind, RidgeStat.Period) * 100 + FireRatePercent / 2) / FireRatePercent;
     }
 }

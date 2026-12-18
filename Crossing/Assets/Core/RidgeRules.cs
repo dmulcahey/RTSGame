@@ -26,27 +26,11 @@ namespace Crossing
 
         public static bool CanTrain(Hull producer, Hull kind) =>
             (producer == Hull.Base || producer == Hull.Depot) &&
-            (kind == Hull.Worker || kind == Hull.Patrol || kind == Hull.Heavy || kind == Hull.Scout);
+            RidgeStanding.Recruit(kind);
 
         public static bool CanRetrain(DuelView view) => RetrainId(view) > 0;
 
-        public static int RetrainId(DuelView view)
-        {
-            if (!view.Config.Recovery || (view.Stock >= view.Config.Price(Hull.Worker) &&
-                view.Rare >= view.Config.RareCost(Hull.Worker))) return -1;
-            foreach(var resident in view.Residents) if(resident.Kind==Hull.Worker) return -1;
-            int guard = -1, heavy = -1;
-            bool works = false;
-            foreach (var c in view.Units)
-            {
-                if (c.Seat != view.Seat) continue;
-                if (c.Kind == Hull.Worker || c.Queued != 0) return -1;
-                if ((c.Kind == Hull.Patrol || c.Kind == Hull.Scout) && (guard < 0 || guard > c.Id)) guard = c.Id;
-                if (c.Kind == Hull.Heavy && (heavy < 0 || heavy > c.Id)) heavy = c.Id;
-                works |= CanTrain(c.Kind, Hull.Worker) && c.BuildTicks == 0;
-            }
-            return works ? (guard > 0 ? guard : heavy) : -1;
-        }
+        public static int RetrainId(DuelView view) => RidgeRecruitment.From(view).RetrainId;
     }
 
     public sealed partial class Duel

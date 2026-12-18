@@ -212,9 +212,7 @@ namespace Crossing
                 {
                     Hull kind=StandingProducts[i];
                     bool on=goal>0 && works.Product==kind;
-                    int live=kind==Hull.Worker ? t.Workers : kind==Hull.Scout ? t.Scouts : 0;
-                    if(kind==Hull.Patrol || kind==Hull.Heavy)
-                        foreach(var u in v.Units) if(u.Seat==v.Seat && u.Kind==kind) live++;
+                    int live=t.Roster.Strength(kind);
                     // Choosing a role sets a floor at current strength. Raising
                     // that floor or replacing a loss is what buys a new unit.
                     int next=on ? goal : Math.Clamp(live,1,v.Config.Capacity);

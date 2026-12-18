@@ -109,12 +109,13 @@ namespace Crossing
                 bool canPowerStudy = view.PowerSupply >= view.Config.StudyPower &&
                     view.ComputeSupply >= view.Config.StudyCompute;
                 bool canPowerTower = view.PowerSupply >= view.Config.TowerPower;
-                int workforce = ours.Count(c => c.Kind == Hull.Worker) + view.Residents.Count(c => c.Kind == Hull.Worker);
+                var recruitment = RidgeRecruitment.From(view);
+                int workforce = recruitment.LiveWorkers;
                 // Only refund an impossible project when its occupied lab is
                 // the last source of workers. Any other shortage can recover
                 // without destroying paid progress.
                 if (view.Research != 0 && !canPowerStudy && workforce == 0 && ours.Count(ReadyWorks) == 1 &&
-                    !ours.Any(c => c.Queued > 0) &&
+                    recruitment.Queued == 0 &&
                     apply(seat, new Directive(Maneuver.CancelResearch, view.ResearchSite)))
                 {
                     Prioritise(RidgeGrid.Production);
@@ -498,16 +499,17 @@ namespace Crossing
                 // during an actual raid, and never behind a blocked exit.
                 // Residents and boarding crews still occupy population and
                 // do not need replacing. Only deployed forces can sortie.
+                // Staffing forecasts use the next trained worker per site.
+                // Every ticket reserves capacity, including later positions.
                 int working = workforce + ours.Count(c => c.Queued > 0 && c.Next == Hull.Worker);
-                int fielded = ours.Count(c => RidgeStats.Mobile(c.Kind)) + view.Residents.Length;
-                int occupied = fielded + ours.Sum(c => c.Queued);
+                int fielded = recruitment.Live;
                 int wanted = source ? (homeOre ? RidgeLayout.SlotCount : 0) + (inland && (yardOpen || !homeOre) ? RidgeLayout.SlotCount : 0) +
                     (reserves && (frontOpen || !homeOre && !inland) ? RidgeLayout.SlotCount : 0) :
                     (remote ? 2 : 0);
                 if(needsCrew) wanted=Math.Max(wanted,1);
                 // Small presets must leave room for combatants after replacements.
                 wanted = Math.Min(wanted, Math.Max(4, view.Config.Capacity - view.Config.AttackStrength));
-                int donor = working == 0 && wanted > 0 ? RidgeEconomy.RetrainId(view) : -1;
+                int donor = working == 0 && wanted > 0 ? recruitment.RetrainId : -1;
                 if (donor > 0 && ours.Any(c => c.Id == donor && !Available(c))) donor = -1;
                 bool emergency = donor > 0;
                 bool incoming = workers.Any(c => c.Cargo > 0 && c.CargoKind == 0) ||
@@ -555,10 +557,9 @@ namespace Crossing
                 // available under a raid. Heavies need a covering screen.
                 foreach (var works in ours.OrderBy(c => c.Pad == reserve && holdFront ? 0 : c.Pad == yard && holdYard ? 1 : c.Kind == Hull.Base ? 2 : 3))
                 {
-                    if (works.Id == studying || works.BuildTicks != 0 || works.Queued >= view.Config.QueueLimit ||
-                        (works.Queued > 0 && (!raid || works.Queued >= 2 || works.QueueTicks == 0)) ||
-                        (!emergency && occupied >= view.Config.Capacity) ||
-                        (works.Kind != Hull.Base && works.Kind != Hull.Depot)) continue;
+                    recruitment.Plan(alloy, rare, studying);
+                    if (!recruitment.Accepting(works, emergency) ||
+                        (works.Queued > 0 && (!raid || works.Queued >= 2 || works.QueueTicks == 0))) continue;
 
                     // From a single worker bootstrap the short home lanes,
                     // then field an escort before sending a builder north.
@@ -584,7 +585,7 @@ namespace Crossing
                         product=Hull.Patrol;
                     if (product == Hull.Heavy && !CanPay(product) && incoming && (!raid || army.Length >= 5))
                         break; // reserve the quoted purchase, do not spend it on an HQ patrol
-                    if (!RidgeAdvance.CanTrain(view, works.Kind, product) || (!emergency && !CanPay(product))) continue;
+                    if (recruitment.Check(works, product, emergency) != Standby.Ready) continue;
                     if (!apply(seat, new Directive(Maneuver.Train, works.Id, (int)product,
                         emergency ? donor : 0))) continue;
                     // An emergency conversion removes the donor immediately.
@@ -597,7 +598,7 @@ namespace Crossing
                     Spend(product);
                     if (product == Hull.Worker) { working++; bridgeRecruit = false; }
                     if (product == Hull.Scout) needScout = false;
-                    occupied++;
+                    recruitment.AddJob(product);
                 }
 
                 // Switch a paid job's allocation without stopping its queue.

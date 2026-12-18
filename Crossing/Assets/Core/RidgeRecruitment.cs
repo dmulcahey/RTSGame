@@ -1,0 +1,186 @@
+#nullable enable
+
+namespace Crossing
+{
+    // Normalized facts for a single works. Selection, AI priorities and
+    // committing a purchase stay with their callers.
+    internal readonly struct RidgeProducer
+    {
+        internal readonly Hull Kind;
+        internal readonly int Id, Queued;
+        internal readonly bool Ready;
+
+        internal RidgeProducer(Hull kind, int id, int queued, bool ready)
+        { Kind = kind; Id = id; Queued = queued; Ready = ready; }
+
+        internal RidgeProducer(int seat, Contact site) : this(site.Kind, site.Id, site.Queued,
+            site.Seat == seat && site.Health > 0 && site.BuildTicks == 0) {}
+
+        internal bool CanStudy => Ready && Kind == Hull.Depot;
+        internal bool HasJobs => Queued != 0;
+    }
+
+    // One short-lived value per decision. Both adapters include all paid
+    // positions, even the tail, deployment delay and blocked donor return.
+    // Neither the price of a new purchase nor a lower cap rewrites old work.
+    public struct RidgeRecruitment
+    {
+        private readonly RidgeConfig config;
+        private readonly int seat;
+        private readonly bool siege;
+        private int researchSite, alloy, rare;
+        private int guards, heavies, scouts, workers, queuedWorkers;
+        private int lightDonor, heavyDonor;
+        private bool hasBase, hasDepot;
+
+        public int Mobile { get; private set; }
+        public int Housed { get; private set; }
+        public int Queued { get; private set; }
+        public int Live => Mobile + Housed;
+        public int Occupied => Live + Queued;
+        public bool Full => Occupied >= config.Capacity;
+        public int LiveWorkers => workers - queuedWorkers;
+
+        internal RidgeRecruitment(int seat, RidgeConfig config, bool siege, int researchSite, int alloy, int rare) : this()
+        {
+            this.seat = seat;
+            this.config = config;
+            this.siege = siege;
+            this.researchSite = researchSite;
+            this.alloy = alloy;
+            this.rare = rare;
+        }
+
+        public static RidgeRecruitment From(DuelView view)
+        {
+            var roster = new RidgeRecruitment(view.Seat, view.Config, view.Siege,
+                view.ResearchSite, view.Stock, view.Rare);
+            foreach (var c in view.Units)
+            {
+                if (c.Seat != view.Seat || c.Health <= 0) continue;
+                roster.AddActor(c.Id, c.Kind, c.BuildTicks);
+                foreach (var job in c.Jobs) roster.AddJob(job.Kind);
+            }
+            foreach (var guest in view.Residents) roster.AddResident(guest.Kind);
+            return roster;
+        }
+
+        internal void AddActor(int id, Hull kind, int buildTicks)
+        {
+            if (!RidgeStats.Mobile(kind))
+            {
+                hasBase |= kind == Hull.Base && buildTicks == 0;
+                hasDepot |= kind == Hull.Depot && buildTicks == 0;
+                return;
+            }
+            Mobile++;
+            CountRole(kind);
+            if (kind == Hull.Patrol || kind == Hull.Scout)
+            {
+                if (lightDonor == 0 || id < lightDonor) lightDonor = id;
+            }
+            else if (kind == Hull.Heavy && (heavyDonor == 0 || id < heavyDonor)) heavyDonor = id;
+        }
+
+        internal void AddResident(Hull kind) { Housed++; CountRole(kind); }
+
+        internal void AddJob(Hull kind)
+        {
+            Queued++;
+            if (kind == Hull.Worker) queuedWorkers++;
+            CountRole(kind);
+        }
+
+        private void CountRole(Hull kind)
+        {
+            switch (kind)
+            {
+                case Hull.Worker: workers++; break;
+                case Hull.Scout: scouts++; break;
+                case Hull.Heavy: heavies++; break;
+                case Hull.Patrol: guards++; break;
+            }
+        }
+
+        // A strength floor covers the entire seat. A housed crew has a
+        // place but is neither a free donor nor a field combatant.
+        public int Strength(Hull kind) => kind switch
+        {
+            Hull.Worker => workers, Hull.Scout => scouts,
+            Hull.Heavy => heavies, Hull.Patrol => guards, _ => 0
+        };
+
+        public bool Licensed(Hull kind) =>
+            hasBase && RidgeAdvance.Train(config, siege, Hull.Base, kind) ||
+            hasDepot && RidgeAdvance.Train(config, siege, Hull.Depot, kind);
+
+        public int RetrainId
+        {
+            get
+            {
+                if (!config.Recovery || LiveWorkers > 0 || Queued > 0 || !Licensed(Hull.Worker) ||
+                    alloy >= config.Price(Hull.Worker) && rare >= config.RareCost(Hull.Worker)) return -1;
+                return lightDonor > 0 ? lightDonor : heavyDonor > 0 ? heavyDonor : -1;
+            }
+        }
+
+        // The AI reserves other expenses and may already have started a
+        // study in this decision. Only the local copy changes.
+        internal void Plan(int stock, int premium, int lab)
+        { alloy = stock; rare = premium; researchSite = lab; }
+
+        // The panel still names a full producer so it can show its queue.
+        public bool Available(Contact site) =>
+            SiteStatus(new RidgeProducer(seat, site), false, false) == Standby.Ready;
+
+        internal bool Accepting(Contact site, bool convert) =>
+            SiteStatus(new RidgeProducer(seat, site), true, convert) == Standby.Ready;
+
+        private Standby SiteStatus(RidgeProducer site, bool requireSlot, bool convert)
+        {
+            if (!site.Ready || !RidgeStanding.Producer(site.Kind)) return Standby.NoReceiver;
+            if (requireSlot && (site.Queued >= config.QueueLimit || !convert && Full)) return Standby.Capacity;
+            return site.Id == researchSite ? Standby.Study : Standby.Ready;
+        }
+
+        public static bool Prefer(Contact site, Contact? current) => current == null ||
+            site.Queued < current.Queued || site.Queued == current.Queued && site.Id < current.Id;
+
+        public Standby Check(Contact site, Hull product, bool convert = false) =>
+            Check(new RidgeProducer(seat, site), product, convert);
+
+        // A conversion swaps one field crew for a reserved job. The server
+        // must still verify the requested donor identity before moving it.
+        internal Standby Check(RidgeProducer site, Hull product, bool convert,
+            int keepAlloy = 0, int keepRare = 0)
+        {
+            var status = SiteStatus(site, true, convert);
+            if (status != Standby.Ready) return status;
+            if (!RidgeAdvance.Train(config, siege, site.Kind, product)) return Standby.Research;
+            if (convert) return product == Hull.Worker && RetrainId > 0 ? Standby.Ready : Standby.NoWork;
+            int cost = config.Price(product), premium = config.RareCost(product);
+            if (cost > 0 && alloy - cost < keepAlloy || premium > 0 && rare - premium < keepRare)
+                return Standby.Budget;
+            return Standby.Ready;
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        private RidgeRecruitment Recruitment(int seat)
+        {
+            var roster = new RidgeRecruitment(seat, Config, study[seat].Siege, study[seat].Site,
+                stock[seat], rare[seat]);
+            foreach (var u in units)
+            {
+                if (u.Seat != seat || u.Health <= 0) continue;
+                roster.AddActor(u.Id, u.Kind, u.BuildTicks);
+                foreach (var ticket in u.Training) roster.AddJob(ticket.Kind);
+            }
+            foreach (var q in quarters)
+                if (q.Host.Seat == seat && q.Host.Health > 0)
+                    foreach (var g in q.Guests) roster.AddResident(g.Crew.Kind);
+            return roster;
+        }
+    }
+}
