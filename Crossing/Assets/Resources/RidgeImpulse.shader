@@ -1,5 +1,6 @@
 Shader "Crossing/RidgeImpulse"
 {
+    Properties { [HideInInspector] _Ribbon ("Resolved exposure", Float) = 0 }
     SubShader
     {
         Tags { "RenderPipeline"="UniversalPipeline" "Queue"="Transparent+10" "RenderType"="Transparent" }
@@ -15,6 +16,10 @@ Shader "Crossing/RidgeImpulse"
             #pragma vertex World
             #pragma fragment Surface
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+
+            CBUFFER_START(UnityPerMaterial)
+                float _Ribbon;
+            CBUFFER_END
 
             // Same stream in all four pools and the condition plume. Unity
             // supplies spin, age, opacity and the actual world-space motion.
@@ -34,50 +39,94 @@ Shader "Crossing/RidgeImpulse"
                 return o;
             }
 
+            // The two endpoints stay at their awarded positions. U is measured
+            // in scaled metres from the live port. A shallow angle can put the
+            // entire line inside a pixel, so integrate the hot edge separately.
+            half4 Exposure(half2 uv, half4 tint)
+            {
+                half x = max(0, uv.x * .5h + .5h);
+                half y = abs(uv.y);
+                half edge = clamp(.5h * fwidth(uv.y), .045h, .62h);
+                half age = 1 - tint.a;
+                half bronze = saturate(2 * (tint.r - tint.b));
+                half flare = saturate(1 - abs(x - .092h) * lerp(4.8h, 2.8h, bronze));
+                flare *= flare * (1 - smoothstep(.1h, .84h, age));
+                half radius = .193h + flare * lerp(.43h, .19h, bronze);
+                half filament = 1 - smoothstep(radius - edge, radius + edge, y);
+                half glare = saturate(1 - y * y);
+                glare *= glare;
+                // The hot knot fades first. Extinction changes radiance, not
+                // the line's width or the point of impact. No travelling bolt.
+                half live = 1 - smoothstep(.04h, 1, age);
+                half skirt = .24h + .58h * flare;
+                // A longer hot plume accompanies the amber rail. A shorter
+                // white discharge leaves a quieter, cool vapour trace.
+                half pressure = rcp(1 + x * lerp(1.9h, .93h, bronze));
+                half alpha = saturate(filament * .86h + skirt * glare) * live * (.61h + .39h * pressure);
+                half3 heat = tint.rgb * (.95h + .53h * filament + .52h * pressure + .87h * flare);
+                heat += half3(.57h, .53h, .40h) * (filament * flare);
+                return half4(heat, alpha);
+            }
+
+            // The existing native rotation stream supplies both material
+            // class and roll speed. Expose a changing thickness in a tumble
+            // instead of rotating a flat decal at a constant aspect ratio.
+            half4 Flake(half2 p, half spin, half age, half4 tint, half edge)
+            {
+                half folded = step(spin, 0);
+                half seed = frac(abs(spin) * .173h);
+                half turn = abs(2 * frac(.43h * seed + age * (1.24h + seed)) - 1);
+                half aspect = lerp(.27h, 1, turn);
+                p.x *= sign(spin);
+                half shear = p.x * (.13h + .18h * seed);
+                half seam = p.y + shear;
+                half cut = abs(frac(3.6h * p.x + seed) - .5h) * .15h;
+                half span = lerp(.63h, .36h, folded) - .19h * p.x;
+                half rim = max(p.x - .84h, -.88h - p.x);
+                half end = max(.79h * p.x + .65h * p.y - .68h,
+                               -.46h * p.x - .92h * p.y - .64h);
+                half d = max(max(rim, end), abs(seam) - (span - cut) * aspect);
+                half section = 1 - smoothstep(-edge, edge, d);
+                half lip = saturate(1 - 9 * abs(d + .104h));
+                half ridge = saturate(1 - 9 * abs(seam + .03h));
+                half light = .46h + .39h * turn + .36h * smoothstep(-edge, edge, seam);
+                half3 face = tint.rgb * light;
+                face += (.11h + .58h * folded) * ridge * half3(.84h,.56h,.29h) * turn;
+                face += half3(.45h, .39h, .27h) * lip * (1 - age);
+                return half4(face, tint.a * section);
+            }
+
             half4 Surface(Interpolated s) : SV_Target
             {
+                if (_Ribbon > .5) return Exposure(s.uv.xy, s.pigment);
                 half2 p = s.uv.xy;
                 half spin = s.uv.z;
                 half age = saturate(s.uv.w);
                 half4 tint = s.pigment;
                 half edge = clamp(max(fwidth(p.x), fwidth(p.y)) * .52h, .032h, .48h);
-                if (abs(spin) > .001h)
-                {
-                    // Tumbling shell pieces. A clipped long face, dark break
-                    // and thin return catch light as the fragment turns.
-                    // Broad glazed panels roll clockwise. Dense lapped plates
-                    // turn the other way and fold along a narrow raised seam.
-                    half folded = step(spin, 0);
-                    p.x *= sign(spin);
-                    half ridge = p.y + lerp(.18h, .32h, folded) * p.x;
-                    half ends = max(p.x - .80h, -.87h - p.x);
-                    half bevel = max(dot(p, half2(.81h, .68h)) - .66h,
-                                     dot(p, half2(-.60h, -.98h)) - .75h);
-                    half d = max(max(ends, bevel), abs(ridge) - (lerp(.59h, .31h, folded) - .12h * p.x));
-                    half section = 1 - smoothstep(-edge, edge, d);
-                    half face = lerp(.53h, 1, smoothstep(-edge, edge, ridge + .19h));
-                    face += folded * .58h * saturate(1 - abs(ridge) * 9);
-                    half lip = saturate(1 - abs(d + .085h) * 8) * saturate(1 - 1.65h * age);
-                    return half4(tint.rgb * face + half3(.25h, .23h, .17h) * lip, tint.a * section);
-                }
+                if (abs(spin) > .001h) return Flake(p, spin, age, tint, edge);
 
-                // Small, intense centre with a restrained optical skirt.
-                // Transparent pressure and smoke puffs have no hot centre.
-                half intensity = smoothstep(.50h, .85h, tint.a);
-                half2 q = abs(p);
+                // Remove the common fade when classifying fragments. A cooling
+                // spark should never change into a second puff of smoke.
+                half fade = min(1 - .23h * age, 1.49h * (1 - age));
+                half hot = smoothstep(.53h, .84h, tint.a / max(.06h, fade));
                 half radial = dot(p, p);
                 half halo = saturate(1 - radial);
-                half core = saturate((.31h - radial) * 5);
-                half rays = saturate(1 - min(q.x, q.y) * 13) * halo;
-                half glint = saturate(.32h * halo * halo + core + .55h * rays);
+                half core = 1 - smoothstep(.007h, .088h, radial);
+                half2 q = abs(p);
+                half ray = saturate(1 - min(q.x, q.y) * 12);
+                half glare = halo * halo;
+                half pin = saturate(.48h * glare + core + .47h * ray * halo);
 
-                // The base of the dust spreads after contact. Four lobes
-                // overlap, keeping the footprint soft at the outer edge.
-                half2 offset = abs(p + half2(.09h, -.095h)) - half2(.31h, .22h);
-                half wisps = saturate(1 - 2.9h * dot(offset, offset));
-                half cloud = halo * (.64h + .36h * wisps) * smoothstep(-.035h, .24h, age);
-                half mask = lerp(cloud, glint, intensity);
-                return half4(tint.rgb * (1 + .21h * intensity * core), tint.a * mask);
+                // Dust swells from the contact. The slower overlapping lobes
+                // take over as the much shorter luminous part extinguishes.
+                half2 wisp = abs(p + half2(.09h, -.095h)) - half2(.31h, .22h);
+                half cloud = saturate(1 - radial * lerp(2.6h, .96h, saturate(4 * age)));
+                cloud *= (.46h + .54h * saturate(1 - 3.8h * dot(wisp, wisp))) *
+                         smoothstep(.01h, .21h, age);
+                half3 energy = tint.rgb * (1 + hot * (1.48h * glare + .85h * core));
+                energy += half3(.95h, .86h, .72h) * (hot * core);
+                return half4(energy, tint.a * lerp(cloud, pin, hot));
             }
             ENDHLSL
         }

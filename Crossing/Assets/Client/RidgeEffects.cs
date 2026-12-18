@@ -7,8 +7,8 @@ using Object = UnityEngine.Object;
 
 namespace Crossing
 {
-    // Ridge attacks resolve instantly. Mark draws short, depth-tested exposure
-    // streaks. The particle systems own chip motion, gravity and lifetime.
+    // Ridge attacks resolve instantly. The line is the exposure of a resolved
+    // shot. It never moves a projectile or schedules a second impact.
     internal sealed partial class RidgeEffects : IDisposable
     {
         private const float Exposure = .105f;
@@ -49,7 +49,7 @@ namespace Crossing
 
         private readonly RidgeField field;
         private readonly Transform desk, root;
-        private readonly Material ink = new Material(Resources.Load<Shader>("Mark"));
+        private readonly Material ink;
         private readonly Material glints = new Material(Resources.Load<Shader>("RidgeImpulse"));
         private const int Works = RidgeSiting.MaxStructures * RidgeMap.Players;
         private readonly List<ParticleSystem> particles = new(4 + Works);
@@ -58,7 +58,8 @@ namespace Crossing
         private readonly Stack<ParticleSystem> unused = new(Works);
         private readonly List<int> expired = new(Works);
         private readonly LineRenderer[] lines = new LineRenderer[BattleEvent.Limit];
-        private readonly float[] expires = new float[BattleEvent.Limit], widths = new float[BattleEvent.Limit];
+        private readonly float[] expires = new float[BattleEvent.Limit];
+        private readonly Gun[] traces = new Gun[BattleEvent.Limit];
         private readonly AudioSource[] voices;
         private readonly AudioClip[] clips;
         private AudioSource? controls;
@@ -95,16 +96,20 @@ namespace Crossing
         {
             this.field = field;
             desk = parent;
+            // Two shared materials as before. The ribbon has its own profile
+            // without touching the selection, bridge or wake material.
+            ink = new Material(glints);
+            ink.SetFloat("_Ribbon", 1);
             root = new GameObject("Ridge | observed fire") { layer = 8 }.transform;
             root.SetParent(parent, false);
             muzzle = Emitter("Discharge", arc: 14, duration: .096f, speed: 3.7f, size: .048f,
-                             gravity: 0, stretch: .018f, screenLimit: .016f);
+                             gravity: 0, stretch: .023f, screenLimit: .034f);
             impact = Emitter("Armour chips", arc: 51, duration: .29f, speed: 3.4f, size: .054f,
-                             gravity: 1, stretch: 0, screenLimit: .023f);
+                             gravity: 1, stretch: 0, screenLimit: .037f);
             fracture = Emitter("Hull failure", arc: 79, duration: .61f, speed: 4.7f, size: .088f,
                                gravity: 1, stretch: 0, screenLimit: .047f);
             weld = Emitter("Service arc", arc: 41, duration: .185f, speed: 1.47f, size: .023f,
-                           gravity: 1, stretch: .021f, screenLimit: .011f);
+                           gravity: 1, stretch: .026f, screenLimit: .021f);
             level = Detail;
 
             if (AudioSettings.outputSampleRate <= 0)
@@ -177,12 +182,12 @@ namespace Crossing
             shrink.size = new ParticleSystem.MinMaxCurve(1, plume
                 ? AnimationCurve.EaseInOut(0, .36f, 1, 1.48f)
                 : AnimationCurve.EaseInOut(0, 1, 1, .24f));
-            // Let a visible chip cool away even where the renderer enforces
-            // a minimum diameter. No additive layer, light or depth copy.
+            // Keep the luminous centre for the opening frames. The subsequent
+            // falloff also removes chips held at the minimum screen diameter.
             var gradient = new Gradient();
             gradient.SetKeys(new[] { new GradientColorKey(Color.white, 0), new GradientColorKey(Color.gray, 1) },
                 new[] { new GradientAlphaKey(plume ? .19f : 1, 0),
-                        new GradientAlphaKey(plume ? .12f : .83f, .39f), new GradientAlphaKey(0, 1) });
+                        new GradientAlphaKey(plume ? .12f : .91f, .39f), new GradientAlphaKey(0, 1) });
             var fade = system.colorOverLifetime;
             fade.enabled = true;
             fade.color = new ParticleSystem.MinMaxGradient(gradient);
@@ -192,12 +197,18 @@ namespace Crossing
             // Chips and larger sections must roll in flight. Sparks still
             // stretch along their own velocity, including in the river lens.
             renderer.renderMode = stretch == 0 ? ParticleSystemRenderMode.Billboard : ParticleSystemRenderMode.Stretch;
-            renderer.SetActiveVertexStreams(ImpulseStreams);
+            if (stretch != 0)
+            {
+                // The broadside and head-on pressure core both have area.
+                renderer.freeformStretching = true;
+                renderer.rotateWithStretchDirection = true;
+            }
             if (stretch == 0 && !plume) main.startRotation = new ParticleSystem.MinMaxCurve(-Mathf.PI, Mathf.PI);
             renderer.lengthScale = 1;
             renderer.velocityScale = stretch;
             renderer.minParticleSize = plume ? .0009f : .00135f;
             renderer.maxParticleSize = screenLimit;
+            renderer.SetActiveVertexStreams(ImpulseStreams);
             system.Play(false);
             if (paused) system.Pause(false);
             particles.Add(system);
@@ -271,7 +282,8 @@ namespace Crossing
                     line.enabled = false;
                     expires[i] = 0;
                 }
-                else line.widthMultiplier = widths[i] * ((expires[i] - now) / Exposure);
+                else if (!paused || view.Tick != previous?.Tick)
+                    Expose(line, traces[i], (expires[i] - now) / Exposure);
             }
 
             // No replay on rediscovery, material retune or disclosure reset.
@@ -546,7 +558,8 @@ namespace Crossing
                 // from the turret bearing ahead of its hull centre. This call
                 // owns recoil and alternating ports. Never sample it twice.
                 Vector3 port = Port(view, actor, origin, actor?.Kind == Hull.Cutter ? displacement : aim);
-                if (!marine && !shot.Lethal && victim != null)
+                // The last hit lands on the same receiving face as a surviving hit.
+                if (!marine && victim != null)
                     hit -= aim * Mathf.Min(RidgeField.Radius(view, victim), .45f * Vector3.Distance(port, hit));
                 normal = (Vector3.up - aim * .88f).normalized;
                 if ((hit - port).sqrMagnitude > .001f)
@@ -565,16 +578,17 @@ namespace Crossing
             if (level > 0)
             {
                 var shell = Finish(view, victim);
-                float force = marine ? Mathf.Lerp(.86f, 1.62f,
-                    shot.Damage * 10f / Mathf.Max(1, victim!.Maximum)) : 1;
+                float force = victim == null ? 1 : Mathf.Lerp(.86f, marine ? 1.62f : 1.32f,
+                    shot.Damage * 10f / Mathf.Max(1, victim.Maximum));
                 Strike(shell, surface, normal, force);
                 if (shot.Lethal)
                 {
                     if (marine) Founder(view, victim!, shell, target, hit);
-                    else Collapse(view, victim, shell, target, hit);
+                    else Collapse(view, victim, shell, target, hit, normal);
                 }
             }
-            Sound(shot.Lethal ? 2 : 1, hit);
+            // The fracture report stays centred on the lost land actor.
+            Sound(shot.Lethal ? 2 : 1, shot.Lethal && !marine ? target + Vector3.up * height : hit);
         }
 
         private void Burst(ParticleSystem system, Vector3 point, Vector3 direction, in Response response)
@@ -589,6 +603,16 @@ namespace Crossing
             Grain(system, point, direction, response.Ejecta, count, response.Spin);
         }
 
+        // Width stays resolved until retirement. Fade energy instead of
+        // narrowing the line below a pixel and losing pieces on bright ground.
+        private static void Expose(LineRenderer line, in Gun gun, float remaining)
+        {
+            Color a = gun.Breech, b = gun.Tip;
+            a.a = b.a = Mathf.Clamp01(remaining);
+            line.startColor = a;
+            line.endColor = b;
+        }
+
         private void Streak(Vector3 start, Vector3 end, float now, in Gun gun)
         {
             int i = 0;
@@ -599,16 +623,19 @@ namespace Crossing
                 var beam = Child("Instant fire").AddComponent<LineRenderer>();
                 Configure(beam);
                 beam.useWorldSpace = true;
+                // U measures distance from the actual bore. A short shot and
+                // a shot across the harbour keep the same muzzle envelope.
+                beam.textureMode = LineTextureMode.Tile;
                 beam.positionCount = 2;
                 lines[allocated++] = beam;
             }
             var line = lines[i];
+            traces[i] = gun;
             line.widthCurve = gun.Taper;
-            line.startColor = gun.Breech;
-            line.endColor = gun.Tip;
+            line.textureScale = new Vector2(1 / gun.Weight, 1);
+            Expose(line, gun, 1);
             float depth = Vector3.Distance(field.Lens.transform.position, (start + end) * .5f);
-            widths[i] = Mathf.Clamp(depth * .00112f * gun.Weight, .016f, .15f);
-            line.widthMultiplier = widths[i];
+            line.widthMultiplier = Mathf.Clamp(depth * .0057f * gun.Weight, .071f, .28f);
             line.SetPosition(0, start);
             line.SetPosition(1, end);
             expires[i] = now + Exposure;

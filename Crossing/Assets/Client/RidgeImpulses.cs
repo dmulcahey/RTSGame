@@ -4,8 +4,8 @@ using UnityEngine;
 
 namespace Crossing
 {
-    // Art direction follows CU-Y46, FS-Y23, CU/FS-D01 and the two reel
-    // handoffs. Only the receipt may launch a weapon. The target chooses
+    // The land profiles follow CU-N12/14 and FS-N07/12. A receipt launches
+    // from the mount once, including on the CU twin. The target chooses
     // its own response even when the source is completely redacted.
     internal sealed partial class RidgeEffects
     {
@@ -42,35 +42,38 @@ namespace Crossing
                 Weight = Heavy ? 1.28f : mount == Hull.Base || mount == Hull.Tower ? 1.10f :
                     mount == Hull.Cutter ? (slate ? .97f : 1.22f) : mount == Hull.Patrol ? .88f : .73f;
                 Taper = slate ? Rail : Slit;
-                Breech = slate ? new Color(1, .49f, .13f, .40f) : new Color(1, .88f, .52f, .90f);
-                Tip = slate ? new Color(1, .89f, .59f, .98f) : new Color(.81f, .93f, 1, .62f);
+                Breech = slate ? new Color(1, .56f, .13f) : new Color(.85f, .95f, 1);
+                Tip = slate ? new Color(1, .73f, .32f) : new Color(.54f, .79f, 1);
                 if (finish == FinishKind.Bare)
                 {
                     Taper = Unknown;
-                    Breech = new Color(.84f, .84f, .82f, .47f);
-                    Tip = new Color(.95f, .95f, .93f, .74f);
+                    Breech = new Color(.84f, .84f, .82f);
+                    Tip = new Color(.95f, .95f, .93f);
                 }
+                else if (mount == Hull.Cutter && !slate)
+                    Breech = new Color(1, .79f, .47f);
             }
 
             // A single line covers the resolved segment. Tapers read in
             // opposite ways even with the colour removed.
-            private static readonly AnimationCurve Rail = AnimationCurve.Linear(0, .40f, 1, 1.15f);
-            private static readonly AnimationCurve Slit = AnimationCurve.Linear(0, 1.20f, 1, .38f);
-            private static readonly AnimationCurve Unknown = AnimationCurve.Constant(0, 1, .81f);
+            private static readonly AnimationCurve Rail = AnimationCurve.Linear(0, .90f, 1, 1.14f);
+            private static readonly AnimationCurve Slit = AnimationCurve.Linear(0, 1.17f, 1, .89f);
+            private static readonly AnimationCurve Unknown = AnimationCurve.Constant(0, 1, .92f);
         }
 
         private static readonly Color
             Porcelain = new(.91f, .91f, .86f), Backing = new(.15f, .33f, .52f),
             Graphite = new(.19f, .17f, .16f), Brass = new(.91f, .58f, .20f),
             Steel = new(.61f, .60f, .55f), Spark = new(1, .97f, .85f),
-            Chalk = new(.83f, .83f, .74f, .43f), Grit = new(.35f, .31f, .28f, .46f);
+            Chalk = new(.87f, .87f, .80f, .47f), Grit = new(.32f, .28f, .25f, .48f),
+            Ember = new(1, .61f, .20f), Arc = new(.81f, .94f, 1);
 
         // Perceived size assistance ends before survey distance. Never scale
         // an emitter's world offset, the gun socket, or the struck footprint.
         private float Apparent(Vector3 point, float diameter)
         {
             float distance = Vector3.Distance(field.Lens.transform.position, point);
-            return diameter * (1 + .48f * Mathf.InverseLerp(16, 52, distance));
+            return diameter * (1 + .86f * Mathf.InverseLerp(12, 58, distance));
         }
 
         private int Quantity(int count) => level == 2 ? count : level == 1 ? (count + 2) / 3 : 0;
@@ -110,16 +113,15 @@ namespace Crossing
             if (count == 0) return;
 
             Vector3 bore = (hit - port).normalized;
-            if (actor?.Kind == Hull.Cutter)
-            {
-                CutterFlash(port, bore, count, finish == FinishKind.Ceramic);
-                return;
-            }
-            Vector3 side = Across(bore);
-            float flash = Apparent(port, .18f * gun.Weight);
-            bool slit = finish == FinishKind.Ceramic;
-            Element(muzzle, port, bore * .12f, slit ? new Color(1, .91f, .69f) : Spark,
-                flash, slit ? .093f : .069f);
+            bool ship = actor?.Kind == Hull.Cutter;
+            bool ivory = finish == FinishKind.Ceramic;
+            bool rail = finish == FinishKind.Basalt && !gun.Heavy;
+            float scale = gun.Weight;
+            // One pressure node centred on the live socket. The already
+            // resolved line carries the leading flare along the same axis.
+            Color centre = finish == FinishKind.Bare ? Spark : ivory && !ship ? Arc : new Color(1, .79f, .40f);
+            Element(muzzle, port, bore * .12f, centre, Apparent(port, (rail ? .254f : .348f) * scale),
+                rail ? .096f : .120f);
             if (count == 1) return;
             if (finish == FinishKind.Bare)
             {
@@ -127,81 +129,69 @@ namespace Crossing
                 return;
             }
 
-            if (slit)
+            // FS-N07/11 reach a needle just ahead of the crown. CU-N12
+            // has a white core and pale exhaust. CU-N03 has a warmer lip.
+            float reach = Mathf.Min(scale, Vector3.Distance(port, hit) * .8f);
+            Vector3 tip = port + bore * ((rail ? .085f : .047f) * reach);
+            Element(muzzle, tip, bore * ((rail ? 10.2f : 5.3f) * reach),
+                rail || ship && ivory ? Ember : Spark, Apparent(port, (rail ? .074f : .115f) * scale),
+                rail ? .084f : .073f);
+            if (count == 2) return;
+
+            var side = Across(bore);
+            if (rail)
             {
-                // One lit lip, two lateral vents, including when PortB fired.
-                // The Heavy lifts loose grit at its forward feet.
-                if (count >= 3)
-                {
-                    Vector3 exhaust = bore * 1.08f + Vector3.up * .65f;
-                    Element(muzzle, port, exhaust + side * 3.3f, Brass, .052f, .081f);
-                    Element(muzzle, port, exhaust - side * 3.3f, Brass, .052f, .081f);
-                }
-                if (count == 3) return;
-                if (gun.Heavy)
-                {
-                    Vector3 ahead = Vector3.Cross(side, Vector3.up);
-                    Element(muzzle, ground + ahead * .49f + Vector3.up * .054f,
-                        ahead * .85f + Vector3.up * .52f, Chalk, .52f, .18f);
-                }
-                else Element(muzzle, port, bore * 4.6f, Spark, .058f, .061f);
+                // No second streak. The bronze vent throws a brief return
+                // of hot gas around the open forward sector.
+                Element(muzzle, tip, bore * 3.6f + Vector3.up * .26f, Spark, .083f, .063f);
+                if (count > 3)
+                    Element(muzzle, port, Vector3.up * .84f - bore * .91f,
+                        new Color(.60f, .39f, .24f, .36f), .38f * scale, .206f);
+                return;
             }
-            else
+            Color gas = ivory ? new Color(.88f, .89f, .90f, .42f) : new Color(.67f, .49f, .32f, .48f);
+            Vector3 drift = bore * (ivory ? 2.40f : 1.75f) + Vector3.up * .85f;
+            Element(muzzle, tip, drift + side * .77f, gas, Apparent(port, .424f * scale), .234f);
+            if (count == 3) return;
+            if (gun.Heavy && ivory)
             {
-                // Single axial streak. A wide, cooler sleeve clears the short
-                // Heavy bore. There is no pressure effect on the narrow rail.
-                Element(muzzle, port, bore * (gun.Heavy ? 5.4f : 8.3f), Brass,
-                    gun.Heavy ? .103f : .058f, gun.Heavy ? .094f : .073f);
-                if (count < 3) return;
-                if (gun.Heavy)
-                {
-                    for (int i = 2; i < count; i++)
-                        Element(muzzle, port, bore * 1.45f + side * (i == 2 ? .8f : -.8f),
-                            new Color(.68f, .53f, .37f, .46f), .32f, .174f);
-                }
-                else Grain(muzzle, port, bore, Brass, count - 2);
+                // CU-Y46. The shoe sheds a little grit under recoil.
+                Vector3 ahead = Vector3.Cross(side, Vector3.up);
+                Element(muzzle, ground + ahead * .49f + Vector3.up * .054f,
+                    ahead * .85f + Vector3.up * .52f, Chalk, .52f, .187f);
             }
+            else Element(muzzle, tip, drift * .68f - side * 1.31f, gas, .33f * scale, .193f);
         }
 
         private void Strike(FinishKind shell, Vector3 point, Vector3 normal, float force)
         {
             int count = Mathf.Min(receiptLimit, Quantity(7));
+            if (count == 0) return;
             bool ceramic = shell == FinishKind.Ceramic;
-            Color face = ceramic ? Porcelain : shell == FinishKind.Basalt ? Graphite : Steel;
-            Element(impact, point, normal * .12f, shell == FinishKind.Basalt ? new Color(1, .76f, .36f) : Spark,
-                Apparent(point, .205f * force), Exposure);
+            bool slate = shell == FinishKind.Basalt;
+            Color face = ceramic ? Porcelain : slate ? Graphite : Steel;
+            Color hot = slate ? Ember : Spark;
+            float turn = ceramic ? 353 : -245;
+            // A masked source supplies only up. Do not derive a bearing from
+            // the armoured face, the camera or a previous actor.
+            Vector3 tangent = Across(normal);
+            Element(impact, point, normal * .12f, hot, Apparent(point, .364f * force), .124f);
             if (count == 1) return;
-            // In the absence of a witnessed launch the only axis is up.
-            if (ceramic)
-                Element(impact, point, normal * (1.30f * force), Chalk, .40f * force, .218f);
-            else
-                Element(impact, point, normal * (2.24f * force), shell == FinishKind.Basalt ? Brass : Steel, .095f, .15f);
+            Element(impact, point, normal * (1.83f * force),
+                ceramic ? Chalk : Grit, Apparent(point, .472f * force), .266f);
             if (count <= 2) return;
-            Element(impact, point, normal * ((ceramic ? 2.18f : .94f) * force),
-                face, (ceramic ? .142f : .129f) * force, .327f, ceramic ? 290 : -176);
-            Grain(impact, point, normal, face, count - 3, ceramic ? 335 : -202);
-        }
 
-        // Actual ship muzzle only. CU-N03 has a single white core and a brief
-        // smoke collar. FS-N11 puts the heat along the uncovered bronze rail.
-        private void CutterFlash(Vector3 port, Vector3 bore, int count, bool ivory)
-        {
-            Element(muzzle, port, bore * .12f, ivory ? Spark : new Color(1, .74f, .34f),
-                Apparent(port, ivory ? .25f : .17f), ivory ? .086f : .061f);
-            if (count < 2) return;
-            Element(muzzle, port, bore * (ivory ? 6.6f : 13f), ivory ? Spark : Brass,
-                ivory ? .13f : .064f, ivory ? .075f : .088f);
-            if (count < 3) return;
-            if (ivory)
-            {
-                Element(muzzle, port, bore * 2.15f + Vector3.up * .7f, Chalk, .55f, .186f);
-                if (count > 3) Element(muzzle, port, bore * 3.1f, Brass, .165f, .056f);
-            }
-            else
-            {
-                Element(muzzle, port, bore * 7.7f, Spark, .058f, .063f);
-                if (count > 3) Element(muzzle, port, bore * 18f, Brass, .038f, .069f);
-            }
+            // CU-N10 drops a broken ceramic lip. On FS-N10 a shorter dark
+            // scale falls clear of the brass underneath. Keep both at low detail.
+            Element(impact, point, (normal * (ceramic ? 1.78f : .97f) + tangent * .50f) * force,
+                face, (ceramic ? .153f : .121f) * force, .348f, turn);
+            if (count <= 3) return;
+            Element(impact, point, (normal * 3.32f - tangent * 2.14f) * force,
+                hot, Apparent(point, .078f), .148f);
+            if (count <= 4) return;
+            Element(impact, point, (normal * 2.35f + tangent * 2.74f) * force,
+                slate ? Brass : Arc, Apparent(point, .054f), .186f);
+            Grain(impact, point, normal, face, count - 5, turn * 1.37f);
         }
 
         // Waterline effects only at points on the public wet survey. Hull
@@ -326,48 +316,79 @@ namespace Crossing
             _ => new(2, .54f, .76f, .115f)
         };
 
-        private void Collapse(DuelView view, Contact? victim, FinishKind shell, Vector3 ground, Vector3 hit)
+        private void Collapse(DuelView view, Contact? victim, FinishKind shell,
+            Vector3 ground, Vector3 hit, Vector3 normal)
         {
-            int count = Mathf.Min(receiptLimit, Quantity(26));
+            int left = Mathf.Min(receiptLimit, Quantity(26));
+            if (left == 0) return;
             var form = Failure(victim?.Kind);
             float radius = victim == null ? .4f : RidgeField.Radius(view, victim);
             bool workshop = victim?.Kind is Hull.Base or Hull.Depot;
             float depth = workshop ? RidgeLayout.PadHalfZ * .001f : radius;
             float drop = Mathf.Max(.15f, (hit.y - ground.y) * form.Rise);
             bool ivory = shell == FinishKind.Ceramic;
-            Color plate = ivory ? Porcelain : shell == FinishKind.Basalt ? Graphite : Steel;
-            Color lip = ivory ? Backing : shell == FinishKind.Basalt ? Brass : Steel;
-            int pieces = Mathf.Clamp(count / 4, 1, form.Sections);
-            // The impulse and plate release are concurrent. Gravity carries
-            // each section toward the surveyed feet while the lower material
-            // spreads and dissipates. No deferred callbacks survive CutView.
-            float gravity = Mathf.Max(.1f, -Physics.gravity.y);
+            bool slate = shell == FinishKind.Basalt;
+            Color plate = ivory ? Porcelain : slate ? Graphite : Steel;
+            Color lip = ivory ? Backing : slate ? Brass : Steel;
+            int pieces = Mathf.Clamp(left / 4, 1, form.Sections);
+            float g = Mathf.Max(.1f, -Physics.gravity.y);
+            Vector3 outward = Vector3.ProjectOnPlane(normal, Vector3.up);
+            if (outward.sqrMagnitude < 1e-6f) outward = Vector3.forward;
+            else outward.Normalize();
+            Vector3 tangent = Across(outward);
+
+            // Release the larger lip from the struck side, then shorter
+            // adjacent scales. Start the pieces within the former envelope.
+            // RidgeIndustry owns the reported wreck and its identity.
             for (int i = 0; i < pieces; i++)
             {
-                float yaw = (i + .19f + .085f * (i % 3)) * (2 * Mathf.PI / pieces);
-                var rim = new Vector3(Mathf.Cos(yaw), 0, Mathf.Sin(yaw));
+                float swing = i == 0 ? .19f : (i % 2 == 0 ? -1 : 1) * (.41f + i * .67f);
+                var rim = outward * Mathf.Cos(swing) + tangent * Mathf.Sin(swing);
                 if (workshop) rim /= Mathf.Max(Mathf.Abs(rim.x), Mathf.Abs(rim.z));
-                float height = drop * (1 - .11f * (i % 3));
-                Vector3 origin = ground + new Vector3(rim.x * radius * form.Breadth, height,
-                    rim.z * depth * form.Breadth);
-                float lift = ivory ? .69f : shell == FinishKind.Basalt ? -.47f : .10f;
-                float fall = (lift + Mathf.Sqrt(lift * lift + 2 * gravity * height)) / gravity;
-                float roll = (ivory ? 281 : shell == FinishKind.Basalt ? -127 : 187) * (1 + .14f * i);
-                Element(fracture, origin, Vector3.up * lift + rim * (ivory ? .87f : .52f),
-                    i == 1 ? lip : plate, form.Size * (i == 1 ? .64f : 1), Mathf.Min(1.1f, fall), roll);
+                float height = drop * (i == 0 ? .91f : .64f + .14f * (i % 3));
+                Vector3 edge = new Vector3(rim.x * radius, 0, rim.z * depth);
+                Vector3 origin = ground + edge * (form.Breadth * (i == 0 ? .83f : .56f)) + Vector3.up * height;
+                float lift = ivory ? 1.09f : slate ? -.63f : .10f;
+                lift += .33f * (i % 3);
+                float fall = (lift + Mathf.Sqrt(lift * lift + 2 * g * height)) / g;
+                float roll = (ivory ? 298 : slate ? -152 : 187) * (1 + .31f * i);
+                Vector3 velocity = Vector3.up * lift + rim * ((ivory ? 1.41f : 1.06f) - .09f * i);
+                float size = form.Size * (i == 0 ? .94f : i == 1 ? .43f : .65f);
+                Element(fracture, origin, velocity, i == 1 ? lip : plate, size, Mathf.Min(1.1f, fall), roll);
             }
-            count -= pieces;
-            int puffs = Mathf.Min(count, pieces);
+            left -= pieces;
+            if (left == 0) return;
+            // A dying joint, a climbing dust core and early hot spall keep
+            // the break local even when the actor has left the visible roster.
+            var axle = ground + Vector3.up * (drop * .58f);
+            Element(fracture, axle, Vector3.up * 1.05f, ivory ? Spark : Ember,
+                Apparent(axle, .46f), .15f);
+            if (--left == 0) return;
+            Element(fracture, axle, Vector3.up * 2.53f,
+                ivory ? Chalk : Grit, .53f + 1.78f * form.Size, .632f);
+            if (--left == 0) return;
+            int sparks = Mathf.Min(left / 2, ivory ? 3 : 5);
+            for (int i = 0; i < sparks; i++)
+            {
+                var spray = Vector3.up * (1.53f + .59f * i) + outward * (.86f + i * .22f)
+                    + tangent * (i % 2 == 0 ? 1.26f : -2.48f);
+                Element(fracture, axle, spray, ivory ? Spark : Ember, .067f + .007f * i, .154f + i * .031f);
+            }
+            left -= sparks;
+
+            // Broad low collapse dust clears later than the bright joint.
+            // Vertical velocity keeps it above the surveyed ground to expiry.
+            int puffs = Mathf.Min(left / 2, pieces);
             for (int i = 0; i < puffs; i++)
             {
                 float yaw = (i + .65f) * (2 * Mathf.PI / puffs);
                 var rim = new Vector3(Mathf.Cos(yaw), 0, Mathf.Sin(yaw));
-                Vector3 foot = ground + new Vector3(.74f * radius * rim.x, .059f, .74f * depth * rim.z);
+                Vector3 foot = ground + new Vector3(.57f * radius * rim.x, .059f, .57f * depth * rim.z);
                 Element(fracture, foot,
-                    Vector3.up * 1.86f + rim * .93f, ivory ? Chalk : Grit,
-                    .31f + .85f * form.Size, .401f);
+                    Vector3.up * 1.97f + rim * (1.18f + .17f * i), ivory ? Chalk : Grit,
+                    .32f + 1.03f * form.Size, .405f);
             }
-            Grain(fracture, hit, Vector3.up, plate, count - puffs, ivory ? 410 : -216);
+            Grain(fracture, hit, normal, plate, left - puffs, ivory ? 410 : -216);
         }
 
         // Continuous condition only. The owner of the observed structure
@@ -401,9 +422,10 @@ namespace Crossing
             int count = Quantity(pickup ? 7 : 12);
             if (count == 0) return;
             Element(weld, socket.position, socket.up * .12f, Brass,
-                Apparent(socket.position, pickup ? .116f : .148f), .100f);
+                Apparent(socket.position, pickup ? .148f : .198f), .127f);
             // The CU coupling closes across a bar. On FS the amber catches
             // seat around the circular receiver, from the flange inwards.
+            float catchSize = Apparent(socket.position, .058f);
             for (int i = 0; i < count - 1; i++)
             {
                 float phase = (i + .5f) / (count - 1);
@@ -412,7 +434,8 @@ namespace Crossing
                     ? socket.right * (.21f * (2 * phase - 1))
                     : (socket.right * Mathf.Cos(angle) + socket.forward * Mathf.Sin(angle)) * .158f;
                 offset += socket.up * .105f;
-                Element(weld, socket.position + offset, -offset * 5.8f, Brass, .050f, .132f);
+                Element(weld, socket.position + offset, -offset * 5.8f,
+                    view.Own == Side.Custodians ? Spark : Brass, catchSize, .146f);
             }
         }
 
@@ -430,22 +453,27 @@ namespace Crossing
             if (count == 0) return;
             Vector3 axis = outwards.normalized;
             Color pin = paid && !marine ? new Color(.68f, 1, .88f) : ivory ? Spark : new Color(1, .74f, .41f);
-            Element(weld, point, axis * .12f, pin, Apparent(point, paid ? .16f : .114f), paid ? .145f : .082f);
+            float diameter = paid ? .225f : cue == ActionCue.Fit ? .194f : .150f;
+            Element(weld, point, axis * .12f, pin, Apparent(point, diameter), paid ? .167f : .100f);
             if (count == 1) return;
 
-            // Pin sparks along the glazed seam, or short filings dropping
-            // away from the clamp. A paid patch need not be a full repair.
+            // CU-N13 closes up at a short, bright seam. The amber filings
+            // on FS-N13 fall from the clamp, never from the worker's body.
             Vector3 tangent = Across(axis);
-            float reach = ivory ? .125f : .065f;
+            Vector3 outward = Vector3.ProjectOnPlane(axis, Vector3.up);
+            float reach = ivory ? .066f : .026f;
             int joints = Mathf.Min(count - 1, 2);
+            float filament = Apparent(point, ivory ? .059f : .046f);
             for (int i = 0; i < joints; i++)
             {
                 float sign = i == 0 ? 1 : -1;
-                Element(weld, point + tangent * (reach * sign),
-                    axis * (ivory ? 1.63f : .54f) + tangent * (.51f * sign),
-                    ivory ? Spark : Brass, .047f, ivory ? .12f : .17f);
+                Vector3 kick = ivory ? axis * 1.26f + tangent * (sign * 1.60f)
+                    : outward * 1.24f + tangent * (sign * .43f) - Vector3.up * (.82f + .61f * i);
+                Element(weld, point + tangent * (reach * sign), kick,
+                    ivory ? Arc : Ember, filament, ivory ? .135f : .184f);
             }
-            Grain(weld, point, axis, ivory ? new Color(.55f, .82f, 1) : Brass, count - 1 - joints);
+            Vector3 scatter = ivory ? axis : (outward - Vector3.up).normalized;
+            Grain(weld, point, scatter, ivory ? Spark : Brass, count - 1 - joints);
         }
     }
 }
