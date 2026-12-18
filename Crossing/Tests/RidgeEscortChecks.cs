@@ -7,8 +7,48 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        private static void CheckSupport(Duel d,int seat,int id,string status)
+        {
+            var view=ShelterPacket(d,seat);
+            var unit=view.Units.Single(c=>c.Id==id);
+            var report=RidgeStanding.Support(view,unit);
+            Require(report.Status==status && report.Hint.Length>0,
+                $"Expected {status}, got {report.Status} at tick {view.Tick}");
+        }
+
+        // Ambiguous reports must stay ambiguous. Exercise formatting on a
+        // decoded copy only, including one hit with no disclosed source.
+        private static void SupportFallbacks()
+        {
+            var d=Match();
+            int guard=d.SpanFixture(0,Hull.Patrol,0,-8000);
+            int load=d.SpanFixture(0,Hull.Worker,0,-5200,ore:true);
+            Order(d,0,Maneuver.Escort,guard,load);
+            d.Step();
+            var v=ShelterPacket(d,0);
+            var g=v.Units.Single(c=>c.Id==guard);
+            var w=v.Units.Single(c=>c.Id==load);
+            g.Standby=Standby.Unsafe;
+            var report=RidgeStanding.Support(v,g);
+            v.Events=new[] { new BattleEvent { Tick=v.Tick, Source=-1, Target=load, Damage=1,
+                X=w.X,Y=w.Y,TX=w.X,TY=w.Y } };
+            Require(report.Status==$"Escort #{load} · route unverified" && report==RidgeStanding.Support(v,g),
+                "An unlocated hit was treated as a visible weapon");
+            g.Standby=Standby.NoLane;
+            Require(RidgeStanding.Support(v,g).Status==$"Escort #{load} · no clear lane","Escort lane warning");
+            g.Standby=Standby.Stalled;
+            Require(RidgeStanding.Support(v,g).Status==$"Escort #{load} · path blocked","Escort obstruction warning");
+            w.Standby=Standby.NoReceiver;
+            Require(RidgeStanding.Support(v,w).Status.Contains("drop-off"),"Lost receiver warning");
+            var site=v.Units.First(c=>c.Seat==v.Seat && c.Kind==Hull.Base);
+            site.Queued=1;
+            site.State=Work.Blocked;
+            Require(RidgeStanding.Support(v,site).Status.Contains("clear the exit"),"Blocked recruit warning");
+        }
+
         private static void EscortChecks()
         {
+            SupportFallbacks();
             // Start beside one another, without an approach march from home.
             // Use real orders and physical movement from the first follow step.
             foreach (int seat in new[] { 0, 1 })
@@ -58,6 +98,7 @@ namespace Crossing
                 d.Step();
                 Require(Actor(d, seat, guard).EscortId == 0 && Actor(d, seat, guard).Standby == Standby.NoWork,
                     "A fallen actor retained its escort");
+                CheckSupport(d,seat,guard,"Escort ended · ally unavailable");
                 Order(d, seat, Maneuver.Escort, guard, worker);
                 Order(d, seat, Maneuver.March, guard, OriginX + sign * 8500, y);
                 Advance(d, 120);
@@ -81,9 +122,14 @@ namespace Crossing
                 Require(held.Standby == Standby.Unsafe && held.X == stopped && held.AttackId < 0 &&
                     held.FiringAt == raider && Actor(d, seat, raider).Health < Actor(d, seat, raider).Maximum,
                     "Local defence pursued or ignored an exposed raider");
+                CheckSupport(d,seat,guard,$"Escort #{worker} · armed enemy nearby");
+                Order(d,1-seat,Maneuver.Attack,raider,worker);
+                d.Step();
+                CheckSupport(d,seat,guard,$"Escort #{worker} · enemy aiming");
                 Order(d, seat, Maneuver.Attack, guard, raider);
                 Require(Actor(d, seat, guard).EscortId == 0 && Actor(d, seat, guard).AttackId == raider,
                     "Manual attack did not replace the escort");
+                Require(RidgeStanding.Support(d.View(seat),Actor(d,seat,guard)).Hint=="","Stale escort recovery after attack");
             }
 
             var match = Match();
@@ -97,6 +143,7 @@ namespace Crossing
             var waiting = Actor(match, 0, patrol);
             Require(waiting.X == OriginX - 5500 && waiting.Standby == Standby.Unsafe &&
                 Actor(match, 0, load).Cargo == 7, "Lost passage did not stop and warn the escort");
+            CheckSupport(match,0,patrol,"Route held · K for crossings");
 
             match = Match();
             patrol = match.SpanFixture(0, Hull.Patrol, 0, -11000);
@@ -108,6 +155,7 @@ namespace Crossing
             Require(Actor(match, 0, patrol).X == OriginX - 11000 &&
                 Actor(match, 0, patrol).Standby == Standby.Unsafe,
                 "Guard chased a friendly outside personal sight");
+            CheckSupport(match,0,patrol,$"Escort #{load} · no direct sight");
             Order(match, 0, Maneuver.Shelter, load, hq);
             Until(match, 90, () => match.View(0).Residents.Any(c => c.Id == load), "Escort boarding");
             Require(Actor(match, 0, patrol).EscortId == 0 && Actor(match, 0, patrol).Standby == Standby.NoWork,

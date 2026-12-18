@@ -11,6 +11,9 @@ namespace Crossing
         // One seat owns its orders. The panel only displays acknowledged values
         // from the same snapshots that drive selection and normal commands.
         private bool ordersOpen;
+        private string? escortRequest;
+        private int requestedAlly;
+        private readonly List<int> requestedGuards=new List<int>();
         private static readonly Hull[] StandingProducts={ Hull.Worker,Hull.Scout,Hull.Patrol,Hull.Heavy };
 
         private void ToggleOrders()
@@ -24,24 +27,12 @@ namespace Crossing
             dragging=false;
         }
 
-        private static bool WaitingForOrders(Contact u) => u.Standby!=Standby.Ready &&
+        private static bool WaitingForOrders(Contact u) =>
+            (u.State==Work.Blocked && u.Queued>0 && u.Maintain>0) ||
+            u.Standby!=Standby.Ready &&
             u.Standby!=Standby.Enough && u.Standby!=Standby.Paid && u.Standby!=Standby.Returning &&
             (u.Duty!=Duty.Off || u.Maintain>0 || u.EscortId>0 ||
-                u.Kind==Hull.Patrol && u.Standby==Standby.NoWork);
-
-        private static string StandingReason(Contact u)
-        {
-            if(u.Kind==Hull.Patrol && u.Standby==Standby.NoWork) return "Escort ended. Target unavailable.";
-            if(u.EscortId==0) return RidgeStanding.Reason(u.Standby);
-            string assignment=$"Escort #{u.EscortId}";
-            return u.Standby switch
-            {
-                Standby.Unsafe=>assignment+" held. Check sight and threats.",
-                Standby.NoLane=>assignment+" held. No clear lane.",
-                Standby.Stalled=>assignment+" held. Path blocked.",
-                _=>assignment+" active"
-            };
-        }
+                u.Kind==Hull.Patrol && (u.RouteHeld || u.Standby==Standby.NoWork));
 
         private static bool EscortTarget(DuelView v,Contact? c) => c!=null && c.Seat==v.Seat &&
             c.Health>0 && c.Kind!=Hull.Patrol && RidgeStats.Mobile(c.Kind);
@@ -71,16 +62,38 @@ namespace Crossing
                     !ValidEscort(v,guard,new Directive(Maneuver.Escort,id,target)))
                 { Notice("Escort selection changed. Check the guards and target."); return; }
             }
-            int sent=0;
             foreach(int id in guards)
-            {
-                if(!Send(new Directive(Maneuver.Escort,id,target))) break;
-                sent++;
-            }
-            if(sent>0) Acknowledge($"Escort #{target} requested   ·   {sent} of {guards.Count} guards");
+                if(!Send(new Directive(Maneuver.Escort,id,target))) return;
+            Acknowledge($"Escort #{target} requested");
+            if(planning) return;
+            escortRequest=message;
+            requestedAlly=target;
+            requestedGuards.Clear();
+            requestedGuards.AddRange(guards);
         }
 
-        private void EscortControl(DuelView v)
+        // Resolve only the order that owns this notice. Selection may already
+        // have changed and a later error or planned order must keep its place.
+        private void ObserveEscort(DuelView v)
+        {
+            if(escortRequest==null) return;
+            if(!ReferenceEquals(message,escortRequest) || Time.unscaledTime>=until)
+            { escortRequest=null; return; }
+            Contact? held=null;
+            foreach(int id in requestedGuards)
+            {
+                var guard=RidgeSelection.Find(v,id);
+                if(guard==null || guard.Seat!=v.Seat || guard.Kind!=Hull.Patrol ||
+                   guard.Health<=0 || guard.EscortId!=requestedAlly) return;
+                if(guard.Standby!=Standby.Ready || guard.RouteHeld) held=guard;
+            }
+            escortRequest=null;
+            int count=requestedGuards.Count;
+            message=held!=null ? RidgeStanding.Support(v,held).Status :
+                $"Escort #{requestedAlly}   ·   {count} {(count==1 ? "guard" : "guards")} assigned";
+        }
+
+        private void EscortControl(DuelView v,string recovery)
         {
             var guards=new List<int>();
             Contact? target=null;
@@ -101,14 +114,15 @@ namespace Crossing
             bool same=ready && assigned==guards.Count && shared==id;
             string label=ready ? $"Escort {RidgeTitle(target!.Kind,v.Own)} #{id}" :
                 shared>0 ? $"Escorting #{shared}" : "Escort";
-            string hint=held>0 ? $"{held} held. Check route and sight." :
+            string hint=recovery.Length>0 && selected.Count==1 ? recovery :
+                held>0 ? $"{held} held. Select one guard\nfor recovery steps." :
                 targets>1 ? "Choose one mobile target." :
                 !ready && assigned==0 ? "Shift-select guards plus one\nworker, lead, scout or heavy." :
                 assigned>0 ? $"{assigned} assigned. Stop guards to end." :
                 $"{guards.Count} selected   ·   {v.Config.EscortGap*.001f:0.##} m spacing\nFire policy stays in effect.";
             ui.Button(new Rect(32,530,224,34),label,()=>AssignEscort(guards,id),
                 enabled:CanCommand && ready && (!same || planning),active:same,size:15);
-            ui.Text(new Rect(265,530,236,34),hint,14,held>0 ? Amber : Quiet);
+            ui.Text(new Rect(265,530,236,34),hint,14,held>0 || recovery.Length>0 ? Amber : Quiet);
         }
 
         private void SetReserve(int alloy,int rare)
@@ -181,12 +195,13 @@ namespace Crossing
             }
 
             CommandTab(CommandTool.Orders,"O","Orders",ToggleOrders,ordersOpen);
+            var report=warning==null ? (Status:"",Hint:"") : RidgeStanding.Support(v,warning);
             if(warning!=null)
             {
                 int id=warning.Id;
                 ui.Fill(FirstOrderArea,Slate);
                 ui.Cell(FirstOrderArea,()=>SelectContact(id),warning:true);
-                ui.Fit(FirstOrderArea,$"{waits} waiting   ·   #{id}  "+StandingReason(warning),
+                ui.Fit(FirstOrderArea,$"{waits} waiting   ·   #{id}  "+report.Status+(report.Hint.Length>0 && !ordersOpen ? "   ·   O" : ""),
                     15,Amber,true,TextAnchor.MiddleCenter);
             }
             if(!ordersOpen) return;
@@ -204,8 +219,9 @@ namespace Crossing
             Note(131,name,White,20,true);
             Contact? works=t.Count==1 && first!=null && first.BuildTicks==0 && RidgeStanding.Producer(first.Kind) ? first : null;
             var watch=local ?? (works!=null && works.Maintain>0 ? works : active>0 ? first : null);
-            Note(159,watch!=null ? "#"+watch.Id+"   ·   "+StandingReason(watch) :
-                "Orders stay with your units until changed or stopped.",local!=null?Amber:Quiet);
+            if(watch!=null && watch!=warning) report=RidgeStanding.Support(v,watch);
+            ui.Fit(new Rect(32,159,468,25),watch!=null ? "#"+watch.Id+"   ·   "+report.Status :
+                "Orders stay with your units until changed or stopped.",16,local!=null?Amber:Quiet);
             if(works!=null)
             {
                 int id=works.Id, goal=works.Maintain;
@@ -265,7 +281,7 @@ namespace Crossing
             Reserve(0,"Alloy",v.KeepAlloy);
             Reserve(1,"Rare",v.KeepRare);
             Note(504,"Manual orders can spend reserves. Paid queues continue.",Quiet,15);
-            if(works==null) EscortControl(v);
+            if(works==null) EscortControl(v,local!=null ? report.Hint : "");
             else Note(531,"Stop clears the rally and restores automatic fire.",Quiet,15);
         }
     }

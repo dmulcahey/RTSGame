@@ -61,6 +61,58 @@ namespace Crossing
             Standby.Stalled => "Path blocked · check route",
             _ => "Active"
         };
+
+        // DL18 shares Unsafe across several conditions. Describe the current
+        // seat report, never an unreported path, weapon profile or past cause.
+        public static (string Status,string Hint) Support(DuelView view,Contact u)
+        {
+            if(u.Seat!=view.Seat) return ("","");
+            if(u.Kind!=Hull.Patrol)
+            {
+                if(u.State==Work.Blocked && u.Queued>0) return ("Queue held · clear the exit","");
+                if(u.Standby==Standby.NoReceiver)
+                    return (u.Duty==Duty.Service ? "No supply point · check HQ or depot" :
+                        u.Kind==Hull.Worker ? "No safe drop-off · check HQ or depot" : "Producer unavailable · check site","");
+                return (Reason(u.Standby),"");
+            }
+            if(u.RouteHeld)
+                return ("Route held · K for crossings","Check spans with K. Choose\na new move on clear ground.");
+            if(u.Standby==Standby.NoWork)
+                return ("Escort ended · ally unavailable","Select a guard and one ally.\nChoose Escort to reassign.");
+            if(u.EscortId<=0) return (Reason(u.Standby),"");
+            string name=$"Escort #{u.EscortId}";
+            const string move="Move guard to clear ground.\nReassign Escort in sight.";
+            if(u.Standby==Standby.NoLane) return (name+" · no clear lane",move);
+            if(u.Standby==Standby.Stalled) return (name+" · path blocked",move);
+            if(u.Standby!=Standby.Unsafe) return (name+" active","");
+
+            Contact? ally=null;
+            foreach(var c in view.Units)
+                if(c.Seat==view.Seat && c.Id==u.EscortId && c.Health>0) { ally=c; break; }
+            if(ally==null) return (name+" · ally unavailable","Check your guard and ally.\nChoose Escort to reassign.");
+
+            bool InSight(Contact a,Contact b,int distance)
+            {
+                long dx=a.X-b.X, dy=a.Y-b.Y;
+                return dx*dx+dy*dy<=(long)distance*distance && view.Layout.FireLine(a.X,a.Y,b.X,b.Y);
+            }
+            // FollowEscort uses personal level sight, even with fog disabled.
+            if(!InSight(u,ally,RidgeAdvance.Sight(view,u.Kind)))
+                return (name+" · no direct sight",move);
+            bool nearby=false;
+            foreach(var enemy in view.Units)
+            {
+                if(enemy.Seat==view.Seat || enemy.Health<=0 || enemy.BuildTicks!=0 || !Armed(enemy.Kind)) continue;
+                if(enemy.FiringAt==u.Id || enemy.FiringAt==ally.Id)
+                    return (name+" · enemy aiming","Check fire orders or cover.\nA move order ends Escort.");
+                // The public range is only a proximity cue. It cannot prove
+                // that a visible gun can fire or was the reason for the stop.
+                int range=view.Config.Reach(enemy.Kind);
+                nearby|=InSight(enemy,u,range) || InSight(enemy,ally,range);
+            }
+            if(nearby) return (name+" · armed enemy nearby","Check the route and cover.\nA move order ends Escort.");
+            return (name+" · route unverified","Scout the route. A manual\nmove ends Escort.");
+        }
     }
 
     public sealed partial class Duel
