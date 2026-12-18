@@ -33,8 +33,177 @@ namespace Crossing
             return d;
         }
 
+        // Every physical crossing has one deck. Both seats may reserve
+        // privately, but only the first handoff can consume its materials.
+        private static void FixedRepairRaces()
+        {
+            var old=RidgeMap.Generate(615,false,4,extended:false).WithGap(26);
+            var shelf=RidgeMap.Generate(68231,true);
+            var frontier=shelf.WithFrontier(true,true);
+            var records=new[]{old.Blueprint(true),old.Blueprint(),old.WithGap(28).Blueprint(),
+                shelf.Blueprint(),frontier.Blueprint(),frontier.WithWilds().Blueprint()};
+            int cases=0;
+            for(int v=4;v<=9;v++)
+            {
+                string line=records[v-4];
+                Require(RidgeMap.TryBlueprint(line,out var map) && line.StartsWith(v+","),"Missing board v"+v);
+                int firstCase=cases;
+                for(int i=0;i<(v==9?2:3);i++)
+                foreach(int first in new[]{0,1})
+                foreach(bool reverse in new[]{false,true})
+                {
+                    int second=1-first;
+                    var d=FreeStart(map);
+                    d.CutBoth();
+                    int Add(int seat)=>d.SpanFixture(seat,Hull.Worker,i,seat==0?-11000:11000);
+                    int win=Add(first),lose=Add(second);
+                    int cost=i==2?(first==0?120:150):(first==0?60:80);
+                    int other=i==2?(first==0?150:120):(first==0?80:60);
+                    int ticks=i==2?(first==0?90:60):(first==0?60:30);
+                    string label=$"v{v} span={i} first={first} reverse={reverse}";
+                    void Send(int seat)=>CheckPermit(d,seat,new Directive(Maneuver.Engineer,seat==first?win:lose,i),true);
+                    Send(reverse?second:first);
+                    var hidden=ShelterPacket(d,reverse?first:second);
+                    Require(hidden.Passages[i].Builder==0 && hidden.Passages[i].Total==0 &&
+                        hidden.Stock==1000,"Remote intent exposed "+label);
+                    Send(reverse?first:second);
+                    Require(Actor(d,first,win).PaidAlloy==cost && Actor(d,second,lose).PaidAlloy==other &&
+                        d.View(first).Stock==1000-cost && d.View(second).Stock==1000-other,"Escrow "+label);
+                    d.Step();
+                    var lead=ShelterPacket(d,first);
+                    var lost=ShelterPacket(d,second);
+                    Require(lead.Passages[i].Builder==win && lead.Passages[i].Left==ticks-1 &&
+                        lead.Stock==1000-cost && lost.Stock==1000 && !lost.Layout.Open(i) &&
+                        Actor(d,second,lose).Standby==Standby.NoLane && Actor(d,second,lose).PaidAlloy==0,
+                        $"Two crews paid on one crossing {label} stock={lead.Stock}/{lost.Stock} left={lead.Passages[i].Left}/{lost.Passages[i].Left}");
+                    Require(lost.Passages[i].Builder==0 && lost.Passages[i].Total==0 &&
+                        lost.Units.All(u=>u.Id!=win),"Fog exposed the winning engineer "+label);
+                    // Stop on the bounced crew cannot refund twice.
+                    Order(d,second,Maneuver.Stop,lose);
+                    Advance(d,ticks-2);
+                    Require(!d.View(first).Layout.Open(i) && d.View(first).Passages[i].Left==1 &&
+                        d.View(second).Stock==1000,"Unexpected completion time or duplicate refund "+label);
+                    d.Step();
+                    var a=ShelterPacket(d,first);
+                    var b=ShelterPacket(d,second);
+                    Require(a.Layout.Open(i) && b.Layout.Open(i) && a.Stock==1000-cost && b.Stock==1000 &&
+                        a.Passages[i].Builder==0 && b.Passages[i].Builder==0,"Final charge "+label);
+                    cases++;
+                }
+                Console.WriteLine($"PASS v{v} {cases-firstCase} opposing fixed deck handoffs, either worker and order sequence, one payment, one refund, fog");
+            }
+        }
+
+        private static void ReducedLimitRaces()
+        {
+            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            const int N=RidgeMap.NorthSite,S=RidgeMap.SouthSite;
+            foreach(bool near in new[]{false,true})
+            foreach(bool cancel in new[]{false,true})
+            {
+                int y=map.MainY-213347,low=map.MainY+14821;
+                int x=near?-11600:-17000;
+                // Vary which faction would otherwise finish first.
+                var west=near?Side.Custodians:Side.FarShore;
+                var east=near?Side.FarShore:Side.Custodians;
+                int price=near?150:120,other=near?120:150;
+                (Duel game,int high,int lower) Scene(bool pending)
+                {
+                    var game=new Duel(Arena.Ridge,west,east,RiverSettings(),true,map);
+                    Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Limit race readiness");
+                    int high=game.SpanFixture(0,Hull.Worker,N,x,y-map.SpanY(N));
+                    int lower=game.SpanFixture(1,Hull.Worker,S,11000,low-map.SpanY(S));
+                    game.Step();
+                    if (pending) Order(game,0,Maneuver.SiteBridge,high,N,y);
+                    Order(game,0,Maneuver.Tune,GridField("outerLimit"),1,0);
+                    if (pending && cancel) Order(game,0,Maneuver.Stop,high);
+                    Order(game,1,Maneuver.SiteBridge,lower,S,low);
+                    return (game,high,lower);
+                }
+                var (d,upper,lower)=Scene(true);
+                var control=Scene(false);
+                // Seat 1 in solo has no network connection. Compare its
+                // complete serialized views, then inspect its in-process view.
+                byte[] BotOrders(Duel game)
+                {
+                    using var bytes=new System.IO.MemoryStream();
+                    using var writer=new System.IO.BinaryWriter(bytes);
+                    DuelWire.WriteView(writer,game.View(1));
+                    return bytes.ToArray();
+                }
+                Require(BotOrders(d).SequenceEqual(BotOrders(control.game)) &&
+                    d.View(1).Stock==1000-other && Actor(d,1,lower).PaidAlloy==other,
+                    "A lower-limit order remotely probed a previous reservation");
+                d.Step();
+                var ack=d.View(1);
+                Require(ack.Stock==(cancel?1000-other:1000) && !ack.Passages[N].Built &&
+                    ack.Passages[N].Builder==0 && ack.Passages[N].Y==map.SpanY(N) &&
+                    (cancel?ack.Passages[S].Builder==lower:
+                        ack.Passages[S].Builder==0 && Actor(d,1,lower).Standby==Standby.NoLane),
+                    $"Lower-limit handoff took old materials near={near} cancel={cancel} stock={ack.Stock}, left={ack.Passages[S].Left}");
+                if (!cancel)
+                    Require(Actor(d,0,upper).PaidAlloy==price && d.View(0).Stock==1000-price,
+                        "Grandfathered reservation released during travel");
+                Advance(d,260);
+                var old=ShelterPacket(d,0);
+                var recent=d.View(1);
+                Require(old.Layout.Open(N)==!cancel && recent.Layout.Open(S)==cancel &&
+                    old.Stock==(cancel?1000:1000-price) && recent.Stock==(cancel?1000-other:1000) &&
+                    old.Config.OuterLimit==1 && !recent.Passages[N].Built,
+                    "Reduced limit did not leave one stable paid footing");
+                Console.WriteLine($"PASS reduced limit first={west} near={near} cancelled={cancel} hidden until contact, stocks {old.Stock}/{recent.Stock}");
+            }
+        }
+
+        private static void EmptyBreachSight()
+        {
+            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            for(int seat=0;seat<2;seat++)
+            {
+                int sign=seat==0?-1:1;
+                (Duel game,int gun) Stage(bool collapse)
+                {
+                    var d=FreeStart(map);
+                    int gun=d.EmptyGun(seat);
+                    d.StageReach(gun,(OriginX+sign*24000,map.MainY));
+                    int eye=d.SpanFixture(seat,Hull.Worker,0,sign*6000);
+                    int enemy=d.SpanFixture(1-seat,Hull.Heavy,0,-sign*11000);
+                    CheckPermit(d,seat,new Directive(Maneuver.Breach,gun,0),true);
+                    d.StageReach(eye,(OriginX+sign*23000,map.MainY+3200));
+                    var report=ShelterPacket(d,seat);
+                    Require(!RidgeVision.Current(report,OriginX,map.MainY) && !report.Passages[0].Seen &&
+                        report.Units.Single(c=>c.Id==gun).Rounds==0 &&
+                        report.Units.Single(c=>c.Id==gun).State==Work.Breach,"Expected empty gun outside all sight");
+                    if(collapse) Order(d,1-seat,Maneuver.Breach,enemy,0);
+                    return (d,gun);
+                }
+                var test=Stage(true);
+                var quiet=Stage(false);
+                int firstDifference=-1;
+                Work afterOne=Work.Breach;
+                for(int tick=1;tick<=56;tick++)
+                {
+                    test.game.Step();
+                    quiet.game.Step();
+                    var v=test.game.View(seat);
+                    if(tick==1) afterOne=v.Units.Single(c=>c.Id==test.gun).State;
+                    if(firstDifference==-1 && !SeatPacket(v).SequenceEqual(SeatPacket(quiet.game.View(seat))))
+                        firstDifference=tick;
+                }
+                Require(!test.game.View(1-seat).Layout.Open(0) && quiet.game.View(1-seat).Layout.Open(0) &&
+                    !test.game.View(seat).Passages[0].Seen,"Need a genuine hidden collapse and an intact control");
+                Require(firstDifference<0 && afterOne==Work.Idle &&
+                    Actor(test.game,seat,test.gun).Rounds==0 && Actor(quiet.game,seat,quiet.gun).State==Work.Idle,
+                    $"Empty breach leak bank {seat}, state at first sight loss {afterOne}, packet diverged at {firstDifference}");
+                Console.WriteLine($"PASS empty Heavy bank {seat}, withdrew spotter, orders cleared before hidden warning, 56 ticks identical against intact control");
+            }
+        }
+
         public static void BridgePermits()
         {
+            FixedRepairRaces();
+            EmptyBreachSight();
+            ReducedLimitRaces();
             foreach (int seat in new[] { 0, 1 })
             {
                 var legacy = RidgeMap.Generate(68231, seat != 0).WithFrontier(true, true);

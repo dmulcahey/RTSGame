@@ -157,6 +157,13 @@ namespace Crossing
                 stock[seat], builder?.Id ?? 0, builder?.SpanSite ?? 0, owned);
         }
 
+        // Check sight before consulting a private warning or a physical
+        // change. Empty magazines skip the combat loop, but never this
+        // check in EngineeringStep. Losing the spotter cancels either way.
+        private bool BreachPresent(int seat,int span,int y) =>
+            RidgeVisible(seat,OriginX,y) && CurrentPassages.SpanY(span)==y &&
+            CurrentPassages.Open(span) && fallAt[span]==0;
+
         private bool EngineeringOrder(Unit u, Directive o)
         {
             int i = o.X;
@@ -169,8 +176,7 @@ namespace Crossing
                 // personal in-range line of fire before it spends a shot.
                 site = TravelFor(u.Seat).SpanY(i);
                 if (!RidgeBridgePermit.Gun(u.Kind, u.Speed, u.Damage) ||
-                    !RidgeVisible(u.Seat, OriginX, site) || CurrentPassages.SpanY(i) != site ||
-                    !CurrentPassages.Open(i) || fallAt[i] != 0) return false;
+                    !BreachPresent(u.Seat,i,site)) return false;
                 if (u.State == Work.Breach && u.Span == i) return true;
                 int reach = LiveReach(u);
                 if (RidgeSees(u, OriginX, site, reach)) RidgeStop(u);
@@ -209,7 +215,7 @@ namespace Crossing
         {
             if (u.State != Work.Breach || u.Span < 0) return false;
             int i = u.Span, y = u.SpanSite;
-            if (!RidgeVisible(u.Seat, OriginX, y) || !CurrentPassages.Open(i) || fallAt[i] != 0)
+            if (!BreachPresent(u.Seat,i,y))
             {
                 AbortEngineering(u);
                 return true;
@@ -240,15 +246,21 @@ namespace Crossing
                 if (!(u.Path?.Count > 0)) WorkUnavailable(u);
                 return;
             }
-            // Resolve simultaneous arrivals in stable unit order, before
-            // consuming escrow. A private reservation still travelling to
-            // either bank never changes another seat's command or report.
+            // One physical handoff per crossing, including the original
+            // bridges. Ordinary travel does not claim a site. When the
+            // live limit drops, an older paid outer order keeps its slot
+            // against a new lower-limit order, even while travelling.
+            // Resolve only here, never on a remote reservation request.
             int occupied = 0;
-            if (layout.Wilds && RidgeBridgePermit.IsField(i) && u.WorkTicks == u.ConstructionTicks)
+            if (u.WorkTicks == u.ConstructionTicks)
                 foreach (var other in units)
-                    if (other.Health>0 && other.State==Work.Engineer && other.Span>=0 &&
-                        other.WorkTicks < other.ConstructionTicks)
+                {
+                    if (other.Health<=0 || other.State!=Work.Engineer || other.Span<0) continue;
+                    bool earlierTerms = RidgeMap.IsOuter(i) && RidgeMap.IsOuter(other.Span) &&
+                        other.SpanLimit>u.SpanLimit && other.Escrow>0;
+                    if (other.WorkTicks<other.ConstructionTicks || earlierTerms)
                         occupied |= 1 << other.Span;
+                }
             if ((occupied & (1 << i)) != 0 ||
                 RidgeBridgePermit.Unavailable(CurrentPassages, i, u.SpanSite) ||
                 RidgeBridgePermit.Full(CurrentPassages, i, u.SpanLimit, occupied))
@@ -283,7 +295,7 @@ namespace Crossing
             foreach (var u in units)
             {
                 if (u.Span < 0) continue;
-                if (u.Health <= 0 || u.State == Work.Breach && fallAt[u.Span] != 0)
+                if (u.Health <= 0 || u.State == Work.Breach && !BreachPresent(u.Seat,u.Span,u.SpanSite))
                     AbortEngineering(u);
                 else if (u.State == Work.Engineer) EngineerAtBank(u);
             }
