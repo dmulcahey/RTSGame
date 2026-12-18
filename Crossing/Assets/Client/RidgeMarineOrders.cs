@@ -7,9 +7,15 @@ namespace Crossing
 {
     internal static partial class RidgeOrders
     {
-        internal static bool AtRamp(DuelView v,Contact ferry) =>
-            ferry.Kind==Hull.Ferry && ferry.State==Work.Idle &&
-            RidgeFleet.TryRamp(v.Layout,ferry.X,ferry.Y,out _);
+        internal static bool AtRamp(DuelView v,Contact ferry) => AtRamp(v,ferry,out _);
+
+        // A dock berth is a service stop. Only a landing can take passengers.
+        internal static bool AtRamp(DuelView v,Contact ferry,out ShoreSite site)
+        {
+            site=default;
+            return ferry.Kind==Hull.Ferry && ferry.State==Work.Idle &&
+                RidgeFleet.TryRamp(v.Layout,ferry.X,ferry.Y,out site);
+        }
 
         // Count only this seat's passengers and inbound orders. A passenger
         // retains their identity while hidden inside the host.
