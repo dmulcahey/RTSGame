@@ -336,7 +336,7 @@ namespace Crossing
             return false;
         }
         public bool Visible(int x,int y,int tx,int ty) => Battlefield.Clear(terrain,x,y,tx,ty) &&
-            Battlefield.Clear(footprints,x,y,tx,ty,true);
+            Battlefield.Clear(footprints,x,y,tx,ty,true,Structures);
         internal bool Clear(double x,double y,double tx,double ty) => Battlefield.Clear(walls,x,y,tx,ty);
         internal Stack<(int X,int Y)>? Route(double x,double y,int tx,int ty,
             List<(int L,int T,int R,int B)>? parked = null) =>

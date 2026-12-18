@@ -118,7 +118,8 @@ namespace Crossing
                 (candidate.Id>=0 && candidate.Kind is not (Hull.Base or Hull.Depot or Hull.Tower)) ||
                 hx<=0 || hy<=0 || hx>Margin || hy>(Bottom-Top)/2 ||
                 x<OriginX-Margin+hx || x>OriginX+Margin-hx || y<Top+hy || y>Bottom-hy ||
-                Math.Abs(x-OriginX)<Bank+hx) return false;
+                y+hy>=ShelfTop && Math.Abs(x-OriginX)<Bank+hx) return false;
+            if (Coast is RidgeCoast sea && !sea.Dry(x,y,hx,hy)) return false;
             if (FreePlacement && BridgeOverlap(x,y,hx,hy)) return false;
             int l=x-hx,r=x+hx,t=y-hy,b=y+hy;
             bool Touches((int L,int T,int R,int B) box) =>

@@ -52,7 +52,8 @@ namespace Crossing
             var ground=m.Survey;
             bool shop=side==Side.FarShore;
             bool Outside(int px,int py)=>px<OriginX-ground.Margin || px>OriginX+ground.Margin ||
-                py<ground.Top || py>ground.Bottom;
+                py<ground.Top || py>ground.Bottom ||
+                ground.Coast is RidgeCoast sea && !sea.Dry(px,py,Clearance,Clearance);
             for(int i=0;i<4;i++)
             {
                 int dx=i==2?1:i==3?-1:0,dy=i==0?-1:i==1?1:0;

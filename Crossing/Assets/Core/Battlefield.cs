@@ -59,12 +59,18 @@ namespace Crossing
                 RidgeMap.Reference.Visible(x,y,tx,ty);
 
         internal static bool Clear((int L, int T, int R, int B)[] walls, double x, double y, double tx, double ty,
-            bool siteSight = false)
+            bool siteSight = false, RidgeSite[]? structures = null)
         {
-            foreach (var w in walls)
+            for (int i=0;i<walls.Length;i++)
             {
+                var w=walls[i];
                 if (siteSight && ((x * 2 == w.L + w.R && y * 2 == w.T + w.B) ||
                                   (tx * 2 == w.L + w.R && ty * 2 == w.T + w.B))) continue;
+                // Dock anchors and ships in the slip are off centre. Only
+                // their own footprint is exempt from this sight ray.
+                if(siteSight && structures!=null && i<structures.Length && structures[i].Kind==Hull.Dock &&
+                    ((x>=w.L && x<=w.R && y>=w.T && y<=w.B) ||
+                     (tx>=w.L && tx<=w.R && ty>=w.T && ty<=w.B))) continue;
                 double enter = 0, leave = 1;
                 if (Clip(x, tx - x, w.L, w.R, ref enter, ref leave) &&
                     Clip(y, ty - y, w.T, w.B, ref enter, ref leave)) return false;

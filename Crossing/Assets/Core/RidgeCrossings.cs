@@ -23,7 +23,7 @@ namespace Crossing
         // Decommissioning a deck never moves its abutments.
         public (int Min,int Max) NorthBand => (MainY-217000,MainY-210000);
         public (int Min,int Max) NorthLip => (NorthBand.Min-6000,NorthBand.Max+6000);
-        public bool UpperBank(int y)=>FreeBanks ? y>=Top && y<=SouthY-ShelfEntry :
+        public bool UpperBank(int y)=>FreeBanks ? y>=ShelfTop && y<=SouthY-ShelfEntry :
             Wilds && y>=NorthLip.Min && y<=NorthLip.Max;
         public int DeckHeight(int y)=>UpperBank(y)?ShelfRise:0;
         // Legacy placement and the unbuilt coordinates required by older

@@ -117,6 +117,22 @@ namespace Crossing
                     sea.Route(berth.X,berth.Y,crew.X,crew.Y)==null,m.Code+" wrong contact surface");
                 CoastSweep(sea,berth,m.Code);
                 CoastSweep(sea,exit,m.Code);
+                if(direct)
+                {
+                    var center=p.At(6000);
+                    var dock=new RidgeSite(9001,seat,Hull.Dock,center.X,center.Y,12000,15000);
+                    var live=m.WithSites(new[]{dock});
+                    var left=p.At(10500,-14000); var right=p.At(10500,14000);
+                    var dry=p.At(-4500);
+                    Require(live.Blocked(dry.X,dry.Y) && !live.Blocked(crew.X,crew.Y) &&
+                        live.Visible(p.X,p.Y,crew.X,crew.Y) && live.Visible(crew.X,crew.Y,p.X,p.Y) &&
+                        live.FireLine(exit.X,exit.Y,berth.X,berth.Y) &&
+                        live.FireLine(berth.X,berth.Y,exit.X,exit.Y) &&
+                        live.FireLine(crew.X,crew.Y,berth.X,berth.Y) &&
+                        m.Visible(left.X,left.Y,right.X,right.Y) &&
+                        !live.Visible(left.X,left.Y,right.X,right.Y),
+                        m.Code+" dock anchor, moored vessel or intervening dock");
+                }
                 if(direct || beyond)
                     Require(m.Route(yard.X,yard.Y,crew.X,crew.Y)!=null &&
                         m.Route(crew.X,crew.Y,yard.X,yard.Y)!=null,m.Code+" inland connection");
