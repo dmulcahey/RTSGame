@@ -4,6 +4,11 @@ cd "$(dirname "$0")"
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   exec python3 isolation.py ./run-comparison.sh "$@"
 fi
+if [[ "${1:-}" == --batch || "${1:-}" == --scorecard ]]; then
+  tool="${1#--}"
+  shift
+  exec python3 "../Crossing/Diagnostics/$tool.py" "$@"
+fi
 if [[ "${1:-}" == --verify-diagnostics ]]; then
   shift
   exec python3 ../Crossing/Diagnostics/verify.py "$@"

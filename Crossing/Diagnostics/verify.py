@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 import runner
+import scorecard
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmark"))
 import isolation
@@ -37,20 +38,7 @@ def compare(reference, candidate):
     return count
 
 
-def audit_controls(run):
-    for mode, symptom in (("map", "pickup lanes"), ("credit", "delivery or stock"),
-                          ("loop", "repeated rejected")):
-        case = run(mode, "--", "--ticks", 6000, "--pace", 0, "--fault", mode, expected=2)
-        audit = runner.read(case / "audit.json")
-        if symptom not in audit["problem"]:
-            raise ValueError(f"Wrong incident in {mode}")
-        if mode == "map":
-            west, east = audit["map"]["banks"]
-            if west["openPickupLanes"] or not east["complete"]:
-                raise ValueError("Map obstruction leaked across banks")
-        if mode == "credit" and not audit["banks"][0]["deliveries"]:
-            raise ValueError("Credit control did not follow a real delivery")
-        run(mode + "-repeat", "--replay", case)
+def route_controls(run):
     for seat in (0, 1):
         for mode, outcome in (("blocked", "blocked-return"), ("detour", "detour")):
             name = f"{mode}-seat{seat}"
@@ -83,15 +71,9 @@ def verify(worker, root, ticks):
         return folder
 
     run("controls", "--timeout", 60, "--", "--controls", 1)
-    for fault, kind in (("freeze", "no-progress"), ("crash", "abnormal-exit"),
-                        ("blocked", "invariant"), ("diverge", "invariant"), ("hold", "window")):
-        case = run(fault, "--timeout", 2, "--", "--fault", fault, "--ticks", 90, "--pace", 0,
-                   expected=0 if fault == "hold" else 2)
-        if runner.read(case / "report.json")["kind"] != kind:
-            raise ValueError(f"Wrong classification for {fault}")
-        run(fault + "-repeat", "--replay", case)
-
-    audit_controls(run)
+    if not scorecard.exercise(worker, root / "scorecard"):
+        raise ValueError("Inspect scorecard/scorecard.md")
+    route_controls(run)
     results = []
     for name, scenario, west, compact, starts, winner in [
             ("wide", "live", 1, 0, 0, None), ("compact", "live", 0, 1, 8, None),

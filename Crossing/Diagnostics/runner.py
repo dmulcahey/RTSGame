@@ -77,6 +77,9 @@ def observe(process, out, timeout, limit, report):
                     or not isinstance(result.get("kind"), str) or tick(result) < previous):
                 raise ValueError("Inconsistent worker result")
             report.update(status=result["status"], kind=result["kind"], tick=result["tick"])
+            coverage = out / "coverage.json"
+            if coverage.exists():
+                report["coverageHash"] = hashlib.sha256(coverage.read_bytes()).hexdigest()
             audit = out / "audit.json"
             if audit.exists():
                 record = read(audit)
@@ -171,8 +174,9 @@ def main(argv=None):
         fields = ("status", "kind", "tick", "phase", "exitCode")
         if "stateHash" in expected or "stateHash" in report:
             fields += ("stateHash", "winner", "detail")
-        if "auditHash" in expected or "auditHash" in report:
-            fields += ("auditHash",)
+        for key in ("auditHash", "coverageHash"):
+            if key in expected or key in report:
+                fields += (key,)
         report["replayedFrom"] = str(opts.replay.resolve())
         report["reproduced"] = (report["status"] in ("incident", "passed")
                                 and all(k in report and report[k] == expected.get(k) and k in expected for k in fields))

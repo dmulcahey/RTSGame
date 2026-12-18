@@ -9,15 +9,15 @@ namespace Crossing
     // A viable path does not prove simultaneous capacity or an actual delivery.
     internal static class MapAudit
     {
-        internal static (string? problem, object evidence) Check(Duel game, bool block=false)
+        internal static (string? problem, object evidence) Check(Duel game, RidgeMap[] fields)
         {
             if(game.Tick!=1 || !game.BothReady)
                 throw new InvalidOperationException("Opening audit requires the first deployed tick");
-            var west=game.AuditOpening(0,block);
-            var east=game.AuditOpening(1,false);
+            var west=game.AuditOpening(0,fields[0]);
+            var east=game.AuditOpening(1,fields[1]);
             return (west.problem ?? east.problem, new
             {
-                tick=game.Tick, syntheticWestBlock=block, banks=new[]{west.bank,east.bank},
+                tick=game.Tick, banks=new[]{west.bank,east.bank},
                 eastMinusWestBestTripMm=east.best-west.best
             });
         }
@@ -39,18 +39,11 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        internal (string? problem, object bank, int? best) AuditOpening(int seat,bool block)
+        internal (string? problem, object bank, int? best) AuditOpening(int seat,RidgeMap field)
         {
             int pad=homePads[seat],node=RidgeLayout.HomeNode(pad);
-            var field=TravelFor(seat);
             var workers=units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker && u.Health>0).ToArray();
             var lanes=Enumerable.Range(0,RidgeLayout.SlotCount).Select(i=>layout.PickupAt(node,i)).ToArray();
-            if(block)
-            {
-                // Keep the original map, actor roster and navigation state intact.
-                var obstacles=lanes.Select((p,i)=>new RidgeSite(-1-i,seat,Hull.Tower,p.X,p.Y));
-                field=field.WithSites(field.Structures.Concat(obstacles).ToArray(),field.Supports);
-            }
             int open=lanes.Count(p=>!field.Blocked(p.X,p.Y));
             var attempts=new List<object>();
             int outbound=0,complete=0;

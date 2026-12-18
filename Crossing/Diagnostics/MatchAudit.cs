@@ -26,12 +26,8 @@ namespace Crossing
         private readonly Dictionary<(int seat,Maneuver action,int unit,int x,int y),(int tick,int count)> retries=new();
         private readonly Dictionary<int,(int x,int y,int node,int since,int seen,bool held)> carriers=new();
         private int total;
-        private readonly string fault;
         private object? map;
         private string? failure;
-        private bool injected;
-
-        internal MatchAudit(string fault)=>this.fault=fault;
 
         internal void Decision(DuelView view)
         {
@@ -64,12 +60,11 @@ namespace Crossing
             if(count!=RepeatedDecisions) return;
             Lead(new {kind="repeated-refusal",tick,seat,action=order.Action.ToString(),
                 actor=order.Unit,x=order.X,y=order.Y,count,bank.lastVisibleEnemies});
-            if(fault=="loop" && order.Unit==int.MaxValue)
-                failure=$"seat {seat} repeated rejected {order.Action} on {count} decisions";
         }
 
         internal void Receive(int tick,int seat,bool rare,int raw,RidgeConfig terms)
         {
+            Coverage.Observe(rare ? "rareDelivery" : "delivery", tick);
             // Sum raw loads before division so independent totals include fractional carry.
             long hundredths=(long)raw*terms.RecoveryRate(rare);
             var bank=banks[seat];
@@ -101,23 +96,12 @@ namespace Crossing
                 Lead(new {kind=held?"loaded-hold":"stationary-return",tick,since,seat,actor=id,x,y,node,receiver,cargo,reason});
         }
 
-        internal void Before(Duel game)
-        {
-            if(fault=="loop" && game.Tick>0 && (game.Tick-1)%game.Config.ThinkTicks==0)
-                game.Apply(0,new Directive(Maneuver.March,int.MaxValue));
-        }
-
-        internal string? Check(Duel game)
+        internal string? Check(Duel game,RidgeMap[]? fields)
         {
             if(game.Tick==1)
             {
-                (failure,map)=MapAudit.Check(game,fault=="map");
+                (failure,map)=MapAudit.Check(game,fields ?? throw new ArgumentNullException(nameof(fields)));
                 if(failure!=null) return failure;
-            }
-            if(!injected && fault=="credit" && banks[0].deliveries>0)
-            {
-                injected=true;
-                game.ExtraCredit();
             }
             game.AuditEconomy(this);
             if(game.Tick%Duel.Rate==0)
@@ -132,8 +116,6 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        internal void ExtraCredit()=>study[0].Delivered++;
-
         internal void AuditEconomy(MatchAudit audit)
         {
             for(int seat=0;seat<RidgeMap.Players;seat++)

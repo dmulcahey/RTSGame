@@ -37,7 +37,6 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        internal void DamageProbe()=>units[0].Health--;
         internal void StageProbe(string fixture)
         {
             for(int seat=0;seat<(fixture=="draw"?2:1);seat++)
@@ -50,21 +49,12 @@ namespace Crossing
             }
         }
 
-        // Inject a frozen paid job, or the same delay with a legitimate grid hold.
-        internal void StageWait(bool hold)
-        {
-            if(Tick==0) return;
-            var u=units.First(x=>x.Seat==0 && x.Kind==Hull.Base);
-            if(Tick==1 && u.Training.Count==0 && !Apply(0,new Directive(Maneuver.Train,u.Id,(int)Hull.Worker)))
-                throw new InvalidOperationException("Could not stage paid job");
-            if(u.QueueTicks>0 && !hold && GridRuns(u)) u.QueueTicks++;
-        }
-
         private static readonly Dictionary<int,(int job,int remaining,int last,int age)> progress=new();
-        internal string? BlockedJob()
+        internal string? CheckActors()
         {
             foreach(var u in units)
             {
+                if(u.Health>u.Maximum) return $"actor {u.Id} health {u.Health} exceeds maximum {u.Maximum}";
                 if(u.Training.Count==0 || u.QueueTicks<=0 || !GridRuns(u)) continue;
                 int job=u.Training.Peek().Id;
                 progress.TryGetValue(u.Id,out var prior);

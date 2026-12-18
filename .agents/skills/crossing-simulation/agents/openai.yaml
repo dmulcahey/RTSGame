@@ -1,4 +1,4 @@
 interface:
   display_name: "The Crossing Simulation Diagnostics"
-  short_description: "Trace AI, route, economy and performance failures"
-  default_prompt: "Use $crossing-simulation to reproduce a simulation incident and verify its cause."
+  short_description: "Test detectors and investigate simulation batches"
+  default_prompt: "Use $crossing-simulation to review a simulation batch and identify the most useful case to investigate next."

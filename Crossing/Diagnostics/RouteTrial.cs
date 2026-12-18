@@ -51,7 +51,7 @@ namespace Crossing
                 throw new InvalidOperationException("Missing initial loaded depot route");
 
             var trace = new List<object>();
-            var monitor = new MatchAudit("none");
+            var monitor = new MatchAudit();
             void Mark(string stage) => trace.Add(new {
                 stage, tick = Tick, x = Round(worker.X), y = Round(worker.Y), cargo = worker.Cargo,
                 stock = stock[seat], held = worker.RouteHeld, standby = worker.Standby.ToString(),
