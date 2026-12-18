@@ -623,6 +623,8 @@ namespace Crossing
             }
         }
 
+        internal static readonly Vector3 LoaderOrigin=V(-20.48f,1.205f,-122.79f);
+
         // Across the backwater CU-W01 has one pale industrial hall, with
         // a completely different footprint from the inhabited waterfront.
         static void Aggregate(ValleyMesh m, ValleyMesh rock, ValleyMesh leaves)
@@ -704,21 +706,7 @@ namespace Crossing
             }
             for(int j=0;j<4;j++)
                 m.Box(-22.84f+j*.16f,1.73f,-123.91f+j*.93f,1.07f,1.07f,.86f,Plank);
-            var loader=V(-20.48f,1.205f,-122.79f);
-            m.Housing(loader+Up(.58f),V(1.47f,.75f,2.31f),.23f,.113f,0xc58732);
-            m.Housing(loader+V(0,1.4f,-.27f),V(1.25f,1.22f,1.41f),.15f,.054f,Glass);
-            m.Box(loader.x,3.24f,loader.z-.27f,1.46f,.155f,1.62f,Shell);
-            for(int j=-1;j<=1;j+=2)
-            {
-                for(int i=-1;i<=1;i+=2)
-                {
-                    var hub=loader+V(i*.71f,.355f,j*.73f);
-                    m.Pipe(hub-Vector3.right*.14f,hub+Vector3.right*.14f,.355f,Dark,9);
-                }
-                var mast=loader+V(.53f*j,.16f,1.21f);
-                m.Beam(mast,mast+Up(1.79f),.128f,.16f,Metal);
-                m.Beam(mast,mast+Vector3.forward*.66f,.129f,.081f,Metal);
-            }
+            m.AddPlacement((parent,material)=>RidgeForklift.Place(parent,material,LoaderOrigin));
             for(int j=0;j<11;j++)
             {
                 float x=-23.6f+j*1.43f;
