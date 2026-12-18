@@ -11,7 +11,8 @@ namespace Crossing
         // the texture. Contacts, deposits and passage reports are drawn from
         // the current seat packet. Never paint a private choice into the cache.
         private Texture2D? insetLand;
-        private int insetCode,insetCleared;
+        private int insetCode;
+        private ulong insetCleared;
         private bool insetLarge, insetFree;
         private static readonly Color SurveyWater = new Color(.085f,.325f,.403f);
         private static readonly Color SurveyRidge = new Color(.085f,.16f,.195f);
@@ -45,6 +46,7 @@ namespace Crossing
             // land texture. Retain the seat's observed woodland clearances.
             var ground = source.FreePlacement ? source.WithSites(System.Array.Empty<RidgeSite>()) : source;
             int w = 2 * map.Margin / 1000, h = (map.Bottom-map.Top)/1000;
+            var coast=map.Coast;
             var pixels = new Color32[w*h];
             int top = (h-1)*w;
             for (int col=0;col<w;col++)
@@ -54,7 +56,16 @@ namespace Crossing
                 {
                     int y = map.Top + row*1000 + 500;
                     Color32 tint;
-                    if (Mathf.Abs(x-OriginX) <= Bank && y >= map.Top) tint = SurveyWater;
+                    if (coast!=null && y<=coast.ShelfTop)
+                    {
+                        if (coast.Wet(x,y))
+                            tint=Color.Lerp(new Color(.14f,.45f,.495f),SurveyWater,
+                                            coast.Depth(x,y)/(float)RidgeCoast.Draft*.28f);
+                        else if (ground.Blocked(x,y)) tint=SurveyRidge;
+                        else tint=Color.Lerp(new Color(.31f,.36f,.265f),new Color(.2f,.31f,.27f),
+                            Mathf.InverseLerp(RidgeCoast.BankHeight,RidgeMap.ShelfRise,coast.Grade(x,y)));
+                    }
+                    else if (Mathf.Abs(x-OriginX) <= Bank && y >= map.Top) tint = SurveyWater;
                     else if (ground.Blocked(x,y)) tint = SurveyRidge;
                     else
                     {
@@ -96,6 +107,17 @@ namespace Crossing
         private Rect InsetFrame(RidgeMap map)
         {
             bool large=insetLarge && !planning;
+            if (map.Coastal)
+            {
+                // Tall surveys keep the compass and both team names in a
+                // fixed-width banner. The actual map remains at true aspect.
+                float banner=large ? 366 : 246;
+                float limit=ui.H-FieldMargin-225;
+                float shown=Mathf.Min(limit,large ? 500 : 348);
+                float origin=large ? 225 : ridge!.CameraPath.Distance>=map.Margin*.001f ?
+                    Mathf.Max(225,ui.H*.23f) : ui.H-FieldMargin-shown;
+                return new Rect(ui.W-banner-FieldMargin,origin,banner,shown);
+            }
             float w = large ? Mathf.Min(460,16+312*(2f*map.Margin)/(map.Bottom-map.Top)) : 246;
             float height = (w-16)*(map.Bottom-map.Top)/(2f*map.Margin);
             float bottom=large ? ActionArea.y-93 : ui.H-FieldMargin;
@@ -189,6 +211,11 @@ namespace Crossing
             var frame = InsetFrame(map);
             var box = new Rect(frame.x+8,frame.y+34,frame.width-16,frame.height-42);
             float left = box.x, row = frame.y+17;
+            if (map.Coastal)
+            {
+                box.width=box.height*(2f*map.Margin)/(map.Bottom-map.Top);
+                box.x=frame.center.x-box.width*.5f;
+            }
             bool large = insetLarge && !planning;
             ui.Surface(frame);
             InsetTeam(new Vector2(left+6,row),true,7);
@@ -197,7 +224,7 @@ namespace Crossing
             ui.Text(new Rect(left+71,row-12,42,24),watch==null ? "Rival" : SeatName(1-v.Seat),14,White);
             // A separate compass column keeps the arrow off both names and
             // clear of the terrain, even with the narrowest survey open.
-            float north=box.xMax-102;
+            float north=frame.xMax-110;
             Line(new Vector2(north-4,row-4),new Vector2(north,row-10),Quiet,1.5f);
             Line(new Vector2(north,row-10),new Vector2(north+4,row-4),Quiet,1.5f);
             ui.Text(new Rect(north-9,row-4,18,18),"N",12,Quiet,true,TextAnchor.MiddleCenter);
@@ -212,7 +239,7 @@ namespace Crossing
             bool Fresh() => (CanCommand && CurrentSheet()==Sheet.Command || watch!=null && painted==Sheet.Watch) && !crossingsOpen &&
                 view!=null && view.Seat==seat && watchPov==pov && view.Layout.Fingerprint==code &&
                 view.ConfigRevision==rev && InsetFrame(view.Layout)==frame;
-            var resize=new Rect(box.xMax-82,row-15,82,30);
+            var resize=new Rect(frame.xMax-90,row-15,82,30);
             Divider(resize);
             CommandKey(resize,large ? "Smaller" : "Larger","",()=>
             {
@@ -273,6 +300,7 @@ namespace Crossing
                 var site = map.Site(i);
                 var at = InsetPoint(map,box,site.X,site.Y);
                 Color tint = IsRare(site.Type) ? Amber : White;
+                if (map.WetNode(i)) tint=new Color(.53f,.9f,1);
                 if(!v.Observed(i)) tint=Color.Lerp(Quiet,tint,.3f);
                 InsetOre(at,IsRare(site.Type),large ? 7 : 5,tint,v.Observed(i));
             }

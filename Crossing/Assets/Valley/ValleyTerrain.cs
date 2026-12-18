@@ -145,6 +145,7 @@ namespace Crossing
         // bake a trunk or permanent scree into the ground beneath the barrier.
         public static ValleyMesh Woodlot(RidgeMap map, int seat, int index, ValleyMesh wood)
         {
+            if (map.Coastal) return CoastalWoodlot(map,seat,index,wood);
             var trees = new ValleyMesh();
             var g = map.Grove(seat,index);
             var roll = new Random(unchecked(map.Dress(seat)*379 + g.X*73 + g.Y*43));
@@ -223,6 +224,7 @@ namespace Crossing
                 int lowerOnly=clear.Count;
                 for (int i=map.Wilds ? 0 : RidgeLayout.SiteCount;i<map.SiteTotal;i++)
                 {
+                    if (map.CoastNode(i)) continue;
                     var site=map.Site(i);
                     int across=map.Wilds ? RidgeLayout.PadHalfX+3*RidgeLayout.Clearance : 8500;
                     int along=map.Wilds ? RidgeLayout.NodeHalfZ+3*RidgeLayout.Clearance : 8500;
@@ -420,6 +422,7 @@ namespace Crossing
                     // row must retire with the previous board even when switching
                     // between two surveys with the very same station.
                     if (((row+1)*step > start) != north) continue;
+                    if (shelf?.Coastal==true && row*step*1000>=shelf.MainY-shelf.ShelfTop) continue;
                     var land = new Landscape(new ValleyMesh(), 21743 + side * 701 + row * 31 + column * 537, true);
                     yield return land.Foothills(side, column, row, districts, shelf);
                 }
@@ -482,7 +485,7 @@ namespace Crossing
             return Color.Lerp(new Color(1, 1, 1, 0), tint, Smooth(0, 9, fade));
         }
 
-        public static ValleyMesh Aprons(bool ridge = false)
+        public static ValleyMesh Aprons(bool ridge = false, float north = Extent)
         {
             var ground = new ValleyMesh();
             foreach (int side in new[] { -1, 1 })
@@ -491,9 +494,9 @@ namespace Crossing
                 {
                     // The foreground is the same continuous mesh as the
                     // watershed. Only the distant horizon needs a backstop.
-                    Plane(ground, side * 330, side * Extent, -Extent, Extent, 0);
+                    Plane(ground, side * 330, side * Extent, -Extent, north, 0);
                     Plane(ground, side * Bank, side * 330, -Extent, -400, 0);
-                    Plane(ground, side * Bank, side * 330, 400, Extent, 0);
+                    if (north>400) Plane(ground, side * Bank, side * 330, 400, north, 0);
                     continue;
                 }
                 int stride = NorthEdge - SouthEdge + 1;
@@ -546,6 +549,12 @@ namespace Crossing
                      + valley * (bend + side * (3.2f + 4.8f * bay) + pool);
         }
 
+        // One shared join for the current, its bed and both abutments. The
+        // surveyed shelf mouth is straight even when the old reach meanders.
+        internal const float CoastTaper = 30;
+        internal static float CoastX(float x,float z,float mouth) =>
+            z<=mouth-CoastTaper ? RiverX(x,z) : Mathf.Lerp(RiverX(x,z),x,Smooth(mouth-CoastTaper,mouth,z));
+
         public static ValleyMesh Cliffs(ValleyMesh foliage, bool ridge = false, bool districts = true,
             Outcrop? bankPines = null, Outcrop? innerPines = null, RidgeMap? survey = null)
         {
@@ -586,7 +595,7 @@ namespace Crossing
             }
         }
 
-        private sealed class Landscape
+        private sealed partial class Landscape
         {
             public readonly ValleyMesh Rock;
             private readonly ValleyMesh leaves;
@@ -741,6 +750,7 @@ namespace Crossing
             public void Channel(int side, bool ridge, bool districts, Outcrop? bankPines, Outcrop? innerPines,
                                 RidgeMap? survey)
             {
+                float mouth=survey?.Coastal==true ? (survey.MainY-survey.ShelfTop)*.001f : float.PositiveInfinity;
                 // A stitched bank descends in steps to the waterline. The wave
                 // cut, split along the bedding plane and dry cap meander at
                 // different wavelengths, leaving pockets of deep blue water.
@@ -748,7 +758,10 @@ namespace Crossing
                     Rock.Box(side * 10.39f, -3.012f, 0, .78f, 6, Extent * 2, 0x847c74);
                 else
                     foreach (int end in new[] { -1, 1 })
+                    {
+                        if (end>0 && mouth<=400) continue;
                         Rock.Box(side * 10.39f, -3, end * (Extent + 400) * .5f, .78f, 6, Extent - 400, 0x847c74);
+                    }
                 var row = new Vector3[6];
                 var last = new Vector3[6];
                 // The same two mesh batches, with a separate stream so the
@@ -762,8 +775,10 @@ namespace Crossing
                     Mathf.Abs(v) < 66 ? Range(.36f, .87f) : Range(1.2f, 3.2f);
                 for (float z = ridge ? -400 : -210; ridge ? z <= 400 : z < 210; z += Pitch(z))
                 {
+                    if (z > mouth) z=mouth;
                     float reach = Reach(z, side, ridge);
-                    float bank = ridge ? side * RiverX(side * Bank, z) : Bank;
+                    if (z>mouth-6) reach*=1-Smooth(mouth-6,mouth,z);
+                    float bank = ridge ? side * CoastX(side * Bank, z,mouth) : Bank;
                     float top = Lip(z, side) * Smooth(0, 1.5f, reach);
                     row[0] = new Vector3(side * bank, 0, z);
                     row[1] = new Vector3(side * (bank - .31f * reach), top, z);
@@ -800,8 +815,8 @@ namespace Crossing
                         // Apron vertices and backing fill meet on the same
                         // two-metre seam even where the cliff samples are finer.
                         float start = Mathf.Floor(z * .5f) * 2;
-                        row[0].x = Mathf.Lerp(RiverX(side * Bank, start),
-                            RiverX(side * Bank, start + 2), .5f * (z - start));
+                        row[0].x = z>=mouth ? side*Bank : Mathf.Lerp(CoastX(side * Bank, start,mouth),
+                            CoastX(side * Bank, start + 2,mouth), .5f * (z - start));
                         if (!first)
                         {
                             Vector3 a = last[0], b = row[0];
@@ -864,6 +879,7 @@ namespace Crossing
                     first = false;
                     (last, row) = (row, last);
                     (lower, upper) = (upper, lower);
+                    if (z>=mouth) break;
                 }
 
                 for (float z = -121; z < 130; z += Range(.56f, 1.39f))
@@ -1481,6 +1497,8 @@ namespace Crossing
                 // Move the closer interior row, preserving tile seams and the
                 // original two-metre shore lattice used by the water solver.
                 int stationMetres = station.GetValueOrDefault() / 1000;
+                bool tidal=shelfMap?.Coastal==true;
+                float mouth=tidal ? (shelfMap!.MainY-shelfMap.ShelfTop)*.001f : float.PositiveInfinity;
                 int gateToe = RidgeMap.OldNorth / 1000 - stationMetres;
                 int crest = RidgeMap.ShelfEntry / 1000 - stationMetres;
                 float entryA = (shelfMap?.GateRadius(0) ?? RidgeMap.InnerGate)*.001f;
@@ -1490,6 +1508,7 @@ namespace Crossing
                 float Z(int j, int i = 0)
                 {
                     int z = Pitch * (row * Depth + j);
+                    if (tidal && z>=mouth && z<mouth+Pitch) return mouth;
                     if (!station.HasValue || Mathf.Abs(X(i)) < snapFrom)
                         return z;
                     return z == Line(gateToe) ? gateToe : z == Line(crest) ? crest : z;
@@ -1514,12 +1533,12 @@ namespace Crossing
                 float Landing(float z) => 1 - Smooth(Pitch*.5f,Pitch*5,LipGap(z));
                 float BankX(float x, float z)
                 {
-                    float original = RiverX(x, z);
+                    float original = CoastX(x,z,mouth);
                     if (!station.HasValue || Mathf.Abs(x) >= 65) return original;
                     // Where the channel flares past the public edge, extend
                     // the bank with a short retaining quay. Do not divert the
                     // channel, mutate the current, or move the crossings.
-                    float shore = side * RiverX(side * Bank,z);
+                    float shore = side * CoastX(side * Bank,z,mouth);
                     float flare = Mathf.Max(0, shore - (near - 3));
                     float apron = 1 - Smooth(4, 16, Mathf.Max(crest - z, z + stationMetres - end));
                     float shift = flare * apron;
@@ -1528,7 +1547,7 @@ namespace Crossing
                         // Let a ray at the exact shoe hit inside the terrain
                         // by 2 mm, within the flush plate's 3 mm edge recess.
                         // Foot below continues the new lip into the bed.
-                        const float shoe = RidgeMap.ThirdHalf*.001f - .002f;
+                        float shoe = RidgeMap.ThirdHalf*.001f - (z>=mouth ? 0 : .002f);
                         // On the free shelf the full channel remains open
                         // between the two shoes, even around a tight meander.
                         float inset = shelfMap?.FreeBanks==true ? shore-shoe : Mathf.Max(0,shore-shoe);
@@ -1540,6 +1559,9 @@ namespace Crossing
                 {
                     float plot = Mathf.Max(Mathf.Max(near-r,r-far),Mathf.Max(crest-z,z+stationMetres-end));
                     if (upper) plot = Mathf.Min(plot,Mathf.Max(r-near,LipGap(z)));
+                    // The unplayable far shoulder no longer continues into
+                    // distant hills. No escarpment lift or trees in the sea.
+                    if (tidal) plot=Mathf.Min(plot,mouth-z);
                     float gate = Mathf.Min(Mathf.Abs(r - entryA),Mathf.Abs(r - entryB)) - RidgeMap.GateHalf*.001f;
                     return Mathf.Min(plot, Mathf.Max(gate, Mathf.Max(gateToe-z,z-crest)));
                 }
@@ -1587,6 +1609,15 @@ namespace Crossing
                         farms[a,b] *= 1-grade;
                         drains[a,b] *= 1-grade;
                         occupied[a,b] = gap < 12;
+                        if (tidal && z>=mouth-24)
+                        {
+                            // The new coast is playable out to the full bank
+                            // width. Blend the old, inaccessible flank into the
+                            // shelf before handing off to the dry tidal slope.
+                            heights[a,b]=Mathf.Lerp(heights[a,b],RidgeMap.ShelfRise*.001f,
+                                Smooth(mouth-24,mouth,z));
+                            occupied[a,b]=true;
+                        }
                     }
                 }
 
@@ -1682,7 +1713,7 @@ namespace Crossing
                     // keeps its stone tag and the surveyed lip carries the bond.
                     int p = Rock.Add(point, n, Color.Lerp(new Color(.5f,.5f,.5f,0), ground, fade),
                         new Vector4(lanes.x, lanes.y, farm, surveyed ? -2 : -1));
-                    if (i == 0 || j == 0) continue;
+                    if (i == 0 || j == 0 || z>mouth) continue;
                     int a = p - Depth - 2;
                     if (side > 0) Rock.Face(a, a + 1, p, p - 1);
                     else Rock.Face(a, p - 1, p, a + 1);
@@ -1710,12 +1741,13 @@ namespace Crossing
                     // vertical backing never competes for the same pixels.
                     Vector3 Foot(Vector3 lip,out Vector3 rim)
                     {
-                        rim=new Vector3(RiverX(side*Bank,lip.z),0,lip.z);
+                        rim=new Vector3(CoastX(side*Bank,lip.z,mouth),0,lip.z);
                         return new Vector3(lip.x,Mathf.Abs(lip.x-rim.x)>.001f ? -6 : 0,lip.z);
                     }
                     for (int j = 0; j < Depth; j++)
                     {
                         Vector3 a = Vertex(0,j), b = Vertex(0,j+1);
+                        if (b.z>mouth) break;
                         if (Mathf.Max(a.y,b.y) <= 0) continue;
                         if (side < 0) (a,b) = (b,a);
                         float gap = LipGap((a.z+b.z)*.5f);
@@ -1780,6 +1812,7 @@ namespace Crossing
                     for (int j = 1; j < Depth; j++)
                     {
                         var p = Plant(i,j,new Vector3(Draw(-.96f,.96f),0,Draw(-.96f,.96f)));
+                        if (p.z>=mouth-12) continue;
                         float gap = Clearance(side * p.x, p.z);
                         if (shelfMap.Wilds && gap >= 4.5f && gap < 16 &&
                             p.z > gateToe+5 && p.z < end-stationMetres+9 && p.y > -.1f)

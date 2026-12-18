@@ -8,6 +8,7 @@ Shader "Crossing/RidgeShroud"
         _Top("Ceiling", Float) = 0
         _Eddies("Mist turbulence", 2D) = "gray" {}
         _Survey("Southwest origin and size", Vector) = (0,0,1,1)
+        _SeaSurface("Survey water level, inlet Z, north Z, active", Vector) = (0,0,0,0)
         _MistSeconds("Field clock", Float) = 0
     }
     SubShader
@@ -32,6 +33,7 @@ Shader "Crossing/RidgeShroud"
             TEXTURE2D(_Eddies); SAMPLER(sampler_Eddies);
             CBUFFER_START(UnityPerMaterial)
                 float4 _Survey;
+                float4 _SeaSurface;
                 float _MistSeconds;
                 float _Top;
             CBUFFER_END
@@ -49,12 +51,30 @@ Shader "Crossing/RidgeShroud"
                 float2 uv = pixel.xy / _ScaledScreenParams.xy;
                 float d = SampleSceneDepth(uv);
                 #if UNITY_REVERSED_Z
-                    if (d <= 0) return 0;
+                    bool farPlane = d <= 0;
                 #else
-                    if (d >= 1) return 0;
+                    bool farPlane = d >= 1;
                     d = lerp(UNITY_NEAR_CLIP_VALUE, 1, d);
                 #endif
+                if (farPlane && _SeaSurface.w < .5) return 0;
                 float3 world = ComputeWorldSpacePosition(uv, d, UNITY_MATRIX_I_VP);
+                // RidgeClustered copies depth after opaques. At low tilt the
+                // bed projects many metres past the wet sight cell. Start
+                // both the gate and mist ray on the same plane as picking.
+                // This also covers a ray that exits the far edge of the bed.
+                float3 eye = GetCameraPositionWS();
+                if (_SeaSurface.w > .5 && eye.y > _SeaSurface.x && world.y < _SeaSurface.x)
+                {
+                    float along = (eye.y - _SeaSurface.x) / (eye.y - world.y);
+                    float3 onWater = lerp(eye,world,along);
+                    if (onWater.z >= _SeaSurface.y && onWater.z <= _SeaSurface.z &&
+                        onWater.x >= _Survey.x && onWater.x <= _Survey.x + _Survey.z)
+                    {
+                        world = onWater;
+                        farPlane = false;
+                    }
+                }
+                if (farPlane) return 0;
                 float2 p = world.xz - _Survey.xy;
                 float2 outside = max(-p,p-_Survey.zw);
                 float edge = max(outside.x,outside.y);
@@ -68,7 +88,7 @@ Shader "Crossing/RidgeShroud"
                 // Clip the eye segment to the top of the mist and the
                 // depth buffer. Sample back to front in world metres. Each
                 // column follows the actual loaded survey grade.
-                float3 delta = GetCameraPositionWS()-world;
+                float3 delta = eye-world;
                 float farEye = max(length(delta),.001);
                 float3 ray=delta/farEye;
                 float span = min(min(farEye,74.),(_Top-world.y)/max(ray.y,.08));

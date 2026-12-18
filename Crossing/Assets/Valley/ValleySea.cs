@@ -1,0 +1,172 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace Crossing
+{
+    // CU-N01, FS-N01. A continuous sounding of the public basin. The current,
+    // light and mirror belong to ValleyRiver. No berths, stocks or craft enter
+    // this mesh. Its lifetime is the same as the surveyed bed in northTiles.
+    internal static class ValleySea
+    {
+        private static readonly int Estuary = Shader.PropertyToID("_Estuary");
+        private const int Offshore = 6200000;
+        private const int Step = 3000;
+        private const float MirrorMargin = 140;
+        private const float WindX = .32f;
+        private static readonly Vector2 Bearing = new Vector2(WindX, 1).normalized;
+
+        internal static Bounds MirrorBounds(RidgeMap map, RidgeCoast coast)
+        {
+            var box = new Bounds();
+            box.SetMinMax(new Vector3((coast.Left - RidgeLayout.OriginX) * .001f - MirrorMargin,
+                    ValleyFall.Water - 1, (map.MainY - coast.ShelfTop) * .001f),
+                new Vector3((coast.Right - RidgeLayout.OriginX) * .001f + MirrorMargin,
+                    ValleyFall.Water + 1, (map.MainY - coast.Top) * .001f + MirrorMargin));
+            return box;
+        }
+
+        // Surface geometry stops at the lip even for the Lit comparison.
+        // Hand the same station and mixing distance to the shared shader.
+        internal static void Cut(Material river, RidgeMap? map)
+        {
+            river.SetVector(Estuary, map?.Coast is { } coast
+                ? new Vector4((map.MainY - coast.ShelfTop) * .001f, 1000f / RidgeCoast.Slope, Bearing.x, Bearing.y)
+                : Vector4.zero);
+        }
+
+        // One common lattice in absolute survey mm for the wet surface,
+        // submerged bed and land. Keep even millimetre-wide side returns.
+        internal static (int[] X, int[] Y) Grid(RidgeCoast coast)
+        {
+            var xs = new SortedSet<int> { coast.Left, RidgeLayout.OriginX, coast.Right };
+            var ys = new SortedSet<int> { coast.Top, coast.ShelfTop - RidgeCoast.Slope, coast.ShelfTop };
+            static void Mark(SortedSet<int> lines, int value, int first, int last)
+            {
+                lines.Add(value);
+                if (value - RidgeCoast.Draft > first) lines.Add(value - RidgeCoast.Draft);
+                if (value + RidgeCoast.Draft < last) lines.Add(value + RidgeCoast.Draft);
+            }
+            foreach (var b in coast.Land)
+            {
+                Mark(xs, b.L, coast.Left, coast.Right);
+                Mark(xs, b.R, coast.Left, coast.Right);
+                Mark(ys, b.T, coast.Top, coast.ShelfTop);
+                Mark(ys, b.B, coast.Top, coast.ShelfTop);
+            }
+            static int[] Refine(SortedSet<int> lines)
+            {
+                var result = new List<int>();
+                int previous = lines.Min;
+                foreach (int p in lines)
+                {
+                    int parts = (p - previous + Step - 1) / Step;
+                    for (int j = 1; j < parts; j++) result.Add(previous + (p - previous) * j / parts);
+                    result.Add(p);
+                    previous = p;
+                }
+                return result.ToArray();
+            }
+            return (Refine(xs), Refine(ys));
+        }
+
+        internal static bool LandCell(RidgeCoast coast, int x0, int y0, int x1, int y1)
+        {
+            foreach (var b in coast.Land)
+                if (x0 >= b.L && y0 >= b.T && x1 <= b.R && y1 <= b.B) return true;
+            return false;
+        }
+
+        // Distance to upwind land in the public survey. Three bearings soften
+        // the boundary of a headland's lee. No camera-dependent wave switches.
+        private static float Fetch(RidgeCoast coast, int x, int y, float windX)
+        {
+            const float open = 52000;
+            float nearest = open;
+            foreach (var b in coast.Land)
+            {
+                float end = Mathf.Min(y - b.T, (b.R - x) / windX);
+                if (end <= 0) continue;
+                float begin = Mathf.Max(y - b.B, (b.L - x) / windX);
+                if (begin < end && begin < nearest) nearest = Mathf.Max(0, begin);
+            }
+            return Mathf.SmoothStep(0, 1, nearest / open);
+        }
+
+        internal static Transform Build(Transform parent, RidgeMap map, Material river)
+        {
+            RidgeCoast coast = map.Coast ?? throw new ArgumentException("Sea requires a coastal survey.");
+            const int origin = RidgeLayout.OriginX;
+            int top = coast.ShelfTop;
+            int station = map.MainY - top;
+            var (xx, yy) = Grid(coast);
+            var xs = new List<int>(xx.Length + 16) { -Offshore };
+            var zs = new List<int>(yy.Length + 8);
+            for (int d = 256000; d >= 4000; d /= 2) xs.Add(coast.Left - origin - d);
+            foreach (int x in xx) xs.Add(x - origin);
+            for (int i = yy.Length - 1; i >= 0; i--) zs.Add(top - yy[i]);
+            for (int d = 4000; d <= 256000; d *= 2)
+            {
+                xs.Add(coast.Right - origin + d);
+                zs.Add(top - coast.Top + d);
+            }
+            xs.Add(Offshore);
+            zs.Add(Offshore);
+            float offshoreDepth = coast.Depth(origin, coast.Top) * .001f;
+            int width = xs.Count;
+            var positions = new Vector3[width * zs.Count];
+            var current = new Vector4[positions.Length];
+            var indices = new List<int>((width - 1) * (zs.Count - 1) * 6);
+            for (int col = 0; col < width; col++)
+            {
+                int x = xs[col] + origin;
+                float worldX = xs[col] * .001f;
+                Vector3 inlet = RiverBanks.MouthSample(worldX, station * .001f);
+                for (int row = 0; row < zs.Count; row++)
+                {
+                    int y = top - zs[row];
+                    int index = row * width + col;
+                    positions[index] = new Vector3(worldX, RidgeCoast.Water * .001f,
+                        (station + zs[row]) * .001f);
+                    bool outside = x < coast.Left || x > coast.Right || y < coast.Top;
+                    float depth = outside ? offshoreDepth : coast.Depth(x, y) * .001f;
+                    float exposure = outside ? 1 : .25f * Fetch(coast, x, y, WindX - .26f)
+                                   + .50f * Fetch(coast, x, y, WindX)
+                                   + .25f * Fetch(coast, x, y, WindX + .30f);
+                    float drift = .046f + .19f * exposure;
+                    float mix = outside ? 1 : Mathf.SmoothStep(0, 1, zs[row] / (float)RidgeCoast.Slope);
+                    Vector3 flow = Vector3.Lerp(inlet, new Vector3(depth, -WindX * drift, -drift), mix);
+                    // Negative w identifies the sea. The river uses >=0
+                    // standing turbulence. xyz keep its depth/velocity units.
+                    current[index] = new Vector4(flow.x, flow.y, flow.z, -1 - exposure);
+                    if (row == 0 || col == 0) continue;
+                    // A grid line at every survey edge makes each cell
+                    // entirely land or water. Keep only wet cell interiors.
+                    if (LandCell(coast,origin + xs[col - 1],y,x,top - zs[row - 1])) continue;
+                    int a = index - width - 1;
+                    indices.Add(a); indices.Add(index - 1); indices.Add(index);
+                    indices.Add(a); indices.Add(index); indices.Add(a + 1);
+                }
+            }
+            var mesh = new Mesh { name = "Estuary", indexFormat = positions.Length > ushort.MaxValue
+                ? IndexFormat.UInt32 : IndexFormat.UInt16 };
+            mesh.vertices = positions;
+            mesh.SetUVs(0, current);
+            mesh.SetTriangles(indices, 0);
+            if (RiverMirror.Lit) mesh.RecalculateNormals();
+            Bounds bounds = mesh.bounds;
+            bounds.Expand(new Vector3(0, 1, 0));
+            mesh.bounds = bounds;
+            mesh.UploadMeshData(true);
+            var water = new GameObject(mesh.name) { layer = 4 };
+            water.transform.SetParent(parent, false);
+            water.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var renderer = water.AddComponent<MeshRenderer>();
+            renderer.shadowCastingMode = ShadowCastingMode.Off;
+            renderer.sharedMaterial = river;
+            return water.transform;
+        }
+    }
+}

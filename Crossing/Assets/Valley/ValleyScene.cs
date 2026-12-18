@@ -24,6 +24,11 @@ namespace Crossing
         private readonly List<Object> owned = new List<Object>();
         private readonly Transform basin;
         private readonly Material fieldStone, fieldWorks, fieldTrees;
+        private readonly Material riverMaterial;
+        private readonly Transform distantGround, channelBed;
+        private readonly Transform? upperCurrent;
+        private float riverEnd=float.PositiveInfinity;
+        internal Bounds? SeaBounds => shelfMap?.Coast is { } coast ? ValleySea.MirrorBounds(shelfMap,coast) : null;
         private readonly GameObject?[] homes = new GameObject?[2];
         private readonly (int X,int Y)[] wardSites = new (int,int)[RidgeMap.Players];
         private readonly List<Transform> forks = new();
@@ -154,7 +159,7 @@ namespace Crossing
                 waterfront=RidgeWaterfront.Build(basin, alloy, foliage);
                 RidgeVerge.Build(basin, alloy, foliage, stone);
             }
-            Draw("Approaches", ValleyTerrain.Aprons(flushDeck), apron, false);
+            distantGround=Draw("Approaches", ValleyTerrain.Aprons(flushDeck), apron, false);
             var banks = new RiverBanks();
             var leaves = new ValleyMesh();
             ValleyTerrain.Outcrop? conifers = flushDeck
@@ -237,15 +242,19 @@ namespace Crossing
             }
             flow = banks.Bake(flushDeck);
             owned.Add(flow);
-            Draw("Channel bed", RiverBanks.Bottom(flushDeck), stone, false);
+            channelBed=Draw("Channel bed", RiverBanks.Bottom(flushDeck), stone, false);
             Material water = Paint("ValleyRiver");
             water.SetFloat("_Sheltered", flushDeck ? 1 : 0);
             water.SetTexture("_Banks", flow);
             water.SetTexture("_Detail", Resources.Load<Texture2D>("CurrentDetail"));
             water.SetFloat("_Still", Array.IndexOf(Environment.GetCommandLineArgs(), "-river-still") >= 0 ? 1 : 0);
             if (RiverMirror.Lit) water = Resources.Load<Material>("RiverLit");
+            riverMaterial=water;
             foreach (Mesh strip in RiverBanks.Surfaces(flushDeck))
-                Draw("Current", strip, water, false).gameObject.layer = 4;
+            {
+                upperCurrent=Draw("Current", strip, water, false);
+                upperCurrent.gameObject.layer = 4;
+            }
 
             if (flushDeck)
             {
@@ -489,7 +498,7 @@ namespace Crossing
                 // dynamic poses, keeping non-walkable ornament off the mesh.
                 const float edge = .001f * RidgeLayout.FieldHalfWidth + 2;
                 const float south = .001f*(RidgeLayout.SouthY - RidgeLayout.MaxY - RidgeMap.MaxStation) - 2;
-                float upper = .001f*((shelfMap?.NorthEnd ?? RidgeMap.OldNorth)
+                float upper = .001f*((shelfMap==null ? RidgeMap.OldNorth : RidgeLayout.SouthY-shelfMap.Top)
                     + RidgeMap.MaxStation) + 2;
                 if (bounds.min.z<upper && bounds.max.z>south && bounds.min.x<edge && bounds.max.x> -edge &&
                     (shelfMap != null || bounds.max.x>76 || bounds.min.x< -76))
@@ -547,7 +556,9 @@ namespace Crossing
             // station (or a return to legacy bands) changes the dry cut.
             bool openBank = next?.Wilds == true;
             int? station = next?.FreeBanks == true ? next.Station : (int?)null;
-            if (openBank && freeBankStation != station)
+            float mouth=next?.Coastal==true ? (next.MainY-next.ShelfTop)*.001f : float.PositiveInfinity;
+            bool changeEnd=mouth!=riverEnd;
+            if (changeEnd || (openBank && freeBankStation != station))
             {
                 void Retire(Transform? part)
                 {
@@ -569,7 +580,7 @@ namespace Crossing
                 var leaves = new ValleyMesh();
                 var cliffs = ValleyTerrain.Cliffs(leaves,true,false,hidden,hidden,next);
                 RidgeBanks.Dress(cliffs,leaves,false,next);
-                RidgeBanks.Bars(cliffs,leaves,new RiverBanks());
+                RidgeBanks.Bars(cliffs,leaves,new RiverBanks(),mouth);
                 wildRavine = Draw("Surveyed channel",cliffs,fieldStone);
                 wildWindbreaks = Draw("Surveyed bank trees",leaves,fieldTrees);
             }
@@ -577,8 +588,47 @@ namespace Crossing
             Active(windbreaks,!openBank);
             if (wildRavine != null) Active(wildRavine,openBank);
             if (wildWindbreaks != null) Active(wildWindbreaks,openBank);
+            if (changeEnd)
+            {
+                // Only the original headwater reach is displaced. Restore
+                // every mesh when returning to the lobby or a legacy survey.
+                void Rebind(Transform part,Mesh mesh)
+                {
+                    var filter=part.GetComponent<MeshFilter>();
+                    var old=filter.sharedMesh;
+                    filter.sharedMesh=mesh;
+                    owned.Add(mesh);
+                    owned.Remove(old);
+                    Object.Destroy(old);
+                }
+                if (upperCurrent!=null) Rebind(upperCurrent,RiverBanks.UpperSurface(mouth));
+                Rebind(channelBed,RiverBanks.Bottom(true,mouth,next?.Coast).Bake("Channel bed"));
+                var apron=next?.Coastal==true ? ValleyTerrain.Aprons(true,mouth) : ValleyTerrain.Aprons(true);
+                Rebind(distantGround,apron.Bake("Approaches"));
+                if (!RiverMirror.Lit) ValleySea.Cut(riverMaterial,next);
+                riverEnd=mouth;
+            }
             DrawWatershed(false, true);
             if (next == null || !next.Frontier) return;
+            if (next.Coast is { } coast)
+            {
+                var water=ValleySea.Build(basin,next,riverMaterial);
+                northTiles.Add(water);
+                owned.Add(water.GetComponent<MeshFilter>().sharedMesh);
+                foreach (var tile in ValleyTerrain.Estuary(next,coast))
+                {
+                    var mesh=tile.Geometry.Bake(tile.Name,tile.Ground);
+                    var surface=Draw(tile.Name,mesh,fieldStone,tile.Shadows);
+                    northTiles.Add(surface);
+                    if (!tile.Ground) continue;
+                    var collider=surface.gameObject.AddComponent<MeshCollider>();
+                    collider.sharedMesh=mesh;
+                    var bounds=mesh.bounds;
+                    landscape.Encapsulate(bounds);
+                    ridges.Add((collider,Rect.MinMaxRect(bounds.min.x,bounds.min.z,bounds.max.x,bounds.max.z)));
+                }
+                return;
+            }
             northTiles.Add(Draw("Upper river divide",ValleyTerrain.Headwaters(next.Wilds),fieldStone,false));
             if (next.Wilds) return;
             for (int seat = 0; seat < RidgeMap.Players; seat++)
@@ -593,6 +643,15 @@ namespace Crossing
         // placement and picking, excluding foliage and the other bank furniture.
         public float SurfaceY(float x, float z)
         {
+            // A vessel follows the waterline. Seabed, rubble and cosmetic
+            // vegetation never contribute to the support or approach height.
+            if (shelfMap?.Coast is { } coast)
+            {
+                int sx=RidgeLayout.OriginX+Mathf.RoundToInt(x*1000);
+                int sy=shelfMap.MainY-Mathf.RoundToInt(z*1000);
+                if (sy<=coast.ShelfTop && sy>=coast.Top && sx>=coast.Left && sx<=coast.Right)
+                    return coast.Grade(sx,sy)*.001f;
+            }
             for(int i=0;i<elevatedCount;i++)
                 if(OnElevatedDeck(new Vector3(x,0,z),elevatedDecks[i]))return elevatedDecks[i].y;
             if (!landscape.Contains(new Vector3(x, 0, z))) return 0;
@@ -613,6 +672,18 @@ namespace Crossing
         public Vector3 Ground(Ray ray)
         {
             float distance = -ray.origin.y / Mathf.Min(ray.direction.y, -.001f);
+            if (shelfMap?.Coast is { } coast && ray.direction.y<-.001f)
+            {
+                float plane=(RidgeCoast.Water*.001f-ray.origin.y)/ray.direction.y;
+                var point=ray.GetPoint(plane);
+                int sx=RidgeLayout.OriginX+Mathf.RoundToInt(point.x*1000);
+                int sy=shelfMap.MainY-Mathf.RoundToInt(point.z*1000);
+                // Let the nearer dry triangles win. The historical zero
+                // plane would otherwise mask the entire negative apron.
+                if (plane>=0 && (distance<0 || ray.GetPoint(distance).z>=riverEnd ||
+                    (sy<=coast.ShelfTop && sy>=coast.Top && sx>=coast.Left && sx<=coast.Right)))
+                    distance=plane;
+            }
             foreach (var ridge in ridges)
                 if (ridge.surface.Raycast(ray, out RaycastHit hit, distance)) distance = hit.distance;
             for(int i=0;ray.direction.y<-.001f && i<elevatedCount;i++)

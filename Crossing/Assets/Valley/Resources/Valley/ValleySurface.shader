@@ -786,6 +786,35 @@ Shader "Crossing/ValleySurface"
                     float moisture;
                     albedo = Catchment(i.world.xz,moisture);
                 }
+                else if (_Surface == 1 && _FlushDeck > .5 && abs(i.edges.w-21)<.1)
+                {
+                    // CU-N01, FS-N01. ValleyCoast marks only the surveyed
+                    // terrain. Distance to the working lip and height above
+                    // water are in metres, independent of dock placement.
+                    float2 stoneUV = uv*float2(.273,.394);
+                    float2 run = float2(i.world.x*.83+i.world.z*.56,i.world.z*.83-i.world.x*.56);
+                    float3 shale = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,stoneUV).rgb;
+                    float2 washUV = run*.139+shale.r*.076;
+                    float3 sand = SAMPLE_TEXTURE2D(_Soil,sampler_Stone,washUV).rgb;
+                    float moisture;
+                    float3 grass = Catchment(i.world.xz,moisture);
+                    float toLip = i.edges.x + 3.3*(moisture-.5) + 2.8*(shale.r-.23);
+                    float terrace = smoothstep(.8,7.1,toLip)*smoothstep(.14,.68,i.edges.z);
+                    float scour = 1-smoothstep(.08,.77,i.edges.z+.5*(shale.r-.23));
+                    float3 silt = lerp(shale*float3(.99,.89,.72),sand*float3(1.64,1.41,1.15),
+                        smoothstep(.05,.18,sand.r));
+                    float3 rock = shale*float3(.98,1.04,1.12)*i.color.rgb*1.58;
+                    float seaweed = (1-smoothstep(.11,.26,abs(i.edges.z-.18)))*
+                        smoothstep(.11,.29,shale.g);
+                    albedo = lerp(rock,lerp(silt,grass,terrace),i.edges.y);
+                    albedo = lerp(albedo,albedo*float3(.34,.61,.39),seaweed);
+                    albedo *= 1-.46*scour;
+                    wetness = scour;
+                    roughness = lerp(.81,.28,scour);
+                    float3 ledge = UnpackNormal(SAMPLE_TEXTURE2D(_StoneBump,sampler_Stone,stoneUV));
+                    float3 grit = UnpackNormal(SAMPLE_TEXTURE2D(_SoilBump,sampler_Stone,washUV));
+                    n = Relief(i.world,stoneUV,n,lerp(ledge,grit,i.edges.y),.76-.55*terrace);
+                }
                 else if (_Surface < .5 || (_Surface < 1.5 && _FlushDeck > .5 && i.edges.w < -.5 &&
                          abs(i.world.x) < 243 && (abs(i.world.z-13) < 69 || i.edges.w < -1.5)))
                 {
