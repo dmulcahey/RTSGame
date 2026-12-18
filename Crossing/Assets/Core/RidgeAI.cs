@@ -101,6 +101,7 @@ namespace Crossing
                 Contact[] seen = Array.FindAll(view.Units, c => c.Seat != seat);
                 var threatened=Threatened(view,ours,seen);
                 bool free = view.Layout.FreePlacement;
+                if (free) ObservePickups(ours);
                 bool Available(Contact c) => c.BoardingId == 0 && c.State != Work.Board;
                 Contact[] workers = Array.FindAll(ours, c => c.Kind == Hull.Worker && Available(c) &&
                     c.State != Work.Engineer && c.State != Work.Commission && c.State!=Work.Fell &&
@@ -591,6 +592,9 @@ namespace Crossing
                     bool Assign(int node, int limit)
                     {
                         if (assigned[node] >= limit || exhausted[node] || view.Remaining[node] <= 0) return false;
+                        // A loaded worker can always request a delivery-only trip.
+                        if (free && worker.Cargo == 0 && !HasPickup(view.Layout, ours, worker, node, assigned[node]))
+                            return false;
                         // The two northern faces share the same set of unload lanes.
                         if (!free && (node == reserve || node == mineral) && worker.NodeId != mineral &&
                             assigned[reserve] + assigned[mineral] >= RidgeLayout.SlotCount) return false;

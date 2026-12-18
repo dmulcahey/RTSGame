@@ -365,14 +365,19 @@ namespace Crossing
             u.State = Work.Idle;
         }
 
+        private static bool TargetOverlap(Hull mover, int x, int y, Hull other, int tx, int ty)
+        {
+            if (!RidgeStats.Mobile(other) || RidgeStats.Marine(other) != RidgeStats.Marine(mover)) return false;
+            long gap = Gap(mover, other);
+            return RidgeSpan(x, y, tx, ty) < gap * gap;
+        }
+
         private bool Assigned(Unit mover, int x, int y)
         {
             foreach (var u in units)
             {
-                if (u == mover || u.Seat != mover.Seat || !RidgeStats.Mobile(u.Kind) ||
-                    RidgeStats.Marine(u.Kind)!=RidgeStats.Marine(mover.Kind)) continue;
-                long dx = (long)u.TargetX - x, dy = (long)u.TargetY - y, gap = Gap(mover, u);
-                if (dx * dx + dy * dy < gap * gap) return true;
+                if (u != mover && u.Seat == mover.Seat &&
+                    TargetOverlap(mover.Kind, x, y, u.Kind, u.TargetX, u.TargetY)) return true;
             }
             return false;
         }
@@ -555,6 +560,9 @@ namespace Crossing
             return true;
         }
 
+        private static bool PickupsOverlap((int X, int Y) a, (int X, int Y) b) =>
+            TargetOverlap(Hull.Worker, a.X, a.Y, Hull.Worker, b.X, b.Y);
+
         // Home lanes run straight across the short yard. Both northern
         // deposits use the same receiving face, so their five return lanes
         // must be reserved together. Keep inner ore berths apart as well.
@@ -583,9 +591,7 @@ namespace Crossing
                         if(other.NodeId!=node)
                         {
                             var q=layout.PickupAt(other.NodeId,other.Slot);
-                            long dxq=q.X-point.X,dyq=q.Y-point.Y;
-                            int clearance=Gap(worker,other);
-                            if(dxq*dxq+dyq*dyq<(long)clearance*clearance) { occupied=true; break; }
+                            if(PickupsOverlap(point,q)) { occupied=true; break; }
                         }
                         continue;
                     }

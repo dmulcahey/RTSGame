@@ -52,7 +52,71 @@ namespace Crossing
                 Require(starters.Append(reserve).Select(Get).All(u=>u.Duty==Duty.Off && u.State==Work.Idle && u.NodeId<0) &&
                     d.View(seat).Stock==initial.Stock-cfg.Price(Hull.Worker),"Revealing work restarted a canceled task");
             }
+            AdjacentPickups();
             Console.WriteLine("PASS home berths on both banks: full, refused order, single vacancy, nearer safe source, fog interrupted and group Stop");
+        }
+
+        // Two nearby seams have distinct indices but overlapping pickup space.
+        // Stage positions only, then use the real allocator and seat reports.
+        private static void AdjacentPickups()
+        {
+            foreach (int seat in new[] { 0, 1 })
+            {
+                var cfg = Preset((GridField("startAlloy"), RidgeEconomy.Price(Hull.Worker)),
+                    (GridField("Worker.ticks"), 30), (GridField("gatherTicks"), 600));
+                var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, cfg);
+                int ore = seat * 3 + 1, rare = ore + 1;
+                var map = d.View(seat).Layout;
+                var ids = d.View(seat).Units.Where(c => c.Kind == Hull.Worker).Select(c => c.Id).ToArray();
+                var facing = map.Outer(ore) ? 0 : SlotCount - 1;
+                int step = facing == 0 ? 1 : -1;
+                int edge = SlotCount - 1 - facing - step;
+                d.StageReach(ids[0], map.PickupAt(rare, edge));
+                for (int i = 1; i < SlotCount; i++)
+                    d.StageReach(ids[i], map.PickupAt(ore, facing + i * step));
+                Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Adjacent pickup opening");
+                Order(d, seat, Maneuver.Train, Own(d, seat, Hull.Base).Id, (int)Hull.Worker);
+                Advance(d, cfg.Duration(Hull.Worker));
+                int spare = d.View(seat).Units.Single(c => c.Kind == Hull.Worker && !ids.Contains(c.Id)).Id;
+                Order(d, seat, Maneuver.Gather, ids[0], rare);
+                for (int i = 1; i < SlotCount; i++) Order(d, seat, Maneuver.Gather, ids[i], ore);
+                var brain = Duel.TrialOpponent();
+                void Check(bool available)
+                {
+                    var v = d.View(seat);
+                    // Isolate this seam as the only source of fresh alloy.
+                    for (int i = 0; i < v.Remaining.Length; i++)
+                        if (i != ore) v.Remaining[i] = 0;
+                    int attempts = 0;
+                    brain(v, (owner, order) =>
+                    {
+                        if (order.Action != Maneuver.Gather || order.Unit != spare || order.X != ore) return false;
+                        attempts++;
+                        return d.Apply(owner, order);
+                    });
+                    Require(attempts == (available ? 1 : 0) && (Actor(d, seat, spare).NodeId == ore) == available,
+                        $"Seat {seat} made {attempts} attempts with adjacent pickup available={available}");
+                }
+                Require(!d.Apply(seat, new Directive(Maneuver.Gather, spare, ore)), "Overlapping pickup accepted");
+                Check(false);
+                Until(d, cfg.GatherTicks + Rate, () => Actor(d, seat, ids[0]).State == Work.Return,
+                    "Adjacent pickup did not start delivery");
+                Require(!d.Apply(seat, new Directive(Maneuver.Gather, spare, ore)), "Return lost pickup reservation");
+                Check(false);
+                Order(d, seat, Maneuver.Stop, ids[0]);
+                var exit = map.Exit(seat, true, 0);
+                March(d, seat, ids[0], exit);
+                Advance(d, cfg.ThinkTicks);
+                // A patrol moving into the only free space claims it, too.
+                var guard = Own(d, seat, Hull.Patrol);
+                March(d, seat, guard.Id, map.PickupAt(ore, facing));
+                Require(!d.Apply(seat, new Directive(Maneuver.Gather, spare, ore)), "Ignored patrol target");
+                Check(false);
+                Order(d, seat, Maneuver.Stop, guard.Id);
+                Advance(d, cfg.ThinkTicks);
+                Check(true);
+            }
+            Console.WriteLine("PASS both banks: adjacent pickup clearance, returning owner and reopened lane");
         }
     }
 }

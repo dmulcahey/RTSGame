@@ -10,6 +10,55 @@ namespace Crossing
     {
         private sealed partial class RidgeOpponent
         {
+            // A returning hauler still owns the pickup it was seen approaching.
+            // Retain only uninterrupted jobs from this seat's private reports.
+            private Dictionary<int, (int Node, (int X, int Y) Point)> pickups = new(), priorPickups = new();
+
+            private void ObservePickups(Contact[] team)
+            {
+                (priorPickups, pickups) = (pickups, priorPickups);
+                pickups.Clear();
+                foreach (var worker in team)
+                {
+                    if (worker.Kind != Hull.Worker || worker.NodeId < 0) continue;
+                    if (worker.State == Work.Gather)
+                        pickups[worker.Id] = (worker.NodeId, (worker.TargetX, worker.TargetY));
+                    else if (worker.State == Work.Return && priorPickups.TryGetValue(worker.Id, out var old) &&
+                        worker.NodeId == old.Node)
+                        pickups[worker.Id] = old;
+                }
+            }
+
+            // A pickup can overlap another deposit or a friendly march target.
+            // Count known claims by position and reserve space for new orders
+            // whose exact lane will not appear until the next report.
+            private bool HasPickup(RidgeMap map, Contact[] team, Contact worker, int node, int assigned)
+            {
+                foreach (var claim in pickups.Values)
+                    if (claim.Node == node) assigned--;
+                for (int slot = 0; slot < SlotCount; slot++)
+                {
+                    var point = map.PickupAt(node, slot);
+                    if (map.Blocked(point.X, point.Y)) continue;
+                    bool blocked = false;
+                    foreach (var other in team)
+                    {
+                        if (other == worker) continue;
+                        if (TargetOverlap(worker.Kind, point.X, point.Y, other.Kind, other.TargetX, other.TargetY) ||
+                            other.State == Work.Return && pickups.TryGetValue(other.Id, out var claim) &&
+                            PickupsOverlap(point, claim.Point))
+                        {
+                            blocked = true;
+                            break;
+                        }
+                    }
+                    if (blocked) continue;
+                    if (assigned <= 0) return true;
+                    assigned--;
+                }
+                return false;
+            }
+
             // A one-decision projection from the owner's report. The map supplies
             // geography, never a list of places where buildings must go. Prices,
             // authority, collision on arrival and cargo routing remain in Core.

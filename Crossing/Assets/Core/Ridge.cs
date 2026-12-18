@@ -11,10 +11,11 @@ namespace Crossing
         private const int LeadGap = 1322, WalkerGap = 1702, MixedGap = 2102;
         private int searches;
 
-        private static int Gap(Unit a, Unit b) =>
-            RidgeStats.Marine(a.Kind) && RidgeStats.Marine(b.Kind) ? RidgeFleet.Separation :
-            a.Kind == Hull.Lead && b.Kind == Hull.Lead ? LeadGap :
-            a.Kind == Hull.Lead || b.Kind == Hull.Lead ? MixedGap : WalkerGap;
+        private static int Gap(Unit a, Unit b) => Gap(a.Kind, b.Kind);
+        private static int Gap(Hull a, Hull b) =>
+            RidgeStats.Marine(a) && RidgeStats.Marine(b) ? RidgeFleet.Separation :
+            a == Hull.Lead && b == Hull.Lead ? LeadGap :
+            a == Hull.Lead || b == Hull.Lead ? MixedGap : WalkerGap;
 
         private static void RidgeStop(Unit u)
         {
