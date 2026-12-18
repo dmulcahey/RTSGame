@@ -17,6 +17,13 @@ class TrendTests(unittest.TestCase):
             self.assertTrue(checks, name)
             self.assertEqual([k for k, passed in checks.items() if not passed], [], name)
 
+    def test_incomplete_allocation_schedule(self):
+        extra = {t: 4*trends.MIB if 600 <= t <= 3300 else 0 for t in range(300, 3601, 300)}
+        self.assertTrue(discovery_proof.allocation_schedule(extra))
+        for tick in range(600, 3301, 300):
+            self.assertFalse(discovery_proof.allocation_schedule({**extra, tick:0}))
+        self.assertFalse(discovery_proof.allocation_schedule({**extra, 3600:4*trends.MIB}))
+
     def test_memory_requires_both_floors(self):
         rows = [dict(managed=x*trends.MIB, workingSet=x*trends.MIB) for x in [1]*3+[5]*3+[17]*3]
         self.assertIsNotNone(trends.memory(rows))

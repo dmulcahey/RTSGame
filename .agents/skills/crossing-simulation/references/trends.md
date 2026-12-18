@@ -35,7 +35,7 @@ Read summary.md first, then the corresponding group and case in summary.json. P1
 
 ## Compare groups of games
 
-Check Population leads and Swapped factions. Open `paired.pairs` for both case paths, terminals, home trips and delivery totals. Use `openingOutliers` for the measured opening and cohort statistics. A population result requires new independent boards for confirmation.
+Check Population leads and Swapped factions. Open `paired.pairs` for both case paths, terminals, home trips and delivery totals. Use `openingOutliers` for the measured opening and cohort statistics. Spare replay slots recheck representative examples. A sample match does not add a vote. A population result requires new independent boards for confirmation.
 
 - Compare the first checkpoint at or after five minutes among at least five distinct boards with the same width, west faction and checkpoint tick. Flag orders, damage events or live unit counts when distance from the median reaches the largest of six median absolute deviations, half the median and the absolute floor (50 events or orders, 10 units). Check the opposite assignment and rerun additional boards.
 - A map lead requires the same bank in both swaps to have the longer home trip by at least 2 m and 1.5×, or at least twice as many deliveries with the higher count at least 100 after both games reach ten minutes. Inspect routes and combat losses before blaming geography.
@@ -43,6 +43,6 @@ Check Population leads and Swapped factions. Open `paired.pairs` for both case p
 
 ## Challenge the screens
 
-Run the [scorecard](certification.md) and read `discovery/proof.md` and `discovery/proof.json` inside its output. Confirm a clean opening and each replay, then inspect receipts separately. Slow delays 18 steps. Retain holds ten touched 4 MiB chunks. Drought delays western harvesting. The first two must preserve clean game history. Drought should change it. Evaluation delay is measured to the end of the 3600-tick observation window. The tick in a finding can mark an earlier symptom.
+Run the [scorecard](certification.md) and read `discovery/proof.md` and `discovery/proof.json` inside its output. Confirm a clean opening and each replay, then inspect receipts separately. Slow delays 18 steps. Retain holds ten touched 4 MiB chunks. Check the sampled allocation deltas versus the corresponding clean process, within 0.5 MiB per interval. A receipt alone cannot prove the full schedule. Drought delays western harvesting. The first two must preserve clean game history. Drought should change it. Evaluation delay is measured to the end of the 3600-tick observation window. The tick in a finding can mark an earlier symptom.
 
 The paired, baseline, outlier and quiet-front controls use deliberately changed observation records. They establish analysis behavior only. Never include these or the injected worker cases in a natural survey. Preserve results when a check fails, identify a changed condition and repeat the affected comparison before trusting the screen.

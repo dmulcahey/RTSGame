@@ -28,11 +28,28 @@ def accepts(mode, rows, receipt):
     if mode == "retain":
         # The challenge touches 40 MiB. GC and runtime caches move independently.
         return (trigger == 600 and row["tick"] == WINDOW and target["every"] == 300
-                and target["bytes"] * target["count"] == 40 * trends.MIB
+                and target["bytes"] == 4 * trends.MIB and target["count"] == 10
                 and all(row["floors"][k][2] - row["floors"][k][0] >= 24 * trends.MIB
                         for k in ("managed", "workingSet")))
     return (row["seat"] == target["seat"] == 0 and row["tick"] == 2700
             and row["opponentLoads"] >= 15)
+
+
+def allocations(path):
+    rows = trends.read_trace(path, 300, WINDOW)
+    last, deltas = 0, {}
+    for row in rows:
+        deltas[row["tick"]] = row["allocated"] - last
+        last = row["allocated"]
+    return deltas
+
+
+def allocation_schedule(extra):
+    # Compare independently sampled cumulative allocation deltas to a matched
+    # clean process. Allow GC counter granularity and one-time receipt overhead.
+    return (set(extra) == set(range(300, WINDOW + 1, 300))
+            and all(abs(n - (4 * trends.MIB if 600 <= tick <= 3300 else 0))
+                    <= trends.MIB // 2 for tick, n in extra.items()))
 
 
 def assess(mode, path, clean):
@@ -43,10 +60,16 @@ def assess(mode, path, clean):
     result = data["result"]
     checks = dict(signal=accepts(mode, rows, receipt), window=result["tick"] == WINDOW,
                   noOtherAlerts=not data["audit"]["leadCount"])
+    extra = None
     if mode == "none":
         checks["active"] = all(n > 0 for n in data["samples"][-1]["deliveries"])
     elif clean:
         checks["matchedGameplay"] = (result["stateHash"] == clean) == (mode != "drought")
+        if mode == "retain":
+            reference = allocations(path.with_name(path.name.replace("retain", "none")))
+            extra = {t: n - reference[t] for t, n in allocations(path).items()}
+            checks["allocationSchedule"] = allocation_schedule(extra)
+            checks["missingChunk"] = not allocation_schedule({**extra, 2100: 0})
         checks["suppressed"] = not accepts(mode, [], receipt)
         checks["unrelated"] = not accepts(mode, [dict(kind="other")], receipt)
         if checks["signal"]:
@@ -58,6 +81,7 @@ def assess(mode, path, clean):
     else:
         checks["missingControl"] = False
     return dict(checks=checks, observations=rows, receipt=receipt, history=result["stateHash"],
+                extraAllocatedBytes=extra,
                 evaluationDelayTicks=WINDOW-receipt["tick"] if receipt else None)
 
 
