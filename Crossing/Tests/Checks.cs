@@ -18,7 +18,8 @@ internal static class Checks
     private static void Estuary()
     {
         Action[] cases = { DuelChecks.CoastChecks, DuelChecks.WoodlandChecks,
-            DuelChecks.WorkerClearing, DuelChecks.DockOrders, DuelChecks.FleetChecks,
+            DuelChecks.WorkerClearing, DuelChecks.DockOrders, DuelChecks.PlacementSelection,
+            DuelChecks.FleetChecks, DuelChecks.HullPriority,
             DuelChecks.EstuaryHarvest, DuelChecks.PortDenial, DuelChecks.BeachConvoy,
             DuelChecks.EstuaryAI };
         var failures = new System.Collections.Generic.List<Exception>();
@@ -36,6 +37,11 @@ internal static class Checks
 
     public static void Main()
     {
+        if (Environment.GetEnvironmentVariable("CROSSING_COAST_OPENING") == "1")
+        {
+            DuelChecks.CoastOpening();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("CROSSING_ESTUARY") == "1")
         {
             Estuary();
