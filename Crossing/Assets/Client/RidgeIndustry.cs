@@ -12,6 +12,7 @@ namespace Crossing
     {
         internal const float PadHeight = .17f, SiteHeight = .60f;
         internal const float SiteRadius = RidgeLayout.PadHalfX * .001f;
+        internal const float WetRadius = 4.25f; // MarineOre crowns around a surveyed shoal
         private const float Roof = 3.455f, TowerBearing = 2.36f;
         private const int Batches = 3;
         private readonly Transform root;
@@ -19,8 +20,9 @@ namespace Crossing
         private readonly Mesh slab;
         private readonly RidgeField ground;
         private RidgeMap? survey;
-        private readonly Transform[] trays = new Transform[RidgeLayout.MaxSites];
-        private readonly Transform[,] loads = new Transform[RidgeLayout.MaxSites, Batches];
+        private const int DryLimit = RidgeLayout.MaxSites - RidgeCoast.ShoalCount;
+        private readonly Transform[] trays = new Transform[DryLimit];
+        private readonly Transform[,] loads = new Transform[DryLimit, Batches];
         private readonly Transform?[] wrecks = new Transform?[RidgeEconomy.Capacity];
         private readonly Transform?[] scrap = new Transform?[RidgeEconomy.Capacity];
         private readonly Transform?[] chassis = new Transform?[RidgeEconomy.Capacity];
@@ -85,7 +87,9 @@ namespace Crossing
                 new Vector3(SiteRadius * 2, PlateDepth, RidgeLayout.PadHalfZ * .002f),
                 .15f, .022f, 0x027a7f80);
             slab = plate.Bake("Ridge | shared loading slab");
-            for (int i = 0; i < RidgeLayout.MaxSites; i++)
+            // Wet seams use the shipping view. Across every survey shape
+            // only the preceding dry slots can ever require a loading pad.
+            for (int i = 0; i < trays.Length; i++)
             {
                 var site = RidgeMap.Reference.Site(RidgeMap.ReserveBase(i));
                 var face = Pad(field.Ground(site.X, site.Y), "Assay face " + i,
@@ -213,7 +217,7 @@ namespace Crossing
                 survey = view.Layout.Survey;
                 for (int i = 0; i < trays.Length; i++)
                 {
-                    bool supported=i<survey.SiteTotal;
+                    bool supported=i<survey.DrySites;
                     Show(trays[i].parent,supported);
                     if(!supported) continue;
                     var p = survey.Site(i);
@@ -229,7 +233,7 @@ namespace Crossing
             // Only today's contacts can create a renderer, lamp or shadow.
             foreach (var u in view.Units)
             {
-                if (u.Health <= 0 || RidgeStats.Mobile(u.Kind)) continue;
+                if (u.Health <= 0 || RidgeStats.Mobile(u.Kind) || u.Kind==Hull.Dock) continue;
                 if (buildings.TryGetValue(u.Id, out var building))
                     buildings.Remove(u.Id);
                 else
@@ -240,7 +244,7 @@ namespace Crossing
             RetireMissing();
             (buildings, next) = (next, buildings);
 
-            for (int i = 0; i < RidgeLayout.MaxSites; i++)
+            for (int i = 0; i < view.Layout.DrySites; i++)
             {
                 int left = RidgeSelection.KnownNode(view,i) && view.Observed(i) ? view.Remaining[i] : -1;
                 // Unknown leaves a neutral slab. Only an observed exhausted

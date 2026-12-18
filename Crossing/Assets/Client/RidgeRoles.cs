@@ -76,21 +76,7 @@ namespace Crossing
                 unit.Kind is not (Hull.Worker or Hull.Heavy or Hull.Patrol or Hull.Scout))
                 return;
 
-            var pool = PoolFor(unit.Kind, faction);
-            Fitting fitting;
-            if (live.TryGetValue(unit.Id, out var prior))
-            {
-                live.Remove(unit.Id);
-                var previous = PoolFor(prior.Kind, prior.Faction);
-                if (previous == pool) fitting = prior;
-                else
-                {
-                    previous.Release(prior);
-                    fitting = pool.Get();
-                }
-            }
-            else fitting = pool.Get();
-            next.Add(unit.Id, fitting);
+            var fitting = Bind(unit.Id, unit.Kind, faction);
             if (unit.Kind == Hull.Worker)
             {
                 // Keep cargo across stops and redirects. Only owner snapshots
@@ -102,6 +88,37 @@ namespace Crossing
             fitting.Pose(unit.Id, position, heading, distance, weight, time);
             fitting.Weapon?.Track(position, aim,
                 unit.Seat == seat && faction == own ? unit.Rounds : 0, time);
+        }
+
+        internal void Aboard(Resident passenger, Side faction, Vector3 position, Quaternion heading)
+        {
+            // A berth carries identity and role. Stores and weapon state are
+            // stowed until the server returns a field contact on disembarkation.
+            var fitting = Bind(passenger.Id, passenger.Kind, faction);
+            if (passenger.Kind == Hull.Worker) fitting.Load(0, false, 0);
+            fitting.Pose(passenger.Id, position, heading, 0, 0, time);
+            fitting.Weapon?.Reset();
+            fitting.Weapon?.Track(position, Vector3.zero, 0, time);
+        }
+
+        private Fitting Bind(int id, Hull kind, Side faction)
+        {
+            var pool = PoolFor(kind, faction);
+            Fitting fitting;
+            if (live.TryGetValue(id, out var prior))
+            {
+                live.Remove(id);
+                var previous = PoolFor(prior.Kind, prior.Faction);
+                if (previous == pool) fitting = prior;
+                else
+                {
+                    previous.Release(prior);
+                    fitting = pool.Get();
+                }
+            }
+            else fitting = pool.Get();
+            next.Add(id, fitting);
+            return fitting;
         }
 
         internal Vector3 CombatPort(DuelView view, Contact unit, Vector3 ground, Vector3 aim)
