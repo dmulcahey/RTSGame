@@ -18,7 +18,7 @@ namespace Crossing
         // ValleyMesh converts sRGB to linear once. No paving or concrete alpha.
         private const uint Shadow = 0x14191f, Boot = 0x212830, Steel = 0x4a535d, Alloy = 0x91999f;
         private const uint Enamel = 0xdce1e2, Pearl = 0xf2f2e9, Rim = 0xb9c4ce;
-        private const uint Cobalt = 0x124291, Glint = 0x172168c3, Diode = 0x66bee6ff;
+        private const uint Cobalt = 0x124291, Glint = 0x172168c3;
         private const uint Basalt = 0x353534, Ash = 0x565451, Stone = 0xb2a28e;
         private const uint Copper = 0xa46832, Bronze = 0x89572e, Foil = 0xe4a841;
         private const uint Gold = 0xf3be58, Amber = 0x9affb652, Warm = 0x5bfad08c;
@@ -48,9 +48,10 @@ namespace Crossing
             {
                 case PatrolCU: Cordon(m,lod); break;
                 case PatrolFS: Leaves(m,lod); break;
-                case HeavyCU: CustodianPair(m,lod); break;
+                case HeavyCU: CustodianHeavy(m,lod); break;
                 case HeavyFS: FarShoreSingle(m,lod); break;
-                case MantleCU: case MantleFS: Mantle(m,lod,key == MantleCU); break;
+                case MantleCU: CustodianMantle(m,lod); break;
+                case MantleFS: FarShoreMantle(m,lod); break;
                 default: throw new ArgumentOutOfRangeException(nameof(key));
             }
             return m.Bake(key + "_LOD" + lod,true);
@@ -69,7 +70,8 @@ namespace Crossing
             uint edge = cu ? Rim : Copper;
             if (lod == 2)
             {
-                m.Box(0,(Seat-.025f)*.5f,0,.336f,Seat+.025f,.246f,Steel);
+                if(cu) m.Pipe(Y(-.0245f),Y(Seat),.18f,Steel,6,.861f);
+                else m.Box(0,(Seat-.025f)*.5f,0,.336f,Seat+.025f,.246f,Steel);
                 return;
             }
             bool near = lod == 0;
@@ -91,12 +93,126 @@ namespace Crossing
             }
         }
 
+        // A rail or fairing has a lower return, hard shoulder and a raked
+        // upper face. Follow the changing section along Z. This preserves
+        // the plan taper and overhang that a stack of square housings lost.
+        private readonly struct Section
+        {
+            internal readonly float X, Z, Width, Low, High;
+            internal Section(float z,float x,float halfWidth,float low,float high)
+            {
+                X=x; Z=z; Width=halfWidth; Low=low; High=high;
+            }
+
+            internal Vector3 Point(int i,bool distant)
+            {
+                float h=High-Low;
+                float bevel=distant ? 0 : Mathf.Min(.21f*Width,.18f*h);
+                float upper=Mathf.Min(.39f*Width,.36f*h);
+                return i switch
+                {
+                    0 => V(X+Width-bevel,Low,Z),
+                    1 => V(X+Width,Low+bevel,Z),
+                    2 => V(X+Width,High-upper,Z),
+                    3 => V(X+Width-upper,High,Z),
+                    4 => V(X-Width+upper,High,Z),
+                    5 => V(X-Width,High-upper,Z),
+                    6 => V(X-Width,Low+bevel,Z),
+                    _ => V(X-Width+bevel,Low,Z)
+                };
+            }
+        }
+
+        private static void Fairing(ValleyMesh m,int lod,uint paint,params Section[] stations)
+        {
+            // At survey distance omit just the two lower bevels.
+            bool far=lod==2;
+            int count=far ? 6 : 8;
+            Vector3 P(int k,int i) => stations[k].Point(far ? i+1 : i,far);
+            for(int i=0;i<count;i++)
+            {
+                int j=(i+1)%count;
+                uint colour=i==(far ? 5 : 7) ? Steel :
+                    (i==(far ? 1 : 2) || i==(far ? 3 : 4)) && paint==Enamel ? Pearl : paint;
+                // ValleySurface uses metric UV0 distances to reveal worn
+                // edges. Keep stations inside one panel free of fake seams.
+                Color srgb=new Color32((byte)(colour>>16),(byte)(colour>>8),(byte)colour,(byte)(colour>>24));
+                Color32 tint=srgb.linear;
+                for(int k=1;k<stations.Length;k++)
+                {
+                    var a=P(k-1,i); var b=P(k-1,j); var c=P(k,j); var d=P(k,i);
+                    Vector3 normal=Vector3.Cross(c-a,d-b).normalized;
+                    float u=(b-a).magnitude, v=(c-d).magnitude;
+                    float left=(d-a).magnitude, right=(c-b).magnitude;
+                    float tail=k==1 ? 0 : 1, tip=k==stations.Length-1 ? 0 : 1;
+                    int first=m.Add(a,normal,tint,new Vector4(0,tail,u,left+tip));
+                    m.Add(b,normal,tint,new Vector4(u,tail,0,right+tip));
+                    m.Add(c,normal,tint,new Vector4(v,right+tail,0,tip));
+                    m.Add(d,normal,tint,new Vector4(0,left+tail,v,tip));
+                    m.Face(first,first+1,first+2,first+3);
+                }
+            }
+            int last=stations.Length-1;
+            for(int i=1;i<count-1;i++)
+            {
+                m.Triangle(P(0,0),P(0,i+1),P(0,i),paint);
+                m.Triangle(P(last,0),P(last,i),P(last,i+1),paint);
+            }
+        }
+
+        // CU-U09's angled shoulders face the drive direction independently
+        // of the azimuth head. A black beam bridges the open waist of each
+        // pair. The continuous blue cut and the chin lamp identify the front.
+        private static void CustodianMantle(ValleyMesh m,int lod)
+        {
+            Bearing(m,lod,true);
+            for(int side=-1;side<=1;side+=2)
+            {
+                float x=.351f*side;
+                m.Beam(V(.103f*side,.114f,0),V(x,.125f,.054f),.11f,.048f,Steel);
+                m.Beam(V(.31f*side,.115f,-.163f),V(.358f*side,.126f,.308f),.085f,.044f,Boot);
+                Fairing(m,lod,Enamel,
+                    new Section(-.213f,.305f*side,.048f,.128f,.163f),
+                    new Section(-.127f,.327f*side,.091f,.093f,.213f),
+                    new Section(.033f,.339f*side,.075f,.103f,.186f));
+                Fairing(m,lod,Enamel,
+                    new Section(.066f,.338f*side,.071f,.106f,.177f),
+                    new Section(.206f,x,.095f,.092f,.211f),
+                    new Section(.357f,.354f*side,.061f,.114f,.169f));
+                m.Beam(V(.347f*side,.206f,.212f),V(.354f*side,.163f,.353f),.083f,.013f,Cobalt);
+                if(lod==2) continue;
+                m.Box(.354f*side,.14f,.359f,.098f,.036f,.011f,Shadow);
+                m.Box(.354f*side,.142f,.366f,.077f,.013f,.004f,Amber);
+                // Exposed cross-pin under the break between the two plates.
+                Vector3 pin=V(.338f*side,.127f,.05f);
+                Vector3 axis=Vector3.right*side;
+                m.Pipe(pin-.04f*axis,pin+.052f*axis,.026f,Alloy,lod==0 ? 12 : 6);
+                if(lod!=0) continue;
+                m.Pipe(pin+.051f*axis,pin+.061f*axis,.017f,Steel,12);
+                m.Pipe(pin+.061f*axis,pin+.064f*axis,.009f,Bronze,8);
+                for(int slot=0;slot<3;slot++)
+                {
+                    float z=-.106f+slot*.027f;
+                    float y=.213f-(z+.127f)*.169f;
+                    m.Beam(V(.303f*side,y,z),V(.352f*side,y-.002f,z+.009f),.011f,.007f,Steel);
+                }
+                for(int i=0;i<2;i++)
+                {
+                    var p=V((i==0 ? .405f : .433f)*side,.144f,i==0 ? -.107f : .199f);
+                    m.Pipe(p,p+.017f*axis,.012f,Alloy,10);
+                    m.Pipe(p+.017f*axis,p+.02f*axis,.006f,Boot,6);
+                }
+                m.Beam(V(.158f*side,.119f,-.038f),V(.296f*side,.126f,-.142f),.026f,.027f,Rim);
+                m.Beam(V(.36f*side,.210f,.211f),V(.367f*side,.169f,.35f),.009f,.006f,Glint);
+            }
+        }
+
         // Armour belongs to the hull. The scratched tips point forward even
         // when a gun behind the crew causes a 180 degree traverse.
-        private static void Mantle(ValleyMesh m,int lod,bool cu)
+        private static void FarShoreMantle(ValleyMesh m,int lod)
         {
-            Bearing(m,lod,cu);
-            uint shell = cu ? Enamel : Basalt, trim = cu ? Cobalt : Copper;
+            Bearing(m,lod,false);
+            const uint shell = Basalt, trim = Copper;
             for(int side=-1;side<=1;side+=2)
             {
                 if(lod==2)
@@ -108,25 +224,15 @@ namespace Crossing
                 bool near = lod==0;
                 m.Beam(V(.121f*side,.083f,0),V(.36f*side,.117f,.046f),.121f,.055f,Steel);
                 m.Beam(V(.313f*side,.119f,-.176f),V(.35f*side,.119f,.317f),.111f,.068f,Boot);
-                if(cu)
+                // Overlapping black scales, shorter in the rear. Keep a
+                // physical vent between the forward pairs.
+                for(int i=0;i<3;i++)
                 {
-                    m.Housing(V(.332f*side,.153f,.037f),V(.168f,.1f,.505f),.055f,.022f,shell,side*4);
-                    m.Housing(V(.35f*side,.145f,.303f),V(.151f,.109f,.149f),.032f,.017f,shell,side*4);
-                    m.Box(.352f*side,.167f,.303f,.154f,.023f,.075f,trim,side*4);
-                    m.Box(.355f*side,.2f,.281f,.1f,.006f,.047f,Glint,side*4);
+                    var centre=V(side*(.322f+i*.016f),.147f,.078f+i*.184f-.184f);
+                    m.Housing(centre,V(.182f,.102f,.178f),.03f,.013f,i==1 ? Ash : Basalt,side*4);
+                    m.Box(centre.x,.194f,centre.z-.048f,.128f,.012f,.014f,Copper,side*4);
                 }
-                else
-                {
-                    // Overlapping black scales, shorter in the rear. Keep a
-                    // physical vent between the forward pairs.
-                    for(int i=0;i<3;i++)
-                    {
-                        var centre=V(side*(.322f+i*.016f),.147f,.078f+i*.184f-.184f);
-                        m.Housing(centre,V(.182f,.102f,.178f),.03f,.013f,i==1 ? Ash : Basalt,side*4);
-                        m.Box(centre.x,.194f,centre.z-.048f,.128f,.012f,.014f,Copper,side*4);
-                    }
-                    m.Box(.355f*side,.144f,.356f,.124f,.029f,.021f,Foil);
-                }
+                m.Box(.355f*side,.144f,.356f,.124f,.029f,.021f,Foil);
                 if(!near) continue;
                 for(int i=0;i<3;i++)
                 {
@@ -136,7 +242,7 @@ namespace Crossing
                     m.Pipe(V(x+side*.021f,.138f,z),V(x+side*.026f,.138f,z),.007f,Shadow,6);
                 }
                 m.Beam(V(.157f*side,.121f,-.047f),V(.295f*side,.13f,-.139f),.023f,.021f,trim);
-                m.Box(.351f*side,.127f,cu ? .378f : .37f,.07f,.011f,.006f,Warm);
+                m.Box(.351f*side,.127f,.37f,.07f,.011f,.006f,Warm);
             }
         }
 
@@ -178,58 +284,108 @@ namespace Crossing
             }
         }
 
-        // CU-U08. The visor is interrupted by the two exposed pin axes.
-        // The open back and the sightline above the rim survive command LOD.
+        // CU-U08 and CU-Y06. A raked apron rolls under the cobalt transom.
+        // Keep the two exposed hinge gaps, the open rear and dark interior
+        // visible at command distance. The pale roof is one folded rim.
         private static void Cordon(ValleyMesh m,int lod)
         {
             Bearing(m,lod,true);
-            var centre=V(0,.28f,-.123f);
-            if(lod==2)
+            bool near=lod==0, far=lod==2;
+            var centre=V(0,0,-.118f);
+            const float pitch=1.184f, half=.553f;
+            const float crown=.368f;
+            int n=near ? 10 : far ? 2 : 4;
+            for(int leaf=-1;leaf<=1;leaf++)
             {
-                m.Box(0,.317f,.02f,.345f,.188f,.401f,Enamel);
-                for(int i=-1;i<=1;i++)
+                float start=Mathf.PI*.5f+leaf*pitch-half;
+                // Panels taper towards the two free tips. Each section is
+                // closed at both hinges, with no back-facing duplicate faces.
+                Vector3 Edge(int i,int band)
                 {
-                    m.Box(i*.25f,.282f,i==0 ? .23f : .103f,.336f,.126f,.073f,Enamel,i*55);
-                    m.Box(i*.25f,.348f,i==0 ? .23f : .103f,.336f,.021f,.073f,Cobalt,i*55);
+                    float u=(float)i/n;
+                    float taper=leaf==0 ? 0 : (leaf>0 ? u : 1-u);
+                    Vector3 radial=Rad(start+2*half*u);
+                    (float r,float h)=band switch
+                    {
+                        0 => (.330f,.223f),
+                        1 => (.379f,.240f),
+                        2 => (.411f,.302f),
+                        3 => (.389f,.356f),
+                        4 => (.379f,crown),
+                        5 => (.343f,.351f),
+                        _ => (.331f,.302f)
+                    };
+                    return centre + radial*(r-.024f*taper) + Y(h+.014f*taper);
                 }
-                Bore(m,lod,GuardTube,.131f,.041f,Alloy);
-                return;
+                // From below the leading edge, up the front and down the back.
+                int count=far ? 4 : 7;
+                int Band(int j) => far ? (j==0 ? 0 : j==1 ? 2 : j==2 ? 3 : 5) : j;
+                for(int j=0;j<count;j++)
+                {
+                    int a=Band(j), b=Band((j+1)%count);
+                    uint paint=a switch
+                    {
+                        0 => far ? Enamel : Rim, 1 => Enamel, 2 => Cobalt,
+                        3 => Pearl, 4 => Rim, 5 => Glint, _ => Enamel
+                    };
+                    for(int i=0;i<n;i++)
+                        m.Quad(Edge(i,a),Edge(i,b),Edge(i+1,b),Edge(i+1,a),paint);
+                }
+                for(int j=1;j<count-1;j++)
+                {
+                    m.Triangle(Edge(0,0),Edge(0,Band(j+1)),Edge(0,Band(j)),Rim);
+                    m.Triangle(Edge(n,0),Edge(n,Band(j)),Edge(n,Band(j+1)),Rim);
+                }
+                if(!near) continue;
+                for(int i=0;i<n;i++)
+                {
+                    // Return lip at the sill. The outward offset follows the
+                    // cut so the cold glint never floats over the free ends.
+                    var a=Edge(i,2);
+                    var b=Edge(i+1,2);
+                    m.Quad(a-Y(.003f),a+Y(.004f),b+Y(.004f),b-Y(.003f),Glint);
+                }
             }
-            bool near=lod==0;
-            m.Housing(V(0,.301f,-.018f),V(.329f,.156f,.329f),.071f,.024f,Rim);
-            m.Housing(V(0,.387f,.084f),V(.207f,.15f,.301f),.037f,.014f,Enamel);
-            m.Box(0,.466f,.08f,.119f,.013f,.163f,Cobalt);
             for(int side=-1;side<=1;side+=2)
             {
-                var hinge=centre+Rad(Mathf.PI*.5f+side*.608f)*.329f;
-                m.Beam(V(-side*.083f,.267f,.039f),hinge,.073f,.064f,Steel);
-                m.Pipe(hinge-Y(.062f),hinge+Y(.068f),.022f,Alloy,near ? 12 : 6);
-                if(near)
-                {
-                    m.Pipe(hinge+Y(.066f),hinge+Y(.075f),.014f,Boot,8);
-                    m.Beam(V(-side*.118f,.264f,-.072f),V(-side*.318f,.264f,-.106f),.029f,.037f,Alloy);
-                }
-            }
-            for(int panel=-1;panel<=1;panel++)
-            {
-                float a=Mathf.PI*.5f+panel*1.222f-.577f;
-                float b=a+1.154f;
-                int n=near ? 11 : 3;
-                m.Arc(centre-Y(.011f),.308f,.357f,.092f,Enamel,a,b,n);
-                m.Arc(centre+Y(.055f),.312f,.354f,.04f,Cobalt,a,b,n);
+                var axis=centre+Rad(Mathf.PI*.5f+side*pitch*.5f)*.375f;
+                m.Beam(V(-side*.098f,.269f,.036f),axis+Y(.283f),.046f,.052f,Steel);
+                if(far) continue;
+                m.Pipe(axis+Y(.228f),axis+Y(.366f),.019f,Alloy,near ? 12 : 6);
                 if(!near) continue;
-                m.Arc(centre+Y(.079f),.307f,.357f,.009f,Pearl,a,b,n);
-                m.Arc(centre+Y(.041f),.353f,.356f,.006f,Glint,a,b,n);
-                m.Arc(centre-Y(.053f),.348f,.359f,.009f,Rim,a,b,n);
-                float mid=(a+b)*.5f;
-                m.Arc(centre-Y(.028f),.357f,.36f,.009f,Warm,mid-.077f,mid+.077f,3);
+                foreach(float h in new[]{.25f,.331f})
+                    m.Pipe(axis+Y(h),axis+Y(h+.018f),.026f,Rim,12);
+                m.Pipe(axis+Y(.366f),axis+Y(.372f),.012f,Bronze,10);
+                var tip=centre+Rad(Mathf.PI*.5f+side*(pitch+half))*.332f;
+                m.Beam(V(-side*.105f,.274f,-.059f),tip+Y(.286f),.022f,.028f,Steel);
             }
-            m.Pipe(At(GuardTube,.166f),At(GuardTube,.335f),.052f,Boot,near ? 14 : 7);
-            Bore(m,lod,GuardTube,.31f,.034f,Alloy);
+
+            // Raised cheek lines meet a much narrower head above the rim.
+            Fairing(m,lod,Enamel,
+                new Section(-.174f,0,.089f,.251f,.351f),
+                new Section(-.083f,0,.133f,Seat,.414f),
+                new Section(.017f,0,.157f,Seat,.487f),
+                new Section(.141f,0,.098f,.273f,.472f));
+            Fairing(m,lod,Steel,
+                new Section(.053f,0,.101f,.372f,.475f),
+                new Section(.313f,0,.066f,.398f,.464f));
+            m.Beam(V(0,.477f,.128f),V(0,.462f,.307f),.097f,.013f,Cobalt);
+            if(far)
+            {
+                m.Pipe(At(GuardTube,.285f),GuardTube,.041f,Steel,6,.86f,false);
+                m.Pipe(At(GuardTube,.614f),At(GuardTube,.619f),.035f,Shadow,6);
+                return;
+            }
+            Bore(m,lod,GuardTube,.281f,.036f,Alloy);
+            m.Pipe(At(GuardTube,.317f),At(GuardTube,.418f),.053f,Enamel,near ? 14 : 7,.80f);
+            m.Beam(V(0,.483f,.015f),V(0,.401f,-.099f),.103f,.016f,Cobalt);
             if(!near) return;
-            m.Pipe(At(GuardTube,.242f),At(GuardTube,.291f),.054f,Enamel,18);
-            for(int i=0;i<4;i++)
-                m.Box(0,.384f,-.076f-i*.025f,.11f,.014f,.013f,Steel);
+            m.Pipe(At(GuardTube,.421f),At(GuardTube,.432f),.043f,Cobalt,14);
+            for(int i=0;i<3;i++)
+            {
+                float z=-.084f+.028f*i;
+                m.Box(0,.42f+.020f*i,z,.087f,.011f,.012f,Rim);
+            }
         }
 
         // FS-U03 and the Far Shore plate. Each shield leaf has a proper
@@ -319,24 +475,18 @@ namespace Crossing
 
         // The ring and the loader share a real opening. The copper reel is
         // a separate, owner-visible item. Empty mounts retain the socket floor.
-        private static void Receiver(ValleyMesh m,int lod,bool cu)
+        private static void FarShoreReceiver(ValleyMesh m,int lod)
         {
             bool near=lod==0;
             int n=near ? 24 : 10;
             m.Pipe(Y(Seat),Y(.265f),.162f,Boot,n);
-            if(cu)
-            {
-                m.Housing(V(0,.282f,-.068f),V(.523f,.062f,.485f),.083f,.018f,Enamel);
-                m.Housing(V(0,.312f,-.073f),V(.427f,.018f,.395f),.068f,.007f,Cobalt);
-            }
-            else
-                m.Housing(V(0,.282f,-.062f),V(.465f,.062f,.469f),.077f,.018f,Basalt);
+            m.Housing(V(0,.282f,-.062f),V(.465f,.062f,.469f),.077f,.018f,Basalt);
             m.Pipe(Magazine-Y(.008f),Magazine+Y(.001f),.177f,Shadow,n);
             // Ten-sided LOD1 needs a wider lip so its inradius still clears
             // the .51 x .33 m magazine flange at maximum visual capacity.
             float lip = near ? .174f : .180f;
-            m.Arc(Magazine+Y(.029f),lip+.003f,.206f,.058f,cu ? Rim : Bronze,0,Turn,n);
-            m.Arc(Magazine+Y(.058f),lip,.202f,.009f,cu ? Cobalt : Gold,0,Turn,n);
+            m.Arc(Magazine+Y(.029f),lip+.003f,.206f,.058f,Bronze,0,Turn,n);
+            m.Arc(Magazine+Y(.058f),lip,.202f,.009f,Gold,0,Turn,n);
             if(!near) return;
             m.Arc(Magazine+Y(.022f),.206f,.21f,.01f,Boot,0,Turn,24);
             m.Drum(Magazine+Y(.003f),.092f,.089f,.005f,Steel,20);
@@ -350,49 +500,109 @@ namespace Crossing
                 m.Pipe(socket+Y(.068f),socket+Y(.07f),.004f,Shadow,6);
                 if(i%2==0)
                     m.Box(socket.x+.017f*radial.x,socket.y+.035f,socket.z+.017f*radial.z,
-                          .021f,.054f,.034f,cu ? Steel : Copper,-a*Mathf.Rad2Deg);
+                          .021f,.054f,.034f,Copper,-a*Mathf.Rad2Deg);
             }
         }
 
-        // CU-U09 corner protection and blue inset. CU-B03 paired polished
-        // tubes share one azimuth ring. The two bores have distinct sockets.
-        private static void CustodianPair(ValleyMesh m,int lod)
+        // CU-Y41 and CU-Y46. The coupling floor and transverse axle survive
+        // depletion. Only the owner is shown the removable wound cartridge.
+        private static void CustodianHeavy(ValleyMesh m,int lod)
         {
-            if(lod==2)
-            {
-                m.Box(0,.289f,-.046f,.539f,.132f,.495f,Enamel);
-                m.Box(0,.364f,-.072f,.376f,.02f,.366f,Cobalt);
-                m.Box(0,.342f,.215f,.293f,.126f,.284f,Enamel);
-                Bore(m,lod,CustodianTube,.301f,.045f,Alloy);
-                Bore(m,lod,Mirror(CustodianTube),.301f,.045f,Alloy);
-                return;
-            }
-            Receiver(m,lod,true);
-            bool near=lod==0;
-            m.Housing(V(0,.322f,.206f),V(.334f,.144f,.199f),.051f,.019f,Cobalt);
-            m.Housing(V(0,.368f,.247f),V(.264f,.112f,.198f),.041f,.019f,Pearl);
-            m.Box(0,.41f,.349f,.174f,.017f,.012f,Glint);
+            bool near=lod==0, far=lod==2;
+            m.Pipe(Y(Seat),Y(.271f),.165f,Boot,near ? 20 : far ? 6 : 9,.94f);
+            Fairing(m,lod,Enamel,
+                new Section(-.309f,0,.188f,.263f,.306f),
+                new Section(-.217f,0,.266f,.246f,Magazine.y),
+                new Section(.166f,0,.265f,.25f,Magazine.y),
+                new Section(.25f,0,.201f,.276f,.307f));
+            m.Box(0,.314f,Magazine.z,.372f,.006f,.416f,Boot);
+
+            Vector3 axis=Magazine+Y(RidgeCombatMount.AxleRise);
+            const float pin=RidgeCombatMount.AxleShoulder;
+            m.Pipe(axis-Vector3.right*(pin+.045f),axis+Vector3.right*(pin+.045f),
+                .026f,Steel,near ? 14 : 6);
             for(int side=-1;side<=1;side+=2)
             {
-                var end=side==1 ? CustodianTube : Mirror(CustodianTube);
-                m.Housing(V(.236f*side,.312f,-.047f),V(.087f,.133f,.399f),.037f,.013f,Enamel);
-                m.Box(.236f*side,.376f,-.036f,.055f,.01f,.189f,Cobalt);
-                var pivot=V(.143f*side,.346f,.204f);
-                m.Pipe(pivot,pivot+Vector3.right*(side*.056f),.074f,Steel,near ? 20 : 8);
-                m.Pipe(pivot+Vector3.right*(side*.053f),pivot+Vector3.right*(side*.061f),
-                    .055f,Rim,near ? 16 : 8);
-                m.Pipe(At(end,.302f),At(end,.467f),.053f,Steel,near ? 18 : 8);
-                Bore(m,lod,end,.44f,.038f,Alloy);
+                var outboard=side*Vector3.right;
+                var shoulder=axis+(pin+.025f)*outboard;
+                // An open A-frame, with the ends of the pin and bronze
+                // bushings visible from either side of the empty saddle.
+                for(int leg=-1;leg<=1;leg+=2)
+                {
+                    var foot=Magazine+(pin+.03f)*outboard+Vector3.forward*(leg*.165f);
+                    m.Beam(foot,shoulder,.033f,.046f,Enamel);
+                    if(!near) continue;
+                    m.Housing(foot+Y(.008f),V(.056f,.027f,.074f),.012f,.006f,Rim);
+                    foreach(int sign in new[]{-1,1})
+                    {
+                        var bolt=foot+Y(.017f)+Vector3.forward*(sign*.025f);
+                        m.Pipe(bolt,bolt+Y(.011f),.007f,Steel,6);
+                    }
+                }
+                if(far) continue;
+                // Maintain at least .004 m of clearance to the winding.
+                m.Pipe(shoulder-.021f*outboard,shoulder+.029f*outboard,.044f,Rim,near ? 18 : 8);
+                m.Pipe(shoulder+.027f*outboard,shoulder+.037f*outboard,.029f,Bronze,near ? 16 : 6);
+                // The yellow hand rail stays below the exposed pin.
+                float x=side*.252f;
+                var a=V(x,.39f,-.227f);
+                var b=V(x,.39f,.105f);
+                m.Pipe(a,b,.009f,Foil,near ? 8 : 4);
+                foreach(var point in new[]{a,b})
+                    m.Pipe(point-Y(.09f),point,.009f,Foil,near ? 8 : 4);
                 if(!near) continue;
-                m.Pipe(At(end,.339f),At(end,.422f),.054f,Enamel,18,.935f);
-                m.Pipe(pivot+Vector3.right*(side*.06f),pivot+Vector3.right*(side*.068f),.031f,Cobalt,16);
-                m.Pipe(pivot+Vector3.right*(side*.068f),pivot+Vector3.right*(side*.073f),.014f,Alloy,8);
-                m.Box(.274f*side,.304f,-.052f,.015f,.033f,.244f,Cobalt);
-                m.Box(.282f*side,.304f,-.004f,.005f,.008f,.094f,Diode);
-                m.Box(.237f*side,.372f,-.181f,.051f,.016f,.027f,Warm);
-                for(int i=0;i<3;i++)
-                    m.Box(.236f*side,.382f,.017f-.048f*i,.035f,.004f,.009f,Glint);
+                m.Pipe(shoulder+.036f*outboard,shoulder+.043f*outboard,.018f,Boot,10);
+                m.Pipe(shoulder+.043f*outboard,shoulder+.047f*outboard,.013f,Gold,8);
+                m.Box(x,.283f,-.029f,.036f,.03f,.171f,Cobalt);
+                for(int vent=0;vent<5;vent++)
+                    m.Box(side*.272f,.283f,-.09f+.03f*vent,.006f,.02f,.013f,Steel);
             }
+            // The forward fairing sits below the pin and clears the full
+            // flange. Its long sloping top breaks into two amber cheek lights.
+            Fairing(m,lod,Enamel,
+                new Section(.165f,0,.176f,.274f,.424f),
+                new Section(.254f,0,.228f,.255f,.463f),
+                new Section(.506f,0,.211f,.253f,.447f),
+                new Section(.765f,0,.132f,.297f,.399f));
+            m.Beam(V(0,.464f,.251f),V(0,.447f,.501f),.128f,.012f,Cobalt);
+            // Keep the split event sockets on one warm aperture. The glass
+            // and its black recess end behind both mouths, with clear air
+            // between upper and lower returns, even on the survey mesh.
+            Vector3 slit=CustodianTube-Vector3.right*CustodianTube.x;
+            m.Box(0,slit.y,slit.z-.022f,.221f,.068f,.021f,Shadow);
+            m.Box(0,slit.y,slit.z-.009f,.16f,.019f,.006f,Amber);
+            m.Beam(V(0,.389f,slit.z-.055f),V(0,.383f,slit.z),.206f,.018f,Pearl);
+            m.Beam(V(0,.31f,slit.z-.055f),V(0,.323f,slit.z),.196f,.012f,Rim);
+            if(far) return;
+            m.Beam(V(0,.267f,.33f),V(0,.31f,.743f),.181f,.028f,Boot);
+            for(int side=-1;side<=1;side+=2)
+            {
+                Vector3 eye=V(.236f*side,.347f,.48f);
+                m.Pipe(eye-Vector3.forward*.032f,eye+Vector3.forward*.041f,.049f,Steel,near ? 18 : 8,.896f);
+                m.Pipe(eye+Vector3.forward*.04f,eye+Vector3.forward*.051f,.03f,Amber,near ? 16 : 8,.785f);
+                // Bright folded plate borders the slot at the two outer ends.
+                m.Beam(V(.119f*side,.35f,.753f),V(.11f*side,.351f,slit.z),.027f,.068f,Enamel);
+                if(!near) continue;
+                m.Pipe(eye+Vector3.forward*.033f,eye+Vector3.forward*.042f,.045f,Bronze,16);
+                var head=V(.134f*side,.451f,.46f);
+                m.Beam(head,V(.083f*side,.404f,.743f),.019f,.013f,Rim);
+                // Inset fasteners are below the crease and above the throat.
+                for(int row=0;row<3;row++)
+                {
+                    float z=.532f+.087f*row;
+                    var p=V(side*(.206f-.0265f*row),.34f,z);
+                    var d=V(.016f*side,0,.005f);
+                    m.Pipe(p-d,p+d*.39f,.009f,Steel,8);
+                    m.Pipe(p+d*.38f,p+d*.55f,.005f,Bronze,6);
+                }
+            }
+            if(!near) return;
+            for(int i=0;i<4;i++)
+            {
+                var y=.468f-i*.0033f;
+                m.Box(0,y,.301f+i*.052f,.109f,.009f,.009f,Alloy);
+            }
+            m.Box(0,.37f,slit.z-.012f,.175f,.004f,.004f,Warm);
         }
 
         // FS-M01, wet-bank heavy. Offset amber lens under the basalt lip,
@@ -408,7 +618,7 @@ namespace Crossing
                 Bore(m,lod,HeavyTube,.314f,.055f,Alloy);
                 return;
             }
-            Receiver(m,lod,false);
+            FarShoreReceiver(m,lod);
             bool near=lod==0;
             m.Housing(V(0,.327f,.21f),V(.395f,.174f,.216f),.053f,.024f,Basalt);
             m.Housing(V(0,.406f,.231f),V(.331f,.052f,.249f),.042f,.012f,Ash);

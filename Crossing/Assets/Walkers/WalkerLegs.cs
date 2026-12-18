@@ -5,7 +5,8 @@ namespace Crossing
 {
     internal sealed partial class WalkerMesh
     {
-        private void BuildLeg(int side, int fore)
+        private void BuildLeg(int side, int fore,
+            System.Action<Vector3, int, int>? fairing = null, Finish? skin = null)
         {
             // Rest joint centres match the analytic two-link rig in WalkerPose.hlsl.
             var hip = new Vector3(.395f * side, .737f, .329f * fore);
@@ -18,7 +19,14 @@ namespace Crossing
             Quaternion front = Outboard(side);
 
             Bind(Joint.Chassis);
-            if (close)
+            if (fairing != null)
+            {
+                // The Ridge transfer replaces only the fixed guard and the
+                // removable link covers. All bearings and contacts follow this rig.
+                fairing(hip, side, fore);
+                if (close) BuildSuspension(knee, side, fore);
+            }
+            else if (close)
             {
                 BuildMudguard(hip, side, fore);
                 BuildSuspension(knee, side, fore);
@@ -37,7 +45,7 @@ namespace Crossing
                 Panel((hip + knee) * .5f, new Vector3(.134f, .126f, .371f), Carbon, .023f, upper);
                 Panel(sleeve, new Vector3(.126f, .153f, .194f), Seal, .026f, upper);
                 Panel(sleeve + outward * .015f, new Vector3(.124f, .145f, .176f), Ceramic, .022f, upper);
-                Panel(sleeve + outward * .033f, new Vector3(.094f, .124f, .157f), Shell, .016f, upper);
+                Panel(sleeve + outward * .033f, new Vector3(.094f, .124f, .157f), skin ?? Shell, .016f, upper);
                 Vector3 right = (knee - hip).normalized * -side;
                 Vector3 up = Vector3.Cross(outward, right);
                 Mark(sleeve + outward * .0815f, right * .056f, up * .019f, Caution);
@@ -48,7 +56,7 @@ namespace Crossing
             else
             {
                 Casting((hip + knee) * .5f, new Vector3(.139f, .139f, .372f), Carbon, upper);
-                Casting(sleeve, new Vector3(.157f, .147f, .192f), Shell, upper);
+                Casting(sleeve, new Vector3(.157f, .147f, .192f), skin ?? Shell, upper);
                 Drum(hip, .121f, .196f, Carbon, Across, 9);
                 Drum(hip + outward * .095f, .079f, .027f, Alloy, Across, 7);
             }
@@ -59,7 +67,7 @@ namespace Crossing
             {
                 Panel((knee + ankle) * .5f, new Vector3(.084f, .069f, .361f), Alloy, .018f, lower);
                 Panel(shin, new Vector3(.103f, .113f, .191f), Seal, .016f, lower);
-                Panel(shin + outward * .006f, new Vector3(.102f, .114f, .163f), Carbon, .015f, lower);
+                Panel(shin + outward * .006f, new Vector3(.102f, .114f, .163f), skin ?? Carbon, .015f, lower);
                 Panel(shin + outward * .014f, new Vector3(.093f, .11f, .091f), Stripe, .009f, lower);
                 Drum(knee, .088f, .158f, Carbon, Across, 18, .004f);
                 Drum(knee - outward * .077f, .058f, .018f, Alloy, front, 12);

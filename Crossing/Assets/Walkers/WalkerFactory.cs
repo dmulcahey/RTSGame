@@ -21,6 +21,22 @@ namespace Crossing
 
         public static Mesh MakeCarrier() => new WalkerMesh(0).Build(carrier: true);
 
+        // The recovery scene and April use their own carrier. Ridge's moving
+        // companies share native assets, including the three packed rig streams.
+        public static string RidgeName(bool farShore, int lod)
+        {
+            if ((uint)lod > 2) throw new ArgumentOutOfRangeException(nameof(lod));
+            return (farShore ? "WalkerFS_LOD" : "WalkerCU_LOD") + lod;
+        }
+
+        public static Mesh Ridge(bool farShore, int lod)
+        {
+            string path = "Valley/Kits/" + RidgeName(farShore, lod);
+            var mesh = Resources.Load<Mesh>(path);
+            if (!mesh) throw new InvalidOperationException("Missing walker mesh " + path);
+            return mesh;
+        }
+
         // Mirror WalkerPose.hlsl ChassisPoint for the one serial-zero carrier.
         // The terminal is a separate film mesh. Match the carrier's _FieldTime,
         // including during single-step inspection of a paused simulation.
