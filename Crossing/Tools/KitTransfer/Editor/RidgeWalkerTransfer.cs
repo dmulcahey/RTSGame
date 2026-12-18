@@ -52,7 +52,9 @@ namespace Crossing.Editor
                 var mesh=AssetDatabase.LoadAssetAtPath<Mesh>(path);
                 var loaded=WalkerFactory.Ridge(shore,lod);
                 string guid=AssetDatabase.AssetPathToGUID(path);
-                Check(mesh && !string.IsNullOrEmpty(guid) && identifiers.Add(guid) &&
+                if (mesh == null || loaded == null)
+                    throw new InvalidOperationException("Missing shared walker mesh at "+path);
+                Check(!string.IsNullOrEmpty(guid) && identifiers.Add(guid) &&
                     AssetDatabase.GUIDToAssetPath(guid)==path &&
                     loaded==mesh && WalkerFactory.Ridge(shore,lod)==loaded,
                     "shared resource identity "+path);
@@ -97,7 +99,8 @@ namespace Crossing.Editor
         private static void Inspect(Mesh mesh,bool shore,int lod)
         {
             string key = WalkerFactory.RidgeName(shore,lod);
-            Check(mesh && mesh.isReadable && mesh.name==key && mesh.vertexCount>0 &&
+            if (mesh == null) throw new InvalidOperationException("Missing walker geometry "+key);
+            Check(mesh.isReadable && mesh.name==key && mesh.vertexCount>0 &&
                 mesh.subMeshCount==1 && mesh.GetTopology(0)==MeshTopology.Triangles &&
                 mesh.GetIndexCount(0)>0 && mesh.GetIndexCount(0)%3==0,"geometry "+key);
             Check(mesh.bounds.center==new Vector3(0,.65f,0) &&
