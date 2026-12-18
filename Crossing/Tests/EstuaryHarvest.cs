@@ -1,0 +1,158 @@
+#nullable enable
+using System;
+using System.Linq;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        // Start a short trip beside an almost exhausted shoal. Launch,
+        // construction and dock denial have separate paid-order checks.
+        internal (int Id, ShoreSite Shore) HarvestBoat(int seat,int node)
+        {
+            var sea=layout.Coast!;
+            var p=layout.Site(node);
+            foreach(var edge in sea.Shores)
+            {
+                if(edge.Region!=seat || edge.DY!=-1 || edge.Length<2*RidgeCoast.DockHalf) continue;
+                int along=Math.Clamp(p.X-edge.X,RidgeCoast.DockHalf,edge.Length-RidgeCoast.DockHalf);
+                var at=edge.At(along);
+                if(Math.Abs(at.X-p.X)>18000 || !sea.TryDock(at.X,at.Y,out var site) ||
+                   !sea.Clear(p.X,p.Y,site.Exit.X,site.Exit.Y) ||
+                   !RidgeSiting.FitsDock(layout,RidgeSiting.Site(layout,0,seat,Hull.Dock,site.X,site.Y))) continue;
+                RidgeAdd(seat,Hull.Dock,(site.X,site.Y));
+                RefreshBuildings();
+                mined[node]=453;
+                RefreshSeams();
+                return (RidgeAdd(seat,Hull.Skimmer,(p.X,p.Y)).Id,site);
+            }
+            throw new InvalidOperationException("No clear outer mainland workboat berth");
+        }
+    }
+
+    public static partial class DuelChecks
+    {
+        internal static void EstuaryHarvest()
+        {
+            foreach(int seat in new[]{0,1})
+            {
+                var old=RidgeMap.Generate(615,seat==1).WithFrontier(true,true).WithWilds(RidgeMap.FeederVersion);
+                var m=old.WithCoast();
+                var stock=RidgeConfig.Default;
+                Require(old.SiteTotal==22 && m.DrySites==26 && m.SiteTotal==32 &&
+                    Enumerable.Range(0,22).All(i=>old.Site(i)==m.Site(i) &&
+                    old.Deposit(stock,i)==m.Deposit(stock,i) && old.Active(stock,i)==m.Active(stock,i)),
+                    "Coastal resources moved or diluted older seams");
+                int rare=23+seat*2,wet=28+seat;
+                Require(m.Deposit(stock,rare-1)==7400 && m.Deposit(stock,rare)==1200 &&
+                    Enumerable.Range(26,6).All(i=>m.WetNode(i) && m.Deposit(stock,i)==8000 &&
+                        m.Site(i).Seat==i%2 && !RidgeLayout.IsRare(m.Site(i).Type)),
+                    "Wrong independent coastal budgets or material");
+                var open=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,
+                    Preset((GridField("fog"),0)),false,m);
+                Require(open.Apply(0,Ready) && open.Apply(1,Ready),"Open water readiness");
+                var packet=ShelterPacket(open,seat);
+                Require(packet.Remaining.Length==32 && packet.Observed(31) && packet.Remaining[31]==8000,
+                    "Last shoal missing from seat packet");
+
+                var cfg=Preset((GridField("worksEnabled"),0),(GridField("weatherTicks"),0),
+                    (GridField("shoalAlloy"),500),(GridField("skimmerTicks"),15),
+                    (GridField("renewTicks"),30),(GridField("gatherTicks"),15));
+                var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,true,m);
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Harvest readiness");
+                var start=d.View(seat);
+                int worker=Own(d,seat,Hull.Worker).Id;
+                Require(!start.Observed(rare) && !start.Observed(wet) &&
+                    start.Remaining[rare]==-1 && start.Remaining[wet]==-1 &&
+                    !d.Apply(seat,new Directive(Maneuver.Gather,worker,rare)),
+                    "An unobserved coast became a private seam");
+                d.StageReach(worker,m.PickupAt(rare,2));
+                var (boat,shore)=d.HarvestBoat(seat,wet);
+                Contact Ship()=>Actor(d,seat,boat);
+                int Cargo()=>d.CrewStepSample(boat,worker).Cargo;
+                Require(d.View(seat).Observed(rare) && d.View(seat).Observed(wet) &&
+                    d.View(1-seat).Remaining[wet]==-1 &&
+                    !d.Apply(seat,new Directive(Maneuver.Gather,worker,wet)) &&
+                    !d.Apply(seat,new Directive(Maneuver.Gather,boat,rare)) &&
+                    !d.Apply(seat,new Directive(Maneuver.Gather,boat,30+seat)),
+                    "Cross-role or unseen gathering");
+                Order(d,seat,Maneuver.Gather,worker,rare);
+                Order(d,seat,Maneuver.Gather,boat,wet);
+                d.Step();
+                Require(Ship().WorkTicks==14 && Actor(d,seat,worker).WorkTicks>0,"No work started");
+                Adjust(d,GridField("coastSeams"),1);
+                Adjust(d,GridField("shoalPairs"),1);
+                Require(Ship().NodeId<0 && Actor(d,seat,worker).NodeId<0 &&
+                    d.View(seat).Remaining[wet]==0 && d.View(seat).Remaining[rare]==0,
+                    "A disabled site kept an empty claimant");
+                Adjust(d,GridField("coastSeams"),2);
+                Adjust(d,GridField("shoalPairs"),3);
+                Require(d.View(seat).Remaining[wet]==47,"Switching pairs restored spent ore");
+                Order(d,seat,Maneuver.Gather,worker,rare);
+                Order(d,seat,Maneuver.Gather,boat,wet);
+                Advance(d,14);
+                Adjust(d,GridField("skimmerLoad"),20);
+                Adjust(d,GridField("skimmerTicks"),30);
+                Order(d,seat,Maneuver.Gather,boat,wet);
+                Require(Ship().WorkTicks==1 && Cargo()==0 && d.View(seat).Remaining[wet]==47,
+                    "Stale quote or early extraction");
+                d.Step();
+                var carrying=Actor(d,seat,worker);
+                Require(carrying.Cargo==cfg.Load(true) && carrying.CargoKind==1 &&
+                    Cargo()==40 && Ship().State==Work.Return && d.View(seat).Stock==start.Stock &&
+                    d.View(seat).Remaining[wet]==7,"Load changed or credited at pickup");
+                Order(d,seat,Maneuver.Stop,worker);
+                Order(d,seat,Maneuver.Stop,boat);
+                int excavated=d.View(seat).Remaining[rare];
+                Advance(d,30);
+                Require(d.View(seat).Remaining[rare]==excavated+1 && d.View(seat).Remaining[wet]==7 &&
+                    Ship().NodeId==wet && Cargo()==40,"Sea renewal, missing land renewal or hidden load");
+                Adjust(d,GridField("shoalAlloy"),600);
+                Require(d.View(seat).Remaining[wet]==107,"Raw stock edit forgot previous mining");
+                Adjust(d,GridField("shoalAlloy"),500);
+                Order(d,seat,Maneuver.Gather,boat,wet);
+                void Receipt(int sum)
+                {
+                    Until(d,90*Duel.Rate,()=>Cargo()==0,"Skimmer did not return");
+                    Require(At(Ship(),shore.Berth) && d.View(seat).Stock==start.Stock+sum &&
+                        d.View(seat).Delivered==sum,"Off-berth credit or wrong delivery total");
+                }
+                Receipt(40);
+                Until(d,90*Duel.Rate,()=>
+                {
+                    var p=d.CrewStepSample(boat,worker);
+                    return (p.X,p.Y)==(m.Site(wet).X,m.Site(wet).Y);
+                },"No repeat voyage");
+                Require(Ship().WorkTicks==29,"Next pickup ignored revised duration");
+                Advance(d,29);
+                Require(Cargo()==7 && d.View(seat).Remaining[wet]==0 &&
+                    d.View(seat).Stock==start.Stock+40,"Partial load lost, duplicated or credited early");
+                Adjust(d,GridField("shoalPairs"),1);
+                Order(d,seat,Maneuver.Stop,boat);
+                Order(d,seat,Maneuver.Gather,boat,wet);
+                Receipt(47);
+                var leave=Ship();
+                Require(leave.State==Work.Move && leave.NodeId<0,"Collector held the empty launch lane");
+                if(seat==0)
+                {
+                    Until(d,60*Duel.Rate,()=>
+                    {
+                        var p=d.CrewStepSample(boat,worker);
+                        return (p.X,p.Y)==(leave.TargetX,leave.TargetY);
+                    },"No physical departure");
+                    long dx=leave.TargetX-shore.Exit.X,dy=leave.TargetY-shore.Exit.Y;
+                    Require(dx*dx+dy*dy>=19002L*19002L,"Hull still blocks the launch");
+                }
+                else Order(d,seat,Maneuver.Stop,boat);
+                Adjust(d,GridField("shoalPairs"),3);
+                Adjust(d,GridField("fog"),0);
+                Advance(d,31);
+                Require(d.View(seat).Remaining[wet]==0 && d.View(seat).Stock==start.Stock+47 &&
+                    Ship().NodeId<0 && (seat==0 || At(Ship(),shore.Berth)) &&
+                    !d.Apply(seat,new Directive(Maneuver.Gather,boat,wet)),
+                    "Exhausted shoal paid or reopened");
+                Console.WriteLine($"PASS Estuary harvest bank {seat} 32 sites, dry renewal, finite sea, quoted 40+7 at berth");
+            }
+        }
+    }
+}

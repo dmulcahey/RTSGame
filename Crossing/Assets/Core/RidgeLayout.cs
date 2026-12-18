@@ -16,7 +16,8 @@ namespace Crossing
         public const int FieldHalfWidth = HomeDepth + 24000;
         public const int MinX = OriginX - FieldHalfWidth, MaxX = OriginX + FieldHalfWidth;
         public const int MinY = SouthY - 67000, MaxY = SouthY + 41000;
-        public const int SiteCount = 14, MaxSites = SiteCount+8, PadCount = 20, SlotCount = 5, BerthCount = 50;
+        public const int SiteCount = 14, MaxSites = SiteCount+8+RidgeCoast.SeamCount+RidgeCoast.ShoalCount;
+        public const int PadCount = 20, SlotCount = 5, BerthCount = 50;
         public const int Clearance = 1150, Neck = 73000;
         // Both terraces are level at every building and loading lane. The
         // approaches rise 1:12 and 1:10. Powers and speed remain horizontal.
@@ -168,6 +169,8 @@ namespace Crossing
         public bool Active(RidgeConfig config,int node)
         {
             var site=Site(node);
+            if(WetNode(node)) return (node-DrySites)/Players<config.ShoalPairs;
+            if(CoastNode(node)) return !IsRare(site.Type) || config.CoastSeams>1;
             if(site.Type==0) return true;
             bool rare=IsRare(site.Type);
             if(config.Fronts(rare)==2) return true;
@@ -214,6 +217,9 @@ namespace Crossing
             // Certification is for the initial survey, independent of later damage.
             if (FreePlacement) return Survey.Playable();
             if (OpenMask!=OriginalPassages) return WithPassages(OriginalPassages).Playable();
+            if(Coast is RidgeCoast coast)
+                foreach(var point in coast.Shoals)
+                    if(!coast.Navigable(point.X,point.Y)) return false;
             double lo=double.MaxValue, hi=0;
             for (int seat=0;seat<2;seat++)
             {
@@ -239,7 +245,7 @@ namespace Crossing
                         if (Blocked(point.X,point.Y)) return false;
                     }
                 }
-                for(int i=0;i<SiteTotal;i++) if(Site(i).Seat==seat)
+                for(int i=0;i<DrySites;i++) if(Site(i).Seat==seat)
                     for(int j=0;j<SlotCount;j++)
                     {
                         var point=PickupAt(i,j);
@@ -428,6 +434,7 @@ namespace Crossing
         public (int X,int Y) PickupAt(int node, int slot)
         {
             var p=Site(node);
+            if(WetNode(node)) return (p.X,p.Y);
             int seat=p.Seat,type=p.Type;
             return (p.X + Lane(seat, slot, type != 0), p.Y + (type == 0 ? -1 : 1) * (NodeHalfZ + RidgeSite.Access));
         }
@@ -562,7 +569,7 @@ namespace Crossing
         {
             int buildings=FreePlacement ? Structures.Length : PadCount;
             int equipment=clearance==0 ? 0 : FreePlacement ? Supports.Length : Extended ? Players : 0;
-            var walls = new (int L, int T, int R, int B)[buildings + SiteTotal + Players*WorkyardCount + equipment];
+            var walls = new (int L, int T, int R, int B)[buildings + DrySites + Players*WorkyardCount + equipment];
             (int, int, int, int) Box(int x, int y, int halfX, int halfZ) =>
                 (x - halfX - clearance, y - halfZ - clearance, x + halfX + clearance, y + halfZ + clearance);
             if (FreePlacement && clearance>0)
@@ -593,7 +600,7 @@ namespace Crossing
                 }
                 walls[i]=Box(site.X,site.Y,site.HalfX,site.HalfY);
             }
-            for (int i = 0; i < SiteTotal; i++)
+            for (int i = 0; i < DrySites; i++)
             {
                 var site = Site(i);
                 walls[buildings + i] = Box(site.X, site.Y, PadHalfX, NodeHalfZ);
@@ -605,7 +612,7 @@ namespace Crossing
                     int civic=Math.Abs(Campus(seat,2).X-OriginX)-CivicWidth/2;
                     int left=Math.Min(civic,BayInner-RingDiameter/2), right=BayOuter+RingDiameter/2;
                     var mid=SurveyPoint(seat,(right+left)/2,Spine);
-                    walls[PadCount+SiteTotal+seat]=Box(mid.X,mid.Y,(right-left)/2,RingDiameter/2);
+                    walls[PadCount+DrySites+seat]=Box(mid.X,mid.Y,(right-left)/2,RingDiameter/2);
                 }
             int next=walls.Length-Players*WorkyardCount;
             for(int seat=0;seat<Players;seat++)

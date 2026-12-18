@@ -111,7 +111,7 @@ namespace Crossing
                 foreach(var e in Join(left,a)) yield return e;
                 foreach(var e in Join(right,b)) yield return e;
                 foreach(var e in Join(a,b)) yield return e;
-                for(int i=RidgeLayout.SiteCount;i<SiteTotal;i++)
+                for(int i=RidgeLayout.SiteCount;i<DrySites;i++)
                 {
                     var p=Site(i);
                     if(p.Seat!=seat)continue;
