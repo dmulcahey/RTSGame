@@ -149,7 +149,8 @@ namespace Crossing
             int lost = Own(d, 0, Hull.Worker).Id;
             var hostile = RidgeLayout.Start(1, 7);
             March(d, 0, lost, (hostile.X, hostile.Y - 8500));
-            Until(d, 3000, () => !d.View(0).Units.Any(c => c.Id == lost), "Worker raid did not take a loss");
+            Until(d, TravelTicks(d, 0, lost, (hostile.X, hostile.Y - 8500)) + 3000,
+                () => !d.View(0).Units.Any(c => c.Id == lost), "Worker raid did not take a loss");
             Require(!Go(d, 0, lost, 6000, 4000) && d.View(0).Events.Count(e =>
                 e.Target == lost && e.Lethal) == 1, "Casualty accepted orders or lost terminal hit");
 

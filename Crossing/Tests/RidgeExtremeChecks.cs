@@ -26,7 +26,8 @@ namespace Crossing
         private static void RidgeExtremes()
         {
             // Maximum global multipliers and matching raw role maxima.
-            var config = Preset((1, 20), (8, 200), (9, 200), (18, 9), (69, 1), (70, 0),
+            var config = Preset((1, RidgeEconomy.RareCost(Hull.Heavy)), (GridField("heavyYard"), 0),
+                (GridField("progression"), 0), (8, 200), (9, 200), (18, 9), (69, 1), (70, 0),
                 (29, 1800), (33, 1200), (34, 1200), (35, 1800), (36, 1500),
                 (39, 1800), (43, 1500), (44, 1800), (48, 1500), (54, 1800));
             foreach (var pair in new[]
@@ -59,7 +60,7 @@ namespace Crossing
                 var q = (RidgeLayout.OriginX + 7000, lane);
                 March(d, 0, left, p);
                 March(d, 1, right, q);
-                Until(d, 1200, () => At(Actor(d, 0, left), p) && At(Actor(d, 1, right), q),
+                Until(d, Math.Max(TravelTicks(d, 0, left, p), TravelTicks(d, 1, right, q)) + 1200, () => At(Actor(d, 0, left), p) && At(Actor(d, 1, right), q),
                     $"Extreme {first}/{second} did not reach span");
                 March(d, 0, left, q);
                 March(d, 1, right, p);

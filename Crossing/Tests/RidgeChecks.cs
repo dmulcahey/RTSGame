@@ -79,6 +79,7 @@ namespace Crossing
 
         private static void RidgeMatch()
         {
+            DefaultOpening();
             RidgeOpening();
             RidgeAdmin();
             RidgeAdminV2();
@@ -174,9 +175,47 @@ namespace Crossing
             }
         }
 
+        // Use the surveyed route and the configured faction speed. Allow the
+        // existing scenario budget for local traffic and arrival interactions.
+        private static int TravelTicks(Duel d, int seat, int id, (int X, int Y) goal)
+        {
+            var view = d.View(seat);
+            var actor = Actor(d, seat, id);
+            double length = SurveyRoute(view.Layout, (actor.X, actor.Y), goal);
+            return (int)Math.Ceiling(length * Duel.Rate / view.Config.Speed(actor.Kind, view.Own));
+        }
+
+        private static void DefaultOpening()
+        {
+            var d = Create(Arena.Ridge);
+            for (int seat = 0; seat < RidgeMap.Players; seat++)
+            {
+                var view = d.View(seat);
+                var hq = Own(d, seat, Hull.Base);
+                var plan = RidgeHomestead.Survey(view, hq.X, hq.Y);
+                int home = RidgeLayout.HomeNode(view.HomePad);
+                int rival = RidgeLayout.HomeNode(d.View(1 - seat).HomePad);
+                Require(view.Layout.FreePlacement && plan.Allowed &&
+                    At(Own(d, seat, Hull.Lead), plan.Crew[0]) &&
+                    view.Units.All(u => u.Seat == seat && u.Health == u.Maximum && u.Health > 0) &&
+                    view.Units.Count(u => u.Kind == Hull.Worker) == view.Config.StartingWorkers &&
+                    view.Remaining[home] > 0 && view.Remaining[rival] == -1,
+                    $"Ridge seat {seat} invalid default HQ, roster or private ore view");
+                Require(d.Apply(seat, Ready), "Default HQ failed to commit");
+            }
+            for (int seat = 0; seat < RidgeMap.Players; seat++)
+                Order(d, seat, Maneuver.Gather, Own(d, seat, Hull.Worker).Id,
+                    RidgeLayout.HomeNode(d.View(seat).HomePad));
+            int delivery = d.Config.StartAlloy + d.Config.Load(false);
+            Until(d, Rate * 60, () => d.View(0).Stock == delivery && d.View(1).Stock == delivery,
+                "Default HQ failed to receive starting alloy");
+            Console.WriteLine("PASS Ridge default home survey, private openings and both first deliveries");
+        }
+
         private static void RidgeOpening()
         {
-            var d = Create(Arena.Ridge); // Custodian host, opposite of Match.
+            // This scenario orders units to fixed coordinates on the original surveyed pads.
+            var d = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, freePlacement: false);
             var v = d.View(0);
             var lead = Own(d, 0, Hull.Lead);
             var hq = Own(d, 0, Hull.Base);
@@ -212,7 +251,7 @@ namespace Crossing
             Require(d.Tick == 108000 && d.Winner < 0 && d.View(1).Stock == v.Stock &&
                 d.View(0).Stock == v.Stock && d.View(0).Rare == v.Rare, "Idle hour changed the match");
             March(d, 0, lead.Id, (6000, 4000));
-            Until(d, 4800, () => At(Actor(d, 0, lead.Id), (6000, 4000)), "Lead failed to reach south deck");
+            Until(d, TravelTicks(d, 0, lead.Id, (6000, 4000)) + 4800, () => At(Actor(d, 0, lead.Id), (6000, 4000)), "Lead failed to reach south deck");
             Advance(d, Rate * 65);
             Require(d.Winner < 0 && d.View(0).Stock == v.Stock && d.View(0).Owners.Length == 0,
                 "Standing at the old centre relay generated income or a result");

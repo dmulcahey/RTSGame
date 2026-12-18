@@ -17,10 +17,11 @@ namespace Crossing
             Require(!RidgeEconomy.CanRetrain(open) &&
                 !d.Apply(0, new Directive(Maneuver.Train, hq, (int)Hull.Worker, guard)),
                 "Early conversion retired a guard");
-            var ambush = RidgeLayout.Exit(1, true, 3);
+            var ambush = RidgeLayout.Exit(1, false, 3);
             foreach (var worker in open.Units.Where(u => u.Kind == Hull.Worker))
                 March(d, 0, worker.Id, ambush);
-            Until(d, 5000, () => d.View(0).Units.All(u => u.Seat != 0 || u.Kind != Hull.Worker),
+            int journey = open.Units.Where(u => u.Kind == Hull.Worker).Max(u => TravelTicks(d, 0, u.Id, ambush));
+            Until(d, journey + 5000, () => d.View(0).Units.All(u => u.Seat != 0 || u.Kind != Hull.Worker),
                 "Mining crew never reached the hostile garrison");
             var stranded = d.View(0);
             int donor = RidgeEconomy.RetrainId(stranded);
