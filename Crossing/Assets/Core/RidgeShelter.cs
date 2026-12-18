@@ -6,6 +6,9 @@ namespace Crossing
 {
     public static class RidgeShelter
     {
+        public static bool ProvidesCover(Hull kind, Side faction, CampusReport works) =>
+            RidgeStanding.Armed(kind) || kind==Hull.Worker && works.LinkedCivic(faction) && works.Arrears==0;
+
         // Protection affects the post, never a passenger's damage or sight.
         public static int Reduction(int guards, RidgeConfig cfg) =>
             (int)Math.Min(50L, (long)Math.Max(0, guards) * cfg.CoverPerGuard);
@@ -65,7 +68,7 @@ namespace Crossing
             if (q == null || !q.Hold) return incoming;
             int guards = 0;
             foreach (var g in q.Guests)
-                if (RidgeStanding.Armed(g.Crew.Kind) || CivicOnline(target.Seat) && g.Crew.Kind==Hull.Worker) guards++;
+                if (RidgeShelter.ProvidesCover(g.Crew.Kind, sides[target.Seat], works[target.Seat])) guards++;
             int reduction = RidgeShelter.Reduction(guards, Config);
             return Math.Max(1, (int)(((long)incoming * (100 - reduction) + 50) / 100));
         }

@@ -1102,10 +1102,15 @@ namespace Crossing
                 WorkerLoad(u,tick);
                 return;
             }
-            var badge=new Rect(p.x-8,p.y+r+2,16,16);
+            // Match a stopped escort to the numbered owner warning without
+            // exposing a rival's standing order or labelling the whole line.
+            bool held=u.Seat==view?.Seat && u.Kind==Hull.Patrol && u.EscortId>0 &&
+                (u.RouteHeld || u.Standby!=Standby.Ready);
+            float width=held ? (u.Id<100 ? 46 : 56) : 16;
+            var badge=new Rect(p.x-width*.5f,p.y+r+2,width,16);
             ridgePins.Add(badge);
             ui.Fill(badge,Ink);
-            ui.Text(badge,RoleLetter(u.Kind),13,tint,true,TextAnchor.MiddleCenter);
+            ui.Text(badge,held ? $"G #{u.Id}" : RoleLetter(u.Kind),13,held ? Amber : tint,true,TextAnchor.MiddleCenter);
         }
     }
 }

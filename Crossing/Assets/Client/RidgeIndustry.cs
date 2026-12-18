@@ -501,7 +501,7 @@ namespace Crossing
                 if (id != u.Id)
                 {
                     id = u.Id;
-                    buildTime = Math.Max(u.BuildTicks, view.Config.Duration(u.Kind));
+                    buildTime = u.BuildTotal > 0 ? u.BuildTotal : Math.Max(u.BuildTicks, view.Config.Duration(u.Kind));
                     lastShot = 0;
                     if (head != null) head.localRotation = rest;
                 }

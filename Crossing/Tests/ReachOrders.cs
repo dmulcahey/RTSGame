@@ -92,8 +92,13 @@ namespace Crossing
                 Adjust(active,GridField("worksPower"),7);
                 Advance(active,29);
                 Require(active.View(other).HomeWorks.Arrears==1,"incorrect service repayment");
+                Require(!RidgeShelter.ProvidesCover(Hull.Worker,Side.Custodians,active.View(other).HomeWorks) &&
+                    RidgeShelter.ProvidesCover(Hull.Patrol,Side.Custodians,active.View(other).HomeWorks),"arrears cover");
                 active.Step();
                 Require(active.View(other).HomeWorks.Arrears==0,"arrears did not clear");
+                Require(RidgeShelter.ProvidesCover(Hull.Worker,Side.Custodians,active.View(other).HomeWorks) &&
+                    !RidgeShelter.ProvidesCover(Hull.Worker,Side.FarShore,active.View(other).HomeWorks) &&
+                    !RidgeShelter.ProvidesCover(Hull.Worker,Side.Custodians,v.HomeWorks),"linked service cover");
                 Order(active,seat,Maneuver.Found,0,1);
                 Advance(active,30);
                 k=active.View(seat).HomeWorks;
