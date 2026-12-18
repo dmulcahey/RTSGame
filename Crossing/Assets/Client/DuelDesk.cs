@@ -35,6 +35,12 @@ namespace Crossing
         private static string NameOf(Side value) => value == Side.Custodians ? "Custodians" : "Far Shore";
         private Vector2 Pointer => new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
         private float Scale => FieldHud.LayoutScale(Screen.width, Screen.height);
+        private static string ElapsedPlay(int ticks)
+        {
+            int seconds=ticks/Duel.Rate;
+            return seconds<3600 ? $"{seconds/60:00}:{seconds%60:00}" :
+                $"{seconds/3600}:{seconds/60%60:00}:{seconds%60:00}";
+        }
         private Rect Board => new Rect((ui.W - 1350) * .5f, (ui.H - 600) * .5f, 1000, 600);
 
         internal void Open(CommandPost owner, string path, Action window)
@@ -354,7 +360,7 @@ namespace Crossing
         private void Orders(float x, float y, DuelView v)
         {
             bool district = v.Own == Side.Custodians;
-            ui.Label(x,y,$"SEAT  {v.Seat + 1}    /    {v.Tick / 1800:00}:{v.Tick / 30 % 60:00}", Mint);
+            ui.Label(x,y,$"SEAT  {v.Seat + 1}    /    {ElapsedPlay(v.Tick)}", Mint);
             ui.Text(new Rect(x,y+32,315,48), NameOf(v.Own), 32, White, true);
             ui.Label(x,y+86,"AGAINST   " + NameOf(v.Rival).ToUpperInvariant(), Amber);
             if (v.Winner >= 0 || confirming)
@@ -368,7 +374,7 @@ namespace Crossing
                 }
                 else
                 {
-                    ui.Text(new Rect(x,y+240,314,60), $"Match ended at {v.Tick / 1800:00}:{v.Tick / 30 % 60:00}", 18, Quiet);
+                    ui.Text(new Rect(x,y+240,314,60), $"Match ended at {ElapsedPlay(v.Tick)}", 18, Quiet);
                     ui.Button(new Rect(x,y+476,314,50), "Return to lobby", Leave, true, Time.unscaledTime-resultTime >= 1);
                 }
                 return;

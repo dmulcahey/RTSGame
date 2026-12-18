@@ -651,16 +651,20 @@ namespace Crossing
         private static bool RidgeCompact(Camera lens,Vector3 world,float focal) =>
             Vector3.Dot(lens.transform.forward,world-lens.transform.position)>focal/15;
 
-        private void RidgeGroundMarks(DuelView v,bool builders,float focal)
+        private void RidgeGroundMarks(DuelView v,bool builders,float focal,Vector2 pointer,int nodeLabel)
         {
             var scene=ridge!;
             ridgeSites.Clear();
+            bool close=scene.CameraPath.FocusId!=0 && scene.CameraPath.Distance<6;
             for (int i=0;i<v.Layout.SiteTotal;i++)
             {
                 if (!RidgeSelection.KnownNode(v,i)) continue;
                 var node=v.Layout.Site(i);
                 var world=scene.Ground(node.X,node.Y)+Vector3.up*RidgeIndustry.SiteHeight;
                 if (!ui.Project(scene.Lens,world,out var p)) continue;
+                // Keep the sight line behind a close-up clear. Inspection
+                // and the inset still use the same seat-visible deposits.
+                if (close && i!=nodeLabel && (p-pointer).sqrMagnitude>30*30) continue;
                 int left=v.Remaining[i];
                 Color tint=v.Observed(i) && left==0 ? Quiet : RidgeLayout.IsRare(node.Type) ? Amber : White;
                 // Keep the two stock symbols distinct even without colour.
@@ -722,9 +726,9 @@ namespace Crossing
                 bool inspect=focus==j;
                 if (pad)
                 {
-                    if (!inspect && !placement.HasValue && !HasBuilder(v,i)) continue;
                     Hull kind=RidgeLayout.Structure(i);
                     bool ready=RidgeOrders.Build(v,selected,i,kind).Allowed;
+                    if (!inspect && !placement.HasValue && !HasBuilder(v,i) && (compact || !ready)) continue;
                     string suffix=HasBuilder(v,i) ? " · assigned" : " pad";
                     string label=RidgeTitle(kind,v.Own)+suffix;
                     RidgeTag(ridgePads,i,p,15,label,14+label.Length*(compact?7:8),
@@ -778,7 +782,7 @@ namespace Crossing
             }
             if (!crossingsOpen) ridgePins.Add(InsetFrame(v.Layout));
             if (projects.width>0) ridgePins.Add(projects);
-            RidgeGroundMarks(v,builders,focal);
+            RidgeGroundMarks(v,builders,focal,pointer,nodeLabel);
             ridgeLeads[0]=ridgeLeads[1]=default;
             healthBars.Clear();
             Contact? detail=null;

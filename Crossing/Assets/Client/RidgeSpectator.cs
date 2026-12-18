@@ -76,6 +76,19 @@ namespace Crossing
             if (watch.SpeedTenths!=prior) sampledAt=achieved=0;
         }
 
+        // Changing perspective deliberately leaves the camera in place.
+        // Resolve a jump against the currently authorized reports only, even
+        // if an old header click arrives after a change of perspective.
+        private void WatchBase(int bank)
+        {
+            if (watch==null || ridge==null || view==null) return;
+            if (watchPov!=RidgeWatch.All && bank!=watchPov) return;
+            var report=bank==view.Seat ? view : secondReport;
+            if (report==null || report.Seat!=bank || report.HomePad<0) return;
+            var p=report.Layout.Pad(report.HomePad);
+            ridge.CameraPath.SurveyFocus(p.X,p.Y);
+        }
+
         private const float RailWidth=414;
         private float WatchLeft => (ui.W-1252)*.5f;
         private float RailLeft => WatchLeft+572;
@@ -113,6 +126,8 @@ namespace Crossing
             if (Input.GetKeyDown(KeyCode.Alpha1)) SwitchReport(RidgeWatch.All);
             if (Input.GetKeyDown(KeyCode.Alpha2)) SwitchReport(0);
             if (Input.GetKeyDown(KeyCode.Alpha3)) SwitchReport(1);
+            if (Input.GetKeyDown(KeyCode.Alpha4)) WatchBase(0);
+            if (Input.GetKeyDown(KeyCode.Alpha5)) WatchBase(1);
             ridge!.Navigate(sliding || ui.Hit(pointer,false));
         }
 
@@ -128,20 +143,27 @@ namespace Crossing
             var area=new Rect(x,HeaderY,474,HeaderHeight);
             ui.Surface(area);
             FactionMark(new Vector2(x+22,area.center.y),report.Own);
-            ui.Fit(new Rect(x+43,area.y+3,124,24),NameOf(report.Own),17,White,true);
+            ui.Fit(new Rect(x+43,area.y+3,112,24),NameOf(report.Own),17,White,true);
             string context=secondReport==null ? seen+" contacts" : report.Seat==0 ? "West" : "East";
-            ui.Fit(new Rect(x+43,area.y+27,124,21),SeatName(report.Seat)+" · "+context,14,accent,true);
+            ui.Fit(new Rect(x+43,area.y+27,112,21),SeatName(report.Seat)+" · "+context,14,accent,true);
             void Stat(int offset,int width,string label,string value)
             {
                 var cell=new Rect(x+offset,area.y,width,area.height);
                 Divider(cell);
-                ui.Text(new Rect(cell.x+2,area.y+3,width-4,18),label,14,Quiet,false,TextAnchor.MiddleCenter);
+                ui.Fit(new Rect(cell.x+2,area.y+3,width-4,18),label,14,Quiet,false,TextAnchor.MiddleCenter);
                 ui.Fit(new Rect(cell.x+2,area.y+20,width-4,29),value,20,White,true,TextAnchor.MiddleCenter);
             }
-            Stat(170,81,"Alloy",StockAmount(report.Stock,report.AlloyFraction));
-            Stat(251,71,"Rare",StockAmount(report.Rare,report.RareFraction));
-            Stat(322,74,"Workers",workers.ToString());
-            Stat(396,78,"Deployed",deployed.ToString());
+            Stat(158,68,"Alloy",StockAmount(report.Stock,report.AlloyFraction));
+            Stat(226,61,"Rare",StockAmount(report.Rare,report.RareFraction));
+            Stat(287,64,"Workers",workers.ToString());
+            Stat(351,71,"Deployed",deployed.ToString());
+            int bank=report.Seat;
+            var home=new Rect(x+422,area.y,52,area.height);
+            Divider(home);
+            Color baseInk=ui.Cell(home,()=>WatchBase(bank));
+            string subject=RidgeBuilding(report,report.HomePad)==null ? "Start" : "Base";
+            ui.Fit(new Rect(home.x,area.y+4,home.width,22),subject,15,baseInk,true,TextAnchor.MiddleCenter);
+            ui.Text(new Rect(home.x,area.y+26,home.width,22),bank==0 ? "4" : "5",14,accent,true,TextAnchor.MiddleCenter,true);
         }
 
         private void DrawWatch(DuelView v)
@@ -154,9 +176,10 @@ namespace Crossing
             // second bank disappear atomically when leaving the audience view.
             var identity=new Rect(FieldMargin,HeaderY,194,HeaderHeight);
             ui.Surface(identity);
-            string result=v.Winner<0 ? "Live · AI vs AI" : v.Winner==2 ? "Draw" : SeatName(v.Winner)+" wins";
+            string result=v.Winner<0 ? "Live "+ElapsedPlay(v.Tick) : v.Winner==2 ? "Draw" : SeatName(v.Winner)+" wins";
             ui.Fit(new Rect(28,16,101,25),result,17,Mint,true);
-            ui.Fit(new Rect(28,40,105,21),watchPov<0 ? "Full vision" : SeatName(watchPov)+" sight only",14,White);
+            ui.Fit(new Rect(28,40,105,21),v.Winner>=0 ? ElapsedPlay(v.Tick) :
+                watchPov<0 ? "Full vision" : SeatName(watchPov)+" sight only",14,White);
             var leave=new Rect(136,HeaderY,74,HeaderHeight);
             Divider(leave);
             var ink=ui.Cell(leave,Leave);
