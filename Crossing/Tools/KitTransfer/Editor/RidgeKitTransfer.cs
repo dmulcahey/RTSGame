@@ -17,12 +17,14 @@ namespace Crossing.Editor
         private const string Folder = Valley + "Kits/";
         private const int MovingLayer = 8;
 
-        private sealed class Family
+        internal sealed class Family
         {
             public readonly string[] Keys;
             public readonly Func<string,int,Mesh> Take;
             public readonly Func<string,(string name, Vector3 point)[]> Sockets;
             public readonly float[] Cut;
+            // A separately glazed assembly can share one projected LOD size.
+            internal Action<string,LODGroup>? Align { get; set; }
             public Family(string[] keys, Func<string,int,Mesh> take,
                 Func<string,(string name, Vector3 point)[]> sockets,
                 float close, float medium, float far)
@@ -40,8 +42,8 @@ namespace Crossing.Editor
         };
 
         private static bool Clear(string key) => key.Contains("Glass",StringComparison.Ordinal);
-        private static string Asset(string key,int lod) => Folder+key+"_LOD"+lod+".asset";
-        private static string Prefab(string key) => Folder+key+".prefab";
+        internal static string Asset(string key,int lod) => Folder+key+"_LOD"+lod+".asset";
+        internal static string Prefab(string key) => Folder+key+".prefab";
 
         internal static void RequireObject(UnityEngine.Object value,string key)
         {
@@ -53,10 +55,10 @@ namespace Crossing.Editor
             if(!good) throw new InvalidOperationException("Kit transfer: "+reason);
         }
 
-        public static void Export() => Process(true);
-        public static void Verify() => Process(false);
+        public static void Export() => Process(true,Families);
+        public static void Verify() => Process(false,Families);
 
-        private static void Process(bool write)
+        internal static void Process(bool write,params Family[] families)
         {
             Material works=AssetDatabase.LoadAssetAtPath<Material>(Valley+"RidgeWorks.mat");
             Material glass=AssetDatabase.LoadAssetAtPath<Material>(Valley+"RidgeGlass.mat");
@@ -72,7 +74,7 @@ namespace Crossing.Editor
                     Check(!File.Exists(path) && !File.Exists(path+".meta") &&
                         !AssetDatabase.LoadMainAssetAtPath(path),"refusing to overwrite "+path);
             }
-            foreach(var family in Families)
+            foreach(var family in families)
             foreach(string key in family.Keys)
             {
                 Check(!string.IsNullOrWhiteSpace(key) && Path.GetFileName(key)==key && !key.Contains(".."),key);
@@ -85,13 +87,13 @@ namespace Crossing.Editor
             }
             if(write)
             {
-                foreach(var family in Families)
+                foreach(var family in families)
                 foreach(string key in family.Keys)
                     Save(family,key,Clear(key)?glass:works);
                 AssetDatabase.SaveAssets();
             }
             int masters=0, meshes=0;
-            foreach(var family in Families)
+            foreach(var family in families)
             foreach(string key in family.Keys)
             {
                 if(write) AssetDatabase.ImportAsset(Prefab(key),ImportAssetOptions.ForceSynchronousImport);
@@ -132,6 +134,7 @@ namespace Crossing.Editor
                 var group=root.AddComponent<LODGroup>();
                 group.SetLODs(levels);
                 group.RecalculateBounds();
+                family.Align?.Invoke(key,group);
                 PrefabUtility.SaveAsPrefabAsset(root,Prefab(key),out bool ok);
                 Check(ok,"failed to create "+key);
             }
