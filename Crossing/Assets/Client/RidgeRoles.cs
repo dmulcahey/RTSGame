@@ -113,6 +113,27 @@ namespace Crossing
             return RidgeCombatMount.LastPort(unit.Kind, faction, Fitting.Socket, ground, aim);
         }
 
+        // Called only on an observed change of pack. Draw has already
+        // retired lost IDs and bound both lenses to this frame's fittings.
+        internal UnityEngine.Pose? SupplySocket(DuelView view, Contact receiver)
+        {
+            if (receiver.Seat != seat || view.Seat != seat || view.Own != own || receiver.Health <= 0 ||
+                !live.TryGetValue(receiver.Id, out var item) || item.Kind != receiver.Kind ||
+                item.Faction != own || !item.Deck.gameObject.activeSelf) return null;
+            var reel = item.Coupling;
+            if (reel == null || !reel.gameObject.activeInHierarchy) return null;
+            // The worker carries its reel upright. A Heavy can hold the
+            // same model on a horizontal or vertical axle. Read the actual
+            // outside flange after the current fill, tilt and yaw were set.
+            var socket = reel.parent;
+            var mesh = reel.GetComponentInChildren<MeshFilter>(true);
+            Bounds bounds = mesh.sharedMesh.bounds;
+            Vector3 edge = Mathf.Abs(Vector3.Dot(socket.up, reel.forward)) > .9f
+                ? new Vector3(.88f, 0, 1) : new Vector3(0, 1, .93f);
+            Vector3 rim = mesh.transform.TransformPoint(bounds.center + Vector3.Scale(bounds.extents, edge));
+            return new UnityEngine.Pose(rim, socket.rotation);
+        }
+
         private ObjectPool<Fitting> PoolFor(Hull kind, Side faction) => kind switch
         {
             Hull.Worker => faction == Side.FarShore ? cups : hoppers,
@@ -164,6 +185,7 @@ namespace Crossing
             private (int amount, bool rare, int rounds) displayed = (-1, false, 0);
             internal readonly Transform Deck;
             internal readonly RidgeCombatMount? Weapon;
+            internal Transform? Coupling => Kind == Hull.Worker ? pack : Weapon?.Magazine;
             internal readonly Hull Kind;
             internal readonly Side Faction;
 

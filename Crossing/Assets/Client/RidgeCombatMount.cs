@@ -9,6 +9,7 @@ namespace Crossing
     internal sealed class RidgeCombatMount
     {
         private readonly Transform deck, head, muzzle;
+        internal Transform? Magazine => reel;
         private readonly Transform? portB, reel;
         private readonly float halfReel;
         private readonly bool heavy;
