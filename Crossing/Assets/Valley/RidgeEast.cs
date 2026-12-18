@@ -876,8 +876,7 @@ namespace Crossing
             m.Beam(At(-3.36f,4.03f,9.66f),At(3.36f,4.03f,9.66f),.23f,.57f,Enamel);
             // Linked shells, counters and panes are an artist-editable unit.
             // The row centre is at the threshold. Its +Z faces the quay.
-            var row=Instantiate(Resources.Load<GameObject>("Valley/Assemblies/MarketRow"),district,false);
-            row.transform.SetLocalPositionAndRotation(At(0,0,8),Quaternion.LookRotation(front,Vector3.up));
+            RidgeKit.PlaceMarketRow(district,At(0,0,8),Quaternion.LookRotation(front,Vector3.up),useLiveLayer:false);
             for(int sign=-1;sign<=1;sign+=2)
             {
                 var grip=At(.23f,1.168f,5.44f+sign*.233f);

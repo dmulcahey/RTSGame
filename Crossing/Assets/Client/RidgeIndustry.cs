@@ -341,8 +341,7 @@ namespace Crossing
                 }
 
                 // The same linked, rotating head also defends the command bay.
-                var prefab = Resources.Load<GameObject>("Valley/Kits/" + tower)
-                    ?? throw new InvalidOperationException("Missing " + tower);
+                var prefab = RidgeKit.RequirePrefab(tower);
                 head = Object.Instantiate(Turret(prefab.transform), fittings, false);
                 head.localPosition = Vector3.up * Roof;
                 foreach (var part in head.GetComponentsInChildren<Transform>(true))
