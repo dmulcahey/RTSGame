@@ -65,13 +65,21 @@ namespace Crossing
             ReachOrders();
             WatchParity();
             FrontierArea(); FrontierRoutes(); WatchPressure();
-            BridgePermits(); RecruitmentChecks();
-            WildChecks(); PlayerSpan(); FreeTerrain(); NorthConvoy();
-            CrewThrough(); CrewThrough(true);
+            TrailChecks();
             CommandOpening();
             CommandService();
             LiveOpening();
             RidgeAdminV2();
+        }
+
+        // Exercise the same public orders in the small terrain run and the
+        // packaged helper suite, including both banks of the escorted trip.
+        internal static void TrailChecks()
+        {
+            BridgePermits(); RecruitmentChecks();
+            WildChecks(); PlayerSpan(); FreeTerrain(); NorthConvoy();
+            CrewThrough(); CrewThrough(true);
+            ConvoyDecision();
         }
     }
 }

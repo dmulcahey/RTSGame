@@ -18,14 +18,7 @@ internal static class Checks
         if (Environment.GetEnvironmentVariable("CROSSING_TRAIL") == "1")
         {
             DuelChecks.RidgeAdminV2();
-            DuelChecks.BridgePermits();
-            DuelChecks.RecruitmentChecks();
-            DuelChecks.NorthConvoy();
-            DuelChecks.FreeTerrain();
-            DuelChecks.PlayerSpan();
-            DuelChecks.WildChecks();
-            DuelChecks.CrewThrough();
-            DuelChecks.CrewThrough(true);
+            DuelChecks.TrailChecks();
             return;
         }
         if (Environment.GetEnvironmentVariable("CROSSING_TRAIL_HOST") == "1") { NetworkChecks.LiveCrossings(System.IO.Path.GetFullPath("Builds/Host/CrossingServer")); return; }
