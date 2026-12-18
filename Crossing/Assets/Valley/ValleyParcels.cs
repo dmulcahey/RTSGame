@@ -110,6 +110,7 @@ namespace Crossing
         {
             stone.SetFloat("_Cultivated", map.Wilds ? 1 : 0);
             if (!map.Wilds) return;
+            map=map.Survey;
             int height = roads.Length/width;
             if (parcels == null)
             {
@@ -154,7 +155,7 @@ namespace Crossing
             Vector2 Texel(int x,int y) => new Vector2(
                 (x-RidgeLayout.OriginX)*.001f/pitch + width*.5f-.5f,
                 (map.MainY-y)*.001f/pitch + south-.5f);
-            void Trace(Vector2 a, Vector2 b, float radius, float strength, bool rut=false)
+            void Trace(Vector2 a, Vector2 b, float radius, float strength, bool rut=false, bool landing=false)
             {
                 float border=(radius+1.75f)/pitch;
                 int x0=Mathf.Max(0,Mathf.FloorToInt(Mathf.Min(a.x,b.x)-border));
@@ -170,13 +171,20 @@ namespace Crossing
                     float d=(from-axis*Mathf.Clamp01(Vector2.Dot(from,axis)*scale)).magnitude*pitch;
                     float weight=1-Smooth(radius-.65f,radius+1.72f,d);
                     if (weight<=0) continue;
+                    int k=j*width+i;
+                    var p=paint[k];
+                    // Continue the parcel surface round the end of the shelf.
+                    // Keep the underlying meadow between the worn tracks.
+                    if (landing)
+                    {
+                        p.a=(byte)Mathf.Max(p.a,Mathf.RoundToInt(255*Smooth(0,.73f,weight)));
+                        p.b=(byte)Mathf.Max(128,p.b);
+                    }
                     if (rut)
                     {
                         float tread=radius<1 ? d : Mathf.Abs(d-.72f);
                         weight*=.69f+.31f*(1-Smooth(.05f,.43f,tread));
                     }
-                    int k=j*width+i;
-                    var p=paint[k];
                     int value=Mathf.RoundToInt(128+127*strength*weight);
                     p.b=(byte)(strength<0 ? Mathf.Min(p.b,value) : Mathf.Max(p.b,value));
                     paint[k]=p;
@@ -184,6 +192,57 @@ namespace Crossing
             }
             void Track((int X,int Y) a,(int X,int Y) b,float radius=1.36f) =>
                 Trace(Texel(a.X,a.Y),Texel(b.X,b.Y),radius,1,true);
+
+            // CU-Y43/44 and FS-Y39. The prepared bank spans the entire
+            // permitted interval, including the lane at either extreme.
+            // Follow the closest service road already rasterised for this
+            // survey. Never use a match's privately selected abutment.
+            Vector2 Landing(int slot)
+            {
+                var band=map.BridgeBand(slot);
+                int middle=(band.Min+band.Max)/2;
+                float lane=RidgeLayout.LaneHalfWidth*.001f;
+                for (int seat=0;seat<RidgeMap.Players;seat++)
+                {
+                    int x=map.Approach(slot,seat).X;
+                    Trace(Texel(x,band.Min),Texel(x,band.Max),lane,.42f,landing:true);
+                    int sign=x<RidgeLayout.OriginX ? -1 : 1;
+                    var stand=Texel(x,middle);
+                    // Find the connection from the inland end of the approach.
+                    // Looking from the water would select the tip of the next
+                    // bridge instead of the road running behind its mouth.
+                    var inland=Texel(RidgeLayout.OriginX+sign*map.NearEdge,middle);
+                    int reach=Mathf.CeilToInt(map.NearEdge*.001f/pitch);
+                    float best=reach*reach;
+                    Vector2 join=stand;
+                    for(int j=Mathf.Max(0,(int)stand.y-reach);j<=Mathf.Min(height-1,(int)stand.y+reach);j++)
+                    for(int dx=0;dx<reach;dx++)
+                    {
+                        int i=(int)stand.x+sign*dx;
+                        if ((uint)i>=width || roads[j*width+i]*(8f/255)>pitch) continue;
+                        var target=new Vector2(i,j);
+                        float score=(target-inland).sqrMagnitude;
+                        if(score>=best) continue;
+                        int tx=RidgeLayout.OriginX+Mathf.RoundToInt((i+.5f-width*.5f)*pitch*1000);
+                        int ty=map.MainY-Mathf.RoundToInt((j+.5f-south)*pitch*1000);
+                        if (!map.Visible(x,middle,tx,ty)) continue;
+                        best=score;
+                        join=target;
+                    }
+                    // A splayed turn enters the working strip from either end.
+                    Vector2 turn=Vector2.Lerp(stand,join,.43f);
+                    Trace(join,turn,1.52f,1,rut:true,landing:true);
+                    Trace(turn,Texel(x,band.Min),1.32f,.94f,rut:true,landing:true);
+                    Trace(turn,Texel(x,band.Max),1.32f,.94f,rut:true,landing:true);
+                }
+                return new Vector2((map.MainY-middle)*.001f,(band.Max-band.Min)*.0005f+lane);
+            }
+            var highBank=Landing(RidgeMap.NorthSite);
+            var southBank=Landing(RidgeMap.SouthSite);
+            var middleBank=Landing(2);
+            stone.SetVector("_HighBank",new Vector4(highBank.x,highBank.y,
+                RidgeMap.ThirdHalf*.001f,RidgeLayout.Bank*.001f));
+            stone.SetVector("_LowBanks",new Vector4(southBank.x,southBank.y,middleBank.x,middleBank.y));
 
             for (int seat=0;seat<RidgeMap.Players;seat++)
             {
@@ -215,9 +274,24 @@ namespace Crossing
             {
                 var lot=map.Workyard(seat,i);
                 int radius=lot.Depth;
-                Trace(Texel(lot.X-lot.Width+radius,lot.Y),Texel(lot.X+lot.Width-radius,lot.Y),radius*.001f+.5f,1);
+                Trace(Texel(lot.X-lot.Width+radius,lot.Y),Texel(lot.X+lot.Width-radius,lot.Y),radius*.001f+.5f,.32f);
                 var door=map.WorkyardEntrance(seat,i);
+                // CourtApron slopes to grade between the two drains. Carry
+                // its wheel marks to the road and loose ballast to each wing.
+                int front=lot.Y+(door.Y<lot.Y ? -radius : radius);
+                int wing=lot.Width-radius/2;
+                Trace(Texel(lot.X-wing,front),Texel(lot.X+wing,front),.85f,.50f);
                 Track(door,(lot.X,lot.Y),1.72f);
+                // A worn maintenance walk skirts the outside of the slab,
+                // picking up its two side drains and continuing round the rear.
+                int back=2*lot.Y-front;
+                Vector2 Corner(int side,int y) => Texel(lot.X+side*lot.Width,y);
+                for(int side=-1;side<=1;side+=2)
+                {
+                    Trace(Texel(lot.X+side*wing,front),Corner(side,front),.54f,.55f);
+                    Trace(Corner(side,front),Corner(side,back),.42f,.72f,rut:true);
+                }
+                Trace(Corner(-1,back),Corner(1,back),.45f,.58f,rut:true);
             }
             for (int id=0;id<RidgeLayout.PadCount;id++)
             {

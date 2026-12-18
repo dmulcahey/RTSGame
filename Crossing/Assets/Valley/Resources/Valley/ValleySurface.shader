@@ -18,6 +18,8 @@ Shader "Crossing/ValleySurface"
         _RouteExtent("Survey size and origin", Vector) = (512,160,256,64)
         _ShelfBays("Industrial bay centres and half width", Vector) = (0,0,0,0)
         _ShelfLanes("Spine half width and service street", Vector) = (0,0,0,0)
+        _HighBank("Upper reach centre, half width and bearing edges", Vector) = (0,0,0,0)
+        _LowBanks("Lower reach centres and half widths", Vector) = (0,0,0,0)
         _BypassZ("Surveyed bypass station", Float) = 26
         _Verge("Path, planting, runoff, extent", 2D) = "black" {}
         _InlandWorks("West service road", Vector) = (0,0,0,0)
@@ -65,6 +67,7 @@ Shader "Crossing/ValleySurface"
             CBUFFER_START(UnityPerMaterial)
                 float _Surface, _FlushDeck, _BypassZ, _Cultivated;
                 float4 _RouteExtent, _ShelfBays, _ShelfLanes;
+                float4 _HighBank, _LowBanks;
                 float4 _VergeMap, _InlandWorks, _InlandEast, _OuterWorks, _OuterEast;
                 float _CanopyMix;
             CBUFFER_END
@@ -179,6 +182,15 @@ Shader "Crossing/ValleySurface"
             float Stripe(float distanceToLine, float width, float aa)
             {
                 return saturate((width - abs(distanceToLine)) / aa + .5) * saturate(2 * width / aa);
+            }
+
+            // Metres to the staggered joints on the quay and its dry face.
+            float2 QuaySeams(float2 face, bool top)
+            {
+                float2 scale = float2(1.84,top ? 1.14 : .74);
+                float2 block = face/scale;
+                block.x += .5*floor(block.y);
+                return abs(frac(block+.5)-.5)*scale;
             }
 
             float RoadDistance(float2 p, float z)
@@ -401,7 +413,8 @@ Shader "Crossing/ValleySurface"
                 float skid = abs(road-.81+rubble*.24+drift*.19);
                 float wheel = 1-smoothstep(.07,.32+min(.16,edge*.48),skid);
                 float polish = saturate(.70+.46*drift-.86*rubble);
-                float tyre = wheel*polish;
+                // Do not lose a loading turn where it meets the paved road.
+                float tyre = max(wheel*polish,.78*rut*(1-hardstand));
                 float crownDust = (1-smoothstep(.04,.57,road))*saturate(.37+drift+1.13*rubble);
                 float3 grit = (float3(.301,.248,.18)+.64*sediment)*grain;
                 float3 path = lerp(grit,earth,.14*loam+tyre*(.34+.19*loam));
@@ -423,6 +436,30 @@ Shader "Crossing/ValleySurface"
                 float relief = bare*(.068*leaves*canopy-.029*rut-.019*wash)
                     - paved*plot.a*lerp(.033*tyre,.009*slab,hardstand);
                 ridges = FieldSlope(p,relief)*(1-smoothstep(.14,.43,edge));
+
+                // FS-Y39 and CU-Y44. The continuous bearing course turns
+                // over the retaining wall, then breaks into damp aggregate
+                // and worn earth. No end marks for a particular deck.
+                UNITY_BRANCH
+                if (x < _HighBank.w+2 && x > _HighBank.z-1)
+                {
+                    float2 ends = abs(p.y-_LowBanks.xz)-_LowBanks.yw;
+                    float limit = min(min(ends.x,ends.y),abs(p.y-_HighBank.x)-_HighBank.y);
+                    float acrossBank = x-_HighBank.z;
+                    float loss = clamp(1.17*rubble+.86*drift,-.8,.8);
+                    float inland = x-_HighBank.w+loss+.47*rut;
+                    float apron = smoothstep(-1,-.06,acrossBank)
+                        *(1-smoothstep(-1.36,1.18,max(inland,limit+.74*loss)));
+                    float2 seam = QuaySeams(float2(p.y,acrossBank),true);
+                    float joint = max(Stripe(seam.x,.014,edge),Stripe(seam.y,.014,edge));
+                    float chipped = smoothstep(-1.21,.44,inland+.75*rubble);
+                    float3 cap = float3(.235,.239,.222)*(.39+1.65*fine+.68*gravel);
+                    float rain = saturate(.39*loam+.29*joint+.19*rut);
+                    cap = lerp(cap,ballast,.76*chipped)*(1-.31*joint-.19*rain-.14*rut);
+                    color = lerp(color,cap,apron);
+                    wetness = lerp(wetness,rain,apron);
+                    meadow *= 1-apron;
+                }
 
                 // The service beds drain just inside the paved edge. Follow
                 // the combined distance, including the two turns into each
@@ -791,10 +828,7 @@ Shader "Crossing/ValleySurface"
                             emission = 0;
                             float2 face = float2(i.world.z, i.normal.y > .7 ? abs(i.world.x) : i.world.y);
                             float2 pixel = max(.002,fwidth(face));
-                            float2 scale = float2(1.84, i.normal.y > .7 ? 1.14 : .74);
-                            float2 block = face/scale;
-                            block.x += .5*floor(block.y);
-                            float2 seam = abs(frac(block+.5)-.5)*scale;
+                            float2 seam = QuaySeams(face,i.normal.y > .7);
                             float joint = max(Stripe(seam.x,.014,pixel.x),Stripe(seam.y,.014,pixel.y));
                             float stain = smoothstep(.16,.34,vein.r+.31*grit.r);
                             float run = (1-smoothstep(.021,.23,seam.x))*(1-stain);
