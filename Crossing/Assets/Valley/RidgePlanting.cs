@@ -12,6 +12,7 @@ namespace Crossing
     {
         // RenderMeshInstanced includes inverse matrices for nonuniform scale.
         private const int Capacity = 511;
+        private const float WindPadding = .32f;
         private readonly Dictionary<(string key,Material material,int sector), Stand> stands = new();
         private readonly Material canopy;
         private readonly int layer;
@@ -58,8 +59,24 @@ namespace Crossing
             captured = true;
         }
 
+        private static Bounds Reflected(Bounds area)
+        {
+            var center = area.center;
+            center.y = 2*ValleyFall.Water-center.y;
+            area.center = center;
+            return area;
+        }
+
+        private static bool Visible(Plane[] planes, Bounds area) =>
+            GeometryUtility.TestPlanesAABB(planes,area) || GeometryUtility.TestPlanesAABB(planes,Reflected(area));
+
         private sealed class Stand
         {
+            // These blocks only accelerate visibility. Preserve site order and
+            // let each level flush its original 511-pose submissions.
+            private const int BlockSize = 32;
+            private readonly List<(Bounds area, float extent)> blocks = new();
+            private readonly float casterThreshold, nearerThreshold;
             private readonly List<(Matrix4x4 matrix, Vector3 center, float extent)> sites = new();
             private readonly Level[] levels;
             private readonly float size;
@@ -86,6 +103,17 @@ namespace Crossing
                     bool casts = i==0 || (i<lods.Length-1 && !name.StartsWith("Nursery",System.StringComparison.Ordinal));
                     levels[i] = new Level(mesh,lods[i].screenRelativeTransitionHeight,casts);
                 }
+                // Nursery meshes stop casting one level before their final LOD.
+                // Positive final cutoffs and single levels stay on the scalar path.
+                if (levels.Length>1 && levels[levels.Length-1].threshold==0 && !levels[levels.Length-1].casts)
+                {
+                    casterThreshold = nearerThreshold = levels[0].threshold;
+                    for (int i=1;i<levels.Length-1;i++)
+                    {
+                        nearerThreshold = Mathf.Min(nearerThreshold,levels[i].threshold);
+                        if (levels[i].casts) casterThreshold = Mathf.Min(casterThreshold,levels[i].threshold);
+                    }
+                }
             }
 
             internal void Add(Matrix4x4 matrix)
@@ -94,11 +122,77 @@ namespace Crossing
                 float extent = size*Mathf.Max(s.x,Mathf.Max(s.y,s.z));
                 sites.Add((matrix,matrix.MultiplyPoint3x4(focus),extent));
                 foreach(var level in levels) level.CacheBounds(matrix);
+                if (casterThreshold>0 && sites.Count%BlockSize==0)
+                {
+                    var area = new Bounds(sites[sites.Count-BlockSize].center,Vector3.zero);
+                    float largest = 0;
+                    for (int i=sites.Count-BlockSize;i<sites.Count;i++)
+                    {
+                        area.Encapsulate(sites[i].center);
+                        foreach (var level in levels)
+                            if (!level.casts) area.Encapsulate(level.Box(i));
+                        largest = Mathf.Max(largest,Mathf.Abs(sites[i].extent));
+                    }
+                    // Extra slack for rounding in the union, never used as a draw bound.
+                    area.Expand(WindPadding);
+                    blocks.Add((area,largest));
+                }
             }
 
             internal void Draw(Vector3 eye, float scale, Plane[]? planes)
             {
-                for(int i=0;i<sites.Count;i++)
+                int first = 0;
+                if (planes != null)
+                {
+                    foreach (var (area,extent) in blocks)
+                    {
+                        int end = first+BlockSize;
+                        float distance = area.SqrDistance(eye);
+                        float projected = extent*scale;
+                        // Use the closest point and largest size. Any possible
+                        // caster, including a threshold tie, keeps the full path.
+                        if (projected*projected < casterThreshold*distance)
+                        {
+                            bool farOnly = projected*projected < nearerThreshold*distance;
+                            bool visible = Visible(planes,area);
+                            bool whole = visible && (Inside(planes,area) || Inside(planes,Reflected(area)));
+                            if (visible)
+                            {
+                                var clip = whole ? null : planes;
+                                if (farOnly)
+                                {
+                                    var far = levels[levels.Length-1];
+                                    for (int i=first;i<end;i++) far.Add(settings,sites[i].matrix,i,clip);
+                                }
+                                else DrawSites(first,end,eye,scale,clip);
+                            }
+                        }
+                        else DrawSites(first,end,eye,scale,planes);
+                        first = end;
+                    }
+                }
+                DrawSites(first,sites.Count,eye,scale,planes);
+                foreach (var level in levels) level.Submit(settings);
+            }
+
+            private static bool Inside(Plane[] planes, Bounds area)
+            {
+                // The least interior corner must clear every plane of one view.
+                var min = area.min;
+                var max = area.max;
+                foreach (var plane in planes)
+                {
+                    var n = plane.normal;
+                    var corner = new Vector3(n.x<0 ? max.x : min.x, n.y<0 ? max.y : min.y,
+                                             n.z<0 ? max.z : min.z);
+                    if (!(plane.GetDistanceToPoint(corner)>0)) return false;
+                }
+                return true;
+            }
+
+            private void DrawSites(int first, int end, Vector3 eye, float scale, Plane[]? planes)
+            {
+                for(int i=first;i<end;i++)
                 {
                     var (matrix,center,extent) = sites[i];
                     float projected = extent * scale;
@@ -110,7 +204,6 @@ namespace Crossing
                             break;
                         }
                 }
-                foreach (var level in levels) level.Submit(settings);
             }
         }
 
@@ -121,8 +214,9 @@ namespace Crossing
             internal readonly float threshold;
             private int count;
             private Bounds bounds;
-            private readonly bool casts;
+            internal readonly bool casts;
             private readonly List<Bounds> boxes = new();
+            internal Bounds Box(int index) => boxes[index];
 
             internal Level(Mesh mesh, float ratio, bool casts)
             {
@@ -144,22 +238,13 @@ namespace Crossing
                 }
                 Vector3 e=Axis(Vector3.right*span.x) + Axis(Vector3.up*span.y)
                     + Axis(Vector3.forward*span.z);
-                boxes.Add(new Bounds(matrix.MultiplyPoint3x4(b.center),2*e+Vector3.one*.32f));
+                boxes.Add(new Bounds(matrix.MultiplyPoint3x4(b.center),2*e+Vector3.one*WindPadding));
             }
 
             internal void Add(RenderParams settings, Matrix4x4 matrix, int index, Plane[]? planes)
             {
                 var area = boxes[index];
-                if(!casts && planes != null && !GeometryUtility.TestPlanesAABB(planes,area))
-                {
-                    // RiverMirror reflects the eye across the water. Reflecting
-                    // the bounds instead keeps any mirror-only trees submitted.
-                    var reflected = area;
-                    var centre = area.center;
-                    centre.y = 2*ValleyFall.Water-centre.y;
-                    reflected.center = centre;
-                    if(!GeometryUtility.TestPlanesAABB(planes,reflected)) return;
-                }
+                if(!casts && planes != null && !Visible(planes,area)) return;
                 if (count==0) bounds=area;
                 else bounds.Encapsulate(area);
                 poses[count++] = matrix;
