@@ -17,7 +17,7 @@ namespace Crossing
                 var cfg = RiverSettings();
                 var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, m);
                 Require(d.Apply(0, Ready) && d.Apply(1, Ready), "North readiness");
-                const int link = 3;
+                const int link = RidgeMap.NorthSite;
                 int sign = seat == 0 ? -1 : 1, y = m.MainY - 213347;
                 int dy = y - m.SpanY(link);
                 int here = OriginX + sign * 20000, there = OriginX - sign * 20000;
@@ -31,14 +31,21 @@ namespace Crossing
                     m.CanBridge(link, m.MainY - 217000) && m.CanBridge(link, m.MainY - 210000) &&
                     !m.CanBridge(link, m.MainY - 217001) && !m.CanBridge(link, m.MainY - 209999),
                     "Upper shore boundaries or datum");
+                // Keep every other route available. Neither path choice nor
+                // handoff may silently snap this order to a southern opening.
+                int south=m.MainY+14821, middle=m.MainY-12453;
+                int second=d.SpanFixture(seat,Hull.Worker,RidgeMap.SouthSite,sign*11000,south-m.SpanY(RidgeMap.SouthSite));
+                int third=d.SpanFixture(seat,Hull.Worker,2,sign*11000,middle-m.SpanY(2));
+                Order(d, seat, Maneuver.SiteBridge, second, RidgeMap.SouthSite, south);
+                Order(d, seat, Maneuver.SiteBridge, third, 2, middle);
                 Order(d, seat, Maneuver.SiteBridge, engineer, link, y);
                 Advance(d, cfg.BridgeTicks(side, true));
                 var state = ShelterPacket(d, seat);
-                Require(state.Stock == stock - cost && state.Layout.Open(link) &&
+                Require(state.Stock == stock - 3*cost && state.Layout.OpenMask==31 && state.Layout.Open(link) &&
                     state.Layout.SpanY(link) == y && state.Layout.Clear(here, y, there, y) &&
-                    !state.Layout.Clear(here, m.MainY + 15000, there, m.MainY + 15000) &&
+                    state.Layout.Clear(here, south, there, south) && state.Layout.Clear(here, middle, there, middle) &&
                     !d.Apply(seat, new Directive(Maneuver.SiteBridge, engineer, link, m.MainY + 15000)),
-                    "New upper crossing opened a second route or lost the selected alignment");
+                    "Five crossings must preserve the selected alignment");
                 var rest = (OriginX + sign * 16000, y + 5000);
                 March(d, seat, engineer, rest);
                 Until(d, Duel.Rate * 20, () => At(Actor(d, seat, engineer), rest), "Engineer could not clear landing");
@@ -54,7 +61,7 @@ namespace Crossing
                     long dx = s.X - s.GX, dy2 = s.Y - s.GY;
                     int gap = (int)Math.Ceiling(Math.Sqrt(dx * dx + dy2 * dy2));
                     maxGap = Math.Max(maxGap, gap);
-                    Require(s.Cargo == 7 && s.Stock == stock - cost && s.Escort == worker &&
+                    Require(s.Cargo == 7 && s.Stock == stock - 3*cost && s.Escort == worker &&
                         s.Free && s.InSight && gap >= 1700 && gap <= cfg.EscortGap + speed / 5 + 2,
                         $"Upper crossing lost formation or stock at {d.Tick}, {s}, gap {gap}");
                     if (Math.Abs(s.X - OriginX) <= RidgeMap.ThirdHalf)
@@ -71,7 +78,7 @@ namespace Crossing
                     break;
                 }
                 Require(courierTick > 0 && escortTick > 0 && budget >= 0, "Both crew must traverse the northern deck");
-                Console.WriteLine($"PASS raised convoy compact={compact} seat={seat} height=3250 y={y} carrier={courierTick} guard={escortTick} cargo=7 maxGap={maxGap} paid={cost}");
+                Console.WriteLine($"PASS raised convoy compact={compact} seat={seat} height=3250 y={y} carrier={courierTick} guard={escortTick} cargo=7 maxGap={maxGap} openMask=31 paid={3*cost}");
             }
         }
     }

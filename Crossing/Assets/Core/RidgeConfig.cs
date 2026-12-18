@@ -63,7 +63,8 @@ namespace Crossing
     // change, including changes to the base stats from which percentages derive.
     public sealed class RidgeConfig : IEquatable<RidgeConfig>
     {
-        public const int MagazineLimit = 60, Version = 11, Count = 183, CoverIndex=106;
+        public const int MagazineLimit = 60, Version = 12, Count = 184, CoverIndex=106;
+        private const int OuterLimitIndex = 183;
         private const int LegacyCount = 10, BalanceCount = 69, EncounterCount = 73, DepthCount = 82, StudyCount = 102, StandardCount = 109;
         public const int MaxTextLength = 16384;
 
@@ -261,7 +262,8 @@ namespace Crossing
             new RidgeSetting("Terrace supply","worksStock","Raw reserve",120,10,1000,10," raw"),
             new RidgeSetting("Terrace supply","worksPrime","Front deposit",200,10,1500,10," raw"),
             new RidgeSetting("Terrace supply","worksRelease","Rack draw per return",2,1,10,1," raw"),
-            new RidgeSetting("Terrace supply","worksBuildPrice","Independent price",260,0,1000,10," alloy")
+            new RidgeSetting("Terrace supply","worksBuildPrice","Independent price",260,0,1000,10," alloy"),
+            new RidgeSetting("Crossings","outerLimit","Outer bridge limit",2,1,2,1,"")
         };
 
         public static RidgeConfig Default { get; } =
@@ -360,6 +362,7 @@ namespace Crossing
         public int WorksPrime=>values[180];
         public int WorksRelease=>values[181];
         public int WorksBuildPrice=>values[182];
+        public int OuterLimit => values[OuterLimitIndex];
         public int CoverCount => values[CoverIndex];
         public int RecoveryRate(bool rare) => values[rare ? 108 : 107];
         public int Refine(bool rare,int raw,ref int fraction)
@@ -458,7 +461,7 @@ namespace Crossing
         }
 
         // Canonical ASCII, safe as a single server launch argument. Upgrade
-        // only complete earlier versions. Missing fields use Standard defaults.
+        // only complete earlier versions. Preserve the old single outer permit.
         public string Encode()
         {
             var text = new StringBuilder(Version.ToString(CultureInfo.InvariantCulture));
@@ -470,8 +473,15 @@ namespace Crossing
         private static int SizeFor(int version) => version switch
         {
             1 => LegacyCount, 2 => BalanceCount, 3 => EncounterCount, 4 => DepthCount, 5 => StudyCount, 6 => StandardCount, 7 => 124, 8 => 125, 9 => 149,
-            10 => 171, Version => Count, _ => 0
+            10 => 171, 11 => OuterLimitIndex, Version => Count, _ => 0
         };
+
+        // Compact launch records and named personal copies must upgrade alike.
+        private static void RestoreLegacyDefaults(int[] draft, int supplied)
+        {
+            if (supplied == BalanceCount) draft[72] = 5;
+            if (supplied <= OuterLimitIndex) draft[OuterLimitIndex] = 1;
+        }
 
         public static bool TryParse(string? text, out RidgeConfig result)
         {
@@ -482,7 +492,7 @@ namespace Crossing
             int count = SizeFor(version);
             if (count == 0 || parts.Length != count + 1) return false;
             var draft = Default.ToArray();
-            if (version == 2) draft[72] = 5;
+            RestoreLegacyDefaults(draft, count);
             for (int i = 0; i < parts.Length - 1; i++)
             {
                 if (!WholeNumber(parts[i + 1], out draft[i])) return false;
@@ -506,6 +516,7 @@ namespace Crossing
             text.AppendLine("# Ridge match rules. Use whole numbers. A switch is 1 for on, 0 for off.");
             text.AppendLine("# Each accepted order locks its fee, training and deployment. Cancel before exit to recover payment.");
             text.AppendLine("# Bridge jobs reserve alloy on dispatch. Stop before arrival for a refund. Assembly and evacuation use their original quotes.");
+            text.AppendLine("# outerLimit covers North and South together across the map. Middle is separate. Lowering the limit preserves paid work, footings and repairs.");
             text.AppendLine("# Salvage is the share of a destroyed enemy guard or heavy available for worker recovery.");
             text.AppendLine("# Renewal adds one raw unit per active depleted deposit per interval. Zero disables it.");
             text.AppendLine("# Power is continuous. Compute is simultaneous capacity. A shortage pauses the affected job.");
@@ -595,7 +606,6 @@ namespace Crossing
                 draft[index] = value;
                 seen[index] = true;
             }
-            if (expected == BalanceCount) draft[72] = 5;
             if (expected == 0) { error = "Missing rules version."; return false; }
             for (int i = 0; i < Count; i++)
             {
@@ -606,6 +616,7 @@ namespace Crossing
                     return false;
                 }
             }
+            RestoreLegacyDefaults(draft, expected);
             error = "";
             return TryCreate(draft, out result);
         }

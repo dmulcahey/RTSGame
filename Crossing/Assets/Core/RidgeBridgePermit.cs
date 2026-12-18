@@ -10,7 +10,8 @@ namespace Crossing
     {
         private readonly RidgeMap known;
         private readonly int span, seat, stock, builder, assignedY;
-        public readonly int Alloy, Ticks;
+        public readonly int Alloy, Ticks, OuterCount;
+        public bool LimitReached { get; }
         public bool Assigned => builder > 0;
         public bool FieldDeck => IsField(span);
         public bool ChooseSite => known.Wilds && !Built && !known.Open(span) && !Assigned;
@@ -25,8 +26,17 @@ namespace Crossing
         internal static bool Unavailable(RidgeMap map, int span, int y) => map.Open(span) ||
             (map.BuiltMask & (1 << span)) != 0 && map.SpanY(span) != y;
 
+        // Count a footing only once, even during its repair. Each seat can
+        // budget against its own assignments and its last confirmed survey.
+        internal static int CountOuter(int mask) =>
+            ((mask >> RidgeMap.SouthSite) & 1) + ((mask >> RidgeMap.NorthSite) & 1);
+
+        internal static bool Full(RidgeMap map, int span, int limit, int pending = 0) =>
+            RidgeMap.IsOuter(span) && (map.BuiltMask & (1 << span)) == 0 &&
+            CountOuter(map.BuiltMask | pending) >= limit;
+
         internal RidgeBridgePermit(RidgeMap known, int span, RidgeConfig config, Side side,
-            int seat, int stock, int builder, int assignedY)
+            int seat, int stock, int builder, int assignedY, int owned)
         {
             this.known = known;
             this.span = span;
@@ -34,16 +44,24 @@ namespace Crossing
             this.stock = stock;
             this.builder = builder;
             this.assignedY = assignedY;
+            OuterCount = CountOuter(known.BuiltMask | owned);
+            LimitReached = builder == 0 && Full(known, span, config.OuterLimit, owned);
             bool field = IsField(span);
             Alloy = config.BridgePrice(side, field);
             Ticks = config.BridgeTicks(side, field);
         }
 
-        public static RidgeBridgePermit Preview(DuelView view, int span)
+        // The solo planner can include its own queued sites. These are
+        // projections only and never modify the surveyed map or the purse.
+        public static RidgeBridgePermit Preview(DuelView view, int span, int planned = 0)
         {
+            int owned = planned;
+            for (int i = 0; i < view.Passages.Length; i++)
+                if (view.Passages[i].Builder != 0 && view.Passages[i].Side == view.Seat)
+                    owned |= 1 << i;
             var p = view.Passages[span];
             return new RidgeBridgePermit(view.Layout, span, view.Config, view.Own, view.Seat,
-                view.Stock, p.Side == view.Seat ? p.Builder : 0, p.Y);
+                view.Stock, p.Side == view.Seat ? p.Builder : 0, p.Y, owned);
         }
 
         internal static bool Worker(Hull kind, int speed, int cargo, int scrap, int pack) =>
@@ -57,7 +75,7 @@ namespace Crossing
             Worker(actor.Kind, actor.Speed, actor.Cargo, actor.Scrap, actor.AmmoPack);
 
         // Reassignment releases only this worker's unspent reservation.
-        private bool CanStart(int escrow) => !known.Open(span) && !Assigned && (long)stock + escrow >= Alloy;
+        private bool CanStart(int escrow) => !known.Open(span) && !Assigned && !LimitReached && (long)stock + escrow >= Alloy;
         public bool CanSelect(Contact actor) => Eligible(actor) && CanStart(actor.PaidAlloy);
 
         // NoLane also serves other orders. Show it on the river panel only
@@ -113,19 +131,15 @@ namespace Crossing
             return false;
         }
 
-        public static (int Min, int Max) Strip(RidgeMap map, int span, bool north) =>
-            north && span == RidgeMap.SouthSite ? map.NorthBand : map.BridgeBand(span);
-
         // Until the pointer chooses a site, rank against the midpoint of
         // the requested strip. Once built, use the known footing for repairs.
-        public Contact? Select(Contact[] actors, ISet<int> selected, bool north, out bool unloaded)
+        public Contact? Select(Contact[] actors, ISet<int> selected, out bool unloaded)
         {
             unloaded = false;
-            if (north && (!ChooseSite || span != RidgeMap.SouthSite)) return null;
             int y = known.SpanY(span);
             if (ChooseSite)
             {
-                var strip = Strip(known, span, north);
+                var strip = known.BridgeBand(span);
                 y = (strip.Min + strip.Max) / 2;
             }
             long best = long.MaxValue;

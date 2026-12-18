@@ -92,15 +92,21 @@ namespace Crossing
         public const int PassageCount=3, OriginalPassages=0b011;
         public const int BreakHalf=2000, ThirdHalf=10000, ApproachOffset=11000;
         public int OpenMask { get; }
-        public int SpanY(int i) => i switch
+        public int SpanY(int i)
         {
-            0 => MainY, 1 => BypassY, 2 => chosenMiddle??MiddleY,
-            3 when Wilds => chosenSouth??(MainY+15000),
-            _ => throw new ArgumentOutOfRangeException(nameof(i))
-        };
+            if ((uint)i>=SpanCount) throw new ArgumentOutOfRangeException(nameof(i));
+            if (deckSites!=null) return deckSites[i];
+            return i switch
+            {
+                0 => MainY, 1 => BypassY, 2 => MiddleY,
+                // Public midpoints describe only a survey. A footing locks
+                // the position for this match without changing the map code.
+                _ => BandCentre(i)
+            };
+        }
         public static int GapHalf(int i) => i switch
         {
-            0 or 1 => BreakHalf, 2 or 3 => ThirdHalf,
+            0 or 1 => BreakHalf, 2 or SouthSite or NorthSite => ThirdHalf,
             _ => throw new ArgumentOutOfRangeException(nameof(i))
         };
         public bool Open(int i) => (uint)i<SpanCount && (OpenMask & (1<<i))!=0;
@@ -109,7 +115,7 @@ namespace Crossing
         public RidgeMap WithPassages(int mask)
         {
             if ((uint)mask >= (1<<SpanCount)) throw new ArgumentOutOfRangeException(nameof(mask));
-            return mask==OpenMask ? this : new RidgeMap(this,mask,SpanY(2),Wilds?SpanY(3):0,BuiltMask,ClearedMask);
+            return mask==OpenMask ? this : new RidgeMap(this,mask,deckSites,BuiltMask,ClearedMask);
         }
         public static int WidthMetres(bool compact) => (FieldHalfWidth-(compact ? CompactInset : 0))/500;
         public static readonly RidgeMap Reference = new RidgeMap(new int[Fields]);
@@ -285,12 +291,12 @@ namespace Crossing
             OpenMask = OriginalPassages;
             walls = MovementWalls();
         }
-        private RidgeMap(RidgeMap survey,int mask,int middle,int south,int built,int cleared)
+        private RidgeMap(RidgeMap survey,int mask,int[]? sites,int built,int cleared)
         {
             original=survey.Survey;
             plan=survey.plan;
             Fingerprint=survey.Fingerprint;
-            chosenMiddle=middle; chosenSouth=south;
+            deckSites=sites;
             BuiltMask=built; ClearedMask=cleared;
             terrain=survey.ClearedMask==cleared ? survey.terrain : Terrain();
             footprints=survey.footprints;

@@ -78,7 +78,7 @@ namespace Crossing
                             if(expanded && rich)
                             {
                                 int id=RidgeFeature.Grove(seat,j);
-                                var clear=m.WithWorks(m.OpenMask,m.SpanY(2),m.SpanY(3),m.BuiltMask,1<<id);
+                                var clear=m.WithClearings(1<<id);
                                 int a=g.Y-g.Depth-250,b=g.Y+g.Depth+250;
                                 Require(!m.Blocked(g.X,a) && !m.Blocked(g.X,b) &&
                                     !m.Clear(g.X,a,g.X,b) && clear.Clear(g.X,a,g.X,b) &&

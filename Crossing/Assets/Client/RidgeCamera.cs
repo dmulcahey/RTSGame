@@ -107,22 +107,18 @@ namespace Crossing
         }
 
         // K uses only this seat's survey and its reported work alignment.
-        public void InspectSpan(int slot,bool? north=null)
+        public void InspectSpan(int slot,int? proposal=null)
         {
             if (!active || view == null || (uint)slot >= view.Layout.SpanCount) return;
             Mode = FocusId = 0;
             followSmall = false;
             int y = view.Layout.SpanY(slot);
-            bool custom = (RidgeMap.OriginalPassages & (1 << slot)) == 0;
+            bool custom = RidgeBridgePermit.IsField(slot);
             if (custom && view.Layout.Wilds && slot < view.Passages.Length)
             {
                 var work = view.Passages[slot];
-                if (work.Builder > 0 && (work.Side == view.Seat || work.Seen)) y = work.Y;
-            }
-            if (north.HasValue && view.Layout.Wilds && slot==RidgeMap.SouthSite)
-            {
-                var band=north.Value?view.Layout.NorthBand:view.Layout.BridgeBand(slot);
-                y=(band.Min+band.Max)/2;
+                if (!work.Built && proposal.HasValue && view.Layout.CanBridge(slot,proposal.Value)) y = proposal.Value;
+                else if (work.Builder > 0 && (work.Side == view.Seat || work.Seen)) y = work.Y;
             }
             commandAim = RidgeField.SpanPoint(view.Layout,RidgeLayout.OriginX,y);
             if (custom && view.Layout.Wilds)

@@ -264,9 +264,8 @@ namespace Crossing
                 Maneuver.ClearSite=>$"{who} clear #{d.X+1}",
                 Maneuver.Resupply=>$"{who} ammunition #{d.X}",
                 Maneuver.Breach=>$"{who} breach {PassageName(d.X)}",
-                Maneuver.Engineer=>v.Layout.Wilds && NewSpan(d.X)
-                    ? $"{who} repair {BridgePosition(v.Layout,v.Layout.SpanY(d.X))}" : $"{who} build {PassageName(d.X)}",
-                Maneuver.SiteBridge=>$"{who} span {BridgePosition(v.Layout,d.Y)}",
+                Maneuver.Engineer=>$"{who} {(NewSpan(d.X) && !v.Layout.Wilds ? "build" : "repair")} {PassageName(d.X)}",
+                Maneuver.SiteBridge=>$"{who} {PassageName(d.X)} {BridgePosition(v.Layout,d.Y)}",
                 Maneuver.Research=>RidgeAdvance.Name(v.Own,d.X),
                 Maneuver.CancelResearch=>"Cancel research",
                 Maneuver.HoldPost=>d.X==1 ? $"Hold {actor}" : $"Auto evacuate {actor}",

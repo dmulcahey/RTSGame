@@ -7,10 +7,11 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
-        private static void RidgeAdminV2()
+        internal static void RidgeAdminV2()
         {
             RoleBindings();
             RidgeFiles();
+            RidgeOuterEdits();
             RidgePaidWork();
             RidgeActiveTimers();
             RidgeLastLoads();
@@ -20,6 +21,8 @@ namespace Crossing
 
         private static void RidgeFiles()
         {
+            int outer = GridField("outerLimit");
+            var legacyDefaults = Preset((outer, 1)).ToArray();
             var draft = RidgeConfig.Default.ToArray();
             for (int i = 0; i < draft.Length; i++)
             {
@@ -42,7 +45,7 @@ namespace Crossing
                 maxNamed.ToArray().SequenceEqual(maxima) && maxCanonical.Equals(maxNamed),
                 $"Maximum Ridge settings failed to round-trip ({error})");
             const string old = "1,300,20,100,100,100,100,100,100,100,100";
-            Require(RidgeConfig.TryParse(old, out var prior) && prior.Equals(Preset((0, 300), (1, 20))) &&
+            Require(RidgeConfig.TryParse(old, out var prior) && prior.Equals(Preset((0, 300), (1, 20), (outer, 1))) &&
                 !RidgeConfig.TryParse(old + ",0", out _) && !RidgeConfig.TryParse("2" + old.Substring(1), out _),
                 "Legacy migration changed new defaults or accepted a partial version");
             // Version 2 ended at Depot.ticks. Only complete old records get
@@ -53,23 +56,23 @@ namespace Crossing
             string v2Lines = string.Join("\n", text.Split('\n')
                 .Where(s => s.Length > 0 && s[0] != '#').Skip(1).Take(v2Fields).Reverse());
             string v2Text = "version=2\n" + v2Lines;
-            int[] upgraded = draft.Take(v2Fields).Concat(new[] { 5, 3, 60, 5 }).Concat(RidgeConfig.Default.ToArray().Skip(73)).ToArray();
+            int[] upgraded = draft.Take(v2Fields).Concat(new[] { 5, 3, 60, 5 }).Concat(legacyDefaults.Skip(73)).ToArray();
             const int v3Fields = 73;
             string shortV3 = "3," + string.Join(",", draft.Take(v3Fields));
             string textV3 = "version=3\n" + string.Join("\n", text.Split('\n')
                 .Where(line => line.Length > 0 && line[0] != '#').Skip(1).Take(v3Fields));
             Require(RidgeConfig.TryParse(shortV3, out var upgraded3) &&
                 RidgeConfig.TryImportText(textV3, out var named3, out _) && named3.Equals(upgraded3) &&
-                upgraded3.ToArray().SequenceEqual(draft.Take(v3Fields).Concat(RidgeConfig.Default.ToArray().Skip(v3Fields))),
+                upgraded3.ToArray().SequenceEqual(draft.Take(v3Fields).Concat(legacyDefaults.Skip(v3Fields))),
                 "Existing encounter settings should survive the inland expansion");
-            foreach(var (number,count) in new[]{(4,82),(5,102),(6,109),(7,124),(8,125)})
+            foreach(var (number,count) in new[]{(4,82),(5,102),(6,109),(7,124),(8,125),(9,149),(10,171),(11,183)})
             {
                 string compact=number+","+string.Join(",",draft.Take(count));
                 string named="version="+number+"\n"+string.Join("\n",text.Split('\n')
                     .Where(line=>line.Length>0 && line[0]!='#').Skip(1).Take(count));
                 Require(RidgeConfig.TryParse(compact,out var migrated) &&
                     RidgeConfig.TryImportText(named,out var converted,out _) && converted.Equals(migrated) &&
-                    migrated.ToArray().SequenceEqual(draft.Take(count).Concat(RidgeConfig.Default.ToArray().Skip(count))),
+                    migrated.ToArray().SequenceEqual(draft.Take(count).Concat(legacyDefaults.Skip(count))),
                     $"v{number} failed migration");
             }
             Require(RidgeConfig.TryParse("2," + v2Values, out var oldValues) &&
@@ -83,6 +86,8 @@ namespace Crossing
             string missing = string.Join("\n", text.Split('\n').Where(s => s.Split('=')[0].Trim() != key));
             foreach (string invalid in new[] { missing, text + "\nunknown=1", text + $"\n{key}=1",
                 missing + $"\n{key}=2", missing + $"\n{key}=2147483648", text.Replace(version, "version=99"),
+                text.Replace(version, "version=11"), text.Replace("outerLimit=1", ""),
+                text.Replace("outerLimit=1", "outerLimit=0"), text.Replace("outerLimit=1", "outerLimit=3"),
                 version + "\n" + v2Lines, v2Text + "\nstartingGuards=0", text + "\nattackStrength=6" })
                 Require(!RidgeConfig.TryImportText(invalid, out _, out error) && error.Length > 0,
                     "Malformed Ridge settings were accepted or lacked an explanation");
@@ -183,7 +188,39 @@ namespace Crossing
                     "Oversize draft or damaged revision was silently accepted or damaged a later revision");
             }
             finally { root.Delete(recursive: true); }
-            Console.WriteLine($"PASS Ridge {draft.Length} fields, maxima, V1/V2/V3/V4/V5/V6/V7/V8 migration, validation, private defaults and history");
+            Console.WriteLine($"PASS Ridge {draft.Length} fields, maxima, V1–V11 migration, validation, private defaults and history");
+        }
+
+        private static void RidgeOuterEdits()
+        {
+            int index = GridField("outerLimit");
+            var field = RidgeConfig.Setting(index);
+            Require(index == 183 && field.Group == "Crossings" && field.Live && field.Min == 1 &&
+                field.Max == 2 && field.Step == 1 && RidgeConfig.Default.OuterLimit == 2,
+                "Outer bridge limit must be a live global 1–2 control, initially both sites");
+            var lower = new Directive(Maneuver.Tune, index, 1, 0);
+            var map = RidgeMap.Generate(68231, false).WithFrontier(true, true).WithWilds();
+            Duel Start(bool local)
+            {
+                var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, RidgeConfig.Default, local, map);
+                Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Outer bridge setup");
+                game.Step();
+                return game;
+            }
+            var solo = Start(true);
+            var pvp = Start(false);
+            Require(!pvp.Apply(0, lower) && !pvp.Apply(1, lower) && !solo.Apply(1, lower) &&
+                !solo.Apply(0, new Directive(Maneuver.Tune, index, 0, 0)) &&
+                !solo.Apply(0, new Directive(Maneuver.Tune, index, 3, 0)) &&
+                solo.ConfigRevision == 0, "Unauthorized or invalid bridge limit");
+            Adjust(solo, index, 1);
+            Require(solo.View(0).Config.OuterLimit == 1 &&
+                !solo.Apply(0, new Directive(Maneuver.Tune, index, 2, 0)), "Stale bridge limit revision");
+            Order(solo, 0, Maneuver.Pause, 1);
+            Adjust(solo, index, 2);
+            Require(solo.ConfigRevision == 2 && solo.View(0).Config.Equals(RidgeConfig.Default) &&
+                pvp.ConfigRevision == 0 && pvp.View(1).Config.OuterLimit == 2, "Bridge limit reset or isolation");
+            Console.WriteLine("PASS outer limit 2 to 1 live and 1 to 2 paused, shared revisions, invalid, stale and PvP edits denied");
         }
 
         private static void Adjust(Duel d, int field, int value)

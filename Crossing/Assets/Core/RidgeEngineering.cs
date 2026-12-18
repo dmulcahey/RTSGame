@@ -57,11 +57,11 @@ namespace Crossing
         // as if the abandoned site were still being observed.
         private void ObservePassages()
         {
+            Span<int> sites=stackalloc int[layout.SpanCount];
             for (int seat = 0; seat < RidgeMap.Players; seat++)
             {
                 var known=TravelFor(seat);
                 int mask=known.OpenMask, built=known.BuiltMask, cleared=known.ClearedMask;
-                int middle=known.SpanY(2),south=known.Wilds?known.SpanY(3):0;
                 int changedTrees=CurrentPassages.ClearedMask&~cleared;
                 if(changedTrees!=0)
                     for(int id=RidgeFeature.Fixed;id<RidgeFeature.Limit;id++)
@@ -73,18 +73,18 @@ namespace Crossing
                 bool changed = false;
                 for (int i = 0; i < layout.SpanCount; i++)
                 {
+                    sites[i]=known.SpanY(i);
                     int bit = 1 << i;
                     if ((sawBreak[seat] & bit) == 0 && !SeeSpan(seat, i)) continue;
                     var report = SurveySpan(i, true);
                     changed |= PassageHazard(seat, i) != (report.Warning > 0);
                     lastSpan[seat, i] = report;
                     if(report.Built) built|=bit;
-                    if(i==2) middle=report.Y;
-                    if(i==3) south=report.Y;
+                    sites[i]=report.Y;
                     mask = report.Open ? mask | bit : mask & ~bit;
                 }
                 sawBreak[seat] = 0;
-                var observed = known.WithWorks(mask,middle,south,built,cleared);
+                var observed = known.WithWorks(mask,sites,built,cleared);
                 reports[seat] = observed;
                 // A newly spotted deck, even a collapsed one, can invalidate
                 // a proposal on the other strip. A paused sight edit can do
@@ -92,7 +92,8 @@ namespace Crossing
                 if (observed != known)
                     foreach (var u in units)
                         if (u.Seat == seat && u.State == Work.Engineer && u.Span >= 0 &&
-                            RidgeBridgePermit.Unavailable(observed, u.Span, u.SpanSite))
+                            (RidgeBridgePermit.Unavailable(observed, u.Span, u.SpanSite) ||
+                             RidgeBridgePermit.Full(observed, u.Span, u.SpanLimit)))
                             WorkUnavailable(u);
                 if (changed || observed!=known) PassageReplan(seat);
             }
@@ -121,6 +122,7 @@ namespace Crossing
         private void LeaveEngineering(Unit u)
         {
             u.Span = u.SpanBank = -1;
+            u.SpanLimit = 0;
             if (u.State == Work.Breach || u.State == Work.Engineer) u.State = Work.Idle;
         }
 
@@ -144,14 +146,15 @@ namespace Crossing
             // Only an owned assignment blocks a second dispatch. Never use
             // CurrentPassages or an opponent's order to answer a permit query.
             Unit? builder = null;
+            int owned = 0;
             foreach (var actor in units)
-                if (actor.Seat == seat && actor.State == Work.Engineer && actor.Span == span)
+                if (actor.Seat == seat && actor.State == Work.Engineer && actor.Span >= 0)
                 {
-                    builder = actor;
-                    break;
+                    owned |= 1 << actor.Span;
+                    if (actor.Span == span) builder = actor;
                 }
             return new RidgeBridgePermit(TravelFor(seat), span, Config, sides[seat], seat,
-                stock[seat], builder?.Id ?? 0, builder?.SpanSite ?? 0);
+                stock[seat], builder?.Id ?? 0, builder?.SpanSite ?? 0, owned);
         }
 
         private bool EngineeringOrder(Unit u, Directive o)
@@ -188,6 +191,7 @@ namespace Crossing
                 if (!RidgeRoute(u, layout.Approach(i, bank).X, site)) return false;
                 ReleaseTask(u);
                 stock[u.Seat] -= permit.Alloy;
+                u.SpanLimit = Config.OuterLimit;
                 u.Escrow = permit.Alloy;
                 u.WorkTicks = u.ConstructionTicks = permit.Ticks;
                 u.State = Work.Engineer;
@@ -236,14 +240,24 @@ namespace Crossing
                 if (!(u.Path?.Count > 0)) WorkUnavailable(u);
                 return;
             }
-            if (RidgeBridgePermit.Unavailable(CurrentPassages, i, u.SpanSite))
+            // Resolve simultaneous arrivals in stable unit order, before
+            // consuming escrow. A private reservation still travelling to
+            // either bank never changes another seat's command or report.
+            int occupied = 0;
+            if (layout.Wilds && RidgeBridgePermit.IsField(i) && u.WorkTicks == u.ConstructionTicks)
+                foreach (var other in units)
+                    if (other.Health>0 && other.State==Work.Engineer && other.Span>=0 &&
+                        other.WorkTicks < other.ConstructionTicks)
+                        occupied |= 1 << other.Span;
+            if ((occupied & (1 << i)) != 0 ||
+                RidgeBridgePermit.Unavailable(CurrentPassages, i, u.SpanSite) ||
+                RidgeBridgePermit.Full(CurrentPassages, i, u.SpanLimit, occupied))
             {
                 WorkUnavailable(u);
                 return;
             }
-            // A private competing job at the opposite landing cannot refuse
-            // this order. Only the actual open deck ends the other attempt.
-            // Stop, death and reassignment also lose committed materials.
+            // Stop, death and reassignment after handoff lose materials.
+            // Cancelling before a deck opens releases its unfinished site.
             u.Escrow = 0;
             if (--u.WorkTicks > 0) return;
             ChangeSpan(i, true, u.SpanSite);
@@ -280,7 +294,8 @@ namespace Crossing
         {
             v.Layout = all ? CurrentPassages : TravelFor(v.Seat);
             v.Passages = new RidgePassage[layout.SpanCount];
-            int mask=0,built=0,middle=v.Layout.SpanY(2),south=layout.Wilds?v.Layout.SpanY(3):0;
+            int mask=0,built=0;
+            Span<int> sites=stackalloc int[layout.SpanCount];
             for (int i = 0; i < v.Passages.Length; i++)
             {
                 bool seen = all || SeeSpan(v.Seat, i);
@@ -289,14 +304,13 @@ namespace Crossing
                 v.Passages[i] = info;
                 if (info.Open) mask|=1<<i;
                 if (info.Built) built|=1<<i;
-                if(i==2) middle=info.Y;
-                if(i==3) south=info.Y;
+                sites[i]=info.Y;
             }
             int cleared=v.Layout.ClearedMask;
             if(layout.Wilds)
                 for(int id=RidgeFeature.Fixed;id<v.Features.Length;id++)
                     if(v.Features[id].Health==0 && RidgeFeature.Exists(layout,id))cleared|=1<<id;
-            v.Layout=v.Layout.WithWorks(mask,middle,south,built,cleared);
+            v.Layout=v.Layout.WithWorks(mask,sites,built,cleared);
             foreach (var c in v.Units)
             {
                 if (c.Kind != Hull.Worker && c.State != Work.Breach) continue;
