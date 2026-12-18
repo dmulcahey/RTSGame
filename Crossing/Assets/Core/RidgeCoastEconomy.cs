@@ -64,27 +64,35 @@ namespace Crossing
             return true;
         }
 
-        // The launch lane is reserved only on the straight inbound leg.
-        // Ships still far offshore cannot hold up a completed paid job.
-        private bool SkimmerInbound(Unit producer)
+        // A launch must reach Exit and move a full spacing away before
+        // another hull can touch Exit. Keep one more spacing between the
+        // two hulls, including the inbound boat's next simulation step.
+        private static bool NearMouth(Unit boat,ShoreSite site)
+        {
+            double reach=2*RidgeFleet.Separation+(double)boat.Speed/Rate;
+            return Distance2(boat,site.Exit.X,site.Exit.Y)<=reach*reach;
+        }
+
+        // A path can still contain both Exit and Berth when already too
+        // close to admit another ship. An offshore trip holds no launch.
+        private bool SkimmerInbound(Unit producer,ShoreSite site)
         {
             foreach(var boat in units)
                 if(boat.Kind==Hull.Skimmer && boat.Health>0 && boat.Seat==producer.Seat &&
-                   boat.Returning && boat.Receiver==producer.Id && boat.Path?.Count<=1) return true;
+                   boat.Returning && boat.Receiver==producer.Id && NearMouth(boat,site)) return true;
             return false;
         }
 
         private bool OccupiedBerth(Unit boat,int dock,ShoreSite site)
         {
-            var a=site.Berth;
-            var b=site.Exit;
             foreach(var other in units)
             {
                 if(other==boat || other.Health<=0 || !RidgeStats.Marine(other.Kind)) continue;
                 if(other.Seat==boat.Seat && other.Returning && other.Receiver==dock) return true;
-                // A rival's waypoints and destination are never disclosed.
-                if(other.Seat==boat.Seat ? !Waiting(other) : !RidgeVisible(boat.Seat,other)) continue;
-                if(HullConflict(other,a.X,a.Y,b.X,b.Y)) return true;
+                // A moving hull still occupies the slip through its turn.
+                // Only a visible rival's body can reserve it, never its plan.
+                if(RidgeFleet.InApproach(site,other.X,other.Y) &&
+                   (other.Seat==boat.Seat || RidgeVisible(boat.Seat,other))) return true;
             }
             return false;
         }
@@ -131,32 +139,7 @@ namespace Crossing
         // departure is clear. Stop and held loads never enter this path.
         private void LeaveSkimmerBerth(Unit boat,ShoreSite site)
         {
-            var map=TravelFor(boat.Seat);
-            var a=site.Berth;
-            var b=site.Exit;
-            if(!RidgeFleet.Clear(map,boat.Seat,a.X,a.Y,b.X,b.Y)) return;
-            bool Park((int X,int Y) p)
-            {
-                if(!RidgeFleet.Clear(map,boat.Seat,b.X,b.Y,p.X,p.Y) || Assigned(boat,p.X,p.Y)) return false;
-                foreach(var building in map.Structures)
-                {
-                    if(!RidgeSiting.TryShore(map,building,out var slip)) continue;
-                    var lane=slip.Bounds(RidgeCoast.BerthDistance-RidgeFleet.Separation,
-                        RidgeCoast.ExitDistance+RidgeFleet.Separation,RidgeFleet.Separation);
-                    if(p.X>=lane.L && p.X<=lane.R && p.Y>=lane.T && p.Y<=lane.B) return false;
-                }
-                foreach(var other in units)
-                {
-                    if(other==boat || other.Health<=0 || !RidgeStats.Marine(other.Kind) ||
-                       !RidgeVisible(boat.Seat,other)) continue;
-                    if(HullConflict(other,a.X,a.Y,b.X,b.Y) || HullConflict(other,b.X,b.Y,p.X,p.Y)) return false;
-                }
-                return RidgeRoute(boat,p.X,p.Y);
-            }
-            // Clear the entire exit, including hull rounding at its end.
-            const int gap=RidgeFleet.Separation+300;
-            if(Park(site.At(RidgeCoast.ExitDistance,gap)) || Park(site.At(RidgeCoast.ExitDistance,-gap)) ||
-               Park(site.At(RidgeCoast.ExitDistance+gap))) boat.State=Work.Move;
+            if(Departure(boat,site,out var p) && SeaRoute(boat,p.X,p.Y)) boat.State=Work.Move;
         }
 
         private void SkimStep(Unit boat)
@@ -174,6 +157,16 @@ namespace Crossing
                 }
                 if(boat.Path?.Count>0)
                 {
+                    // A ticket may have launched since this boat set out.
+                    // Yield in open water, before either hull is pinned in
+                    // the narrow slip. The regular retry can use another dock.
+                    if(boat.Path.Count>1 && layout.Coast!.TryDock(Round(dock.X),Round(dock.Y),out var approach) &&
+                       NearMouth(boat,approach) && !RidgeFleet.InApproach(approach,boat.X,boat.Y) &&
+                       OccupiedBerth(boat,dock.Id,approach))
+                    {
+                        SkimReturn(boat);
+                        return;
+                    }
                     if(boat.Stalled>=2*Rate && Tick>=boat.ServiceAt) SkimReturn(boat,dock.Id);
                     return;
                 }
