@@ -163,12 +163,14 @@ namespace Crossing
                 float now=motion.Seconds;
                 float dt=clock<0 ? 0 : Mathf.Max(0,now-clock);
                 Vector3 delta=clock<0 ? Vector3.zero : pose.Position-lastPosition;
-                bool stopped=pose.Weight==0 && (Centre(v.Layout,c)-pose.Position).sqrMagnitude<.000004f;
+                bool aligned=(Centre(v.Layout,c)-pose.Position).sqrMagnitude<.000004f;
                 bool digging=false,draining=false;
                 bool receipt=false;
                 if(Kind==Hull.Ferry)
                 {
-                    Deployed=stopped && RidgeOrders.AtRamp(v,c,out var site) &&
+                    // Weight records movement since the prior sample. A paused arrival
+                    // can retain that weight even when the ferry is moored exactly.
+                    Deployed=aligned && RidgeOrders.AtRamp(v,c,out var site) &&
                         Vector3.Dot(Root.forward,new Vector3(-site.DX,0,site.DY))>.999f;
                     // The server can discharge immediately at a legal landing.
                     // Use the actual deck plane on that frame, with no visual wait.
@@ -178,7 +180,7 @@ namespace Crossing
                 {
                     int amount=c.Seat==v.Seat ? c.Cargo : 0;
                     receipt=previousLoad>0 && amount==0 && c.Seat==v.Seat && Receiving(v,c);
-                    digging=stopped && c.Seat==v.Seat && c.State==Work.Gather && c.WorkTicks>0;
+                    digging=aligned && pose.Weight==0 && c.Seat==v.Seat && c.State==Work.Gather && c.WorkTicks>0;
                     if(clock>=0 && amount>previousLoad) drain=now;
                     draining=!digging && drain>=0 && now-drain<.58f;
                     float pitch=digging ? 24 : draining ? -10 : 0;
