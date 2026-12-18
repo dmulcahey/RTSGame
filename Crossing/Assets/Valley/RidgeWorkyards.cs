@@ -21,6 +21,22 @@ namespace Crossing
 #endif
     }
 
+    // CU-W01. Both parked trucks have an empty cab. The same four tyre
+    // contacts set the origin on the yard deck and the raised shop floor.
+    internal static class RidgeForklift
+    {
+        internal const string Body="CourtForklift", Glass="CourtForkliftGlass";
+        internal static readonly Vector3 Bay=new(-4.17f,RidgeCourtPlan.Floor,RidgeCourtPlan.Rear+2.40f);
+        internal const float BayYaw=120;
+
+        internal static void Place(Transform parent,Material material,Vector3 feet,float yaw=0)
+        {
+            var truck=RidgeKit.Place(parent,Body,feet,material);
+            truck.localRotation=Quaternion.Euler(0,yaw,0);
+            RidgeGlass.Place(truck,Glass);
+        }
+    }
+
     // Public, static survey lots. Neither the programme of a building nor the
     // clothes of its visitors depend on an occupied start, faction or report.
     // All placements belong to the returned root, including people and plants.
@@ -233,9 +249,10 @@ namespace Crossing
                 var position=arcade.localPosition+produce.localPosition+reader;
                 RidgeWaterfront.Attendant(visitors,At(position.x,position.z),false,true,
                     Mathf.Atan2(reader.x,-reader.z));
-                // Wheels stay on the service floor. The diagonal load leaves
-                // a second open path alongside the centre pier.
-                DeliverCoil(-4.88f,Rear+1.64f,-60,floor);
+                // Park with bare tines inside the service arch. The carrier
+                // passes the nose of the pier, clear of the public aisle.
+                RidgeForklift.Place(court,works,RidgeForklift.Bay,RidgeForklift.BayYaw);
+                RidgeWaterfront.Attendant(visitors,At(-1.64f,1.55f),true,false,-1.13f);
                 Lift(wing);
                 float tree=Mathf.Abs(wing)+.58f;
                 Bed(-hand*tree,-.44f,true);
