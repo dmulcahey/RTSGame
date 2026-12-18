@@ -85,8 +85,9 @@ namespace Crossing
         private string DrawSitePreview(DuelView v,Hull kind,Vector2 pixel)
         {
             var scene=ridge!;
-            var target=RidgeSelection.SiteAt(scene,pixel);
+            var target=RidgeSelection.SiteAt(scene,v,pixel,kind);
             var order=RidgeOrders.Resolve(v,selected,target,kind);
+            if (kind is Hull.Dock or Hull.Ferry) return DrawCoastPreview(v,target,order,kind);
             if (target.What!=RidgeSelection.Subject.Ground) return order.Hint;
             var site=new RidgeSite(0,v.Seat,kind,target.X,target.Y);
             bool obstructed=order.Allowed && SiteInUse(v,site,order.WorkerId);
@@ -160,9 +161,11 @@ namespace Crossing
             for (int i=0;i<plans.Count;i++)
             {
                 var d=plans[i].Orders[0];
-                if (!RidgeSiting.IsPlacement(d.Action)) continue;
-                var site=new RidgeSite(0,v.Seat,RidgeSiting.Kind(d.Action),d.X,d.Y);
-                DrawSiteFootprint(site,Amber);
+                if (d.Action is Maneuver.PlaceDock or Maneuver.Land)
+                    DrawShorePlan(v,d.Action==Maneuver.Land,d.X,d.Y);
+                else if (RidgeSiting.IsPlacement(d.Action))
+                    DrawSiteFootprint(new RidgeSite(0,v.Seat,RidgeSiting.Kind(d.Action),d.X,d.Y),Amber);
+                else continue;
                 if (ui.Project(ridge!.Lens,ridge.Ground(d.X,d.Y),out var p))
                 {
                     ui.Fill(Center(p,20),Ink);

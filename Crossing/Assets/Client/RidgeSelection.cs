@@ -8,7 +8,7 @@ namespace Crossing
     // reinforcement and loss of contact. No snapshot index survives a pick.
     internal static class RidgeSelection
     {
-        internal enum Subject { None, Ground, Unit, Node, Pad }
+        internal enum Subject { None, Ground, Unit, Node, Pad, Water, Shore, Grove }
         internal readonly struct Target
         {
             internal readonly Subject What;
@@ -63,6 +63,20 @@ namespace Crossing
         internal static Target SiteAt(RidgeField field,Vector2 pixel) =>
             field.TryGround(pixel,out int x,out int y) ? new Target(Subject.Ground,-1,x,y) : default;
 
+        // Only the perpendicular distance from the pointer to the waterline
+        // is assisted. The along-shore coordinate is never quantized to a lot.
+        internal static Target SiteAt(RidgeField field,DuelView v,Vector2 pixel,Hull kind)
+        {
+            if (kind!=Hull.Dock && kind!=Hull.Ferry) return SiteAt(field,pixel);
+            var coast=v.Layout.Coast;
+            if (coast==null || !field.CoastPick(pixel,out int x,out int y,shore:true)) return default;
+            ShoreSite site;
+            bool fit=kind==Hull.Dock ? coast.TryDock(x,y,out site,RidgeCoast.DryLength) :
+                coast.TryLanding(x,y,out site,RidgeCoast.SlipHalf);
+            if (!fit) return default;
+            return new Target(kind==Hull.Dock ? Subject.Ground : Subject.Shore,-1,site.X,site.Y);
+        }
+
         internal static Target TargetAt(RidgeField field,DuelView v,Vector2 pixel)
         {
             var lens=field.Lens;
@@ -103,7 +117,15 @@ namespace Crossing
                 if (u.Health<=0) continue;
                 float h=RidgeField.Height(v,u);
                 var center=field.Member(u)+Vector3.up*h;
-                if (RidgeStats.Mobile(u.Kind))
+                if (RidgeStats.Marine(u.Kind) || u.Kind==Hull.Dock)
+                {
+                    if (field.FleetHit(v,u,ray,out float depth) && depth>=0 && depth<nearest)
+                    {
+                        nearest=depth;
+                        best=new Target(Subject.Unit,u.Id);
+                    }
+                }
+                else if (RidgeStats.Mobile(u.Kind))
                     Consider(Subject.Unit,u.Id,center,RidgeField.Radius(v,u),Vector3.zero);
                 else
                 {
@@ -115,7 +137,7 @@ namespace Crossing
             }
             for (int id=0;id<v.Layout.SiteTotal;id++)
             {
-                if (!KnownNode(v,id)) continue;
+                if (!KnownNode(v,id) || v.Layout.WetNode(id)) continue;
                 var p=v.Layout.Site(id);
                 float h=RidgeIndustry.SiteHeight;
                 Consider(Subject.Node,id,field.Ground(p.X,p.Y)+Vector3.up*h,0,
@@ -134,7 +156,24 @@ namespace Crossing
             }
             if (best.What!=Subject.None) return best;
             if (assisted.What!=Subject.None) return assisted;
-            return field.TryTarget(pixel,out int x,out int y) ? new Target(Subject.Ground,-1,x,y) : default;
+            if (v.Layout.Coastal && field.CoastPick(pixel,out int x,out int y))
+            {
+                // Pick the actual ore ring in the water plane, after an
+                // occupying ship has had the first chance at a hull hit.
+                float radius=1000*RidgeIndustry.WetRadius;
+                for (int id=0;id<v.Layout.SiteTotal;id++)
+                {
+                    if (!v.Layout.WetNode(id) || !KnownNode(v,id)) continue;
+                    var p=v.Layout.Site(id);
+                    long dx=p.X-x,dy=p.Y-y;
+                    if (dx*dx+dy*dy<=radius*radius) return new Target(Subject.Node,id);
+                }
+                return new Target(Subject.Water,-1,x,y);
+            }
+            if (!field.TryGround(pixel,out int gx,out int gy)) return default;
+            int grove=RidgeOrders.GroveAt(v,gx,gy);
+            if (grove>=0) return new Target(Subject.Grove,grove,gx,gy);
+            return v.Layout.Blocked(gx,gy) ? default : new Target(Subject.Ground,-1,gx,gy);
         }
 
         private static Vector3 Footprint(bool tower,float height) =>
