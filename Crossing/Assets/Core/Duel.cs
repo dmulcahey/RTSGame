@@ -163,7 +163,7 @@ namespace Crossing
                 if (order.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Pause or Maneuver.Step)
                     return RidgeAdmin(seat, order);
                 bool accepted=RidgeOrder(seat,order);
-                if(accepted && order.Action is Maneuver.Gather or Maneuver.Build or Maneuver.PlaceBase or Maneuver.PlaceDepot or Maneuver.PlaceTower or Maneuver.ResumeSite or Maneuver.SiteWorks or Maneuver.Repair or Maneuver.March or Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Breach or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite)
+                if(accepted && (RidgeSiting.IsPlacement(order.Action) || order.Action is Maneuver.Gather or Maneuver.Build or Maneuver.ResumeSite or Maneuver.SiteWorks or Maneuver.Repair or Maneuver.March or Maneuver.Land or Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Breach or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite))
                 {
                     var u=Find(order.Unit);
                     if(u!=null)
@@ -171,7 +171,7 @@ namespace Crossing
                         // Gather can accept a loaded carrier and reserve a receiver
                         // while both approaches are under observed fire. Keep the
                         // hold produced by that order until travel can resume.
-                        bool suspended=order.Action==Maneuver.Gather && u.RouteHeld && NorthernJob(u);
+                        bool suspended=order.Action==Maneuver.Gather && u.RouteHeld && (u.Kind==Hull.Skimmer || NorthernJob(u));
                         if(!suspended) u.RouteHeld=false;
                         if(u.Duty==Duty.ReturnOnContact && order.Action==Maneuver.March)
                         {

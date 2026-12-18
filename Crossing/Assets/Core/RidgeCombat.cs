@@ -18,6 +18,10 @@ namespace Crossing
             Hull.Base   => (900, 12000, 22, 21,    0),
             Hull.Depot  => (480,     0,  0,  0,    0),
             Hull.Tower  => (360, 11500, 25, 18,    0),
+            Hull.Dock   => (600,     0,  0,  0,    0),
+            Hull.Skimmer=> (100,     0,  0,  0, 2400),
+            Hull.Cutter => (175, 24000, 10, 30, 3000),
+            Hull.Ferry  => (200,     0,  0,  0, 2200),
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
 
@@ -27,7 +31,12 @@ namespace Crossing
         public static int Period(Hull kind) => For(kind).Period;
         public static int Speed(Hull kind) => For(kind).Speed;
         public static bool Mobile(Hull kind) => Speed(kind) > 0;
-        public static int Sight(Hull kind) => kind == Hull.Scout ? 26000 : 19000;
+        public static bool Marine(Hull kind) => kind is Hull.Skimmer or Hull.Cutter or Hull.Ferry;
+        public static int Sight(Hull kind) => kind switch
+        {
+            Hull.Scout => 26000, Hull.Cutter => 28000,
+            Hull.Skimmer or Hull.Ferry => 24000, _ => 19000
+        };
     }
 
     public sealed partial class Duel

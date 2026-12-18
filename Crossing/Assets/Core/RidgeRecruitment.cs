@@ -29,9 +29,9 @@ namespace Crossing
         private readonly int seat;
         private readonly bool siege;
         private int researchSite, alloy, rare;
-        private int guards, heavies, scouts, workers, queuedWorkers;
+        private int guards, heavies, scouts, workers, queuedWorkers, skimmers, cutters, ferries;
         private int lightDonor, heavyDonor;
-        private bool hasBase, hasDepot;
+        private bool hasBase, hasDepot, hasDock;
 
         public int Mobile { get; private set; }
         public int Housed { get; private set; }
@@ -71,6 +71,7 @@ namespace Crossing
             {
                 hasBase |= kind == Hull.Base && buildTicks == 0;
                 hasDepot |= kind == Hull.Depot && buildTicks == 0;
+                hasDock |= kind == Hull.Dock && buildTicks == 0;
                 return;
             }
             Mobile++;
@@ -99,6 +100,9 @@ namespace Crossing
                 case Hull.Scout: scouts++; break;
                 case Hull.Heavy: heavies++; break;
                 case Hull.Patrol: guards++; break;
+                case Hull.Skimmer: skimmers++; break;
+                case Hull.Cutter: cutters++; break;
+                case Hull.Ferry: ferries++; break;
             }
         }
 
@@ -107,12 +111,14 @@ namespace Crossing
         public int Strength(Hull kind) => kind switch
         {
             Hull.Worker => workers, Hull.Scout => scouts,
-            Hull.Heavy => heavies, Hull.Patrol => guards, _ => 0
+            Hull.Heavy => heavies, Hull.Patrol => guards,
+            Hull.Skimmer => skimmers, Hull.Cutter => cutters, Hull.Ferry => ferries, _ => 0
         };
 
         public bool Licensed(Hull kind) =>
             hasBase && RidgeAdvance.Train(config, siege, Hull.Base, kind) ||
-            hasDepot && RidgeAdvance.Train(config, siege, Hull.Depot, kind);
+            hasDepot && RidgeAdvance.Train(config, siege, Hull.Depot, kind) ||
+            hasDock && RidgeAdvance.Train(config, siege, Hull.Dock, kind);
 
         public int RetrainId
         {
@@ -138,7 +144,7 @@ namespace Crossing
 
         private Standby SiteStatus(RidgeProducer site, bool requireSlot, bool convert)
         {
-            if (!site.Ready || !RidgeStanding.Producer(site.Kind)) return Standby.NoReceiver;
+            if (!site.Ready || !RidgeEconomy.Trainer(site.Kind)) return Standby.NoReceiver;
             if (requireSlot && (site.Queued >= config.QueueLimit || !convert && Full)) return Standby.Capacity;
             return site.Id == researchSite ? Standby.Study : Standby.Ready;
         }
@@ -163,7 +169,7 @@ namespace Crossing
         // the licence are checked against the roster at the time of deployment.
         internal Standby CheckCapture(Hull kind, RidgeConfig terms, int escrow, int rareEscrow)
         {
-            if (!Licensed(kind)) return Standby.Research;
+            if (RidgeStats.Marine(kind) || !Licensed(kind)) return Standby.Research;
             if (Full) return Standby.Capacity;
             if ((long)alloy + escrow < RidgeGrid.CaptureCost(terms.Price(kind), terms) ||
                 (long)rare + rareEscrow < RidgeGrid.CaptureCost(terms.RareCost(kind), terms))
