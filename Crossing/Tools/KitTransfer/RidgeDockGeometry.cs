@@ -471,8 +471,11 @@ namespace Crossing
 
             private void Portal(float z,int outward)
             {
-                // Clear 5.30 m through the frame, radiused top corners, no sill.
-                const float radius=.64f, span=2.01f, high=3.46f;
+                // Keep the jambs and crown registered to the glazing and lamp.
+                // The bend starts high enough that even the full 67 mm radius
+                // of the distant rolled bead clears the 3.45 m landing gauge.
+                const float jamb=2.65f, crown=4.10f, high=3.56f;
+                const float radius=crown-high, span=jamb-radius;
                 int n=Count(7,4,2);
                 var path=new List<Vector3>{V(-span-radius,Plinth,z)};
                 for(int s=-1;s<=1;s+=2)
