@@ -11,7 +11,7 @@ namespace Crossing
             Skylight = "CourtArcadeGlass", Loft = "CourtLoft", Windows = "CourtGlass",
             Workshop = "CourtWorkshop", Gantry = "CourtGantry",
             Nursery = "CourtNursery", GreenhouseGlass = "CourtNurseryGlass";
-        internal const float Rear = -2.46f;
+        internal const float Rear = -2.46f, Floor = .005f;
 #if UNITY_EDITOR
         internal const float Storey = 3.91f, Paving = .095f;
         internal static readonly Vector3 LoftDesk = new(.39f, Storey, .06f),
@@ -186,6 +186,17 @@ namespace Crossing
                 RidgeKit.Place(tray,"NurseryTrough",Vector3.up*.432f,leaves);
             }
 
+            // The loaded fork, both grips and the operator turn on the same
+            // bearing, including on the far bank. Keep targets in court space.
+            private void DeliverCoil(float x,float z,float yaw,float level=0)
+            {
+                var dolly=Kit("QuayDolly",x,z,level,yaw);
+                RidgeKit.Place(dolly,"QuayReel",At(1.291f,0,.989f),works).localScale=Vector3.one*.91f;
+                Vector3 Point(float offset,float height=0)
+                    => dolly.localPosition+dolly.localRotation*At(offset,0,height);
+                RidgeWaterfront.Resident(visitors,Point(-.108f),false,false,0,Point(.504f,1.162f));
+            }
+
             internal void Market(float wing)
             {
                 // Preserve all fourteen nested slots and the five transparent
@@ -193,25 +204,46 @@ namespace Crossing
                 var arcade=Kit(RidgeCourtPlan.Arcade,0,Rear);
                 RidgeKit.PlaceMarketRow(arcade,Mount(arcade,"Counter"),Quaternion.identity,useLiveLayer:true);
                 RidgeGlass.Place(arcade,RidgeCourtPlan.Skylight);
-                // The longitudinal stand leaves a 1.609 m clear passage
-                // beside the weighing slab. Leave other MarketRow users alone.
-                var stand=arcade.Find("MarketRow(Clone)/11 EastProduceStand");
-                if(!stand)throw new System.InvalidOperationException("Missing market produce stand");
-                stand.SetLocalPositionAndRotation(At(3.20f,3.35f),Turn(-90));
+                // CU-W01. The small arch receives freight, the glazed one
+                // serves customers. Keep the stock bays paired with their
+                // panes. Only this courtyard uses two of the four kiosks.
+                Transform Stand(string name)
+                {
+                    var part=arcade.Find("MarketRow(Clone)/"+name);
+                    if(!part)throw new System.InvalidOperationException("Missing market "+name);
+                    return part;
+                }
+                Stand("06 EastProduceStand").gameObject.SetActive(false);
+                Stand("14 EastDryStand").gameObject.SetActive(false);
+                float hand=Mathf.Sign(wing);
+                const float floor=RidgeCourtPlan.Floor;
+                // Leave the full passage at x 1.27..2.80 clear, including
+                // its apron approach. The produce turns in under the glass.
+                var produce=Stand("11 EastProduceStand");
+                produce.SetLocalPositionAndRotation(At(4.55f,2.80f,floor),Turn(-17));
+                var dry=Stand("03 EastDryStand");
+                dry.SetLocalPositionAndRotation(At(-wing-hand*1.69f,1.76f-Rear),Turn(90*hand));
                 RidgeMarketLighting.Install(arcade);
+                // The two hands stay on each end of the existing tray. The
+                // staff stand on the raised flags, the reader on the apron.
                 for(int end=-1;end<=1;end+=2)
-                    RidgeWaterfront.Resident(visitors,At(.23f,Rear+2.56f+end*.757f),true,false,0,
+                    RidgeWaterfront.Resident(visitors,At(.23f,Rear+2.56f+end*.757f,floor),true,false,0,
                         At(.23f,Rear+2.56f+end*.233f,1.168f));
+                var reader=produce.localRotation*At(-.22f,1.30f);
+                var position=arcade.localPosition+produce.localPosition+reader;
+                RidgeWaterfront.Attendant(visitors,At(position.x,position.z),false,true,
+                    Mathf.Atan2(reader.x,-reader.z));
+                // Wheels stay on the service floor. The diagonal load leaves
+                // a second open path alongside the centre pier.
+                DeliverCoil(-4.88f,Rear+1.64f,-60,floor);
                 Lift(wing);
                 float tree=Mathf.Abs(wing)+.58f;
-                Bed(-Mathf.Sign(wing)*tree,-.44f,true);
+                Bed(-hand*tree,-.44f,true);
                 Bed(-wing,-3.48f);
-                Truck(-wing,2.46f,true);
-                Planter(-4.46f,3.97f);
-                Planter(4.46f,3.97f);
-                RidgeWaterfront.Attendant(visitors,At(wing*.54f,2.35f),false,true,3.06f);
-                // Keep the scale pair clear and the opposite stall occupied.
-                RidgeWaterfront.Attendant(visitors,At(-wing*.55f,-.52f),true,false,.09f);
+                // Nursery delivery faces the dry stand across the side aisle.
+                Truck(-wing+hand*1.20f,2.30f,true);
+                Planter(-wing+hand*1.51f,.01f,90);
+                Planter(hand*5.97f,3.52f,-12*hand);
                 visitors.PlaceChildren(court,works);
             }
 
@@ -230,12 +262,7 @@ namespace Crossing
                 Truck(wing,-2.72f,false);
                 Kit("QuayReel",wing-.53f*hand,.38f,.51f,90);
                 Kit("QuayReel",wing+.84f*hand,.48f,.51f,90);
-                // Original transverse lifting bar and worker contact, both
-                // turned by the same local pivot as the loaded fork carriage.
-                var dolly=Kit("QuayDolly",dock-hand*1.26f,1.99f,0,hand>0?0:180);
-                RidgeKit.Place(dolly,"QuayReel",At(1.291f,0,.989f),works).localScale=Vector3.one*.91f;
-                RidgeWaterfront.Resident(visitors,At(dolly.localPosition.x-.108f*hand,1.99f),false,false,0,
-                    At(dolly.localPosition.x+.504f*hand,1.99f,1.162f));
+                DeliverCoil(dock-hand*1.26f,1.99f,hand>0?0:180);
                 RidgeWaterfront.Attendant(visitors,At(-dock,1.23f),false,true,Mathf.PI);
                 Planter(-dock,3.94f);
                 visitors.PlaceChildren(court,works);
