@@ -149,6 +149,28 @@ namespace Crossing
         public Standby Check(Contact site, Hull product, bool convert = false) =>
             Check(new RidgeProducer(seat, site), product, convert);
 
+        // A visible wreck uses a free roster place without entering a queue.
+        // Only the selected worker's outstanding reservation can fund a switch.
+        public Standby CheckCapture(Contact worker, Wreck wreck)
+        {
+            if (!wreck.Reusable || worker.Seat != seat || worker.Health <= 0 ||
+                worker.Kind != Hull.Worker || worker.Cargo != 0 || worker.AmmoPack != 0)
+                return Standby.NoWork;
+            return CheckCapture(wreck.Kind, config, worker.PaidAlloy, worker.PaidRare);
+        }
+
+        // At the wreck the original quote survives a retune. Capacity and
+        // the licence are checked against the roster at the time of deployment.
+        internal Standby CheckCapture(Hull kind, RidgeConfig terms, int escrow, int rareEscrow)
+        {
+            if (!Licensed(kind)) return Standby.Research;
+            if (Full) return Standby.Capacity;
+            if ((long)alloy + escrow < RidgeGrid.CaptureCost(terms.Price(kind), terms) ||
+                (long)rare + rareEscrow < RidgeGrid.CaptureCost(terms.RareCost(kind), terms))
+                return Standby.Budget;
+            return Standby.Ready;
+        }
+
         // A conversion swaps one field crew for a reserved job. The server
         // must still verify the requested donor identity before moving it.
         internal Standby Check(RidgeProducer site, Hull product, bool convert,

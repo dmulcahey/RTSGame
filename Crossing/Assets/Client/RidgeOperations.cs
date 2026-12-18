@@ -38,7 +38,8 @@ namespace Crossing
                 if(d.Action==Maneuver.Recover)
                 {
                     if(!selected.Contains(d.Unit) || actor.Kind!=Hull.Worker || actor.Cargo!=0 || actor.AmmoPack>0 ||
-                        !Array.Exists(v.Wrecks,w=>w.Id==d.X && (d.Y==0?w.Amount>0:CanRestore(v,w))) ||
+                        !Array.Exists(v.Wrecks,w=>w.Id==d.X && (d.Y==0?w.Amount>0:
+                            RidgeRecruitment.From(v).CheckCapture(actor,w)==Standby.Ready)) ||
                         Array.Exists(v.Units,c=>c.Seat==v.Seat && c.WreckId==d.X)) return;
                 }
                 else if(!IsShelter(v,RidgeSelection.Find(v,d.Action==Maneuver.Shelter ? d.X : d.Unit))) return;
@@ -239,14 +240,17 @@ namespace Crossing
                 bool taken=Array.Exists(v.Units,c=>c.Seat==v.Seat && c.WreckId==id);
                 int price=RidgeGrid.CaptureCost(v.Config.Price(w.Kind),v.Config);
                 int rare=RidgeGrid.CaptureCost(v.Config.RareCost(w.Kind),v.Config);
-                string note=taken?"Crew assigned":carrier<=0?"Select an empty worker":!w.Reusable?"Stripped":"Worker #"+carrier;
+                var capture=worker==null ? Standby.NoWork : RidgeRecruitment.From(v).CheckCapture(worker,w);
+                string note=taken?"Crew assigned":carrier<=0?"Select an empty worker":!w.Reusable?"Stripped":
+                    capture==Standby.Capacity?"Unit limit reached":capture==Standby.Research?"Needs training access":
+                    capture==Standby.Budget?"Need more stock":"Worker #"+carrier;
                 Line(488,$"{RidgeOrders.Name(w.Kind)} #{id}   ·   {w.Amount} scrap   ·   {note}    {i+1}/{v.Wrecks.Length}",White,15,true);
                 ui.Button(new Rect(30,522,112,37),"Next wreck",()=>wreckId=nextScrap,enabled:v.Wrecks.Length>1,size:14);
                 ui.Button(new Rect(149,522,145,37),"Strip one load",
                     ()=>Utility(new Directive(Maneuver.Recover,carrier,id)),enabled:carrier>0 && !taken && w.Amount>0,size:14);
                 ui.Button(new Rect(302,522,249,37),$"Rebuild   {price} alloy  {rare} rare",
                     ()=>Utility(new Directive(Maneuver.Recover,carrier,id,1)),
-                    enabled:carrier>0 && !taken && CanRestore(v,w),size:14);
+                    enabled:carrier>0 && !taken && capture==Standby.Ready,size:14);
             }
         }
     }

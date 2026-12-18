@@ -220,7 +220,8 @@ namespace Crossing
                     return (RidgeBuilding(v,d.X)?.Id ?? 0)==plan.Foundation &&
                         RidgeOrders.Build(v,one,d.X,(Hull)d.Y).Allowed;
                 case Maneuver.Recover: return u.Kind==Hull.Worker && u.Cargo==0 &&
-                    u.AmmoPack==0 && Array.Exists(v.Wrecks,w=>w.Id==d.X && (d.Y==0?w.Amount>0:CanRestore(v,w))) &&
+                    u.AmmoPack==0 && Array.Exists(v.Wrecks,w=>w.Id==d.X && (d.Y==0?w.Amount>0:
+                        RidgeRecruitment.From(v).CheckCapture(u,w)==Standby.Ready)) &&
                     !Array.Exists(v.Units,c=>c.Seat==v.Seat && c.Id!=u.Id && c.WreckId==d.X);
                 case Maneuver.Stance: return RidgeStanding.Armed(u.Kind);
                 case Maneuver.Duty: return (u.Kind==Hull.Worker || u.Kind==Hull.Scout) &&

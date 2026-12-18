@@ -198,17 +198,8 @@ namespace Crossing
                 CurrentPassages.Visible(Round(u.X), Round(u.Y), w.X, w.Y);
         }
 
-        private Standby CaptureCheck(Unit worker, Hull kind, RidgeConfig terms)
-        {
-            int seat = worker.Seat;
-            var roster = Recruitment(seat);
-            if (!roster.Licensed(kind)) return Standby.Research;
-            if (roster.Full) return Standby.Capacity;
-            if (stock[seat] + worker.Escrow < RidgeGrid.CaptureCost(terms.Price(kind), terms) ||
-                rare[seat] + worker.RareEscrow < RidgeGrid.CaptureCost(terms.RareCost(kind), terms))
-                return Standby.Budget;
-            return Standby.Ready;
-        }
+        private Standby CaptureCheck(Unit worker, Hull kind, RidgeConfig terms) =>
+            Recruitment(worker.Seat).CheckCapture(kind, terms, worker.Escrow, worker.RareEscrow);
 
         private bool RecoverOrder(Unit worker, int id, bool capture = false)
         {
