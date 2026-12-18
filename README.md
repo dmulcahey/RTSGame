@@ -4,25 +4,17 @@ A real-time strategy prototype for Apple silicon Macs. On Ridge, scout the oppos
 
 ## Play The Crossing · Revision 1
 
-Open **The Crossing.app**. In **Map**, use **Roll new map**. Compare the same terrain with a larger northern region, more work sites, or both. Save each variant as a new map to keep the original. New v10 maps put a removable wood on one side of a northern approach on each bank. Existing maps keep their earlier routes.
+Open **The Crossing.app**. In **Map**, use **Roll new map** for a coastal board. Save separate copies to compare **Base**, **Richer**, **Larger** and **Combined** on the same terrain. Older boards preserve their earlier boundaries. A saved map contains terrain. Each new match has its own starting choices.
 
-New maps allow off-road approaches, removable groves and player-sited bridges. Select an unloaded worker, press **K** and choose **Middle**, **South** or **North**. Click between the marked banks, or use **Preview midpoint**, adjust with the arrow keys and press Enter. Keep a scout near the far landing. Once a crossing is complete, its foundations determine where it can be restored.
+Choose a faction and **Skirmish vs AI**. **Deploy** uses the proposed HQ. To move it first, choose **Place HQ**, click a valid spot inside the starting alloy ring, then **Use site**. Right-click nearby alloy with workers selected. When the northern works are enabled, press **V**. Far Shore needs to anchor its shop to refine ore. Custodians can connect civic supply or fund independent works.
 
-Standard rules allow both outer crossings. **Admin → Crossings → Outer bridge limit** sets a shared limit of one or two for the whole map. Middle is independent. Existing paid work and foundations survive a reduction, including a broken bridge awaiting repair. Earlier presets keep the old limit of one.
+* **Build and travel.** Select an empty worker. Choose a building, inspect its outline, then click clear ground with usable approaches. Right-click a woodlot to clear it. Use a nearby depot to shorten a busy return trip. Roads serve as landmarks.
+* **Cross the river.** Press **K** with an unloaded worker. Choose an unused permit and **View banks**, then **Choose site**. Position your crossing where both landings fit. **Field** is independent of **Extra A** and **Extra B**. Admin sets how many extra crossings can be funded. A completed bridge retains its footing after a breach.
+* **Work the coast.** Build a dock on a free shoreline with a clear exit. Use a skimmer to recover alloy, a cutter to fight or a ferry to move troops. Board or unload at a legal landing.
+* **Watch a simulation.** Choose **Watch AI vs AI**. Press **1** for the full map, **2** for AI A or **3** for AI B. The slider runs from **1.0× to 8.0×** in tenths. Both opponents scout under fog and use the same simulation clock at every speed.
+* **Move the camera.** Use **WASD**, hold **Shift** to move faster, tilt with **↑/↓** and use **Home** for an overview. Press **F2** in solo play to inspect or tune the rules.
 
-For a shortcut, select an armed unit and press **T** to inspect a **Blocking grove**. Destroying it opens ground. Cutting a tree screen on a rock leaves the rock in place. Orders can cross open ground directly. Roads help orient the view. Use **WASD** to pan, or hold **Shift** for faster travel.
-
-For a live AI match, choose the western faction and board, then **Watch AI vs AI**. Use **1** for the full map, **2** for AI A and **3** for AI B. Changing views keeps the camera in place. Press **4** to visit the western base or **5** for the eastern base. In a team view only that team’s shortcut works. Drag the speed slider from **1.0× to 8.0×** in tenths. Both opponents still scout under fog at every speed. Use **↑/↓** to tilt in play or while watching, **Home** for overview, and **Esc** to leave the simulation. Dark ground is unexplored. Blue ground shows earlier observations. Revisit a position to confirm whether a structure is still there.
-
-Choose a faction, **Skirmish vs AI**, then **Deploy**. Right-click nearby alloy with the selected workers. On a new expanded board press **V** to open the northern works. Far Shore needs to anchor its travelling shop to refine ore. The Custodians can connect civic service for free or save for independent production. Old boards keep their original bounds.
-
-The solo opponent can now dispatch workers to northern ore, restore a disabled facility and engage exposed machinery. For an investment comparison choose **Defend** and **500 starting alloy** in setup. The default remains 220.
-
-For human play use the same build on both Macs. Choose **Host 1v1** on the desired LAN interface, then **Copy private link**. The guest selects **Join copied link**. Both players choose **Accept rules & ready**. The game starts its own local server.
-
-Eliminate all completed enemy HQs, depots and defensive posts to win. Northern works provide support and cannot keep a defeated player in the game. The match has no time limit.
-
-Use **B** for the HQ, **G** for scouts, **O** for standing orders, **P** for solo planning, **J** for jobs and crews, **U** for shelter and recovery, **K** for bridges and **T** for tactics. Click the minimap to look around. **F2** opens Admin. In solo games choose **Run & inspect** to tune while playing.
+A faction loses when its last completed HQ, depot or tower falls. The game has no time limit. For private play, use the same build on both Macs on a trusted local network. See the [player guide](Crossing/README.md) for detailed orders, invitations and controls.
 
 ## Build on macOS
 

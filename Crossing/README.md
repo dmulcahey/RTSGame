@@ -1,45 +1,62 @@
 # The Crossing
 
-Follow the [Mac build instructions](../README.md) and run `./Crossing/Tools/playtest.sh stage` from the repository root. The app includes its own local server. No account is required.
+For a local Mac build, follow [the build instructions](../README.md). After building, run `./Crossing/Tools/playtest.sh stage` from the repository root. The app includes a local server. No account is required.
 
-## Ridge • Battle for the banks
+## Ridge · Battle for the banks
 
-**To play solo, choose a faction, click Skirmish vs AI, then Deploy.** Far Shore starts with Lintel. The Custodians start with April. The large figure beside the menu is a preview. The battlefield opens after deployment.
+Choose a faction, then **Skirmish vs AI**. Far Shore starts with Lintel. The Custodians start with April. The figure on the menu previews your faction.
 
-Destroy the last completed enemy HQ, depot or tower to win. Northern support equipment does not count toward this condition. A finished tower keeps its owner in the game after an HQ loss. A foundation alone cannot. Losing both sides’ last buildings in the same exchange is a draw. The game can also declare a draw if neither side can act or recover. There is no score threshold or time limit.
+**Win by destroying the last completed enemy HQ, depot or tower.** Protect your own last land building. A dock, ship, unfinished foundation or northern works cannot keep a faction in play on its own.
 
-### Your first orders
+### Your first delivery
 
-1. **Start deliveries.** Your workers start selected under Standard rules. Right-click a nearby alloy deposit. A worker has to collect a load and deliver it to a completed HQ or depot before you can spend it. Check **Alloy** at the top left. Keep enough aside for a depot.
-2. **Scout before committing.** Press **B** for your HQ. Train a scout and right-click open ground to set a rally point. Press **G** to select scouts. Scouts have long sight and no weapon. An empty clearing rules out one possible enemy start. You must regain sight to target a unit that disappears into fog.
-3. **Expand and protect the route.** Select an empty worker, choose **Depot**, then click an eligible pad on your bank. Send workers to the new supply and find a rare deposit. Select a guard and Shift-click the worker it should protect. Press **O**, choose **Escort**, then **Armed only** to focus on armed threats. **Hold fire** suppresses automatic shooting even on escort.
-4. **Develop your force.** Open **Tech** with a completed depot. Check the delivery requirements and the price. Custodians can research **Mutual aid** for faster repairs or **Local reserve** for faster guard training. Far Shore can choose **Light frames** for faster workers or **Deep footings** for stronger defensive fire. Choose one doctrine per match. **Siege works** unlocks heavy training under Standard rules. Keep guards with your heavy units.
-5. **Fight and recover.** Right-click a visible enemy with combat units selected to focus fire. Use **Tower** on a matching pad to cover an approach. An unloaded worker can finish construction, rebuild a lost HQ or repair a stationary damaged ally. Repairs spend alloy as work completes. Clear an occupied exit to release paid recruits.
+1. **Pick a home.** Choose **Deploy** to use the proposed site. To move it first, choose **Place HQ**, click inside the starting alloy ring and select **Use site** or press Enter. Check the green starting positions and the amber pickup and delivery marks. **Show ring** brings the site back into view. The first HQ is free.
+2. **Put workers on alloy.** Select workers and right-click the nearby alloy deposit. A load only pays when it reaches a completed HQ or depot. Watch the carrier as it returns. If the board has northern works, press **V** and check your opening choice.
+3. **Start the works.** Far Shore can **Anchor here** for free at a suitable location. Until the foundry is anchored, workers can gather but cannot finish refining. **Move foundry** lets you choose a different location before committing. Check the displayed ore reserve and leave room for the full ring. The completed anchor is permanent. Custodians can **Connect civic** for free, with a continuing power demand, or use an empty worker and **Place plant** when they can afford independent works.
+4. **Scout and expand.** Press **B** to select your HQ. Train a scout and right-click open ground to set a rally. Press **G** for scouts. Look for rare ore, a shorter route for your carriers and a way across the river. Use a depot to receive loads closer to the source.
+5. **Defend the return.** Use **O** to assign a guard to an exposed worker. Right-click a visible enemy with armed units to focus fire. Select a completed depot and open **Tech** to see the costs, deliveries and prerequisites for improvements.
 
-### Commands you can delegate
+### Build on the ground you choose
 
-| Key | What you can do |
-| --- | --- |
-| **O** Standing orders | Give workers a resource or repair area, set a scout to withdraw, assign guards, or set fire policy. Select a producer to maintain a role count. All producers count that side’s deployed, sheltered and paid units toward the same target. Set reserves to protect stock from automatic spending. |
-| **J** Jobs & crews | Select a producer and a specific job to review its stage, quote and cancellation. Check crew identity, service, losses and honours. **Stop** clears automatic assignments. It leaves paid jobs in the queue. |
-| **U** Shelter & grid | Select a mobile unit, choose the site with **Next site** and use **Board**. Occupants try to leave a failing post unless ordered to hold it. Keep the exit clear. Choose whether production, research or defence gets priority when supply runs short. If salvage is enabled, select an unloaded worker for a visible wreck. |
-| **K** River crossings | Select an unloaded worker. Choose a span to repair or a surveyed strip to build on. Armed units can breach a visible span. Watch for the collapse warning and withdraw units from the deck. |
-| **T** Tactics | Inspect a blocking grove, clear it with an armed unit or check scout signals, field recovery and ammunition. Removing trees from solid rock opens sight but leaves the obstruction. |
-| **V** Northern works | On a board with a northern terrace, make an industrial choice and manage the facility. Far Shore must seat its shop before refining. The Custodians can connect service or pay for independent works. |
-| **P** Pause & plan | In solo play, pause to issue or remove planned orders. A new destination replaces an earlier one for that unit. Press **P** again to resume. The server checks each order against the situation when it executes. |
-| **F2** Admin | In solo play, inspect and tune the match. During a competitive game you can inspect the shared rules. |
+Select an empty worker and choose a building. Move the outline to the exact site, inspect the footprint and approaches, then left-click to send the worker. Roads are landmarks. Your units can cross open ground away from them. Keep exits, landing space and delivery lanes clear.
 
-A worker waiting for a safe route needs visibility and a path clear of known threats. Scout the route, deal with the threat or send an explicit order. An escort also respects its own sight and route safety. A manual attack or march detaches that guard. Expansion and research commitments stay with you.
+After deployment you can place an HQ, depot or tower anywhere your crew can reach and the footprint fits. Choose an eligible shoreline for a dock. A preview uses the information you have. The crew checks the site again on arrival. If another unit occupies the space, clear it. If a builder is interrupted after work begins, select an available worker and right-click the unfinished foundation.
 
-### Open a new route
+Completed buildings, foundations and paid placements count toward the building limit. Use **Admin → Buildings** to view the limits per side. A lower limit preserves existing commitments. Select a producer and right-click land or a deposit for a rally. A dock takes a rally on open water. Use **J** to inspect a job and its quoted cost, or cancel it while eligible.
 
-On a newly rolled v10 map, scout both approaches to the northern district. A woodlot along one edge of a pass narrows that route and screens the far side. Select an armed unit, press **T** and target the blocking grove to open that ground, or take the other pass. A tree screen on stone leaves the stone behind. Roads are landmarks. You can order units across any open ground. Loading an older map preserves its original terrain.
+### Open a route
 
-On a new board, use **K** and **View banks**. The Middle, South and North strips are separate. Select the site button and click between the banks. Alternatively, **Preview midpoint** starts at the centre. Adjust by half a metre with the left and right arrows, then press Enter. Right-click or Esc cancels a preview.
+* **Woodlots** · Select an empty worker and right-click a visible woodlot. You can also use **T → Next woodlot → Clear woodlot**. Armed units can attack a blocking grove from **T**. Removing tree cover from a rocky screen leaves the underlying rock in place.
+* **Crossings** · Select an unloaded worker and press **K**. Pick an unused permit, choose **View banks** and then **Choose site**. Click between the marked banks. To adjust the centre line before dispatch, use **Preview near worker**, the north and south arrows and Enter. Use **Prev** and **Next** to see other reaches. Esc cancels a preview.
+* **Permits** · On new boards, **Field** is independent of **Extra A** and **Extra B**. Each can use any reach with room for both landings. **Admin → Crossings → Outer bridge limit** controls the two extras together. A lower limit preserves paid work and existing footings. Older boards retain their own options.
+* **Repairs and demolition** · Dispatch reserves the alloy. Stopping before work begins returns it. After work begins, that alloy is spent. A completed deck fixes its location, even after a breach. Use **K** to repair a broken crossing or direct armed units to breach one in sight. Move everyone off the failing section when warned. Scout the far landing before sending your carriers.
 
-The worker reserves the quoted alloy on dispatch. Cancel before work starts to reclaim it. Once work starts, materials are committed. A rival can reach the same landing first. Scout it again if your order cannot proceed. A completed crossing fixes its footing, even if it is later destroyed. Restoring it uses that same site.
+### Work the coast
 
-Both outer strips can be built under Standard rules. **Admin → Crossings → Outer bridge limit** applies across the map to North and South together. Middle stays separate. Lowering the limit preserves paid work and existing footings. Older presets default to one outer crossing. Previously saved boards keep their own crossing options.
+Use **Map → Roll new map** for a coastal board. Choose a worker, select **Dock** and position it with clear dry access and room for a vessel to leave. Check the berth before ordering. Once construction finishes, select the dock to launch a vessel. A blocked exit can hold a paid job. Move the obstruction and check the queue in **J**.
+
+| Role | Far Shore | Custodians | Order |
+| --- | --- | --- | --- |
+| Skimmer | Beachcomb | Rill | Right-click a visible shoal. A loaded skimmer needs an accessible friendly dock to deliver alloy. |
+| Cutter | Sundog | Cutwater | Right-click open water to sail or a visible enemy to attack. |
+| Ferry | Pilgrim | Blueway | Select **Choose landing**, then a clear shore. Wait until the ferry is at shore. Select land units and right-click the ferry to board. |
+
+Wait for boarding to finish before moving a ferry. Check the passenger list and available spaces. Use **Choose landing** again at the destination. If the exit is blocked, passengers remain aboard. Clear the beach and use **Unload here**, or choose another landing. With a mixed selection, land orders move ground units and water orders move vessels.
+
+### Command panels
+
+| Key | Panel | What to do |
+| --- | --- | --- |
+| **O** | Standing orders | Assign an area, escort or fire policy. Set production targets and reserves. Check the reason when a route is on hold. |
+| **J** | Jobs and crews | Inspect paid work, blocked exits, crew identity, casualties and service history. |
+| **U** | Shelter and grid | Choose a site to shelter a unit, manage exits, set power priorities or recover an eligible wreck. |
+| **K** | Crossings | Survey, build, restore or breach a route. |
+| **T** | Tactics | Check cover, clearing, heavy ammunition, facing and scout signals. |
+| **V** | Works | Inspect supply, site access and power, then operate or restore the facility. |
+| **P** | Pause and plan | In solo play, queue or remove orders while paused. Resume to submit the plan for validation. |
+| **F2** | Admin | Review shared settings. Solo play also allows inspection, stepping and live edits. |
+
+If a route is on hold, check what the unit can see. Scout a danger, clear the obstacle or issue a new order. A standing order may wait when the same unit would accept an explicit destination.
 
 ### Selection and camera
 
@@ -60,21 +77,21 @@ Both outer strips can be built under Standard rules. **Admin → Crossings → O
 
 ### Choose a map and opponent
 
-Use **Map** in the lobby to roll a board, choose Compact or Standard, adjust the crossing position and set the number of possible starts. **Save new copy** keeps the terrain locally. Use **Load latest**, **Previous** or **Next** to reopen it. Choose **Random each game** for fresh geography. Two players occupy a legal pair of starts. Saving the public terrain does not fix an opponent’s location or save an ongoing battle.
+Use **Map** in the lobby to roll a board, choose Compact or Standard, adjust the crossing position and set the number of possible starts. **Save new copy** keeps the terrain locally. Use **Load latest**, **Previous** or **Next** to reopen it. Choose **Random each game** for fresh geography. Choose **Richer** to split the ore across more sites, **Larger** to add terrain or **Combined** for both. Both players start with an eligible home area. Saving the public terrain does not fix an opponent’s location or save an ongoing battle.
 
-For a human match, both players need the same build. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players review the map and settings and choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
+For a human match, both players need the same build. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players can position their HQ before committing. Choose **Review rules & ready**, review the shared settings, then choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
 
 ### Watch a simulation
 
 Choose the board and western faction, then **Watch AI vs AI**. Press **1** for the unrestricted view, **2** for AI A or **3** for AI B. Each opponent has to discover the enemy for itself. Previously observed ground does not tell you whether an enemy is still there. Switch to full vision to compare the two armies. Switching views preserves the same patch of ground, even in fog. Click a base button or press **4** for the western base and **5** for the eastern base. Each AI view permits only its own base shortcut.
 
-Drag the speed slider or click its minus and plus controls for tenths from 1.0× through 8.0×. The measured speed depends on the machine. Only the rate of advancing fixed simulation ticks changes. Press Home to frame the battlefield or Esc to return to setup.
+Drag the speed slider or click its minus and plus controls for tenths from 1.0× through 8.0×. Actual playback speed depends on the machine. Only the rate of advancing fixed simulation ticks changes. Press Home to frame the battlefield or Esc to return to setup.
 
 ### Rules and inspection
 
 Before launch, use **Admin** to browse categories, type a value or use its step buttons. **Save as** keeps a local revision. **Set as my default** affects your future hosted and solo matches. **Reset my default** restores Standard. The panel displays the location of the editable `RidgeRules/rules.txt` file. Edit a copy first, then use **Load rules.txt** to validate and review changes.
 
-In solo play **F2** opens the inspector paused. Click a visible unit or structure. **Step 1 tick** advances one simulation step. **Run & inspect** lets you make live edits while play continues. **Close & resume** returns to orders. Rule changes apply to both sides. Health keeps its fraction when maximum HP changes. Paid queues keep their quoted terms. An active harvest keeps its duration and load, limited by ore left. Processing applies on delivery. **Setup only** changes require a new match. Competitive rules lock at launch. Particle detail affects only your display.
+In solo play **F2** opens the inspector paused. Click a visible unit or structure. **Step 1 tick** advances one simulation step. **Run & inspect** lets you make live edits while play continues. **Close & resume** returns to orders. Global rules apply to both sides. For a supported stat, check the selected scope before applying a change. Health keeps its fraction when maximum HP changes. Paid queues keep their quoted terms. An active harvest keeps its duration and load, limited by ore left. Processing applies on delivery. **Setup only** changes require a new match. Competitive rules lock at launch. Particle detail affects only your display.
 
 For focused smoke checks use `CROSSING_RIDGE_FOCUS=1 ./Tools/check.sh` from `Crossing` after building the local helper. This runs economy, tuning, repair and transport fixtures without a full match.
 
@@ -134,6 +151,6 @@ Walkers already across continue. The prototype retrieves those still on the brid
 
 ## Project checks
 
-From the RTSGame folder, run `./Crossing/Tools/host.sh` after changing the simulation or server. Then `./Crossing/Tools/check.sh` runs the simulation, local host, measurement and spelling checks. `./Crossing/Tools/build.sh` includes both steps and packages and signs the Stage player. The released copy stays separate. Numeric defaults live in [field-rules.json](Assets/StreamingAssets/field-rules.json).
+From the RTSGame folder, run `./Crossing/Tools/host.sh` after changing the simulation or server. Then `./Crossing/Tools/check.sh` runs the simulation, local host, measurement and spelling checks. `./Crossing/Tools/build.sh` includes both steps and packages and signs the Stage player. The released copy stays separate. Ridge defaults come from [RidgeConfig](Assets/Core/RidgeConfig.cs). The Rescue exercise uses [field-rules.json](Assets/StreamingAssets/field-rules.json).
 
 Use [the sequential comparison runner](../benchmark/run-comparison.sh) with `--crossing` for timings. Keep the player closed during another test or build. To see available options, run `./benchmark/run-comparison.sh --crossing --help`.
