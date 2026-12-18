@@ -13,7 +13,8 @@ namespace Crossing
         public static int Price(Hull kind) => kind switch
         {
             Hull.Scout => 45, Hull.Worker => 30, Hull.Patrol => 70, Hull.Heavy => 125,
-            Hull.Base => 140, Hull.Depot => 260, Hull.Tower => 160, _ => 0
+            Hull.Base => 140, Hull.Depot => 260, Hull.Tower => 160,
+            Hull.Dock => 180, Hull.Skimmer => 60, Hull.Cutter => 130, Hull.Ferry => 90, _ => 0
         };
 
         public static int RareCost(Hull kind) => kind == Hull.Heavy ? 30 : 0;
@@ -21,12 +22,15 @@ namespace Crossing
         public static int Duration(Hull kind) => kind switch
         {
             Hull.Worker => 180, Hull.Scout => 210, Hull.Patrol => 240, Hull.Base => 540,
-            Hull.Heavy or Hull.Depot or Hull.Tower => 360, _ => 0
+            Hull.Heavy or Hull.Depot or Hull.Tower => 360,
+            Hull.Dock => 450, Hull.Skimmer => 240, Hull.Cutter => 420, Hull.Ferry => 330, _ => 0
         };
 
+        public static bool Trainer(Hull kind) => kind is Hull.Base or Hull.Depot or Hull.Dock;
+
         public static bool CanTrain(Hull producer, Hull kind) =>
-            (producer == Hull.Base || producer == Hull.Depot) &&
-            RidgeStanding.Recruit(kind);
+            Trainer(producer) && RidgeStanding.Recruit(kind) &&
+            (producer == Hull.Dock) == RidgeStats.Marine(kind);
 
         public static bool CanRetrain(DuelView view) => RetrainId(view) > 0;
 
@@ -52,6 +56,12 @@ namespace Crossing
             var u = new Unit(nextId[seat], seat, kind, point.X, point.Y, sides[seat]) { Stats=stats };
             RidgeApplyStats(u);
             u.FaceX=seat==0?1000:-1000;
+            if(kind==Hull.Dock)
+            {
+                if(layout.Coast==null || !layout.Coast.TryDock(point.X,point.Y,out var shore))
+                    throw new InvalidOperationException("A dock needs a surveyed shore.");
+                FaceOffshore(u,shore);
+            }
             if(kind==Hull.Heavy) u.Rounds=Config.Magazine;
             if(RidgeStats.Mobile(kind)) u.SalvageBasis=Config.Price(kind);
             nextId[seat] += 2;
@@ -153,6 +163,8 @@ namespace Crossing
                 case Maneuver.Evacuate:
                 case Maneuver.HoldPost:
                     return RidgeStanding.Valid(order.Action,u.Id,order.X,order.Y) && ShelterOrder(u,order);
+                case Maneuver.Land:
+                    return RidgeStanding.Valid(order.Action,u.Id,order.X,order.Y) && LandOrder(u,order);
                 case Maneuver.Stance:
                 case Maneuver.Duty:
                 case Maneuver.Maintain:
@@ -166,8 +178,9 @@ namespace Crossing
                     return order.Y >= 0 && (uint)order.X <= byte.MaxValue &&
                         RidgeEnqueue(u, (Hull)order.X, order.Y);
                 case Maneuver.Rally:
-                    if (!RidgeEconomy.CanTrain(u.Kind, Hull.Worker) ||
-                        TravelFor(seat).Blocked(order.X, order.Y)) return false;
+                    if (!RidgeEconomy.Trainer(u.Kind)) return false;
+                    if (u.Kind==Hull.Dock ? !RidgeFleet.Navigable(TravelFor(seat),order.X,order.Y,seat)
+                                         : TravelFor(seat).Blocked(order.X,order.Y)) return false;
                     u.RallyNode=-1;
                     u.HasRally = true;
                     u.RallyX = order.X;
@@ -176,10 +189,12 @@ namespace Crossing
                 case Maneuver.Attack:
                     return order.Y == 0 && RidgeAttack(u, order.X);
                 case Maneuver.Gather:
+                    if(u.Kind==Hull.Skimmer) return order.Y==0 && Skim(u,order.X);
                     return u.Kind == Hull.Worker && order.Y == 0 && RidgeGather(u, order.X);
                 case Maneuver.PlaceBase:
                 case Maneuver.PlaceDepot:
                 case Maneuver.PlaceTower:
+                case Maneuver.PlaceDock:
                 case Maneuver.ResumeSite:
                     return PlaceBuilding(u,order);
                 case Maneuver.Build:
@@ -234,7 +249,8 @@ namespace Crossing
                 if (u.Damage > 0 && (u.Kind!=Hull.Tower || GridRuns(u)) && RidgeAim(u,true) != null) return false;
                 bool CanBuy(Hull kind) => RidgeAdvance.Train(Config,study[u.Seat].Siege,u.Kind,kind) &&
                     stock[u.Seat] >= Config.Price(kind) && rare[u.Seat] >= Config.RareCost(kind);
-                if (CanBuy(Hull.Worker) || CanBuy(Hull.Patrol) || CanBuy(Hull.Heavy) || CanBuy(Hull.Scout)) return false;
+                if (u.Kind==Hull.Dock ? CanBuy(Hull.Skimmer) || CanBuy(Hull.Cutter) || CanBuy(Hull.Ferry) :
+                    CanBuy(Hull.Worker) || CanBuy(Hull.Patrol) || CanBuy(Hull.Heavy) || CanBuy(Hull.Scout)) return false;
             }
             return true;
         }
@@ -261,7 +277,8 @@ namespace Crossing
                     if (u.Kind == Hull.Worker) ReleaseTask(u);
                     continue;
                 }
-                if (u.BuildTicks == 0 && !RidgeStats.Mobile(u.Kind)) survivors |= 1 << u.Seat;
+                // A dock supplies the field force but cannot keep a defeated bank alive.
+                if (u.BuildTicks == 0 && u.Kind!=Hull.Dock && !RidgeStats.Mobile(u.Kind)) survivors |= 1 << u.Seat;
             }
             int casualties=units.RemoveAll(u => u.Health <= 0);
             if(casualties!=0) RefreshBuildings();
@@ -282,7 +299,8 @@ namespace Crossing
             for (int i = 0; i < count; i++)
             {
                 Unit u = units[i];
-                if (u.Kind == Hull.Worker && u.State!=Work.Engineer && u.State!=Work.Commission) RidgeWork(u);
+                if (u.Kind==Hull.Skimmer) { SkimStep(u); continue; }
+                if (u.Kind == Hull.Worker && u.State is not (Work.Engineer or Work.Commission or Work.Fell)) RidgeWork(u);
                 else if(u.Kind==Hull.Worker) continue;
                 else if (u.Training.Count != 0 && GridRuns(u)) RidgeProduce(u);
             }
@@ -347,7 +365,8 @@ namespace Crossing
         {
             foreach (var u in units)
             {
-                if (u == mover || u.Seat != mover.Seat || !RidgeStats.Mobile(u.Kind)) continue;
+                if (u == mover || u.Seat != mover.Seat || !RidgeStats.Mobile(u.Kind) ||
+                    RidgeStats.Marine(u.Kind)!=RidgeStats.Marine(mover.Kind)) continue;
                 long dx = (long)u.TargetX - x, dy = (long)u.TargetY - y, gap = Gap(mover, u);
                 if (dx * dx + dy * dy < gap * gap) return true;
             }
@@ -356,6 +375,11 @@ namespace Crossing
 
         private void RidgeDispatch(Unit producer, Unit child)
         {
+            if (producer.Kind==Hull.Dock)
+            {
+                Launch(producer,child);
+                return;
+            }
             if (producer.RallyNode>=0 && child.Kind==Hull.Worker)
             {
                 int node=producer.RallyNode;
@@ -499,9 +523,9 @@ namespace Crossing
         private bool RidgeGather(Unit worker, int node)
         {
             if(worker.AmmoPack>0) return false;
-            if ((uint)node >= remaining.Length || !layout.Active(Config,node)) return false;
+            if ((uint)node >= remaining.Length || !layout.Active(Config,node) || layout.WetNode(node)) return false;
             var site = layout.Site(node);
-            if (site.Seat != worker.Seat && !RidgeVisible(worker.Seat,site.X,site.Y)) return false;
+            if ((site.Seat != worker.Seat || layout.CoastNode(node)) && !RidgeVisible(worker.Seat,site.X,site.Y)) return false;
             if (site.Type == 0 && site.Seat == worker.Seat && node != RidgeLayout.HomeNode(homePads[worker.Seat])) return false;
             // Hidden depletion must not be revealed by order acceptance.
             if (remaining[node] == 0 && worker.Cargo == 0 &&
@@ -544,7 +568,8 @@ namespace Crossing
                 bool occupied = false;
                 foreach (var other in units)
                 {
-                    if (other == worker || other.Seat != worker.Seat || other.NodeId < 0 || other.Slot < 0) continue;
+                    if (other == worker || other.Seat != worker.Seat || other.NodeId < 0 || other.Slot < 0 ||
+                        other.Kind!=Hull.Worker) continue;
                     var reserved = layout.Site(other.NodeId);
                     if(layout.FreePlacement)
                     {
@@ -713,23 +738,7 @@ namespace Crossing
                 if (Distance2(worker, point.X, point.Y) > 1) { RidgeReturn(worker); return; }
                 if(worker.Scrap>0) { GridDeposit(worker); return; }
                 if(ColdShop(worker.Seat)) return;
-                if (worker.CargoKind == 0)
-                {
-                    int credit=Config.Refine(false,worker.Cargo+DrawRack(worker.Seat),ref alloyFraction[worker.Seat]);
-                    stock[worker.Seat] += credit;
-                    study[worker.Seat].Delivered += credit;
-                }
-                else
-                {
-                    int credit=Config.Refine(true,worker.Cargo,ref rareFraction[worker.Seat]);
-                    rare[worker.Seat] += credit;
-                    study[worker.Seat].Rare += credit;
-                }
-                RidgeCredit(worker);
-                worker.Cargo = worker.CargoKind = 0;
-                worker.LoadNode = -1;
-                worker.Returning = false;
-                worker.Receiver = -1;
+                DeliverSeam(worker);
                 if(worker.DropOnly) { ReleaseTask(worker); return; }
                 var next = layout.PickupAt(worker.NodeId, worker.Slot);
                 if (!layout.Active(Config,worker.NodeId) || (remaining[worker.NodeId] == 0 && RidgeVisible(worker.Seat, site.X, site.Y)) ||
@@ -745,10 +754,7 @@ namespace Crossing
                 ReleaseTask(worker);
                 return;
             }
-            if (!HarvestTick(worker, RidgeLayout.IsRare(site.Type), remaining[worker.NodeId])) return;
-            worker.LoadNode = worker.NodeId;
-            remaining[worker.NodeId] -= worker.Cargo;
-            mined[worker.NodeId] += worker.Cargo;
+            if (!ExtractSeam(worker)) return;
             RidgeReturn(worker);
         }
 
@@ -758,9 +764,11 @@ namespace Crossing
         {
             if (worker.WorkTicks == 0)
             {
+                int duration=worker.Kind==Hull.Skimmer ? Config.SkimmerTicks : Config.GatherTicks;
+                int load=worker.Kind==Hull.Skimmer ? Config.SkimmerLoad : Config.Load(rare);
                 worker.WorkTicks = study[worker.Seat].Fit == RidgeAdvance.Tools
-                    ? FasterCycle(Config.GatherTicks, Config.ToolsPercent) : Config.GatherTicks;
-                worker.GatherLoad = VeteranBonus(worker, Config.Load(rare));
+                    ? FasterCycle(duration, Config.ToolsPercent) : duration;
+                worker.GatherLoad = VeteranBonus(worker, load);
             }
             if (--worker.WorkTicks > 0) return false;
             worker.CargoKind = rare ? 1 : 0;
@@ -806,7 +814,10 @@ namespace Crossing
                     c.State = u.State;
                     c.AttackId = u.AttackId;
                     c.RepairId = u.RepairId;
-                    c.NodeId = u.DropOnly ? -1 : u.NodeId;
+                    // Stopping releases the lane, not the ore. The owner can
+                    // still order a delivery after this shoal leaves sight.
+                    c.NodeId = u.Kind==Hull.Skimmer && u.Cargo>0
+                        ? (u.NodeId>=0 ? u.NodeId : u.LoadNode) : u.DropOnly ? -1 : u.NodeId;
                     if(layout.FreePlacement && u.Kind==Hull.Worker && u.State==Work.Build)
                     {
                         c.Placement=true;
@@ -842,7 +853,7 @@ namespace Crossing
                     c.TargetY = c.Y;
                 }
             }
-            int observed=0;
+            ulong observed=0;
             var amounts = new int[remaining.Length];
             for (int i = 0; i < amounts.Length; i++)
             {
@@ -857,10 +868,10 @@ namespace Crossing
                 if(opening && site.Seat!=seat) { amounts[i]=-1; continue; }
                 if(all || RidgeVisible(seat,site.X,site.Y))
                 {
-                    observed|=1<<i;
+                    observed|=1UL<<i;
                     amounts[i]=remaining[i];
                 }
-                else if(site.Seat!=seat) amounts[i]=-1;
+                else if(site.Seat!=seat || layout.CoastNode(i)) amounts[i]=-1;
                 else amounts[i]=layout.Active(Config,i) && (site.Type!=0 ||
                     i==RidgeLayout.HomeNode(homePads[seat])) ? layout.Deposit(Config,i) : 0;
             }

@@ -3,15 +3,15 @@ namespace Crossing
 {
     public enum Side : byte { Custodians, FarShore }
     public enum Arena : byte { Narrows, Divide, Ridge }
-    public enum Maneuver : byte { Commit, Train, March, Concede, Gather, Build, Attack, Rally, Stop, Tune, Pause, Step, Repair, Research, CancelResearch, Stance, Duty, Maintain, Reserve, RallyNode, Shelter, Evacuate, HoldPost, Grid, Recover, CancelJob, Breach, Engineer, Escort, TuneActor, TuneFuture, Face, Signal, Resupply, ClearSite, Found, SiteBridge, PlaceBase, PlaceDepot, PlaceTower, ResumeSite, SiteWorks, FoundHome }
-    public enum Hull : byte { Base, Patrol, Heavy, Lead, Worker, Depot, Tower, Scout }
-    public enum Work : byte { Idle, Move, Gather, Return, Build, Attack, Train, Blocked, Repair, Board, Salvage, Breach, Engineer, Resupply, Commission }
+    public enum Maneuver : byte { Commit, Train, March, Concede, Gather, Build, Attack, Rally, Stop, Tune, Pause, Step, Repair, Research, CancelResearch, Stance, Duty, Maintain, Reserve, RallyNode, Shelter, Evacuate, HoldPost, Grid, Recover, CancelJob, Breach, Engineer, Escort, TuneActor, TuneFuture, Face, Signal, Resupply, ClearSite, Found, SiteBridge, PlaceBase, PlaceDepot, PlaceTower, ResumeSite, SiteWorks, FoundHome, PlaceDock, Land }
+    public enum Hull : byte { Base, Patrol, Heavy, Lead, Worker, Depot, Tower, Scout, Dock, Skimmer, Cutter, Ferry }
+    public enum Work : byte { Idle, Move, Gather, Return, Build, Attack, Train, Blocked, Repair, Board, Salvage, Breach, Engineer, Resupply, Commission, Fell, Land }
 
     // Map coordinates are metres for the tactical boards and millimetres for Ridge.
     // On Ridge, Unit identifies the selected actor. March and Rally take coordinates,
     // Gather, Attack and Repair take an ID in X. Build takes pad X and hull Y.
     // Train takes hull X, Y is zero for purchase or the chosen crew ID for retraining.
-    // The server alone decides which seat acts.
+    // PlaceDock and Land take the exact shore anchor. The server alone decides which seat acts.
     public readonly struct Directive
     {
         public readonly Maneuver Action;
@@ -113,8 +113,8 @@ namespace Crossing
         public int[] Owners = System.Array.Empty<int>();
         // Known home-bank geology permits a scouting or work order. The
         // published survey is a site budget, not a live reading outside sight.
-        public int ObservedSeams;
-        public bool Observed(int id) => (uint)id<Layout.SiteTotal && (ObservedSeams & (1<<id))!=0;
+        public ulong ObservedSeams;
+        public bool Observed(int id) => (uint)id<Layout.SiteTotal && (ObservedSeams & (1UL<<id))!=0;
         public int[] Remaining = System.Array.Empty<int>();
         public int EventSerial;
         // The seat still owns the history. Suppress these transient cues after sight narrows.

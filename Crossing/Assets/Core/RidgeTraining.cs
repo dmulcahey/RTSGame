@@ -182,10 +182,13 @@ namespace Crossing
             }
             else if (producer.DeployTicks > 0 && --producer.DeployTicks > 0) return;
 
-            // All trainable hulls use the walker clearance. A donor returning
-            // on cancellation keeps its crew and avoids known hostile fire.
+            // Paid orders keep their reservation while an exit is obstructed.
+            // A returning donor has the additional hostile-fire check.
             Hull kind=job.Returning ? job.Donor!.Kind : job.Kind;
-            if (!ReleaseDoor(producer,job.Donor ?? producer,kind,job.Returning,out var exit))
+            (int X,int Y) exit;
+            bool clear=producer.Kind==Hull.Dock ? LaunchDoor(producer,out exit) :
+                ReleaseDoor(producer,job.Donor ?? producer,kind,job.Returning,out exit);
+            if (!clear)
             {
                 producer.State = Work.Blocked;
                 return;

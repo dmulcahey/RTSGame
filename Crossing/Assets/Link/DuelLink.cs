@@ -9,13 +9,13 @@ using System.Threading;
 
 namespace Crossing
 {
-    // DL20 carries authoritative free sites and private construction orders.
+    // DL21 adds coastal hulls, shore orders and a 64-bit deposit observation mask.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x30324C44;
+        public const uint Version = 0x31324C44;
         public const int HelloBytes = 37, OrderBytes = 13, OrderLimit = 128;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
 
@@ -180,7 +180,11 @@ namespace Crossing
 
         private static void ReadRoster(BinaryReader r,DuelView v)
         {
-            if(Flag(r)) v.Cancelled=ReadJob(r);
+            if(Flag(r))
+            {
+                v.Cancelled=ReadJob(r);
+                if(!v.Layout.Coastal && RidgeStats.Marine(v.Cancelled.Kind)) throw new InvalidDataException();
+            }
             int count=r.ReadByte();
             if(count>CrewInfo.RollLimit) throw new InvalidDataException();
             if(count>0) v.HonourRoll=new CrewInfo[count];
@@ -194,13 +198,14 @@ namespace Crossing
                     if(u.Crew.Rank!=u.Veteran) throw new InvalidDataException();
                 }
                 if(u.Queued==0) continue;
-                if(!RidgeStanding.Producer(u.Kind)) throw new InvalidDataException();
+                if(!RidgeEconomy.Trainer(u.Kind)) throw new InvalidDataException();
                 u.DeployTicks=r.ReadInt32();
                 u.Jobs=new Job[u.Queued];
                 for(int i=0;i<u.Jobs.Length;i++)
                 {
                     var job=ReadJob(r);
-                    if(i>0 && job.Id<=u.Jobs[i-1].Id) throw new InvalidDataException();
+                    if(!RidgeEconomy.CanTrain(u.Kind,job.Kind) || i>0 && job.Id<=u.Jobs[i-1].Id)
+                        throw new InvalidDataException();
                     u.Jobs[i]=job;
                 }
                 var h=u.Jobs[0];
@@ -303,6 +308,15 @@ namespace Crossing
         private static bool SurveyPoint(RidgeMap map,int x,int y) =>
             x>=RidgeLayout.OriginX-map.Margin && x<=RidgeLayout.OriginX+map.Margin && y>=map.Top && y<=map.Bottom;
 
+        // Dock orders and live actors use the exact dry lip. A stale obstacle
+        // retains only its centre. Recover its axes from public shore geometry.
+        private static bool Building(Hull kind) =>
+            kind is Hull.Base or Hull.Depot or Hull.Tower or Hull.Dock;
+
+        private static bool SitePoint(RidgeMap map,Hull kind,int x,int y) =>
+            SurveyPoint(map,x,y) && (kind!=Hull.Dock ||
+                map.Coast is RidgeCoast coast && coast.TryDock(x,y,out _));
+
         // Reconstruct current buildings from contacts. Only stale enemy
         // silhouettes need extra data. No hidden health, production or order
         // information is present, even when states coalesce or reconnect.
@@ -335,11 +349,11 @@ namespace Crossing
                 if(u.Pad!=-1) throw new InvalidDataException("Fixed lot in a free match");
                 if(!RidgeStats.Mobile(u.Kind))
                 {
-                    if(!SurveyPoint(v.Layout,u.X,u.Y)) throw new InvalidDataException();
-                    sites.Add(new RidgeSite(u));
+                    if(!SitePoint(v.Layout,u.Kind,u.X,u.Y)) throw new InvalidDataException();
+                    sites.Add(RidgeSiting.Site(v.Layout,u.Id,u.Seat,u.Kind,u.X,u.Y));
                 }
                 if(u.Seat!=v.Seat || u.Kind!=Hull.Worker || u.State!=Work.Build) continue;
-                if(!u.Placement || !SurveyPoint(v.Layout,u.PlannedX,u.PlannedY) ||
+                if(!u.Placement || !SitePoint(v.Layout,u.PlannedKind,u.PlannedX,u.PlannedY) ||
                    u.FoundationId!=0 && !Array.Exists(v.Units,c=>c.Id==u.FoundationId && c.Seat==u.Seat &&
                         c.X==u.PlannedX && c.Y==u.PlannedY && c.Kind==u.PlannedKind && c.BuildTicks>0))
                     throw new InvalidDataException("Invalid owner work site");
@@ -349,9 +363,17 @@ namespace Crossing
             {
                 int id=r.ReadInt32(); Hull kind=(Hull)r.ReadByte();
                 int x=r.ReadInt32(),y=r.ReadInt32();
-                if(id<=0 || !ids.Add(id) || (kind!=Hull.Base && kind!=Hull.Depot && kind!=Hull.Tower) ||
-                    !SurveyPoint(v.Layout,x,y)) throw new InvalidDataException();
-                sites.Add(new RidgeSite(id,1-v.Seat,kind,x,y));
+                if(id<=0 || !ids.Add(id) || !Building(kind) || !SurveyPoint(v.Layout,x,y))
+                    throw new InvalidDataException();
+                var site=new RidgeSite(id,1-v.Seat,kind,x,y);
+                if(kind==Hull.Dock)
+                {
+                    if(!v.Layout.Coastal || !RidgeSiting.TryShore(v.Layout,site,out var shore))
+                        throw new InvalidDataException("Invalid remembered dock");
+                    site=RidgeSiting.Site(v.Layout,id,site.Seat,kind,shore.X,shore.Y);
+                    if(site.X!=x || site.Y!=y) throw new InvalidDataException("Dock moved");
+                }
+                sites.Add(site);
             }
             v.Layout=v.Layout.WithSites(sites.ToArray(),
                 RidgeSiting.Equipment(v.Layout,v.Seat,v.Own,v.HomeWorks,v.AwayWorks));
@@ -456,7 +478,7 @@ namespace Crossing
             }
             v.HomeWorks=Campus(true);v.AwayWorks=Campus(false);
             if(v.Layout.FreePlacement) ReadRemembered(r,v);
-            int cleared=0;
+            ulong cleared=0;
             v.Features=new RidgeFeature[RidgeFeature.Limit];
             for(int i=0;i<v.Features.Length;i++)
             {
@@ -464,7 +486,7 @@ namespace Crossing
                 if(f.Health>RidgeFeature.Strength(v.Config,i) || !RidgeFeature.Exists(v.Layout,i) && (f.Seen||f.Health!=0))
                     throw new InvalidDataException();
                 v.Features[i]=f;
-                if(f.Health==0 && RidgeFeature.IsGrove(i) && RidgeFeature.Exists(v.Layout,i))cleared|=1<<i;
+                if(f.Health==0 && RidgeFeature.IsGrove(i) && RidgeFeature.Exists(v.Layout,i))cleared|=1UL<<i;
             }
             if(cleared!=0)
                 v.Layout=v.Layout.WithClearings(cleared);
@@ -477,7 +499,7 @@ namespace Crossing
             for(int i=0;i<scraps;i++)
             {
                 var w=new Wreck { Id=Amount(r), X=r.ReadInt32(), Y=r.ReadInt32(), Amount=Amount(r), Kind=(Hull)r.ReadByte(), Reusable=Flag(r) };
-                if(w.Id==0 || (w.Amount==0 && !w.Reusable) || (w.Kind!=Hull.Patrol && w.Kind!=Hull.Heavy) || !OnMap(w.X,w.Y)) throw new InvalidDataException();
+                if(w.Id==0 || (w.Amount==0 && !w.Reusable) || (w.Kind!=Hull.Patrol && w.Kind!=Hull.Heavy) || !OnMap(w.X,w.Y) || w.Y<v.Layout.Top) throw new InvalidDataException();
                 for(int j=0;j<i;j++) if(w.Id==v.Wrecks[j].Id) throw new InvalidDataException();
                 v.Wrecks[i]=w;
             }
@@ -501,7 +523,11 @@ namespace Crossing
                    (u.AmmoPack>0 && u.Kind!=Hull.Worker && !RidgeStanding.Producer(u.Kind)) ||
                    (u.State==Work.Resupply)!=(u.ResupplyId>0) || u.ResupplyId>0 && u.Kind!=Hull.Worker ||
                    u.Capturing && u.State!=Work.Salvage || (u.Concealed || u.Jamming) && u.Kind!=Hull.Scout ||
-                   u.Concealed && u.Jamming) throw new InvalidDataException();
+                   u.Concealed && u.Jamming ||
+                   u.Kind==Hull.Worker && u.AimSite>=0 && u.State!=Work.Fell ||
+                   u.State==Work.Fell && (u.AimSite<0 || !RidgeFeature.IsGrove(u.AimSite) ||
+                       !RidgeFeature.Exists(v.Layout,u.AimSite) || u.Cargo!=0 || u.AmmoPack!=0))
+                    throw new InvalidDataException();
                 u.GridHeld=r.ReadByte(); u.BoardingId=Amount(r); u.WreckId=Amount(r); u.Scrap=Amount(r);
                 u.HoldPost=Flag(r); u.BlockedExit=Flag(r); u.Evacuating=Flag(r); u.RouteHeld=Flag(r); u.EscortId=Amount(r); u.Span=r.ReadByte()-1;
                 if(u.EscortId!=0)
@@ -519,7 +545,7 @@ namespace Crossing
                    (u.Scrap>0 && (u.Scrap!=u.Cargo || u.Kind!=Hull.Worker || u.CargoKind!=0)) ||
                    (u.State==Work.Salvage)!=(u.WreckId>0) ||
                    (u.State==Work.Board)!=(u.BoardingId!=0) ||
-                   (u.HoldPost || u.BlockedExit || u.Evacuating) && !RidgeStanding.Producer(u.Kind))
+                   (u.HoldPost || u.BlockedExit || u.Evacuating) && !RidgeStanding.Producer(u.Kind) && u.Kind!=Hull.Ferry)
                     throw new InvalidDataException();
             }
             int count=r.ReadByte();
@@ -532,20 +558,23 @@ namespace Crossing
                     Health=Amount(r), Maximum=Amount(r), Veteran=r.ReadByte(), Leaving=Flag(r), Crew=ReadCrew(r) };
                 if(z.Id==0 || z.Kind>Hull.Scout || !RidgeStats.Mobile(z.Kind) || z.Health==0 ||
                     z.Maximum<z.Health || z.Veteran>2) throw new InvalidDataException();
-                bool host=false;
+                Contact? host=null;
                 foreach(var actor in v.Units)
                 {
                     if(actor.Id==z.Id) throw new InvalidDataException();
-                    if(actor.Id==z.Host && actor.Seat==v.Seat && RidgeStanding.Producer(actor.Kind) &&
-                       actor.BuildTicks==0) host=true;
+                    if(actor.Id==z.Host && actor.Seat==v.Seat && actor.BuildTicks==0 &&
+                        (RidgeStanding.Producer(actor.Kind) || actor.Kind==Hull.Ferry)) host=actor;
                 }
-                int places=1;
+                if(host==null) throw new InvalidDataException();
+                bool ferry=host.Kind==Hull.Ferry;
+                int places=ferry ? RidgeFleet.Weight(z.Kind) : 1;
+                if(places<=0) throw new InvalidDataException();
                 for(int j=0;j<i;j++)
                 {
                     if(v.Residents[j].Id==z.Id) throw new InvalidDataException();
-                    if(v.Residents[j].Host==z.Host) places++;
+                    if(v.Residents[j].Host==z.Host) places+=ferry ? RidgeFleet.Weight(v.Residents[j].Kind) : 1;
                 }
-                if(!host || places>v.Config.Bunks) throw new InvalidDataException();
+                if(places>(ferry ? v.Config.FerryCapacity : v.Config.Bunks)) throw new InvalidDataException();
                 v.Residents[i]=z;
             }
         }
@@ -578,9 +607,10 @@ namespace Crossing
             if ((uint)count > limit) throw new InvalidDataException();
             v.Units = new Contact[count];
             var ids = new HashSet<int>();
-            Span<int> mobile = stackalloc int[2], buildings = stackalloc int[2];
+            Span<int> mobile = stackalloc int[2], buildings = stackalloc int[2], docks = stackalloc int[2];
             mobile.Clear();
             buildings.Clear();
+            docks.Clear();
             for (int i = 0; i < count; i++)
             {
                 var c = new Contact
@@ -588,7 +618,7 @@ namespace Crossing
                     Id = r.ReadInt32(), Seat = r.ReadInt32(), Kind = (Hull)r.ReadByte(),
                     X = r.ReadInt32(), Y = r.ReadInt32(), Health = r.ReadInt32(), Maximum = r.ReadInt32()
                 };
-                if ((uint)c.Seat > 1 || c.Kind > (ridge ? Hull.Scout : Hull.Heavy) ||
+                if ((uint)c.Seat > 1 || c.Kind > (ridge ? Hull.Ferry : Hull.Heavy) ||
                     c.Id <= 0 || !ids.Add(c.Id)) throw new InvalidDataException();
                 bool own = c.Seat == v.Seat;
                 c.TargetX = ridge && !own ? c.X : r.ReadInt32();
@@ -596,9 +626,12 @@ namespace Crossing
                 c.FiringAt = r.ReadInt32();
                 if (ridge)
                 {
-                    if (RidgeStats.Mobile(c.Kind)
-                        ? ++mobile[c.Seat] > RidgeEconomy.Capacity
-                        : ++buildings[c.Seat] > RidgeSiting.MaxStructures) throw new InvalidDataException();
+                    // Lower live quotas do not invalidate existing structures.
+                    // Keep the dry roster bounded even on the expanded chart.
+                    bool over = c.Kind == Hull.Dock ? ++docks[c.Seat] > RidgeConfig.MaxDocks :
+                        RidgeStats.Mobile(c.Kind) ? ++mobile[c.Seat] > RidgeEconomy.Capacity :
+                        ++buildings[c.Seat] > RidgeConfig.MaxLandBuildingsPerSide;
+                    if (over) throw new InvalidDataException();
                     ReadRidgeContact(r, c, own);
                 }
                 v.Units[i] = c;
@@ -642,19 +675,23 @@ namespace Crossing
             {
                 c.Placement=true; c.PlannedKind=(Hull)r.ReadByte(); c.PlannedX=r.ReadInt32();
                 c.PlannedY=r.ReadInt32(); c.FoundationId=r.ReadInt32();
-                if(c.PlannedKind!=Hull.Base && c.PlannedKind!=Hull.Depot && c.PlannedKind!=Hull.Tower ||
+                if(!Building(c.PlannedKind) ||
                     c.FoundationId<0 || c.BuildTotal<=0 || !OnMap(c.PlannedX,c.PlannedY)) throw new InvalidDataException();
             }
             if(c.Fire>FirePolicy.Hold || c.Fire!=FirePolicy.Free && !RidgeStanding.Armed(c.Kind) ||
                 !RidgeStanding.ValidDuty(c.Kind,c.Duty) || c.Standby>Standby.Stalled ||
                 c.Maintain>RidgeEconomy.Capacity || c.Maintain==0 && c.Product!=default ||
-                c.Maintain!=0 && !RidgeStanding.Recruit(c.Product) ||
-                (c.Maintain!=0 || c.HasRally || c.RallyNode>=0) && !RidgeStanding.Producer(c.Kind) ||
+                c.Maintain!=0 && !RidgeEconomy.CanTrain(c.Kind,c.Product) ||
+                (c.Maintain!=0 || c.RallyNode>=0) && !RidgeStanding.Producer(c.Kind) ||
+                c.HasRally && !RidgeEconomy.Trainer(c.Kind) ||
                 c.RallyNode>=RidgeLayout.MaxSites || c.HasRally && c.RallyNode>=0) throw new InvalidDataException();
             if (c.NodeId < -1 || c.NodeId >= RidgeLayout.MaxSites || c.Cargo < 0 || (uint)c.CargoKind > 1 ||
                 c.AttackId < -1 || c.RepairId < -1 || c.QueueTicks < 0 || (uint)c.Queued > RidgeEconomy.QueueLimit ||
                 c.QueueTotal < 0 || c.BuildTotal < 0 || c.PaidAlloy < 0 || c.PaidRare < 0 ||
-                !OnMap(c.RallyX, c.RallyY) || c.WorkTicks < 0 || c.Next > Hull.Scout || c.State > Work.Commission || c.State==Work.Commission && c.Kind!=Hull.Worker)
+                !OnMap(c.RallyX, c.RallyY) || c.WorkTicks < 0 || c.Next > Hull.Ferry ||
+                c.Queued==0 && c.Next!=default || c.State > Work.Land ||
+                (c.State==Work.Commission || c.State==Work.Fell) && c.Kind!=Hull.Worker ||
+                c.State==Work.Land && c.Kind!=Hull.Ferry)
                 throw new InvalidDataException();
         }
 
@@ -719,8 +756,19 @@ namespace Crossing
             else v.Layout=previous?.Layout ?? throw new InvalidDataException();
             if(free && !v.Layout.FreePlacement) v.Layout=v.Layout.WithSites(Array.Empty<RidgeSite>());
             foreach(var c in v.Units)
-                if(c.Placement && !free || c.NodeId>=v.Layout.SiteTotal || c.RallyNode>=v.Layout.SiteTotal || c.Y<v.Layout.Top ||
-                    c.HasRally && c.RallyY<v.Layout.Top) throw new InvalidDataException("Contact outside survey");
+            {
+                if(c.Placement && !free || c.NodeId>=v.Layout.SiteTotal || c.RallyNode>=v.Layout.SiteTotal ||
+                    c.Y<v.Layout.Top || c.TargetY<v.Layout.Top || c.HasRally && c.RallyY<v.Layout.Top)
+                    throw new InvalidDataException("Contact outside survey");
+                // Use immutable geography only. Do not infer an undisclosed
+                // vessel, dock or obstruction from a route in progress.
+                if(c.Kind==Hull.Dock && (!free || !v.Layout.Coastal) ||
+                    RidgeStats.Marine(c.Kind) && v.Layout.Coast?.Wet(c.X,c.Y)!=true ||
+                    c.State==Work.Land && v.Layout.Coast?.Wet(c.TargetX,c.TargetY)!=true ||
+                    c.NodeId>=0 && v.Layout.WetNode(c.NodeId)!=(c.Kind==Hull.Skimmer) ||
+                    c.RallyNode>=0 && v.Layout.WetNode(c.RallyNode))
+                    throw new InvalidDataException("Wrong travel surface");
+            }
             v.AlloyFraction=r.ReadByte(); v.RareFraction=r.ReadByte();
             if (v.AlloyFraction>=100 || v.RareFraction>=100) throw new InvalidDataException();
             v.HomePad=r.ReadInt32(); v.RivalHomePad=r.ReadInt32();
@@ -744,14 +792,16 @@ namespace Crossing
                 (v.Research==0 ? (v.ResearchSite!=-1 || v.ResearchTotal!=0) :
                     v.ResearchSite<=0 || v.ResearchTicks==0 || (v.Research>=3)!=(v.Doctrine!=0)))
                 throw new InvalidDataException();
-            v.ObservedSeams=r.ReadInt32();
-            if((uint)v.ObservedSeams>>v.Layout.SiteTotal!=0) throw new InvalidDataException();
+            v.ObservedSeams=r.ReadUInt64();
+            if(v.Layout.SiteTotal<64 && (v.ObservedSeams>>v.Layout.SiteTotal)!=0) throw new InvalidDataException();
             if (v.Stock < 0 || v.Rare < 0 || r.ReadInt32() != v.Layout.SiteTotal) throw new InvalidDataException();
             v.Remaining = new int[v.Layout.SiteTotal];
             for (int i = 0; i < v.Remaining.Length; i++)
             {
                 v.Remaining[i] = r.ReadInt32();
-                if (v.Remaining[i] < -1) throw new InvalidDataException();
+                if (v.Remaining[i] < -1 || v.Layout.CoastNode(i) &&
+                    (v.Remaining[i]>RidgeConfig.MaxCoastAlloy || v.Observed(i)!=(v.Remaining[i]>=0)))
+                    throw new InvalidDataException("Invalid coastal stock or disclosure");
             }
 
             ReadRules(r, v, previous);
@@ -778,7 +828,8 @@ namespace Crossing
                     X = r.ReadInt32(), Y = r.ReadInt32(), TX = r.ReadInt32(), TY = r.ReadInt32(),
                     Damage = r.ReadInt32(), Lethal = Flag(r), Repaired = r.ReadInt32()
                 };
-                if (e.Serial != serial + 1 || e.Tick < tick || e.Tick > v.Tick || !ValidEvent(e))
+                if (e.Serial != serial + 1 || e.Tick < tick || e.Tick > v.Tick || !ValidEvent(e) ||
+                    e.Y<v.Layout.Top || e.TY<v.Layout.Top)
                     throw new InvalidDataException();
                 serial = e.Serial;
                 tick = e.Tick;

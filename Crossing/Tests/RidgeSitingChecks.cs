@@ -70,7 +70,7 @@ namespace Crossing
                     }
                 }
             }
-            Console.WriteLine($"PASS DL20 {reports} exact personal HQ changes, private preview and commitment on reloaded v7–10, both widths, banks and all nine paired allocations");
+            Console.WriteLine($"PASS DL21 {reports} exact personal HQ changes, private preview and commitment on reloaded v7–10, both widths, banks and all nine paired allocations");
         }
 
         private static Duel LotGame(int seat,bool solo,int count)
@@ -169,7 +169,7 @@ namespace Crossing
             Order(d,seat,Maneuver.PlaceBase,c,newHome.X,newHome.Y);
             Until(d,1600,()=>Read().Units.Any(u=>u.Kind==Hull.Base && At(u,newHome) && u.BuildTicks==0),
                 "Headquarters did not rebuild at the new point");
-            Console.WriteLine($"PASS DL20 bank {seat} exact {first}/{second}, paid reserves and foundations survive live 6→1, re-quote, stop, resume and rally, replacement HQ {newHome}");
+            Console.WriteLine($"PASS DL21 bank {seat} exact {first}/{second}, paid reserves and foundations survive live 6→1, re-quote, stop, resume and rally, replacement HQ {newHome}");
 
             static (int X,int Y) LotPointFrom(Duel game,int bank,int id,Contact old)
             {
@@ -206,7 +206,7 @@ namespace Crossing
             var lost=ShelterPacket(d,rival);
             Require(lost.Units.All(u=>u.Id!=home.Id) && lost.Layout.Blocked(home.X,home.Y) &&
                 lost.Layout.Structures.Any(s=>s.Id==home.Id),"Stale report lost or live opponent retained");
-            Console.WriteLine($"PASS DL20 bank {seat} unseen → visible → remembered actor {home.Id}, exact footprint via seat wire");
+            Console.WriteLine($"PASS DL21 bank {seat} unseen → visible → remembered actor {home.Id}, exact footprint via seat wire");
         }
     }
 }
