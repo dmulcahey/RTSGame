@@ -16,6 +16,12 @@ A successful handoff gives the next artist one editable source and a reproducibl
 
 ## Make each iteration count
 
+Use the [assembly review](references/assembly.md) at intake, export and first light. The published Atlas is the minimum for each visible resource. Name one owner for the assembled view across geometry, materials, effects, occupants and surroundings. The independent reviewer records a verdict before reading the owner's conclusion.
+
+1. Name the earliest visible defect that would reject the asset. Register the camera against fixed landmarks and draw a section through each disputed transition before editing. Inspect both clay and grazing light.
+2. Trace every exported attribute to its shader and every movable or breakable component to its pivot and consumers. Preserve those contracts when grouping geometry.
+3. Before expanding a kit, check the first assembled player view, an unchanged control, one changed feature and its restoration. Fix the earliest failure. Record any evidence still missing.
+
 * **Start with the shape.** Mark changes of plane, angle, cross section, tangency and setback on the original. Compare the untextured geometry from the same view before approving surface work. A mismatched roof, joint or opening keeps the asset rejected. Record the defect and fix it only within the authorized scope.
 * Define a short visual contract in the [review sheet](references/review.md). Preserve the original lens, silhouette landmarks, scale, thickness, negative space, pivots and moving clearance. Label the inferred reverse. Faction differences must survive a clay render. Use real section changes for openings, overhangs, folds and shoulders.
 * Keep a single authoritative master. For precision work use the editable Blender scene and the [transfer path](references/transfer.md). Use an existing proven modular kit when it already supplies the part. Keep an original generator as migration history only. Preserve rigged deformation and articulate rigid pieces at real bearings.
