@@ -82,19 +82,37 @@ namespace Crossing
             if (invalid) { Stroke(nw,se); Stroke(ne,sw); }
         }
 
-        private string DrawSitePreview(DuelView v,Hull kind,Vector2 pixel)
+        private string DrawSitePreview(DuelView v,Hull kind,Vector2 pixel,out Color ink)
         {
             var scene=ridge!;
             var target=RidgeSelection.SiteAt(scene,v,pixel,kind);
             var order=RidgeOrders.Resolve(v,selected,target,kind);
-            if (kind is Hull.Dock or Hull.Ferry) return DrawCoastPreview(v,target,order,kind);
-            if (target.What!=RidgeSelection.Subject.Ground) return order.Hint;
-            var site=new RidgeSite(0,v.Seat,kind,target.X,target.Y);
-            bool obstructed=order.Allowed && SiteInUse(v,site,order.WorkerId);
-            Color ink=!order.Allowed ? Coral : obstructed ? Amber : Mint;
-            DrawSiteFootprint(site,ink,!order.Allowed);
+            ink=order.Allowed ? Mint : Coral;
+            if (target.What==RidgeSelection.Subject.None) return order.Hint;
+            bool landing=kind==Hull.Ferry;
+            var site=landing ? default : RidgeSiting.Site(v.Layout,0,v.Seat,kind,target.X,target.Y);
+            bool obstructed=!landing && order.Allowed && RidgeSiting.InUse(v,site,order.WorkerId);
+            if (obstructed) ink=Amber;
+            if (landing || kind==Hull.Dock)
+            {
+                if (!DrawShorePlan(v,landing,target.X,target.Y,ink))
+                {
+                    ink=Coral;
+                    return "Choose a shoreline with clear space on both sides.";
+                }
+            }
+            else DrawLandSite(v,site,order.Allowed,obstructed,ink);
+            if (obstructed) return $"Clear the footprint before arrival. Left-click to send worker #{order.WorkerId}.";
+            return order.Allowed ? "Left-click   ·   "+order.Hint : order.Hint;
+        }
+
+        private void DrawLandSite(DuelView v,RidgeSite site,bool allowed,bool obstructed,Color ink)
+        {
+            var scene=ridge!;
+            var kind=site.Kind;
+            DrawSiteFootprint(site,ink,!allowed);
             int reach=0;
-            if (order.Allowed)
+            if (allowed)
             {
                 // Mark possible work positions, never an inferred route or a
                 // claim on one of these locations. The host picks the face.
@@ -116,26 +134,12 @@ namespace Crossing
                 float depth=scene.Lens.WorldToScreenPoint(world).z;
                 float radius=.001f*Mathf.Max(site.HalfX,site.HalfY)*
                     RidgeSelection.FocalPixels(scene.Lens)/(depth*Scale);
-                string label=RidgeTitle(kind,v.Own)+(!order.Allowed ? "   ·   Blocked" :
+                string label=RidgeTitle(kind,v.Own)+(!allowed ? "   ·   Blocked" :
                     obstructed ? "   ·   Clear site" :
                     reach>0 ? $"   ·   {reach*.001f:0.#} m range" : "   ·   Place");
                 RidgeTag(null,0,center,Mathf.Clamp(radius+12,22,170),label,
                     22+label.Length*8,ink,false,true);
             }
-            if (obstructed) return $"Clear the footprint before arrival. Left-click to send worker #{order.WorkerId}.";
-            return order.Allowed ? "Left-click   ·   "+order.Hint : order.Hint;
-        }
-
-        // Crews may leave or a wreck may be reclaimed during the approach.
-        // Only reported obstacles can warn the player. This is not a veto.
-        private static bool SiteInUse(DuelView v,RidgeSite site,int builder)
-        {
-            foreach (var u in v.Units)
-                if (u.Id!=builder && u.Health>0 && RidgeStats.Mobile(u.Kind) && site.Blocks(u.X,u.Y))
-                    return true;
-            foreach (var wreck in v.Wrecks)
-                if (site.Contains(wreck.X,wreck.Y)) return true;
-            return false;
         }
 
         // Maximum reach in the current light. A point on the ring never

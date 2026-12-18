@@ -150,9 +150,11 @@ namespace Crossing
         {
             ClearBridgeSite();
             ClearCampusSite();
+            // The free preview owns its hint. The timed notice can still be
+            // an acknowledgement or refusal of a different order.
+            if (!placement.HasValue || view?.Layout.FreePlacement!=true) message="";
             placement=null;
             dragging=false;
-            message="";
         }
 
         private void SelectMobile(bool workers,bool fighters,bool scouts=false)
@@ -287,6 +289,16 @@ namespace Crossing
                 Acknowledge($"Cancellation requested   ·   {RidgeAdvance.Name(v.Own,v.Research)}");
         }
 
+        private void BeginFreePreview(Hull kind,int revision)
+        {
+            campusOpen=tacticsOpen=crossingsOpen=rosterOpen=utilitiesOpen=ordersOpen=false;
+            dragging=clean=false;
+            placement=kind;
+            placementRevision=revision;
+            siteOverHud=true;
+            painted=Sheet.None;
+        }
+
         private void StartBuild(Hull kind)
         {
             ClearBridgeSite();
@@ -297,13 +309,7 @@ namespace Crossing
             {
                 string need=RidgeOrders.BuildNeed(v,selected,kind);
                 if (need.Length!=0) { Notice(need); return; }
-                campusOpen=tacticsOpen=crossingsOpen=rosterOpen=utilitiesOpen=ordersOpen=false;
-                dragging=clean=false;
-                placement=kind;
-                placementRevision=v.ConfigRevision;
-                siteOverHud=true;
-                painted=Sheet.None;
-                message="";
+                BeginFreePreview(kind,v.ConfigRevision);
                 return;
             }
             var order=RidgeOrders.Build(v,selected,RidgeOrders.PadFor(v,kind),kind);
@@ -365,9 +371,21 @@ namespace Crossing
             if (placement==Hull.Ferry && !SelectedFerry(v,landingFerry))
             { CancelBuild(); Notice("Ferry selection changed. Choose the landing again."); return; }
             var order=ResolveRidge(v,pixel);
-            if (!order.Allowed) { Notice(order.Hint); return; }
+            if (!order.Allowed)
+            {
+                // A free-site refusal belongs to this footprint. Its live
+                // preview already shows the reason, including at the shore.
+                if (!placement.HasValue || !v.Layout.FreePlacement) Notice(order.Hint);
+                return;
+            }
+            var priorNotice=(message,until);
             int n=RidgeOrders.Issue(v,selected,order,Send);
-            if (n==0) { Notice("No orders sent. Check the selection and target."); return; }
+            if (n==0)
+            {
+                // A full private plan or failed send supplies a specific reason.
+                if ((message,until)==priorNotice) Notice("No orders sent. Check the selection and target.");
+                return;
+            }
             placement=null;
             if (RidgeSiting.IsPlacement(order.Action) || order.Action==Maneuver.ResumeSite)
             {

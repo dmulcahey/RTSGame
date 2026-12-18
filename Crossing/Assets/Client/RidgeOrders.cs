@@ -244,31 +244,12 @@ namespace Crossing
                 return new Order(kind==Hull.Dock ? "Point at a clear shoreline with open water for a launch." :
                     "Point at terrain to preview the footprint.");
             int x=foundation?.X ?? target.X,y=foundation?.Y ?? target.Y;
-            Contact? best=null;
-            int priority=int.MaxValue;
-            long nearest=long.MaxValue;
-            string? reason=null;
-            foreach (var u in v.Units)
-            {
-                if (u.Kind!=Hull.Worker || !Selected(v,ids,u)) continue;
-                int rank=u.State==Work.Idle ? 0 : u.State is Work.Build or Work.Repair ? 2 : 1;
-                long cost=Distance2(u.X-x,u.Y-y);
-                if (rank>priority || (rank==priority &&
-                    (cost>nearest || cost==nearest && best!=null && u.Id>best.Id))) continue;
-                string need=foundation!=null ? RidgeSiting.ResumeProbe(v,u.Id,foundation.Id) :
-                    RidgeSiting.Ready(v,u.Id,kind);
-                if (need.Length>0) { reason??=need; continue; }
-                best=u;
-                priority=rank;
-                nearest=cost;
-            }
-            if (best==null) return new Order(reason ?? "Select a worker.");
+            var best=RidgeSiting.SelectBuilder(v,ids,kind,x,y,out string reason,foundation?.Id ?? 0);
+            if (best==null) return new Order(reason);
             string name=Name(kind);
             if (foundation!=null)
                 return new Order(target,Maneuver.ResumeSite,foundation.Id,0,1,
                     $"Worker #{best.Id}   ·   Resume {name} #{foundation.Id}   ·   Already paid",best.Id,v.ConfigRevision);
-            string problem=RidgeSiting.Probe(v,best.Id,kind,x,y);
-            if (problem.Length!=0) return new Order(problem);
             int rare=v.Config.RareCost(kind);
             string costText=v.Config.Price(kind)+" alloy"+(rare>0 ? $" + {rare} rare" : "");
             return new Order(target,RidgeSiting.Action(kind),x,y,1,

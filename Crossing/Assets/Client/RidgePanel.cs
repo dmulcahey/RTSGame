@@ -131,8 +131,9 @@ namespace Crossing
             bool onScreen=RidgeMarkers(v,t.Builders>0 && !targeting,study ? projects : default,t.Skimmer && !targeting);
             // Draw construction below the HUD. Its paint never creates a
             // click target, even when a footprint crosses a card or inset.
+            Color previewTint=White;
             string? preview=v.Layout.FreePlacement && placement.HasValue && !siteOverHud ?
-                DrawSitePreview(v,placement.Value,Input.mousePosition) : null;
+                DrawSitePreview(v,placement.Value,Input.mousePosition,out previewTint) : null;
             DrawFellingPreview(v);
             DrawCampusGhost(v);
             RidgeEconomyStrip(v,t);
@@ -166,16 +167,26 @@ namespace Crossing
             // Inspecting an action must never silence a refusal or warning.
             bool notice=Time.unscaledTime<until && message.Length>0;
             bool field=!ui.Hit(Pointer,false) && !dragging && ridge!.Lens.pixelRect.Contains(Input.mousePosition);
-            string hint=notice ? message : PlacingCampus ? CampusSiteHint : PlacingBridge ? BridgeSiteHint :
-                (field ? preview : null) ?? advice ?? (field && t.Count>0 ? RidgeHint(v) : title);
             var strip=new Rect(actions.x+12,actions.y+1,actions.width-24,29);
+            var top=new Rect(strip.x,strip.y-1,strip.width,16);
+            var bottom=new Rect(strip.x,strip.y+13,strip.width,16);
+            if (field && preview!=null)
+            {
+                // The current footprint and an independent owner notice can
+                // both matter. Never replace either with the previous pick.
+                if (notice) ui.Fit(top,message,14,Amber);
+                ui.Fit(notice ? bottom : strip,preview,notice ? 14 : 17,previewTint);
+                return;
+            }
+            string hint=notice ? message : PlacingCampus ? CampusSiteHint : PlacingBridge ? BridgeSiteHint :
+                advice ?? (field && t.Count>0 ? RidgeHint(v) : title);
             if (showFieldKeys && !notice && !targeting && !placement.HasValue && advice==null)
             {
-                ui.Fit(new Rect(strip.x,strip.y-1,strip.width,16),
+                ui.Fit(top,
                     "WASD pan    Shift faster    ↑↓ tilt    Q/E orbit    Wheel zoom    Tab lead    "+
                     (planning ? "P resume" : "H hide HUD")+"    Esc close or surrender",
                     14,White);
-                ui.Fit(new Rect(strip.x,strip.y+13,strip.width,16),
+                ui.Fit(bottom,
                     "Shift-click toggle    1–9 recall    Ctrl/Cmd + number save    Add Shift to detach    Ctrl/Cmd + A select all",
                     14,Quiet);
             }
