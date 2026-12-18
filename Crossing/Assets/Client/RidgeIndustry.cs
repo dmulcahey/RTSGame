@@ -8,7 +8,7 @@ namespace Crossing
 {
     // Ore faces belong to the survey. A foundation, its fittings and even
     // its bearing plate exist only for an authorized live building contact.
-    internal sealed class RidgeIndustry : IDisposable
+    internal sealed partial class RidgeIndustry : IDisposable
     {
         internal const float PadHeight = .17f, SiteHeight = .60f;
         internal const float SiteRadius = RidgeLayout.PadHalfX * .001f;
@@ -23,11 +23,6 @@ namespace Crossing
         private const int DryLimit = RidgeLayout.MaxSites - RidgeCoast.ShoalCount;
         private readonly Transform[] trays = new Transform[DryLimit];
         private readonly Transform[,] loads = new Transform[DryLimit, Batches];
-        private readonly Transform?[] wrecks = new Transform?[RidgeEconomy.Capacity];
-        private readonly Transform?[] scrap = new Transform?[RidgeEconomy.Capacity];
-        private readonly Transform?[] chassis = new Transform?[RidgeEconomy.Capacity];
-        private readonly Wreck[] placed = new Wreck[RidgeEconomy.Capacity];
-        private int visibleWrecks;
         private const int Capacity = RidgeMap.Players * RidgeSiting.MaxStructures;
         private Dictionary<int, Building> buildings = new(Capacity), next = new(Capacity);
         private readonly List<Building> idle = new(Capacity);
@@ -116,48 +111,6 @@ namespace Crossing
             return tray;
         }
 
-        // Only observed wrecks. A recoverable hull may have no payable scrap. A hit event is not a salvage grant.
-        // Recycle whole skids, including their LOD groups, without colliders
-        // or static probe participation. Reposition before the water pass.
-        private void PresentWrecks(Wreck[] seen)
-        {
-            int slot = 0;
-            foreach (var w in seen)
-            {
-                if (w.Amount <= 0 && !w.Reusable) continue;
-                var tray = wrecks[slot];
-                if (tray == null)
-                {
-                    wrecks[slot] = tray = Assay(root, Vector3.zero, false, out var load);
-                    scrap[slot] = load;
-                    var drum=RidgeKit.Place(tray,"QuayReel",new Vector3(-.38f,.29f,-.22f),works);
-                    drum.localRotation=Quaternion.Euler(-70,32,11);
-                    drum.localScale=Vector3.one*.57f;
-                    chassis[slot]=drum;
-                    // The intact 1.42 x 1.53 m skid becomes a compact .42 m
-                    // radius load beside a worker at the 1.30 m service point.
-                    tray.localScale = Vector3.one * .4f;
-                }
-                var old = placed[slot];
-                if (old.Id != w.Id || old.X != w.X || old.Y != w.Y)
-                {
-                    tray.localPosition = ground.Ground(w.X, w.Y);
-                    tray.localRotation = Quaternion.Euler(0, (w.Id % 12) * 30f, 0);
-                    placed[slot] = w;
-                }
-                Show(scrap[slot]!,w.Amount>0);
-                Show(chassis[slot]!,w.Reusable);
-                Show(tray, true);
-                slot++;
-            }
-            for (int i = slot; i < visibleWrecks; i++)
-            {
-                Show(wrecks[i]!, false);
-                placed[i] = default;
-            }
-            visibleWrecks = slot;
-        }
-
         private Transform Pad(Vector3 ground, string label, int halfX, int halfZ, out Transform basePlate)
         {
             var site = Child(root, label);
@@ -205,7 +158,7 @@ namespace Crossing
                 view.Config.Fog != fog || survey != view.Layout.Survey))
             {
                 Show(root, false);
-                PresentWrecks(Array.Empty<Wreck>());
+                ClearWrecks();
                 RetireMissing();
                 seat = tick = -1;
             }
@@ -213,7 +166,7 @@ namespace Crossing
                 return;
             if (!ReferenceEquals(survey,view.Layout.Survey))
             {
-                PresentWrecks(Array.Empty<Wreck>());
+                ClearWrecks();
                 survey = view.Layout.Survey;
                 for (int i = 0; i < trays.Length; i++)
                 {
@@ -227,7 +180,7 @@ namespace Crossing
             seat = view.Seat;
             tick = view.Tick;
             fog = view.Config.Fog;
-            PresentWrecks(view.Wrecks);
+            PresentWrecks(view);
 
             // Layout.Structures can contain remembered enemy locations.
             // Only today's contacts can create a renderer, lamp or shadow.
