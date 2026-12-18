@@ -125,7 +125,7 @@ namespace Crossing
                 p.Builder>0 ? "Assigned" :
                 p.Built || !NewSpan(i) ? "Down" :
                 RidgeMap.IsOuter(i) && PanelPermit(v,i).LimitReached ? "Limit reached" :
-                v.Layout.Wilds ? "Site choice" : "Gap";
+                v.Layout.Wilds ? (RidgeMap.IsOuter(i) ? "Choose site" : "Independent site") : "Gap";
             string site=v.Layout.Wilds && NewSpan(i) && (p.Built || p.Builder>0 || planned!=0)
                 ? "   "+BridgePosition(v.Layout,GuideBridgeY(v,i)) : "";
             return $"{PassageName(i)}{site}   ·   {source}   ·   {state}";
@@ -189,7 +189,7 @@ namespace Crossing
             ui.Card(card);
             RosterLine(172,"River crossings",White,18,true);
             if (v.Layout.Wilds)
-                ui.Fit(new Rect(186,168,210,34),$"Outer   {permit.OuterCount} known   ·   limit {v.Config.OuterLimit}",15,
+                ui.Fit(new Rect(174,168,222,34),$"North + South   {permit.OuterCount} known / {v.Config.OuterLimit}",15,
                     permit.OuterCount>=v.Config.OuterLimit ? Amber : Quiet,align:TextAnchor.MiddleRight);
             ui.Button(new Rect(410,168,144,34),choose ? "View banks" : "View span",()=>
             {

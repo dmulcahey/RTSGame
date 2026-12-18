@@ -101,9 +101,21 @@ namespace Crossing
             }
             // Look across the working side without following a sudden heading
             // reversal. The higher elevation clears the raised folding shoes.
-            FlyTo(Support ? 3.1f : followSmall ? .341f * RidgeFilm.LintelGameScale : 3.35f,
-                  Support ? 48 : followSmall ? 52 : 14,
-                  pose.Heading + (followSmall ? 139 : 148));
+            if (Support)
+            {
+                FlyTo(3.1f,48,pose.Heading+148);
+                return;
+            }
+            // Leave room for the forward foot and tool at full extension.
+            // Translate the shot in the lens plane so the aim follows the
+            // moving chassis without mirroring the gait or changing FOV.
+            float range = followSmall ? .37f * RidgeFilm.LintelGameScale : 3.84f;
+            FlyTo(range,followSmall ? 52 : 14,pose.Heading + (followSmall ? 139 : 148));
+            var frame = lens.pixelRect;
+            float scale = FieldHud.LayoutScale(frame.width, frame.height);
+            float height = 2 * range * Mathf.Tan(.5f * Mathf.Deg2Rad * lens.fieldOfView);
+            float inset = 55 * scale / Mathf.Max(1,frame.height);
+            offset = Quaternion.Euler(targetPitch,targetYaw,0) * Vector3.down * (height * inset);
         }
 
         // K uses only this seat's survey and its reported work alignment.
@@ -267,7 +279,7 @@ namespace Crossing
             }
             // Apply the turn equally to both ends so crossing 180 degrees
             // cannot flip the direction of an active zoom transition.
-            if (Mode != 0 && progress >= 1)
+            if (Mode != 0)
                 offset = Quaternion.AngleAxis(degrees, Vector3.up) * offset;
             startYaw += degrees;
             targetYaw += degrees;
@@ -358,7 +370,7 @@ namespace Crossing
                     ? blend : (span - startDistance) / (targetDistance - startDistance);
                 // On a bank-to-bank switch, rise before leaving the first
                 // machine and finish horizontal travel before descending.
-                centre = Vector3.Lerp(origin, Aim, Mathf.Lerp(travel, Mathf.SmoothStep(0, 1, blend), crossing));
+                centre = Vector3.Lerp(origin, Aim + offset, Mathf.Lerp(travel, Mathf.SmoothStep(0, 1, blend), crossing));
                 pitch = Mathf.Lerp(Mathf.Lerp(startPitch, targetPitch, blend), CommandPitch, crossing * arc);
                 yaw = Mathf.Lerp(startYaw, targetYaw, blend);
             }
