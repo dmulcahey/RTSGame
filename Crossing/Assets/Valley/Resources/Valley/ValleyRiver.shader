@@ -231,6 +231,8 @@ Shader "Crossing/ValleyRiver"
                 shorePath = thickness * rayScale;
                 shelfDepth = shorePath * max(.36,v.y);
                 float3 bed = SampleSceneColor(query);
+                // Keep one defined result across the nested Metal branches.
+                float3 result = bed;
                 if (_Sheltered > .5)
                 {
                     // Warm shallow silt follows the visible relief. Red light
@@ -241,22 +243,25 @@ Shader "Crossing/ValleyRiver"
                     float3 shallows = lerp(float3(.049,.063,.049),float3(.161,.191,.116),shadow);
                     float3 haze = lerp(deep,shallows,shelf) * (.80+.39*light);
                     float3 silt = bed * (1 + 1.08*shadow*caustic*shelf*smoothstep(.02,.32,shorePath));
-                    float3 reach = lerp(haze,silt,transmission);
+                    result = lerp(haze,silt,transmission);
                     UNITY_BRANCH
                     if (sea.x > 0)
                     {
                         float3 estuary = SeaBed(bed, path, min(sea.z,shelfDepth),
                                                 sea.y, shadow, caustic, light);
-                        return lerp(reach,estuary,sea.x);
+                        result = lerp(result,estuary,sea.x);
                     }
-                    return reach;
                 }
-                float3 absorption = exp(-float3(.99,.405,.32)*path);
-                bed = bed * float3(.61,.85,.92) * (1+caustic*shadow*1.8);
-                float3 scattering = lerp(float3(.011,.057,.073),float3(.032,.161,.177),shadow);
-                scattering *= lerp(.58,1.38,light) * (.59+.41*saturate(dot(n,v)));
-                scattering += float3(.075,.144,.12) * caustic * shadow * exp(-.37*path);
-                return absorption * bed + (1-absorption) * scattering;
+                else
+                {
+                    float3 absorption = exp(-float3(.99,.405,.32)*path);
+                    bed = bed * float3(.61,.85,.92) * (1+caustic*shadow*1.8);
+                    float3 scattering = lerp(float3(.011,.057,.073),float3(.032,.161,.177),shadow);
+                    scattering *= lerp(.58,1.38,light) * (.59+.41*saturate(dot(n,v)));
+                    scattering += float3(.075,.144,.12) * caustic * shadow * exp(-.37*path);
+                    result = absorption * bed + (1-absorption) * scattering;
+                }
+                return result;
             }
 
             void RiverLamp(Light lamp, float3 n, float3 v, inout float3 color, inout float3 spray)
