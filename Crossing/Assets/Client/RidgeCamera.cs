@@ -37,7 +37,21 @@ namespace Crossing
         public float Distance => distance;
         // Fit the complete home-to-home road at 16:10 including the near corners.
         // Keep both approaches in view on narrower windows too.
-        public float MaximumDistance => Mathf.Max(240, (view?.Layout.Extended==true?.0027f:.0022f)*RidgeLayout.FieldHalfWidth) * AspectScale;
+        public float MaximumDistance
+        {
+            get
+            {
+                if (view?.Layout.Coastal==true)
+                {
+                    // The long axis is north/south. Fit even the steepest tilt
+                    // without assuming a particular survey length or lens FOV.
+                    float halfZ=.0005f*(view.Layout.Bottom-view.Layout.Top);
+                    float halfX=view.Layout.Margin*.001f/lens.aspect;
+                    return halfZ+1.18f*Mathf.Max(halfX,halfZ)/Mathf.Tan(.5f*Mathf.Deg2Rad*lens.fieldOfView);
+                }
+                return Mathf.Max(240, (view?.Layout.Extended==true?.0027f:.0022f)*RidgeLayout.FieldHalfWidth) * AspectScale;
+            }
+        }
 
         public RidgeCamera(ViewRig rig, Transform lintel, Transform walker, RidgeMotion motion)
         {
@@ -94,6 +108,11 @@ namespace Crossing
             focusedKind = pose.Kind;
             Mode = pose.Seat == Seat ? 1 : 2;
             followSmall = !Support && pose.Faction == Side.FarShore;
+            if (RidgeStats.Marine(pose.Kind))
+            {
+                FlyTo(4.7f*pose.Radius*AspectScale,43,pose.Heading+148);
+                return;
+            }
             if (Structure)
             {
                 FlyTo((pose.Kind==Hull.Depot ? 6.7f : 4.7f) * Mathf.Max(pose.Radius,pose.Height) * AspectScale,43,pose.Seat == 0 ? -22 : 22);
@@ -375,7 +394,7 @@ namespace Crossing
                 // Reverse immediately even while a long trackpad flick is easing out.
                 if ((targetDistance - distance) * wheel > 0) targetDistance = distance;
                 targetDistance = Mathf.Clamp(targetDistance * Mathf.Exp(-wheel * .115f),
-                    Mode == 0 ? .19f : Structure ? 2.4f * motion[FocusId].Radius :
+                    Mode == 0 ? .19f : (Structure || RidgeStats.Marine(focusedKind)) ? 2.4f * motion[FocusId].Radius :
                     Support ? 1.04f : followSmall ? .136f * RidgeFilm.LintelGameScale : .64f, MaximumDistance);
                 wheel = 0;
             }
@@ -403,10 +422,22 @@ namespace Crossing
             }
             if(FocusId==0 && commandAim==Span && progress>=1)
             {
-                centre.y=view?.Layout.Extended==true ? RidgeMap.NorthShelf(view.Layout.Station,centre.x,centre.z):RidgeLayout.Level(centre.x);
+                centre.y=LocalGrade(centre,view?.Layout.Extended==true ?
+                    RidgeMap.NorthShelf(view.Layout.Station,centre.x,centre.z):RidgeLayout.Level(centre.x));
                 offset.y=centre.y;
             }
             Place(centre,distance,pitch,yaw);
+        }
+
+        private float LocalGrade(Vector3 point,float fallback)
+        {
+            var map=view?.Layout;
+            if (map==null || map.Coast==null) return fallback;
+            int y=map.MainY-Mathf.RoundToInt(point.z*1000);
+            if (y>map.ShelfTop) return fallback;
+            int x=RidgeLayout.OriginX+Mathf.RoundToInt(point.x*1000);
+            return map.Grade(Mathf.Clamp(x,RidgeLayout.OriginX-map.Margin,RidgeLayout.OriginX+map.Margin),
+                             Mathf.Max(map.Top,y))*.001f;
         }
 
         private void Dolly(float dt)
@@ -435,7 +466,7 @@ namespace Crossing
                 : PointerOffset(before, ray, distance) - PointerOffset(after, ray, next);
             Vector3 eye = centre - before * Vector3.forward * distance;
             Vector3 step = centre + shift - after * Vector3.forward * next - eye;
-            if (eye.y + step.y < .012f || Intersects(eye,step,walker,new Vector3(.66f,.79f,.75f)) ||
+            if (eye.y + step.y < LocalGrade(eye+step,0)+.012f || Intersects(eye,step,walker,new Vector3(.66f,.79f,.75f)) ||
                 Intersects(eye,step,lintel,new Vector3(.112f,.055f,.112f)) ||
                 (Support && IntersectsSupport(eye, step)))
             {
@@ -467,7 +498,7 @@ namespace Crossing
             // Instanced walkers have no Transform. Use the same local-space
             // sweep as the leads around the 0.75-scale WalkerGeometry bounds.
             ref readonly var pose = ref motion[FocusId];
-            if (Structure)
+            if (Structure || RidgeStats.Marine(pose.Kind))
                 return Intersects(eye - pose.Position, step, new Vector3(
                     pose.Radius + .22f, pose.Height * 1.15f, pose.Radius + .22f));
             Quaternion inverse = Quaternion.Inverse(pose.Rotation);

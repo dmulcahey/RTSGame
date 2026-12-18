@@ -234,6 +234,26 @@ namespace Crossing
         public bool TryTarget(Vector2 screen, out int x, out int y) =>
             TryGround(screen,out x,out y) && !layout.Blocked(x,y);
 
+        // A quay is surveyed at the top of its lip. A ship sails on the
+        // lower plane, irrespective of its draft or the visible sea floor.
+        // Ignore vessel, foliage and dock renderers in both projections.
+        internal bool CoastPick(Vector2 pixel,out int x,out int y,bool shore=false)
+        {
+            x=y=0;
+            var coast=layout.Coast;
+            if (coast==null || !Lens.pixelRect.Contains(pixel)) return false;
+            var ray=Lens.ScreenPointToRay(pixel);
+            if (ray.direction.y>=-.001f) return false;
+            float level=(shore ? RidgeCoast.BankHeight : RidgeCoast.Water)*.001f;
+            float distance=(level-ray.origin.y)/ray.direction.y;
+            if (distance<0 || distance>Lens.farClipPlane) return false;
+            var hit=ray.GetPoint(distance);
+            x=RidgeLayout.OriginX+Mathf.RoundToInt(hit.x*1000);
+            y=layout.MainY-Mathf.RoundToInt(hit.z*1000);
+            if (shore) return x>=coast.Left && x<=coast.Right && y>=coast.Top && y<=coast.ShelfTop;
+            return coast.Wet(x,y) && valley.Ground(ray).y<=level+.001f;
+        }
+
         // Construction needs the actual surface point even when a worker
         // could not stand on it. The seat's footprint probe decides fitness.
         internal bool TryGround(Vector2 screen, out int x, out int y)

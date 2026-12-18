@@ -282,6 +282,12 @@ namespace Crossing
                 for (int i=0;i<map.CoverCount+map.GroveCount;i++)
                 {
                     var g=i<map.CoverCount ? map.Cover(seat,i) : map.Grove(seat,i-map.CoverCount);
+                    if (map.Coastal && i>=map.CoverCount)
+                    {
+                        int dx=Mathf.Max(0,g.Width-g.Depth), dy=Mathf.Max(0,g.Depth-g.Width);
+                        Trace(Texel(g.X-dx,g.Y-dy),Texel(g.X+dx,g.Y+dy),Mathf.Min(g.Width,g.Depth)*.001f+.7f,-1);
+                        continue;
+                    }
                     var p=Texel(g.X,g.Y);
                     Trace(p,p,Mathf.Max(g.Width,g.Depth)*.001f+.7f,-1);
                 }
@@ -361,6 +367,7 @@ namespace Crossing
             }
             for (int id=0;id<map.SiteTotal;id++)
             {
+                if (map.CoastNode(id)) continue;
                 var node=map.Site(id);
                 Trace(Texel(node.X-RidgeLayout.PadHalfX,node.Y),Texel(node.X+RidgeLayout.PadHalfX,node.Y),
                     RidgeLayout.NodeHalfZ*.001f+.84f,.77f);

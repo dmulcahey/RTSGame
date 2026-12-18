@@ -6,6 +6,7 @@ Shader "Crossing/ValleyRiver"
         _Detail("Short waves and foam", 2D) = "gray" {}
         _Sheltered("Sheltered reach", Float) = 0
         _Still("Reflection alignment check", Float) = 0
+        [HideInInspector] _Estuary("Inlet station, inverse length and bearing", Vector) = (0,0,0,0)
     }
     SubShader
     {
@@ -42,6 +43,7 @@ Shader "Crossing/ValleyRiver"
             CBUFFER_START(UnityPerMaterial)
                 float _Still;
                 float _Sheltered;
+                float4 _Estuary;
             CBUFFER_END
 
             struct Varying
@@ -72,6 +74,8 @@ Shader "Crossing/ValleyRiver"
                 return float3(height*s, height*k*c*direction);
             }
 
+            #include "ValleySea.hlsl"
+
             Varying Vertex(float3 position : POSITION, float4 channel : TEXCOORD0)
             {
                 Varying o;
@@ -80,6 +84,17 @@ Shader "Crossing/ValleyRiver"
                 float2 uv = (p + float2(10,34)) * float2(.05,.0125);
                 o.uv = uv;
                 o.channel = channel;
+                UNITY_BRANCH
+                if (channel.w < 0)
+                {
+                    float3 swell = SeaSwell(p,channel);
+                    world.y += swell.x;
+                    o.world = world;
+                    o.gradient = swell.yz;
+                    o.clip = TransformWorldToHClip(world);
+                    o.depth = -TransformWorldToView(world).z;
+                    return o;
+                }
                 float4 bank = Waterline(uv);
                 float fade = smoothstep(0, .045, min(uv.y,1-uv.y));
                 float t = _ValleySeconds;
@@ -197,7 +212,7 @@ Shader "Crossing/ValleyRiver"
             }
 
             float3 Refracted(float2 uv, float depth, float3 n, float3 v, float shadow, float light,
-                             float caustic, out float path, out float shorePath, out float shelfDepth)
+                             float caustic, float3 sea, out float path, out float shorePath, out float shelfDepth)
             {
                 float bottom = LinearEyeDepth(SampleSceneDepth(uv), _ZBufferParams);
                 float thickness = max(0, bottom-depth);
@@ -225,8 +240,16 @@ Shader "Crossing/ValleyRiver"
                     float3 deep = lerp(float3(.013,.038,.042),float3(.036,.111,.116),shadow);
                     float3 shallows = lerp(float3(.049,.063,.049),float3(.161,.191,.116),shadow);
                     float3 haze = lerp(deep,shallows,shelf) * (.80+.39*light);
-                    bed *= 1 + 1.08*shadow*caustic*shelf*smoothstep(.02,.32,shorePath);
-                    return lerp(haze,bed,transmission);
+                    float3 silt = bed * (1 + 1.08*shadow*caustic*shelf*smoothstep(.02,.32,shorePath));
+                    float3 reach = lerp(haze,silt,transmission);
+                    UNITY_BRANCH
+                    if (sea.x > 0)
+                    {
+                        float3 estuary = SeaBed(bed, path, min(sea.z,shelfDepth),
+                                                sea.y, shadow, caustic, light);
+                        return lerp(reach,estuary,sea.x);
+                    }
+                    return reach;
                 }
                 float3 absorption = exp(-float3(.99,.405,.32)*path);
                 bed = bed * float3(.61,.85,.92) * (1+caustic*shadow*1.8);
@@ -248,13 +271,15 @@ Shader "Crossing/ValleyRiver"
             {
                 float2 p = i.world.xz;
                 float2 uv = GetNormalizedScreenSpaceUV(i.clip);
+                float3 sea = float3(i.channel.w < 0 ? SeaMix(p.y) : 0,
+                                    saturate(-1-i.channel.w),max(0,i.channel.x));
                 float4 bank = Waterline(i.uv);
                 // Blend the close bank scan into the mesh's shore distance,
                 // two-component current and standing rock wake on the bends.
                 float outside = _Sheltered * (1 - smoothstep(.035,.14,min(i.uv.y,1-i.uv.y))
                     * smoothstep(0,.07,min(i.uv.x,1-i.uv.x)));
                 float metres = lerp(bank.g * 4, clamp(i.channel.x,.08,4),outside);
-                float rapid = i.channel.w * _Sheltered;
+                float rapid = max(0,i.channel.w) * _Sheltered;
                 float2 flow = lerp(bank.ba * 4 - 2, i.channel.yz, outside);
                 float nearBank = 1-smoothstep(.04,1.37,metres);
                 float shear = saturate(bank.r / .47) * smoothstep(.02,.17,metres) * _Sheltered * (1-outside);
@@ -298,6 +323,9 @@ Shader "Crossing/ValleyRiver"
                     slope += outside * transit * (float2(.062*(rafts.r-.5),0) - .095*flow*(rafts.g-.5));
                     swirl = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
                         (p + .51*(rafts.rg-.5) + float2(0,t*.13))*float2(.058,.035));
+                    UNITY_BRANCH
+                    if (i.channel.w < 0)
+                        slope += SeaChop(p,curl,fine,swirl,sea.x,sea.y,sea.z);
                 }
                 else
                 {
@@ -341,7 +369,7 @@ Shader "Crossing/ValleyRiver"
                                            + dot(n.xz,sun.direction.xz)*.89);
                 float path, shorePath, shelfDepth;
                 float daylight = lerp(1, saturate(dot(sun.color,float3(.25,.50,.25))), _Sheltered);
-                float3 water = Refracted(uv,i.depth,n,v,shadow*daylight,irradiance,caustic,path,shorePath,shelfDepth);
+                float3 water = Refracted(uv,i.depth,n,v,shadow*daylight,irradiance,caustic,sea,path,shorePath,shelfDepth);
                 float channel = smoothstep(.28,.72,swirl.b*.58 + rafts.b*.42);
                 float trail = pow(saturate(wake.a),.71);
                 // Separate floating bubbles from submerged milkiness.
@@ -374,6 +402,12 @@ Shader "Crossing/ValleyRiver"
                     water *= lerp(float3(.83,.88,.93),float3(1.14,1.10,1.05),channel);
                     water += float3(.041,.067,.060) * (breaker + riffle) * (.14+.86*patches)
                            * (.47+.53*shadow*daylight) * (1-_Still);
+                    UNITY_BRANCH
+                    if (i.channel.w < 0)
+                    {
+                        SeaWash(sea.x,sea.y,sea.z,shelfDepth,shorePath,patches,threads,
+                                silk,rafts,shadow*daylight,water,foam);
+                    }
                     // Dielectric water with an integrated sky return for
                     // unresolved facets. Keep the reflected light and bank
                     // silhouettes attached in the grazing waterfront view.

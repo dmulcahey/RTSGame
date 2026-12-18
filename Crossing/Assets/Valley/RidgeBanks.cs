@@ -42,11 +42,13 @@ namespace Crossing
             shelf.Bank(1);
         }
 
-        internal static void Bars(ValleyMesh cliffs, ValleyMesh leaves, RiverBanks banks)
+        internal static void Bars(ValleyMesh cliffs, ValleyMesh leaves, RiverBanks banks,
+                                  float mouth=float.PositiveInfinity)
         {
             var shelf = new RidgeBanks(cliffs, leaves, 31843, banks);
             foreach (var bar in RiverBanks.Bars)
-                shelf.Outcrop(bar.x, bar.z, bar.radius);
+                if (RiverBanks.KeepBar(bar.z,bar.radius,mouth))
+                    shelf.Outcrop(bar.x, bar.z, bar.radius);
             // Former central skerry. Keep the crossing pool open, with
             // sunken shale on the low saddle rather than another whitecap.
             for (int i = 0; i < 27; i++)

@@ -106,8 +106,9 @@ namespace Crossing
 
         public void Reflect()
         {
-            commandMirror.Prepare();
-            closeMirror.Prepare();
+            Bounds? sea = valley.SeaBounds;
+            commandMirror.Prepare(sea);
+            closeMirror.Prepare(sea);
         }
 
         public void Dispose()
