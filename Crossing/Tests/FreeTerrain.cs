@@ -60,15 +60,26 @@ namespace Crossing
                     if(At(c,target)) break;
                 }
                 Require(used && budget>0,"heavy failed northern crossing");
+                // A distant compass target must not disclose either construction
+                // or collapse. Only scouting changes the other seat's answer.
+                int remote=d.SpanFixture(1-seat,Hull.Heavy,0,-sign*18000,2000);
+                var faceDeck=new Directive(Maneuver.Face,remote,OriginX,spanY);
+                Require(!d.Apply(1-seat,faceDeck),"facing exposed an unseen deck");
                 var scout=d.SpanFixture(1-seat,Hull.Scout,RidgeMap.NorthSite,-sign*15500,dy+3000);
                 var seen=ShelterPacket(d,1-seat);
                 Require(seen.Layout.SpanY(RidgeMap.NorthSite)==spanY && seen.Passages[RidgeMap.NorthSite].Seen && seen.Passages[RidgeMap.NorthSite].Built,"unreported crossing");
+                Require(d.Apply(1-seat,faceDeck) && Actor(d,1-seat,remote).FaceY<0,"cannot face scouted deck");
                 d.StageReach(scout,(OriginX-sign*16300,board.MainY-2000));
                 int siege=d.SpanFixture(seat,Hull.Heavy,RidgeMap.NorthSite,sign*11000,dy-2100);
+                // The T panel aims 1.2 m from the hull, here just inside the deck.
+                var across=new Directive(Maneuver.Face,siege,OriginX+sign*9800,spanY-2100);
+                Require(d.Apply(seat,across),"cannot face onto commissioned deck");
                 Order(d,seat,Maneuver.Breach,siege,RidgeMap.NorthSite);
                 Advance(d,55);
                 Require(!ShelterPacket(d,seat).Layout.Open(RidgeMap.NorthSite) && ShelterPacket(d,1-seat).Layout.Open(RidgeMap.NorthSite) &&
                     !d.Apply(seat,new Directive(Maneuver.SiteBridge,crew,RidgeMap.NorthSite,board.MainY+13500)),"lost deck, stale visibility or relocation");
+                Require(Actor(d,seat,siege).State==Work.Idle && !d.Apply(seat,across) && d.Apply(1-seat,faceDeck),
+                    "facing ignored a witnessed collapse or exposed it under fog");
                 d.StageReach(crew,(OriginX+sign*11000,spanY));
                 Order(d,seat,Maneuver.Engineer,crew,RidgeMap.NorthSite);
                 Advance(d,ticks);

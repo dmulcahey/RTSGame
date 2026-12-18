@@ -131,7 +131,7 @@ namespace Crossing
             if(order.Action==Maneuver.Face)
             {
                 if(u.Kind!=Hull.Heavy || !Stationary(u) ||
-                    !RidgeTactics.CanFace(layout,Round(u.X),Round(u.Y),order.X,order.Y)) return false;
+                    !RidgeTactics.CanFace(TravelFor(u.Seat),Round(u.X),Round(u.Y),order.X,order.Y)) return false;
                 SetHull(u,order.X-Round(u.X),order.Y-Round(u.Y));
                 return true;
             }
