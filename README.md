@@ -6,7 +6,9 @@ A real-time strategy prototype for Apple silicon Macs. On Ridge, scout the oppos
 
 Open **The Crossing.app**. In **Map**, use **Roll new map**. Compare the same terrain with a larger northern region, more work sites, or both. Save each variant as a new map to keep the original.
 
-New maps allow off-road approaches, removable groves and player-sited bridges. From a worker, press **K** and choose **Middle** or **Outer permit**. The outer permit can use the high bank in the north or the opening in the south. Choose the exact alignment in the marked band. Once a crossing is completed, its foundations determine where it can be restored. Keep a scout near the far landing.
+New maps allow off-road approaches, removable groves and player-sited bridges. Select an unloaded worker, press **K** and choose **Middle**, **South** or **North**. Click between the marked banks, or use **Preview midpoint**, adjust with the arrow keys and press Enter. Keep a scout near the far landing. Once a crossing is complete, its foundations determine where it can be restored.
+
+Standard rules allow both outer crossings. **Admin → Crossings → Outer bridge limit** sets a shared limit of one or two for the whole map. Middle is independent. Existing paid work and foundations survive a reduction, including a broken bridge awaiting repair. Earlier presets keep the old limit of one.
 
 For a shortcut, select an armed unit and press **T** to inspect a **Blocking grove**. Destroying it opens ground. Cutting a tree screen on a rock leaves the rock in place. Orders can cross open ground directly. Roads help orient the view. Use **WASD** to pan, or hold **Shift** for faster travel.
 
@@ -37,7 +39,8 @@ The build compiles the local host, runs the checks, builds the native pointer pl
 
 ## Explore the project
 
-- [Connection instructions and rescue controls](Crossing/README.md) also describe the earlier Ridge RTS battlefield. Use the guide for the build you launched for map sizes and available settings.
+- [Player guide](Crossing/README.md) covers orders, scouting, commissioning, LAN play and the rescue exercise.
+- [Shared mesh authoring](Crossing/Tools/KitTransfer/README.md) describes native prefabs, rig pivots and checking existing meshes in an isolated copy.
 - [Simulation](Crossing/Assets/Core) and [command link](Crossing/Assets/Link) are shared between the player and [local server](Crossing/Server/README.md).
 - [Unity project](Crossing) contains the scene, client, audio, shaders and [terrain asset credits](Crossing/Assets/Valley/SOURCES.md).
 - [Checks](Crossing/Tests) include routing, formations, display layout and local server parity, invite rejection, rival orders, visibility and match results. To run without launching Unity, use the following commands from the repository root.

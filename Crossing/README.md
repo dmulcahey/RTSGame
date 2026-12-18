@@ -6,7 +6,7 @@ Follow the [Mac build instructions](../README.md) and run `./Crossing/Tools/play
 
 **To play solo, choose a faction, click Skirmish vs AI, then Deploy.** Far Shore starts with Lintel. The Custodians start with April. The large figure beside the menu is a preview. The battlefield opens after deployment.
 
-Destroy every completed enemy building to win. A finished tower keeps its owner in the game after an HQ loss. A foundation alone cannot. Losing both sides’ last buildings in the same exchange is a draw. The game can also declare a draw if neither side can act or recover. There is no score threshold or time limit.
+Destroy the last completed enemy HQ, depot or tower to win. Northern support equipment does not count toward this condition. A finished tower keeps its owner in the game after an HQ loss. A foundation alone cannot. Losing both sides’ last buildings in the same exchange is a draw. The game can also declare a draw if neither side can act or recover. There is no score threshold or time limit.
 
 ### Your first orders
 
@@ -23,11 +23,21 @@ Destroy every completed enemy building to win. A finished tower keeps its owner 
 | **O** Standing orders | Give workers a resource or repair area, set a scout to withdraw, assign guards, or set fire policy. Select a producer to maintain a role count. All producers count that side’s deployed, sheltered and paid units toward the same target. Set reserves to protect stock from automatic spending. |
 | **J** Jobs & crews | Select a producer and a specific job to review its stage, quote and cancellation. Check crew identity, service, losses and honours. **Stop** clears automatic assignments. It leaves paid jobs in the queue. |
 | **U** Shelter & grid | Select a mobile unit, choose the site with **Next site** and use **Board**. Occupants try to leave a failing post unless ordered to hold it. Keep the exit clear. Choose whether production, research or defence gets priority when supply runs short. If salvage is enabled, select an unloaded worker for a visible wreck. |
-| **K** River crossings | Choose a span and **View span**. Armed units can breach a visible span. A warning gives units on the failing section time to move. An unloaded worker can restore a broken bridge or construct the middle crossing. Check the price, the route to the landing and whether your information is current. |
+| **K** River crossings | Select an unloaded worker. Choose a span to repair or a surveyed strip to build on. Armed units can breach a visible span. Watch for the collapse warning and withdraw units from the deck. |
+| **T** Tactics | Inspect a blocking grove, clear it with an armed unit or check scout signals, field recovery and ammunition. Removing trees from solid rock opens sight but leaves the obstruction. |
+| **V** Northern works | On a board with a northern terrace, make an industrial choice and manage the facility. Far Shore must seat its shop before refining. The Custodians can connect service or pay for independent works. |
 | **P** Pause & plan | In solo play, pause to issue or remove planned orders. A new destination replaces an earlier one for that unit. Press **P** again to resume. The server checks each order against the situation when it executes. |
 | **F2** Admin | In solo play, inspect and tune the match. During a competitive game you can inspect the shared rules. |
 
 A worker waiting for a safe route needs visibility and a path clear of known threats. Scout the route, deal with the threat or send an explicit order. An escort also respects its own sight and route safety. A manual attack or march detaches that guard. Expansion and research commitments stay with you.
+
+### Open a new route
+
+On a new board, use **K** and **View banks**. The Middle, South and North strips are separate. Select the site button and click between the banks. Alternatively, **Preview midpoint** starts at the centre. Adjust by half a metre with the left and right arrows, then press Enter. Right-click or Esc cancels a preview.
+
+The worker reserves the quoted alloy on dispatch. Cancel before work starts to reclaim it. Once work starts, materials are committed. A rival can reach the same landing first. Scout it again if your order cannot proceed. A completed crossing fixes its footing, even if it is later destroyed. Restoring it uses that same site.
+
+Both outer strips can be built under Standard rules. **Admin → Crossings → Outer bridge limit** applies across the map to North and South together. Middle stays separate. Lowering the limit preserves paid work and existing footings. Older presets default to one outer crossing. Previously saved boards keep their own crossing options.
 
 ### Selection and camera
 
@@ -38,7 +48,8 @@ A worker waiting for a safe route needs visibility and a path clear of known thr
 | Select idle workers, HQ, army, scouts or all | I, B, F, G, Command-A or Ctrl-A |
 | Save a formation and recall it | Command or Ctrl plus 1–9, then the digit |
 | Detach the selected members from a saved group | Command or Ctrl plus Shift and its digit |
-| Pan, orbit, zoom toward pointer | WASD, Q/E or middle drag, wheel or trackpad |
+| Pan, orbit, zoom toward pointer | WASD with Shift for faster pan, Q/E or middle drag, wheel or trackpad |
+| Adjust tilt | Up and down arrows |
 | Follow selection, switch lead view, return to overview | Space, Tab, Home |
 | Inspect the two banks | Left and right brackets. Pan or scroll to leave. Play continues |
 | Hide controls, toggle sound, change window mode | H, M, F11 |
@@ -50,6 +61,12 @@ A worker waiting for a safe route needs visibility and a path clear of known thr
 Use **Map** in the lobby to roll a board, choose Compact or Standard, adjust the crossing position and set the number of possible starts. **Save new copy** keeps the terrain locally. Use **Load latest**, **Previous** or **Next** to reopen it. Choose **Random each game** for fresh geography. Two players occupy a legal pair of starts. Saving the public terrain does not fix an opponent’s location or save an ongoing battle.
 
 For a human match, both players need the same build. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players review the map and settings and choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
+
+### Watch a simulation
+
+Choose the board and western faction, then **Watch AI vs AI**. Press **1** for the unrestricted view, **2** for AI A or **3** for AI B. Each opponent has to discover the enemy for itself. Previously observed ground does not tell you whether an enemy is still there. Switch to full vision to compare the two armies.
+
+Drag the speed slider or click its minus and plus controls for tenths from 1.0× through 8.0×. The measured speed depends on the machine. Only the rate of advancing fixed simulation ticks changes. Press Home to frame the battlefield or Esc to return to setup.
 
 ### Rules and inspection
 
