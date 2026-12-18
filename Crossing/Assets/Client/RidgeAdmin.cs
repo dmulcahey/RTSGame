@@ -577,11 +577,20 @@ namespace Crossing
                 "doctrine.requiredRare" or "siege.requiredRare" => "Rare credited",
                 "startAlloy" or "startRare" => "Each side at launch",
                 "gatherPercent" or "gatherTicks" => $"{cfg.GatherTicks / (float)Duel.Rate:0.##} s per pickup",
+                "fellTicks" => $"{cfg.FellTicks / (float)Duel.Rate:0.##} s per grove",
+                "skimmerTicks" => $"{cfg.SkimmerTicks / (float)Duel.Rate:0.##} s base pickup",
+                "skimmerLoad" => $"{cfg.SkimmerLoad} raw → {cfg.SkimmerLoad * cfg.RecoveryRate(false) / 100f:0.##} alloy",
+                "coastSeams" => cfg.CoastSeams == 1 ? "Alloy per bank" : "Alloy + rare per bank",
+                "shoalPairs" => cfg.ShoalPairs switch
+                    { 1 => "Inner shoals", 2 => "Inner + outer shoals", _ => "Both + north shoals" },
+                "coastAlloy" or "coastRare" => "Per shore deposit",
+                "shoalAlloy" => "Per shoal · finite",
+                "ferryCapacity" => "Places per ferry",
                 "alloyFronts" => $"Home + {cfg.Fronts(false)} per bank",
                 "rareFronts" => $"{cfg.Fronts(true)} per bank",
                 "alloyRegion" or "rareRegion" => cfg.Region(key=="rareRegion") switch
                     { 1 => "Inland if one site", 2 => "Crossing if one site", _ => "Map chooses if one site" },
-                "coverCount" => $"{cfg.CoverCount} wooded cuts per bank",
+                "coverCount" => $"{cfg.CoverCount} rock cuts per bank",
                 "alloyRecovery" => $"{cfg.Load(false)} raw → {cfg.Load(false)*cfg.RecoveryRate(false)/100f:0.##} alloy",
                 "rareRecovery" => $"{cfg.Load(true)} raw → {cfg.Load(true)*cfg.RecoveryRate(true)/100f:0.##} rare",
                 "yieldPercent" => $"{cfg.Load(false)} alloy or {cfg.Load(true)} rare",
@@ -598,7 +607,7 @@ namespace Crossing
                 "fireRatePercent" => $"Guard   {cfg.Period(Hull.Patrol) / (float)Duel.Rate:0.##} s per shot",
                 "rangePercent" => $"Guard   {cfg.Reach(Hull.Patrol) * .001f:0.##} m",
                 "capacity" => "Mobile units per side",
-                "queueLimit" => "Per HQ or depot",
+                "queueLimit" => "Per HQ, depot or dock",
                 "repairTicks" => $"{cfg.RepairTicks / (float)Duel.Rate:0.##} s per repair",
                 "repairCost" or "repairAmount" => "Per repair cycle",
                 "recovery" => "Emergency worker",
@@ -608,7 +617,7 @@ namespace Crossing
                 "collapseTicks" => $"{cfg.CollapseTicks/(float)Duel.Rate:0.#} s to clear",
                 "deployTicks" => $"{cfg.DeployTicks/(float)Duel.Rate:0.0} s before exit",
                 "salvagePercent" => cfg.SalvagePercent==0 ? "Off" : $"{cfg.SalvagePercent}% of paid alloy",
-                "renewTicks" => cfg.RenewTicks==0 ? "Finite ore" : $"+1 per {cfg.RenewTicks/(float)Duel.Rate:0.#} s",
+                "renewTicks" => cfg.RenewTicks==0 ? "Finite ore" : $"Land +1 per {cfg.RenewTicks/(float)Duel.Rate:0.#} s",
                 "bunks" => $"{cfg.Bunks} per site",
                 "evacPercent" => $"Below {cfg.EvacPercent}% HP",
                 "coverPerGuard" => $"{RidgeShelter.Reduction(1,cfg)}% per gunner",
@@ -640,7 +649,10 @@ namespace Crossing
             if (field.Group == "Shelter") return "Next defence or evacuation check.";
             if (key=="salvagePercent") return "Future enemy guard and heavy wrecks.";
             if (key=="salvageTicks") return "Next recovery cycle.";
-            if (key=="renewTicks") return "Active sources. Zero stops renewal.";
+            if (key=="renewTicks") return "Land only. Shoals never renew.";
+            if (key=="fellTicks") return "Next grove. Active cuts keep time.";
+            if (key is "coastSeams" or "shoalPairs") return "Now. Cargo stays on board.";
+            if (field.Group=="Coastal ore") return "Per site, less ore already taken.";
             if (field.Group == "Density") return "Now. Loaded workers finish delivery.";
             if (field.Group == "Deposits" || field.Group == "Inland") return "Total budget minus ore already mined.";
             if (field.Group == "Doctrine" || field.Group == "Siege") return "New research only. Paid terms stay.";
@@ -754,6 +766,7 @@ namespace Crossing
                 outerPage && view != null && !view.Layout.Wilds ? "This map has no outer bridge sites. Middle remains independent." :
                 outerPage ? "Shared outer limit. Middle is separate. Paid jobs, footings and repairs stay." :
                 buildingPage ? "Lower limits keep paid orders, foundations and completed buildings." :
+                adminGroups[adminGroup] == "Coastal ore" ? "Shore crews work on land. Skimmers collect finite shoals and unload at docks." :
                 live && adminScope == EditScope.Actor && AdminActor(soloView!,adminId) == null ?
                     "Pick a completed unit or site you own. Global rows affect both sides." :
                 live ? "Global rows affect both sides. Click a value to type. Shift takes larger steps." :

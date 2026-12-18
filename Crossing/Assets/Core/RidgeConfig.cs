@@ -72,28 +72,35 @@ namespace Crossing
     // change, including changes to the base stats from which percentages derive.
     public sealed class RidgeConfig : IEquatable<RidgeConfig>
     {
-        public const int MagazineLimit = 60, Version = 13, Count = 187, CoverIndex=106;
+        public const int MagazineLimit = 60, Version = 14, Count = 218, CoverIndex=106;
         private const int OuterLimitIndex = 183;
-        private const int PermitCount = OuterLimitIndex + 1;
+        private const int PermitCount = OuterLimitIndex + 1, PlacementCount = 187;
         private const int MaxHeadquarters = 4, MaxDepots = 12, MaxTowers = 8;
+        public const int MaxDocks = 4, MaxFerryCapacity = 8, MaxCoastAlloy = 10000;
+        public const int MaxCoastSeams = RidgeCoast.SeamCount / RidgeMap.Players;
+        public const int MaxShoalPairs = RidgeCoast.ShoalCount / RidgeMap.Players;
         // Protocol capacity must accommodate a roster after a live reduction.
-        public const int MaxBuildingsPerSide = MaxHeadquarters + MaxDepots + MaxTowers;
+        public const int MaxLandBuildingsPerSide = MaxHeadquarters + MaxDepots + MaxTowers;
+        public const int MaxBuildingsPerSide = MaxLandBuildingsPerSide + MaxDocks;
         private const int LegacyCount = 10, BalanceCount = 69, EncounterCount = 73, DepthCount = 82, StudyCount = 102, StandardCount = 109;
         public const int MaxTextLength = 16384;
 
         // The original per-role tables are the single source for stock stats.
         // Their limits and edit increments are shared by all three entry paths.
-        private static RidgeSetting HealthField(string label, Hull k) =>
-            new RidgeSetting(k, RidgeStat.Health, label, "hp", label + " HP", RidgeStats.Hits(k), 20, 1800, 5, "");
+        private static RidgeSetting HealthField(string label, Hull k, string? group = null) =>
+            new RidgeSetting(k, RidgeStat.Health, group ?? label, "hp", label + " HP", RidgeStats.Hits(k), 20, 1800, 5, "");
         private static RidgeSetting DamageField(string label, Hull k) =>
             new RidgeSetting(k, RidgeStat.Damage, label, "damage", label + " damage", RidgeStats.Damage(k), 1, 48, 1, "");
-        private static RidgeSetting RangeField(string label, Hull k) =>
-            new RidgeSetting(k, RidgeStat.Range, label, "rangeMm", label + " range", RidgeStats.Range(k), 8000, 12500, 500, " mm");
+        private static RidgeSetting RangeField(string label, Hull k, int min = 8000, int max = 12500) =>
+            new RidgeSetting(k, RidgeStat.Range, label, "rangeMm", label + " range", RidgeStats.Range(k), min, max, 500, " mm");
         private static RidgeSetting PeriodField(string label, Hull k) =>
             new RidgeSetting(k, RidgeStat.Period, label, "periodTicks", label + " interval", RidgeStats.Period(k), 12, 120, 3, " t");
-        private static RidgeSetting SpeedField(string label, Hull k) =>
-            new RidgeSetting(k, RidgeStat.Speed, label, "speedMm", label + " speed", RidgeStats.Speed(k),
-                300, k == Hull.Scout ? 3000 : 1500, 50, " mm/s");
+        private static RidgeSetting SpeedField(string label, Hull k, string? group = null) =>
+            new RidgeSetting(k, RidgeStat.Speed, group ?? label, "speedMm", label + " speed", RidgeStats.Speed(k),
+                300, k == Hull.Scout || RidgeStats.Marine(k) ? 3000 : 1500, 50, " mm/s");
+        private static RidgeSetting MarineSight(string label, Hull k, string? group = null) =>
+            new RidgeSetting(k, RidgeStat.Sight, group ?? label, "sightMm", label + " sight", RidgeStats.Sight(k),
+                20000, 40000, 500, " mm");
         private static RidgeSetting PriceField(string label, Hull k, string? group = null) =>
             new RidgeSetting(k, RidgeStat.Alloy, group ?? label, "alloy", label + " alloy", RidgeEconomy.Price(k), 5, 500, 5, "");
         private static RidgeSetting TimeField(string label, Hull k, string? group = null) =>
@@ -279,7 +286,34 @@ namespace Crossing
             new RidgeSetting("Crossings","outerLimit","Outer bridge limit",2,1,2,1,""),
             new RidgeSetting(Hull.Base, "hqLimit", "HQs per side", 2, MaxHeadquarters),
             new RidgeSetting(Hull.Depot, "depotLimit", "Depots per side", 6, MaxDepots),
-            new RidgeSetting(Hull.Tower, "towerLimit", "Towers per side", 6, MaxTowers)
+            new RidgeSetting(Hull.Tower, "towerLimit", "Towers per side", 6, MaxTowers),
+            // 187..208. Keep all older positions, including the land allowances.
+            new RidgeSetting(Hull.Dock, "dockLimit", "Docks per side", 2, MaxDocks),
+            HealthField("Dock", Hull.Dock), PriceField("Dock", Hull.Dock), TimeField("Dock", Hull.Dock),
+            HealthField("Skimmer", Hull.Skimmer, "Workboats"), SpeedField("Skimmer", Hull.Skimmer, "Workboats"),
+            MarineSight("Skimmer", Hull.Skimmer, "Workboats"),
+            HealthField("Ferry", Hull.Ferry, "Workboats"), SpeedField("Ferry", Hull.Ferry, "Workboats"),
+            MarineSight("Ferry", Hull.Ferry, "Workboats"),
+            // Two moving hulls already require 19 m of centre separation.
+            HealthField("Cutter", Hull.Cutter), DamageField("Cutter", Hull.Cutter),
+            RangeField("Cutter", Hull.Cutter, 20000, 30000), PeriodField("Cutter", Hull.Cutter),
+            SpeedField("Cutter", Hull.Cutter), MarineSight("Cutter", Hull.Cutter),
+            PriceField("Skimmer", Hull.Skimmer, "Shipyard"), TimeField("Skimmer", Hull.Skimmer, "Shipyard"),
+            PriceField("Cutter", Hull.Cutter, "Shipyard"), TimeField("Cutter", Hull.Cutter, "Shipyard"),
+            PriceField("Ferry", Hull.Ferry, "Shipyard"), TimeField("Ferry", Hull.Ferry, "Shipyard"),
+            // 209..212. Passenger slots are fixed before play. Work orders
+            // quote the active duration and load at the start of each cycle.
+            new RidgeSetting("Shelter", "ferryCapacity", "Ferry capacity", 4, 1, MaxFerryCapacity, 1, "", false),
+            new RidgeSetting("Civil works", "fellTicks", "Clear one grove", 90, 3, 900, 3, " t"),
+            new RidgeSetting("Harvest", "skimmerTicks", "Skimmer pickup", 120, 15, 600, 15, " t"),
+            new RidgeSetting("Harvest", "skimmerLoad", "Skimmer load", 40, 1, 100, 1, " raw"),
+            // 213..217. Availability and raw stock are independent. Geometry
+            // and discovery stay on the survey and its seat-specific reports.
+            new RidgeSetting("Coastal ore", "coastSeams", "Shore seams", 2, 1, MaxCoastSeams, 1, ""),
+            new RidgeSetting("Coastal ore", "shoalPairs", "Shoal pairs", 3, 1, MaxShoalPairs, 1, ""),
+            new RidgeSetting("Coastal ore", "coastAlloy", "Shore alloy", 7400, 500, MaxCoastAlloy, 100, " raw"),
+            new RidgeSetting("Coastal ore", "coastRare", "Shore rare", 1200, 50, 3000, 50, " raw"),
+            new RidgeSetting("Coastal ore", "shoalAlloy", "Shoal alloy", 8000, 500, MaxCoastAlloy, 100, " raw")
         };
 
         public static RidgeConfig Default { get; } =
@@ -388,6 +422,15 @@ namespace Crossing
             fraction=hundredths%100;
             return hundredths/100;
         }
+        public int FerryCapacity => values[209];
+        public int FellTicks => values[210];
+        public int SkimmerTicks => Scale(values[211], GatherPercent);
+        public int SkimmerLoad => Scale(values[212], YieldPercent);
+        public int CoastSeams => values[213];
+        public int ShoalPairs => values[214];
+        public int CoastAlloy => values[215];
+        public int CoastRare => values[216];
+        public int ShoalAlloy => values[217];
         public bool Progression => values[97] == 1;
         public int DoctrinePercent => values[98];
         public int VeteranPercent => values[99];
@@ -489,10 +532,10 @@ namespace Crossing
         private static int SizeFor(int version) => version switch
         {
             1 => LegacyCount, 2 => BalanceCount, 3 => EncounterCount, 4 => DepthCount, 5 => StudyCount, 6 => StandardCount, 7 => 124, 8 => 125, 9 => 149,
-            10 => 171, 11 => OuterLimitIndex, 12 => PermitCount, Version => Count, _ => 0
+            10 => 171, 11 => OuterLimitIndex, 12 => PermitCount, 13 => PlacementCount, Version => Count, _ => 0
         };
 
-        // Older imports inherit the new building allowances from Default.
+        // Older imports inherit new building and coastal settings from Default.
         // Only fields with historical defaults need fixes.
         private static void RestoreLegacyDefaults(int[] draft, int supplied)
         {
@@ -535,7 +578,7 @@ namespace Crossing
             text.AppendLine("# Bridge jobs reserve alloy on dispatch. Stop before arrival for a refund. Assembly and evacuation use their original quotes.");
             text.AppendLine("# outerLimit covers North and South together across the map. Middle is separate. Lowering the limit preserves paid work, footings and repairs.");
             text.AppendLine("# Salvage is the share of a destroyed enemy guard or heavy available for worker recovery.");
-            text.AppendLine("# Renewal adds one raw unit per active depleted deposit per interval. Zero disables it.");
+            text.AppendLine("# Renewal adds one raw unit per active depleted land deposit per interval. Zero disables it. Shoals never renew.");
             text.AppendLine("# Power is continuous. Compute is simultaneous capacity. A shortage pauses the affected job.");
             text.AppendLine($"# One second is {Duel.Rate} ticks. Ranges are millimetres and speeds are mm/s.");
             text.AppendLine("# Percentages scale the base fields. Higher fire rate shortens the shot interval.");
@@ -556,6 +599,7 @@ namespace Crossing
             text.AppendLine("# Deposit sizes are total raw budgets. Changes subtract all ore already mined. Density only changes availability.");
             text.AppendLine("# Population and queue limits govern new orders. Paid research keeps the original duration and refund.");
             text.AppendLine("# Building limits count paid orders, foundations and completed sites per side. Lower limits block new orders only.");
+            text.AppendLine("# Coastal stocks are per site. Skimmer pickups use gather and yield percentages. Felling time is per grove.");
             text.AppendLine("# Recovery pays stock per 100 raw delivered. Each seat carries separate hundredths, including after rate changes.");
             text.AppendLine("# Research counts credited stock. The fee and training gates apply when the order is placed.");
             text.AppendLine("# Heavy ammunition is spent per committed shot. Lower magazines cap remaining rounds. Raising capacity gives no free refill.");

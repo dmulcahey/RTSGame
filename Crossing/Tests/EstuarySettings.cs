@@ -1,0 +1,91 @@
+#nullable enable
+using System;
+using System.Linq;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        internal static void EstuarySettings()
+        {
+            var stock = RidgeConfig.Default;
+            Require(RidgeConfig.Version == 14 && RidgeConfig.Count == 218 &&
+                Enumerable.Range(0, RidgeConfig.Count).Count(i => RidgeConfig.Setting(i).Live) == 208 &&
+                stock.FerryCapacity == 4 && stock.FellTicks == 90 && stock.SkimmerTicks == 120 &&
+                stock.SkimmerLoad == 40 && stock.CoastSeams == 2 && stock.ShoalPairs == 3 &&
+                stock.CoastAlloy == 7400 && stock.CoastRare == 1200 && stock.ShoalAlloy == 8000,
+                "Estuary setup or harvest defaults");
+            foreach (var (role, hp, price, ticks, speed, sight) in new[]
+            {
+                (Hull.Dock, 600, 180, 450, 0, 19000),
+                (Hull.Skimmer, 100, 60, 240, 2400, 24000),
+                (Hull.Cutter, 175, 130, 420, 3000, 28000),
+                (Hull.Ferry, 200, 90, 330, 2200, 24000)
+            })
+            {
+                Require(stock.Hits(role) == hp && stock.Price(role) == price && stock.RareCost(role) == 0 &&
+                    stock.Duration(role) == ticks && stock.Speed(role, Side.Custodians) == speed &&
+                    stock.Speed(role, Side.FarShore) == speed && stock.Sight(role) == sight &&
+                    stock.CanTrain(Hull.Dock, role) == (role != Hull.Dock) &&
+                    !stock.CanTrain(Hull.Base, role) && !stock.CanTrain(Hull.Depot, role), $"Estuary {role} terms");
+            }
+            Require(!stock.CanTrain(Hull.Dock, Hull.Worker) && stock.Reach(Hull.Cutter) == 24000 &&
+                stock.Damage(Hull.Cutter) == 10 && stock.Period(Hull.Cutter) == 30,
+                "Cutter gun or dock eligibility");
+
+            var extrema = Preset((GridField("skimmerTicks"), 15), (GridField("skimmerLoad"), 100),
+                (GridField("yieldPercent"), 200), (GridField("gatherPercent"), 50),
+                (GridField("buildPercent"), 50), (GridField("trainPercent"), 200),
+                (GridField("ferryCapacity"), 8), (GridField("rangePercent"), 150));
+            Require(extrema.SkimmerTicks == 8 && extrema.SkimmerLoad == 200 &&
+                extrema.Duration(Hull.Dock) == 225 && extrema.Duration(Hull.Ferry) == 660 &&
+                extrema.Range(Hull.Cutter) == 36000 && extrema.Reach(Hull.Cutter) == 28000,
+                "Combined land multipliers, half-tick rounding or sight cap");
+
+            // Freeze the actual shore and inspect both banks from the common
+            // map, never by revealing private remaining ore in a seat packet.
+            var old = RidgeMap.Generate(68231, false).WithFrontier(true, true).WithWilds();
+            var coast = old.WithCoast();
+            int Active(RidgeConfig settings, bool wet) => Enumerable.Range(old.SiteTotal, coast.SiteTotal - old.SiteTotal)
+                .Count(id => coast.WetNode(id) == wet && coast.Active(settings, id));
+            Require(coast.SiteTotal == old.SiteTotal + 10 && Active(stock, false) == 4 && Active(stock, true) == 6 &&
+                coast.Agreement(extrema) != coast.Agreement(stock), "Coastal sites or lobby agreement");
+            var solo = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, extrema, true, coast);
+            Require(solo.Apply(0, Ready) && solo.Apply(1, Ready), "Estuary setup");
+            solo.Step();
+            Require(!solo.Apply(0, new Directive(Maneuver.Tune, GridField("ferryCapacity"), 4, 0)) &&
+                !solo.Apply(0, new Directive(Maneuver.Tune, GridField("fellTicks"), 4, 0)),
+                "Changed booked passenger capacity or accepted off-step clearing");
+            Adjust(solo, GridField("coastSeams"), 1);
+            Adjust(solo, GridField("shoalPairs"), 1);
+            Adjust(solo, GridField("shoalAlloy"), 500);
+            Adjust(solo, GridField("coastAlloy"), 600);
+            Adjust(solo, GridField("coastRare"), 50);
+            var rules = solo.Config;
+            Require(Active(rules, false) == 2 && Active(rules, true) == 2 &&
+                rules.CoastAlloy == 600 && rules.CoastRare == 50 && rules.ShoalAlloy == 500 &&
+                rules.FerryCapacity == 8 && !old.Coastal, "Site switch moved the board or changed unrelated terms");
+
+            // Establish real events before a same-tick sight reduction. Keep
+            // the event records while withdrawing transient presentation.
+            foreach (int seat in new[] { 0, 1 })
+                solo.SetObserverFixture(Own(solo, seat, Hull.Patrol).Id,
+                    (RidgeLayout.OriginX + (2 * seat - 1) * 3000, coast.MainY));
+            solo.Step();
+            Order(solo, 0, Maneuver.Pause, 1);
+            var fire = solo.View(0);
+            Require(fire.EventSerial > fire.EffectsThrough, "No witnessed shot before sight change");
+            Adjust(solo, GridField("fellTicks"), 3);
+            Adjust(solo, GridField("skimmerTicks"), 600);
+            Adjust(solo, GridField("skimmerLoad"), 1);
+            Require(solo.View(0).EffectsThrough == fire.EffectsThrough, "Work edit withdrew combat evidence");
+            Adjust(solo, GridField("Cutter.sightMm"), 20000);
+            var report = ShelterPacket(solo, 0);
+            Require(report.Paused && report.Tick == fire.Tick && report.EventSerial == fire.EventSerial &&
+                report.EffectsThrough == fire.EventSerial && report.Config.Reach(Hull.Cutter) == 20000 &&
+                report.Config.FellTicks == 3 && report.Config.SkimmerTicks == 300 && report.Config.SkimmerLoad == 2 &&
+                report.Layout.Coastal && report.Config.Equals(solo.View(1).Config), "Paused coastal terms or sight cutoff");
+            Console.WriteLine("PASS Estuary setup, four hulls, coastal ore, scaled terms, locked ferry slots and paused marine sight cutoff");
+        }
+    }
+}
