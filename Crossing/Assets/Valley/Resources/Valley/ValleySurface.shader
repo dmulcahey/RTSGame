@@ -162,6 +162,7 @@ Shader "Crossing/ValleySurface"
             #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "Atmosphere.hlsl"
+            #include "RidgeReflections.hlsl"
 
             Varying Vertex(Input v) { return ValleyVertex(v, true); }
 
@@ -1040,19 +1041,22 @@ Shader "Crossing/ValleySurface"
                 roughness = sqrt(saturate(roughness * roughness + min(.091,.145*(dot(dx,dx)+dot(dy,dy)))));
                 BRDFData finish = InitializeBRDFData(albedo, metal, 0, 1-roughness, 1, false, false);
                 float fresnel = Pow4(1 - saturate(dot(n,v)));
-                float3 env = Dusk(reflect(-v,n), 7 * roughness * (1.7 - .7 * roughness));
-                // Only wet architectural paving receives the same local
-                // radiance as its adjoining glass. The river stays planar.
+                float3 ray = reflect(-v,n);
+                float3 env = Dusk(ray, 7 * roughness * (1.7 - .7 * roughness));
+                // Match the neighbouring panes only on tagged paving and
+                // smooth wet road or deck films. Leave turf and dry grit alone.
+                bool slab = _Surface == 2 && i.color.a > .006 && i.color.a < .010;
+                float wetRoad = smoothstep(.35,.70,wetness) * (1-smoothstep(.28,.46,roughness))
+                              * smoothstep(.83,.96,n.y);
                 UNITY_BRANCH
-                if (_FlushDeck > .5 && _Surface == 2 && i.color.a > .006 && i.color.a < .010 && wetness>.02)
+                if (_FlushDeck > .5 && wetness > .02 && (slab || wetRoad > .001))
                 {
-                    half3 localSky = GlossyEnvironmentReflection(reflect(-v,n),i.world,roughness,1,
-                        GetNormalizedScreenSpaceUV(i.clip),true);
+                    float3 localSky = RidgeReflection(ray,i.world,GetNormalizedScreenSpaceUV(i.clip),roughness,env);
                     // Roll off only the bright tail of the reflected HDR sky
                     // on stone. Direct lamp highlights retain their full range.
                     float peak = max(0,Luminance(localSky)-.8);
                     localSky *= rcp(1+.38*peak);
-                    env = lerp(env,localSky,.14+.77*wetness*wetness);
+                    env = lerp(env,localSky,slab ? .14+.77*wetness*wetness : .68*wetRoad);
                 }
                 float3 lit = EnvironmentBRDF(finish, ambient, env, fresnel);
                 lit += LightingPhysicallyBased(finish, sun, n, v, true, false);
