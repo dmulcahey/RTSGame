@@ -10,10 +10,10 @@ import scorecard
 class ProofTests(unittest.TestCase):
     def test_blind_signal(self):
         alert = dict(status="incident", kind="invariant",
-                     detail="actor 5 health 11 exceeds maximum 10", tick=18)
+                     signal=dict(kind="health-range", actor=5, health=11, maximum=10), tick=18)
         rows = discovery.observations(alert, {})
         self.assertEqual(rows[0]["kind"], "health-range")
-        receipt = dict(fault="diverge", tick=17)
+        receipt = dict(fault="diverge", tick=18, target=dict(actor=5, health=11, maximum=10))
         def outcome(report=alert, evidence=rows, trigger=receipt):
             return scorecard.grade("diverge", report, evidence, trigger)["result"]
         self.assertEqual(outcome(), "detected")
@@ -28,7 +28,7 @@ class ProofTests(unittest.TestCase):
     def test_unrelated_refusal_cannot_pass(self):
         report = dict(status="passed", kind="window", tick=600)
         lead = dict(kind="repeated-refusal", seat=0, action="Gather", actor=10, tick=220)
-        score = scorecard.grade("loop", report, [lead], dict(fault="loop", tick=1))
+        score = scorecard.grade("loop", report, [lead], dict(fault="loop", tick=1, target=dict(actor=2147483647, seat=0, action="March")))
         self.assertEqual(score["result"], "misclassified")
 
     def test_ranking_recurrence_and_replay(self):
@@ -51,3 +51,33 @@ class ProofTests(unittest.TestCase):
             discovery.finish(root, groups, {"first": "repeat"})
             self.assertEqual(groups[1]["result"], "mismatch")
             self.assertEqual(runner.read(root / "summary.json")["omitted"], 2)
+
+    def test_same_class_wrong_target(self):
+        report = dict(status="incident", kind="invariant", tick=15)
+        rows = [dict(kind="health-range", actor=999, tick=15)]
+        receipt = dict(fault="diverge", tick=15, target=dict(actor=1, health=11, maximum=10))
+        self.assertEqual(scorecard.grade("diverge", report, rows, receipt)["result"], "misclassified")
+
+    def test_unproven_denial(self):
+        report = dict(status="passed", kind="window", tick=600)
+        receipt = dict(fault="hold", tick=1, target=dict(actor=3, job=1, seat=0))
+        self.assertEqual(scorecard.grade("hold", report, [], receipt)["result"], "not-exercised")
+
+    def test_two_bad_ledgers(self):
+        report = dict(status="incident", kind="invariant", tick=8,
+                      detail="seat 0 delivery or stock invariant at tick 8")
+        leads = [dict(kind="ledger", seat=s, tick=8) for s in range(2)]
+        self.assertEqual(discovery.observations(report, dict(leads=leads)),
+                         [dict(row, incident=True) for row in leads])
+
+    def test_distinct_map_incidents(self):
+        report = dict(status="incident", kind="invariant", tick=1)
+        banks = [dict(condition=code, seat=seat, node=seat, issue=code)
+                 for seat, code in enumerate(("no-workers", "no-return"))]
+        rows = discovery.observations(report, dict(map=dict(banks=banks)))
+        self.assertEqual([discovery.signature(r) for r in rows], ["no-workers/0", "no-return/1"])
+
+    def test_distinct_exceptions(self):
+        rows = [discovery.observations(dict(status="incident", tick=8, kind="gameplay-exception",
+                exceptionType="System.InvalidOperationException", site=s), {})[0] for s in ("A", "B")]
+        self.assertNotEqual(*map(discovery.signature, rows))

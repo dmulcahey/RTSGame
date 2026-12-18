@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import runner
 
@@ -60,6 +61,45 @@ class WatchdogTests(unittest.TestCase):
         out = self.root / name
         self.assertEqual(runner.main(["--worker", str(self.exe), "--out", str(out), *args]), code)
         return runner.read(out / "report.json")
+
+    def observe_samples(self, counters, heartbeats):
+        # 25 ms polls, no real sleeps. The worker can complete multiple ticks
+        # before the next heartbeat, or be caught creating the shared file.
+        samples = iter(zip(counters, heartbeats, strict=True))
+        def poll():
+            value, beat = next(samples)
+            counter = self.root / "progress.bin"
+            if value is not None:
+                counter.write_bytes(value if isinstance(value, bytes) else value.to_bytes(4, sys.byteorder))
+            if beat is not None:
+                runner.save(self.root / "heartbeat.json", dict(tick=beat, phase="step"))
+            return 23 if value == 30 else None
+
+        report = {}
+        with patch.object(runner.time, "sleep"), patch.object(
+                runner.time, "monotonic", side_effect=[0] + [i / 40 for i in range(len(counters))]):
+            runner.observe(Mock(poll=poll), self.root, .1, 1, report)
+        return report
+
+    def test_progress_between_heartbeats(self):
+        result = self.observe_samples([None, b"", 1, 2, 4, 5, 6, 30], [0, 0, 0, 0, 0, 1, 1, 1])
+        self.assertEqual((result["kind"], result["tick"]), ("abnormal-exit", 30))
+
+    def test_lagging_heartbeat_does_not_extend_stall(self):
+        result = self.observe_samples([12] * 5, [0, 1, 2, 3, 4])
+        self.assertEqual((result["kind"], result["tick"]), ("no-progress", 12))
+
+    def test_damaged_counter(self):
+        with self.assertRaisesRegex(ValueError, "Damaged"):
+            self.observe_samples([12, b"x"], [0, 0])
+        with self.assertRaisesRegex(ValueError, "Negative"):
+            self.observe_samples([b"\xff" * 4], [0])
+
+    def test_progress_regression(self):
+        with self.assertRaisesRegex(ValueError, "regression"):
+            self.observe_samples([12, 10], [0, 0])
+        with self.assertRaisesRegex(ValueError, "regression"):
+            self.observe_samples([12, 14], [9, 8])
 
     def test_startup_and_freeze(self):
         for mode, kind in (("startup", "startup-timeout"), ("freeze", "no-progress")):

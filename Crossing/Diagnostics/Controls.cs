@@ -49,18 +49,32 @@ namespace Crossing
             }
         }
 
-        private static readonly Dictionary<int,(int job,int remaining,int last,int age)> progress=new();
+        private static readonly Dictionary<int,(int job,int remaining,int last,int age,bool powered)> diagnosticJobs=new();
+
         internal string? CheckActors()
         {
             foreach(var u in units)
             {
-                if(u.Health>u.Maximum) return $"actor {u.Id} health {u.Health} exceeds maximum {u.Maximum}";
-                if(u.Training.Count==0 || u.QueueTicks<=0 || !GridRuns(u)) continue;
+                if(u.Health>u.Maximum)
+                {
+                    Probe.Signal=new {kind="health-range",actor=u.Id,health=u.Health,maximum=u.Maximum};
+                    return $"actor {u.Id} health {u.Health} exceeds maximum {u.Maximum}";
+                }
+                if(u.Training.Count==0 || u.QueueTicks<=0) continue;
+                bool powered=GridRuns(u);
                 int job=u.Training.Peek().Id;
-                progress.TryGetValue(u.Id,out var prior);
-                int age=prior.job==job && prior.remaining==u.QueueTicks && prior.last==Tick-1?prior.age+1:0;
-                progress[u.Id]=(job,u.QueueTicks,Tick,age);
-                if(age>=Rate) return $"producer {u.Id} job {job} unchanged for {age} powered ticks";
+                diagnosticJobs.TryGetValue(u.Id,out var prior);
+                int age=prior.job==job && prior.remaining==u.QueueTicks && prior.last==Tick-1 &&
+                    prior.powered==powered ? prior.age+1 : 0;
+                diagnosticJobs[u.Id]=(job,u.QueueTicks,Tick,age,powered);
+                if(age!=Rate) continue;
+                if(!powered)
+                {
+                    Probe.Denied.Add(new {actor=u.Id,job,seat=u.Seat,tick=Tick,since=Tick-age,remaining=u.QueueTicks});
+                    continue;
+                }
+                Probe.Signal=new {kind="production-stall",actor=u.Id,job,seat=u.Seat,age};
+                return $"producer {u.Id} job {job} unchanged for {age} powered ticks";
             }
             return null;
         }

@@ -79,12 +79,12 @@ namespace Crossing
                 attempts.Add(new {worker=worker.Id,slot,outMm,backMm,receiver,
                     pickupX=pickup.X,pickupY=pickup.Y,deliveryX=destination.X,deliveryY=destination.Y});
             }
-            string? issue=!layout.Active(Config,node) || remaining[node]<=0 ? "starting alloy unavailable" :
-                open==0 ? "all pickup lanes blocked" : workers.Length==0 ? "no starting workers" :
-                outbound==0 ? "no worker can reach pickup" : complete==0 ? "no usable return" : null;
+            var (condition,issue)=!layout.Active(Config,node) || remaining[node]<=0 ? ("no-alloy","starting alloy unavailable") :
+                open==0 ? ("pickup-access","all pickup lanes blocked") : workers.Length==0 ? ("no-workers","no starting workers") :
+                outbound==0 ? ("no-pickup-route","no worker can reach pickup") : complete==0 ? ("no-return","no usable return") : ((string?)null,(string?)null);
             return (issue==null ? null : $"seat {seat} node {node} {issue}",
                 new {seat,pad,node,alloy=remaining[node],openPickupLanes=open,workers=workers.Length,
-                     outbound,complete,bestTripMm=best,issue,attempts},best);
+                     outbound,complete,bestTripMm=best,condition,issue,attempts},best);
         }
     }
 }

@@ -24,12 +24,20 @@ namespace Crossing
             this.flush=flush;
         }
 
-        private void Record(int tick)
+        private void Record(int tick,object target)
         {
             if(fired) return;
-            write("injection.json",new {fault,tick});
+            write("injection.json",new {fault,tick,target});
             fired=true;
         }
+
+        internal void InsideStep(int tick)
+        {
+            if(fault=="exception" && tick>=trigger) ThrowStepException();
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void ThrowStepException()=>throw new InvalidOperationException("Controlled step failure");
 
         internal void Before(Duel game)
         {
@@ -37,10 +45,14 @@ namespace Crossing
             if(tick<trigger) return;
             switch(fault)
             {
+                case "exception":
+                    Record(tick,new {exceptionType=typeof(InvalidOperationException).FullName,
+                        site=typeof(Injection).FullName+"."+nameof(ThrowStepException)});
+                    break;
                 case "freeze":
                 case "crash":
                     flush();
-                    Record(tick);
+                    Record(tick,new {phase="step"});
                     if(fault=="freeze") Thread.Sleep(Timeout.Infinite);
                     Environment.Exit(17);
                     break;
@@ -48,15 +60,15 @@ namespace Crossing
                     if((tick-1)%game.Config.ThinkTicks==0)
                     {
                         game.Apply(0,new Directive(Maneuver.March,int.MaxValue));
-                        Record(tick);
+                        Record(tick,new {actor=int.MaxValue,seat=0,action="March"});
                     }
                     break;
                 case "blocked":
                 case "hold":
-                    if(game.StageWait(fault=="hold",!fired))
+                    if(game.StageWait(fault=="hold",!fired) is object target)
                     {
                         Hold=fault=="hold";
-                        Record(tick);
+                        Record(tick,target);
                     }
                     break;
             }
@@ -65,9 +77,8 @@ namespace Crossing
         internal void After(Duel game)
         {
             if(fired || game.Tick<trigger) return;
-            if(fault=="diverge") game.InjectHealth();
-            else if(fault!="credit" || !game.InjectCredit()) return;
-            Record(game.Tick);
+            if(fault=="diverge") Record(game.Tick,game.InjectHealth());
+            else if(fault=="credit" && game.InjectCredit()) Record(game.Tick,new {seat=0,deltaAlloy=100L});
         }
 
         internal RidgeMap[] Opening(Duel game)
@@ -76,7 +87,7 @@ namespace Crossing
             if(fault=="map")
             {
                 fields[0]=game.ObstructPickup(fields[0]);
-                Record(game.Tick);
+                Record(game.Tick,new {seat=0,node=game.WestNode});
             }
             return fields;
         }
@@ -84,6 +95,7 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        internal int WestNode=>RidgeLayout.HomeNode(homePads[0]);
         internal RidgeMap[] OpeningFields()=>new[]{TravelFor(0),TravelFor(1)};
 
         internal RidgeMap ObstructPickup(RidgeMap field)
@@ -95,7 +107,12 @@ namespace Crossing
             return field.WithSites(field.Structures.Concat(obstacles).ToArray(),field.Supports);
         }
 
-        internal void InjectHealth()=>units[0].Health=units[0].Maximum+1;
+        internal object InjectHealth()
+        {
+            var unit=units[0];
+            unit.Health=unit.Maximum+1;
+            return new {actor=unit.Id,health=unit.Health,maximum=unit.Maximum};
+        }
 
         internal bool InjectCredit()
         {
@@ -105,15 +122,16 @@ namespace Crossing
             return true;
         }
 
-        internal bool StageWait(bool hold,bool first)
+        internal object? StageWait(bool hold,bool first)
         {
             var u=units.FirstOrDefault(x=>x.Seat==0 && x.Kind==Hull.Base);
-            if(u==null) return false;
+            if(u==null) return null;
             if(first && u.Training.Count==0 && !Apply(0,new Directive(Maneuver.Train,u.Id,(int)Hull.Worker)))
-                return false;
-            if(u.QueueTicks<=0 || !GridRuns(u)) return false;
+                return null;
+            if(u.QueueTicks<=0 || !GridRuns(u)) return null;
+            object? target=first ? new {actor=u.Id,job=u.Training.Peek().Id,seat=u.Seat} : null;
             if(!hold) u.QueueTicks++;
-            return true;
+            return target;
         }
     }
 }

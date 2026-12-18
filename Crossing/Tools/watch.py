@@ -1,6 +1,7 @@
 """Analyze one private, offscreen, normal-speed Watch AI vs AI session."""
 import argparse
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import subprocess
@@ -44,7 +45,8 @@ def analyze(folder, cycles, ticks):
     # Frame timings arrive late. Keep frame polls separate from actual source
     # timestamps. Skip the transition period, never attribute a poll to its tick.
     results = []
-    seen = set()
+    # Assign each native frame to its first poll, including the warm-up.
+    seen = {int(row["stamp"]) for row in frames if int(row["cycle"]) == 0}
     for c in range(1, cycles + 1):
         group = [r for r in frames if int(r["cycle"]) == c]
         if len(group) < 12 or int(group[0]["tick"]) != 1:
@@ -55,34 +57,37 @@ def analyze(folder, cycles, ticks):
         # The clock is sampled before rendering but the row is written afterwards.
         # Exclude the first costly load from the rate and report its delayed timings separately.
         elapsed = float(group[-1]["wallSeconds"]) - float(group[8]["wallSeconds"])
-        transition = [(int(r["stamp"]), float(r["cpuMs"])) for r in group[:8]
-                      if int(r["stamp"]) > 0 and float(r["cpuMs"]) > 0]
-        samples = {}
+        # Keep one slot per poll. Duplicate or invalid samples reduce coverage
+        # and break hitch streaks even across the transition/steady boundary.
         cpu = []
-        for row in group[8:]:
+        samples = {name: [] for name in ("cpuMs", "mainMs", "renderMs", "gpuMs")}
+        for i, row in enumerate(group):
             stamp = int(row["stamp"])
-            if stamp <= 0 or stamp in seen or stamp in samples:
+            if stamp <= 0 or stamp in seen:
                 cpu.append((stamp, 0))
                 continue
-            cpu.append((stamp, float(row["cpuMs"])))
-            sample = samples.setdefault(stamp, {})
-            for name in ("cpuMs", "mainMs", "renderMs", "gpuMs"):
-                value = float(row[name])
-                if value > 0:
-                    sample[name] = value
-        seen.update(samples)
+            seen.add(stamp)
+            ms = float(row["cpuMs"])
+            cpu.append((stamp, ms if isfinite(ms) and ms > 0 else 0))
+            if i >= 8:
+                for name, data in samples.items():
+                    value = float(row[name])
+                    if isfinite(value) and value > 0:
+                        data.append(value)
+        transition, steady = cpu[:8], cpu[8:]
+        valid = sum(ms > 0 for _, ms in transition)
         measurements = {}
-        for name in ("cpuMs", "mainMs", "renderMs", "gpuMs"):
-            data = [s[name] for s in samples.values() if name in s]
-            measurements[name] = dict(valid=len(data), eligiblePolls=len(group)-8,
-                                      timing=summary(data) if len(data) >= .9*(len(group)-8) else None)
+        for name, data in samples.items():
+            measurements[name] = dict(valid=len(data), eligiblePolls=len(steady),
+                                      timing=summary(data) if len(data) >= .9*len(steady) else None)
         for name in ("draws", "triangles"):
             data = [int(row[name]) for row in group[8:] if int(row.get(name, -1)) > 0]
             measurements[name] = dict(valid=len(data), eligiblePolls=len(group)-8,
                                       count=summary(data) if len(data) >= .9*(len(group)-8) else None)
         results.append(dict(cycle=c, native=measurements, rendered=rendered,
-                            transitionCpuHitches=hitches(transition) if transition else None,
-                            cpuHitches=hitches(cpu) if measurements["cpuMs"]["timing"] else None,
+                            transitionCpuCoverage=dict(valid=valid, eligiblePolls=len(transition)),
+                            transitionCpuHitches=hitches(transition) if valid >= .9*len(transition) else None,
+                            cpuHitches=hitches(steady) if measurements["cpuMs"]["timing"] else None,
                             simulationTicksPerSecond=(int(group[-1]["tick"]) - int(group[8]["tick"])) / elapsed,
                             collections=int(group[-1]["collections"]) - int(group[0]["collections"])))
     return dict(cycles=results, memory=counters, notes=[

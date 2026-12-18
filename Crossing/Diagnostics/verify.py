@@ -7,6 +7,7 @@ import sys
 
 import runner
 import scorecard
+import batch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmark"))
 import isolation
@@ -18,23 +19,47 @@ def compare(reference, candidate):
     for key in set(a) | set(b):
         if key not in {"pace", "speed"} and a.get(key) != b.get(key):
             raise ValueError(f"Different input {key}")
+
+    budget, interval = a.get("ticks"), a.get("interval")
+    if any(type(n) is not int or n <= 0 for n in (budget, interval)):
+        raise ValueError("Missing or invalid checkpoint schedule")
+
     def checkpoints(folder):
+        result = runner.read(folder / "result.json")
+        end, winner = result["tick"], result["winner"]
+        if (result["status"] != "passed" or result["missed"] or
+                type(end) is not int or not 0 < end <= budget or
+                type(winner) is not int or winner not in (-1, 0, 1, 2) or
+                (winner == -1 and end != budget) or
+                result["kind"] != ("window" if winner == -1 else "terminal")):
+            raise ValueError(f"Invalid completion in {folder}")
         with (folder / "checkpoints.jsonl").open() as stream:
+            tick = 0
             for line in stream:
-                yield json.loads(line)
+                row = json.loads(line)
+                if tick == end or type(row["tick"]) is not int or row["tick"] != min(tick + interval, end):
+                    raise ValueError(f"Unexpected checkpoint after tick {tick} in {folder}")
+                tick = row["tick"]
+                if a.get("fields") and not (isinstance(row.get("fieldHashes"), dict) and row["fieldHashes"]):
+                    raise ValueError(f"Missing field hashes at tick {tick} in {folder}")
+                yield row
+                if row["missed"] or type(row["winner"]) is not int or row["winner"] != (winner if tick == end else -1):
+                    raise ValueError(f"Invalid checkpoint at tick {tick} in {folder}")
+            if (tick != end or result["stateHash"] != row["history"] or
+                    any(result[k] != row[k] for k in ("orders", "events"))):
+                raise ValueError(f"Incomplete trace in {folder}")
+
     count = 0
     for expected, actual in zip(checkpoints(reference), checkpoints(candidate), strict=True):
+        left, right = expected.get("fieldHashes"), actual.get("fieldHashes")
+        if left != right and left and right:
+            field = next(k for k in sorted(left.keys() | right.keys())
+                         if k not in left or k not in right or left[k] != right[k])
+            raise ValueError(f"{candidate} differs at tick {expected['tick']} in digest field {field}")
         for key in ("tick", "winner", "digest", "seats", "orders", "events", "missed", "history"):
             if expected[key] != actual[key]:
                 raise ValueError(f"{candidate} differs at tick {expected['tick']} in {key}")
         count += 1
-    if not count:
-        raise ValueError("No checkpoints")
-    for folder in (reference, candidate):
-        result = runner.read(folder / "result.json")
-        if result["status"] != "passed" or result["tick"] != expected["tick"] or result["missed"] or (
-                result["stateHash"] != expected["history"] or result["winner"] != expected["winner"]):
-            raise ValueError(f"Invalid completion in {folder}")
     return count
 
 
@@ -60,6 +85,26 @@ def route_controls(run):
             run(name + "-repeat", "--replay", case)
 
 
+def exception_batch(worker, root):
+    """Exercise actual discovery and replay with a dedicated, non-resumable fixture."""
+    root.mkdir()
+    case = dict(fault="exception", trigger=15, interval=10, ticks=60, pace=0)
+    plan = dict(sha256=runner.identity(worker), cases=[case], options=batch.DEFAULTS)
+    runner.save(root / "fixture.json", plan)
+    if batch.execute(root, worker, plan):
+        raise ValueError("Exception control failed")
+    groups = runner.read(root / "summary.json")["groups"]
+    if len(groups) != 1:
+        raise ValueError("Missing exception control")
+    group = groups[0]
+    evidence = group["evidence"]
+    if (group["priority"] != 1 or group["result"] != "reproduced"
+            or evidence["kind"] != "gameplay-exception" or evidence["tick"] != 15
+            or evidence["exceptionType"] != "System.InvalidOperationException"
+            or "WatchTick" not in runner.read(root / group["case"] / "exception.json")["stack"]):
+        raise ValueError("Wrong gameplay exception evidence")
+
+
 def verify(worker, root, ticks):
     root.mkdir(parents=True, exist_ok=False)
 
@@ -73,6 +118,10 @@ def verify(worker, root, ticks):
     run("controls", "--timeout", 60, "--", "--controls", 1)
     if not scorecard.exercise(worker, root / "scorecard"):
         raise ValueError("Inspect scorecard/scorecard.md")
+    exception_batch(worker, root / "injected-exception-batch")
+    bad = run("invalid-option", "--", "--ticks", 0, expected=1)
+    if runner.read(bad / "report.json")["status"] != "invalid":
+        raise ValueError("Bad configuration treated as gameplay failure")
     route_controls(run)
     results = []
     for name, scenario, west, compact, starts, winner in [
@@ -97,7 +146,7 @@ def verify(worker, root, ticks):
                 raise ValueError(f"{name} audit changed with speed")
     # Separate real wall-clock pacing from the long virtual-clock comparisons.
     for speed in (1, 10):
-        case = run(f"paced-{speed}", "--", "--speed", speed, "--ticks", 300, "--interval", 150)
+        case = run(f"paced-{speed}", "--", "--speed", speed, "--ticks", 300, "--interval", 150, "--fields", 1)
         count = compare(root / "paced-1", case)
         results.append(dict(case=case.name, checkpoints=count, **runner.read(case / "result.json")))
     runner.save(root / "verified.json", results)

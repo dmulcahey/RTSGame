@@ -24,7 +24,8 @@ namespace Crossing
         private readonly Bank[] banks={new(),new()};
         private readonly List<object> leads=new();
         private readonly Dictionary<(int seat,Maneuver action,int unit,int x,int y),(int tick,int count)> retries=new();
-        private readonly Dictionary<int,(int x,int y,int node,int since,int seen,bool held)> carriers=new();
+        private readonly Dictionary<int,((int seat,int x,int y,int node,int receiver,int cargo,bool held) state,
+                                         int since,int seen,bool reported)> carriers=new();
         private int total;
         private object? map;
         private string? failure;
@@ -80,7 +81,10 @@ namespace Crossing
             long a=100L*alloy+fraction, b=100L*rare+rareFraction;
             if(a!=bank.alloyHundredths || b!=bank.rareHundredths || stock<0 || rareStock<0)
             {
-                Lead(new {kind="ledger",tick,seat,stock,rareStock,actualAlloy=a,actualRare=b,
+                // Hard failures must survive the advisory retention limit.
+                total++;
+                leads.Add(new {kind="ledger",tick,seat,stock,rareStock,actualAlloy=a,actualRare=b,
+                    deltaAlloy=a-bank.alloyHundredths,
                     expectedAlloy=bank.alloyHundredths,expectedRare=bank.rareHundredths});
                 failure??=$"seat {seat} delivery or stock invariant at tick {tick}";
             }
@@ -89,10 +93,15 @@ namespace Crossing
         internal void Carrier(int tick,int id,int seat,int x,int y,int node,int receiver,
                               int cargo,bool held,string? reason,int window)
         {
-            carriers.TryGetValue(id,out var last);
-            int since=last.seen==tick-1 && last.x==x && last.y==y && last.node==node ? last.since : tick;
-            carriers[id]=(x,y,node,since,tick,held);
-            if(held ? (!last.held || last.seen!=tick-1) : tick-since==window)
+            // Count uninterrupted time on the same return. A hold and its release each
+            // begin a new interval, even if neither the target nor the position changes.
+            var state=(seat,x:held?0:x,y:held?0:y,node,receiver,cargo,held);
+            bool continuing=carriers.TryGetValue(id,out var last) && last.seen==tick-1 && last.state==state;
+            int since=continuing ? last.since : tick;
+            bool reported=continuing && last.reported;
+            bool alert=!reported && (held || tick-since>=window);
+            carriers[id]=(state,since,tick,reported || alert);
+            if(alert)
                 Lead(new {kind=held?"loaded-hold":"stationary-return",tick,since,seat,actor=id,x,y,node,receiver,cargo,reason});
         }
 

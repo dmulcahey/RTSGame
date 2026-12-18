@@ -49,10 +49,10 @@ namespace Crossing
             {
 #if CROSSING_PROBE
                 Probe.Before(game);
-#endif
-                game.WatchTick();
-#if CROSSING_PROBE
+                Probe.PlayStep(game);
                 Probe.After(game);
+#else
+                game.WatchTick();
 #endif
                 credit -= TickCost;
 #if CROSSING_PROBE
@@ -95,6 +95,9 @@ namespace Crossing
                 RidgeThink(a);
                 RidgeThink(b);
             }
+#if CROSSING_PROBE
+            Probe.StepBoundary(Tick);
+#endif
             if(!BothReady) throw new InvalidOperationException("The two opponents could not deploy.");
             Step();
         }

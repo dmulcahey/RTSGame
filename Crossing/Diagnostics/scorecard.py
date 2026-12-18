@@ -12,51 +12,110 @@ import isolation
 
 # Acceptance contract belongs to the grader only. All use the same opening.
 EXPECTED = dict(none=None, hold=None, freeze="no-progress", crash="abnormal-exit",
-                blocked="production-stall", diverge="health-range", credit="ledger",
+                exception="gameplay-exception", blocked="production-stall", diverge="health-range", credit="ledger",
                 map="pickup-access", loop="repeated-refusal")
 
 
 WINDOW = 600
 
 
-def grade(mode, report, rows, receipt):
+# A receipt is ground truth for grading only. Detectors never receive it.
+TARGET = {
+    "freeze": ("phase",), "crash": ("phase",), "exception": ("exceptionType", "site"),
+    "hold": ("seat", "actor", "job"), "blocked": ("seat", "actor", "job"),
+    "diverge": ("actor", "health", "maximum"), "credit": ("seat", "deltaAlloy"),
+    "map": ("seat", "node"), "loop": ("actor", "seat", "action"),
+}
+
+
+def matches(row, target):
+    return all(row.get(k) == v for k, v in target.items())
+
+
+def grade(mode, report, rows, receipt, rate=30):
     expected = EXPECTED[mode]
-    verdict = dict(expected=expected, observed=rows, trigger=None, latencyTicks=None)
+    verdict = dict(expected=expected, observed=rows, trigger=None, target=None, latencyTicks=None)
     if report["status"] not in ("passed", "incident"):
         return dict(verdict, result="invalid")
-    if mode != "none" and receipt is None:
-        return dict(verdict, result="not-exercised")
-    if receipt is not None:
-        if (mode == "none" or receipt.get("fault") != mode or
-                type(receipt.get("tick")) is not int or receipt["tick"] < 1):
+    if mode == "none":
+        if receipt is not None:
             return dict(verdict, result="invalid")
-        verdict["trigger"] = receipt["tick"]
-    if expected is None:
         return dict(verdict, result="false-positive" if rows or report["status"] != "passed" else "clean")
+    if receipt is None:
+        return dict(verdict, result="not-exercised")
+    target, tick = receipt.get("target"), receipt.get("tick")
+    if (receipt.get("fault") != mode or type(tick) is not int or tick < 1
+            or not isinstance(target, dict) or set(target) != set(TARGET[mode])
+            or any(v is None for v in target.values())):
+        return dict(verdict, result="invalid")
+    verdict.update(trigger=tick, target=target)
+    if mode == "hold":
+        if rows or report["status"] != "passed":
+            return dict(verdict, result="false-positive")
+        for sample in report.get("denied", []):
+            if (matches(sample, target) and sample["remaining"] > 0 and tick <= sample["since"]
+                    and sample["since"] + rate <= sample["tick"] <= report["tick"]):
+                return dict(verdict, result="clean", denial=sample)
+        return dict(verdict, result="not-exercised")
     if not rows:
         return dict(verdict, result="missed")
     row = rows[0]
-    if row["kind"] != expected or (mode == "loop" and
-            (row.get("action") != "March" or row.get("seat") != 0 or row.get("actor") != 2147483647)):
+    if row["kind"] != expected or not matches(row, target):
         return dict(verdict, result="misclassified")
+    if not tick <= row["tick"] <= report["tick"]:
+        return dict(verdict, result="invalid")
     if mode in ("freeze", "crash"):
-        # Before() fires between steps, at the last completed tick.
-        if row["tick"] != receipt["tick"] or (mode == "crash" and report["exitCode"] != 17):
+        if row["tick"] != tick or (mode == "crash" and report["exitCode"] != 17):
             return dict(verdict, result="invalid")
-        verdict["sinceHeartbeatSeconds"] = report["seconds"] - report["lastAdvanceSeconds"]
+        verdict["sinceProgressSeconds"] = report["seconds"] - report["lastAdvanceSeconds"]
     else:
-        if not receipt["tick"] <= row["tick"] <= report["tick"]:
+        delay = row["tick"] - tick
+        if ((mode not in ("loop", "blocked") and delay != 0)
+                or (mode == "blocked" and (row.get("age") != rate or delay < rate))
+                or (mode == "loop" and row.get("count") != 4)):
             return dict(verdict, result="invalid")
-        verdict["latencyTicks"] = row["tick"] - receipt["tick"]
+        verdict["latencyTicks"] = delay
     return dict(verdict, result="detected")
+
+
+def challenges(mode, path, score):
+    """Mutate copies of observations only. An unchanged replay cannot excuse a failed control."""
+    report = runner.read(path / "report.json")
+    receipt = path / "injection.json"
+    receipt = runner.read(receipt) if receipt.exists() else None
+    rows = score["observed"]
+    rate = runner.read(path / "case.json")["rate"]
+
+    def check(data, evidence, expected):
+        return grade(mode, data, evidence, receipt, rate)["result"] == expected
+
+    if mode in ("none", "hold"):
+        results = dict(falseAlarm=check(report, [dict(kind="production-stall")], "false-positive"))
+        if mode == "hold":
+            results["missingDenial"] = check(dict(report, denied=[]), [], "not-exercised")
+        return results
+    if not rows or not score["target"]:
+        return dict(exercised=False)
+    checks = dict(suppressed=check(report, [], "missed"),
+                  unrelated=check(report, [dict(kind="unrelated")], "misclassified"),
+                  premature=check(report, [dict(rows[0], tick=score["trigger"]-1)], "invalid"))
+    for key in TARGET[mode]:
+        wrong = dict(rows[0])
+        value = wrong[key]
+        wrong[key] = value + 1 if type(value) is int else value + "-other"
+        checks["wrong-" + key] = check(report, [wrong], "misclassified")
+    return checks
 
 
 def evaluate(mode, path):
     report = runner.read(path / "report.json")
     rows = discovery.findings(path)
     receipt = path / "injection.json"
-    score = grade(mode, report, rows, runner.read(receipt) if receipt.exists() else None)
-    if score["result"] not in ("clean", "detected") or mode in ("freeze", "crash"):
+    if report["status"] not in ("passed", "incident"):
+        return grade(mode, report, rows, None)
+    score = grade(mode, report, rows, runner.read(receipt) if receipt.exists() else None,
+                  runner.read(path / "case.json")["rate"])
+    if score["result"] not in ("clean", "detected") or mode in ("freeze", "crash", "exception"):
         return score
     # Verify the challenge actually exercised its intended condition on both runs.
     if "auditHash" not in report or "coverageHash" not in report:
@@ -78,6 +137,31 @@ def evaluate(mode, path):
     return score
 
 
+def boundary(worker, root, mode, score):
+    """End immediately before observation on the pinned training opening."""
+    if mode == "map":
+        # The detached west obstruction must leave the other bank usable.
+        banks = runner.read(root / mode / "audit.json")["map"]["banks"]
+        return bool(banks[1]["complete"] and not banks[1]["issue"])
+    if mode == "blocked":
+        end = score["observed"][0]["tick"] - 1
+    elif mode == "loop":
+        end = score["observed"][0]["tick"]  # order is issued before the next step
+    else:
+        end = score["trigger"] - 1
+    if end < 1:
+        return False
+    edge = root / (mode + "-boundary")
+    code = runner.main(["--worker", str(worker), "--out", str(edge), "--timeout", "2",
+                        "--", "--ticks", str(end), "--pace", "0", "--fault", mode])
+    if code or discovery.findings(edge) or runner.read(edge / "report.json")["tick"] != end:
+        return False
+    receipt = edge / "injection.json"
+    if mode in ("loop", "blocked"):
+        return receipt.exists() and runner.read(receipt) == runner.read(root / mode / "injection.json")
+    return not receipt.exists()
+
+
 def exercise(worker, root):
     root.mkdir(parents=True, exist_ok=False)
     scores = {}
@@ -89,20 +173,30 @@ def exercise(worker, root):
         code = runner.main(["--worker", str(worker), "--out", str(repeat), "--replay", str(case)])
         again = evaluate(mode, repeat)
         score["reproduced"] = code == 0 and all(score[k] == again[k] for k in
-                                                  ("result", "trigger", "observed"))
-        score["accepted"] = score["reproduced"] and score["result"] == ("detected" if expected else "clean")
+                                                  ("result", "trigger", "target", "observed", "latencyTicks"))
+        score["checks"] = challenges(mode, case, score) if score["result"] in ("clean", "detected") else {}
+        if expected and score["result"] == "detected":
+            score["checks"]["edge"] = boundary(worker, root, mode, score)
+        score["accepted"] = (score["reproduced"] and score["result"] == ("detected" if expected else "clean")
+                             and bool(score["checks"]) and all(score["checks"].values()))
         scores[mode] = score
+    for mode, expected in EXPECTED.items():
+        if expected:
+            scores[mode]["accepted"] &= scores["none"]["accepted"] and scores["hold"]["accepted"]
     passed = all(s["accepted"] for s in scores.values())
     runner.save(root / "scorecard.json", dict(passed=passed, scores=scores))
     lines = ["# Detector controls", "", f"Overall {'PASS' if passed else 'FAIL'}", "",
-             "|Fixture|Expected|Observed|Verdict|Trigger|Delay (ticks)|Replay|",
-             "|---|---|---|---|---:|---:|---|"]
+             "|Fixture|Expected|Observed|Verdict|Trigger|Delay (ticks)|Replay|Accepted|",
+             "|---|---|---|---|---:|---:|---|---|"]
     for mode, score in scores.items():
         observed = ", ".join(row["kind"] for row in score["observed"])
         delay = score["latencyTicks"]
         lines.append(f"|[{mode}]({mode}/report.json)|{score['expected'] or 'quiet'}|{observed or 'quiet'}|"
                      f"{score['result']}|{score['trigger'] or '—'}|{delay if delay is not None else '—'}|"
-                     f"{score['reproduced']}|")
+                     f"{score['reproduced']}|{score['accepted']}|")
+    lines += ["", "Scope limited to this worker, opening and targets. Both quiet controls must pass.",
+              "See scorecard.json for target, independent control checks and seconds since last observed progress.",
+              "Replay alone does not establish correct attribution. Other systems remain unverified."]
     (root / "scorecard.md").write_text("\n".join(lines)+"\n")
     return passed
 

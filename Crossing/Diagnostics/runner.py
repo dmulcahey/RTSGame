@@ -46,23 +46,50 @@ def tick(record):
     return value
 
 
+def progress_tick(path, *, initializing=False):
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(5)
+    except FileNotFoundError:
+        return -1
+    # The worker creates a zero-length file before mapping the first Int32.
+    if initializing and len(data) < 4:
+        return -1
+    if len(data) != 4:
+        raise ValueError("Damaged progress counter")
+    value = int.from_bytes(data, sys.byteorder, signed=True)
+    if value < 0:
+        raise ValueError("Negative progress counter")
+    return value
+
+
 def observe(process, out, timeout, limit, report):
     started = advanced = time.monotonic()
-    previous = -1
+    previous = last_beat = last_counter = -1
+    heartbeat = out / "heartbeat.json"
+    counter = out / "progress.bin"
     while True:
         code = process.poll()
         now = time.monotonic()
         elapsed = now - started
         report["seconds"] = elapsed
-        heartbeat = out / "heartbeat.json"
         if heartbeat.exists():
             beat = read(heartbeat)
             current = tick(beat)
-            if current < previous or not isinstance(beat.get("phase"), str):
+            if current < last_beat or not isinstance(beat.get("phase"), str):
                 raise ValueError("Invalid heartbeat or tick regression")
-            if current > previous:
-                previous, advanced = current, now
-            report.update(tick=current, phase=beat["phase"], lastAdvanceSeconds=advanced - started)
+            last_beat = current
+            report["phase"] = beat["phase"]
+        # Core updates this counter each step. Its 250 ms heartbeat can lag
+        # behind it. Route and host workers report only via heartbeat.
+        current = progress_tick(counter, initializing=last_counter < 0 and code is None)
+        if current < last_counter:
+            raise ValueError("Progress counter regression")
+        last_counter = current
+        latest = max(last_beat, last_counter)
+        if latest > previous:
+            previous, advanced = latest, now
+            report.update(tick=latest, lastAdvanceSeconds=advanced - started)
         if code is not None:
             if code not in (0, 2):
                 if code == 3:
@@ -77,6 +104,22 @@ def observe(process, out, timeout, limit, report):
                     or not isinstance(result.get("kind"), str) or tick(result) < previous):
                 raise ValueError("Inconsistent worker result")
             report.update(status=result["status"], kind=result["kind"], tick=result["tick"])
+            if report["kind"] == "gameplay-exception":
+                error = read(out / "exception.json")
+                if tick(error) != tick(result) or not error.get("stack"):
+                    raise ValueError("Missing gameplay exception evidence")
+                for key in ("exceptionType", "site"):
+                    if not result[key] or result[key] != error[key]:
+                        raise ValueError("Inconsistent gameplay exception")
+                    report[key] = result[key]
+                for key in ("stateHash", "winner", "detail"):
+                    report[key] = result[key]
+                # Prior checkpoint audits may precede a partially executed step.
+                return
+            if result.get("signal"):
+                report["signal"] = result["signal"]
+            if result.get("denied"):
+                report["denied"] = result["denied"]
             coverage = out / "coverage.json"
             if coverage.exists():
                 report["coverageHash"] = hashlib.sha256(coverage.read_bytes()).hexdigest()
@@ -123,12 +166,12 @@ def supervise(worker, out, manifest):
                         pass
                 report["exitCode"] = proc.wait()
                 reader.join(timeout=1)
-                counter = out / "progress.bin"
-                if report["status"] == "incident" and counter.exists():
-                    data = counter.read_bytes()
-                    if len(data) != 4:
-                        raise ValueError("Damaged progress counter")
-                    report["tick"] = int.from_bytes(data, sys.byteorder)
+                if report["status"] == "incident":
+                    final = progress_tick(out / "progress.bin")
+                    if final >= 0:
+                        if report["tick"] is not None and final < report["tick"]:
+                            raise ValueError("Final progress counter regression")
+                        report["tick"] = final
     except (OSError, ValueError, KeyError) as exc:
         report.update(status="invalid", kind="recorder-error", error=str(exc))
     (out / "worker.log").write_bytes(log)
@@ -174,7 +217,7 @@ def main(argv=None):
         fields = ("status", "kind", "tick", "phase", "exitCode")
         if "stateHash" in expected or "stateHash" in report:
             fields += ("stateHash", "winner", "detail")
-        for key in ("auditHash", "coverageHash"):
+        for key in ("auditHash", "coverageHash", "exceptionType", "site", "signal", "denied"):
             if key in expected or key in report:
                 fields += (key,)
         report["replayedFrom"] = str(opts.replay.resolve())

@@ -6,26 +6,37 @@ import runner
 
 
 def observations(report, audit):
-    rows = []
-    if report["status"] == "incident":
-        kind = report["kind"]
-        detail = report.get("detail", "")
-        if kind == "invariant":
-            for phrase, category in (("powered ticks", "production-stall"),
-                                     ("exceeds maximum", "health-range"),
-                                     ("pickup lanes blocked", "pickup-access"),
-                                     ("delivery or stock", "ledger"),
-                                     ("event serial gap", "event-gap")):
-                if phrase in detail:
-                    kind = category
-                    break
-        rows.append(dict(kind=kind, tick=report["tick"], detail=detail, incident=True))
-    for lead in audit.get("leads", []):
-        if rows and lead["kind"] == rows[0]["kind"] and rows[0].get("incident"):
-            rows[0].update(lead)
-        else:
-            rows.append(lead)
-    return rows
+    leads = audit.get("leads", [])
+    if report["status"] != "incident":
+        return list(leads)
+    tick, kind = report["tick"], report["kind"]
+    detail = report.get("detail", "")
+    if kind == "invariant":
+        banks = (audit.get("map") or {}).get("banks", [])
+        issues = [dict(kind=b["condition"], seat=b["seat"], node=b["node"], tick=tick,
+                       detail=b["issue"], incident=True) for b in banks if b.get("condition")]
+        if issues:
+            return issues + leads
+        ledger = [dict(lead, incident=True) for lead in leads if lead["kind"] == "ledger"]
+        if ledger:
+            return ledger + [lead for lead in leads if lead["kind"] != "ledger"]
+        signal = report.get("signal")
+        if signal:
+            return [dict(signal, tick=tick, detail=detail, incident=True)] + leads
+        # Preserve the older report format for read-only analysis only.
+        for phrase, category in (("powered ticks", "production-stall"),
+                                 ("exceeds maximum", "health-range"),
+                                 ("pickup lanes blocked", "pickup-access"),
+                                 ("delivery or stock", "ledger"),
+                                 ("event serial gap", "event-gap")):
+            if phrase in detail:
+                kind = category
+                break
+    row = dict(kind=kind, tick=tick, detail=detail, incident=True)
+    for key in ("phase", "exceptionType", "site", "exitCode"):
+        if key in report:
+            row[key] = report[key]
+    return [row] + leads
 
 
 def findings(path):
@@ -35,10 +46,15 @@ def findings(path):
 
 
 def signature(row):
-    return "/".join(str(row[k]) for k in ("kind", "action", "reason", "seat") if row.get(k) is not None)
+    return "/".join(str(row[k]) for k in ("kind", "action", "reason", "seat", "exceptionType", "site", "phase", "exitCode") if row.get(k) is not None)
 
 
 NEXT = {
+    "gameplay-exception": "Inspect exception.json and the last completed step before the throw.",
+    "no-workers": "Check initial deployment and worker ownership.",
+    "no-alloy": "Check the home node and remaining alloy.",
+    "no-pickup-route": "Inspect outbound corners for each worker.",
+    "no-return": "Inspect reachable receivers and the return path.",
     "repeated-refusal": "Check order legality and seat visibility at the first refusal.",
     "loaded-hold": "Check receiver availability and the carrier route against the detour control.",
     "stationary-return": "Inspect nearby congestion and whether this carrier eventually unloaded.",

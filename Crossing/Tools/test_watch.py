@@ -42,6 +42,37 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(cycle["transitionCpuHitches"]["peak"]["cpuMs"], 233)
         self.assertEqual(cycle["cpuHitches"]["over33ms"], 0)
 
+    def samples(self, changes):
+        data = self.frames.read_text()
+        for original, (stamp, ms) in changes.items():
+            data = data.replace(f",{original},11,5,", f",{stamp},{ms},5,")
+        self.frames.write_text(data)
+        return watch.analyze(self.folder, 3, 60)["cycles"]
+
+    def test_transition_owns_delayed_sample(self):
+        cycles = self.samples({107: (107, 85), 108: (107, 85), 200: (107, 85)})
+        first = cycles[0]
+        self.assertEqual(first["transitionCpuHitches"]["over33ms"], 1)
+        self.assertEqual(first["cpuHitches"]["over33ms"], 0)
+        for metric in ("cpuMs", "mainMs", "renderMs"):
+            self.assertEqual(first["native"][metric]["valid"], 50)
+        self.assertIsNone(cycles[1]["transitionCpuHitches"])
+
+    def test_transition_gaps_are_not_consecutive(self):
+        for invalid in ((0, 55), (102, 55), (103, 0), (103, "inf"), (58, 55)):
+            with self.subTest(invalid=invalid):
+                original = self.frames.read_text()
+                cycle = self.samples({102: (102, 55), 103: invalid, 104: (104, 56)})[0]
+                self.frames.write_text(original)
+                self.assertIsNone(cycle["transitionCpuHitches"])
+                self.assertEqual(cycle["transitionCpuCoverage"], dict(valid=7, eligiblePolls=8))
+
+    def test_steady_duplicates_break_streaks(self):
+        cycle = self.samples({110: (110, 35), 111: (110, 35), 112: (112, 46)})[0]
+        self.assertEqual(cycle["cpuHitches"]["over33ms"], 2)
+        self.assertEqual(cycle["cpuHitches"]["longestRun"], 1)
+        self.assertEqual(cycle["cpuHitches"]["peak"]["stamp"], 112)
+
     def test_no_camera(self):
         rows = self.frames.read_text().splitlines()
         self.frames.write_text(rows[0] + "\n" + "".join(

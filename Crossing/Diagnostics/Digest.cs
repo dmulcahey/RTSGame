@@ -68,12 +68,6 @@ namespace Crossing
             return result;
         }
 
-        internal static string? FirstDifference(IReadOnlyDictionary<string,string> expected,
-                                               IReadOnlyDictionary<string,string> actual) =>
-            expected.Keys.Union(actual.Keys, StringComparer.Ordinal).OrderBy(k => k, StringComparer.Ordinal)
-                .FirstOrDefault(k => !expected.TryGetValue(k, out string? a) ||
-                                     !actual.TryGetValue(k, out string? b) || a != b);
-
         // Only ancestor references indicate a cycle. Reusing an immutable config
         // or reconstructing the same config must give identical value hashes.
         private sealed class Encoder
