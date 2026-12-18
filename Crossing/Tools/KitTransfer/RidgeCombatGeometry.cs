@@ -437,21 +437,51 @@ namespace Crossing
             Bore(m,lod,GuardRail,.511f,.034f,Bronze);
         }
 
-        // FS-N12 / FS-M01. The rim extends forwards of the existing vertical
-        // cartridge. Even the ten-sided survey lip leaves >.173 m about the
-        // winding axis (.232*cos(18 degrees)-.047), versus .1683 at full load.
+        // Use the actual runtime fit for the editor checks, including the
+        // native drum's half-axle and the fill-dependent radial scale.
+        public static (Vector3 center,Quaternion turn,Vector3 scale) Cartridge(
+            string key,Bounds native,int rounds)
+        {
+            if(key!=HeavyCU && key!=HeavyFS) throw new ArgumentOutOfRangeException(nameof(key));
+            var seat=new RidgeCombatMount.ReelSeat(key==HeavyCU);
+            var full=seat.FullScale(native);
+            return (Magazine+seat.Offset,seat.Turn,RidgeCombatMount.ReelSeat.Loaded(full,rounds));
+        }
+
+        // FS-N12. Two opposed journals capture the longitudinal axle of the
+        // existing removable cartridge. Their short inner faces meet its two
+        // ends. Leave both sides open to the copper winding, even at LOD2.
         private static void FarShoreReceiver(ValleyMesh m,int lod)
         {
             bool near=lod==0,far=lod==2;
             int n=near ? 32 : far ? 10 : 16;
-            var hub=Magazine+Vector3.forward*.047f;
+            var seat=new RidgeCombatMount.ReelSeat(false);
+            var axle=Magazine+seat.Offset;
+            var hub=axle-Y(seat.Offset.y);
+            var floor=axle-Y(seat.Radius+.008f);
             m.Pipe(Y(Seat),Y(.27f),.177f,Boot,n);
-            m.Pipe(hub-Y(.055f),hub-Y(.001f),.283f,Gunmetal,n,.984f);
-            m.Pipe(Magazine-Y(.008f),Magazine,.176f,Shadow,n);
-            m.Arc(hub+Y(.016f),.234f,.285f,.034f,Boot,0,Turn,n);
+            m.Pipe(hub-Y(.055f),floor,.283f,Gunmetal,n,.984f);
+            m.Arc(hub-Y(.002f),.234f,.284f,.059f,Boot,0,Turn,n);
             m.Arc(hub+Y(.081f),.234f,.276f,.108f,Copper,0,Turn,n);
             m.Arc(hub+Y(.131f),.232f,.283f,.026f,Nickel,0,Turn,n);
             m.Arc(hub+Y(.146f),.232f,.244f,.009f,Slate,0,Turn,n);
+            for(int s=-1;s<=1;s+=2)
+            {
+                var axis=Vector3.forward*s;
+                var basePoint=floor+axis*.198f;
+                m.Housing(basePoint+Y(.055f),V(.098f,.116f,.088f),.018f,.011f,Basalt);
+                var contact=axle+axis*(seat.HalfSpan-.001f);
+                m.Pipe(contact,axle+axis*.198f,.033f,Bronze,near ? 16 : 8);
+                m.Pipe(axle+axis*.157f,axle+axis*.237f,.042f,Gunmetal,near ? 16 : 8);
+                m.Pipe(axle+axis*.151f,axle+axis*.163f,.038f,Nickel,near ? 16 : 8);
+                if(far) continue;
+                for(int side=-1;side<=1;side+=2)
+                {
+                    var a=basePoint+V(side*.037f,.012f,0);
+                    m.Beam(a,axle+axis*.196f+Vector3.right*(side*.026f),.015f,.019f,Copper);
+                    if(near) m.Pipe(a-Y(.009f),a+Y(.009f),.008f,Gold,7);
+                }
+            }
             if(far) return;
             m.Arc(hub+Y(.043f),.274f,.284f,.013f,Bronze,0,Turn,n);
             m.Arc(hub+Y(.106f),.274f,.28f,.006f,Bronze,0,Turn,n);
@@ -526,61 +556,64 @@ namespace Crossing
             }
         }
 
-        // CU-N14. A deep cobalt-lined loading well and broad clipped
-        // shoulder fit around the retained transverse CU-Y46 mechanism.
-        // The sleeve clears the full .232 m flange and .189 m half-width.
+        // CU-N14. The reel lies flat in a continuous blue recess. The rear
+        // shoulder rolls into the top lip without any raised side supports.
+        // Only the lower end of QuayReel's vertical pin needs a bearing.
         private static void PorcelainSocket(ValleyMesh m,int lod)
         {
-            const float floor=.312f, crest=.456f;
-            Vector3[] Loop(float y,int band)
+            bool near=lod==0, far=lod==2;
+            int n=near ? 36 : far ? 12 : 20;
+            var seat=new RidgeCombatMount.ReelSeat(true);
+            var axle=Magazine+seat.Offset;
+            var hub=axle-Y(seat.Offset.y);
+            var foot=axle-Y(seat.HalfSpan);
+            m.Pipe(hub-Y(.003f),hub+Y(.009f),.077f,Gunmetal,n,.87f);
+            m.Pipe(hub+Y(.008f),foot+Y(.001f),.048f,Bronze,near ? 16 : 8);
+            // Metric wear follows the panel joints. Give the liner a
+            // distinct lit bevel, shadowed wall and continuous bottom land.
+            void Band(float r0,float y0,float r1,float y1,uint paint)
             {
-                // Traverse clockwise from the forward shoulder. The rear
-                // land is thin beside the flange and rolls into both jambs.
-                Vector3[] a=band switch
+                var a=hub+Y(y0-hub.y);
+                var b=hub+Y(y1-hub.y);
+                for(int i=0;i<n;i++)
                 {
-                    0=>new[]{V(.116f,y,.261f),V(.245f,y,.204f),V(.332f,y,.082f),
-                        V(.344f,y,-.096f),V(.31f,y,-.229f),V(.243f,y,-.294f),V(.196f,y,-.318f)},
-                    1=>new[]{V(.109f,y,.226f),V(.227f,y,.176f),V(.293f,y,.067f),
-                        V(.304f,y,-.092f),V(.283f,y,-.212f),V(.229f,y,-.289f),V(.193f,y,-.316f)},
-                    2=>new[]{V(.123f,y,.199f),V(.211f,y,.156f),V(.253f,y,.056f),
-                        V(.26f,y,-.095f),V(.241f,y,-.22f),V(.211f,y,-.287f),V(.192f,y,-.31f)},
-                    _=>new[]{V(.124f,y,.181f),V(.198f,y,.15f),V(.208f,y,.063f),
-                        V(.208f,y,-.116f),V(.204f,y,-.24f),V(.199f,y,-.296f),V(.19f,y,-.305f)}
-                };
-                var loop=new Vector3[2*a.Length];
-                for(int i=0;i<a.Length;i++)
-                {
-                    loop[i]=a[i];
-                    loop[loop.Length-1-i]=Mirror(a[i]);
-                }
-                return loop;
-            }
-            var low=Loop(floor,0);
-            var hip=Loop(.34f,0);
-            var upper=Loop(.419f,1);
-            var rim=Loop(crest,2);
-            var lip=Loop(crest,3);
-            var pit=Loop(floor,3);
-            void Band(Vector3[] a,Vector3[] b,uint paint)
-            {
-                for(int i=0;i<a.Length;i++)
-                {
-                    int j=(i+1)%a.Length;
-                    m.Quad(a[i],a[j],b[j],b[i],paint);
+                    var u=Rad(Turn*i/n); var v=Rad(Turn*(i+1)/n);
+                    m.Quad(a+u*r0,b+u*r1,b+v*r1,a+v*r0,paint);
                 }
             }
-            if(lod==2) Band(low,upper,Enamel);
-            else { Band(low,hip,Rim); Band(hip,upper,Enamel); }
-            Band(upper,rim,Pearl); Band(rim,lip,Sapphire); Band(lip,pit,Indigo);
-            Band(pit,low,Steel);
-            for(int i=0;i<pit.Length;i++)
-                m.Triangle(Magazine-Y(.001f),pit[i],pit[(i+1)%pit.Length],Boot);
-            if(lod==2) return;
-            for(int i=0;i<rim.Length;i++)
+            m.Pipe(hub-Y(.005f),hub,.279f,Indigo,n);
+            Band(.279f,.313f,.285f,.329f,Rim);
+            Band(.285f,.329f,.273f,.41f,Enamel);
+            Band(.273f,.41f,.245f,.449f,Pearl);
+            Band(.245f,.449f,.222f,.46f,Enamel);
+            Band(.222f,.46f,.202f,.46f,Steel);
+            Band(.202f,.46f,.198f,.444f,Sapphire);
+            Band(.198f,.444f,.199f,.33f,Indigo);
+            Band(.199f,.33f,.188f,.313f,Cobalt);
+            if(far) return;
+            m.Arc(hub+Y(.008f),.108f,.186f,.016f,Cobalt,0,Turn,n);
+            m.Arc(hub+Y(.053f),.195f,.202f,.005f,Sapphire,0,Turn,n);
+            for(int side=-1;side<=1;side+=2)
             {
-                if(i==6) continue;
-                var p=Vector3.Lerp(rim[i],upper[i],.29f);
-                if(lod==0) m.Pipe(p-Y(.007f),p+Y(.006f),.006f,Steel,6);
+                var outboard=V(.824f*side,0,.567f);
+                var across=V(.567f,0,-.824f*side);
+                Vector3 Hinge(float t) => hub+Y(.015f+.091f*t)+outboard*(.282f-.012f*t);
+                m.Pipe(Hinge(0),Hinge(1),.012f,Bronze,near ? 12 : 6);
+                m.Pipe(Hinge(.36f),Hinge(.66f),.015f,Nickel,near ? 10 : 6);
+                for(int s=-1;s<=1;s+=2)
+                {
+                    var off=across*(.022f*s);
+                    m.Beam(Hinge(.126f)+off,Hinge(.81f)+off,.024f,.012f,Brush);
+                    if(!near) continue;
+                    var a=Hinge(.46f)+off;
+                    m.Pipe(a,a+outboard*.011f,.006f,Steel,7);
+                }
+            }
+            if(!near) return;
+            for(int i=0;i<16;i++)
+            {
+                var p=hub+Rad(Turn*i/16)*.23f+Y(.143f);
+                m.Pipe(p-Y(.007f),p+Y(.004f),.006f,Bronze,7);
             }
         }
 
@@ -594,38 +627,6 @@ namespace Crossing
                 new(.151f,0,.32f,.25f,.312f),
                 new(.282f,0,.195f,.264f,.307f));
             PorcelainSocket(m,lod);
-            Vector3 axis=Magazine+Y(RidgeCombatMount.AxleRise);
-            const float shoulder=RidgeCombatMount.AxleShoulder;
-            m.Pipe(axis-Vector3.right*(shoulder+.064f),axis+Vector3.right*(shoulder+.064f),
-                .026f,Steel,near ? 14 : 6);
-            for(int side=-1;side<=1;side+=2)
-            {
-                var outboard=Vector3.right*side;
-                var bush=axis+outboard*(shoulder+.04f);
-                // Side cheeks fit outside the axle shoulder. The sloping
-                // supports meet the well rim rather than floating in it.
-                Fairing(m,lod,Enamel,
-                    new(-.216f,bush.x,.028f,.401f,.452f),
-                    new(-.095f,bush.x,.035f,.399f,.574f),
-                    new(-.057f,bush.x,.035f,.405f,.575f),
-                    new(.062f,bush.x,.028f,.401f,.447f));
-                m.Pipe(bush-outboard*.032f,bush+outboard*.036f,.047f,
-                    far ? Rim : Alloy,near ? 18 : far ? 6 : 10);
-                if(far) continue;
-                m.Pipe(bush+outboard*.035f,bush+outboard*.043f,.036f,Bronze,near ? 12 : 8);
-                m.Pipe(bush+outboard*.042f,bush+outboard*.046f,.023f,Steel,near ? 10 : 7);
-                // Recessed field hinge with a transverse seam on each side.
-                var hinge=V(side*.314f,.377f,.026f);
-                m.Pipe(hinge-Y(.051f),hinge+Y(.059f),.021f,Rim,near ? 10 : 6);
-                m.Pipe(hinge-Y(.015f),hinge+Y(.011f),.023f,Bronze,near ? 10 : 6);
-                if(!near) continue;
-                for(int s=-1;s<=1;s+=2)
-                {
-                    var p=hinge+Vector3.forward*(s*.041f);
-                    m.Beam(p-Y(.04f),p+Y(.038f)-outboard*.018f,.041f,.022f,Rim);
-                    m.Pipe(p,p+outboard*.016f,.009f,Steel,6);
-                }
-            }
             // Keep both bores exposed. A clipped, ivory wedge ends behind
             // the paired silver mouths, with deep cobalt in the lower break.
             Fairing(m,lod,Enamel,

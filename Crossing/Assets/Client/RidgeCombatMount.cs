@@ -11,11 +11,42 @@ namespace Crossing
         private readonly Transform deck, head, muzzle;
         internal Transform? Magazine => reel;
         private readonly Transform? portB, reel;
-        private readonly float halfReel;
-        private readonly Vector3 uprightScale;
-        // CU-Y41 and CU-Y46. The cartridge sits on a transverse pin between
-        // the two braces. The same local dimensions drive the offline master.
-        internal const float AxleRise = .244f, AxleShoulder = .189f, FlangeRadius = .232f;
+        private readonly Vector3 fullScale;
+
+        // Both seats use the native centred QuayReel. Its local Z axle is
+        // already part of the mesh. Only the external journals are built
+        // into the rotating head. Dimensions are in the unscaled deck frame.
+        internal readonly struct ReelSeat
+        {
+            internal readonly Vector3 Offset;
+            internal readonly Quaternion Turn;
+            internal readonly float HalfSpan, Radius;
+
+            internal ReelSeat(bool flat)
+            {
+                // CU-N14 lies horizontal inside the blue liner. FS-N12
+                // runs fore and aft on the same heading as its single tube.
+                Offset = new Vector3(0,flat ? .071f : .084f,.047f);
+                Turn = flat ? Quaternion.Euler(-90,0,0) : Quaternion.identity;
+                HalfSpan = flat ? .055f : .143f;
+                Radius = flat ? .128f : .106f;
+            }
+
+            internal Vector3 FullScale(Bounds drum)
+            {
+                float radial = Radius / Mathf.Max(drum.extents.x,drum.extents.y);
+                return new Vector3(radial,radial,HalfSpan/drum.extents.z);
+            }
+
+            // Retain the carrier's physical fill gauge. A smaller winding
+            // still meets both bearings and never slides along the shaft.
+            internal static Vector3 Loaded(Vector3 full,int rounds)
+            {
+                float fill = RidgeRoles.ReelScale(rounds) / RidgeRoles.ReelScale(RidgeConfig.MagazineLimit);
+                return new Vector3(full.x*fill,full.y*fill,full.z);
+            }
+        }
+
         private readonly bool heavy;
         private Vector3 chassis, eventAim;
         private float shotTime = float.NegativeInfinity;
@@ -57,21 +88,10 @@ namespace Crossing
                 if (faction == Side.Custodians) portB = Socket(head, "PortB");
                 var spindle = Socket(head, "Magazine");
                 spindle.gameObject.layer = deck.gameObject.layer;
-                reel = RidgeKit.Place(spindle, "QuayReel", Vector3.zero, surface);
-                Bounds drum = reel.GetComponentInChildren<MeshFilter>(true).sharedMesh.bounds;
-                if (faction == Side.Custodians)
-                {
-                    // QuayReel is centred, with its axle along local Z.
-                    reel.localRotation = Quaternion.Euler(0,90,0);
-                    reel.localPosition = Vector3.up * AxleRise;
-                    float radial = FlangeRadius / Mathf.Max(drum.extents.x,drum.extents.y);
-                    uprightScale = new Vector3(radial,radial,AxleShoulder/drum.extents.z);
-                }
-                else
-                {
-                    reel.localRotation = Quaternion.Euler(-90,0,0);
-                    halfReel = -drum.min.z;
-                }
+                var seat = new ReelSeat(faction == Side.Custodians);
+                reel = RidgeKit.Place(spindle,"QuayReel",seat.Offset,surface);
+                reel.localRotation = seat.Turn;
+                fullScale = seat.FullScale(reel.GetComponentInChildren<MeshFilter>(true).sharedMesh.bounds);
                 reel.gameObject.SetActive(false);
             }
         }
@@ -97,21 +117,8 @@ namespace Crossing
             Point(kick ? eventAim : aim,slide);
             if (reel == null || load == rounds) return;
             load = rounds;
+            if (rounds > 0) reel.localScale = ReelSeat.Loaded(fullScale,rounds);
             reel.gameObject.SetActive(rounds > 0);
-            if (rounds <= 0) return;
-            float size = RidgeRoles.ReelScale(rounds);
-            if (uprightScale.z > 0)
-            {
-                // The supply gauge changes the wound radius, never the span
-                // between bearings. Empty reels retire with their owner data.
-                float fill = size / RidgeRoles.ReelScale(RidgeConfig.MagazineLimit);
-                reel.localScale = new Vector3(uprightScale.x*fill,uprightScale.y*fill,uprightScale.z);
-            }
-            else
-            {
-                reel.localScale = Vector3.one * size;
-                reel.localPosition = Vector3.up * (halfReel * size);
-            }
         }
 
         // Called only by the non-redacted event branch. Keep the authorized
