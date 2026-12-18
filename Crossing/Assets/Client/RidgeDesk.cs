@@ -49,7 +49,8 @@ namespace Crossing
             supplyTarget=terrainTarget=-1;
             placement=null;
             lastIdle=0;
-            studyRequest=null;recoveryNotice=campusNotice=null;
+            studyRequest=escortRequest=recoveryNotice=campusNotice=null;
+            requestedGuards.Clear();
             groups.Clear();
             ClearPlans();
             painted=Sheet.None;

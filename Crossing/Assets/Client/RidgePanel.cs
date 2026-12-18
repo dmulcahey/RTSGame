@@ -78,6 +78,7 @@ namespace Crossing
         private void RidgePanel(DuelView v)
         {
             ObserveStudy(v);
+            ObserveEscort(v);
             var t=CountRidge(v);
             if (dragging) ui.Drag(Box(new Vector2(start.x,ui.H*Scale-start.y),Pointer));
             bool study=!PlacingBridge && v.Config.Progression && t.Count==1 && t.First?.Kind==Hull.Depot &&
