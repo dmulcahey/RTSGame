@@ -114,7 +114,8 @@ namespace Crossing
             var frame = lens.pixelRect;
             float scale = FieldHud.LayoutScale(frame.width, frame.height);
             float height = 2 * range * Mathf.Tan(.5f * Mathf.Deg2Rad * lens.fieldOfView);
-            float inset = 55 * scale / Mathf.Max(1,frame.height);
+            // At full extension the small rig's probe projects lower than April's foot.
+            float inset = (followSmall ? 95 : 55) * scale / Mathf.Max(1,frame.height);
             offset = Quaternion.Euler(targetPitch,targetYaw,0) * Vector3.down * (height * inset);
         }
 

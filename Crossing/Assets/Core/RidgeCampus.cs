@@ -21,6 +21,7 @@ namespace Crossing
         public int Radial, Health, Max, Builder, Quote, Left, Total, Rack, Arrears, Target;
         public bool Independent, Committed;
         public bool Online => Phase==SitePhase.Active || Phase==SitePhase.Isolated;
+        public bool LinkedCivic(Side faction)=>Phase==SitePhase.Active && faction==Side.Custodians;
         public bool Busy => Phase==SitePhase.Seating || Phase==SitePhase.Rebuilding;
         public bool AtBerth => Radial==RidgeMap.BayInner || Radial==RidgeMap.BayOuter;
         public bool HasNorthernOre(Side side)=>side==Side.FarShore && Online && Rack>0;
@@ -97,8 +98,7 @@ namespace Crossing
         }
         private bool ColdShop(int seat)=>sides[seat]==Side.FarShore && works[seat].Phase!=SitePhase.None &&
             !works[seat].Committed;
-        private bool LinkedCivic(int seat)=>works[seat].Phase==SitePhase.Active && sides[seat]==Side.Custodians;
-        private bool CivicOnline(int seat)=>LinkedCivic(seat) && works[seat].Arrears==0;
+        private bool LinkedCivic(int seat)=>works[seat].LinkedCivic(sides[seat]);
         private int DrawRack(int seat)
         {
             if(sides[seat]!=Side.Custodians || !works[seat].Online || works[seat].Arrears!=0) return 0;
