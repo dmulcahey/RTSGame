@@ -130,15 +130,19 @@ Shader "Crossing/ValleyRiver"
             {
                 // On the outer reaches the mesh already supplies the entire
                 // drift. Avoid two clamped central-map reads in those pixels.
+                float2 departure = flow * dt;
                 UNITY_BRANCH
-                if (outside >= 1) return flow * dt;
-                float2 midpoint = uv - flow * dt * float2(.025,.00625);
-                float4 field = Waterline(midpoint);
-                // Dry texels carry no useful velocity. Shorten a trace if
-                // its midpoint reaches the rim rather than sampling across it.
-                float wet = (1-outside) * (1-smoothstep(.47,.5,field.r)) * smoothstep(0,.03,field.g);
-                float brake = 1-(1-outside)*smoothstep(.47,.91,field.r);
-                return lerp(flow*brake, field.ba*4-2, wet) * dt;
+                if (outside < 1)
+                {
+                    float2 midpoint = uv - flow * dt * float2(.025,.00625);
+                    float4 field = Waterline(midpoint);
+                    // Dry texels carry no useful velocity. Shorten a trace if
+                    // its midpoint reaches the rim rather than sampling across it.
+                    float wet = (1-outside) * (1-smoothstep(.47,.5,field.r)) * smoothstep(0,.03,field.g);
+                    float brake = 1-(1-outside)*smoothstep(.47,.91,field.r);
+                    departure = lerp(flow*brake, field.ba*4-2, wet) * dt;
+                }
+                return departure;
             }
 
             void RidgeCurrent(float2 p, float2 drift, float2 twist, float t,
