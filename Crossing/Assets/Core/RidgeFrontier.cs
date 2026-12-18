@@ -8,14 +8,16 @@ namespace Crossing
     // treatment rerolls a single existing bridge, start or private choice.
     public sealed partial class RidgeMap
     {
-        public const int FrontierVersion=8, LongEnd=321000, LowestY=SouthY-LongEnd;
+        public const int FrontierVersion=8, LongEnd=321000, LowestY=SouthY-LongEnd-RidgeCoast.Reach;
         private const int WidenedNear=23000;
         // The first five values describe v7. Each newer survey family owns
         // four groups of five shapes, ordered Base, Richer, Larger, Combined.
         private const int FrontierProfiles=4, WildOffset=FrontierProfiles, FeederOffset=WildOffset+FrontierProfiles;
-        private const int Extensions=(1+FeederOffset+FrontierProfiles)*ShelfVariants;
+        private const int CoastOffset=FeederOffset+FrontierProfiles;
+        private const int Extensions=(1+CoastOffset+FrontierProfiles)*ShelfVariants;
         private int ExtensionGroup=>plan[Extension]==0 ? 0 : (plan[Extension]-1)/ShelfVariants;
-        private int ProfileOffset=>ExtensionGroup>FeederOffset ? FeederOffset : ExtensionGroup>WildOffset ? WildOffset : 0;
+        private int ProfileOffset=>ExtensionGroup>CoastOffset ? CoastOffset :
+            ExtensionGroup>FeederOffset ? FeederOffset : ExtensionGroup>WildOffset ? WildOffset : 0;
         private int ShelfProfile=>ExtensionGroup-ProfileOffset;
         private int ShelfShape=>plan[Extension]==0 ? 0 : (plan[Extension]-1)%ShelfVariants+1;
         public bool Frontier=>ShelfProfile!=0;

@@ -105,7 +105,8 @@ namespace Crossing
         {
             var list=new List<(int,int,int,int)>(terrain.Length+inflated.Length+2*SpanCount+1);
             list.AddRange(terrain);list.AddRange(inflated);
-            int cursor=Top;
+            Coast?.AddWaterWalls(list);
+            int cursor=ShelfTop;
             void Water(int half,int top,int bottom)
             {
                 if(top<=bottom) list.Add((OriginX-half,top,OriginX+half,bottom));
