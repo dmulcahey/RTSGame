@@ -493,8 +493,10 @@ namespace Crossing
                 {
                     if(!(i>WestStart && i<WestEnd-1 || i>EastStart && i<EastEnd-1))continue;
                     Section a=Arch[i],b=Arch[i+1];
-                    var p=P(a.x,rail,CabinetZ),q=P(b.x,rail,CabinetZ);
-                    var u=P(a.x,a.head,CabinetZ),v=P(b.x,b.head,CabinetZ);
+                    var p=P(a.x,rail,CabinetZ);
+                    var q=P(b.x,rail,CabinetZ);
+                    var u=P(a.x,a.head,CabinetZ);
+                    var v=P(b.x,b.head,CabinetZ);
                     if(glass)Pane(p,q,v,u);
                     else
                     {
