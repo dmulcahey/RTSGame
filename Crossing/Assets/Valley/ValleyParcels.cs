@@ -20,6 +20,10 @@ namespace Crossing
             private readonly bool longFields;
             private readonly float bankEdge, skew, breadth, phase;
 
+            // A river-side haul road on one bank, a hill-side haul road on
+            // the other. The extent of wear varies with the local holdings.
+            public float ServiceBias => (longFields ? 1f : -1f)*(.6f+.4f*((district>>24)/255f));
+
             public FieldPlan(RidgeMap map, int bank)
             {
                 climate = map.Dress(bank);
@@ -127,6 +131,11 @@ namespace Crossing
             var paint=parcels.GetPixelData<Color32>(0);
             var west = new FieldPlan(map,0);
             var east = new FieldPlan(map,1);
+            // Historical wear only. Both rollers and the parked ring have
+            // the same ground preparation, whichever side arrives here.
+            stone.SetVector("_WorksPlan",new Vector4(west.ServiceBias,east.ServiceBias,
+                RidgeMap.RingDiameter*.0005f, RidgeCampusArt.RunningGear.Radius*
+                    Mathf.Sin(2*Mathf.PI/RidgeCampusArt.RunningGear.Count)));
             float gateA=map.GateRadius(0)*.001f, gateB=map.GateRadius(1)*.001f;
             float toe=RidgeMap.OldNorth*.001f, top=RidgeMap.ShelfEntry*.001f;
             for (int j=0;j<height;j++)
@@ -259,6 +268,29 @@ namespace Crossing
                     var bay=map.Campus(seat,i);
                     var berth=new CampusReport { Radial=Mathf.Abs(bay.X-RidgeLayout.OriginX) };
                     Track(berth.Door(map,seat,true),berth.Ore(map,seat),1.84f);
+
+                    // Let the inbound wheels cut the corner onto the public
+                    // service street. Stay within the feeder and the apron.
+                    int gate=map.GateRadius(i);
+                    int sense=i==0 ? 1 : -1;
+                    float bias=(seat==0 ? west : east).ServiceBias*sense;
+                    int turn=Mathf.RoundToInt(RidgeMap.StreetWidth*(.58f+.19f*bias));
+                    Vector2 Inlet(int r,int n)
+                    {
+                        var q=map.SurveyPoint(seat,r,n);
+                        return Texel(q.X,q.Y);
+                    }
+                    var start=Inlet(gate,RidgeMap.Street-turn);
+                    var corner=Inlet(gate,RidgeMap.Street);
+                    var end=Inlet(gate+sense*turn,RidgeMap.Street);
+                    var previous=start;
+                    for(int part=1;part<=6;part++)
+                    {
+                        float t=part/6f;
+                        var next=Vector2.Lerp(Vector2.Lerp(start,corner,t),Vector2.Lerp(corner,end,t),t);
+                        Trace(previous,next,1.65f,.88f+.12f*bias,rut:true);
+                        previous=next;
+                    }
                 }
                 for (int i=0;i<RidgeMap.StartsPerBank;i++)
                 {

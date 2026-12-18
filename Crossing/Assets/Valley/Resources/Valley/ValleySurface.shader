@@ -18,6 +18,7 @@ Shader "Crossing/ValleySurface"
         _RouteExtent("Survey size and origin", Vector) = (512,160,256,64)
         _ShelfBays("Industrial bay centres and half width", Vector) = (0,0,0,0)
         _ShelfLanes("Spine half width and service street", Vector) = (0,0,0,0)
+        _WorksPlan("Bank wear, ring radius and outer tread", Vector) = (0,0,0,0)
         _HighBank("Upper reach centre, half width and bearing edges", Vector) = (0,0,0,0)
         _LowBanks("Lower reach centres and half widths", Vector) = (0,0,0,0)
         _BypassZ("Surveyed bypass station", Float) = 26
@@ -66,7 +67,7 @@ Shader "Crossing/ValleySurface"
 
             CBUFFER_START(UnityPerMaterial)
                 float _Surface, _FlushDeck, _BypassZ, _Cultivated;
-                float4 _RouteExtent, _ShelfBays, _ShelfLanes;
+                float4 _RouteExtent, _ShelfBays, _ShelfLanes, _WorksPlan;
                 float4 _HighBank, _LowBanks;
                 float4 _VergeMap, _InlandWorks, _InlandEast, _OuterWorks, _OuterEast;
                 float _CanopyMix;
@@ -382,6 +383,15 @@ Shader "Crossing/ValleySurface"
                 // points. They survive through an empty or inactive site.
                 float compact = saturate(wear*1.86+rubble*.25*wear);
                 float shoulder = 1-smoothstep(.10,1.85,margin+rubble*1.34+drift*.81);
+                // One end bears the bulk traffic. Along the quieter leg,
+                // grass encroaches on the shoulders of the return road.
+                // The bias follows the public holdings even on empty banks.
+                float x = abs(p.x);
+                float bias = p.x < 0 ? _WorksPlan.x : _WorksPlan.y;
+                float bankRun = (_ShelfBays.x+_ShelfBays.y-2*x)/max(1,_ShelfBays.y-_ShelfBays.x);
+                float haul = smoothstep(-.64,.64,bias*bankRun);
+                float returnLeg = (1-haul)*smoothstep(_ShelfLanes.y-_ShelfLanes.z*3,_ShelfLanes.y,p.y);
+                shoulder *= 1-.65*returnLeg*(1-hardstand);
                 float3 ballast = (float3(.29,.221,.136)+.63*sediment)*grain;
                 float rut = smoothstep(.81,.99,wear+.22*rubble-.14*drift);
                 float grooves = max(rut,shoulder*.19);
@@ -403,38 +413,79 @@ Shader "Crossing/ValleySurface"
                 wetness = lerp(wetness, (.065+.18*traffic)*moisture+.20*grooves+.46*wash+.32*dew,bare);
                 color = lerp(color,land,bare);
 
-                // The public service street and the transport bed are broader
-                // than a field track. Keep the whole envelope visibly paved,
-                // but weather the turning circles and the lines of travel.
-                float x = abs(p.x);
-                float end = min(abs(x-_ShelfBays.x),abs(x-_ShelfBays.y));
-                float bay = abs(p.y-_ShelfBays.z);
-                float avenue = abs(p.y-_ShelfLanes.y);
                 float skid = abs(road-.81+rubble*.24+drift*.19);
                 float wheel = 1-smoothstep(.07,.32+min(.16,edge*.48),skid);
                 float polish = saturate(.70+.46*drift-.86*rubble);
                 // Do not lose a loading turn where it meets the paved road.
-                float tyre = max(wheel*polish,.78*rut*(1-hardstand));
+                float tyre = max(wheel*polish,.78*rut);
                 float crownDust = (1-smoothstep(.04,.57,road))*saturate(.37+drift+1.13*rubble);
                 float3 grit = (float3(.301,.248,.18)+.64*sediment)*grain;
                 float3 path = lerp(grit,earth,.14*loam+tyre*(.34+.19*loam));
                 path = lerp(path,grass,.36*crownDust);
-                float turn = length(float2(end,bay));
-                float radial = Stripe(abs(turn-_ShelfLanes.x*.73+.42*drift)-.81,.22,edge)
-                    *smoothstep(.18,.62,loam+drift);
-                float stripe = Stripe(bay-_ShelfLanes.x*.61,.50,edge)+Stripe(avenue-2.18,.30,edge);
-                float slab = saturate(radial+stripe)*polish;
-                float3 yard = lerp(color*1.28,grit,.24+.19*drift)*(1-.19*slab);
-                float scoured = (1-smoothstep(.9,4.6,-margin+drift*1.75+rubble*.82))*saturate(.46+drift-rubble);
-                yard = lerp(yard,ballast,.38*scoured);
-                color = lerp(color,lerp(path,yard,hardstand),paved*plot.a);
-                float film = lerp(.10+.21*tyre,.21+.19*slab,hardstand);
-                wetness = lerp(wetness,film*loam+.07*tyre,paved*plot.a);
+                float fringe = smoothstep(.44,2.26,road+.65*drift+.43*rubble);
+                path = lerp(path,lerp(earth,grass,.65*fringe)*grain,
+                    returnLeg*(.26+.57*fringe)*(1-.78*wear));
+                float film = (.10+.21*tyre)*loam+.07*tyre;
+                float rutDepth = .033*tyre;
+
+                UNITY_BRANCH
+                if (hardstand > 0)
+                {
+                    // FS-U01 / FS-Y01. Two bearing circles joined by a
+                    // compacted bed. The whole surveyed rectangle remains
+                    // prepared, including the loose stone turning margins.
+                    float end = min(abs(x-_ShelfBays.x),abs(x-_ShelfBays.y));
+                    float bay = abs(p.y-_ShelfBays.z);
+                    float avenue = abs(p.y-_ShelfLanes.y);
+                    float turn = length(float2(end,bay));
+                    float ring = turn-_WorksPlan.z;
+                    float reach = max(_ShelfBays.x-x,x-_ShelfBays.y);
+                    float spine = max(reach,bay-lerp(_WorksPlan.w,_ShelfLanes.x,.39));
+                    float sweep = min(spine,ring);
+                    // CU-U03 / CU-Y35. A narrower sealed carriageway flares
+                    // into its approaches. The lateral feeder is already in
+                    // the public road mask. No occupation drives this wear.
+                    float street = avenue-_ShelfLanes.z*(.48+.20*haul);
+                    float inlet = max(road-2.18,avenue-_ShelfLanes.z*1.5);
+                    float bed = min(sweep,min(street,inlet));
+                    float seal = 1-smoothstep(-.55,1.72,bed+.78*rubble+.87*drift);
+                    float pull = 1-smoothstep(0,4,reach);
+                    float cleat = min(bay,abs(bay-_WorksPlan.w));
+                    float track = pull*Stripe(cleat+.11*drift,.78,edge);
+                    float rimMark = Stripe(ring+.56,.28,edge);
+                    float scuff = max(tyre,Stripe(avenue-2.18,.39,edge));
+                    float rolling = saturate(max(track,rimMark)+.77*scuff)*polish;
+                    float turnIn = smoothstep(.53,.87,wear);
+                    float3 foundation = lerp(color*float3(.82,.91,.96),grit,.09+.17*haul+.11*drift);
+                    float3 bedding = lerp(grit*.79,earth+.32*sediment,.22+.47*loam);
+                    float worn = saturate(.55+.46*drift+.31*haul-.43*rubble);
+                    float3 yard = lerp(bedding,foundation,seal)*(1-rolling*.26);
+                    yard = lerp(yard,path,.54*turnIn);
+                    // Carry the drain round the sealed edge. Interrupt it
+                    // before an entrance, leaving flush crossings at grade.
+                    float inset = bed+.66;
+                    float iron = Stripe(inset,.16,edge);
+                    float rimWear = Stripe(abs(inset)-.19,.037,edge);
+                    float slot = Stripe(frac((p.x+p.y)*7)-.5,.16,edge*7);
+                    float band = 1-smoothstep(.14,1.44,abs(inset+.36*rubble));
+                    float outside = smoothstep(1.6,3.8,road)*(1-turnIn);
+                    float3 grate = float3(.074,.086,.086)*(1-.74*slot)*grain;
+                    float3 edgeMetal = lerp(float3(.24,.21,.153),float3(.53,.365,.143),worn);
+                    float3 curb = lerp(yard,grit*1.19,band*(.19+.39*worn));
+                    curb = lerp(lerp(curb,grate,iron),edgeMetal,rimWear);
+                    path = lerp(path,lerp(yard,curb,outside),hardstand);
+                    float rain = saturate(.11*loam+.17*seal+.28*rolling+.16*moisture*seal
+                        +outside*(.14*band+.31*iron));
+                    film = lerp(film,rain,hardstand);
+                    rutDepth = lerp(rutDepth,.012*rolling+.018*iron*outside,hardstand);
+                }
+                color = lerp(color,path,paved*plot.a);
+                wetness = lerp(wetness,film,paved*plot.a);
 
                 // Shallow wheel ruts and rounded leaves share the normal
                 // treatment. Keep actual geometry, depth and picking intact.
                 float relief = bare*(.068*leaves*canopy-.029*rut-.019*wash)
-                    - paved*plot.a*lerp(.033*tyre,.009*slab,hardstand);
+                    - paved*plot.a*rutDepth;
                 ridges = FieldSlope(p,relief)*(1-smoothstep(.14,.43,edge));
 
                 // FS-Y39 and CU-Y44. The continuous bearing course turns
@@ -459,29 +510,6 @@ Shader "Crossing/ValleySurface"
                     color = lerp(color,cap,apron);
                     wetness = lerp(wetness,rain,apron);
                     meadow *= 1-apron;
-                }
-
-                // The service beds drain just inside the paved edge. Follow
-                // the combined distance, including the two turns into each
-                // bay, so no channel cuts across an open loading apron.
-                UNITY_BRANCH
-                if (hardstand > 0)
-                {
-                    float inset = margin+.92;
-                    float iron = Stripe(inset,.16,edge);
-                    float rimWear = Stripe(abs(inset)-.19,.037,edge);
-                    float along = p.x+p.y;
-                    float slot = Stripe(frac(along*7)-.5,.16,edge*7);
-                    float band = 1-smoothstep(.14,1.62,abs(inset+.68*rubble));
-                    float scuff = saturate(.43+1.68*rubble+.31*moisture);
-                    float3 curb = lerp(color,grit*1.47,band*(.28+.48*scuff));
-                    float3 grate = float3(.074,.086,.086)*(1-.74*slot)*grain;
-                    float3 edgeMetal = lerp(float3(.24,.21,.153),float3(.53,.365,.143),scuff);
-                    curb = lerp(lerp(curb,grate,iron),edgeMetal,rimWear);
-                    float prepared = hardstand*plot.a*paved;
-                    color = lerp(color,curb,prepared);
-                    wetness = lerp(wetness,.31+.48*moisture,
-                        prepared*saturate(.63*band*scuff+iron+.62*rimWear));
                 }
             }
 
