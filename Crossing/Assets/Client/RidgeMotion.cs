@@ -30,10 +30,19 @@ namespace Crossing
             {
                 count = head = 0;
                 float facing = unit.Seat == 0 ? 90 : -90;
-                Vector3 point = RidgeField.World(unit.X,unit.Y,view.Layout.Station);
-                point.y = Surface(valley,point,unit.Kind);
-                if (!RidgeStats.Mobile(unit.Kind))
-                    point = RidgeIndustry.Bearing(view.Layout,unit,point,out _);
+                Vector3 point;
+                if (RidgeFleetView.Afloat(unit.Kind))
+                {
+                    point = RidgeFleetView.Centre(view.Layout,unit);
+                    facing = RidgeFleetView.Heading(view.Layout,unit,facing);
+                }
+                else
+                {
+                    point = RidgeField.World(unit.X,unit.Y,view.Layout.Station);
+                    point.y = Surface(valley,point,unit.Kind);
+                    if (!RidgeStats.Mobile(unit.Kind))
+                        point = RidgeIndustry.Bearing(view.Layout,unit,point,out _);
+                }
                 Pose = new Pose
                 {
                     Position = point, Heading = facing, Facing = facing,
@@ -164,7 +173,21 @@ namespace Crossing
                 float previous = pose.Heading;
                 Vector3 facing = delta;
                 int target = unit.FiringAt > 0 ? unit.FiringAt : unit.AttackId;
-                if (unit.Kind==Hull.Heavy && (unit.FaceX!=0 || unit.FaceY!=0))
+                if (RidgeStats.Marine(unit.Kind))
+                {
+                    // A vessel backs out of a slip without swinging its stern
+                    // through a pier. Gun aim is independent of hull bearing.
+                    pose.Heading = RidgeFleetView.Heading(view.Layout,unit,previous);
+                    pose.Facing = pose.Heading;
+                    pose.Weight = moving ? 1 : 0;
+                    pose.Travel += delta.magnitude;
+                    p.y = RidgeFleetView.Water;
+                    pose.Position = p;
+                    continue;
+                }
+                bool cutting=unit.Kind==Hull.Worker && unit.State==Work.Fell &&
+                    unit.AimSite>=0 && unit.WorkTicks>0 && !moving;
+                if ((unit.Kind==Hull.Heavy || cutting) && (unit.FaceX!=0 || unit.FaceY!=0))
                     facing=new Vector3(unit.FaceX,0,-unit.FaceY);
                 else if (!moving && target > 0 && live.TryGetValue(target,out var opponent))
                     facing = opponent.Sample(clock) - p;
