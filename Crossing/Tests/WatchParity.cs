@@ -43,13 +43,16 @@ namespace Crossing
                     // Each observation is bracketed by a look at the other
                     // side. A saved snapshot must survive that operation.
                     var a = watch.Observe(0);
-                    var all = watch.Observe(-1);
+                    var all = watch.Display(RidgeWatch.All);
                     var b = watch.Observe(1);
                     Require(all.Tick == expected && all.Units.Any(c => c.Seat == 0) &&
                         all.Units.Any(c => c.Seat == 1), label + " incomplete public view");
                     foreach (var v in new[] { a, b })
                     {
                         int seat = ReferenceEquals(v, a) ? 0 : 1;
+                        var shown = watch.Display(seat);
+                        Require(shown.EffectsThrough == v.EventSerial && shown.Events.SequenceEqual(v.Events),
+                            label + $" retained old cues or changed the history for seat {seat}");
                         Require(v.Seat == seat && v.Config.Fog && v.RivalHomePad < 0 &&
                             v.Units.All(c => c.Seat == seat), label + " leaked rival");
                         Require(SeatPacket(v).SequenceEqual(SeatPacket(reference.View(seat))),
