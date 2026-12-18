@@ -111,6 +111,20 @@ namespace Crossing
                 System.Math.Abs(actor.Y - known.SpanY(span)) <= 1;
         }
 
+        // Facility preview consults only disclosed bridge work. Replacing a
+        // worker's own assignment releases its reservation atomically.
+        public static bool ReservesGround(DuelView view,int worker,RidgeSite site)
+        {
+            if (!view.Layout.FreeBanks) return false;
+            for (int i=2;i<view.Passages.Length;i++)
+            {
+                var p=view.Passages[i];
+                if (p.Builder!=0 && p.Builder!=worker && (p.Side==view.Seat || p.Seen) &&
+                    RidgeMap.MeetsLanding(p.Y,site)) return true;
+            }
+            return false;
+        }
+
         // Both callers have already checked the actor and its ownership. A
         // duplicate is harmless only for the original worker at that exact site.
         internal bool TryWork(Directive order, int escrow, out int y)

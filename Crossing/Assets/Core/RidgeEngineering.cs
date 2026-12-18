@@ -84,7 +84,7 @@ namespace Crossing
                     mask = report.Open ? mask | bit : mask & ~bit;
                 }
                 sawBreak[seat] = 0;
-                var observed = known.WithWorks(mask,sites,built,cleared);
+                var observed = known.WithReportedWorks(mask,sites,built,cleared);
                 reports[seat] = observed;
                 // A newly spotted deck, even a collapsed one, can invalidate
                 // a proposal on the other strip. A paused sight edit can do
@@ -231,6 +231,18 @@ namespace Crossing
             return true;
         }
 
+        // Physical building handoff only. A hidden worker en route never
+        // claims ground. An installed first section holds its clear approach.
+        private bool MeetsActiveBridge(RidgeSite site)
+        {
+            if (!CurrentPassages.FreeBanks) return false;
+            foreach (var u in units)
+                if (u.State==Work.Engineer && u.Health>0 && u.Span>=2 &&
+                    u.WorkTicks<u.ConstructionTicks && RidgeMap.MeetsLanding(u.SpanSite,site))
+                    return true;
+            return false;
+        }
+
         private void EngineerAtBank(Unit u)
         {
             int i = u.Span;
@@ -324,7 +336,7 @@ namespace Crossing
             if(layout.Wilds)
                 for(int id=RidgeFeature.Fixed;id<v.Features.Length;id++)
                     if(v.Features[id].Health==0 && RidgeFeature.Exists(layout,id))cleared|=1<<id;
-            v.Layout=v.Layout.WithWorks(mask,sites,built,cleared);
+            v.Layout=v.Layout.WithReportedWorks(mask,sites,built,cleared);
             foreach (var c in v.Units)
             {
                 if (c.Kind != Hull.Worker && c.State != Work.Breach) continue;

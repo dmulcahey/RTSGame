@@ -30,12 +30,17 @@ namespace Crossing
 
         // Buildings supply physical half-extents. The far end of the landing
         // needs a clear approach for a ground unit, also after a collapse.
+        private static bool MeetsLanding(int centre,int x,int y,int halfX,int halfY) =>
+            Math.Abs((long)x-OriginX)<=LandingEnd+(long)halfX+Clearance &&
+            Math.Abs((long)y-centre)<=BridgeHalfWidth+(long)halfY+Clearance;
+
+        internal static bool MeetsLanding(int centre,RidgeSite site) =>
+            MeetsLanding(centre,site.X,site.Y,site.HalfX,site.HalfY);
+
         public bool BridgeOverlap(int x,int y,int halfX,int halfY)
         {
-            if (Math.Abs((long)x-OriginX) > LandingEnd + (long)halfX + Clearance) return false;
             for (int i=0;i<SpanCount;i++)
-                if ((BuiltMask & (1<<i))!=0 &&
-                    Math.Abs((long)y-SpanY(i)) <= BridgeHalfWidth + (long)halfY + Clearance)
+                if ((BuiltMask & (1<<i))!=0 && MeetsLanding(SpanY(i),x,y,halfX,halfY))
                     return true;
             return false;
         }

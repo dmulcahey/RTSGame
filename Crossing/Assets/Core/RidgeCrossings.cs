@@ -80,6 +80,18 @@ namespace Crossing
             if((cleared & ~valid)!=0) throw new ArgumentException("Unknown obstruction");
             return new RidgeMap(this,mask,moved?sites.ToArray():deckSites,built,cleared);
         }
+
+        // Seeing the near lip can reveal a bridge before a remembered tower
+        // on the opposite shore is scouted again. Validate that discovery on
+        // public terrain and known footings. Keep the old obstacle until the
+        // seat actually sees it go. Physical handoff always uses WithWorks.
+        internal RidgeMap WithReportedWorks(int mask,ReadOnlySpan<int> sites,int built,int cleared)
+        {
+            if (!FreeBanks || built==BuiltMask || Structures.Length==0 && Supports.Length==0)
+                return WithWorks(mask,sites,built,cleared);
+            var ground=WithSites(Array.Empty<RidgeSite>());
+            return ground.WithWorks(mask,sites,built,cleared).WithSites(Structures,Supports);
+        }
         public RidgeMap WithClearings(int cleared)=>WithGround(OpenMask,-1,0,cleared);
         internal RidgeMap WithGround(int mask,int id,int y,int cleared)
         {
