@@ -39,6 +39,7 @@ namespace Crossing.Editor
             new(RidgeCombatGeometry.Keys,RidgeCombatGeometry.Take,RidgeCombatGeometry.Sockets,.085f,.008f,0),
             new(RidgeIndustrialGeometry.Keys,RidgeIndustrialGeometry.Take,RidgeIndustrialGeometry.Sockets,.10f,.025f,.002f),
             new(RidgeCourtGeometry.Keys,RidgeCourtGeometry.Take,RidgeCourtGeometry.Sockets,.085f,.025f,.004f)
+                {Align=RidgeCourtGeometry.AlignMarket}
         };
 
         private static bool Clear(string key) => key.Contains("Glass",StringComparison.Ordinal);

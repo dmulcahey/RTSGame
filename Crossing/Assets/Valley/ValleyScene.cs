@@ -24,6 +24,7 @@ namespace Crossing
         private readonly List<Object> owned = new List<Object>();
         private readonly Transform basin;
         private readonly Material fieldStone, fieldWorks, fieldTrees;
+        private Material? courtFinish;
         private readonly Material riverMaterial;
         private readonly Transform distantGround, channelBed;
         private readonly Transform? upperCurrent;
@@ -841,7 +842,14 @@ namespace Crossing
             }
             if(layout.WorkyardCount!=0)
             {
-                publicWorks=RidgeWorkyards.Build(basin,layout,fieldWorks,fieldTrees);
+                // Both markets share the same material across survey changes.
+                if(courtFinish==null)
+                {
+                    courtFinish=new Material(fieldWorks) { name="Market shell and apron" };
+                    courtFinish.SetFloat("_CourtFinish",1);
+                    owned.Add(courtFinish);
+                }
+                publicWorks=RidgeWorkyards.Build(basin,layout,fieldWorks,fieldTrees,courtFinish);
                 // Resolve the market keys once per survey, after mounting
                 // and turning each court. FrameShops works in basin metres.
                 foreach(var key in publicWorks.GetComponentsInChildren<Light>(true))

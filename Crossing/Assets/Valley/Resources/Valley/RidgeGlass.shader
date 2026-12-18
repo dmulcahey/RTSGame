@@ -143,29 +143,32 @@ Shader "Crossing/RidgeGlass"
                     float2 q = SheetPoint(i.world);
                     grain = SAMPLE_TEXTURE2D_GRAD(_LaminateDetail,sampler_LaminateDetail,
                         q*.21,SheetPoint(sx)*.21,SheetPoint(sy)*.21).rgb;
-                    float2 tilt = (grain.rg-.5)*lerp(.032,.095,insert);
+                    float2 tilt = (grain.rg-.5)*lerp(.032,.046,insert);
                     float3 warp = float3(tilt.x,tilt.y,dot(tilt,float2(.47,.83)));
                     n = normalize(n + warp - n*dot(warp,n));
-                    // Only sample the internal layer on the cobalt insert.
-                    // The ray travels through 24 mm of glass (IOR 1.5).
-                    // Sampling its inclusions instead of scene colour keeps
-                    // refraction local to this sheet on both lenses.
+                    // CU-W01. Return daylight through the cobalt liner.
+                    // Keep the broad roll in local metres across rib and
+                    // LOD boundaries. Floor at mip 4 to suppress point grain.
                     UNITY_BRANCH if (insert > .5)
                     {
                         float3 inside = refract(-v,n,1.0/1.5);
-                        float3 shift = inside * (.024/max(.74,-dot(inside,n)));
-                        float2 bed = (q+SheetPoint(shift))*1.17;
-                        float3 frit = SAMPLE_TEXTURE2D_GRAD(_LaminateDetail,sampler_LaminateDetail,
-                            bed,SheetPoint(sx)*1.17,SheetPoint(sy)*1.17).rgb;
-                        float body = smoothstep(.34,.68,grain.b);
-                        float fleck = smoothstep(.58,.76,frit.b)*smoothstep(.35,.72,frit.r);
-                        float returnLight = lightReturn*(.32+.96*body);
-                        // CU-W01. Deep cobalt between ribs, with small
-                        // pale extraction points near the feeding edges.
-                        guide = i.coating.rgb * float3(.13,.42,1)
-                              * (.15 + .36*body + .94*returnLight);
-                        guide += float3(.13,.51,1) * (fleck + .2*body*returnLight)
-                               * (.39+1.65*returnLight);
+                        float path = max(.74,-dot(inside,n));
+                        float3 p = TransformWorldToObject(i.world + inside*(.029/path));
+                        float2 bed = float2(p.x*.083, (p.y+p.z)*.212 + p.x*.013);
+                        float lod = max(4.0,log2(max(.001,512*max(pixel.x*.09,pixel.y*.31))));
+                        float roll = SAMPLE_TEXTURE2D_LOD(_LaminateDetail,sampler_LaminateDetail,bed,lod).b;
+                        // Pressure ribs shade the edges. The bowed sheet
+                        // picks up a broad view-dependent return between them.
+                        float2 pane = saturate(i.edges.xy/max(.04,span));
+                        float crown = 4*pane.x*(1-pane.x);
+                        float bandY = .39+.21*dot(v,n)+.10*(pane.x-.5);
+                        float band = exp2(-12*Sq(pane.y-bandY));
+                        float light = smoothstep(.37,.58,roll)*.62 + .38*band;
+                        float body = (.48+.52*crown) * light * path;
+                        float lower = marked.y * exp2(-i.edges.y*7) * saturate(.18/pixel.y);
+                        guide = i.coating.rgb * float3(.58,.77,1.13) * (.18*path)
+                              + float3(.009,.048,.105) * lower
+                              + float3(.09,.235,.56) * body;
                     }
                 }
                 // Finish the screen derivatives before rejecting back faces.
@@ -218,14 +221,24 @@ Shader "Crossing/RidgeGlass"
                     // Single internal return. Cross the front face twice,
                     // losing light in the tint. Reuse the filtered probe.
                     density = saturate(density + lightReturn*.11 + .036*(grain.b-.5));
+                    // The cobalt panel is backed by a dark liner. Give the
+                    // clear vestibule a second, cooler dielectric return.
+                    density = lerp(density, .91+.08*lightReturn, insert);
                     reflected += reflected * Sq(1-reflected) * (1-density);
-                    fill *= 1-.72*insert;
+                    reflected += (1-reflected)*lerp(.077,.088,insert);
+                    fill *= 1-.86*insert;
                 }
                 float coating = density * (1 - reflected);
                 float opacity = reflected + coating;
                 float3 lit = (env*reflected + fill*tint*coating) * lerp(.38,1,key) + glint;
                 if (_CourtLaminate > .5)
+                {
+                    // Reuse the existing filtered box reflection on the
+                    // internal pass. Bound the HDR response of the liner.
+                    if (insert > .5)
+                        guide *= .83 + .29*key + .75*env/(.32+env);
                     lit += _LightGuide * guide * density * (1-.65*reflected);
+                }
                 else
                     lit += insert * _LightGuide * i.coating.rgb * float3(.31,.44,1)
                          * (.44 + 1.06*lightReturn) * coating;

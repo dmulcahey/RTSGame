@@ -1,0 +1,26 @@
+# CU-W01 · Market arcade
+
+The [published plate](../../../../studio/factions/guide/CU/CU-W01.png) sets the reference. Use the [mesh workflow](../../../../.agents/skills/crossing-atlas-mesh/SKILL.md) and [camera comparison](Atlas.md) before transferring a revision. The current study and camera are under `design/review/atlas-pilots/complete/market`. The cropped plate leaves the exact floor plan, back wall, side elevation and dimensions uncertain. Review the assembly as well as the near detail.
+
+[market.py](market.py) is the editable profile for the opaque room, roof and glazed insert. Its Python geometry feeds both the Blender review and the native Unity transfer. It does not depend on a Blender installation to write the six temporary streams. Build the surface once and place the same native kits at both sites.
+
+## Geometry
+
+Use Unity metres. The CourtArcade origin coincides with the Counter socket. Positive Z points toward the road. Positive X points toward the loader. In Blender map each position to (−X,−Z,Y) and reverse face order. Register the whole court before fitting the camera. The position within the court, market shelves, loading equipment and handover are controlled in RidgeWorkyards and its runtime partners.
+
+The two openings cut a continuous surface. Keep their pier, returns, lip and soffit on common station lines. The overhead window is a real framed aperture. The cobalt insert has a recessed opaque lining. Pressure bars follow the actual canopy and UV0 measures distance in metres to each physical frame, across tessellation boundaries. The four values give opposing horizontal and vertical distances in the order left, bottom, right, top. Clear panes have transparent white vertex colour and cobalt has linear bytes (6,32,159,255). Keep the pendant names and diffuser signal compatible with RidgeMarketLighting. Check the 1.53 m service aisle from the front to the rear and inspect the side display against both planted lots.
+
+## Native transfer
+
+From the repository root, prepare the streams in an empty temporary directory and preserve the environment for both editor processes.
+
+```sh
+export MARKET_SOURCE="$(mktemp -d)"
+python3 -B Crossing/Tools/KitTransfer/Blender/market.py "$MARKET_SOURCE"
+```
+
+Use the [isolated kit transfer](../README.md) procedure. With the matching runtime and kit scripts staged, run `Crossing.Editor.RidgeCourtRefresh.Export` in batch, quit, then run `Crossing.Editor.RidgeCourtRefresh.Verify` in a fresh batch process. Compare both logs and the serialized asset manifest. Keep the binary streams outside Assets. Record the SHA-256 of approved inputs before updating any pinned prior version. The native writer refuses mixed or unknown inputs. A fully current kit should verify without rewriting files.
+
+The allowed transfer set comprises the three CourtArcade meshes, the three CourtArcadeGlass meshes and their two existing prefabs. Retain all meta files and local object IDs. Check every renderer, material, socket, UV stream and the LOD parameters. Both prefabs use the shell's size and local reference point. Nearby levels sample different sets of stations, so independent switches can expose a strip of daylight at the lip. In a new empty kit generation, save the shell before the glazing.
+
+Finish by checking the native player in both districts. Include the full lift, service arch, paired delivery doors, illuminated counter, blue vault, side return and rear wall. Inspect close views, ordinary play, each LOD boundary, wet and dry lighting and the unfavourable reverse angle. Technical transfer does not grant visual acceptance.

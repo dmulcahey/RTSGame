@@ -3,6 +3,7 @@ Shader "Crossing/ValleySurface"
     Properties
     {
         [Enum(None,0,Bearing,1,Winding,2)] _BronzeFinish("Heavy bronze", Float) = 0
+        [ToggleUI] _CourtFinish("Market shell and apron", Float) = 0
         _Stone("River rock", 2D) = "gray" {}
         _Asphalt("Asphalt", 2D) = "gray" {}
         _Plate("Deck", 2D) = "gray" {}
@@ -71,7 +72,7 @@ Shader "Crossing/ValleySurface"
                 float4 _RouteExtent, _ShelfBays, _ShelfLanes, _WorksPlan;
                 float4 _HighBank, _LowBanks;
                 float4 _VergeMap, _InlandWorks, _InlandEast, _OuterWorks, _OuterEast;
-                float _CanopyMix, _BronzeFinish;
+                float _CanopyMix, _BronzeFinish, _CourtFinish;
             CBUFFER_END
 
             float _ValleyQuality, _ValleySeconds, _ValleyCollapse;
@@ -936,6 +937,41 @@ Shader "Crossing/ValleySurface"
                     roughness = clamp(.128 + .57 * finish + .15 * oxidized - bright * .18, .13, .82);
                     n = Relief(i.world, uv, n, UnpackNormal(SAMPLE_TEXTURE2D(_PlateBump,sampler_Stone,uv*.49)), .57);
                     float stain = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,uv * float2(.63,.14)).r;
+                    if (_CourtFinish > .5 && i.color.a < .002)
+                    {
+                        // CU-W01 bonded ivory. Preserve the dark steel returns,
+                        // ribs and trim. A rolled panel has a softer lobe than
+                        // bare plate and collects residue below the spring.
+                        float pale = smoothstep(.48,.63,min(min(i.color.r,i.color.g),i.color.b));
+                        // No UV seams on the ivory. Rain trails follow gravity
+                        // and thin where the shell curves over the roof.
+                        float sidewall = 1-smoothstep(.27,.81,abs(i.normal.y));
+                        float2 flow = float2(i.local.x+.58*i.local.z,i.local.y);
+                        float trail = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,
+                            flow * float2(1.68,.091)).r;
+                        float base = 1-smoothstep(.08,.92,i.local.y);
+                        float residue = base*(.18+.82*smoothstep(.16,.35,stain));
+                        float drip = sidewall*smoothstep(.283,.403,trail)*smoothstep(.216,.32,stain);
+                        float exposure = saturate(.44*residue+.73*drip+.36*oxidized);
+                        float3 ivory = i.color.rgb * float3(.935,.975,1.028)
+                                     * clamp(.355+1.72*tile.r+.51*stain,.38,.86);
+                        ivory = lerp(ivory,float3(.12,.073,.043),exposure);
+                        // Pale chips in the top coat expose a glossier primer.
+                        float chip = smoothstep(.141,.193,tile.r)*(1-exposure);
+                        ivory += .19*chip;
+                        albedo = lerp(albedo,ivory,pale);
+                        roughness = lerp(roughness,.128+.31*finish+.23*exposure-.075*chip,pale);
+                        metal *= 1-pale;
+                        n = normalize(lerp(n,normalize(i.normal),.47*pale));
+                        // The service doors and their blue-grey steel trim
+                        // carry a continuous powder coat over the plate.
+                        float steel = (1-smoothstep(.33,.4,i.color.g)) *
+                                      (1-smoothstep(.065,.094,abs(i.color.b-i.color.r)));
+                        albedo = lerp(albedo,i.color.rgb*(.77+.85*tile.r),.82*steel);
+                        roughness = lerp(roughness,.39+.16*finish,steel);
+                        metal = lerp(metal,.19,steel);
+                        n = normalize(lerp(n,normalize(i.normal),.74*steel));
+                    }
                     if (_BronzeFinish > .5)
                     {
                         // Age the broad bronze band and its bright lands together.
@@ -1015,6 +1051,16 @@ Shader "Crossing/ValleySurface"
                         n = Relief(i.world,flags,normalize(i.normal),pits,.50-.25*film-.16*standing);
                         roughness = .41+.26*polish+.07*joint;
                         finish = lerp(.54+.25*polish,.12+.16*polish,standing);
+                        if (_CourtFinish > .5)
+                        {
+                            // Water fills the lower flagstone grain before
+                            // flooding joints. Keep dry islands between pools.
+                            float water = smoothstep(.157,.265,hollow)*top*(1-.76*joint);
+                            wetness = max(wetness,.98*water);
+                            n = normalize(lerp(n,normalize(i.normal),.85*water));
+                            finish = lerp(finish,.055,water);
+                            roughness = lerp(roughness,.18,water);
+                        }
                         metal = 0;
                         emission = 0;
                     }
@@ -1143,7 +1189,11 @@ Shader "Crossing/ValleySurface"
                     lit += albedo * sun.color * (.09 + .51 * pow(saturate(dot(-v,sun.direction)), 5)) * shadow;
                 float red = saturate((i.color.r - i.color.g - .91) * 16);
                 float signal = 5.3 + red * (.86 * sin(8 * _ValleySeconds) - .42);
-                lit = lerp(lit, i.color.rgb * signal, emission);
+                // Warm amber diffusers, including the lower-power shop trim.
+                if (_CourtFinish > .5 && emission > .99)
+                    lit = i.color.rgb * float3(8.8,4.3,2.25);
+                else
+                    lit = lerp(lit, i.color.rgb * signal, emission);
                 return half4(AerialPerspective(lit, i.world, v, _FlushDeck), 1);
             }
             ENDHLSL

@@ -119,9 +119,9 @@ namespace Crossing.Editor
                 Check(yard.x>=-21.36f && yard.x<=-19.60f && yard.z>=-124.01f &&
                     yard.z<=-120.90f && yard.y<=3.33f,mesh.name+" aggregate bay");
                 // Convert from court space to the arcade drawing. The shoe,
-                // cabinet and pier keep-outs bound the small service arch.
+                // cabinet and pier keep-outs preserve the public aisle beside the service arch.
                 var bay=Lift.Bay+Lift.Bearing*v+Vector3.forward*2.46f;
-                Check(bay.x>=-5.79f && bay.x<=-1.84f && bay.z>=.90f &&
+                Check(bay.x>=2.85f && bay.x<=6.40f && bay.z>=.90f &&
                     bay.z<=3.80f && bay.y<=2.18f,mesh.name+" market arch");
                 if(v.y<=Tolerance)
                 {

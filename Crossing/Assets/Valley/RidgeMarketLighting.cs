@@ -10,25 +10,24 @@ namespace Crossing
     {
         internal const string West = "PendantWest", East = "PendantEast", Centre = "Pendant";
 
-        // ValleyMesh converts these swatches from sRGB to linear. The 5.3x
-        // signal in ValleySurface then gives the diffuser ~2.16/.67/.21
+        // ValleyMesh converts these swatches from sRGB to linear. The court
+        // response in ValleySurface gives the diffuser ~3.59/.54/.09
         // before grading. The case strips sit one stop below it in red.
         // Full emission keeps direct sunlight from whitening the light faces.
         internal const uint Diffuser = 0xffab6438, Trim = 0xff803c1a;
-        private static readonly Color Spill = new Color32(255, 179, 106, 255);
+        private static readonly Color Spill = new Color32(255, 166, 82, 255);
 
         internal static void Install(Transform arcade)
         {
-            // Arcade-local metres. Aim through the glass toward the recessed
-            // stock. West spans both racks in the freight bay. East picks up
-            // the flasks outside the folded door and leaves the aisle clear.
-            Aim(arcade, West, new Vector3(-3.77f, 1.33f, -.12f), 4.1f, 27f, 58, 100);
-            Aim(arcade, East, new Vector3(4.35f, 1.22f, -.06f), 4.5f, 28f, 38, 92);
+            // Arcade-local metres. The west strip picks up the stock behind
+            // cobalt glass. The east strip lights the service shelves behind
+            // the parked lift. Keep all three beams off the middle pier.
+            Aim(arcade, West, new Vector3(RidgeCourtPlan.ScaleX-2.50f,1.28f,-.06f),5.2f,41f,54,100);
+            Aim(arcade, East, new Vector3(3.15f,1.45f,-.36f),5.2f,43f,56,98);
 
-            // Centre the pool on the flags just outside the sill at z=1.19.
-            // The scale sits in the feathered edge of the same shadow cone.
-            Light key = Aim(arcade, Centre, new Vector3(2.16f, RidgeCourtPlan.Floor, 1.57f),
-                5.8f, 34f, 34, 84);
+            // The middle strip casts a warm pool through the open counter bay.
+            Light key = Aim(arcade, Centre, new Vector3(RidgeCourtPlan.ScaleGripX,.78f,2.74f),
+                5.35f,31f,42,91);
             if (!Application.isPlaying) return;
             key.GetUniversalAdditionalLightData().additionalLightsShadowResolutionTier =
                 UniversalAdditionalLightData.AdditionalLightsShadowResolutionTierMedium;
