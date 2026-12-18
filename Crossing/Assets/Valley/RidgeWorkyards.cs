@@ -193,7 +193,12 @@ namespace Crossing
                 var arcade=Kit(RidgeCourtPlan.Arcade,0,Rear);
                 RidgeKit.PlaceMarketRow(arcade,Mount(arcade,"Counter"),Quaternion.identity,useLiveLayer:true);
                 RidgeGlass.Place(arcade,RidgeCourtPlan.Skylight);
-                Practical(arcade);
+                // The longitudinal stand leaves a 1.615 m clear passage
+                // beside the weighing slab. Leave other MarketRow users alone.
+                var stand=arcade.Find("MarketRow(Clone)/11 EastProduceStand");
+                if(!stand)throw new System.InvalidOperationException("Missing market produce stand");
+                stand.SetLocalPositionAndRotation(At(3.20f,3.35f),Turn(90));
+                RidgeMarketLighting.Install(arcade);
                 for(int end=-1;end<=1;end+=2)
                     RidgeWaterfront.Resident(visitors,At(.23f,Rear+2.56f+end*.757f),true,false,0,
                         At(.23f,Rear+2.56f+end*.233f,1.168f));
