@@ -13,7 +13,7 @@ namespace Crossing
             CheckRoleExports();
             CheckRoleMigration();
 
-            // The signed v11 positions plus the three v13 limits. A dash (-1)
+            // The signed v11 positions, v13 limits and v14 maritime roles. A dash (-1)
             // means the actor has no such ability or uses fixed 19 m sight.
             (Hull Kind, int HP, int Hit, int Range, int Period, int CU, int FS, int Price, int Rare, int Time, int Sight, int Cap)[] rows =
             {
@@ -24,7 +24,11 @@ namespace Crossing
                 (Hull.Base,   54, 55, 56, 57, -1, -1, 58, -1, 59, -1, 184),
                 (Hull.Tower,  60, 61, 62, 63, -1, -1, 64, -1, 65, -1, 186),
                 (Hull.Depot,  66, -1, -1, -1, -1, -1, 67, -1, 68, -1, 185),
-                (Hull.Scout,  82, -1, -1, -1, 83, 83, 84, -1, 85, 86,  -1)
+                (Hull.Scout,  82, -1, -1, -1, 83, 83, 84, -1, 85, 86,  -1),
+                (Hull.Dock,    188,  -1,  -1,  -1,  -1,  -1, 189, -1, 190,  -1, 187),
+                (Hull.Skimmer, 191,  -1,  -1,  -1, 192, 192, 203, -1, 204, 193,  -1),
+                (Hull.Cutter,  197, 198, 199, 200, 201, 201, 205, -1, 206, 202,  -1),
+                (Hull.Ferry,   194,  -1,  -1,  -1, 195, 195, 207, -1, 208, 196,  -1)
             };
             var stock = RidgeConfig.Default;
             var bound = new bool[RidgeConfig.Count];
@@ -74,7 +78,7 @@ namespace Crossing
             }
             Require(!RidgeScope.Supported(-1) && !RidgeScope.Renewable(RidgeConfig.Count) &&
                 !RidgeScope.Matches(int.MaxValue, Hull.Base, Side.FarShore), "Invalid role field accepted");
-            Console.WriteLine("PASS Ridge 48 role fields, both factions, typed scope, v11/v12 catalogues and v1-v13 preset fingerprints");
+            Console.WriteLine("PASS Ridge 70 role fields, both factions, typed scope, v11-v14 catalogues and v1-v14 preset fingerprints");
         }
 
         // Preserve historical identities as independent checks on the unchanged
@@ -89,7 +93,7 @@ namespace Crossing
 
         private static void CheckRoleExports()
         {
-            // Frontier, then the outer limit, then three role-specific allowances.
+            // Frontier, outer limit, role-specific allowances and maritime fields.
             static string Sha(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
             var table = new StringBuilder("index\tgroup\tkey\tlabel\tvalue\tmin\tmax\tstep\tlive\tunit\n");
             for (int i = 0; i < RidgeConfig.Count; i++)
@@ -100,16 +104,28 @@ namespace Crossing
                 if (i == 184)
                     Require(Sha(table.ToString()) == "95A8A8A96835E927C053B9F03318C5DCD113FC845616D0BB0C338874F91BAB20",
                         "The v12 catalogue changed");
+                if (i == 187)
+                    Require(Sha(table.ToString()) == "1E83F0B6F74BE28415DBFF78A69EDB2A75DEB7450E53DADC48C1BA289A10705D",
+                        "The v13 catalogue changed");
                 var f = RidgeConfig.Setting(i);
                 table.Append(FormattableString.Invariant(
                     $"{i}\t{f.Group}\t{f.Key}\t{f.Label}\t{f.Initial}\t{f.Min}\t{f.Max}\t{f.Step}\t{f.Live}\t{f.Suffix}\n"));
             }
-            Require(Sha(table.ToString()) == "1E83F0B6F74BE28415DBFF78A69EDB2A75DEB7450E53DADC48C1BA289A10705D",
+            Require(Sha(table.ToString()) == "F257027E7E00CA3AAEC23EC17888F5152DD1F5F2906B89D24BA0B75FF1B35639",
                 "Ridge setting order, groups, keys, labels, units, limits or setup locks changed");
             var current = RidgeConfig.Default.ExportText().Replace("\r\n", "\n");
-            int appended = current.IndexOf("# HQs per side ", StringComparison.Ordinal);
+            int dock = current.IndexOf("# Docks per side ", StringComparison.Ordinal);
+            Require(dock > 0, "Missing dock limit in the editable rules");
+            var placement = current.Substring(0, dock).Replace("version=14\n", "version=13\n")
+                .Replace("# Renewal adds one raw unit per active depleted land deposit per interval. Zero disables it. Shoals never renew.",
+                    "# Renewal adds one raw unit per active depleted deposit per interval. Zero disables it.")
+                .Replace("# Coastal stocks are per site. Skimmer pickups use gather and yield percentages. Felling time is per grove.\n", "");
+            Require(Sha(placement) == "AFB6B1C53D54A63C973996DB3B24BE5A020AFF95D544F7639FCD75A5E6D3D4BF" &&
+                RidgeConfig.TryImportText(placement, out var land, out _) && ArchivedDigest(land.ToArray(), 13, 187) == "EC9A5042" &&
+                land.Equals(RidgeConfig.Default), "The v13 default or its migration changed");
+            int appended = placement.IndexOf("# HQs per side ", StringComparison.Ordinal);
             Require(appended > 0, "Missing building limits in the editable rules");
-            var previous = current.Substring(0, appended).Replace("version=13\n", "version=12\n")
+            var previous = placement.Substring(0, appended).Replace("version=13\n", "version=12\n")
                 .Replace("# Building limits count paid orders, foundations and completed sites per side. Lower limits block new orders only.\n", "");
             Require(Sha(previous) == "F44A40FA8F2E63289DF34975AEA6695343339B604E1656B2F09EB18F0B3749F6" &&
                 RidgeConfig.TryImportText(previous, out var permit, out _) && ArchivedDigest(permit.ToArray(), 12, 184) == "4FF27ED2" &&
@@ -120,10 +136,11 @@ namespace Crossing
                     !line.StartsWith("outerLimit=", StringComparison.Ordinal)));
             Require(Sha(archived) == "6C97727C8892EAE475BB64F8ED03229B9D575F96D6F2573E0CD1A895FACDD373" &&
                 RidgeConfig.TryImportText(archived, out var prior, out _) && ArchivedDigest(prior.ToArray(), 11, 183) == "65021D4B" &&
-                prior.OuterLimit == 1 && ArchivedDigest(prior.ToArray(), 12, 184) == "4FF270AB" && prior.Digest == "D6A7C6C9",
+                prior.OuterLimit == 1 && ArchivedDigest(prior.ToArray(), 12, 184) == "4FF270AB" &&
+                ArchivedDigest(prior.ToArray(), 13, 187) == "D6A7C6C9" && prior.Digest == "A7289656",
                 "The signed v11 default or its migration changed");
-            Require(RidgeConfig.Default.Digest == "EC9A5042" &&
-                Sha(current) == "AFB6B1C53D54A63C973996DB3B24BE5A020AFF95D544F7639FCD75A5E6D3D4BF",
+            Require(RidgeConfig.Default.Digest == "219A2C6E" &&
+                Sha(current) == "523F45CEC1089A51969D2B501152BA37B3FE4AD0505EF62A83C72C6CCC231EAD",
                 "Standard fingerprint or editable rules changed");
         }
 
@@ -131,26 +148,34 @@ namespace Crossing
         {
             // Change every supplied field. Each expected digest includes the
             // historical tail defaults after upgrade, including v2 attack strength.
-            (int Count, string V11, string V12, string Digest)[] versions =
+            (int Count, string V11, string V12, string V13, string Digest)[] versions =
             {
-                (10,  "8355623E", "FB845613", "FAB03D88"), (69,  "81BE13D6", "F29AE5D9", "03DEEA15"),
-                (73,  "43CB9976", "1210842F", "CA6FD8BF"), (82,  "B3B0D918", "A9861478", "5376677A"),
-                (102, "32682870", "69BDB3EC", "3D4E2B8B"), (109, "E57C64AB", "2D2C7C5D", "E1BFDA4E"),
-                (124, "C87718E7", "1376AB19", "45C75013"), (125, "9B8154E8", "9244F1C7", "53E142FE"),
-                (149, "E8394E7C", "B00486AF", "AC3D83C7"), (171, "C1C4A691", "7FE5E82A", "700D344A"),
-                (183, "AA4FF099", "5A4EBD10", "E27C65BA"), (184, "AA4FF099", "5A4EBD10", "E27C65BA"),
-                (187, "AA4FF099", "5A4EBD10", "A649C9B8")
+                (10,  "8355623E", "FB845613", "FAB03D88", "AC60D3BD"),
+                (69,  "81BE13D6", "F29AE5D9", "03DEEA15", "201F8EBA"),
+                (73,  "43CB9976", "1210842F", "CA6FD8BF", "27860434"),
+                (82,  "B3B0D918", "A9861478", "5376677A", "9A0F922A"),
+                (102, "32682870", "69BDB3EC", "3D4E2B8B", "91931901"),
+                (109, "E57C64AB", "2D2C7C5D", "E1BFDA4E", "FC025A87"),
+                (124, "C87718E7", "1376AB19", "45C75013", "34B16CD8"),
+                (125, "9B8154E8", "9244F1C7", "53E142FE", "F45E7B7D"),
+                (149, "E8394E7C", "B00486AF", "AC3D83C7", "2BD4076B"),
+                (171, "C1C4A691", "7FE5E82A", "700D344A", "F9192BC6"),
+                (183, "AA4FF099", "5A4EBD10", "E27C65BA", "F87C1B0C"),
+                (184, "AA4FF099", "5A4EBD10", "E27C65BA", "F87C1B0C"),
+                (187, "AA4FF099", "5A4EBD10", "A649C9B8", "445D5745"),
+                (218, "AA4FF099", "5A4EBD10", "A649C9B8", "6FD8619B")
             };
             var fields = Enumerable.Range(0, RidgeConfig.Count).Select(RidgeConfig.Setting).ToArray();
             var values = fields.Select(f => f.Initial == f.Max ? f.Min : f.Max).ToArray();
             for (int version = 1; version <= versions.Length; version++)
             {
-                var (count, v11, v12, digest) = versions[version - 1];
+                var (count, v11, v12, v13, digest) = versions[version - 1];
                 string compact = version + "," + string.Join(",", values.Take(count));
                 string named = "version=" + version + "\n" + string.Join("\n", Enumerable.Range(0, count)
                     .Reverse().Select(i => fields[i].Key + "=" + values[i]));
                 Require(RidgeConfig.TryParse(compact, out var parsed) && ArchivedDigest(parsed.ToArray(), 11, 183) == v11 &&
                     ArchivedDigest(parsed.ToArray(), 12, 184) == v12 &&
+                    ArchivedDigest(parsed.ToArray(), 13, 187) == v13 &&
                     parsed.OuterLimit == 1 && parsed.Digest == digest &&
                     !RidgeConfig.TryParse(compact + ",1", out _) &&
                     !RidgeConfig.TryParse(compact.Substring(0, compact.LastIndexOf(',')), out _),
