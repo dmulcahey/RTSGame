@@ -32,11 +32,12 @@ namespace Crossing
 
             // Spot a used field deck from safety. An expired sighting is
             // never grounds for keeping a scout, or firing, at that site.
-            private static bool WatchCrossing(DuelView view,Contact scout,Contact[] seen,
+            private static bool WatchCrossing(Decision plan,Contact scout,Contact[] seen,
                 Func<int,Directive,bool> apply)
             {
+                var view=plan.View;
                 var map=view.Layout;
-                if (!UnderFire(view,scout.X,scout.Y))
+                if (!plan.UnderFire(scout.X,scout.Y))
                 for (int i=0;i<view.Passages.Length;i++)
                 {
                     if (!RidgeBridgePermit.IsField(i) || !map.Open(i) || !view.Passages[i].Seen ||
@@ -95,7 +96,7 @@ namespace Crossing
                         {
                             int preference=Front.Y+(offset%2==0 ? 1 : -1)*((offset+1)/2)*view.Config.ScanRadius;
                             if (!map.TryBridgeSite(i,preference,out int candidate) ||
-                                UnderFire(view,x,candidate) || UnderFire(view,map.Approach(i,1-bank).X,candidate) ||
+                                plan.UnderFire(x,candidate) || plan.UnderFire(map.Approach(i,1-bank).X,candidate) ||
                                 RidgeConvoy.Plan(map,rig.Kind,rig.X,rig.Y,stand,candidate)==null) continue;
                             y=candidate;
                             accessible=true;
@@ -132,7 +133,7 @@ namespace Crossing
                                 {
                                     int py=y+sign*gap;
                                     if (Squared(px-x)+Squared(py-y)>Squared(view.Config.ScanRadius) ||
-                                        UnderFire(view,px,py) || !RidgeConvoy.Fits(map,hand.Kind,px,py)) continue;
+                                        plan.UnderFire(px,py) || !RidgeConvoy.Fits(map,hand.Kind,px,py)) continue;
                                     if (apply(view.Seat,new Directive(Maneuver.March,hand.Id,px,py)))
                                     { surveyor=hand; return true; }
                                 }
@@ -269,7 +270,7 @@ namespace Crossing
                         }
                         return null;
                     }
-                    if (workers.Length<SlotCount || UnderFire(view,clinic.X,clinic.Y)) return null;
+                    if (workers.Length<SlotCount || plan.UnderFire(clinic.X,clinic.Y)) return null;
                     foreach (var hand in workers.Where(c=>Eligible(c) && FreeForDuty(c) && c.Cargo==0 &&
                         c.State is Work.Idle or Work.Gather).OrderBy(c=>c.State!=Work.Idle)
                         .ThenBy(c=>Distance(c,clinic.X,clinic.Y)))
@@ -285,7 +286,7 @@ namespace Crossing
                     foreach (var door in Enumerable.Range(0,axial ? 4 : RidgeSite.ExitCount)
                         .Select(i=>RidgeConvoy.Door(site,actor.Kind,i)).OrderBy(p=>Distance(actor,p.X,p.Y)))
                     {
-                        if (UnderFire(view,door.X,door.Y) || !RidgeConvoy.Fits(view.Layout,actor.Kind,door.X,door.Y) ||
+                        if (plan.UnderFire(door.X,door.Y) || !RidgeConvoy.Fits(view.Layout,actor.Kind,door.X,door.Y) ||
                             ours.Any(c=>c!=actor && RidgeStats.Mobile(c.Kind) &&
                                 TargetOverlap(actor.Kind,door.X,door.Y,c.Kind,c.TargetX,c.TargetY,view.Layout.Scale))) continue;
                         if (Distance(actor,door.X,door.Y)<Squared(Clearance)) return true;
@@ -304,10 +305,10 @@ namespace Crossing
                         return;
                     }
                     foreach (var host in ours.Where(c=>c.Kind is Hull.Depot or Hull.Base && !c.HoldPost &&
-                        view.Residents.Any(r=>r.Host==c.Id && !r.Leaving) && (c.BlockedExit || UnderFire(view,c.X,c.Y))))
+                        view.Residents.Any(r=>r.Host==c.Id && !r.Leaving) && (c.BlockedExit || plan.UnderFire(c.X,c.Y))))
                         if (Operate(view,actor,FieldOp.Evacuate,host.Id,apply) || Approach(actor,new RidgeSite(host),apply)) return;
                     foreach (var patient in ours.Where(c=>RidgeActions.RescueHull(c.Kind) && FreeForDuty(c) && c.Health<c.Maximum &&
-                        c.State==Work.Idle && c.Detail.Mode==FieldOp.None && !UnderFire(view,c.X,c.Y))
+                        c.State==Work.Idle && c.Detail.Mode==FieldOp.None && !plan.UnderFire(c.X,c.Y))
                         .OrderBy(c=>Distance(actor,c.X,c.Y)))
                     {
                         if (Treat(actor,FieldOp.Recover,patient,apply)) return;
@@ -390,7 +391,7 @@ namespace Crossing
                         if (d.Offline && !Operate(view,mover,FieldOp.Unload,0,apply) &&
                             !Operate(view,mover,FieldOp.Return,0,apply))
                             foreach (var crane in ours)
-                                if (crane.Kind==Hull.Crane && !UnderFire(view,crane.X,crane.Y) &&
+                                if (crane.Kind==Hull.Crane && !plan.UnderFire(crane.X,crane.Y) &&
                                     Operate(view,mover,FieldOp.Relocate,crane.Id,apply)) break;
                         return;
                     }
@@ -398,10 +399,10 @@ namespace Crossing
                     foreach (var lot in ours.Where(c=>c.Kind==Hull.Workshop && c.Queued==0 && c.BuildTicks==0))
                     {
                         var pair=RidgeActions.CranePair(view,lot.X,lot.Y);
-                        var origin=ours.FirstOrDefault(c=>c.Id==pair.Origin);
-                        var away=ours.FirstOrDefault(c=>c.Id==pair.Away);
+                        var origin=plan.Own(pair.Origin);
+                        var away=plan.Own(pair.Away);
                         if (origin==null || away==null || FrontDistance(away)>=FrontDistance(origin) ||
-                            UnderFire(view,away.X,away.Y)) continue;
+                            plan.UnderFire(away.X,away.Y)) continue;
                         if (Operate(view,mover,FieldOp.MoveShop,lot.Id,apply)) return;
                     }
                 }

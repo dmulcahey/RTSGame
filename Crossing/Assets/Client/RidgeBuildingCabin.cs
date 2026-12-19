@@ -62,15 +62,19 @@ namespace Crossing
                 if (part.Public || part.Stop>0 || source.name.StartsWith("PublicLift_LOD",StringComparison.Ordinal))
                     part.Filters[i].sharedMesh = Fit(source,part.Stop,part.Public);
             }
+            if (!part.Public && part.Stop == 0)
+            {
+                // Keep the moving deck at its current travel fraction. The
+                // original car height, never a previous override, sets the floor.
+                Vector3 scale = root.localScale;
+                float height = Mathf.Max(Scale.Get("Lift-public").ScaleY,
+                    EntranceFit.Height!.Value * .001f / (Head-RidgeKit.PublicDeck));
+                root.localScale = new Vector3(scale.x,height,scale.z);
+                root.localPosition += Vector3.up * (RidgeKit.LiftDatum(false,height)-RidgeKit.LiftDatum(false,scale.y));
+            }
+            // Unity derives the LOD bounds in the current local frame. A
+            // previous landing height must not leak into a restored variant.
             foreach (var group in part.Groups) group.RecalculateBounds();
-            if (part.Public || part.Stop>0) return;
-            // Keep the moving deck at its current travel fraction. The
-            // original car height, never a previous override, sets the floor.
-            Vector3 scale = root.localScale;
-            float height = Mathf.Max(Scale.Get("Lift-public").ScaleY,
-                EntranceFit.Height!.Value * .001f / (Head-RidgeKit.PublicDeck));
-            root.localScale = new Vector3(scale.x,height,scale.z);
-            root.localPosition += Vector3.up * (RidgeKit.LiftDatum(false,height)-RidgeKit.LiftDatum(false,scale.y));
         }
 
         internal void Replace(RidgeScaleSnapshot next)

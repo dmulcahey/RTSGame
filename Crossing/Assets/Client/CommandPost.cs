@@ -375,12 +375,18 @@ namespace Crossing
         private void RecordDisplay()
         {
             var output = HDROutputSettings.main;
+            bool active = output.available && output.active;
             if (loggedMode == Screen.fullScreenMode && loggedWidth == Screen.width &&
-                loggedHeight == Screen.height && loggedHDR == output.active) return;
+                loggedHeight == Screen.height && loggedHDR == active) return;
             loggedMode = Screen.fullScreenMode;
             loggedWidth = Screen.width;
             loggedHeight = Screen.height;
-            loggedHDR = output.active;
+            loggedHDR = active;
+            if (!output.available)
+            {
+                Debug.Log($"DISPLAY {loggedMode} {loggedWidth}x{loggedHeight} outputAvailable=false");
+                return;
+            }
             Debug.Log($"DISPLAY {loggedMode} {loggedWidth}x{loggedHeight} outputAvailable={output.available} " +
                 $"active={output.active} format={output.graphicsFormat} paperWhite={output.paperWhiteNits} " +
                 $"gamut={output.displayColorGamut} support={SystemInfo.hdrDisplaySupportFlags}");

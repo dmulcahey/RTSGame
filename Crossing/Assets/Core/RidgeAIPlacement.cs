@@ -163,6 +163,7 @@ namespace Crossing
             // authority, collision on arrival and cargo routing remain in Core.
             private sealed partial class SupplyMap
             {
+                private readonly Decision plan;
                 private readonly DuelView view;
                 private readonly Contact[] ours, safe;
                 private readonly List<int> seams = new List<int>();
@@ -175,14 +176,16 @@ namespace Crossing
                 internal readonly int Mills, Wanted;
                 internal readonly (int X, int Y) Forward;
 
-                internal SupplyMap(DuelView v, Contact[] team, bool[] exhausted, Func<int,int,bool> overrunAt,
+                internal SupplyMap(Decision plan, bool[] exhausted, Func<int,int,bool> overrunAt,
                     Dictionary<Hull,int> retry)
                 {
                     reconsider=retry;
-                    view = v;
-                    ours = team;
+                    this.plan=plan;
+                    view=plan.View;
+                    ours=plan.Team;
+                    var team=ours;
                     overrun = overrunAt;
-                    noReceiver = !team.Any(c=>RidgeStanding.Producer(c.Kind) && c.BuildTicks==0);
+                    noReceiver=plan.Works==0;
                     safe = Array.FindAll(ours, c => RidgeStanding.Producer(c.Kind) && c.BuildTicks == 0 &&
                         !overrun(c.X,c.Y));
                     var depots = safe.Where(c => c.Kind == Hull.Depot)
@@ -321,7 +324,7 @@ namespace Crossing
                             long cost = Distance(idle, p.X, p.Y);
                             if (cost >= best || Distance(carrier, p.X, p.Y) < Squared(2 * WalkerGap) ||
                                 !view.Layout.Clear(idle.X, idle.Y, p.X, p.Y) ||
-                                UnderFire(view, p.X, p.Y, (int)Math.Ceiling(Math.Sqrt(cost))) ||
+                                plan.UnderFire(p.X, p.Y, (int)Math.Ceiling(Math.Sqrt(cost))) ||
                                 ours.Any(u => u != idle &&
                                     (TargetOverlap(idle.Kind, p.X, p.Y, u.Kind, u.TargetX, u.TargetY,view.Layout.Scale) ||
                                      TargetOverlap(idle.Kind, p.X, p.Y, u.Kind, u.X, u.Y,view.Layout.Scale)))) continue;

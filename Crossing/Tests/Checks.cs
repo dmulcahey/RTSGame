@@ -82,7 +82,7 @@ internal static partial class Checks
             DuelChecks.ScaleCombat, DuelChecks.IntentChecks, DuelChecks.OrderChecks, DuelChecks.ScaleIndustrialChecks,
             DuelChecks.RidgeScaledBridgeChecks, DuelChecks.ScaledCapacityChecks, DuelChecks.ScaleWire,
             DuelChecks.ScaleScenery, DuelChecks.ScaleSea, DuelChecks.ScaleLens, DuelChecks.RidgeScaleResolutionChecks, DuelChecks.RidgeAuthority,
-            DuelChecks.ReceiverChecks, DuelChecks.RidgeKnowledgeChecks, DuelChecks.PowerSettlementChecks, DuelChecks.CandidateChecks, DuelChecks.RidgeNavigationChecks)),
+            DuelChecks.ReceiverChecks, DuelChecks.RidgeKnowledgeChecks, DuelChecks.PowerSettlementChecks, DuelChecks.CandidateChecks, DuelChecks.RidgeNavigationChecks, DuelChecks.RidgeDecisionChecks)),
         new("SCENARIOS", Policy.ExplicitRecorder, "movement production bridges grid research combat", () => RunProbes(MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.RosterChecks, DuelChecks.OpponentStateChecks,
                 DuelChecks.MatchStateChecks, DuelChecks.MatchProfileChecks, DuelChecks.RecordingChecks, DuelChecks.MatchStorageChecks,
                 DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,

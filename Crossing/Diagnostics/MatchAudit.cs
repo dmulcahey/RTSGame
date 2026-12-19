@@ -15,6 +15,8 @@ namespace Crossing
             public int lastDecision {get;set;}
             public int accepted {get;set;}
             public int rejected {get;set;}
+            public int workerSwitches {get;set;}
+            public int workerReversals {get;set;}
             public int deliveries {get;set;}
             public int lastDelivery {get;set;}
             public long alloyHundredths {get;set;}
@@ -26,7 +28,11 @@ namespace Crossing
         private readonly Dictionary<(int seat,Maneuver action,int unit,int x,int y),(int tick,int count)> retries=new();
         private readonly Dictionary<int,((int seat,int x,int y,int node,int receiver,int cargo,bool held) state,
                                          int since,int seen,bool reported)> carriers=new();
-        private int total;
+        // Private diagnostics only. Keep plan details out of the gameplay
+        // state, live reports, and the existing carrier alert allowance.
+        private readonly Dictionary<(int seat,int actor),(int prior,int node,int tick)> lanes=new();
+        private readonly List<object> decisions=new();
+        private int total, decisionCount;
         private object? map;
         private string? failure;
 
@@ -38,10 +44,36 @@ namespace Crossing
             bank.decisions++;
             bank.lastDecision=view.Tick;
             bank.lastVisibleEnemies=view.Units.Count(c=>c.Seat!=view.Seat);
+            foreach(var key in lanes.Keys.ToArray())
+                if(key.seat==view.Seat && !view.Units.Any(c=>c.Seat==key.seat && c.Id==key.actor && c.Kind==Hull.Worker))
+                    lanes.Remove(key);
             // Drop commands that didn't recur in the preceding decision.
             foreach(var key in retries.Keys.ToArray())
                 if(key.seat==view.Seat && retries[key].tick<view.Tick-view.Config.ThinkTicks)
                     retries.Remove(key);
+        }
+
+        internal void Refusal(Directive order,RidgeOrderResult result)
+        {
+            decisionCount++;
+            if(decisions.Count<64) decisions.Add(new {kind="refusal",tick=result.Tick,seat=result.Seat,
+                actor=order.Unit,action=order.Action.ToString(),reason=result.Reason.ToString()});
+        }
+
+        internal void Assignment(int tick,int seat,int actor,int from,int node,string reason)
+        {
+            var key=(seat,actor);
+            bool known=lanes.TryGetValue(key,out var previous);
+            if(from<0 && known) from=previous.node;
+            if(from==node) return;
+            lanes[key]=(from,node,tick);
+            if(from<0) return;
+            bool back=known && previous.node==from && previous.prior==node;
+            banks[seat].workerSwitches++;
+            if(back) banks[seat].workerReversals++;
+            decisionCount++;
+            if(decisions.Count<64) decisions.Add(new {kind=back ? "worker-reversal" : "worker-reassignment",
+                tick,seat,actor,from,node,reason,previousTick=known ? previous.tick : -1});
         }
 
         private void Lead(object evidence)
@@ -122,7 +154,7 @@ namespace Crossing
         }
         internal IEnumerable<object> CarrierLeads=>leads;
         internal object Report(int tick)=>new {tick,map,banks,leadCount=total,leads,
-            omitted=total-leads.Count,problem=failure};
+            omitted=total-leads.Count,decisions,omittedDecisions=decisionCount-decisions.Count,problem=failure};
     }
 
     public sealed partial class Duel

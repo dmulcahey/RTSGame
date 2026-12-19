@@ -252,6 +252,7 @@ namespace Crossing
             if(flags.Remove("--controls",out var controls) && controls=="1")
             {
                 string reproduce = ProbeHistory.Reproduce(args, folder);
+                DuelChecks.DigestChecks();
                 DuelChecks.CarrierWindows();
                 foreach (Action control in new Action[] { DuelChecks.WatchParity, DuelChecks.WatchPressure,
                     DuelChecks.EventWindows, DuelChecks.TerminalVolley })

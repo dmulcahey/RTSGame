@@ -264,7 +264,7 @@ namespace Crossing
                                 if (income && !raid) { save=true; return null; }
                                 continue;
                             }
-                            if (RidgeDesigns.Eligible(view,c,kind).Length!=0 ||
+                            if (RidgeDesigns.Eligible(view,c,kind,plan.Quote(lab)).Length!=0 ||
                                 !apply(view.Seat,new Directive(Maneuver.Train,c.Id,(int)kind))) continue;
                             source=c.Id;
                             return kind;
@@ -281,9 +281,10 @@ namespace Crossing
             private static Func<int,Directive,bool> ReserveMarch(int actor,Func<int,Directive,bool> apply) =>
                 (seat,order)=>order.Unit!=actor && apply(seat,order);
 
-            private Func<int,Directive,bool> ClearBlockedBays(DuelView view,Contact[] ours,
+            private Func<int,Directive,bool> ClearBlockedBays(Decision plan,Contact[] ours,
                 Func<int,Directive,bool> apply)
             {
+                var view=plan.View;
                 var previous=bayMarch;
                 bayMarch=default;
                 foreach(var host in ours)
@@ -291,7 +292,7 @@ namespace Crossing
                     if(host.Bay==0 || host.State!=Work.Blocked || host.Detail.Offline || host.GridHeld!=0 ||
                         RidgeDesigns.Need(view,host.Next).Length!=0) continue;
                     var lot=RidgeFabrication.Lot(host);
-                    if(UnderFire(view,lot.X,lot.Y)) continue;
+                    if(plan.UnderFire(lot.X,lot.Y)) continue;
                     foreach(var actor in ours)
                     {
                         if(!TargetOverlap(lot.Kind,lot.X,lot.Y,actor.Kind,actor.X,actor.Y,view.Layout.Scale) ||
@@ -300,7 +301,7 @@ namespace Crossing
                             actor.EscortId!=0 || actor.BoardingId!=0 || actor.WorkTicks!=0 || actor.NodeId>=0 ||
                             actor.Cargo!=0 || actor.Scrap!=0 || actor.AmmoPack!=0 || actor.RouteHeld ||
                             actor.Detail.Partner!=0 || actor.Placement || actor.Capturing || actor.Jamming || actor.FiringAt>0 ||
-                            UnderFire(view,actor.X,actor.Y)) continue;
+                            plan.UnderFire(actor.X,actor.Y)) continue;
                         if(actor.State==Work.Move && previous==(host.Id,actor.Id,actor.TargetX,actor.TargetY))
                         {
                             bayMarch=previous;
@@ -314,7 +315,7 @@ namespace Crossing
                         {
                             var p=RidgeConvoy.Door(lot,actor.Kind,i);
                             long cost=Distance(actor,p.X,p.Y);
-                            if(cost>=best || !BayPath(view,actor,p.X,p.Y,cost)) continue;
+                            if(cost>=best || !BayPath(plan,actor,p.X,p.Y,cost)) continue;
                             best=cost;
                             goal=p;
                         }
@@ -329,12 +330,13 @@ namespace Crossing
 
             // Stay on a clear straight leg. Only friendly destinations are
             // disclosed. All currently visible bodies occupy real ground.
-            private static bool BayPath(DuelView view,Contact actor,int x,int y,long distance)
+            private static bool BayPath(Decision plan,Contact actor,int x,int y,long distance)
             {
+                var view=plan.View;
                 int r=view.Layout.Scale.Radius(actor.Kind);
                 if(!RidgeConvoy.Fits(view.Layout,actor.Kind,x,y) ||
                     !RidgeConvoy.Clear(view.Layout,actor.Kind,actor.X,actor.Y,x,y) ||
-                    UnderFire(view,x,y,(int)Math.Ceiling(Math.Sqrt(distance))) ||
+                    plan.UnderFire(x,y,(int)Math.Ceiling(Math.Sqrt(distance))) ||
                     RidgeActions.PadReserved(view,new RidgeSite(actor.Id,actor.Seat,actor.Kind,x,y,r,r,scale:view.Layout.Scale))) return false;
                 foreach(var c in view.Units)
                 {

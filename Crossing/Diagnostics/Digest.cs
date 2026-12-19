@@ -11,6 +11,23 @@ using System.Text;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        // Saving initializes these arrays to their all-clear values. Describe
+        // that same empty state without touching the live match or masks.
+        internal object? DigestField(FieldInfo field)
+        {
+            var value=field.GetValue(this);
+            if(value!=null) return value;
+            return field.Name switch
+            {
+                nameof(bridgeDamage) or nameof(bridgeVolley) or nameof(bridgeFalls) => new int[PassageCapacity],
+                nameof(history) => new RidgePassage?[RidgeMap.Players,PassageCapacity],
+                _ => null
+            };
+        }
+    }
+
     // Diagnostic assembly only. Inspect private instance fields without calling
     // game getters, generating views, advancing random streams or warming caches.
     internal static class Digest
@@ -19,19 +36,13 @@ namespace Crossing
 
         private static bool Included(FieldInfo field)
         {
-            // The spectator backlog is consumed/pruned at the viewer's cadence.
-            // Compare event delivery separately. Preview and site buffers are scratch.
-            if (field.DeclaringType == typeof(Duel))
-                return field.Name is not ("audience" or "audienceSerial" or "gridPreview" or "siteBuffer" or
-                    "clinicForecast" or "civicTeams" or "intactEdge" or "recording" or "stagedSource" or "recordedSeed");
-            // Lazily derived from the survey. Include the survey, placement,
-            // cleared/built masks and deck sites even when no cache was touched.
-            if (field.DeclaringType == typeof(RidgeMap))
-                return field.Name is not ("sourceSeed" or "coast" or "estuaryLots" or "bridgeRuns" or "convoyWalls" or
-                    "shores" or "valleyCuts");
-            if (field.DeclaringType?.DeclaringType == typeof(Duel) && field.DeclaringType.Name == "RidgeOpponent")
-                return field.Name != "waitingCarriers";
-            return true;
+            var owner=field.DeclaringType!;
+            // Viewer cadence must not influence the simulation digest.
+            if(owner==typeof(Duel) && field.Name is "audience" or "audienceSerial") return false;
+            // Include the identity of the installed profile once at the map.
+            // Its other references and derived indexes are reconstructible.
+            if(owner==typeof(RidgeMap) && field.Name=="<Scale>k__BackingField") return true;
+            return !MatchSchema.Derived(owner,field.Name);
         }
 
         private static FieldInfo[] Members(Type type) => Fields.GetOrAdd(type, t =>
@@ -54,8 +65,10 @@ namespace Crossing
 
             foreach (var field in Members(typeof(Duel)))
             {
-                object? value = field.GetValue(game);
-                if (field.Name is "units" or "opponents" && value is IList entries)
+                object? value = game.DigestField(field);
+                // Use the roster's authoritative order without visiting the
+                // optional by-ID index or depending on its scan threshold.
+                if (field.Name is "units" or "opponents" && value is IReadOnlyList<object?> entries)
                 {
                     Record(field.Name + ".Count", entries.Count);
                     for (int i = 0; i < entries.Count; i++)
@@ -103,6 +116,12 @@ namespace Crossing
                     case float n: output.Write(n); return;
                     case bool flag: output.Write(flag); return;
                     case string text: output.Write(text); return;
+                    case RidgeScaleSnapshot profile:
+                        // Immutable identities cover capacity, authored dimensions
+                        // and presentation fits. No dictionary order enters here.
+                        output.Write(profile.PhysicalRevision);
+                        output.Write(profile.PresentationRevision);
+                        return;
                     case Enum code: output.Write(code.ToString("D")); return;
                     case Delegate _: throw new InvalidDataException("Unexpected callable in Duel state");
                 }

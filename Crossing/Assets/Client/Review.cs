@@ -22,7 +22,7 @@ namespace Crossing
                              Array.IndexOf(args, "-crossing-review") >= 0;
             // ScreenCapture writes display-encoded RGB. An HDR swap chain
             // cannot be copied directly into a standard JPEG or PNG.
-            if (scriptedReview && Array.IndexOf(args, "-capture-sdr") >= 0 &&
+            if (scriptedReview && Array.IndexOf(args, "-capture-sdr") >= 0 && HDROutputSettings.main.available &&
                 (SystemInfo.hdrDisplaySupportFlags & HDRDisplaySupportFlags.RuntimeSwitchable) != 0)
                 HDROutputSettings.main.RequestHDRModeChange(false);
             if (Array.IndexOf(args, "-order-proof") >= 0)
@@ -40,7 +40,18 @@ namespace Crossing
 
         private static bool ReadyToCapture()
         {
+            if (Application.isBatchMode)
+            {
+                Debug.LogError("Display capture needs a window. Use Watch for offscreen captures.");
+                Application.Quit(4);
+                return false;
+            }
             var output = HDROutputSettings.main;
+            if (!output.available)
+            {
+                Debug.Log("CAPTURE SDR outputAvailable=false");
+                return true;
+            }
             if (output.active)
             {
                 Debug.LogError($"HDR output still active before SDR capture ({SystemInfo.hdrDisplaySupportFlags}).");

@@ -53,6 +53,27 @@ namespace Crossing
             Sample(8);
             Sample(9);
             Expect(("stationary-return", 4, 8));
+
+            // Private planning diagnostics must not compete with carrier
+            // windows or mistake a different seat's equal actor ID for a turn.
+            monitor.Assignment(1,0,7,-1,2,"open haul lane");
+            monitor.Assignment(31,0,7,2,1,"restore alloy");
+            monitor.Assignment(31,1,7,1,2,"open surveyed lane");
+            monitor.Assignment(61,0,7,1,2,"open haul lane");
+            monitor.Assignment(91,0,7,2,2,"open haul lane");
+            monitor.Refusal(new Directive(Maneuver.Gather,7,2),new RidgeOrderResult(91,0,7,
+                RidgeOrderStage.Refused,RidgeReason.Route));
+            var report=JsonSerializer.SerializeToElement(monitor.Report(91));
+            var banks=report.GetProperty("banks");
+            var privateOrders=report.GetProperty("decisions");
+            Require(banks[0].GetProperty("workerSwitches").GetInt32()==2 &&
+                banks[0].GetProperty("workerReversals").GetInt32()==1 &&
+                banks[1].GetProperty("workerReversals").GetInt32()==0 &&
+                privateOrders.GetArrayLength()==4 &&
+                privateOrders[2].GetProperty("kind").GetString()=="worker-reversal" &&
+                privateOrders[3].GetProperty("reason").GetString()=="Route",
+                "Worker reversal or refusal attribution");
+            Expect(("stationary-return", 4, 8));
         }
     }
 }

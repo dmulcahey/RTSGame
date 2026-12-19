@@ -39,19 +39,20 @@ namespace Crossing
             // Launch clearance uses the full slip, including its seaward
             // end. A report may reveal a ship there before the dock can.
             // Friendly ships yield separately and hidden ones are unknown.
-            private static bool Blockaded(DuelView v,ShoreSite p) =>
-                v.Units.Any(c=>c.Seat!=v.Seat && RidgeStats.Marine(c.Kind) &&
+            private static bool Blockaded(Decision plan,ShoreSite p) =>
+                plan.Seen.Any(c=>RidgeStats.Marine(c.Kind) &&
                     RidgeFleet.InApproach(p,c.X,c.Y));
 
-            private static bool OpenPort(DuelView v,Contact c) =>
-                c.Kind==Hull.Dock && c.BuildTicks==0 && v.Layout.Coast!.TryDock(c.X,c.Y,out var p,heading:c.WorldScale ? c.Heading : null) &&
-                !Blockaded(v,p);
+            private static bool OpenPort(Decision plan,Contact c) =>
+                c.Kind==Hull.Dock && c.BuildTicks==0 && plan.View.Layout.Coast!.TryDock(c.X,c.Y,out var p,heading:c.WorldScale ? c.Heading : null) &&
+                !Blockaded(plan,p);
 
-            private static Contact? BeachWork(DuelView v,RidgeCoast sea,Contact[] workers,bool dock,
+            private static Contact? BeachWork(Decision plan,RidgeCoast sea,Contact[] workers,bool dock,
                 bool funded,Func<int,Directive,bool> apply,out bool paid)
             {
+                var v=plan.View;
                 paid=false;
-                if(workers.Length<2 || v.Units.Any(u=>u.Seat==v.Seat && u.State==Work.Fell)) return null;
+                if(workers.Length<2 || plan.Team.Any(u=>u.State==Work.Fell)) return null;
                 bool Eligible(Contact c)=>!c.Placement && c.WorkTicks==0 && c.Duty==Duty.Off && !c.RouteHeld &&
                     (c.State is Work.Idle or Work.Gather or Work.Move) && RidgeFelling.Ready(c) &&
                     (c.X<OriginX)==(v.Seat==0);
@@ -76,7 +77,7 @@ namespace Crossing
                         }
                         if(!Beaches(sea,v.Seat,wood.X,wood.Y,false).Any(OpensBeach)) continue;
                         var cut=RidgeFelling.Preview(v,crew.Id,id);
-                        if(cut.Allowed && !UnderFire(v,cut.X,cut.Y) &&
+                        if(cut.Allowed && !plan.UnderFire(cut.X,cut.Y) &&
                             apply(v.Seat,new Directive(Maneuver.ClearSite,crew.Id,id))) return crew;
                     }
                 }
@@ -85,7 +86,7 @@ namespace Crossing
                 if(!funded || RidgeSiting.Ready(v,crew.Id,Hull.Dock).Length!=0) return null;
                 if(dock && v.Units.Any(c=>c.Seat==v.Seat &&
                     (c.Placement && c.PlannedKind==Hull.Dock ||
-                     c.Kind==Hull.Dock && (c.BuildTicks>0 || OpenPort(v,c))))) return null;
+                     c.Kind==Hull.Dock && (c.BuildTicks>0 || OpenPort(plan,c))))) return null;
 
                 // Prefer short round trips to surveyed geology. Stocks on a
                 // hidden shoal are never inputs to the choice of frontage.
@@ -103,7 +104,7 @@ namespace Crossing
                 foreach(var p in Beaches(sea,v.Seat,crew.X,crew.Y,true).OrderBy(Cost))
                 {
                     int heading=v.Layout.WorldScale ? p.Heading : 0;
-                    if(Blockaded(v,p) || UnderFire(v,p.Service.X,p.Service.Y) || UnderFire(v,p.Berth.X,p.Berth.Y) ||
+                    if(Blockaded(plan,p) || plan.UnderFire(p.Service.X,p.Service.Y) || plan.UnderFire(p.Berth.X,p.Berth.Y) ||
                         v.Layout.WorldScale && !RidgeFleet.CanLaunch(v.Layout,p,v.Seat) ||
                         RidgeSiting.Probe(v,crew.Id,Hull.Dock,p.X,p.Y,heading).Length!=0) continue;
                     if(!apply(v.Seat,new Directive(Maneuver.PlaceDock,crew.Id,p.X,p.Y,heading))) continue;
@@ -116,11 +117,13 @@ namespace Crossing
             private bool Shoal(DuelView v,int id)=>v.Layout.WetNode(id) && v.Layout.Active(v.Config,id) &&
                 !exhausted[id] && (!v.Observed(id) || v.Remaining[id]>0);
 
-            private Hull? OrderShip(DuelView v,Contact[] ours,Contact[] army,RidgeRecruitment roster,
-                int alloy,int rare,Func<int,Directive,bool> apply,out int reserve)
+            private Hull? OrderShip(Decision plan,Contact[] ours,Contact[] army,
+                Func<int,Directive,bool> apply,out int reserve)
             {
+                var v=plan.View;
                 reserve=0;
-                var dock=ours.FirstOrDefault(c=>c.Queued==0 && OpenPort(v,c));
+                var roster=plan.Quote(v.ResearchSite);
+                var dock=ours.FirstOrDefault(c=>c.Queued==0 && OpenPort(plan,c));
                 if(dock==null || roster.Full) return null;
                 bool Have(Hull k)=>roster.Strength(k)>0;
                 Hull ship;
@@ -130,9 +133,8 @@ namespace Crossing
                 else if(!Have(Hull.Cutter)) ship=Hull.Cutter;
                 else if(!Have(Hull.Ferry) && army.Count(c=>c.Kind==Hull.Patrol)>=2) ship=Hull.Ferry;
                 else return null;
-                roster.Plan(alloy,rare,v.ResearchSite);
                 var check=roster.Check(dock,ship);
-                if(check==Standby.Budget && rare>=v.Config.RareCost(ship)) reserve=v.Config.Price(ship);
+                if(check==Standby.Budget && plan.Rare>=v.Config.RareCost(ship)) reserve=v.Config.Price(ship);
                 return check==Standby.Ready &&
                     apply(v.Seat,new Directive(Maneuver.Train,dock.Id,(int)ship)) ? ship : (Hull?)null;
             }
@@ -182,9 +184,10 @@ namespace Crossing
                 return false;
             }
 
-            private Contact? FleetOrders(DuelView v,RidgeCoast sea,Contact[] ours,Contact[] seen,
+            private Contact? FleetOrders(Decision plan,RidgeCoast sea,Contact[] ours,Contact[] seen,
                 Contact[] army,Func<int,Directive,bool> apply)
             {
+                var v=plan.View;
                 Contact? passenger=null;
                 // Follow an observed shot back to its source. A closer
                 // patrol cannot draw the escort away from loaded traffic.
@@ -198,8 +201,8 @@ namespace Crossing
                     {
                         if(passenger==null && (boat.State==Work.Idle || boat.State==Work.Land &&
                             RidgeFleet.TryRamp(v.Layout,boat.TargetX,boat.TargetY,out var target) &&
-                            LandingDenied(v,boat,target)))
-                            passenger=Transfer(v,sea,boat,ours,army,apply);
+                            LandingDenied(plan,boat,target)))
+                            passenger=Transfer(plan,sea,boat,ours,army,apply);
                         continue;
                     }
                     if(boat.Kind is not (Hull.Cutter or Hull.Skimmer)) continue;
@@ -226,7 +229,7 @@ namespace Crossing
                     foreach(int id in nodes)
                     {
                         var p=v.Layout.Site(id);
-                        if(!patrol && UnderFire(v,p.X,p.Y)) continue;
+                        if(!patrol && plan.UnderFire(p.X,p.Y)) continue;
                         if(!patrol && v.Observed(id))
                         {
                             if(apply(v.Seat,new Directive(Maneuver.Gather,boat.Id,id))) break;
@@ -244,12 +247,13 @@ namespace Crossing
 
             // A clear landing order can become unsafe as new contacts appear.
             // Look at both the hull's stop and the passenger's step ashore.
-            private static bool LandingDenied(DuelView v,Contact ferry,ShoreSite p)
+            private static bool LandingDenied(Decision plan,Contact ferry,ShoreSite p)
             {
+                var v=plan.View;
                 var berth=p.LandingBerth;
                 var exit=p.Landing;
                 if(!RidgeFleet.TryLanding(v.Layout,p.X,p.Y,out _) ||
-                    UnderFire(v,exit.X,exit.Y) || UnderFire(v,berth.X,berth.Y)) return true;
+                    plan.UnderFire(exit.X,exit.Y) || plan.UnderFire(berth.X,berth.Y)) return true;
                 foreach(var other in v.Units)
                 {
                     if(other.Id==ferry.Id || !RidgeStats.Mobile(other.Kind)) continue;
@@ -271,14 +275,15 @@ namespace Crossing
             // Sail only after the passenger has actually boarded. A landing
             // is a raid on public geography. Only current sightings can turn
             // it into an attack on a particular actor.
-            private static Contact? Transfer(DuelView v,RidgeCoast sea,Contact ferry,Contact[] ours,
+            private static Contact? Transfer(Decision plan,RidgeCoast sea,Contact ferry,Contact[] ours,
                 Contact[] army,Func<int,Directive,bool> apply)
             {
+                var v=plan.View;
                 if(ours.Any(c=>c.BoardingId==ferry.Id)) return null;
                 bool loaded=v.Residents.Any(r=>r.Host==ferry.Id);
                 if(!loaded && YieldBerth(v,ferry,apply)) return null;
                 bool moored=RidgeFleet.TryRamp(v.Layout,ferry.X,ferry.Y,out var here);
-                int bank=loaded ? 1-v.Seat : v.Seat;
+                int bank=loaded ? RidgeSeats.Rival(v.Seat) : v.Seat;
                 if(loaded && moored && here.Region==bank && !ferry.BlockedExit) return null;
                 var guard=army.Where(c=>c.Kind==Hull.Patrol && (c.X<OriginX)==(v.Seat==0) &&
                     c.EscortId==0 && c.State is Work.Idle or Work.Move)
@@ -287,14 +292,14 @@ namespace Crossing
                 {
                     if(guard==null || army.Count(c=>c.Kind==Hull.Patrol && (c.X<OriginX)==(v.Seat==0))<2)
                         return null;
-                    if(moored && here.Region==bank && !UnderFire(v,here.Landing.X,here.Landing.Y) &&
+                    if(moored && here.Region==bank && !plan.UnderFire(here.Landing.X,here.Landing.Y) &&
                         apply(v.Seat,new Directive(Maneuver.Shelter,guard.Id,ferry.Id))) return guard;
                 }
                 int x=loaded ? ferry.X : guard!.X, y=loaded ? ferry.Y : guard!.Y;
                 foreach(var p in Beaches(sea,bank,x,y,false).OrderBy(s=>Squared(s.X-x)+Squared(s.Y-y)))
                 {
                     var exit=p.Landing;
-                    if(LandingDenied(v,ferry,p) ||
+                    if(LandingDenied(plan,ferry,p) ||
                         moored && Distance(ferry,p.LandingBerth.X,p.LandingBerth.Y)<Squared(RidgeCoast.SlipHalf))
                         continue;
                     if(!loaded && FieldRoute(x,y,exit.X,exit.Y,v.Layout)==null) continue;
