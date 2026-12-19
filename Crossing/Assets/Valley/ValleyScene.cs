@@ -345,8 +345,43 @@ namespace Crossing
         private static bool OnElevatedDeck(Vector3 point, Vector3 deck) =>
             Mathf.Abs(point.x)<=RidgeMap.ThirdHalf*.001f+.001f &&
             Mathf.Abs(point.z-deck.z)<=RidgeLayout.LaneHalfWidth*.001f+.001f;
+        private readonly List<(MeshFilter filter,Mesh original,ValleyMesh batch)> dockBanks=new();
+        private readonly List<Rect> occupied=new(), observed=new();
+
+        private void PresentAprons(DuelView? v)
+        {
+            if(dockBanks.Count==0)return;
+            observed.Clear();
+            if(v!=null && v.Layout.Coast is { } coast)
+            foreach(var c in v.Units)
+            {
+                if(c.Kind!=Hull.Dock || c.Health<=0 ||
+                   (c.Seat==v.Seat?v.Own:v.Rival)!=Side.Custodians ||
+                   !RidgeFleetView.Assembled(v,c) || !coast.TryDock(c.X,c.Y,out var site))continue;
+                // Cut only beneath the assembled bearing. The extra depth
+                // at each end hides the seam beneath the taper and water.
+                var box=site.Bounds(-1450,120,4050);
+                var a=RidgeField.World(box.L,box.B,v.Layout.Station);
+                var b=RidgeField.World(box.R,box.T,v.Layout.Station);
+                observed.Add(Rect.MinMaxRect(a.x,a.z,b.x,b.z));
+            }
+            bool same=occupied.Count==observed.Count;
+            for(int i=0;same && i<occupied.Count;i++)same=occupied[i]==observed[i];
+            if(same)return;
+            occupied.Clear();occupied.AddRange(observed);
+            foreach(var (filter,original,batch) in dockBanks)
+            {
+                var old=filter.sharedMesh;
+                var next=occupied.Count==0?original:batch.WithoutAprons(original.name,occupied);
+                if(next!=original)owned.Add(next);
+                filter.sharedMesh=next;
+                if(old!=original){owned.Remove(old);Object.Destroy(old);}
+            }
+        }
+
         public void PresentPassages(DuelView? v)
         {
+            PresentAprons(v);
             if (crossings == null) return;
             var map = v?.Layout ?? RidgeMap.Reference;
             if(waterfront!=null)waterfront.BindBanks(map);
@@ -537,6 +572,9 @@ namespace Crossing
                 shelfMap != null && !shelfMap.Frontier && shelfMap.Station == next.Station) return;
             // Destroy is deferred until frame end. Retire the previous picking
             // surfaces synchronously, including shared edges on both banks.
+            foreach(var (filter,original,_) in dockBanks)
+                if(filter.sharedMesh!=original){owned.Remove(original);Object.Destroy(original);}
+            dockBanks.Clear();occupied.Clear();
             foreach (Transform tile in northTiles)
             {
                 tile.gameObject.SetActive(false);
@@ -621,6 +659,8 @@ namespace Crossing
                     var mesh=tile.Geometry.Bake(tile.Name,tile.Ground);
                     var surface=Draw(tile.Name,mesh,fieldStone,tile.Shadows);
                     northTiles.Add(surface);
+                    if(tile.Name is "Tidal approaches" or "Waterline strata")
+                        dockBanks.Add((surface.GetComponent<MeshFilter>(),mesh,tile.Geometry));
                     if (!tile.Ground) continue;
                     var collider=surface.gameObject.AddComponent<MeshCollider>();
                     collider.sharedMesh=mesh;

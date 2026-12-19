@@ -1163,13 +1163,20 @@ namespace Crossing
                         P(2.435f,.144f,7.784f),P(2.458f,.144f,7.45f)
                     },.15f,.216f,Tyre,false);
                     BluewaySheer(s);
-                    // The lens follows the cheek, ending before the toe turns.
+                    // The lamp turns across the front face of the horn. A
+                    // side-only strip disappears on the opposite quarter.
                     // Coarse stations interpolate across omitted cast sections.
                     var seat=new[]{
                         P(3.584f,.652f,7.49f),P(3.58f,.648f,7.54f),
                         P(3.559f,.634f,7.753f),P(far?3.481f:3.507f,.609f,7.994f),
                         P(3.431f,.591f,8.148f),P(far?3.357f:3.37f,.578f,8.23f),
-                        P(far?3.317f:3.34f,.574f,8.27f)
+                        P(far?3.303f:3.325f,.57f,8.292f),
+                        P(far?3.267f:3.278f,.561f,8.333f),
+                        P(3.225f,.55f,8.38f),P(3.18f,.545f,8.405f),
+                        P(3.143f,.542f,8.426f),P(3.086f,.54f,8.429f),
+                        P(2.938f,.54f,8.429f),P(2.79f,.54f,8.429f),
+                        P(2.736f,.542f,8.426f),P(2.695f,.545f,8.405f),
+                        P(2.649f,.55f,8.38f)
                     };
                     BluewayTrim(s,seat,.021f,.056f,Oil,true);
                     var light=(Vector3[])seat.Clone();
@@ -1179,7 +1186,8 @@ namespace Crossing
                         light[j]+=Vector3.Cross(Vector3.up,tangent).normalized*.019f;
                     }
                     light[0]=Vector3.Lerp(light[0],light[1],.68f);
-                    light[6]=Vector3.Lerp(light[6],light[5],.68f);
+                    int end=light.Length-1;
+                    light[end]=Vector3.Lerp(light[end],light[end-1],.68f);
                     BluewayTrim(s,light,.009f,.029f,Lamp,true);
                     // Retain the existing ram axis. The fixed clevis now spans the recess.
                     if(!far)

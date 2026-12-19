@@ -26,7 +26,7 @@ namespace Crossing
         internal static bool Afloat(Hull kind) => kind==Hull.Dock || RidgeStats.Marine(kind);
         internal static float Height(Hull kind) => kind==Hull.Dock ? 1.65f : .60f;
         private static Vector3 Rack(int sign) => new Vector3(sign*6,Deck,-4);
-        private static bool Assembled(DuelView v,Contact c) =>
+        internal static bool Assembled(DuelView v,Contact c) =>
             c.BuildTicks==0 || (c.Seat==v.Seat && c.BuildTotal>0 && c.BuildTicks<=c.BuildTotal/2);
 
         // Extents of the authored waterlines, in local metres. Keep the
@@ -205,12 +205,14 @@ namespace Crossing
             var centre=Centre(v.Layout,c);
             var rotation=Quaternion.Euler(0,Heading(v.Layout,c,0),0);
             bool deployed=false;
+            Display? blueway=null;
             if(previous!=null && previous.Seat==v.Seat && previous.Own==v.Own &&
                live.TryGetValue(c.Id,out var ship) && ship.Kind==c.Kind && ship.Side==faction)
             {
                 centre=ship.Root.position;
                 rotation=ship.Root.rotation;
                 deployed=ship.Deployed;
+                if(c.Kind==Hull.Ferry && faction==Side.Custodians)blueway=ship;
             }
             var inverse=Quaternion.Inverse(rotation);
             var local=new Ray(inverse*(ray.origin-centre),inverse*ray.direction);
@@ -240,7 +242,11 @@ namespace Crossing
                 float length=HalfLength(c.Kind,fs);
                 Test(0,0,Beam(c.Kind,fs),length*2,1.35f);
                 Test(0,-length*.39f,Beam(c.Kind,fs)*.72f,length*.71f,2.7f);
-                if(c.Kind==Hull.Ferry)
+                if(blueway!=null)
+                {
+                    if(blueway.RampHit(ray,out float t))nearest=Mathf.Min(nearest,t);
+                }
+                else if(c.Kind==Hull.Ferry)
                 {
                     float hinge=length-1;
                     if(deployed) Test(0,hinge+2,4,4,Deck+.12f);
