@@ -1,0 +1,212 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+
+namespace Crossing
+{
+    internal sealed partial class CrewRecord
+    {
+        internal static CrewInfo TransferInfo(MatchStream s, CrewInfo info)
+        {
+            s.Field(ref info.Lineage); s.Field(ref info.Members); s.Field(ref info.Originals);
+            s.Field(ref info.Replacements); s.Field(ref info.Credits); s.Field(ref info.Honours); s.Field(ref info.Rank);
+            MatchStream.Check(info.Lineage > 0 && (uint)info.Members <= CrewInfo.Size &&
+                (uint)info.Originals <= info.Members && (uint)info.Rank <= CrewInfo.TopRank &&
+                (uint)info.Honours <= CrewInfo.TopRank, "Invalid crew summary.");
+            return info;
+        }
+
+        internal static CrewRecord? Transfer(MatchStream s, CrewRecord? crew, Hull kind)
+        {
+            if (!s.Flag(crew != null)) return null;
+            var info = TransferInfo(s, crew?.Info ?? default);
+            // The number of surviving members is not the size of the ring.
+            int capacity = s.Count(crew?.Capacity ?? 0, CrewInfo.Size);
+            MatchStream.Check(capacity > 0 && capacity == CrewInfo.Complement(kind) && info.Members <= capacity,
+                "Invalid crew complement.");
+            if (s.Reading) crew = new CrewRecord(new CrewInfo { Members = capacity }, 0) { Info = info };
+            s.Field(ref crew!.first);
+            MatchStream.Check((uint)crew.first < capacity, "Invalid casualty cursor.");
+            for (int i = 0; i < capacity; i++)
+            {
+                ref var station = ref crew.stations[i];
+                s.Field(ref station.Rank); s.Field(ref station.Service);
+                MatchStream.Check((uint)station.Rank <= CrewInfo.TopRank, "Invalid crew rank.");
+            }
+            return crew;
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        private void ActorState(MatchStream stream)
+        {
+            var actors = new ActorTable(stream);
+            stream.List(units, actors.RosterEntry);
+            stream.List(quarters, actors.Room);
+            stream.List(houseLifts, actors.Lift);
+            foreach (var feeds in clinicFeeds) stream.List(feeds, actors.Feed);
+            for (int i = 0; i < cancelledJobs.Length; i++)
+            {
+                ref var job = ref cancelledJobs[i];
+                stream.Field(ref job.Id); stream.Field(ref job.Duration); stream.Field(ref job.Alloy);
+                stream.Field(ref job.Rare); stream.Field(ref job.DeployTicks); stream.Field(ref job.DonorId);
+                stream.Field(ref job.Kind); stream.Field(ref job.Returning);
+            }
+            foreach (var roll in honourRoll)
+                stream.Queue(roll, info => CrewRecord.TransferInfo(stream, info), CrewInfo.RollLimit);
+        }
+
+        // The first occurrence defines the object under its positive immutable
+        // ID. A negative ID links to that same object, never to a roster index.
+        // A guest, a refit donor and a deployed unit each have a single owner.
+        private sealed class ActorTable
+        {
+            private readonly MatchStream s;
+            private readonly Dictionary<int, Unit> seen = new();
+            private readonly Func<TrainingOrder, TrainingOrder> ticket;
+
+            internal ActorTable(MatchStream stream)
+            {
+                s = stream;
+                ticket = Ticket;
+            }
+
+            internal Unit RosterEntry(Unit u) => Actor(u, owned: true);
+
+            private Unit Actor(Unit? u, bool owned = false, bool donor = false)
+            {
+                int id = u?.Id ?? 0;
+                if (!s.Reading)
+                {
+                    MatchStream.Check(id > 0, "Missing actor.");
+                    if (seen.ContainsKey(id)) id = -id;
+                }
+                id = s.Number(id);
+                if (id < 0)
+                {
+                    MatchStream.Check(!owned && id != int.MinValue && seen.ContainsKey(-id), "Invalid actor reference.");
+                    var linked = seen[-id];
+                    MatchStream.Check(s.Reading || u == linked, "Actor ID collision.");
+                    return linked;
+                }
+                MatchStream.Check(id > 0 && seen.Count < 200_000 && !seen.ContainsKey(id), "Invalid actor definition.");
+                int seat = s.Number(u?.Seat ?? 0);
+                MatchStream.Check((uint)seat < RidgeMap.Players, "Invalid actor seat.");
+                Hull kind = u?.Kind ?? default;
+                s.Field(ref kind);
+                if (s.Reading) u = new Unit(id, seat, kind, 0, 0);
+                seen.Add(id, u!);
+                Fields(u!);
+                // The only nested unit edge is a ticket's donor. A donor
+                // cannot itself hold a queue, bounding the call depth at two.
+                s.Queue(u!.Training, ticket, donor ? 0 : RidgeEconomy.QueueLimit);
+                foreach (var order in u.Training)
+                    MatchStream.Check(order.Donor == null || order.Donor.Seat == seat, "Foreign refit donor.");
+                return u;
+            }
+
+            private void Fields(Unit u)
+            {
+                s.Field(ref u.Service); s.Field(ref u.Veteran);
+                Detail(ref u.Detail);
+                s.Field(ref u.Maximum); s.Field(ref u.Damage); s.Field(ref u.Speed); s.Field(ref u.Range); s.Field(ref u.Period);
+                s.Field(ref u.BasisHealth); s.Field(ref u.BasisMax); s.Field(ref u.LastScaledHealth); s.Field(ref u.LastScaledMax);
+                s.Field(ref u.Health); s.Field(ref u.Pending); s.Field(ref u.Cooldown); s.Field(ref u.TargetX); s.Field(ref u.TargetY);
+                s.Field(ref u.FiringAt); s.Field(ref u.Approaching); s.Field(ref u.X); s.Field(ref u.Y);
+                var path = s.Path(u.Path);
+                if (s.Reading) u.Path = path;
+
+                s.Field(ref u.Retry); s.Field(ref u.Stalled); s.Field(ref u.AvoidId); s.Field(ref u.Turn);
+                s.Field(ref u.AttackId); s.Field(ref u.PursueAt); s.Field(ref u.State);
+                s.Field(ref u.Pad); s.Field(ref u.NodeId); s.Field(ref u.Cargo); s.Field(ref u.CargoKind);
+                s.Field(ref u.BuildTicks); s.Field(ref u.QueueTicks); s.Field(ref u.WorkTicks);
+                s.Field(ref u.SalvageBasis); s.Field(ref u.WreckId); s.Field(ref u.Scrap);
+                s.Field(ref u.Rounds); s.Field(ref u.AmmoPack); s.Field(ref u.ResupplyId); s.Field(ref u.FaceX); s.Field(ref u.FaceY);
+                s.Field(ref u.AimSite); s.Field(ref u.AimWorks); s.Field(ref u.Capturing); s.Field(ref u.Jamming);
+                s.Field(ref u.LoadNode); s.Field(ref u.Slot); s.Field(ref u.Receiver); s.Field(ref u.ServiceAt);
+                s.Field(ref u.GatherLoad); s.Field(ref u.RallyX); s.Field(ref u.RallyY);
+
+                s.Field(ref u.Escrow); s.Field(ref u.RareEscrow); s.Field(ref u.Foundation); s.Field(ref u.ConstructionTicks);
+                s.Field(ref u.PlannedX); s.Field(ref u.PlannedY); s.Field(ref u.DeliveryX); s.Field(ref u.DeliveryY);
+                s.Field(ref u.PlannedKind); s.Field(ref u.RepairId);
+                var repairs = s.Rules(u.RepairTerms);
+                s.Field(ref u.Returning); s.Field(ref u.HasRally); s.Field(ref u.DropOnly);
+                s.Field(ref u.Fire); s.Field(ref u.Duty); s.Field(ref u.Standby); s.Field(ref u.Product);
+                s.Field(ref u.Maintain); s.Field(ref u.RallyNode); s.Field(ref u.CheckAt);
+                s.Field(ref u.PostX); s.Field(ref u.PostY); s.Field(ref u.EscortId);
+                var stats = s.Rules(u.Stats);
+                var terms = s.Rules(u.SiteTerms);
+                s.Field(ref u.RouteHeld); s.Field(ref u.SpanSite); s.Field(ref u.SpanLimit);
+                s.Field(ref u.Span); s.Field(ref u.SpanBank); s.Field(ref u.DeployTicks);
+                var crew = CrewRecord.Transfer(s, u.Crew, u.Kind);
+                if (s.Reading)
+                {
+                    u.RepairTerms = repairs; u.Stats = stats; u.SiteTerms = terms; u.Crew = crew;
+                }
+            }
+
+            private void Detail(ref FieldDetail d)
+            {
+                s.Field(ref d.Mode); s.Field(ref d.Target); s.Field(ref d.Left); s.Field(ref d.Total);
+                s.Field(ref d.Charge); s.Field(ref d.Partner); s.Field(ref d.Load); s.Field(ref d.OriginX); s.Field(ref d.OriginY);
+                s.Field(ref d.Destination); s.Field(ref d.Health); s.Field(ref d.Maximum); s.Field(ref d.Payload);
+                s.Field(ref d.Deployed); s.Field(ref d.Fitted); s.Field(ref d.Offline); s.Field(ref d.Returning);
+                s.Field(ref d.SurveyX); s.Field(ref d.SurveyY);
+            }
+
+            private TrainingOrder Ticket(TrainingOrder? order)
+            {
+                int id = s.Number(order?.Id ?? 0);
+                Hull kind = order?.Kind ?? default;
+                s.Field(ref kind);
+                int duration = s.Number(order?.Duration ?? 0);
+                int alloy = s.Number(order?.Alloy ?? 0);
+                int rare = s.Number(order?.Rare ?? 0);
+                int deploy = s.Number(order?.DeployTicks ?? 0);
+                Unit? donor = s.Flag(order?.Donor != null) ? Actor(order?.Donor, owned: true, donor: true) : null;
+                byte bay = s.Byte(order?.Bay ?? 0);
+                var stats = s.Rules(order?.Stats);
+                bool returning = s.Flag(order?.Returning ?? false);
+                MatchStream.Check(id > 0 && duration >= 0 && alloy >= 0 && rare >= 0 && deploy >= 0 &&
+                    bay <= RidgeSite.ExitCount && (!returning || donor != null), "Invalid training ticket.");
+                return s.Reading ? new TrainingOrder(id, kind, duration, alloy, rare, deploy, donor, bay)
+                    { Stats = stats, Returning = returning } : order!;
+            }
+
+            internal Quarters Room(Quarters? room)
+            {
+                var host = Actor(room?.Host);
+                if (s.Reading) room = new Quarters(host);
+                s.List(room!.Guests, guest =>
+                {
+                    var crew = Actor(guest?.Crew, owned: true);
+                    MatchStream.Check(crew.Seat == host.Seat, "Foreign shelter guest.");
+                    if (s.Reading) guest = new Guest(crew);
+                    s.Field(ref guest!.Manual); s.Field(ref guest.Automatic); s.Field(ref guest.Blocked);
+                    return guest;
+                });
+                s.Field(ref room.Hold); s.Field(ref room.NoticeUntil);
+                return room;
+            }
+
+            internal HouseLift Lift(HouseLift? lift)
+            {
+                var mover = Actor(lift?.Mover);
+                var lot = Actor(lift?.Lot);
+                MatchStream.Check(mover.Kind == Hull.Mover && mover != lot && mover.Seat == lot.Seat, "Invalid lift actors.");
+                var before = lift?.Before ?? default;
+                Detail(ref before);
+                return s.Reading ? new HouseLift(mover, lot, before) : lift!;
+            }
+
+            internal ClinicFeed Feed(ClinicFeed feed)
+            {
+                feed.Site = Actor(feed.Site);
+                MatchStream.Check(feed.Site.Kind == Hull.Clinic, "Invalid clinic site.");
+                s.Field(ref feed.Staffed); s.Field(ref feed.Charge); s.Field(ref feed.Partner);
+                return feed;
+            }
+        }
+    }
+}

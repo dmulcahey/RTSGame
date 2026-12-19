@@ -18,7 +18,7 @@ namespace Crossing
             (side == Side.Custodians ? "CU-" : "FS-") + Lineage.ToString("D3", CultureInfo.InvariantCulture);
     }
 
-    internal sealed class CrewRecord
+    internal sealed partial class CrewRecord
     {
         // Keep the casualty cursor across repairs and refits. New hands
         // join at the back so the last original also takes a turn.

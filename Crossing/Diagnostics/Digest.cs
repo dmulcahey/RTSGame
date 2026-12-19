@@ -22,11 +22,15 @@ namespace Crossing
             // The spectator backlog is consumed/pruned at the viewer's cadence.
             // Compare event delivery separately. Preview and site buffers are scratch.
             if (field.DeclaringType == typeof(Duel))
-                return field.Name is not ("audience" or "audienceSerial" or "gridPreview" or "siteBuffer");
+                return field.Name is not ("audience" or "audienceSerial" or "gridPreview" or "siteBuffer" or
+                    "clinicForecast" or "civicTeams" or "intactEdge" or "recording");
             // Lazily derived from the survey. Include the survey, placement,
             // cleared/built masks and deck sites even when no cache was touched.
             if (field.DeclaringType == typeof(RidgeMap))
-                return field.Name is not ("coast" or "estuaryLots" or "bridgeRuns");
+                return field.Name is not ("coast" or "estuaryLots" or "bridgeRuns" or "convoyWalls" or
+                    "shores" or "valleyCuts");
+            if (field.DeclaringType?.DeclaringType == typeof(Duel) && field.DeclaringType.Name == "RidgeOpponent")
+                return field.Name != "waitingCarriers";
             return true;
         }
 
@@ -39,7 +43,7 @@ namespace Crossing
             var result = new SortedDictionary<string,string>(StringComparer.Ordinal);
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8);
-            var state = new Encoder();
+            var state = new Encoder(game.Tick);
             void Record(string path, object? value)
             {
                 stream.SetLength(0);
@@ -73,6 +77,8 @@ namespace Crossing
         private sealed class Encoder
         {
             private readonly Dictionary<object,int> ancestors = new(ReferenceEqualityComparer.Instance);
+            private readonly int tick;
+            internal Encoder(int tick) => this.tick = tick;
             private int remaining = 5_000_000;
 
             internal void Write(BinaryWriter output, object? value, int depth)
@@ -116,11 +122,16 @@ namespace Crossing
                     }
                     if (value is IDictionary dictionary)
                     {
-                        // Current grid and opponent tables both have integer keys.
-                        output.Write(dictionary.Count);
-                        foreach (int key in dictionary.Keys.Cast<int>().OrderBy(k => k))
+                        // Preserve the key type for lookups, including the Hull retry table.
+                        static int Code(object key) => key switch
                         {
-                            output.Write(key);
+                            int id => id, Hull kind => (int)kind,
+                            _ => throw new InvalidDataException("Unsupported table key " + key.GetType())
+                        };
+                        output.Write(dictionary.Count);
+                        foreach (object key in dictionary.Keys.Cast<object>().OrderBy(Code))
+                        {
+                            output.Write(Code(key));
                             Write(output, dictionary[key], depth + 1);
                         }
                     }
@@ -132,7 +143,9 @@ namespace Crossing
                             (type.GetGenericTypeDefinition() == typeof(Queue<>) ||
                              type.GetGenericTypeDefinition() == typeof(Stack<>))))
                             throw new InvalidDataException("Unsupported collection " + type);
-                        foreach (object? item in items) Write(output, item, depth + 1);
+                        foreach (object? item in items)
+                            if (item is not BattleEvent hit || tick - hit.Tick < BattleEvent.Lifetime)
+                                Write(output, item, depth + 1);
                         output.Write((byte)2);
                     }
                     else

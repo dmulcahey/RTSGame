@@ -1,0 +1,191 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+namespace Crossing
+{
+    // Local match archives have no connection to the seat protocol. Keep one
+    // field order for both directions, independent of runtime reflection/AOT.
+    internal sealed class MatchStream
+    {
+        private readonly BinaryReader? input;
+        private readonly BinaryWriter? output;
+        private int remaining = 8_000_000;
+        internal bool Reading => input != null;
+        internal MatchStream(BinaryReader reader) => input = reader;
+        internal MatchStream(BinaryWriter writer) => output = writer;
+
+        internal static void Check(bool ok, string reason)
+        {
+            if (!ok) throw new InvalidDataException(reason);
+        }
+
+        internal byte Byte(byte value = 0)
+        {
+            if (input != null) return input.ReadByte();
+            output!.Write(value);
+            return value;
+        }
+
+        internal bool Flag(bool value = false)
+        {
+            byte b = Byte(value ? (byte)1 : (byte)0);
+            Check(b <= 1, "Invalid flag in match data.");
+            return b == 1;
+        }
+
+        internal int Number(int value = 0)
+        {
+            if (input != null) return input.ReadInt32();
+            output!.Write(value);
+            return value;
+        }
+
+        internal ulong Bits(ulong value = 0)
+        {
+            if (input != null) return input.ReadUInt64();
+            output!.Write(value);
+            return value;
+        }
+
+        internal double Real(double value = 0)
+        {
+            if (input != null) value = input.ReadDouble();
+            else output!.Write(value);
+            Check(!double.IsInfinity(value) && !double.IsNaN(value), "Invalid position in match data.");
+            return value;
+        }
+
+        internal int Count(int size, int limit = 200_000)
+        {
+            int n = Number(size);
+            Check(n >= 0 && n <= limit && n <= remaining, "Invalid collection size in match data.");
+            remaining -= n;
+            return n;
+        }
+
+        internal (int X, int Y) Point((int X, int Y) p) => (Number(p.X), Number(p.Y));
+
+        internal void Field(ref int value)
+        {
+            if (input != null) value = input.ReadInt32();
+            else output!.Write(value);
+        }
+
+        internal void Field(ref bool value)
+        {
+            if (Reading) value = Flag();
+            else Flag(value);
+        }
+
+        internal void Field(ref double value)
+        {
+            if (Reading) value = Real();
+            else Real(value);
+        }
+
+        internal void Field(ref byte value)
+        {
+            if (Reading) value = Byte();
+            else Byte(value);
+        }
+
+        internal void Field<T>(ref T value) where T : struct, Enum
+        {
+            if (Reading)
+            {
+                int code = Number();
+                T item = (T)Enum.ToObject(typeof(T), code);
+                Check(Convert.ToInt32(item) == code && Enum.IsDefined(typeof(T), item), "Unknown state in match data.");
+                value = item;
+            }
+            else Number(Convert.ToInt32(value));
+        }
+
+        internal void Fixed(int[] values)
+        {
+            for (int i = 0; i < values.Length; i++) Field(ref values[i]);
+        }
+        internal void Fixed(bool[] values)
+        {
+            for (int i = 0; i < values.Length; i++) Field(ref values[i]);
+        }
+        internal void Fixed(int[,] values)
+        {
+            for (int i = 0; i < values.GetLength(0); i++)
+                for (int j = 0; j < values.GetLength(1); j++) Field(ref values[i, j]);
+        }
+
+        internal void List<T>(List<T> values, Func<T,T> transfer, int limit = 200_000)
+        {
+            int count = Count(values.Count, limit);
+            if (Reading)
+            {
+                values.Clear();
+                for (int i = 0; i < count; i++) values.Add(transfer(default!));
+            }
+            else foreach (var item in values) transfer(item);
+        }
+
+        internal void Queue<T>(Queue<T> values, Func<T,T> transfer, int limit = 200_000)
+        {
+            int count = Count(values.Count, limit);
+            if (Reading)
+            {
+                values.Clear();
+                for (int i = 0; i < count; i++) values.Enqueue(transfer(default!));
+            }
+            else foreach (var item in values) transfer(item);
+        }
+
+        internal void Table<T>(Dictionary<int,T> values, Func<T,T> transfer)
+        {
+            int count = Count(values.Count);
+            if (Reading)
+            {
+                values.Clear();
+                for (int i = 0; i < count; i++) values.Add(Number(), transfer(default!));
+            }
+            else
+            {
+                var keys = new List<int>(values.Keys);
+                keys.Sort();
+                foreach (int key in keys) { Number(key); transfer(values[key]); }
+            }
+        }
+
+        internal Stack<(int X, int Y)>? Path(Stack<(int X, int Y)>? path)
+        {
+            if (!Flag(path != null)) return null;
+            int n = Count(path?.Count ?? 0);
+            if (Reading)
+            {
+                var reversed = new (int, int)[n];
+                for (int i = n - 1; i >= 0; --i) reversed[i] = Point(default);
+                return new Stack<(int, int)>(reversed);
+            }
+            foreach (var point in path!) Point(point);
+            return path;
+        }
+
+        private readonly List<RidgeConfig> profiles = new();
+        internal RidgeConfig? Rules(RidgeConfig? rules)
+        {
+            if (!Flag(rules != null)) return null;
+            int id = Reading ? 0 : profiles.IndexOf(rules!);
+            id = Number(id < 0 ? profiles.Count : id);
+            if (id >= 0 && id < profiles.Count) return profiles[id];
+            Check(id == profiles.Count && id < 4096, "Invalid rules reference.");
+            var values = Reading ? new int[RidgeConfig.Count] : rules!.ToArray();
+            Fixed(values);
+            if (Reading)
+            {
+                Check(RidgeConfig.TryCreate(values, out var imported), "Invalid match rules.");
+                rules = imported;
+            }
+            profiles.Add(rules!);
+            return rules;
+        }
+    }
+}

@@ -42,6 +42,11 @@ internal static class Checks
 
     public static void Main()
     {
+        if (Environment.GetEnvironmentVariable("CROSSING_SCENARIOS") == "1")
+        {
+            RunProbes(MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.OpponentStateChecks, DuelChecks.MatchStateChecks);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("CROSSING_ROLE_HOST") == "1")
         {
             NetworkChecks.RoleHost(Path.GetFullPath("Builds/Host/CrossingServer"));

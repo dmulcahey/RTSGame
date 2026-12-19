@@ -1,0 +1,137 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        // Replace only the actor graph at the same tick. The rest of the
+        // match is untouched, so subsequent real orders exercise every link.
+        internal byte[] ActorBytes()
+        {
+            using var bytes = new MemoryStream();
+            using var writer = new BinaryWriter(bytes);
+            ActorState(new MatchStream(writer));
+            writer.Flush();
+            return bytes.ToArray();
+        }
+
+        internal void ReadActorBytes(byte[] bytes)
+        {
+            using var reader = new BinaryReader(new MemoryStream(bytes));
+            ActorState(new MatchStream(reader));
+            if (reader.BaseStream.Position != bytes.Length) throw new InvalidDataException("Extra actor rows.");
+        }
+
+        internal bool ReplaceActors()
+        {
+            var original = units.ToArray();
+            var bytes = ActorBytes();
+            if (!original.SequenceEqual(units) || !ActorBytes().SequenceEqual(bytes)) return false;
+            ReadActorBytes(bytes);
+            return !original.Intersect(units).Any() && ActorBytes().SequenceEqual(bytes) &&
+                quarters.All(q => Find(q.Host.Id) == q.Host && q.Guests.All(g => Find(g.Crew.Id) == null)) &&
+                houseLifts.All(h => Find(h.Mover.Id) == h.Mover &&
+                    Find(h.Lot.Id) == (h.Mover.Detail.Load == 0 ? h.Lot : null)) &&
+                clinicFeeds.SelectMany(x => x).All(p => Find(p.Site.Id) == p.Site);
+        }
+
+        // Staged private state never represented by a seat packet.
+        internal bool ActorMemoryFixture()
+        {
+            var worker = units.First(u => u.Kind == Hull.Worker);
+            CrewCredit(worker);
+            worker.Health = worker.Maximum / 2;
+            CrewDamage(worker);
+            worker.Health = worker.Maximum;
+            CrewRepair(worker);
+            var crew = worker.Crew!;
+            var stations = Enumerable.Range(0, crew.Capacity).Select(i => crew.Station(i)).ToArray();
+            var site = RidgeAdd(1, Hull.Clinic, (0, 0));
+            clinicFeeds[1].Add(new ClinicFeed { Site = site, Staffed = true, Charge = 3, Partner = 2 });
+            worker.X += 0.123456789;
+            worker.Y -= 0.987654321;
+            worker.Stats = worker.SiteTerms = worker.RepairTerms = Config;
+            worker.Path = new Stack<(int, int)>(new[] { (9, 13), (8, 11), (3, 7) });
+            site.Path = new Stack<(int, int)>();
+            units[0].Path = null;
+            if (!ReplaceActors()) return false;
+            var restored = Find(worker.Id)!;
+            return restored.X == worker.X && restored.Y == worker.Y &&
+                restored.Stats != null && restored.Stats == restored.RepairTerms && restored.Stats == restored.SiteTerms &&
+                restored.Path!.SequenceEqual(worker.Path) && Find(site.Id)!.Path?.Count == 0 && units[0].Path == null &&
+                restored.Crew != crew && restored.Crew!.Info.Equals(crew.Info) && crew.Info.Replacements > 0 &&
+                stations.Distinct().Count() > 1 && stations.SequenceEqual(
+                    Enumerable.Range(0, crew.Capacity).Select(i => restored.Crew.Station(i)));
+        }
+    }
+
+    public static partial class DuelChecks
+    {
+        internal static void ActorStateChecks()
+        {
+            Require(Match().ActorMemoryFixture(), "Lost casualty ring, clinic, path, terms or sub-millimetre position");
+            var d = Match();
+            int home = Own(d, 0, Hull.Base).Id, worker = Own(d, 0, Hull.Worker).Id;
+            d.StageDoor(home, worker, loaded: true);
+            Order(d, 0, Maneuver.HoldPost, home, 1);
+            Order(d, 0, Maneuver.Shelter, worker, home);
+            Until(d, Rate * 4, () => d.View(0).Residents.Length == 1, "Actor snapshot admission");
+            Order(d, 0, Maneuver.Evacuate, home, worker);
+            Require(d.ReplaceActors() && Actor(d, 0, home).HoldPost && d.View(0).Residents.Single().Leaving,
+                "Restored host lost its guest or exit order");
+            d.Step();
+            Require(Actor(d, 0, worker).Cargo == 3 && d.View(0).Evacuated == 1, "Restored guest failed to leave once");
+
+            var cfg = Preset((GridField("startAlloy"), 0), (GridField("startingWorkers"), 1),
+                (GridField("startingGuards"), 1), (GridField("deployTicks"), 3));
+            d = Match(cfg);
+            home = Own(d, 0, Hull.Base).Id;
+            int donor = Own(d, 0, Hull.Patrol).Id;
+            d.StrikeSite(Own(d, 0, Hull.Worker).Id);
+            d.Step();
+            d.StageDoor(home, donor);
+            Order(d, 0, Maneuver.Train, home, (int)Hull.Worker, donor);
+            int ticket = Actor(d, 0, home).Jobs.Single().Id;
+            var plugs = d.PlugDoors(home);
+            Order(d, 0, Maneuver.CancelJob, home, ticket);
+            d.Step();
+            Require(d.ReplaceActors() && Actor(d, 0, home).State == Work.Blocked &&
+                d.View(0).Cancelled.DonorId == donor && d.View(0).HonourRoll.Length == 1,
+                "Lost casualty, blocked donor or cancellation");
+            d.StrikeSite(plugs[0]);
+            d.Step();
+            Require(Actor(d, 0, donor).Veteran == 1 && Actor(d, 0, home).Queued == 0 && d.View(0).Stock == 0,
+                "Restored donor changed veteran or payment");
+
+            var (road, mover, _, _, lot) = ProjectRoad(0, Hull.Mover);
+            var before = Actor(road, 0, lot).Detail;
+            ProjectOp(road, 0, mover, FieldOp.MoveShop, lot);
+            Advance(road, 22);
+            Require(Actor(road, 0, lot).Detail.Offline && road.ReplaceActors(), "Lost shared lot during packing");
+            Until(road, 600, () => Actor(road, 0, mover).Detail.Load == lot, "Actor snapshot freight pickup");
+            Require(road.ReplaceActors(), "Packed shop was still deployed");
+            Until(road, 1800, () => Actor(road, 0, mover).Detail.Load == 0, "Actor snapshot freight release");
+            Require(Actor(road, 0, lot).Detail.Equals(before), "Packing overwrote the original shop detail");
+
+            // The roster begins with its size, then a positive identity, a
+            // seat and a hull. A reference has no legal target at this point.
+            foreach (var (word, invalid) in new[] { (0, int.MaxValue), (1, 0), (1, -1), (1, int.MinValue),
+                (2, RidgeMap.Players), (3, 256) })
+            {
+                var bad = Match();
+                byte[] bytes = bad.ActorBytes();
+                using var writer = new BinaryWriter(new MemoryStream(bytes));
+                writer.BaseStream.Position = word * sizeof(int);
+                writer.Write(invalid);
+                try { bad.ReadActorBytes(bytes); }
+                catch (InvalidDataException) { continue; }
+                throw new InvalidOperationException($"Accepted invalid actor header word {word} = {invalid}");
+            }
+            Console.WriteLine("PASS actor state: private crew, clinic, paths, guests, refit, packing, release and corrupt references");
+        }
+    }
+}

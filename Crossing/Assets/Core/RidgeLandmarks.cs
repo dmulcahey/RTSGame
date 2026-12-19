@@ -269,8 +269,9 @@ namespace Crossing
         {
             internal readonly Unit Mover, Lot;
             internal readonly FieldDetail Before;
-            internal HouseLift(Unit mover, Unit lot)
-            { Mover = mover; Lot = lot; Before = lot.Detail; }
+            internal HouseLift(Unit mover, Unit lot) : this(mover, lot, lot.Detail) { }
+            internal HouseLift(Unit mover, Unit lot, FieldDetail before)
+            { Mover = mover; Lot = lot; Before = before; }
         }
 
         private readonly List<HouseLift> houseLifts = new List<HouseLift>();

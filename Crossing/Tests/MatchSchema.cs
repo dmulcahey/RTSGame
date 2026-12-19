@@ -1,0 +1,68 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace Crossing
+{
+    // Reflection belongs to this drift test only. A new field (even in nested
+    // collections), enum member, array rank or value type requires an explicit
+    // decision about restoration, derived data and simulation compatibility.
+    internal static class MatchSchema
+    {
+        private static bool Derived(Type owner, string field)
+        {
+            if (owner == typeof(Duel)) return field is "recording" or "intactEdge" or "siteBuffer" or
+                "gridPreview" or "civicTeams" or "clinicForecast";
+            if (owner == typeof(RidgeMap)) return field is "coast" or "estuaryLots" or "bridgeRuns" or
+                "shores" or "convoyWalls" or "valleyCuts" or "terrain" or "footprints" or "walls";
+            // The controller clears and repopulates this list from the seat
+            // report before it reads it, including after a cold restore.
+            return owner.DeclaringType == typeof(Duel) && owner.Name == "RidgeOpponent" && field == "waitingCarriers";
+        }
+
+        private static string Name(Type type)
+        {
+            if (type.IsArray) return Name(type.GetElementType()!) + "[" + new string(',',type.GetArrayRank()-1) + "]";
+            if (type.IsGenericType)
+                return type.GetGenericTypeDefinition().FullName + "<" + string.Join(",",type.GetGenericArguments().Select(Name)) + ">";
+            return type.FullName!;
+        }
+
+        internal static void Check()
+        {
+            var schema = new SortedDictionary<string,string>(StringComparer.Ordinal);
+            var visited = new HashSet<Type>();
+            void Visit(Type type)
+            {
+                if (!visited.Add(type)) return;
+                if (type.IsArray) { Visit(type.GetElementType()!); return; }
+                if (type.IsGenericType) { foreach (Type part in type.GetGenericArguments()) Visit(part); return; }
+                if (type.Assembly != typeof(Duel).Assembly) return;
+                if (type.IsEnum)
+                {
+                    schema.Add(Name(type), Name(Enum.GetUnderlyingType(type)) + ":" +
+                        string.Join(",",Enum.GetNames(type).Select(n => n+"="+Enum.Format(type, Enum.Parse(type,n), "D"))));
+                    return;
+                }
+                foreach (var field in type.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic))
+                {
+                    if (Derived(type,field.Name)) continue;
+                    schema.Add(Name(type)+"."+field.Name, Name(field.FieldType));
+                    Visit(field.FieldType);
+                }
+            }
+            Visit(typeof(Duel));
+            Visit(typeof(Directive));
+            string fields = string.Join("\n",schema.Select(k => $"{k.Key}:{k.Value}"));
+            string actual = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fields)));
+            const string expected = "7D776C40EED4950CB734AAE356D565B3A58430FBF02E99F21C7E404A75D23DD3";
+            if (actual != expected)
+                throw new InvalidOperationException($"Match schema {actual} has {schema.Count} entries. Review new fields, compatibility and state coverage.");
+            Console.WriteLine($"PASS match schema {schema.Count} entries, state v{Duel.StateFormat}, simulation v{Duel.SimulationVersion}");
+        }
+    }
+}

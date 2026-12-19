@@ -1,0 +1,168 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        // Changing the field contract and changing the simulation have separate
+        // compatibility gates. Network reports are never a source of checkpoints.
+        internal const int StateFormat = 1;
+        internal const int SimulationVersion = 1;
+        internal const int StateLimit = 64 * 1024 * 1024;
+
+        internal byte[] SaveState()
+        {
+            using var buffer = new MemoryStream();
+            using var writer = new BinaryWriter(buffer);
+            Transfer(new MatchStream(writer), this);
+            MatchStream.Check(buffer.Length <= StateLimit, "Checkpoint too large.");
+            return buffer.ToArray();
+        }
+
+        internal static Duel RestoreState(byte[] checkpoint)
+        {
+            MatchStream.Check(checkpoint.Length <= StateLimit, "Checkpoint too large.");
+            using var input = new BinaryReader(new MemoryStream(checkpoint, false));
+            var game = Transfer(new MatchStream(input), null);
+            MatchStream.Check(input.BaseStream.Position == checkpoint.Length, "Unexpected data after checkpoint.");
+            return game;
+        }
+
+        private static Duel Transfer(MatchStream io, Duel? source)
+        {
+            MatchStream.Check(io.Number(0x31545352) == 0x31545352 && io.Number(StateFormat) == StateFormat &&
+                io.Number(SimulationVersion) == SimulationVersion && io.Number(RidgeConfig.Version) == RidgeConfig.Version &&
+                io.Number(RidgeMap.Version) == RidgeMap.Version, "Incompatible simulation checkpoint.");
+            Arena arena = source?.map ?? default;
+            Side west = source?.sides[0] ?? default, east = source?.sides[1] ?? default;
+            io.Field(ref arena);
+            io.Field(ref west);
+            io.Field(ref east);
+            bool solo = io.Flag(source?.Solo ?? false);
+            var rules = io.Rules(source?.Config) ?? throw new InvalidDataException("Missing match rules.");
+            var layers = new RidgeMap.Layers(io, source?.layout);
+            var board = layers.Transfer(source?.layout) ?? throw new InvalidDataException("Missing match layout.");
+            var game = source ?? new Duel(arena, west, east, rules, solo, board, freePlacement:false);
+            MatchStream.Check(game.sides[1] == east && game.Solo == solo, "Invalid match setup.");
+            game.MatchState(io, layers);
+            return game;
+        }
+
+        private void MatchState(MatchStream io, RidgeMap.Layers layers)
+        {
+            int tick = io.Number(Tick), winner = io.Number(Winner), revision = io.Number(ConfigRevision);
+            bool paused = io.Flag(Paused);
+            var future = io.Rules(futureStats);
+            if (io.Reading)
+            {
+                MatchStream.Check(tick >= 0 && winner >= -1 && winner <= 2 && revision >= 0, "Invalid simulation clock.");
+                Tick = tick;
+                Winner = winner;
+                ConfigRevision = revision;
+                Paused = paused;
+                futureStats = future;
+            }
+            io.Field(ref deadPosition);
+            io.Field(ref RidgeWillStep);
+            io.Field(ref searches);
+            io.Fixed(plans); io.Fixed(homePads); io.Fixed(owners); io.Fixed(nextId); io.Fixed(lastJobId);
+            io.Fixed(stock); io.Fixed(rare); io.Fixed(remaining); io.Fixed(mined); io.Fixed(renewal);
+            io.Fixed(alloyFraction); io.Fixed(rareFraction); io.Fixed(keepAlloy); io.Fixed(keepRare);
+            io.Fixed(salvaged); io.Fixed(driveCarry); io.Fixed(reserveSpent); io.Fixed(reserveSurveyorSpent);
+            io.Fixed(lostCrew); io.Fixed(evacuated); io.Fixed(gridPriority); io.Fixed(freeCooling);
+            io.Fixed(worksSponsor); io.Fixed(worksVolley); io.Fixed(basisHP); io.Fixed(basisMax); io.Fixed(lastHP);
+            io.Fixed(discovered); io.Fixed(witnessed); io.Fixed(sawBreak); io.Fixed(siteHits); io.Fixed(siteVolley);
+            io.Fixed(spanVolley); io.Fixed(damageToSpan); io.Fixed(fallAt); io.Fixed(shotSerial); io.Fixed(retiredEffects);
+            var actual = layers.Transfer(physicalSpans);
+            var prior = layers.Transfer(wreckPassages);
+            if (io.Reading) { physicalSpans = actual; wreckPassages = prior; }
+
+            io.List(wrecks, item => {
+                io.Field(ref item.Id); io.Field(ref item.X); io.Field(ref item.Y); io.Field(ref item.Amount);
+                io.Field(ref item.Kind); io.Field(ref item.Reusable);
+                return item;
+            });
+            ActorState(io);
+            for (int seat = 0; seat < RidgeMap.Players; ++seat)
+            {
+                var view = layers.Transfer(reports[seat]);
+                if (io.Reading) reports[seat] = view;
+                for (int span = 0; span < RidgeMap.MaxPassages; span++)
+                {
+                    var observed = lastSpan[seat, span];
+                    if (io.Flag(observed.HasValue))
+                    {
+                        var entry = observed.GetValueOrDefault();
+                        io.Field(ref entry.Seen); io.Field(ref entry.Open); io.Field(ref entry.Built); io.Field(ref entry.Cable);
+                        io.Field(ref entry.Y); io.Field(ref entry.Health); io.Field(ref entry.Maximum); io.Field(ref entry.Warning);
+                        io.Field(ref entry.Left); io.Field(ref entry.Total); io.Field(ref entry.Builder);
+                        io.Field(ref entry.Side); io.Field(ref entry.LastSeen);
+                        if (io.Reading) lastSpan[seat, span] = entry;
+                    }
+                    else if (io.Reading) lastSpan[seat, span] = null;
+                }
+                IndustryState(io, seat);
+                OpponentState(io, seat);
+                EventState(io, recentShots[seat], BattleEvent.Limit);
+            }
+            io.Field(ref audienceSerial);
+            if (io.Flag(audience != null))
+            {
+                if (io.Reading) OpenAudience();
+                foreach (var stream in audience!) EventState(io, stream, BattleEvent.Backlog);
+            }
+        }
+
+        private void IndustryState(MatchStream io, int seat)
+        {
+            var power = grid[seat];
+            io.Field(ref power.PowerDemand); io.Field(ref power.PowerSupply); io.Field(ref power.PowerUsed);
+            io.Field(ref power.ComputeDemand); io.Field(ref power.ComputeSupply); io.Field(ref power.ComputeUsed);
+            io.Table(power.Held, io.Byte);
+            var lab = study[seat];
+            io.Field(ref lab.Branch); io.Field(ref lab.Delivered); io.Field(ref lab.Fit); io.Field(ref lab.Id);
+            io.Field(ref lab.Left); io.Field(ref lab.Linked); io.Field(ref lab.Paid); io.Field(ref lab.PaidRare);
+            io.Field(ref lab.Rare); io.Field(ref lab.Siege); io.Field(ref lab.Site); io.Field(ref lab.Total);
+
+            io.Field(ref previousWorks[seat]);
+            ref var yard = ref works[seat];
+            io.Field(ref yard.Arrears); io.Field(ref yard.Builder); io.Field(ref yard.Committed);
+            io.Field(ref yard.Health); io.Field(ref yard.Independent); io.Field(ref yard.Left); io.Field(ref yard.Max);
+            io.Field(ref yard.Pending); io.Field(ref yard.Phase); io.Field(ref yard.Quote); io.Field(ref yard.Rack);
+            io.Field(ref yard.Radial); io.Field(ref yard.Target); io.Field(ref yard.TargetX); io.Field(ref yard.TargetY);
+            io.Field(ref yard.Total); io.Field(ref yard.X); io.Field(ref yard.Y);
+            var trip = shopTrips[seat];
+            if (io.Flag(trip != null))
+            {
+                int x = io.Number(trip?.StartX ?? 0), y = io.Number(trip?.StartY ?? 0);
+                var route = io.Path(trip?.Turns) ?? throw new InvalidDataException("Missing workshop route.");
+                double px = io.Real(trip?.X ?? 0), py = io.Real(trip?.Y ?? 0);
+                if (io.Reading) shopTrips[seat] = new ShopTrip(x, y, route) { X = px, Y = py };
+            }
+            else if (io.Reading) shopTrips[seat] = null;
+        }
+
+        // View reads may have trimmed the queue. Keep only the observable tail,
+        // including the original redaction and serial, without touching the game.
+        private void EventState(MatchStream io, Queue<BattleEvent> queue, int limit)
+        {
+            if (!io.Reading)
+            {
+                var active = new Queue<BattleEvent>();
+                foreach (var hit in queue) if (Tick - hit.Tick < BattleEvent.Lifetime) active.Enqueue(hit);
+                queue = active;
+            }
+            io.Queue(queue, item => {
+                io.Field(ref item.Serial); io.Field(ref item.Tick); io.Field(ref item.Source); io.Field(ref item.Target);
+                io.Field(ref item.X); io.Field(ref item.Y); io.Field(ref item.TX); io.Field(ref item.TY);
+                io.Field(ref item.Damage); io.Field(ref item.Repaired); io.Field(ref item.Lethal);
+                MatchStream.Check(item.Tick <= Tick && item.Tick >= 0 && Tick - item.Tick < BattleEvent.Lifetime,
+                    "Invalid event window.");
+                return item;
+            }, limit);
+        }
+    }
+}

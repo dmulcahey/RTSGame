@@ -1,0 +1,118 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        // Exercise memories that are not all populated in a short opening.
+        internal void StageOpponent() => opponents[0] = RidgeOpponent.Sample();
+        internal bool OpponentMatches(int contacts = 0) => opponents[0]?.MatchesSample(contacts) == true;
+
+        private sealed partial class RidgeOpponent
+        {
+            internal static RidgeOpponent Sample()
+            {
+                var a = new RidgeOpponent { advancing = true, sweeping = true, observedTick = 230,
+                    bayMarch = (23, 35, -900, 100) };
+                a.inspected[3] = 91;
+                a.lastOccupied[1] = a.exhausted[2] = true;
+                a.watches[11] = new Watch { First = 13, Second = 27, Last = 120, Heavy = true };
+                a.pickups[5] = (1, (-77, 98));
+                a.priorPickups[5] = (2, (80, -75));
+                a.returns[7] = (45, 86, 230, 15);
+                a.lastReturns[7] = (-44, 89, 215, 14);
+                a.search.Add(new Observation(50, -12, 19) { Last = 80, RetryAfter = 260 });
+                a.search.Add(new Observation(15, 30) { Last = 80 });
+                a.reconsider[Hull.Crane] = 250;
+                a.reconsider[Hull.Hall] = 270;
+                a.waitingCarriers.Add(new Contact());
+                return a;
+            }
+
+            internal bool MatchesSample(int contacts) =>
+                advancing && sweeping && observedTick == 230 && bayMarch == (23, 35, -900, 100) &&
+                inspected[3] == 91 && lastOccupied[1] && exhausted[2] &&
+                watches[11] is { First: 13, Second: 27, Last: 120, Heavy: true } &&
+                pickups[5] == (1, (-77, 98)) && priorPickups[5] == (2, (80, -75)) &&
+                returns[7] == (45, 86, 230, 15) && lastReturns[7] == (-44, 89, 215, 14) &&
+                search.Count == 2 && search[0].Point == (50, -12) && search[0].BuildingId == 19 &&
+                search[0].Last == 80 && search[0].RetryAfter == 260 && search[1].Point == (15, 30) &&
+                reconsider[Hull.Crane] == 250 && reconsider[Hull.Hall] == 270 && waitingCarriers.Count == contacts;
+        }
+    }
+
+    public static partial class DuelChecks
+    {
+        internal static void OpponentStateChecks()
+        {
+            var rules = Preset((GridField("thinkTicks"), 15));
+            Duel Open() => new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, rules,
+                survey: RidgeMap.Generate(68231, false));
+            var uninterrupted = Open();
+            var branch = Open();
+            var absent = branch.OpponentBytes(0);
+            branch.StageOpponent();
+            var sample = branch.OpponentBytes(0);
+            Require(branch.OpponentMatches(1), "Writing opponent memory changed the live controller");
+            branch.LoadOpponent(0, sample);
+            Require(branch.OpponentMatches() && branch.OpponentBytes(0).SequenceEqual(sample),
+                "Lost opponent memory, search order, or retained transient contacts");
+
+            void Reject(byte[] bad, int seat = 0)
+            {
+                try { branch.LoadOpponent(seat, bad); }
+                catch (Exception e) when (e is InvalidDataException or EndOfStreamException)
+                {
+                    Require(branch.OpponentMatches(), "Invalid input partially replaced an opponent");
+                    return;
+                }
+                throw new InvalidOperationException("Accepted malformed opponent");
+            }
+            Reject(sample, -1);
+            Reject(sample, 2);
+            Reject(new byte[] { 2 });
+            Reject(sample[..^1]);
+            Reject(sample.Append((byte)0).ToArray());
+            // Last table contains two (Hull code, retry tick) pairs.
+            byte[] Corrupt(int fromEnd, int value)
+            {
+                var bad = sample.ToArray();
+                using var writer = new BinaryWriter(new MemoryStream(bad));
+                writer.BaseStream.Position = bad.Length - sizeof(int) * fromEnd;
+                writer.Write(value);
+                return bad;
+            }
+            Reject(Corrupt(5, int.MaxValue));
+            Reject(Corrupt(2, (int)Hull.Hall));
+            Reject(Corrupt(2, 256 + (int)Hull.Crane));
+            branch.LoadOpponent(0, absent);
+            Require(branch.OpponentBytes(0).SequenceEqual(absent), "Null controller did not replace live memory");
+
+            // Both worlds use only ordinary AI decisions and legal host input.
+            // Replace both controllers on the branch before each new plan.
+            for (int tick = 0; tick <= 361; tick++)
+            {
+                for (int seat = 0; seat < 2; seat++)
+                {
+                    if (tick > 1 && rules.PlanDue(tick))
+                    {
+                        branch.LoadOpponent(seat, absent);
+                        branch.LoadOpponent(seat, uninterrupted.OpponentBytes(seat));
+                    }
+                    uninterrupted.Think(seat);
+                    branch.Think(seat);
+                    if (rules.PlanDue(tick))
+                        Require(uninterrupted.OpponentBytes(seat).SequenceEqual(branch.OpponentBytes(seat)) &&
+                            SeatPacket(uninterrupted.View(seat)).SequenceEqual(SeatPacket(branch.View(seat))),
+                            $"Restored opponent diverged at {tick}, seat {seat}");
+                }
+                uninterrupted.Step();
+                branch.Step();
+            }
+            Require(uninterrupted.Tick == 362 && branch.Tick == 362, "Opponent test failed to advance");
+        }
+    }
+}
