@@ -16,7 +16,7 @@ From the repository root, prepare the streams in an empty temporary directory an
 
 ```sh
 export MARKET_SOURCE="$(mktemp -d)"
-python3 -B Crossing/Tools/KitTransfer/Blender/market.py "$MARKET_SOURCE"
+Crossing/Tools/python.sh --atlas Crossing/Tools/KitTransfer/Blender/market.py "$MARKET_SOURCE"
 ```
 
 Use the [isolated kit transfer](../README.md) procedure. With the matching runtime and kit scripts staged, run `Crossing.Editor.RidgeCourtRefresh.Export` in batch, quit, then run `Crossing.Editor.RidgeCourtRefresh.Verify` in a fresh batch process. Compare both logs and the serialized asset manifest. Keep the binary streams outside Assets. Record the SHA-256 of approved inputs before updating any pinned prior version. The native writer refuses mixed or unknown inputs. A fully current kit should verify without rewriting files.

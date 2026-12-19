@@ -1,0 +1,255 @@
+"""Compile the actual .NET projects and preflight Unity sources without opening the Editor.
+
+Preflight is not a player build. Use the matching imported package assemblies.
+"""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+import managed as dotnet
+import projections
+import toolchain
+
+PROJECT = Path(__file__).resolve().parents[1]
+MANAGED = {'checks':'Tests/Checks.csproj', 'diagnostics':'Diagnostics/Diagnostics.csproj',
+           'server':'Server/CrossingServer.csproj'}
+UNITY = ('client', 'diagnostic-client', 'editor')
+BASE = ('UNITY_STANDALONE', 'UNITY_STANDALONE_OSX', 'UNITY_6000_0_OR_NEWER')
+DEFINES = {'client': (), 'diagnostic-client': ('CROSSING_DIAGNOSTICS',), 'editor': ('UNITY_EDITOR',)}
+
+
+def write_json(path, record):
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as f:
+        temp = Path(f.name)
+        json.dump(record, f, sort_keys=True, indent=1)
+    try:
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def run(command, cwd, log, env):
+    started = time.monotonic()
+    with log.open('w') as stream:
+        result = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stream,
+                                stderr=subprocess.STDOUT, timeout=240)
+    if result.returncode:
+        rows = log.read_text(errors='replace').splitlines()
+        error = next((line for line in rows if re.search(r'\berror\b|validation failed',line,re.I)),
+                     next((s for s in rows if s), str(result.returncode)))
+        raise ValueError(f'{error}\nLog: {log}')
+    return round(time.monotonic() - started, 3)
+
+
+def fingerprints(paths):
+    return {str(p): projections.digest(p) for p in paths}
+
+
+def differences(previous, current):
+    return [k for k in sorted(previous.keys()|current.keys()) if current.get(k) != previous.get(k)]
+
+
+def unity(project, target, output, extra, references, defines, env, profile):
+    tools = toolchain.resolve('preflight', project, assemblies=references)
+    paths = {k:Path(v) for k,v in tools['paths'].items()}
+    if references is not None:
+        # Library/ScriptAssemblies must come from an import on the same pins.
+        sibling = paths['assemblies'].parent.parent
+        if paths['assemblies'].parent.name != 'Library' or paths['assemblies'].name != 'ScriptAssemblies':
+            raise ValueError('Use the imported project Library/ScriptAssemblies directory')
+        for relative in ('ProjectSettings/ProjectVersion.txt', 'Packages/manifest.json', 'Packages/packages-lock.json'):
+            if projections.digest(sibling/relative) != projections.digest(project/relative):
+                raise ValueError(f'Incompatible package references: {relative}')
+    root, packages = paths['scripting'], paths['assemblies']
+    required = DEFINES[target]
+    if defines and set(defines) != set(BASE + required):
+        raise ValueError(f"Wrong defines for {target}. Expected {','.join(BASE + required)}")
+    # Never mix a .dll from the editor with a production player assembly.
+    platform = root/'Managed/UnityEngine'
+    core_refs = [paths['netstandard'], *sorted((root/'NetStandard/compat/2.1.0/shims').glob('*/*.dll'))]
+    player_refs = sorted(platform.glob('UnityEngine*.dll'))
+    player_refs.extend(p for p in sorted(packages.glob('Unity*.dll')) if 'Editor' not in p.name)
+    if target == 'editor':
+        player_refs.extend(sorted(platform.glob('UnityEditor*.dll')))
+        player_refs.extend(p for p in sorted(packages.glob('Unity*.dll')) if 'Editor' in p.name)
+    assets = project/'Assets'
+    product = {'Core':[], 'Link':[], 'Editor':[], 'Client':[]}
+    for source in sorted(assets.rglob('*.cs')):
+        parts = source.relative_to(assets).parts[:-1]
+        name = 'Editor' if 'Editor' in parts else parts[0] if parts and parts[0] in ('Core','Link') else 'Client'
+        product[name].append(source)
+    for assembly, path in extra:
+        if assembly == 'Editor' and target != 'editor':
+            raise ValueError('Editor sources require the editor target')
+        if path in product[assembly]:
+            raise ValueError(f'Duplicate source {path}')
+        product[assembly].append(path)
+    shared = [Path(__file__).resolve(), Path(toolchain.__file__).resolve(), paths['csc'], paths['dotnet'],
+              assets/'Core/Crossing.Core.asmdef', assets/'Link/Crossing.Link.asmdef',
+              project/'ProjectSettings/ProjectVersion.txt']
+    package_inputs = [project/'Packages/packages-lock.json', project/'Packages/manifest.json']
+    # Seal exactly the inputs to each compiler invocation. An unchanged client
+    # label need not recompile Core. Input order and symbols are also significant.
+    info = {}
+    def build(name, assembly, dependencies, engine=False):
+        flags = BASE + required
+        refs = [*core_refs, *dependencies, *(player_refs if engine else [])]
+        sources = product[name]
+        if not sources:
+            raise ValueError(f'No {name} sources')
+        inputs = shared + (package_inputs if engine else []) + sources + refs
+        def state():
+            return {**fingerprints(inputs), 'defines':list(flags), 'profile':profile,
+                    'versions':tools['versions'], 'sourceOrder':[str(p) for p in sources]}
+        before = state()
+        out = output/(assembly+'.dll')
+        receipt = output/(assembly+'.json')
+        previous = {}
+        try:
+            previous = json.loads(receipt.read_bytes())
+        except (FileNotFoundError, ValueError):
+            pass
+        reasons = differences(previous.get('inputs', {}), before) if previous else ['cold']
+        if not reasons and (not out.is_file() or projections.digest(out) != previous.get('digest')):
+            reasons = ['missing or changed assembly']
+        if reasons:
+            receipt.unlink(missing_ok=True)
+            args = [paths['dotnet'], paths['csc'], '-nologo', '-noconfig', '-nostdlib+', '-deterministic+',
+                    '-target:library', '-langversion:9.0', '-optimize'+('+' if profile=='Release' else '-'),
+                    '-define:'+','.join(flags), '-out:'+str(out)]
+            args += ['-r:'+str(p) for p in refs] + sources
+            log = output/(assembly+'.log')
+            duration = run(args, output, log, env)
+            if state() != before:
+                raise ValueError(f'{assembly} changed during compilation. Retry on a sealed source.')
+            write_json(receipt, dict(inputs=before, digest=projections.digest(out)))
+        else:
+            duration=0
+        info[name] = dict(sources=len(sources), compiled=bool(reasons), seconds=duration, invalidated=reasons)
+        print(f"{target} {assembly} {len(sources)} files · {reasons[0] if reasons else 'unchanged'}")
+        return out
+    core = build('Core','Crossing.Core',[])
+    link = build('Link','Crossing.Link',[core])
+    app = build('Client','Assembly-CSharp',[core,link],True)
+    if target == 'editor':
+        build('Editor','Assembly-CSharp-Editor',[core,link,app],True)
+    return dict(versions=tools['versions'], assemblies=info)
+
+
+def managed(project, target, output, env, profile):
+    tools = toolchain.resolve('scenario', project)
+    log = output/'build.log'
+    stamp = output/'managed.json'
+    spec = project/MANAGED[target]
+    artifacts = output/'artifacts'
+    env = dict(env, DOTNET_ROOT=tools['paths']['dotnet_root'])
+    def state():
+        return dotnet.inputs(project, spec, profile, tools, env, artifacts)
+    def binaries():
+        return fingerprints(sorted(p for p in (artifacts/'bin').rglob('*') if p.is_file()))
+    before = state()
+    previous = {}
+    try:
+        record = json.loads(stamp.read_bytes())
+        if isinstance(record, dict) and isinstance(record.get('source'), dict):
+            previous = record
+    except (FileNotFoundError, ValueError):
+        pass
+    reasons = ['cold']
+    if previous:
+        prior = previous['source']
+        reasons = differences(prior.get('files', {}), before['files'])
+        reasons.extend(differences(prior.get('profile', {}), before['profile']))
+        if not reasons and (not previous.get('outputs') or previous['outputs'] != binaries()):
+            reasons.append('missing or changed assembly')
+    # MSBuild uses timestamps. A restored input with different contents and
+    # an older timestamp must still cause a real compiler invocation.
+    stamp.unlink(missing_ok=True)
+    command = [tools['paths']['dotnet'], 'build', spec, '-c', profile,
+               '--artifacts-path', artifacts, '--disable-build-servers', '-p:NuGetAudit=false',
+               '-p:UseSharedCompilation=false', '-v:n']
+    if reasons:
+        command.append('-t:Rebuild')
+    duration = run(command, project, log, env)
+    lines = log.read_text(errors='replace')
+    if 'Build succeeded.' not in lines:
+        raise ValueError(f'Unconfirmed MSBuild result in {log}')
+    compiled = 'Compilation request ' in lines or 'CompilerServer: tool' in lines
+    if not compiled and (reasons or 'Skipping target "CoreCompile"' not in lines):
+        raise ValueError(f'No compiler invocation or incremental verdict in {log}')
+    dll = Path(before['profile']['TargetPath'])
+    if (not dll.is_relative_to(artifacts/'bin') or not dll.is_file() or
+            before != state()):
+        raise ValueError(f'Build output missing or {target} inputs changed. See {log}')
+    write_json(stamp, dict(source=before, outputs=binaries()))
+    if compiled and not reasons:
+        reasons.append('MSBuild incremental decision')
+    print(f"{target} {profile} · {reasons[0] if reasons else 'unchanged'} · {log}")
+    return dict(versions=tools['versions'], seconds=duration, log=str(log), compiled=compiled,
+                invalidated=reasons, evidence=projections.digest(stamp))
+
+
+def source(value):
+    group, sep, file = value.partition('=')
+    if not sep or group not in ('Core','Link','Client','Editor') or not file.endswith('.cs'):
+        raise argparse.ArgumentTypeError('Expected Core|Link|Client|Editor=FILE.cs')
+    return group, Path(file).resolve(strict=True)
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--project', default=PROJECT, type=Path, help='path to Crossing')
+    cli.add_argument('--assemblies', type=Path, help='package ScriptAssemblies from a matching import')
+    cli.add_argument('--target', action='append', choices=(*MANAGED,*UNITY,'all'))
+    cli.add_argument('--profile', default='Release', choices=('Release','Debug'))
+    cli.add_argument('--output', type=Path, help='disposable output root')
+    cli.add_argument('--define', action='append', help='require this explicit set of symbols (repeat per symbol)')
+    cli.add_argument('--source', type=source, action='append', default=[], help='extra Unity source, e.g. Client=fixture.cs')
+    args = cli.parse_args(argv)
+    project = args.project.resolve(strict=True)
+    targets = args.target or ['all']
+    if len(set(targets)) != len(targets) or ('all' in targets and len(targets) != 1):
+        cli.error('Duplicate compilation target')
+    if targets == ['all']:
+        targets = [*MANAGED, *UNITY]
+    if (args.source or args.define) and any(t in MANAGED for t in targets):
+        cli.error('Specify a Unity target for additional sources or defines')
+    base = (args.output or project/'Builds/Preflight').resolve()
+    if base == project or base in project.parents or (project in base.parents and project/'Builds' not in base.parents):
+        cli.error('Choose a disposable directory outside source inputs')
+    base.mkdir(exist_ok=True, parents=True)
+    env = dict(os.environ, DOTNET_GENERATE_ASPNET_CERTIFICATE='false', DOTNET_CLI_TELEMETRY_OPTOUT='1',
+               DOTNET_CLI_HOME=str(base/'sdk'), DOTNET_CLI_USE_MSBUILD_SERVER='0', DOTNET_NOLOGO='1',
+               DOTNET_CLI_UI_LANGUAGE='en-US')
+    with (base/'.compile.lock').open('a') as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for target in targets:
+            (base/args.profile/target/'result.json').unlink(missing_ok=True)
+        proof, status = projections.check(project)
+        for target in targets:
+            output = base/args.profile/target
+            output.mkdir(exist_ok=True, parents=True)
+            receipt = output/'result.json'
+            if target in MANAGED:
+                data = managed(project, target, output, env, args.profile)
+            else:
+                data = unity(project, target, output, args.source, args.assemblies, args.define, env, args.profile)
+            if projections.check(project)[0] != proof:
+                raise ValueError('Scale inputs changed during preflight')
+            write_json(receipt, dict(result='pass', target=target, profile=args.profile,
+                                     catalogue=proof, validation=status, **data))
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        sys.exit(f'Preflight: {exc}')

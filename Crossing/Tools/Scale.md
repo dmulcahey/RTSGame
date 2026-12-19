@@ -6,13 +6,15 @@ The game and the Atlas measurement generator read one catalogue. Each key has an
 
 ## Preview and apply
 
+Use the [project uv environment](dependencies/README.md#python). Run examples from the repository root in a disposable source copy. The generated files and their source belong in the same change.
+
 Run from the project root in an isolated checkout with Python 3.10+ and the project .NET SDK. List one or more keys, or omit them to see all active designs. Revision 1 migrated 41 faction roles and 39 supporting assemblies. Resize takes metres and rounds once to the nearest millimetre. A factor multiplies the current field size. Add `--apply` to write the reviewed changes. Numeric previews and imports use the same [compiled adapter](Scale/Program.cs) and Core resolver. The adapter builds incrementally under `Crossing/Builds/Tools/Scale`.
 
 ```sh
-python3 -B Crossing/Tools/scale.py list CU-Tower FS-Tower
-python3 -B Crossing/Tools/scale.py resize CU-Tower --height 16.25
-python3 -B Crossing/Tools/scale.py resize CU-Scout FS-Scout --by 1.03
-python3 -B Crossing/Tools/scale.py resize CU-Tower --height 16.25 --apply
+Crossing/Tools/python.sh Crossing/Tools/scale.py list CU-Tower FS-Tower
+Crossing/Tools/python.sh Crossing/Tools/scale.py resize CU-Tower --height 16.25
+Crossing/Tools/python.sh Crossing/Tools/scale.py resize CU-Scout FS-Scout --by 1.03
+Crossing/Tools/python.sh Crossing/Tools/scale.py resize CU-Tower --height 16.25 --apply
 ```
 
 Add `--json` to an edit to inspect the proposed physical and presentation revisions, changed keys and shared readers. Reuse its `sourceRevision` with `--revision HASH --apply` to reject an edit if another change landed after the preview.
@@ -23,13 +25,13 @@ For a batch, keep a copy of the original CSV outside the repository, edit a dupl
 
 ```sh
 work=$(mktemp -d)
-python3 -B Crossing/Tools/scale.py list > "$work/original.csv"
+Crossing/Tools/python.sh Crossing/Tools/scale.py list > "$work/original.csv"
 cp "$work/original.csv" "$work/edited.csv"
 # Edit edited.csv, then preview and apply it.
-python3 -B Crossing/Tools/scale.py import "$work/edited.csv"
-python3 -B Crossing/Tools/scale.py import "$work/edited.csv" --apply
+Crossing/Tools/python.sh Crossing/Tools/scale.py import "$work/edited.csv"
+Crossing/Tools/python.sh Crossing/Tools/scale.py import "$work/edited.csv" --apply
 # On an isolated experiment, restore the starting dimensions after review.
-python3 -B Crossing/Tools/scale.py import "$work/original.csv" --apply
+Crossing/Tools/python.sh Crossing/Tools/scale.py import "$work/original.csv" --apply
 ```
 
 ## Fit inputs and game authority
@@ -37,10 +39,10 @@ python3 -B Crossing/Tools/scale.py import "$work/original.csv" --apply
 A design size describes the whole operating assembly. The supported component keys are `CU-Base/gun`, `FS-Base/gun`, `CU-Tower/gun`, `FS-Tower/gun` and `Lift-public/entrance`. Use an explicit axis when the source value is null. Null delegates that axis to the existing fit. Equipment width is across the bore, depth follows it and height is vertical before the CU roll. The entrance has width and clear height only.
 
 ```sh
-python3 -B Crossing/Tools/scale.py resize CU-Base/gun --width 1.95 --json
-python3 -B Crossing/Tools/scale.py resize Lift-public/entrance --width 1.26 --json
-python3 -B Crossing/Tools/scale.py check --json
-python3 -B Crossing/Tools/scale.py atlas > "$work/measurements.json"
+Crossing/Tools/python.sh Crossing/Tools/scale.py resize CU-Base/gun --width 1.95 --json
+Crossing/Tools/python.sh Crossing/Tools/scale.py resize Lift-public/entrance --width 1.26 --json
+Crossing/Tools/python.sh Crossing/Tools/scale.py check --json
+Crossing/Tools/python.sh Crossing/Tools/scale.py atlas > "$work/measurements.json"
 ```
 
 The Atlas export contains resolved design and reference millimetres, local half extents, scale ratios, each design’s sweep and the role’s shared sweep, wall and service values in that order. A component entry describes its independent fit inputs. Verify fitted sockets, signed muzzle, actual geometry and motion with the production client.
@@ -73,7 +75,7 @@ Only [RidgeScale.json](../Rules/RidgeScale.json) is editable. The version 1 migr
 
 `check --json` reports the build dependencies and content digests. After a direct catalogue edit, run `generate` to preview changed projections and `generate --apply` to write them. Identical files and Unity metadata stay untouched. Keep an external copy of the JSON for experiments with nullable components or a storage profile. A CSV restores operating triples only.
 
-For ordinary write errors the command restores its prior bytes. If a process was interrupted during replacement, run `python3 -B Crossing/Tools/scale.py recover` before building. The recovery file lives beside the JSON. Preserve any intervening edits separately before recovering. For a completed edit, restore the prior JSON and regenerate matching outputs together, then run `check`. When returning to pre-migration sources, restore the matching reader and catalogue as a unit.
+For ordinary write errors the command restores its prior bytes. If a process was interrupted during replacement, run `Crossing/Tools/python.sh Crossing/Tools/scale.py recover` before building. The recovery file lives beside the JSON. Preserve any intervening edits separately before recovering. For a completed edit, restore the prior JSON and regenerate matching outputs together, then run `check`. When returning to pre-migration sources, restore the matching reader and catalogue as a unit.
 
 ## Limits
 
@@ -99,7 +101,7 @@ Keep the original imported meshes, materials and reference dimensions. Prefer a 
 ## Check a change
 
 ```sh
-python3 -B Crossing/Tools/test_scale.py
+Crossing/Tools/python.sh Crossing/Tools/test_scale.py
 cd Crossing
 ./Tools/scenario.sh suite SCALE
 ./Tools/scenario.sh suite SCENARIOS

@@ -1,0 +1,7 @@
+{
+  "name": "crossing-browser-checks",
+  "private": true,
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}

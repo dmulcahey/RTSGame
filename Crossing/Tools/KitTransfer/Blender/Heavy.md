@@ -6,7 +6,7 @@ Compare the complete machine with heavy_stage.py and the locked Atlas cameras us
 
 ## Export
 
-Use the isolated benchmark slot with the Blender executable in background mode, automatic execution disabled. Supply the master, then --python-exit-code 17 --python heavy_export.py -- and an absolute, new output directory. Review the whole clay frame at every level and material reverse. The transfer uses evaluated per-corner normals, linear color, per-material roughness, metallic, finish and emission plus object link IDs. Preserve the current single opaque submesh. Blender FBX alone cannot convey the four-component joint and finish channels expected here.
+Use the [shared background export command](README.md#editor-transfer) with `Heavy "$DEST"` in place of `Cutwater "$DEST" --review`. Review the whole clay frame at every level and material reverse. The transfer uses evaluated per-corner normals, linear color, per-material roughness, metallic, finish and emission plus object link IDs. Preserve the current single opaque submesh. Blender FBX alone cannot convey the four-component joint and finish channels expected here.
 
 Use the existing disposable editor workflow. Stage RidgeHeavyTransfer.cs in Assets/Editor. Set HEAVY_SOURCE to the absolute directory of exported binaries. Invoke Crossing.Editor.RidgeHeavyTransfer.Export then reopen with the same signed-off input folder and run Crossing.Editor.RidgeHeavyTransfer.Verify. Review every mesh and GUID against the previous release before copying only the six native assets and their metadata into the project.
 
@@ -26,7 +26,7 @@ The evaluated data swaps Blender Y and Z when packing positions and normals. Tha
 
 ## Recheck articulation before transfer
 
-In the isolated Blender slot run the edited master with `--background --factory-startup --disable-autoexec` and `--python-exit-code 17 --python heavy_clearance.py`. The adjacent heavy_rig_check.py checks the independent expected pivots and pitch against the runtime sources. Run it from the normal project tree. A different stride, tilt, articulation or material binding requires a fresh comparison of the equations.
+In the isolated Blender slot run the edited master with `--background --factory-startup --offline-mode --disable-autoexec` and `--python-exit-code 17 --python heavy_clearance.py`. The adjacent heavy_rig_check.py checks the independent expected pivots and pitch against the runtime sources. Run it from the normal project tree. A different stride, tilt, articulation or material binding requires a fresh comparison of the equations.
 
 The check uses evaluated triangles for the near chassis, both sides and sixteen initial loaded phases per leg. It reports existing contacts and stops on additional link pairs. Inspect the rest list against the previous candidate. A pair already touching at rest can still clip further during travel. Check lower tiers, steering, weapon sweep, reel and muzzle travel, terrain and rendered contact separately. A missing or extra link code also invalidates the audit.
 
@@ -43,10 +43,10 @@ For another mechanism, use the interval, signed_probe, adaptive and summary func
 Use a disposable Unity checkout containing the same WalkerFactory and WalkerPose sources as the author checkout. This command stages only in Assets/Editor. Give the archive an unused path outside the player. Keep both the editor and Blender inside the project isolation wrapper.
 
 ```sh
-python3 -B Crossing/Tools/KitTransfer/Blender/heavy_motion.py stage "$P" "$ARCHIVE"
+Crossing/Tools/python.sh --atlas Crossing/Tools/KitTransfer/Blender/heavy_motion.py stage "$P" "$ARCHIVE"
 # Run batch Unity with graphics and -executeMethod Crossing.Editor.AtlasMotion.Verify
 # Retain the editor log and ATLAS MOTION line, then collect before building.
-python3 -B Crossing/Tools/KitTransfer/Blender/heavy_motion.py collect "$P" "$ARCHIVE"
+Crossing/Tools/python.sh --atlas Crossing/Tools/KitTransfer/Blender/heavy_motion.py collect "$P" "$ARCHIVE"
 ```
 
 The compute kernel invokes production PoseWalker with WalkerFactory.HeavyPaint. It explicitly sets both contact vectors on each dispatch, including zero defaults. Thirteen synthetic states per faction cover the original stride, both diagonal supports, root turns with zero walking weight, lift, settled feet and a return to defaults. Check both ATLAS PLANES records and the ATLAS MOTION summary. There are 3,120 synthetic witnesses across four legs, both sides, all three tiers and off-axis points. Joint code +2 must stay frozen.
@@ -59,4 +59,4 @@ ATLASPOSE FS stride=-0.1 weight=0 clock=1.1 serial=7 plane=(0.01,0,-0.04,-1.5) s
 
 Use CU or FS and the values of `_Stride`, `_Motion`, `_FieldTime`, `_UnitSerial`, `_HeavyPlant` and `_HeavySwing` in that order. Plane and swing XY are XZ offsets before company scale. Z holds the sine of local yaw. The sign of plane W selects the supporting diagonal and its magnitude above one sets the lift fraction. Swing W carries travel since transfer. Preserve both vectors when stopped. Existing charge0 FS and charge1 CU proof logs are supported when they include ID, signed travel, weight, plane, swing and clock. The reader prefers direct ATLASPOSE rows, then EVERYMARCH and EVERYFACE, then HEAVYGAIT and FACEQA. Check capturedStates against the expected frame count. Each state adds 120 witnesses. Use complete consecutive samples to inspect handovers.
 
-The editor rejects a peak error above 0.1 mm. Independently lengthen the default cycle by half, drop support yaw and shift airborne X by 50 mm. Each deliberate error must produce at least 10 mm discrepancy across its test set. Restore and read back again after each change, within 1 µm of baseline. Run `python3 -B Crossing/Tools/KitTransfer/Blender/test_heavy_motion.py` for offline control and trace checks. Repeat Metal verification after relevant shader, rig, interpolation, material or script changes. This readback establishes object-space poses. Check actual instancing, world contact, stance drift, motion, attachments, tier transitions, bounds, selection and shadows separately in the player.
+The editor rejects a peak error above 0.1 mm. Independently lengthen the default cycle by half, drop support yaw and shift airborne X by 50 mm. Each deliberate error must produce at least 10 mm discrepancy across its test set. Restore and read back again after each change, within 1 µm of baseline. Run `Crossing/Tools/python.sh --atlas Crossing/Tools/KitTransfer/Blender/test_heavy_motion.py` for offline control and trace checks. Repeat Metal verification after relevant shader, rig, interpolation, material or script changes. This readback establishes object-space poses. Check actual instancing, world contact, stance drift, motion, attachments, tier transitions, bounds, selection and shadows separately in the player.

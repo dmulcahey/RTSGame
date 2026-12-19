@@ -221,13 +221,15 @@ def check(root, doc):
 def compiler():
     # MSBuild owns incremental compilation. Keep all outputs outside Assets
     # and avoid a fresh build for each case in a single batch or test process.
+    import managed
+    sdk = managed.sdk(ROOT / "Crossing")["paths"]["dotnet"]
     project = GENERATOR.parent / "Scale/Scale.csproj"
     output = ROOT / "Crossing/Builds/Tools/Scale"
     env = dict(os.environ, DOTNET_CLI_HOME=str(output), DOTNET_CLI_USE_MSBUILD_SERVER="0",
                DOTNET_GENERATE_ASPNET_CERTIFICATE="false", DOTNET_NOLOGO="1", DOTNET_CLI_TELEMETRY_OPTOUT="1")
     # During recovery the installed projection may be missing or malformed.
     # Validate a staged pair without first replacing either production file.
-    build = ["dotnet", "build", str(project), "-c", "Release", "--artifacts-path", str(output)]
+    build = [sdk, "build", str(project), "-c", "Release", "--artifacts-path", str(output)]
     staged = projections(decode(snapshot(SOURCE)))
     with tempfile.TemporaryDirectory(prefix="ridge-scale-") as stage:
         if any(snapshot(ROOT / name, True) != staged[name] for name in (CORE, STORAGE)):
@@ -236,13 +238,13 @@ def compiler():
             build.append("-p:ScaleDataPath=" + stage)
         proc = subprocess.run(build, env=env, text=True, capture_output=True)
     require(proc.returncode == 0, "Cannot compile scale resolver.\n" + proc.stdout + proc.stderr)
-    return output / "bin/Scale/release/Scale.dll"
+    return [sdk, output / "bin/Scale/release/Scale.dll"]
 
 
 def resolve_batch(cases):
     requests = [{"designs": list(records(doc).values()), "components": doc["components"], "capacity": doc["capacity"],
                  "edits": [{"key": k, "mm": list(v)} for k, v in edits.items()]} for doc, edits in cases]
-    proc = subprocess.run(["dotnet", str(compiler())], input=json.dumps(requests), text=True, capture_output=True)
+    proc = subprocess.run(compiler(), input=json.dumps(requests), text=True, capture_output=True)
     require(proc.returncode == 0, proc.stderr.strip() or "Scale resolver failed.")
     return json.loads(proc.stdout)
 

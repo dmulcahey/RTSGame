@@ -5,7 +5,7 @@ Private development tools for macOS. The ordinary player keeps its 1×–8× sli
 ## First run
 
 ```sh
-python3 benchmark/isolation.py dotnet build Crossing/Diagnostics -c Release
+Crossing/Tools/python.sh benchmark/isolation.py dotnet build Crossing/Diagnostics -c Release
 worker="$PWD/Crossing/Diagnostics/bin/Release/net11.0/Diagnostics"
 cases="$(mktemp -d)"
 benchmark/run-comparison.sh --verify-diagnostics --worker "$worker" --out "$cases/checks"
@@ -48,7 +48,7 @@ The scorecard includes `discovery/proof.json`. It separately runs bounded `--fau
 benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/fast" -- --ticks 150 --speed 10
 benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/repeat" --replay "$cases/fast"
 benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/normal" -- --ticks 150 --speed 1
-python3 Crossing/Diagnostics/compare.py "$cases/normal" "$cases/fast"
+Crossing/Tools/python.sh Crossing/Diagnostics/compare.py "$cases/normal" "$cases/fast"
 ```
 
 Choose `--seed`, combined `--starts` (west index + starts per bank × east index), `--compact 0|1`, and `--west 1` for Far Shore or `--west 0` for Custodians. Defaults are 68231, 0, 0 and 1. Standard fog rules and free placement apply. Use `--pace 0` to remove sleeps, `--interval` to select checkpoint spacing in ticks and `--lite 1` for a reduced logging comparison. Lite excludes event and order logging and intermediate report reads. It still checks state and is not a native game benchmark. A window ending without a winner is reported as a window. The harness cutoff never decides a match.
@@ -83,7 +83,7 @@ Follow [the offscreen build instructions](../Tools/Watch.md). For the default ca
 ```sh
 Crossing/Tools/editor.sh diagnostics
 benchmark/run-comparison.sh --watch --cycles 3 --ticks 150 --output "$cases/render"
-python3 Crossing/Diagnostics/compare.py --rendered "$cases/fast" "$cases/render"
+Crossing/Tools/python.sh Crossing/Diagnostics/compare.py --rendered "$cases/fast" "$cases/render"
 ```
 
 A mismatched tick or missing capture invalidates the comparison. Serialized views alone cannot establish hidden cross-runtime state equality. The player has an initial warm-up then repeated load, play, leave and idle cycles. Use native CPU frame spikes over 33.33 ms and longest streak, draw counts, collection deltas and idle memory trends as investigation leads. Missing GPU coverage stays unknown. Confirm leaks using matched snapshots and retention paths, separately from timing. The offscreen player does not measure displayed FPS.
@@ -97,4 +97,4 @@ benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/host"
 
 Read host.json for each actual starting pair, order acknowledgement intervals and host/client memory. Each host is fresh. The client process persists. Progress here counts acknowledgements. The normal server draws its own starts, so host mode is excluded from exact replay. These timings include polling and exclude presentation. No installation or network exposure beyond loopback is needed.
 
-For the independent controls run `python3 -B -m unittest discover -s Crossing/Diagnostics` and `python3 -B Crossing/Tools/test_watch.py` outside timing windows.
+For the independent controls run `Crossing/Tools/python.sh -m unittest discover -s Crossing/Diagnostics` and `Crossing/Tools/python.sh Crossing/Tools/test_watch.py` outside timing windows.

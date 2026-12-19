@@ -1,0 +1,177 @@
+"""Focused offline discovery and owned Pipeline result controls."""
+from pathlib import Path
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from editor_pipeline import Editor, completed, identity, ready, wait_for_exit
+import toolchain
+
+
+class Discovery(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="tool chain ")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.project = self.root / "Crossing"
+        for name in ("Assets/Core/Duel.cs", "Assets/Editor/Package.cs", "Tests/Checks.csproj"):
+            dest = self.project / name
+            dest.parent.mkdir(parents=True)
+            dest.write_bytes((toolchain.PROJECT / name).read_bytes())
+
+    def test_managed_without_library_or_graphics(self):
+        with patch.dict(os.environ, UNITY_EDITOR="/missing", BLENDER_BIN="/missing", UNITY_CLI="/missing",
+                        DEVELOPER_DIR="/missing", PLAYWRIGHT_ROOT="/missing"):
+            result = toolchain.resolve("scenario", self.project)
+        self.assertEqual(set(result["paths"]), {"dotnet", "dotnet_root", "csc"})
+        self.assertEqual(result["project"], str(self.project))
+        self.assertFalse((self.project / "Library").exists())
+
+    def test_override_and_sdk(self):
+        with patch.dict(os.environ, DOTNET_BIN="/missing"):
+            with self.assertRaisesRegex(ValueError, "DOTNET_BIN"):
+                toolchain.resolve("scenario", self.project)
+        with patch.object(toolchain, "run", return_value="10.0.100"):
+            with self.assertRaisesRegex(ValueError, "net11"):
+                toolchain.resolve("scenario", self.project)
+        with patch.object(toolchain, "run", side_effect=["11.0.101", "11.0.101 [/missing/sdk]"]):
+            with self.assertRaisesRegex(ValueError, "SDK|DOTNET_ROOT"):
+                toolchain.resolve("scenario", self.project)
+
+    def test_wrong_project_before_tools_or_launch(self):
+        with patch.object(toolchain, "run", side_effect=AssertionError):
+            for operation in toolchain.OPERATIONS:
+                with self.subTest(operation=operation), self.assertRaisesRegex(ValueError, "Expected the Crossing"):
+                    toolchain.resolve(operation, self.root / "benchmark/Unity")
+
+    def test_explicit_missing_install(self):
+        for operation, name in (("editor", "UNITY_EDITOR"), ("blender", "ATLAS_BLENDER"),
+                                ("browser", "NODE_BIN"), ("uv", "UV_BIN"), ("atlas", "ATLAS_PYTHON")):
+            with self.subTest(operation=operation), patch.dict(os.environ, {name: "/does/not/exist"}):
+                with self.assertRaisesRegex(ValueError, name):
+                    toolchain.resolve(operation)
+
+    def test_stale_revision_and_backend(self):
+        settings = self.project / "ProjectSettings"
+        settings.mkdir()
+        (settings / "ProjectSettings.asset").write_text("  scriptingBackend:\n    Standalone: 1\n")
+        source = (toolchain.PROJECT / "ProjectSettings/ProjectVersion.txt").read_text()
+        config = settings / "ProjectVersion.txt"
+        config.write_text(source.replace(source.split("(")[1][:12], "000000000000"))
+        with self.assertRaisesRegex(ValueError, "UNITY_EDITOR"):
+            toolchain.resolve("editor", self.project)
+        config.write_text(source)
+        with self.assertRaisesRegex(ValueError, "Mono"):
+            toolchain.resolve("editor", self.project)
+
+    def test_project_venv_isolation(self):
+        command = Path(__file__).with_name("python.sh")
+        (self.root / "ambient.py").write_text("raise RuntimeError('unexpected import')\n")
+        env = dict(os.environ, PYTHONPATH=str(self.root), PYTHONHOME=str(self.root),
+                   PYTHONUSERBASE=str(self.root), PYTHONSTARTUP=str(self.root / "ambient.py"))
+        actual = subprocess.check_output([command, "-c", "import sys,site,importlib.util; "
+                                         "print(sys.prefix,site.ENABLE_USER_SITE,importlib.util.find_spec('ambient'))"],
+                                        cwd=self.project, env=env, text=True)
+        self.assertEqual(actual.strip(), f"{toolchain.tools_root() / 'python'} False None")
+        env["CROSSING_TOOLS"] = str(self.root)
+        for wrong in ("missing", "system-link"):
+            if wrong == "system-link":
+                (self.root / "python").symlink_to("/usr")
+            result = subprocess.run([command, "--path"], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, wrong)
+            self.assertFalse(result.stdout)
+
+    def test_setup_refuses_foreign_destination(self):
+        tools = self.project / "Tools"
+        tools.mkdir()
+        command = tools / "python.sh"
+        command.write_bytes(Path(__file__).with_name("python.sh").read_bytes())
+        command.chmod(0o700)
+        target = self.root / "unrelated"
+        target.mkdir()
+        (self.root / "benchmark").symlink_to(target, target_is_directory=True)
+        (self.root / "python").symlink_to(target, target_is_directory=True)
+        for args in ([], ["--benchmark"]):
+            result = subprocess.run([command, *args, "--setup", "--offline"],
+                                    env=dict(os.environ, CROSSING_TOOLS=str(self.root)),
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertFalse(list(target.iterdir()))
+
+    def test_setup_rejects_wrong_uv(self):
+        command = Path(__file__).with_name("python.sh")
+        result = subprocess.run([command, "--setup", "--offline"],
+                                env=dict(os.environ, CROSSING_TOOLS=str(self.root), UV_BIN="/usr/bin/true"),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("UV_BIN", result.stderr)
+        self.assertFalse((self.root / "python").exists())
+
+    def test_browser_lock(self):
+        module = self.root / "node_modules/playwright"
+        module.mkdir(parents=True)
+        (module / "package.json").write_text('{"version":"0.0.1"}')
+        with patch.dict(os.environ, PLAYWRIGHT_ROOT=str(self.root)), patch.object(toolchain, "run", return_value="v26.0.0"), \
+                patch.object(toolchain, "executable", return_value=Path("/fake/node")):
+            with self.assertRaisesRegex(ValueError, "locked Playwright"):
+                toolchain.browser({}, {}, self.root)
+
+    def test_pipeline_rejects_unrestricted_args(self):
+        for args in (["script", "eval"], ["check", "ignored"], ["test", "--port"], ["test", "../SomeTest"]):
+            result = subprocess.run([sys.executable, "-B", Path(__file__).with_name("editor_pipeline.py"), *args],
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+
+
+class Pipeline(unittest.TestCase):
+    project = Path("/private/tmp/owned copy/Crossing")
+
+    def test_descriptor_identity(self):
+        record = dict(pid=77, projectPath=str(self.project), mode="batchmode", unityVersion="expected")
+        identity(record, self.project, 77, "expected")
+        for key, value in (("pid", 78), ("projectPath", "/wrong"), ("mode", "editor"), ("unityVersion", "stale")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                identity({**record, key: value}, self.project, 77, "expected")
+
+    def test_ambiguous_or_foreign(self):
+        editor = dict(pid=77, projectPath=str(self.project), batchmode=True, editorVersion="expected",
+                      state="ready", role="main")
+        for records in ([], [editor], [editor, editor], [{**editor, "role": "clone"}], [{**editor, "pid": 4}]):
+            payload = dict(success=True, data=dict(count=len(records), instances=records))
+            if records == [editor]:
+                ready(payload, self.project, 77, "expected")
+            else:
+                with self.assertRaises(ValueError):
+                    ready(payload, self.project, 77, "expected")
+
+    def test_block_arbitrary_internal_commands(self):
+        with self.assertRaisesRegex(ValueError, "Unrestricted"):
+            Editor.invoke(None, "command", "script", "eval", "1")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS process notifications")
+    def test_exit_wait(self):
+        with subprocess.Popen(["/bin/sleep", ".1"]) as process:
+            wait_for_exit([process.pid])
+            self.assertEqual(process.wait(timeout=1), 0)
+        wait_for_exit([process.pid])
+
+    def test_completed_is_not_acceptance(self):
+        for status in ("queued", "running", "failed", "cancelled", "superseded", "compiling", "resolving"):
+            with self.assertRaises(ValueError):
+                completed(dict(status=status, id="operation"))
+        good = dict(status="completed", id="operation", failed=False, errors=[])
+        completed(good)
+        for delta in (dict(failed=True), dict(compilationFailed=True), dict(errors=["CS1525"]), dict(id=None)):
+            with self.assertRaises(ValueError):
+                completed({**good, **delta})
+        for total, passed in ((0, 0), (2, 1), (1, 0)):
+            with self.assertRaises(ValueError):
+                completed({**good, "summary": dict(total=total, passed=passed)}, test=True)
+        completed({**good, "summary": dict(total=1, passed=1)}, test=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

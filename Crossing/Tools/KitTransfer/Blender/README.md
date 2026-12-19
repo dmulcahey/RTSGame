@@ -18,13 +18,14 @@ Use Cutwater.blend for future edits after acceptance. The Python construction fi
 Use the existing Unity Editor version, an isolated clean authoring copy and the kit transfer dependencies. Bring in only the generated FBX as Assets/Editor/Cutwater.fbx. Never ship an Editor copy of the master. Verify preserved identities, extents, color conversion, native UV and normal channels and the complete existing marine assembly. Remove the temporary transfer input from the disposable copy after export. Reopen natively before integration.
 
 
-The Blender file is the source. Export its saved geometry in a background process with automatic script execution disabled. Use the project's isolation runner for the operation.
+The Blender file is the source. For inspection without export use Atlas preflight. A diagnostic comparison can render held geometry. It never approves a transfer. To export the reviewed file from a disposable checkout use the [isolated slot](../../Atlas/README.md#run-a-production-case) and the [shared background launcher](background.py). It resolves [the Blender executable](Atlas.md#inputs) and the matching trusted exporter. It never runs the authoring generator.
 
 ```sh
-/Applications/Blender.app/Contents/MacOS/Blender --background --factory-startup --disable-autoexec -t 8 "$PWD/Cutwater.blend" --python-exit-code 17 --python "$PWD/cutwater_export.py" -- "$DEST" --review
+R="${ATLAS_WRAPPER:-$PWD/benchmark/run-comparison.sh}"
+"$R" --mesh "$ATLAS_SLOT" run "$PWD/Crossing/Tools/python.sh" --atlas "$PWD/Crossing/Tools/KitTransfer/Blender/background.py" Cutwater "$DEST" --review
 ```
 
-Use a fresh absolute directory in DEST. The diagnostic report gives nominal dimensions, material counts, the triangle counts for each level and an FBX digest. The FBX writer can include a new creation time on every run. Verify its current transfer digest and compare the decoded geometry from the native reopen.
+Set DEST to a fresh absolute path outside the checkout under an existing parent. The diagnostic report gives nominal dimensions, material counts, the triangle counts for each level and an FBX digest. The FBX writer can include a new creation time on every run. Verify its current transfer digest and compare the decoded geometry from the native reopen.
 
 Restrict the one-time authoring step to a throwaway project. After the editor script has compiled, import the FBX, run Crossing.Editor.RidgeCutwaterTransfer.Export, remove the temporary file and its meta from that copy, reopen with Crossing.Editor.RidgeCutwaterTransfer.Verify and compare the six native mesh hashes. Preserve every GUID. Only the two native triplets transfer into the client. A successful import still requires a mounted review at 16 and 38 metres and a threshold-level reflected view with the live camera.
 

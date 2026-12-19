@@ -21,6 +21,7 @@ import discovery
 import isolation
 import runner
 import projections
+import managed
 from batch import atomic, digest
 
 
@@ -38,34 +39,15 @@ def hashes(files):
 
 
 def harness():
-    return hashes([Path(__file__), PROJECT / "Tools/scenario.sh", Path(isolation.__file__),
+    return hashes([Path(__file__), PROJECT / "Tools/scenario.sh", PROJECT / "Tools/python.sh",
+                   PROJECT / "Tools/dependencies/requirements.txt", PROJECT / "Tools/toolchain.py",
+                   Path(managed.__file__), Path(projections.__file__), Path(isolation.__file__),
                    *(PROJECT / "Diagnostics" / name for name in
                      ("runner.py", "batch.py", "discovery.py", "coverage_registry.py", "registry.json"))])
 
 
 def inputs():
-    # Ask MSBuild for its expanded item set. A changed glob or imported
-    # CheckSources.props must invalidate a build even when timestamps match.
-    result = runner.command(["dotnet", "msbuild", CHECKS, "-nologo", "-p:Configuration=Release",
-        "-getProperty:TargetPath,Configuration,TargetFramework,NETCoreSdkVersion,DefineConstants,LangVersion",
-        "-getItem:Compile,EmbeddedResource,AdditionalFiles,Analyzer,ProjectReference,PackageReference"],
-        cwd=PROJECT, timeout=60, stdout=subprocess.PIPE)
-    result.check_returncode()
-    data = json.loads(result.stdout)
-    items = data["Items"]
-    if items.pop("ProjectReference") or items.pop("PackageReference"):
-        raise ValueError("Checks gained an external dependency. Extend validation before reusing this build.")
-    files = {CHECKS, *(Path(i["FullPath"]) for group in items.values() for i in group)}
-    for folder in (TESTS, PROJECT, PROJECT.parent):
-        for pattern in ("*.props", "*.targets", "global.json", ".editorconfig"):
-            files.update(folder.glob(pattern))
-    # Validate the catalogue as a whole, but compile Checks only against its
-    # actual generated inputs. A gun trim cannot change a headless assembly.
-    proof, _ = projections.check(PROJECT)
-    for output, row in proof['outputs'].items():
-        if "tests" in row['consumers'] and PROJECT.parent / output not in files:
-            raise ValueError(f"Checks is missing its projected dependency {output}")
-    return dict(profile=data["Properties"], files=hashes(files))
+    return managed.inputs(PROJECT, CHECKS, "Release", managed.sdk(PROJECT))
 
 
 def siblings(assembly):

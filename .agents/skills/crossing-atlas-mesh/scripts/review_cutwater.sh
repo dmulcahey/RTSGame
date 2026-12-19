@@ -4,7 +4,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../../../.."
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
-    exec python3 -B benchmark/isolation.py /bin/bash "$here/review_cutwater.sh" "$@"
+    exec Crossing/Tools/python.sh --atlas -B benchmark/isolation.py /bin/bash "$here/review_cutwater.sh" "$@"
 fi
 dest=${1:?specify a fresh absolute output directory outside the checkout}
 case "$dest" in
@@ -25,12 +25,9 @@ for option in "${@:2}"; do
 done
 if [[ $# -eq 1 ]]; then mode+=(--review); fi
 src="$PWD/Crossing/Tools/KitTransfer/Blender"
-blender="${BLENDER_BIN:-/Applications/Blender.app/Contents/MacOS/Blender}"
-[[ -f "$src/Cutwater.blend" && -x "$blender" ]] || { echo 'Missing Cutwater scene or Blender executable' >&2; exit 2; }
-check() { python3 -B benchmark/isolation.py check "cutwater-$1-preview"; }
+check() { Crossing/Tools/python.sh --atlas -B benchmark/isolation.py check "cutwater-$1-preview"; }
 check before
 trap 'check after' EXIT
-"$blender" --background --factory-startup --disable-autoexec -t 8 "$src/Cutwater.blend" \
-    --python-exit-code 17 --python "$src/cutwater_export.py" -- "$dest" "${mode[@]}"
+Crossing/Tools/python.sh --atlas -B "$src/background.py" Cutwater "$dest" "${mode[@]}"
 test -s "$dest/geometry.json"
 test -s "$dest/Cutwater.fbx"

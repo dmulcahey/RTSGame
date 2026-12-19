@@ -6,12 +6,12 @@ Run this Python 3.10+ tool from the repository root. Use a private directory for
 
 ```sh
 tool=Crossing/Tools/Atlas/evidence/atlas_evidence.py
-python3 -B "$tool" init "$DIR" "$ASSET" "$REVISION"
+Crossing/Tools/python.sh --atlas "$tool" init "$DIR" "$ASSET" "$REVISION"
 # Complete contract.json before starting work.
-python3 -B "$tool" snapshot "$DIR"
-python3 -B "$tool" plan "$DIR"
-python3 -B "$tool" start "$DIR" author blockout-1
-python3 -B "$tool" stop "$DIR" blockout-1
+Crossing/Tools/python.sh --atlas "$tool" snapshot "$DIR"
+Crossing/Tools/python.sh --atlas "$tool" plan "$DIR"
+Crossing/Tools/python.sh --atlas "$tool" start "$DIR" author blockout-1
+Crossing/Tools/python.sh --atlas "$tool" stop "$DIR" blockout-1
 ```
 
 The generated templates are deliberately incomplete. Follow the [production contract](../../../../.agents/skills/crossing-atlas-mesh/references/production-contract.md), [correction process](../../../../.agents/skills/crossing-atlas-mesh/references/correction.md) and [verification sequence](../../../../.agents/skills/crossing-atlas-mesh/references/verification.md). Fill in the text fields, four classes of features and both distance readings. Explain any inapplicable feature. Use unique text labels for protected properties. Additional JSON fields are allowed for quantities, grouped relationships and links to the source of truth. Freeze contract snapshots alongside each revision. Reference files, inputs and evidence must exist, have content and remain readable. Paths may be absolute or relative to the private directory.
@@ -26,7 +26,7 @@ Declare the dependency map under `checks` before testing. Replace the starter ch
 
 ## Record decisions and corrections
 
-Write each event as a JSON object in a separate private file. Record via `python3 -B "$tool" record "$DIR" "$EVENT"`. The command returns a receipt on successful append, even for a hold. A receipt verifies storage. Use `plan` for current status.
+Write each event as a JSON object in a separate private file. Record via `Crossing/Tools/python.sh --atlas "$tool" record "$DIR" "$EVENT"`. The command returns a receipt on successful append, even for a hold. A receipt verifies storage. Use `plan` for current status.
 
 ```json
 {
@@ -43,7 +43,7 @@ Use `pass`, `hold` or `unverified`. Include all views, controls, native logs and
 
 Copy `defect-template.json` to a new file for each rejection. Keep its `kind`, exact identity, unique `id`, `status` of hold, G0 through G6 stage, and lowercase classification from the correction process. Identify protected properties at risk, affected input keys and named regressions excluding the automatic final check. Include original reference and measurement where available. For earlier failures, preserve provenance with `origin_revision` and attach archived evidence. Current hashes describe only the inputs supplied at recording time.
 
-Before changing anything, save a prediction with the same defect ID. Check eligibility with `python3 -B "$tool" propose "$DIR" "$ATTEMPT"`. This reads the proposal without appending. Then complete the proposal with measured `actual`, `improved` and `evidence` and record it. Two consecutive misses with the same hypothesis, method and test block another identical approach. Keep meaningful differences explicit.
+Before changing anything, save a prediction with the same defect ID. Check eligibility with `Crossing/Tools/python.sh --atlas "$tool" propose "$DIR" "$ATTEMPT"`. This reads the proposal without appending. Then complete the proposal with measured `actual`, `improved` and `evidence` and record it. Two consecutive misses with the same hypothesis, method and test block another identical approach. Keep meaningful differences explicit.
 
 ```json
 {
@@ -64,9 +64,9 @@ Each attempt reopens its declared regressions. Record fresh results before indep
 ## History and efficiency
 
 ```sh
-python3 -B "$tool" summary "$DIR"
-python3 -B "$tool" report "$DIR" "$OTHER_DIR"
-python3 -B -m unittest discover -s Crossing/Tools/Atlas/evidence -v
+Crossing/Tools/python.sh --atlas "$tool" summary "$DIR"
+Crossing/Tools/python.sh --atlas "$tool" report "$DIR" "$OTHER_DIR"
+Crossing/Tools/python.sh --atlas -m unittest discover -s Crossing/Tools/Atlas/evidence -v
 ```
 
 Every append records UTC, asset, revision, event, fingerprint set, prior reusable tests, result evidence hashes and preceding receipt. Keep the latest receipt independently to detect trailing deletion. The chain detects interior edits, without authenticating a user. Use one writer at a time. If interrupted, verify the last complete entry and the archived receipt before retiring a stale private `.recording` marker. Archive failed inputs and evidence in distinct paths. Record observed reuse in the event note because eligibility alone cannot establish that a test was skipped.

@@ -1,4 +1,4 @@
-"""Run in the project's isolated slot with benchmark/.venv/bin/python."""
+"""Run in the project's isolated slot with the resolved Atlas host Python."""
 import argparse
 import hashlib
 import json
@@ -9,6 +9,7 @@ import time
 
 import numpy as np
 from PIL import Image
+import background
 from atlas_metrics import exclusions, polygon
 
 
@@ -69,7 +70,7 @@ def main():
     parser.add_argument('config', type=Path)
     parser.add_argument('stage', type=Path)
     parser.add_argument('out', type=Path)
-    parser.add_argument('--blender', default='blender')
+    parser.add_argument('--blender', help='Override the project Blender executable')
     parser.add_argument('--lod', type=int, choices=range(3), default=2)
     parser.add_argument('--fit', action='store_true')
     parser.add_argument('--camera', type=Path, help='Lock to an earlier camera.json')
@@ -111,11 +112,12 @@ def main():
         from atlas_component_report import check_previous
         check_previous(config, camera, args.previous)
     shutil.copyfile(args.stage, out/'source-stage.py')
-    command = [args.blender,'-b','--factory-startup','--disable-autoexec','--python-exit-code','17',
-               '--python',str(Path(__file__).with_name('atlas_render.py').resolve()),'--',
-               str(root),str(args.stage.resolve()),str(out)]
-    with (out/'render.log').open('w') as log:
-        subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)
+    with background.command(Path(__file__).with_name('atlas_render.py').resolve(),
+                            root, args.stage.resolve(), out, binary=args.blender) as command:
+        with (out/'render.log').open('w') as log:
+            result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
+            if result.returncode:
+                raise SystemExit(result.returncode)
     projected = json.loads((out/'projected.json').read_text())
     errors = [np.linalg.norm(np.subtract(projected[k],v['pixel'])) for k,v in config['landmarks'].items()
               if v['role']=='fit' and k in projected]

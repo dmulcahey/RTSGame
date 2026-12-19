@@ -1,16 +1,40 @@
 #!/bin/bash
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd -P "$(dirname "$0")/.."
+case "${1:-}" in
+  import|build|diagnostics) [[ "$#" == 1 ]] || { echo 'Unexpected Editor arguments' >&2; exit 2; };;
+  pipeline) ;;
+  *) echo "Usage: Tools/editor.sh import|pipeline [serve|check|test FILTER]|build|diagnostics" >&2; exit 2;;
+esac
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
-  exec python3 ../benchmark/isolation.py ./Tools/editor.sh "$@"
+  exec ./Tools/python.sh -B ../benchmark/isolation.py --resource editor --wait 600 --timeout 2700 ./Tools/editor.sh "$@"
 fi
+./Tools/python.sh -B ../benchmark/isolation.py check crossing-editor-preview
+if [[ -f Directory.Build.targets || -e Rules/RidgeScale.json ]]; then ./Tools/python.sh -B Tools/projections.py; fi
 mkdir -p Logs Builds
-engine="/Applications/Unity/Hub/Editor/6000.7.0f1/Unity.app/Contents/MacOS/Unity"
-python3 ../benchmark/isolation.py check crossing-editor-preview
+# Unity removes an orphaned .meta on first import. Keep the tracked GUID for a
+# later native build, restoring only the file the Editor actually removed.
+plugin=Assets/Plugins/CrossingWindow.bundle
+if [[ ! -e "$plugin" && -f "$plugin.meta" && ! -L "$plugin.meta" ]]; then
+  metadata="$(cat "$plugin.meta" && printf '.')"
+  restore_plugin_meta() {
+    if [[ ! -e "$plugin.meta" && ! -L "$plugin.meta" ]]; then
+      (set -C; printf '%s' "${metadata%.}" > "$plugin.meta")
+    fi
+  }
+  trap restore_plugin_meta EXIT
+fi
+if [[ "$1" == pipeline ]]; then
+  shift
+  ./Tools/python.sh -B Tools/editor_pipeline.py "$@"
+  ./Tools/python.sh -B ../benchmark/isolation.py check crossing-editor-exit-preview
+  exit
+fi
+engine="$(./Tools/python.sh -B Tools/toolchain.py editor --path editor)"
 # A synced Documents folder can restore old numbered copies during a build.
 # Unity merges every JSON file in these generated type database directories.
 # Preserve those copies outside the import path. Never touch project sources.
-python3 - <<'PY'
+./Tools/python.sh - <<'PY'
 import re
 import tempfile
 from pathlib import Path
@@ -27,15 +51,10 @@ PY
 graphics=(-nographics)
 case "${1:-}" in
   import) opts=(-quit);;
-  # macOS Bash 3 treats an empty array as unset under nounset.
-  pipeline) opts=(-noaudio);;
   # URP tests shader level and availability of multiple colour attachments
   # when filtering depth of field. A null graphics device strips the pass.
   diagnostics) opts=(-quit -executeMethod Crossing.Editor.Package.BuildDiagnostics); graphics=(-force-metal);;
   build) opts=(-quit -executeMethod Crossing.Editor.Package.Build); graphics=(-force-metal);;
-  *) echo "Usage: Tools/editor.sh import|pipeline|build|diagnostics" >&2; exit 2;;
 esac
 "$engine" -batchmode "${graphics[@]}" -projectPath "$PWD" -logFile "$PWD/Logs/$1.log" "${opts[@]}"
-# The Pipeline quit reply precedes the package manager's own exit.
-if [[ "$1" == pipeline ]]; then sleep 2; fi
-python3 ../benchmark/isolation.py check crossing-editor-exit-preview
+./Tools/python.sh -B ../benchmark/isolation.py check crossing-editor-exit-preview

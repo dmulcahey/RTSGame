@@ -2,10 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
-  exec python3 ../benchmark/isolation.py ./Tools/playtest.sh "$@"
+  exec ./Tools/python.sh ../benchmark/isolation.py ./Tools/playtest.sh "$@"
 fi
-python3 ../benchmark/isolation.py check start-playing-preview
-trap 'python3 ../benchmark/isolation.py check finished-playing-preview' EXIT
+./Tools/python.sh ../benchmark/isolation.py check start-playing-preview
+trap './Tools/python.sh ../benchmark/isolation.py check finished-playing-preview' EXIT
 args=(-screen-fullscreen 0 -screen-height 810 -screen-width 1440)
 case "${1:-}" in
   check) folder="Stage"; args=(-screen-fullscreen 0 -screen-width 1920 -screen-height 1080 -crossing-click-check);;

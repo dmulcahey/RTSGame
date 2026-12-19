@@ -6,7 +6,7 @@ Apply the [static human rule](../README.md#standing-rule-for-static-humans). For
 
 ```sh
 D=Crossing/Tools/Atlas/regions
-V=benchmark/.venv/bin/python
+V="$(Crossing/Tools/python.sh --atlas --path)"
 "$V" -B "$D/test_regions.py"
 "$V" -B "$D/atlas_regions.py" inspection.json report.json
 ```

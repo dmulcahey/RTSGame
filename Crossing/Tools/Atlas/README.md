@@ -10,7 +10,7 @@ A static person in a finished asset is a defect. Inspect every LOD, shadow, refl
 
 ## Route a correction
 
-1. [Record the contract and defect](evidence/README.md). From the project root run `python3 -B Crossing/Tools/Atlas/evidence/atlas_evidence.py init DIR ASSET REVISION` in a new private directory, fill in the real owners and inputs, then use `plan DIR`. Record the last successful check as well as failures. Missing evidence is unverified. A changed input invalidates dependent results.
+1. [Record the contract and defect](evidence/README.md). From the project root run `Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/evidence/atlas_evidence.py init DIR ASSET REVISION` in a new private directory, fill in the real owners and inputs, then use `plan DIR`. Record the last successful check as well as failures. Missing evidence is unverified. A changed input invalidates dependent results.
 2. [Build and compare](../KitTransfer/Blender/Atlas.md) using the editable master and complete linked assembly. Annotate visible regions, camera confidence and physical units. [Preflight](../KitTransfer/Blender/Preflight.md) runs before rendering. Use an explicit stage and rules. Investigate every exception. A diagnostic render of a held mesh is evidence for repair only. Use the same camera, references, level and pixel coordinates for `--previous`. Preserve both component and full-assembly reports.
 3. For moving parts, use [the Heavy example](../KitTransfer/Blender/Heavy.md) for the independent kinematics, actual transformed geometry, clearance and deliberate control. Each different rig needs its own verified motion mapping. Compare with the runtime transform before relying on an offline checker. Use [paired edge measurements](../KitTransfer/Blender/Market.md) for architectural openings.
 4. [Stage material inspection](inspection/README.md) and [effect playback](effects/README.md) only on the disposable, assembled QA copy. Retain its clean source and binary. Bind the presets by absolute path. Reuse one diagnostic build for all supported input changes. Source or shader code changes require compilation. Validate the controls and compare only the relevant [material regions](regions/README.md). Use the normal game camera and genuine event path as well as the isolated cases.
@@ -22,7 +22,11 @@ Run engine operations one at a time using the project benchmark wrapper on a dis
 
 ## Run a production case
 
-The [command](atlas) resolves ID under `ATLAS_CASES` or the private increments directory. Use `--cases DIR` to choose a separate history. Keep the working directory private. The standard isolated project slot and absolute Blender executable must be configured for engine jobs. The selected player must be a disposable app under /private/tmp. The runner always invokes run-comparison.sh. Coordinate the slot with other benchmark owners.
+The [command](atlas) resolves ID under `ATLAS_CASES` or the private increments directory. Use `--cases DIR` to choose a separate history. Keep the working directory private. Set `ATLAS_SLOT` to the name of an existing disposable slot. The selected player must be a disposable app under /private/tmp.
+
+The runner uses `benchmark/run-comparison.sh` or an absolute `ATLAS_WRAPPER` pointing to its isolated copy. Both `--mesh SLOT run COMMAND ...` and `--mesh SLOT measure COMMAND ...` launch under the shared lease in `SLOT/Crossing` beside the wrapper's `benchmark` directory. Use a direct directory with letters, digits, underscores or hyphens. Symlinks, missing slots, unsupported modes and unknown wrapper flags fail before any legacy benchmark. Both modes check for other engines. Measurement also checks CPU availability before and after the command. Use absolute input paths.
+
+The [tool resolver](../toolchain.py) finds Blender and the Atlas host Python. See [discovery and overrides](../KitTransfer/Blender/Atlas.md#inputs). Test the wrapper with `Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/test_route.py` on an idle Mac. It uses temporary slots, the real lease and an npm tripwire. Use `Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/test_cli.py` for the offline command and receipt checks.
 
 ```sh
 A=Crossing/Tools/Atlas/atlas

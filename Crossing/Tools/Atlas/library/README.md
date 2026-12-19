@@ -3,10 +3,10 @@
 Run from the repository root. Searches are case insensitive. Every word must match the same example.
 
 ```sh
-python3 -B Crossing/Tools/Atlas/library/components.py "gun mount" --asset CU-N14
-python3 -B Crossing/Tools/Atlas/library/components.py hydraulic --asset FS-N12
-python3 -B Crossing/Tools/Atlas/library/components.py "cobalt panel"
-python3 -B Crossing/Tools/Atlas/library/test_components.py
+Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/library/components.py "gun mount" --asset CU-N14
+Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/library/components.py hydraulic --asset FS-N12
+Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/library/components.py "cobalt panel"
+Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/library/test_components.py
 ```
 
 Start with the returned plate, approved preview and review limits. Open the existing Blender master or the named construction source. Reuse the Unity prefab where present. Confirm scale, physical clearance, joint attributes and material consumers on the destination before authoring. A visual pass belongs to the reviewed example. Each adaptation still needs its own review.

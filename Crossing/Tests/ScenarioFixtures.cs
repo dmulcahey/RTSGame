@@ -39,8 +39,11 @@ namespace Crossing
     {
         // For a failed test only. Never certify a divergent mark by seeking
         // past it. Each candidate prefix replays from its original first tick.
-        internal RecordedMatch VerifiedPrefix()
+        internal RecordedMatch VerifiedPrefix() => VerifiedPrefix(out _);
+
+        internal RecordedMatch VerifiedPrefix(out (int Tick, int Applied)? failure)
         {
+            failure = null;
             RecordedMatch Through(int index) => new RecordedMatch(Inputs.Take(Marks[index].Applied).ToArray(),
                 Marks.Take(index + 1).ToArray(), SnapshotEvery, FingerprintEvery, Seed, StagedAtStart);
             int low = 0, high = Marks.Length;
@@ -50,8 +53,15 @@ namespace Crossing
             {
                 int mid = low + (high - low) / 2;
                 var test = Through(mid);
-                try { test.Verify(); valid = test; low = mid; }
-                catch (InvalidDataException) { high = mid; }
+                var cursor = new MatchCursor(test);
+                try { cursor.Advance(test.EndTick, test.InputCount); valid = test; low = mid; }
+                catch (InvalidDataException)
+                {
+                    // Use the actual replay position. A divergent order may
+                    // precede the next stored checkpoint or fingerprint.
+                    failure = (cursor.Tick, cursor.Applied);
+                    high = mid;
+                }
             }
             return valid;
         }

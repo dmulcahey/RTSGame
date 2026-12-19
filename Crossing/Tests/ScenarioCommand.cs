@@ -161,7 +161,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             a.End();
                             if (script != null && (scene.Tick != tick || applied != (scene.Applied == -1 ? last : scene.Applied)))
                                 throw new ArgumentException("Replay position conflicts with the case opening.");
-                            var cursor = source.Open(tick, applied);
+                            var cursor = RestoreArchive(bytes, source, () => source.Open(tick, applied));
                             var (pov, ids) = script == null ? (-1, new Dictionary<string, int>()) : scene.Select!(cursor.Game);
                             var actors = new Dictionary<string, object>();
                             if (ids.Count > 0)
@@ -186,7 +186,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         string policy = a.Flag("ai") ?? "recorded";
                         int ticks = a.Number("ticks", 0, 1_000_000);
                         a.End();
-                        Export(destination, Branch(source, tick, applied, ticks, policy));
+                        Export(destination, RestoreArchive(bytes, source, () => Branch(source, tick, applied, ticks, policy)));
                         break;
                     }
                     default: throw new ArgumentException(Usage);

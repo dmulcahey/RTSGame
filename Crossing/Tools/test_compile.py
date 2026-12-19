@@ -1,0 +1,86 @@
+"""Cache, stale-source and diagnostic behavior without launching the Editor."""
+from pathlib import Path
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import compile as preflight
+import projections
+
+
+class Catalogue(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory(prefix="compile probe ")
+        self.addCleanup(work.cleanup)
+        root = Path(work.name).resolve()
+        self.project = root/"Crossing"
+        (self.project/"Tools").mkdir(parents=True)
+        (self.project/"Rules").mkdir()
+        for path in ("Tools/scale.py", "Tools/projections.py", "Rules/RidgeScale.json"):
+            shutil.copyfile(preflight.PROJECT/path, self.project/path)
+        import scale
+        source = self.project/"Rules/RidgeScale.json"
+        for path, data in scale.projections(scale.decode(source.read_bytes())).items():
+            (root/path).parent.mkdir(parents=True, exist_ok=True)
+            (root/path).write_bytes(data)
+
+    def test_cache_is_content_based(self):
+        initial, result = projections.check(self.project)
+        self.assertEqual("verified", result)
+        self.assertEqual((initial, "unchanged"), projections.check(self.project))
+        path = self.project.parent/next(iter(initial["outputs"]))
+        source, timestamp = path.read_bytes(), path.stat().st_mtime_ns
+        path.write_bytes(source.replace(b" ", b"-", 1))
+        os.utime(path, ns=(timestamp, timestamp))
+        with self.assertRaisesRegex(ValueError, "stale projection"):
+            projections.check(self.project)
+        path.write_bytes(source)
+        generator = self.project/"Tools/scale.py"
+        generator.write_bytes(generator.read_bytes()+b"\n# fixture\n")
+        updated, state = projections.check(self.project)
+        self.assertEqual("verified", state)
+        self.assertEqual(initial["outputs"], updated["outputs"])
+        self.assertNotEqual(initial["key"], updated["key"])
+
+    def test_interruption_and_incomplete_receipt(self):
+        proof, _ = projections.check(self.project)
+        journal = self.project/"Rules/.ridge-scale.pending"
+        journal.touch()
+        with self.assertRaisesRegex(ValueError, "Interrupted scale"):
+            projections.check(self.project)
+        journal.unlink()
+        receipt = self.project/"Builds/Tools/scale-verified.json"
+        damaged = json.loads(receipt.read_bytes())
+        damaged["outputs"].popitem()
+        receipt.write_text(json.dumps(damaged))
+        self.assertEqual((proof, "verified"), projections.check(self.project))
+        (self.project/"Rules/RidgeScale.json").unlink()
+        with self.assertRaisesRegex(ValueError, "regular input"):
+            projections.check(self.project)
+
+    def test_first_useful_error_and_log(self):
+        log = self.project/"compile.log"
+        bad = "Worker.cs(20,7): error CS0103: MissingActor"
+        with self.assertRaises(ValueError) as failure:
+            preflight.run([sys.executable, "-c", f"print('run'); print({bad!r}); raise SystemExit(1)"],
+                          self.project, log, os.environ)
+        self.assertIn(bad, str(failure.exception))
+        self.assertIn(str(log), str(failure.exception))
+        self.assertTrue(log.read_text().startswith("run\n"))
+
+    def test_flags_and_scoped_outputs(self):
+        with patch.object(preflight, "managed") as compiler, patch("sys.stderr"):
+            for flags in (["--target", "all", "--target", "checks"],
+                          ["--target", "checks", "--define", "UNITY_EDITOR"],
+                          ["--target", "checks", "--output", str(self.project/"Assets")]):
+                with self.assertRaises(SystemExit):
+                    preflight.main(["--project", str(self.project), *flags])
+            compiler.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

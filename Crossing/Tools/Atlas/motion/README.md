@@ -4,7 +4,7 @@ Use the benchmark environment's Python with NumPy. Keep the case and report priv
 
 ## Evaluate a sampled assembly
 
-Run `benchmark/.venv/bin/python -B Crossing/Tools/Atlas/motion/envelope.py SPEC.json NEW_REPORT.json`. A hold or unknown rendering bounds returns 1. Missing moving components or nonfinite coordinates invalidate the test. Use every relevant pose, including state transitions. Refine at contacts and include independently established analytical bounds to cover intervals between samples.
+Run `Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/motion/envelope.py SPEC.json NEW_REPORT.json`. A hold or unknown rendering bounds returns 1. Missing moving components or nonfinite coordinates invalidate the test. Use every relevant pose, including state transitions. Refine at contacts and include independently established analytical bounds to cover intervals between samples.
 
 ```json
 {
@@ -40,6 +40,6 @@ For Blender animation, replace rest and moving with `objects` mapping each logic
 
 ## Heavy export
 
-[Heavy export](../../KitTransfer/Blender/Heavy.md) generates six sidecars automatically. For a diagnostic replay over frozen buffers use `benchmark/.venv/bin/python -B Crossing/Tools/Atlas/motion/heavy_bounds.py BIN_DIR NEW_DIR --capture TRACE`. The adapter reuses the calibrated production probe's independent solution on evaluated rigid groups. The far level holds its rest pose. It unions rest, synthetic and optional logged poses with analytical pad bounds. The pad proof assumes lateral and forward displacement plus 0.88 times absolute yaw in radians stays within 0.10 mesh metres under RidgeMotion. Recheck these assumptions after controller changes. Non-foot motion remains sampled.
+[Heavy export](../../KitTransfer/Blender/Heavy.md) generates six sidecars automatically. For a diagnostic replay over frozen buffers use `Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/motion/heavy_bounds.py BIN_DIR NEW_DIR --capture TRACE`. The adapter reuses the calibrated production probe's independent solution on evaluated rigid groups. The far level holds its rest pose. It unions rest, synthetic and optional logged poses with analytical pad bounds. The pad proof assumes lateral and forward displacement plus 0.88 times absolute yaw in radians stays within 0.10 mesh metres under RidgeMotion. Recheck these assumptions after controller changes. Non-foot motion remains sampled.
 
 The exporter retains the old culling minimum, adds 20 mm of margin to each measured requirement and rounds expansion outward to centimetres. Levels of a faction share the largest envelope. Unity checks the schema, body stream and three rig input hashes, extents and consistency across levels before issuing writes. Reopen with the same six pairs. Preserve input provenance for the motion trace and tool versions separately. Never use a passing bounds record as appearance approval.

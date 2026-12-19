@@ -6,16 +6,18 @@ Apply the [static human rule](../../Atlas/README.md#standing-rule-for-static-hum
 
 ## Inputs
 
-Use the existing benchmark Python with NumPy and Pillow, plus Blender in background mode. No add-ons. Use the project's existing exclusive wrapper and the private disposable project operator. Set R to the absolute copied benchmark/run-comparison.sh path, lane to its disposable project name and caseDir to the private case directory. From the checkout root run the following.
+Use the [isolated slot](../../Atlas/README.md#run-a-production-case) and set `caseDir` to the private case directory. From the checkout root, resolve the host Python with NumPy and Pillow. The comparator resolves Blender through the same toolchain as preflight and [export](README.md#editor-transfer). Blender uses its bundled Python, a temporary user configuration, factory startup, offline mode and disabled autoexec. Only trusted local scripts belong here. Leave user add-ons disabled.
 
 ```bash
 T="$PWD/Crossing/Tools/KitTransfer/Blender"
-V="$PWD/benchmark/.venv/bin/python"
-BINARY=/Applications/Blender.app/Contents/MacOS/Blender
-"$R" --mesh "$lane" run "$V" -B "$T/atlas_compare.py" \
+R="${ATLAS_WRAPPER:-$PWD/benchmark/run-comparison.sh}"
+V="$(Crossing/Tools/python.sh --atlas Crossing/Tools/toolchain.py atlas --path python)"
+"$R" --mesh "$ATLAS_SLOT" run "$V" -B "$T/atlas_compare.py" \
   "$caseDir/config.json" "$T/heavy_stage.py" "$caseDir/first" \
-  --blender "$BINARY" --lod 0 --fit
+  --lod 0 --fit
 ```
+
+Inspect discovery with `Crossing/Tools/python.sh --atlas Crossing/Tools/toolchain.py blender --path blender`. The comparator's explicit `--blender` takes priority over `ATLAS_BLENDER`, then `BLENDER_BIN`. Set `ATLAS_PYTHON` only for an equivalent locked uv environment. [Verify or restore the Homebrew-based interpreter](../../dependencies/README.md#python) before starting a slot. Invalid explicit overrides fail. The standalone comparator propagates Blender script failures as exit code 17. The Atlas case runner records a failed check and stops dependants. Inspect the private render log for the cause.
 
 The example loads the pre-existing complete near Heavy as a control. Use an inexpensive whole blockout for new work. Supply a new directory each time. Compare subsequent changes with `--camera "$caseDir/first/camera.json"` in place of `--fit`. Omit both options for the supplied camera, useful when architecture has too few reliable anchors. Use `--quick` only for a diagnostic matched frame. The complete comparison must include reverse and orthographic inspection.
 
@@ -93,4 +95,4 @@ Run the original command twice in separate new directories, adding `--camera "$c
 - Open **Components** in index.html. The local report links the original, candidate, previous, clay, ownership mask, neighbors, overlay, signed silhouette difference, landmark displacement and section. The mask uses Blender's accelerated triangle ray queries against the whole evaluated mesh scene at pixel centers, treating glass as opaque for ownership. It cannot measure transmission, displaced shading, hair or particles. Use equivalent explicit evaluated meshes for instanced components. Check the mask against the clay and use Unity for final appearance.
 - Inspect measurements.json for pixel offsets and missing, extra and shared area in this region. Optional `reference` and `intended` metadata stay separate from actual bounds and projected observations. No threshold confers approval. If the selected component no longer exists, keep that failure. To compare its replacement, use a prior whole-asset run for context and record the change of membership.
 
-Run `benchmark/.venv/bin/python -B -m unittest discover -s Crossing/Tools/KitTransfer/Blender -p 'test_atlas*.py'` from the checkout root for non-render controls.
+Run `Crossing/Tools/python.sh --atlas -m unittest discover -s Crossing/Tools/KitTransfer/Blender -p 'test_atlas*.py'` from the checkout root for non-render controls.

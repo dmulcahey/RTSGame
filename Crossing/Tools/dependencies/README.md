@@ -1,0 +1,76 @@
+# Development tools on Apple silicon
+
+Run these commands from the repository root. Tool discovery works offline and checks the dependencies for one operation. A managed scenario needs the project Python environment and a stable .NET SDK matching the test project's target. It can run before importing Unity.
+
+## Python
+
+Install the exact Apple silicon Homebrew release of `python@3.15` (3.15.3) and, for benchmarks, `python@3.12` (3.12.16). Verify the Cellar installations under `/opt/homebrew`. Obtain [uv](https://github.com/astral-sh/uv/releases) 0.14.0 for macOS arm64 and verify its published checksum. Put the executable in `$HOME/Library/Developer/Crossing/Tools/bin/uv` or specify its absolute path in `UV_BIN`. An absolute `CROSSING_TOOLS` selects a different private tools directory.
+
+```sh
+./Crossing/Tools/python.sh --setup
+./Crossing/Tools/python.sh --path
+./Crossing/Tools/python.sh -c 'import numpy, PIL, codespell_lib'
+./Crossing/Tools/python.sh --benchmark --setup
+./Crossing/Tools/python.sh --benchmark -c 'import numpy, PIL, embreex.rtcore_scene'
+```
+
+Each setup creates a relocatable uv environment, syncs only hash-locked wheels and verifies imports before moving it into place. The project uses `$CROSSING_TOOLS/python` with [requirements.txt](requirements.txt). The benchmark uses the checkout's `benchmark/.venv` with [benchmark.txt](benchmark.txt). Append `--offline` to either setup command to require cached wheels. A private wheel directory can be supplied with `UV_NO_INDEX=1 UV_FIND_LINKS=/absolute/path`. The cache defaults to `$CROSSING_TOOLS/uv-cache`. uv never downloads a Python interpreter here.
+
+Setup verifies an existing environment and leaves it intact. For a damaged project environment choose a fresh private tools root and supply `UV_BIN`. For benchmark recovery test a fresh checkout first. Keep earlier environments available until the replacement passes. Use the launcher for Python entry points and `sys.executable` for children. The launcher disables environment overrides and user site packages. No shell activation or profile changes are needed.
+
+## Resolve one operation
+
+```sh
+./Crossing/Tools/python.sh Crossing/Tools/toolchain.py scenario
+./Crossing/Tools/python.sh Crossing/Tools/toolchain.py host --path dotnet
+./Crossing/Tools/python.sh Crossing/Tools/toolchain.py editor --path editor
+./Crossing/Tools/python.sh Crossing/Tools/toolchain.py pipeline --path unity
+./Crossing/Tools/python.sh Crossing/Tools/test_toolchain.py
+```
+
+Pass `--project /absolute/path/to/Crossing` to check another copy. `--path NAME` returns one executable or directory. Omit that flag for JSON. An invalid explicit executable fails the affected operation.
+
+| Operation | Requirements and overrides |
+| --- | --- |
+| `scenario`, `check`, `host` | `DOTNET_BIN` and `DOTNET_ROOT` must agree. Check uses the project venv's codespell. Host also requires the matching Native AOT compiler, native tools and Homebrew static libraries for OpenSSL 3, Brotli and Zstandard. |
+| `native`, `profile` | Apple clang and the macOS SDK from Xcode. Select with `DEVELOPER_DIR` and `CLANG`. Profile adds `XCTRACE_BIN`. |
+| `editor`, `pipeline`, `preflight` | An Editor and matching Mac Mono module for [ProjectVersion.txt](../../ProjectSettings/ProjectVersion.txt), with [manifest](../../Packages/manifest.json) and [lock](../../Packages/packages-lock.json) in sync. Set `UNITY_EDITOR` to the executable or use `$CROSSING_TOOLS/Unity/<version>/Unity.app` or the matching Hub installation. Pipeline adds Unity CLI 1.4.0 in `$CROSSING_TOOLS/bin/unity` or `UNITY_CLI`. Preflight needs imported assemblies from the same revision and package lock, optionally via `--assemblies /path/to/Library/ScriptAssemblies`. |
+| `blender`, `atlas` | Blender 5.3.1 in the tools root or Applications. `ATLAS_BLENDER` takes precedence over `BLENDER_BIN`. Atlas defaults to the project environment. `ATLAS_PYTHON` must point to a qualified venv's absolute `bin/python`. |
+| `browser` | Stable Node 20 or newer via `NODE_BIN`, and locked Playwright and Chromium. |
+| `source`, `media`, `sign`, `uv` | Override executables with the upper-case name plus `_BIN`, such as `GIT_BIN`, `FFMPEG_BIN` or `UV_BIN`. Git defaults to `/usr/bin/git` with its macOS credential helper. The optional `git_local` executable is for local archives. Keep private tool binaries scoped to the invocation. |
+
+## Browser setup
+
+Use a fresh private installation directory. Copy both npm lock inputs together. Routine discovery reads the lock and installed browser version without fetching anything.
+
+```sh
+export PLAYWRIGHT_ROOT="${CROSSING_TOOLS:-$HOME/Library/Developer/Crossing/Tools}/browser"
+export PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_ROOT/browsers"
+mkdir -p "$PLAYWRIGHT_ROOT"
+cp Crossing/Tools/dependencies/package*.json "$PLAYWRIGHT_ROOT/"
+(
+  cd "$PLAYWRIGHT_ROOT" || exit
+  npm ci --ignore-scripts --no-audit --no-fund
+  ./node_modules/.bin/playwright install chromium --no-shell
+)
+./Crossing/Tools/python.sh Crossing/Tools/toolchain.py browser
+```
+
+Use the returned `paths.playwright` package and `paths.chromium` executable with a disposable headless context. Browser tests can run offline after setup.
+
+## Editor workflow
+
+Use a new sealed copy for each independent import. Run the committed revision under the project's isolation launcher. For uncommitted inputs, pass explicit repository paths to `workspace.py create` with `--take`. Save its owner token privately for cleanup.
+
+```sh
+parent="$(mktemp -d)"
+copy="$parent/working copy"
+./Crossing/Tools/python.sh Crossing/Tools/workspace.py create "$copy" --rev HEAD
+"$copy/Crossing/Tools/editor.sh" pipeline check
+```
+
+Use `pipeline test ClassName.MethodName` for a specific Editor test in a fresh sealed copy. `pipeline` or `pipeline serve` retains the batch session for scoped CLI use for up to 30 minutes. Every CLI operation needs the exact absolute `--project-path` and a verified child identity. The automated route discovers supported commands, waits up to 300 seconds for compilation and 1,200 for tests, validates reload and console state, and requests shutdown. On a timeout, inspect the operation ID and the copy's `Logs/pipeline.log`. Query the same operation if the owned session remains available. Never resubmit a pending write. No bridge or skill installation is required.
+
+`editor.sh import` runs a batch import. `build` and `diagnostics` use Metal for shader selection. Prepare native inputs with the project build wrappers first. Unity can update serialized settings on first import, so recheck the seal before reuse. Dispose of an altered copy with `workspace.py remove "$copy" --owner "$owner"` after shutdown, using the owner returned at creation.
+
+For an upgrade, compare the new Editor and matching modules on unchanged packages, then resolve package changes in a second disposable copy. Keep the old installation and earlier source revision available. Restore the earlier manifest, lock and Editor pin together in a fresh checkout for rollback. Never open an upgraded Library with an older Editor.

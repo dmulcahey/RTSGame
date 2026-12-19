@@ -3,6 +3,6 @@
        itself available to repair a stale checkout. -->
   <Target Name="CheckRidgeCatalogue" BeforeTargets="PrepareForBuild"
           Condition="'$(MSBuildProjectName)' == 'Checks' Or '$(MSBuildProjectName)' == 'Diagnostics' Or '$(MSBuildProjectName)' == 'CrossingServer'">
-    <Exec Command="python3 -B &quot;$(MSBuildThisFileDirectory)Tools/projections.py&quot;" />
+    <Exec Command="&quot;$(MSBuildThisFileDirectory)Tools/python.sh&quot; -B &quot;$(MSBuildThisFileDirectory)Tools/projections.py&quot;" />
   </Target>
 </Project>

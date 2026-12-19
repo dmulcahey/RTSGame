@@ -107,6 +107,45 @@ class Fixture(unittest.TestCase):
         self.assertFalse(list(self.root.glob('.sealing-*')))
         self.build(layer)
 
+    def test_real_stop_during_archive(self):
+        # Stall both ends of the pipe. A stop to the parent alone must reap
+        # both children, even when git cannot make progress writing to tar.
+        binary = self.root/'bin'
+        binary.mkdir()
+        git = binary/'git'
+        tar = binary/'tar'
+        git.write_text("""#!/bin/sh
+case "$3" in
+    rev-parse) echo 1111111111111111111111111111111111111111 ;;
+    ls-tree) exit 0 ;;
+    archive) echo $$ > "$PROBE/archive"; exec /bin/sleep 12 ;;
+    *) exit 2 ;;
+esac
+""")
+        tar.write_text('#!/bin/sh\necho $$ > "$PROBE/consumer"\nexec /bin/sleep 12\n')
+        for script in (git, tar):
+            script.chmod(0o700)
+        env = dict(os.environ, PATH=str(binary)+os.pathsep+os.environ['PATH'], PROBE=str(self.root))
+        for sig, group in ((signal.SIGTERM, False), (signal.SIGHUP, True)):
+            with self.subTest(sig=sig, group=group):
+                files = [self.root/'archive', self.root/'consumer']
+                with subprocess.Popen([sys.executable, '-B', ws.__file__, 'create', self.dest],
+                                      env=env, start_new_session=True) as parent:
+                    deadline = time.monotonic()+5
+                    while not all(p.is_file() and p.stat().st_size for p in files) and time.monotonic()<deadline:
+                        if parent.poll() is not None:
+                            self.fail('Archive did not reach the stop fixture')
+                        time.sleep(.03)
+                    (os.killpg if group else os.kill)(parent.pid, sig)
+                    self.assertEqual(parent.wait(timeout=6), 128+sig)
+                for path in files:
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(int(path.read_text()), 0)
+                    path.unlink()
+                self.assertEqual(self.original.read_text(), 'original')
+                self.assertFalse(self.dest.exists())
+                self.assertFalse(list(self.root.glob('.sealing-*')))
+
 
 class Isolation(unittest.TestCase):
     def setUp(self):

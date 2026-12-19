@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 # Code sign away from the File Provider folder. Finder can otherwise add
 # metadata between the native framework and outer application signatures.
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/crossing-sign.XXXXXXXX")"
+trap '/bin/rm -rf -- "$scratch"' EXIT
 app="$scratch/The Crossing.app"
 ditto --noextattr --norsrc "Builds/Stage/The Crossing.app" "$app"
 mkdir -p "$app/Contents/Helpers"
@@ -20,4 +21,3 @@ ditto --noextattr --norsrc "$app" "Builds/Stage/The Crossing.app"
 codesign --verify --deep "Builds/Stage/The Crossing.app"
 file "$app/Contents/MacOS/The Crossing"
 grep -E 'Crossing built|error CS|Shader error' Logs/build.log
-python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1])' "$scratch"

@@ -2,10 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
-  exec python3 ../benchmark/isolation.py ./Tools/preview.sh "$@"
+  exec ./Tools/python.sh ../benchmark/isolation.py ./Tools/preview.sh "$@"
 fi
-python3 ../benchmark/isolation.py check crossing-preview
-trap 'python3 ../benchmark/isolation.py check crossing-exit-preview' EXIT
+./Tools/python.sh ../benchmark/isolation.py check crossing-preview
+trap './Tools/python.sh ../benchmark/isolation.py check crossing-exit-preview' EXIT
 app="Builds/Stage/The Crossing.app/Contents/MacOS/The Crossing"
 "$app" -screen-fullscreen 0 -screen-width 1440 -screen-height 810 -logFile "$PWD/Logs/preview.log" -crossing-review -capture-sdr "$@"
 if grep -E 'Exception|Shader error|Error:|timed out|stripped from the build' Logs/preview.log; then exit 1; fi

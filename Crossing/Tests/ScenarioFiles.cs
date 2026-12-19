@@ -67,38 +67,61 @@ namespace Crossing
             }
             catch (Exception fault)
             {
-                try
-                {
-                    string folder = bundle ?? NewFolder("failed");
-                    string original = Path.Combine(folder, "original.rcm");
-                    if (bundle == null) Save(original, bytes);
-                    fault.Data["ScenarioFolder"] = folder;
-                    string reproduce = "Tools/scenario.sh verify " + Quote(original);
-                    RecordedMatch? prefix = null;
-                    if (source != null)
-                    {
-                        try { prefix = source.VerifiedPrefix(); }
-                        catch (Exception error) { Write(folder, "prefix-error.json", new { error.Message }); }
-                    }
-                    var mark = prefix?.Marks.Last(m => m.State != null);
-                    if (prefix != null && mark is MatchMark at)
-                    {
-                        Save(Path.Combine(folder, "history.rcm"), prefix.Encode());
-                        Save(Path.Combine(folder, "checkpoint.rcm"),
-                            prefix.Window(at.Tick, at.Tick, at.Applied, at.Applied).Encode());
-                    }
-                    Write(folder, "failure.json", new {
-                        name = "source", recording = Hash(bytes), failingTick = (int?)null,
-                        expected = "A compatible recording with a verified history", actual = fault.Message,
-                        reason = fault.GetType().Name, reproduce, lastValidOperation = prefix?.InputCount,
-                        lastValidTick = prefix?.EndTick, checkpoint = mark?.Tick, checkpointOperation = mark?.Applied
-                    });
-                }
-                catch (Exception storage)
-                {
-                    Console.Error.WriteLine("Could not retain complete source evidence. " + storage.Message);
-                }
+                RetainSource(bytes, source, fault, bundle);
                 throw;
+            }
+        }
+
+        // Replay and fork seek on demand. Preserve an incompatible opening
+        // without making every successful seek replay the whole match.
+        internal static T RestoreArchive<T>(byte[] bytes, RecordedMatch source, Func<T> restore)
+        {
+            try { return restore(); }
+            catch (InvalidDataException fault)
+            {
+                RetainSource(bytes, source, fault, null);
+                throw;
+            }
+        }
+
+        private static void RetainSource(byte[] bytes, RecordedMatch? source, Exception fault, string? bundle)
+        {
+            try
+            {
+                string folder = bundle ?? NewFolder("failed");
+                string original = Path.Combine(folder, "original.rcm");
+                if (bundle == null) Save(original, bytes);
+                fault.Data["ScenarioFolder"] = folder;
+                string reproduce = "Tools/scenario.sh verify " + Quote(original);
+                RecordedMatch? prefix = null;
+                (int Tick, int Applied)? failure = null;
+                if (source != null)
+                {
+                    try { prefix = source.VerifiedPrefix(out failure); }
+                    catch (Exception error) { Write(folder, "prefix-error.json", new { error.Message }); }
+                }
+                var mark = prefix?.Marks.Last(m => m.State != null);
+                if (prefix != null && mark is MatchMark at)
+                {
+                    Save(Path.Combine(folder, "history.rcm"), prefix.Encode());
+                    Save(Path.Combine(folder, "checkpoint.rcm"),
+                        prefix.Window(at.Tick, at.Tick, at.Applied, at.Applied).Encode());
+                }
+                Write(folder, "failure.json", new {
+                    name = "source", recording = Hash(bytes), failingTick = failure?.Tick, operation = failure?.Applied,
+                    expected = "A compatible recording with a verified history", actual = fault.Message,
+                    reason = fault.GetType().Name, reproduce, lastValidOperation = prefix?.InputCount,
+                    lastValidTick = prefix?.EndTick, checkpoint = mark?.Tick, checkpointOperation = mark?.Applied
+                });
+                if (prefix != null)
+                {
+                    try { Write(folder, "recent.json", Recent(prefix, prefix.Fork(prefix.EndTick))); }
+                    catch (Exception error) { Write(folder, "observation-error.json", new { error.Message }); }
+                }
+            }
+            catch (Exception storage)
+            {
+                Console.Error.WriteLine("Could not retain complete source evidence. " + storage.Message);
             }
         }
 

@@ -1,4 +1,4 @@
-"""Run with python3 -B Crossing/Tools/Atlas/test_cli.py. No real engine launches."""
+"""Run with Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/test_cli.py. No real engine launches."""
 import json
 import os
 from pathlib import Path
@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 
-cli = runpy.run_path(str(Path(__file__).with_name("atlas")))
+cli = runpy.run_path(str(Path(__file__).with_name("atlas_cli.py")))
 ledger = cli["ledger"]
 
 
@@ -45,6 +45,9 @@ class AtlasCommands(unittest.TestCase):
         env = patch.dict(os.environ,ATLAS_WRAPPER=str(self.wrapper),ATLAS_SLOT="test")
         env.start()
         self.addCleanup(env.stop)
+        resolver = patch.object(cli["background"], "tool", side_effect=lambda operation, key: key)
+        resolver.start()
+        self.addCleanup(resolver.stop)
         guard = patch.object(subprocess,"run",side_effect=self.execute)
         self.calls = guard.start()
         self.addCleanup(guard.stop)
@@ -67,7 +70,10 @@ class AtlasCommands(unittest.TestCase):
         if "--mesh" in cmd:
             self.assertEqual(cmd[:4],[str(self.wrapper.resolve()),"--mesh","test","run"])
             self.assertIn("--background",cmd)
+            self.assertIn("--factory-startup",cmd)
+            self.assertIn("--offline-mode",cmd)
             self.assertIn("--disable-autoexec",cmd)
+            self.assertEqual(cmd[cmd.index("--python-exit-code")+1],"17")
             (Path(cmd[-2])/"preflight.json").write_text('{"status":"Pass"}')
         else:
             self.assertIn("frames",cmd)
@@ -97,6 +103,23 @@ class AtlasCommands(unittest.TestCase):
         with patch.dict(os.environ,ATLAS_SLOT="../live"):
             with self.assertRaises(ValueError):
                 list(cli["jobs"](self.root,self.checks["component"],self.cases))
+        self.calls.assert_not_called()
+
+    def test_preflight_does_not_inherit_user_scripts(self):
+        with patch.dict(os.environ, PYTHONPATH="host-site", BLENDER_USER_SCRIPTS="live"):
+            job = cli["jobs"](self.root, self.checks["component"], self.cases)
+            try:
+                cmd = next(job)
+                for key in ("PYTHONPATH", "BLENDER_USER_SCRIPTS"):
+                    self.assertEqual(cmd[cmd.index(key)-1], "-u")
+                home = Path(next(x.split("=", 1)[1] for x in cmd if x.startswith("HOME=")))
+                self.assertTrue(home.is_dir())
+                self.assertIn("BLENDER_USER_RESOURCES="+str(home), cmd)
+                self.assertIn("PYTHONDONTWRITEBYTECODE=1", cmd)
+                self.assertEqual(cmd[cmd.index("--python")+1], str(Path(__file__).with_name("preflight.py").resolve()))
+            finally:
+                job.close()
+            self.assertFalse(home.exists())
         self.calls.assert_not_called()
 
     def test_reuse_stale_proof_and_input_change(self):

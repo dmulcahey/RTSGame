@@ -91,9 +91,13 @@ namespace Crossing
             Require(Directory.GetFiles(completed).Length == 2 && Directory.GetDirectories(Path.Combine(root, "failed")).Length == 2 &&
                 ReadHistory(Path.Combine(failed, "history.rcm")).FinalFingerprint == history.FinalFingerprint,
                 "Completed retention deleted a failure.");
-            string Broken(byte[] input)
+            string Broken(byte[] input, bool seek = false)
             {
-                try { OpenArchive(input, true); }
+                try
+                {
+                    var source = OpenArchive(input, !seek);
+                    if (seek) RestoreArchive(input, source, () => source.Window(source.StartTick, source.EndTick));
+                }
                 catch (InvalidDataException error) when (error.Data["ScenarioFolder"] is string path)
                 {
                     Require(File.Exists(Path.Combine(path, "failure.json")) &&
@@ -104,9 +108,16 @@ namespace Crossing
             }
             string damaged = Broken(new byte[] { 1 });
             Require(!File.Exists(Path.Combine(damaged, "checkpoint.rcm")), "Invented a damaged archive checkpoint.");
-            string drift = Broken(Read(Path.Combine(divergence, "attempt.rcm")));
-            Require(ReadHistory(Path.Combine(drift, "history.rcm")).EndTick == 3 &&
-                ReadHistory(Path.Combine(drift, "checkpoint.rcm")).EndTick <= 3, "Lost the last verified source prefix.");
+            var invalid = Read(Path.Combine(divergence, "attempt.rcm"));
+            foreach (var drift in new[] { Broken(invalid), Broken(invalid, true) })
+            {
+                using var evidence = JsonDocument.Parse(Read(Path.Combine(drift, "failure.json")));
+                Require(ReadHistory(Path.Combine(drift, "history.rcm")).EndTick == 3 &&
+                    ReadHistory(Path.Combine(drift, "checkpoint.rcm")).EndTick <= 3 &&
+                    evidence.RootElement.GetProperty("failingTick").GetInt32() == 4 &&
+                    evidence.RootElement.GetProperty("operation").GetInt32() == 2 &&
+                    File.Exists(Path.Combine(drift, "recent.json")), "Lost source divergence or last verified prefix.");
+            }
             if (!OperatingSystem.IsWindows())
             {
                 const UnixFileMode owner = UnixFileMode.UserRead | UnixFileMode.UserWrite;
