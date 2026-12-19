@@ -21,7 +21,7 @@ namespace Crossing
             if(count<Players || count>MaxStarts) throw new ArgumentOutOfRangeException(nameof(count));
             var raw=(int[])plan.Clone();
             raw[LandFields]=MaxStarts-count;
-            return new RidgeMap(raw);
+            return Revised(raw);
         }
 
         public RidgeMap WithGap(int metres)
@@ -31,7 +31,7 @@ namespace Crossing
             if (metres==GapMetres) return this;
             int[] raw=(int[])plan.Clone();
             raw[GapIndex]=metres-DefaultGapMetres;
-            return new RidgeMap(raw);
+            return Revised(raw);
         }
 
         // Rotate and optionally reverse the three surveyed basins on one bank.
@@ -211,7 +211,7 @@ namespace Crossing
             raw[0]=compact?CompactInset:0;
             raw[62]=Breaks-coverCount;
             raw[63]=station/StationStep;
-            var candidate=new RidgeMap(raw);
+            var candidate=Revised(raw);
             if(!candidate.Playable()) return false;
             revised=candidate;
             return true;

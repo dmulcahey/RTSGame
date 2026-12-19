@@ -27,7 +27,7 @@ namespace Crossing
             // Lazily derived from the survey. Include the survey, placement,
             // cleared/built masks and deck sites even when no cache was touched.
             if (field.DeclaringType == typeof(RidgeMap))
-                return field.Name is not ("coast" or "estuaryLots" or "bridgeRuns" or "convoyWalls" or
+                return field.Name is not ("sourceSeed" or "coast" or "estuaryLots" or "bridgeRuns" or "convoyWalls" or
                     "shores" or "valleyCuts");
             if (field.DeclaringType?.DeclaringType == typeof(Duel) && field.DeclaringType.Name == "RidgeOpponent")
                 return field.Name != "waitingCarriers";

@@ -29,7 +29,7 @@ namespace Crossing
             if(!Frontier) throw new InvalidOperationException("Choose a Frontier profile first.");
             var raw=(int[])plan.Clone();
             raw[Extension]+=offset*ShelfVariants;
-            return new RidgeMap(raw);
+            return Revised(raw);
         }
 
         // Separate integer draws by role, so a richer profile cannot move a

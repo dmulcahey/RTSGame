@@ -18,8 +18,10 @@ namespace Crossing
             // A shared tick runs one plan. An intervening patrol check cannot
             // spend stock, update raid memory or move the planning clock.
             if (view.Config.ReactionTicks != 0 && !view.Config.PlanDue(view.Tick))
-                RidgeOpponent.React(view, Apply);
-            else opponent.Think(view, Apply);
+                RidgeOpponent.React(view, BotOrder);
+            else opponent.Think(view, BotOrder);
+            // React and Think may change memory even when no order was issued.
+            recording?.Decision(view.Seat);
         }
 
         // One per solo seat. The only match inputs are the same filtered

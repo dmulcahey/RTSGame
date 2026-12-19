@@ -44,7 +44,8 @@ internal static class Checks
     {
         if (Environment.GetEnvironmentVariable("CROSSING_SCENARIOS") == "1")
         {
-            RunProbes(MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.OpponentStateChecks, DuelChecks.MatchStateChecks);
+            RunProbes(MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.OpponentStateChecks,
+                DuelChecks.MatchStateChecks, DuelChecks.RecordingChecks);
             return;
         }
         if (Environment.GetEnvironmentVariable("CROSSING_ROLE_HOST") == "1")

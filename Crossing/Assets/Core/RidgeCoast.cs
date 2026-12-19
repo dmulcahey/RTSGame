@@ -23,7 +23,7 @@ namespace Crossing
                 throw new InvalidOperationException("Choose a Frontier or feeder survey first.");
             var raw=(int[])plan.Clone();
             raw[Extension]+=(CoastOffset-ProfileOffset)*ShelfVariants;
-            return new RidgeMap(raw);
+            return Revised(raw);
         }
     }
 

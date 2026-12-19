@@ -156,7 +156,18 @@ namespace Crossing
             nextId[seat] += 2;
         }
 
-        public bool Apply(int seat, Directive order)
+        public bool Apply(int seat, Directive order) => Submit(seat, order, InputOrigin.Player);
+
+        private bool BotOrder(int seat, Directive order) => Submit(seat, order, InputOrigin.Controller);
+
+        internal bool Submit(int seat, Directive order, InputOrigin origin)
+        {
+            bool accepted = Execute(seat, order);
+            recording?.Order(Tick, seat, order, origin, accepted);
+            return accepted;
+        }
+
+        private bool Execute(int seat, Directive order)
         {
             if (Winner >= 0 || (uint)seat > 1) return false;
             if (map == Arena.Ridge)
@@ -320,6 +331,13 @@ namespace Crossing
 
         public void Step()
         {
+            int before = Tick;
+            AdvanceClock();
+            recording?.AfterStep(before);
+        }
+
+        private void AdvanceClock()
+        {
             if (Winner >= 0) return;
             if (map == Arena.Ridge)
             {
@@ -419,15 +437,15 @@ namespace Crossing
                 if (Winner >= 0 || (Paused && !RidgeWillStep)) return;
                 // The host admits only readiness or surrender at tick zero.
                 // The AI's first economic orders use the same live tick.
-                if (Tick == 0) Apply(seat, new Directive(Maneuver.Commit, 1));
+                if (Tick == 0) BotOrder(seat, new Directive(Maneuver.Commit, 1));
                 else if (Config.AIDue(Tick)) RidgeThink(View(seat));
                 return;
             }
             if (Tick % (2 * Rate) != 0 || Winner >= 0) return;
             var view = View(seat);
-            if (view.Plan == 0) Apply(seat, new Directive(Maneuver.Commit, 1));
-            if (view.Stock >= HeavyCost) Apply(seat, new Directive(Maneuver.Train, 2));
-            else if (view.Stock >= PatrolCost) Apply(seat, new Directive(Maneuver.Train, 1));
+            if (view.Plan == 0) BotOrder(seat, new Directive(Maneuver.Commit, 1));
+            if (view.Stock >= HeavyCost) BotOrder(seat, new Directive(Maneuver.Train, 2));
+            else if (view.Stock >= PatrolCost) BotOrder(seat, new Directive(Maneuver.Train, 1));
 
             var enemyBase = Array.Find(view.Units, c => c.Seat != seat && c.Kind == Hull.Base);
             int ownSite = seat == 0 ? 0 : sites.Length - 1;
@@ -452,7 +470,7 @@ namespace Crossing
                     }
                 }
                 if (c.FiringAt >= 0) continue;
-                Apply(seat, new Directive(Maneuver.March, c.Id, x, y));
+                BotOrder(seat, new Directive(Maneuver.March, c.Id, x, y));
             }
         }
     }

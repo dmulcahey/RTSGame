@@ -183,6 +183,12 @@ namespace Crossing
             0 => 6, 1 => 5, 2 => 1, 3 or 4 or 5 => 3, 6 => 1, 7 => 2,
             8 => 5, 9 => 5, 10 => 6, 11 => 30000, _ => 100
         };
+        // A host can receive a blueprint without knowing which roll produced it.
+        // The archive always stores all parameters, including any subsequent edits.
+        private int? sourceSeed;
+        internal int? SourceSeed => Survey.sourceSeed;
+        private RidgeMap Revised(int[] values) => new RidgeMap(values) { sourceSeed = SourceSeed };
+
         public static RidgeMap Generate(int seed, bool compact = false, int coverCount = Breaks, bool extended = true)
         {
             if (coverCount<2 || coverCount>Breaks) throw new ArgumentOutOfRangeException(nameof(coverCount));
@@ -197,7 +203,7 @@ namespace Crossing
                 for (int i=1;i<62;i++) parameters[i] = rng.Next(-Limit(i),Limit(i)+1);
                 parameters[63] = rng.Next(-StationSteps,StationSteps+1);
                 parameters[GapIndex] = rng.Next(MinGapMetres,MaxGapMetres+1)-DefaultGapMetres;
-                var candidate=new RidgeMap(parameters);
+                var candidate=new RidgeMap(parameters) { sourceSeed = seed };
                 if(candidate.Playable()) return candidate;
             }
             // A template used for editor placement and checked by the same tests.
@@ -206,7 +212,7 @@ namespace Crossing
             fallback[62]=Breaks-coverCount;
             fallback[0]=parameters[0];
             fallback[Extension]=parameters[Extension];
-            var safe=new RidgeMap(fallback);
+            var safe=new RidgeMap(fallback) { sourceSeed = seed };
             if (!safe.Playable()) throw new InvalidOperationException("No accessible survey");
             return safe;
         }

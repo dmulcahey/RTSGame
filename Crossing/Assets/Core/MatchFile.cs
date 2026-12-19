@@ -1,0 +1,169 @@
+#nullable enable
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+
+namespace Crossing
+{
+    public sealed partial class RecordedMatch
+    {
+        public const int FileVersion = 1;
+        private const int Magic = 0x314D4352;
+        private const int HashLength = 32;
+        private const int Header = 8 * sizeof(int);
+        internal const int FileLimit = MaximumBytes + 1024 * 1024;
+
+        private static byte[] Exact(BinaryReader reader, int size)
+        {
+            MatchStream.Check(size >= 0 && size <= Duel.StateLimit &&
+                size <= reader.BaseStream.Length - reader.BaseStream.Position, "Truncated match data.");
+            byte[] bytes = reader.ReadBytes(size);
+            MatchStream.Check(bytes.Length == size, "Incomplete match data.");
+            return bytes;
+        }
+
+        private static void Block(BinaryWriter writer, byte[]? bytes)
+        {
+            writer.Write(bytes?.Length ?? 0);
+            if (bytes != null) writer.Write(bytes);
+        }
+
+        private static byte[]? Block(BinaryReader reader)
+        {
+            int size = reader.ReadInt32();
+            return size == 0 ? null : Exact(reader, size);
+        }
+
+        private void WriteBody(BinaryWriter writer)
+        {
+            writer.Write(SnapshotEvery);
+            writer.Write(FingerprintEvery);
+            writer.Write(Seed.HasValue);
+            if (Seed.HasValue) writer.Write(Seed.Value);
+            writer.Write(Inputs.Length);
+            foreach (var i in Inputs)
+            {
+                writer.Write(i.Tick);
+                writer.Write((byte)i.Origin);
+                writer.Write(i.Seat);
+                writer.Write((byte)i.Order.Action);
+                writer.Write(i.Order.Unit);
+                writer.Write(i.Order.X);
+                writer.Write(i.Order.Y);
+                writer.Write(i.Accepted);
+                Block(writer, i.Data);
+            }
+            writer.Write(Marks.Length);
+            foreach (var mark in Marks)
+            {
+                writer.Write(mark.Tick);
+                writer.Write(mark.Applied);
+                writer.Write(mark.Hash);
+                Block(writer, mark.State);
+            }
+        }
+
+        public byte[] Encode()
+        {
+            using var output = new MemoryStream();
+            using var writer = new BinaryWriter(output);
+            writer.Write(Magic);
+            writer.Write(FileVersion);
+            writer.Write(Duel.SimulationVersion);
+            writer.Write(Duel.StateFormat);
+            writer.Write(RidgeConfig.Version);
+            writer.Write(RidgeMap.Version);
+            writer.Write(Duel.Rate);
+            using var body = new MemoryStream();
+            using (var data = new BinaryWriter(body, System.Text.Encoding.UTF8, true)) WriteBody(data);
+            MatchStream.Check(body.Length <= MaximumBytes, "Match is too large.");
+            writer.Write((int)body.Length);
+            using (var compressed = new DeflateStream(output, CompressionLevel.Fastest, true))
+            {
+                body.Position = 0;
+                body.CopyTo(compressed);
+            }
+            writer.Write(MatchRecording.Fingerprint(output.ToArray()));
+            MatchStream.Check(output.Length <= FileLimit, "Compressed match is too large.");
+            return output.ToArray();
+        }
+
+        public static RecordedMatch Decode(byte[] file)
+        {
+            var recording = Read(file);
+            MatchStream.Check(!recording.Staged, "Development fixtures cannot be loaded as player matches.");
+            return recording;
+        }
+
+        internal static RecordedMatch Read(byte[] file)
+        {
+            MatchStream.Check(file.Length > Header + HashLength && file.Length <= FileLimit, "Invalid match length.");
+            int end = file.Length - HashLength;
+            using var reader = new BinaryReader(new MemoryStream(file, 0, end, false));
+            MatchStream.Check(reader.ReadInt32() == Magic, "Unknown match format.");
+            MatchStream.Check(reader.ReadInt32() == FileVersion && reader.ReadInt32() == Duel.SimulationVersion &&
+                reader.ReadInt32() == Duel.StateFormat && reader.ReadInt32() == RidgeConfig.Version &&
+                reader.ReadInt32() == RidgeMap.Version && reader.ReadInt32() == Duel.Rate,
+                "Incompatible match. Open it with its original version of The Crossing.");
+            using (var hasher = System.Security.Cryptography.SHA256.Create())
+                MatchStream.Check(hasher.ComputeHash(file, 0, end).SequenceEqual(file.Skip(end)), "Damaged match file.");
+            int length = reader.ReadInt32();
+            MatchStream.Check(length > 0 && length <= MaximumBytes, "Invalid match content size.");
+            byte[] raw = new byte[length];
+            using (var deflate = new DeflateStream(reader.BaseStream, CompressionMode.Decompress))
+            {
+                int pos = 0;
+                while (pos < length)
+                {
+                    int n = deflate.Read(raw, pos, length - pos);
+                    MatchStream.Check(n > 0, "Incomplete match file.");
+                    pos += n;
+                }
+                MatchStream.Check(deflate.ReadByte() == -1, "Extra data after match.");
+            }
+            using var input = new BinaryReader(new MemoryStream(raw, false));
+            var io = new MatchStream(input);
+            int snapshot = io.Number(), frequency = io.Number();
+            MatchStream.Check(snapshot > 0 && frequency > 0, "Invalid recording intervals.");
+            int? seed = io.Flag() ? io.Number() : null;
+            int count = io.Count(0, Math.Min(MaximumEntries, length / 27));
+            var events = new MatchInput[count];
+            int prior = 0;
+            for (int i = 0; i < events.Length; ++i)
+            {
+                int tick = io.Number();
+                var kind = (InputOrigin)io.Byte();
+                int seat = io.Number();
+                var action = new Directive((Maneuver)io.Byte(), io.Number(), io.Number(), io.Number());
+                bool ok = io.Flag();
+                var payload = Block(input);
+                MatchStream.Check(tick >= prior && kind <= InputOrigin.Fixture &&
+                    (payload != null) == (kind is InputOrigin.Fixture or InputOrigin.Decision) &&
+                    (kind != InputOrigin.Decision || (uint)seat < RidgeMap.Players), "Invalid input history.");
+                events[i] = new MatchInput(tick, seat, action, kind, ok, payload);
+                prior = tick;
+            }
+            count = io.Count(0, Math.Min(MaximumEntries - count, length / 44));
+            MatchStream.Check(count > 0, "No opening checkpoint.");
+            var marks = new MatchMark[count];
+            int lastTick = 0, lastPosition = 0;
+            for (int i = 0; i < marks.Length; ++i)
+            {
+                int tick = io.Number(), applied = io.Number();
+                MatchStream.Check(tick >= lastTick && applied >= lastPosition && applied <= events.Length &&
+                    (applied == 0 || events[applied - 1].Tick <= tick) &&
+                    (applied == events.Length || events[applied].Tick >= tick), "Invalid checkpoint index.");
+                var hash = Exact(input, HashLength);
+                var state = Block(input);
+                if (state != null) MatchStream.Check(MatchRecording.Fingerprint(state).SequenceEqual(hash), "Damaged checkpoint.");
+                marks[i] = new MatchMark(tick, applied, hash, state);
+                lastTick = tick;
+                lastPosition = applied;
+            }
+            MatchStream.Check(marks[0].Applied == 0 && marks[0].State != null && lastPosition == events.Length &&
+                input.BaseStream.Position == input.BaseStream.Length, "Incomplete match history.");
+            return new RecordedMatch(events, marks, snapshot, frequency, seed);
+        }
+    }
+}

@@ -1,0 +1,136 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        internal static void RecordingChecks()
+        {
+            PausedRecording();
+            BlockedTurn();
+            int seed = 68231;
+            var map = RidgeMap.Generate(seed).WithFrontier(true, true).WithWilds();
+            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, survey:map, deployments:7);
+            using var recorder = game.Record(701, 107, watch:true);
+            for (int i = 0; i < 4561; i++)
+            {
+                game.WatchTick((i & 2) != 0);
+                if (i % 11 == 0) _ = game.WatchReport(i % 3 - 1);
+            }
+            var original = recorder.Capture();
+            var bytes = original.Encode();
+            var match = RecordedMatch.Decode(bytes);
+            Require(match.Seed == seed && match.StartTick == 0 && match.EndTick == game.Tick &&
+                match.CheckpointCount == 7 && match.FingerprintEvery == 107 &&
+                match.SnapshotEvery == 701 && original.FinalFingerprint == match.FinalFingerprint, "Lost match metadata");
+            match.Verify();
+            int orders = match.Inputs.Count(i => i.Origin == InputOrigin.Controller);
+            int plans = match.Inputs.Count(i => i.Origin == InputOrigin.Decision);
+            Require(orders > 5 && plans > 5 && match.Inputs.Any(i => i.Order.Action == Maneuver.Commit &&
+                i.Origin == InputOrigin.Controller && i.Tick == 0), "Controller decisions or attempts lost");
+            var cursor = match.Open(2214);
+            Require(cursor.RestoredTick == 2103 && cursor.Tick == 2214 && cursor.Game.StartDraw == 7, "Nearest preceding checkpoint");
+            cursor.Seek(73);
+            Require(cursor.RestoredTick == 0 && cursor.Tick == 73, "Rewind before first checkpoint");
+            cursor.Seek(match.EndTick);
+            Require(cursor.Game.SaveState().SequenceEqual(game.SaveState()), "Last checkpoint suffix disagrees");
+            var alternative = match.Fork(2231);
+            alternative.WatchTick();
+            var expected = match.Fork(2231);
+            expected.WatchTick();
+            Require(alternative.SaveState().SequenceEqual(expected.SaveState()), "Restored controller memory");
+            Require(alternative.Apply(1, new Directive(Maneuver.Concede)) && alternative.Winner == 0 &&
+                match.Fork(2232).Winner == -1 && game.Winner == -1, "Fork wrote through");
+            int count = match.InputCount;
+            game.WatchTick();
+            Require(match.InputCount == count && match.EndTick == 4561, "Live continuation changed sealed history");
+
+            static void Reject(byte[] bad, string reason)
+            {
+                try { RecordedMatch.Decode(bad); throw new Exception("Accepted " + reason); }
+                catch (InvalidDataException) { }
+            }
+            Reject(bytes[..^1], "short file");
+            Reject(bytes.Append((byte)1).ToArray(), "appended data");
+            foreach (int n in new[]{0,4,8,12,16,20,24,28,bytes.Length / 2,bytes.Length-1})
+            {
+                var changed = bytes.ToArray();
+                changed[n] ^= 1;
+                Reject(changed, "changed archive");
+            }
+            var first = match.Inputs[0];
+            match.Inputs[0] = new MatchInput(first.Tick, first.Seat, first.Order, first.Origin, !first.Accepted);
+            try { match.Verify(); throw new Exception("Missed divergent acceptance"); }
+            catch (InvalidDataException e) { Require(e.Message.Contains("tick 0, operation 0"), "Incorrect first divergence"); }
+            Console.WriteLine($"PASS Watch {game.BoardCode}, seed {seed}, {orders} controller inputs, {plans} decisions, " +
+                $"{match.CheckpointCount} checkpoints, {match.FingerprintCount} fingerprints, {bytes.Length} bytes");
+        }
+
+        // An empty support array used to republish unchanged terrain on the
+        // first restored tick, resetting the stalled worker's avoidance path.
+        private static void BlockedTurn()
+        {
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, deployments:7);
+            using var record = game.Record(618, 100);
+            Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Traffic deployment");
+            game.Step();
+            Order(game, 0, Maneuver.March, 7, -207950, -48210);
+            Advance(game, 301);
+            Order(game, 0, Maneuver.March, 5, -209400, -47255);
+            Advance(game, 315);
+            Order(game, 0, Maneuver.March, 5, -196600, -47255);
+            game.Step();
+            Require(game.Tick == 618, "Worker did not enter the recorded turn");
+            var path = record.Capture().Fork(618);
+            for (int i = 0; i < 12; ++i)
+            {
+                game.Step(); path.Step();
+                Require(game.SaveState().SequenceEqual(path.SaveState()), $"Worker avoidance changed at {game.Tick}");
+            }
+            Console.WriteLine("PASS empty supports and blocked worker continuation, ticks 618–630");
+        }
+
+        private static void PausedRecording()
+        {
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, solo:true, deployments:7);
+            using var recorder = game.Record(10, 2);
+            game.Step();
+            Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Recording deployment");
+            game.Step();
+            Order(game, 0, Maneuver.Pause, 1);
+            int held = recorder.InputCount;
+            game.Step();
+            Require(!game.Apply(1, new Directive(Maneuver.Pause)), "Unauthorized unpause");
+            bool fog = game.Config.Fog;
+            Order(game, 0, Maneuver.Tune, RidgeConfig.FogIndex, fog ? 0 : 1, 0);
+            Require(!game.Apply(0, new Directive(Maneuver.Tune, RidgeConfig.FogIndex, fog ? 1 : 0, 0)), "Stale edit accepted");
+            Order(game, 0, Maneuver.Step, 0);
+            int pending = recorder.InputCount;
+            byte[] before = game.SaveState();
+            game.Think(1);
+            game.Step();
+            Require(game.Tick == 2 && game.Paused, "Single step while paused");
+            Order(game, 0, Maneuver.Pause, 0);
+            Advance(game, 27);
+            Require(game.Apply(0, new Directive(Maneuver.Concede)), "Terminal recording");
+            var archive = RecordedMatch.Decode(recorder.Capture().Encode());
+            archive.Verify();
+            var first = archive.Fork(1, held);
+            Require(first.Paused && first.ConfigRevision == 0 && first.Config.Fog == fog, "Same-tick rewind");
+            first.Step();
+            Require(first.Tick == 1, "Unrequested step");
+            var last = archive.Fork(1, pending);
+            Require(last.Paused && last.ConfigRevision == 1 && before.SequenceEqual(last.SaveState()), "Pending-step restore");
+            last.Think(1);
+            last.Step();
+            Require(last.Tick == 2 && last.Paused && last.SaveState().SequenceEqual(
+                archive.Fork(2, archive.Position(2, true)).SaveState()), "Step not consumed exactly once");
+            Require(archive.Fork(game.Tick).Winner == 1 && archive.Fork(game.Tick, archive.Position(game.Tick,true)).Winner == -1,
+                "Terminal branch ordering");
+            Console.WriteLine($"PASS pause, tune, refused edit, pending step, concession, {archive.InputCount} ordered operations");
+        }
+    }
+}

@@ -38,14 +38,14 @@ namespace Crossing
             if(!Extended)throw new InvalidOperationException("Roll a survey with a northern district first.");
             var raw=(int[])plan.Clone();
             raw[Extension]=ShelfShape+ShelfVariants*(ProfileOffset+1+(expanded?2:0)+(rich?1:0));
-            return new RidgeMap(raw);
+            return Revised(raw);
         }
         public RidgeMap OriginalShelf()
         {
             if(!Frontier) return this;
             var raw=(int[])plan.Clone();
             raw[Extension]=ShelfShape;
-            return new RidgeMap(raw);
+            return Revised(raw);
         }
 
         // A pair of work sites and corresponding breaks form one increment.
