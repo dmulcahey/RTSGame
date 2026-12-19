@@ -173,7 +173,7 @@ namespace Crossing
             Coverage.Step(game);
             problem??=game.CheckActors();
             problem??=Audit?.Check(game,game.Tick==1 ? injector.Opening(game) : null);
-            if (recording!.NeedsCheckpoint)
+            if (recording!.AfterStep())
             {
                 active = false;
                 try { recording.Checkpoint(); }

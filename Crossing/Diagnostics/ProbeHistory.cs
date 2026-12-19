@@ -1,7 +1,9 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using static Crossing.ScenarioFiles;
 
@@ -45,24 +47,27 @@ namespace Crossing
                 replay = "Tools/scenario.sh replay " + Quote(Latest) });
             Probe.Write("recording.json", new { name, folder, reproduce });
             capture = game.Record(HostRecordings.SnapshotEvery, HostRecordings.FingerprintEvery);
+            capture.OnClose = capture.UnpackFixtures;
             Checkpoint();
         }
 
-        // Keep only the newest sealed state durable while the worker is live.
-        // Seeking to that exact mark runs no steps or detector callbacks. The
-        // full history is verified from the beginning once monitoring stops.
-        internal bool NeedsCheckpoint => checkpoint != capture.LastCheckpoint;
+        internal bool AfterStep()
+        {
+            capture.PackPastFixtures();
+            return checkpoint != capture.LastCheckpoint;
+        }
 
+        // Write the newest sealed state without advancing the game or
+        // replaying the detectors. Verify the full history when monitoring ends.
         internal void Checkpoint()
         {
-            var history = capture.LastValid();
-            var mark = history.Marks.Last(m => m.State != null);
-            byte[] bytes = history.Window(mark.Tick, mark.Tick, mark.Applied, mark.Applied).Encode();
+            var history = capture.ProbeCheckpoint();
+            byte[] bytes = history.Encode();
             RecordedMatch.Read(bytes).Verify();
             string next = Path.Combine(folder, "next.rcm");
             Save(next, bytes);
             File.Move(next, Latest, true);
-            checkpoint = mark.Tick;
+            checkpoint = history.EndTick;
         }
 
         private int verified;
@@ -91,6 +96,7 @@ namespace Crossing
 
         internal void Complete()
         {
+            capture.UnpackFixtures();
             var history = capture.Capture();
             Verify(history);
             string archive = HostRecordings.Store(Root, history, false);
@@ -104,6 +110,7 @@ namespace Crossing
         {
             try
             {
+                capture.UnpackFixtures();
                 Scenario.Preserve(folder, game, capture, name, error, reproduce, announce:false, verify:Verify);
             }
             catch (Exception storage)
@@ -119,6 +126,68 @@ namespace Crossing
 
     public sealed partial class MatchRecording
     {
+        // A long injection can stage a complete state on every tick. Keep
+        // those bytes out of the live game's retained-memory measurements.
+        // Reserve has already charged the FULL payload against the archive
+        // limit. No operation, mark, fingerprint or index is discarded.
+        private sealed class PackedFixtures
+        {
+            internal readonly List<(int Index, int Length)> Entries = new();
+            internal readonly MemoryStream Bytes = new();
+            internal readonly DeflateStream Writer;
+            internal PackedFixtures() => Writer = new DeflateStream(Bytes, CompressionLevel.Fastest, true);
+        }
+        private PackedFixtures? packed;
+        private int scanned;
+
+        // Only ProbeHistory owns this recorder. A same-tick edit still needs
+        // the original bytes for Staged's duplicate comparison.
+        internal void PackPastFixtures()
+        {
+            if (closed) return;
+            for (; scanned < inputs.Count && inputs[scanned].Tick < game.Tick; ++scanned)
+            {
+                var item = inputs[scanned];
+                if (item.Origin != InputOrigin.Fixture) continue;
+                packed ??= new PackedFixtures();
+                byte[] state = item.Data!;
+                packed.Writer.Write(state);
+                packed.Entries.Add((scanned, state.Length));
+                inputs[scanned] = new MatchInput(item.Tick, item.Seat, item.Order, item.Origin, item.Accepted);
+            }
+        }
+
+        // Restore the canonical recording before Capture or LastValid, for
+        // successes and failures alike. No private codec crosses the archive
+        // boundary, and verification still runs from the opening position.
+        internal void UnpackFixtures()
+        {
+            if (packed == null) return;
+            packed.Writer.Dispose();
+            packed.Bytes.Position = 0;
+            using var reader = new DeflateStream(packed.Bytes, CompressionMode.Decompress, true);
+            foreach (var (index, length) in packed.Entries)
+            {
+                var item = inputs[index];
+                var state = new byte[length];
+                reader.ReadExactly(state);
+                inputs[index] = new MatchInput(item.Tick, item.Seat, item.Order, item.Origin, item.Accepted, state);
+            }
+            if (reader.ReadByte() != -1) throw new InvalidDataException("Unexpected diagnostic fixture data.");
+            packed.Bytes.Dispose();
+            packed = null;
+        }
+
+        // A durable checkpoint is a single sealed state, independent of the
+        // earlier fixture payloads and any edits later in the same tick.
+        internal RecordedMatch ProbeCheckpoint()
+        {
+            var mark = marks.Last(m => m.State != null);
+            var opening = new MatchMark(mark.Tick, 0, mark.Hash, mark.State);
+            return new RecordedMatch(Array.Empty<MatchInput>(), new[] { opening }, interval, frequency, seed,
+                stagedAtStart || inputs.Take(mark.Applied).Any(i => i.Origin == InputOrigin.Fixture));
+        }
+
         // This one injection runs inside Step, after GridAllocate and before
         // production. Replay must never switch on Probe.Hold. Preserve the
         // sealed pre-step segment and stage the resulting state explicitly.
