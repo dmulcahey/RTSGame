@@ -467,6 +467,9 @@ def describe(doc, result):
 
 
 def command(args, path):
+    if args.action == "session":
+        import scale_session
+        return scale_session.run(args, path)
     root = path.parents[2]
     if args.action == "recover":
         recover(path)
@@ -555,6 +558,16 @@ class Once(argparse.Action):
 def main(argv=None, path=SOURCE):
     parser = argparse.ArgumentParser(description=__doc__)
     cmds = parser.add_subparsers(dest="action", required=True)
+    session = cmds.add_parser("session", help="Preview and compare component edits in one disposable Watch player",
+        description="Prepare once in a disposable checkout. Compare game-owned fits, then restore the original pose and pixels.",
+        epilog="See Tools/Scale.md for a complete example. A physical resize needs a new compatible match.")
+    session.add_argument("--prepare", action="store_true", help="Stage and build the isolated diagnostic player once")
+    session.add_argument("--replay", type=Path, action=Once, help="Original match recording (.rcm)")
+    session.add_argument("--fixture", type=Path, action=Once, help="Watch JSON with an isolated HQ or tower seek and optional steps")
+    session.add_argument("--edits", type=Path, action=Once, help="JSON array of named fit alternatives in local metres")
+    session.add_argument("--output", type=Path, action=Once, help="New absolute evidence directory outside the checkout")
+    session.add_argument("--revision", action=Once, help="Expected catalogue SHA-256, required to apply")
+    session.add_argument("--apply", metavar="NAME", action=Once, help="Publish this verified alternative after reset")
     show = cmds.add_parser("list", help="CSV with current dimensions in millimetres")
     show.add_argument("keys", nargs="*")
     edit = cmds.add_parser("resize", help="Edit dimensions in metres or multiply the current dimensions")

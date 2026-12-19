@@ -120,3 +120,33 @@ cd Crossing
 2. Check upright and rotated placement, contacts, ingress, paid release, firing range and visible impact, carrying, occlusion and selection. Run the workstation checks offscreen in isolation. Compare the same cameras and replay conditions at each size. Keep a deliberate obstruction as a control.
 3. Run the original scenario assertions. Retain a replay that diverges and create an independent candidate recording from the same inputs when the starting world changes. See [scenario upgrades](../Tests/SCENARIO-UPGRADES.md). Never replace an original recording, a player's save or a failing expectation.
 4. Regenerate the Atlas measurements and affected notes from the compiled catalogue. Verify both banks, fitted dimensions, service clearances and controls against the reviewed schedule. Keep the source artwork and any private review material separate from the game repository. Refresh the player guide if a control or a physical rule changed.
+
+## Compare fits in one offscreen player
+
+Use a fresh disposable checkout under `/private/tmp`. Keep the replay, observations and output in a separate private folder. Prepare once with the pinned Editor. This installs the [Watch diagnostic overlay](Watch.md#compare-a-sequence-of-settled-stops), builds one development player and records its input and binary hashes. Never install this player. Each subsequent preview needs only the prepared copy and the project Python environment.
+
+Use the one-shot West HQ [fixture](Watch.md#use-a-stop-as-a-scale-fixture) for this example. The edits file is an ordered list of independent alternatives. Use unique lowercase names. Width, depth and height are local metres. Use `by` instead of axes only when all three original dimensions are defined. Physical edits need a new compatible match.
+
+```sh
+Crossing/Tools/python.sh Crossing/Tools/scale.py session --prepare
+cat > "$private/edits.json" <<'JSON'
+[{"name":"wide","key":"CU-Base/gun","width":"1.30"},
+ {"name":"narrow","key":"CU-Base/gun","width":"1.12"},
+ {"name":"wide-again","key":"CU-Base/gun","width":"1.30"}]
+JSON
+Crossing/Tools/python.sh Crossing/Tools/scale.py session --replay "$match" \
+  --fixture "$private/opening.json" --edits "$private/edits.json" --output "$private/preview"
+```
+
+Each request starts from the source fit. Watch checks the opening, keeps the same cursor and camera across alternatives and discards the temporary state. Use `"socketY":"-0.01"` on a tower gun to move its mount down 10 mm in its original local frame. The last alternative drives any additional single steps. Compare the returned revisions, live consumers, selection and image references in `session.json` with `watch/frames.jsonl` and the named PNG files. The unchanged physical digest, restored pose and pixels are mandatory. An unchanged image alone cannot establish that an edit is visible.
+
+For an explicit publication in the disposable copy, take the original `sourceRevision` from a successful preview. The following invocation reruns the comparison and uses the compiled resolver to verify the selected fit before publishing it once.
+
+```sh
+revision=$(Crossing/Tools/python.sh -c 'import json,sys; print(json.load(open(sys.argv[1]))["sourceRevision"])' "$private/preview/session.json")
+Crossing/Tools/python.sh Crossing/Tools/scale.py session --replay "$match" \
+  --fixture "$private/opening.json" --edits "$private/edits.json" --output "$private/applied" \
+  --apply wide --revision "$revision"
+```
+
+Keep the original JSON and the generated projection for rollback. Check `measurements.json` against the new source and reopen the same position in a fresh ordinary build before accepting it. Re-prepare from clean source after a publication or stale build. A failed capture leaves the master untouched. Keep the failure record and the last good input, correct the suspect cursor or fit and retry into a new private output.

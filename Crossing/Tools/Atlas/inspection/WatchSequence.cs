@@ -56,6 +56,10 @@ namespace Crossing
             public int tick = 0, applied = 0, pov = 0, actor = 0;
             public float[] pose = Array.Empty<float>();
             public bool inspect = false;
+            public int generation = 0, socketY = 0;
+            public bool hasSocket = false;
+            public string component = "";
+            public int[] mm = Array.Empty<int>();
         }
         [Serializable] private sealed class StopPart
         {
@@ -79,6 +83,7 @@ namespace Crossing
             public int[] contacts = Array.Empty<int>(), sight = Array.Empty<int>(), events = Array.Empty<int>(),
                 cue = Array.Empty<int>();
             public float[] projection = Array.Empty<float>(), worldToCamera = Array.Empty<float>();
+            public ScaleStop? fit;
             public StopPart[] parts = Array.Empty<StopPart>();
         }
 
@@ -168,6 +173,7 @@ namespace Crossing
             var lens = field.Lens;
             var industry = StopReader<RidgeIndustry>(field, "industry");
             var effects = StopReader<RidgeEffects>(field, "effects");
+            var session = plan.shots[0].generation == 0 ? null : new ScaleSession();
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string pending = "verify", acknowledgement = "opened", lastStep = "";
             void Progress()
@@ -214,6 +220,7 @@ namespace Crossing
                 Progress();
                 LateUpdate();
                 var actor = shot.actor == 0 ? null : report.Units.Single(u => u.Id == shot.actor && u.Health > 0);
+                session?.Begin(shot, player, field, report, industry, actor);
                 camera.Start(report, shot.camera == "overview");
                 if (shot.camera == "pose" || shot.camera == "subject")
                 {
@@ -287,6 +294,7 @@ namespace Crossing
                         key = light.transform.rotation, sun = light.enabled ? light.intensity : 0,
                         channel = Shader.GetGlobalFloat("_AtlasChannel"),
                         environment = Shader.GetGlobalFloat("_AtlasEnvironment"),
+                        fit = session?.Capture(field, report, actor!),
                         parts = assembly?.Submitted() ?? Array.Empty<StopPart>()
                     };
                     if (actor != null)
@@ -328,6 +336,7 @@ namespace Crossing
                     Render();
                     Capture(shot.name + "-restored");
                 }
+                session?.Probe(folder, planHash);
                 if (shot.inspect)
                 {
                     pending = "inspect-" + shot.name;

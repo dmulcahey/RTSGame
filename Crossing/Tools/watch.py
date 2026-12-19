@@ -263,8 +263,12 @@ def main():
     try:
         isolation.check("watch-start")
         try:
-            subprocess.run([PLAYER, "-batchmode", "-force-metal", "-noaudio", "-logFile", log],
-                           cwd=PLAYER.parents[3], env=environment, timeout=args.timeout, check=True)
+            command = [PLAYER, "-batchmode", "-force-metal", "-noaudio", "-logFile", log]
+            if args.sequence and 'generation' in plan['shots'][0]:
+                import scale_session
+                scale_session.capture(command, environment, args.timeout, folder, plan)
+            else:
+                subprocess.run(command, cwd=PLAYER.parents[3], env=environment, timeout=args.timeout, check=True)
         finally:
             isolation.check("watch-exit")
         if any(fragment in log.read_text(errors="replace") for fragment in

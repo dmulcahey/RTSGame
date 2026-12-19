@@ -62,7 +62,7 @@ def rectangle(box):
 def prepare(request, source):
     """Resolve SUITE cursor positions. Expected labels are independently pinned by the caller."""
     require(type(request.get('version')) is int and request['version'] == 1, 'Unsupported sequence version')
-    require(not set(request)-{'version', 'shots', 'expected', 'privacy', 'identical', 'motion', 'inspection'},
+    require(not set(request)-{'version', 'shots', 'expected', 'privacy', 'identical', 'motion', 'inspection', 'session'},
             'Unknown sequence option')
     cases = request.get('inspection', {}).get('cases', [])
     shots, labels, presets = [], [], {}
@@ -79,7 +79,7 @@ def prepare(request, source):
         presets.setdefault(c['view'], []).append(c)
     prev = None
     for item in request['shots']:
-        require(not set(item)-{'name','action','cursor','actor','camera','pose','isolate','region','guard','inspect'},
+        require(not set(item)-{'name','action','cursor','actor','camera','pose','isolate','region','guard','inspect','fit'},
                 'Unknown capture option')
         name, action, result = item['name'], item['action'], item['cursor']
         require(re.fullmatch('[a-z0-9][a-z0-9_-]{0,63}', name) and '-inspect-' not in name,
@@ -121,6 +121,11 @@ def prepare(request, source):
         isolate, inspect = item.get('isolate',''), item.get('inspect',False)
         require(type(inspect) is bool and isinstance(isolate,str), f'{name} invalid isolation options')
         shot.update(camera=camera, pose=pose, actor=unit['id'] if actor else 0, isolate=isolate, inspect=inspect)
+        if 'session' in request:
+            import scale_session
+            scale_session.attach(request, item, shot, len(shots))
+        else:
+            require('fit' not in item, 'A component edit requires a scale session')
         shots.append(shot)
         labels.append(name)
         if isolate:
@@ -203,6 +208,11 @@ def bind(folder, request_path, source, player, root):
               INSPECTION.parent/'regions/atlas_regions.py',
               INSPECTION.parent/'motion/envelope.py', INSPECTION.parents[1]/'KitTransfer/conifers.py',
               root/'Crossing/Assets/Client/WatchDiagnostics.cs',root/'Crossing/Assets/Client/WatchReplayDiagnostics.cs']
+    if 'session' in spec:
+        import scale_session
+        require(scale_session.check_build() == spec['session']['build'] and
+                sha(read(scale_session.SOURCE)) == spec['session']['revision'], 'Wrong scale build or revision')
+        inputs += [Path(scale_session.__file__), scale_session.SEAL]
     inputs += [managed / name for name in ('Assembly-CSharp.dll','Crossing.Core.dll','Crossing.Link.dll')]
     require(b'ReplaySequence' in read(managed/'Assembly-CSharp.dll') and
             b'StopFingerprint' in read(managed/'Crossing.Core.dll'), 'Rebuild with the Watch overlay first')
@@ -480,7 +490,11 @@ def verify(folder, source, plan=None):
         for a,b in zip(group,group[1:]):
             require(rows[a]['tick'] < rows[b]['tick'] and rows[a]['authority'] != rows[b]['authority'] and
                     rows[a]['pixelsSha256'] != rows[b]['pixelsSha256'], f'{b} stale motion frame', Inconclusive)
-    return dict(version=1, build=records[0]['build'], sequence=sha(encoded), source=source,
+    extra = {}
+    if 'session' in spec:
+        import scale_session
+        extra['fits'] = scale_session.responses(folder, expected['shots'], rows)
+    return dict(**extra, version=1, build=records[0]['build'], sequence=sha(encoded), source=source,
                 metadata=sha(read(folder/'frames.jsonl')), frames=len(rows), positions=len(positions),
                 uniqueImages=len({r['pixelsSha256'] for r in records}), coverage=coverage, tiers=tiers)
 

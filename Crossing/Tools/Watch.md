@@ -109,3 +109,22 @@ memory.csv records Unity allocated and reserved bytes, used Mono memory and coll
 The first eight polls of each measured cycle are reported under `transitionCpuHitches`. This keeps expensive load and camera setup visible separately from the stable sample window. Native timings arrive late and can include the preceding lobby. Repeated spikes in this window warrant a targeted Unity Profiler capture. They do not by themselves identify the cause. A missing frame breaks a measured hitch streak.
 
 Use [the diagnostic comparison command](../Diagnostics/README.md#normal-speed-verification) to check seats.csv against a worker run with matching starts, tick and rules. Failed or incomplete player runs keep their raw evidence and cannot pass that comparison.
+
+## Use a stop as a scale fixture
+
+Use the same local recording, West replay result and camera as the [sequence example](#compare-a-sequence-of-settled-stops). In a fresh disposable copy let [scale session preparation](Scale.md#compare-fits-in-one-offscreen-player) handle overlay staging and building. Supply one isolated opening seek with a live, complete HQ or tower owned by the selected seat. A sequence may continue with complete forward steps for that same actor. Resolve each step with its own scenario replay result. Exclude inspection cases, viewpoint changes and extra seeks from the fixture.
+
+```sh
+Crossing/Tools/python.sh - "$private" <<'PY'
+from pathlib import Path
+import json, sys
+folder = Path(sys.argv[1])
+receipt = json.loads((folder / 'west.json').read_text())
+shot = dict(name='hq', action='seek', cursor=receipt, actor='hq',
+            camera='subject', pose=[0,2,0,38,41,0], isolate='*', guard=[0,0,40,40])
+plan = dict(version=1, shots=[shot], expected=['hq','hq-absent','hq-restored'])
+(folder / 'opening.json').write_text(json.dumps(plan))
+PY
+```
+
+The launcher uses the existing dry run and the ordinary Watch replay. It verifies the isolated actor's submitted geometry, suppressed pixels, unrelated rectangle and restored frame before continuing with edits. Use `watch.py --replay "$match" --verify-sequence "$private/preview/watch"` with the project Python launcher to recheck a completed capture without Unity. On failure inspect `failure.json` and `progress.jsonl` in the affected preflight or Watch output. No command is sent to a live match.

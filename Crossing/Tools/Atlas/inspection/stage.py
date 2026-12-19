@@ -126,7 +126,8 @@ def stage(p,embed=None,refresh=False,watch=False):
     assert not overlay.exists()
     files[overlay]=code
     if watch:
-        for rel in ('Client/AtlasDrawWitness.cs','Client/WatchSequence.cs','Core/WatchSequenceCore.cs'):
+        for rel in ('Client/AtlasDrawWitness.cs','Client/WatchSequence.cs',
+                    'Client/WatchScale.cs','Core/WatchSequenceCore.cs'):
             dst=p/'Assets'/rel
             if dst.exists() or dst.is_symlink():
                 raise FileExistsError(dst)
