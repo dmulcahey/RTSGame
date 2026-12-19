@@ -94,6 +94,24 @@ class Sessions(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 session.responses(None, shots, copy_rows)
 
+    def test_publication_dependencies(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp) / 'Crossing'
+            with patch.object(session, 'PROJECT', project):
+                with self.assertRaisesRegex(ValueError, 'Expected the Crossing project'):
+                    session.publication_inputs()
+                with patch('toolchain.resolve', return_value={'versions':{'dotnet':'valid'}}):
+                    with self.assertRaises(ValueError):
+                        session.publication_inputs()
+                    folder = project/'Tools/Scale'
+                    folder.mkdir(parents=True)
+                    (folder/'Scale.csproj').write_text('project')
+                    program = folder/'Program.cs'
+                    program.write_text('original')
+                    before = session.publication_inputs()
+                    program.write_text('changed')
+                    self.assertNotEqual(before, session.publication_inputs())
+
     def test_source_build_and_player_guard(self):
         with tempfile.TemporaryDirectory() as folder:
             seal = Path(folder) / 'stamp.json'

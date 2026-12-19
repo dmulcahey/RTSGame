@@ -140,7 +140,7 @@ Crossing/Tools/python.sh Crossing/Tools/scale.py session --replay "$match" \
 
 Each request starts from the source fit. Watch checks the opening, keeps the same cursor and camera across alternatives and discards the temporary state. Use `"socketY":"-0.01"` on a tower gun to move its mount down 10 mm in its original local frame. The last alternative drives any additional single steps. Compare the returned revisions, live consumers, selection and image references in `session.json` with `watch/frames.jsonl` and the named PNG files. The unchanged physical digest, restored pose and pixels are mandatory. An unchanged image alone cannot establish that an edit is visible.
 
-For an explicit publication in the disposable copy, take the original `sourceRevision` from a successful preview. The following invocation reruns the comparison and uses the compiled resolver to verify the selected fit before publishing it once.
+For an explicit publication in the disposable copy, take the original `sourceRevision` from a successful preview. Use the full project with the pinned .NET SDK, `Tests/Checks.csproj` and `Tools/Scale`. The launcher checks the publishing prerequisites before starting a player and checks the adapter again after capture. The following invocation reruns the comparison and uses the compiled resolver to verify the selected fit before publishing it once.
 
 ```sh
 revision=$(Crossing/Tools/python.sh -c 'import json,sys; print(json.load(open(sys.argv[1]))["sourceRevision"])' "$private/preview/session.json")

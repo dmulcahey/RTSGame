@@ -169,6 +169,15 @@ def publish(path, doc, before, fit, result, folder):
     return dict(changed=affected, sourceRevision=scale.digest(updated))
 
 
+def publication_inputs():
+    # Preview can run without .NET. Publishing additionally needs the supported
+    # SDK and complete adapter project, checked before spending a player slot.
+    import toolchain
+    sdk = toolchain.resolve('scenario', PROJECT)
+    files = [PROJECT / 'Tools/Scale' / name for name in ('Scale.csproj', 'Program.cs')]
+    return (sdk['versions']['dotnet'], *[projections.digest(path) for path in files])
+
+
 def run(args, path):
     require(path == SOURCE and ROOT.is_relative_to('/private/tmp'),
             'Prepare and use a private disposable checkout under /private/tmp.')
@@ -190,6 +199,7 @@ def run(args, path):
             'Use a recording and a fresh absolute output directory outside the checkout.')
     choices = alternatives(doc, read(args.edits))
     require(args.apply is None or args.apply in choices, 'Choose a named edit to apply.')
+    adapter = publication_inputs() if args.apply is not None else None
     source = projections.digest(replay)
     build = check_build()
     try:
@@ -211,6 +221,7 @@ def run(args, path):
             summary['source'] == source, 'Preflight and capture disagree.')
     report = dict(sourceRevision=rev, build=build, scenario=source, responses=summary['fits'], applied=None)
     if args.apply is not None:
+        require(adapter == publication_inputs(), 'Scale adapter changed. Nothing was applied.')
         report['applied'] = publish(path, doc, before, choices[args.apply], report['responses'][args.apply], folder)
     (folder/'session.json').write_bytes(stops.canonical(report))
     print(json.dumps(report, sort_keys=True))
