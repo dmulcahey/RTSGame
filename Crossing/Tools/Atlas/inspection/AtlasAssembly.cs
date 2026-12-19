@@ -67,8 +67,7 @@ namespace Crossing
             return id;
         }
         static Transform[] actors=Array.Empty<Transform>();
-        static string PathOf(Transform t,Transform anchor) =>
-            t==anchor?t.name:PathOf(t.parent,anchor)+"/"+t.name+"["+t.GetSiblingIndex()+"]";
+        static string PathOf(Transform t,Transform anchor) => AtlasDrawWitness.PathOf(t,anchor);
         static float[] Matrix(Transform t) {
             var m=t.localToWorldMatrix;
             return new[]{m.m00,m.m01,m.m02,m.m03,m.m10,m.m11,m.m12,m.m13,m.m20,m.m21,m.m22,m.m23};
@@ -95,7 +94,7 @@ namespace Crossing
             File.WriteAllText(Path.Combine(root,"atlas-plan.json"),File.ReadAllText(source));
         }
         static IEnumerable<Transform> Find() =>
-            Object.FindObjectsByType<LODGroup>(FindObjectsSortMode.None).Select(g=>g.transform)
+            Object.FindObjectsByType<LODGroup>().Select(g=>g.transform)
                 .Where(t=>names.Contains(t.name)).Distinct();
         internal static void Observe()
         {
@@ -181,8 +180,7 @@ namespace Crossing
                 foreach(var r in renderers){
                     saved.Add(r,r.forceRenderingOff);
                     if(c.only.Length>0 && !PathOf(r.transform,actor).Contains(c.only))r.forceRenderingOff=true;
-                    var probe=r.GetComponent<AtlasDrawWitness>()??r.gameObject.AddComponent<AtlasDrawWitness>();
-                    probe.lens=lens;probe.frame=-1;witnesses.Add(r,probe);
+                    witnesses.Add(r,AtlasDrawWitness.Arm(r,lens));
                 }
                 if(c.material.Length>0){
                     var m=renderers.SelectMany(r=>r.sharedMaterials).Distinct().Single(x=>x && x.name==c.material);

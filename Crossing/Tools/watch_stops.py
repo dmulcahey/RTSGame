@@ -1,0 +1,516 @@
+"""Private sequence planning and independent readback for the Watch diagnostics player."""
+import hashlib
+import json
+from math import isfinite, isclose
+from pathlib import Path
+import re
+
+SIZE = (1440, 900)
+INSPECTION = Path(__file__).resolve().parent / 'Atlas/inspection'
+CAMERA = ('camera', 'eye', 'rotation', 'centre', 'distance', 'fov', 'near', 'far', 'projection', 'worldToCamera')
+POSITION = ('sourceSha256', 'tick', 'first', 'applied', 'last', 'pov', 'authority', 'board', 'rules', 'paused')
+PRIVATE = ('packet', 'serial', 'through', 'contacts', 'sight', 'events')
+LIGHT = ('sky', 'sun', 'key', 'channel', 'environment')
+SUBJECT = ('actor', 'kind', 'seat', 'x', 'y', 'heading', 'subject')
+
+
+class Inconclusive(ValueError):
+    """No artistic verdict can be inferred from an unmatched or obscured view."""
+
+
+def require(ok, message, error=ValueError):
+    if not ok:
+        raise error(message)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read(path):
+    require(path.is_file() and not path.is_symlink(), f'Missing regular input {path}')
+    return path.read_bytes()
+
+
+def valid_hash(s):
+    return isinstance(s, str) and re.fullmatch('[a-fA-F0-9]{64}', s)
+
+
+def integers(obj, names):
+    return all(type(obj.get(k)) is int and -(2**31) <= obj[k] < 2**31 for k in names)
+
+
+def numbers(v, size):
+    return len(v) == size and all(type(x) in (float, int) and isfinite(x) and abs(x) < 3.4e38 for x in v)
+
+
+def channels():
+    # Source and overlay share this order. A missing preset must stop before player launch.
+    source = (INSPECTION / 'AtlasInspection.cs').read_text()
+    declared = re.search(r'string\[\]\s+Channels\s*=\s*\{([^}]+)\}', source)
+    require(declared, 'Cannot locate Atlas inspection channels')
+    return re.findall('"([a-z]+)"', declared[1])
+
+
+def rectangle(box):
+    if not isinstance(box, list) or len(box) != 4 or any(type(n) is not int for n in box):
+        return False
+    x, y, w, h = box
+    return x >= 0 and y >= 0 and w > 0 and h > 0 and x+w <= SIZE[0] and y+h <= SIZE[1]
+
+
+def prepare(request, source):
+    """Resolve SUITE cursor positions. Expected labels are independently pinned by the caller."""
+    require(type(request.get('version')) is int and request['version'] == 1, 'Unsupported sequence version')
+    require(not set(request)-{'version', 'shots', 'expected', 'privacy', 'identical', 'motion', 'inspection'},
+            'Unknown sequence option')
+    cases = request.get('inspection', {}).get('cases', [])
+    shots, labels, presets = [], [], {}
+    levels = channels()
+    for c in cases:
+        require(re.fullmatch('[A-Za-z0-9-]{1,48}', c['name']) and c['channel'] in levels, 'Invalid inspection preset')
+        require(not set(c)-{'view','name','channel','material','property','texture','value','sun','environment','camera'}
+                and not c.get('camera'),
+                'Choose a single registered camera for each stop')
+        binding = bool(c.get('property'))
+        require(binding == bool(c.get('material')) and (binding or not c.get('texture')), 'Missing inspection binding')
+        require(c.get('environment', 0) in (-1, 0, 1) and (not c.get('sun') or numbers(c['sun'], 2))
+                and sum(map(bool, (binding, c.get('sun'), c.get('environment')))) <= 1, 'Mixed inspection changes')
+        presets.setdefault(c['view'], []).append(c)
+    prev = None
+    for item in request['shots']:
+        require(not set(item)-{'name','action','cursor','actor','camera','pose','isolate','region','guard','inspect'},
+                'Unknown capture option')
+        name, action, result = item['name'], item['action'], item['cursor']
+        require(re.fullmatch('[a-z0-9][a-z0-9_-]{0,63}', name) and '-inspect-' not in name,
+                'Invalid or reserved stop label')
+        cursor = result.get('cursor', result)
+        require(integers(cursor, ('tick','first','last','inputs','applied','pov')) and
+                cursor['sourceSha256'] == source and cursor['tick'] >= 0 and cursor['pov'] in (-1,0,1) and
+                0 <= cursor['first'] <= cursor['applied'] <= cursor['last'] and
+                cursor['applied'] == cursor['first'] + cursor['inputs'], f'{name} invalid SUITE cursor')
+        if 'cursor' in result:
+            require(valid_hash(result['fingerprint']) and result['Tick'] == cursor['tick'] and
+                    result['Applied'] == cursor['applied'], f'{name} inconsistent replay receipt')
+            if result.get('observations', {}).get('ConfigRevision', 0):
+                require(cursor.get('rules'), f'{name} rerun scenario replay to bind the tuned rules', Inconclusive)
+        shot = dict(name=name, action=action, **{k:cursor[k] for k in ('tick','first','applied','last','pov')})
+        if action != 'seek':
+            require(prev and action in ('step', 'hold', 'switch'), f'{name} seek first or use a supported action')
+            if action == 'step':
+                require(shot['tick'] == prev['tick']+1 and shot['applied'] == shot['last'] and
+                        shot['pov'] == prev['pov'], f'{name} step needs the next complete tick')
+            else:
+                require(all(prev[k] == shot[k] for k in ('tick','first','applied','last')) and
+                        (prev['pov'] == shot['pov']) == (action == 'hold'), f'{name} invalid {action}')
+        actor = item.get('actor')
+        if actor:
+            require(actor in cursor['actors'], f'{name} actor is absent from this cursor')
+            unit = cursor['actors'][actor]
+            require(integers(unit, ('id','seat','x','y','heading')) and unit['id'] > 0 and unit['kind'] and
+                    unit['seat'] in (0,1), f'{name} invalid actor')
+        camera = item['camera']
+        pose = item.get('pose', [])
+        require(camera in ('home','overview','pose','focus','subject') and
+                (actor or camera not in ('subject','focus')), f'{name} unknown camera or missing subject')
+        if camera in ('pose','subject'):
+            require(numbers(pose,6) and 0 < pose[3] < 5000 and 0 < pose[4] < 90 and abs(pose[5]) <= 360,
+                    f'{name} invalid pose')
+        else:
+            require(not pose, f'{name} unexpected pose')
+        isolate, inspect = item.get('isolate',''), item.get('inspect',False)
+        require(type(inspect) is bool and isinstance(isolate,str), f'{name} invalid isolation options')
+        shot.update(camera=camera, pose=pose, actor=unit['id'] if actor else 0, isolate=isolate, inspect=inspect)
+        shots.append(shot)
+        labels.append(name)
+        if isolate:
+            require(actor and rectangle(item.get('guard')) and ('region' not in item or rectangle(item['region'])),
+                    f'{name} supply a resolved actor and a separate guard rectangle in pixels')
+            labels.extend([name+'-absent', name+'-restored'])
+        else:
+            require('region' not in item and 'guard' not in item, f'{name} no isolated contribution for mask')
+        if inspect:
+            views = presets.pop(name, [])
+            require(len(views) >= 3 and all(v['channel'] == 'final' and not any(v.get(k) for k in
+                    ('material','sun','environment')) for v in (views[0],views[-1])),
+                    f'{name} missing inspection preset or final controls')
+            labels += [name+'-inspect-'+v['name'] for v in views]
+        prev = shot
+    require(not presets, 'Unbound inspection preset')
+    require(0 < len(labels) <= 1024 and len(set(s.lower() for s in labels)) == len(labels)
+            and request['expected'] == labels, 'Wrong, duplicate or unpinned sequence labels')
+    by_name = {s['name']: s for s in shots}
+    positions = {}
+    for shot in shots:
+        positions.setdefault((shot['tick'], shot['applied']), set()).add(shot['pov'])
+    required = {k for k,seats in positions.items() if {0,1} <= seats}
+    for key in ('identical','motion','privacy'):
+        for group in request.get(key, []):
+            require(isinstance(group,list) and len(group) == len(set(group)) >= 2 and set(group) <= set(by_name),
+                    f'Missing or repeated {key} group member')
+            if key == 'privacy':
+                seats = [by_name[n]['pov'] for n in group]
+                require(len(seats) == len(set(seats)) and {0,1} <= set(seats), 'Privacy group needs both seats')
+                require(len({(by_name[n]['tick'],by_name[n]['applied']) for n in group}) == 1,
+                        'Privacy group must share an operation')
+                opening = by_name[group[0]]
+                position = (opening['tick'], opening['applied'])
+                require(set(seats) == positions[position], 'Missing perspective in privacy group')
+                required.discard(position)
+    require(not required, 'Missing privacy group for paired seat captures')
+    return dict(sourceSha256=source, shots=shots, requestSha256=sha(canonical(request)))
+
+
+def canonical(data):
+    return json.dumps(data, sort_keys=True, separators=(',',':'), allow_nan=False).encode()
+
+
+def progress(folder):
+    path = folder / 'progress.jsonl'
+    if path.is_file():
+        for line in reversed(path.read_bytes().splitlines()):
+            try:
+                return json.loads(line)
+            except ValueError:
+                continue
+    return dict(tick=None, applied=None, lastStep=None, pending='startup', acknowledgement=None)
+
+
+def bind(folder, request_path, source, player, root):
+    # This preflight is local to the optional overlay. The existing single stop needs no extra dependencies.
+    import numpy
+    import PIL
+    require(player.is_file(), 'Build the disposable diagnostics player')
+    receipt = root / 'AtlasInspection/staged.json'
+    overlays = json.loads(read(receipt))
+    require({'Assets/Client/WatchSequence.cs','Assets/Client/AtlasInspection.cs',
+             'Assets/Client/AtlasDrawWitness.cs','Assets/Core/WatchSequenceCore.cs'} <= set(overlays),
+            'Stage the Watch inspection overlay first')
+    for path, digest in overlays.items():
+        candidate = root / 'Crossing' / path
+        require(candidate.resolve().is_relative_to(root / 'Crossing') and sha(read(candidate)) == digest,
+                f'Overlay changed {path}')
+    request = read(request_path)
+    spec = json.loads(request)
+    plan = prepare(spec, source)
+    (folder/'request.json').write_bytes(request)
+    (folder/'sequence.json').write_bytes(canonical(plan))
+    if 'inspection' in spec:
+        (folder/'inspection.json').write_bytes(canonical(spec['inspection']))
+    managed = player.parents[1] / 'Resources/Data/Managed'
+    inputs = [player, receipt, Path(__file__), Path(__file__).with_name('watch.py'),
+              INSPECTION/'stop_geometry.py', INSPECTION/'verify.py', INSPECTION/'check_workers.py',
+              INSPECTION.parent/'regions/atlas_regions.py',
+              INSPECTION.parent/'motion/envelope.py', INSPECTION.parents[1]/'KitTransfer/conifers.py',
+              root/'Crossing/Assets/Client/WatchDiagnostics.cs',root/'Crossing/Assets/Client/WatchReplayDiagnostics.cs']
+    inputs += [managed / name for name in ('Assembly-CSharp.dll','Crossing.Core.dll','Crossing.Link.dll')]
+    require(b'ReplaySequence' in read(managed/'Assembly-CSharp.dll') and
+            b'StopFingerprint' in read(managed/'Crossing.Core.dll'), 'Rebuild with the Watch overlay first')
+    identity = dict(inputs={p.name:sha(read(p)) for p in inputs}, numpy=numpy.__version__, pillow=PIL.__version__,
+                    request=sha(request), sequence=sha(canonical(plan)), source=source)
+    (folder/'identity.json').write_bytes(canonical(identity))
+    return plan
+
+
+def failure(folder, exc):
+    details = dict(outcome='inconclusive' if isinstance(exc, Inconclusive) else 'failed',
+                   error=str(exc), observed=progress(folder))
+    log = folder/'unity.log'
+    if log.is_file():
+        detail = next((line[:512] for line in log.read_text(errors='replace').splitlines()
+                       if 'Exception:' in line or 'Assertion failed' in line or 'Shader error' in line), None)
+        if detail:
+            details['player'] = detail
+    (folder/'failure.json').write_text(json.dumps(details, indent=2))
+
+
+def match(left, right, keys):
+    for key in keys:
+        require(left[key] == right[key],
+                f"{right['name']} {key} differs from {left['name']}, expected {str(left[key])[:100]}, "
+                f"observed {str(right[key])[:100]}", Inconclusive if key in CAMERA else ValueError)
+
+
+def vec(data, keys='xyz'):
+    return [data[c] for c in keys]
+
+
+def check_camera(row, shot):
+    import numpy as np
+    name = row['name']
+    eye, centre = (np.array(vec(row[k])) for k in ('eye','centre'))
+    q = vec(row['rotation'],'xyzw')
+    require(row['camera'] == shot['camera'] and numbers(row['projection'],16) and
+            numbers(row['worldToCamera'],16) and numbers(q,4) and abs(np.linalg.norm(q)-1) < 1e-5 and
+            0 < row['near'] < row['far'] and 0 < row['fov'] < 180 and row['distance'] > 0,
+            f'{name} invalid camera', Inconclusive)
+    view = np.array(row['worldToCamera']).reshape(4,4)
+    projection = np.array(row['projection']).reshape(4,4)
+    projected_centre = projection @ [0, 0, -row['distance'], 1]
+    x,y,z,w = q
+    forward = np.array([2*(x*z+w*y), 2*(y*z-w*x), 1-2*(x*x+y*y)])
+    require(np.max(abs(view @ [*eye,1]-[0,0,0,1])) < .003 and
+            np.max(abs(centre-eye-forward*row['distance'])) < .003 and
+            np.max(abs(forward+view[2,:3])) < .0001 and
+            projected_centre[3] > 0 and np.max(abs(projected_centre[:2])) < .00001*projected_centre[3] and
+            abs(projection[1,1] - 1/np.tan(np.radians(row['fov']/2))) < .001 and
+            abs(projection[0,0]*SIZE[0]/SIZE[1]-projection[1,1]) < .001,
+            f'{name} inconsistent lens or projection', Inconclusive)
+    if shot['camera'] in ('pose','subject'):
+        p = shot['pose']
+        target = np.array(p[:3], float)
+        if shot['camera'] == 'subject':
+            target += vec(row['subject'])
+        pitch,yaw = np.radians(p[4:])
+        expected = [np.cos(pitch)*np.sin(yaw), -np.sin(pitch), np.cos(pitch)*np.cos(yaw)]
+        require(np.max(abs(target-centre)) < .002 and abs(row['distance']-p[3]) < .001 and
+                np.max(abs(forward-expected)) < .0001, f'{name} shifted camera', Inconclusive)
+    if shot['camera'] == 'focus':
+        require(row['focus'] == shot['actor'], f'{name} wrong focus', Inconclusive)
+
+
+def check_row(row, shot, item, plan_hash, source):
+    name = row['name']
+    require(row['plan'] == plan_hash and row['sourceSha256'] == source and valid_hash(row['authority']),
+            f'{name} wrong input or unverified authority')
+    match(shot, row, ('tick','applied','first','last','pov','actor'))
+    require(row['held'] is True and row['frame'] == row['readback'] and row['rendered'] >= 3 and
+            row['settled'] >= 2 and row['rate'] > 0 and
+            isclose(row['seconds'], row['tick']/row['rate'], rel_tol=1e-6, abs_tol=1e-6),
+            f'{name} early completion, stale readback or wrong clock')
+    receipt = item['cursor']
+    cursor = receipt.get('cursor',receipt)
+    if 'rules' in cursor:
+        require(cursor['rules'] == row['rules'], f'{name} current rule digest changed')
+    if 'cursor' in receipt:
+        require(row['authority'].lower() == receipt['fingerprint'].lower(), f'{name} SUITE fingerprint mismatch')
+        if 'original' in receipt:
+            original = receipt['original']
+            # The opening header predates in-match Tune operations. Use the effective
+            # rule digest from the authoritative cursor at this exact operation.
+            require((row['rules'],row['board'],row['rate']) ==
+                    (cursor.get('rules',original['rules']),original['BoardCode'],original['rate']),
+                    f'{name} rules, board or rate changed')
+        if 'observations' in receipt:
+            require(receipt['observations']['Paused'] == row['paused'], f'{name} wrong native pause')
+    if row['actor']:
+        actor = receipt.get('cursor', receipt)['actors'][item['actor']]
+        match(dict(actor, name='SUITE'), row, ('kind','seat','x','y','heading'))
+        require(row['actor'] in row['contacts'], f'{name} actor is not a displayed contact')
+    check_camera(row,shot)
+    key = vec(row['key'], 'xyzw')
+    require(row['sky'] and numbers([row['sun']], 1) and row['sun'] >= 0 and
+            numbers(key,4) and abs(sum(c*c for c in key) - 1) < .0001, f'{name} invalid lighting')
+    audience = row['pov'] == -1
+    require(row['audience'] is audience and (row['packet'] == '' if audience else valid_hash(row['packet'])),
+            f'{name} private packet missing or attached to audience')
+    require(len(row['contacts']) == len(row['sight']) == len(set(row['contacts'])) and
+            all(n > 0 for n in row['contacts']) and
+            all(s == -1 if audience else s in (0,1,2) for s in row['sight']), f'{name} invalid contacts or sight')
+    events = row['events']
+    require(events == sorted(set(events)) and all(0 < e <= row['serial'] for e in events) and
+            len(row['cue']) == 4 and min(row['cue']) >= 0 and
+            0 <= row['through'] <= row['cue'][0] <= row['serial'], f'{name} invalid event stream or cutoff')
+    if shot['action'] in ('seek','switch'):
+        require(row['through'] == row['serial'] and row['cue'][1:] == [0,0,0],
+                f'{name} stale particles, traces or lights after cut')
+    if '-inspect-' not in name:
+        require(row['channel'] == row['environment'] == 0, f'{name} inspection state leaked')
+    for part in row['parts']:
+        require(part['path'] and part['draw'] == row['frame'] and numbers(part['world'],16)
+                and numbers(part['bounds'],6) and all(a<=b for a,b in zip(part['bounds'],part['bounds'][3:]))
+                and (part['tier'] >= 0 if part['group'] else part['tier'] == -1),
+                f'{name} invalid part, tier or stale draw witness')
+
+
+def decode(folder, row):
+    from PIL import Image
+    from io import BytesIO
+    data = read(folder/(row['name']+'.png'))
+    require(sha(data) == row['frameSha256'], f"{row['name']} changed PNG")
+    with Image.open(BytesIO(data)) as im:
+        require(im.format == 'PNG' and im.mode == 'RGB' and im.size == SIZE, f"{row['name']} format or size changed")
+        im.verify()
+    with Image.open(BytesIO(data)) as im:
+        im.load()
+        raw = im.transpose(Image.Transpose.FLIP_TOP_BOTTOM).tobytes()
+        require(sha(raw) == row['pixelsSha256'] and any(lo != hi for lo,hi in im.getextrema()),
+                f"{row['name']} stale or blank readback")
+
+
+def delta(folder, left, right):
+    import numpy as np
+    from PIL import Image
+    with Image.open(folder/(left+'.png')) as a, Image.open(folder/(right+'.png')) as b:
+        return np.max(abs(np.asarray(a,dtype=np.int16)-np.asarray(b,dtype=np.int16)),axis=2)
+
+
+def visibility(folder, spec, rows):
+    import numpy as np
+    from Atlas.inspection.stop_geometry import contribution
+    name, selector = spec['name'], spec['isolate']
+    main, absent, restored = (rows[name+s] for s in ('','-absent','-restored'))
+    for row in (absent, restored):
+        match(main, row, POSITION+PRIVATE+CAMERA+LIGHT+SUBJECT+('cue',))
+    match(main, restored, ('pixelsSha256',))
+    include = lambda p: selector == '*' or selector in p['path']
+    target = [p for p in main['parts'] if include(p)]
+    require(target and not any(include(p) for p in absent['parts']), f'{name} missing or unsuppressed draw', Inconclusive)
+    require(parts(main) == parts(restored), f'{name} failed to restore submitted parts')
+    # Project the submitted bounds for localization, then require actual changed pixels
+    # inside the target. Screen-space bounds alone can include a fully hidden part.
+    camera = np.array(main['projection']).reshape(4,4) @ np.array(main['worldToCamera']).reshape(4,4)
+    from itertools import product
+    points = []
+    for p in target:
+        b = p['bounds']
+        for xyz in product(*zip(b[:3],b[3:])):
+            x, y, _, w = camera @ [*xyz,1]
+            if w > 0:
+                points.append(((1+x/w)*SIZE[0]/2,(1-y/w)*SIZE[1]/2))
+    require(points, f'{name} no projected subject', Inconclusive)
+    low = np.maximum(np.floor(np.min(points,axis=0)).astype(int),0)
+    high = np.minimum(np.ceil(np.max(points,axis=0)).astype(int),SIZE)
+    if 'region' in spec:
+        x,y,w,h = spec['region']
+        low = np.maximum(low,[x,y])
+        high = np.minimum(high,[x+w,y+h])
+    x0,y0 = map(int,low)
+    x1,y1 = map(int,high)
+    require(x1 > x0 and y1 > y0, f'{name} mask misses subject', Inconclusive)
+    changed = delta(folder,name,absent['name'])
+    x,y,w,h = spec['guard']
+    require(x+w <= x0 or x >= x1 or y+h <= y0 or y >= y1, f'{name} unrelated region overlaps mask', Inconclusive)
+    require(not changed[y:y+h,x:x+w].any(), f'{name} unrelated region changed', Inconclusive)
+    count = int(np.count_nonzero(changed[y0:y1,x0:x1]))
+    require(count, f'{name} submitted but invisible, stale image or displaced mask', Inconclusive)
+    try:
+        evidence = contribution(target, camera, SIZE, changed, (x0,y0,x1,y1))
+    except ValueError as error:
+        raise Inconclusive(f'{name} {error}') from error
+    require(evidence['onMesh'], f'{name} no changed pixels on submitted triangles', Inconclusive)
+    return dict(region=[x0,y0,x1-x0,y1-y0], changed=count, unrelated=0, parts=len(target), **evidence)
+
+
+def parts(row):
+    return [{k:v for k,v in p.items() if k != 'draw'} for p in row['parts']]
+
+
+def verify(folder, source, plan=None):
+    raw = read(folder/'request.json')
+    spec = json.loads(raw)
+    expected = prepare(spec, source)
+    encoded = read(folder/'sequence.json')
+    identity = json.loads(read(folder/'identity.json'))
+    require((plan is None or plan == expected) and encoded == canonical(expected) and
+            identity['request'] == sha(raw) and identity['sequence'] == sha(encoded)
+            and identity['source'] == source, 'Changed capture inputs')
+    records = [json.loads(line) for line in read(folder/'frames.jsonl').splitlines()]
+    rows = {r['name']: r for r in records}
+    end = progress(folder)
+    labels = spec['expected']
+    require(end['acknowledgement'] == 'completed' and end['lastStep'] == labels[-1] and not end['pending']
+            and end['tick'] == expected['shots'][-1]['tick'] and end['applied'] == expected['shots'][-1]['applied'],
+            'Incomplete capture or missing final acknowledgement')
+    require([r['name'] for r in records] == labels and {p.stem for p in folder.glob('*.png')} == set(labels),
+            'Missing, reordered or unexpected frame')
+    frames = [r['frame'] for r in records]
+    require(frames == sorted(set(frames)), 'Duplicate or non-monotonic frame number')
+    pres = spec.get('inspection',{}).get('cases',[])
+    if pres:
+        require(read(folder/'inspection.json') == canonical(spec['inspection']), 'Changed inspection preset')
+        log = read(folder/'unity.log').decode(errors='replace')
+        from Atlas.inspection.verify import check_view, matches
+        logged = re.findall(r'^ATLASINSPECT (\S+) frame=(\d+) .* case=(\{.*\})$',log,re.M)
+        require(len(logged) == len(pres), 'Missing or duplicate inspection result')
+        observed = {label:(int(frame),json.loads(c)) for label,frame,c in logged}
+    coverage, positions, tiers = {}, {}, {}
+    for shot,item in zip(expected['shots'], spec['shots']):
+        name = shot['name']
+        group = [name]
+        if shot['isolate']:
+            group += [name+'-absent',name+'-restored']
+        if shot['inspect']:
+            check_view(log,name)
+            inspected = [c for c in pres if c['view'] == name]
+            inspected_names = [name+'-inspect-'+c['name'] for c in inspected]
+            group += inspected_names
+        for label in group:
+            r = rows[label]
+            check_row(r, shot, item, sha(encoded), source)
+            match(records[0],r,('build','unity','gpu','quality','board'))
+            key = r['tick'],r['applied']
+            match(positions.setdefault(key,r),r,('authority','rules'))
+            if '-inspect-' not in label:
+                match(positions[key],r,LIGHT)
+            decode(folder,r)
+        if shot['isolate']:
+            coverage[name] = visibility(folder,item,rows)
+        if shot['inspect']:
+            for c,label in zip(inspected,inspected_names):
+                row = rows[label]
+                match(rows[name],row,POSITION+PRIVATE+CAMERA+SUBJECT)
+                observed_frame, observed_case = observed[label]
+                require(observed_frame == row['frame'] and row['channel'] == channels().index(c['channel']) and
+                        row['environment'] == c.get('environment',0) and
+                        all(k in observed_case and matches(observed_case[k],v) for k,v in c.items()),
+                        f'{label} inspection receipt mismatch')
+            before = rows[inspected_names[0]]
+            match(before,rows[inspected_names[-1]], LIGHT+('pixelsSha256',))
+            require(any(before['pixelsSha256'] != rows[n]['pixelsSha256'] for n in inspected_names[1:-1]),
+                    f'{name} no response in inspection', Inconclusive)
+        tiers[name] = dict(submitted=len(rows[name]['parts']), levels=sorted({
+            (p['group'],p['tier']) for p in rows[name]['parts'] if p['group']}))
+    for group in spec.get('privacy',[]):
+        views = {rows[n]['pov']:rows[n] for n in group}
+        require(views[0]['packet'] != views[1]['packet'], 'Repeated packet across private seats')
+        if -1 in views:
+            for seat in (0,1):
+                require(set(views[seat]['contacts']) <= set(views[-1]['contacts']), 'Unknown contact outside audience')
+    for group in spec.get('identical',[]):
+        a = rows[group[0]]
+        for n in group[1:]:
+            match(a, rows[n], POSITION+PRIVATE+CAMERA+LIGHT+SUBJECT+('cue','pixelsSha256'))
+    # Step promises an observed transition. A static frame can be a valid game
+    # result but cannot prove motion. Paused, same-tick seeks may legitimately
+    # have identical pixels even after a command.
+    steps = [(a['name'],b['name']) for a,b in zip(expected['shots'],expected['shots'][1:])
+             if b['action'] == 'step']
+    for group in [*steps, *spec.get('motion',[])]:
+        for a,b in zip(group,group[1:]):
+            require(rows[a]['tick'] < rows[b]['tick'] and rows[a]['authority'] != rows[b]['authority'] and
+                    rows[a]['pixelsSha256'] != rows[b]['pixelsSha256'], f'{b} stale motion frame', Inconclusive)
+    return dict(version=1, build=records[0]['build'], sequence=sha(encoded), source=source,
+                metadata=sha(read(folder/'frames.jsonl')), frames=len(rows), positions=len(positions),
+                uniqueImages=len({r['pixelsSha256'] for r in records}), coverage=coverage, tiers=tiers)
+
+
+def compatible(previous, folder):
+    current = json.loads(read(folder/'identity.json'))
+    prior = json.loads(read(previous/'identity.json'))
+    require(prior == current, 'Version, source, player, overlay, plan or harness differs. Review separately.', Inconclusive)
+    require((previous/'summary.json').is_file() and not (previous/'failure.json').exists(), 'Previous run failed')
+    return current['source']
+
+
+def recheck(folder, source):
+    require(not (folder/'failure.json').exists(), 'Retained run failed')
+    baseline = json.loads(read(folder/'summary.json'))
+    result = verify(folder,source)
+    require(canonical(result) == canonical({k:v for k,v in baseline.items() if k!='comparison'}),
+            'Previous result or metadata changed')
+    return result
+
+
+def compare(previous, folder):
+    """Recheck the old private evidence. Never rewrite a baseline after a difference."""
+    require(previous.resolve() != folder.resolve(), 'Use two independent captures')
+    result = recheck(previous, compatible(previous, folder))
+    def frames(path):
+        return [json.loads(line) for line in read(path/'frames.jsonl').splitlines()]
+    a,b = frames(previous),frames(folder)
+    require(len(a) == len(b), 'Different numbers of frames')
+    for old,new in zip(a,b):
+        match(old,new,('name','build')+POSITION+PRIVATE+CAMERA+LIGHT+SUBJECT+('cue','pixelsSha256'))
+        require(parts(old) == parts(new), f"{old['name']} submitted parts differ", Inconclusive)
+    return dict(matched=len(a), baseline=result['metadata'])

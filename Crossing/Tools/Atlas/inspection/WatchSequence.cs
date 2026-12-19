@@ -1,0 +1,348 @@
+// Installed by stage.py --watch in a disposable diagnostic project only.
+#nullable enable
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using UnityEngine;
+
+namespace Crossing
+{
+    internal sealed partial class RidgeIndustry
+    {
+        // The same live assembly as the game's ray selection. A remembered site has no root.
+        internal Transform? StopRoot(Contact unit) =>
+            buildings.TryGetValue(unit.Id, out var b) && b.Kind == unit.Kind && b.Seat == unit.Seat
+                ? b.PickRoot : null;
+    }
+
+    internal sealed partial class RidgeEffects
+    {
+        internal int[] StopCues() => new[] { serial, particles.Sum(p => p.particleCount),
+            lines.Count(l => l && l.enabled), flashes.Count(l => l && l.enabled) };
+    }
+
+    internal sealed partial class DuelDesk
+    {
+        [Serializable] private sealed class StopPlan
+        {
+            public string sourceSha256 = "";
+            public StopShot[] shots = Array.Empty<StopShot>();
+        }
+        [Serializable] private sealed class StopProgress
+        {
+            public int tick, applied;
+            public string lastStep = "", pending = "", acknowledgement = "";
+        }
+        [Serializable] private sealed class StopShot
+        {
+            public string name = "", action = "", camera = "", isolate = "";
+            public int tick = 0, applied = 0, pov = 0, actor = 0;
+            public float[] pose = Array.Empty<float>();
+            public bool inspect = false;
+        }
+        [Serializable] private sealed class StopPart
+        {
+            public string path = "", mesh = "", group = "";
+            public int tier = -1, draw = -1;
+            public float[] world = Array.Empty<float>(), bounds = Array.Empty<float>();
+            public string[] materials = Array.Empty<string>();
+        }
+        [Serializable] private sealed class StopRow
+        {
+            public string name = "", build = Application.buildGUID, unity = Application.unityVersion,
+                gpu = SystemInfo.graphicsDeviceName, quality = QualitySettings.names[QualitySettings.GetQualityLevel()],
+                plan = "", sourceSha256 = "", frameSha256 = "", pixelsSha256 = "", board = "", rules = "",
+                authority = "", packet = "", camera = "", sky = "", kind = "";
+            public int tick, applied, first, last, pov, actor, seat, x, y, heading, serial, through,
+                frame, readback, rendered, settled, focus, rate = Duel.Rate;
+            public bool audience, paused, held;
+            public float distance, fov, near, far, seconds, sun, channel, environment;
+            public Vector3 eye, centre, subject;
+            public Quaternion rotation, key;
+            public int[] contacts = Array.Empty<int>(), sight = Array.Empty<int>(), events = Array.Empty<int>(),
+                cue = Array.Empty<int>();
+            public float[] projection = Array.Empty<float>(), worldToCamera = Array.Empty<float>();
+            public StopPart[] parts = Array.Empty<StopPart>();
+        }
+
+        private static T StopReader<T>(RidgeField field, string name) where T : class =>
+            typeof(RidgeField).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(field) as T
+            ?? throw new MissingMemberException("Missing diagnostic reader for RidgeField." + name);
+
+        private static float[] StopMatrix(Matrix4x4 m) =>
+            Enumerable.Range(0, 16).Select(i => m[i/4, i%4]).ToArray();
+
+        // Observe only renderers submitted for the lens at its natural level. A draw does not
+        // establish visibility. The host also compares the suppressed and restored image.
+        private sealed class StopAssembly
+        {
+            private readonly Transform root;
+            private readonly Renderer[] renderers;
+            private readonly Dictionary<Renderer, AtlasDrawWitness> probes = new();
+            private readonly Dictionary<Renderer, (string group, int tier)> tiers = new();
+            private readonly Dictionary<Renderer, bool> saved = new();
+            internal StopAssembly(Transform root, Camera lens)
+            {
+                this.root = root;
+                renderers = root.GetComponentsInChildren<Renderer>(true);
+                foreach (var group in root.GetComponentsInChildren<LODGroup>(true))
+                {
+                    var levels = group.GetLODs();
+                    for (int i = 0; i < levels.Length; i++)
+                        foreach (var r in levels[i].renderers)
+                            tiers.Add(r, (AtlasDrawWitness.PathOf(group.transform, root), i));
+                }
+                foreach (var r in renderers) probes.Add(r, AtlasDrawWitness.Arm(r, lens));
+            }
+            internal void Suppress(string path)
+            {
+                foreach (var r in renderers)
+                {
+                    if (path != "*" && !AtlasDrawWitness.PathOf(r.transform, root).Contains(path)) continue;
+                    saved.Add(r, r.forceRenderingOff);
+                    r.forceRenderingOff = true;
+                }
+                if (saved.Count == 0) throw new InvalidDataException("No matching component " + path);
+            }
+            internal void Restore()
+            {
+                foreach (var pair in saved) if (pair.Key) pair.Key.forceRenderingOff = pair.Value;
+                saved.Clear();
+            }
+            internal StopPart[] Submitted() =>
+                renderers.Where(r => r && probes[r].frame == Time.frameCount && !r.forceRenderingOff &&
+                    r.enabled && r.gameObject.activeInHierarchy).Select(r =>
+                {
+                    var b = r.bounds;
+                    var filter = r.GetComponent<MeshFilter>();
+                    var mesh = r is SkinnedMeshRenderer skinned ? skinned.sharedMesh : filter ? filter.sharedMesh : null;
+                    var part = new StopPart { path = AtlasDrawWitness.PathOf(r.transform, root),
+                        mesh = mesh ? mesh.name : "", draw = probes[r].frame, world = StopMatrix(r.localToWorldMatrix),
+                        bounds = new[] { b.min.x,b.min.y,b.min.z,b.max.x,b.max.y,b.max.z },
+                        materials = r.sharedMaterials.Select(m => m ? m.name : "").ToArray() };
+                    if (tiers.TryGetValue(r, out var active)) (part.group, part.tier) = active;
+                    return part;
+                }).ToArray();
+        }
+
+        partial void PrepareSequence(string source, RenderTexture target, Action submit,
+                                     Func<int> rendered, ref IEnumerable? sequence)
+        {
+            sequence = ReplaySequence(source, target, submit, rendered);
+        }
+
+        // Optional read-only assertions in the same diagnostic build, one per settled shot.
+        partial void ObserveStop(RidgeField field, DuelView report, string folder, string label, bool held, int applied);
+
+        private IEnumerable ReplaySequence(string source, RenderTexture target, Action submit, Func<int> rendered)
+        {
+            var folder = Setting("OUTPUT");
+            string PathIn(string file) => Path.Combine(folder, file);
+            var planBytes = File.ReadAllBytes(Setting("SEQUENCE"));
+            var plan = JsonUtility.FromJson<StopPlan>(System.Text.Encoding.UTF8.GetString(planBytes));
+            var planHash = WatchDigest(planBytes);
+            var data = File.ReadAllBytes(source);
+            var archive = RecordedMatch.Decode(data);
+            if (plan.sourceSha256 != WatchDigest(data) || plan.shots.Length == 0)
+                throw new InvalidDataException("Wrong recording or empty sequence.");
+            var player = new RidgeWatch(archive);
+            var field = ridge!;
+            var camera = field.CameraPath;
+            var lens = field.Lens;
+            var industry = StopReader<RidgeIndustry>(field, "industry");
+            var effects = StopReader<RidgeEffects>(field, "effects");
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string pending = "verify", acknowledgement = "opened", lastStep = "";
+            void Progress()
+            {
+                var state = new StopProgress { tick = player.Tick, applied = player.Applied, lastStep = lastStep,
+                    pending = pending, acknowledgement = acknowledgement };
+                using var trace = new StreamWriter(PathIn("progress.jsonl"), true);
+                trace.WriteLine(JsonUtility.ToJson(state));
+            }
+            Progress();
+            archive.Verify();
+            Time.captureFramerate = Duel.Rate;
+            yield return null;
+            watch = player;
+            SwitchReport(plan.shots[0].pov);
+            LateUpdate();
+            acknowledgement = "verified";
+            using var rows = new StreamWriter(PathIn("frames.jsonl")) { AutoFlush = true };
+            foreach (var shot in plan.shots)
+            {
+                if (shot.pov < -1 || shot.pov > 1 || (shot.pov == RidgeWatch.All && !player.CanWatchAll))
+                    throw new InvalidDataException("Unavailable viewpoint.");
+                pending = shot.action + "-" + shot.name;
+                Progress();
+                camera.DiagnosticPose = null;
+                switch (shot.action)
+                {
+                    case "seek":
+                        SwitchReport(shot.pov);
+                        ReplaySeek(shot.tick, shot.applied);
+                        break;
+                    case "step": StepReplay(); break;
+                    case "switch": SwitchReport(shot.pov); break;
+                    case "hold": break;
+                    default: throw new InvalidDataException("Incorrect stop operation.");
+                }
+                if (watch != player || view == null || !player.PlaybackPaused || player.Tick != shot.tick ||
+                    player.Applied != shot.applied || view.Tick != shot.tick || watchPov != shot.pov ||
+                    view.PublicAudience != (shot.pov == RidgeWatch.All) || shot.pov >= 0 && view.Seat != shot.pov)
+                    throw new InvalidDataException("Unexpected replay position or perspective " + pending);
+                var report = view;
+                acknowledgement = pending;
+                pending = "settle-" + shot.name;
+                Progress();
+                LateUpdate();
+                var actor = shot.actor == 0 ? null : report.Units.Single(u => u.Id == shot.actor && u.Health > 0);
+                camera.Start(report, shot.camera == "overview");
+                if (shot.camera == "pose" || shot.camera == "subject")
+                {
+                    var p = shot.pose;
+                    var centre = shot.camera == "subject" ? field.Member(actor!) : Vector3.zero;
+                    camera.DiagnosticPose = (centre + new Vector3(p[0],p[1],p[2]), p[3],p[4],p[5]);
+                }
+                else if (shot.camera == "focus") camera.Focus(shot.actor);
+                else if (shot.camera != "home" && shot.camera != "overview")
+                    throw new InvalidDataException("Unknown camera.");
+                var root = actor == null ? null : industry.StopRoot(actor);
+                var assembly = root == null ? null : new StopAssembly(root, lens);
+                if (shot.isolate.Length > 0 && assembly == null)
+                    throw new InvalidDataException("No live assembly for isolation " + shot.name);
+
+                int submitted = 0, draw = -1, stable = 0;
+                void Render()
+                {
+                    int prior = rendered();
+                    submit();
+                    if (rendered() != prior + 1 || lens.targetTexture != target || !lens.enabled)
+                        throw new InvalidDataException("Missing or repeated camera completion " + pending);
+                    submitted++;
+                    draw = Time.frameCount;
+                }
+                int expectedTime = BitConverter.SingleToInt32Bits(shot.tick / (float)Duel.Rate);
+                for (int i = 0; ; i++)
+                {
+                    var prior = lens.worldToCameraMatrix;
+                    var projection = lens.projectionMatrix;
+                    LateUpdate();
+                    Render();
+                    stable = BitConverter.SingleToInt32Bits(field.UnitTime) == expectedTime &&
+                        prior == lens.worldToCameraMatrix && projection == lens.projectionMatrix ? stable + 1 : 0;
+                    if (stable >= 2 && submitted >= 3) break;
+                    if (i >= 180) throw new TimeoutException($"Stop {pending} at {player.Tick}/{player.Applied}, " +
+                        $"clock {field.UnitTime:R}, stable {stable}, acknowledged {acknowledgement}.");
+                    yield return null;
+                }
+                void Capture(string label)
+                {
+                    if (label.Length == 0 || label.Length > 160 || !names.Add(label) ||
+                        !label.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'))
+                        throw new InvalidDataException("Unsafe or duplicate stop name.");
+                    if (watch != player || view != report || player.Tick != shot.tick ||
+                        player.Applied != shot.applied || watchPov != shot.pov || draw != Time.frameCount)
+                        throw new InvalidDataException("Stale presentation " + label);
+                    var image = WatchImage(target, out string raw);
+                    var light = RenderSettings.sun;
+                    var row = new StopRow {
+                        name = label, plan = planHash, sourceSha256 = plan.sourceSha256,
+                        authority = player.StopFingerprint(), frameSha256 = WatchDigest(image), pixelsSha256 = raw,
+                        packet = report.PublicAudience ? "" : PacketHash(report),
+                        board = report.Layout.Code, rules = report.Config.Digest, tick = player.Tick,
+                        first = player.FirstAtTick, applied = player.Applied, last = player.LastAtTick,
+                        pov = watchPov, audience = report.PublicAudience, held = player.PlaybackPaused, paused = report.Paused,
+                        through = report.EffectsThrough, serial = report.EventSerial, cue = effects.StopCues(),
+                        events = report.Events.Select(e => e.Serial).ToArray(),
+                        contacts = report.Units.Select(u => u.Id).ToArray(),
+                        sight = report.Units.Select(u => report.PublicAudience ? -1 : field.SurveyState(report, u.X, u.Y)).ToArray(),
+                        frame = draw, readback = Time.frameCount, rendered = submitted, settled = stable,
+                        seconds = field.UnitTime, camera = shot.camera, focus = camera.FocusId,
+                        distance = camera.Distance, eye = lens.transform.position, rotation = lens.transform.rotation,
+                        centre = lens.transform.position + lens.transform.forward * camera.Distance,
+                        near = lens.nearClipPlane, far = lens.farClipPlane, fov = lens.fieldOfView,
+                        projection = StopMatrix(lens.projectionMatrix), worldToCamera = StopMatrix(lens.worldToCameraMatrix),
+                        sky = RidgeTactics.Sky(RidgeTactics.Phase(report.Config, report.Tick)),
+                        key = light.transform.rotation, sun = light.enabled ? light.intensity : 0,
+                        channel = Shader.GetGlobalFloat("_AtlasChannel"),
+                        environment = Shader.GetGlobalFloat("_AtlasEnvironment"),
+                        parts = assembly?.Submitted() ?? Array.Empty<StopPart>()
+                    };
+                    if (actor != null)
+                    {
+                        row.actor = actor.Id;
+                        row.kind = actor.Kind.ToString();
+                        row.seat = actor.Seat;
+                        row.x = actor.X;
+                        row.y = actor.Y;
+                        row.heading = actor.Heading;
+                        row.subject = field.Member(actor);
+                    }
+                    using (var output = File.Open(PathIn(label+".png"), FileMode.CreateNew))
+                        output.Write(image, 0, image.Length);
+                    rows.WriteLine(JsonUtility.ToJson(row));
+                    lastStep = label;
+                    pending = "";
+                    Progress();
+                }
+                Capture(shot.name);
+                ObserveStop(field, report, folder, shot.name, player.PlaybackPaused, player.Applied);
+                if (shot.isolate.Length != 0)
+                {
+                    try
+                    {
+                        pending = "suppress-" + shot.name;
+                        Progress();
+                        assembly!.Suppress(shot.isolate);
+                        yield return null;
+                        LateUpdate();
+                        Render();
+                        Capture(shot.name + "-absent");
+                    }
+                    finally { assembly!.Restore(); }
+                    pending = "recover-" + shot.name;
+                    Progress();
+                    yield return null;
+                    LateUpdate();
+                    Render();
+                    Capture(shot.name + "-restored");
+                }
+                if (shot.inspect)
+                {
+                    pending = "inspect-" + shot.name;
+                    Progress();
+                    int before = names.Count;
+                    var projection = lens.projectionMatrix;
+                    float near = lens.nearClipPlane, far = lens.farClipPlane;
+                    void Hold()
+                    {
+                        LateUpdate();
+                        lens.nearClipPlane = near;
+                        lens.farClipPlane = far;
+                    }
+                    try
+                    {
+                        foreach (var frame in AtlasInspection.Run(shot.name, lens, Hold, Render, () => {}, Capture, true))
+                            yield return frame;
+                        if (names.Count == before) throw new InvalidDataException("Missing inspection preset.");
+                    }
+                    finally
+                    {
+                        lens.nearClipPlane = near;
+                        lens.farClipPlane = far;
+                        lens.ResetProjectionMatrix();
+                        if (lens.projectionMatrix != projection) throw new InvalidDataException("Projection did not restore.");
+                    }
+                }
+                yield return null;
+            }
+            camera.DiagnosticPose = null;
+            acknowledgement = "completed";
+            Progress();
+        }
+    }
+}

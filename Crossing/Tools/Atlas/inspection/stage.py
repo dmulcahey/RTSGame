@@ -94,8 +94,10 @@ def driver(s):
         s=before(s,key,'foreach(var inspectionFrame in AtlasInspection.Run('+call+',()=>desk.AuditRun(),Render,Paint,Save))yield return inspectionFrame;')
     return s
 
-def stage(p,embed=None,refresh=False):
+def stage(p,embed=None,refresh=False,watch=False):
     assert str(p).startswith('/private/tmp/') and p.name=='Crossing'
+    if watch and (refresh or embed or not __debug__):
+        raise ValueError('Watch uses a fresh disposable project and external presets')
     overlay=p/'Assets/Client/AtlasInspection.cs'
     receipt=p.parent/'AtlasInspection'
     code=Path(__file__).with_name('AtlasInspection.cs').read_text()
@@ -116,13 +118,23 @@ def stage(p,embed=None,refresh=False):
     paths={
         'Valley/Resources/Valley/ValleySurface.shader':shell,
         'Valley/Resources/Valley/RidgeGlass.shader':glass,
-        'Walkers/Resources/WalkerSurface.hlsl':walker,
-        'Client/SpectatorProof.cs':driver
+        'Walkers/Resources/WalkerSurface.hlsl':walker
     }
+    if not watch: paths['Client/SpectatorProof.cs']=driver
     files={p/'Assets'/path:op((p/'Assets'/path).read_text()) for path,op in paths.items()}
     overlay=p/'Assets/Client/AtlasInspection.cs'
     assert not overlay.exists()
     files[overlay]=code
+    if watch:
+        for rel in ('Client/AtlasDrawWitness.cs','Client/WatchSequence.cs','Core/WatchSequenceCore.cs'):
+            dst=p/'Assets'/rel
+            if dst.exists() or dst.is_symlink():
+                raise FileExistsError(dst)
+            files[dst]=Path(__file__).with_name(dst.name).read_text()
+        # Never include a probe in a regular client, even in the disposable copy.
+        for dst in files:
+            if dst.suffix=='.cs':
+                files[dst]='#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR\n'+files[dst]+'\n#endif\n'
     receipt=p.parent/'AtlasInspection'
     receipt.mkdir(exist_ok=False)
     info={}
@@ -140,5 +152,6 @@ if __name__=='__main__':
     parser.add_argument('project',type=Path)
     parser.add_argument('--embed',type=Path)
     parser.add_argument('--refresh',action='store_true')
+    parser.add_argument('--watch',action='store_true',help='stage the offscreen Watch sequence driver')
     args=parser.parse_args()
-    stage(args.project.resolve(),args.embed,args.refresh)
+    stage(args.project.resolve(),args.embed,args.refresh,args.watch)

@@ -67,6 +67,10 @@ namespace Crossing
             return WatchDigest(bytes.ToArray()).ToUpperInvariant();
         }
 
+        // The optional Atlas overlay is installed only in a disposable diagnostic project.
+        partial void PrepareSequence(string source, RenderTexture target, Action submit,
+                                     Func<int> rendered, ref IEnumerable? sequence);
+
         private IEnumerator RecordWatch()
         {
             string folder = Setting("OUTPUT");
@@ -83,9 +87,8 @@ namespace Crossing
             var cameras = GetComponentsInChildren<Camera>(true).OrderBy(c => c.depth).ToArray();
             var request = new RenderPipeline.StandardRequest();
             // Batch players need explicit URP submissions, including reflection cameras.
-            void Render()
+            void Submit()
             {
-                LateUpdate();
                 foreach(var camera in cameras)
                 {
                     if(!camera.enabled || !camera.targetTexture) continue;
@@ -93,6 +96,7 @@ namespace Crossing
                     RenderPipeline.SubmitRenderRequest(camera, request);
                 }
             }
+            void Render() { LateUpdate(); Submit(); }
             int rendered = 0;
             void Rendered(ScriptableRenderContext context, Camera camera)
             {
@@ -100,7 +104,15 @@ namespace Crossing
             }
             RenderPipelineManager.endCameraRendering += Rendered;
             int pov = Setting("VIEW") switch { "west" => 0, "east" => 1, _ => RidgeWatch.All };
-            if (replay != null)
+            if (Environment.GetEnvironmentVariable("CROSSING_WATCH_SEQUENCE") != null)
+            {
+                IEnumerable? sequence = null;
+                PrepareSequence(replay ?? throw new InvalidDataException("A sequence needs a recording."),
+                                texture, Submit, () => rendered, ref sequence);
+                if (sequence == null) throw new InvalidOperationException("Stage the Watch inspection overlay first.");
+                foreach (var frame in sequence) yield return frame;
+            }
+            else if (replay != null)
             {
                 foreach (var frame in ReplayFrames(replay, pov, texture, Render, () => rendered)) yield return frame;
             }

@@ -27,7 +27,8 @@ namespace Crossing
         {
             if(!ok)throw new InvalidDataException("Atlas inspection "+msg);
         }
-        internal static IEnumerable Run(string view,Camera lens,Action step,Action render,Action paint,Action<string> save)
+        internal static IEnumerable Run(string view,Camera lens,Action step,Action render,Action paint,Action<string> save,
+                                        bool synchronous=false)
         {
             var path=Environment.GetEnvironmentVariable("ATLAS_INSPECTION");
             if(string.IsNullOrEmpty(path))yield break;
@@ -92,6 +93,9 @@ namespace Crossing
                     Shader.SetGlobalFloat("_AtlasEnvironment",c.environment);
                     for(int i=0;i<4;i++)
                     {
+                        // An offscreen StandardRequest completes synchronously. Advance before
+                        // that submission so the draw witness and readback share a frame.
+                        if(synchronous)yield return null;
                         step();
                         if(c.sun.Length==2)sun.transform.rotation=Quaternion.Euler(c.sun[0],c.sun[1],0);
                         if(c.camera.Length==7)
@@ -109,7 +113,7 @@ namespace Crossing
                             lens.projectionMatrix=projection;
                         }
                         render();
-                        yield return new WaitForEndOfFrame();
+                        if(!synchronous)yield return new WaitForEndOfFrame();
                         paint();
                     }
                     if(binding)Check(replacement ? m.GetTexture(c.property)==replacement : Mathf.Approximately(m.GetFloat(c.property),c.value),"override lost");

@@ -8,7 +8,7 @@ benchmark/run-comparison.sh --watch --output /private/tmp/watch-overview-01 --cy
 benchmark/run-comparison.sh --watch --output /private/tmp/watch-west-01 --cycles 3 --ticks 150 --view west
 ```
 
-The development-only build lives in Crossing/Builds/Diagnostics. Never install or distribute it. Rebuild after source changes. Supply a fresh absolute output directory outside the checkout. The launcher gives the player a separate home and temporary directory under that output. Keep recordings, logs, images and receipts private. Run the fabricated analyzer checks separately with `python3 -B Crossing/Tools/test_watch.py`.
+The development-only build lives in Crossing/Builds/Diagnostics. Never install or distribute it. Rebuild after source changes. Supply a fresh absolute output directory outside the checkout. The launcher gives the player a separate home and temporary directory under that output. Keep recordings, logs, images and receipts private. Run the fabricated analyzer checks separately with `Crossing/Tools/python.sh Crossing/Tools/test_watch.py`.
 
 ## Capture a recorded position
 
@@ -26,6 +26,54 @@ Each invocation opens one fresh, paused Watch replay. `--stop NAME TICK` names t
 The default camera is `overview` for All and `home` for a seat. Home follows the opening command framing for the selected seat at the stop, or West for All. To match a specific shot, give `--pose X Y Z RANGE PITCH YAW` in Unity world metres and degrees. The first three values set the aim point. Range is the distance from the lens. Pitch looks down from horizontal between 0 and 90 degrees. Zero yaw looks along +Z and positive yaw turns toward +X.
 
 Use `summary.json` only after a successful exit. The launcher checks the recording and image digests, position, motion clock, perspective, camera selection and custom pose against the player's `stop.json`. It also checks for a 1440 × 900 PNG. Compare the build, board, rules, source digest and camera values before judging the images. The receipt reports absolute input positions as `first`, `applied` and `last`. The capture is a settled seek through Watch. Earlier transient cues are intentionally cleared. Matching stops do not guarantee pixel identity or continuous-motion fidelity.
+
+## Compare a sequence of settled stops
+
+Use a fresh disposable copy under `/private/tmp` with the same game inputs as the recording. The optional Atlas inspection overlay makes a diagnostic build. Keep it separate from ordinary builds and timed runs. Keep the plans, both seats' reports, command histories and output private. Use the [pinned project Python](dependencies/README.md#python) for the analyzer and the offscreen launcher. It provides NumPy and Pillow.
+
+```sh
+cd "$scratch"
+Crossing/Tools/python.sh Crossing/Tools/Atlas/inspection/stage.py "$PWD/Crossing" --watch
+Crossing/Tools/editor.sh diagnostics
+```
+
+The plan takes the JSON from [scenario replay](../Tests/SCENARIOS.md) directly. Resolve named actors with a case that specifies the opening tick, perspective and actor names. Keep the full replay result for independent checks of the fingerprint, map, effective rules and recorded pause. The nested `cursor` alone supplies the position and actors for earlier recordings. After a Tune command regenerate the replay receipt with the current scenario reader. Retain the original recording.
+
+The following example expects the West Base to be deployed at tick 89. Use the same role name `hq` in the case and the plan. The guard is an unrelated 40 × 40 pixel rectangle at the top left of this particular view. Choose one outside the projected body and shadows.
+
+```sh
+west="$private/west.case.json"
+cat > "$west" <<'JSON'
+{"version":1,"tick":89,"perspective":0,"actors":{"hq":{"kind":"Base","seat":0,"index":0}},"steps":[{"expect":{"view.Tick":89}}]}
+JSON
+Crossing/Tools/scenario.sh replay "$match" --case "$west" > "$private/west.json"
+Crossing/Tools/python.sh - "$private" <<'PY'
+import json, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+cursor = json.loads((out / "west.json").read_text())
+view = dict(cursor=cursor, actor="hq", camera="subject", pose=[0,2,0,38,41,0])
+plan = dict(version=1, shots=[
+    dict(view, name="opening", action="seek", isolate="*", guard=[0,0,40,40]),
+    dict(view, name="held", action="hold")],
+    expected=["opening","opening-absent","opening-restored","held"],
+    identical=[["opening","held"]])
+(out / "plan.json").write_text(json.dumps(plan))
+PY
+Crossing/Tools/python.sh Crossing/Tools/watch.py --replay "$match" --sequence "$private/plan.json" --dry-run --output "$private/check"
+benchmark/run-comparison.sh --watch --replay "$match" --sequence "$private/plan.json" --output "$private/first"
+benchmark/run-comparison.sh --watch --replay "$match" --sequence "$private/plan.json" --compare "$private/first" --output "$private/repeat"
+Crossing/Tools/python.sh Crossing/Tools/watch.py --replay "$match" --verify-sequence "$private/repeat" --compare "$private/first"
+```
+
+Pin the exact ordered `expected` labels before capture. Begin with one probe per path, including a transition for motion. A dry run checks the dependency and build inputs, preset, camera specification, cursor arithmetic and output path. It cannot prove a body is visible. The real offscreen probe checks the camera completion, readback, motion clock and actor, then decodes every image. Use a separate fresh directory for each plan. A failed probe keeps its raw evidence and `failure.json`. Check the last acknowledged operation, pending step and live position in `progress.jsonl` before retrying.
+
+* `seek` restores a position, including a rewind. `step` advances exactly one complete tick through the ordinary replay control. `switch` changes viewpoint at the same operation. `hold` preserves both. A local playback hold is independent of a native pause in the recording.
+* Use `home`, `overview`, `focus` with an actor, or `pose` with the six world values above. `subject` adds the first three values as an offset to the displayed actor. Use `privacy` groups such as `[["west","east","overview"]]` for paired stops. Include all sampled perspectives at that operation. Use `identical` groups for exact recovery and `motion` groups for additional forward transitions. A static step leaves motion unverified.
+* `isolate` accepts a distinctive renderer path fragment or `*` for the building. Natural levels and submitted transforms appear in `frames.jsonl`. An optional `region` and a required `guard` use integer pixel rectangles `[left,top,width,height]`. Projection uses indexed faces from recognized kit levels. Generated and deformed parts without matching native geometry stay unverified. Count changed pixels as evidence of a contribution, subject to depth, shadows and transparency. Inspect actual contact and appearance separately.
+* For a channel control, set `inspect` on the shot and include a top-level [inspection preset](Atlas/inspection/README.md) object as `inspection`. Match each case's `view` to the shot name. Begin and end with unchanged `final` cases, change one layer between them and append the labels `SHOT-inspect-CASE` to `expected`. Keep a fixed camera. Ordinary and through-inspection images have separate baselines.
+
+The comparison requires matching versions, source, plan and player. A shifted view, obscured subject or missing geometry cannot establish a visual pass. Keep discrepancies and changed versions for review. Never replace the prior evidence automatically. Run `Crossing/Tools/python.sh Crossing/Tools/test_watch_stops.py` for fabricated controls.
 
 ## Live cycles
 

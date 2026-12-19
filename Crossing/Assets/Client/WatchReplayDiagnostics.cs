@@ -74,7 +74,7 @@ namespace Crossing
             return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
         }
 
-        private static byte[] WatchImage(RenderTexture texture)
+        private static byte[] WatchImage(RenderTexture texture, out string pixelsSha256)
         {
             var previous = RenderTexture.active;
             var frame = new Texture2D(texture.width, texture.height, TextureFormat.RGB24, false);
@@ -85,6 +85,7 @@ namespace Crossing
                 frame.Apply(false);
                 var pixels = frame.GetPixels32();
                 if (pixels.All(p => p.Equals(pixels[0]))) throw new InvalidDataException("Blank Watch frame.");
+                pixelsSha256 = WatchDigest(frame.GetRawTextureData());
                 return frame.EncodeToPNG();
             }
             finally { RenderTexture.active = previous; Destroy(frame); }
@@ -155,7 +156,7 @@ namespace Crossing
                 throw new InvalidDataException("Requested Watch position or viewpoint was not displayed.");
 
             var lens = ridge.Lens;
-            var image = WatchImage(texture);
+            var image = WatchImage(texture, out _);
             var stop = new WatchStop {
                 name = name, sourceSha256 = WatchDigest(data), finalFingerprint = archive.FinalFingerprint,
                 board = view.Layout.Code, rules = view.Config.Digest, camera = preset, frameSha256 = WatchDigest(image),

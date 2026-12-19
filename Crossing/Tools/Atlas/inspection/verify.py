@@ -7,11 +7,14 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-import sys
-from check_workers import check_view
-
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"regions"))
-import atlas_regions as regions_tool
+if __package__:
+    from .check_workers import check_view
+    from ..regions import atlas_regions as regions_tool
+else:
+    import sys
+    from check_workers import check_view
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"regions"))
+    import atlas_regions as regions_tool
 
 
 def metrics(image, reference, points):

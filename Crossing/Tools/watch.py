@@ -1,4 +1,4 @@
-"""Run private offscreen Watch cycles or capture one named stop from an authorized recording."""
+"""Run private offscreen Watch cycles, a single stop or a pinned sequence from an authorized recording."""
 import argparse
 import hashlib
 import json
@@ -147,21 +147,35 @@ def parse_case(argv=None):
     parser.add_argument("--starts", type=int, default=0, choices=range(9))
     parser.add_argument("--compact", action="store_true")
     parser.add_argument("--west", choices=["FarShore", "Custodians"], default="FarShore")
-    parser.add_argument("--view", choices=["all", "west", "east"], default="all")
-    parser.add_argument("--output", required=True)
+    parser.add_argument("--view", choices=["all", "west", "east"])
+    parser.add_argument("--output")
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--no-record", dest="record", action="store_false",
                         help="disable live cycle recording for historical timing comparisons")
-    parser.add_argument("--replay", metavar="FILE.rcm", help="local recording for a single offscreen stop")
+    parser.add_argument("--replay", metavar="FILE.rcm", help="local recording for offscreen capture")
     parser.add_argument("--stop", nargs=2, metavar=("NAME", "TICK"))
+    parser.add_argument("--sequence", metavar="PLAN", help="private JSON plan with precise scenario replay cursors")
+    parser.add_argument("--verify-sequence", metavar="FOLDER", help="recheck a retained sequence without Unity")
+    parser.add_argument("--compare", metavar="FOLDER", help="also compare to an earlier verified sequence")
+    parser.add_argument("--dry-run", action="store_true", help="check sequence inputs without launching a player")
     parser.add_argument("--inputs", type=int, help="inputs to include at that tick (default all)")
     camera = parser.add_mutually_exclusive_group()
     camera.add_argument("--camera", choices=["overview", "home"])
     camera.add_argument("--pose", type=float, nargs=6, metavar=("X", "Y", "Z", "RANGE", "PITCH", "YAW"))
     args = parser.parse_args(argv)
+    if bool(args.output) == bool(args.verify_sequence):
+        parser.error("Choose a fresh --output directory or --verify-sequence FOLDER")
     if not (1 <= args.cycles <= 100 and 60 <= args.ticks <= 108000 and
             0 < args.timeout <= 86400 and 0 <= args.seed <= 2147483647):
         parser.error("Invalid cycle count, tick window, timeout or seed")
+    if not args.sequence and (args.dry_run or args.compare and not args.verify_sequence):
+        parser.error("--compare and --dry-run require --sequence")
+    if args.verify_sequence and args.sequence:
+        parser.error("--verify-sequence uses the retained plan")
+    if (args.sequence or args.verify_sequence) and (not args.replay or any(v is not None for v in
+            (args.stop, args.inputs, args.camera, args.pose, args.view))):
+        parser.error("Use --sequence with --replay only. Set the cursor and camera in each shot.")
+    args.view = args.view or "all"
     if args.replay is None:
         if any(v is not None for v in (args.stop, args.inputs, args.camera, args.pose)):
             parser.error("Stop and camera options require --replay")
@@ -169,6 +183,13 @@ def parse_case(argv=None):
     source = Path(args.replay).resolve()
     if source.suffix != ".rcm" or not source.is_file():
         parser.error("Choose an existing .rcm recording")
+    if args.sequence or args.verify_sequence:
+        args.replay, args.record = str(source), False
+        if args.sequence:
+            args.sequence = str(Path(args.sequence).resolve(strict=True))
+        if args.compare:
+            args.compare = str(Path(args.compare).resolve(strict=True))
+        return args
     if not args.stop or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", args.stop[0]):
         parser.error("--replay requires --stop NAME TICK with a simple file name")
     args.stop, tick = args.stop
@@ -190,7 +211,7 @@ def player_environment(folder, config):
     home, tmp = folder / "home", folder / "tmp"
     home.mkdir(mode=0o700)
     tmp.mkdir(mode=0o700)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("CROSSING_WATCH_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CROSSING_WATCH_") and k != "ATLAS_INSPECTION"}
     env.update(HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(tmp) + "/", DOTNET_CLI_HOME=str(home))
     for key, value in config.items():
         if value is None:
@@ -203,7 +224,15 @@ def player_environment(folder, config):
 
 def main():
     args = parse_case()
-    if not os.getenv("MERIDIAN_OWNER"):
+    if args.verify_sequence:
+        import watch_stops
+        folder = Path(args.verify_sequence).resolve(strict=True)
+        result = watch_stops.recheck(folder, digest(Path(args.replay)))
+        if args.compare:
+            result["comparison"] = watch_stops.compare(Path(args.compare), folder)
+        print(json.dumps(result, indent=2))
+        return
+    if not args.dry_run and not os.getenv("MERIDIAN_OWNER"):
         raise SystemExit("Use benchmark/run-comparison.sh --watch")
     if not PLAYER.is_file():
         raise SystemExit("Run Crossing/Tools/editor.sh diagnostics first")
@@ -214,24 +243,48 @@ def main():
     args.output = str(folder)
     config = vars(args)
     (folder / "case.json").write_text(json.dumps(config, indent=2))
+    if args.sequence:
+        import watch_stops
+        try:
+            plan = watch_stops.bind(folder, Path(args.sequence), digest(Path(args.replay)), PLAYER, ROOT)
+            if args.compare:
+                watch_stops.compatible(Path(args.compare), folder)
+            if args.dry_run:
+                print(folder / "sequence.json")
+                return
+            config = dict(config, sequence=str(folder / "sequence.json"))
+        except Exception as exc:
+            watch_stops.failure(folder, exc)
+            raise
     environment = player_environment(folder, config)
+    if args.sequence and (folder / "inspection.json").exists():
+        environment["ATLAS_INSPECTION"] = str(folder / "inspection.json")
     log = folder / "unity.log"
-    isolation.check("watch-start")
     try:
-        subprocess.run([PLAYER, "-batchmode", "-force-metal", "-noaudio", "-logFile", log],
-                       cwd=PLAYER.parents[3], env=environment, timeout=args.timeout, check=True)
-    finally:
-        isolation.check("watch-exit")
-    if any(fragment in log.read_text(errors="replace") for fragment in
-           ("Exception:", "Assertion failed", "Failed to initialize graphics", "Shader error")):
-        raise RuntimeError(f"Unity reported a failure. Inspect {log}")
-    if args.replay:
-        result = check_stop(folder, args)
-    else:
-        result = analyze(folder, args.cycles, args.ticks)
-        result["player"] = (folder / "player.txt").read_text().splitlines()
-        if args.record:
-            result["recordings"] = [digest(folder / f"cycle-{i}.rcm") for i in range(args.cycles + 1)]
+        isolation.check("watch-start")
+        try:
+            subprocess.run([PLAYER, "-batchmode", "-force-metal", "-noaudio", "-logFile", log],
+                           cwd=PLAYER.parents[3], env=environment, timeout=args.timeout, check=True)
+        finally:
+            isolation.check("watch-exit")
+        if any(fragment in log.read_text(errors="replace") for fragment in
+               ("Exception:", "Assertion failed", "Failed to initialize graphics", "Shader error")):
+            raise RuntimeError(f"Unity reported a failure. Inspect {log}")
+        if args.sequence:
+            result = watch_stops.verify(folder, digest(Path(args.replay)), plan)
+            if args.compare:
+                result["comparison"] = watch_stops.compare(Path(args.compare), folder)
+        elif args.replay:
+            result = check_stop(folder, args)
+        else:
+            result = analyze(folder, args.cycles, args.ticks)
+            result["player"] = (folder / "player.txt").read_text().splitlines()
+            if args.record:
+                result["recordings"] = [digest(folder / f"cycle-{i}.rcm") for i in range(args.cycles + 1)]
+    except Exception as exc:
+        if args.sequence:
+            watch_stops.failure(folder, exc)
+        raise
     report = folder / "summary.json"
     report.write_text(json.dumps(result, indent=2))
     print(report)
