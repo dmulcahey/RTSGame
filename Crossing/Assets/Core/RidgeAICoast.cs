@@ -15,7 +15,7 @@ namespace Crossing
             private static List<ShoreSite> Beaches(RidgeCoast sea,int bank,int x,int y,bool dock)
             {
                 var options=new List<ShoreSite>();
-                int margin=dock ? RidgeCoast.DockHalf : RidgeCoast.SlipHalf;
+                int margin=dock ? sea.Pier.DockHalf : RidgeCoast.SlipHalf;
                 foreach(var edge in sea.Shores)
                 {
                     if(edge.Region!=bank || edge.Length<2*margin) continue;
@@ -66,11 +66,11 @@ namespace Crossing
                     {
                         if(!RidgeFelling.Visible(v,id) || RidgeFeature.Bank(id)!=v.Seat) continue;
                         var wood=RidgeFeature.Woodlot(v.Layout,id);
-                        if(wood.Y>sea.ShelfTop || Distance(crew,wood.X,wood.Y)>Squared(RidgeCoast.ExitDistance))
+                        if(wood.Y>sea.ShelfTop || Distance(crew,wood.X,wood.Y)>Squared(sea.Pier.ExitDistance))
                             continue;
                         bool OpensBeach(ShoreSite p)
                         {
-                            var box=p.Bounds(-RidgeCoast.DryLength,0,RidgeCoast.SlipHalf);
+                            var box=p.Bounds(-p.Pier.DryLength,0,p.Pier.SlipHalf);
                             return wood.X+wood.Width>=box.L && wood.X-wood.Width<=box.R &&
                                 wood.Y+wood.Depth>=box.T && wood.Y-wood.Depth<=box.B;
                         }
@@ -260,9 +260,9 @@ namespace Crossing
                     else
                     {
                         long d=Distance(other,exit.X,exit.Y);
-                        if(other.Seat!=v.Seat && d<Squared(Gap(Hull.Patrol,other.Kind))) return true;
+                        if(other.Seat!=v.Seat && d<Squared(Gap(Hull.Patrol,other.Kind,v.Layout.Scale))) return true;
                         foreach(var r in v.Residents)
-                            if(r.Host==ferry.Id && d<Squared(Gap(r.Kind,other.Kind))) return true;
+                            if(r.Host==ferry.Id && d<Squared(Gap(r.Kind,other.Kind,v.Layout.Scale))) return true;
                     }
                 }
                 return false;

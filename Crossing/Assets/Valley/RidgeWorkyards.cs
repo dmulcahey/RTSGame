@@ -82,7 +82,7 @@ namespace Crossing
         {
             var truck=RidgeKit.Place(parent,Body,feet,material);
             truck.localRotation=Quaternion.Euler(0,yaw,0);
-            truck.localScale=RidgeKit.Factor("Forklift");
+            truck.localScale=RidgeKit.Factor("Forklift",RidgeSceneClock.ScaleOf(parent));
             RidgeGlass.Place(truck,Glass);
         }
     }
@@ -126,7 +126,7 @@ namespace Crossing
                     centre,entrance.Y<lot.Y?0:180);
                 int seed=unchecked(map.Dress(bank)*3571+bank*101+i*701);
                 var draw=new System.Random(seed);
-                var fit=market ? RidgeKit.Factor("Market-with-lift") : Vector3.one;
+                var fit=market ? RidgeKit.Factor("Market-with-lift",map.Scale) : Vector3.one;
                 var yard=new Court(court,works,foliage,draw,fit);
                 // The apron top is the zero for wheels, feet, doorways and wells.
                 // The leading edge slopes down within the existing public lot.
@@ -166,7 +166,7 @@ namespace Crossing
             private Transform Room(string asset,string design,float x,Material? material=null)
             {
                 var room=RidgeKit.Place(court,asset,Site(At(x,Rear)),material ?? works);
-                room.localScale=Site(RidgeKit.Factor(design));
+                room.localScale=Site(RidgeKit.Factor(design,RidgeSceneClock.ScaleOf(court)));
                 return room;
             }
 
@@ -227,7 +227,7 @@ namespace Crossing
                 float height=draw.Next(81,103)*.01f;
                 if(besideArcade) (form,spread,height)=(1,.77f,1.28f);
                 var design=RidgeEast.TreeDesign(form);
-                anchor.localScale=Vector3.Scale(RidgeKit.Factor(design.name),new Vector3(spread,height,spread));
+                anchor.localScale=Vector3.Scale(RidgeKit.Factor(design.name,RidgeSceneClock.ScaleOf(court)),new Vector3(spread,height,spread));
                 RidgeKit.Place(anchor,design.name+"Wood",Vector3.zero,works);
                 RidgeKit.Place(anchor,design.name+"Leaf",Vector3.zero,leaves);
             }

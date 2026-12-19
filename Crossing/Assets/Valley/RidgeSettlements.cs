@@ -694,7 +694,8 @@ namespace Crossing
                         Vector3 basePt,Vector3 hall,int levels,float step,float phase)
         {
             // Glazed vertical tram with a clear opening on the quay face.
-            var design=RidgeScale.Get("Lift-public");
+            var cabins=RidgeSceneClock.Cabins(root);
+            var design=cabins.Scale.Get("Lift-public");
             var fit=RidgeKit.Factor(design);
             float span=Mathf.Max(fit.x,fit.z);
             float datum=RidgeKit.LiftDatum(false,fit.y);
@@ -734,7 +735,7 @@ namespace Crossing
                     // head above the entry spans the gap to the next ring.
                     for(int floor=0;floor<levels;floor++)
                     {
-                        Vector3 head=Y(floor*step+Mathf.Min(step,RidgeBuildingCabin.PublicHeader*fit.y+datum+.025f));
+                        Vector3 head=Y(floor*step+Mathf.Min(step,cabins.PublicHeader*fit.y+datum+.025f));
                         Vector3 ring=Y((floor+1)*step+.18f);
                         trim.Beam(u+head,v+head,.05f,.05f,Steel);
                         glass.Quad(u+head,u+ring,v+ring,v+head,Glass);

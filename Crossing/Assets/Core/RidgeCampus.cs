@@ -24,6 +24,8 @@ namespace Crossing
         public int X,Y,TargetX,TargetY;
         public int Heading,TargetHeading;
         public bool WorldScale;
+        private RidgeScaleSnapshot? scale;
+        public RidgeScaleSnapshot Scale { readonly get => scale ?? RidgeScale.Default; internal set => scale = value; }
         public bool Pending;
         public bool Independent, Committed;
         public bool Online => Phase==SitePhase.Active || Phase==SitePhase.Isolated;
@@ -35,7 +37,7 @@ namespace Crossing
         public static bool EmptyWorker(Hull kind,int cargo,int scrap,int ammoPack)=>
             kind==Hull.Worker && cargo==0 && scrap==0 && ammoPack==0;
         private bool HasCentre=>X!=0 || Y!=0;
-        private RidgeSize Size(Side side)=>RidgeScale.Get(side==Side.FarShore ?
+        private RidgeSize Size(Side side)=>Scale.Get(side==Side.FarShore ?
             Committed || Phase==SitePhase.Seating ? "FS-Anchored" : "FS-Travelling" :
             Independent ? "CU-Plant" : "CU-District");
         public int Width(Side side)=>WorldScale ? Size(side).Width :
@@ -103,7 +105,7 @@ namespace Crossing
             for(int s=0;s<2;s++)
             {
                 works[s]=new CampusReport {Phase=SitePhase.Cold,Radial=OpeningR(s),Max=Config.WorksHP,Health=Config.WorksHP,
-                    WorldScale=layout.WorldScale};
+                    WorldScale=layout.WorldScale,Scale=Scale};
                 if(layout.FreePlacement) (works[s].X,works[s].Y)=layout.Campus(s,sides[s]==Side.FarShore?0:2);
             }
         }
@@ -167,7 +169,7 @@ namespace Crossing
             if(observer==s || k.Phase==SitePhase.None) return k;
             if(Config.Fog && !units.Exists(u=>u.Seat==observer && u.Health>0 && u.BuildTicks==0 && SeesWorks(u,s,false))) return default;
             return new CampusReport {Phase=k.Pending?SitePhase.Cold:k.Phase,Radial=k.Radial,Max=k.Max,Health=k.Health,X=k.X,Y=k.Y,
-                Committed=k.Committed,Independent=k.Independent,Heading=k.Heading,WorldScale=k.WorldScale};
+                Committed=k.Committed,Independent=k.Independent,Heading=k.Heading,WorldScale=k.WorldScale,Scale=k.Scale};
         }
         private bool FireOnWorks(Unit u)
         {

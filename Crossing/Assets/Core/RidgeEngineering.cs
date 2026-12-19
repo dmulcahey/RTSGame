@@ -315,17 +315,17 @@ namespace Crossing
                     RidgeStats.Marine(rival.Kind)) continue;
                 if(layout.FreeSpans)
                 {
-                    if(Math.Abs(rival.X-OriginX)>Bank+RidgeMap.BridgeHalfWidth+RidgeScale.Sweep(rival.Kind) ||
+                    if(Math.Abs(rival.X-OriginX)>Bank+RidgeMap.BridgeHalfWidth+Scale.Sweep(rival.Kind) ||
                         Math.Abs(rival.Y-u.SpanSite)>Math.Abs(u.SpanFarY-u.SpanSite)+
-                            RidgeMap.BridgeHalfWidth+RidgeScale.Sweep(rival.Kind)) continue;
-                    var size=RidgeScale.For(sides[rival.Seat],rival.Kind);
+                            RidgeMap.BridgeHalfWidth+Scale.Sweep(rival.Kind)) continue;
+                    var size=Scale.For(sides[rival.Seat],rival.Kind);
                     var body=new RidgeSite(rival.Id,rival.Seat,rival.Kind,Round(rival.X),Round(rival.Y),
-                        size.HalfX,size.HalfY,rival.Heading,true);
+                        size.HalfX,size.HalfY,rival.Heading,true,Scale);
                     if(RidgeMap.MeetsLanding(u.SpanSite,u.SpanFarY,body)) return true;
                     continue;
                 }
                 if (rival.Seat==u.Seat) continue;
-                int radius=RidgeConvoy.Radius(rival.Kind);
+                int radius=Scale.Radius(rival.Kind);
                 var footprint=new RidgeSite(rival.Id,rival.Seat,rival.Kind,Round(rival.X),Round(rival.Y),radius,radius);
                 if (RidgeMap.MeetsLanding(u.SpanSite,footprint)) return true;
             }

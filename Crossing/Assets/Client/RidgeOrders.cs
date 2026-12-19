@@ -579,7 +579,7 @@ namespace Crossing
             if (view.Layout.WorldScale && !water)
             {
                 int total=0;
-                foreach (var u in pending) total+=RidgeScale.Gap(u.Kind,u.Kind);
+                foreach (var u in pending) total+=view.Layout.Scale.Gap(u.Kind,u.Kind);
                 pitch=Math.Max(pitch,total/pending.Count);
             }
             bool ClearSlot(Hull kind,int tx,int ty)
@@ -592,7 +592,7 @@ namespace Crossing
                 }
                 foreach (var slot in reserved)
                 {
-                    int gap=Math.Max(pitch,view.Layout.WorldScale ? RidgeScale.Gap(kind,slot.kind) : Duel.Gap(kind,slot.kind));
+                    int gap=Math.Max(pitch,view.Layout.WorldScale ? view.Layout.Scale.Gap(kind,slot.kind) : Duel.Gap(kind,slot.kind));
                     if (Distance2(tx-slot.x,ty-slot.y)<(long)gap*gap) return false;
                 }
                 return true;

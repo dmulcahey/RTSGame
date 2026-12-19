@@ -81,7 +81,7 @@ internal static partial class Checks
             DuelChecks.ScaleHarvest, DuelChecks.ScaleGeometryChecks, DuelChecks.ScaleCollisionChecks,
             DuelChecks.ScaleCombat, DuelChecks.IntentChecks, DuelChecks.ScaleIndustrialChecks,
             DuelChecks.RidgeScaledBridgeChecks, DuelChecks.ScaledCapacityChecks, DuelChecks.ScaleWire,
-            DuelChecks.ScaleScenery, DuelChecks.ScaleSea, DuelChecks.ScaleLens, DuelChecks.RidgeScaleResolutionChecks)),
+            DuelChecks.ScaleScenery, DuelChecks.ScaleSea, DuelChecks.ScaleLens, DuelChecks.RidgeScaleResolutionChecks, DuelChecks.RidgeAuthority)),
         new("SCENARIOS", Policy.ExplicitRecorder, "movement production bridges grid research combat", () => RunProbes(MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.OpponentStateChecks,
                 DuelChecks.MatchStateChecks, DuelChecks.RecordingChecks,
                 DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,

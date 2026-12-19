@@ -28,7 +28,7 @@ namespace Crossing
             {
                 var foot=RidgeField.World(x,y,map.Station);
                 foot.y=coast.Grade(x,y)*.001f-.045f;
-                float width=radius/PlantRadius(key);
+                float width=radius/PlantRadius(key,map.Scale);
                 var scale=new Vector3(width,height,width*Range(.77f,1));
                 plants.AddStand(key,Matrix4x4.TRS(foot,Quaternion.Euler(0,random.Next(360),0),scale));
             }
@@ -265,7 +265,7 @@ namespace Crossing
             }
             int seed=0;
             foreach (var r in coast.Rocks)
-                uplands.TidalRock(coast,r,map.Station,seed++);
+                uplands.TidalRock(coast,r,map.Station,seed++,map.Scale);
             // The old lateral moraines sat on top of the extended shelf.
             // Even with full grid jitter each skirt spans <1.4 radii.
             // Clear the fade on both axes and sink the skirts to deep bed.
@@ -339,7 +339,7 @@ namespace Crossing
                 Slab(root,width,rise,depth,angle,Granite(random.Next(6)),6,tidal:true);
             }
 
-            public void TidalRock(RidgeCoast coast,(int L,int T,int R,int B) box,int station,int seed)
+            public void TidalRock(RidgeCoast coast,(int L,int T,int R,int B) box,int station,int seed,RidgeScaleSnapshot scaleSnapshot)
             {
                 int x0=(box.L+box.R)/2,y0=(box.T+box.B)/2;
                 var centre=RidgeField.World(x0,y0,station);
@@ -387,7 +387,7 @@ namespace Crossing
                     var foot=edge-Up(.12f);
                     int form=(seed+sector)%3;
                     var (name,original,_)=RidgeEast.TreeDesign(form);
-                    float radius=Mathf.Max(PlantRadius(name+"Wood"),PlantRadius(name+"Leaf"));
+                    float radius=Mathf.Max(PlantRadius(name+"Wood",scaleSnapshot),PlantRadius(name+"Leaf",scaleSnapshot));
                     float tree=Mathf.Min(Range(4.5f,8.4f),original*Room(foot)/(radius*.83f));
                     if(tree>1.9f)Crown(Rock,leaves,foot,form,tree,random.Next(360),.83f);
                 }

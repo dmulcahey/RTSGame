@@ -204,8 +204,8 @@ namespace Crossing
             bool fs=(c.Seat==v.Seat ? v.Own : v.Rival)==Side.FarShore;
             float heading=motion!=null && motion.Visible(c.Id) ? motion[c.Id].Heading :
                 RidgeFleetView.Heading(v.Layout,c,0);
-            ExposeOriented(c,RidgeFleetView.Beam(c.Kind,fs,c.WorldScale)*500,
-                RidgeFleetView.HalfLength(c.Kind,fs,c.WorldScale)*1000,heading);
+            ExposeOriented(c,RidgeFleetView.Beam(c.Kind,fs,c.WorldScale,c.Scale)*500,
+                RidgeFleetView.HalfLength(c.Kind,fs,c.WorldScale,c.Scale)*1000,heading);
         }
 
         private void ExposeOriented(Contact c,float half,float length,float heading) =>
@@ -409,7 +409,7 @@ namespace Crossing
                     // through the veil. Match the visible body in this frame.
                     if(RidgeConvoy.Large(c.Kind))
                     {
-                        var d=RidgeDesigns.Get(c.Kind);
+                        var d=c.Scale.Site(c.Kind);
                         float angle=motion!=null && motion.Visible(c.Id) ? motion[c.Id].Heading :
                             RidgeSpecialistView.Heading(c);
                         if(c.Kind==Hull.Parasol && c.Detail.Deployed)
@@ -434,13 +434,13 @@ namespace Crossing
                         {
                             int r=Mathf.CeilToInt(RidgeIndustry.WetRadius*1000);
                             if(v.Layout.WorldScale)
-                                Expose(tray.X,tray.Y,Mathf.CeilToInt(r*RidgeScale.WetOre.ScaleX),
-                                    Mathf.CeilToInt(r*RidgeScale.WetOre.ScaleZ),true);
+                                Expose(tray.X,tray.Y,Mathf.CeilToInt(r*v.Layout.Scale.WetOre.ScaleX),
+                                    Mathf.CeilToInt(r*v.Layout.Scale.WetOre.ScaleZ),true);
                             else Expose(tray.X,tray.Y,r,r,true);
                         }
                         else if(v.Layout.WorldScale)
                         {
-                            var size=RidgeScale.DryOre(tray.Type);
+                            var size=v.Layout.Scale.DryOre(tray.Type);
                             Expose(tray.X,tray.Y,size.HalfX,size.HalfY,false);
                         }
                         else Expose(tray.X,tray.Y,PadHalfX,NodeHalfZ,false);

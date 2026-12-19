@@ -32,7 +32,7 @@ namespace Crossing
         internal bool StructureHit(DuelView report,Contact unit,Vector3 ground,Ray ray,out float depth)
         {
             depth=float.PositiveInfinity;
-            var size=RidgeScale.For(unit.Seat==report.Seat ? report.Own : report.Rival,unit.Kind);
+            var size=report.Layout.Scale.For(unit.Seat==report.Seat ? report.Own : report.Rival,unit.Kind);
             // A barrel can extend past the foundation. The broad phase covers
             // the complete turning diagonal and a full stroke above either end.
             float width=Mathf.Max(size.WidthM,size.DepthM);

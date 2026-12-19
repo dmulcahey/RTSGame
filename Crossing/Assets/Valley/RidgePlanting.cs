@@ -47,7 +47,7 @@ namespace Crossing
                 int sector = (anchor.x < 0 ? 4 : 0) + reach;
                 var key = (name,material,sector);
                 if (!stands.TryGetValue(key,out var stand))
-                    stands.Add(key,stand = new Stand(name,material,layer,buffers));
+                    stands.Add(key,stand = new Stand(name,material,layer,buffers,RidgeSceneClock.ScaleOf(site)));
                 stand.Add(origin * matrix);
             }
         }
@@ -200,13 +200,13 @@ namespace Crossing
         // authored design for both, including the same ratio at every LOD.
         // Smaller shrubs and beds have no separate survey entry. Their prefab
         // root is their editable frame, just as for the loose court instances.
-        internal static Vector3 PlantFactor(string name,Vector3 authored) => name switch
+        internal static Vector3 PlantFactor(string name,Vector3 authored,RidgeScaleSnapshot? scale=null) => name switch
         {
-            "QuayTierWood" or "QuayTierLeaf" => RidgeKit.Factor("QuayTier"),
-            "QuayParasolWood" or "QuayParasolLeaf" => RidgeKit.Factor("QuayParasol"),
-            "QuayUprightWood" or "QuayUprightLeaf" => RidgeKit.Factor("QuayUpright"),
+            "QuayTierWood" or "QuayTierLeaf" => RidgeKit.Factor("QuayTier",scale),
+            "QuayParasolWood" or "QuayParasolLeaf" => RidgeKit.Factor("QuayParasol",scale),
+            "QuayUprightWood" or "QuayUprightLeaf" => RidgeKit.Factor("QuayUpright",scale),
             "Fir" or "FirSlim" or "FirWide" or "Larch" or "LarchSlim" or "LarchWide"
-                => RidgeKit.Factor(name),
+                => RidgeKit.Factor(name,scale),
             _ => authored
         };
 
@@ -226,14 +226,14 @@ namespace Crossing
             internal float Shed;
 
             private readonly RenderParams settings;
-            internal Stand(string name, Material material, int layer, List<Matrix4x4[]> buffers)
+            internal Stand(string name, Material material, int layer, List<Matrix4x4[]> buffers,RidgeScaleSnapshot scale)
             {
                 settings = new RenderParams(material) {
                     layer = layer, shadowCastingMode = ShadowCastingMode.On,
                     receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
                 };
                 var prefab = RidgeKit.RequirePrefab(name);
-                factor=PlantFactor(name,prefab.transform.localScale);
+                factor=PlantFactor(name,prefab.transform.localScale,scale);
                 Trunk=name.EndsWith("Wood",System.StringComparison.Ordinal);
                 var group = prefab.GetComponent<LODGroup>();
                 size = group.size;
@@ -384,11 +384,13 @@ namespace Crossing
         // An off-centre crown can be wider at a distant LOD. Use the actual
         // masters and include the paired trunk, independent of planting yaw.
         private static readonly Dictionary<string,float> crownRadii = new();
-        internal static float PlantRadius(string key)
+        internal static float PlantRadius(string key,RidgeScaleSnapshot? scale=null)
         {
-            if (crownRadii.TryGetValue(key,out float radius)) return radius;
+            bool standard=scale==null || ReferenceEquals(scale,RidgeScale.Default);
+            float radius=0;
+            if (standard && crownRadii.TryGetValue(key,out radius)) return radius;
             var prefab = RidgeKit.RequirePrefab(key);
-            var factor = RidgePlanting.PlantFactor(key,prefab.transform.localScale);
+            var factor = RidgePlanting.PlantFactor(key,prefab.transform.localScale,scale);
             var group = prefab.GetComponent<LODGroup>();
             foreach (var lod in group.GetLODs())
             {
@@ -397,7 +399,8 @@ namespace Crossing
                                          (Mathf.Abs(b.center.z)+b.extents.z)*factor.z);
                 radius = Mathf.Max(radius,corner.magnitude);
             }
-            return crownRadii[key] = radius;
+            if (standard) crownRadii[key] = radius;
+            return radius;
         }
 
         // Both banks share the same master library. A lot has its own draw,
@@ -435,10 +438,10 @@ namespace Crossing
             bool lowland = wet > .52f;
             int form = lowland ? 1 : roll.Next(2)*2;
             var (name,original,_) = RidgeEast.TreeDesign(form);
-            float radius = Mathf.Max(PlantRadius(name+"Wood"),PlantRadius(name+"Leaf"));
+            float radius = Mathf.Max(PlantRadius(name+"Wood",map.Scale),PlantRadius(name+"Leaf",map.Scale));
             bool bronze = wet < .53f && ripe > Range(.38f,.80f);
             string pine = bronze ? "LarchWide" : wet > .56f ? "FirWide" : "Fir";
-            float pineRadius = PlantRadius(pine);
+            float pineRadius = PlantRadius(pine,map.Scale);
 
             // Windrows bend around broad trunks. Vary spread and height
             // together on the paired meshes. Leave room for the outer shoots.
@@ -499,7 +502,7 @@ namespace Crossing
                     var offset = new Vector2(Mathf.Clamp(q.x,-w,w),Mathf.Clamp(q.y,-d,d));
                     var basePoint = Root(offset,out float space);
                     string key = j==0 && flowers ? "NurseryBloom" : "NurseryGreen";
-                    float wide = Mathf.Min(j==0 ? span : span*.72f,space/PlantRadius(key));
+                    float wide = Mathf.Min(j==0 ? span : span*.72f,space/PlantRadius(key,map.Scale));
                     var scale = new Vector3(wide,wide*Scatter(.54f,.97f),wide*Scatter(.72f,1));
                     leaves.AddStand(key,Matrix4x4.TRS(basePoint,Quaternion.Euler(0,brush.Next(360),0),scale));
                 }

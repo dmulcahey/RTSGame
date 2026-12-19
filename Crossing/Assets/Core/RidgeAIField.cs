@@ -124,7 +124,7 @@ namespace Crossing
                                 int px=RidgeBridgePermit.StandX(map,i,bank,hand.Kind);
                                 // Leave the reel's full turning circle free.
                                 // A survey may be taken alongside the stand.
-                                int gap=RidgeConvoy.Radius(hand.Kind)+RidgeConvoy.Radius(rig.Kind)+Clearance;
+                                int gap=view.Layout.Scale.Radius(hand.Kind)+view.Layout.Scale.Radius(rig.Kind)+Clearance;
                                 if (Distance(hand,x,y)<=Squared(view.Config.ScanRadius) &&
                                     Distance(hand,stand,y)>=Squared(gap) && Operate(view,hand,FieldOp.Survey,0,apply))
                                 { surveyor=hand; return true; }
@@ -234,7 +234,7 @@ namespace Crossing
                                 if (actor.Detail.Mode==FieldOp.None)
                                     Operate(view,actor,FieldOp.Service,0,apply);
                                 else if (Front!=null && Distance(actor,Front.X,Front.Y)>Squared(view.Config.RelaySight+
-                                    RidgeConvoy.Radius(actor.Kind))) Approach(actor,new RidgeSite(Front),apply);
+                                    view.Layout.Scale.Radius(actor.Kind))) Approach(actor,new RidgeSite(Front),apply);
                                 break;
                             case Hull.Mover:
                                 MoveShop(actor,apply);
@@ -287,7 +287,7 @@ namespace Crossing
                     {
                         if (UnderFire(view,door.X,door.Y) || !RidgeConvoy.Fits(view.Layout,actor.Kind,door.X,door.Y) ||
                             ours.Any(c=>c!=actor && RidgeStats.Mobile(c.Kind) &&
-                                TargetOverlap(actor.Kind,door.X,door.Y,c.Kind,c.TargetX,c.TargetY))) continue;
+                                TargetOverlap(actor.Kind,door.X,door.Y,c.Kind,c.TargetX,c.TargetY,view.Layout.Scale))) continue;
                         if (Distance(actor,door.X,door.Y)<Squared(Clearance)) return true;
                         if (apply(view.Seat,new Directive(Maneuver.March,actor.Id,door.X,door.Y))) return true;
                     }
@@ -311,8 +311,8 @@ namespace Crossing
                         .OrderBy(c=>Distance(actor,c.X,c.Y)))
                     {
                         if (Treat(actor,FieldOp.Recover,patient,apply)) return;
-                        int r=RidgeConvoy.Radius(patient.Kind);
-                        if (Approach(actor,new RidgeSite(patient.Id,patient.Seat,patient.Kind,patient.X,patient.Y,r,r),apply)) return;
+                        int r=view.Layout.Scale.Radius(patient.Kind);
+                        if (Approach(actor,new RidgeSite(patient.Id,patient.Seat,patient.Kind,patient.X,patient.Y,r,r,scale:view.Layout.Scale),apply)) return;
                     }
                 }
 
@@ -323,9 +323,9 @@ namespace Crossing
                     {
                         if (Operate(view,actor,FieldOp.Dislodge,enemy.Id,apply)) return;
                         if (!ours.Any(c=>c.BuildTicks==0 && RidgeActions.CivicExit(view.Layout,c.Kind,c.X,c.Y,
-                            enemy.Kind,enemy.X,enemy.Y,c.Queued>0 ? c.Next : Hull.Worker))) continue;
-                        int r=RidgeConvoy.Radius(enemy.Kind);
-                        if (Approach(actor,new RidgeSite(enemy.Id,enemy.Seat,enemy.Kind,enemy.X,enemy.Y,r,r),apply)) return;
+                            enemy.Kind,enemy.X,enemy.Y,c.Queued>0 ? c.Next : Hull.Worker,c.Heading))) continue;
+                        int r=view.Layout.Scale.Radius(enemy.Kind);
+                        if (Approach(actor,new RidgeSite(enemy.Id,enemy.Seat,enemy.Kind,enemy.X,enemy.Y,r,r,scale:view.Layout.Scale),apply)) return;
                     }
                 }
 

@@ -466,7 +466,7 @@ namespace Crossing
             bool tower=target.Kind==Hull.Tower;
             if(!target.WorldScale)
                 return tower ? new Vector3(.34f,2.53f,0) : new Vector3(1.58f,3.625f,-1.27f);
-            var fit=new RidgeBuildingFit(target.Seat==view.Seat ? view.Own : view.Rival,target.Kind);
+            var fit=new RidgeBuildingFit(target.Seat==view.Seat ? view.Own : view.Rival,target.Kind,target.Scale);
             var corner=tower ? new Vector3(fit.Ring*.2f,fit.Bearing,0) :
                 new Vector3(fit.Width*.30f,fit.Top,-fit.Depth*.30f);
             return Quaternion.Euler(0,target.Heading*.1f,0)*corner+Vector3.up*RidgeIndustry.PadHeight;
@@ -623,7 +623,7 @@ namespace Crossing
             // The battery still checks clearance and selects a single bore.
             if(actor.WorldScale && actor.Kind==Hull.Base && victim.Kind==Hull.Tower && victim.BuildTicks==0)
             {
-                var source=new RidgeBuildingFit(actor.Seat==view.Seat ? view.Own : view.Rival,actor.Kind);
+                var source=new RidgeBuildingFit(actor.Seat==view.Seat ? view.Own : view.Rival,actor.Kind,field.Presentation);
                 var pivot=field.Member(actor)+Vector3.up*RidgeIndustry.PadHeight+
                     Quaternion.Euler(0,camera.Bearing(actor),0)*source.BatteryStation;
                 if(camera.ImpactPoint(view,victim,pivot,face,out var upper,upperWorks:true)) return upper;
@@ -631,7 +631,7 @@ namespace Crossing
             if(camera.ImpactPoint(view,victim,from,face,out var hit)) return hit;
             var centre=field.Member(victim);
             var side=victim.Seat==view.Seat ? view.Own : view.Rival;
-            var fit=new RidgeBuildingFit(side,victim.Kind);
+            var fit=new RidgeBuildingFit(side,victim.Kind,field.Presentation);
             var bearing=centre+Vector3.up*(RidgeIndustry.PadHeight+fit.Bearing);
             if(camera.ImpactPoint(view,victim,from,bearing,out hit)) return hit;
             var socket=RidgeIndustry.ServicePoint(victim,side,centre,from-centre);

@@ -49,12 +49,12 @@ namespace Crossing
         // against the observer's geometry on orders and live geometry on arrival.
         internal static bool CivicReach(RidgeMap map, Hull a, int x, int y, Hull b, int tx, int ty, int reach)
         {
-            var first = new RidgeSite(0, 0, a, x, y);
-            var last = new RidgeSite(0, 0, b, tx, ty);
+            var first = new RidgeSite(map.WorldScale, 0, 0, a, x, y, scale:map.Scale);
+            var last = new RidgeSite(map.WorldScale, 0, 0, b, tx, ty, scale:map.Scale);
             bool site = RidgeDesigns.Building(a), targetSite = RidgeDesigns.Building(b);
             long dx = Math.Max(0, Math.Abs((long)tx - x) - (site ? first.HalfX : 0) - (targetSite ? last.HalfX : 0));
             long dy = Math.Max(0, Math.Abs((long)ty - y) - (site ? first.HalfY : 0) - (targetSite ? last.HalfY : 0));
-            long extent = reach + (site ? 0 : RidgeConvoy.Radius(a)) + (targetSite ? 0 : RidgeConvoy.Radius(b));
+            long extent = reach + (site ? 0 : map.Scale.Radius(a)) + (targetSite ? 0 : map.Scale.Radius(b));
             return dx * dx + dy * dy <= extent * extent && map.Visible(x, y, tx, ty);
         }
 
@@ -69,10 +69,10 @@ namespace Crossing
         }
 
         internal static bool CivicExit(RidgeMap map, Hull building, int bx, int by,
-            Hull kind, int x, int y, Hull product = Hull.Worker)
+            Hull kind, int x, int y, Hull product = Hull.Worker, int heading = 0)
         {
             if (building is not (Hull.Base or Hull.Depot or Hull.Hall)) return false;
-            return Duel.BlocksCivicDoor(map, new RidgeSite(0, 0, building, bx, by), product, kind, x, y);
+            return Duel.BlocksCivicDoor(map, RidgeSiting.Site(map,0,0,building,bx,by,heading), product, kind, x, y);
         }
 
         internal static bool RescueHull(Hull kind) =>
@@ -99,7 +99,7 @@ namespace Crossing
                 foreach (var c in v.Units)
                     if (c.Seat == v.Seat && c.BuildTicks == 0 && c.Health > 0 &&
                         CivicExit(v.Layout, c.Kind, c.X, c.Y, other.Kind, other.X, other.Y,
-                            c.Queued > 0 ? c.Next : Hull.Worker))
+                            c.Queued > 0 ? c.Next : Hull.Worker,c.Heading))
                     { obstructed = true; break; }
                 if (!obstructed) return "Target must block a friendly exit";
             }
@@ -489,7 +489,7 @@ namespace Crossing
             for (int i = 0; i < RidgeSite.ExitCount; i++)
             {
                 var door = RidgeConvoy.Door(site, product, i);
-                if (TargetOverlap(product, door.X, door.Y, kind, x, y) &&
+                if (TargetOverlap(product, door.X, door.Y, kind, x, y,map.Scale) &&
                     RidgeConvoy.Fits(map, product, door.X, door.Y) && map.Visible(x, y, site.X, site.Y)) return true;
             }
             return false;
@@ -506,7 +506,7 @@ namespace Crossing
             if (pull) bearing += Math.PI;
             var product = CivicDispatch(source);
             int reach = pull ? RidgeActions.RampReach : Math.Max(RidgeActions.RampReach,
-                Gap(product, vehicle.Kind) + RidgeSite.Access);
+                Gap(product, vehicle.Kind,Scale) + RidgeSite.Access);
             for (int i = 0; i < (pull ? 16 : 32); i++)
             {
                 int side = i % 2 == 0 ? 1 : -1;
@@ -566,7 +566,7 @@ namespace Crossing
             foreach (var site in units)
                 if (site.Seat == seat && site.BuildTicks == 0 && site.Health > 0 &&
                     RidgeActions.CivicExit(CurrentPassages, site.Kind, Round(site.X), Round(site.Y),
-                        vehicle.Kind, Round(vehicle.X), Round(vehicle.Y), CivicDispatch(site))) return site;
+                        vehicle.Kind, Round(vehicle.X), Round(vehicle.Y), CivicDispatch(site),site.Heading)) return site;
             return null;
         }
 

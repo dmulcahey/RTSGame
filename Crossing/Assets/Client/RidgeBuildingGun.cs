@@ -20,11 +20,12 @@ namespace Crossing
             private Barrel? fired;
             private int serial;
             private float now, shotAt;
+            private Vector3? lastAim;
 
             private sealed class Barrel
             {
                 private readonly Transform pitch, gun, bore;
-                private readonly Vector3 pivot;
+                private readonly Vector3 pivot, rest;
                 private readonly Vector3 scale;
                 private float stroke;
 
@@ -32,10 +33,10 @@ namespace Crossing
                 {
                     this.scale = scale;
                     pitch = Child(parent,"Elevation");
-                    pitch.localPosition = at;
+                    pitch.localPosition = rest = at;
                     // The CU pair is stacked. Roll once about the barrel axis
                     // so the signed Muzzle is uppermost. Only it discharges.
-                    gun = RidgeKit.Place(pitch,city ? "CutwaterGun" : "SundogGun",Vector3.zero,works);
+                    gun = RidgeKit.Place(pitch,RidgeBuildingFit.GunKit(city),Vector3.zero,works);
                     if (city) gun.localRotation = Quaternion.Euler(0,0,-90);
                     bore = gun.Find("Muzzle") ?? throw new InvalidOperationException("Missing battery muzzle");
                     Vector3 socket = bore.localPosition;
@@ -47,6 +48,7 @@ namespace Crossing
                 internal void Visible(bool value) => Show(pitch,value);
                 internal void Reset()
                 {
+                    pitch.localPosition = rest;
                     pitch.localRotation = Quaternion.identity;
                     gun.localScale = scale;
                     stroke = .14f * scale.z;
@@ -207,9 +209,21 @@ namespace Crossing
                 serial = expired;
                 bearing.localRotation = rest;
                 main.Reset();
+                close?.Reset();
                 close?.Visible(false);
+                lastAim = null;
                 fired = null;
                 Cool(0);
+            }
+
+            // Re-evaluate the last disclosed target against the new bearing.
+            // Copy no Transform, old pivot, recoil distance or scaled pose.
+            internal void Resume(Battery previous)
+            {
+                if (!(previous.lastAim is Vector3 aim)) return;
+                now = previous.shotAt;
+                Fire(previous.serial,aim);
+                Present(previous.now,0);
             }
 
             internal void Present(float clock,int expired)
@@ -231,6 +245,7 @@ namespace Crossing
                 if (sequence == serial) return fired?.Socket;
                 // The caller supplies the resolved impact relative to the
                 // actual bearing ground, including height, face and grade.
+                lastAim = fromGround;
                 var hit = site.position + fromGround - Vector3.up * PadHeight;
                 var local = site.InverseTransformPoint(hit);
                 var flat = Vector3.ProjectOnPlane(hit - bearing.position,Vector3.up);

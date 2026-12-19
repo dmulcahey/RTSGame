@@ -43,7 +43,7 @@ namespace Crossing
             frame.localScale=RidgeKit.Factor(load switch
             {
                 Load.Drums => "Cart-drums", Load.Flowers => "Cart-flowers", _ => "Cart-floats"
-            });
+            },RidgeSceneClock.ScaleOf(frame));
             for(int end=-1;end<=1;end+=2)
             {
                 var axle=RidgeKit.Place(frame,"QuayAxle",new Vector3(end*.548f,Hub,0),works);
@@ -73,7 +73,7 @@ namespace Crossing
         {
             var dolly=RidgeKit.Place(parent,"QuayDolly",point,works);
             dolly.localRotation=Quaternion.Euler(0,yaw,0);
-            dolly.localScale=RidgeKit.Factor("Handcart");
+            dolly.localScale=RidgeKit.Factor("Handcart",RidgeSceneClock.ScaleOf(parent));
             RidgeKit.Place(dolly,"QuayReel",new Vector3(1.291f,.989f,0),works).localScale=Vector3.one*.91f;
         }
     }

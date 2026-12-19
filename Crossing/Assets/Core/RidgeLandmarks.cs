@@ -39,14 +39,14 @@ namespace Crossing
         public static IEnumerable<RidgeSite> DropSites(RidgeSite crane, Hull payload, int id)
         {
             if (crane.Kind != Hull.Crane || payload is not (Hull.Workshop or Hull.Radiator)) yield break;
-            var shape = RidgeDesigns.Get(payload);
+            var shape = crane.Scale.Site(payload);
             int dx = crane.LocalHalfX + shape.Width / 2 + 2 * RidgeSite.Access;
             int dy = crane.LocalHalfY + shape.Depth / 2 + 2 * RidgeSite.Access;
             foreach (var side in LandingSides)
             {
                 var (x,y) = crane.ToWorld(side.X * dx * (crane.Seat == 0 ? 1 : -1),side.Y * dy);
                 if (LiftReach(crane.X, crane.Y, x, y))
-                    yield return new RidgeSite(crane.WorldScale,id,crane.Seat,payload,x,y,crane.Heading);
+                    yield return new RidgeSite(crane.WorldScale,id,crane.Seat,payload,x,y,crane.Heading,crane.Scale);
             }
         }
 
@@ -60,7 +60,7 @@ namespace Crossing
             if((uint)order.Heading>=3600 || !view.Layout.Contains(order.X2,order.Y2) ||
                 !LiftReach(crane.X,crane.Y,order.X2,order.Y2))
                 return "Choose a position within the crane's reach.";
-            var lot=new RidgeSite(true,d.Load,mover.Seat,d.Payload,order.X2,order.Y2,order.Heading);
+            var lot=new RidgeSite(true,d.Load,mover.Seat,d.Payload,order.X2,order.Y2,order.Heading,view.Layout.Scale);
             return RidgeSiting.ForPlacement(view,lot).Fits(lot) ? "" : "The building needs supported, unobstructed ground.";
         }
 
@@ -76,7 +76,7 @@ namespace Crossing
         internal static bool OnApron(RidgeSite site, Hull kind, double x, double y)
         {
             if (!RidgeStats.Mobile(kind) || RidgeStats.Marine(kind)) return false;
-            int reach = RidgeConvoy.Radius(kind) + RidgeSite.Access;
+            int reach = site.Scale.Radius(kind) + RidgeSite.Access;
             if (site.WorldScale) return site.Distance(x,y)<=reach;
             return Math.Abs(x - site.X) <= site.HalfX + reach && Math.Abs(y - site.Y) <= site.HalfY + reach;
         }
@@ -200,7 +200,7 @@ namespace Crossing
         {
             if (site.WorldScale) return false;
             if (d.Load == 0 || d.Payload is not (Hull.Workshop or Hull.Radiator)) return false;
-            var design = RidgeDesigns.Get(d.Payload);
+            var design = site.Scale.Site(d.Payload);
             return Math.Abs((long)d.OriginX - site.X) <= site.HalfX + design.Width / 2 &&
                 Math.Abs((long)d.OriginY - site.Y) <= site.HalfY + design.Depth / 2;
         }
@@ -269,7 +269,7 @@ namespace Crossing
                 u.Standby = Standby.Ready;
                 return;
             }
-            int reach = RidgeConvoy.Radius(u.Kind) + RidgeLayout.LaneHalfWidth + RidgeSite.Access;
+            int reach = Scale.Radius(u.Kind) + RidgeLayout.LaneHalfWidth + RidgeSite.Access;
             bool InBay(Unit c) => c.Seat == u.Seat && c != u && c.Health > 0 && c.Health < c.Maximum &&
                 RidgeStats.Mobile(c.Kind) && !RidgeStats.Marine(c.Kind) && !(c.Path?.Count > 0) &&
                 RidgeSees(u, Round(c.X), Round(c.Y), reach);
@@ -506,7 +506,7 @@ namespace Crossing
                 {
                     d.Returning=false;
                     return BeginUnload(u,receiver,new RidgeSite(true,d.Load,u.Seat,d.Payload,
-                        order.X2,order.Y2,order.Heading));
+                        order.X2,order.Y2,order.Heading,Scale));
                 }
                 return BeginUnload(u, receiver);
             }
@@ -517,10 +517,10 @@ namespace Crossing
             {
                 var lift=houseLifts.Find(l=>l.Mover==u);
                 if(lift==null) return false;
-                drop=new RidgeSite(true,d.Load,u.Seat,d.Payload,d.OriginX,d.OriginY,lift.Lot.Heading);
+                drop=new RidgeSite(true,d.Load,u.Seat,d.Payload,d.OriginX,d.OriginY,lift.Lot.Heading,Scale);
             }
             else if(layout.WorldScale && (order.Flags&OrderFlags.Exact)!=0)
-                drop=new RidgeSite(true,d.Load,u.Seat,d.Payload,order.X2,order.Y2,order.Heading);
+                drop=new RidgeSite(true,d.Load,u.Seat,d.Payload,order.X2,order.Y2,order.Heading,Scale);
             if(drop is RidgeSite same && d.Mode==FieldOp.Unload && crane==d.Destination &&
                 same.X==d.SurveyX && same.Y==d.SurveyY && same.Heading==u.PlannedHeading)
                 return true;
@@ -615,7 +615,7 @@ namespace Crossing
         {
             ref var d = ref u.Detail;
             if(layout.WorldScale && exact==null && (d.Returning || (u.Flags&OrderFlags.Exact)!=0))
-                exact=new RidgeSite(true,d.Load,u.Seat,d.Payload,d.SurveyX,d.SurveyY,u.PlannedHeading);
+                exact=new RidgeSite(true,d.Load,u.Seat,d.Payload,d.SurveyX,d.SurveyY,u.PlannedHeading,Scale);
             var pads = exact.HasValue ? new[] { exact.Value } :
                 d.Returning ? new[] { new RidgeSite(d.Load, u.Seat, d.Payload, d.OriginX, d.OriginY) } :
                 RidgeActions.DropSites(SiteOf(receiver), d.Payload, d.Load);
@@ -754,7 +754,7 @@ namespace Crossing
             }
             if (!layout.WorldScale && --d.Left > 0) return false;
             var pad = new RidgeSite(layout.WorldScale,d.Load,u.Seat,d.Payload,d.SurveyX,d.SurveyY,
-                layout.WorldScale ? u.PlannedHeading : 0);
+                layout.WorldScale ? u.PlannedHeading : 0,Scale);
             if (!FreeApron(u, pad) || layout.WorldScale &&
                 !RidgeActions.LiftReach(Round(receiver.X),Round(receiver.Y),pad.X,pad.Y))
             {

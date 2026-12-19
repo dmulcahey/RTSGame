@@ -15,6 +15,13 @@ namespace Crossing
     {
         private static bool Derived(Type owner, string field)
         {
+            // Per-instance query epochs and observers have no archived identity.
+            if (owner == typeof(Duel) && field is "<Phase>k__BackingField" or "<Operation>k__BackingField" or
+                "<Revision>k__BackingField" or "PhaseChanged") return true;
+            // V1/2 rebuild the installed design at load. Site and works
+            // references mirror that same immutable match definition.
+            if (owner == typeof(RidgeMap) && field == "<Scale>k__BackingField") return true;
+            if ((owner == typeof(RidgeSite) || owner == typeof(CampusReport)) && field == "scale") return true;
             if (owner == typeof(Duel)) return field is "stagedSource" or "recordedSeed" or "recording" or "intactEdge" or "siteBuffer" or
                 "gridPreview" or "civicTeams" or "clinicForecast";
             if (owner == typeof(RidgeMap)) return field is "sourceSeed" or "coast" or "estuaryLots" or "bridgeRuns" or

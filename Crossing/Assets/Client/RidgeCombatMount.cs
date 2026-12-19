@@ -258,12 +258,12 @@ namespace Crossing
         // transform survives a visibility break. Resolve only the neutral
         // offset from that source's own authored socket and event bearing.
         internal static Vector3 LastPort(Hull kind, Side faction, Vector3 socket,
-                                         Vector3 ground, Vector3 aim, bool worldScale=false)
+                                         Vector3 ground, Vector3 aim, bool worldScale=false,RidgeScaleSnapshot? snapshot=null)
         {
             string key = Key(kind,faction);
             var asset = RidgeKit.RequirePrefab(key);
             Vector3 port = Socket(asset.transform,"Muzzle").localPosition;
-            var fit = RidgeWalkerFit.For(faction,kind,worldScale);
+            var fit = RidgeWalkerFit.For(faction,kind,worldScale,snapshot);
             if(worldScale)
             {
                 var pivot=Hinge(kind,fit);

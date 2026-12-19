@@ -16,19 +16,20 @@ namespace Crossing
         private const float Stock = RidgeCompany.Scale;
         internal static readonly Vector3 Clips = new(0,1.081f,-.152f);
 
-        internal static RidgeWalkerFit For(Side side, Hull kind, bool worldScale)
+        internal static RidgeWalkerFit For(Side side, Hull kind, bool worldScale, RidgeScaleSnapshot? scale=null)
         {
             if (!worldScale && kind==Hull.Lead)
                 return side==Side.FarShore ? LegacyLintel : LegacyCarrier;
             if (!worldScale) return RidgeCompany.Armoured(kind,side) ? LegacyHeavy : LegacyLight;
-            return Designs[(int)side,(int)kind];
+            if (scale == null || ReferenceEquals(scale,RidgeScale.Default)) return Designs[(int)side,(int)kind];
+            return Resolve(side,kind,scale);
         }
 
         // A loaded Worker's framing must not disclose whether a hidden
         // magazine is present. Reserve the reel envelope on every seat.
         internal static float Top(Side side,Contact unit)
         {
-            var fit = For(side,unit.Kind,true);
+            var fit = For(side,unit.Kind,true,unit.Scale);
             return unit.Kind==Hull.Worker || unit.Detail.Deployed ? fit.WorkingTop : fit.StowedTop;
         }
 
@@ -43,12 +44,15 @@ namespace Crossing
             var table = new RidgeWalkerFit[2,(int)Hull.Scout + 1];
             foreach (var side in new[] { Side.Custodians,Side.FarShore })
             foreach (var kind in new[] { Hull.Worker,Hull.Scout,Hull.Patrol,Hull.Heavy,Hull.Lead })
-            {
-                var size = RidgeScale.For(side,kind);
-                table[(int)side,(int)kind] = kind==Hull.Lead ? new RidgeWalkerFit(side,size)
-                    : new RidgeWalkerFit(RidgeCompany.Armoured(kind,side),size);
-            }
+                table[(int)side,(int)kind] = Resolve(side,kind,RidgeScale.Default);
             return table;
+        }
+
+        private static RidgeWalkerFit Resolve(Side side,Hull kind,RidgeScaleSnapshot scale)
+        {
+            var size = scale.For(side,kind);
+            return kind==Hull.Lead ? new RidgeWalkerFit(side,size)
+                : new RidgeWalkerFit(RidgeCompany.Armoured(kind,side),size);
         }
 
         // The original terminal sits on a full-size rescue carrier. Lintel's

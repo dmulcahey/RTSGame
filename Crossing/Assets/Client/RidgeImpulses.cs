@@ -256,8 +256,8 @@ namespace Crossing
             bool dock = victim.Kind == Hull.Dock;
             var attitude = Quaternion.Euler(0, RidgeFleetView.Heading(view.Layout, victim, 0), 0);
             Vector3 side = attitude * Vector3.right, bow = attitude * Vector3.forward;
-            float halfBeam = RidgeFleetView.Beam(victim.Kind, !ivory) * .5f;
-            float halfLength = RidgeFleetView.HalfLength(victim.Kind, !ivory);
+            float halfBeam = RidgeFleetView.Beam(victim.Kind, !ivory,victim.WorldScale,victim.Scale) * .5f;
+            float halfLength = RidgeFleetView.HalfLength(victim.Kind, !ivory,victim.WorldScale,victim.Scale);
             float g = Mathf.Max(.1f, -Physics.gravity.y);
             var plate = ivory ? Porcelain : Graphite;
             var wash = new Color(.80f, .92f, .95f, .51f);

@@ -116,6 +116,7 @@ namespace Crossing
         }
 
         private readonly RidgeMap layout;
+        public RidgeScaleSnapshot Scale => layout.Scale;
         private bool deploymentConflict;
         private readonly int[] homePads = new int[2], discovered = { -1, -1 };
         public Duel(Arena map, Side first, Side second, RidgeConfig? config = null, bool solo = false,
@@ -126,7 +127,7 @@ namespace Crossing
             this.map = map;
             layout = survey ?? (map==Arena.Ridge && config!=null && config.CoverCount!=RidgeMap.Breaks ?
                 RidgeMap.Generate(0,false,config.CoverCount) : RidgeMap.Reference);
-            if (map==Arena.Ridge && freePlacement) layout=layout.Survey.AtScale(worldScale || layout.WorldScale).WithSites(Array.Empty<RidgeSite>());
+            if (map==Arena.Ridge && freePlacement) layout=layout.Survey.ForDeployment(worldScale);
             if ((uint)deployments >= RidgeMap.StartsPerBank*RidgeMap.StartsPerBank) throw new ArgumentOutOfRangeException(nameof(deployments));
             homePads[0] = RidgeLayout.Candidate(0, deployments % RidgeMap.StartsPerBank);
             homePads[1] = RidgeLayout.Candidate(1, deployments / RidgeMap.StartsPerBank);
@@ -168,9 +169,18 @@ namespace Crossing
 
         internal bool Submit(int seat, Directive order, InputOrigin origin)
         {
-            bool accepted = Execute(seat, order);
-            recording?.Order(Tick, seat, order, origin, accepted);
-            return accepted;
+            if (map == Arena.Ridge) EnterPhase(RidgePhase.Command);
+            try
+            {
+                bool accepted = Execute(seat, order);
+                if (accepted) Operation++;
+                recording?.Order(Tick, seat, order, origin, accepted);
+                return accepted;
+            }
+            finally
+            {
+                if (map == Arena.Ridge) EnterPhase(RidgePhase.Idle);
+            }
         }
 
         private bool Execute(int seat, Directive order)
@@ -348,7 +358,11 @@ namespace Crossing
             if (Winner >= 0) return;
             if (map == Arena.Ridge)
             {
-                if (BothReady && RidgeCanStep()) RidgeStep();
+                if (BothReady && RidgeCanStep())
+                {
+                    try { RidgeStep(); }
+                    finally { EnterPhase(RidgePhase.Idle); }
+                }
                 return;
             }
             Tick++;

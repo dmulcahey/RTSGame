@@ -207,7 +207,7 @@ namespace Crossing
         {
             var p=RidgeKit.Place(t,key,V(x,y,z),works);
             p.localRotation=Quaternion.Euler(0,yaw,0);
-            if(key=="QuayDolly")p.localScale=RidgeKit.Factor("Handcart");
+            if(key=="QuayDolly")p.localScale=RidgeKit.Factor("Handcart",RidgeSceneClock.ScaleOf(t));
             return p;
         }
 

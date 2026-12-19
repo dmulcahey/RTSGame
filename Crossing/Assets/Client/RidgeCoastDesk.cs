@@ -46,7 +46,7 @@ namespace Crossing
                     (mode==Hull.Dock ? u.Kind==Hull.Worker : u.Id==landingFerry))
                 { crew=u; break; }
             if (crew==null) return;
-            int half=mode==Hull.Dock ? RidgePier.For(v.Layout.WorldScale).DockHalf : RidgeCoast.SlipHalf;
+            int half=mode==Hull.Dock ? RidgePier.For(v.Layout.WorldScale,v.Layout.Scale).DockHalf : RidgeCoast.SlipHalf;
             long nearest=long.MaxValue;
             ShoreSite focus=default;
             foreach (var edge in coast.Shores)
@@ -176,7 +176,7 @@ namespace Crossing
             var pier=s.Pier;
             int dry=landing ? -s.Step : -pier.DryLength;
             int half=landing ? RidgeCoast.SlipHalf : pier.DockHalf;
-            int wet=landing && s.WorldScale ? RidgeCoast.FerryDistance+RidgeScale.For(v.Own,Hull.Ferry).HalfY :
+            int wet=landing && s.WorldScale ? RidgeCoast.FerryDistance+v.Layout.Scale.For(v.Own,Hull.Ferry).HalfY :
                 pier.WetLength;
             var left=Face(s.At(dry,-half));
             var right=Face(s.At(dry,half));

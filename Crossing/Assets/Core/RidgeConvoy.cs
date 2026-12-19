@@ -23,8 +23,8 @@ namespace Crossing
         public static bool Blocks(RidgeSite site, Hull kind, double x, double y)
         {
             if (site.WorldScale)
-                return site.Blocks((int)Math.Round(x),(int)Math.Round(y),RidgeScale.Wall(kind));
-            int radius = Radius(kind);
+                return site.Blocks((int)Math.Round(x),(int)Math.Round(y),site.Scale.Wall(kind));
+            int radius = site.Scale.Radius(kind);
             return Math.Abs(Math.Round(x) - site.X) <= site.HalfX + radius &&
                 Math.Abs(Math.Round(y) - site.Y) <= site.HalfY + radius;
         }
@@ -34,13 +34,13 @@ namespace Crossing
         public static (int X, int Y) Door(RidgeSite site, Hull occupant, int index)
         {
             if ((uint)index>=RidgeSite.ExitCount) throw new ArgumentOutOfRangeException(nameof(index));
-            if (site.WorldScale && !Large(occupant)) return site.ExitAt(index,RidgeScale.Service(occupant));
+            if (site.WorldScale && !Large(occupant)) return site.ExitAt(index,site.Scale.Service(occupant));
             if (!Large(site.Kind) && !Large(occupant)) return site.Exit(index);
             bool legacyHost = !site.WorldScale && Large(site.Kind);
-            int hx = legacyHost ? Radius(site.Kind) : site.LocalHalfX;
-            int hy = legacyHost ? Radius(site.Kind) : site.LocalHalfY;
-            int distance = site.WorldScale ? RidgeScale.Service(occupant) :
-                Radius(occupant) + (RidgeSite.Access - Clearance);
+            int hx = legacyHost ? site.Scale.Radius(site.Kind) : site.LocalHalfX;
+            int hy = legacyHost ? site.Scale.Radius(site.Kind) : site.LocalHalfY;
+            int distance = site.WorldScale ? site.Scale.Service(occupant) :
+                site.Scale.Radius(occupant) + (RidgeSite.Access - Clearance);
             int side = index % 4, along = index < 4 ? 0 : index < 8 ? 1 : -1;
             int sign = (side & 1) == 0 ? 1 : -1;
             return side < 2
@@ -60,9 +60,9 @@ namespace Crossing
         private static bool InGate(RidgeMap map,Hull kind,double x,double y,double ty)
         {
             if (!map.Extended || !RidgeDesigns.Landmark(kind)) return false;
-            int pad = Radius(kind)+Corner;
+            int pad = map.Scale.Radius(kind)+Corner;
             if (Math.Min(y,ty)<SouthY-RidgeMap.ShelfEntry-pad || Math.Max(y,ty)>MinY+pad) return false;
-            int room = RidgeMap.GateHalf-Half(RidgeDesigns.Get(kind).Width);
+            int room = RidgeMap.GateHalf-Half(map.Scale.Site(kind).Width);
             double r = Math.Abs(x-OriginX);
             return Math.Abs(r-map.GateRadius(0))<=room || Math.Abs(r-map.GateRadius(1))<=room;
         }
@@ -105,7 +105,7 @@ namespace Crossing
             }
             if (!map.Extended || !RidgeDesigns.Landmark(kind) || Math.Sign(x-OriginX)!=Math.Sign(tx-OriginX))
                 return null;
-            int radius = Radius(kind), north = SouthY-RidgeMap.ShelfEntry-radius-Corner, south = MinY+radius+Corner;
+            int radius = map.Scale.Radius(kind), north = SouthY-RidgeMap.ShelfEntry-radius-Corner, south = MinY+radius+Corner;
             if (ty>north && ty<south || turning && (ty<=north)==(y<=(north+south)/2)) return null;
             int enter = ty<=north ? south : north, leave = ty<=north ? north : south;
             var parked = traffic?.ToArray();
@@ -139,7 +139,7 @@ namespace Crossing
                 if (x==Math.Round(x)) Lane((int)x);
                 return best;
             }
-            int room = RidgeMap.GateHalf-Half(RidgeDesigns.Get(kind).Width);
+            int room = RidgeMap.GateHalf-Half(map.Scale.Site(kind).Width);
             for (int gate=0; gate<2; ++gate)
             {
                 int centre = OriginX+Math.Sign(tx-OriginX)*map.GateRadius(gate);
@@ -161,10 +161,10 @@ namespace Crossing
             int index = (int)kind*2 + (aligned ? 1 : 0);
             var cache = convoyWalls ??= new (int,int,int,int)[((int)RidgeDesigns.Last + 1)*2][];
             if (cache[index] is { } prior) return prior;
-            int hx = WorldScale ? RidgeScale.Wall(kind) : RidgeConvoy.Radius(kind), hy = hx;
+            int hx = WorldScale ? Scale.Wall(kind) : Scale.Radius(kind), hy = hx;
             if (aligned)
             {
-                var design=RidgeDesigns.Get(kind);
+                var design=Scale.Site(kind);
                 hx=RidgeConvoy.Half(design.Width);
                 hy=RidgeConvoy.Half(design.Depth);
             }
@@ -201,15 +201,15 @@ namespace Crossing
             foreach (var other in units)
             {
                 if (other==occupant || other.Health<=0 || other.Speed<=0 || RidgeStats.Marine(other.Kind)) continue;
-                int gap = layout.WorldScale ? RidgeScale.Gap(kind,other.Kind) : Gap(kind,other.Kind);
+                int gap = layout.WorldScale ? Scale.Gap(kind,other.Kind) : Gap(kind,other.Kind,Scale);
                 if (!layout.WorldScale && other.Seat==host.Seat &&
-                    TargetOverlap(kind,door.X,door.Y,other.Kind,other.TargetX,other.TargetY)) return false;
+                    TargetOverlap(kind,door.X,door.Y,other.Kind,other.TargetX,other.TargetY,Scale)) return false;
                 if (Distance2(other,door.X,door.Y)>=(long)gap*gap &&
                     (!layout.WorldScale || RidgeSpan(door.X,door.Y,Round(other.X),Round(other.Y))>=(long)gap*gap))
                     continue;
                 if (!layout.WorldScale || !RidgeConvoy.Large(other.Kind)) return false;
-                var body=new RidgeSite(true,other.Id,other.Seat,other.Kind,Round(other.X),Round(other.Y),TravelHeading(other));
-                if (body.Blocks(door.X,door.Y,RidgeScale.Wall(kind))) return false;
+                var body=new RidgeSite(true,other.Id,other.Seat,other.Kind,Round(other.X),Round(other.Y),TravelHeading(other),Scale);
+                if (body.Blocks(door.X,door.Y,Scale.Wall(kind))) return false;
             }
             return true;
         }

@@ -108,7 +108,7 @@ namespace Crossing
             {
                 var order=Positioned(x,y);
                 reason=ExactOperationNeed(v,actor,order);
-                var lot=new RidgeSite(true,operationLoad,v.Seat,kind,x,y,order.Heading);
+                var lot=new RidgeSite(true,operationLoad,v.Seat,kind,x,y,order.Heading,v.Layout.Scale);
                 bool blocked=reason.Length!=0;
                 bool busy=!blocked && RidgeSiting.InUse(v,lot,actor.Id);
                 colour=blocked ? Coral : busy ? Amber : Mint;
@@ -122,7 +122,7 @@ namespace Crossing
                 if (trafficHints && receiver.Kind==Hull.Crane)
                     DrawSiteReach(v,new RidgeSite(receiver),Crossing.RidgeActions.CraneReach,fromSensor:true);
                 else if (trafficHints && receiver.Kind==Hull.Substation)
-                    DrawSiteReach(v,new RidgeSite(receiver),RidgeScale.Service(kind));
+                    DrawSiteReach(v,new RidgeSite(receiver),v.Layout.Scale.Service(kind));
             }
             operationReason=reason;
             operationTint=colour;

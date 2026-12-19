@@ -20,6 +20,7 @@ namespace Crossing
         {
             Solo = solo;
             Config = config ?? (layout.WorldScale ? RidgeConfig.Standard : RidgeConfig.Default);
+            if (layout.WorldScale && Scale.Profile != RidgeCapacity.Default) Config = Scale.Profile.Settings(Config);
             if (!layout.WorldScale && Config.PresetVersion == RidgeConfig.WorldVersion)
                 throw new ArgumentException("Expanded match limits require a current survey.", nameof(config));
             stock[0] = stock[1] = Config.StartAlloy;
@@ -92,7 +93,8 @@ namespace Crossing
                     int index = order.Unit;
                     if (order.Y != ConfigRevision || ConfigRevision == int.MaxValue ||
                         (uint)index >= RidgeConfig.Count || !RidgeConfig.Setting(index).Live ||
-                        !Config.TrySet(index, order.X, layout.WorldScale, out var next))
+                        !Config.TrySet(index, order.X, layout.WorldScale, out var next) ||
+                        layout.WorldScale && order.X > RidgeConfig.WorldSetting(index).AtScale(Scale.Profile).Max)
                         return false;
 
                     // Paid orders, active timers, agreed harvest loads and cargo stay intact.

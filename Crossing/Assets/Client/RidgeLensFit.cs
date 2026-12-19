@@ -11,10 +11,10 @@ namespace Crossing
 
         // Catalogue and public terrain only. A hidden tower appearing at a
         // corner must never cause a change in overview framing.
-        internal static float PublicHeight(float pad)
+        internal static float PublicHeight(float pad,RidgeScaleSnapshot? scale=null)
         {
             float height=0;
-            foreach(var size in RidgeScale.All)
+            foreach(var size in (scale ?? RidgeScale.Default).All)
                 if(size.Kind.HasValue) height=Math.Max(height,size.HeightM);
             return height+.001f*(RidgeLayout.FirstRise+RidgeLayout.FinalRise)+pad;
         }

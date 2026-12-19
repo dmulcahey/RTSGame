@@ -31,7 +31,7 @@ namespace Crossing
             var muzzle=RidgeKit.RequirePrefab(key+"Gun").transform.Find("Muzzle").localPosition;
             if(v.Layout.WorldScale)
             {
-                var factor=RidgeKit.Factor(RidgeScale.For(faction,Hull.Cutter));
+                var factor=RidgeKit.Factor(v.Layout.Scale.For(faction,Hull.Cutter));
                 bearing=Vector3.Scale(bearing,factor);
                 muzzle=Vector3.Scale(muzzle,factor);
             }
@@ -144,6 +144,7 @@ namespace Crossing
             internal readonly Hull Kind;
             internal readonly Side Side;
             internal readonly bool WorldScale;
+            private readonly RidgeScaleSnapshot scale;
             internal readonly Transform Root;
             internal Vector3 DamagePoint => condition.Point;
             internal int Owner { get; private set; }
@@ -173,16 +174,17 @@ namespace Crossing
                 Kind=kind;
                 Side=faction;
                 WorldScale=worldScale;
+                scale=fleet.scale;
                 var works=fleet.works;
                 bool fs=faction==Crossing.Side.FarShore;
                 string key=Kit(kind,fs);
                 Root=Child(fleet.root,key+" | observed");
                 Show(Root,false);
-                float offset=kind==Hull.Dock ? .001f*RidgePier.For(worldScale).Offset : 0;
+                float offset=kind==Hull.Dock ? .001f*RidgePier.For(worldScale,scale).Offset : 0;
                 shell=RidgeKit.Place(Root,key,Vector3.back*offset,works);
                 if(worldScale)
                 {
-                    var size=RidgeScale.For(faction,kind);
+                    var size=scale.For(faction,kind);
                     shell.localScale=Vector3.Scale(shell.localScale,RidgeKit.Factor(size));
                     if(kind==Hull.Ferry) shell.localPosition+=Vector3.up*(Deck*(1-size.ScaleY));
                 }
@@ -194,7 +196,7 @@ namespace Crossing
                 {
                     commissioning=Child(Root,"Quay delivery");
                     commissioning.localPosition=shell.localPosition;
-                    if(worldScale) commissioning.localScale=RidgeKit.Factor(RidgeScale.For(faction,kind));
+                    if(worldScale) commissioning.localScale=RidgeKit.Factor(scale.For(faction,kind));
                     // Leave the central loading lane clear while building.
                     for(int sign=-1;sign<=1;sign+=2)
                     {
@@ -234,7 +236,7 @@ namespace Crossing
                             // The four hand-authored sockets and the two
                             // auxiliary rows share the simulation's layout.
                             // Express world mm once in the scaled shell.
-                            var point=RidgeGangway.Station(faction,i);
+                            var point=RidgeGangway.Station(scale.For(faction,Hull.Ferry),i);
                             seats[i].localPosition=new Vector3(.001f*point.X/shell.localScale.x,
                                 Deck,.001f*point.Z/shell.localScale.z);
                         }
@@ -257,7 +259,7 @@ namespace Crossing
                     left=Socket(gun,"Muzzle");
                     if(!fs) right=Socket(gun,"MuzzleB");
                 }
-                wake=new Wake(shell,fleet.spray,kind,fs,worldScale);
+                wake=new Wake(shell,fleet.spray,kind,fs,worldScale,scale);
             }
 
             internal void Hide()
@@ -467,7 +469,7 @@ namespace Crossing
             {
                 var rig=RidgeCompany.Armoured(kind,Side) ? RidgeMotion.Rig.Heavy : RidgeMotion.Rig.Light;
                 RidgeMotion.Plant(ref step.Contact,ref step.Flight,ref step.Swaps,delta,before,step.Yaw,dt,id,rig,
-                    kind:kind,side:Side,worldScale:WorldScale);
+                    kind:kind,side:Side,worldScale:WorldScale,snapshot:scale);
             }
 
             // Scaled riders keep their ordinary movement track through
@@ -692,7 +694,7 @@ namespace Crossing
                     float weight=step.Weight;
                     company.Add(r.Id,Side,position,heading,step.Distance,weight,
                         RidgeCompany.Armoured(r.Kind,Side),step.Contact,step.Flight,
-                        loss:RidgeCondition.Loss(r.Health,r.Maximum),kind:r.Kind,worldScale:v.Layout.WorldScale);
+                        loss:RidgeCondition.Loss(r.Health,r.Maximum),kind:r.Kind,worldScale:v.Layout.WorldScale,snapshot:scale);
                     roles.Aboard(r,Side,position,heading,step.Distance,weight,worldScale:v.Layout.WorldScale);
                 }
                 if(receiver!=null && (Deployed || v.Residents.Length>0))

@@ -98,7 +98,7 @@ namespace Crossing
                 {
                     if(c.Id==mover.Id || c.Seat!=v.Seat || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;
                     if(board.WorldScale && c.Id==source?.Id) continue;
-                    long gap=board.WorldScale ? RidgeScale.Gap(mover.Kind,c.Kind) : Duel.Gap(mover.Kind,c.Kind);
+                    long gap=board.WorldScale ? board.Scale.Gap(mover.Kind,c.Kind) : Duel.Gap(mover.Kind,c.Kind,board.Scale);
                     long dx=c.TargetX-x,dy=c.TargetY-y;
                     if(dx*dx+dy*dy<gap*gap) return true;
                 }
@@ -116,7 +116,7 @@ namespace Crossing
                 if(mover.Kind==Hull.Sifter)
                 {
                     var rig=new RidgeSite(board.WorldScale,mover.Id,v.Seat,mover.Kind,p.X,p.Y,
-                        board.WorldScale ? RidgeConvoy.Bearing(site.X-p.X,site.Y-p.Y) : 0);
+                        board.WorldScale ? RidgeConvoy.Bearing(site.X-p.X,site.Y-p.Y) : 0,board.Scale);
                     var rear=RidgeConvoy.Door(rig,Hull.Thimble,board.WorldScale ? 3 : i);
                     if(!RidgeConvoy.Fits(board,Hull.Thimble,rear.X,rear.Y) || !board.Visible(p.X,p.Y,rear.X,rear.Y))
                     {
@@ -128,7 +128,7 @@ namespace Crossing
             }
             if(source!=null)
             {
-                int r=Duel.Gap(source.Kind,mover.Kind);
+                int r=Duel.Gap(source.Kind,mover.Kind,board.Scale);
                 if(!board.WorldScale && (Math.Abs(mover.X-source.X)>r || Math.Abs(mover.Y-source.Y)>r))
                     traffic=new List<(int,int,int,int)>{ (source.X-r,source.Y-r,source.X+r,source.Y+r) };
                 // The rear is a local socket. Rotating the Sifter rotates
@@ -149,9 +149,9 @@ namespace Crossing
             else if(node>=0)
             {
                 var seam=board.Site(node);
-                var size=RidgeScale.DryOre(seam.Type);
+                var size=board.Scale.DryOre(seam.Type);
                 var box=board.WorldScale
-                    ? new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,size.HalfX,size.HalfY,worldScale:true)
+                    ? new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,size.HalfX,size.HalfY,worldScale:true,scale:board.Scale)
                     : new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,PadHalfX,NodeHalfZ);
                 for(int i=0;i<(mover.Kind==Hull.Sifter ? 4 : RidgeSite.Faces);i++) Offer(box,i);
             }
@@ -179,7 +179,7 @@ namespace Crossing
         internal static Stack<(int X,int Y)>? ToChute(RidgeMap board,RidgeSite rig,Hull kind,
             double x,double y,int tx,int ty,int heading,List<(int L,int T,int R,int B)>? traffic)
         {
-            int r=RidgeScale.Gap(rig.Kind,kind);
+            int r=board.Scale.Gap(rig.Kind,kind);
             var lead=rig.ToWorld(0,(int)Math.Ceiling(Math.Sqrt(2)*r)+2);
             int aim=RidgeConvoy.Bearing(tx-lead.X,ty-lead.Y);
             if(!RidgeConvoy.Clear(board,kind,lead.X,lead.Y,tx,ty,aim)) return null;

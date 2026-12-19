@@ -74,7 +74,7 @@ namespace Crossing
             sill.transform.localPosition=basePoint;
             owner.cabin=RidgeKit.Lift(sill.transform,alloy,east:true);
             owner.cabinDatum=owner.cabin.localPosition.y;
-            Shaft(square,frit,windows,basePoint,4);
+            Shaft(square,frit,windows,basePoint,4,district.transform);
             owner.Update();
             Market(square,fittings,green,district.transform,alloy);
             Garden(square,fittings,green);
@@ -94,13 +94,13 @@ namespace Crossing
             var slope = new ValleyMesh();
             var canopy = new ValleyMesh();
             Terrace(slope,canopy,V(23.9f,Floor,-89.8f),5.9f,3,1,linen:fittings,glass:windows);
-            Shaft(slope,frit,windows,V(16.1f,Floor,-87),3);
+            Shaft(slope,frit,windows,V(16.1f,Floor,-87),3,district.transform);
             RidgeKit.Lift(district.transform,alloy,true,V(16.1f,Floor+2*Storey,-87));
             Terrace(slope,canopy,V(30.4f,Floor,-103.6f),4.55f,4,2);
             Terrace(slope,canopy,V(49.8f,6.8f,-71),5.52f,3,3);
             Terrace(slope,canopy,V(48.6f,6.8f,-92),5.98f,2,4);
             Terrace(slope,canopy,V(50.2f,6.8f,-107.6f),5.3f,3,5);
-            Shaft(slope,frit,windows,V(40.7f,6.8f,-92.4f),2);
+            Shaft(slope,frit,windows,V(40.7f,6.8f,-92.4f),2,district.transform);
             RidgeKit.Lift(district.transform,alloy,true,V(40.7f,6.8f+Storey,-92.4f));
             Gallery(slope,canopy);
             Draw("Glazed lifts",frit,owner.glazing);
@@ -1247,9 +1247,9 @@ namespace Crossing
             }
         }
 
-        static void Shaft(ValleyMesh m, ValleyMesh frit, ValleyMesh windows, Vector3 p, int floors)
+        static void Shaft(ValleyMesh m, ValleyMesh frit, ValleyMesh windows, Vector3 p, int floors,Transform district)
         {
-            var design=RidgeScale.Get("Lift-east");
+            var design=RidgeSceneClock.ScaleOf(district).Get("Lift-east");
             var fit=RidgeKit.Factor(design);
             float span=Mathf.Max(fit.x,fit.z);
             float height=Mathf.Max(floors*Storey+.65f,

@@ -88,8 +88,8 @@ namespace Crossing
             if(!v.Layout.FreePlacement || cap==0) return "Choose a building.";
             var crew=Worker(v,worker);
             if(crew==null) return "Select a worker.";
-            if(v.Layout.WorldScale && RidgeCapacity.SiteCount(v,worker)>=RidgeCapacity.Sites)
-                return $"Site capacity {RidgeCapacity.Sites} reached.";
+            if(v.Layout.WorldScale && RidgeCapacity.SiteCount(v,worker)>=v.Layout.Scale.Profile.Sites)
+                return $"Site capacity {v.Layout.Scale.Profile.Sites} reached.";
             if(Count(v,kind,worker)>=cap) return $"Building limit {cap} reached.";
             int cost=v.Config.Price(kind), rare=v.Config.RareCost(kind);
             if(v.Stock+crew.PaidAlloy<cost) return $"Need {cost} alloy.";
@@ -453,9 +453,9 @@ namespace Crossing
             int x,int y,int heading,int fx,int fy)
         {
             if(!RidgeStats.Marine(kind)) return IndustryOverlap(site,side,kind,x,y,heading);
-            var ship=RidgeBody.From(kind,x,y,heading,fx,fy,side);
+            var ship=RidgeBody.From(kind,x,y,heading,fx,fy,side,map.Scale);
             var structure=RidgeSiting.TryShore(map,site,out var pier)
-                ? RidgeBody.From(Hull.Dock,pier.X,pier.Y,site.Heading,pier.DX,pier.DY,null)
+                ? RidgeBody.From(Hull.Dock,pier.X,pier.Y,site.Heading,pier.DX,pier.DY,null,map.Scale)
                 : new RidgeBody(site);
             return ship.To(structure).Square==0;
         }

@@ -50,7 +50,8 @@ namespace Crossing
                 else
                 {
                     var prev = known[n];
-                    if (prev.X != c.X || prev.Y != c.Y || prev.Heading != c.Heading || prev.Kind != c.Kind)
+                    if (prev.X != c.X || prev.Y != c.Y || prev.Heading != c.Heading || prev.Kind != c.Kind ||
+                        prev.Scale.PhysicalRevision != c.Scale.PhysicalRevision)
                     {
                         known[n] = new RidgeSite(c);
                         changed = true;

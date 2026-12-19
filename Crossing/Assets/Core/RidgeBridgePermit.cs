@@ -165,8 +165,8 @@ namespace Crossing
         // Float and reel rigs stay on dry land with the full chassis clear
         // of the water. A survey marks the landing, not the driver's stand.
         internal static int StandX(RidgeMap map,int span,int bank,Hull kind) =>
-            map.FreeSpans ? OriginX+(bank==0 ? -1 : 1)*(Bank+RidgeScale.Service(kind)) :
-            map.Approach(span,bank).X + (kind==Hull.Worker ? 0 : (bank==0 ? -1 : 1)*RidgeConvoy.Radius(kind));
+            map.FreeSpans ? OriginX+(bank==0 ? -1 : 1)*(Bank+map.Scale.Service(kind)) :
+            map.Approach(span,bank).X + (kind==Hull.Worker ? 0 : (bank==0 ? -1 : 1)*map.Scale.Radius(kind));
 
         // A Thimble certifies the bank pair from either end. On older maps
         // FarMarker already mirrors a sighting across a fixed approach. A

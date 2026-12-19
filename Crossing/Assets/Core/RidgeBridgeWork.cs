@@ -53,12 +53,12 @@ namespace Crossing
         // Work from the actual end plate. An obstruction at the middle of
         // that plate need not obstruct either edge. The footings never move.
         private const int BridgeFaces=7;
-        private static (int X,int Y) BridgeFace(int bank,int west,int east,Hull kind,int face)
+        private (int X,int Y) BridgeFace(int bank,int west,int east,Hull kind,int face)
         {
             int sign=bank==0 ? -1 : 1;
             double slope=(east-west)/(2d*Bank);
             double c=1/Math.Sqrt(1+slope*slope),s=c*slope;
-            int service=RidgeScale.Service(kind);
+            int service=Scale.Service(kind);
             double offset=((face+1)/2)*(face%2==0 ? 1 : -1)*(RidgeMap.BridgeHalfWidth/3d);
             return (OriginX+sign*Bank+Round(sign*c*service-s*offset),
                 (bank==0 ? west : east)+Round(sign*s*service+c*offset));
@@ -75,7 +75,7 @@ namespace Crossing
             return false;
         }
 
-        private static void HoldEngineering(Unit u,int bank,int west,int east)
+        private void HoldEngineering(Unit u,int bank,int west,int east)
         {
             RidgeStop(u);
             var p=BridgeFace(bank,west,east,u.Kind,0);

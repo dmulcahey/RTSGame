@@ -121,9 +121,9 @@ namespace Crossing
                     foreach (var other in team)
                     {
                         if (other == worker) continue;
-                        if (TargetOverlap(worker.Kind, point.X, point.Y, other.Kind, other.TargetX, other.TargetY) ||
+                        if (TargetOverlap(worker.Kind, point.X, point.Y, other.Kind, other.TargetX, other.TargetY,map.Scale) ||
                             other.State == Work.Return && pickups.TryGetValue(other.Id, out var claim) &&
-                            PickupsOverlap(point, claim.Point))
+                            PickupsOverlap(point, claim.Point,map.Scale))
                         {
                             blocked = true;
                             break;
@@ -323,8 +323,8 @@ namespace Crossing
                                 !view.Layout.Clear(idle.X, idle.Y, p.X, p.Y) ||
                                 UnderFire(view, p.X, p.Y, (int)Math.Ceiling(Math.Sqrt(cost))) ||
                                 ours.Any(u => u != idle &&
-                                    (TargetOverlap(idle.Kind, p.X, p.Y, u.Kind, u.TargetX, u.TargetY) ||
-                                     TargetOverlap(idle.Kind, p.X, p.Y, u.Kind, u.X, u.Y)))) continue;
+                                    (TargetOverlap(idle.Kind, p.X, p.Y, u.Kind, u.TargetX, u.TargetY,view.Layout.Scale) ||
+                                     TargetOverlap(idle.Kind, p.X, p.Y, u.Kind, u.X, u.Y,view.Layout.Scale)))) continue;
                             best = cost;
                             goal = p;
                         }
@@ -460,7 +460,7 @@ namespace Crossing
 
                     var map=view.Layout;
                     int near=focus.Node>=0 ? Partner(focus.Node) : -1;
-                    var shape=new RidgeSite(map.WorldScale,0,view.Seat,kind,0,0);
+                    var shape=new RidgeSite(map.WorldScale,0,view.Seat,kind,0,0,scale:map.Scale);
                     var producer=kind==Hull.Tower && map.WorldScale ?
                         Array.Find(safe,c=>c.X==focus.X && c.Y==focus.Y) : null;
                     var defence=producer==null ? null : new RidgeDefence(view,producer);
@@ -486,7 +486,7 @@ namespace Crossing
                     var choices=new List<(double Score,int X,int Y)>();
                     void Consider(int x,int y)
                     {
-                        var site=new RidgeSite(map.WorldScale,0,view.Seat,kind,x,y);
+                        var site=new RidgeSite(map.WorldScale,0,view.Seat,kind,x,y,scale:map.Scale);
                         if (!map.Fits(site) || overrun(x,y)) return;
                         foreach (var c in view.Units)
                             if (RidgeStats.Mobile(c.Kind) && RidgeConvoy.Blocks(site,c.Kind,c.X,c.Y)) return;
@@ -517,7 +517,7 @@ namespace Crossing
                         {
                             int reach=view.Config.Reach(kind);
                             if(view.Config.Fog) reach=Math.Min(reach,RidgeAdvance.Sight(view,kind));
-                            var tower=new Contact{WorldScale=true,Seat=view.Seat,Kind=kind,X=x,Y=y,Reach=reach};
+                            var tower=new Contact{WorldScale=true,Scale=view.Layout.Scale,Seat=view.Seat,Kind=kind,X=x,Y=y,Reach=reach};
                             int coverage=defence.Coverage(tower);
                             if(coverage==0) return;
                             score-=coverage*step;
@@ -560,7 +560,7 @@ namespace Crossing
                         if (RidgeSiting.Probe(view,crew.Id,kind,point.X,point.Y).Length!=0) continue;
                         if(map.WorldScale)
                         {
-                            var proposed=new RidgeSite(true,0,view.Seat,kind,point.X,point.Y);
+                            var proposed=new RidgeSite(true,0,view.Seat,kind,point.X,point.Y,scale:view.Layout.Scale);
                             if(!proposed.WorkFrontage(map).Any(p=>map.Clear(crew.X,crew.Y,p.X,p.Y) ||
                                 FieldRoute(crew.X,crew.Y,p.X,p.Y,map)!=null)) continue;
                         }

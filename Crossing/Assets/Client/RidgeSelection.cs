@@ -100,7 +100,7 @@ namespace Crossing
             var coast=v.Layout.Coast;
             if (coast==null || !field.CoastPick(pixel,out int x,out int y,shore:true)) return default;
             ShoreSite site;
-            bool fit=kind==Hull.Dock ? coast.TryDock(x,y,out site,RidgeCoast.DryLength) :
+            bool fit=kind==Hull.Dock ? coast.TryDock(x,y,out site,RidgePier.For(v.Layout.WorldScale,v.Layout.Scale).DryLength) :
                 coast.TryLanding(x,y,out site,RidgeCoast.SlipHalf);
             if (!fit) return default;
             return new Target(kind==Hull.Dock ? Subject.Ground : Subject.Shore,-1,site.X,site.Y);
@@ -129,7 +129,7 @@ namespace Crossing
             void Mounted(Contact unit,Vector3 basePoint,Vector3 center)
             {
                 var p=lens.WorldToScreenPoint(center);
-                var size=RidgeScale.For(unit.Seat==v.Seat ? v.Own : v.Rival,unit.Kind);
+                var size=v.Layout.Scale.For(unit.Seat==v.Seat ? v.Own : v.Rival,unit.Kind);
                 bool building=RidgeDesigns.Qualifies(unit.Kind);
                 float depth;
                 bool hit=building ? field.CameraPath.StructureHit(v,unit,basePoint,ray,out depth) :
@@ -219,7 +219,7 @@ namespace Crossing
             {
                 if (!KnownNode(v,id) || v.Layout.WetNode(id)) continue;
                 var p=v.Layout.Site(id);
-                var ore=RidgeScale.DryOre(p.Type);
+                var ore=v.Layout.Scale.DryOre(p.Type);
                 float h=RidgeIndustry.SiteHeight*(v.Layout.WorldScale ? ore.ScaleY : 1);
                 var body=v.Layout.WorldScale ? new Vector3(ore.WidthM,2*h,ore.DepthM)
                     : new Vector3(.002f*RidgeLayout.PadHalfX,2*h,.002f*RidgeLayout.NodeHalfZ);
@@ -243,8 +243,8 @@ namespace Crossing
                 // Pick the actual ore ring in the water plane, after an
                 // occupying ship has had the first chance at a hull hit.
                 float radius=1000*RidgeIndustry.WetRadius;
-                float rx=v.Layout.WorldScale ? radius*RidgeScale.WetOre.ScaleX : radius;
-                float ry=v.Layout.WorldScale ? radius*RidgeScale.WetOre.ScaleZ : radius;
+                float rx=v.Layout.WorldScale ? radius*v.Layout.Scale.WetOre.ScaleX : radius;
+                float ry=v.Layout.WorldScale ? radius*v.Layout.Scale.WetOre.ScaleZ : radius;
                 for (int id=0;id<v.Layout.SiteTotal;id++)
                 {
                     if (!v.Layout.WetNode(id) || !KnownNode(v,id)) continue;

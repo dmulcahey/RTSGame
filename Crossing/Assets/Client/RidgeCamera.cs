@@ -48,7 +48,12 @@ namespace Crossing
         private float wheel;
         public int Seat { get; private set; }
         private DuelView? view;
-        public void Observe(DuelView? current) { view=current; }
+        public void Observe(DuelView? current)
+        {
+            if (current?.Layout.Scale != view?.Layout.Scale)
+                boardHeight=RidgeLensFit.PublicHeight(RidgeIndustry.PadHeight,current?.Layout.Scale);
+            view=current;
+        }
         public int FocusId { get; private set; }
         public int Mode { get; private set; }
         public float Distance => distance;
@@ -69,8 +74,8 @@ namespace Crossing
                     // Use public terrain and catalogue heights only. A hidden
                     // tower appearing at a corner must never move the lens.
                     float diagonal=new Vector2(.001f*map.Margin,.0005f*(map.Bottom-map.Top)).magnitude;
-                    float larger=Mathf.Max(diagonal/lens.aspect,diagonal+BoardHeight);
-                    return diagonal+BoardHeight+1.18f*larger/Mathf.Tan(.5f*Mathf.Deg2Rad*lens.fieldOfView);
+                    float larger=Mathf.Max(diagonal/lens.aspect,diagonal+boardHeight);
+                    return diagonal+boardHeight+1.18f*larger/Mathf.Tan(.5f*Mathf.Deg2Rad*lens.fieldOfView);
                 }
                 if (view?.Layout.Coastal==true)
                 {
@@ -102,7 +107,7 @@ namespace Crossing
             {
                 float x = .001f * (view?.Layout.Margin??RidgeLayout.FieldHalfWidth);
                 float z = .0005f * ((view?.Layout.Bottom??RidgeLayout.MaxY) - (view?.Layout.Top??RidgeLayout.MinY));
-                if(view?.Layout.WorldScale==true) return BoardFit(x,z,CommandPitch,lens.fieldOfView,lens.aspect);
+                if(view?.Layout.WorldScale==true) return RidgeLensFit.Board(x,z,boardHeight,CommandPitch,lens.fieldOfView,lens.aspect);
                 float angle = CommandPitch * Mathf.Deg2Rad;
                 float half = Mathf.Max(x / lens.aspect,z * Mathf.Sin(angle));
                 return Mathf.Min(MaximumDistance,z * Mathf.Cos(angle) +
@@ -116,16 +121,16 @@ namespace Crossing
             {
                 if(view==null || !view.Layout.WorldScale) return Overview;
                 float x=view.Layout.Margin*.001f,z=.0005f*(view.Layout.Bottom-view.Layout.Top);
-                return BoardFit(x,z,CommandPitch,lens.fieldOfView,lens.aspect,yaw);
+                return RidgeLensFit.Board(x,z,boardHeight,CommandPitch,lens.fieldOfView,lens.aspect,yaw);
             }
         }
 
         private bool FitBoard => commandAim==Span && offset.sqrMagnitude<.001f &&
             Mathf.Abs(distance-RotatedOverview)<.1f;
-        private static readonly float BoardHeight=RidgeLensFit.PublicHeight(RidgeIndustry.PadHeight);
+        private float boardHeight=RidgeLensFit.PublicHeight(RidgeIndustry.PadHeight);
 
         internal static float BoardFit(float x,float z,float tilt,float fov,float aspect,float bearing=0) =>
-            RidgeLensFit.Board(x,z,BoardHeight,tilt,fov,aspect,bearing);
+            RidgeLensFit.Board(x,z,RidgeLensFit.PublicHeight(RidgeIndustry.PadHeight),tilt,fov,aspect,bearing);
         private bool Support => FocusId != 0 && focusedKind != Hull.Lead;
         private bool Structure => Support && !RidgeStats.Mobile(focusedKind);
         private Vector3 Aim => FocusId == 0 ? commandAim :
@@ -142,9 +147,9 @@ namespace Crossing
         // A long vehicle can turn while followed. Fit its swept corners
         // and the taller plant roofs between both HUD bars, accounting for
         // the nearer bottom edge of a tilted view.
-        internal static float SpecialistRange(in RidgeMotion.Pose pose,float fieldOfView,float aspect,float runout=0)
+        internal static float SpecialistRange(in RidgeMotion.Pose pose,float fieldOfView,float aspect,float runout=0,RidgeScaleSnapshot? scale=null)
         {
-            var d = RidgeDesigns.Get(pose.Kind);
+            var d = (scale ?? RidgeScale.Default).Site(pose.Kind);
             float reach = Mathf.Max(runout,new Vector2(d.Width,d.Depth).magnitude * .0005f);
             if (pose.Kind == Hull.Parasol) reach = Mathf.Max(reach,pose.Radius * Mathf.Sqrt(2));
             float sine = Mathf.Sin(SpecialistPitch*Mathf.Deg2Rad), cosine = Mathf.Cos(SpecialistPitch*Mathf.Deg2Rad);
@@ -162,7 +167,7 @@ namespace Crossing
             if (host==null || host.Bay==0) return 0;
             var p=RidgeFabrication.Location(host);
             float travel=new Vector2(host.X-p.X,host.Y-p.Y).magnitude;
-            return (travel+RidgeConvoy.Radius(RidgeFabrication.Product(host.Kind)))*.001f;
+            return (travel+view.Layout.Scale.Radius(RidgeFabrication.Product(host.Kind)))*.001f;
         }
 
         // At release a small vehicle can be almost underneath the edge of
@@ -231,7 +236,7 @@ namespace Crossing
             if (RidgeDesigns.Added(pose.Kind))
             {
                 float runout=Structure ? BayReach(id) : 0;
-                float extent=SpecialistRange(pose,lens.fieldOfView,lens.aspect,runout);
+                float extent=SpecialistRange(pose,lens.fieldOfView,lens.aspect,runout,view?.Layout.Scale);
                 FlyTo(extent,SpecialistPitch,Structure ? bearing+(pose.Seat == 0 ? -22 : 22)
                     : InspectionYaw(pose.Heading+148,SpecialistPitch,scaled ? extent : float.PositiveInfinity));
                 return;
@@ -243,7 +248,7 @@ namespace Crossing
             }
             if (scaled && Support && pose.Kind!=Hull.Dock)
             {
-                var size=RidgeScale.For(pose.Faction,pose.Kind);
+                var size=view!.Layout.Scale.For(pose.Faction,pose.Kind);
                 float angle=Structure ? SpecialistPitch : 48;
                 float framing=RidgeLensFit.Body(size,pose.Height,angle,lens.fieldOfView,lens.aspect);
                 float preferred=Structure ? bearing+(pose.Seat==0 ? -22 : 22) : pose.Heading+148;
@@ -353,7 +358,7 @@ namespace Crossing
             float sign=east ? 1 : -1;
             if(view.Layout.WorldScale)
             {
-                var size=RidgeScale.For(home.Seat==view.Seat ? view.Own : view.Rival,home.Kind);
+                var size=view.Layout.Scale.For(home.Seat==view.Seat ? view.Own : view.Rival,home.Kind);
                 commandAim=RidgeField.World(home.X,home.Y,view.Layout.Station);
                 commandAim.y=view.Layout.Grade(home.X,home.Y)*.001f+.5f*size.HeightM;
                 sign=home.X==RidgeLayout.OriginX ? sign : Mathf.Sign(home.X-RidgeLayout.OriginX);
@@ -380,7 +385,7 @@ namespace Crossing
                 foreach(var unit in view.Units)
                 {
                     if(unit.Seat!=Seat || unit.Health<=0) continue;
-                    var size=RidgeScale.For(view.Own,unit.Kind);
+                    var size=view.Layout.Scale.For(view.Own,unit.Kind);
                     var body=new RidgeSite(unit);
                     var ground=RidgeField.World(unit.X,unit.Y,view.Layout.Station);
                     ground.y=view.Layout.Grade(unit.X,unit.Y)*.001f;
@@ -547,12 +552,12 @@ namespace Crossing
             foreach(var unit in entry.Units)
             {
                 if(unit.Seat!=Seat || unit.Id>last || unit.Health<=0) continue;
-                var size=RidgeScale.For(entry.Own,unit.Kind);
-                var body=new RidgeSite(unit.Id,unit.Seat,unit.Kind,unit.X,unit.Y,size.HalfX,size.HalfY,unit.Heading,true);
+                var size=entry.Layout.Scale.For(entry.Own,unit.Kind);
+                var body=new RidgeSite(unit.Id,unit.Seat,unit.Kind,unit.X,unit.Y,size.HalfX,size.HalfY,unit.Heading,true,map.Scale);
                 Include(unit.X,unit.Y,size,body.HalfX,body.HalfY);
             }
             var seam=map.Site(RidgeLayout.HomeNode(entry.HomePad));
-            var ore=RidgeScale.DryOre(seam.Type);
+            var ore=entry.Layout.Scale.DryOre(seam.Type);
             Include(seam.X,seam.Y,ore,ore.HalfX,ore.HalfY);
             float floor=.001f*map.Grade(home.X,home.Y);
             var pose=frame.Fit(floor);
@@ -754,7 +759,7 @@ namespace Crossing
             }
             if(view?.Layout.WorldScale==true && !RidgeDesigns.Added(pose.Kind) && !RidgeFleetView.Afloat(pose.Kind))
             {
-                var size=RidgeScale.For(pose.Faction,pose.Kind);
+                var size=view!.Layout.Scale.For(pose.Faction,pose.Kind);
                 var local=Quaternion.Inverse(pose.Rotation);
                 return Intersects(local*(eye-pose.Position),local*step,
                     new Vector3(size.WidthM,Mathf.Max(size.HeightM,2*pose.Height),size.DepthM)*.5f+Vector3.one*.06f);

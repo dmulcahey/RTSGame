@@ -60,7 +60,7 @@ namespace Crossing
             foreach(var c in view.Units)
             {
                 if(c.Id==id || c.Seat!=view.Seat || !RidgeStats.Mobile(c.Kind)) continue;
-                long dx=(long)x-c.X,dy=(long)y-c.Y,gap=RidgeScale.Gap(own.Kind,c.Kind);
+                long dx=(long)x-c.X,dy=(long)y-c.Y,gap=view.Layout.Scale.Gap(own.Kind,c.Kind);
                 if(dx*dx+dy*dy<gap*gap) return false;
             }
             return true;
@@ -71,7 +71,7 @@ namespace Crossing
         internal static RidgeHomestead Suggest(RidgeMap map,int seat,int basin,RidgeConfig config)
         {
             var pickup=map.PickupAt(HomeNode(basin),SlotCount/2);
-            var face=new RidgeSite(map.WorldScale,HeadquartersId(seat),seat,Hull.Base,0,0).Delivery(SlotCount/2,false);
+            var face=new RidgeSite(map.WorldScale,HeadquartersId(seat),seat,Hull.Base,0,0,scale:map.Scale).Delivery(SlotCount/2,false);
             int x=pickup.X-face.X, y=pickup.Y-face.Y-4*Clearance;
             var plan=Survey(map,seat,basin,config,x,y);
             if(plan.Allowed) return plan;
@@ -95,7 +95,7 @@ namespace Crossing
         {
             if((uint)heading>=3600 || !map.WorldScale && heading!=0 || !map.Contains(x,y))
                 return new RidgeHomestead(default,"Choose a position and facing on the map.");
-            var site=new RidgeSite(map.WorldScale,HeadquartersId(seat),seat,Hull.Base,x,y,heading);
+            var site=new RidgeSite(map.WorldScale,HeadquartersId(seat),seat,Hull.Base,x,y,heading,map.Scale);
             int node=HomeNode(basin);
             var ore=map.Site(node);
             long dx=(long)x-ore.X,dy=(long)y-ore.Y;
@@ -176,7 +176,7 @@ namespace Crossing
                 for(int j=0;j<i;++j)
                 {
                     if(!Included(config,j)) continue;
-                    long a=(long)p.X-crew[j].X,b=(long)p.Y-crew[j].Y,gap=RidgeScale.Gap(Role(i),Role(j));
+                    long a=(long)p.X-crew[j].X,b=(long)p.Y-crew[j].Y,gap=field.Scale.Gap(Role(i),Role(j));
                     if(a*a+b*b<gap*gap) return false;
                 }
                 crew[i]=p;
@@ -202,7 +202,7 @@ namespace Crossing
                 for(int n=0;!found && n<BerthCount;n++) found=Try(i,site.Muster(n));
                 // A cliff or a small island can enclose a base. Find a valid
                 // nearby spot on available land without requiring a path home.
-                int step=RidgeScale.Gap(Hull.Patrol,Hull.Patrol);
+                int step=field.Scale.Gap(Hull.Patrol,Hull.Patrol);
                 for(int ring=1;!found && ring<=Math.Max(field.Margin*2,field.Bottom-field.Top)/step+1;ring++)
                     for(int k=-ring;!found && k<ring;k++)
                     {
@@ -301,7 +301,7 @@ namespace Crossing
                         if(IndustryOverlap(SiteOf(hq),sides[other.Seat],other.Kind,Round(other.X),Round(other.Y),other.Heading)) return true;
                         continue;
                     }
-                    long gap=RidgeScale.Gap(west.Kind,east.Kind);
+                    long gap=Scale.Gap(west.Kind,east.Kind);
                     if(Distance2(west,east.X,east.Y)<gap*gap) return true;
                 }
             }

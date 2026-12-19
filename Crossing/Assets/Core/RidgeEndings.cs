@@ -93,13 +93,13 @@ namespace Crossing
         private bool CoastalShotPossible(Unit gun,int reach)
         {
             bool sailing=RidgeStats.Marine(gun.Kind);
-            int hull=sailing ? RidgeScale.For(sides[gun.Seat],gun.Kind).HalfY : 0;
+            int hull=sailing ? Scale.For(sides[gun.Seat],gun.Kind).HalfY : 0;
             foreach(var target in units)
             {
                 if(target.Seat==gun.Seat || target.Health<=0) continue;
                 if(RidgeStats.Marine(target.Kind))
                 {
-                    int extent=RidgeScale.For(sides[target.Seat],target.Kind).HalfY;
+                    int extent=Scale.For(sides[target.Seat],target.Kind).HalfY;
                     if(sailing ? reach+hull+extent+2>=RidgeFleet.Separation :
                         ReachesSea(CombatBody(gun),reach,extent)) return true;
                 }

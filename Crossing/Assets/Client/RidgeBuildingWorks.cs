@@ -33,7 +33,7 @@ namespace Crossing
             var rotation = Quaternion.Euler(0,receiver.Heading * .1f,0);
             facing = rotation;
             Vector3 local = Quaternion.Inverse(rotation) * from;
-            var size = new RidgeBuildingFit(faction,receiver.Kind);
+            var size = new RidgeBuildingFit(faction,receiver.Kind,receiver.Scale);
             Vector3 seat;
             if (size.Watch)
             {
@@ -48,7 +48,7 @@ namespace Crossing
             }
             else
             {
-                var survey = new RidgeSite(true,0,receiver.Seat,receiver.Kind,0,0);
+                var survey = new RidgeSite(true,0,receiver.Seat,receiver.Kind,0,0,scale:receiver.Scale);
                 float best = float.PositiveInfinity;
                 seat = default;
                 for (int i=0;i<PortCount;i++)
@@ -96,7 +96,7 @@ namespace Crossing
                     else BatteryDrum(shell,works);
                     return;
                 }
-                var survey = new RidgeSite(true,0,Seat,Kind,0,0);
+                var survey = new RidgeSite(true,0,Seat,Kind,0,0,scale:fit.Scale);
                 for (int i=0;i<PortCount;i++)
                 {
                     var point = Socket(survey,i,out var normal);
@@ -114,7 +114,7 @@ namespace Crossing
             private sealed class LiftCar
             {
                 private readonly Transform car;
-                private readonly float datum, travel;
+                private readonly float travel;
 
                 internal LiftCar(Transform root, Material works, RidgeBuildingCabin lifts,
                     Vector3 point, float stop, float rear)
@@ -123,13 +123,12 @@ namespace Crossing
                     sill.localPosition = point;
                     var shaft = RidgeKit.Place(sill,"CampusShaft",Vector3.zero,works);
                     RidgeGlass.Place(shaft,"CampusGlazing");
-                    car = RidgeKit.Lift(sill,works,fitShaft:true,field:true);
+                    car = RidgeKit.Lift(sill,works,fitShaft:true,field:true,scale:lifts.Scale);
                     travel = stop-CabinFloor;
                     lifts.Fit(shaft,car,stop);
-                    datum = car.localPosition.y;
                     // The apron, the two landing steps and the railings are
                     // fixed. Nothing bridges the moving interior of the car.
-                    float edge = CabinRadius * sill.localScale.z + .018f;
+                    float edge = lifts.Scale.Get("Lift-public").SourceWidth * .0005f * sill.localScale.z + .018f;
                     for (int i=0;i<2;i++)
                         Step(root,works,point.x,point.z-edge-.152f-i*.30f,CabinFloor*(1-i*.5f),1.27f,.30f);
                     var bridge = RidgeKit.Place(root,"BluewayRamp",
@@ -140,6 +139,7 @@ namespace Crossing
                 internal void Present(float phase)
                 {
                     float fraction = Mathf.SmoothStep(0,1,.5f - .62f * Mathf.Cos(phase));
+                    float datum = RidgeKit.LiftDatum(false,car.localScale.y);
                     car.SetLocalPositionAndRotation(Vector3.up * (datum+travel*fraction),
                         Quaternion.Euler(0,180*Mathf.SmoothStep(0,1,(fraction-.1f)/.8f),0));
                 }
@@ -162,9 +162,9 @@ namespace Crossing
                 centre.y -= .026f;
                 height += .03f;
                 var room = RidgeKit.Place(fittings,"PublicLift",centre,works);
-                room.localScale = new Vector3(width / (2*CabinRadius),height / CabinHeight,depth / (2*CabinRadius));
+                room.localScale = new Vector3(width / (2*fit.CabinRadius),height / fit.CabinHeight,depth / (2*fit.CabinRadius));
                 RidgeGlass.Place(room,RidgeGlass.PublicCar);
-                float floor = height * (CabinFloor / CabinHeight);
+                float floor = height * (CabinFloor / fit.CabinHeight);
                 return new LiftCar(fittings,works,lifts,new Vector3(liftX,0,fit.LiftZ),
                     centre.y+floor,centre.z-depth*.5f);
             }

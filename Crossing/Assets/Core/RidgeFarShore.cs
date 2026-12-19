@@ -51,9 +51,9 @@ namespace Crossing
         // A service position on any face has the same clearance as a door.
         internal static bool AtFarSite(RidgeMap map,Hull site,int sx,int sy,Hull mobile,int x,int y)
         {
-            var design=RidgeDesigns.Get(site);
+            var design=map.Scale.Site(site);
             int dx=Math.Max(0,Math.Abs(x-sx)-design.Width/2),dy=Math.Max(0,Math.Abs(y-sy)-design.Depth/2);
-            return FarNear(dx,dy,0,0,RidgeConvoy.Radius(mobile)+RidgeSite.Access) && map.FireLine(x,y,sx,sy);
+            return FarNear(dx,dy,0,0,map.Scale.Radius(mobile)+RidgeSite.Access) && map.FireLine(x,y,sx,sy);
         }
 
         internal static bool AtFarShop(RidgeMap map,int seat,CampusReport shop,int x,int y,int radius)
@@ -64,7 +64,7 @@ namespace Crossing
         }
 
         internal static bool AtColdWorkshop(RidgeMap map,int seat,CampusReport shop,int x,int y) =>
-            AtFarShop(map,seat,shop,x,y,RidgeConvoy.Radius(Hull.Thimble)+RidgeSite.Access);
+            AtFarShop(map,seat,shop,x,y,map.Scale.Radius(Hull.Thimble)+RidgeSite.Access);
 
         // The near sighting certifies a pair of opposing cable approaches.
         // A later survey replaces that operator's previous measurement.
@@ -327,7 +327,7 @@ namespace Crossing
             if(op==FieldOp.Recover) duration=Config.WorksSeat;
             if(op==FieldOp.Survey)
             {
-                int x=Round(u.X),y=Round(u.Y),r=RidgeConvoy.Radius(u.Kind);
+                int x=Round(u.X),y=Round(u.Y),r=Scale.Radius(u.Kind);
                 bool sloping=layout.Grade(x-r,y)!=layout.Grade(x+r,y) || layout.Grade(x,y-r)!=layout.Grade(x,y+r);
                 if(sloping && u.Veteran==0) duration*=2;
             }

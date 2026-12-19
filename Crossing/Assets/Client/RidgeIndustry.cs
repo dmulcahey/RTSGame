@@ -34,12 +34,12 @@ namespace Crossing
         internal static float Height(Hull kind) => kind == Hull.Base ? 2.35f : 1.82f;
         internal static float Radius(Hull kind) => kind == Hull.Tower ? RidgeLayout.TowerHalf * .001f : SiteRadius;
         internal static float Height(DuelView view, Contact u) => u.WorldScale
-            ? .5f * RidgeScale.For(u.Seat == view.Seat ? view.Own : view.Rival,u.Kind).HeightM
+            ? .5f * view.Layout.Scale.For(u.Seat == view.Seat ? view.Own : view.Rival,u.Kind).HeightM
             : Height(u.Kind);
         internal static float Radius(DuelView view, Contact u)
         {
             if (!u.WorldScale) return Radius(u.Kind);
-            var size = RidgeScale.For(u.Seat == view.Seat ? view.Own : view.Rival,u.Kind);
+            var size = view.Layout.Scale.For(u.Seat == view.Seat ? view.Own : view.Rival,u.Kind);
             return .5f * Mathf.Max(size.WidthM,size.DepthM);
         }
 
@@ -51,7 +51,9 @@ namespace Crossing
             depth = PlateDepth;
             if (u.WorldScale && !RidgeStats.Mobile(u.Kind))
             {
-                var footing = new RidgeSite(u).Foundation(map);
+                // Blueprint and landing contacts can be local constructions.
+                // Their footing still belongs to the presented survey.
+                var footing = new RidgeSite(true,u.Id,u.Seat,u.Kind,u.X,u.Y,u.Heading,map.Scale).Foundation(map);
                 surface.y = footing.Floor * .001f;
                 depth = Mathf.Max(depth, PadHeight + footing.Fill * .001f + .025f);
                 return surface;
@@ -67,9 +69,14 @@ namespace Crossing
         internal const float PlateDepth = .30f;
 
         // Only a disclosed, commissioned weapon may supply a firing socket.
-        internal Vector3? Muzzle(Contact unit, int serial, Vector3 aim) =>
-            buildings.TryGetValue(unit.Id, out var site) && site.Seat == unit.Seat && site.Kind == unit.Kind
-                ? site.Muzzle(serial, aim) : null;
+        internal Vector3? Muzzle(Contact unit, int serial, Vector3 aim)
+        {
+            if (!buildings.TryGetValue(unit.Id,out var site) || site.Seat != unit.Seat || site.Kind != unit.Kind)
+                return null;
+            var point = site.Muzzle(serial,aim);
+            if (point.HasValue && pickKits.TryGetValue(site,out var kit)) kit.Invalidate();
+            return point;
+        }
 
         // Read the mounted kit's upper face, including the current tilt and
         // grade. Native levels share the same attachment and outer envelope.
@@ -214,9 +221,74 @@ namespace Crossing
                 idle.RemoveAt(i);
                 return candidate;
             }
+            return Create(contact,faction,lifts.Scale);
+        }
+
+        private Building Create(Contact contact,Side faction,RidgeScaleSnapshot scale)
+        {
             var shape = new RidgeSite(contact);
             var plate = Pad(Vector3.zero, "Foundation", shape.LocalHalfX, shape.LocalHalfY, out var skirt);
-            return new Building(plate, skirt, faction, contact, works, foliage, lifts);
+            try { return new Building(plate, skirt, faction, contact, works, foliage, lifts, scale); }
+            catch
+            {
+                Show(plate,false);
+                lifts.Release(plate);
+                Object.Destroy(plate.gameObject);
+                throw;
+            }
+        }
+
+        // A physical replacement comes with a fresh report. Retire every
+        // pooled footprint before the next acquisition. Cosmetic replacements
+        // stage only changed weapons against the current authorized contacts.
+        internal void Replace(RidgeScaleSnapshot scale,DuelView? view)
+        {
+            var old = lifts.Scale;
+            bool physical = old.PhysicalRevision != scale.PhysicalRevision;
+            var staged = new Dictionary<int,Building>();
+            try
+            {
+                if (!physical && view != null)
+                    foreach (var unit in view.Units)
+                    {
+                        if (!buildings.TryGetValue(unit.Id,out var prior) || prior.Matches(scale)) continue;
+                        var current = Create(unit,prior.Faction,scale);
+                        staged.Add(unit.Id,current);
+                        current.Resume(prior,unit,view,ground);
+                    }
+                lifts.Replace(scale);
+            }
+            catch
+            {
+                foreach (var item in staged.Values) item.Remove();
+                throw;
+            }
+            // A lift refresh replaces sharedMesh in place. PickKit captures
+            // that pointer once, so discard both the binding and retired BVHs.
+            if (physical || !old.Component("Lift-public/entrance").Equals(scale.Component("Lift-public/entrance")))
+            {
+                foreach (var item in buildings.Values) pickKits.Remove(item);
+                foreach (var item in idle) pickKits.Remove(item);
+                pickMeshes.Clear();
+            }
+            if (physical || view == null)
+            {
+                foreach (var item in buildings.Values) item.Remove();
+                buildings.Clear();
+                ClearWrecks();
+                survey = null;
+            }
+            foreach (var (id,item) in staged)
+            {
+                buildings[id].Remove();
+                buildings[id] = item;
+            }
+            for (int i=idle.Count-1;i>=0;i--)
+                if (physical || !idle[i].Matches(scale))
+                {
+                    idle[i].Remove();
+                    idle.RemoveAt(i);
+                }
         }
 
         private void RetireMissing()
@@ -256,7 +328,7 @@ namespace Crossing
                     var p = survey.Site(i);
                     // The three ore trays, their working sockets and slab share
                     // this frame. Reset it when switching to an older replay.
-                    var fit = survey.WorldScale ? RidgeKit.Factor(RidgeScale.DryOre(p.Type)) : Vector3.one;
+                    var fit = survey.WorldScale ? RidgeKit.Factor(survey.Scale.DryOre(p.Type)) : Vector3.one;
                     trays[i].parent.localScale = fit;
                     trays[i].parent.localPosition = ground.Ground(p.X,p.Y) + Vector3.up * (PadHeight * fit.y);
                 }
@@ -319,8 +391,30 @@ namespace Crossing
             private readonly Quaternion rest;
             private int id = -1, x, y, heading, buildTime, lastShot;
 
-            internal Building(Transform pad, Transform skirt, Side side, Contact u, Material works, Material foliage, RidgeBuildingCabin lifts)
+            private readonly RidgeBuildingCabin cabins;
+
+            internal bool Matches(RidgeScaleSnapshot scale) => battery == null ||
+                fit.Scale.Component(fit.Size.Key + "/gun").Equals(scale.Component(fit.Size.Key + "/gun"));
+
+            internal void Resume(Building old, Contact u, DuelView view, RidgeField field)
             {
+                Present(u,view,field);
+                carKnown = old.carKnown;
+                liftSeconds = old.liftSeconds;
+                lastClock = old.lastClock;
+                lastRepair = old.lastRepair;
+                repairStart = old.repairStart;
+                if (u.BuildTicks == 0)
+                {
+                    Operate(u,view,field.UnitTime);
+                    if (old.battery != null) battery?.Resume(old.battery);
+                }
+            }
+
+            internal Building(Transform pad, Transform skirt, Side side, Contact u, Material works,
+                Material foliage, RidgeBuildingCabin lifts, RidgeScaleSnapshot scale)
+            {
+                cabins = lifts;
                 Faction = side;
                 Kind = u.Kind;
                 Seat = u.Seat;
@@ -359,7 +453,7 @@ namespace Crossing
                 condition = new RidgeCondition(shell,side);
                 if (WorldScale)
                 {
-                    fit = new RidgeBuildingFit(side, Kind);
+                    fit = new RidgeBuildingFit(side,Kind,scale);
                     Assemble(shell, works, foliage, lifts);
                 }
                 else
@@ -678,6 +772,7 @@ namespace Crossing
             internal void Remove()
             {
                 Hide();
+                if (upper != null) cabins.Release(plate);
                 Object.Destroy(plate.gameObject);
             }
         }

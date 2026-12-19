@@ -200,7 +200,7 @@ namespace Crossing
             Vector2 right=new Vector2(-forward.y,forward.x);
             if(!mobile)
             {
-                var size=RidgeScale.Site(actor.Kind);
+                var size=map.Scale.Site(actor.Kind);
                 Vector2 side=right*(size.Width*box.width/(4f*map.Margin));
                 Vector2 front=forward*(size.Depth*box.height/(2f*(map.Bottom-map.Top)));
                 if(side.sqrMagnitude+front.sqrMagnitude<15 && !chosen) return;

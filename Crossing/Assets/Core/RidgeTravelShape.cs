@@ -16,21 +16,22 @@ namespace Crossing
         {
             if ((uint)heading>=3600 || !map.Contains(x,y)) return false;
             if (!map.WorldScale || !Large(kind)) return Fits(map,kind,x,y);
-            return map.BodyClear(new RidgeSite(true,0,0,kind,x,y,heading),x,y,x,y);
+            return map.BodyClear(new RidgeSite(true,0,0,kind,x,y,heading,map.Scale),x,y,x,y);
         }
 
         // A straight translation sweeps the whole body along its length.
         // Include the sub-mm rounding of both endpoints and the lateral
         // projection left by quantizing the bearing to a tenth of a degree.
-        internal static RidgeSite SweepBody(Hull kind,double x,double y,double tx,double ty,int heading)
+        internal static RidgeSite SweepBody(Hull kind,double x,double y,double tx,double ty,int heading,
+            RidgeScaleSnapshot? scale=null)
         {
-            var size=RidgeScale.Site(kind);
+            var size=(scale??RidgeScale.Default).Site(kind);
             double dx=tx-x,dy=ty-y,a=heading*(Math.PI/1800);
             double across=Math.Abs(dx*Math.Cos(a)+dy*Math.Sin(a));
             double along=Math.Abs(dy*Math.Cos(a)-dx*Math.Sin(a));
             return new RidgeSite(0,0,kind,(int)Math.Round((x+tx)*.5),(int)Math.Round((y+ty)*.5),
                 Half(size.Width)+(int)Math.Ceiling(across*.5),
-                Half(size.Depth)+(int)Math.Ceiling(along*.5),heading,true);
+                Half(size.Depth)+(int)Math.Ceiling(along*.5),heading,true,scale);
         }
 
         private static bool Aligned(RidgeMap map,Hull kind,double x,double y,double tx,double ty,int heading)
@@ -39,7 +40,7 @@ namespace Crossing
                 return heading>=0 && Fits(map,kind,(int)Math.Round(x),(int)Math.Round(y),heading);
             int line=Bearing(tx-x,ty-y);
             if (heading>=0 && heading%1800!=line%1800 && !map.TurnClear(kind,x,y,x,y)) return false;
-            var sweep=SweepBody(kind,x,y,tx,ty,line);
+            var sweep=SweepBody(kind,x,y,tx,ty,line,map.Scale);
             return map.BodyClear(sweep,x,y,tx,ty);
         }
 
@@ -48,7 +49,7 @@ namespace Crossing
         private static Stack<(int X,int Y)>? AcrossDeck(RidgeMap map,Hull kind,double x,double y,int tx,int ty,
             int heading,List<(int L,int T,int R,int B)>? traffic)
         {
-            int dir=Math.Sign(tx-x),r=RidgeScale.Wall(kind);
+            int dir=Math.Sign(tx-x),r=map.Scale.Wall(kind);
             int reach=RidgeMap.ThirdHalf+r+Corner;
             if (dir==0 || dir*(x-OriginX)>reach || dir*(tx-OriginX)< -reach) return null;
             int entry=OriginX-dir*reach,exit=OriginX+dir*reach;
@@ -61,7 +62,7 @@ namespace Crossing
                 if (!map.Open(i)) continue;
                 int lane=map.LaneClearance(i);
                 if (lane>=r) { wide=true; continue; }
-                if (lane<RidgeScale.Site(kind).HalfX) continue;
+                if (lane<map.Scale.Site(kind).HalfX) continue;
                 bool on=dir*(x-entry)>0,end=dir*(tx-exit)<0;
                 double offset=on ? y-map.SpanYAt(i,x) : end ? ty-map.SpanYAt(i,tx) : 0;
                 int approachY=(int)Math.Round(map.SpanYAt(i,entry)+offset);
@@ -96,14 +97,14 @@ namespace Crossing
         // The cached boxes are the broad phase, including the field limits.
         internal bool TurnClear(Hull kind,double x,double y,double tx,double ty)
         {
-            int r=RidgeScale.Wall(kind);
+            int r=Scale.Wall(kind);
             return Battlefield.Clear(ConvoyWalls(kind),x,y,tx,ty,survey:this,halfX:r,halfY:r);
         }
 
         internal Stack<(int X,int Y)>? TurnRoute(Hull kind,double x,double y,int tx,int ty,
             List<(int L,int T,int R,int B)>? traffic)
         {
-            int r=RidgeScale.Wall(kind);
+            int r=Scale.Wall(kind);
             return Battlefield.Route(Arena.Ridge,x,y,tx,ty,traffic,this,ConvoyWalls(kind),halfX:r,halfY:r);
         }
 
@@ -119,7 +120,7 @@ namespace Crossing
                     if (swept.OverlapsBox(water.L,water.T,water.R,water.B)) return false;
             if (FreeSpans)
             {
-                var size=RidgeScale.Site(swept.Kind);
+                var size=Scale.Site(swept.Kind);
                 return RiverClear(x,y,tx,ty,size.HalfX,size.HalfY,swept.Heading);
             }
             int first=terrain.Length+footprints.Length+
@@ -142,7 +143,7 @@ namespace Crossing
         // A worker beside a long straight convoy need not stand beyond its
         // front bumper. In the turning circle, however, the convoy cannot
         // change heading. Test the exact occupied strip for straight moves.
-        private static bool AlignedTrafficClear(Unit mover,double x,double y,Unit other,
+        private bool AlignedTrafficClear(Unit mover,double x,double y,Unit other,
             (double X,double Y) from)
         {
             bool truck=RidgeConvoy.Large(mover.Kind);
@@ -151,14 +152,14 @@ namespace Crossing
                 RidgeConvoy.Bearing(x-mover.X,y-mover.Y)%1800!=TravelHeading(mover)%1800) return false;
             if (truck)
             {
-                var body=RidgeConvoy.SweepBody(mover.Kind,mover.X,mover.Y,x,y,TravelHeading(mover));
+                var body=RidgeConvoy.SweepBody(mover.Kind,mover.X,mover.Y,x,y,TravelHeading(mover),Scale);
                 if (RidgeConvoy.Large(other.Kind))
-                    return !body.Overlaps(RidgeConvoy.SweepBody(other.Kind,from.X,from.Y,other.X,other.Y,TravelHeading(other)));
-                int wall=RidgeScale.Wall(other.Kind);
+                    return !body.Overlaps(RidgeConvoy.SweepBody(other.Kind,from.X,from.Y,other.X,other.Y,TravelHeading(other),Scale));
+                int wall=Scale.Wall(other.Kind);
                 return !body.IntersectsPath(from.X,from.Y,other.X,other.Y,wall,wall,false);
             }
-            var passing=RidgeConvoy.SweepBody(other.Kind,from.X,from.Y,other.X,other.Y,TravelHeading(other));
-            int gap=RidgeScale.Wall(mover.Kind);
+            var passing=RidgeConvoy.SweepBody(other.Kind,from.X,from.Y,other.X,other.Y,TravelHeading(other),Scale);
+            int gap=Scale.Wall(mover.Kind);
             return !passing.IntersectsPath(mover.X,mover.Y,x,y,gap,gap,false);
         }
     }

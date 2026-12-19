@@ -32,14 +32,14 @@ namespace Crossing
         // coordinates, hand it to the other diagonal at the edge of travel.
         internal static void Plant(ref Vector4 contact, ref Vector4 flight, ref int swaps, Vector3 delta,
             float previous, float current, float dt, int id, Rig rig=Rig.Heavy, float lintelStride=0,
-            Hull kind=Hull.Heavy, Side side=default, bool worldScale=false)
+            Hull kind=Hull.Heavy, Side side=default, bool worldScale=false,RidgeScaleSnapshot? snapshot=null)
         {
             // World radii enclose the ankle bearings. The carrier is full
             // size, the same link mesh in a company has a shorter stride.
             bool small = rig==Rig.Lintel;
             bool leadRig = small || rig==Rig.Carrier;
-            var frame = leadRig ? RidgeWalkerFit.For(small ? Side.FarShore : Side.Custodians,Hull.Lead,worldScale)
-                : RidgeWalkerFit.For(side,worldScale ? kind : rig==Rig.Heavy ? Hull.Heavy : Hull.Worker,worldScale);
+            var frame = leadRig ? RidgeWalkerFit.For(small ? Side.FarShore : Side.Custodians,Hull.Lead,worldScale,snapshot)
+                : RidgeWalkerFit.For(side,worldScale ? kind : rig==Rig.Heavy ? Hull.Heavy : Hull.Worker,worldScale,snapshot);
             // Solve the plane in physical metres. Convert each axis only
             // at the boundary of the deformer's author-space coordinates.
             float scale = frame.Stride, radius = frame.PlantRadius;
@@ -251,10 +251,10 @@ namespace Crossing
                 Pose.Incline=default;
             }
 
-            public void Board(in Pose ship,in Resident rider,int tick,bool fresh)
+            public void Board(in Pose ship,in Resident rider,int tick,bool fresh,RidgeScaleSnapshot scale)
             {
-                var point=RidgeGangway.Point(ship.Faction,rider.DeckSlot-1,rider.Ramp);
-                var size=RidgeScale.For(ship.Faction,Hull.Ferry);
+                var point=RidgeGangway.Point(ship.Faction,rider.DeckSlot-1,rider.Ramp,scale);
+                var size=scale.For(ship.Faction,Hull.Ferry);
                 float heel=size.SourceDepth*.0005f-RidgeGangway.Inset*.001f;
                 float lip=heel+RidgeGangway.PlateLength*.001f;
                 float z=point.Z*.001f;
@@ -409,7 +409,7 @@ namespace Crossing
                         fresh=true;
                         track=spare.Count==0 ? new Track() : spare.Pop();
                     }
-                    track.Board(ship.Pose,rider,view.Tick,fresh);
+                    track.Board(ship.Pose,rider,view.Tick,fresh,view.Layout.Scale);
                     loading.Add(rider.Id,track);
                 }
             foreach(var missing in aboard.Values) spare.Push(missing);
@@ -452,7 +452,7 @@ namespace Crossing
 
         private static Quaternion Incline(RidgeMap map,Vector3 point,Side side,Hull kind)
         {
-            Vector3 normal = Grade(map,point,RidgeWalkerFit.For(side,kind,true).PlantRadius);
+            Vector3 normal = Grade(map,point,RidgeWalkerFit.For(side,kind,true,map.Scale).PlantRadius);
             return normal.x==0 && normal.z==0 ? default : Quaternion.FromToRotation(Vector3.up,normal);
         }
 
@@ -463,7 +463,7 @@ namespace Crossing
         // Drive ground and deck feet with one integrator. Only movement
         // relative to the current surface contributes to signed travel.
         private static void AnimateWalker(ref Pose pose,int id,bool worldScale,Vector3 delta,
-            float previous,bool moving,float dt,float lintelStride)
+            float previous,bool moving,float dt,float lintelStride,RidgeScaleSnapshot scale)
         {
             if (moving)
             {
@@ -485,7 +485,7 @@ namespace Crossing
                 Rig rig=pose.Kind==Hull.Lead ? (pose.Faction==Side.FarShore ? Rig.Lintel : Rig.Carrier) :
                     RidgeCompany.Armoured(pose.Kind,pose.Faction) ? Rig.Heavy : Rig.Light;
                 Plant(ref pose.ContactPlane,ref pose.Flight,ref pose.Transfers,delta,previous,pose.Heading,
-                    dt,id,rig,lintelStride,pose.Kind,pose.Faction,worldScale);
+                    dt,id,rig,lintelStride,pose.Kind,pose.Faction,worldScale,scale);
             }
         }
 
@@ -511,7 +511,8 @@ namespace Crossing
             passengers.Clear();
             NewSession = latest == null || view.Tick < latest.Tick ||
                 latest.Seat != view.Seat || latest.Own != view.Own || latest.PublicAudience != view.PublicAudience ||
-                latest.Layout.WorldScale != view.Layout.WorldScale;
+                latest.Layout.WorldScale != view.Layout.WorldScale ||
+                latest.Layout.Scale.PhysicalRevision != view.Layout.Scale.PhysicalRevision;
             float prior = clock;
             if (NewSession)
             {
@@ -592,7 +593,7 @@ namespace Crossing
                         delta.y = 0;
                     }
                 }
-                AnimateWalker(ref pose,unit.Id,unit.WorldScale,delta,previous,moving,dt,lintelStride);
+                AnimateWalker(ref pose,unit.Id,unit.WorldScale,delta,previous,moving,dt,lintelStride,view.Layout.Scale);
                 pose.Position = p;
             }
             foreach(var pair in aboard)
@@ -605,7 +606,7 @@ namespace Crossing
                 float previous=pose.Heading;
                 pose.Facing=0;
                 Turn(ref pose,dt);
-                AnimateWalker(ref pose,pair.Key,true,delta,previous,delta.sqrMagnitude>1e-12f,dt,lintelStride);
+                AnimateWalker(ref pose,pair.Key,true,delta,previous,delta.sqrMagnitude>1e-12f,dt,lintelStride,view.Layout.Scale);
                 pose.Position=p;
             }
             return dt;

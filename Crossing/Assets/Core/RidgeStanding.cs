@@ -246,7 +246,7 @@ namespace Crossing
                 // weapon tuning or a wall missing from this seat's survey.
                 if(Config.Damage(enemy.Kind)<=0) continue;
                 int reach=Config.Reach(enemy.Kind);
-                int bound=reach+RidgeBody.Bound(enemy.Kind);
+                int bound=reach+RidgeBody.Bound(enemy.Kind,Scale);
                 if(Math.Abs(Round(enemy.X)-x)>bound || Math.Abs(Round(enemy.Y)-y)>bound ||
                     !RidgeVisible(seat,enemy)) continue;
                 if(CombatBody(enemy).To(RidgeBody.Point(x,y)).Within(TravelFor(seat),reach)) return true;

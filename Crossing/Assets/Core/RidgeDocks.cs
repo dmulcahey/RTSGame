@@ -11,11 +11,11 @@ namespace Crossing
         {
             if(map.WorldScale)
             {
-                if(kind!=Hull.Dock) return new RidgeSite(true,id,seat,kind,x,y,heading);
+                if(kind!=Hull.Dock) return new RidgeSite(true,id,seat,kind,x,y,heading,map.Scale);
                 if((uint)heading>=3600 || map.Coast==null || !map.Coast.TryDock(x,y,out var pier,heading:heading))
-                    return new RidgeSite(id,seat,kind,x,y,0,0,worldScale:true);
+                    return new RidgeSite(id,seat,kind,x,y,0,0,worldScale:true,scale:map.Scale);
                 var center=pier.At(pier.Pier.Offset);
-                return new RidgeSite(true,id,seat,kind,center.X,center.Y,heading);
+                return new RidgeSite(true,id,seat,kind,center.X,center.Y,heading,map.Scale);
             }
             if(kind!=Hull.Dock) return new RidgeSite(id,seat,kind,x,y);
             if(map.Coast==null || !map.Coast.TryDock(x,y,out var shore))
@@ -30,7 +30,7 @@ namespace Crossing
         public static bool TryShore(RidgeMap map,RidgeSite site,out ShoreSite shore)
         {
             shore=default;
-            int offset=RidgePier.For(map.WorldScale).Offset;
+            int offset=RidgePier.For(map.WorldScale,map.Scale).Offset;
             if(map.WorldScale)
             {
                 if(site.Kind!=Hull.Dock || !site.WorldScale || map.Coast==null) return false;
@@ -49,7 +49,7 @@ namespace Crossing
                 !TryShore(map,site,out var shore)) return false;
             if(map.WorldScale)
             {
-                var size=RidgeScale.Site(Hull.Dock);
+                var size=map.Scale.Site(Hull.Dock);
                 return site.LocalHalfX==size.HalfX && site.LocalHalfY==size.HalfY &&
                     map.SiteObstaclesClear(site);
             }

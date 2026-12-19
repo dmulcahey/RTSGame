@@ -242,7 +242,7 @@ namespace Crossing
                 // Opposed carriages first run along the crown rails. Their
                 // padded tips roll in during the last part of the stroke.
                 float p = holding ? Progress(d) : 0;
-                var (shift,angle) = JawPose(unit.WorldScale,p,root.localScale.x,starboard.parent.localPosition.x);
+                var (shift,angle) = JawPose(unit.WorldScale,p,root.localScale.x,starboard.parent.localPosition.x,unit.Scale);
                 port.localPosition = Vector3.left * shift;
                 starboard.localPosition = Vector3.right * shift;
                 port.localRotation = Quaternion.Euler(0, 180, angle);
@@ -250,22 +250,22 @@ namespace Crossing
             };
         }
 
-        internal static (float Shift,float Angle) JawPose(bool scaled,float progress,float scale,float carriage)
+        internal static (float Shift,float Angle) JawPose(bool scaled,float progress,float scale,float carriage,RidgeScaleSnapshot? snapshot=null)
         {
             // An unobserved target must not change the aperture. Keep even
             // the widest eligible light chassis clear throughout the stroke.
             // The crown rails and boots never move out.
-            float stop = scaled ? (LightHalfWidth + JawClearance) / scale + JawInset - carriage : -.18f;
+            float stop = scaled ? ((snapshot==null || ReferenceEquals(snapshot,RidgeScale.Default) ? LightHalfWidth : LightEnvelope(snapshot)) + JawClearance) / scale + JawInset - carriage : -.18f;
             float start = scaled ? Mathf.Max(JawOpen,stop) : .21f;
             return (Mathf.Lerp(start,stop,Phase(progress,0,.48f)),
                 Mathf.Lerp(4,scaled ? 0 : -4,Phase(progress,.32f,.76f)));
         }
 
-        private static readonly float LightHalfWidth = LightEnvelope();
-        private static float LightEnvelope()
+        private static readonly float LightHalfWidth = LightEnvelope(RidgeScale.Default);
+        private static float LightEnvelope(RidgeScaleSnapshot snapshot)
         {
             int width = 0;
-            foreach (var design in RidgeScale.All)
+            foreach (var design in snapshot.All)
                 if (design.Kind is Hull.Worker or Hull.Scout or Hull.Patrol)
                     width = Math.Max(width,design.Width);
             return width * .0005f;

@@ -1,0 +1,112 @@
+#nullable enable
+using System;
+
+namespace Crossing
+{
+    // The named phase owns writes until the next boundary. Reads see all
+    // preceding writes, including earlier movers in Travel. A phase is never
+    // permission to retain a query across a mutation within the same phase.
+    internal enum RidgePhase : byte
+    {
+        Idle, Command,  // orders, reservations, paused edits
+        Clock,          // prior light, tick and expired events
+        Grid,           // surviving facilities and held work
+        Pursuit, Travel,// targets, then sequential poses and collisions
+        Combat,         // volley from both seats, then damage
+        Features, Engineering, // damaged features, works and passages
+        Casualties,     // crew, jobs, survivors and vacated lots
+        Shelter, Escort, Works,
+        Observation,    // rebuilt walls and first seat memory
+        Allocation,     // current budgets and held flags
+        Victory,        // both seats' survivors after the same volley
+        Economy,        // per seat, civic through landmarks
+        Work,           // actors present at pass entry, including training
+        Research,       // study and discovery
+        FinalObservation, Standing, Intents, End
+    }
+
+    public sealed partial class Duel
+    {
+        // These tokens are local to this Duel. A restored match, a branch
+        // and a rematch own fresh derived data. Never serialize these tokens
+        // or use them to infer the archive's applied input count.
+        internal RidgePhase Phase { get; private set; }
+        internal long Operation { get; private set; }
+        internal long Revision { get; private set; }
+        internal event Action<RidgePhase>? PhaseChanged;
+        internal void InvalidateDerived() => Revision++;
+        internal bool SameFixture(Duel other) => map == other.map &&
+            layout.Fingerprint == other.layout.Fingerprint && layout.WorldScale == other.layout.WorldScale &&
+            layout.FreePlacement == other.layout.FreePlacement && StartDraw == other.StartDraw &&
+            sides[0] == other.sides[0] && Solo == other.Solo && Tick == other.Tick &&
+            Paused == other.Paused && BothReady == other.BothReady;
+        private void EnterPhase(RidgePhase phase)
+        {
+            Phase = phase;
+            InvalidateDerived();
+            PhaseChanged?.Invoke(phase);
+        }
+    }
+
+    // A stopped development fixture owns its own reconstruction recipe.
+    // Rebuild from the original survey and inputs, never from occupied walls
+    // or another match's derived state. The old match remains usable if a
+    // preflight, reconstruction or validation fails.
+    public sealed class RidgeFixture
+    {
+        private readonly Func<RidgeScaleSnapshot,Duel> reconstruct;
+        private readonly RidgeScaleSnapshot original;
+        private bool replacing;
+        public Duel Current { get; private set; }
+        public long Generation { get; private set; }
+        public event Action<RidgeScaleSnapshot>? Replacing;
+        public event Action<Duel>? Replaced;
+
+        public RidgeFixture(RidgeScaleSnapshot initial, Func<RidgeScaleSnapshot,Duel> reconstruct)
+        {
+            this.reconstruct = reconstruct ?? throw new ArgumentNullException(nameof(reconstruct));
+            original = initial ?? throw new ArgumentNullException(nameof(initial));
+            Current = Build(initial);
+        }
+
+        private static bool Stopped(Duel game) => game.Phase == RidgePhase.Idle &&
+            !game.StepPending && (game.Tick == 0 || game.Paused || game.Winner >= 0);
+
+        private Duel Build(RidgeScaleSnapshot scale)
+        {
+            var next = reconstruct(scale);
+            if (next == null || next.Map != Arena.Ridge || !ReferenceEquals(next.Scale, scale) || !Stopped(next))
+                throw new InvalidOperationException("Reconstruction needs a stopped match with the requested scale.");
+            return next;
+        }
+
+        public void Reset(long expectedGeneration) => Replace(original, expectedGeneration);
+        public void Replace(RidgeScaleSnapshot scale, long expectedGeneration)
+        {
+            if (scale == null) throw new ArgumentNullException(nameof(scale));
+            if (replacing || Generation != expectedGeneration || !Stopped(Current))
+                throw new InvalidOperationException("Stale or running fixture.");
+            replacing = true;
+            try
+            {
+                long revision = Current.Revision;
+                Replacing?.Invoke(scale);
+                var next = Build(scale);
+                if (ReferenceEquals(Current,next) || !Current.SameFixture(next) ||
+                    Current.Revision != revision || !Stopped(Current))
+                    throw new InvalidOperationException("Reconstruction did not reproduce the stopped position.");
+                var previous = Current;
+                Current = next;
+                Generation++;
+                try { Replaced?.Invoke(next); }
+                catch
+                {
+                    Current = previous;
+                    Generation--;
+                    throw;
+                }
+            }
+            finally { replacing = false; }
+        }
+    }
+}

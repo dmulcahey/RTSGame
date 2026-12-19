@@ -260,7 +260,7 @@ namespace Crossing
                     owner.Seat==v.Seat && OperationSiteKind(owner,d) is Hull payload)
                 {
                     (x,y)=(d.X2,d.Y2);
-                    DrawSiteFootprint(new RidgeSite(true,0,v.Seat,payload,x,y,d.Heading),Amber);
+                    DrawSiteFootprint(new RidgeSite(true,0,v.Seat,payload,x,y,d.Heading,v.Layout.Scale),Amber);
                 }
                 else continue;
                 if (ui.Project(ridge!.Lens,ridge.Ground(x,y),out var p))

@@ -37,8 +37,8 @@ namespace Crossing
         internal static bool IndustryOverlap(RidgeSite lot,Side side,Hull kind,int x,int y,int heading)
         {
             if(!RidgeStats.Mobile(kind) || RidgeStats.Marine(kind)) return false;
-            var size=RidgeScale.For(side,kind);
-            return lot.Overlaps(new RidgeSite(0,0,kind,x,y,size.HalfX,size.HalfY,heading,true));
+            var size=lot.Scale.For(side,kind);
+            return lot.Overlaps(new RidgeSite(0,0,kind,x,y,size.HalfX,size.HalfY,heading,true,lot.Scale));
         }
 
         internal static bool IndustryOverlap(RidgeSite lot,DuelView view,Contact unit)=>
@@ -73,7 +73,7 @@ namespace Crossing
                 foreach(var u in units)
                 {
                     if(u==crew || u.Health<=0 || !RidgeStats.Mobile(u.Kind) || RidgeStats.Marine(u.Kind)) continue;
-                    int gap=RidgeScale.Gap(crew.Kind,u.Kind);
+                    int gap=Scale.Gap(crew.Kind,u.Kind);
                     if(Distance2(u,p.X,p.Y)<(long)gap*gap && (u.Seat==crew.Seat || RidgeVisible(crew.Seat,u))) return false;
                 }
                 return WorksRoute(crew,p.X,p.Y);
@@ -87,10 +87,10 @@ namespace Crossing
         private bool WorksFaceReady(Unit crew)
         {
             var k=works[crew.Seat];
-            var lot=k.Pending ? CampusReport.Proposed(crew.Seat,Side.Custodians,k.TargetX,k.TargetY,false,true,k.TargetHeading) :
+            var lot=k.Pending ? CampusReport.Proposed(crew.Seat,Side.Custodians,k.TargetX,k.TargetY,false,true,k.TargetHeading,Scale) :
                 k.Footprint(crew.Seat,sides[crew.Seat]);
             double gap=lot.Distance(crew.X,crew.Y);
-            if(Distance2(crew,crew.TargetX,crew.TargetY)<=1 && gap>RidgeScale.Wall(crew.Kind) &&
+            if(Distance2(crew,crew.TargetX,crew.TargetY)<=1 && gap>Scale.Wall(crew.Kind) &&
                 gap<=CampusReport.StandOff+1 && !CurrentPassages.Blocked(crew.TargetX,crew.TargetY))
             {
                 crew.RouteHeld=false;
@@ -119,7 +119,7 @@ namespace Crossing
         private bool ShopCanSeat(int seat)
         {
             var k=works[seat];
-            var lot=CampusReport.Proposed(seat,Side.FarShore,k.X,k.Y,true,layout.WorldScale,k.Heading);
+            var lot=CampusReport.Proposed(seat,Side.FarShore,k.X,k.Y,true,layout.WorldScale,k.Heading,Scale);
             return CampusReport.Fits(CurrentPassages,lot,Side.FarShore,true) && WorksClear(lot) &&
                 (!layout.WorldScale || !MeetsActiveBridge(lot)) &&
                 (!layout.WorldScale && k.Phase!=SitePhase.Seating || !PadReserved(lot));
@@ -135,7 +135,7 @@ namespace Crossing
             int x=order.X,y=order.Y;
             var known=TravelFor(seat);
             if((uint)order.Heading>=3600 || !known.Contains(x,y)) return false;
-            var lot=CampusReport.Proposed(seat,sides[seat],x,y,false,layout.WorldScale,order.Heading);
+            var lot=CampusReport.Proposed(seat,sides[seat],x,y,false,layout.WorldScale,order.Heading,Scale);
             if(known.WorldScale && Config.Fog) known=RidgeSiting.ForPlacement(RidgeView(seat),lot);
             if(!CampusReport.Fits(known,lot,sides[seat],false) || !layout.WorldScale && !WorksClear(lot,order.Unit,true)) return false;
             if(shop)
@@ -176,7 +176,7 @@ namespace Crossing
         private bool PlacePlant(int seat)
         {
             ref var k=ref works[seat];
-            var lot=CampusReport.Proposed(seat,Side.Custodians,k.TargetX,k.TargetY,false,layout.WorldScale,k.TargetHeading);
+            var lot=CampusReport.Proposed(seat,Side.Custodians,k.TargetX,k.TargetY,false,layout.WorldScale,k.TargetHeading,Scale);
             if(!CampusReport.Fits(CurrentPassages,lot,Side.Custodians,false) || !WorksClear(lot) ||
                 layout.WorldScale && MeetsActiveBridge(lot) ||
                 PadReserved(lot)) return false;
@@ -239,12 +239,12 @@ namespace Crossing
         {
             ref var k=ref works[seat];
             int turn=(k.TargetHeading-k.Heading+5400)%3600-1800;
-            int cost=(int)Math.Ceiling(RidgeScale.Sweep(RidgeScale.Get("FS-Travelling"))*Math.PI/1800);
+            int cost=(int)Math.Ceiling(RidgeScale.Sweep(Scale.Get("FS-Travelling"))*Math.PI/1800);
             while(turn!=0)
             {
                 if(distance<cost) { driveCarry[seat]+=distance*Rate;return false; }
                 int step=Math.Sign(turn),next=(k.Heading+step+3600)%3600;
-                var body=CampusReport.Proposed(seat,Side.FarShore,k.X,k.Y,false,true,next);
+                var body=CampusReport.Proposed(seat,Side.FarShore,k.X,k.Y,false,true,next,Scale);
                 if(!CampusReport.GroundFits(CurrentPassages,body) || !WorksClear(body) ||
                     PadReserved(body) || MeetsActiveBridge(body))
                     return false;
@@ -258,7 +258,7 @@ namespace Crossing
             var moved=lot.ToLocal(x,y);
             return new RidgeSite(lot.Id,lot.Seat,lot.Kind,(x+lot.X)/2,(y+lot.Y)/2,
                 lot.LocalHalfX+(int)Math.Ceiling(Math.Abs(moved.X)/2),
-                lot.LocalHalfY+(int)Math.Ceiling(Math.Abs(moved.Y)/2),lot.Heading,true);
+                lot.LocalHalfY+(int)Math.Ceiling(Math.Abs(moved.Y)/2),lot.Heading,true,lot.Scale);
         }
 
         private void MoveShop(int seat,int distance)

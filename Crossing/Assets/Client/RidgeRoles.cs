@@ -28,6 +28,7 @@ namespace Crossing
         private Side own;
         private float time;
         private int retired;
+        private RidgeScaleSnapshot scale = RidgeScale.Default;
 
         // Original kit metres. Both transport and magazine apply chassis scale once.
         internal static float ReelScale(int rounds) =>
@@ -55,7 +56,7 @@ namespace Crossing
             if (kind is not (Hull.Worker or Hull.Heavy or Hull.Patrol or Hull.Scout))
                 throw new ArgumentOutOfRangeException(nameof(kind));
             bool metal = kind==Hull.Heavy && faction==Side.FarShore;
-            var fit = RidgeWalkerFit.For(faction,kind,worldScale);
+            var fit = RidgeWalkerFit.For(faction,kind,worldScale,scale);
             pool = new ObjectPool<Fitting>(
                 () => new Fitting(root,kind,faction,metal ? bronze : surface,metal ? winding : surface,fit,parts),
                 actionOnRelease: item => item.Hide(),
@@ -67,6 +68,13 @@ namespace Crossing
 
         public void Begin(DuelView? view)
         {
+            if (view != null && scale.PhysicalRevision != view.Layout.Scale.PhysicalRevision)
+            {
+                Draw(); // Retire against the outgoing pools before replacing their fits.
+                foreach (var pool in pools.Values) pool.Dispose();
+                pools.Clear();
+                scale = view.Layout.Scale;
+            }
             // A Bailiff may be visible without authorization to see its
             // target. Never derive the target from distance or past reports.
             if (restraintReport!=view)
@@ -197,7 +205,7 @@ namespace Crossing
             if (live.TryGetValue(unit.Id,out var item) && item.Kind == unit.Kind &&
                 item.Faction == faction && item.Weapon != null)
                 return item.Weapon.Fire(ground, aim, time);
-            return RidgeCombatMount.LastPort(unit.Kind, faction, Fitting.Socket(unit.Kind,faction), ground, aim,unit.WorldScale);
+            return RidgeCombatMount.LastPort(unit.Kind, faction, Fitting.Socket(unit.Kind,faction), ground, aim,unit.WorldScale,unit.Scale);
         }
 
         // Called only on an observed change of pack. Draw has already

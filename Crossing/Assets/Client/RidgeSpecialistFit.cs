@@ -12,9 +12,12 @@ namespace Crossing
         internal readonly float Width, Depth, Height;
         internal readonly bool WorldScale;
 
-        internal RidgeSpecialistFit(Hull kind, bool worldScale)
+        internal readonly RidgeScaleSnapshot Snapshot;
+
+        internal RidgeSpecialistFit(Hull kind, bool worldScale,RidgeScaleSnapshot? scale=null)
         {
-            Size = RidgeScale.Site(kind);
+            Snapshot = scale ?? RidgeScale.Default;
+            Size = Snapshot.Site(kind);
             WorldScale = worldScale;
             Width = (worldScale ? Size.Width : Size.SourceWidth) * .001f;
             Depth = (worldScale ? Size.Depth : Size.SourceDepth) * .001f;
@@ -74,11 +77,11 @@ namespace Crossing
         // Its own dimensions survive either mount. Cancel only inherited scale.
         internal Vector3 SeatScale => new(Scale.z,Scale.y,Scale.x);
         internal Vector3 SkidOnMover(Hull payload) =>
-            RidgeKit.BeforeFit(new RidgeSpecialistFit(payload,WorldScale).Scale,SeatScale);
+            RidgeKit.BeforeFit(new RidgeSpecialistFit(payload,WorldScale,Snapshot).Scale,SeatScale);
 
         internal Vector3 PackedSize(Hull payload)
         {
-            var load = new RidgeSpecialistFit(payload, WorldScale).Scale;
+            var load = new RidgeSpecialistFit(payload, WorldScale,Snapshot).Scale;
             return new Vector3(RidgeKilnModel.PackedWidth * load.z,
                 RidgeKilnModel.PackedHeight * load.y,RidgeKilnModel.PackedLength * load.x);
         }

@@ -16,10 +16,11 @@ namespace Crossing
         internal int Y => Core.Y;
 
         // Cheap rejection only. A turning circle must never grant a shot.
-        internal static int Bound(Hull kind)
+        internal static int Bound(Hull kind,RidgeScaleSnapshot? scale=null)
         {
-            if(kind!=Hull.Dock) return RidgeScale.Sweep(kind)+1;
-            var pier=RidgePier.For(true);
+            scale??=RidgeScale.Default;
+            if(kind!=Hull.Dock) return scale.Sweep(kind)+1;
+            var pier=RidgePier.For(true,scale);
             return Math.Max(pier.WetLength,pier.DryLength)+pier.DockHalf;
         }
 
@@ -36,12 +37,14 @@ namespace Crossing
         internal static int RoundRadius(Hull kind,int halfX,int halfY) =>
             kind is Hull.Tower or Hull.Eccentric ? Math.Min(halfX,halfY) : 0;
 
-        internal static RidgeBody From(Contact c) => From(c.Kind,c.X,c.Y,c.Heading,c.FaceX,c.FaceY,c.Faction);
+        internal static RidgeBody From(Contact c) => From(c.Kind,c.X,c.Y,c.Heading,c.FaceX,c.FaceY,c.Faction,c.Scale);
 
         // Forward in this frame is local -Y. Moving hulls turn with their
         // travelling axes. A stationary building keeps its placed heading.
-        internal static RidgeBody From(Hull kind,int x,int y,int heading,int fx,int fy,Side? faction)
+        internal static RidgeBody From(Hull kind,int x,int y,int heading,int fx,int fy,Side? faction,
+            RidgeScaleSnapshot? scale=null)
         {
+            scale??=RidgeScale.Default;
             bool ship=RidgeStats.Marine(kind);
             bool mobile=RidgeStats.Mobile(kind);
             if(mobile && !ship && !RidgeDesigns.Added(kind)) return Point(x,y);
@@ -50,12 +53,12 @@ namespace Crossing
                 if(fx==0 && fy==0) fx=1;
                 heading=RidgeConvoy.Bearing(fx,fy);
             }
-            var size=faction is Side side ? RidgeScale.For(side,kind) : RidgeScale.Site(kind);
+            var size=faction is Side side ? scale.For(side,kind) : scale.Site(kind);
             int w=size.HalfX,h=size.HalfY;
             int radius=RoundRadius(kind,w,h);
             if(radius>0) return Point(x,y,radius);
-            if(ship) return new RidgeBody(new RidgeSite(0,0,kind,x,y,0,h-w,heading,true),w);
-            var box=new RidgeSite(0,0,kind,x,y,w,h,heading,true);
+            if(ship) return new RidgeBody(new RidgeSite(0,0,kind,x,y,0,h-w,heading,true,scale),w);
+            var box=new RidgeSite(0,0,kind,x,y,w,h,heading,true,scale);
             return new RidgeBody(box,slip:kind==Hull.Dock);
         }
 
@@ -64,13 +67,13 @@ namespace Crossing
         internal RidgeBody Part(int index)
         {
             if(!slip) return this;
-            var pier=RidgePier.For(Core.WorldScale);
+            var pier=RidgePier.For(Core.WorldScale,Core.Scale);
             int dry=pier.DryLength/2, wet=pier.WetLength/2;
             int arm=(pier.DockHalf-pier.SlipHalf)/2;
             int side=index==0 ? 0 : (index==1 ? -1 : 1)*(pier.SlipHalf+arm);
             var p=Core.ToWorld(side,index==0 ? pier.DryLength-dry : wet-pier.WetLength);
             return new RidgeBody(new RidgeSite(0,0,Hull.Dock,p.X,p.Y,
-                index==0?pier.DockHalf:arm,index==0?dry:wet,Core.Heading,true));
+                index==0?pier.DockHalf:arm,index==0?dry:wet,Core.Heading,true,Core.Scale));
         }
 
         private bool Pivot => Core.LocalHalfX==0 && Core.LocalHalfY==0;
@@ -189,7 +192,7 @@ namespace Crossing
         internal static RidgeShotLine Line(Contact source,Contact target)
         {
             if(source.WorldScale || target.WorldScale) return RidgeBody.From(source).To(RidgeBody.From(target));
-            var p=Point(target.Kind,target.X,target.Y,target.FaceX,target.FaceY,source.X,source.Y);
+            var p=Point(target.Kind,target.X,target.Y,target.FaceX,target.FaceY,source.X,source.Y,target.Scale);
             return new RidgeShotLine(source.X,source.Y,p.X,p.Y);
         }
 
@@ -231,7 +234,7 @@ namespace Crossing
     public sealed partial class Duel
     {
         private RidgeBody CombatBody(Unit u) =>
-            RidgeBody.From(u.Kind,Round(u.X),Round(u.Y),u.Heading,u.FaceX,u.FaceY,sides[u.Seat]);
+            RidgeBody.From(u.Kind,Round(u.X),Round(u.Y),u.Heading,u.FaceX,u.FaceY,sides[u.Seat],Scale);
 
         private bool InWorksRange(Unit u,int seat) =>
             RidgeTargeting.WorksLine(layout,CombatBody(u),works[seat],seat,sides[seat])
@@ -242,7 +245,7 @@ namespace Crossing
             int dx=u.FaceX,dy=u.FaceY;
             if(RidgeStats.Marine(u.Kind) && (x!=Round(u.X) || y!=Round(u.Y)))
                 (dx,dy)=(x-Round(u.X),y-Round(u.Y));
-            var origin=RidgeBody.From(u.Kind,x,y,u.Heading,dx,dy,sides[u.Seat]);
+            var origin=RidgeBody.From(u.Kind,x,y,u.Heading,dx,dy,sides[u.Seat],Scale);
             return origin.To(CombatBody(target)).Within(known,reach);
         }
 
@@ -257,8 +260,8 @@ namespace Crossing
             var near=body.Nearest(sx,sy);
             double bearing=Math.Atan2(sy-near.Y,sx-near.X);
             bool ship=RidgeStats.Marine(u.Kind);
-            int room=ship ? RidgeCoast.HullRadius : RidgeScale.Wall(u.Kind);
-            int edge=ship ? RidgeScale.For(sides[u.Seat],u.Kind).HalfY : CombatBody(u).Radius;
+            int room=ship ? RidgeCoast.HullRadius : Scale.Wall(u.Kind);
+            int edge=ship ? Scale.For(sides[u.Seat],u.Kind).HalfY : CombatBody(u).Radius;
             int outer=reach+edge;
             int inset=Math.Min(500,Math.Max(0,(outer-room)/2));
             int pitch=Math.Max(2200,reach/4);
@@ -271,7 +274,7 @@ namespace Crossing
                     int step=(slot&1)==0 ? slot/2 : -(slot+1)/2;
                     double angle=bearing+step*Math.PI/8;
                     double dx=Math.Cos(angle),dy=Math.Sin(angle);
-                    int extent=RidgeBody.Bound(target.Kind)+outer;
+                    int extent=RidgeBody.Bound(target.Kind,Scale)+outer;
                     var p=slot==0 ? near : body.Nearest(body.X+Round(extent*dx),body.Y+Round(extent*dy));
                     int x=p.X+Round(ring*dx),y=p.Y+Round(ring*dy);
                     if(target.Speed>0 && !ship && !RidgeStats.Marine(target.Kind) &&

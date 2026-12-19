@@ -1129,7 +1129,7 @@ namespace Crossing
             if(scene.CameraPath.Silhouette(v,u) is Rect bounds)
                 return Rect.MinMaxRect(bounds.xMin/Scale,ui.H-bounds.yMax/Scale,
                     bounds.xMax/Scale,ui.H-bounds.yMin/Scale);
-            var size=RidgeScale.For(u.Seat==v.Seat ? v.Own : v.Rival,u.Kind);
+            var size=v.Layout.Scale.For(u.Seat==v.Seat ? v.Own : v.Rival,u.Kind);
             var rotation=Quaternion.Euler(0,scene.CameraPath.Bearing(u),0);
             var ground=scene.Member(u);
             Vector2 low=Vector2.positiveInfinity,high=Vector2.negativeInfinity;
@@ -1210,7 +1210,7 @@ namespace Crossing
                 if (u.Placement && u.FoundationId<=0 && u.State==Work.Build)
                 {
                     if (u.PlannedKind==Hull.Dock) DrawShorePlan(v,false,u.PlannedX,u.PlannedY,heading:u.PlannedHeading);
-                    else DrawSiteFootprint(new RidgeSite(u.WorldScale,0,v.Seat,u.PlannedKind,u.PlannedX,u.PlannedY,u.PlannedHeading),Amber);
+                    else DrawSiteFootprint(new RidgeSite(u.WorldScale,0,v.Seat,u.PlannedKind,u.PlannedX,u.PlannedY,u.PlannedHeading,v.Layout.Scale),Amber);
                 }
                 if ((u.X!=u.TargetX || u.Y!=u.TargetY) &&
                     ui.Project(scene.Lens,scene.Ground(u.TargetX,u.TargetY),out var goal))

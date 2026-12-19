@@ -54,12 +54,12 @@ namespace Crossing
             return (p.TX,p.TY);
         }
 
-        internal static (int X,int Y) Point(Hull kind,int x,int y,int fx,int fy,int sx,int sy)
+        internal static (int X,int Y) Point(Hull kind,int x,int y,int fx,int fy,int sx,int sy,RidgeScaleSnapshot? scale=null)
         {
             if(!RidgeDesigns.Added(kind)) return (x,y);
-            var design=RidgeDesigns.Get(kind);
+            var design=(scale??RidgeScale.Default).Site(kind);
             int halfWidth=design.Width/2, halfDepth=design.Depth/2;
-            if(design.Speed==0)
+            if(!RidgeConvoy.Large(kind))
                 return (Math.Clamp(sx,x-halfWidth,x+halfWidth), Math.Clamp(sy,y-halfDepth,y+halfDepth));
             if(fx==0 && fy==0) fx=1;
             double length=Math.Sqrt((long)fx*fx+(long)fy*fy);
@@ -122,8 +122,8 @@ namespace Crossing
         private bool BodyVisible(int seat,RidgeSite site)
         {
             if(site.Kind==Hull.Dock && RidgeSiting.TryShore(layout,site,out var shore))
-                return BodyVisible(seat,RidgeBody.From(site.Kind,shore.X,shore.Y,site.Heading,shore.DX,shore.DY,sides[site.Seat]));
-            return BodyVisible(seat,RidgeBody.From(site.Kind,site.X,site.Y,site.Heading,0,0,sides[site.Seat]));
+                return BodyVisible(seat,RidgeBody.From(site.Kind,shore.X,shore.Y,site.Heading,shore.DX,shore.DY,sides[site.Seat],Scale));
+            return BodyVisible(seat,RidgeBody.From(site.Kind,site.X,site.Y,site.Heading,0,0,sides[site.Seat],Scale));
         }
 
         private bool BodyVisible(int seat,RidgeBody body,bool fullDay=false)
@@ -153,15 +153,15 @@ namespace Crossing
             foreach(var o in units)
             {
                 if(o.Seat!=seat || o.Health<=0 || o.BuildTicks!=0) continue;
-                var p=RidgeTargeting.Point(kind,x,y,fx,fy,Round(o.X),Round(o.Y));
+                var p=RidgeTargeting.Point(kind,x,y,fx,fy,Round(o.X),Round(o.Y),Scale);
                 if(RidgeSees(o,p.X,p.Y,ObserverSight(o,p.X,p.Y))) return true;
             }
             var relay=layout.ServicePoint(seat);
-            var edge=RidgeTargeting.Point(kind,x,y,fx,fy,relay.X,relay.Y);
+            var edge=RidgeTargeting.Point(kind,x,y,fx,fy,relay.X,relay.Y,Scale);
             if(ServiceSight(seat,edge.X,edge.Y)) return true;
             if(RidgeActions.ShopVision(sides[seat],works[seat],Config,Tick)==0) return false;
             var shop=works[seat].Point(layout,seat);
-            edge=RidgeTargeting.Point(kind,x,y,fx,fy,shop.X,shop.Y);
+            edge=RidgeTargeting.Point(kind,x,y,fx,fy,shop.X,shop.Y,Scale);
             return ShopSight(seat,edge.X,edge.Y);
         }
 
@@ -182,7 +182,7 @@ namespace Crossing
                 var pier=SiteOf(other);
                 return new RidgeShotLine(x,y,pier.X,pier.Y);
             }
-            var p=RidgeTargeting.Point(other.Kind,Round(other.X),Round(other.Y),other.FaceX,other.FaceY,x,y);
+            var p=RidgeTargeting.Point(other.Kind,Round(other.X),Round(other.Y),other.FaceX,other.FaceY,x,y,Scale);
             return new RidgeShotLine(x,y,p.X,p.Y);
         }
 
@@ -254,7 +254,7 @@ namespace Crossing
                     var (tx,ty)=AimCentre(u,target);
                     if(RidgeDesigns.Added(target.Kind))
                         (tx,ty)=RidgeTargeting.Point(target.Kind,Round(target.X),Round(target.Y),
-                            target.FaceX,target.FaceY,u.TargetX,u.TargetY);
+                            target.FaceX,target.FaceY,u.TargetX,u.TargetY,Scale);
                     if(RidgeSpan(u.TargetX,u.TargetY,tx,ty)<=(long)reach*reach &&
                         CurrentPassages.FireLine(u.TargetX,u.TargetY,tx,ty)) continue;
                 }
@@ -269,7 +269,7 @@ namespace Crossing
             var (tx,ty)=AimCentre(u,target);
             bool body=RidgeDesigns.Added(target.Kind);
             if(body) (tx,ty)=(Round(target.X),Round(target.Y));
-            int clearance=Gap(u,target), gap=body?RidgeConvoy.Radius(u.Kind):clearance;
+            int clearance=Gap(u,target), gap=body?Scale.Radius(u.Kind):clearance;
             double bearing = Math.Atan2(u.Y - ty, u.X - tx);
             // At the shortest setting a half-metre inset would put the
             // near-side approach inside the HQ's reserved apron. At long
@@ -286,15 +286,15 @@ namespace Crossing
                 int ax=tx,ay=ty;
                 if(body)
                 {
-                    var design=RidgeDesigns.Get(target.Kind);
+                    var design=Scale.Site(target.Kind);
                     int extent=Math.Max(design.Width,design.Depth);
                     var p=RidgeTargeting.Point(target.Kind,tx,ty,target.FaceX,target.FaceY,
-                        tx+Round(extent*Math.Cos(angle)),ty+Round(extent*Math.Sin(angle)));
+                        tx+Round(extent*Math.Cos(angle)),ty+Round(extent*Math.Sin(angle)),Scale);
                     x+=p.X-tx;
                     y+=p.Y-ty;
                     if(target.Speed>0 && !RidgeStats.Marine(u.Kind) &&
                         RidgeSpan(tx,ty,x,y)<=(long)clearance*clearance) continue;
-                    (ax,ay)=RidgeTargeting.Point(target.Kind,tx,ty,target.FaceX,target.FaceY,x,y);
+                    (ax,ay)=RidgeTargeting.Point(target.Kind,tx,ty,target.FaceX,target.FaceY,x,y,Scale);
                     if(RidgeSpan(x,y,ax,ay)>(long)reach*reach) continue;
                 }
                 var known=TravelFor(u.Seat);
@@ -314,7 +314,7 @@ namespace Crossing
             int x = Round(u.X), y = Round(u.Y), reach = potential && Config.WeatherTicks>0 && Config.Fog
                 ? Math.Min(u.Range,FieldSight(u,true)) : LiveReach(u);
             var gun=layout.WorldScale ? CombatBody(u) : default;
-            int search=layout.WorldScale ? reach+RidgeBody.Bound(u.Kind) : reach;
+            int search=layout.WorldScale ? reach+RidgeBody.Bound(u.Kind,Scale) : reach;
             bool strict=layout.WorldScale && !potential && u.AttackId>0 &&
                 (u.Speed==0 || (u.Flags&OrderFlags.Direct)!=0);
             foreach (var other in units)
@@ -328,7 +328,7 @@ namespace Crossing
                 if (!focus && danger && !armed) continue;
                 if(layout.WorldScale)
                 {
-                    int limit=search+RidgeBody.Bound(other.Kind);
+                    int limit=search+RidgeBody.Bound(other.Kind,Scale);
                     if(Math.Abs(x-Round(other.X))>limit || Math.Abs(y-Round(other.Y))>limit) continue;
                 }
                 var shot=layout.WorldScale ? gun.To(CombatBody(other)) : FiringLine(u,other);

@@ -79,8 +79,8 @@ namespace Crossing
                     {
                         var p=RidgeConvoy.Door(site,kind,i);
                         if (!RidgeConvoy.Fits(view.Layout,kind,p.X,p.Y)) continue;
-                        if (!view.Units.Any(c=>TargetOverlap(kind,p.X,p.Y,c.Kind,c.X,c.Y) ||
-                            c.Seat==view.Seat && TargetOverlap(kind,p.X,p.Y,c.Kind,c.TargetX,c.TargetY)))
+                        if (!view.Units.Any(c=>TargetOverlap(kind,p.X,p.Y,c.Kind,c.X,c.Y,view.Layout.Scale) ||
+                            c.Seat==view.Seat && TargetOverlap(kind,p.X,p.Y,c.Kind,c.TargetX,c.TargetY,view.Layout.Scale)))
                             return true;
                     }
                     return false;
@@ -99,12 +99,12 @@ namespace Crossing
                     return true;
                 }
 
-                private static Hull? LargestJob(Hull producer)
+                private Hull? LargestJob(Hull producer)
                 {
                     Hull? chosen=null;
                     foreach (var d in RidgeDesigns.All)
                         if (RidgeDesigns.CanProduce(producer,d.Kind) &&
-                            (!chosen.HasValue || RidgeConvoy.Radius(chosen.Value)<RidgeConvoy.Radius(d.Kind)))
+                            (!chosen.HasValue || view.Layout.Scale.Radius(chosen.Value)<view.Layout.Scale.Radius(d.Kind)))
                             chosen=d.Kind;
                     return chosen;
                 }
@@ -140,7 +140,7 @@ namespace Crossing
                 {
                     var map=view.Layout;
                     Hull job=LargestJob(kind) ?? Hull.Worker;
-                    var shape=new RidgeSite(0,view.Seat,kind,0,0);
+                    var shape=new RidgeSite(map.WorldScale,0,view.Seat,kind,0,0,scale:map.Scale);
                     int step=Math.Max(2*Clearance,Math.Min(shape.HalfX,shape.HalfY));
                     var prior=ours.FirstOrDefault(c=>c.Kind==kind);
                     bool lifting=false;
@@ -160,7 +160,7 @@ namespace Crossing
                         if (lifting && !RidgeActions.LiftReach(cx,cy,x,y)) return;
                         if (prior!=null && Distance(prior,x,y)<Squared(RidgeActions.CraneReach*2)) return;
                         if (forward && FrontDistance(x,y)>=rear) return;
-                        var lot=new RidgeSite(0,view.Seat,kind,x,y);
+                        var lot=new RidgeSite(map.WorldScale,0,view.Seat,kind,x,y,scale:map.Scale);
                         if (!map.Fits(lot) || overrun(x,y) || RidgeActions.PadReserved(view,lot)) return;
                         foreach(var c in view.Units)
                             if (RidgeStats.Mobile(c.Kind) && RidgeConvoy.Blocks(lot,c.Kind,c.X,c.Y)) return;
@@ -191,7 +191,7 @@ namespace Crossing
                     }
                     foreach (var p in choices.OrderBy(p=>p.Cost).Take(8))
                     {
-                        if (forward && !FreightLane(prior!,new RidgeSite(0,view.Seat,kind,p.X,p.Y))) continue;
+                        if (forward && !FreightLane(prior!,new RidgeSite(map.WorldScale,0,view.Seat,kind,p.X,p.Y,scale:map.Scale))) continue;
                         foreach (var hand in hands.Take(3))
                         {
                             if (RidgeSiting.Probe(view,hand.Id,kind,p.X,p.Y).Length!=0) continue;
@@ -294,7 +294,7 @@ namespace Crossing
                     if(UnderFire(view,lot.X,lot.Y)) continue;
                     foreach(var actor in ours)
                     {
-                        if(!TargetOverlap(lot.Kind,lot.X,lot.Y,actor.Kind,actor.X,actor.Y) ||
+                        if(!TargetOverlap(lot.Kind,lot.X,lot.Y,actor.Kind,actor.X,actor.Y,view.Layout.Scale) ||
                             actor.Speed<=0 || actor.Duty!=Duty.Off || actor.Fire!=FirePolicy.Free ||
                             actor.Detail.Mode!=FieldOp.None || actor.Detail.Deployed || actor.Detail.Load!=0 ||
                             actor.EscortId!=0 || actor.BoardingId!=0 || actor.WorkTicks!=0 || actor.NodeId>=0 ||
@@ -331,17 +331,17 @@ namespace Crossing
             // disclosed. All currently visible bodies occupy real ground.
             private static bool BayPath(DuelView view,Contact actor,int x,int y,long distance)
             {
-                int r=RidgeConvoy.Radius(actor.Kind);
+                int r=view.Layout.Scale.Radius(actor.Kind);
                 if(!RidgeConvoy.Fits(view.Layout,actor.Kind,x,y) ||
                     !RidgeConvoy.Clear(view.Layout,actor.Kind,actor.X,actor.Y,x,y) ||
                     UnderFire(view,x,y,(int)Math.Ceiling(Math.Sqrt(distance))) ||
-                    RidgeActions.PadReserved(view,new RidgeSite(actor.Id,actor.Seat,actor.Kind,x,y,r,r))) return false;
+                    RidgeActions.PadReserved(view,new RidgeSite(actor.Id,actor.Seat,actor.Kind,x,y,r,r,scale:view.Layout.Scale))) return false;
                 foreach(var c in view.Units)
                 {
                     if(c==actor || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;
-                    if(RidgeFleet.Obstructs(c.X,c.Y,actor.X,actor.Y,x,y,Gap(actor.Kind,c.Kind))) return false;
+                    if(RidgeFleet.Obstructs(c.X,c.Y,actor.X,actor.Y,x,y,Gap(actor.Kind,c.Kind,view.Layout.Scale))) return false;
                     if(c.Seat!=view.Seat) continue;
-                    if(TargetOverlap(actor.Kind,x,y,c.Kind,c.TargetX,c.TargetY) ||
+                    if(TargetOverlap(actor.Kind,x,y,c.Kind,c.TargetX,c.TargetY,view.Layout.Scale) ||
                         c.Placement && c.FoundationId==0 && RidgeConvoy.Blocks(
                             RidgeSiting.Site(view.Layout,c.Id,c.Seat,c.PlannedKind,c.PlannedX,c.PlannedY),
                             actor.Kind,x,y)) return false;

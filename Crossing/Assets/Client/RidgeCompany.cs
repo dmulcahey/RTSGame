@@ -94,9 +94,9 @@ namespace Crossing
 
         public void Add(int id, Side faction, Vector3 position, Quaternion heading, float distance, float weight,
                         bool heavy, Vector4 plane=default, Vector4 flight=default, float loss=0,
-                        Hull kind=Hull.Worker, bool worldScale=false)
+                        Hull kind=Hull.Worker, bool worldScale=false,RidgeScaleSnapshot? snapshot=null)
         {
-            var fit = RidgeWalkerFit.For(faction,kind,worldScale);
+            var fit = RidgeWalkerFit.For(faction,kind,worldScale,snapshot);
             if (worldScale) heavy = Armoured(kind,faction);
             var pose = Matrix4x4.TRS(position,heading,fit.Body);
             // The fourth swing value tracks elapsed time on the CPU only.

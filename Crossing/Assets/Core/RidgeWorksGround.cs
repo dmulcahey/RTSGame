@@ -13,16 +13,16 @@ namespace Crossing
         public const int MaxRelief=180;
         private static int WorksId(int seat)=>-1-seat;
 
-        private static RidgeSite Part(int id,int seat,int x,int y,RidgeSize size,int heading=0)=>
-            new RidgeSite(id,seat,Hull.Depot,x,y,size.HalfX,size.HalfY,heading,true);
+        private static RidgeSite Part(int id,int seat,int x,int y,RidgeScaleSnapshot scale,RidgeSize size,int heading=0)=>
+            new RidgeSite(id,seat,Hull.Depot,x,y,size.HalfX,size.HalfY,heading,true,scale);
         public RidgeSite Footprint(int seat,Side side)=>WorldScale ?
-            Part(WorksId(seat),seat,X,Y,Size(side),Heading) :
+            Part(WorksId(seat),seat,X,Y,Scale,Size(side),Heading) :
             new RidgeSite(WorksId(seat),seat,Hull.Depot,X,Y,Width(side)/2,Depth(side)/2);
 
         public static RidgeSite Service(int seat,RidgeMap m)
         {
             var p=m.Campus(seat,3);
-            if(m.WorldScale) return Part(-3-seat,seat,p.X,p.Y,RidgeScale.Get("CU-Service"));
+            if(m.WorldScale) return Part(-3-seat,seat,p.X,p.Y,m.Scale,m.Scale.Get("CU-Service"));
             return new RidgeSite(-3-seat,seat,Hull.Depot,p.X,p.Y,RidgeMap.DepotWidth/2,RidgeMap.DepotDepth/2);
         }
 
@@ -31,7 +31,7 @@ namespace Crossing
         public static RidgeSite Landed(int seat,RidgeMap m)
         {
             var p=m.Campus(seat,2);
-            if(m.WorldScale) return Part(-5-seat,seat,p.X,p.Y,RidgeScale.Get("CU-District"));
+            if(m.WorldScale) return Part(-5-seat,seat,p.X,p.Y,m.Scale,m.Scale.Get("CU-District"));
             return new RidgeSite(-5-seat,seat,Hull.Depot,p.X,p.Y,RidgeMap.CivicWidth/2,RidgeMap.CivicDepth/2);
         }
 
@@ -39,13 +39,14 @@ namespace Crossing
         // or remaining stock. The works has one finite rack for its lifetime.
         public static bool PrimeAt(RidgeMap m,int x,int y)
         {
+            int diameter=m.WorldScale ? m.Scale.Get("FS-Anchored").Width : RidgeMap.RingDiameter;
             for(int i=SiteCount;i<m.DrySites;i++)
             {
                 var seam=m.Site(i);
                 if(IsRare(seam.Type)) continue;
                 long dx=(long)x-seam.X,dy=(long)y-seam.Y;
-                if(Math.Abs(dx)>RidgeMap.RingDiameter || Math.Abs(dy)>RidgeMap.RingDiameter) continue;
-                if(dx*dx+dy*dy<=(long)RidgeMap.RingDiameter*RidgeMap.RingDiameter) return true;
+                if(Math.Abs(dx)>diameter || Math.Abs(dy)>diameter) continue;
+                if(dx*dx+dy*dy<=(long)diameter*diameter) return true;
             }
             return false;
         }
@@ -82,7 +83,7 @@ namespace Crossing
         {
             if(m.WorldScale)
             {
-                var site=Proposed(0,side,x,y,true,true,heading);
+                var site=Proposed(0,side,x,y,true,true,heading,m.Scale);
                 return site.ToWorld(0,(north?-1:1)*(site.LocalHalfY+StandOff));
             }
             var d=Axis(m,side,x,y);
@@ -94,16 +95,18 @@ namespace Crossing
         public static (int X,int Y) OreAt(RidgeMap m,int x,int y,int heading=0)
         {
             if(m.WorldScale)
-                return Proposed(0,Side.FarShore,x,y,true,true,heading).ToWorld(0,-OreDistance);
+                return Proposed(0,Side.FarShore,x,y,true,true,heading,m.Scale).ToWorld(0,-OreDistance);
             var d=Axis(m,Side.FarShore,x,y);
             return (x+d.X*OreDistance,y+d.Y*OreDistance);
         }
 
-        internal static RidgeSite Proposed(int seat,Side side,int x,int y,bool anchor,bool worldScale=false,int heading=0)
+        internal static RidgeSite Proposed(int seat,Side side,int x,int y,bool anchor,bool worldScale=false,int heading=0,
+            RidgeScaleSnapshot? scale=null)
         {
+            scale??=RidgeScale.Default;
             if(worldScale)
-                return Part(side==Side.Custodians?-7-seat:WorksId(seat),seat,x,y,
-                    RidgeScale.Get(side==Side.Custodians?"CU-Plant":anchor?"FS-Anchored":"FS-Travelling"),heading);
+                return Part(side==Side.Custodians?-7-seat:WorksId(seat),seat,x,y,scale,
+                    scale.Get(side==Side.Custodians?"CU-Plant":anchor?"FS-Anchored":"FS-Travelling"),heading);
             if(side==Side.Custodians)
                 return new RidgeSite(-7-seat,seat,Hull.Depot,x,y,RidgeMap.PlantWidth/2,RidgeMap.PlantDepth/2);
             int r=anchor?RingHalf:FoldedHalf;
@@ -137,7 +140,7 @@ namespace Crossing
         private static string Space(DuelView v,int x,int y,bool anchor,int crew=0,int heading=0)
         {
             if((uint)heading>=3600 || !v.Layout.Contains(x,y)) return "Choose a point on the survey.";
-            var lot=Proposed(v.Seat,v.Own,x,y,anchor,v.Layout.WorldScale,heading);
+            var lot=Proposed(v.Seat,v.Own,x,y,anchor,v.Layout.WorldScale,heading,v.Layout.Scale);
             if(!Fits(RidgeSiting.ForPlacement(v,lot),lot,v.Own,anchor)) return v.Layout.WorldScale ?
                 "The works footprint needs supported, unobstructed ground." : "Choose level ground with room for access.";
             // A paid construction order may wait for a body to move. A
@@ -196,7 +199,7 @@ namespace Crossing
         internal static bool CanCross(RidgeMap map,int heading)
         {
             if(!map.WorldScale || (uint)heading>=3600) return false;
-            var body=Proposed(0,Side.FarShore,0,0,false,true,heading);
+            var body=Proposed(0,Side.FarShore,0,0,false,true,heading,map.Scale);
             for(int i=0;i<map.SpanCount;i++)
                 if(map.Open(i) && map.LaneClearance(i)>=body.HalfY) return true;
             return false;
@@ -231,12 +234,15 @@ namespace Crossing
                 {
                     var p=m.Site(i);
                     if(!IsRare(p.Type) && (p.X<OriginX)==(start.X<OriginX))
-                        Around(p.X,p.Y,RingHalf+PadHalfX+2*Clearance);
+                        Around(p.X,p.Y,(m.WorldScale ? m.Scale.Get("FS-Anchored").HalfX+
+                            m.Scale.DryOre(p.Type).HalfX : RingHalf+PadHalfX)+2*Clearance);
                 }
             }
             if(best==long.MaxValue)
             {
-                int radius=shop?RidgeMap.RingDiameter:RidgeMap.CivicDepth+RidgeMap.PlantDepth;
+                int radius=m.WorldScale ? shop ? m.Scale.Get("FS-Anchored").Width :
+                    m.Scale.Get("CU-District").Depth+m.Scale.Get("CU-Plant").Depth :
+                    shop ? RidgeMap.RingDiameter : RidgeMap.CivicDepth+RidgeMap.PlantDepth;
                 Around(start.X,start.Y,radius);
                 Around(start.X,start.Y,2*radius);
             }

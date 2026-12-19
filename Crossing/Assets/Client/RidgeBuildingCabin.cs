@@ -6,48 +6,135 @@ using Object = UnityEngine.Object;
 
 namespace Crossing
 {
-    // Lift variants share the original shaft, glazing and car streams.
-    // Only the two entry posts, landing height and headroom need refitting.
-    // No source asset edits or per-building private meshes.
+    // A field and its scenery own separate caches. One binding retains the
+    // authored meshes, including glass, for all revisions of a single root.
     internal sealed class RidgeBuildingCabin : IDisposable
     {
-        private const float Landing = 3.995f, Head = 2.409f, Clear = 2.22f;
-        internal const float PublicHeader = RidgeKit.PublicDeck + Clear;
-        private readonly Dictionary<(Mesh,float,bool),Mesh> variants = new();
+        private const float Landing = 3.995f, Head = 2.409f;
+        private readonly Dictionary<(Mesh source,float stop,bool publicCar,int width,int height),Mesh> variants = new();
+        private readonly Dictionary<Transform,Binding> bound = new();
+        internal RidgeScaleSnapshot Scale { get; private set; } = RidgeScalePresentation.Default;
+        private RidgeScaleFit EntranceFit => Scale.Component("Lift-public/entrance");
+        internal float PublicHeader => RidgeKit.PublicDeck + EntranceFit.Height!.Value * .001f;
 
-        internal void FitPublic(Transform car)
+        private sealed class Binding
         {
-            // The glass is already attached. Raise its top with the header
-            // and keep the deck, sill and outer dimensions at their datums.
-            foreach (var filter in car.GetComponentsInChildren<MeshFilter>(true))
-                filter.sharedMesh = Fit(filter.sharedMesh,0,publicCar:true);
-            foreach (var group in car.GetComponentsInChildren<LODGroup>(true))
-                group.RecalculateBounds();
+            internal readonly MeshFilter[] Filters;
+            internal readonly Mesh[] Originals;
+            internal readonly LODGroup[] Groups;
+            internal readonly bool Public;
+            internal float Stop;
+
+            internal Binding(Transform root,bool publicCar)
+            {
+                Filters = root.GetComponentsInChildren<MeshFilter>(true);
+                Originals = Array.ConvertAll(Filters,f => f.sharedMesh);
+                Groups = root.GetComponentsInChildren<LODGroup>(true);
+                Public = publicCar;
+            }
         }
+
+        internal void FitPublic(Transform car) => Bind(car,0,true);
 
         internal void Fit(Transform shaft,Transform car,float stop)
         {
-            foreach (var filter in shaft.GetComponentsInChildren<MeshFilter>(true))
-                filter.sharedMesh = Fit(filter.sharedMesh,stop);
-            foreach (var filter in car.GetComponentsInChildren<MeshFilter>(true))
-                if (filter.sharedMesh.name.StartsWith("PublicLift_LOD",StringComparison.Ordinal))
-                    filter.sharedMesh = Fit(filter.sharedMesh,0);
-            shaft.GetComponent<LODGroup>().RecalculateBounds();
-            Vector3 scale = car.localScale;
-            float height = Mathf.Max(scale.y,Clear / (Head-RidgeKit.PublicDeck));
-            car.localScale = new Vector3(scale.x,height,scale.z);
-            car.localPosition = Vector3.up * RidgeKit.LiftDatum(false,height);
+            if (!(stop>0) || float.IsInfinity(stop)) throw new ArgumentOutOfRangeException(nameof(stop));
+            Bind(shaft,stop,false);
+            Bind(car,0,false);
         }
 
-        private Mesh Fit(Mesh source,float stop,bool publicCar=false)
+        private void Bind(Transform root,float stop,bool publicCar)
         {
-            var key = (source,stop,publicCar);
+            if (!bound.TryGetValue(root,out var part))
+                bound.Add(root,part = new Binding(root,publicCar));
+            else if (part.Stop == stop) return;
+            bool moved = part.Stop != 0;
+            part.Stop = stop;
+            Apply(root,part);
+            if (moved) Collect();
+        }
+
+        private void Apply(Transform root,Binding part)
+        {
+            for (int i=0;i<part.Filters.Length;i++)
+            {
+                var source = part.Originals[i];
+                if (part.Public || part.Stop>0 || source.name.StartsWith("PublicLift_LOD",StringComparison.Ordinal))
+                    part.Filters[i].sharedMesh = Fit(source,part.Stop,part.Public);
+            }
+            foreach (var group in part.Groups) group.RecalculateBounds();
+            if (part.Public || part.Stop>0) return;
+            // Keep the moving deck at its current travel fraction. The
+            // original car height, never a previous override, sets the floor.
+            Vector3 scale = root.localScale;
+            float height = Mathf.Max(Scale.Get("Lift-public").ScaleY,
+                EntranceFit.Height!.Value * .001f / (Head-RidgeKit.PublicDeck));
+            root.localScale = new Vector3(scale.x,height,scale.z);
+            root.localPosition += Vector3.up * (RidgeKit.LiftDatum(false,height)-RidgeKit.LiftDatum(false,scale.y));
+        }
+
+        internal void Replace(RidgeScaleSnapshot next)
+        {
+            if (Scale.PresentationRevision == next.PresentationRevision) return;
+            var previous = Scale;
+            var door = next.Component("Lift-public/entrance");
+            bool refit = !door.Equals(EntranceFit) || !Scale.Get("Lift-public").Equals(next.Get("Lift-public"));
+            Scale = next;
+            if (!refit) return;
+            try
+            {
+                foreach (var (root,part) in bound)
+                    if (root && part.Stop == 0) Apply(root,part);
+            }
+            catch
+            {
+                Scale = previous;
+                foreach (var (root,part) in bound)
+                    if (root && part.Stop == 0) Apply(root,part);
+                throw;
+            }
+            finally { Collect(); }
+        }
+
+        internal void Release(Transform retiring)
+        {
+            var retired = new List<Transform>();
+            foreach (var root in bound.Keys)
+                if (!root || root.IsChildOf(retiring)) retired.Add(root!);
+            foreach (var root in retired) bound.Remove(root);
+            Collect();
+        }
+
+        // Never reclaim a mesh still installed on another building or LOD.
+        // Retired scene objects disappear at the end of the frame in Unity.
+        internal void Collect()
+        {
+            var used = new HashSet<Mesh>();
+            var retired = new List<Transform>();
+            foreach (var (root,part) in bound)
+            {
+                if (!root) { retired.Add(root!); continue; }
+                foreach (var filter in part.Filters) if (filter) used.Add(filter.sharedMesh);
+            }
+            foreach (var root in retired) bound.Remove(root);
+            var obsolete = new List<(Mesh,float,bool,int,int)>();
+            foreach (var (key,mesh) in variants)
+                if (!used.Contains(mesh)) { obsolete.Add(key); Object.Destroy(mesh); }
+            foreach (var key in obsolete) variants.Remove(key);
+        }
+
+        private Mesh Fit(Mesh source,float stop,bool publicCar)
+        {
+            var door = EntranceFit;
+            int width = stop>0 ? 0 : door.Width!.Value;
+            int height = publicCar ? door.Height!.Value : 0;
+            var key = (source,stop,publicCar,width,height);
             if (variants.TryGetValue(key,out var instance)) return instance;
             bool lowDeck = publicCar && source.name == "PublicLift_LOD1";
             var vertices = source.vertices;
             for (int i=0;i<vertices.Length;i++)
             {
-                var p = stop > 0 ? Guide(vertices[i],stop) : Entrance(vertices[i]);
+                var p = stop > 0 ? Guide(vertices[i],stop) : Entrance(vertices[i],width);
                 vertices[i] = publicCar ? Interior(p,lowDeck) : p;
             }
             instance = Object.Instantiate(source);
@@ -58,7 +145,7 @@ namespace Crossing
             return instance;
         }
 
-        private static Vector3 Interior(Vector3 p,bool lowDeck)
+        private Vector3 Interior(Vector3 p,bool lowDeck)
         {
             // LOD1 omits the upper floor disc. Bring its exposed base up
             // to the same walking surface. Keep the full-detail discs apart.
@@ -70,14 +157,15 @@ namespace Crossing
             return p;
         }
 
-        // The full-height posts on the entry chord are only 556 mm apart.
-        // Slide them on the same radius to leave a 1.24 m clear opening.
-        private static Vector3 Entrance(Vector3 p)
+        // Slide the original posts on their radius. The 48 mm half-post
+        // stays outside the requested opening on both body levels.
+        private static Vector3 Entrance(Vector3 p,int width)
         {
-            const float x = .326f, z = 1.0034f, end = .668f;
+            const float x = .326f, z = 1.0034f;
             if ((p.y < .001f || p.y > 2.619f) &&
                 Mathf.Abs(Mathf.Abs(p.x)-x) < .049f && Mathf.Abs(p.z+z) < .049f)
             {
+                float end = (width+96) / 2000f;
                 p.x += Mathf.Sign(p.x) * (end-x);
                 p.z += z-Mathf.Sqrt(x*x+z*z-end*end);
             }
@@ -98,6 +186,7 @@ namespace Crossing
 
         public void Dispose()
         {
+            bound.Clear();
             foreach (Mesh mesh in variants.Values) Object.Destroy(mesh);
             variants.Clear();
         }

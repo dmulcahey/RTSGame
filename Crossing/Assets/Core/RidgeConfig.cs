@@ -93,8 +93,9 @@ namespace Crossing
     {
         public const int MagazineLimit = 60, Version = 16, CoverIndex=106;
         public static int Count => settings.Length;
-        private const int OuterLimitIndex = 183;
-        private const int PermitCount = OuterLimitIndex + 1, PlacementCount = 187, CoastCount = 218, SpecialistCount = 295;
+        // Version widths refer to serialized prefixes, never to field lookups.
+        private const int WorksCount = 183;
+        private const int PermitCount = WorksCount + 1, PlacementCount = 187, CoastCount = 218, SpecialistCount = 295;
         private const int MaxHeadquarters = 4, MaxDepots = 12, MaxTowers = 8;
         public const int MaxDocks = 4, MaxFerryCapacity = 8, MaxCoastAlloy = 10000;
         public const int MaxCoastSeams = RidgeCoast.SeamCount / RidgeMap.Players;
@@ -390,111 +391,289 @@ namespace Crossing
         public static RidgeSetting Setting(int index) => settings[index];
         public static RidgeSetting WorldSetting(int index) => worldSettings[index];
 
+
+        // Bind once by stable preset key. Adding or moving an unrelated row
+        // cannot change which setting a reader uses. The catalogue remains
+        // the sole owner of serialization order, limits and initial values.
+        private static readonly Dictionary<string,int> byKey = BindKeys();
+        private static Dictionary<string,int> BindKeys()
+        {
+            var indices = new Dictionary<string,int>(settings.Length, StringComparer.Ordinal);
+            for (int i=0; i<settings.Length; ++i) indices.Add(settings[i].Key,i);
+            // This public constant is also compiled into older board readers.
+            if (indices["coverCount"] != CoverIndex)
+                throw new InvalidOperationException("Cover index requires a reviewed board migration.");
+            return indices;
+        }
+
+        public static int IndexOf(string key) => byKey.TryGetValue(key,out int index) ? index : -1;
+
+        private readonly struct ProjectFields
+        {
+            internal readonly int Alloy, Rare, Ticks, RequiredAlloy, RequiredRare;
+            internal ProjectFields(string prefix)
+            {
+                Alloy = byKey[prefix+".alloy"];
+                Rare = byKey[prefix+".rare"];
+                Ticks = byKey[prefix+".ticks"];
+                RequiredAlloy = byKey[prefix+".requiredAlloy"];
+                RequiredRare = byKey[prefix+".requiredRare"];
+            }
+        }
+
+        private static class Slot
+        {
+            internal static readonly int StartAlloy = byKey["startAlloy"];
+            internal static readonly int StartRare = byKey["startRare"];
+            internal static readonly int GatherPercent = byKey["gatherPercent"];
+            internal static readonly int YieldPercent = byKey["yieldPercent"];
+            internal static readonly int TrainPercent = byKey["trainPercent"];
+            internal static readonly int BuildPercent = byKey["buildPercent"];
+            internal static readonly int CostPercent = byKey["costPercent"];
+            internal static readonly int DamagePercent = byKey["damagePercent"];
+            internal static readonly int HealthPercent = byKey["healthPercent"];
+            internal static readonly int SpeedPercent = byKey["speedPercent"];
+            internal static readonly int Fog = byKey["fog"];
+            internal static readonly int SightPercent = byKey["sightPercent"];
+            internal static readonly int WestHome = byKey["west.home"];
+            internal static readonly int WestReserve = byKey["west.reserve"];
+            internal static readonly int WestRare = byKey["west.rare"];
+            internal static readonly int EastHome = byKey["east.home"];
+            internal static readonly int EastReserve = byKey["east.reserve"];
+            internal static readonly int EastRare = byKey["east.rare"];
+            internal static readonly int Capacity = byKey["capacity"];
+            internal static readonly int QueueLimit = byKey["queueLimit"];
+            internal static readonly int FireRatePercent = byKey["fireRatePercent"];
+            internal static readonly int RangePercent = byKey["rangePercent"];
+            internal static readonly int RepairCost = byKey["repairCost"];
+            internal static readonly int RepairAmount = byKey["repairAmount"];
+            internal static readonly int RepairTicks = byKey["repairTicks"];
+            internal static readonly int Recovery = byKey["recovery"];
+            internal static readonly int GatherTicks = byKey["gatherTicks"];
+            internal static readonly int AlloyLoad = byKey["alloyLoad"];
+            internal static readonly int RareLoad = byKey["rareLoad"];
+            internal static readonly int StartingWorkers = byKey["startingWorkers"];
+            internal static readonly int StartingGuards = byKey["startingGuards"];
+            internal static readonly int ThinkTicks = byKey["thinkTicks"];
+            internal static readonly int AttackStrength = byKey["attackStrength"];
+            internal static readonly int WestYardAlloy = byKey["west.yardAlloy"];
+            internal static readonly int WestYardRare = byKey["west.yardRare"];
+            internal static readonly int EastYardAlloy = byKey["east.yardAlloy"];
+            internal static readonly int EastYardRare = byKey["east.yardRare"];
+            internal static readonly int GuardVsHeavy = byKey["guardVsHeavy"];
+            internal static readonly int HeavyVsGuard = byKey["heavyVsGuard"];
+            internal static readonly int Siege = byKey["siege"];
+            internal static readonly int HeavyYard = byKey["heavyYard"];
+            internal static readonly int GuardVsBuilding = byKey["guardVsBuilding"];
+            internal static readonly int Progression = byKey["progression"];
+            internal static readonly int DoctrinePercent = byKey["doctrinePercent"];
+            internal static readonly int VeteranPercent = byKey["veteranPercent"];
+            internal static readonly int VeteranWork = byKey["veteranWork"];
+            internal static readonly int VeteranKills = byKey["veteranKills"];
+            internal static readonly int AlloyFronts = byKey["alloyFronts"];
+            internal static readonly int RareFronts = byKey["rareFronts"];
+            internal static readonly int AlloyRegion = byKey["alloyRegion"];
+            internal static readonly int RareRegion = byKey["rareRegion"];
+            internal static readonly int CoverCount = byKey["coverCount"];
+            internal static readonly int AlloyRecovery = byKey["alloyRecovery"];
+            internal static readonly int RareRecovery = byKey["rareRecovery"];
+            internal static readonly int Bunks = byKey["bunks"];
+            internal static readonly int EvacPercent = byKey["evacPercent"];
+            internal static readonly int BasePower = byKey["basePower"];
+            internal static readonly int DepotPower = byKey["depotPower"];
+            internal static readonly int BaseCompute = byKey["baseCompute"];
+            internal static readonly int DepotCompute = byKey["depotCompute"];
+            internal static readonly int TrainPower = byKey["trainPower"];
+            internal static readonly int TrainCompute = byKey["trainCompute"];
+            internal static readonly int StudyPower = byKey["studyPower"];
+            internal static readonly int StudyCompute = byKey["studyCompute"];
+            internal static readonly int TowerPower = byKey["towerPower"];
+            internal static readonly int SalvagePercent = byKey["salvagePercent"];
+            internal static readonly int RenewTicks = byKey["renewTicks"];
+            internal static readonly int CoverPerGuard = byKey["coverPerGuard"];
+            internal static readonly int SalvageTicks = byKey["salvageTicks"];
+            internal static readonly int DeployTicks = byKey["deployTicks"];
+            internal static readonly int SpanHP = byKey["spanHP"];
+            internal static readonly int CollapseTicks = byKey["collapseTicks"];
+            internal static readonly int FsRepairBridge = byKey["fs.repairBridge"];
+            internal static readonly int CuRepairBridge = byKey["cu.repairBridge"];
+            internal static readonly int FsNewBridge = byKey["fs.newBridge"];
+            internal static readonly int CuNewBridge = byKey["cu.newBridge"];
+            internal static readonly int FsRepairBridgeTicks = byKey["fs.repairBridgeTicks"];
+            internal static readonly int CuRepairBridgeTicks = byKey["cu.repairBridgeTicks"];
+            internal static readonly int FsNewBridgeTicks = byKey["fs.newBridgeTicks"];
+            internal static readonly int CuNewBridgeTicks = byKey["cu.newBridgeTicks"];
+            internal static readonly int EscortGap = byKey["escortGap"];
+            internal static readonly int OpticsPercent = byKey["opticsPercent"];
+            internal static readonly int ToolsPercent = byKey["toolsPercent"];
+            internal static readonly int NetworkPercent = byKey["networkPercent"];
+            internal static readonly int Magazine = byKey["magazine"];
+            internal static readonly int PackCost = byKey["packCost"];
+            internal static readonly int PackTicks = byKey["packTicks"];
+            internal static readonly int CapturePercent = byKey["capturePercent"];
+            internal static readonly int CaptureTicks = byKey["captureTicks"];
+            internal static readonly int RecommissionPercent = byKey["recommissionPercent"];
+            internal static readonly int FrontalGuard = byKey["frontalGuard"];
+            internal static readonly int FlankExposure = byKey["flankExposure"];
+            internal static readonly int CoverGuard = byKey["coverGuard"];
+            internal static readonly int HighSight = byKey["highSight"];
+            internal static readonly int WeatherTicks = byKey["weatherTicks"];
+            internal static readonly int NightSight = byKey["nightSight"];
+            internal static readonly int RainSight = byKey["rainSight"];
+            internal static readonly int CloseDetect = byKey["closeDetect"];
+            internal static readonly int ScanRadius = byKey["scanRadius"];
+            internal static readonly int JamRadius = byKey["jamRadius"];
+            internal static readonly int EdgeDepth = byKey["edgeDepth"];
+            internal static readonly int TreeHealth = byKey["treeHealth"];
+            internal static readonly int RelayHealth = byKey["relayHealth"];
+            internal static readonly int RelaySight = byKey["relaySight"];
+            internal static readonly int AiStyle = byKey["aiStyle"];
+            internal static readonly int AiMemory = byKey["aiMemory"];
+            internal static readonly int WorksEnabled = byKey["worksEnabled"];
+            internal static readonly int WorksHP = byKey["worksHP"];
+            internal static readonly int WorksSpeed = byKey["worksSpeed"];
+            internal static readonly int WorksSeat = byKey["worksSeat"];
+            internal static readonly int WorksBuild = byKey["worksBuild"];
+            internal static readonly int WorksRecovery = byKey["worksRecovery"];
+            internal static readonly int WorksPower = byKey["worksPower"];
+            internal static readonly int WorksReserve = byKey["worksReserve"];
+            internal static readonly int WorksStock = byKey["worksStock"];
+            internal static readonly int WorksPrime = byKey["worksPrime"];
+            internal static readonly int WorksRelease = byKey["worksRelease"];
+            internal static readonly int WorksBuildPrice = byKey["worksBuildPrice"];
+            internal static readonly int OuterLimit = byKey["outerLimit"];
+            internal static readonly int FerryCapacity = byKey["ferryCapacity"];
+            internal static readonly int FellTicks = byKey["fellTicks"];
+            internal static readonly int SkimmerTicks = byKey["skimmerTicks"];
+            internal static readonly int SkimmerLoad = byKey["skimmerLoad"];
+            internal static readonly int CoastSeams = byKey["coastSeams"];
+            internal static readonly int ShoalPairs = byKey["shoalPairs"];
+            internal static readonly int CoastAlloy = byKey["coastAlloy"];
+            internal static readonly int CoastRare = byKey["coastRare"];
+            internal static readonly int ShoalAlloy = byKey["shoalAlloy"];
+            internal static readonly int ClinicPower = byKey["clinicPower"];
+            internal static readonly int KilnDuty = byKey["kilnDuty"];
+            internal static readonly int CanopyRadius = byKey["canopyRadius"];
+            internal static readonly int ReactionTicks = byKey["reactionTicks"];
+
+            internal static readonly ProjectFields Doctrine = new("doctrine"), SiegeStudy = new("siege"),
+                Fit = new("fit"), Network = new("network");
+            internal static readonly int[] Deposits =
+            {
+                WestHome, WestReserve, WestRare, EastHome, EastReserve, EastRare,
+                WestYardAlloy, WestYardRare, EastYardAlloy, EastYardRare,
+                WestHome, EastHome, WestHome, EastHome
+            };
+        }
+
         private readonly int[] values;
         public int this[int index] => values[index];
-        public int StartAlloy => values[0];
-        public int StartRare => values[1];
-        public int GatherPercent => values[2];
-        public int YieldPercent => values[3];
-        public int TrainPercent => values[4];
-        public int BuildPercent => values[5];
-        public int CostPercent => values[6];
-        public int DamagePercent => values[7];
-        public int HealthPercent => values[8];
-        public int SpeedPercent => values[9];
-        internal const int FogIndex = 10;
+        public int StartAlloy => values[Slot.StartAlloy];
+        public int StartRare => values[Slot.StartRare];
+        public int GatherPercent => values[Slot.GatherPercent];
+        public int YieldPercent => values[Slot.YieldPercent];
+        public int TrainPercent => values[Slot.TrainPercent];
+        public int BuildPercent => values[Slot.BuildPercent];
+        public int CostPercent => values[Slot.CostPercent];
+        public int DamagePercent => values[Slot.DamagePercent];
+        public int HealthPercent => values[Slot.HealthPercent];
+        public int SpeedPercent => values[Slot.SpeedPercent];
+        internal static int FogIndex => Slot.Fog;
         public bool Fog => values[FogIndex] == 1;
-        public int SightPercent => values[11];
-        public int Capacity => values[18];
-        public int QueueLimit => values[19];
-        public int FireRatePercent => values[20];
-        public int RangePercent => values[21];
-        public int RepairCost => values[22];
-        public int RepairAmount => values[23];
-        public int RepairTicks => values[24];
-        public bool Recovery => values[25] == 1;
-        public int StartingWorkers => values[69];
-        public int StartingGuards => values[70];
-        public int ThinkTicks => values[71];
+        public int SightPercent => values[Slot.SightPercent];
+        public int Capacity => values[Slot.Capacity];
+        public int QueueLimit => values[Slot.QueueLimit];
+        public int FireRatePercent => values[Slot.FireRatePercent];
+        public int RangePercent => values[Slot.RangePercent];
+        public int RepairCost => values[Slot.RepairCost];
+        public int RepairAmount => values[Slot.RepairAmount];
+        public int RepairTicks => values[Slot.RepairTicks];
+        public bool Recovery => values[Slot.Recovery] == 1;
+        public int StartingWorkers => values[Slot.StartingWorkers];
+        public int StartingGuards => values[Slot.StartingGuards];
+        public int ThinkTicks => values[Slot.ThinkTicks];
         // Zero keeps home patrol targeting on the planning clock, including
         // when that clock is edited during play. Both start at tick one.
-        public int ReactionTicks => values[SpecialistCount];
+        public int ReactionTicks => values[Slot.ReactionTicks];
         public int PatrolInterval => ReactionTicks == 0 ? ThinkTicks : ReactionTicks;
         internal bool PlanDue(int tick) => (tick - 1) % ThinkTicks == 0;
         internal bool PatrolDue(int tick) => (tick - 1) % PatrolInterval == 0;
         internal bool AIDue(int tick) => PlanDue(tick) || (ReactionTicks != 0 && PatrolDue(tick));
-        public int AttackStrength => values[72];
-        public bool HeavyYard => values[80] == 1;
-        public int Fronts(bool rare) => values[rare ? 103 : 102];
-        public int Region(bool rare) => values[rare ? 105 : 104];
-        public int Bunks => values[109];
-        public int EvacPercent => values[110];
-        public int BasePower => values[111];
-        public int DepotPower => values[112];
-        public int BaseCompute => values[113];
-        public int DepotCompute => values[114];
-        public int TrainPower => values[115];
-        public int TrainCompute => values[116];
-        public int StudyPower => values[117];
-        public int StudyCompute => values[118];
-        public int TowerPower => values[119];
-        public int ClinicPower => values[CoastCount];
-        public int KilnDuty => values[CoastCount + 1];
-        public int CanopyRadius => values[CoastCount + 2];
-        public int SalvagePercent => values[120];
-        public int RenewTicks => values[121];
-        public int CoverPerGuard => values[122];
-        public int OpticsPercent => values[146];
-        public int ToolsPercent => values[147];
-        public int Magazine => values[149];
-        public int PackCost => values[150];
-        public int PackTicks => values[151];
-        public int CapturePercent => values[152];
-        public int CaptureTicks => values[153];
-        public int RecommissionPercent => values[154];
-        public int FrontalGuard => values[155];
-        public int FlankExposure => values[156];
-        public int CoverGuard => values[157];
-        public int HighSight => values[158];
-        public int WeatherTicks => values[159];
-        public int NightSight => values[160];
-        public int RainSight => values[161];
-        public int CloseDetect => values[162];
-        public int ScanRadius => values[163];
-        public int JamRadius => values[164];
-        public int EdgeDepth => values[165];
-        public int TreeHealth => values[166];
-        public int RelayHealth => values[167];
-        public int RelaySight => values[168];
+        public int AttackStrength => values[Slot.AttackStrength];
+        public bool HeavyYard => values[Slot.HeavyYard] == 1;
+        public int Fronts(bool rare) => values[rare ? Slot.RareFronts : Slot.AlloyFronts];
+        public int Region(bool rare) => values[rare ? Slot.RareRegion : Slot.AlloyRegion];
+        public int Bunks => values[Slot.Bunks];
+        public int EvacPercent => values[Slot.EvacPercent];
+        public int BasePower => values[Slot.BasePower];
+        public int DepotPower => values[Slot.DepotPower];
+        public int BaseCompute => values[Slot.BaseCompute];
+        public int DepotCompute => values[Slot.DepotCompute];
+        public int TrainPower => values[Slot.TrainPower];
+        public int TrainCompute => values[Slot.TrainCompute];
+        public int StudyPower => values[Slot.StudyPower];
+        public int StudyCompute => values[Slot.StudyCompute];
+        public int TowerPower => values[Slot.TowerPower];
+        public int ClinicPower => values[Slot.ClinicPower];
+        public int KilnDuty => values[Slot.KilnDuty];
+        public int CanopyRadius => values[Slot.CanopyRadius];
+        public int SalvagePercent => values[Slot.SalvagePercent];
+        public int RenewTicks => values[Slot.RenewTicks];
+        public int CoverPerGuard => values[Slot.CoverPerGuard];
+        public int OpticsPercent => values[Slot.OpticsPercent];
+        public int ToolsPercent => values[Slot.ToolsPercent];
+        public int Magazine => values[Slot.Magazine];
+        public int PackCost => values[Slot.PackCost];
+        public int PackTicks => values[Slot.PackTicks];
+        public int CapturePercent => values[Slot.CapturePercent];
+        public int CaptureTicks => values[Slot.CaptureTicks];
+        public int RecommissionPercent => values[Slot.RecommissionPercent];
+        public int FrontalGuard => values[Slot.FrontalGuard];
+        public int FlankExposure => values[Slot.FlankExposure];
+        public int CoverGuard => values[Slot.CoverGuard];
+        public int HighSight => values[Slot.HighSight];
+        public int WeatherTicks => values[Slot.WeatherTicks];
+        public int NightSight => values[Slot.NightSight];
+        public int RainSight => values[Slot.RainSight];
+        public int CloseDetect => values[Slot.CloseDetect];
+        public int ScanRadius => values[Slot.ScanRadius];
+        public int JamRadius => values[Slot.JamRadius];
+        public int EdgeDepth => values[Slot.EdgeDepth];
+        public int TreeHealth => values[Slot.TreeHealth];
+        public int RelayHealth => values[Slot.RelayHealth];
+        public int RelaySight => values[Slot.RelaySight];
         public static string Style(int style)=>style switch { 1=>"Pressure", 2=>"Defend", _=>"Balanced" };
-        public int AIStyle=> values[169];
-        public int AIMemory=>values[170];
-        public int NetworkPercent => values[148];
-        public int EscortGap => values[135];
-        public int SpanHP => values[125];
-        public int CollapseTicks => values[126];
-        private static int BridgeRule(Side s,bool fresh) => (fresh ? 2 : 0)+(s==Side.Custodians ? 1 : 0);
-        public int BridgePrice(Side s,bool fresh) => values[127+BridgeRule(s,fresh)];
-        public int BridgeTicks(Side s,bool fresh) => values[131+BridgeRule(s,fresh)];
-        public int DeployTicks => values[124];
-        public int SalvageTicks => values[123];
-        public static int MaxWorkQuote=>Math.Max(settings[174].Max,settings[175].Max);
-        public static int MaxPriceQuote=>Math.Max(settings[176].Max,settings[182].Max);
-        public bool WorksEnabled => values[171]!=0;
-        public int WorksHP=>values[172];
-        public int WorksSpeed=>values[173];
-        public int WorksSeat=>values[174];
-        public int WorksBuild=>values[175];
-        public int WorksRecovery=>values[176];
-        public int WorksPower=>values[177];
-        public int WorksReserve=>values[178];
-        public int WorksStock=>values[179];
-        public int WorksPrime=>values[180];
-        public int WorksRelease=>values[181];
-        public int WorksBuildPrice=>values[182];
-        public int OuterLimit => values[OuterLimitIndex];
-        public int CoverCount => values[CoverIndex];
-        public int RecoveryRate(bool rare) => values[rare ? 108 : 107];
+        public int AIStyle=> values[Slot.AiStyle];
+        public int AIMemory=>values[Slot.AiMemory];
+        public int NetworkPercent => values[Slot.NetworkPercent];
+        public int EscortGap => values[Slot.EscortGap];
+        public int SpanHP => values[Slot.SpanHP];
+        public int CollapseTicks => values[Slot.CollapseTicks];
+        public int BridgePrice(Side s,bool fresh) => values[fresh
+            ? s == Side.Custodians ? Slot.CuNewBridge : Slot.FsNewBridge
+            : s == Side.Custodians ? Slot.CuRepairBridge : Slot.FsRepairBridge];
+        public int BridgeTicks(Side s,bool fresh) => values[fresh
+            ? s == Side.Custodians ? Slot.CuNewBridgeTicks : Slot.FsNewBridgeTicks
+            : s == Side.Custodians ? Slot.CuRepairBridgeTicks : Slot.FsRepairBridgeTicks];
+        public int DeployTicks => values[Slot.DeployTicks];
+        public int SalvageTicks => values[Slot.SalvageTicks];
+        public static int MaxWorkQuote=>Math.Max(settings[Slot.WorksSeat].Max,settings[Slot.WorksBuild].Max);
+        public static int MaxPriceQuote=>Math.Max(settings[Slot.WorksRecovery].Max,settings[Slot.WorksBuildPrice].Max);
+        public bool WorksEnabled => values[Slot.WorksEnabled]!=0;
+        public int WorksHP=>values[Slot.WorksHP];
+        public int WorksSpeed=>values[Slot.WorksSpeed];
+        public int WorksSeat=>values[Slot.WorksSeat];
+        public int WorksBuild=>values[Slot.WorksBuild];
+        public int WorksRecovery=>values[Slot.WorksRecovery];
+        public int WorksPower=>values[Slot.WorksPower];
+        public int WorksReserve=>values[Slot.WorksReserve];
+        public int WorksStock=>values[Slot.WorksStock];
+        public int WorksPrime=>values[Slot.WorksPrime];
+        public int WorksRelease=>values[Slot.WorksRelease];
+        public int WorksBuildPrice=>values[Slot.WorksBuildPrice];
+        public int OuterLimit => values[Slot.OuterLimit];
+        public int CoverCount => values[Slot.CoverCount];
+        public int RecoveryRate(bool rare) => values[rare ? Slot.RareRecovery : Slot.AlloyRecovery];
         public int Refine(bool rare,int raw,ref int fraction)
         {
             if ((uint)fraction>=100 || raw<0) throw new ArgumentOutOfRangeException();
@@ -502,45 +681,45 @@ namespace Crossing
             fraction=hundredths%100;
             return hundredths/100;
         }
-        public int FerryCapacity => values[209];
-        public int FellTicks => values[210];
-        public int SkimmerTicks => Scale(values[211], GatherPercent);
-        public int SkimmerLoad => Scale(values[212], YieldPercent);
-        public int CoastSeams => values[213];
-        public int ShoalPairs => values[214];
-        public int CoastAlloy => values[215];
-        public int CoastRare => values[216];
-        public int ShoalAlloy => values[217];
-        public bool Progression => values[97] == 1;
-        public int DoctrinePercent => values[98];
-        public int VeteranPercent => values[99];
-        public int VeteranWork => values[100];
-        public int VeteranKills => values[101];
+        public int FerryCapacity => values[Slot.FerryCapacity];
+        public int FellTicks => values[Slot.FellTicks];
+        public int SkimmerTicks => Scale(values[Slot.SkimmerTicks], GatherPercent);
+        public int SkimmerLoad => Scale(values[Slot.SkimmerLoad], YieldPercent);
+        public int CoastSeams => values[Slot.CoastSeams];
+        public int ShoalPairs => values[Slot.ShoalPairs];
+        public int CoastAlloy => values[Slot.CoastAlloy];
+        public int CoastRare => values[Slot.CoastRare];
+        public int ShoalAlloy => values[Slot.ShoalAlloy];
+        public bool Progression => values[Slot.Progression] == 1;
+        public int DoctrinePercent => values[Slot.DoctrinePercent];
+        public int VeteranPercent => values[Slot.VeteranPercent];
+        public int VeteranWork => values[Slot.VeteranWork];
+        public int VeteranKills => values[Slot.VeteranKills];
 
         // The two mutually exclusive first studies share the same terms.
-        private static int ProjectOffset(int project) => project switch
+        private static ProjectFields Project(int project) => project switch
         {
-            1 or 2 => 87, 3 => 92,
-            RidgeAdvance.Optics or RidgeAdvance.Tools => 136,
-            RidgeAdvance.Network => 141,
+            1 or 2 => Slot.Doctrine, 3 => Slot.SiegeStudy,
+            RidgeAdvance.Optics or RidgeAdvance.Tools => Slot.Fit,
+            RidgeAdvance.Network => Slot.Network,
             _ => throw new ArgumentOutOfRangeException(nameof(project))
         };
 
-        public int ProjectAlloy(int project) => values[ProjectOffset(project)];
-        public int ProjectRare(int project) => values[ProjectOffset(project) + 1];
-        public int ProjectTicks(int project) => values[ProjectOffset(project) + 2];
-        public int RequiredAlloy(int project) => values[ProjectOffset(project) + 3];
-        public int RequiredRare(int project) => values[ProjectOffset(project) + 4];
+        public int ProjectAlloy(int project) => values[Project(project).Alloy];
+        public int ProjectRare(int project) => values[Project(project).Rare];
+        public int ProjectTicks(int project) => values[Project(project).Ticks];
+        public int RequiredAlloy(int project) => values[Project(project).RequiredAlloy];
+        public int RequiredRare(int project) => values[Project(project).RequiredRare];
 
         public bool CanTrain(Hull works, Hull kind) => RidgeEconomy.CanTrain(works, kind) &&
             (kind != Hull.Heavy || !HeavyYard || works == Hull.Depot);
 
         public int Shot(Hull attacker, Hull target, int damage)
         {
-            int multiplier = attacker == Hull.Patrol && target == Hull.Heavy ? values[77] :
-                attacker == Hull.Heavy && target == Hull.Patrol ? values[78] :
-                attacker == Hull.Heavy && !RidgeStats.Mobile(target) ? values[79] :
-                attacker == Hull.Patrol && !RidgeStats.Mobile(target) ? values[81] : 100;
+            int multiplier = attacker == Hull.Patrol && target == Hull.Heavy ? values[Slot.GuardVsHeavy] :
+                attacker == Hull.Heavy && target == Hull.Patrol ? values[Slot.HeavyVsGuard] :
+                attacker == Hull.Heavy && !RidgeStats.Mobile(target) ? values[Slot.Siege] :
+                attacker == Hull.Patrol && !RidgeStats.Mobile(target) ? values[Slot.GuardVsBuilding] : 100;
             return damage == 0 ? 0 : Math.Max(1, Scale(damage, multiplier));
         }
 
@@ -628,7 +807,7 @@ namespace Crossing
         private static int SizeFor(int version) => version switch
         {
             1 => LegacyCount, 2 => BalanceCount, 3 => EncounterCount, 4 => DepthCount, 5 => StudyCount, 6 => StandardCount, 7 => 124, 8 => 125, 9 => 149,
-            10 => 171, 11 => OuterLimitIndex, 12 => PermitCount, 13 => PlacementCount,
+            10 => 171, 11 => WorksCount, 12 => PermitCount, 13 => PlacementCount,
             14 => CoastCount, 15 => SpecialistCount, Version or WorldVersion => Count, _ => 0
         };
 
@@ -636,8 +815,8 @@ namespace Crossing
         // Only fields with historical defaults need fixes.
         private static void RestoreLegacyDefaults(int[] draft, int supplied)
         {
-            if (supplied == BalanceCount) draft[72] = 5;
-            if (supplied <= OuterLimitIndex) draft[OuterLimitIndex] = 1;
+            if (supplied == BalanceCount) draft[Slot.AttackStrength] = 5;
+            if (supplied <= WorksCount) draft[Slot.OuterLimit] = 1;
         }
 
         public static bool TryParse(string? text, out RidgeConfig result)
@@ -759,7 +938,7 @@ namespace Crossing
                     worldScale = value == WorldVersion;
                     continue;
                 }
-                int index = Array.FindIndex(settings, s => s.Key == key);
+                int index = IndexOf(key);
                 if (index < 0 || seen[index])
                 {
                     error = $"Unknown or repeated key on line {lineNumber}.";
@@ -851,15 +1030,10 @@ namespace Crossing
         public int RareCost(Hull kind) => Scale(BaseStat(kind, RidgeStat.Rare), CostPercent);
         public int Duration(Hull kind) => Scale(BaseStat(kind, RidgeStat.Duration),
             RidgeStats.Mobile(kind) ? TrainPercent : BuildPercent);
-        public int GatherTicks => Scale(values[26], GatherPercent);
-        public int Load(bool rare) => Scale(rare ? values[28] : values[27], YieldPercent);
-        public int Deposit(int siteId) => siteId switch
-        {
-            >= 0 and <= 5 => values[12 + siteId],
-            >= 6 and <= 9 => values[73 + siteId - 6],
-            10 or 12 => values[12], 11 or 13 => values[15],
-            _ => throw new ArgumentOutOfRangeException(nameof(siteId))
-        };
+        public int GatherTicks => Scale(values[Slot.GatherTicks], GatherPercent);
+        public int Load(bool rare) => Scale(rare ? values[Slot.RareLoad] : values[Slot.AlloyLoad], YieldPercent);
+        public int Deposit(int siteId) => (uint)siteId < Slot.Deposits.Length
+            ? values[Slot.Deposits[siteId]] : throw new ArgumentOutOfRangeException(nameof(siteId));
 
         public int Damage(Hull kind) => Scale(BaseStat(kind, RidgeStat.Damage), DamagePercent);
         public int Hits(Hull kind) => Scale(BaseStat(kind, RidgeStat.Health), HealthPercent);

@@ -24,7 +24,8 @@ namespace Crossing
         // takes the ratio. A loose pane, reel or shop in another kit retains
         // the scale and sockets assigned by that other assembly.
         internal static Vector3 Factor(RidgeSize size) => new(size.ScaleX,size.ScaleY,size.ScaleZ);
-        internal static Vector3 Factor(string key) => Factor(RidgeScale.Get(key));
+        internal static Vector3 Factor(string key,RidgeScaleSnapshot? scale=null) =>
+            Factor((scale ?? RidgeScale.Default).Get(key));
         internal static Vector3 BeforeFit(Vector3 point,Vector3 fit) =>
             new(point.x/fit.x,point.y/fit.y,point.z/fit.z);
 
@@ -35,9 +36,10 @@ namespace Crossing
             (east ? EastDeck : PublicDeck)*(1-vertical);
 
         internal static Transform Lift(Transform sill, Material finish, bool east=false,
-                                       Vector3 position=default, bool fitShaft=false, bool field=false)
+                                       Vector3 position=default, bool fitShaft=false, bool field=false,
+                                       RidgeScaleSnapshot? scale=null)
         {
-            var fit=Factor(east ? "Lift-east" : "Lift-public");
+            var fit=Factor((scale ?? RidgeSceneClock.ScaleOf(sill)).Get(east ? "Lift-east" : "Lift-public"));
             position.y+=LiftDatum(east,fit.y);
             var car=Place(sill,east ? "EastLift" : "PublicLift",position,finish);
             // A native shaft owns the guide spacing, but storey heights
@@ -63,7 +65,7 @@ namespace Crossing
             if (source == null) throw new System.InvalidOperationException("Missing Ridge assembly MarketRow");
             var row = Object.Instantiate(source, site, false);
             row.transform.SetLocalPositionAndRotation(position, rotation);
-            row.transform.localScale = Factor("MarketRow");
+            row.transform.localScale = Factor("MarketRow",RidgeSceneClock.ScaleOf(site));
             if (useLiveLayer)
                 foreach (var part in row.GetComponentsInChildren<Transform>(true))
                     part.gameObject.layer = LiveLayer;

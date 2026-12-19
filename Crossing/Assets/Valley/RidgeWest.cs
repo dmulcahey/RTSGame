@@ -160,7 +160,7 @@ namespace Crossing
             m.Housing(P(0,1.97f,.88f),P(18,4.04f,6.24f),.27f,.08f,Shade);
             // Each opening uses the same complete office bay. The lights in
             // ValleyScene stay at their original positions below the hoods.
-            var fit=RidgeKit.Factor("Booth-west");
+            var fit=RidgeKit.Factor("Booth-west",RidgeSceneClock.ScaleOf(root));
             Vector3 Bay(float x,float u,float h,float v) => P(x,0,-4)+Vector3.Scale(P(u,h,v),fit);
             for(int i=-1;i<=1;i++)
             {

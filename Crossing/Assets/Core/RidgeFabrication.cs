@@ -28,7 +28,7 @@ namespace Crossing
 
         public static RidgeSite Lot(Contact producer)=>producer.WorldScale && producer.Bay!=0 ?
             new RidgeSite(true,producer.Id,producer.Seat,Product(producer.Kind),
-                producer.PlannedX,producer.PlannedY,producer.PlannedHeading) :
+                producer.PlannedX,producer.PlannedY,producer.PlannedHeading,producer.Scale) :
             Lot(new RidgeSite(producer),producer.Bay);
 
         // Historical tickets reserved the entire turning circle. Modern
@@ -38,8 +38,8 @@ namespace Crossing
             var p=Location(producer,bay);
             var product=Product(producer.Kind);
             if(producer.WorldScale)
-                return new RidgeSite(true,producer.Id,producer.Seat,product,p.X,p.Y,producer.Heading);
-            int r=RidgeConvoy.Radius(product);
+                return new RidgeSite(true,producer.Id,producer.Seat,product,p.X,p.Y,producer.Heading,producer.Scale);
+            int r=producer.Scale.Radius(product);
             return new RidgeSite(producer.Id,producer.Seat,product,p.X,p.Y,r,r);
         }
 
@@ -60,7 +60,7 @@ namespace Crossing
         private static bool Reaches(RidgeSite producer,RidgeSite body)=>
             producer.Kind==Hull.Crane ?
                 RidgeActions.LiftReach(producer.X,producer.Y,body.X,body.Y) :
-                producer.Distance(body.X,body.Y)<=RidgeScale.Service(body.Kind)+1;
+                producer.Distance(body.X,body.Y)<=producer.Scale.Service(body.Kind)+1;
 
         internal static string AssemblyNeed(DuelView view,Contact producer,Hull kind,Directive order)
         {
@@ -68,7 +68,7 @@ namespace Crossing
                 order.X!=(int)kind || order.Y!=0 || order.Unit!=producer.Id || Product(producer.Kind)!=kind ||
                 (uint)order.Heading>=3600 || !view.Layout.Contains(order.X2,order.Y2))
                 return "Choose an assembly point on the survey.";
-            var body=new RidgeSite(true,producer.Id,producer.Seat,kind,order.X2,order.Y2,order.Heading);
+            var body=new RidgeSite(true,producer.Id,producer.Seat,kind,order.X2,order.Y2,order.Heading,view.Layout.Scale);
             if(!Reaches(new RidgeSite(producer),body)) return "Choose a point within reach of this producer.";
             return RidgeConvoy.Fits(view.Layout,kind,body.X,body.Y,body.Heading) ? "" :
                 "The assembled body needs unobstructed ground.";
@@ -117,8 +117,8 @@ namespace Crossing
                 {
                     if(c.Health<=0) continue;
                     bool ours=c.Seat==view.Seat;
-                    if(Duel.TargetOverlap(kind,area.X,area.Y,c.Kind,c.X,c.Y) ||
-                        ours && Duel.TargetOverlap(kind,area.X,area.Y,c.Kind,c.TargetX,c.TargetY) ||
+                    if(Duel.TargetOverlap(kind,area.X,area.Y,c.Kind,c.X,c.Y,view.Layout.Scale) ||
+                        ours && Duel.TargetOverlap(kind,area.X,area.Y,c.Kind,c.TargetX,c.TargetY,view.Layout.Scale) ||
                         ours && c.Placement && c.FoundationId==0 && Intersects(area,
                             RidgeSiting.Site(view.Layout,c.Id,c.Seat,c.PlannedKind,c.PlannedX,c.PlannedY)))
                     {
@@ -157,7 +157,7 @@ namespace Crossing
             if(exact)
             {
                 if(RidgeFabrication.AssemblyNeed(v,host,kind,order)!="") return false;
-                lot=new RidgeSite(true,host.Id,host.Seat,kind,order.X2,order.Y2,order.Heading);
+                lot=new RidgeSite(true,host.Id,host.Seat,kind,order.X2,order.Y2,order.Heading,Scale);
             }
             else
             {
@@ -176,7 +176,7 @@ namespace Crossing
             {
                 var job=producer.Training.Peek();
                 area=layout.WorldScale ?
-                    new RidgeSite(true,producer.Id,producer.Seat,job.Kind,producer.PlannedX,producer.PlannedY,producer.PlannedHeading) :
+                    new RidgeSite(true,producer.Id,producer.Seat,job.Kind,producer.PlannedX,producer.PlannedY,producer.PlannedHeading,Scale) :
                     RidgeFabrication.Lot(SiteOf(producer),job.Bay);
                 return true;
             }

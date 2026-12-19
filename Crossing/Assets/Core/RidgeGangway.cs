@@ -13,10 +13,11 @@ namespace Crossing
         public const int Inset=1000, PlateLength=4000;
         public const int OpenTicks=(StowedAngle*Duel.Rate+DegreesPerSecond-1)/DegreesPerSecond;
         public const int Stations=RidgeConfig.MaxFerryCapacity;
-        public static int Step=>Math.Max(RidgeCoast.StepDistance,RidgeScale.Wall(Hull.Heavy)+2);
+        public static int Step=>StepFor(RidgeScale.Default);
+        public static int StepFor(RidgeScaleSnapshot scale)=>Math.Max(RidgeCoast.StepDistance,scale.Wall(Hull.Heavy)+2);
         public static int Landing=>RidgeCoast.FerryDistance+Step;
 
-        public static (int X,int Z) Station(Side side,int slot)=>Station(RidgeScale.For(side,Hull.Ferry),slot);
+        public static (int X,int Z) Station(Side side,int slot)=>Station(RidgeScale.Default.For(side,Hull.Ferry),slot);
 
         public static (int X,int Z) Station(RidgeSize ferry,int slot)
         {
@@ -33,31 +34,36 @@ namespace Crossing
         // Move along a measured polyline. Backing and advancing use the
         // same heading. Both files merge at the dry tip of the plate without
         // turning a loaded chassis against a rail or through its neighbour.
-        private static (int Start,int End,int Diagonal) Merge(Side side)
+        private static (int Start,int End,int Diagonal) Merge(RidgeSize size,int landing)
         {
-            var last=Station(side,Stations-1);
-            var size=RidgeScale.For(side,Hull.Ferry);
-            int end=Math.Min(Landing,(int)Math.Round((size.SourceDepth*.5-Inset+PlateLength)*
+            var last=Station(size,Stations-1);
+            int end=Math.Min(landing,(int)Math.Round((size.SourceDepth*.5-Inset+PlateLength)*
                 size.Depth/size.SourceDepth));
             int dz=end-last.Z;
             return (last.Z,end,(int)Math.Ceiling(Math.Sqrt((long)last.X*last.X+(long)dz*dz)));
         }
 
-        public static int Length(Side side,int slot)
+        public static int Length(Side side,int slot)=>Length(side,slot,RidgeScale.Default);
+        public static int Length(Side side,int slot,RidgeScaleSnapshot scale)
         {
-            var a=Station(side,slot);
-            var m=Merge(side);
-            return m.Start-a.Z+m.Diagonal+Landing-m.End;
+            var ferry=scale.For(side,Hull.Ferry);
+            var a=Station(ferry,slot);
+            int landing=RidgeCoast.FerryDistance+StepFor(scale);
+            var m=Merge(ferry,landing);
+            return m.Start-a.Z+m.Diagonal+landing-m.End;
         }
 
-        public static (int X,int Z) Point(Side side,int slot,int progress)
+        public static (int X,int Z) Point(Side side,int slot,int progress)=>Point(side,slot,progress,RidgeScale.Default);
+        public static (int X,int Z) Point(Side side,int slot,int progress,RidgeScaleSnapshot scale)
         {
-            var a=Station(side,slot);
-            var m=Merge(side);
+            var ferry=scale.For(side,Hull.Ferry);
+            var a=Station(ferry,slot);
+            int landing=RidgeCoast.FerryDistance+StepFor(scale);
+            var m=Merge(ferry,landing);
             int distance=Math.Max(0,progress);
             if(distance<=m.Start-a.Z) return (a.X,a.Z+distance);
             distance-=m.Start-a.Z;
-            if(distance>=m.Diagonal) return (0,Math.Min(Landing,m.End+distance-m.Diagonal));
+            if(distance>=m.Diagonal) return (0,Math.Min(landing,m.End+distance-m.Diagonal));
             double fraction=distance/(double)m.Diagonal;
             return ((int)Math.Round(a.X*(1-fraction)),m.Start+(int)Math.Round((m.End-m.Start)*fraction));
         }
@@ -111,7 +117,7 @@ namespace Crossing
                 var guest=CrossingGuest(room)?.Crew;
                 if(guest==null || guest==actor) continue;
                 if(RidgeFleet.Obstructs(guest.X,guest.Y,sweep?actor.X:x,sweep?actor.Y:y,x,y,
-                    RidgeScale.Gap(actor.Kind,guest.Kind))) return guest;
+                    Scale.Gap(actor.Kind,guest.Kind))) return guest;
             }
             return null;
         }
@@ -124,7 +130,7 @@ namespace Crossing
                 if(room.Host.Kind!=Hull.Ferry || room.Host.Health<=0) continue;
                 var guest=CrossingGuest(room)?.Crew;
                 if(guest==null) continue;
-                int gap=RidgeScale.Gap(kind,guest.Kind);
+                int gap=Scale.Gap(kind,guest.Kind);
                 if(Distance2(guest,x,y)<(long)gap*gap) return true;
             }
             return false;
@@ -148,7 +154,7 @@ namespace Crossing
 
         private void PositionRider(Unit ship,Unit crew)
         {
-            var point=RidgeGangway.Point(sides[ship.Seat],crew.Slot,crew.WorkTicks);
+            var point=RidgeGangway.Point(sides[ship.Seat],crew.Slot,crew.WorkTicks,Scale);
             double dx=ship.FaceX,dy=ship.FaceY;
             double length=Math.Sqrt(dx*dx+dy*dy);
             if(length==0) return;
@@ -167,7 +173,7 @@ namespace Crossing
             CancelBoarding(crew);
             crew.FiringAt=-1;
             crew.Slot=slot;
-            crew.WorkTicks=RidgeGangway.Length(sides[ship.Seat],slot);
+            crew.WorkTicks=RidgeGangway.Length(sides[ship.Seat],slot,Scale);
             // RidgeTravel already spent this tick's movement reaching
             // the dry end. Start backing aboard on the next tick.
             crew.ServiceAt=Tick+1;
@@ -264,7 +270,7 @@ namespace Crossing
             var crew=active.Crew;
             if(Tick<crew.ServiceAt) return;
             var side=sides[ship.Seat];
-            int length=RidgeGangway.Length(side,crew.Slot);
+            int length=RidgeGangway.Length(side,crew.Slot,Scale);
             int step=(int)(((long)Tick*crew.Speed)/Rate-((long)(Tick-1)*crew.Speed)/Rate);
             int prior=crew.WorkTicks;
             crew.WorkTicks=active.Leaving ? Math.Min(length,prior+step) : Math.Max(0,prior-step);
@@ -304,9 +310,9 @@ namespace Crossing
                 return;
             }
 
-            int gap=RidgeScale.Gap(crew.Kind,crew.Kind);
+            int gap=Scale.Gap(crew.Kind,crew.Kind);
             foreach(var next in room.Guests)
-                gap=Math.Max(gap,RidgeScale.Gap(crew.Kind,next.Crew.Kind));
+                gap=Math.Max(gap,Scale.Gap(crew.Kind,next.Crew.Kind));
             var known=TravelFor(crew.Seat);
             bool ClearTo(int along,int across)
             {
@@ -317,7 +323,7 @@ namespace Crossing
                     if(other==crew || other.Health<=0 || other.Speed<=0 || RidgeStats.Marine(other.Kind) ||
                        other.Seat!=crew.Seat && !RidgeVisible(crew.Seat,other)) continue;
                     if(RidgeFleet.Obstructs(other.X,other.Y,crew.X,crew.Y,p.X,p.Y,
-                       RidgeScale.Gap(crew.Kind,other.Kind))) return false;
+                       Scale.Gap(crew.Kind,other.Kind))) return false;
                 }
                 if(!RidgeRoute(crew,p.X,p.Y)) return false;
                 crew.State=Work.Move;

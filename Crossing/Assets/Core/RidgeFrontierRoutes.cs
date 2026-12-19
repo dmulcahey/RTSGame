@@ -134,7 +134,7 @@ namespace Crossing
                 if(u.Seat!=worker.Seat && u.Health>0 && u.BuildTicks==0 && Config.Damage(u.Kind)>0 &&
                    RidgeVisible(worker.Seat,u))
                     guns.Add(new Contact { Seat=u.Seat,Kind=u.Kind,Health=u.Health,X=Round(u.X),Y=Round(u.Y),
-                        WorldScale=layout.WorldScale,Heading=u.Heading,FaceX=u.FaceX,FaceY=u.FaceY });
+                        WorldScale=layout.WorldScale,Scale=Scale,Heading=u.Heading,FaceX=u.FaceX,FaceY=u.FaceY });
             return new DuelView { Seat=worker.Seat,Config=Config,Layout=TravelFor(worker.Seat),Units=guns.ToArray() };
         }
 

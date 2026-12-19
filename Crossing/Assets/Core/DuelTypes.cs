@@ -64,6 +64,8 @@ namespace Crossing
         public FieldDetail Detail;
         public int Id, Seat, X, Y, Health, Maximum, TargetX, TargetY, FiringAt;
         public bool WorldScale;
+        // Detached reports retain the immutable dimensions used to create them.
+        public RidgeScaleSnapshot Scale { get; internal set; } = RidgeScale.Default;
         // Derived from the public seat assignment, never a separate wire value.
         public Side? Faction;
         public int Heading, PlannedHeading;

@@ -12,10 +12,13 @@ namespace Crossing
         private int searches;
 
         private int Gap(Unit a, Unit b) => layout.WorldScale
-            ? RidgeScale.Gap(a.Kind, b.Kind) : Gap(a.Kind, b.Kind);
-        public static int Gap(Hull a, Hull b) =>
+            ? Scale.Gap(a.Kind, b.Kind) : Gap(a.Kind, b.Kind, Scale);
+        public static int Gap(Hull a, Hull b) => Gap(a,b,RidgeScale.Default);
+        // Preserve the existing centre-spacing policy for readers that do
+        // not use a movement sweep. Only the resolved turning radii vary.
+        internal static int Gap(Hull a, Hull b, RidgeScaleSnapshot scale) =>
             RidgeStats.Marine(a) && RidgeStats.Marine(b) ? RidgeFleet.Separation :
-            RidgeConvoy.Large(a) || RidgeConvoy.Large(b) ? RidgeConvoy.Radius(a) + RidgeConvoy.Radius(b) :
+            RidgeConvoy.Large(a) || RidgeConvoy.Large(b) ? scale.Radius(a) + scale.Radius(b) :
             a == Hull.Lead && b == Hull.Lead ? LeadGap :
             a == Hull.Lead || b == Hull.Lead ? MixedGap : WalkerGap;
 
@@ -95,7 +98,7 @@ namespace Crossing
             for (int i = 0; i < map.SpanCount; i++)
             {
                 if (!map.Open(i)) continue;
-                int wall = map.WorldScale ? RidgeScale.Wall(kind) : RidgeLayout.Clearance;
+                int wall = map.WorldScale ? map.Scale.Wall(kind) : RidgeLayout.Clearance;
                 int shift = Math.Min(i == 0 ? 2400 : 1800, map.LaneClearance(i) - wall);
                 int candidate = map.SpanY(i) + dir * Math.Max(0,shift);
                 double cost = Cost(candidate);
@@ -363,7 +366,7 @@ namespace Crossing
             if (u.Retry <= Tick && searches > 0)
             {
                 bool sea=RidgeStats.Marine(u.Kind);
-                int look=sea?RidgeCoast.HullRadius:Math.Max(1500,RidgeConvoy.Radius(u.Kind));
+                int look=sea?RidgeCoast.HullRadius:Math.Max(1500,Scale.Radius(u.Kind));
                 if (u.Path.Count > 1 && distance < (sea?RidgeFleet.Separation:7200) && ParkedAhead(u,p.X,p.Y)) return;
                 if (distance > look && (Tick + u.Id) % 6 == 0 &&
                     ParkedAhead(u,u.X+look*vx,u.Y+look*vy)) return;

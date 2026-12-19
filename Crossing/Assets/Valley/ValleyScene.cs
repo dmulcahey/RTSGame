@@ -662,7 +662,7 @@ namespace Crossing
         internal static bool SameSurvey(RidgeMap? a, RidgeMap b)
         {
             if (a == b) return true;
-            if (a == null || a.FreePlacement != b.FreePlacement || a.Fingerprint != b.Fingerprint) return false;
+            if (a == null || a.Scale.PhysicalRevision != b.Scale.PhysicalRevision || a.FreePlacement != b.FreePlacement || a.Fingerprint != b.Fingerprint) return false;
             for (int j = 0; j < RidgeMap.Fields; j++)
                 if (a[j] != b[j]) return false;
             return true;
@@ -1004,6 +1004,7 @@ namespace Crossing
                 var retiring=publicWorks;
                 shopLights.RemoveAll(item=>!item.lamp || item.lamp.transform.IsChildOf(retiring));
                 publicWorks.gameObject.SetActive(false);
+                RidgeSceneClock.Release(publicWorks);
                 Object.Destroy(publicWorks.gameObject);
                 publicWorks=null;
             }
@@ -1068,6 +1069,23 @@ namespace Crossing
             return false;
         }
 
+        // The lintels and glazing are part of the baked ward. A changed
+        // header must rebuild that source too, independently of car meshes.
+        internal void ClearWards()
+        {
+            for (int side=0;side<homes.Length;side++)
+            {
+                var ward=homes[side];
+                if (ward!=null)
+                {
+                    ward.SetActive(false);
+                    RidgeSceneClock.Release(ward.transform);
+                    Object.Destroy(ward);
+                }
+                homes[side]=null;
+            }
+        }
+
         internal void BindSurvey(DuelView? state)
         {
             if(state==null) SetWardDrives(default,default);
@@ -1102,12 +1120,7 @@ namespace Crossing
                     forkTrees[k]=null;
                     standing[k]=false;
                 }
-                for (int side=0;side<2;side++)
-                {
-                    var old=homes[side];
-                    if (old!=null) { old.SetActive(false); Object.Destroy(old); }
-                    homes[side]=null;
-                }
+                ClearWards();
                 chart=state?.Layout;
                 // The placement mode is match data. Preserve it on the public
                 // terrain copy without importing either seat's footing or crew.
@@ -1158,7 +1171,7 @@ namespace Crossing
                     post.gameObject.layer=8;
                     var faction=side==state.Seat?state.Own:state.Rival;
                     if (chart.WorldScale)
-                        RidgeBuildingFit.Signal(post,faction,fieldWorks);
+                        RidgeBuildingFit.Signal(post,faction,fieldWorks,chart.Scale);
                     else
                     {
                         RidgeKit.Place(post,faction==Side.FarShore?"WatchTowerFS":"WatchTowerCU",Vector3.zero,fieldWorks);
@@ -1217,6 +1230,7 @@ namespace Crossing
                     // Setup can move a founding HQ several times at tick
                     // zero. The ward caches world poses, including its trees.
                     ward.SetActive(false);
+                    RidgeSceneClock.Release(ward.transform);
                     Object.Destroy(ward);
                     ward=null;
                 }

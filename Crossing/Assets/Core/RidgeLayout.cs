@@ -187,7 +187,13 @@ namespace Crossing
         // The archive always stores all parameters, including any subsequent edits.
         private int? sourceSeed;
         internal int? SourceSeed => Survey.sourceSeed;
-        private RidgeMap Revised(int[] values) => new RidgeMap(values,WorldScale) { sourceSeed = SourceSeed };
+        private RidgeMap Revised(int[] values, bool? worldScale = null, RidgeScaleSnapshot? scale = null) =>
+            new RidgeMap(values,worldScale??WorldScale,scale??Scale) { sourceSeed = SourceSeed };
+
+        // A caller may reuse its original survey across fixtures. Start with
+        // separate terrain caches even when the design revision is unchanged.
+        internal RidgeMap ForDeployment(bool worldScale) =>
+            Revised(plan,worldScale || WorldScale).WithSites(Array.Empty<RidgeSite>());
 
         public static RidgeMap Generate(int seed, bool compact = false, int coverCount = Breaks, bool extended = true)
         {
@@ -289,15 +295,28 @@ namespace Crossing
             return hi<=lo*1.18 && (!Extended || NorthernRoutes());
         }
         public bool WorldScale { get; }
+        public RidgeScaleSnapshot Scale { get; }
+        // Rebuild the terrain, coast and movement bounds from the original
+        // survey. Occupancy and seat memories belong to a particular match.
+        public RidgeMap WithScale(RidgeScaleSnapshot scale)
+        {
+            if (scale == null) throw new ArgumentNullException(nameof(scale));
+            if (ReferenceEquals(scale, Scale)) return this;
+            if (Survey != this) throw new InvalidOperationException("Rebuild from the survey before deployment.");
+            return Revised(plan,scale:scale);
+        }
+
         public RidgeMap AtScale(bool enabled = true)
         {
             if (enabled == WorldScale) return this;
             if (Survey != this) throw new InvalidOperationException("Change scale on the survey before deployment.");
-            return new RidgeMap(plan, enabled) { sourceSeed = SourceSeed };
+            return Revised(plan,enabled);
         }
 
-        public RidgeMap(int[] parameters, bool worldScale = false)
+        public RidgeMap(int[] parameters, bool worldScale = false) : this(parameters, worldScale, RidgeScale.Default) { }
+        private RidgeMap(int[] parameters, bool worldScale, RidgeScaleSnapshot scale)
         {
+            Scale = scale;
             WorldScale = worldScale;
             if (parameters.Length != Fields || (uint)parameters[Extension]>Extensions || parameters[LandFields]<0 || parameters[62]<0 ||
                 parameters[GapIndex]<MinGapMetres-DefaultGapMetres ||
@@ -317,6 +336,7 @@ namespace Crossing
             RidgeSite[]? structures=null,RidgeSite[]? supports=null,int? cables=null)
         {
             original=survey.Survey;
+            Scale=survey.Scale;
             WorldScale=survey.WorldScale;
             plan=survey.plan;
             Fingerprint=survey.Fingerprint;
@@ -480,8 +500,8 @@ namespace Crossing
             int depth=NodeHalfZ+RidgeSite.Access;
             if(WorldScale)
             {
-                var size=RidgeScale.DryOre(type);
-                depth=size.HalfY+RidgeScale.Service(Hull.Worker);
+                var size=Scale.DryOre(type);
+                depth=size.HalfY+Scale.Service(Hull.Worker);
                 // Smaller trays still require a full carrier between lanes.
                 lateral=(int)Math.Round(lateral*Math.Max(1.0,(double)size.Width/size.SourceWidth));
             }
@@ -654,7 +674,7 @@ namespace Crossing
                 var site = Site(i);
                 if (WorldScale)
                 {
-                    var deposit=RidgeScale.DryOre(site.Type);
+                    var deposit=Scale.DryOre(site.Type);
                     walls[buildings+i]=Box(site.X,site.Y,deposit.HalfX,deposit.HalfY);
                 }
                 else walls[buildings + i] = Box(site.X, site.Y, PadHalfX, NodeHalfZ);

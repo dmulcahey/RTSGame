@@ -11,6 +11,8 @@ namespace Crossing
     {
         public readonly int Id, Seat, X, Y, HalfX, HalfY, LocalHalfX, LocalHalfY, Heading;
         public readonly bool WorldScale;
+        private readonly RidgeScaleSnapshot? scale;
+        public RidgeScaleSnapshot Scale => scale ?? RidgeScale.Default;
         private readonly double cosine, sine;
         public readonly Hull Kind;
         public const int Access=1300, Faces=4*3, ExitCount=Faces;
@@ -19,20 +21,31 @@ namespace Crossing
         public const int MaxRelief=600;
 
         public RidgeSite(int id,int seat,Hull kind,int x,int y)
-            : this(id,seat,kind,x,y,RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Width/2 :
-                    kind==Hull.Tower ? TowerHalf : PadHalfX,
-                RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Depth/2 :
-                    kind==Hull.Tower ? TowerHalf : PadHalfZ) { }
-        public RidgeSite(Contact c) : this(c.WorldScale,c.Id,c.Seat,c.Kind,c.X,c.Y,c.Heading) { }
-        public RidgeSite(bool worldScale,int id,int seat,Hull kind,int x,int y,int heading=0)
-            : this(id,seat,kind,x,y,
-                worldScale ? RidgeScale.Site(kind).HalfX : RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Width/2 :
-                    kind==Hull.Tower ? TowerHalf : PadHalfX,
-                worldScale ? RidgeScale.Site(kind).HalfY : RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Depth/2 :
-                    kind==Hull.Tower ? TowerHalf : PadHalfZ,heading,worldScale) { }
-        public RidgeSite(int id,int seat,Hull kind,int x,int y,int halfX,int halfY,int heading=0,bool worldScale=false)
+            : this(false,id,seat,kind,x,y) { }
+        public RidgeSite(Contact c) : this(c.WorldScale,c.Id,c.Seat,c.Kind,c.X,c.Y,c.Heading,c.Scale) { }
+        public RidgeSite(bool worldScale,int id,int seat,Hull kind,int x,int y,int heading=0,RidgeScaleSnapshot? scale=null)
+        {
+            int halfX,halfY;
+            if (worldScale || RidgeDesigns.Added(kind))
+            {
+                var size=(scale??RidgeScale.Default).Site(kind);
+                // World footprints round an odd millimetre out. Historical
+                // surveys and centre-spacing checks keep the original floor.
+                halfX=worldScale ? size.HalfX : size.Width/2;
+                halfY=worldScale ? size.HalfY : size.Depth/2;
+            }
+            else
+            {
+                halfX=kind==Hull.Tower ? TowerHalf : PadHalfX;
+                halfY=kind==Hull.Tower ? TowerHalf : PadHalfZ;
+            }
+            this=new RidgeSite(id,seat,kind,x,y,halfX,halfY,heading,worldScale,scale);
+        }
+        public RidgeSite(int id,int seat,Hull kind,int x,int y,int halfX,int halfY,int heading=0,bool worldScale=false,
+            RidgeScaleSnapshot? scale=null)
         {
             if ((uint)heading>=3600) throw new ArgumentOutOfRangeException(nameof(heading));
+            this.scale=scale;
             Id=id; Seat=seat; Kind=kind; X=x; Y=y; Heading=heading; WorldScale=worldScale;
             LocalHalfX=halfX; LocalHalfY=halfY;
             double angle=heading*(Math.PI/1800);
@@ -291,7 +304,7 @@ namespace Crossing
             int south=build && Kind==Hull.Depot ? 1 : -1;
             return ToWorld(shift*Math.Min(StandPitch,LocalHalfX),south*direction*(LocalHalfY+clearance));
         }
-        internal int ServiceOffset => WorldScale ? RidgeScale.Service(Hull.Worker) : Access;
+        internal int ServiceOffset => WorldScale ? Scale.Service(Hull.Worker) : Access;
         public (int X,int Y) Approach(int index) => Stand(index,true,ServiceOffset);
         public (int X,int Y) Exit(int index) => Stand(index,false,ServiceOffset);
         public (int X,int Y) ExitAt(int index,int clearance) => Stand(index,false,clearance);

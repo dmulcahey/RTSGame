@@ -331,7 +331,7 @@ namespace Crossing
             }
             // The next guest may be a second Heavy. Clear its real gap,
             // including the millimetre lost when the vector is rotated.
-            int distance=(layout.WorldScale ? RidgeScale.Gap(crew.Kind,Hull.Heavy) : MixedGap)+1;
+            int distance=(layout.WorldScale ? Scale.Gap(crew.Kind,Hull.Heavy) : MixedGap)+1;
             int diagonal = (int)Math.Ceiling(distance / Math.Sqrt(2));
             if (ClearTo(distance,0) || ClearTo(diagonal,diagonal) ||
                 ClearTo(diagonal,-diagonal)) crew.State = Work.Move;

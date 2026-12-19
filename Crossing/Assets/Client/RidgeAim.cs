@@ -44,7 +44,7 @@ namespace Crossing
                 // A rotated dock can fit where a bank-normal one would fail.
                 // Project the chosen bearing, then validate at the exact lip.
                 if (v.Layout.Coast is RidgeCoast coast && ridge!.CoastPick(pixel,out int x,out int y,shore:true) &&
-                    coast.TryDock(x,y,out var dock,RidgeCoast.DryLength,aimHeading))
+                    coast.TryDock(x,y,out var dock,RidgePier.For(v.Layout.WorldScale,v.Layout.Scale).DryLength,aimHeading))
                     return new Target(Subject.Ground,-1,dock.X,dock.Y);
             }
             return RidgeSelection.SiteAt(ridge!,v,pixel,kind);
@@ -203,7 +203,7 @@ namespace Crossing
             if (PlacingCampus) return WorksGhost(v,x,y,heading).Footprint(v.Seat,v.Own);
             if (!positioningOperation) return RidgeSiting.Site(v.Layout,0,v.Seat,placement??Hull.Base,x,y,heading);
             if (SiteOperator(v) is Contact owner && OperationSiteKind(owner,operationSite) is Hull kind)
-                return new RidgeSite(true,operationLoad,v.Seat,kind,x,y,heading);
+                return new RidgeSite(true,operationLoad,v.Seat,kind,x,y,heading,v.Layout.Scale);
             return null;
         }
 

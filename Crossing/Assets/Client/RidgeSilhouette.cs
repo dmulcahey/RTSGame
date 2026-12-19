@@ -90,6 +90,8 @@ namespace Crossing
 
             // The HUD, the selected group and the mouse can all query the
             // same site in a frame. Read the mounted LOD and bounds once.
+            internal void Invalidate() => displayed=-1;
+
             private void Prepare(Camera lens,int frame)
             {
                 if(frame==displayed) return;

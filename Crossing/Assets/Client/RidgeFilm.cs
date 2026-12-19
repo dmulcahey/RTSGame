@@ -380,9 +380,9 @@ namespace Crossing
             Root.SetLocalPositionAndRotation(point,tilt);
         }
 
-        internal void SetLintelGameplay(bool playing,bool worldScale=false)
+        internal void SetLintelGameplay(bool playing,bool worldScale=false,RidgeScaleSnapshot? scale=null)
         {
-            var fit = RidgeWalkerFit.For(Side.FarShore,Hull.Lead,worldScale);
+            var fit = RidgeWalkerFit.For(Side.FarShore,Hull.Lead,worldScale,scale);
             gameplay = playing;
             strideScale = playing ? fit.Stride : 1;
             Vector3 size = playing ? fit.Body : Vector3.one;

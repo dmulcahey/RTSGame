@@ -19,6 +19,17 @@ namespace Crossing
             return clock.cabins;
         }
 
+        internal static RidgeScaleSnapshot ScaleOf(Transform owner) =>
+            owner.GetComponentInParent<RidgeSceneClock>(true)?.cabins.Scale ?? RidgeScalePresentation.Default;
+
+        // Repeated deployment moves can retire a ward without a revision.
+        // Drop its bindings as soon as the owner deactivates the hierarchy.
+        internal static void Release(Transform retiring) =>
+            retiring.GetComponentInParent<RidgeSceneClock>(true)?.cabins.Release(retiring);
+
+        internal void Replace(RidgeScaleSnapshot next) => cabins.Replace(next);
+        internal void Collect() => cabins.Collect();
+
         void OnDestroy() => cabins.Dispose();
 
         internal void Register(RidgeWaterfront site) => sites.Add(site);

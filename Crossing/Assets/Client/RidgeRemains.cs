@@ -100,10 +100,10 @@ namespace Crossing
         {
             internal readonly Vector3 Shoulder, Race;
 
-            internal FallenMount(Side side, RidgeSize wreck, Vector3 socket)
+            internal FallenMount(Side side, RidgeSize wreck, Vector3 socket,RidgeScaleSnapshot? scale=null)
             {
                 const float stock = RidgeCompany.Scale;
-                var fit = RidgeWalkerFit.For(side, Hull.Heavy, true);
+                var fit = RidgeWalkerFit.For(side, Hull.Heavy, true,scale);
                 bool cu = side == Side.Custodians;
 
                 // Span of the fixed Heavy armour / span of the salvaged
@@ -191,7 +191,7 @@ namespace Crossing
                         // Apply a terminal crease once to the witnessed skin only.
                         if (loss.Paint is Side side) RidgeCondition.Broken(nextFrame,side);
                     }
-                    if (map.WorldScale) size = RidgeScale.Get(style switch
+                    if (map.WorldScale) size = map.Scale.Get(style switch
                     {
                         1 => "Wreck-CU", 2 => "Wreck-FS", _ => "Wreck-Bare"
                     });
@@ -212,7 +212,7 @@ namespace Crossing
                     race.localPosition = pin;
                     if (map.WorldScale && loss.Paint is Side side)
                     {
-                        var mount = new FallenMount(side, size, pin);
+                        var mount = new FallenMount(side, size, pin,map.Scale);
                         race.localScale = mount.Race;
                         shoulder = side == Side.Custodians
                             ? ivory ??= RidgeKit.Place(site, "CombatMantleCU", Vector3.zero, works)
@@ -240,7 +240,7 @@ namespace Crossing
                     cable ??= RidgeKit.Place(site, "WreckCable", Vector3.zero, works);
                     // The detachable coil keeps its own scale after stripping.
                     // Only its attachment follows the deformed chassis.
-                    cable.localScale = map.WorldScale ? RidgeKit.Factor("Wreck-cable") : Vector3.one;
+                    cable.localScale = map.WorldScale ? RidgeKit.Factor("Wreck-cable",map.Scale) : Vector3.one;
                     cable.localPosition = frame != null ? Socket(frame, "Cable") : loss.Coil ?? Vector3.zero;
                     coil = cable.localPosition;
                 }

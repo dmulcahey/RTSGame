@@ -260,17 +260,25 @@ namespace Crossing
 
         private void RidgeStep()
         {
+            EnterPhase(RidgePhase.Clock);
             Tick++;
             if(RidgeTactics.Light(Config,Tick)<RidgeTactics.Light(Config,Tick-1)) RetireEvents();
+            EnterPhase(RidgePhase.Grid);
             GridStep();
+            EnterPhase(RidgePhase.Pursuit);
             RidgePursuit();
+            EnterPhase(RidgePhase.Travel);
             RidgeTravel();
+            EnterPhase(RidgePhase.Combat);
             RidgeCombat();
+            EnterPhase(RidgePhase.Features);
             ResolveFeatures();
+            EnterPhase(RidgePhase.Engineering);
             EngineeringStep();
 
             // Both sides' damage resolves before either result. Dead carriers
             // cannot unload and destroyed factories cannot complete orders.
+            EnterPhase(RidgePhase.Casualties);
             int survivors = 0;
             foreach (var u in units)
             {
@@ -286,22 +294,28 @@ namespace Crossing
             }
             int casualties=units.RemoveAll(u => u.Health <= 0);
             if(casualties!=0) RefreshBuildings();
+            EnterPhase(RidgePhase.Shelter);
             ShelterStep();
+            EnterPhase(RidgePhase.Escort);
             EscortStep();
-            if(survivors==3) WorksStep();
+            if(survivors==3) { EnterPhase(RidgePhase.Works); WorksStep(); }
+            EnterPhase(RidgePhase.Observation);
             if(layout.FreePlacement && layout.Extended && Config.WorksEnabled) RefreshBuildings();
             else ObserveBuildings();
+            EnterPhase(RidgePhase.Allocation);
             GridAllocate();
 #if CROSSING_PROBE
             if(Probe.Hold) foreach(var unit in units)
                 if(unit.Seat==0 && unit.Kind==Hull.Base) grid[0].Held[unit.Id]=1;
 #endif
+            EnterPhase(RidgePhase.Victory);
             if (survivors != 3)
             {
                 Winner = survivors == 0 ? 2 : survivors - 1;
                 return;
             }
 
+            EnterPhase(RidgePhase.Economy);
             for (int seat=0;seat<RidgeMap.Players;seat++)
             {
                 CivicStep(seat);
@@ -311,6 +325,7 @@ namespace Crossing
             }
 
             // An actor created during this pass first acts on the next tick.
+            EnterPhase(RidgePhase.Work);
             int count = units.Count;
             for (int i = 0; i < count; i++)
             {
@@ -320,6 +335,7 @@ namespace Crossing
                 else if(u.Kind==Hull.Worker) continue;
                 else if (u.Training.Count != 0 && GridRuns(u)) RidgeProduce(u);
             }
+            EnterPhase(RidgePhase.Research);
             for (int seat=0;seat<2;seat++)
             {
                 AdvanceStudy(seat);
@@ -330,9 +346,12 @@ namespace Crossing
                 if (discovered[seat] < 0 && Config.Fog && RidgeVisible(seat,p.X,p.Y))
                     discovered[seat] = homePads[1 - seat];
             }
+            EnterPhase(RidgePhase.FinalObservation);
             ObserveBuildings();
+            EnterPhase(RidgePhase.Standing);
             StandingStep();
-            if(layout.WorldScale) AdvanceIntents();
+            if(layout.WorldScale) { EnterPhase(RidgePhase.Intents); AdvanceIntents(); }
+            EnterPhase(RidgePhase.End);
             if (RidgeDeadPosition())
             {
                 deadPosition = true;
@@ -399,10 +418,11 @@ namespace Crossing
             u.State = Work.Idle;
         }
 
-        internal static bool TargetOverlap(Hull mover, int x, int y, Hull other, int tx, int ty)
+        internal static bool TargetOverlap(Hull mover, int x, int y, Hull other, int tx, int ty,
+            RidgeScaleSnapshot? scale=null)
         {
             if (!RidgeStats.Mobile(other) || RidgeStats.Marine(other) != RidgeStats.Marine(mover)) return false;
-            long gap = Gap(mover, other);
+            long gap = Gap(mover, other, scale??RidgeScale.Default);
             return RidgeSpan(x, y, tx, ty) < gap * gap;
         }
 
@@ -600,8 +620,8 @@ namespace Crossing
             return true;
         }
 
-        private static bool PickupsOverlap((int X, int Y) a, (int X, int Y) b) =>
-            TargetOverlap(Hull.Worker, a.X, a.Y, Hull.Worker, b.X, b.Y);
+        private static bool PickupsOverlap((int X, int Y) a, (int X, int Y) b, RidgeScaleSnapshot scale) =>
+            TargetOverlap(Hull.Worker, a.X, a.Y, Hull.Worker, b.X, b.Y, scale);
 
         // Home lanes run straight across the short yard. Both northern
         // deposits use the same receiving face, so their five return lanes
@@ -631,7 +651,7 @@ namespace Crossing
                         if(other.NodeId!=node)
                         {
                             var q=layout.PickupAt(other.NodeId,other.Slot);
-                            if(PickupsOverlap(point,q)) { occupied=true; break; }
+                            if(PickupsOverlap(point,q,Scale)) { occupied=true; break; }
                         }
                         continue;
                     }
@@ -850,7 +870,7 @@ namespace Crossing
                 var c = new Contact
                 {
                     Id = u.Id, Seat = u.Seat, Kind = u.Kind, X = x, Y = y,
-                    WorldScale=layout.WorldScale, Faction=sides[u.Seat], Heading=u.Heading,
+                    WorldScale=layout.WorldScale, Scale=Scale, Faction=sides[u.Seat], Heading=u.Heading,
                     Detail = all || u.Seat == seat ? u.Detail : u.Detail.Observed(u.Kind),
                     FaceX=u.FaceX, FaceY=u.FaceY,
                     Health = u.Health, Maximum = u.Maximum, TargetX = x, TargetY = y,

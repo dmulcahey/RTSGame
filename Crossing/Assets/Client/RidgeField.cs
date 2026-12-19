@@ -326,7 +326,7 @@ namespace Crossing
                 // Keep the authored point of aim below raised instruments.
                 float datum=unit.Kind!=Hull.Lead ? RidgeFleetView.Height(unit.Kind) :
                     side==Side.FarShore ? RidgeFilm.LintelGameHeight : .77f;
-                return unit.WorldScale ? datum*RidgeScale.For(side,unit.Kind).ScaleY : datum;
+                return unit.WorldScale ? datum*view.Layout.Scale.For(side,unit.Kind).ScaleY : datum;
             }
             if (RidgeStats.Mobile(unit.Kind))
                 return unit.WorldScale ? .5f*RidgeWalkerFit.Top(side,unit) : .56f;
@@ -336,11 +336,11 @@ namespace Crossing
         {
             if (RidgeDesigns.Added(unit.Kind)) return RidgeSpecialistView.Radius(unit);
             bool far=Small(view,unit);
-            if (RidgeFleetView.Afloat(unit.Kind)) return RidgeFleetView.HalfLength(unit.Kind,far,unit.WorldScale);
+            if (RidgeFleetView.Afloat(unit.Kind)) return RidgeFleetView.HalfLength(unit.Kind,far,unit.WorldScale,view.Layout.Scale);
             if (!RidgeStats.Mobile(unit.Kind)) return RidgeIndustry.Radius(view,unit);
             if (unit.WorldScale)
             {
-                var size=RidgeScale.For(far ? Side.FarShore : Side.Custodians,unit.Kind);
+                var size=view.Layout.Scale.For(far ? Side.FarShore : Side.Custodians,unit.Kind);
                 if (unit.Kind!=Hull.Lead) return .5f * Mathf.Max(size.WidthM,size.DepthM);
                 return (far ? RidgeFilm.LintelGameRadius : .82f)*Mathf.Max(size.ScaleX,size.ScaleZ);
             }
@@ -437,12 +437,80 @@ namespace Crossing
         internal void SurveySeat(DuelView report) => shroud.Observe(report);
         internal int SurveyState(DuelView report,int x,int y) => shroud.State(report,x,y);
         internal RidgeShroud Survey => shroud;
+        internal RidgeScaleSnapshot Presentation { get; private set; } = RidgeScalePresentation.Default;
+        internal event Action<RidgeScaleSnapshot,RidgeScaleSnapshot>? PresentationChanged;
+        private DuelView? presented;
+        private bool collecting;
+
+        // A stopped local replay and an authoritative pause are distinct.
+        // Only the owner of the exact presented report may commit a fit.
+        // A changed physical identity must arrive via a reconstructed match.
+        internal bool ReplacePresentation(DuelView stopped,RidgeScaleSnapshot next,
+            string expectedRevision,bool replayHeld=false)
+        {
+            if (stopped == null || !ReferenceEquals(stopped,presented) || stopped.Map != Arena.Ridge ||
+                (!stopped.Paused && !replayHeld) || expectedRevision != Presentation.PresentationRevision ||
+                next.PhysicalRevision != stopped.Layout.Scale.PhysicalRevision ||
+                next.Fits.Count != RidgeScalePresentation.Default.Fits.Count) return false;
+            ApplyPresentation(next,stopped);
+            return true;
+        }
+
+        private void ApplyPresentation(RidgeScaleSnapshot next,DuelView? report)
+        {
+            var previous = Presentation;
+            if (previous.PresentationRevision == next.PresentationRevision) return;
+            const string entrance = "Lift-public/entrance";
+            bool lintel = previous.Component(entrance).Height != next.Component(entrance).Height;
+            try
+            {
+                scenery.Replace(next);
+                industry.Replace(next,report);
+                if (lintel)
+                {
+                    valley.ClearWards();
+                    if (report != null) valley.BindSurvey(report);
+                }
+            }
+            catch
+            {
+                scenery.Replace(previous);
+                industry.Replace(previous,report);
+                if (lintel)
+                {
+                    valley.ClearWards();
+                    if (report != null) valley.BindSurvey(report);
+                }
+                throw;
+            }
+            Presentation = next;
+            collecting = true;
+            PresentationChanged?.Invoke(previous,next);
+        }
+
+        private void BindPresentation(DuelView? report)
+        {
+            if (collecting) { scenery.Collect(); collecting = false; }
+            var physical = report?.Layout.Scale ?? RidgeScale.Default;
+            if (Presentation.PhysicalRevision != physical.PhysicalRevision ||
+                report == null || presented == null || report.Tick < presented.Tick ||
+                report.Seat != presented.Seat || report.PublicAudience != presented.PublicAudience ||
+                !ReferenceEquals(report.Layout.Survey,presented.Layout.Survey))
+            {
+                var next = ReferenceEquals(physical,RidgeScale.Default)
+                    ? RidgeScalePresentation.Default : RidgeScalePresentation.Attach(physical);
+                ApplyPresentation(next,null);
+            }
+            presented = report;
+        }
+
         private bool preserveLens;
         internal void CutView(int through,bool preserve=false)
         {
             // ReadWatch has already collected both ordinary reports for this
             // tick. Remove the outgoing overlay without erasing either bank.
             // ResetRidge / Present(null) owns session teardown.
+            presented = null;
             shroud.CutDisplay();
             industry.Present(null);
             specialists.Clear();
@@ -460,6 +528,7 @@ namespace Crossing
         {
             float dt = Mathf.Min(.1f,Time.unscaledDeltaTime);
             float time = Time.time;
+            BindPresentation(match);
             layout = match?.Layout ?? RidgeMap.Reference;
             CameraPath.Observe(match);
             Atmosphere(match);
@@ -471,8 +540,8 @@ namespace Crossing
             Vector4 lintelPlant=default, lintelSwing=default;
             float aprilDamage = 0, lintelDamage = 0;
             bool scaledLeads = match?.Layout.WorldScale==true;
-            var carrierFit = RidgeWalkerFit.For(Side.Custodians,Hull.Lead,scaledLeads);
-            lintel.SetLintelGameplay(match != null,scaledLeads);
+            var carrierFit = RidgeWalkerFit.For(Side.Custodians,Hull.Lead,scaledLeads,layout.Scale);
+            lintel.SetLintelGameplay(match != null,scaledLeads,layout.Scale);
             if (match == null)
             {
                 motion.Clear();
@@ -577,7 +646,7 @@ namespace Crossing
                     Quaternion rotation = pose.Rotation;
                     Company.Add(c.Id,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,
                         RidgeCompany.Armoured(c.Kind,pose.Faction),pose.ContactPlane,pose.Flight,RidgeCondition.Loss(c),
-                        kind:c.Kind,worldScale:c.WorldScale);
+                        kind:c.Kind,worldScale:c.WorldScale,snapshot:layout.Scale);
                     // The head may traverse independently of a Heavy's armoured
                     // front. Only use a visible contact, never order coordinates.
                     int focus = c.FiringAt > 0 ? c.FiringAt : c.AttackId;

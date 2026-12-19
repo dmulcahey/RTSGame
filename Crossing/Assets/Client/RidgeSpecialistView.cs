@@ -35,7 +35,7 @@ namespace Crossing
         private static float Top(Contact u)
         {
             if (!u.WorldScale) return LegacyTop(u);
-            var fit = new RidgeSpecialistFit(u.Kind,true);
+            var fit = new RidgeSpecialistFit(u.Kind,true,u.Scale);
             return u.Kind switch
             {
                 Hull.Mover when Packed(u.Detail.Payload) =>
@@ -53,7 +53,7 @@ namespace Crossing
         internal static float Height(Contact u) => Apron(u.Kind) + .5f * Top(u);
         internal static float Radius(Contact u)
         {
-            var fit = new RidgeSpecialistFit(u.Kind,u.WorldScale);
+            var fit = new RidgeSpecialistFit(u.Kind,u.WorldScale,u.Scale);
             if (Canopy(u)) return .5f * OpenCanopy * Mathf.Max(fit.Scale.x,fit.Scale.z);
             float span = Mathf.Max(fit.Width,fit.Depth);
             if (u.WorldScale && u.Kind == Hull.Mover && Packed(u.Detail.Payload))
@@ -79,7 +79,7 @@ namespace Crossing
 
         internal static Vector3 Vent(Hull kind) => Vector3.up * RidgeIndustry.PadHeight + Seam(kind);
         internal static Vector3 Vent(Contact u) => Vector3.up * RidgeIndustry.PadHeight +
-            Bearing(u) * new RidgeSpecialistFit(u.Kind,u.WorldScale).Point(Seam(u.Kind));
+            Bearing(u) * new RidgeSpecialistFit(u.Kind,u.WorldScale,u.Scale).Point(Seam(u.Kind));
 
         private readonly Transform root;
         private readonly RidgeIndustry industry;
@@ -284,7 +284,7 @@ namespace Crossing
             var point = seen ? actor!.Root.position : Ground(view,u);
             var inverse = Quaternion.Inverse(seen ? actor!.Root.rotation : Bearing(u));
             var local = new Ray(inverse * (ray.origin - point),inverse * ray.direction);
-            var fit = new RidgeSpecialistFit(u.Kind,u.WorldScale);
+            var fit = new RidgeSpecialistFit(u.Kind,u.WorldScale,u.Scale);
             float height = (u.Kind == Hull.Mover ? (u.WorldScale ? fit.Height : EmptyMoverHeight) : Top(u)) + Apron(u.Kind);
             var body = new Bounds(Vector3.up * (.5f * height), new Vector3(fit.Width,height,fit.Depth));
             // The space below the raised boom is open. Treating the whole
@@ -326,7 +326,7 @@ namespace Crossing
             var local = Quaternion.Inverse(rotation) * from;
             local.y = 0;
             bool loaded = u.Kind == Hull.Mover && Packed(u.Detail.Payload);
-            var fit = new RidgeSpecialistFit(u.Kind,u.WorldScale);
+            var fit = new RidgeSpecialistFit(u.Kind,u.WorldScale,u.Scale);
             var size = loaded ? fit.PackedSize(u.Detail.Payload) : new Vector3(fit.Width,0,fit.Depth);
             float x = size.x*.5f, z = size.z*.5f;
             float scale = Mathf.Max(Mathf.Abs(local.x)/x,Mathf.Abs(local.z)/z);
@@ -564,10 +564,10 @@ namespace Crossing
 
             // A pooled kit may be reused across historical replays and live
             // matches. Set absolute scale, never multiply the previous pose.
-            private void Fit(bool worldScale)
+            private void Fit(bool worldScale,RidgeScaleSnapshot scale)
             {
-                if (fit.WorldScale == worldScale) return;
-                fit = new RidgeSpecialistFit(Kind,worldScale);
+                if (fit.WorldScale == worldScale && fit.Snapshot.PhysicalRevision == scale.PhysicalRevision) return;
+                fit = new RidgeSpecialistFit(Kind,worldScale,scale);
                 if (Kind is Hull.Hall or Hull.Clinic or Hull.Ward or Hull.Procession)
                     RidgeSpecialistFit.Resize(model,fit.Scale);
                 else model.localScale = fit.Scale;
@@ -642,7 +642,7 @@ namespace Crossing
                     var scale = Kind == Hull.Mover ? fit.SeatScale : fit.Scale;
                     anchor.localScale = RidgeKit.BeforeFit(Vector3.one,scale);
                 }
-                skid.localScale = new RidgeSpecialistFit(payload,fit.WorldScale).Scale;
+                skid.localScale = new RidgeSpecialistFit(payload,fit.WorldScale,fit.Snapshot).Scale;
             }
 
             // Both actors have been presented before this pass. Only the
@@ -721,7 +721,7 @@ namespace Crossing
 
             internal void Drive(RidgeSpecialistView owner,DuelView view,Contact u,in RidgeMotion.Pose current,float clock)
             {
-                Fit(u.WorldScale);
+                Fit(u.WorldScale,u.Scale);
                 condition.Show(u);
                 Seat = u.Seat;
                 if (previous != current.Position || heading != current.Heading)
@@ -792,7 +792,7 @@ namespace Crossing
 
             private void Install(RidgeSpecialistView owner,Vector3 point,Contact producer)
             {
-                Fit(producer.WorldScale);
+                Fit(producer.WorldScale,producer.Scale);
                 float angle = BayHeading(producer);
                 if (partsInBay == null || !partsInBay.At(point,angle) || producer.Seat != Seat)
                 {
@@ -838,7 +838,7 @@ namespace Crossing
 
             internal void Site(RidgeSpecialistView owner,DuelView view,Contact u,Vector3 ground,float clock,bool preview)
             {
-                Fit(u.WorldScale);
+                Fit(u.WorldScale,u.Scale);
                 Seat = u.Seat;
                 if (!preview && (u.Bay != 0 || assembly != null)) Fabricate(owner,view,u);
                 float angle = Heading(u);
