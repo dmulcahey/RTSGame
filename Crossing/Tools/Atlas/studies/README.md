@@ -1,4 +1,23 @@
-# Coastal inspection fixture
+# Rendering studies
+
+## Ridge source variants
+
+The following changes are independent of the [geometry studies](../../KitTransfer/README.md#in-progress-designs). Each applies to [the scale revision](https://github.com/dmulcahey/RTSGame/commit/f208e05bb1d127199274bbb6d5c6aee8e33949fc). Apply one at a time in a disposable source copy. The normal player does not apply them.
+
+| Patch | Change |
+|---|---|
+| [Shroud edge](shroud-edge.patch) | Accumulate the public cloud and depth-clipped memory separately at the visibility boundary. |
+| [Hall glazing](hall-glazing.patch) | Composite the current owner's Hall panes over the veil. The two client files and two shaders form one prototype. Visibility and GPU cost still need review. |
+| [River refraction](river-refraction.patch) | Use the submerged face angle when estimating the light path near a steep bank. Preserve the current water event capacity and depth sampling. |
+
+The Hall and edge studies both change the final shroud composite. Use separate copies to compare them. From the root of a disposable copy, select a patch and check it first.
+
+```sh
+study=Crossing/Tools/Atlas/studies/shroud-edge.patch
+git apply --check "$study" && git apply "$study"
+```
+
+## Coastal inspection fixture
 
 The [patch](coastal-trial.patch) preserves the CU-N01 landing, CU-N11 ferry, FS-N02 Beachcomb and FS-N10 Patrol trial together with their staged geometry sources, native meshes, shared shaders and QA driver. It includes camera, input, visibility and scenario overrides. Keep it out of the normal player, release builds and performance comparisons.
 

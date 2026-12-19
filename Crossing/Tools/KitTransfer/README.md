@@ -2,6 +2,23 @@
 
 The shipped scene loads ordinary Unity prefabs from `Assets/Valley/Resources/Valley/Kits`. Edit an existing design there, keeping its asset IDs, material slots, sockets and LODs. These scripts preserve the initial geometry and let an isolated authoring copy check the assets. No game build or opening scene runs the transfer.
 
+## In-progress designs
+
+These editable sources are for an isolated authoring copy. The current player keeps its existing models. Stage the building authors in `Assets/Valley` and the walker author in `Assets/Walkers`. Each uses the existing mesh builders in the same assembly. Keep the editor guards. Sizes are local to the authored model and the [field catalogue](../Scale.md) controls their placement in play.
+
+| Design | Source and entry point | Detail levels |
+|---|---|---|
+| Both HQ shells | [RidgeBasesAuthor.Take](RidgeBasesAuthor.cs) with `CommandArchCU` or `CommandDrumFS` | 0–2 |
+| Both watch towers | [RidgeTowersAuthor.Take](RidgeTowersAuthor.cs) with `WatchTowerCU_Base`, `WatchTowerCU_Turret`, `WatchTowerFS_Base` or `WatchTowerFS_Turret` | 0–2 |
+| Both depot canopies | [RidgeDepotsAuthor.Take](RidgeDepotsAuthor.cs) with `DepotCanopyCU` or `DepotCanopyFS`. The two `DockCanopy` keys remain separate controls. | 0–1 |
+| Custodian Patrol body | [RidgeWalkerGeometry.TakePatrol](RidgeWalkerGeometry.cs) shares the existing leg and joint code. The original `Take` still builds the ordinary chassis. | 0–2 |
+
+The three building methods take a key followed by a detail level. Patrol takes just the level. The [optional tower glazing](RidgeTowerAssembly.cs) uses the existing public lift glass on the head and the smaller lift glass on a separate support. Stage it only with a hollow gallery. The current solid geometry has no opening for those panes. Keep the moving head independent of the shell.
+
+The [fir and larch meshes](../../SourceAssets/Conifers) have an [editable UV recipe](conifers.py). Run `python3 -B Crossing/Tools/KitTransfer/conifers.py` from the repository root to reproduce all 18 files in memory and compare them byte for byte. Use `--output` with a new folder outside the project to write a copy. The edits preserve wind, vertex positions, indices and the original kit identities. Retain the existing metadata when comparing versions.
+
+See the [rendering studies](../Atlas/studies/README.md) for the companion shader variants. All these designs still need assembled visual review before replacing player assets.
+
 ## Before every mesh build
 
 Follow the [standing Atlas rule](../Atlas/README.md#standing-rule-for-static-humans). Ignore static humans throughout authoring, baking, export and every LOD. Keep display figures, attached riders, bystanders, personal props and idle crew out of rigid kits. Preserve empty seats, moving cabins, work equipment, boarding clearances and gameplay sockets. Independent human units belong in their own future assets.

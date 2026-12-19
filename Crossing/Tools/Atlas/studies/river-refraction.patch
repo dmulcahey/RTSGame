@@ -1,0 +1,21 @@
+diff --git a/Crossing/Assets/Valley/Resources/Valley/ValleyRiver.shader b/Crossing/Assets/Valley/Resources/Valley/ValleyRiver.shader
+--- a/Crossing/Assets/Valley/Resources/Valley/ValleyRiver.shader
++++ b/Crossing/Assets/Valley/Resources/Valley/ValleyRiver.shader
+@@ -304,6 +304,17 @@
+                     // Bound excursions near disocclusions and the image edge.
+                     float3 bent = refract(-v,n,.7502);
+                     inclination = max(.35,-bent.y);
++                    // A submerged rock wall is much farther along the
++                    // refracted ray than a horizontal bed at the same
++                    // screen depth. Intersect the local opaque face, but
++                    // bound the estimate near silhouettes and steep turns.
++                    float3 hit = world - v * shorePath;
++                    float3 face = SafeNormalize(cross(ddx(hit),ddy(hit)));
++                    float incoming = dot(face,v);
++                    float entering = dot(face,-bent) * sign(incoming);
++                    float steep = 1-smoothstep(.12,.60,abs(face.y));
++                    float travel = shorePath * min(1.5,abs(incoming)/max(.10,entering));
++                    drop += steep * max(0,travel*inclination-drop);
+                     float3 target = world + bent * min(6,drop/inclination);
+                     float2 shift = ComputeNormalizedDeviceCoordinates(target, UNITY_MATRIX_VP) - uv;
+                     float2 edge = min(uv,1-uv);

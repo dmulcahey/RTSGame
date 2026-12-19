@@ -1,0 +1,317 @@
+diff --git a/Crossing/Assets/Client/RidgeShroud.cs b/Crossing/Assets/Client/RidgeShroud.cs
+--- a/Crossing/Assets/Client/RidgeShroud.cs
++++ b/Crossing/Assets/Client/RidgeShroud.cs
+@@ -3,6 +3,8 @@
+ using System.Collections.Generic;
+ using UnityEngine;
+ using UnityEngine.Rendering;
++using UnityEngine.Rendering.RenderGraphModule;
++using UnityEngine.Rendering.Universal;
+ using Object = UnityEngine.Object;
+ using static Crossing.RidgeLayout;
+
+@@ -16,6 +18,68 @@
+         private const int Cell = 2000; // millimetres
+         private readonly Material mist = new Material(Resources.Load<Shader>("Valley/RidgeShroud"));
+         internal int ExposureQueue => mist.renderQueue + 1;
++        internal const int HallQueue=3419;
++        private bool permitPane=true;
++        private Camera? receiver;
++        private readonly OwnerPane pane = new OwnerPane();
++
++        // Private diagnostic. Capture the premultiplied radiance and opacity
++        // of a completed owner Hall into a fresh transparent-black target.
++        // Keep the real opaque depth read-only for trim and roof occlusion.
++        // Reuse the game's renderer list, projection, culling and native LOD.
++        private sealed class OwnerPane : ScriptableRenderPass
++        {
++            private static readonly int Layer=Shader.PropertyToID("_RidgeOwnerPane");
++            private static readonly ShaderTagId Tag=new ShaderTagId("UniversalForwardOnly");
++            internal readonly Material surface=new Material(RidgeGlass.Clear);
++            private sealed class Data { internal RendererListHandle items; }
++            internal int submitted;
++            internal OwnerPane()
++            {
++                renderPassEvent=RenderPassEvent.BeforeRenderingTransparents;
++                surface.SetFloat("_PaneProxy",1);
++            }
++            public override void RecordRenderGraph(RenderGraph graph,ContextContainer context)
++            {
++                var textures=context.Get<UniversalResourceData>();
++                var camera=context.Get<UniversalCameraData>();
++                var rendering=context.Get<UniversalRenderingData>();
++                var lighting=context.Get<UniversalLightData>();
++                var scene=textures.activeColorTexture;
++                var depth=textures.activeDepthTexture;
++                if(!scene.IsValid() || !depth.IsValid()) throw new InvalidOperationException("Missing pane targets");
++                var desc=graph.GetTextureDesc(scene);
++                desc.name="Ridge | observed Hall contribution";
++                desc.format=UnityEngine.Experimental.Rendering.GraphicsFormat.R16G16B16A16_SFloat;
++                desc.clearBuffer=true;
++                desc.clearColor=Color.clear;
++                var plate=graph.CreateTexture(desc);
++                var draw=RenderingUtils.CreateDrawingSettings(Tag,rendering,camera,lighting,SortingCriteria.CommonTransparent);
++                draw.overrideMaterial=surface;
++                draw.overrideMaterialPassIndex=0;
++                var queue=RenderQueueRange.all;
++                queue.lowerBound=queue.upperBound=HallQueue;
++                var filter=new FilteringSettings(queue,1<<8);
++                using var pass=graph.AddRasterRenderPass<Data>("Ridge owner pane",out var data);
++                data.items=graph.CreateRendererList(new RendererListParams(rendering.cullResults,draw,filter));
++                pass.UseRendererList(data.items);
++                pass.UseAllGlobalTextures(true);
++                pass.SetRenderAttachment(plate,0,AccessFlags.Write);
++                pass.SetRenderAttachmentDepth(depth,AccessFlags.Read);
++                pass.SetGlobalTextureAfterPass(plate,Layer);
++                pass.AllowPassCulling(false);
++                pass.SetRenderFunc(static (Data d,RasterGraphContext g)=>g.cmd.DrawRendererList(d.items));
++                submitted++;
++            }
++        }
++
++        private void SubmitPane(ScriptableRenderContext context,Camera camera)
++        {
++            if(camera!=receiver || displayed==null || displayed.PublicAudience || !permitPane)return;
++            pane.surface.SetVector("_PaneSurvey",mist.GetVector("_Survey"));
++            pane.surface.SetTexture("_PaneCoverage",mist.GetTexture("_Sight"));
++            camera.GetUniversalAdditionalCameraData().scriptableRenderer.EnqueuePass(pane);
++        }
+         // Each sheet receives ordinary filtered reports, even when the
+         // spectator looks elsewhere. ID keys match reports within a single
+         // sheet. Neither the markers nor the overlay carry selectable actors.
+@@ -106,6 +170,7 @@
+
+         internal RidgeShroud()
+         {
++            RenderPipelineManager.beginCameraRendering+=SubmitPane;
+             mist.SetTexture("_Eddies", Resources.Load<Texture2D>("CurrentDetail"));
+         }
+
+@@ -242,7 +307,12 @@
+             }
+         }
+
+-        internal void CutDisplay() => displayed=null;
++        internal void CutDisplay()
++        {
++            displayed=null;
++            receiver=null;
++            mist.SetFloat("_UseOwnerPane",0);
++        }
+
+         internal void Forget()
+         {
+@@ -476,6 +546,8 @@
+             // Quality changes at a paused tick too. Only the cosmetic volume
+             // changes. The same mandatory surface and map masks stay bound.
+             mist.SetFloat("_MistDetail",RidgeEffects.Detail);
++            receiver=permitPane && specialists!=null && specialists.OwnerPanes>0 ? lens : null;
++            mist.SetFloat("_UseOwnerPane",receiver!=null ? 1 : 0);
+             var draw=new RenderParams(mist)
+             {
+                 camera=lens, layer=8, shadowCastingMode=ShadowCastingMode.Off,
+@@ -487,6 +559,8 @@
+
+         public void Dispose()
+         {
++            RenderPipelineManager.beginCameraRendering-=SubmitPane;
++            Object.Destroy(pane.surface);
+             if(mask!=null) Object.Destroy(mask);
+             if(ground!=null) Object.Destroy(ground);
+             if(ink!=null) Object.Destroy(ink);
+diff --git a/Crossing/Assets/Client/RidgeSpecialistView.cs b/Crossing/Assets/Client/RidgeSpecialistView.cs
+--- a/Crossing/Assets/Client/RidgeSpecialistView.cs
++++ b/Crossing/Assets/Client/RidgeSpecialistView.cs
+@@ -86,6 +86,10 @@
+         private readonly ValleyScene valley;
+         private readonly Material works;
+         private readonly Material? blueprint;
++        // Private owner-pane receiver. One local marker distinct from every
++        // other transparent material, still before the mandatory veil.
++        private Material? pane;
++        internal int OwnerPanes { get; private set; }
+         private readonly MaterialPropertyBlock tint = new();
+         private static readonly int Hue = Shader.PropertyToID("_Hue"), Level = Shader.PropertyToID("_Level");
+         private readonly Stack<Display>[] idle = new Stack<Display>[RidgeDesigns.All.Length];
+@@ -147,6 +151,7 @@
+
+         public void Clear()
+         {
++            OwnerPanes = 0;
+             RetireMissing();
+             if (preview != null) Retire(preview);
+             preview = null;
+@@ -181,6 +186,7 @@
+
+         internal void Present(DuelView? view,RidgeMotion motion)
+         {
++            OwnerPanes = 0;
+             if (view == null || view.Map != Arena.Ridge) { Clear(); return; }
+             bool placing = planFrame == Time.frameCount && planReport == view && plan.Seat == view.Seat;
+             planReport = null;
+@@ -339,6 +345,7 @@
+             Show(root,false);
+             Object.Destroy(root.gameObject);
+             if (blueprint != null) Object.Destroy(blueprint);
++            if (pane != null) Object.Destroy(pane);
+         }
+
+         // The central coach carries both hinges and the deck carries the
+@@ -505,6 +512,7 @@
+             private readonly RidgeCondition condition;
+             internal Vector3 DamagePoint => condition.Point;
+             private readonly Material[] finishes;
++            private readonly int[] receiver;
+             private Display? assembly;
+             private BayParts? partsInBay;
+             private bool drafting;
+@@ -560,6 +568,35 @@
+                 surfaces = skirt != null || landmark != null ? parts : Array.Empty<Renderer>();
+                 finishes = skirt != null ? new Material[surfaces.Length] : Array.Empty<Material>();
+                 for (int i = 0; i < finishes.Length; i++) finishes[i] = surfaces[i].sharedMaterial;
++                receiver = Array.Empty<int>();
++                if (kind == Hull.Hall)
++                {
++                    var target=model.Find(RidgeCivicModel.Hall+"/"+RidgeCivicModel.HallGlass);
++                    if (!target) throw new InvalidOperationException("Missing Hall glazing");
++                    var chosen=new List<int>(3);
++                    for(int i=0;i<surfaces.Length;i++)
++                        if(surfaces[i].transform.IsChildOf(target) && finishes[i]==RidgeGlass.Clear)
++                            chosen.Add(i);
++                    if(chosen.Count!=3) throw new InvalidOperationException("Changed Hall glazing LODs");
++                    receiver=chosen.ToArray();
++                }
++            }
++
++            private void BindPane(RidgeSpecialistView owner,bool eligible)
++            {
++                if(receiver.Length==0)return;
++                if(eligible)
++                {
++                    owner.pane ??= new Material(RidgeGlass.Clear)
++                        { name="Ridge | foreground Hall", renderQueue=RidgeShroud.HallQueue };
++                    owner.OwnerPanes++;
++                }
++                foreach(int i in receiver)
++                {
++                    if(eligible) surfaces[i].sharedMaterial=owner.pane;
++                    else if(owner.pane!=null && surfaces[i].sharedMaterial==owner.pane)
++                        surfaces[i].sharedMaterial=finishes[i];
++                }
+             }
+
+             // A pooled kit may be reused across historical replays and live
+@@ -590,6 +627,7 @@
+
+             internal void Hide(RidgeSpecialistView owner)
+             {
++                BindPane(owner,false);
+                 condition.Clear();
+                 Show(Root,false);
+                 if (assembly != null) owner.Retire(assembly);
+@@ -891,6 +929,8 @@
+                         }
+                     drafting = draw;
+                 }
++                BindPane(owner,!drafting && !preview && !view.PublicAudience && view.Config.Fog &&
++                    u.Seat==view.Seat && u.Health>0 && u.BuildTicks==0);
+                 if (!preview && u.BuildTicks == 0) condition.Show(u);
+                 Show(Root,true);
+             }
+diff --git a/Crossing/Assets/Valley/Resources/Valley/RidgeGlass.shader b/Crossing/Assets/Valley/Resources/Valley/RidgeGlass.shader
+--- a/Crossing/Assets/Valley/Resources/Valley/RidgeGlass.shader
++++ b/Crossing/Assets/Valley/Resources/Valley/RidgeGlass.shader
+@@ -8,6 +8,9 @@
+         _LightGuide("Backlit cobalt insert", Range(0,2)) = 1
+         [ToggleUI] _CourtLaminate("Arcade laminated sheets", Float) = 0
+         [NoScaleOffset] _LaminateDetail("Rolled slopes and inclusions", 2D) = "gray" {}
++        [HideInInspector] _PaneProxy("Owner contribution",Float) = 0
++        [HideInInspector] _PaneSurvey("Seat footprint",Vector) = (0,0,1,1)
++        [HideInInspector] _PaneCoverage("Current observation",2D) = "black" {}
+     }
+     SubShader
+     {
+@@ -42,9 +45,12 @@
+             CBUFFER_START(UnityPerMaterial)
+                 float4 _BaseColor, _EdgeColor;
+                 float _Smoothness, _LightGuide, _CourtLaminate;
++                float _PaneProxy;
++                float4 _PaneSurvey, _PaneCoverage_TexelSize;
+             CBUFFER_END
+             TEXTURE2D(_LaminateDetail);
+             SAMPLER(sampler_LaminateDetail);
++            TEXTURE2D(_PaneCoverage);
+
+             struct Input
+             {
+@@ -180,6 +186,14 @@
+                 }
+                 // Finish the screen derivatives before rejecting back faces.
+                 UNITY_BRANCH if (side < 0 && insert < .5) return 0;
++                UNITY_BRANCH if(_PaneProxy>.5)
++                {
++                    float2 surveyed=(i.world.xz-_PaneSurvey.xy)/_PaneSurvey.zw;
++                    if(any(surveyed<0.) || any(surveyed>=1.)) return 0;
++                    int2 address=int2(surveyed*_PaneCoverage_TexelSize.zw);
++                    // Never use a filtered neighbour or remembered cell.
++                    if(LOAD_TEXTURE2D(_PaneCoverage,address).r<.999) return 0;
++                }
+                 n = normalize(n - slope * (sign(area)/max(abs(area),1e-9)));
+                 float3 ray = reflect(-v, n);
+                 float edge = 1 - saturate(dot(n,v));
+@@ -217,7 +231,7 @@
+                 glint *= rcp(1 + (_CourtLaminate > .5 ? 1.65*peak : .32*max(0,peak-1)));
+
+                 float3 sky = Dusk(ray, 7*rough*(1.7-.7*rough));
+-                float3 env = RidgeReflection(ray, i.world, uv, rough, sky);
++                float3 env = _PaneProxy>.5 ? sky : RidgeReflection(ray, i.world, uv, rough, sky);
+                 // The one-shot probes precede weather changes. Respond to
+                 // the live key while leaving the lit interior untouched.
+                 float key = saturate(Luminance(sun.color));
+diff --git a/Crossing/Assets/Valley/Resources/Valley/RidgeShroud.shader b/Crossing/Assets/Valley/Resources/Valley/RidgeShroud.shader
+--- a/Crossing/Assets/Valley/Resources/Valley/RidgeShroud.shader
++++ b/Crossing/Assets/Valley/Resources/Valley/RidgeShroud.shader
+@@ -9,6 +9,7 @@
+         _Survey("Southwest origin and size", Vector) = (0,0,1,1)
+         _WaterLevel("Mean water level", Float) = 0
+         _MistDetail("Local mist detail", Float) = 2
++        _UseOwnerPane("Current owner Hall", Float) = 0
+         _MistSeconds("Field clock", Float) = 0
+     }
+     SubShader
+@@ -30,10 +31,12 @@
+             TEXTURE2D(_Sight); SAMPLER(sampler_Sight);
+             TEXTURE2D(_Ground); SAMPLER(sampler_Ground);
+             TEXTURE2D(_Eddies); SAMPLER(sampler_Eddies);
++            TEXTURE2D_X(_RidgeOwnerPane);
+             CBUFFER_START(UnityPerMaterial)
+                 float4 _Survey;
+                 float _WaterLevel;
+                 float _MistDetail;
++                float _UseOwnerPane;
+                 float _MistSeconds;
+                 float _Top;
+             CBUFFER_END
+@@ -168,7 +171,10 @@
+                     sum+=tone*contribution;
+                     density+=contribution;
+                 }
+-                if(backdrop) return half4(sum/max(density,.001h),density);
++                half4 layer=0;
++                UNITY_BRANCH if(_UseOwnerPane>.5)
++                    layer=LOAD_TEXTURE2D_X(_RidgeOwnerPane,uint2(pixel.xy));
++                if(backdrop) return half4(layer.rgb+(1-layer.a)*sum/max(density,.001h),density);
+                 // A short ray, a thin plume or reduced detail cannot turn
+                 // unknown into a clearer patch than remembered ground. Fade
+                 // to the physical volume only beyond the playable survey.
+@@ -178,7 +184,9 @@
+                 half unknown=min(cover.x,cover.y);
+                 half3 colour=lerp(memory,cloud,unknown/max(cover.x,.001h));
+                 half weight=unknown+(cover.x-unknown)*(.43h+.16h*density);
+-                return half4(colour,lerp(weight,density,smoothstep(0.,70.,edge)));
++                // Overlay the same physical pane on the transmitted veil.
++                // The alpha that replaces unknown terrain stays one.
++                return half4(layer.rgb+(1-layer.a)*colour,lerp(weight,density,smoothstep(0.,70.,edge)));
+             }
+             ENDHLSL
+         }

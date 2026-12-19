@@ -9,6 +9,14 @@ namespace Crossing
     // The six native meshes keep the same rig as WalkerPose.hlsl.
     public static class RidgeWalkerGeometry
     {
+        public static Mesh TakePatrol(int lod)
+        {
+            if ((uint)lod>2) throw new ArgumentOutOfRangeException(nameof(lod));
+            var mesh = new WalkerMesh(lod).PatrolChassis();
+            mesh.name = "PatrolCU_LOD" + lod;
+            return mesh;
+        }
+
         public static Mesh Take(bool farShore, int lod)
         {
             string name = WalkerFactory.RidgeName(farShore,lod);
@@ -159,7 +167,83 @@ namespace Crossing
             }
         }
 
-        private void RidgeSpine(bool shore)
+        internal Mesh PatrolChassis()
+        {
+            // CU-N12. Reuse the analytic light legs and their four actual
+            // hinges. The fixed bow replaces the movable survey visor.
+            if (lod==2) RidgeClips(false);
+            else RidgeSpine(false,true);
+            PatrolDeck();
+            if (lod==2) SilhouetteLegs(false,Ivory,Pearl,Cobalt);
+            else
+                for(int side=-1;side<=1;side+=2)
+                for(int fore=-1;fore<=1;fore+=2)
+                    BuildLeg(side,fore,PatrolGuard,Ivory);
+            return FinishMesh();
+        }
+
+        private void PatrolGuard(Vector3 hip,int side,int fore)
+            => ShortGuard(hip,side,fore,true);
+
+        private void PatrolDeck()
+        {
+            // Taper the whole deck into a low chin. The outboard forward
+            // corners sit behind the two angled, ground-fixed hold screens.
+            Fold(Ivory,China,Pearl,Carbon,
+                new(-.842f,.192f,.897f,.995f,.035f,.027f),
+                new(-.741f,.308f,.852f,1.021f,.061f,.046f),
+                new(-.514f,.354f,.846f,1.044f,.068f,.048f),
+                new(-.206f,.370f,.853f,1.048f,.057f,.045f),
+                new( .096f,.354f,.856f,1.043f,.062f,.039f),
+                new( .288f,.301f,.873f,1.020f,.059f,.044f),
+                new( .399f,.241f,.870f,.981f,.059f,.029f),
+                new( .475f,.149f,.849f,.941f,.041f,.026f),
+                new( .522f,.061f,.846f,.906f,.022f,.016f));
+            // Keep the centre boss, both clamping faces and the entire
+            // rotating bearing free. The fixed coaming seats under its rim.
+            PatrolShoulder();
+            Fold(Seal,Carbon,Seal,Seal,
+                new(.493f,.110f,.850f,.893f,.019f,.008f),
+                new(.521f,.088f,.851f,.891f,.017f,.008f),
+                new(.531f,.056f,.854f,.887f,.011f,.007f));
+            Panel(new Vector3(0,.871f,.532f),new Vector3(.092f,.016f,.009f),Sapphire);
+        }
+
+        // The shoulder rolls out of the rear shell and narrows towards
+        // the race. Preserve a dark break below the independent raised guard.
+        private void PatrolShoulder()
+        {
+            int steps=lod==0 ? 24 : lod==1 ? 14 : 8;
+            var section=new (float width,float reach,float y,Finish coat)[]
+            {
+                (.325f,.545f,.947f,Pearl),
+                (.327f,.533f,1.022f,Ivory),
+                (.306f,.473f,1.131f,China),
+                (.277f,.365f,1.187f,Ivory),
+                (.247f,.254f,1.208f,Carbon),
+                (.241f,.241f,1.228f,Alloy),
+                (.222f,.222f,1.228f,Seal),
+                (.222f,.222f,.997f,Seal)
+            };
+            Vector3 At(int i,int k)
+            {
+                var cut=section[k];
+                float a=(i%steps)*2*Mathf.PI/steps;
+                return new Vector3(cut.width*Mathf.Cos(a),cut.y,-.152f-cut.reach*Mathf.Sin(a));
+            }
+            for(int i=0;i<steps;i++)
+            for(int k=0;k<section.Length-1;k++)
+            {
+                var a=At(i,k);
+                var b=At(i+1,k);
+                var c=At(i+1,k+1);
+                var d=At(i,k+1);
+                Facet(a,b,c,section[k].coat);
+                Facet(a,c,d,section[k].coat);
+            }
+        }
+
+        private void RidgeSpine(bool shore,bool patrol=false)
         {
             // Narrow keel leaves the upper cylinders and a through-opening
             // visible between each pair of hips. A different chin pitch follows
@@ -169,7 +253,7 @@ namespace Crossing
                 new(-.311f,.248f,.569f,.892f,.054f,.049f),
                 new(-.045f,.195f,.594f,.865f,.047f,.051f),
                 new( .318f,.237f,.586f,.888f,.062f,.063f),
-                new(shore ? .554f : .598f,shore ? .096f : .143f,
+                new(patrol ? .478f : shore ? .554f : .598f,patrol ? .112f : shore ? .096f : .143f,
                     .677f,shore ? .779f : .828f,.034f,.023f));
             Fold(shore ? Basalt : Ivory,shore ? Ash : Pearl,Carbon,Seal,
                 new(-.425f,.164f,.828f,.958f,.038f,.03f),
@@ -252,13 +336,16 @@ namespace Crossing
         // CU-M01 and CU-Y44. The streamlined fairing is scalloped back to
         // leave the moving joint exposed. Shorten the return on the rear pair.
         private void ShortGuard(Vector3 hip,int side,int fore)
+            => ShortGuard(hip,side,fore,false);
+
+        private void ShortGuard(Vector3 hip,int side,int fore,bool patrol)
         {
             Journal(hip,side,fore,Alloy);
-            float end = fore==1 ? .506f : .439f;
+            float end = fore==1 ? (patrol ? .405f : .506f) : .439f;
             Fold(Ivory,China,Pearl,Seal,
                 new(.204f*fore,.067f,.824f,.896f,.024f,.023f,.264f*side),
                 new(.318f*fore,.112f,.84f,.961f,.035f,.046f,.304f*side),
-                new(.385f*fore,.09f,.843f,.939f,.031f,.033f,.308f*side),
+                new((patrol && fore==1 ? .360f : .385f)*fore,.09f,.843f,.939f,.031f,.033f,.308f*side),
                 new(end*fore,.036f,.82f,.877f,.013f,.017f,.271f*side));
             if(lod!=0) return;
             Drum(hip-Vector3.right*(.107f*side),.13f,.021f,Cobalt,Across,18,.003f);
@@ -533,6 +620,11 @@ namespace Crossing
                 shore ? .999f : 1.036f,.959f,shore ? .82f : .889f),shore ? Basalt : Sapphire);
             for(int i=1;i<5;i++) Facet(a[0],a[i],a[i+1],i==2 ? Amber : Seal);
             RidgeClips(shore);
+            SilhouetteLegs(shore,roof,cut,edge);
+        }
+
+        private void SilhouetteLegs(bool shore,Finish roof,Finish cut,Finish edge)
+        {
             for(int s=-1;s<=1;s+=2)
             for(int end=-1;end<=1;end+=2)
             {
