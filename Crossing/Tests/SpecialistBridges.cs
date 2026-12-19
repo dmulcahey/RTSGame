@@ -28,7 +28,7 @@ namespace Crossing
             int rival=1-seat, sign=seat==0 ? -1 : 1;
             var side=cable ? Side.FarShore : Side.Custodians;
             var other=cable ? Side.Custodians : Side.FarShore;
-            var d=new Duel(Arena.Ridge,seat==0 ? side : other,seat==0 ? other : side,
+            var d=Scenario.Open(Arena.Ridge,seat==0 ? side : other,seat==0 ? other : side,
                 cfg,false,survey,freePlacement:true);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Specialist river readiness");
             int Add(int owner,Hull kind,int along,int dy=0,bool load=false) =>

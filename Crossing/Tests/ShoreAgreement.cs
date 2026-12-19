@@ -58,7 +58,7 @@ namespace Crossing
                 var sea=map.Coast!;
                 Require(inland.Coast==null && inland.Grade(OriginX,inland.ShelfTop)==RidgeMap.ShelfRise &&
                     inland.ShelfTop==sea.ShelfTop,map.Code+" changed inland chart");
-                var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
                 Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Shore readiness");
                 game.Step();
                 for(int seat=0;seat<RidgeMap.Players;seat++)

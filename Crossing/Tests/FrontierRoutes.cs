@@ -36,7 +36,7 @@ namespace Crossing
                 {
                     var board=legacy.WithFrontier(expanded,rich);
                     var west=seat==0 ? Side.FarShore:Side.Custodians;
-                    var d=new Duel(Arena.Ridge,west,Side.FarShore,cfg,false,board, freePlacement:false);
+                    var d=Scenario.Open(Arena.Ridge,west,Side.FarShore,cfg,false,board, freePlacement:false);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Frontier readiness");
                     Order(d,seat,Maneuver.Found,0,1);
                     Advance(d,30);

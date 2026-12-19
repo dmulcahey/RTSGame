@@ -51,7 +51,7 @@ namespace Crossing
                         copy.Blueprint()==map.Blueprint() && copy.GapMetres==metres,
                         "Board spacing, station, format or readiness digest drifted");
 
-                    var duel=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,survey:map, freePlacement:false);
+                    var duel=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,survey:map, freePlacement:false);
                     Require(duel.Apply(0,Ready) && duel.Apply(1,Ready),"Spacing fixture readiness");
                     for (int seat=0;seat<2;seat++)
                     {

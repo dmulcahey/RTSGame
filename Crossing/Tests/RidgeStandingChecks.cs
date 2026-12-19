@@ -10,6 +10,7 @@ namespace Crossing
     {
         internal int ExtraWorks(int seat)
         {
+            using var edit = new Scenario.Edit(this);
             int pad=RidgeLayout.Yard(seat);
             var d=RidgeAdd(seat,Hull.Depot,layout.Pad(pad));
             d.Pad=pad;
@@ -17,6 +18,7 @@ namespace Crossing
         }
         internal void PatchSite(int worker,int target)
         {
+            using var edit = new Scenario.Edit(this);
             var w=Find(worker)!;
             var t=Find(target)!;
             var p=layout.DeliveryAt(t.Pad,2,false);
@@ -27,7 +29,8 @@ namespace Crossing
         internal void CheckDefence(int id)
         {
             var guard=Find(id)!;
-            var victim=RidgeAdd(1,Hull.Worker,(Round(guard.X),Round(guard.Y)+2250));
+            Unit victim;
+            using (new Scenario.Edit(this)) victim=RidgeAdd(1,Hull.Worker,(Round(guard.X),Round(guard.Y)+2250));
             void Set(FirePolicy rule)
             {
                 if(!Apply(0,new Directive(Maneuver.Stance,id,(int)rule))) throw new Exception("stance");
@@ -36,16 +39,21 @@ namespace Crossing
             if(RidgeAim(guard)!=null) throw new Exception("armed only shot unarmed worker");
             Set(FirePolicy.Free);
             if(RidgeAim(guard)!=victim) throw new Exception("free defence failed");
-            var hostile=RidgeAdd(1,Hull.Patrol,(Round(guard.X)+2200,Round(guard.Y)));
+            Unit hostile;
+            using (new Scenario.Edit(this)) hostile=RidgeAdd(1,Hull.Patrol,(Round(guard.X)+2200,Round(guard.Y)));
             Set(FirePolicy.ArmedOnly);
             if(RidgeAim(guard)!=hostile) throw new Exception("armed threat missed");
             Set(FirePolicy.Hold);
             if(RidgeAim(guard)!=null || !Apply(0,new Directive(Maneuver.Attack,id,victim.Id)) ||
                 RidgeAim(guard)!=victim) throw new Exception("hold vs explicit target");
-            var scout=RidgeAdd(0,Hull.Scout,(Round(guard.X),Round(guard.Y)));
+            Unit scout;
+            using (new Scenario.Edit(this)) scout=RidgeAdd(0,Hull.Scout,(Round(guard.X),Round(guard.Y)));
             if(!Apply(0,new Directive(Maneuver.Duty,scout.Id,(int)Duty.ReturnOnContact))) throw new Exception("withdraw order");
-            scout.X+=3000;
-            StandingStep();
+            using (new Scenario.Edit(this))
+            {
+                scout.X+=3000;
+                StandingStep();
+            }
             if(scout.Standby!=Standby.Returning || scout.TargetX!=scout.PostX) throw new Exception("withdraw on threat");
         }
         internal bool SeesRare(int seat)
@@ -64,31 +72,34 @@ namespace Crossing
             var near=units.First(u=>u.Kind==Hull.Base && u.Seat==w.Seat);
             int far=ExtraWorks(w.Seat);
             int source=RidgeLayout.HomeNode(near.Pad);
-            remaining[source]=0;
-            var p=layout.DeliveryAt(near.Pad,2,false);
-            w.X=p.X+16000; w.Y=p.Y;
-            w.Cargo=7; w.LoadNode=w.NodeId=source; w.Slot=2;
-            w.Duty=Duty.Alloy;
-            var guard=RidgeAdd(1,Hull.Patrol,p);
-            RidgeReturn(w);
-            if(w.Receiver!=far) throw new Exception($"expected alternate works {far}, got {w.Receiver}");
-            w.Duty=Duty.Off;
-            RidgeReturn(w);
-            if(w.Receiver!=near.Id) throw new Exception("manual haul not preserved");
-            w.Duty=Duty.Alloy;
-            RidgeReturn(w);
-            var threat=RidgeAdd(1,Hull.Patrol,(Round(w.X)+2000,Round(w.Y)));
-            StandingStep();
-            if(w.Standby!=Standby.Unsafe || w.Cargo!=7 || w.NodeId!=source || !w.Returning ||
-               w.Receiver>=0 || w.Path?.Count>0) throw new Exception("unsafe loaded worker did not hold");
-            units.Remove(threat); units.Remove(guard);
+            using (new Scenario.Edit(this))
+            {
+                remaining[source]=0;
+                var p=layout.DeliveryAt(near.Pad,2,false);
+                w.X=p.X+16000; w.Y=p.Y;
+                w.Cargo=7; w.LoadNode=w.NodeId=source; w.Slot=2;
+                w.Duty=Duty.Alloy;
+                var guard=RidgeAdd(1,Hull.Patrol,p);
+                RidgeReturn(w);
+                if(w.Receiver!=far) throw new Exception($"expected alternate works {far}, got {w.Receiver}");
+                w.Duty=Duty.Off;
+                RidgeReturn(w);
+                if(w.Receiver!=near.Id) throw new Exception("manual haul not preserved");
+                w.Duty=Duty.Alloy;
+                RidgeReturn(w);
+                var threat=RidgeAdd(1,Hull.Patrol,(Round(w.X)+2000,Round(w.Y)));
+                StandingStep();
+                if(w.Standby!=Standby.Unsafe || w.Cargo!=7 || w.NodeId!=source || !w.Returning ||
+                   w.Receiver>=0 || w.Path?.Count>0) throw new Exception("unsafe loaded worker did not hold");
+                units.Remove(threat); units.Remove(guard);
+            }
             int before=stock[0];
             for(int i=0;i<=Rate+1;i++) Step();
             if(w.Receiver!=near.Id || w.Cargo!=7 || !(w.Path?.Count>0) || stock[0]!=before)
                 throw new Exception("last load did not resume after threat");
             if(!Apply(0,new Directive(Maneuver.Stop,id)) ||
                !Apply(0,new Directive(Maneuver.Duty,id,(int)Duty.Alloy))) throw new Exception("resume order");
-            StandingStep();
+            using (new Scenario.Edit(this)) StandingStep();
             if(w.Cargo!=7 || w.Receiver!=near.Id || !w.Returning) throw new Exception("stopped load required fresh ore");
         }
     }
@@ -142,7 +153,7 @@ namespace Crossing
             // worker cannot see. Remove those observers for the unknown case.
             for(int deployment=0;deployment<=RidgeMap.StartsPerBank;deployment+=RidgeMap.StartsPerBank)
             {
-                d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,null,deployment, freePlacement:false);
+                d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,null,deployment, freePlacement:false);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"policy ready");
                 worker=Own(d,0,Hull.Worker).Id;
                 Require(d.SeesRare(0),"test needs forward observer");

@@ -34,7 +34,7 @@ namespace Crossing
                 .WithWilds(RidgeMap.FeederVersion).WithCoast();
             var cfg=Preset((GridField("weatherTicks"),0));
             var other=side==Side.FarShore?Side.Custodians:Side.FarShore;
-            var d=new Duel(Arena.Ridge,seat==0?side:other,seat==1?side:other,cfg,false,board,freePlacement:true);
+            var d=Scenario.Open(Arena.Ridge,seat==0?side:other,seat==1?side:other,cfg,false,board,freePlacement:true);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Target board readiness");
             return d;
         }

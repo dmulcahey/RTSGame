@@ -10,6 +10,7 @@ namespace Crossing
         // Use the same physical map, orders and fogged packets as a live match.
         internal void LastBanks(int seat, int alloy = 0)
         {
+            using var edit = new Scenario.Edit(this);
             units.RemoveAll(u => u.Kind != Hull.Base);
             stock[seat] = alloy;
             stock[1 - seat] = rare[0] = rare[1] = 0;
@@ -20,6 +21,7 @@ namespace Crossing
 
         internal int LastShoal(int seat)
         {
+            using var edit = new Scenario.Edit(this);
             int node = layout.DrySites + seat;
             if (!layout.WetNode(node) || !layout.Active(Config, node) || mined[node] == 0)
                 throw new InvalidOperationException("A finite submerged deposit is required");
@@ -30,6 +32,7 @@ namespace Crossing
 
         internal int LastSite(int owner, Hull kind, (int X, int Y) p)
         {
+            using var edit = new Scenario.Edit(this);
             if (!CurrentPassages.Fits(new RidgeSite(0, owner, kind, p.X, p.Y)))
                 throw new InvalidOperationException($"No ground for {kind} at {p}");
             var site = RidgeAdd(owner, kind, p);
@@ -39,6 +42,7 @@ namespace Crossing
 
         internal void LastQualifications(int seat)
         {
+            using var edit = new Scenario.Edit(this);
             study[seat].Delivered = Math.Max(Config.RequiredAlloy(1), Config.RequiredAlloy(3));
             study[seat].Rare = Math.Max(Config.RequiredRare(1), Config.RequiredRare(3));
             rare[seat] = Config.ProjectRare(1) + Config.ProjectRare(3) + Config.RareCost(Hull.Heavy);
@@ -51,7 +55,7 @@ namespace Crossing
         {
             var board = RidgeMap.Generate(615, seat != 0).WithFrontier(true, true).WithCoast();
             Side west = seat == 0 ? Side.FarShore : Side.Custodians;
-            var d = new Duel(Arena.Ridge, west, Side.Custodians, config, false, board);
+            var d = Scenario.Open(Arena.Ridge, west, Side.Custodians, config, false, board);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Endings admission");
             d.LastBanks(seat, alloy);
             return d;
@@ -337,7 +341,7 @@ namespace Crossing
             byte[]? owner = null, rival = null;
             foreach (int speed in new[] { 10, 37, 80 })
             {
-                var watch = new RidgeWatch(west, cfg, map, 0) { SpeedTenths = speed };
+                var watch = Scenario.Watch(west, cfg, map, 0, speed:speed);
                 var d = watch.WatchFixture;
                 Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Watch admission");
                 d.LastBanks(seat);
@@ -355,7 +359,7 @@ namespace Crossing
                 Require(owner.SequenceEqual(SeatPacket(visible)) && rival.SequenceEqual(SeatPacket(hidden)),
                     "Watch rate changed a final private packet");
             }
-            var next = new RidgeWatch(west, cfg, map, 0);
+            var next = Scenario.Watch(west, cfg, map, 0);
             var initial = next.Display(seat);
             Require(next.Winner < 0 && next.Tick == 0 && !initial.DeadPosition && initial.EventSerial == 0 &&
                 initial.Units.All(c => !RidgeStats.Marine(c.Kind)) && next.Advance(100000) == 3 && next.Winner < 0,

@@ -2,6 +2,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Threading.Tasks;
 
 namespace Crossing
@@ -9,6 +10,15 @@ namespace Crossing
     // Own only the helper we started. Never wait on a socket or a pipe on Unity's frame loop.
     public sealed class DuelSession : IDisposable
     {
+        // Startup and save requests use only the launching process's pipes.
+        // A player invite grants no access to this channel.
+        internal const string LibraryPipe = "CROSSING_MATCH_PIPE";
+        internal const int LibraryPipeVersion = 1;
+        private readonly bool localLibrary, restoring;
+        private readonly object state = new object();
+        private volatile Task? save;
+        private volatile string saveStatus = "";
+        private volatile bool disposed;
         private readonly Side side;
         private readonly Process? host;
         private readonly Task<string?>? ready;
@@ -17,6 +27,10 @@ namespace Crossing
         private readonly bool solo;
         public DuelLink? Link { get; private set; }
         public string Invite { get; private set; } = "";
+        public string SaveStatus => saveStatus;
+        public bool Saving => save is { IsCompleted: false };
+        public bool CanSave => !disposed && !Saving && localLibrary && solo && Link?.Closed == false &&
+            Link.Latest is { Solo: true, Seat: 0, Tick: > 0, Winner: -1 };
 
         private DuelSession(Side side, string address, string token)
         {
@@ -25,11 +39,19 @@ namespace Crossing
             this.token = token;
         }
 
-        public DuelSession(string path, Side side, Arena map, bool solo, string address, RidgeConfig? config = null, RidgeMap? board = null)
+        public DuelSession(string path, Side side, Arena map, bool solo, string address, RidgeConfig? config = null, RidgeMap? board = null,
+            MatchLibrary? library = null, string? resumeId = null, int practiceTick = -1, int practiceApplied = -1)
             : this(side, solo ? "127.0.0.1" : address, Guid.NewGuid().ToString("N"))
         {
             if (!Allowed(this.address)) throw new ArgumentException("Choose a private IPv4 address.");
             this.solo = solo;
+            if (map != Arena.Ridge) library = null;
+            localLibrary = library != null;
+            restoring = resumeId != null;
+            if (practiceTick < -1 || practiceApplied < -1 || (practiceApplied >= 0 && practiceTick < 0) ||
+                (practiceTick >= 0 && !restoring) || (restoring && (!solo || !localLibrary || string.IsNullOrEmpty(resumeId))))
+                throw new ArgumentException("Choose a saved Ridge match for solo play.");
+            if (restoring) { config = null; board = null; }
             string mode = solo ? "--bot" : "--duel";
             // Only the process owner supplies a versioned list of validated integers.
             // An invitation contains neither settings nor administrative privileges.
@@ -40,16 +62,82 @@ namespace Crossing
                     throw new ArgumentException("Choose a valid board with matching cover.");
                 rules+=" "+board.Blueprint();
             }
-            host = Process.Start(new ProcessStartInfo
+            var info = new ProcessStartInfo
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+                RedirectStandardInput = localLibrary,
                 FileName = Path.GetFullPath(path), Arguments = $"{mode} {this.address} 0 {token} {(int)map}{rules}"
-            }) ?? throw new IOException("Server unavailable.");
-            ready = ReadPort(host.StandardOutput);
+            };
+            if (localLibrary) info.EnvironmentVariables[LibraryPipe] = "1";
+            else info.EnvironmentVariables.Remove(LibraryPipe);
+            host = Process.Start(info) ?? throw new IOException("Server unavailable.");
+            ready = Task.Run(() =>
+            {
+                try
+                {
+                    if (library != null)
+                    {
+                        using var writer = Requests(host);
+                        writer.Write(LibraryPipeVersion);
+                        writer.Write(library.Folder);
+                        writer.Write((byte)side);
+                        writer.Write(resumeId ?? "");
+                        writer.Write(practiceTick);
+                        writer.Write(practiceApplied);
+                    }
+                    return host.StandardOutput.ReadLine();
+                }
+                catch (Exception e) when (e is IOException or InvalidOperationException)
+                {
+                    // The owner can cancel a lobby before the first Poll.
+                    return null;
+                }
+            });
         }
 
-        private static async Task<string?> ReadPort(StreamReader reader) =>
-            await reader.ReadLineAsync().ConfigureAwait(false);
+        private static BinaryWriter Requests(Process child) =>
+            new BinaryWriter(child.StandardInput.BaseStream, Encoding.UTF8, leaveOpen:true);
+
+        public void Save(string title)
+        {
+            lock (state)
+            {
+                if (Saving) return;
+                if (!CanSave || host == null || Link == null)
+                {
+                    saveStatus = "Only an active local solo game can be saved.";
+                    return;
+                }
+                if (string.IsNullOrWhiteSpace(title) || title.Length > MatchLibrary.TitleLimit)
+                {
+                    saveStatus = "Choose a short title for this save.";
+                    return;
+                }
+                // Stdin can overtake a queued TCP directive. Wait for every
+                // frame already submitted by this seat before taking the save.
+                long through = Link.SubmittedOrders;
+                saveStatus = "Saving…";
+                save = Task.Run(() =>
+                {
+                    const string failure = "Could not save this game. Check your match folder.";
+                    try
+                    {
+                        using (var writer = Requests(host))
+                        {
+                            writer.Write(through);
+                            writer.Write(title);
+                        }
+                        saveStatus = host.StandardOutput.ReadLine() switch
+                        {
+                            "SAVED" => "Saved to your library.",
+                            "TITLE" => "Choose a short, single-line title.",
+                            _ => failure
+                        };
+                    }
+                    catch (Exception e) when (e is IOException or InvalidOperationException) { saveStatus = failure; }
+                });
+            }
+        }
 
         public static bool Allowed(string address)
         {
@@ -69,20 +157,36 @@ namespace Crossing
 
         public void Poll()
         {
-            if (Link != null || ready == null) return;
+            if (disposed || Link != null || ready == null) return;
             if (!ready.IsCompleted)
             {
-                if (startup.Elapsed.TotalSeconds > 10) throw new TimeoutException("Server did not start.");
+                if (startup.Elapsed.TotalSeconds > (restoring ? 60 : 10))
+                    throw new TimeoutException("Server did not start.");
                 return;
             }
             string[] parts = (ready.GetAwaiter().GetResult() ?? "").Split(' ');
             if (parts.Length != 2 || parts[0] != "READY" || !int.TryParse(parts[1], out int port) ||
-                port < 1 || port > 65535) throw new IOException("Server could not open the selected address.");
-            Link = new DuelLink(address, port, token, side, solo);
+                port < 1 || port > 65535)
+                throw new IOException(restoring ? "Could not open this position. Check the match and faction."
+                    : "Server could not open the selected address.");
+            Link = new DuelLink(address, port, token, side, solo, restoring);
             if (!solo) Invite = $"crossing://{address}/{port}/{token}";
         }
 
         public void Dispose()
+        {
+            Task? pending;
+            lock (state)
+            {
+                if (disposed) return;
+                disposed = true;
+                pending = save;
+            }
+            try { pending?.Wait(5000); }
+            finally { Close(); }
+        }
+
+        private void Close()
         {
             try { Link?.Dispose(); }
             finally { StopHost(); }
@@ -95,7 +199,7 @@ namespace Crossing
             {
                 // Before connection there is no peer to signal a graceful
                 // exit. Stop only the process started by this session.
-                if (host.HasExited || (Link != null && host.WaitForExit(250))) return;
+                if (host.HasExited || (Link != null && host.WaitForExit(localLibrary ? 2000 : 250))) return;
                 host.Kill();
                 if (!host.WaitForExit(500)) throw new TimeoutException("Match server did not exit.");
             }

@@ -40,7 +40,7 @@ namespace Crossing
             {
                 Duel Opening(int patrol)
                 {
-                    var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, Rules(30, patrol), true);
+                    var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, Rules(30, patrol), true);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Patrol readiness");
                     d.Step();
                     while (d.Tick < 16) { d.Think(seat); d.Step(); }
@@ -158,8 +158,7 @@ namespace Crossing
 
         private static void PatrolWatch(RidgeConfig rules)
         {
-            RidgeWatch Open(int speed) => new RidgeWatch(Side.Custodians, rules, RidgeMap.Reference, 0)
-                { SpeedTenths = speed };
+            RidgeWatch Open(int speed) => Scenario.Watch(Side.Custodians, rules, RidgeMap.Reference, 0, speed:speed);
             var slow = Open(10);
             var fast = Open(80);
             var reversed = Open(10).WatchFixture;

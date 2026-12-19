@@ -8,6 +8,7 @@ namespace Crossing
     {
         internal int AtScreen(int bank,int owner,Hull kind,int dx,int dy,bool relay=false)
         {
+            using var edit = new Scenario.Edit(this);
             int direction=bank==0?-1:1;
             var p=layout.Cover(bank,relay?1:0);
             int x=relay?layout.ServicePoint(bank).X-direction*dx:p.X+direction*(p.Width+dx);

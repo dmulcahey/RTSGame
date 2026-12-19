@@ -12,6 +12,7 @@ namespace Crossing
         // shots, cooling and releases run through the live engine.
         internal int StageFar(int seat,Hull kind,(int X,int Y) p,int damage=0)
         {
+            using var edit = new Scenario.Edit(this);
             var u=RidgeAdd(seat,kind,p);
             u.Health-=damage;
             if(RidgeDesigns.Building(kind)) RefreshBuildings();
@@ -20,6 +21,7 @@ namespace Crossing
         }
         internal void StageFarDeparture(int id)
         {
+            using var edit = new Scenario.Edit(this);
             var u=Find(id)!;
             ReleaseTask(u);
             units.Remove(u);
@@ -45,7 +47,7 @@ namespace Crossing
                 var ring=Point(149137);
                 Duel Start(RidgeConfig? rules=null,bool free=true)
                 {
-                    var d=new Duel(Arena.Ridge,seat==0 ? Side.FarShore : Side.Custodians,
+                    var d=Scenario.Open(Arena.Ridge,seat==0 ? Side.FarShore : Side.Custodians,
                         seat==1 ? Side.FarShore : Side.Custodians,rules ?? cfg,false,board,0,freePlacement:free);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Far Shore readiness");
                     return d;

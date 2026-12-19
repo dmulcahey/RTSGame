@@ -18,7 +18,7 @@ namespace Crossing
             foreach(int seat in new[]{0,1})
             {
                 var map=RidgeMap.Generate(68231,compact).WithFrontier(true,true).WithWilds().WithCoast();
-                var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
                 Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Placement selection readiness");
                 game.Step();
                 var sea=map.Coast ?? throw new InvalidOperationException("Missing coast");

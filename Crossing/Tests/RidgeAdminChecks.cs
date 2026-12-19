@@ -153,7 +153,7 @@ namespace Crossing
                         }
                         Require(possible.Count==3,"private start inference");
                     }
-                    var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,checkedBoard,5);
+                    var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,checkedBoard,5);
                     for(int seat=0;seat<2;seat++)
                     {
                         var start=game.View(seat);
@@ -210,7 +210,7 @@ namespace Crossing
             var map = RidgeMap.Generate(68231, false).WithFrontier(true, true).WithWilds();
             Duel Start(bool local)
             {
-                var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, RidgeConfig.Default, local, map);
+                var game = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, RidgeConfig.Default, local, map);
                 Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Outer bridge setup");
                 game.Step();
                 return game;

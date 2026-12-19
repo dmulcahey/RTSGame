@@ -11,14 +11,20 @@ namespace Crossing
         // Only test assemblies include the in-place casualty and isolation fixtures.
         internal void QuietRoute(int seat)
         {
+            using var edit = new Scenario.Edit(this);
             units.RemoveAll(u => u.Seat==seat ? u.Kind!=Hull.Base : u.Kind!=Hull.Base && u.Kind!=Hull.Patrol);
             foreach (var u in units) u.Damage=0;
         }
-        internal void StrikeSite(int id) => Find(id)!.Health=0;
+        internal void StrikeSite(int id)
+        {
+            using var edit = new Scenario.Edit(this);
+            Find(id)!.Health=0;
+        }
         internal int MarchSpeed(int id) => Find(id)!.Speed;
         internal int ShotStrength(int id) => Find(id)!.Damage;
         internal void EarnKill(int seat)
         {
+            using var edit = new Scenario.Edit(this);
             var striker=units.First(u=>u.Seat==seat && u.Kind==Hull.Patrol);
             var p=RidgeAdd(1-seat,Hull.Worker,(Round(striker.X),Round(striker.Y)+2200));
             p.Health=1;
@@ -137,7 +143,7 @@ namespace Crossing
                     for(int foe=0;foe<3;foe++)
                     {
                         int slots=seat==0 ? own+3*foe : foe+3*own;
-                        var d=new Duel(Arena.Ridge,seed%2==0?Side.Custodians:Side.FarShore,Side.FarShore,null,false,m,slots, freePlacement:false);
+                        var d=Scenario.Open(Arena.Ridge,seed%2==0?Side.Custodians:Side.FarShore,Side.FarShore,null,false,m,slots, freePlacement:false);
                         var v=d.View(seat);
                         Require(v.RivalHomePad<0 && v.HomePad==Candidate(seat,own) &&
                             v.Units.All(c=>c.Seat==seat) && Enumerable.Range(0,SiteCount)
@@ -172,7 +178,7 @@ namespace Crossing
             // occupancy. Travel to the nominated bay even when it would be empty.
             var layout=RidgeMap.Generate(scaleSeed,compact);
             int candidate=lane==0?0:1;
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,layout,4*candidate, freePlacement:false);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,layout,4*candidate, freePlacement:false);
             d.QuietRoute(seat);
             d.Apply(0,Ready);d.Apply(1,Ready);
             int hq=Own(d,seat,Hull.Base).Id;
@@ -223,7 +229,7 @@ namespace Crossing
             // Opening cash alone cannot authorize the field upgrade.
             var cfg=Preset((0,1500),(1,200),(2,50),(5,50),(89,60),(90,20),(91,5),
                 (94,90),(95,30),(96,10),(100,1),(101,1));
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,seat==0,
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,seat==0,
                 RidgeMap.Generate(163+seat+branch),seat==0?branch:3*branch, freePlacement:false);
             Require(d.Apply(0,Ready)&&d.Apply(1,Ready),"ready for research");
             Order(d,0,Maneuver.Found,0,1); // FS deliveries require a commissioned kiln.
@@ -318,7 +324,7 @@ namespace Crossing
             Require(d.View(seat).Units.Any(c=>c.Kind==Hull.Patrol && c.Veteran==1),"guard veteran did not advance");
             d.StrikeSite(id); d.Step();
             Require(d.View(seat).Siege && d.View(seat).Doctrine==branch,"upgrade lost with lab");
-            var fresh=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg, freePlacement:false).View(seat);
+            var fresh=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg, freePlacement:false).View(seat);
             Require(fresh.Research==0 && !fresh.Siege && fresh.Doctrine==0 && fresh.Delivered==0 &&
                 fresh.Units.All(c=>c.Veteran==0),"fresh match inherited upgrades");
             Console.WriteLine($"PASS progression {seat} branch={branch}, actual work, cancellation, rank and siege.");

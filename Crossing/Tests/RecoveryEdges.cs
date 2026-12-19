@@ -10,6 +10,7 @@ namespace Crossing
         // One bank has its rear gun, one final ore unit and one study fee.
         internal int StageLastYard(int seat, int project)
         {
+            using var edit = new Scenario.Edit(this);
             units.Clear();
             int yard = ExtraWorks(seat);
             ExtraWorks(1 - seat);

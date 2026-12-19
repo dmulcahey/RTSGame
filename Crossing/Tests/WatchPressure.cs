@@ -13,8 +13,8 @@ namespace Crossing
             {
                 Duel Opening()
                 {
-                    var d = new Duel(Arena.Ridge, west, Side.FarShore);
-                    d.OpenAudience();
+                    var d = Scenario.Open(Arena.Ridge, west, Side.FarShore);
+                    Scenario.Audience(d);
                     return d;
                 }
                 var ab = Opening();
@@ -60,8 +60,8 @@ namespace Crossing
             Require(window == 12, "Update the observation window if the clock changes");
             var frequent = Duel.RidgeVolleyFixture(repair: true);
             var skipped = Duel.RidgeVolleyFixture(repair: true);
-            frequent.OpenAudience();
-            skipped.OpenAudience();
+            Scenario.Audience(frequent);
+            Scenario.Audience(skipped);
             // Read the desk's presentation stream in addition to the raw
             // histories. Rotate the active perspective between live volleys.
             var lens = new RidgeWatch.Lens();

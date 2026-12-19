@@ -256,7 +256,7 @@ namespace Crossing
         {
             foreach (int seat in new[] { 0, 1 })
             {
-                var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, solo: true, freePlacement:false);
+                var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, solo: true, freePlacement:false);
                 Require(d.Apply(1 - seat, Ready), "Human ready for solo");
                 int previous = d.View(seat).Stock;
                 int openingId = d.View(seat).Units.Max(c => c.Id);

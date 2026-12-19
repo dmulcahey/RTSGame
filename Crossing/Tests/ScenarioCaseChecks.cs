@@ -79,6 +79,12 @@ namespace Crossing
                 string bad = Path.Combine(root, "wrong.json");
                 Save(bad, Encoding.UTF8.GetBytes(script.Replace(@"""eq"":2", @"""eq"":3")));
                 string failed = Failure(() => ScenarioCase.Run(bad, source, root), "actual 2");
+                // Earlier reports without a previous baseline can be retried
+                // even though the optional priorHash field did not exist.
+                string reportPath = Path.Combine(failed, "review.json");
+                var legacy = System.Text.Json.Nodes.JsonNode.Parse(Read(reportPath))!.AsObject();
+                Require(legacy.Remove("priorHash"), "New reports must identify the prior");
+                File.WriteAllText(reportPath, legacy.ToJsonString());
                 string second = Failure(() => ScenarioCase.Recheck(failed, root), "actual 2");
                 foreach (string d in new[] {failed,second})
                 {
@@ -93,6 +99,15 @@ namespace Crossing
                 Save(altered, Encoding.UTF8.GetBytes(File.ReadAllText(baseline).Replace(expected, new string('A',64))));
                 string stale = Failure(() => ScenarioCase.Run(original, source, root, altered), "Expected AAA");
                 Failure(() => ScenarioCase.Recheck(stale, root), "Expected AAA");
+                void RejectChangedBundle()
+                {
+                    try { ScenarioCase.Recheck(stale, root); throw new Exception("Replaced failed baseline"); }
+                    catch (InvalidDataException) { }
+                }
+                File.Copy(baseline, Path.Combine(stale, "prior.json"), true);
+                RejectChangedBundle();
+                File.Copy(baseline, Path.Combine(stale, "baseline.json"));
+                RejectChangedBundle();
                 Failure(() => ScenarioCase.Run(bad, source, root, baseline), "baseline changed");
                 string blocked = Path.Combine(root, "removed.json");
                 Save(blocked, Encoding.UTF8.GetBytes(script.Replace("advance","removed")));

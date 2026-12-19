@@ -17,7 +17,7 @@ namespace Crossing
                 Duel Fresh(Side own, RidgeConfig cfg)
                 {
                     Side west=seat==0 ? own : own==Side.FarShore ? Side.Custodians : Side.FarShore;
-                    var d=new Duel(Arena.Ridge,west,Side.FarShore,cfg,false,board,0, freePlacement:false);
+                    var d=Scenario.Open(Arena.Ridge,west,Side.FarShore,cfg,false,board,0, freePlacement:false);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Industrial decision setup");
                     return d;
                 }

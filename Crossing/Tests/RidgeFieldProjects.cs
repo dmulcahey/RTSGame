@@ -11,6 +11,7 @@ namespace Crossing
         // stock ledger, study, sight and service code still resolve the work.
         internal int FieldDepot(int seat, bool forward)
         {
+            using var edit = new Scenario.Edit(this);
             if (!forward) return ExtraWorks(seat);
             int pad=seat*3+1;
             var depot=RidgeAdd(seat,Hull.Depot,layout.Pad(pad));
@@ -20,6 +21,7 @@ namespace Crossing
 
         internal void FieldDelivery(int seat,int depot,bool mineral,int amount)
         {
+            using var edit = new Scenario.Edit(this);
             var carrier=units.First(c=>c.Seat==seat && c.Kind==Hull.Worker && c.Cargo==0);
             int node=mineral ? Mine(seat)+1 : HomeNode(homePads[seat]);
             while (amount>0)
@@ -45,6 +47,7 @@ namespace Crossing
 
         internal void FieldPickup(int worker,int node)
         {
+            using var edit = new Scenario.Edit(this);
             var u=Find(worker)!;
             var p=layout.PickupAt(node,2);
             u.X=p.X; u.Y=p.Y;
@@ -53,6 +56,7 @@ namespace Crossing
 
         internal int FieldWitness(int seat)
         {
+            using var edit = new Scenario.Edit(this);
             var p=layout.Pad(Yard(seat));
             int dir=seat==0?-1:1;
             int original=p.X+dir*(Config.Sight(Hull.Depot)+1);

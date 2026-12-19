@@ -17,7 +17,7 @@ namespace Crossing
             var cfg = Preset((GridField("startAlloy"), 1800), (GridField("startRare"), 200),
                 (GridField("basePower"), 8), (GridField("baseCompute"), 8), (GridField("fog"), 1),
                 (GridField("weatherTicks"), 0), (GridField("deployTicks"), 15));
-            var d = new Duel(Arena.Ridge, seat == 0 ? side : other, seat == 1 ? side : other,
+            var d = Scenario.Open(Arena.Ridge, seat == 0 ? side : other, seat == 1 ? side : other,
                 cfg, false, board, freePlacement: true);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Fabrication readiness");
             Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);

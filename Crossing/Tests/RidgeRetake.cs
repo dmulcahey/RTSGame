@@ -173,7 +173,7 @@ namespace Crossing
                 (GridField("salvagePercent"), 50), (GridField("captureTicks"), 3));
             foreach (int seat in new[] { 0, 1 })
             {
-                var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, cfg);
+                var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg);
                 Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Free match readiness");
                 int home = Own(d, seat, Hull.Base).Id, resident = Own(d, seat, Hull.Worker).Id;
                 Order(d, seat, Maneuver.Shelter, resident, home);

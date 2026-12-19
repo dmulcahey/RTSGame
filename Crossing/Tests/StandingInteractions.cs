@@ -10,6 +10,7 @@ namespace Crossing
     {
         internal void SetObserverFixture(int id, (int X,int Y) p)
         {
+            using var edit = new Scenario.Edit(this);
             var u=Find(id)!;
             if (layout.Blocked(p.X,p.Y)) throw new InvalidOperationException("Fixture point is blocked");
             u.X=p.X; u.Y=p.Y;

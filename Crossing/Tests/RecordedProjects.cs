@@ -8,7 +8,7 @@ namespace Crossing
         private const int ProjectSeed = 68231;
 
         private static MatchRecording RecordProject(Duel d, int interval = Duel.Rate) =>
-            d.Record(snapshotEvery: interval, fingerprintEvery: 7, seed: ProjectSeed);
+            Scenario.Record(d, snapshotEvery: interval, fingerprintEvery: 7, seed: ProjectSeed);
 
         // A fixture replaces the entire state. Compare the live result just
         // before that edit so it cannot hide a divergence between fingerprints.

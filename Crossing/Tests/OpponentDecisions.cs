@@ -18,6 +18,7 @@ namespace Crossing
 
         internal void StaffTrial(int seat, int armed, int tick, int sightings)
         {
+            using var edit = new Scenario.Edit(this);
             Tick = tick;
             int pad = RidgeLayout.Yard(seat);
             ExtraWorks(seat);
@@ -63,7 +64,7 @@ namespace Crossing
                     var c = Preset((GridField("aiStyle"), style), (GridField("aiMemory"), memory),
                         (GridField("attackStrength"), 7), (GridField("weatherTicks"), 0));
                     int pair = otherStart ? (seat == 0 ? RidgeMap.StartsPerBank : 1) : 0;
-                    var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, c, false, RidgeMap.Reference, pair, freePlacement:false);
+                    var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, c, false, RidgeMap.Reference, pair, freePlacement:false);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Opponent readiness");
                     d.StaffTrial(seat, force, tick, sightings);
                     Order(d, seat, Maneuver.Gather, Own(d, seat, Hull.Worker).Id, RidgeLayout.HomeNode(d.View(seat).HomePad));

@@ -11,6 +11,7 @@ namespace Crossing
         // elsewhere follow production and transit from intervening orders.
         internal int StageEstuary(int owner,Hull hull,(int X,int Y) p)
         {
+            using var edit = new Scenario.Edit(this);
             if(hull==Hull.Dock)
             {
                 if(!layout.Coast!.TryDock(p.X,p.Y,out _)) throw new Exception("No shore at fixture dock");
@@ -34,7 +35,7 @@ namespace Crossing
                 var sea=chart.Coast!;
                 Duel Start(int pair=0)
                 {
-                    var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,setup,false,chart,pair);
+                    var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,setup,false,chart,pair);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Coast readiness");
                     d.Step();
                     return d;

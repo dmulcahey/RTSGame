@@ -41,7 +41,7 @@ namespace Crossing
                     Require(RidgeMap.TryBlueprint(save,out var restored),"Saved layout refused");
                     for(int start=0;start<9;start++)
                     {
-                        var game=new Duel(Arena.Ridge,start%2==0?Side.FarShore:Side.Custodians,Side.Custodians,
+                        var game=Scenario.Open(Arena.Ridge,start%2==0?Side.FarShore:Side.Custodians,Side.Custodians,
                             null,false,restored,start);
                         for(int seat=0;seat<2;seat++)
                         {
@@ -87,7 +87,7 @@ namespace Crossing
                     Require(save.StartsWith(version+",",StringComparison.Ordinal),"Expected archived version "+version);
                     Require(RidgeMap.TryBlueprint(save,out var restored) && restored.Blueprint(version==4)==save &&
                         restored.Code==old.Code,"Historic survey identity changed");
-                    var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,
+                    var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
                         Preset((GridField("startAlloy"),1800)),false,restored);
                     foreach(int seat in new[]{0,1})
                     {
@@ -127,7 +127,7 @@ namespace Crossing
             foreach(bool compact in new[]{true,false})
             {
                 var board=RidgeMap.Generate(68231,compact).WithFrontier(true,true).WithWilds();
-                var game=new Duel(Arena.Ridge,compact?Side.FarShore:Side.Custodians,
+                var game=Scenario.Open(Arena.Ridge,compact?Side.FarShore:Side.Custodians,
                     compact?Side.Custodians:Side.FarShore,Preset((GridField("startAlloy"),1500)),false,board);
                 var starts=new int[2];var reached=new int[2];
                 // Allow the longest funded opening to travel about 100 m at actual worker speed, then assemble.
@@ -159,7 +159,7 @@ namespace Crossing
         {
             var config=Preset((GridField("startAlloy"),1800),(GridField("startingWorkers"),count),
                 (GridField("startingGuards"),0),(GridField("weatherTicks"),0));
-            var d=new Duel(Arena.Ridge,seat==0?Side.FarShore:Side.Custodians,Side.Custodians,
+            var d=Scenario.Open(Arena.Ridge,seat==0?Side.FarShore:Side.Custodians,Side.Custodians,
                 config,solo,RidgeMap.Generate(68231).WithFrontier(true,true).WithWilds());
             Require(d.Apply(0,Ready)&&d.Apply(1,Ready),"Free sites readiness");
             d.Step();

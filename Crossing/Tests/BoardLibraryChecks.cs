@@ -81,8 +81,8 @@ namespace Crossing
                         Enumerable.Range(0,a.GroveCount).All(i=>a.Grove(seat,i)==loadedA.Map.Grove(seat,i)) &&
                         Enumerable.Range(0,a.SiteTotal).All(i=>a.Site(i)==loadedA.Map.Site(i)),
                         "A after B changed the public roads, terrain, cover or sites");
-                    var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,loadedA.Setup,false,loadedA.Map,0);
-                    var other=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,loadedA.Setup,false,loadedA.Map,
+                    var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,loadedA.Setup,false,loadedA.Map,0);
+                    var other=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,loadedA.Setup,false,loadedA.Map,
                         seat==0 ? 1 : RidgeMap.StartsPerBank);
                     Require(game.View(seat).HomePad!=other.View(seat).HomePad &&
                         game.View(1-seat).RivalHomePad<0 &&

@@ -8,6 +8,7 @@ namespace Crossing
     {
         internal void AIFirstCut()
         {
+            using var edit = new Scenario.Edit(this);
             ChangeSpan(0,false);
             ObservePassages();
         }

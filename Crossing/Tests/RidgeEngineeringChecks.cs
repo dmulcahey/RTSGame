@@ -11,6 +11,7 @@ namespace Crossing
         // order, visibility, travel and casualty paths run each simulation tick.
         internal int SpanFixture(int seat, Hull kind, int span, int offset, int dy = 0, bool ore = false)
         {
+            using var edit = new Scenario.Edit(this);
             var u = RidgeAdd(seat, kind, (OriginX + offset, layout.SpanY(span) + dy));
             if (RidgeStanding.Armed(kind)) u.Fire = FirePolicy.Hold;
             if (ore)
@@ -24,6 +25,7 @@ namespace Crossing
 
         internal void CutBoth()
         {
+            using var edit = new Scenario.Edit(this);
             ChangeSpan(0, false);
             ChangeSpan(1, false);
             ObservePassages();

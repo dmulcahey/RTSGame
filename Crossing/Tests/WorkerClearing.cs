@@ -43,7 +43,7 @@ namespace Crossing
                 (GridField("Worker.hp"),20),(GridField("Patrol.damage"),48),(GridField("guardVsBuilding"),100),
                 (GridField("Depot.ticks"),30),(GridField("startAlloy"),1000),(GridField("weatherTicks"),0),
                 (GridField("fog"),fog?1:0));
-            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo,map,freePlacement:true);
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo,map,freePlacement:true);
             Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Woodland readiness");
             return game;
         }

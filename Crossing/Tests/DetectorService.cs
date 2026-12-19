@@ -11,6 +11,7 @@ namespace Crossing
         // come from the authority and the normal serialized seat view.
         internal (int Hidden,int Emitter,int Eye,int Guard) WatchEdge(int seat)
         {
+            using var edit = new Scenario.Edit(this);
             int dir = seat == 0 ? -1 : 1;
             var p = layout.Cover(seat, 0);
             int x = p.X + dir * (p.Width + Config.EdgeDepth / 2);

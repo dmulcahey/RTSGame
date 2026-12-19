@@ -51,7 +51,7 @@ namespace Crossing
                 .Count(id => coast.WetNode(id) == wet && coast.Active(settings, id));
             Require(coast.SiteTotal == old.SiteTotal + 10 && Active(stock, false) == 4 && Active(stock, true) == 6 &&
                 coast.Agreement(extrema) != coast.Agreement(stock), "Coastal sites or lobby agreement");
-            var solo = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, extrema, true, coast);
+            var solo = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, extrema, true, coast);
             Require(solo.Apply(0, Ready) && solo.Apply(1, Ready), "Estuary setup");
             solo.Step();
             Require(!solo.Apply(0, new Directive(Maneuver.Tune, GridField("ferryCapacity"), 4, 0)) &&

@@ -11,6 +11,7 @@ namespace Crossing
         internal static Duel LastWatchFixture(RidgeConfig weather,int tick)
         {
             var d=NoForces(-1,true,null,true);
+            using var edit = new Scenario.Edit(d);
             d.Config=weather;
             d.Tick=tick;
             return d;

@@ -9,6 +9,7 @@ namespace Crossing
         // allocation and casualty credit still pass through normal steps.
         internal (int Tower, int Target) GridLane()
         {
+            using var edit = new Scenario.Edit(this);
             var tower = RidgeAdd(0, Hull.Tower, (RidgeLayout.OriginX, layout.MainY));
             tower.Pad = RidgeLayout.HomePost(homePads[0]);
             var guard = RidgeAdd(1, Hull.Patrol, (RidgeLayout.OriginX + 4000, layout.MainY));
@@ -19,12 +20,14 @@ namespace Crossing
 
         internal void GridDeplete(int site)
         {
+            using var edit = new Scenario.Edit(this);
             mined[site] = Config.Deposit(site);
             RefreshSeams();
         }
 
         internal int GridYardTarget()
         {
+            using var edit = new Scenario.Edit(this);
             var point = layout.PickupAt(RidgeLayout.HomeNode(homePads[0]), 0);
             var guard = RidgeAdd(1, Hull.Patrol, point);
             guard.Fire = FirePolicy.Hold;

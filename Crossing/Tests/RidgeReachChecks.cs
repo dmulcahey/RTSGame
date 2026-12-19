@@ -7,12 +7,14 @@ namespace Crossing
     {
         internal void StageReach(int actorId,(int X,int Y) p)
         {
+            using var edit = new Scenario.Edit(this);
             var a=Find(actorId)!;
             if(!RidgeOpen(a,p.X,p.Y)) throw new Exception($"Reach staging obstructed id {actorId} at {p}");
             ReleaseTask(a);a.X=p.X;a.Y=p.Y;RidgeStop(a);
         }
         internal int ReachSiege(int id)
         {
+            using var edit = new Scenario.Edit(this);
             var target=Find(id)!;
             foreach(int dy in new[]{8500,-8500,7000,-7000})
             {

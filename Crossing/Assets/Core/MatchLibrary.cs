@@ -1,0 +1,295 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+
+namespace Crossing
+{
+    // A menu row, never an authority for entering play. Read checks the actual
+    // recording again before returning it to the offline owner.
+    public sealed class MatchEntry
+    {
+        public string Id { get; }
+        public string Title { get; }
+        public string Board { get; }
+        public string Error { get; } = "";
+        public DateTime CreatedUtc { get; }
+        public Side West { get; }
+        public int StartTick { get; }
+        public int EndTick { get; }
+        public int Winner { get; } = -1;
+        public bool Solo { get; }
+        // Every eligible recording supports the seat reports. Only a
+        // recorder with audience history can supply the combined view.
+        public bool CanWatch => Error.Length == 0;
+        public bool CanWatchAll { get; }
+        public bool CanResume => Error.Length == 0 && Solo && Winner == -1;
+
+        internal MatchEntry(string id, string error)
+        {
+            Id = id;
+            Error = error;
+            Title = "Unavailable match";
+            Board = "";
+        }
+
+        internal MatchEntry(string id, string title, DateTime created, string board, Side west,
+            int start, int end, int winner, bool solo, bool audience)
+        {
+            MatchStream.Check(west is Side.Custodians or Side.FarShore && start >= 0 && end >= start &&
+                winner >= -1 && winner <= 2 && (solo || winner >= 0), "Invalid match summary.");
+            Id = id;
+            Title = title;
+            CreatedUtc = created;
+            Board = board;
+            West = west;
+            StartTick = start;
+            EndTick = end;
+            Winner = winner;
+            Solo = solo;
+            CanWatchAll = audience;
+        }
+    }
+
+    // Private, append-only storage for one local player. Menu reads stop at
+    // the independently checked header. The body is a normal RecordedMatch.
+    public sealed class MatchLibrary
+    {
+        public const int FormatVersion = 1;
+        public const int TitleLimit = 80;
+        private const string Extension = ".crossing-match";
+        private const int Magic = 0x314C4352, HeaderLimit = 512, DigestSize = 32;
+        private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+        private static readonly int[] Versions = { FormatVersion, RecordedMatch.GameRevision, RecordedMatch.FileVersion,
+            Duel.SimulationVersion, Duel.StateFormat, RidgeConfig.Version, RidgeMap.Version, Duel.Rate };
+
+        public string Folder { get; }
+
+        public MatchLibrary(string folder)
+        {
+            if (string.IsNullOrWhiteSpace(folder) || !Path.IsPathFullyQualified(folder))
+                throw new ArgumentException("Choose an absolute local match folder.", nameof(folder));
+            Folder = new DirectoryInfo(folder).FullName;
+        }
+
+        private static bool ValidId(string id) =>
+            id != null && id.Length == 32 && Guid.TryParseExact(id, "N", out var value) && value.ToString("N") == id;
+
+        private static bool ValidTitle(string title) =>
+            !string.IsNullOrWhiteSpace(title) && title.Length <= TitleLimit && title == title.Trim() &&
+            !title.Any(c => char.IsControl(c) || c is '<' or '>' or '\u2028' or '\u2029' ||
+                char.GetUnicodeCategory(c) == UnicodeCategory.Format);
+
+        private static void CheckPath(string path, bool directory)
+        {
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0 ||
+                directory != ((attributes & FileAttributes.Directory) != 0))
+                throw new IOException("Choose a local folder and regular match files without links.");
+        }
+
+        // Check existing parents before creating a child, including when the
+        // library has been replaced by a link since the menu last opened.
+        private static bool Exists(DirectoryInfo directory)
+        {
+            if (directory.Parent != null && !Exists(directory.Parent)) return false;
+            try { CheckPath(directory.FullName, true); return true; }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        }
+
+        private static MatchEntry Describe(string id, string title, DateTime created, RecordedMatch match)
+        {
+            MatchStream.Check(!match.Staged, "A staged match cannot enter the player library.");
+            // Fork uses the last available checkpoint and verifies its suffix,
+            // including all commands at the final tick, even during pause.
+            var end = match.Fork(match.EndTick);
+            MatchStream.Check(end.Map == Arena.Ridge && end.BothReady, "Both sides must have deployed on Ridge.");
+            MatchStream.Check(end.Solo || end.Winner >= 0, "A multiplayer match must finish before it can be saved.");
+            return new MatchEntry(id, title, created, end.BoardCode, end.West, match.StartTick, match.EndTick,
+                end.Winner, end.Solo, end.CanWatch);
+        }
+
+        private static byte[] Header(MatchEntry entry, byte[] body)
+        {
+            using var buffer = new MemoryStream();
+            using var writer = new BinaryWriter(buffer);
+            writer.Write(Magic);
+            foreach (int version in Versions) writer.Write(version);
+            writer.Write(new Guid(entry.Id).ToByteArray());
+            writer.Write(entry.CreatedUtc.Ticks);
+            writer.Write(body.Length);
+            writer.Write(MatchRecording.Fingerprint(body));
+            writer.Write((byte)entry.West);
+            writer.Write(entry.Solo);
+            writer.Write(entry.CanWatchAll);
+            writer.Write(entry.StartTick);
+            writer.Write(entry.EndTick);
+            writer.Write(entry.Winner);
+            writer.Write(uint.Parse(entry.Board, NumberStyles.HexNumber, CultureInfo.InvariantCulture));
+            writer.Write(Utf8.GetBytes(entry.Title));
+            MatchStream.Check(buffer.Length <= HeaderLimit, "Match summary too large.");
+            return buffer.ToArray();
+        }
+
+        // A save contains both banks' private history. Set permissions only
+        // on new storage. The Unity Mac runtime targets .NET Standard 2.1.
+#if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
+        [System.Runtime.InteropServices.DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "mkdir")]
+        private static extern int MakePrivateDirectory(string path, ushort mode);
+        [System.Runtime.InteropServices.DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "fchmod")]
+        private static extern int RestrictFile(int descriptor, ushort mode);
+#endif
+        private void CreateFolder()
+        {
+#if NET7_0_OR_GREATER
+            if (!OperatingSystem.IsWindows())
+            {
+                Directory.CreateDirectory(Folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                return;
+            }
+#elif UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
+            Directory.CreateDirectory(Path.GetDirectoryName(Folder)!);
+            if (MakePrivateDirectory(Folder, 0x1c0) != 0 && !Exists(new DirectoryInfo(Folder)))
+                throw new IOException("Could not create the private match library.");
+            return;
+#endif
+#if NET7_0_OR_GREATER || !(UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX)
+            Directory.CreateDirectory(Folder);
+#endif
+        }
+
+        private static FileStream CreateFile(string path)
+        {
+#if NET7_0_OR_GREATER
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            return new FileStream(path, options);
+#else
+            var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+#if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
+            if (RestrictFile(stream.SafeFileHandle.DangerousGetHandle().ToInt32(), 0x180) != 0)
+            {
+                stream.Dispose();
+                File.Delete(path);
+                throw new IOException("Could not protect this match file.");
+            }
+#endif
+            return stream;
+#endif
+        }
+
+        public MatchEntry Store(string title, RecordedMatch match)
+        {
+            if (match == null) throw new ArgumentNullException(nameof(match));
+            if (!ValidTitle(title)) throw new ArgumentException("Choose a short, single-line match title.", nameof(title));
+            var entry = Describe(Guid.NewGuid().ToString("N"), title, DateTime.UtcNow, match);
+            byte[] body = match.Encode(), header = Header(entry, body);
+            var directory = new DirectoryInfo(Folder);
+            if (!Exists(directory))
+            {
+                CreateFolder();
+                if (!Exists(directory)) throw new DirectoryNotFoundException();
+            }
+            string path = Path.Combine(Folder, entry.Id + Extension);
+            string pending = path + ".partial";
+            var stream = CreateFile(pending);
+            try
+            {
+                using (stream)
+                using (var writer = new BinaryWriter(stream))
+                {
+                    writer.Write(header.Length);
+                    writer.Write(header);
+                    writer.Write(MatchRecording.Fingerprint(header));
+                    writer.Write(body);
+                    writer.Flush();
+                    stream.Flush(true);
+                }
+                File.Move(pending, path);
+            }
+            catch
+            {
+                File.Delete(pending);
+                throw;
+            }
+            return entry;
+        }
+
+        private static MatchEntry ReadHeader(BinaryReader file, string id, out int length, out byte[] digest)
+        {
+            int size = file.ReadInt32();
+            MatchStream.Check(size > 0 && size <= HeaderLimit, "Invalid library header length.");
+            byte[] header = file.ReadBytes(size);
+            MatchStream.Check(header.Length == size &&
+                MatchRecording.Fingerprint(header).SequenceEqual(file.ReadBytes(DigestSize)), "Damaged match summary.");
+            using var data = new BinaryReader(new MemoryStream(header, false));
+            MatchStream.Check(data.ReadInt32() == Magic, "Unknown match library format.");
+            foreach (int version in Versions)
+                MatchStream.Check(data.ReadInt32() == version, "Incompatible match. Open with its original game version.");
+            MatchStream.Check(data.ReadBytes(16).SequenceEqual(new Guid(id).ToByteArray()), "Incorrect match identifier.");
+            long ticks = data.ReadInt64();
+            MatchStream.Check(ticks > 0 && ticks <= DateTime.MaxValue.Ticks, "Invalid match date.");
+            length = data.ReadInt32();
+            MatchStream.Check(length > 0 && length <= RecordedMatch.FileLimit &&
+                file.BaseStream.Length - file.BaseStream.Position == length, "Invalid saved match length.");
+            digest = data.ReadBytes(DigestSize);
+            var io = new MatchStream(data);
+            var west = (Side)io.Byte();
+            bool solo = io.Flag(), audience = io.Flag();
+            int start = io.Number(), end = io.Number(), winner = io.Number();
+            string board = data.ReadUInt32().ToString("X8", CultureInfo.InvariantCulture);
+            string title;
+            try { title = Utf8.GetString(data.ReadBytes((int)(size - data.BaseStream.Position))); }
+            catch (DecoderFallbackException e) { throw new InvalidDataException("Invalid match title encoding.", e); }
+            MatchStream.Check(ValidTitle(title), "Invalid match title.");
+            return new MatchEntry(id, title, new DateTime(ticks, DateTimeKind.Utc), board, west, start, end, winner, solo, audience);
+        }
+
+        private static BinaryReader Open(string path)
+        {
+            CheckPath(path, false);
+            return new BinaryReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1));
+        }
+
+        public MatchEntry[] List()
+        {
+            if (!Exists(new DirectoryInfo(Folder))) return Array.Empty<MatchEntry>();
+            var entries = new List<MatchEntry>();
+            foreach (string path in Directory.EnumerateFiles(Folder, "*" + Extension))
+            {
+                string id = Path.GetFileNameWithoutExtension(path);
+                if (!ValidId(id) || !path.EndsWith(Extension, StringComparison.Ordinal)) continue;
+                try
+                {
+                    using var reader = Open(path);
+                    entries.Add(ReadHeader(reader, id, out _, out _));
+                }
+                catch (InvalidDataException e) { entries.Add(new MatchEntry(id, e.Message)); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                { entries.Add(new MatchEntry(id, "Cannot read the saved match summary.")); }
+            }
+            return entries.OrderByDescending(e => e.CreatedUtc).ThenBy(e => e.Id, StringComparer.Ordinal).ToArray();
+        }
+
+        public RecordedMatch Read(string id)
+        {
+            if (!ValidId(id)) throw new ArgumentException("Invalid match identifier.", nameof(id));
+            if (!Exists(new DirectoryInfo(Folder))) throw new DirectoryNotFoundException();
+            using var file = Open(Path.Combine(Folder, id + Extension));
+            var entry = ReadHeader(file, id, out int length, out byte[] digest);
+            byte[] body = file.ReadBytes(length);
+            MatchStream.Check(body.Length == length && file.BaseStream.Position == file.BaseStream.Length &&
+                MatchRecording.Fingerprint(body).SequenceEqual(digest), "Damaged saved match.");
+            var match = RecordedMatch.Decode(body);
+            var actual = Describe(id, entry.Title, entry.CreatedUtc, match);
+            MatchStream.Check(entry.StartTick == actual.StartTick && entry.EndTick == actual.EndTick &&
+                entry.Winner == actual.Winner && entry.Solo == actual.Solo && entry.CanWatchAll == actual.CanWatchAll &&
+                entry.Board == actual.Board && entry.West == actual.West, "Match summary disagrees with its recording.");
+            return match;
+        }
+    }
+}

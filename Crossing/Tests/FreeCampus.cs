@@ -22,7 +22,7 @@ namespace Crossing
                 Duel Start(Side faction)
                 {
                     var west=seat==0?faction:faction==Side.FarShore?Side.Custodians:Side.FarShore;
-                    var d=new Duel(Arena.Ridge,west,Side.FarShore,cfg,false,board,0,freePlacement:true);
+                    var d=Scenario.Open(Arena.Ridge,west,Side.FarShore,cfg,false,board,0,freePlacement:true);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Free works readiness");
                     return d;
                 }

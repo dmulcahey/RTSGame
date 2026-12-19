@@ -22,7 +22,6 @@ namespace Crossing
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             Advance(d,cfg.WorksSeat+2);
             int host=d.StageConvoy(seat,kind);
-            recording.Staged();
             d.Step();
 
             // One opening supplies the alternate blocker and the two-host
@@ -58,7 +57,6 @@ namespace Crossing
         {
             string context=$"{kind} bank {seat} {blocker}";
             int actor=d.StageLandmarkActor(seat,blocker,door.X,door.Y);
-            recording.Staged();
             var producer=Actor(d,seat,host);
             var paid=producer.Jobs.Single();
             int assembly=d.Tick+paid.Duration/2;
@@ -89,14 +87,11 @@ namespace Crossing
             Order(d,seat,Maneuver.Stop,actor);
             var occupied=BeforeFixture(d,recording);
             int threat=d.StageLandmarkActor(1-seat,Hull.Heavy,door.X,door.Y-Duel.Gap(blocker,Hull.Heavy)-500);
-            recording.Staged();
             Require(Actor(d,seat,threat).Seat!=seat,$"{context} unseen threat");
             NoClearance("visible fire");
             d.DamagePost(threat,0);
-            recording.Staged();
             d.Step();
             d.StageLandmarkActor(seat,Hull.Worker,post.X,post.Y);
-            recording.Staged();
             Until(d,d.Config.ThinkTicks,()=>d.Config.PlanDue(d.Tick),"No bay planning turn");
             int blocked=d.Tick, cut=recording.InputCount;
             d.Think(seat);
@@ -174,16 +169,12 @@ namespace Crossing
             var first=new RidgeSite(Actor(d,seat,host));
             int partner=d.View(seat).Units.Single(c=>c.Seat==seat && c.Kind==first.Kind && c.Id!=host).Id;
             d.DamagePost(partner,0);
-            recording.Staged();
             d.DamagePost(host,0);
-            recording.Staged();
             d.Step();
             int tick=d.Tick, cut=recording.InputCount;
             int gap=(seat==0 ? 2 : -2)*(first.HalfX+7000);
             d.StageLandmarkActor(seat,first.Kind,first.X+gap,first.Y);
-            recording.Staged();
             int active=d.StageLandmarkActor(seat,first.Kind,first.X,first.Y);
-            recording.Staged();
             var door=BayOrder(d,seat,kind,active);
             int shooter=1-seat;
             var site=new RidgeSite(Actor(d,seat,active));
@@ -191,7 +182,6 @@ namespace Crossing
             int sign=seat==0 ? 1 : -1;
             int offset=sign*(site.HalfX+7000);
             int gun=d.StageLandmarkActor(shooter,Hull.Heavy,site.X+offset,site.Y);
-            recording.Staged();
             var bot=Duel.TrialOpponent();
             void Check(bool visible,int expected)
             {
@@ -205,12 +195,10 @@ namespace Crossing
             }
             Check(false,idle);
             int eye=d.StageLandmarkActor(shooter,Hull.Worker,door.X,door.Y);
-            recording.Staged();
             Check(true,active);
             void Aim(int x,int y,int target)
             {
                 d.SetObserverFixture(gun,(x,y));
-                recording.Staged();
                 Check(true,target);
             }
             Aim(site.X+offset+sign*2000,site.Y,idle);
@@ -220,7 +208,6 @@ namespace Crossing
             Aim(site.X+offset,site.Y,active);
             var observed=BeforeFixture(d,recording);
             d.DamagePost(eye,0);
-            recording.Staged();
             d.Step();
             Check(false,idle);
             ReplayProject(d,recording,tick,cut,observed,$"{kind} bank {seat} paired supports");

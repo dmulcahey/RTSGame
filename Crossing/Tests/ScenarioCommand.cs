@@ -15,6 +15,8 @@ namespace Crossing
                   run CASE MATCH [--output ROOT]
                   migrate CASE MATCH [--baseline PRIOR] [--output ROOT]
                   regress BUNDLE [--output ROOT]
+                  list
+                  suite NAME
                   record --output FILE [--seed N] [--ticks N] [--starts N]
 An operation position is the absolute number of inputs already applied. Omit it to include the entire tick.
 All artifacts are private. Exports require new files. Successful migrations and failures get separate folders.";
@@ -58,6 +60,17 @@ All artifacts are private. Exports require new files. Successful migrations and 
                 string command = a.Word();
                 switch (command)
                 {
+                    case "list":
+                        a.End();
+                        foreach (var item in Checks.Suites) Console.WriteLine(item.Key);
+                        break;
+                    case "suite":
+                    {
+                        string key = a.Word();
+                        a.End();
+                        Checks.Suite(key);
+                        break;
+                    }
                     case "record":
                     {
                         string destination = Output(a);
@@ -94,7 +107,14 @@ All artifacts are private. Exports require new files. Successful migrations and 
                     case "replay":
                     case "fork":
                     {
-                        var source = RecordedMatch.Read(Read(a.Word()));
+                        string file = a.Word();
+                        if (command == "verify" && file.EndsWith(".drill", StringComparison.OrdinalIgnoreCase))
+                        {
+                            a.End();
+                            DrillScenarios.Verify(file);
+                            break;
+                        }
+                        var source = RecordedMatch.Read(Read(file));
                         if (command == "verify")
                         {
                             a.End();

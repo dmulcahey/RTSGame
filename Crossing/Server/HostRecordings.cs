@@ -11,7 +11,8 @@ namespace Crossing
     // nor a session token, address or other connection data belongs in a match.
     internal sealed class HostRecordings : IDisposable
     {
-        private readonly string directory;
+        private readonly string? directory;
+        private readonly MatchLibrary? library;
         private readonly Duel game;
         private readonly MatchRecording recording;
         private bool closed;
@@ -25,26 +26,37 @@ namespace Crossing
         internal static int FingerprintEvery => Read("FINGERPRINT", MatchRecording.DefaultFingerprintEvery);
         internal static int Keep => Read("KEEP", 16, 1000);
 
-        private HostRecordings(string target, Duel source)
+        private HostRecordings(string? target, Duel source, HostLibrary? owner)
         {
             directory = target;
             game = source;
-            recording = game.Record(SnapshotEvery, FingerprintEvery, watch:game.Map == Arena.Ridge);
+            library = owner?.Library;
+            recording = owner?.ContinueFrom != null ? game.Continue(owner.ContinueFrom) :
+                game.Record(SnapshotEvery, FingerprintEvery, watch:game.Map == Arena.Ridge);
         }
 
-        internal static HostRecordings? Start(Duel game)
+        internal static HostRecordings? Start(Duel game, HostLibrary? owner = null)
         {
             string? root = Environment.GetEnvironmentVariable("CROSSING_RECORD_DIR");
-            if (string.IsNullOrEmpty(root)) return null;
-            try { return new HostRecordings(PrivateDirectory(root).FullName, game); }
-            catch (Exception e) when (OptionalCaptureError(e))
+            string? directory = null;
+            if (!string.IsNullOrEmpty(root))
+            {
+                try { directory = PrivateDirectory(root).FullName; }
+                catch (Exception e) when (OptionalCaptureError(e))
+                {
+                    Console.Error.WriteLine("Private development capture unavailable.");
+                }
+            }
+            if (directory == null && owner == null) return null;
+            try { return new HostRecordings(directory, game, owner); }
+            catch (Exception e) when (OptionalCaptureError(e) && owner?.Restored == null)
             {
                 Console.Error.WriteLine("Private match capture unavailable. Continuing without recording.");
                 return null;
             }
         }
 
-        private static bool OptionalCaptureError(Exception e) =>
+        internal static bool OptionalCaptureError(Exception e) =>
             e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException
                 or InvalidOperationException or OverflowException or NotSupportedException;
 
@@ -115,18 +127,36 @@ namespace Crossing
                 catch (Exception e) when (OptionalCaptureError(e)) { match = null; }
                 if (match != null)
                 {
-                    Store(directory, match, false);
+                    if (library != null && game.BothReady && game.Tick > 0 && !AbandonedSolo(match))
+                    {
+                        string mode = !game.Solo ? "Two players" : match.StartTick > 0 ? "Practice" : "Solo";
+                        string result = game.Winner == 2 ? "Draw" : game.Winner == 0 ? "West won" : "East won";
+                        try { library.Store($"{mode} · Ridge {game.BoardCode} · {result}", match); }
+                        catch (Exception e) when (OptionalCaptureError(e))
+                        {
+                            Console.Error.WriteLine("Could not store the completed match in your library.");
+                        }
+                    }
+                    if (directory != null) Store(directory, match, false);
                     return;
                 }
             }
             // A step may have interrupted a mutation. Preserve the replayable
             // prefix through the last complete mark, never an untrusted tail.
+            if (directory == null) return;
             var prefix = recording.LastValid();
             string path = Store(directory, prefix, true);
             WriteNew(Path.ChangeExtension(path, ".txt"), Encoding.UTF8.GetBytes(
                 $"Interrupted at tick {game.Tick}, input {recording.InputCount}. " +
                 $"Replay through tick {prefix.EndTick}, input {prefix.InputCount}. " +
                 $"Last checkpoint {recording.LastCheckpoint}. {recording.Error}"));
+        }
+
+        private bool AbandonedSolo(RecordedMatch match)
+        {
+            if (!game.Solo || match.InputCount == 0) return false;
+            var last = match.Input(match.InputCount - 1);
+            return last.Origin == InputOrigin.Host && last.Order.Action == Maneuver.Concede;
         }
 
         public void Dispose()

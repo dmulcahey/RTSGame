@@ -1,0 +1,229 @@
+#nullable enable
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Threading.Tasks;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        internal static void MatchLibraryChecks()
+        {
+            static void Reject<T>(Action action, string label) where T : Exception
+            {
+                try { action(); }
+                catch (T) { return; }
+                throw new InvalidOperationException("Library accepted " + label);
+            }
+
+            // macOS exposes its system temporary directory through /var.
+            static string Physical(DirectoryInfo dir)
+            {
+                if (dir.LinkTarget != null) return dir.ResolveLinkTarget(true)!.FullName;
+                return dir.Parent == null ? dir.FullName : Path.Combine(Physical(dir.Parent), dir.Name);
+            }
+
+            var temporary = Directory.CreateTempSubdirectory("Crossing-MatchLibrary-");
+            try
+            {
+                string root = Physical(temporary);
+                string folder = Path.Combine(root, "private", "matches");
+                var library = new MatchLibrary(folder);
+                Require(library.Folder == folder && library.List().Length == 0 && !Directory.Exists(folder),
+                    "Opening an empty library created files");
+                Reject<ArgumentException>(() => new MatchLibrary("local"), "relative folder");
+                const int seed = 68231;
+                var live = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, solo:true,
+                    survey:RidgeMap.Generate(seed).WithFrontier(true, true), deployments:7);
+                using var recording = live.Record(30, 12, watch:true);
+                Require(live.Apply(0, Ready), "Solo deployment");
+                var waiting = recording.Capture();
+                Require(live.Apply(1, Ready), "Opponent deployment");
+                Advance(live, 71);
+                Order(live, 0, Maneuver.Pause, 1);
+                Order(live, 0, Maneuver.Step, 0);
+                var saved = recording.Capture();
+                foreach (string invalid in new[]{"", " ", " a", "a\r", "<b>Hidden", "a\u2028b", new string('a', MatchLibrary.TitleLimit+1)})
+                    Reject<ArgumentException>(() => library.Store(invalid, saved), "invalid title");
+                Reject<InvalidDataException>(() => library.Store("Waiting", waiting), "an unready save");
+                Require(!Directory.Exists(folder), "Failed admission created library files");
+
+                const string title = "Côte / ../solo";
+                var writer = Task.Run(() => new MatchLibrary(folder).Store(title, saved));
+                var first = library.Store(title, saved);
+                var again = writer.GetAwaiter().GetResult();
+                string FileFor(MatchEntry entry) => Directory.GetFiles(folder, entry.Id + ".*").Single();
+                if (!OperatingSystem.IsWindows())
+                {
+                    const UnixFileMode owner = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                    Require((File.GetUnixFileMode(folder) & ~(owner | UnixFileMode.UserExecute)) == 0 &&
+                        (File.GetUnixFileMode(FileFor(first)) & ~owner) == 0, "Non-private match storage");
+                }
+                string original = FileFor(first);
+                byte[] initial = File.ReadAllBytes(original);
+                Require(first.Id != again.Id && first.Title == title && first.CreatedUtc.Kind == DateTimeKind.Utc &&
+                    first.West == Side.FarShore && first.Board == live.BoardCode && first.StartTick == 0 &&
+                    first.EndTick == live.Tick && first.CanWatch && first.CanWatchAll && first.CanResume && first.Error == "" &&
+                    first.Solo && first.Winner == -1 && !Path.GetFileName(original).Contains("solo"),
+                    "Lost solo summary, exposed the title in a path or reused an identifier");
+                var reopened = new MatchLibrary(folder);
+                var loaded = reopened.Read(first.Id);
+                loaded.Verify();
+                Require(loaded.Seed == seed && loaded.FinalFingerprint == saved.FinalFingerprint &&
+                    loaded.Open(71).RestoredTick == 60, "Wrong checkpoint, seed or state after reopening");
+                var resumed = loaded.Fork(loaded.EndTick);
+                using var next = resumed.Continue(loaded);
+                live.Step(); resumed.Step();
+                Require(resumed.Tick == 72 && resumed.SaveState().SequenceEqual(live.SaveState()), "Pending step lost");
+                Order(resumed, 0, Maneuver.Concede, 0);
+                var soloEnd = reopened.Store("Complete", next.Capture());
+                Require(!soloEnd.CanResume && soloEnd.CanWatch && soloEnd.Solo && soloEnd.Winner == 1,
+                    "Finished solo allowed resume");
+                var clip = reopened.Store("Clip", saved.Window(38, 70));
+                Require(clip.StartTick == 38 && clip.EndTick == 70 && clip.CanResume, "Clip boundaries lost");
+
+                var pair = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore);
+                using var both = pair.Record(10, 4, watch:true);
+                Require(pair.Apply(0, Ready) && pair.Apply(1, Ready), "Pair deployment");
+                Advance(pair, 12);
+                var unfinished = both.Capture();
+                Order(pair, 1, Maneuver.Concede, 0);
+                var completed = reopened.Store("Paired", both.Capture());
+                Require(!completed.CanResume && !completed.Solo && completed.Winner == 0 && completed.CanWatch,
+                    "Incorrect completed multiplayer permissions");
+                var solo = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, solo:true);
+                using var blind = solo.Record();
+                Require(solo.Apply(0, Ready) && solo.Apply(1, Ready), "Solo only");
+                Advance(solo, 3);
+                var plain = library.Store("Solo only", blind.Capture());
+                Require(plain.CanResume && plain.CanWatch && !plain.CanWatchAll, "Seat-only report availability");
+                Order(solo, 1, Maneuver.Concede, 0);
+                var seats = library.Store("Finished seat reports", blind.Capture());
+                Require(seats.CanWatch && !seats.CanWatchAll && !seats.CanResume, "Finished seat reports inaccessible");
+                blind.Staged();
+                var fixture = blind.Capture();
+                using var inherited = fixture.Fork(3).Record();
+                var early = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore);
+                using var dropped = early.Record();
+                Require(early.Apply(0, Ready) && early.Apply(1, new Directive(Maneuver.Concede)), "Early departure");
+                var other = Create(Arena.Narrows);
+                using var foreign = other.Record();
+                Require(other.Apply(0, Ready) && other.Apply(1, Ready) && other.Apply(0, new Directive(Maneuver.Concede)),
+                    "Non-Ridge admission control");
+
+                string unrelated = Path.Combine(folder, "prior.sav");
+                File.WriteAllBytes(unrelated, initial);
+                File.WriteAllBytes(original + ".partial", initial[..9]);
+                File.WriteAllBytes(Path.Combine(folder, "host-" + first.Id + ".rcm"), saved.Encode());
+                File.WriteAllText(Path.Combine(folder, "nickname" + Path.GetExtension(original)), "unrelated");
+                foreach (string id in new[]{"", ".", "..", first.Id + ".sav", "../" + first.Id,
+                    Path.GetFileName(original), original, first.Id + "\0", new string('A',32)})
+                    Reject<ArgumentException>(() => library.Read(id), "noncanonical id");
+                var valid = reopened.List();
+                Require(valid.Length == 7 && valid.All(row => row.Error == "") &&
+                    valid.Select(row => row.CreatedUtc).SequenceEqual(valid.Select(row => row.CreatedUtc).OrderByDescending(d => d)),
+                    "Incorrect menu ordering or unrelated save opened");
+                foreach (var entry in valid)
+                {
+                    var match = new MatchLibrary(folder).Read(entry.Id);
+                    match.Verify();
+                    Require(entry.StartTick == match.StartTick && entry.EndTick == match.EndTick,
+                        "Incorrect summary after reopening");
+                }
+
+                // Re-sign the outer header deliberately. A valid checksum is
+                // insufficient to admit an ineligible or mislabelled match.
+                string probe = FileFor(again);
+                byte[] bytes = File.ReadAllBytes(probe);
+                int size = BinaryPrimitives.ReadInt32LittleEndian(bytes);
+                int start = 4 + size + SHA256.HashSizeInBytes;
+                byte[] hash = SHA256.HashData(bytes.AsSpan(start));
+                int digest = bytes.AsSpan(0, 4 + size).IndexOf(hash);
+                Require(digest > 4, "Missing payload binding");
+                void Sign(byte[] data) => SHA256.HashData(data.AsSpan(4, size), data.AsSpan(4 + size));
+                void Replace(RecordedMatch record)
+                {
+                    byte[] body = record.Encode();
+                    byte[] changed = bytes.Take(start).Concat(body).ToArray();
+                    BinaryPrimitives.WriteInt32LittleEndian(changed.AsSpan(digest - 4), body.Length);
+                    SHA256.HashData(body, changed.AsSpan(digest, SHA256.HashSizeInBytes));
+                    Sign(changed);
+                    File.WriteAllBytes(probe, changed);
+                }
+                var divergent = RecordedMatch.Decode(saved.Encode());
+                divergent.Marks[^1].Hash[0] ^= 1;
+                foreach (var denied in new[]{waiting, unfinished, dropped.Capture(), fixture, inherited.Capture(),
+                    foreign.Capture(), divergent})
+                {
+                    Reject<InvalidDataException>(() => library.Store("Invalid", denied), "ineligible match");
+                    Replace(denied);
+                    Reject<InvalidDataException>(() => library.Read(again.Id), "repackaged ineligible match");
+                }
+                Replace(both.Capture());
+                Reject<InvalidDataException>(() => library.Read(again.Id), "valid body with inconsistent summary");
+                byte[] altered = bytes.ToArray();
+                altered[^1] ^= 1;
+                File.WriteAllBytes(probe, altered);
+                Require(reopened.List().Single(e => e.Id == again.Id).Error == "", "Menu loaded a match body");
+                Reject<InvalidDataException>(() => library.Read(again.Id), "damaged body");
+                void Damaged(byte[] bad, string cause)
+                {
+                    File.WriteAllBytes(probe, bad);
+                    var rows = reopened.List();
+                    var row = rows.Single(e => e.Id == again.Id);
+                    Require(rows.Length == valid.Length && rows.Count(e => e.Error != "") == 1 &&
+                        row.Error.Length > 0 && !row.CanWatch && !row.CanResume, "Bad menu for " + cause);
+                    try { library.Read(again.Id); throw new Exception("Loaded " + cause); }
+                    catch (Exception e) when (e is InvalidDataException or IOException) { }
+                }
+                Damaged(initial, "renamed entry");
+                Damaged(bytes[..2], "truncated file");
+                Damaged(bytes[..^1], "short payload");
+                Damaged(bytes.Append((byte)0).ToArray(), "trailing bytes");
+                altered = bytes.ToArray();
+                BinaryPrimitives.WriteInt32LittleEndian(altered, int.MaxValue);
+                Damaged(altered, "unbounded header");
+                altered = bytes.ToArray();
+                altered[4 + size] ^= 1;
+                Damaged(altered, "broken summary checksum");
+                altered = bytes.ToArray();
+                altered[4 + size - 1] = 255;
+                Sign(altered);
+                Damaged(altered, "invalid title encoding");
+                altered = bytes.ToArray();
+                altered[8] ^= 1;
+                Sign(altered);
+                Damaged(altered, "unsupported library format");
+                Require(library.List().Single(e => e.Id == again.Id).Error.Contains("Incompatible"),
+                    "Compatibility error was obscured");
+                File.WriteAllBytes(probe, bytes);
+                if (!OperatingSystem.IsWindows())
+                {
+                    string target = Path.Combine(root, "elsewhere");
+                    File.Move(probe, target);
+                    File.CreateSymbolicLink(probe, target);
+                    Reject<IOException>(() => library.Read(again.Id), "linked match file");
+                    Require(reopened.List().Single(e => e.Id == again.Id).Error.Length != 0, "Listed linked file as playable");
+                    File.Delete(probe);
+                    File.Move(target, probe);
+                    string alias = Path.Combine(root, "alias");
+                    Directory.CreateSymbolicLink(alias, Path.GetDirectoryName(folder)!);
+                    var indirect = new MatchLibrary(Path.Combine(alias, "matches"));
+                    Reject<IOException>(() => indirect.List(), "linked ancestor while listing");
+                    Reject<IOException>(() => indirect.Read(first.Id), "linked ancestor while reading");
+                    Reject<IOException>(() => indirect.Store("Linked", saved), "linked ancestor while saving");
+                    Reject<IOException>(() => new MatchLibrary(alias).List(), "linked folder");
+                }
+                Require(library.List().Length == valid.Length && File.ReadAllBytes(unrelated).SequenceEqual(initial) &&
+                    File.ReadAllBytes(original).SequenceEqual(initial) && File.ReadAllBytes(original + ".partial").SequenceEqual(initial[..9]) &&
+                    File.ReadAllBytes(probe).SequenceEqual(bytes), "Library removed or rewrote an existing file");
+                Console.WriteLine($"PASS library {valid.Length} full replays, seed {seed}, board {first.Board}, " +
+                    "resume, finished play, eligibility, integrity, version, path and retention checks");
+            }
+            finally { temporary.Delete(true); }
+        }
+    }
+}

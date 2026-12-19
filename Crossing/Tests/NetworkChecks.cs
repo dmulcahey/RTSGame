@@ -532,7 +532,7 @@ internal static partial class NetworkChecks
         using var output = new BinaryWriter(stream);
         Require(input.ReadUInt32() == DuelWire.Version && Encoding.ASCII.GetString(input.ReadBytes(32)) == token &&
             input.ReadByte() == (byte)Side.FarShore, "order probe hello");
-        var duel = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians);
+        var duel = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians);
         DuelWire.WriteView(output, duel.View(0));
         output.Write(DuelWire.Playing);
         Wait(() => link.Latest != null, "order probe first view");
@@ -606,7 +606,7 @@ internal static partial class NetworkChecks
     // rematch below tests the same plan from normal (distant) starts.
     private static void PlannedVolley(DuelLink link, Stream stream)
     {
-        var duel = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, solo:true);
+        var duel = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, solo:true);
         Require(duel.Apply(0,new Directive(Maneuver.Commit,1)) &&
             duel.Apply(1,new Directive(Maneuver.Commit,1)), "plan fixture readiness");
         duel.Step();
@@ -804,7 +804,7 @@ internal static partial class NetworkChecks
     {
         using var stream = new DelayedStream();
         var writer = new DuelHost.ViewWriter();
-        var duel = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians);
+        var duel = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians);
         writer.Start(stream);
         try
         {
@@ -1097,7 +1097,7 @@ internal static partial class NetworkChecks
     // impact whose shooter and victim are both absent from the new roster.
     private static void SparseRoster()
     {
-        var duel = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians);
+        var duel = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians);
         var view = duel.View(0);
         var mine = Opening(view, 6);
         var rival = Opening(duel.View(1), 6);
@@ -1351,12 +1351,14 @@ namespace Crossing
                 d.RidgeAdd(0,Hull.Tower,(1000,4000)).Cooldown=3;
                 d.RidgeAdd(1,Hull.Tower,(11000,4000)).Cooldown=3;
             }
+            Scenario.Staged(d);
             foreach(int seat in new[]{0,1}) d.Apply(seat,new Directive(Maneuver.Commit,1));
             return d;
         }
 
         internal (int Guard,int Rival) PlanningGuards()
         {
+            using var edit = new Scenario.Edit(this);
             var guard=RidgeAdd(0,Hull.Patrol,(RidgeLayout.OriginX-2000,layout.MainY));
             var rival=RidgeAdd(1,Hull.Patrol,(RidgeLayout.OriginX+2000,layout.MainY));
             if (RidgeAim(guard)!=rival || RidgeAim(rival)!=guard)
@@ -1380,6 +1382,7 @@ namespace Crossing
                 // the lowest ID. It still fires in the same simultaneous tick.
                 if (row == 0 && column == 1) guard.Health = 1;
             }
+            Scenario.Staged(game);
             var ready = new Directive(Maneuver.Commit, 1);
             if (!game.Apply(0, ready) || !game.Apply(1, ready))
                 throw new InvalidOperationException("volley fixture failed readiness");
@@ -1391,6 +1394,7 @@ namespace Crossing
                 var patient = game.RidgeAdd(0, Hull.Worker, (RidgeLayout.OriginX + 900, RidgeLayout.NorthY));
                 game.RidgeAdd(1, Hull.Worker, (RidgeLayout.OriginX + 3500, RidgeLayout.NorthY));
                 patient.Health -= 7;
+                game.Recording?.Staged();
                 if (!game.Apply(0, new Directive(Maneuver.Repair, worker.Id, patient.Id)))
                     throw new InvalidOperationException("volley fixture failed service order");
             }

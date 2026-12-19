@@ -248,7 +248,7 @@ internal static partial class NetworkChecks
             int last=0;
             for(int start=0;start<RidgeMap.StartsPerBank*RidgeMap.StartsPerBank;start++)
             {
-                var d=new Duel(Arena.Ridge,west,fog ? Side.Custodians : Side.FarShore,rules,false,map,start,freePlacement:true);
+                var d=Scenario.Open(Arena.Ridge,west,fog ? Side.Custodians : Side.FarShore,rules,false,map,start,freePlacement:true);
                 var orders=new[]{new Queue<Directive>(),new Queue<Directive>()};
                 // Deliver one stream a few steps late. A negative control
                 // cannot pass just because we read the pre-order frame.

@@ -18,8 +18,8 @@ namespace Crossing
                 // Enter from an existing no-fog sandbox preset. Neither
                 // changing it in place nor passing it to either AI is valid.
                 var saved = Preset((GridField("fog"), 0));
-                var watch = new RidgeWatch(west, saved, Board(), starts);
-                var reference = new Duel(Arena.Ridge, west, Side.FarShore,
+                var watch = Scenario.Watch(west, saved, Board(), starts);
+                var reference = Scenario.Open(Arena.Ridge, west, Side.FarShore,
                     Preset((GridField("fog"), 1)), false, Board(), starts);
                 Require(watch.Tick == 0 && !saved.Fog, "Observer changed the preset or advanced on open");
                 long credit = 0;

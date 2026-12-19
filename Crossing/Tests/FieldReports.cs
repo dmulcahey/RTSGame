@@ -12,7 +12,7 @@ namespace Crossing
         public static void FieldReports()
         {
             var d=Match(Preset((ShelterKey("fog"),0),(ShelterKey("bunks"),1)));
-            d.OpenAudience();
+            Scenario.Audience(d);
             int[] crew=new int[2], post=new int[2];
             for(int seat=0;seat<2;seat++)
             {
@@ -54,7 +54,7 @@ namespace Crossing
             // The issuing seat never gains access to the opposite faction's
             // training line. Nor may an untrusted byte enter any role lookup.
             var board=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast();
-            var battle=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
+            var battle=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,
                 Preset((GridField("worksEnabled"),0),(GridField("fog"),0)),false,board);
             Require(battle.Apply(0,Ready) && battle.Apply(1,Ready),"Deployment failed");
             battle.Step();

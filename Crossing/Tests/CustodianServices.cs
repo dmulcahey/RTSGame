@@ -10,6 +10,7 @@ namespace Crossing
         // test uses the site, queue, study, price and deployment order paths.
         internal int CivicFixture(int seat, Hull kind, int x, int y, int hits = 0)
         {
+            using var edit = new Scenario.Edit(this);
             bool building = RidgeDesigns.Building(kind);
             if (building && !CurrentPassages.Fits(new RidgeSite(0, seat, kind, x, y)))
                 throw new Exception($"Invalid civic fixture {kind} at {x},{y}");
@@ -34,6 +35,7 @@ namespace Crossing
 
         internal (int Id, int X, int Y) BlockCivicPost(int id)
         {
+            using var edit = new Scenario.Edit(this);
             var host = Find(id)!;
             var passenger = Post(host)!.Guests[0].Crew;
             (int Id, int X, int Y) first = default;
@@ -69,7 +71,7 @@ namespace Crossing
                 var board = RidgeMap.Generate(68231, seat != 0).WithFrontier(true, true);
                 Duel Start()
                 {
-                    var d = new Duel(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore,
+                    var d = Scenario.Open(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore,
                         Side.FarShore, cfg, false, board);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Civic readiness");
                     return d;
@@ -178,7 +180,7 @@ namespace Crossing
                 (GridField("worksPower"), 1), (GridField("worksReserve"), 3),
                 (GridField("worksHP"), 50), (GridField("Heavy.damage"), 48), (GridField("siege"), 200),
                 (GridField("clinicPower"), 2), (GridField("trainPower"), 2), (GridField("worksSeat"), 30));
-            var d = new Duel(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore, Side.FarShore, cfg, false, board);
+            var d = Scenario.Open(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore, Side.FarShore, cfg, false, board);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Civic priority readiness");
             Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
             Advance(d, cfg.WorksSeat + 4);

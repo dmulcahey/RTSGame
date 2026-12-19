@@ -22,7 +22,7 @@ namespace Crossing
             (Duel Game,Func<DuelView,Directive[]> Plan) Opening()
             {
                 var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
-                var d=new Duel(Arena.Ridge,west,east,cfg,false,map);
+                var d=Scenario.Open(Arena.Ridge,west,east,cfg,false,map);
                 d.Think(0);
                 d.Think(1);
                 d.Step();

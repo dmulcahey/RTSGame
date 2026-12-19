@@ -12,6 +12,7 @@ namespace Crossing
         // home, grid, paid ticket, emergence and orders use ordinary play.
         internal int StageConvoy(int seat,Hull kind)
         {
+            using var edit = new Scenario.Edit(this);
             study[seat].Branch=seat+1;
             Hull host=kind==Hull.Procession ? Hull.Substation : Hull.Crane;
             int Lot(Hull role,int radial,int north)
@@ -31,6 +32,7 @@ namespace Crossing
 
         internal Action OccupyConvoyDoors(int id,Hull kind)
         {
+            using var edit = new Scenario.Edit(this);
             var host=SiteOf(Find(id)!);
             var plugs=new List<Unit>();
             for (int i=0;i<RidgeSite.ExitCount;i++)
@@ -40,7 +42,11 @@ namespace Crossing
                     plugs.Add(RidgeAdd(host.Seat,Hull.Worker,p));
             }
             if (plugs.Count==0) throw new InvalidOperationException("No usable launch platform.");
-            return () => { foreach (var plug in plugs) units.Remove(plug); };
+            return () =>
+            {
+                using var release = new Scenario.Edit(this);
+                foreach (var plug in plugs) units.Remove(plug);
+            };
         }
     }
 
@@ -111,7 +117,7 @@ namespace Crossing
         // must also survive a replaced order, not just a graph query.
         private static void ConvoyReversal(RidgeMap board)
         {
-            var d=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
+            var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,
                 RidgeConfig.Default,false,board,freePlacement:true);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Gate readiness");
             int x=OriginX+board.GateRadius(1), reach=RidgeConvoy.Radius(Hull.Mover)+8;
@@ -139,7 +145,7 @@ namespace Crossing
 
         private static void ConvoyTraffic(RidgeMap board,int seat)
         {
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
                 Preset((GridField("fog"),1)),false,board,freePlacement:true);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Traffic readiness");
             var start=board.SurveyPoint(seat,151000,123000);
@@ -192,7 +198,7 @@ namespace Crossing
             var rival=own==Side.Custodians ? Side.FarShore : Side.Custodians;
             var cfg=Preset((GridField("startAlloy"),1800),(GridField("startRare"),200),
                 (GridField("basePower"),8),(GridField("baseCompute"),8));
-            var d=new Duel(Arena.Ridge,seat==0 ? own : rival,seat==1 ? own : rival,
+            var d=Scenario.Open(Arena.Ridge,seat==0 ? own : rival,seat==1 ? own : rival,
                 cfg,false,board,freePlacement:true);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Convoy readiness");
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);

@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.IO;
 
 namespace Crossing
 {
@@ -10,7 +11,11 @@ namespace Crossing
     {
         public const int All = -1, Minimum = 10, Maximum = 80, Scale = 10;
         private const long TickCost = 1000000L * Scale;
-        private readonly Duel game;
+        private readonly Duel? live;
+        private readonly RecordedMatch? archive;
+        private readonly MatchCursor? cursor;
+        // Rewinding replaces the cursor's game, including both surveys.
+        private Duel game => live ?? cursor!.Game;
 #if CROSSING_DIAGNOSTICS
         public DuelView PrivateReport(int seat) => game.View(seat);
 #endif
@@ -21,8 +26,26 @@ namespace Crossing
 #endif
         private long credit;
         private int speed = Minimum;
+        private bool paused;
         public int Tick => game.Tick;
         public int Winner => game.Winner;
+        public bool Playback => archive != null;
+        public int StartTick => archive?.StartTick ?? 0;
+        public int EndTick => archive?.EndTick ?? Tick;
+        public int Applied => cursor?.Applied ?? game.Recording?.InputCount ?? 0;
+        public bool CanWatchAll => game.CanWatch;
+        public bool Finished => archive == null ? Winner >= 0 :
+            Tick == archive.EndTick && Applied == archive.InputCount;
+        // This local clock is independent of the recorded player's pause orders.
+        public bool PlaybackPaused
+        {
+            get => paused;
+            set
+            {
+                if (!Playback) throw new InvalidOperationException("Only playback can be paused.");
+                paused = value || Finished;
+            }
+        }
         public int SpeedTenths
         {
             get => speed;
@@ -33,18 +56,73 @@ namespace Crossing
         {
             if (!config.TrySet(RidgeConfig.FogIndex, 1, out var rules))
                 throw new InvalidOperationException("AI scouting requires fog.");
-            game = new Duel(Arena.Ridge, west, west == Side.FarShore ? Side.Custodians : Side.FarShore,
+            live = new Duel(Arena.Ridge, west, west == Side.FarShore ? Side.Custodians : Side.FarShore,
                 rules, false, map, starts, freePlacement);
-            game.OpenAudience();
+            live.OpenAudience();
+        }
+
+        public MatchRecording StartRecording()
+        {
+            if (Playback || Tick != 0) throw new InvalidOperationException("Start recording when opening a live match.");
+            return game.Record(watch:true);
+        }
+
+        public RidgeWatch(RecordedMatch match)
+        {
+            archive = match ?? throw new ArgumentNullException(nameof(match));
+            if (match.Staged) throw new InvalidDataException("Watch requires a played match.");
+            cursor = match.Open(match.StartTick);
+            if (game.Map != Arena.Ridge) throw new InvalidDataException("Watch requires Ridge.");
+            paused = true;
+            lens.Reset(game);
+        }
+
+        public void Seek(int tick, int applied = -1)
+        {
+            if (cursor == null) throw new InvalidOperationException("Only playback can seek.");
+            cursor.Seek(tick, applied);
+            credit = 0;
+            lens.Reset(game);
+            if (Finished) paused = true;
+        }
+
+        public void SingleStep()
+        {
+            PlaybackPaused = true;
+            credit = 0;
+            // A clip can end with more operations at the current tick.
+            if (!Finished) PlayTo(Tick < EndTick ? Tick + 1 : Tick);
+        }
+
+        private void PlayTo(int tick)
+        {
+            // Continuous playback checks each intervening fingerprint, even
+            // when a single frame spans multiple checkpoints.
+            cursor!.Advance(tick, archive!.Position(tick));
+            if (Finished) { paused = true; credit = 0; }
         }
 
         public int Advance(long elapsedMicros)
         {
             if (elapsedMicros < 0) throw new ArgumentOutOfRangeException(nameof(elapsedMicros));
+            if (paused) return 0;
             int before = game.Tick;
+            if (Playback)
+            {
+                // Cap elapsed time at the clip boundary before multiplying.
+                long remaining = Math.Max(1, EndTick - before);
+                elapsedMicros = Math.Min(elapsedMicros, remaining * TickCost / (speed * Duel.Rate) + 1);
+            }
             // Keep fractional steps through speed changes. The desk bounds gaps
             // after focus loss. Simulation actions always use complete ticks.
             credit = checked(credit + elapsedMicros * speed * Duel.Rate);
+            if (Playback)
+            {
+                long steps = credit / TickCost;
+                credit %= TickCost;
+                if (steps > 0) PlayTo((int)Math.Min(EndTick, before + steps));
+                return game.Tick - before;
+            }
             while (credit >= TickCost && game.Winner < 0)
             {
 #if CROSSING_PROBE
@@ -64,7 +142,17 @@ namespace Crossing
 
         // Both surveys update even when neither is on screen. These reads must
         // leave the active perspective and its presentation cutoff untouched.
-        public DuelView Observe(int pov) => game.WatchReport(pov);
+        public DuelView Observe(int pov) => Report(game, pov);
+
+        private static DuelView Report(Duel match, int pov)
+        {
+            if (pov < All || pov > 1) throw new ArgumentOutOfRangeException(nameof(pov));
+            // Older seat-only recordings have no audience event streams.
+            // Opening one now would change the authoritative fingerprint.
+            if (match.CanWatch) return match.WatchReport(pov);
+            if (pov == All) throw new InvalidOperationException("This recording has no audience report.");
+            return match.View(pov);
+        }
 
         private readonly Lens lens = new Lens();
         public DuelView Display(int pov) => lens.Read(game, pov);
@@ -73,16 +161,32 @@ namespace Crossing
         {
             private int? current;
             private int through;
+            private (int All, int West, int East)? cut;
+
+            internal void Reset(Duel match)
+            {
+                // The desk may advance before drawing its first post-seek
+                // frame. Keep all events since the requested position.
+                current = null;
+                cut = match.WatchSerials;
+            }
 
             internal DuelView Read(Duel match, int pov)
             {
-                var report = match.WatchReport(pov);
+                var report = Report(match, pov);
                 // Serial numbers are local to the incoming stream. Full and
                 // west share report.Seat but can have different histories.
                 if (current != pov)
                 {
                     current = pov;
-                    through = report.EventSerial;
+                    through = cut switch
+                    {
+                        null => report.EventSerial,
+                        { } at when pov == All => at.All,
+                        { } at when pov == 0 => at.West,
+                        { } at => at.East
+                    };
+                    cut = null;
                 }
                 // Retain the history. Every cue consumer, including a newly
                 // visible turret, must skip events predating the switch.
@@ -98,6 +202,7 @@ namespace Crossing
         // still bounded by the existing packet format and wire limits.
         private Queue<BattleEvent>[]? audience;
         private int audienceSerial;
+        internal (int All, int West, int East) WatchSerials => (audienceSerial, shotSerial[0], shotSerial[1]);
         internal void OpenAudience()
         {
             audience=new Queue<BattleEvent>[3];

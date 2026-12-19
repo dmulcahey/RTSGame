@@ -19,7 +19,7 @@ namespace Crossing
         {
             var m = RidgeMap.Generate(68231, false).WithFrontier(true, true).WithWilds();
             var cfg = Preset((GridField("startAlloy"), 500));
-            var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, m, freePlacement:false);
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, m, freePlacement:false);
             const int link = 2, load = 7;
             int rival = 1-seat, sign = seat == 0 ? -1 : 1;
             int y = m.MainY-15537, dy = y-m.SpanY(link);

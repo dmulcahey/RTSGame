@@ -10,6 +10,7 @@ namespace Crossing
         // sets initial positions. Combat, repairs and refits use real orders.
         internal void CrewLane(int actor, int offset)
         {
+            using var edit = new Scenario.Edit(this);
             var u = Find(actor)!;
             u.X = RidgeLayout.OriginX + offset;
             u.Y = layout.MainY;
@@ -17,11 +18,16 @@ namespace Crossing
             u.State = Work.Idle;
         }
 
-        internal int CrewOpponent() => RidgeAdd(1, Hull.Heavy,
+        internal int CrewOpponent()
+        {
+            using var edit = new Scenario.Edit(this);
+            return RidgeAdd(1, Hull.Heavy,
             (RidgeLayout.OriginX + 4000, layout.MainY)).Id;
+        }
 
         internal int CrewWorkshop()
         {
+            using var edit = new Scenario.Edit(this);
             var target = RidgeAdd(0, Hull.Patrol, (RidgeLayout.OriginX, layout.MainY));
             target.Health = 1;
             target.Fire = FirePolicy.Hold;

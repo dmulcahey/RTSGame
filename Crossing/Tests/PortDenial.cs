@@ -26,7 +26,7 @@ namespace Crossing
         {
             var sea = map.Coast ?? throw new InvalidOperationException("Port denial needs a coastal survey");
             int rival = 1 - seat;
-            var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, map, freePlacement: true);
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, map, freePlacement: true);
             // Use the two open beaches from CoastChecks. The offers are exact,
             // asymmetric millimetre offsets, never a predetermined dock socket.
             ShoreSite Choose(bool outer)

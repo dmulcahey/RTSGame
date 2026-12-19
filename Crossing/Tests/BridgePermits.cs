@@ -28,7 +28,7 @@ namespace Crossing
 
         private static Duel OnePermit(RidgeMap map)
         {
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,SingleLimit(),false,map, freePlacement:false);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,SingleLimit(),false,map, freePlacement:false);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"One outer commitment");
             return d;
         }
@@ -110,7 +110,7 @@ namespace Crossing
                 int price=near?150:120,other=near?120:150;
                 (Duel game,int high,int lower) Scene(bool pending)
                 {
-                    var game=new Duel(Arena.Ridge,west,east,RiverSettings(),true,map, freePlacement:false);
+                    var game=Scenario.Open(Arena.Ridge,west,east,RiverSettings(),true,map, freePlacement:false);
                     Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Limit race readiness");
                     int high=game.SpanFixture(0,Hull.Worker,N,x,y-map.SpanY(N));
                     int lower=game.SpanFixture(1,Hull.Worker,S,11000,low-map.SpanY(S));
@@ -400,7 +400,7 @@ namespace Crossing
 
             // Discover a different locked alignment after that deck is
             // already down. Legal sight can update while the clock is frozen.
-            var r = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, SingleLimit(), rival == 0, board, freePlacement:false);
+            var r = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, SingleLimit(), rival == 0, board, freePlacement:false);
             Require(r.Apply(0, Ready) && r.Apply(1, Ready), "Replacement fixture readiness");
             int crew = r.SpanFixture(seat, Hull.Worker, outer, sign * 11000, upper);
             // In the solo case the opposing bot never receives a wire view.
@@ -431,7 +431,7 @@ namespace Crossing
         private static void BridgeQuoteChange()
         {
             var board = RidgeMap.Generate(68231, false).WithFrontier(true, true).WithWilds();
-            var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, RidgeConfig.Default, true, board, freePlacement:false);
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, RidgeConfig.Default, true, board, freePlacement:false);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Quote fixture readiness");
             int id = d.SpanFixture(0, Hull.Worker, 2, -14000);
             var order = new Directive(Maneuver.SiteBridge, id, 2, board.SpanY(2));
@@ -519,7 +519,7 @@ namespace Crossing
             const int N=RidgeMap.NorthSite, S=RidgeMap.SouthSite;
             int n=m.MainY-212753,s=m.MainY+15741;
             int price=side==Side.FarShore?120:150,ticks=side==Side.FarShore?90:60;
-            var d=new Duel(Arena.Ridge,side,side==Side.FarShore?Side.Custodians:Side.FarShore,SingleLimit(),true,m, freePlacement:false);
+            var d=Scenario.Open(Arena.Ridge,side,side==Side.FarShore?Side.Custodians:Side.FarShore,SingleLimit(),true,m, freePlacement:false);
             Require(d.Apply(0,Ready)&&d.Apply(1,Ready),"Live permits readiness");
             int a=d.SpanFixture(0,Hull.Worker,N,-11000,n-m.SpanY(N));
             int b=d.SpanFixture(0,Hull.Worker,S,-12000,s-m.SpanY(S));

@@ -13,7 +13,7 @@ namespace Crossing
         {
             var board=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast();
             var cfg=RidgeConfig.Default;
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board);
             d.Think(0);
             d.Think(1);
             Require(d.BothReady && cfg.Fog && cfg.ThinkTicks<=BattleEvent.Lifetime,"Coast expedition setup");

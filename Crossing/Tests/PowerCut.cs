@@ -52,7 +52,6 @@ namespace Crossing
                 (int Input, BattleEvent Hit) Raid(Duel d, MatchRecording recording, int target, int branch)
                 {
                     int gun = d.StageSiege(target);
-                    recording.Staged();
                     int input = recording.InputCount;
                     var seen = ShelterPacket(d, 1 - seat).Units.Single(c => c.Id == target);
                     Require(seen.Health > 0 && seen.Health == seen.Maximum, "Power support already damaged");
@@ -92,9 +91,7 @@ namespace Crossing
                     Require(setup.Apply(0, Ready) && setup.Apply(1, Ready), "Clinic readiness");
                     var (x, y) = CivicGround(setup.View(seat));
                     int clinic = setup.CivicFixture(seat, Hull.Clinic, x - 12500, y);
-                    source.Staged();
                     int lab = setup.CivicFixture(seat, Hull.Depot, x - 10000, y + 21000);
-                    source.Staged();
                     Compare(setup, source, Shift);
 
                     RecordedMatch Shift(Duel d, MatchRecording recording, int branch)
@@ -104,16 +101,11 @@ namespace Crossing
                         int ticks = cfg.RepairTicks, draw = cfg.ClinicPower;
                         Advance(d, 2 * ticks); // Bank surplus before bringing the second clinic online.
                         int donor = d.CivicFixture(seat, Hull.Clinic, x + 12500, y);
-                        recording.Staged();
                         int worker = Own(d, seat, Hull.Worker).Id;
                         d.StageReach(worker, new RidgeSite(Actor(d, seat, clinic)).Approach(0));
-                        recording.Staged();
                         int first = d.CivicFixture(seat, Hull.Worker, x - 12500, y - 12500, 30);
-                        recording.Staged();
                         int next = d.CivicFixture(seat, Hull.Worker, x - 18000, y - 12500, 30);
-                        recording.Staged();
                         d.CivicFixture(1 - seat, Hull.Scout, x - 25500, y - 4000);
-                        recording.Staged();
                         CivicAction(d, seat, clinic, FieldOp.Service, worker);
                         Advance(d, ticks);
                         bool aid = branch == 1;
@@ -153,12 +145,10 @@ namespace Crossing
                         var outage = BeforeFixture(d, recording);
                         // One replacement restores the lending circuit. An empty reserve needs the extra depot.
                         d.CivicFixture(seat, Hull.Depot, x - 10000, y + 21000);
-                        recording.Staged();
                         Advance(d, ticks);
                         Require(d.CivicCircuit(clinic) == (aid, aid ? donor : 0), "Only aid can restart on two circuits");
                         Service(1);
                         d.CivicFixture(seat, Hull.Depot, x + 10000, y + 21000);
-                        recording.Staged();
                         Advance(d, ticks);
                         Service(2);
                         var match = ReplayProject(d, recording, hit - 1, raid.Input, outage, $"Clinic {seat}/{branch}");
@@ -189,7 +179,6 @@ namespace Crossing
                     Order(setup, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
                     Advance(setup, setup.Config.WorksSeat);
                     int lab = setup.StageFar(seat, Hull.Depot, Point(78000));
-                    source.Staged();
                     Compare(setup, source, Kiln);
 
                     RecordedMatch Kiln(Duel d, MatchRecording recording, int branch)
@@ -197,11 +186,8 @@ namespace Crossing
                         var cfg = d.Config;
                         Research(d, lab, branch);
                         int a = d.StageFar(seat, Hull.Workshop, Point(60000));
-                        recording.Staged();
                         int b = d.StageFar(seat, Hull.Workshop, Point(94000));
-                        recording.Staged();
                         int yard = d.StageFar(seat, Hull.Radiator, Point(115000));
-                        recording.Staged();
                         Contact Shop(int id) => Actor(d, seat, id);
                         var before = d.View(seat);
                         int stock = before.Stock - 2 * cfg.Price(Hull.Sifter);
@@ -230,7 +216,6 @@ namespace Crossing
                             Shop(b).QueueTicks == left - (deep ? 0 : 1), "Wrong job got the last slot");
                         var outage = BeforeFixture(d, recording);
                         d.StageFar(seat, Hull.Radiator, Point(115000));
-                        recording.Staged();
                         Advance(d, cfg.RepairTicks);
                         int one = Shop(a).QueueTicks, two = Shop(b).QueueTicks;
                         d.Step();

@@ -10,6 +10,7 @@ namespace Crossing
         // passenger records, shots and repairs use ordinary player orders.
         internal int FleetActor(int seat,Hull kind,(int X,int Y) p,int hp=0,bool loaded=false)
         {
+            using var edit = new Scenario.Edit(this);
             var u=RidgeAdd(seat,kind,p);
             if(hp>0) u.Health=hp;
             if(loaded) {u.Cargo=7;u.LoadNode=RidgeLayout.HomeNode(homePads[seat]);}
@@ -51,7 +52,7 @@ namespace Crossing
                     .WithWilds(RidgeMap.FeederVersion).WithCoast();
                 Duel Start()
                 {
-                    var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board,0,freePlacement:true);
+                    var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board,0,freePlacement:true);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Fleet readiness");
                     return d;
                 }

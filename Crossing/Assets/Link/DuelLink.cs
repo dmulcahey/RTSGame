@@ -959,7 +959,9 @@ namespace Crossing
         private readonly Queue<BattleEvent> inbox = new Queue<BattleEvent>();
         private bool unread;
         private int receivedSerial, receivedTick;
-        private readonly bool localBot;
+        private readonly bool localBot, restored;
+        private long submittedOrders;
+        internal long SubmittedOrders { get { lock (pending) return submittedOrders; } }
         private volatile DuelView? latest;
         private volatile string status = "Connecting";
         private volatile bool closed;
@@ -989,6 +991,9 @@ namespace Crossing
         {
             lock (inbox)
             {
+                // Only the owner's restored loopback seat can begin part way
+                // through a historical event stream. Later batches stay strict.
+                if (restored && latest == null) receivedSerial = view.EventSerial - view.Events.Length;
                 if (view.EventSerial - view.Events.Length != receivedSerial ||
                     (view.Events.Length > 0 && view.Events[0].Tick < receivedTick))
                     throw new InvalidDataException();
@@ -1010,9 +1015,10 @@ namespace Crossing
         public DuelLink(string address, int port, string token, Side side)
             : this(address, port, token, side, false) { }
 
-        internal DuelLink(string address, int port, string token, Side side, bool solo)
+        internal DuelLink(string address, int port, string token, Side side, bool solo, bool restoring = false)
         {
             localBot = solo;
+            restored = solo && restoring;
             new Thread(() => Connect(address, port, token, side))
                 { IsBackground = true, Name = "Duel connection" }.Start();
         }
@@ -1032,6 +1038,7 @@ namespace Crossing
                     if(d.Action>RidgeStanding.Last || d.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Step or
                         Maneuver.Pause or Maneuver.FoundHome or Maneuver.Commit or Maneuver.Concede) return false;
                 submittedAt=tick;
+                submittedOrders += orders.Length + 1;
                 foreach(var d in orders) pending.Enqueue(d);
                 pending.Enqueue(new Directive(Maneuver.Pause,0));
                 Monitor.Pulse(pending);
@@ -1057,6 +1064,7 @@ namespace Crossing
                     order = new Directive(Maneuver.Commit, 1, view.Layout.Agreement(view.Config), view.ConfigRevision);
                 }
                 pending.Enqueue(order);
+                submittedOrders++;
                 Monitor.Pulse(pending);
                 return true;
             }

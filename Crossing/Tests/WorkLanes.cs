@@ -64,7 +64,7 @@ namespace Crossing
             foreach (int seat in new[] { 0, 1 })
             {
                 var cfg = Preset((GridField("startAlloy"), 0), (GridField("startingWorkers"), 2));
-                var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, cfg);
+                var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg);
                 Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Unloading test readiness");
                 d.Step();
                 var site = new RidgeSite(Own(d, seat, Hull.Base));
@@ -116,7 +116,7 @@ namespace Crossing
             {
                 var cfg = Preset((GridField("startAlloy"), RidgeEconomy.Price(Hull.Worker)),
                     (GridField("Worker.ticks"), 30), (GridField("gatherTicks"), 600));
-                var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, cfg);
+                var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg);
                 int ore = seat * 3 + 1, rare = ore + 1;
                 var map = d.View(seat).Layout;
                 var ids = d.View(seat).Units.Where(c => c.Kind == Hull.Worker).Select(c => c.Id).ToArray();

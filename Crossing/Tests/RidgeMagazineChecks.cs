@@ -10,6 +10,7 @@ namespace Crossing
         // staged. Service must use real routes, orders and paid producer work.
         internal int EmptyGun(int seat)
         {
+            using var edit = new Scenario.Edit(this);
             var pad = layout.Pad(homePads[seat]);
             var u = RidgeAdd(seat, Hull.Heavy, (pad.X, pad.Y - 10500));
             if (!RidgeOpen(u, Round(u.X), Round(u.Y))) throw new Exception("Gun staging clearance");

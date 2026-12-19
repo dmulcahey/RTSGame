@@ -43,7 +43,7 @@ namespace Crossing
         // dock and pay for a cutter. No hull is moved or damaged by a fixture.
         private static void Exchange(RidgeMap map,RidgeConfig cfg,int seat)
         {
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
             int rival=1-seat;
             var slip=new[]{CoastPoint(map,0,40123),CoastPoint(map,1,40123)};
             var shore=CoastPoint(map,rival,12200);
@@ -128,7 +128,7 @@ namespace Crossing
             foreach(bool sight in new[]{false,true})
             foreach(bool spare in new[]{false,true})
             {
-                var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+                var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
                 var a=CoastPoint(map,seat,40123);
                 var b=CoastPoint(map,seat,150000);
                 int first=TestPier(d,seat,a);
@@ -161,7 +161,7 @@ namespace Crossing
         // on this bank from the first tick until the same load is banked.
         private static void PortRecovery(RidgeMap map,RidgeConfig cfg,int seat)
         {
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
             var a=CoastPoint(map,seat,40123);
             var b=CoastPoint(map,seat,150000);
             var shoal=map.Coast!.Shoals[2+seat];
@@ -227,7 +227,7 @@ namespace Crossing
         {
             // A closer idle enemy should not distract the escort from an
             // actual shot on the full workboat. Stage only the opening hulls.
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
             var p=CoastPoint(map,seat,150000);
             var shoal=map.Coast!.Shoals[2+seat];
             int rival=1-seat,sign=seat==0 ? 1 : -1;
@@ -269,7 +269,7 @@ namespace Crossing
 
         private static void ContestedLanding(RidgeMap map,RidgeConfig cfg,int seat,Hull obstacle)
         {
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
             var home=CoastPoint(map,seat,31500);
             var denied=CoastPoint(map,1-seat,31000);
             int ship=d.StageEstuary(seat,Hull.Ferry,home.LandingBerth);

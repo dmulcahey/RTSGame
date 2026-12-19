@@ -10,6 +10,7 @@ namespace Crossing
     {
         internal int StageServiceSite(int seat,Hull kind,(int X,int Y) point)
         {
+            using var edit = new Scenario.Edit(this);
             var actor=RidgeAdd(seat,kind,point);
             if (RidgeDesigns.Building(kind)) RefreshBuildings();
             return actor.Id;
@@ -56,7 +57,7 @@ namespace Crossing
             for (int seat=0;seat<2;seat++)
             {
                 var west=seat==0 ? Side.Custodians : Side.FarShore;
-                var d=new Duel(Arena.Ridge,west,Side.Custodians,cfg,false,map);
+                var d=Scenario.Open(Arena.Ridge,west,Side.Custodians,cfg,false,map);
                 var point=ServiceBay(d.View(seat));
                 int host=d.StageServiceSite(seat,Hull.Depot,point);
                 var door=new RidgeSite(host,seat,Hull.Depot,point.X,point.Y).Exit(0);
@@ -85,7 +86,7 @@ namespace Crossing
             foreach (var side in new[]{Side.Custodians,Side.FarShore})
             {
                 var west=seat==0 ? side : side==Side.Custodians ? Side.FarShore : Side.Custodians;
-                var d=new Duel(Arena.Ridge,west,Side.Custodians,cfg,false,map);
+                var d=Scenario.Open(Arena.Ridge,west,Side.Custodians,cfg,false,map);
                 var kind=side==Side.Custodians ? Hull.Cradle : Hull.Workshop;
                 var action=side==Side.Custodians ? FieldOp.Recover : FieldOp.Service;
                 var point=ServiceBay(d.View(seat));
@@ -137,14 +138,13 @@ namespace Crossing
         {
             var watch=new RidgeWatch(Side.FarShore,cfg,map,0){SpeedTenths=speed};
             var d=watch.WatchFixture;
-            using var recording=d.Record(snapshotEvery:cfg.ThinkTicks,fingerprintEvery:1);
+            using var recording=Scenario.Record(d,snapshotEvery:cfg.ThinkTicks,fingerprintEvery:1);
             var v=d.View(seat);
             const int span=2;
             int dir=seat==0 ? -1 : 1;
             Require(v.Layout.TryBridgeSite(span,SouthY,out int y),"No candidate field crossing");
             var builder=Own(d,seat,Hull.Worker);
             d.StageReach(builder.Id,(v.Layout.Approach(span,seat).X,y));
-            recording.Staged();
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Field counter setup");
             Order(d,seat,Maneuver.SiteBridge,builder.Id,span,y);
             Advance(d,1+cfg.ThinkTicks*((cfg.BridgeTicks(v.Own,true)+cfg.ThinkTicks-1)/cfg.ThinkTicks));
@@ -156,7 +156,6 @@ namespace Crossing
             int right=d.FleetActor(1-seat,Hull.Patrol,(OriginX+2500,y));
             staged=d.SaveState();
             int ally=friend ? d.FleetActor(seat,Hull.Patrol,(OriginX,y)) : -1;
-            recording.Staged();
             var before=d.View(seat);
             int first=recording.InputCount;
             Require(RidgeBridgePermit.Target(before,span) && before.Units.Count(u=>u.Id==left || u.Id==right)==2,
@@ -237,7 +236,7 @@ namespace Crossing
         {
             var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
             var cfg=RidgeConfig.Default;
-            var d=new Duel(Arena.Ridge,west,west==Side.FarShore ? Side.Custodians : Side.FarShore,cfg,false,map);
+            var d=Scenario.Open(Arena.Ridge,west,west==Side.FarShore ? Side.Custodians : Side.FarShore,cfg,false,map);
             d.Think(0);
             d.Think(1);
             Require(d.BothReady && cfg.Fog,"Faction opening must use two committed, screened opponents");
@@ -374,7 +373,7 @@ namespace Crossing
             {
                 int other=1-seat;
                 Hull role=seat==0 ? Hull.Ward : Hull.Parasol;
-                Duel Start() => new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+                Duel Start() => Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
                 var shown=Start();
                 var hidden=Start();
                 var absent=Start();

@@ -18,7 +18,7 @@ namespace Crossing
                 "The new survey changed the old river");
             Duel Start(RidgeMap m)
             {
-                var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, m, freePlacement:false);
+                var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, m, freePlacement:false);
                 Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Bridge readiness");
                 return d;
             }

@@ -11,12 +11,9 @@ namespace Crossing
             if (!pass) throw new InvalidOperationException(message);
         }
 
-        private static void Advance(Duel duel, int ticks)
-        {
-            for (int i = 0; i < ticks; i++) duel.Step();
-        }
+        private static void Advance(Duel duel, int ticks) => Scenario.Advance(duel, ticks);
 
-        private static Duel Create(Arena map) => new Duel(map, Side.Custodians, Side.FarShore);
+        private static Duel Create(Arena map) => Scenario.Open(map, Side.Custodians, Side.FarShore);
         private static bool Go(Duel d, int seat, int id, int x, int y) =>
             d.Apply(seat, new Directive(Maneuver.March, id, x, y));
 

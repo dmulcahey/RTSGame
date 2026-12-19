@@ -29,17 +29,20 @@ namespace Crossing
             var map=RidgeMap.Generate(seed).WithFrontier(true,true).WithWilds(RidgeMap.FeederVersion);
             var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map,freePlacement:true);
             // The rain checkpoint precedes the rejected attack and the detour.
-            using var recording=d.Record(snapshotEvery:cfg.WeatherTicks);
+            using var recording=Scenario.Record(d,snapshotEvery:cfg.WeatherTicks);
             const int link=2, goods=7;
             int sign=bank*2-1, rival=1-bank, y=map.MainY-12437;
-            int builder=d.SpanFixture(bank,Hull.Worker,0,sign*RidgeMap.ApproachOffset,y-map.MainY);
-            int other=d.SpanFixture(rival,Hull.Worker,0,-sign*RidgeMap.ApproachOffset);
-            int gun=d.SpanFixture(bank,Hull.Heavy,0,sign*6000);
-            int enemy=d.SpanFixture(rival,Hull.Heavy,0,-sign*6000);
-            int guard=d.SpanFixture(bank,Hull.Patrol,0,-sign*18000);
-            int load=d.SpanFixture(bank,Hull.Worker,0,-sign*20500,0,true);
-            int exposed=d.SpanFixture(rival,Hull.Worker,0,-sign*18000,2200);
-            recording.Staged();
+            int builder, other, gun, enemy, guard, load, exposed;
+            using (new Scenario.Edit(d))
+            {
+                builder=d.SpanFixture(bank,Hull.Worker,0,sign*RidgeMap.ApproachOffset,y-map.MainY);
+                other=d.SpanFixture(rival,Hull.Worker,0,-sign*RidgeMap.ApproachOffset);
+                gun=d.SpanFixture(bank,Hull.Heavy,0,sign*6000);
+                enemy=d.SpanFixture(rival,Hull.Heavy,0,-sign*6000);
+                guard=d.SpanFixture(bank,Hull.Patrol,0,-sign*18000);
+                load=d.SpanFixture(bank,Hull.Worker,0,-sign*20500,0,true);
+                exposed=d.SpanFixture(rival,Hull.Worker,0,-sign*18000,2200);
+            }
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Crossing readiness");
 
             static bool Private(DuelView v)=>v.Units.All(c=>c.Seat==v.Seat ||

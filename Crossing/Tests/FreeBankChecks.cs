@@ -94,7 +94,7 @@ namespace Crossing
 
         private static Duel NewFreeRiver(RidgeMap survey,bool single=false)
         {
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
                 single?SingleLimit():RiverSettings(),false,survey,freePlacement:true);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Free crossing readiness");
             return d;

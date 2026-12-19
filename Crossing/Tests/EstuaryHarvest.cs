@@ -10,6 +10,7 @@ namespace Crossing
         // construction and dock denial have separate paid-order checks.
         internal (int Id, ShoreSite Shore) HarvestBoat(int seat,int node)
         {
+            using var edit = new Scenario.Edit(this);
             var sea=layout.Coast!;
             var p=layout.Site(node);
             foreach(var edge in sea.Shores)
@@ -57,7 +58,7 @@ namespace Crossing
                     Enumerable.Range(26,6).All(i=>m.WetNode(i) && m.Deposit(stock,i)==8000 &&
                         m.Site(i).Seat==i%2 && !RidgeLayout.IsRare(m.Site(i).Type)),
                     "Wrong independent coastal budgets or material");
-                var open=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,
+                var open=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
                     Preset((GridField("fog"),0)),false,m);
                 Require(open.Apply(0,Ready) && open.Apply(1,Ready),"Open water readiness");
                 var packet=ShelterPacket(open,seat);
@@ -67,7 +68,7 @@ namespace Crossing
                 var cfg=Preset((GridField("worksEnabled"),0),(GridField("weatherTicks"),0),
                     (GridField("shoalAlloy"),500),(GridField("skimmerTicks"),15),
                     (GridField("renewTicks"),30),(GridField("gatherTicks"),15));
-                var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,true,m);
+                var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,true,m);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Harvest readiness");
                 var start=d.View(seat);
                 int worker=Own(d,seat,Hull.Worker).Id;

@@ -12,37 +12,40 @@ namespace Crossing
         internal void PassageHaul(int seat, bool bypass)
         {
             int pad=seat*3+1;
-            var destination=RidgeAdd(seat,Hull.Depot,layout.Pad(pad));
-            destination.Pad=pad;
             var w=units.First(a=>a.Seat==seat && a.Kind==Hull.Worker);
             int direction=seat==0 ? -1 : 1;
-            w.X=OriginX-direction*14000;
-            w.Y=layout.MainY;
-            RidgeStop(w);
-            w.Cargo=7;
-            w.LoadNode=w.NodeId=HomeNode(homePads[seat]);
-            w.Slot=2;
-            w.Duty=Duty.Alloy;
             int before=stock[seat];
-            RidgeReturn(w);
-            if (w.Receiver!=destination.Id || !(w.Path?.Count>0))
-                throw new Exception("No initial ore return route");
-            if (bypass) ChangeSpan(2,true);
-            ChangeSpan(0,false);
-            ChangeSpan(1,false);
-            ObservePassages();
-            if (w.Cargo!=7 || stock[seat]!=before)
-                throw new Exception("Learned closure consumed or paid a load remotely");
-            if (!bypass)
+            using (new Scenario.Edit(this))
             {
-                if (w.Path?.Count>0 || w.X!=OriginX-direction*14000 ||
-                    !w.RouteHeld || w.Standby!=Standby.Unsafe)
-                    throw new Exception("Isolated crew kept an impossible path");
-                return;
+                var destination=RidgeAdd(seat,Hull.Depot,layout.Pad(pad));
+                destination.Pad=pad;
+                w.X=OriginX-direction*14000;
+                w.Y=layout.MainY;
+                RidgeStop(w);
+                w.Cargo=7;
+                w.LoadNode=w.NodeId=HomeNode(homePads[seat]);
+                w.Slot=2;
+                w.Duty=Duty.Alloy;
+                RidgeReturn(w);
+                if (w.Receiver!=destination.Id || !(w.Path?.Count>0))
+                    throw new Exception("No initial ore return route");
+                if (bypass) ChangeSpan(2,true);
+                ChangeSpan(0,false);
+                ChangeSpan(1,false);
+                ObservePassages();
+                if (w.Cargo!=7 || stock[seat]!=before)
+                    throw new Exception("Learned closure consumed or paid a load remotely");
+                if (!bypass)
+                {
+                    if (w.Path?.Count>0 || w.X!=OriginX-direction*14000 ||
+                        !w.RouteHeld || w.Standby!=Standby.Unsafe)
+                        throw new Exception("Isolated crew kept an impossible path");
+                    return;
+                }
+                if (w.Receiver!=destination.Id || !(w.Path?.Any(p=>
+                    Math.Abs(p.X-OriginX)<Bank && Math.Abs(p.Y-layout.SpanY(2))<=LaneHalfWidth) ?? false))
+                    throw new Exception("Loaded worker did not take the only safe bridge");
             }
-            if (w.Receiver!=destination.Id || !(w.Path?.Any(p=>
-                Math.Abs(p.X-OriginX)<Bank && Math.Abs(p.Y-layout.SpanY(2))<=LaneHalfWidth) ?? false))
-                throw new Exception("Loaded worker did not take the only safe bridge");
             int budget=Rate*85000/w.Speed+Rate;
             bool crossed=false;
             while (w.Cargo>0 && budget-->0)
@@ -67,19 +70,26 @@ namespace Crossing
         internal void PassageThreat(int seat)
         {
             int sign=seat==0 ? -1 : 1;
-            var mover=RidgeAdd(seat,Hull.Patrol,(OriginX+sign*14000,layout.MainY));
-            ChangeSpan(2,true);
-            ObservePassages();
+            Unit mover;
+            using (new Scenario.Edit(this))
+            {
+                mover=RidgeAdd(seat,Hull.Patrol,(OriginX+sign*14000,layout.MainY));
+                ChangeSpan(2,true);
+                ObservePassages();
+            }
             var order=new Directive(Maneuver.March,mover.Id,OriginX-sign*14000,layout.MainY);
             if (!Apply(seat,order)) throw new Exception("Initial crossing order rejected");
-            RidgeAdd(1-seat,Hull.Patrol,(OriginX,layout.SpanY(2)));
-            ChangeSpan(0,false);
-            ObservePassages();
-            if (mover.RouteHeld || !(mover.Path?.Any(p=>Math.Abs(p.X-OriginX)<Bank &&
-                Math.Abs(p.Y-layout.BypassY)<=LaneHalfWidth) ?? false))
-                throw new Exception("Detour ignored safe bypass in favour of threatened middle");
-            ChangeSpan(1,false);
-            ObservePassages();
+            using (new Scenario.Edit(this))
+            {
+                RidgeAdd(1-seat,Hull.Patrol,(OriginX,layout.SpanY(2)));
+                ChangeSpan(0,false);
+                ObservePassages();
+                if (mover.RouteHeld || !(mover.Path?.Any(p=>Math.Abs(p.X-OriginX)<Bank &&
+                    Math.Abs(p.Y-layout.BypassY)<=LaneHalfWidth) ?? false))
+                    throw new Exception("Detour ignored safe bypass in favour of threatened middle");
+                ChangeSpan(1,false);
+                ObservePassages();
+            }
             if (!mover.RouteHeld || mover.Path?.Count>0 || !Apply(seat,order) || mover.RouteHeld)
                 throw new Exception("Unsafe detour did not hold or rejected explicit player override");
         }
@@ -88,14 +98,21 @@ namespace Crossing
         {
             var mover=Find(id)!;
             var oldPath=mover.Path!.ToArray();
-            ChangeSpan(0,false);
-            ObservePassages();
+            using (new Scenario.Edit(this))
+            {
+                ChangeSpan(0,false);
+                ObservePassages();
+            }
             if (CurrentPassages.Open(0) || !TravelFor(seat).Open(0) ||
                 !mover.Path!.SequenceEqual(oldPath) || !Apply(seat,new Directive(Maneuver.March,
                     id,OriginX+100,layout.MainY)))
                 throw new Exception("Hidden damage leaked through route planning");
-            var scout=RidgeAdd(seat,Hull.Scout,layout.Approach(0,seat));
-            ObservePassages();
+            Unit scout;
+            using (new Scenario.Edit(this))
+            {
+                scout=RidgeAdd(seat,Hull.Scout,layout.Approach(0,seat));
+                ObservePassages();
+            }
             if (TravelFor(seat).Open(0) || !TravelFor(1-seat).Open(0) ||
                 mover.Path?.Count>0 || Apply(seat,new Directive(Maneuver.March,id,OriginX,layout.MainY)))
                 throw new Exception($"Scout {scout.Id} failed to report damage privately");

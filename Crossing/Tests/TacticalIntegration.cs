@@ -9,12 +9,17 @@ namespace Crossing
     public sealed partial class Duel
     {
         // The last of three regular bridge volleys lands one turn before rain.
-        internal void StageBreachWeather() => Tick=Config.WeatherTicks-2-2*Config.Period(Hull.Heavy);
+        internal void StageBreachWeather()
+        {
+            using var edit = new Scenario.Edit(this);
+            Tick=Config.WeatherTicks-2-2*Config.Period(Hull.Heavy);
+        }
 
         // Only the starting tick, health and cooldown are staged. Damage,
         // repair and withdrawal still go through normal simulation turns.
         internal void StageRain(int gun,int health)
         {
+            using var edit = new Scenario.Edit(this);
             Tick=Config.WeatherTicks-Config.RepairTicks;
             var u=Find(gun)!;
             u.Cooldown=Config.RepairTicks;
@@ -368,7 +373,7 @@ namespace Crossing
             var cfg=Preset((GridField("weatherTicks"),300),(GridField("rainSight"),50),
                 (GridField("repairTicks"),3),(GridField("magazine"),1),(GridField("Heavy.damage"),20));
             var board=RidgeMap.Generate(68231).WithFrontier(true,true).WithCoast();
-            var watch=new RidgeWatch(Side.Custodians,cfg,board,0) { SpeedTenths=speed };
+            var watch=Scenario.Watch(Side.Custodians,cfg,board,0, speed:speed);
             var d=watch.WatchFixture;
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Rain deployment");
             var guns=new int[2];

@@ -15,6 +15,7 @@ namespace Crossing
         // Movement, occupation, grid allocation and all orders use the game.
         internal int StageLandmarkActor(int seat, Hull kind, int x, int y)
         {
+            using var edit = new Scenario.Edit(this);
             if (RidgeStats.Mobile(kind))
             {
                 if (!OpenProjectStand(kind, x, y))
@@ -31,7 +32,11 @@ namespace Crossing
             return u.Id;
         }
 
-        internal void StageProjectCharter(int seat, int branch) => study[seat].Branch = branch;
+        internal void StageProjectCharter(int seat, int branch)
+        {
+            using var edit = new Scenario.Edit(this);
+            study[seat].Branch = branch;
+        }
     }
 
     public static partial class DuelChecks
@@ -45,7 +50,7 @@ namespace Crossing
             var config = Preset((GridField("startAlloy"), 2000), (GridField("startRare"), 500),
                 (GridField("fog"), fog ? 1 : 0), (GridField("weatherTicks"), 0));
             bool firstCU = (seat == 0) == custodians;
-            var d = new Duel(Arena.Ridge, firstCU ? Side.Custodians : Side.FarShore,
+            var d = Scenario.Open(Arena.Ridge, firstCU ? Side.Custodians : Side.FarShore,
                 firstCU ? Side.FarShore : Side.Custodians, config, solo, map, freePlacement: true);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Project readiness");
             Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);

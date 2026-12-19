@@ -1,21 +1,20 @@
 #nullable enable
 using System;
 using Crossing;
+using static DrillScenarios;
 
 internal static class FormationChecks
 {
     public static void Run(Rules defaults)
-    {
-        static void Require(bool condition, string message)
-        {
-            if (!condition) throw new InvalidOperationException(message);
-        }
+        => DrillCase.Check("Formation", run => Exercise(run, defaults));
 
+    private static void Exercise(DrillCase run, Rules defaults)
+    {
         const int n = Drill.SquadSize;
         var rules = defaults.Copy();
         rules.spacing = 2100;
-        var drill = new Drill(rules);
-        Require(drill.Accept(new Order(Command.Replay, 4 * n)), "Replay rejected");
+        var drill = run.Open(rules);
+        run.Issue(drill, Command.Replay, 4 * n);
         Settle();
         Require(drill.Complete, "The convoy never reached the east bank");
         var before = (Walker[])drill.Units.Clone();
@@ -53,14 +52,14 @@ internal static class FormationChecks
 
         void Move(int x, int z, params int[] ids)
         {
-            Require(drill.Accept(new Order(Command.Move, x, z, ids)), "Move rejected");
+            run.Issue(drill, Command.Move, x, z, ids);
             Squad requested = drill.Squads[ids[0]];
             Require(requested.X == x && requested.Z == z, "The clicked command point moved");
         }
 
         void Settle()
         {
-            for (int t = 0; t < 1800 && drill.Moving != 0; t++) drill.Step();
+            run.Until(drill, () => drill.Moving == 0, "convoy stopped");
             Require(drill.Moving == 0 && drill.Holding == 0, "Unsettled convoy");
             for (int i = n; i < 4 * n; i++)
             {

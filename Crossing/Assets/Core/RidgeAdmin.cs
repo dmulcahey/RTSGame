@@ -12,6 +12,7 @@ namespace Crossing
         public bool Paused { get; private set; }
 
         private bool RidgeWillStep;
+        internal bool StepPending => RidgeWillStep;
 
         // Only server construction selects solo mode and the opening rules.
         // Both seats receive the same immutable snapshot before committing.

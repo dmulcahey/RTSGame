@@ -136,7 +136,7 @@ namespace Crossing
                     foreach(int other in new[]{0,1,2})
                     {
                         int assignment=seat==0?3*other:other;
-                        var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,m,assignment, freePlacement:false);
+                        var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,m,assignment, freePlacement:false);
                         var v=d.View(seat);
                         var packet=SeatPacket(v);
                         Require(v.RivalHomePad<0 && v.Layout.Blueprint()==m.Blueprint() &&

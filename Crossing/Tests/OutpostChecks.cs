@@ -52,7 +52,7 @@ namespace Crossing
                 (GridField("network.requiredAlloy"),10),(GridField("network.requiredRare"),0),
                 (GridField("doctrine.ticks"),60),(GridField("network.ticks"),60));
             bool solo=seat==0;
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo,board);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo,board);
             foreach(int s in new[]{0,1})
             {
                 var home=Own(d,s,Hull.Base);

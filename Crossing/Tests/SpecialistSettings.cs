@@ -8,8 +8,11 @@ namespace Crossing
     {
         // Place a stationary subject for the personal edit only. All edits
         // and version checks still go through the normal match authority.
-        internal int SettingsSubject() =>
-            RidgeAdd(0, Hull.Eccentric, (RidgeLayout.OriginX, layout.MainY)).Id;
+        internal int SettingsSubject()
+        {
+            using var edit = new Scenario.Edit(this);
+            return RidgeAdd(0, Hull.Eccentric, (RidgeLayout.OriginX, layout.MainY)).Id;
+        }
     }
 
     public static partial class DuelChecks

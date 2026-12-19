@@ -30,14 +30,21 @@ namespace Crossing
             string baseline = Path.Combine(path, Baseline);
             // A previously failed comparison can only be retried against the
             // baseline it failed. Deleting the file must not silently accept it.
+            string report = Path.Combine(path, "review.json");
+            if (File.Exists(report) && File.Exists(baseline))
+                throw new InvalidDataException("The regression contains both a baseline and a failed review.");
             if (!File.Exists(baseline))
             {
-                string report = Path.Combine(path, "review.json");
                 if (!File.Exists(report)) throw new InvalidDataException("The regression is missing its original baseline.");
                 using var review = ScenarioScript.Document(Text(Read(report, ScriptLimit)));
                 var row = review.RootElement;
                 baseline = Path.Combine(path, "prior.json");
-                if (row.GetProperty("prior").GetBoolean() != File.Exists(baseline) ||
+                bool pinned = row.GetProperty("prior").GetBoolean();
+                string? fingerprint = row.TryGetProperty("priorHash", out var prior) ? prior.GetString() : null;
+                if (pinned && fingerprint == null)
+                    throw new InvalidDataException("Review required. The older failure did not pin its previous baseline.");
+                if (pinned != File.Exists(baseline) ||
+                    fingerprint != (pinned ? Hash(Read(baseline, ScriptLimit)) : null) ||
                     row.GetProperty("script").GetString() != Hash(Read(Path.Combine(path, Original), ScriptLimit)) ||
                     row.GetProperty("recording").GetString() != Hash(Read(Path.Combine(path, Archive))))
                     throw new InvalidDataException("The retained expectations, original inputs or baseline changed.");
@@ -117,7 +124,7 @@ namespace Crossing
             {
                 error.Data["ScenarioFolder"] = folder;
                 history ??= error.Data["ScenarioRun"] as RecordedMatch;
-                Write(folder, "review.json", new { phase, assertions, expected, actual = error.Message, replay, prior = accepted != null,
+                Write(folder, "review.json", new { phase, assertions, expected, actual = error.Message, replay, prior = accepted != null, priorHash = accepted == null ? null : Hash(accepted),
                     script = Hash(raw), recording = Hash(bytes) });
                 if (history != null)
                 {

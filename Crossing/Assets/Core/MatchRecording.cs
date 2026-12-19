@@ -105,7 +105,7 @@ namespace Crossing
         internal bool FreeSites => layout.FreePlacement;
     }
 
-    public sealed class MatchRecording : IDisposable
+    public sealed partial class MatchRecording : IDisposable
     {
         public const int DefaultSnapshotEvery = 900;
         public const int DefaultFingerprintEvery = 120;
@@ -224,15 +224,6 @@ namespace Crossing
             if (checkpoint) { CheckpointCount++; LastCheckpoint = game.Tick; }
         }
 
-        // Only fixture helpers compiled into tests call this, after a direct
-        // edit. A test with such an edit cannot be admitted as a played match.
-        internal void Staged()
-        {
-            byte[] state = game.SaveState();
-            game.Inherit(true, seed);
-            Append(new MatchInput(game.Tick, -1, default, InputOrigin.Fixture, true, state));
-        }
-
         // Recovery never certifies the half-applied step that raised an
         // exception. Trim any operations after the last sealed fingerprint.
         internal RecordedMatch LastValid()
@@ -259,9 +250,14 @@ namespace Crossing
             return new RecordedMatch(inputs.ToArray(), saved, interval, frequency, seed, stagedAtStart);
         }
 
+        // Implemented only by the checks assembly for explicitly scoped runs.
+        partial void Closing();
+
         public void Dispose()
         {
-            if (!closed) game.Unlink(this);
+            if (closed) return;
+            Closing();
+            game.Unlink(this);
             closed = true;
         }
     }

@@ -20,7 +20,7 @@ namespace Crossing
                 Duel Start(bool solo=false,RidgeConfig? preset=null)
                 {
                     var map=RidgeMap.Generate(68231,seat!=0);
-                    var d=new Duel(Arena.Ridge,seat==0?Side.FarShore:Side.Custodians,Side.FarShore,preset??cfg,solo,map,0, freePlacement:false);
+                    var d=Scenario.Open(Arena.Ridge,seat==0?Side.FarShore:Side.Custodians,Side.FarShore,preset??cfg,solo,map,0, freePlacement:false);
                     Order(d,0,Maneuver.Commit,1);Order(d,1,Maneuver.Commit,1);
                     return d;
                 }

@@ -1,0 +1,192 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        internal static void ReplayWatchChecks()
+        {
+            static void Refuse<T>(Action attempt) where T : Exception
+            {
+                try { attempt(); }
+                catch (T) { return; }
+                throw new InvalidOperationException($"Expected {typeof(T).Name} from {attempt.Method.Name}");
+            }
+
+            var live = new RidgeWatch(Side.FarShore, RidgeConfig.Default, RidgeMap.Generate(68231), 7);
+            Require(!live.Playback && live.CanWatchAll && !live.PlaybackPaused, "Live clock");
+            Refuse<InvalidOperationException>(() => live.Seek(0));
+            Refuse<InvalidOperationException>(() => live.SingleStep());
+            using var capture = live.StartRecording();
+            Refuse<InvalidOperationException>(() => live.StartRecording());
+            live.Advance(31_000_000);
+            var match = RecordedMatch.Decode(capture.Capture().Encode());
+            Require(match.SourceVersion == 2 && match.CheckpointCount > 1 && match.InputCount > 0,
+                "Missing recorded AI history");
+            var player = new RidgeWatch(match);
+            Require(player.Playback && player.PlaybackPaused && !player.Finished && player.CanWatchAll &&
+                player.StartTick == 0 && player.Tick == 0 && player.Applied == match.Position(0) &&
+                player.EndTick == live.Tick && player.Advance(long.MaxValue) == 0, "Playback opening");
+            Refuse<InvalidOperationException>(() => player.StartRecording());
+            Refuse<ArgumentOutOfRangeException>(() => player.Advance(-1));
+            Refuse<ArgumentOutOfRangeException>(() => player.Seek(-1));
+            Refuse<ArgumentOutOfRangeException>(() => player.Seek(match.EndTick + 1));
+            Refuse<ArgumentOutOfRangeException>(() => player.Seek(0, match.InputCount + 1));
+
+            player.PlaybackPaused = false;
+            long credit = 0;
+            for (int rate = RidgeWatch.Minimum; rate <= RidgeWatch.Maximum; rate++)
+            {
+                player.SpeedTenths = rate;
+                int before = player.Tick;
+                credit += 13789L * rate * Duel.Rate;
+                int steps = player.Advance(13789);
+                Require(player.Tick == credit / (1_000_000L * RidgeWatch.Scale) && steps == player.Tick - before &&
+                    player.Applied == match.Position(player.Tick), $"Lost playback time at rate {rate}");
+                player.PlaybackPaused = true;
+                Require(player.Advance(long.MaxValue) == 0, "Paused clock advanced");
+                player.PlaybackPaused = false;
+            }
+            player.SpeedTenths = 1;
+            player.Seek(30);
+            Require(player.SpeedTenths == RidgeWatch.Minimum && player.Advance(33333) == 0 &&
+                player.Advance(1) == 1, "Seek retained fractional time or changed playback mode");
+            player.SpeedTenths = 100;
+            Require(player.SpeedTenths == RidgeWatch.Maximum && player.Advance(long.MaxValue) == match.EndTick - 31 &&
+                player.Finished && player.PlaybackPaused && player.Applied == match.InputCount &&
+                player.WatchFixture.SaveState().SequenceEqual(live.WatchFixture.SaveState()), "Playback drifted from live Watch");
+            foreach (int seat in new[] { 0, 1 })
+                Require(SeatPacket(player.Observe(seat)).SequenceEqual(SeatPacket(live.Observe(seat))), "Report drift");
+            var all = player.Display(RidgeWatch.All);
+            Require(all.PublicAudience && all.Units.Any(u => u.Seat == 0) && all.Units.Any(u => u.Seat == 1),
+                "Missing local field");
+            Refuse<InvalidDataException>(() => SeatPacket(all));
+            player.Seek(12);
+            player.SingleStep();
+            Require(player.Tick == 13 && player.PlaybackPaused && !player.Finished && live.Tick == match.EndTick &&
+                match.FinalFingerprint == capture.Capture().FinalFingerprint, "Playback modified live match");
+            live.Advance(100000);
+            Require(live.Tick > player.EndTick && player.Tick == 13, "Live continuation modified replay");
+            capture.Dispose();
+            Refuse<InvalidOperationException>(() => live.StartRecording());
+
+            // A long frame must validate the earlier fingerprints even when
+            // a subsequent checkpoint is available. Leave the archive intact.
+            var marks = match.Marks.ToArray();
+            var point = marks[1];
+            marks[1] = new MatchMark(point.Tick, point.Applied, new byte[point.Hash.Length], point.State);
+            var altered = new RecordedMatch(match.Inputs, marks, match.SnapshotEvery, match.FingerprintEvery, match.Seed);
+            var verify = new RidgeWatch(altered) { PlaybackPaused = false };
+            Refuse<InvalidDataException>(() => verify.Advance(long.MaxValue));
+            Require(verify.Tick == point.Tick && point.Tick < match.EndTick, "Skipped first divergent fingerprint");
+
+            // Seat-only clips cannot synthesize the missing audience stream.
+            var solo = Match(solo:true);
+            Advance(solo, 7);
+            using var record = solo.Record(3, 1);
+            var empty = new RidgeWatch(record.Capture());
+            empty.PlaybackPaused = false;
+            empty.SingleStep();
+            Require(empty.StartTick == 7 && empty.Finished && empty.PlaybackPaused && empty.Advance(100000) == 0,
+                "Empty clip");
+            Advance(solo, 6);
+            var quiet = new RidgeWatch(record.Capture());
+            Refuse<InvalidOperationException>(() => quiet.Display(RidgeWatch.All));
+            Refuse<ArgumentOutOfRangeException>(() => quiet.Observe(2));
+            quiet.PlaybackPaused = false;
+            Require(!quiet.CanWatchAll && quiet.Advance(1_000_000) == 6 && quiet.Finished && quiet.Applied == 0 &&
+                quiet.Tick == 13 && quiet.WatchFixture.SaveState().SequenceEqual(solo.SaveState()), "Orderless clip");
+            foreach (int seat in new[] { 0, 1 })
+            {
+                var bank = quiet.Display(seat);
+                var expected = solo.View(seat);
+                Require(!bank.PublicAudience && bank.Seat == seat && bank.Own == expected.Own &&
+                    bank.Units.Select(u => u.Id).SequenceEqual(expected.Units.Select(u => u.Id)), $"Seat-only report {seat}");
+            }
+
+            // The AI bank is local only. Solo transport accepts the human seat.
+            Require(SeatPacket(quiet.Observe(0)).SequenceEqual(SeatPacket(solo.View(0))), "Solo playback packet");
+            Refuse<InvalidDataException>(() => SeatPacket(quiet.Observe(1)));
+            Order(solo, 0, Maneuver.Pause, 1);
+            int held = record.InputCount;
+            solo.Step();
+            Order(solo, 0, Maneuver.Step, 0);
+            solo.Step();
+            Order(solo, 0, Maneuver.Pause, 0);
+            int prior = record.InputCount;
+            Order(solo, 0, Maneuver.Concede, 0);
+            var archive = RecordedMatch.Decode(record.Capture().Encode());
+            var replay = new RidgeWatch(archive);
+            replay.Seek(13, held);
+            Require(replay.Observe(0).Paused && replay.Applied == held && replay.Tick == 13, "Paused prefix");
+            replay.PlaybackPaused = false;
+            Require(replay.Advance(33334) == 1 && replay.Tick == 14 && replay.Winner == 1 &&
+                replay.Finished && replay.PlaybackPaused, "Held step or terminal command lost");
+            replay.Seek(14, prior);
+            Require(!replay.Finished && replay.Winner < 0 && !replay.Observe(0).Paused, "Terminal rewind");
+            replay.SingleStep();
+            Require(replay.Tick == 14 && replay.Winner == 1 && replay.Finished, "Last same-tick operation");
+            replay.Seek(13, 0);
+            Require(!replay.Observe(0).Paused && replay.Winner < 0 && !replay.Finished, "Earlier controls leaked");
+            replay.Seek(13);
+            Require(replay.Applied == archive.Position(13) && replay.Observe(0).Paused, "Whole tick scrub");
+            replay.SingleStep();
+            Require(replay.Finished && replay.PlaybackPaused &&
+                replay.WatchFixture.SaveState().SequenceEqual(solo.SaveState()), "Terminal step diverged");
+            var terminal = new RidgeWatch(archive.Window(14, 14, prior));
+            Require(terminal.Finished && terminal.Winner == 1, "Command-only clip opening");
+            terminal.Seek(14, 0);
+            terminal.PlaybackPaused = false;
+            Require(terminal.Advance(33334) == 0 && terminal.Finished && terminal.Winner == 1 && terminal.Applied == 1,
+                "Lost command-only clip");
+            record.Staged();
+            Refuse<InvalidDataException>(() => new RidgeWatch(record.Capture()));
+            Console.WriteLine("PASS Watch v2 AI clock, controls, live isolation, bank-only clips, terminal rewind and fixture rejection");
+            ReplayWatchCues();
+        }
+
+        private static void ReplayWatchCues()
+        {
+            // Use legal movement orders. The patrols meet at the central bridge.
+            var game = Match(Preset((GridField("fog"), 0)));
+            using var record = game.Record(120, 30, watch:true);
+            for (int seat = 0; seat < 2; seat++)
+                March(game, seat, Own(game, seat, Hull.Patrol).Id, (RidgeLayout.OriginX, RidgeMap.Reference.MainY));
+            int first = 0, prior = 0;
+            while (game.Tick < 3000 && game.Winner < 0)
+            {
+                game.Step();
+                if (game.WatchSerials.All == prior) continue;
+                if (first != 0) break;
+                first = game.Tick;
+                prior = game.WatchSerials.All;
+            }
+            Require(first > 0 && game.WatchSerials.All > prior, $"Missing second volley at {game.Tick}");
+            var watch = new RidgeWatch(record.Capture());
+            foreach (int pov in new[] { RidgeWatch.All, 0, 1 })
+            {
+                watch.Seek(first);
+                int cut = watch.Display(pov).EventSerial;
+                Require(cut > 0 && watch.Display(pov).EffectsThrough == cut, "Stale seek cues");
+                watch.Seek(first - 1);
+                watch.SingleStep();
+                var fresh = watch.Display(pov);
+                Require(fresh.EffectsThrough == 0 && fresh.EventSerial == cut && fresh.Events.Any(e => e.Serial > 0),
+                    $"Lost first volley after rewind for {pov}");
+                int other = pov == 1 ? RidgeWatch.All : pov + 1;
+                watch.Display(other);
+                Require(watch.Display(pov).EffectsThrough == cut, "Perspective replayed old effects");
+                watch.Observe(other);
+                watch.PlaybackPaused = false;
+                watch.Advance(1_000_000);
+                var end = watch.Display(pov);
+                Require(watch.Finished && end.EffectsThrough == cut && end.EventSerial > cut &&
+                    end.Events.SequenceEqual(game.WatchReport(pov).Events), $"Second volley lost for {pov}");
+            }
+            Console.WriteLine($"PASS Watch first and subsequent volleys at {first} and {game.Tick} across all three perspectives");
+        }
+    }
+}

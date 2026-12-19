@@ -12,12 +12,14 @@ namespace Crossing
         // firing position, then require an actual ordered lethal volley.
         internal void HarvestRemainder(int node,int raw)
         {
+            using var edit = new Scenario.Edit(this);
             mined[node]=layout.Deposit(Config,node)-raw;
             RefreshSeams();
         }
 
         internal int HarvestRaid(int id)
         {
+            using var edit = new Scenario.Edit(this);
             var target=Find(id)!;
             int rival=1-target.Seat,tx=Round(target.X),ty=Round(target.Y);
             var gun=new Unit(-1,rival,Hull.Heavy,tx,ty,sides[rival]);
@@ -77,7 +79,7 @@ namespace Crossing
         private static void HarvestBank(RidgeMap map,RidgeConfig cfg,int seat,bool far)
         {
             var side=far ? Side.FarShore : Side.Custodians;
-            var d=new Duel(Arena.Ridge,seat==0 ? side : far ? Side.Custodians : Side.FarShore,
+            var d=Scenario.Open(Arena.Ridge,seat==0 ? side : far ? Side.Custodians : Side.FarShore,
                 side,cfg,false,map,freePlacement:true);
             int node=seat*3+(far ? 2 : 1),raw=cfg.Load(far)+(far ? 2 : -1);
             var ore=map.Site(node);

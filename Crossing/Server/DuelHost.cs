@@ -36,6 +36,7 @@ namespace Crossing
             var players = new List<Peer>(2);
             try
             {
+                using var owner = HostLibrary.Open(map, bot);
                 listener.Start(8);
                 Console.WriteLine("READY " + ((IPEndPoint)listener.LocalEndpoint).Port);
                 Console.Out.Flush();
@@ -43,14 +44,24 @@ namespace Crossing
                 listener.Stop();
                 Side first = players[0].Side;
                 Side other = bot ? (first == Side.Custodians ? Side.FarShore : Side.Custodians) : players[1].Side;
-                // Public geometry and the independent occupancy draws never share a stream.
-                // No invite, readiness order or public rules value predicts either draw.
-                var survey = map == Arena.Ridge ? board ?? RidgeMap.Generate(RandomNumberGenerator.GetInt32(int.MaxValue),false,config?.CoverCount ?? RidgeMap.Breaks) : null;
-                int Draw(int bank) => survey!.StartBasin(bank,RandomNumberGenerator.GetInt32(survey.Slots(bank)),RandomNumberGenerator.GetInt32(RidgeMap.StartsPerBank*2));
-                int starts = survey == null ? 0 : Draw(0) + RidgeMap.StartsPerBank*Draw(1);
-                var game = new Duel(map, first, other, config, bot, survey, starts);
-                using var recording = HostRecordings.Start(game);
-                Play(game, players, recording);
+                if (bot && owner != null && first != owner.West) return 3;
+                Duel game;
+                if (owner?.Restored != null)
+                {
+                    game = owner.Restored;
+                    players[0].Resume(game.View(0).EventSerial);
+                }
+                else
+                {
+                    // Public geometry and the independent occupancy draws never share a stream.
+                    // No invite, readiness order or public rules value predicts either draw.
+                    var survey = map == Arena.Ridge ? board ?? RidgeMap.Generate(RandomNumberGenerator.GetInt32(int.MaxValue),false,config?.CoverCount ?? RidgeMap.Breaks) : null;
+                    int Draw(int bank) => survey!.StartBasin(bank,RandomNumberGenerator.GetInt32(survey.Slots(bank)),RandomNumberGenerator.GetInt32(RidgeMap.StartsPerBank*2));
+                    int starts = survey == null ? 0 : Draw(0) + RidgeMap.StartsPerBank*Draw(1);
+                    game = new Duel(map, first, other, config, bot, survey, starts);
+                }
+                using var recording = HostRecordings.Start(game, owner);
+                Play(game, players, recording, owner);
                 return 0;
             }
             catch (Exception e) when (DuelWire.NetworkError(e)) { return 3; }
@@ -109,7 +120,7 @@ namespace Crossing
             finally { foreach (Peer p in pending) p.Dispose(); }
         }
 
-        private static void Play(Duel duel, List<Peer> players, HostRecordings? recording)
+        private static void Play(Duel duel, List<Peer> players, HostRecordings? recording, HostLibrary? owner)
         {
             var clock = Stopwatch.StartNew();
             long step = Stopwatch.Frequency / Duel.Rate, next = step, heartbeat = 0;
@@ -146,11 +157,12 @@ namespace Crossing
                         changed |= duel.Submit(seat, new Directive(Maneuver.Concede), InputOrigin.Host);
                     changed |= accepted;
                 }
-                if (duel.Winner == -1 && (!duel.Paused || changed))
+                if (duel.Winner == -1 && (!duel.Paused || changed || duel.StepPending))
                 {
                     if (players.Count == 1) duel.Think(1);
                     if (duel.BothReady) duel.Step();
                 }
+                owner?.Poll(duel, players[0].ReceivedOrders);
             }
         }
 
@@ -162,6 +174,8 @@ namespace Crossing
             private readonly ViewWriter views = new ViewWriter();
             private readonly Stopwatch idle = Stopwatch.StartNew();
             public Side Side { get; private set; }
+            public long ReceivedOrders { get; private set; }
+            public void Resume(int serial) => views.Resume(serial);
 
             public Peer(TcpClient client)
             {
@@ -220,6 +234,7 @@ namespace Crossing
                         byte action = input.ReadByte();
                         int unit = input.ReadInt32(), x = input.ReadInt32(), y = input.ReadInt32();
                         if (action == DuelWire.Pulse) continue;
+                        ReceivedOrders++;
                         if (duel == null || action > (byte)RidgeStanding.Last) return false;
                         // Both clients must have been sent the first live tick before
                         // orders can count, even for a batch containing the last commit.
@@ -301,6 +316,13 @@ namespace Crossing
             private Task? pump;
 
             public void Start(Stream stream) => pump = WriteViews(stream);
+
+            // Begin delivery after the history already present in the restored
+            // game. Newly generated events continue at the next exact serial.
+            public void Resume(int serial)
+            {
+                lock (pending) queuedSerial = sentSerial = serial;
+            }
 
             public bool Send(DuelView? view)
             {

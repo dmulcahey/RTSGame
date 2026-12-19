@@ -33,103 +33,69 @@ namespace Crossing
         internal static void RidgeFocus()
         {
             SaveRuleReference();
-            RidgeAdmin();
-            RidgeAdminV2();
-            StandingChecks();
-            ShelterChecks();
-            GridChecks();
-            RecoveryEdges();
-            TerminalVolley();
-            PassageChecks();
-            EngineeringChecks();
-            AIEngineeringChecks();
-            EscortChecks();
-            GuardScreen();
-            CombinedOrders();
-            FieldProjectChecks();
-            LiveCommitments();
-            LiveScopes();
-            ScopeEffects();
-            SpacingChecks();
-            MixedPassage();
-            JobClaims();
-            TrainingChecks();
-            CrewChecks();
-            SupplyProof();
-            FieldDecisions();
-            StandingInteractions();
-            DelegatedSupply();
-            WorkLanes();
-            FieldAngles();
-            LastWatch();
-            MagazineChecks();
-            RetakeChecks();
-            LastRefit();
-            OpponentDecisions();
-            DetectorService();
-            Woodland();
-            BrokenSupply();
-            HiddenOre();
-            PlayOrders();
-            RidgeHarvest();
-            RidgeProduction();
-            RidgeRepairs();
-            CheckAllDoctrines();
+            RidgeSystems();
+            Scenario.Probe(RidgeRepairs);
+            Scenario.Probe(CheckAllDoctrines);
+        }
+
+        private static void RidgeSystems()
+        {
+            Scenario.Probe(RidgeAdmin);
+            Scenario.Probe(RidgeAdminV2);
+            Scenario.Probe(StandingChecks);
+            Scenario.Probe(ShelterChecks);
+            Scenario.Probe(GridChecks);
+            Scenario.Probe(RecoveryEdges);
+            Scenario.Probe(TerminalVolley);
+            Scenario.Probe(PassageChecks);
+            Scenario.Probe(EngineeringChecks);
+            Scenario.Probe(AIEngineeringChecks);
+            Scenario.Probe(EscortChecks);
+            Scenario.Probe(GuardScreen);
+            Scenario.Probe(CombinedOrders);
+            Scenario.Probe(FieldProjectChecks);
+            Scenario.Probe(LiveCommitments);
+            Scenario.Probe(LiveScopes);
+            Scenario.Probe(ScopeEffects);
+            Scenario.Probe(SpacingChecks);
+            Scenario.Probe(MixedPassage);
+            Scenario.Probe(JobClaims);
+            Scenario.Probe(TrainingChecks);
+            Scenario.Probe(CrewChecks);
+            Scenario.Probe(SupplyProof);
+            Scenario.Probe(FieldDecisions);
+            Scenario.Probe(StandingInteractions);
+            Scenario.Probe(DelegatedSupply);
+            Scenario.Probe(WorkLanes);
+            Scenario.Probe(FieldAngles);
+            Scenario.Probe(LastWatch);
+            Scenario.Probe(MagazineChecks);
+            Scenario.Probe(RetakeChecks);
+            Scenario.Probe(LastRefit);
+            Scenario.Probe(OpponentDecisions);
+            Scenario.Probe(DetectorService);
+            Scenario.Probe(Woodland);
+            Scenario.Probe(BrokenSupply);
+            Scenario.Probe(HiddenOre);
+            Scenario.Probe(PlayOrders);
+            Scenario.Probe(RidgeHarvest);
+            Scenario.Probe(RidgeProduction);
         }
 
         private static void RidgeMatch()
         {
-            DefaultOpening();
-            RidgeOpening();
-            RidgeAdmin();
-            RidgeAdminV2();
-            StandingChecks();
-            ShelterChecks();
-            GridChecks();
-            RecoveryEdges();
-            TerminalVolley();
-            PassageChecks();
-            EngineeringChecks();
-            AIEngineeringChecks();
-            EscortChecks();
-            GuardScreen();
-            CombinedOrders();
-            FieldProjectChecks();
-            LiveCommitments();
-            LiveScopes();
-            ScopeEffects();
-            SpacingChecks();
-            MixedPassage();
-            JobClaims();
-            TrainingChecks();
-            CrewChecks();
-            SupplyProof();
-            FieldDecisions();
-            StandingInteractions();
-            DelegatedSupply();
-            WorkLanes();
-            FieldAngles();
-            LastWatch();
-            MagazineChecks();
-            RetakeChecks();
-            LastRefit();
-            OpponentDecisions();
-            DetectorService();
-            Woodland();
-            BrokenSupply();
-            HiddenOre();
-            PlayOrders();
-            RidgeHarvest();
-            RidgeProduction();
-            RidgeTraffic();
-            RidgeExtremes();
-            RidgeCapacity();
-            RidgeRetraining();
-            RidgeRepairs();
+            Scenario.Probe(DefaultOpening);
+            Scenario.Probe(RidgeOpening);
+            RidgeSystems();
+            Scenario.Probe(RidgeTraffic);
+            Scenario.Probe(RidgeExtremes);
+            Scenario.Probe(RidgeCapacity);
+            Scenario.Probe(RidgeRetraining);
+            Scenario.Probe(RidgeRepairs);
             RidgeSiege(false);
             RidgeSiege(true);
-            RidgeTrade();
-            RidgeOpponent();
+            Scenario.Probe(RidgeTrade);
+            Scenario.Probe(RidgeOpponent);
         }
 
         private static RidgeConfig Preset(params (int Index, int Value)[] changes)
@@ -144,7 +110,7 @@ namespace Crossing
         // never selected by a running host, guest or spectator.
         private static Duel Match(RidgeConfig? config = null, bool solo = false)
         {
-            var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, config, solo, freePlacement:false);
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, config, solo, freePlacement:false);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Ridge readiness");
             return d;
         }
@@ -157,23 +123,15 @@ namespace Crossing
             d.View(seat).Units.First(u => u.Seat == seat && u.Kind == kind);
 
         private static void Order(Duel d, int seat, Maneuver action, int id, int x = 0, int y = 0) =>
-            Require(d.Apply(seat, new Directive(action, id, x, y)),
-                $"Ridge tick {d.Tick}, seat {seat} rejected {action} {id} ({x},{y})");
+            Scenario.Order(d, seat, new Directive(action, id, x, y));
 
         private static void March(Duel d, int seat, int id, (int X, int Y) p) =>
             Order(d, seat, Maneuver.March, id, p.X, p.Y);
 
         private static bool At(Contact u, (int X, int Y) p) => (u.X, u.Y) == p;
 
-        private static void Until(Duel d, int budget, Func<bool> done, string reason)
-        {
-            while (!done())
-            {
-                if (budget-- <= 0 || d.Winner >= 0)
-                    throw new InvalidOperationException($"Ridge tick {d.Tick}, winner {d.Winner}, {reason}");
-                d.Step();
-            }
-        }
+        private static void Until(Duel d, int budget, Func<bool> done, string reason) =>
+            Scenario.Until(d, budget, done, reason);
 
         // Use the surveyed route and the configured faction speed. Allow the
         // existing scenario budget for local traffic and arrival interactions.
@@ -215,7 +173,7 @@ namespace Crossing
         private static void RidgeOpening()
         {
             // This scenario orders units to fixed coordinates on the original surveyed pads.
-            var d = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, freePlacement: false);
+            var d = Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore, freePlacement: false);
             var v = d.View(0);
             var lead = Own(d, 0, Hull.Lead);
             var hq = Own(d, 0, Hull.Base);

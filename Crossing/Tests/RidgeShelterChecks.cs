@@ -11,6 +11,7 @@ namespace Crossing
     {
         internal void StageDoor(int siteId, int actorId, int slot = 0, bool loaded = false)
         {
+            using var edit = new Scenario.Edit(this);
             var site = Find(siteId)!;
             var actor = Find(actorId)!;
             var p = layout.ExitAt(site.Pad,slot);
@@ -33,6 +34,7 @@ namespace Crossing
 
         internal int[] PlugDoors(int siteId)
         {
+            using var edit = new Scenario.Edit(this);
             var host = Find(siteId)!;
             var ids = new int[RidgeLayout.SlotCount];
             for (int i = 0; i < ids.Length; i++)
@@ -44,11 +46,16 @@ namespace Crossing
             return ids;
         }
 
-        internal void DamagePost(int id, int hp) => Find(id)!.Health = hp;
+        internal void DamagePost(int id, int hp)
+        {
+            using var edit = new Scenario.Edit(this);
+            Find(id)!.Health = hp;
+        }
         internal bool IsWalkingToPost(int id) => Find(id)?.State == Work.Board;
 
         internal int StageSiege(int siteId)
         {
+            using var edit = new Scenario.Edit(this);
             var host = Find(siteId)!;
             int x = Round(host.X) + Math.Sign(RidgeLayout.OriginX - host.X) * 9000;
             int y = Round(host.Y);
@@ -118,7 +125,7 @@ namespace Crossing
             for (int seat=0;seat<RidgeMap.Players;seat++)
             for (int index=0;index<RidgeConfig.Default.StartingGuards;index++)
             {
-                var d = new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,null,true,map,5, freePlacement:false);
+                var d = Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,null,true,map,5, freePlacement:false);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Opening shelter readiness");
                 Advance(d,30);
                 var v = d.View(seat);

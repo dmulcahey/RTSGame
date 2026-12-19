@@ -91,20 +91,20 @@ namespace Crossing
         // A failed step can leave the live object graph half-mutated. Keep
         // its diagnostics separate from the last verified replay position.
         internal static void Diagnose(string folder, RecordedMatch history, Duel? live, string name,
-            Exception error, string reproduce, string? expected = null)
+            Exception error, string reproduce, string? expected = null, bool announce = true, RecordedMatch? attempted = null)
         {
             var mark = history.Marks.Last(m => m.State != null);
             Save(Path.Combine(folder, "checkpoint.rcm"), history.Window(mark.Tick, mark.Tick, mark.Applied, mark.Applied).Encode());
             string replay = "Tools/scenario.sh replay " + Quote(Path.Combine(folder, "history.rcm")) + " --at " + history.EndTick;
             Write(folder, "failure.json", new {
-                name, failingTick = live?.Tick ?? history.EndTick, operation = history.InputCount,
+                name, failingTick = live?.Tick ?? history.EndTick, operation = attempted?.InputCount ?? history.InputCount, lastValidOperation = history.InputCount,
                 checkpoint = mark.Tick, checkpointOperation = mark.Applied, expected,
                 actual = error.Message, reason = error.GetType().Name, reproduce, replay,
                 recording = Summary(history)
             });
-            try { Write(folder, "recent.json", Recent(history, live ?? history.Fork(history.EndTick))); }
+            try { Write(folder, "recent.json", Recent(attempted ?? history, live ?? history.Fork(history.EndTick))); }
             catch (Exception e) { Write(folder, "observation-error.json", new { e.Message }); }
-            Console.Error.WriteLine($"Retained {name} at tick {live?.Tick ?? history.EndTick}\n{reproduce}");
+            if (announce) Console.Error.WriteLine($"Retained {name} at tick {live?.Tick ?? history.EndTick}\n{reproduce}");
         }
     }
 }
