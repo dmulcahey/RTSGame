@@ -54,23 +54,23 @@ namespace Crossing
         public const Hull Last = Hull.Mover;
         public static readonly RidgeDesign[] All =
         {
-            new RidgeDesign(Hull.Hall, CU, "Transit hall", 22000, 16000, 560, 160, 390, limit:4),
-            new RidgeDesign(Hull.Clinic, CU, "Clinic", 19000, 15000, 400, 130, 330, limit:4),
-            new RidgeDesign(Hull.Substation, CU, "Substation", 14000, 14000, 420, 150, 390, limit:2),
-            new RidgeDesign(Hull.Radiator, FS, "Radiator yard", 12000, 8000, 340, 130, 330, limit:4),
-            new RidgeDesign(Hull.Workshop, FS, "Satellite workshop", 12000, 8000, 500, 160, 390, limit:4),
-            new RidgeDesign(Hull.Crane, FS, "Freight crane", 18000, 16000, 420, 150, 390, limit:2),
-            new RidgeDesign(Hull.Sluice, CU, "Sluice", 3400, 6000, 145, 90, 300, 1000),
-            new RidgeDesign(Hull.Cradle, CU, "Cradle", 13000, 9000, 255, 135, 390, 900),
-            new RidgeDesign(Hull.Ward, CU, "Ward", 4600, 7200, 165, 120, 360, 1200),
-            new RidgeDesign(Hull.Bailiff, CU, "Bailiff", 3200, 4100, 150, 100, 300, 1350),
-            new RidgeDesign(Hull.Thimble, FS, "Thimble", 1800, 2000, 70, 35, 150, 1900),
-            new RidgeDesign(Hull.Sifter, FS, "Sifter", 4600, 6200, 155, 90, 300, 1000),
-            new RidgeDesign(Hull.Parasol, FS, "Parasol", 3500, 3800, 165, 120, 360, 1200),
-            new RidgeDesign(Hull.Shuttle, FS, "Shuttle", 2600, 4000, 125, 105, 300, 1300),
-            new RidgeDesign(Hull.Eccentric, FS, "Eccentric", 4100, 4100, 155, 130, 360, 1350, rare:10, range:8000, damage:5, period:30),
-            new RidgeDesign(Hull.Procession, CU, "Procession", 11000, 36000, 720, 320, 900, 650, rare:30),
-            new RidgeDesign(Hull.Mover, FS, "House mover", 10000, 15000, 620, 300, 840, 750, rare:30)
+            new RidgeDesign(Hull.Hall, CU, "Transit hall", RidgeScale.Site(Hull.Hall).Width, RidgeScale.Site(Hull.Hall).Depth, 560, 160, 390, limit:4),
+            new RidgeDesign(Hull.Clinic, CU, "Clinic", RidgeScale.Site(Hull.Clinic).Width, RidgeScale.Site(Hull.Clinic).Depth, 400, 130, 330, limit:4),
+            new RidgeDesign(Hull.Substation, CU, "Substation", RidgeScale.Site(Hull.Substation).Width, RidgeScale.Site(Hull.Substation).Depth, 420, 150, 390, limit:2),
+            new RidgeDesign(Hull.Radiator, FS, "Radiator yard", RidgeScale.Site(Hull.Radiator).Width, RidgeScale.Site(Hull.Radiator).Depth, 340, 130, 330, limit:4),
+            new RidgeDesign(Hull.Workshop, FS, "Satellite workshop", RidgeScale.Site(Hull.Workshop).Width, RidgeScale.Site(Hull.Workshop).Depth, 500, 160, 390, limit:4),
+            new RidgeDesign(Hull.Crane, FS, "Freight crane", RidgeScale.Site(Hull.Crane).Width, RidgeScale.Site(Hull.Crane).Depth, 420, 150, 390, limit:2),
+            new RidgeDesign(Hull.Sluice, CU, "Sluice", RidgeScale.Site(Hull.Sluice).Width, RidgeScale.Site(Hull.Sluice).Depth, 145, 90, 300, 1000),
+            new RidgeDesign(Hull.Cradle, CU, "Cradle", RidgeScale.Site(Hull.Cradle).Width, RidgeScale.Site(Hull.Cradle).Depth, 255, 135, 390, 900),
+            new RidgeDesign(Hull.Ward, CU, "Ward", RidgeScale.Site(Hull.Ward).Width, RidgeScale.Site(Hull.Ward).Depth, 165, 120, 360, 1200),
+            new RidgeDesign(Hull.Bailiff, CU, "Bailiff", RidgeScale.Site(Hull.Bailiff).Width, RidgeScale.Site(Hull.Bailiff).Depth, 150, 100, 300, 1350),
+            new RidgeDesign(Hull.Thimble, FS, "Thimble", RidgeScale.Site(Hull.Thimble).Width, RidgeScale.Site(Hull.Thimble).Depth, 70, 35, 150, 1900),
+            new RidgeDesign(Hull.Sifter, FS, "Sifter", RidgeScale.Site(Hull.Sifter).Width, RidgeScale.Site(Hull.Sifter).Depth, 155, 90, 300, 1000),
+            new RidgeDesign(Hull.Parasol, FS, "Parasol", RidgeScale.Site(Hull.Parasol).Width, RidgeScale.Site(Hull.Parasol).Depth, 165, 120, 360, 1200),
+            new RidgeDesign(Hull.Shuttle, FS, "Shuttle", RidgeScale.Site(Hull.Shuttle).Width, RidgeScale.Site(Hull.Shuttle).Depth, 125, 105, 300, 1300),
+            new RidgeDesign(Hull.Eccentric, FS, "Eccentric", RidgeScale.Site(Hull.Eccentric).Width, RidgeScale.Site(Hull.Eccentric).Depth, 155, 130, 360, 1350, rare:10, range:8000, damage:5, period:30),
+            new RidgeDesign(Hull.Procession, CU, "Procession", RidgeScale.Site(Hull.Procession).Width, RidgeScale.Site(Hull.Procession).Depth, 720, 320, 900, 650, rare:30),
+            new RidgeDesign(Hull.Mover, FS, "House mover", RidgeScale.Site(Hull.Mover).Width, RidgeScale.Site(Hull.Mover).Depth, 620, 300, 840, 750, rare:30)
         };
 
         public static bool Added(Hull k) => k >= Hull.Hall && k <= Last;

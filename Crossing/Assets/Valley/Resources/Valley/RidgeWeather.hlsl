@@ -49,7 +49,7 @@ float RainHeight(float3 code, float seconds)
     return code.z*RainStride - seconds*FallSpeed(code.y);
 }
 
-// Crest and trailing trough in the actual shaded surface. Restrict support
+// Crest and trailing dip in the actual shaded surface. Restrict support
 // to the cell interior. The footprint filter blends them away before they
 // alias at range. Z is short lived spray at the point of impact.
 float3 RidgeRainContact(float3 p, float seconds, float pixel)

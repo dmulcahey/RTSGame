@@ -10,6 +10,12 @@ namespace Crossing
         Thimble, Sifter, Parasol, Shuttle, Eccentric, Procession, Mover }
     public enum Work : byte { Idle, Move, Gather, Return, Build, Attack, Train, Blocked, Repair, Board, Salvage, Breach, Engineer, Resupply, Commission, Fell, Land }
 
+    [System.Flags]
+    public enum OrderFlags : byte
+    {
+        None = 0, Append = 1, Direct = 2, Exact = 4, Cautious = 8, AttackMove = 16, Reset = 32
+    }
+
     // Map coordinates are metres for the tactical boards and millimetres for Ridge.
     // On Ridge, Unit identifies the selected actor. March and Rally take coordinates,
     // Gather, Attack and Repair take an ID in X. Build takes pad X and hull Y.
@@ -19,8 +25,16 @@ namespace Crossing
     {
         public readonly Maneuver Action;
         public readonly int Unit, X, Y;
-        public Directive(Maneuver action, int unit = 0, int x = 0, int y = 0)
-        { Action = action; Unit = unit; X = x; Y = y; }
+        // Clockwise tenths of a degree around world up. The second point
+        // is available to orders with two anchors, such as a span or a drop.
+        public readonly int Heading, X2, Y2;
+        public readonly OrderFlags Flags;
+        public Directive(Maneuver action, int unit = 0, int x = 0, int y = 0,
+            int heading = 0, OrderFlags flags = OrderFlags.None, int x2 = 0, int y2 = 0)
+        {
+            Action = action; Unit = unit; X = x; Y = y;
+            Heading = heading; Flags = flags; X2 = x2; Y2 = y2;
+        }
     }
 
     // These rows are private to a seat. They have no independent world position.
@@ -43,11 +57,18 @@ namespace Crossing
         public int Id, Host, Health, Maximum, Veteran;
         public Hull Kind;
         public bool Leaving;
+        public int DeckSlot, Ramp;
     }
     public sealed class Contact
     {
         public FieldDetail Detail;
         public int Id, Seat, X, Y, Health, Maximum, TargetX, TargetY, FiringAt;
+        public bool WorldScale;
+        public int Heading, PlannedHeading;
+        public byte GridMode;
+        public RidgeStudy Lab;
+        public OrderFlags Flags;
+        public Directive[] Orders = System.Array.Empty<Directive>();
         public Hull Kind;
         public int Pad = -1, NodeId = -1, Cargo, CargoKind, BuildTicks, AttackId = -1, RepairId = -1;
         public int QueueTicks, Queued, RallyX, RallyY, WorkTicks, DeployTicks;

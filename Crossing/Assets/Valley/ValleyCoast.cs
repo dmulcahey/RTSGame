@@ -161,7 +161,7 @@ namespace Crossing
 
             // Keep the dry bearing coincident with its survey and round the
             // shoulder below it. Fade to zero runout at every return, then
-            // continue below the trough of the waves into the sampled bed.
+            // continue below the lowest wave into the sampled bed.
             void Edge(Vector3 start,Vector3 finish,Vector3 normal,bool tidal=false)
             {
                 float length=(finish-start).magnitude;

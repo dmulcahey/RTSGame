@@ -23,6 +23,11 @@ namespace Crossing
         {
             internal readonly int Id, Seat;
             internal int Service, Veteran;
+            internal int Heading = 0, PlannedHeading = 0, SpanFarY = 0;
+            internal byte GridMode = 0;
+            internal RidgeStudy Lab = default;
+            internal OrderFlags Flags = OrderFlags.None;
+            internal Queue<Directive>? Orders = null;
             internal FieldDetail Detail;
             internal int Maximum, Damage, Speed, Range, Period;
             internal readonly Hull Kind;
@@ -113,14 +118,14 @@ namespace Crossing
         private readonly RidgeMap layout;
         private readonly int[] homePads = new int[2], discovered = { -1, -1 };
         public Duel(Arena map, Side first, Side second, RidgeConfig? config = null, bool solo = false,
-            RidgeMap? survey = null, int deployments = 0, bool freePlacement = true)
+            RidgeMap? survey = null, int deployments = 0, bool freePlacement = true, bool worldScale = false)
         {
             if ((byte)first > 1) throw new ArgumentOutOfRangeException(nameof(first));
             if ((byte)second > 1) throw new ArgumentOutOfRangeException(nameof(second));
             this.map = map;
             layout = survey ?? (map==Arena.Ridge && config!=null && config.CoverCount!=RidgeMap.Breaks ?
                 RidgeMap.Generate(0,false,config.CoverCount) : RidgeMap.Reference);
-            if (map==Arena.Ridge && freePlacement) layout=layout.Survey.WithSites(Array.Empty<RidgeSite>());
+            if (map==Arena.Ridge && freePlacement) layout=layout.Survey.AtScale(worldScale || layout.WorldScale).WithSites(Array.Empty<RidgeSite>());
             if ((uint)deployments >= RidgeMap.StartsPerBank*RidgeMap.StartsPerBank) throw new ArgumentOutOfRangeException(nameof(deployments));
             homePads[0] = RidgeLayout.Candidate(0, deployments % RidgeMap.StartsPerBank);
             homePads[1] = RidgeLayout.Candidate(1, deployments / RidgeMap.StartsPerBank);

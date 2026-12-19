@@ -185,7 +185,7 @@ Shader "Crossing/ValleyRiver"
                     (q + twist + .13*(broad.rg-.5)) * float2(.36,.092));
             }
 
-            // A pressure ridge and trailing trough start on each actual wet
+            // A pressure ridge and trailing dip start on each actual wet
             // rail. There is no accumulated field to survive a sight cut.
             // Return the radial surface slope and the breaking front.
             float3 SpanPressure(float2 p, float2 flow)

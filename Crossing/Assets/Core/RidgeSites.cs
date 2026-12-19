@@ -8,7 +8,9 @@ namespace Crossing
     // independent of the position and of any surveyed start or road.
     public readonly struct RidgeSite
     {
-        public readonly int Id, Seat, X, Y, HalfX, HalfY;
+        public readonly int Id, Seat, X, Y, HalfX, HalfY, LocalHalfX, LocalHalfY, Heading;
+        public readonly bool WorldScale;
+        private readonly double cosine, sine;
         public readonly Hull Kind;
         public const int Access=1300, Faces=4*3, ExitCount=Faces;
         // The bearing plate can step down this far across the footprint.
@@ -19,11 +21,29 @@ namespace Crossing
                     kind==Hull.Tower ? TowerHalf : PadHalfX,
                 RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Depth/2 :
                     kind==Hull.Tower ? TowerHalf : PadHalfZ) { }
-        public RidgeSite(Contact c) : this(c.Id,c.Seat,c.Kind,c.X,c.Y) { }
-        public RidgeSite(int id,int seat,Hull kind,int x,int y,int halfX,int halfY)
+        public RidgeSite(Contact c) : this(c.WorldScale,c.Id,c.Seat,c.Kind,c.X,c.Y,c.Heading) { }
+        public RidgeSite(bool worldScale,int id,int seat,Hull kind,int x,int y,int heading=0)
+            : this(id,seat,kind,x,y,
+                worldScale ? RidgeScale.Site(kind).HalfX : RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Width/2 :
+                    kind==Hull.Tower ? TowerHalf : PadHalfX,
+                worldScale ? RidgeScale.Site(kind).HalfY : RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Depth/2 :
+                    kind==Hull.Tower ? TowerHalf : PadHalfZ,heading,worldScale) { }
+        public RidgeSite(int id,int seat,Hull kind,int x,int y,int halfX,int halfY,int heading=0,bool worldScale=false)
         {
-            Id=id; Seat=seat; Kind=kind; X=x; Y=y; HalfX=halfX; HalfY=halfY;
+            if ((uint)heading>=3600) throw new ArgumentOutOfRangeException(nameof(heading));
+            Id=id; Seat=seat; Kind=kind; X=x; Y=y; Heading=heading; WorldScale=worldScale;
+            LocalHalfX=halfX; LocalHalfY=halfY;
+            double angle=heading*(Math.PI/1800);
+            cosine=Math.Round(Math.Cos(angle),10);
+            sine=Math.Round(Math.Sin(angle),10);
+            HalfX=(int)Math.Ceiling(Math.Abs(cosine)*halfX+Math.Abs(sine)*halfY);
+            HalfY=(int)Math.Ceiling(Math.Abs(sine)*halfX+Math.Abs(cosine)*halfY);
         }
+
+        public (int X,int Y) ToWorld(int x,int y) =>
+            (X+(int)Math.Round(cosine*x-sine*y),Y+(int)Math.Round(sine*x+cosine*y));
+        public (double X,double Y) ToLocal(double x,double y) =>
+            (cosine*(x-X)+sine*(y-Y),cosine*(y-Y)-sine*(x-X));
 
         public bool Contains(int x,int y) =>
             Math.Abs((long)x-X)<=HalfX && Math.Abs((long)y-Y)<=HalfY;

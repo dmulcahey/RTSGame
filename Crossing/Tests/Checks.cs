@@ -3,7 +3,7 @@ using System;
 using System.IO;
 using Crossing;
 
-internal static class Checks
+internal static partial class Checks
 {
     // Each fixture owns its duel. Complete independent probes even when
     // another area fails, then return a failing process status to the wrapper.

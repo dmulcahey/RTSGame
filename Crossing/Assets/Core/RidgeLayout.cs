@@ -187,7 +187,7 @@ namespace Crossing
         // The archive always stores all parameters, including any subsequent edits.
         private int? sourceSeed;
         internal int? SourceSeed => Survey.sourceSeed;
-        private RidgeMap Revised(int[] values) => new RidgeMap(values) { sourceSeed = SourceSeed };
+        private RidgeMap Revised(int[] values) => new RidgeMap(values,WorldScale) { sourceSeed = SourceSeed };
 
         public static RidgeMap Generate(int seed, bool compact = false, int coverCount = Breaks, bool extended = true)
         {
@@ -288,8 +288,17 @@ namespace Crossing
             }
             return hi<=lo*1.18 && (!Extended || NorthernRoutes());
         }
-        public RidgeMap(int[] parameters)
+        public bool WorldScale { get; }
+        public RidgeMap AtScale(bool enabled = true)
         {
+            if (enabled == WorldScale) return this;
+            if (Survey != this) throw new InvalidOperationException("Change scale on the survey before deployment.");
+            return new RidgeMap(plan, enabled) { sourceSeed = SourceSeed };
+        }
+
+        public RidgeMap(int[] parameters, bool worldScale = false)
+        {
+            WorldScale = worldScale;
             if (parameters.Length != Fields || (uint)parameters[Extension]>Extensions || parameters[LandFields]<0 || parameters[62]<0 ||
                 parameters[GapIndex]<MinGapMetres-DefaultGapMetres ||
                 parameters[GapIndex]>MaxGapMetres-DefaultGapMetres ||
@@ -308,6 +317,7 @@ namespace Crossing
             RidgeSite[]? structures=null,RidgeSite[]? supports=null,int? cables=null)
         {
             original=survey.Survey;
+            WorldScale=survey.WorldScale;
             plan=survey.plan;
             Fingerprint=survey.Fingerprint;
             deckSites=sites;
