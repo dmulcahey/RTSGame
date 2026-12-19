@@ -23,17 +23,22 @@ namespace Crossing
         public int CheckpointCount => Marks.Count(m => m.State != null);
         public int FingerprintCount => Marks.Length;
         public bool Staged { get; }
+        public int SourceVersion { get; }
+        internal bool StagedAtStart { get; }
         public string FinalFingerprint => Hex(Marks[Marks.Length - 1].Hash);
         internal static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "");
 
-        internal RecordedMatch(MatchInput[] inputs, MatchMark[] marks, int interval, int frequency, int? seed)
+        internal RecordedMatch(MatchInput[] inputs, MatchMark[] marks, int interval, int frequency, int? seed,
+            bool stagedAtStart = false, int sourceVersion = FileVersion)
         {
             Inputs = inputs;
             Marks = marks;
             SnapshotEvery = interval;
             FingerprintEvery = frequency;
             Seed = seed;
-            Staged = inputs.Any(i => i.Origin == InputOrigin.Fixture);
+            SourceVersion = sourceVersion;
+            StagedAtStart = stagedAtStart;
+            Staged = stagedAtStart || inputs.Any(i => i.Origin == InputOrigin.Fixture);
         }
 
         public int Position(int tick, bool beforeOrders = false)
@@ -107,6 +112,7 @@ namespace Crossing
             var mark = match.Marks[at];
             game = Duel.RestoreState(mark.State ?? throw new InvalidDataException("Missing checkpoint."));
             MatchStream.Check(game.Tick == mark.Tick, "Checkpoint clock disagrees with its index.");
+            game.Inherit(match.Staged, match.Seed);
             RestoredTick = mark.Tick;
             Applied = mark.Applied;
             nextMark = at;
@@ -141,6 +147,7 @@ namespace Crossing
                 if (Applied < applied && match.Inputs[Applied].Tick == Tick)
                 {
                     var item = match.Inputs[Applied];
+                    item.Validate(Applied);
                     switch (item.Origin)
                     {
                         case InputOrigin.Decision:
@@ -152,6 +159,7 @@ namespace Crossing
                             break;
                         case InputOrigin.Fixture:
                             game = Duel.RestoreState(item.Data!);
+                            game.Inherit(true, match.Seed);
                             if (Tick != item.Tick) throw Diverged("A fixture changed the simulation clock.");
                             break;
                         default:

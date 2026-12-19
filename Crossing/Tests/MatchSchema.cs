@@ -15,7 +15,7 @@ namespace Crossing
     {
         private static bool Derived(Type owner, string field)
         {
-            if (owner == typeof(Duel)) return field is "recording" or "intactEdge" or "siteBuffer" or
+            if (owner == typeof(Duel)) return field is "stagedSource" or "recordedSeed" or "recording" or "intactEdge" or "siteBuffer" or
                 "gridPreview" or "civicTeams" or "clinicForecast";
             if (owner == typeof(RidgeMap)) return field is "sourceSeed" or "coast" or "estuaryLots" or "bridgeRuns" or
                 "shores" or "convoyWalls" or "valleyCuts" or "terrain" or "footprints" or "walls";

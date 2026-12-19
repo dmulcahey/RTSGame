@@ -10,6 +10,8 @@ namespace Crossing
         internal static void RecordingChecks()
         {
             PausedRecording();
+            BranchChecks();
+            SyntheticInputs();
             BlockedTurn();
             int seed = 68231;
             var map = RidgeMap.Generate(seed).WithFrontier(true, true).WithWilds();
@@ -91,6 +93,85 @@ namespace Crossing
                 Require(game.SaveState().SequenceEqual(path.SaveState()), $"Worker avoidance changed at {game.Tick}");
             }
             Console.WriteLine("PASS empty supports and blocked worker continuation, ticks 618–630");
+        }
+
+        private static void SyntheticInputs()
+        {
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore);
+            using var recorder = game.Record(watch:true);
+            game.Step();
+            for (int i = 0; i < 121; i++) game.WatchTick();
+            recorder.Staged();
+            foreach (var kind in new[]{ InputOrigin.IdleStep, InputOrigin.Decision, InputOrigin.Fixture })
+            {
+                var bad = recorder.Capture();
+                int index = Array.FindIndex(bad.Inputs, i => i.Origin == kind);
+                Require(index >= 0, "Missing " + kind);
+                var old = bad.Input(index);
+                bad.Inputs[index] = new MatchInput(old.Tick, old.Seat, old.Order, old.Origin, !old.Accepted, old.Data);
+                foreach (Action check in new Action[]{ bad.Verify, () => RecordedMatch.Read(bad.Encode()) })
+                {
+                    try { check(); throw new Exception("Accepted changed " + kind); }
+                    catch (InvalidDataException e)
+                    { Require(e.Message.Contains($"tick {old.Tick}, operation {index}"), "No divergence location"); }
+                }
+            }
+            Console.WriteLine("PASS rejected changed held step, decision and fixture results");
+        }
+
+        private static void BranchChecks()
+        {
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, solo:true, survey:RidgeMap.Generate(5139));
+            using var capture = game.Record(60, 20, true);
+            Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Solo start");
+            Advance(game, 119);
+            Order(game, 0, Maneuver.Pause, 1);
+            int held = capture.InputCount;
+            Order(game, 0, Maneuver.Step, 0);
+            var saved = RecordedMatch.Decode(capture.Capture().Encode());
+            var resumed = saved.Fork(119);
+            using var again = resumed.Continue(saved);
+            Require(resumed.SourceSeed == 5139, "Lost seed after load");
+            game.Step(); resumed.Step();
+            Order(game, 0, Maneuver.Pause, 0);
+            Order(resumed, 0, Maneuver.Pause, 0);
+            Advance(game, 10); Advance(resumed, 10);
+            var continued = again.Capture();
+            continued.Verify();
+            Require(continued.FinalFingerprint == capture.Capture().FinalFingerprint &&
+                continued.InputCount == capture.InputCount && saved.EndTick == 119, "Lost solo history or pending step");
+            try { resumed.Continue(saved); throw new Exception("Expected active recorder refusal"); }
+            catch (InvalidOperationException) { }
+            var mid = continued.Window(119, 127, held);
+            mid.Verify();
+            Require(mid.Input(0).Order.Action == Maneuver.Step &&
+                mid.FinalFingerprint == continued.Window(127, 127).FinalFingerprint, "Held step cut out of clip");
+            var a = continued.Fork(122);
+            try { a.Continue(saved); throw new Exception("Accepted an unrelated recording"); }
+            catch (InvalidDataException) { }
+            var sealedPart = again.LastValid();
+            sealedPart.Verify();
+            Require(sealedPart.EndTick == 120 && sealedPart.InputCount == held + 1, "Wrong last good operation");
+
+            var watched = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore);
+            using var watch = watched.Record(watch:true);
+            for (int n=0; n<71; n++) watched.WatchTick();
+            var position = watch.Capture();
+            var practice = position.Practice(70);
+            Require(practice.Solo && !position.Fork(70).Solo && practice.Apply(0, new Directive(Maneuver.Pause, 1)),
+                "Practice leaked through the source");
+            watch.Staged();
+            var staged = RecordedMatch.Read(watch.Capture().Encode());
+            staged.Verify();
+            var fork = staged.Fork(71);
+            using var replay = fork.Record();
+            var copy = replay.Capture();
+            Require(copy.Staged && copy.InputCount == 0, "Lost fixture provenance");
+            try { RecordedMatch.Decode(copy.Encode()); throw new Exception("Re-recorded fixture reached player"); }
+            catch (InvalidDataException) { }
+            try { staged.Practice(70); throw new Exception("Accepted fixture as practice"); }
+            catch (InvalidDataException) { }
+            Console.WriteLine("PASS save continuation, pending step, recorded window, sealed prefix, practice and fixture isolation");
         }
 
         private static void PausedRecording()

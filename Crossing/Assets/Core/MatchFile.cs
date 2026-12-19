@@ -8,7 +8,10 @@ namespace Crossing
 {
     public sealed partial class RecordedMatch
     {
-        public const int FileVersion = 1;
+        // Version 2 identifies the game revision and carries fixture origin
+        // through a second recording of a fork. V1 had no inherited origin.
+        public const int FileVersion = 2;
+        public const int GameRevision = 1;
         private const int Magic = 0x314D4352;
         private const int HashLength = 32;
         private const int Header = 8 * sizeof(int);
@@ -37,6 +40,8 @@ namespace Crossing
 
         private void WriteBody(BinaryWriter writer)
         {
+            writer.Write(GameRevision);
+            writer.Write(StagedAtStart);
             writer.Write(SnapshotEvery);
             writer.Write(FingerprintEvery);
             writer.Write(Seed.HasValue);
@@ -102,7 +107,8 @@ namespace Crossing
             int end = file.Length - HashLength;
             using var reader = new BinaryReader(new MemoryStream(file, 0, end, false));
             MatchStream.Check(reader.ReadInt32() == Magic, "Unknown match format.");
-            MatchStream.Check(reader.ReadInt32() == FileVersion && reader.ReadInt32() == Duel.SimulationVersion &&
+            int version = reader.ReadInt32();
+            MatchStream.Check(version is 1 or FileVersion && reader.ReadInt32() == Duel.SimulationVersion &&
                 reader.ReadInt32() == Duel.StateFormat && reader.ReadInt32() == RidgeConfig.Version &&
                 reader.ReadInt32() == RidgeMap.Version && reader.ReadInt32() == Duel.Rate,
                 "Incompatible match. Open it with its original version of The Crossing.");
@@ -124,6 +130,8 @@ namespace Crossing
             }
             using var input = new BinaryReader(new MemoryStream(raw, false));
             var io = new MatchStream(input);
+            if (version >= 2) MatchStream.Check(io.Number() == GameRevision, "Incompatible game revision.");
+            bool staged = version >= 2 && io.Flag();
             int snapshot = io.Number(), frequency = io.Number();
             MatchStream.Check(snapshot > 0 && frequency > 0, "Invalid recording intervals.");
             int? seed = io.Flag() ? io.Number() : null;
@@ -138,10 +146,9 @@ namespace Crossing
                 var action = new Directive((Maneuver)io.Byte(), io.Number(), io.Number(), io.Number());
                 bool ok = io.Flag();
                 var payload = Block(input);
-                MatchStream.Check(tick >= prior && kind <= InputOrigin.Fixture &&
-                    (payload != null) == (kind is InputOrigin.Fixture or InputOrigin.Decision) &&
-                    (kind != InputOrigin.Decision || (uint)seat < RidgeMap.Players), "Invalid input history.");
+                MatchStream.Check(tick >= prior, "Unordered input history.");
                 events[i] = new MatchInput(tick, seat, action, kind, ok, payload);
+                events[i].Validate(i);
                 prior = tick;
             }
             count = io.Count(0, Math.Min(MaximumEntries - count, length / 44));
@@ -163,7 +170,7 @@ namespace Crossing
             }
             MatchStream.Check(marks[0].Applied == 0 && marks[0].State != null && lastPosition == events.Length &&
                 input.BaseStream.Position == input.BaseStream.Length, "Incomplete match history.");
-            return new RecordedMatch(events, marks, snapshot, frequency, seed);
+            return new RecordedMatch(events, marks, snapshot, frequency, seed, staged, version);
         }
     }
 }

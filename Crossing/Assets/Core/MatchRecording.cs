@@ -22,6 +22,20 @@ namespace Crossing
         {
             Tick = tick; Seat = seat; Order = order; Origin = origin; Accepted = accepted; Data = data;
         }
+
+        internal void Validate(int index)
+        {
+            bool blank = Order.Action == default && Order.Unit == 0 && Order.X == 0 && Order.Y == 0;
+            bool ok = Origin switch
+            {
+                InputOrigin.Player or InputOrigin.Controller or InputOrigin.Host => Data == null,
+                InputOrigin.Decision => Accepted && blank && (uint)Seat < RidgeMap.Players && Data != null,
+                InputOrigin.IdleStep => !Accepted && blank && Seat == -1 && Data == null,
+                InputOrigin.Fixture => Accepted && blank && Seat == -1 && Data != null,
+                _ => false
+            };
+            if (!ok) throw new InvalidDataException($"Invalid {Origin} at tick {Tick}, operation {index}.");
+        }
     }
 
     internal readonly struct MatchMark
@@ -39,7 +53,17 @@ namespace Crossing
     {
         private MatchRecording? recording;
         internal MatchRecording? Recording => recording;
-        internal int? SourceSeed => layout.SourceSeed;
+        // Source provenance follows a restored match, even if it is recorded
+        // again without any further fixture edits. Neither field affects play.
+        private bool stagedSource;
+        private int? recordedSeed;
+        internal int? SourceSeed => recordedSeed ?? layout.SourceSeed;
+        internal bool StagedSource => stagedSource;
+        internal void Inherit(bool staged, int? seed)
+        {
+            stagedSource |= staged;
+            recordedSeed = seed;
+        }
         internal int StartDraw
         {
             get
@@ -56,7 +80,8 @@ namespace Crossing
             }
         }
 
-        public MatchRecording Record(int snapshotEvery = 900, int fingerprintEvery = 120, bool watch = false, int? seed = null)
+        public MatchRecording Record(int snapshotEvery = MatchRecording.DefaultSnapshotEvery,
+            int fingerprintEvery = MatchRecording.DefaultFingerprintEvery, bool watch = false, int? seed = null)
         {
             if (recording != null) throw new InvalidOperationException("This match is already being recorded.");
             if (snapshotEvery < 1 || fingerprintEvery < 1) throw new ArgumentOutOfRangeException("Recording intervals must be positive.");
@@ -82,9 +107,12 @@ namespace Crossing
 
     public sealed class MatchRecording : IDisposable
     {
+        public const int DefaultSnapshotEvery = 900;
+        public const int DefaultFingerprintEvery = 120;
         private readonly Duel game;
         private readonly int interval, frequency;
         private readonly int? seed;
+        private readonly bool stagedAtStart;
         private readonly List<MatchInput> inputs = new();
         private readonly List<MatchMark> marks = new();
         private int size;
@@ -103,7 +131,25 @@ namespace Crossing
             interval = snapshotEvery;
             frequency = fingerprintEvery;
             seed = sourceSeed;
+            stagedAtStart = game.StagedSource;
             Mark(true);
+        }
+
+        internal MatchRecording(Duel match, RecordedMatch prior)
+        {
+            game = match;
+            interval = prior.SnapshotEvery;
+            frequency = prior.FingerprintEvery;
+            seed = prior.Seed;
+            stagedAtStart = prior.StagedAtStart;
+            foreach (var item in prior.Inputs) Append(item);
+            foreach (var mark in prior.Marks)
+            {
+                if (!Reserve(48 + (mark.State?.Length ?? 0))) break;
+                marks.Add(mark);
+                if (mark.State != null) { ++CheckpointCount; LastCheckpoint = mark.Tick; }
+            }
+            if (Error != null) throw new InvalidDataException(Error);
         }
 
         internal static byte[] Fingerprint(byte[] state)
@@ -133,8 +179,20 @@ namespace Crossing
         internal void Order(int tick, int seat, Directive order, InputOrigin origin, bool accepted) =>
             Append(new MatchInput(tick, seat, order, origin, accepted));
 
-        internal void Decision(int seat) =>
-            Append(new MatchInput(game.Tick, seat, default, InputOrigin.Decision, true, game.OpponentBytes(seat)));
+        private bool CannotRecord(Exception error)
+        {
+            if (!(error is IOException or InvalidDataException or InvalidOperationException or ArgumentException or OverflowException))
+                return false;
+            Error = $"Recording stopped at tick {game.Tick}. {error.Message}";
+            Dispose();
+            return true;
+        }
+
+        internal void Decision(int seat)
+        {
+            try { Append(new MatchInput(game.Tick, seat, default, InputOrigin.Decision, true, game.OpponentBytes(seat))); }
+            catch (Exception e) when (CannotRecord(e)) { }
+        }
 
         internal void AfterStep(int from)
         {
@@ -146,8 +204,12 @@ namespace Crossing
                 return;
             }
             int elapsed = game.Tick - StartTick;
-            if (elapsed % interval == 0) Mark(true);
-            else if (elapsed % frequency == 0) Mark(false);
+            try
+            {
+                if (elapsed % interval == 0) Mark(true);
+                else if (elapsed % frequency == 0) Mark(false);
+            }
+            catch (Exception e) when (CannotRecord(e)) { }
         }
 
         private void Mark(bool checkpoint)
@@ -163,7 +225,17 @@ namespace Crossing
         internal void Staged()
         {
             byte[] state = game.SaveState();
+            game.Inherit(true, seed);
             Append(new MatchInput(game.Tick, -1, default, InputOrigin.Fixture, true, state));
+        }
+
+        // Recovery never certifies the half-applied step that raised an
+        // exception. Trim any operations after the last sealed fingerprint.
+        internal RecordedMatch LastValid()
+        {
+            var last = marks[marks.Count - 1];
+            return new RecordedMatch(inputs.GetRange(0, last.Applied).ToArray(), marks.ToArray(),
+                interval, frequency, seed, stagedAtStart);
         }
 
         public RecordedMatch Capture()
@@ -172,12 +244,15 @@ namespace Crossing
             if (closed) throw new ObjectDisposedException(nameof(MatchRecording));
             var saved = marks.ToArray();
             var last = saved[saved.Length - 1];
+            var current = Fingerprint(game.SaveState());
             if (last.Tick != game.Tick || last.Applied != inputs.Count)
             {
                 Array.Resize(ref saved, saved.Length + 1);
-                saved[saved.Length - 1] = new MatchMark(game.Tick, inputs.Count, Fingerprint(game.SaveState()), null);
+                saved[saved.Length - 1] = new MatchMark(game.Tick, inputs.Count, current, null);
             }
-            return new RecordedMatch(inputs.ToArray(), saved, interval, frequency, seed);
+            else if (!System.Linq.Enumerable.SequenceEqual(last.Hash, current))
+                throw new InvalidDataException($"Unrecorded edit at tick {game.Tick}, operation {inputs.Count}.");
+            return new RecordedMatch(inputs.ToArray(), saved, interval, frequency, seed, stagedAtStart);
         }
 
         public void Dispose()

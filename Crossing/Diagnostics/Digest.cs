@@ -23,7 +23,7 @@ namespace Crossing
             // Compare event delivery separately. Preview and site buffers are scratch.
             if (field.DeclaringType == typeof(Duel))
                 return field.Name is not ("audience" or "audienceSerial" or "gridPreview" or "siteBuffer" or
-                    "clinicForecast" or "civicTeams" or "intactEdge" or "recording");
+                    "clinicForecast" or "civicTeams" or "intactEdge" or "recording" or "stagedSource" or "recordedSeed");
             // Lazily derived from the survey. Include the survey, placement,
             // cleared/built masks and deck sites even when no cache was touched.
             if (field.DeclaringType == typeof(RidgeMap))

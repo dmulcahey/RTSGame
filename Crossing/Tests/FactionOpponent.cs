@@ -105,43 +105,130 @@ namespace Crossing
             Console.WriteLine("PASS staged Cradle and workshop orders through paid repair on both banks");
         }
 
-        // Staged and funded, with short construction and high gun damage.
-        // The new deck itself is paid for, built and attacked by order.
-        // Adding one friendly on it must suppress the breach order.
+        // The paid field deck and each staged traffic pair start identically.
+        // After spotting, only the two ordinary Watch opponents give orders.
         public static void FactionDenial()
         {
             var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
-            var cfg=RiverSettings();
-            for (int seat=0;seat<2;seat++)
-            foreach (bool friend in new[]{false,true})
+            var normal=RiverSettings();
+            int plan=GridField("thinkTicks");
+            Require(normal.TrySet(plan,RidgeConfig.Setting(plan).Min,out var fast),"Faster planning");
+            foreach(var cfg in new[]{normal,fast})
+            for(int seat=0;seat<2;seat++)
             {
-                var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
-                var v=d.View(seat);
-                const int span=2;
-                int dir=seat==0 ? -1 : 1;
-                Require(v.Layout.TryBridgeSite(span,SouthY,out int y),"No candidate field crossing");
-                var builder=Own(d,seat,Hull.Worker);
-                d.StageReach(builder.Id,(v.Layout.Approach(span,seat).X,y));
-                Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Field counter setup");
-                Order(d,seat,Maneuver.SiteBridge,builder.Id,span,y);
-                Advance(d,1+cfg.ThinkTicks*((cfg.BridgeTicks(v.Own,true)+cfg.ThinkTicks-1)/cfg.ThinkTicks));
-                Require(d.View(seat).Layout.Open(span),"Paid deck did not open");
-                int gun=d.FleetActor(seat,Hull.Heavy,(OriginX+dir*11500,y+2500));
-                int scout=d.FleetActor(seat,Hull.Scout,(OriginX+dir*17000,y));
-                d.FleetActor(1-seat,Hull.Patrol,(OriginX-2500,y));
-                d.FleetActor(1-seat,Hull.Patrol,(OriginX+2500,y));
-                if (friend) d.FleetActor(seat,Hull.Patrol,(OriginX,y));
-                var before=d.View(seat);
-                Require(RidgeBridgePermit.Target(before,span),"Deck needs a current spotter");
-                d.Think(seat);
-                Require(Actor(d,seat,scout).Detail.Deployed,$"No live scout report on bank {seat}");
-                Require((Actor(d,seat,gun).State==Work.Breach)!=friend,
-                    $"Wrong breach decision on bank {seat}, friendly traffic {friend}");
-                d.Step();
-                Require((d.View(seat).Passages[span].Health<before.Passages[span].Health)!=friend,
-                    $"Breach shot did not match bank {seat} orders");
+                byte[]? traffic=null;
+                foreach(bool friend in new[]{false,true})
+                {
+                    byte[]? baseline=null;
+                    foreach(int speed in new[]{10,37,80})
+                    {
+                        var bytes=DenialWatch(map,cfg,seat,friend,speed,out var staged);
+                        traffic??=staged;
+                        baseline??=bytes;
+                        Require(traffic.SequenceEqual(staged) && baseline.SequenceEqual(bytes),
+                            $"Denial setup or Watch replay changed bank={seat} plan={cfg.ThinkTicks} friend={friend} rate={speed}/10");
+                    }
+                }
             }
-            Console.WriteLine("PASS staged field-deck spotting, breach and friendly-traffic veto on both banks");
+            Console.WriteLine("PASS paid field deck, continuous AI denial and friendly veto, both banks, Watch 1x/3.7x/8x");
+        }
+
+        private static byte[] DenialWatch(RidgeMap map,RidgeConfig cfg,int seat,bool friend,int speed,out byte[] staged)
+        {
+            var watch=new RidgeWatch(Side.FarShore,cfg,map,0){SpeedTenths=speed};
+            var d=watch.WatchFixture;
+            using var recording=d.Record(snapshotEvery:cfg.ThinkTicks,fingerprintEvery:1);
+            var v=d.View(seat);
+            const int span=2;
+            int dir=seat==0 ? -1 : 1;
+            Require(v.Layout.TryBridgeSite(span,SouthY,out int y),"No candidate field crossing");
+            var builder=Own(d,seat,Hull.Worker);
+            d.StageReach(builder.Id,(v.Layout.Approach(span,seat).X,y));
+            recording.Staged();
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Field counter setup");
+            Order(d,seat,Maneuver.SiteBridge,builder.Id,span,y);
+            Advance(d,1+cfg.ThinkTicks*((cfg.BridgeTicks(v.Own,true)+cfg.ThinkTicks-1)/cfg.ThinkTicks));
+            Require(d.View(seat).Layout.Open(span) && d.View(seat).Stock==v.Stock-cfg.BridgePrice(v.Own,true),
+                "Paid deck did not open");
+            int gun=d.FleetActor(seat,Hull.Heavy,(OriginX+dir*11500,y+2500));
+            int scout=d.FleetActor(seat,Hull.Scout,(OriginX+dir*17000,y));
+            int left=d.FleetActor(1-seat,Hull.Patrol,(OriginX-2500,y));
+            int right=d.FleetActor(1-seat,Hull.Patrol,(OriginX+2500,y));
+            staged=d.SaveState();
+            int ally=friend ? d.FleetActor(seat,Hull.Patrol,(OriginX,y)) : -1;
+            recording.Staged();
+            var before=d.View(seat);
+            int first=recording.InputCount;
+            Require(RidgeBridgePermit.Target(before,span) && before.Units.Count(u=>u.Id==left || u.Id==right)==2,
+                $"Bank {seat} needs a live spotter and two visible hostile patrols");
+
+            // Three volleys and the complete warning. Vary real frame batching
+            // independently of the opponents' planning cadence.
+            int ticks=1+2*cfg.Period(Hull.Heavy)+cfg.CollapseTicks;
+            int perSecond=speed*Duel.Rate;
+            long micros=(10000000L*ticks+perSecond-1)/perSecond;
+            for(long t=0;t<micros;t+=20000)
+            {
+                watch.Advance(Math.Min(20000,micros-t));
+                _=watch.Display(watch.Tick%3-1);
+            }
+            string label=$"bank={seat} plan={cfg.ThinkTicks} friend={friend} rate={speed}/10";
+            Require(d.Tick==before.Tick+ticks && d.Winner<0,$"Denial {label} stopped at {d.Tick}");
+            var bytes=recording.Capture().Encode();
+            if(speed!=10) return bytes; // All other rates must match this entire archive byte for byte.
+            var archive=RecordedMatch.Read(bytes);
+            archive.Verify();
+            var live=archive.Inputs.Skip(first).ToArray();
+            var attacks=live.Where(i=>i.Order.Action==Maneuver.Breach).ToArray();
+            var due=Enumerable.Range(before.Tick,ticks).Where(cfg.AIDue).ToArray();
+            for(int side=0;side<RidgeMap.Players;side++)
+                Require(live.Where(i=>i.Origin==InputOrigin.Decision && i.Seat==side).Select(i=>i.Tick).SequenceEqual(due),
+                    $"Denial {label} controller {side} missed its decision clock");
+            Require(archive.Staged && live.All(i=>i.Origin is InputOrigin.Controller or InputOrigin.Decision) &&
+                attacks.Length==(friend?0:1) && attacks.All(i=>i.Accepted && i.Seat==seat && i.Tick==before.Tick &&
+                    i.Order.Unit==gun && i.Order.X==span),$"Wrong autonomous breach orders {label}");
+
+            // Retain the original one-sided decision and first shot check.
+            var solo=archive.Fork(before.Tick,first);
+            solo.Think(seat);
+            Require(Actor(solo,seat,scout).Detail.Deployed && (Actor(solo,seat,gun).State==Work.Breach)!=friend,
+                $"Missing spotter or wrong breach decision {label}");
+            solo.Step();
+            Require((solo.View(seat).Passages[span].Health<before.Passages[span].Health)!=friend,
+                $"First shot disagreed with the controller {label}");
+
+            // Fork before both decisions. Run fresh opponents every turn,
+            // including the faster plan that falls between salvos.
+            var branch=archive.Fork(before.Tick,first);
+            int warning=0,shots=0,health=before.Passages[span].Health;
+            for(int turn=before.Tick+1;turn<=d.Tick;turn++)
+            {
+                branch.WatchTick();
+                Require(branch.Tick==turn,$"Denial fork {label} stopped at {branch.Tick}, winner={branch.Winner}");
+                var report=branch.View(seat);
+                var deck=report.Passages[span];
+                if(branch.Tick==before.Tick+1)
+                    Require(Actor(branch,seat,scout).Detail.Deployed &&
+                        (Actor(branch,seat,gun).State==Work.Breach)!=friend && (deck.Health<health)!=friend,
+                        $"Spotting or first shot {label}");
+                if(friend)
+                    Require(deck.Seen && deck.Open && deck.Warning==0 && deck.Health==health &&
+                        At(Actor(branch,seat,ally),(OriginX,y)),$"Friendly veto {label} failed at {branch.Tick}");
+                else
+                {
+                    if(deck.Health<health) shots++;
+                    if(deck.Warning>0 && warning==0) warning=branch.Tick;
+                    Require(deck.Seen && deck.Open==(branch.Tick<d.Tick) && (warning==0 ||
+                        deck.Health==0 && deck.Warning==d.Tick-branch.Tick),
+                        $"Denial {label} tick={branch.Tick} open={deck.Open} hp={deck.Health} warning={deck.Warning}");
+                    health=deck.Health;
+                }
+            }
+            Require((friend || shots==3 && warning==d.Tick-cfg.CollapseTicks) &&
+                branch.SaveState().SequenceEqual(d.SaveState()),$"Replanned denial differs {label} at {d.Tick}");
+            Console.WriteLine($"PASS denial {label} start={before.Tick} plans={due.Length} shots={shots} warning={warning} " +
+                $"open={branch.View(seat).Layout.Open(span)} at {d.Tick}");
+            return bytes;
         }
 
         // The autonomous pair uses only Think. The separate guided pair

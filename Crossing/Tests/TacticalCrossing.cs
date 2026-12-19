@@ -7,6 +7,11 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal static void RecordedCrossings()
+        {
+            for(int bank=0;bank<2;bank++) TacticalCrossing(bank);
+        }
+
         // Stage an inbound load, the crews and their starting positions. From
         // Ready onwards the duel uses the player order path and ordinary ticks.
         private static void TacticalCrossing(int bank)
@@ -20,8 +25,11 @@ namespace Crossing
             settings[GridField("heavyVsGuard")]=200;
             settings[GridField("repairAmount")]=96;
             Require(RidgeConfig.TryCreate(settings,out var cfg),"Crossing settings");
-            var map=RidgeMap.Generate(68231).WithFrontier(true,true).WithWilds(RidgeMap.FeederVersion);
+            const int seed=68231;
+            var map=RidgeMap.Generate(seed).WithFrontier(true,true).WithWilds(RidgeMap.FeederVersion);
             var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map,freePlacement:true);
+            // The rain checkpoint precedes the rejected attack and the detour.
+            using var recording=d.Record(snapshotEvery:cfg.WeatherTicks);
             const int link=2, goods=7;
             int sign=bank*2-1, rival=1-bank, y=map.MainY-12437;
             int builder=d.SpanFixture(bank,Hull.Worker,0,sign*RidgeMap.ApproachOffset,y-map.MainY);
@@ -31,6 +39,7 @@ namespace Crossing
             int guard=d.SpanFixture(bank,Hull.Patrol,0,-sign*18000);
             int load=d.SpanFixture(bank,Hull.Worker,0,-sign*20500,0,true);
             int exposed=d.SpanFixture(rival,Hull.Worker,0,-sign*18000,2200);
+            recording.Staged();
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Crossing readiness");
 
             static bool Private(DuelView v)=>v.Units.All(c=>c.Seat==v.Seat ||
@@ -129,6 +138,7 @@ namespace Crossing
             Require(!redirect.RouteHeld && redirect.State==Work.Move && (redirect.TargetX,redirect.TargetY)==exit,
                 "Manual order failed to supersede the hold");
             int loadTick=0,guardTick=0,delivery=0;
+            byte[] midspan=Array.Empty<byte>();
             bool returning=false;
             void OnDeck(int x,int row,ref int tick)
             {
@@ -149,6 +159,7 @@ namespace Crossing
                 OnDeck(p.GX,p.GY,ref guardTick);
                 if(loadTick==d.Tick)
                 {
+                    midspan=d.SaveState();
                     var deck=Pair();
                     Require(!deck.Home.Layout.Open(0) && deck.Home.Layout.Open(link) &&
                         deck.Home.Units.Single(c=>c.Id==load).Cargo==goods && deck.Home.Delivered==0 &&
@@ -163,6 +174,7 @@ namespace Crossing
                 if(p.Cargo==0) { delivery=d.Tick; break; }
             }
             var paid=Pair();
+            byte[] receipt=d.SaveState();
             var carrier=paid.Home.Units.Single(c=>c.Id==load);
             Require(delivery>0,$"No delivery bank={bank} t={d.Tick} {d.CrewStepSample(load,guard)} " +
                 $"{carrier.State}/{carrier.Standby} to ({carrier.TargetX},{carrier.TargetY}) " +
@@ -210,6 +222,43 @@ namespace Crossing
             Require(end.Home.Layout.Open(0) && end.Away.Layout.Open(0) && end.Home.Layout.Open(link) &&
                 end.Home.Delivered==total && end.Home.Stock==booked.Home.Stock && end.Away.Stock==cfg.StartAlloy,
                 "Missing reopening or duplicate payment");
+            // Reuse the live crossing, including the rejected rain order. Rewind
+            // from the repaired deck to a point between checkpoints, then stop
+            // just the carrier in a fork. Both branches retain the same crew.
+            var bytes=recording.Capture().Encode();
+            var archive=RecordedMatch.Read(bytes);
+            archive.Verify();
+            Require(archive.Staged && archive.Seed==seed && archive.Inputs.Count(i=>i.Origin==InputOrigin.Fixture)==1 &&
+                archive.Inputs.Any(i=>i.Tick==rain.Home.Tick && i.Order.Action==Maneuver.Attack && !i.Accepted),
+                $"Crossing {bank} lost staging, seed or rejected rain order");
+            var original=archive.Open(archive.EndTick);
+            Require(original.Game.SaveState().SequenceEqual(d.SaveState()),$"Crossing {bank} reopening changed");
+            original.Seek(loadTick);
+            int checkpoint=original.RestoredTick;
+            var stopped=archive.Fork(loadTick);
+            Require(checkpoint==rain.Home.Tick && checkpoint<loadTick && loadTick-checkpoint<archive.SnapshotEvery &&
+                original.Game.SaveState().SequenceEqual(midspan) && stopped.SaveState().SequenceEqual(midspan),
+                $"Crossing {bank} seek from {checkpoint} to {loadTick} changed convoy state");
+            var carried=Actor(stopped,bank,load);
+            Order(stopped,bank,Maneuver.Stop,load);
+            Advance(stopped,delivery-loadTick);
+            var waiting=stopped.View(bank);
+            var waitingLoad=waiting.Units.Single(c=>c.Id==load);
+            var waitingGuard=waiting.Units.Single(c=>c.Id==guard);
+            Require(waiting.Tick==delivery && At(waitingLoad,(carried.X,carried.Y)) && waitingLoad.Cargo==goods &&
+                waitingLoad.Crew.Lineage==load && waitingLoad.Crew.Equals(carried.Crew) && waitingGuard.Crew.Equals(hurt.Crew) &&
+                waitingGuard.EscortId==load && waiting.Delivered==0 && waiting.Stock==balance &&
+                original.Game.SaveState().SequenceEqual(midspan),
+                $"Crossing {bank} fork lost crew, credited a stationary load or changed its source at {delivery}");
+            // Continue this restored convoy without loading a later checkpoint.
+            original.Advance(delivery,archive.Position(delivery,beforeOrders:true));
+            Require(original.Game.SaveState().SequenceEqual(receipt) &&
+                SeatPacket(original.Game.View(bank)).SequenceEqual(SeatPacket(paid.Home)) &&
+                SeatPacket(original.Game.View(rival)).SequenceEqual(SeatPacket(paid.Away)),
+                $"Crossing {bank} original delivery or fog changed after branching at {loadTick}");
+            Console.WriteLine($"PASS recorded crossing bank={bank} checkpoint={checkpoint} fork={loadTick} " +
+                $"stopped/delivered=0/{total}@{delivery} inputs={archive.InputCount} bytes={bytes.Length} " +
+                $"fingerprint={archive.FinalFingerprint}");
             Console.WriteLine($"PASS free crossing bank={bank} {start.Home.Own} {map.Code} y={y} open={open.Home.Tick} " +
                 $"hit={hit.Home.Tick} survivors={hurt.Crew.Originals} " +
                 $"warning={warning.Home.Tick} rain={rain.Home.Tick} cut={cut.Home.Tick} " +
