@@ -343,7 +343,14 @@ def generate(level):
                 if k==0:
                     lining=[(v,h+.029,z-.018) for v,h,z in p]
                     support.append(lining)
-                    room.quad(lining,(2,7,27,0),(0,-1,0))
+                    backing=(2,7,27,0)
+                    room.quad(lining,backing,(0,-1,0))
+                    # The opaque backing sits above the insert. Turn it
+                    # down into each jamb, also behind the glazing edge.
+                    if x==l:
+                        room.quad([p[0],p[3],lining[3],lining[0]],backing,(1,0,0))
+                    if X==r:
+                        room.quad([p[1],p[2],lining[2],lining[1]],backing,(-1,0,0))
                     # UV distances reach the physical rib, not a tessellation edge.
                     u=max(s for s in seams if s<=i)
                     U=min(s for s in seams if s>i)
@@ -365,7 +372,15 @@ def generate(level):
             if k==0:
                 head=[throat(x,0) for x in posts[:2]]+[p for p in head if p[0]>posts[1]]
             for a,b in zip(head,head[1:]):
-                room.quad([a,b,(b[0],3.67,b[2]),(a[0],3.67,a[2])],WARM,(0,0,1))
+                # The service arch turns directly into the occupied room.
+                # Its closing wall faces the door, away from the roof void.
+                # The storefront above the glass is exposed on both sides.
+                if k==0:
+                    room.quad([a,b,(b[0],3.67,b[2]),(a[0],3.67,a[2])],WARM,(0,0,1))
+                    u,v=[(x,y,z-.035) for x,y,z in (a,b)]
+                    room.quad([a,b,v,u],WARM,(0,-1,0))
+                    a,b=u,v
+                room.quad([a,b,(b[0],3.67,b[2]),(a[0],3.67,a[2])],WARM,(0,0,-1))
             for x,side in ((l,1),(r,-1)):
                 curve=[vault(x,k,t) for t in paths]+list(reversed(return_lip(x,k)[:-1]))
                 cap=curve[divisions]
@@ -380,7 +395,10 @@ def generate(level):
     for a,b,lift in joints:
         lay_joint(face,patches,a,b,lift)
     # Return the delivery case into a recess ahead of the rear wall.
-    room.box(sum(PIER)*.5,1.834,.622,PIER[1]-PIER[0],3.66,.086,WARM)
+    # Close to the actual service jamb. Seat both ends in the slab
+    # and ceiling to prevent a sightline past the end of the lining.
+    stop=throat(PIER[1],1)[2]
+    room.box(sum(PIER)*.5,1.839,(.579+stop)*.5,PIER[1]-PIER[0],3.67,stop-.579,WARM)
     room.box(PIER[1]-.018,3.24,-.62,.042,.867,2.4,WARM)
     for i in (-1,1):
         room.box(2.03+i*.412,1.16,-1.808,.797,2.31,.023,ZINC)
