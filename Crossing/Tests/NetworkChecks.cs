@@ -144,29 +144,66 @@ internal static partial class NetworkChecks
 
     private static void SiegeOverTcp(DuelLink west, DuelLink east)
     {
-        int hq = Array.Find(west.Latest!.Units, c => c.Seat == 0 && c.Kind == Hull.Depot && c.BuildTicks == 0)!.Id;
+        var layout = west.Latest!.Layout;
+        int depot = Array.Find(west.Latest!.Units, c => c.Seat == 0 && c.Kind == Hull.Depot && c.BuildTicks == 0)!.Id;
         int homeX = RidgeLayout.OriginX - 21000, farX = RidgeLayout.OriginX + 21000;
-        int y = west.Latest!.Layout.BypassY - 1000;
-        Require(west.Send(new Directive(Maneuver.Rally, hq, homeX, y)) &&
-            west.Send(new Directive(Maneuver.Train, hq, (int)Hull.Heavy)), "siege rally and training");
+        int y = layout.BypassY - 1000;
+        Require(west.Send(new Directive(Maneuver.Rally, depot, homeX, y)) &&
+            west.Send(new Directive(Maneuver.Train, depot, (int)Hull.Heavy)), "siege rally and training");
         Wait(() => Array.Exists(west.Latest!.Units, c => c.Seat == 0 && c.Kind == Hull.Heavy),
             "siege production", 20);
         int heavy = Array.Find(west.Latest!.Units, c => c.Seat == 0 && c.Kind == Hull.Heavy)!.Id;
-        // Cross the northern span, then target only a revealed HQ. This flank
-        // lets the longer-ranged heavy fire from beyond the static defences.
-        bool OnShelf(int x)
+
+        // Use the player's route and actual speed. The longer banks can take
+        // more than a minute to cross before accounting for network delivery.
+        int target = 0;
+        void Travel(int x, int z, string reason, bool scout = false)
         {
-            var c = Actor(west.Latest!, heavy);
-            return c.X == x && c.Y == y;
+            var v = west.Latest!;
+            var gun = Actor(v, heavy);
+            var route = Duel.FieldRoute(gun.X, gun.Y, x, z, v.Layout) ??
+                throw new InvalidOperationException($"No siege route to ({x},{z}) at tick {v.Tick}");
+            int seconds = (int)Math.Ceiling(RidgeStanding.RouteLength(gun.X, gun.Y, route) / gun.Speed);
+            try
+            {
+                Wait(() =>
+                {
+                    var live = west.Latest!;
+                    var c = Actor(live, heavy);
+                    if (!scout) return c.X == x && c.Y == z;
+                    target = Array.Find(live.Units, u => u.Seat == 1 && u.Kind == Hull.Base)?.Id ?? 0;
+                    return target > 0;
+                }, reason, seconds + 6);
+            }
+            catch (TimeoutException)
+            {
+                var live = west.Latest!;
+                var c = Actor(live, heavy);
+                Console.Error.WriteLine($"{reason} tick={live.Tick} heavy={heavy} at=({c.X},{c.Y}) " +
+                    $"order=({c.TargetX},{c.TargetY}) state={c.State} speed={c.Speed} rounds={c.Rounds}");
+                throw;
+            }
         }
-        Wait(() => OnShelf(homeX), "siege rally did not reach the north approach", 45);
+        Travel(homeX, y, "siege rally did not reach the north approach");
         Require(west.Send(new Directive(Maneuver.March, heavy, farX, y)), "siege march");
-        Wait(() => OnShelf(farX), "siege did not cross the north span", 35);
-        var home=RidgeLayout.Home(1);
-        Require(west.Send(new Directive(Maneuver.March, heavy, home.X - 13000, home.Y - 7000)), "siege flank");
-        Wait(() => Array.Exists(west.Latest!.Units, c => c.Seat == 1 && c.Kind == Hull.Base),
-            "siege did not acquire headquarters", 65);
-        int target = Array.Find(west.Latest!.Units, c => c.Seat == 1 && c.Kind == Hull.Base)!.Id;
+        Travel(farX, y, "siege did not cross the north span");
+
+        // Sweep the surveyed starting basins from the north, keeping every
+        // round for the HQ. Only the west player's own sight supplies its ID.
+        int north = RidgeLayout.MaxY, south = RidgeLayout.MinY;
+        for (int i = 0; i < RidgeMap.StartsPerBank; i++)
+        {
+            int row = layout.Pad(RidgeLayout.Candidate(1, i)).Y;
+            north = Math.Min(north, row);
+            south = Math.Max(south, row);
+        }
+        int flankX = layout.Home(1).X;
+        int flankY = Math.Max(RidgeLayout.MinY, north - west.Latest!.Config.Sight(Hull.Heavy));
+        Require(west.Send(new Directive(Maneuver.Stance, heavy, (int)FirePolicy.Hold)) &&
+            west.Send(new Directive(Maneuver.March, heavy, flankX, flankY)), "siege flank");
+        Travel(flankX, flankY, "siege did not clear the north flank");
+        Require(west.Send(new Directive(Maneuver.March, heavy, flankX, south)), "siege sweep");
+        Travel(flankX, south, "siege did not acquire headquarters", scout: true);
         Require(west.Send(new Directive(Maneuver.Attack, heavy, target)), "siege order");
         Wait(() => Actor(west.Latest!, heavy).AttackId == target, "siege focus");
         Wait(() => west.Latest!.Winner >= 0 && east.Latest!.Winner >= 0, "siege did not resolve", 35);
@@ -176,6 +213,8 @@ internal static partial class NetworkChecks
         Require(a.Winner == 0 && !Array.Exists(b.Units, c => c.Id == target) &&
             Array.Exists(b.Events, e => e.Target == target && e.Lethal && e.Tick == b.Tick),
             "expected a terminal lethal impact on the last structure");
+        var clearReserve = new Directive(Maneuver.Reserve, 0);
+        Require(!west.Send(clearReserve) && !east.Send(clearReserve), "postgame siege order accepted");
         Console.WriteLine($"PASS Ridge two-seat victory by structure destruction at tick {b.Tick}");
     }
 
