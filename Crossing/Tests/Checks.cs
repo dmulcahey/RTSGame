@@ -42,6 +42,11 @@ internal static class Checks
             DuelChecks.BoardLibraryChecks();
             return;
         }
+        if (Environment.GetEnvironmentVariable("CROSSING_OPPOSED_COAST") == "1")
+        {
+            DuelChecks.OpposedCoast();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("CROSSING_COAST_EXPEDITION") == "1")
         {
             DuelChecks.CoastExpedition();
