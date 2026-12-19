@@ -31,6 +31,7 @@ def arguments():
     parser.add_argument('--usage-map',type=Path,help='Private worker and stage accounting map')
     parser.add_argument('--full',action='store_true',help='Include commands and unchanged inventory')
     parser.add_argument('--asset',help='Filter library by asset')
+    parser.add_argument('--discover',action='store_true',help='Read even stale library records without approving them')
     parser.add_argument('--cases', type=Path, default=os.getenv('ATLAS_CASES',DEFAULT))
     parser.add_argument('--check', action='append', help='Select a named check and its prerequisites')
     flags=parser.add_mutually_exclusive_group()
@@ -163,12 +164,14 @@ def run(root, name, spec, state):
 
 
 def main(opts):
+    if opts.discover and opts.action != 'library':
+        raise ValueError('--discover is only available for library')
     if opts.action=='usage':
         from evidence.usage import report as consumption
         return consumption(opts.usage_map or opts.cases/'efficiency/usage/baseline.json'),0
     if opts.action=='library':
         from library.components import search
-        return dict(matches=search(opts.id or '',opts.asset)),0
+        return dict(matches=search(opts.id or '',opts.asset,discover=opts.discover)),0
     if not opts.id or not re.fullmatch('[A-Z]{2}-[A-Z][0-9]{2}',opts.id):raise ValueError('Invalid asset ID')
     root=opts.cases.resolve()/opts.id
     c=ledger.parse((root/'contract.json').read_text())

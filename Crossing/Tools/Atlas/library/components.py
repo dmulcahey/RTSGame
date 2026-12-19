@@ -1,9 +1,11 @@
 """Search reviewed examples in a project-local, content-pinned component manifest."""
 import argparse
+from collections import Counter
 import csv
 import hashlib
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -69,20 +71,135 @@ def verify(row, root, pins, checked):
     return dict(row, levels=levels, whole_scene_counters=costs)
 
 
-def search(query='',asset=None,*,root=ROOT,index=INDEX):
-    """All words must match. Only the selected examples need their evidence present."""
+def _matches(row, query, asset):
+    haystack = ' '.join(str(v) for k,v in row.items() if k!='dependencies').casefold()
+    return ((not asset or row.get('asset')==asset.upper()) and
+            all(word in haystack for word in query.casefold().split()))
+
+
+def _guid(path):
+    values = re.findall(r'^guid: ([a-f0-9]{32})$', path.read_text(), re.M)
+    return values[0] if len(values)==1 and int(values[0],16) else None
+
+
+def _observe(row, root, pins, duplicate, ids, checked):
+    """Inspect actual files independently. Never copy an old verdict to this assembly."""
+    kit = row['kit']
+    base = KITS+kit
+    changes, present = {}, {}
+
+    def observe(name):
+        if not isinstance(name, str) or not name:
+            return None
+        path = root/name
+        if (path.resolve()!=path or not path.is_relative_to(root) or not path.is_file()):
+            changes[name] = 'missing or external'
+            return None
+        present[name] = path
+        if not pins.get(name):
+            changes[name] = 'missing digest'
+        elif name not in checked:
+            if hashlib.sha256(path.read_bytes()).hexdigest() != pins[name]:
+                changes[name] = 'changed'
+            else:
+                checked.add(name)
+        return path
+
+    editable = row.get('editable')
+    prefab = row.get('prefab')
+    for name in [editable, row.get('plate'), row.get('review'), row.get('native'),
+                 *(row.get('preview') or []), *(row.get('dependencies') or [])]:
+        observe(name)
+    if duplicate:
+        changes['@'+kit] = 'duplicate kit'
+    elif not pins.get('@'+kit):
+        changes['@'+kit] = 'missing digest'
+    elif hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()!=pins['@'+kit]:
+        changes['@'+kit] = 'changed definition'
+
+    def identity(name):
+        meta = observe(name+'.meta')
+        guid = _guid(meta) if meta else None
+        if meta and (not guid or ids[guid]!=1):
+            changes[name+'.meta'] = 'missing or duplicate GUID'
+        return guid
+
+    binding = observe(prefab) if prefab else None
+    prefab_id = identity(prefab) if prefab else None
+    levels = []
+    directory = root/KITS
+    if directory.resolve() == directory:
+        for p in sorted(directory.glob(kit+'_LOD*.asset')):
+            match = re.fullmatch(re.escape(kit)+r'_LOD([0-9]+)\.asset', p.name)
+            if not match:
+                changes[KITS+p.name] = 'unexpected name'
+                continue
+            name = KITS+p.name
+            if not observe(name):
+                continue
+            guid = identity(name)
+            level = dict(path=name, guid=guid, level=int(match[1]), sha256=hashlib.sha256(p.read_bytes()).hexdigest())
+            text = p.read_text()
+            local = re.search(r'^--- !u!43 &(\d+)$',text,re.M)
+            level['local_id'] = int(local[1]) if local else None
+            level['prefab_link'] = (None if not prefab else
+                bool(binding and guid and 'm_Mesh: {fileID: 4300000, guid: '+guid in binding.read_text()))
+            if level['local_id']!=4300000 or level['prefab_link'] is False:
+                changes[name] = 'unbound or missing native ID'
+            try:
+                level.update(geometry(text))
+            except ValueError as exc:
+                changes[name] = str(exc)
+            levels.append(level)
+    for i in range(3):
+        name = base+f'_LOD{i}.asset'
+        if name not in present:
+            changes[name] = 'missing level'
+    if len(levels)>3:
+        changes[base] = 'additional levels'
     try:
-        path=root/index
-        entries=json.loads(path.read_text())
-        pins=json.loads(path.with_suffix('.sha256.json').read_text())
-        if (not entries or len(entries)!=len({r['kit'] for r in entries}) or
+        verify(row, root, pins, checked)
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        if not changes:
+            changes['@'+kit] = str(exc)
+    review = present.get(row.get('review'))
+    return dict(kit=kit, family=row.get('family'), asset=row.get('asset'), editable=editable,
+                source='unknown' if editable not in present else changes.get(editable, 'matches'),
+                prefab=prefab, prefab_guid=prefab_id, levels=levels,
+                matching_native=sum(l['sha256']==pins.get(l['path']) for l in levels),
+                scope=row.get('scope'), review=row.get('review'), plate=row.get('plate'),
+                review_date=row.get('review_date') or 'unknown',
+                record_modified_utc=(datetime.fromtimestamp(review.stat().st_mtime,timezone.utc).isoformat()
+                                     if review else None), changed_inputs=changes,
+                status='unverified' if changes else 'matches record', assembly='unverified')
+
+
+def search(query='',asset=None,*,root=ROOT,index=INDEX,discover=False):
+    """All words must match. Strict search is the only route returning reviewed examples."""
+    try:
+        root = root.resolve()
+        path = root/index
+        entries = json.loads(path.read_text())
+        if (not isinstance(entries,list) or not entries or
+            any(not isinstance(r,dict) or not re.fullmatch('[A-Za-z0-9_]+',r.get('kit','')) for r in entries)):
+            raise ValueError('Empty or malformed kit manifest')
+        pinfile = path.with_suffix('.sha256.json')
+        pins = {} if discover and not pinfile.exists() else json.loads(pinfile.read_text())
+        if not isinstance(pins,dict):
+            raise ValueError('Malformed pin inventory')
+        selected = [row for row in entries if _matches(row, query, asset)]
+        names = Counter(r['kit'].casefold() for r in entries)
+        checked = set()
+        if discover:
+            directory = root/KITS
+            metas = set(directory.glob('*.meta')) if directory.resolve()==directory else set()
+            metas.update(root/(r['prefab']+'.meta') for r in entries if r.get('prefab'))
+            ids = Counter(_guid(p) for p in metas if p.is_relative_to(root) and p.resolve()==p and p.is_file())
+            return [_observe(row,root,pins,names[row['kit'].casefold()]>1,ids,checked) for row in selected]
+        if (len(entries)!=len(names) or
                 {'@'+r['kit'] for r in entries}!={k for k in pins if k.startswith('@')}):
             raise ValueError('Empty or duplicate kit manifest')
-        checked=set()
-        return [verify(row,root,pins,checked) for row in entries
-                if (not asset or row['asset']==asset.upper()) and
-                all(word in ' '.join(str(v) for k,v in row.items() if k!='dependencies').casefold()
-                    for word in query.casefold().split())]
+        return [verify(row,root,pins,checked) for row in selected]
     except (OSError,KeyError,TypeError,ValueError) as exc:
         raise ValueError(f'Library unverified: {exc}') from exc
 
@@ -91,9 +208,10 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('query',nargs='?',default='')
     parser.add_argument('--asset')
+    parser.add_argument('--discover',action='store_true',help='Read current and stale rows without granting approval')
     args=parser.parse_args()
     try:
-        print(json.dumps(search(args.query,args.asset),indent=2))
+        print(json.dumps(search(args.query,args.asset,discover=args.discover),indent=2))
     except ValueError as exc:
         print(json.dumps(dict(status='unverified',reason=str(exc))))
         raise SystemExit(2)
