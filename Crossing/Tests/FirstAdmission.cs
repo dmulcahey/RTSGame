@@ -35,6 +35,7 @@ internal static class FirstAdmission
                 peer.Connect(IPAddress.Loopback,port);
                 var w=new BinaryWriter(peer.GetStream(),Encoding.ASCII,true);
                 w.Write(DuelWire.Version);w.Write(Encoding.ASCII.GetBytes(token));w.Write((byte)side);
+                DuelTransport.WriteCapabilities(w);
                 return w;
             }
             using var first=Join(guest,Side.Custodians);
@@ -43,6 +44,8 @@ internal static class FirstAdmission
             using var second=Join(owner,Side.FarShore);
             using var b=new BinaryReader(owner.GetStream());
             var previous=new DuelView?[2];
+            var reports=new[] {new DuelTransport.Receiver(),new DuelTransport.Receiver()};
+            var sequence=new long[2];
             var clock=Stopwatch.StartNew();
             DuelView Read(int seat)
             {
@@ -50,8 +53,8 @@ internal static class FirstAdmission
                 var input=seat==0?a:b;
                 byte type=input.ReadByte();
                 while(type==DuelWire.Waiting && clock.Elapsed.TotalSeconds<5) type=input.ReadByte();
-                if(type!=DuelWire.Playing) throw new IOException("Missing live frame");
-                var view=DuelWire.ReadView(input,previous[seat]);
+                if(type!=DuelTransport.Report) throw new IOException("Missing live frame");
+                var view=reports[seat].Read(input,previous[seat],out _);
                 if(view.Seat!=seat || view.Solo || view.Paused || view.ConfigRevision!=0 || !view.Config.Equals(agreed))
                     throw new InvalidOperationException("Authority changed with connection order");
                 return previous[seat]=view;
@@ -59,7 +62,7 @@ internal static class FirstAdmission
             void Send(int seat,Maneuver op,int unit=0,int x=0,int y=0)
             {
                 var writer=seat==0?first:second;
-                DirectiveCodec.Write(writer,new Directive(op,unit,x,y));
+                DuelTransport.WriteCommand(writer,reports[seat].Epoch,++sequence[seat],new Directive(op,unit,x,y));
             }
             for(int seat=0;seat<2;seat++)
             {

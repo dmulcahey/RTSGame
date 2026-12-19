@@ -65,7 +65,7 @@ namespace Crossing
 
         private void DrawRoster(DuelView v)
         {
-            CommandTab(CommandTool.Roster,"J","Crews",ToggleRoster,rosterOpen);
+            CommandTab(CommandTool.Roster,Shortcut(RidgeKey.Roster),"Crews",ToggleRoster,rosterOpen);
             if (!rosterOpen) return;
             ui.Card(new Rect(16,158,554,422));
             ui.Button(new Rect(30,168,258,32),"Production",()=>RosterTab(false),active:!rosterCrew);
@@ -83,13 +83,12 @@ namespace Crossing
         private static string JobStage(DuelView v,Contact site,Job job,int slot)
         {
             if (slot!=0) return job.Returning ? "Return queued" : "Waiting";
-            if (site.State==Work.Blocked) return job.Returning ? "Return blocked" : "Exit blocked";
-            if (site.GridMode==RidgeGrid.Suspended && site.GridHeld!=0) return "Power paused";
-            if (site.GridHeld!=0) return "Needs "+UtilityHold(site.GridHeld);
-            if (site.Detail.Offline) return "Offline";
-            if (site.Detail.Returning && Crossing.RidgeActions.FarHot(job.Kind)) return "Cooling";
-            if (RidgeDesigns.Added(job.Kind) && RidgeDesigns.Need(v,job.Kind).Length>0) return "Support needed";
-            if (job.Returning) return $"Returning #{job.DonorId}";
+            var held=RidgeOrderResult.Current(v,site.Id,job.Id).Reason;
+            if (held==RidgeReason.Returning) return site.State==Work.Blocked ? "Return blocked" : $"Returning #{job.DonorId}";
+            if (held==RidgeReason.Exit) return "Exit blocked";
+            if (held==RidgeReason.Assembly) return "Assembly blocked";
+            if (held==RidgeReason.Producer) return site.Detail.Offline ? "Offline" : "Cooling";
+            if (held!=RidgeReason.None) return RidgeOrderResult.Describe(held).Status;
             if (site.DeployTicks>0) return "Deploying   "+JobTime(site.DeployTicks);
             return "Training   "+JobTime(site.QueueTicks);
         }
@@ -179,7 +178,7 @@ namespace Crossing
             }
             if (jobs.Length==0)
                 RosterLine(252,RidgeAdvance.StudyAt(v,site).Id!=0 ? "Research in progress." : RidgeDesigns.Added(site.Kind) ?
-                    "Queue empty. Open Operations   L   to train here." : "Queue empty. Train a unit in the action bar.",Quiet);
+                    $"Queue empty. Open Operations   {Shortcut(RidgeKey.Operations)}   to train here." : "Queue empty. Train a unit in the action bar.",Quiet);
             if (picked.Id==0)
             {
                 rosterTicket=0;

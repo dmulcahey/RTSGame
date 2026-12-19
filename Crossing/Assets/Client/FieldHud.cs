@@ -16,6 +16,63 @@ namespace Crossing
         private readonly List<(Rect box, Action? action)> hits = new List<(Rect, Action?)>(100);
         private Font sans = null!, mono = null!, title = null!;
         private Vector2 pointer;
+        internal int TextSize=100;
+        private Rect? focus;
+        private System.Reflection.MethodInfo? focusedMethod;
+        internal bool Browsing=>focus.HasValue;
+        internal void Blur() { focus=null; focusedMethod=null; }
+
+        // Reuse the exact painted hit list, including disabled controls and
+        // opaque panels. A covered or replaced cell cannot receive Enter.
+        private int Top(Vector2 at)
+        {
+            for(int i=hits.Count-1;i>=0;--i)
+                if(hits[i].box.Contains(at)) return i;
+            return -1;
+        }
+
+        private int Focused()
+        {
+            if(focus==null) return -1;
+            int i=Top(focus.Value.center);
+            return i>=0 && hits[i].box==focus.Value && hits[i].action?.Method==focusedMethod ? i : -1;
+        }
+
+        internal bool Traverse(int direction)
+        {
+            int pos=Focused(),n=hits.Count;
+            if(pos<0 && direction<0) pos=0;
+            for(int step=1;step<=n;step++)
+            {
+                int i=(pos+step*direction+n)%n;
+                var (box,action)=hits[i];
+                if(action==null || box.width<=0 || box.height<=0 || box.center.x<0 || box.center.y<0 ||
+                    box.center.x>=W || box.center.y>=H || Top(box.center)!=i) continue;
+                focus=box;
+                focusedMethod=action.Method;
+                return true;
+            }
+            Blur();
+            return false;
+        }
+
+        internal bool Activate()
+        {
+            int i=Focused();
+            Blur();
+            return i>=0 && Hit(hits[i].box.center*scale,true);
+        }
+
+        internal void DrawFocus()
+        {
+            int i=Focused();
+            if(i<0) { Blur(); return; }
+            Rect box=hits[i].box;
+            Edge(box,Ink,5);
+            Edge(box,White,3);
+            Fill(new Rect(box.x+4,box.center.y-5,7,10),White);
+        }
+
         internal Font InspectorFont => sans;
         public bool Diagnose { get; set; }
         private readonly List<Rect> pins = new List<Rect>(15);
@@ -128,6 +185,20 @@ namespace Crossing
         public void Text(Rect box, string text, int size, Color color, bool bold = false,
             TextAnchor align = TextAnchor.MiddleLeft, bool fixedWidth = false)
         {
+            // Enlarge in the available space without clipping a label at
+            // small resolutions. Keep the original metrics for standard text.
+            if(TextSize>100)
+            {
+                var bounds=Actual(box);
+                measure.text=text;
+                int target=Mathf.RoundToInt(size*TextSize*.01f);
+                for(;target>size;--target)
+                {
+                    var extent=Style(target,bold,align,fixedWidth).CalcSize(measure);
+                    if(extent.x<=bounds.width-2 && extent.y<=bounds.height) break;
+                }
+                size=target;
+            }
             var style=Style(size,bold,align,fixedWidth);
             style.normal.textColor = color;
             GUI.Label(Actual(box), text, style);
@@ -182,6 +253,7 @@ namespace Crossing
                 hover ? Rgb(0x34565C) : active ? Rgb(0x235054) : Blue;
             Fill(area, background);
             if (active || hover || !primary) Edge(area, active || hover ? Mint : Hair);
+            if(active) Fill(new Rect(area.x+4,area.yMax-4,area.width-8,3),primary ? Ink : White);
             Color color = !enabled ? Quiet : primary ? Ink : active ? Mint : White;
             Text(area, text, size, color, true, TextAnchor.MiddleCenter);
             Block(area, enabled ? action : null);

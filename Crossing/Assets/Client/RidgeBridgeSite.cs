@@ -318,10 +318,10 @@ namespace Crossing
             if (!blocked && pixel!=bridgePointer) bridgeNudge=null;
             bridgePointer=pixel;
             bridgeOverHud=blocked;
-            if (Input.GetKeyDown(KeyCode.LeftArrow)) ShiftBridgeSite(v,-1);
-            else if (Input.GetKeyDown(KeyCode.RightArrow)) ShiftBridgeSite(v,1);
+            if (keys.Down(RidgeKey.PreviousSite)) ShiftBridgeSite(v,-1);
+            else if (keys.Down(RidgeKey.NextSite)) ShiftBridgeSite(v,1);
             else if (!blocked && Input.GetMouseButtonDown(0)) ConfirmBridgeSite(v,pixel);
-            else if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
+            else if (keys.Down(RidgeKey.Confirm))
             {
                 if (BridgePreview(v,out int y)) IssueBridgeSite(v,y);
                 else Notice(BridgeSiteHint);

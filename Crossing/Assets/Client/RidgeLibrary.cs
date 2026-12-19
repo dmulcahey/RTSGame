@@ -170,7 +170,7 @@ namespace Crossing
                 v.Paused && v.Tick==continuedFrom.EndTick)
             {
                 plans.AddRange(continuedFrom.Draft);
-                Notice($"Resumed paused · {plans.Count} pending · Review before pressing P to send");
+                Notice($"Resumed paused · {plans.Count} pending · Review before pressing {Shortcut(RidgeKey.Plan)} to send");
                 return;
             }
             string action=practicing ? "Solo practice" : "Resumed";
@@ -179,7 +179,7 @@ namespace Crossing
 
         private bool LibraryInput(Vector2 pointer)
         {
-            bool escape=Input.GetKeyDown(KeyCode.Escape);
+            bool escape=keys.Down(RidgeKey.Cancel);
             if(matchNaming)
             {
                 if(escape || !CanSaveMatch) { matchNaming=false; matchName=""; painted=Sheet.None; return true; }
@@ -191,7 +191,7 @@ namespace Crossing
                     }
                     else if(RidgePresets.ValidCharacter(c) && matchName.Length<RidgePresets.NameLength) matchName+=c;
                 }
-                if(Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) SaveMatch();
+                if(keys.Down(RidgeKey.Confirm)) SaveMatch();
                 else if(painted==Sheet.Save && Input.GetMouseButtonDown(0)) ui.Hit(pointer,true);
                 return true;
             }
@@ -201,12 +201,12 @@ namespace Crossing
                 else if(painted==Sheet.Library && Input.GetMouseButtonDown(0)) ui.Hit(pointer,true);
                 else if(!LibraryBusy && matches.Length!=0)
                 {
-                    int delta=Input.GetKeyDown(KeyCode.DownArrow) ? 1 : Input.GetKeyDown(KeyCode.UpArrow) ? -1 : 0;
+                    int delta=keys.Down(RidgeKey.LibraryDown) ? 1 : keys.Down(RidgeKey.LibraryUp) ? -1 : 0;
                     if(delta!=0) SelectMatch(Mathf.Clamp(matchIndex+delta,0,matches.Length-1));
                 }
                 return true;
             }
-            if(Input.GetKeyDown(KeyCode.F5) && CanSaveMatch)
+            if(keys.Down(RidgeKey.Save) && CanSaveMatch)
             {
                 SaveMatch();
                 return true;
@@ -235,7 +235,7 @@ namespace Crossing
             ui.Fit(new Rect(x+14,y+140,558,56),matchName.Length==0 ? DefaultSaveName(view) : matchName+"│",20,White,true);
             ui.Text(new Rect(x,y+206,586,29),view.Paused ? "The game is paused. It will reopen paused." :
                 "Play continues until you pause. Save takes the current position.",17,Amber);
-            ui.Text(new Rect(x,y+237,586,29),"Return through Saves & replays in the lobby. F5 saves a quick copy.",16,Quiet);
+            ui.Text(new Rect(x,y+237,586,29),$"Return through Saves & replays in the lobby. {Shortcut(RidgeKey.Save)} saves a quick copy.",16,Quiet);
             ui.Button(new Rect(x,y+283,282,48),"Cancel    Esc",()=>{ matchNaming=false; matchName=""; painted=Sheet.None; });
             ui.Button(new Rect(x+298,y+283,288,48),"Save    Return",SaveMatch,true,CanSaveMatch);
         }
@@ -304,7 +304,7 @@ namespace Crossing
                     libraryNote.Length>0 ? "Library unavailable" : "Your matches will appear here",26,White,true,centre);
                 if(listing==null && libraryNote.Length==0)
                     ui.Text(new Rect(x,y+300,1110,88),
-                        "In solo play, F5 makes a quick save. To name a save, press F2 and choose Name save…\n"+
+                        $"In solo play, {Shortcut(RidgeKey.Save)} makes a quick save. To name a save, press {Shortcut(RidgeKey.Admin)} and choose Name save…\n"+
                         "Finished solo games, hosted matches and AI games you watch to the end are added automatically.",
                         18,Quiet,false,centre);
             }

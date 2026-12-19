@@ -1,0 +1,153 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using static Crossing.RidgeLayout;
+using static Crossing.RidgeRouteSignal;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        internal static void RidgeNavigationChecks()
+        {
+            RouteClearance();
+            RouteWithdrawal();
+            RouteQueue();
+            HiddenWithdrawal();
+        }
+
+        private static void RouteClearance()
+        {
+            var ground=ConvoyBoard(68231).AtScale(true).WithSites(Array.Empty<RidgeSite>());
+            const int west=SouthY-156347,east=west+10501;
+            var map=ground.WithGround(7,2,west,0,farY:east);
+            int worker=map.Scale.Wall(Hull.Worker);
+            int heavy=map.Scale.Wall(Hull.Heavy);
+            int end=OriginX-RidgeMap.GapHalf(0)-heavy;
+            Require(worker<heavy && map.AffectedPassage(1,heavy,end-1000,map.MainY,end,map.MainY) &&
+                !map.AffectedPassage(1,worker,end-1000,map.MainY,end,map.MainY) &&
+                !map.AffectedPassage(1,heavy,end-1000,map.MainY,end-1,map.MainY),
+                "A withdrawal did not respect actual body clearance at the inclusive edge");
+            Require(map.AffectedPassage(4,heavy,OriginX-Bank,west,OriginX+Bank,east) &&
+                !map.AffectedPassage(1,heavy,OriginX-Bank,west,OriginX+Bank,east) &&
+                !map.AffectedPassage(4,heavy,OriginX-Bank,west+10000,OriginX+Bank,east+10000),
+                "Changed oblique and unchanged fixed decks were confused");
+        }
+
+        private static void HiddenWithdrawal()
+        {
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
+                RiverSettings(true),survey:RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds(),worldScale:true);
+            using var capture=Scenario.Record(game,30,10,seed:68231);
+            CapacityStart(game);
+            game.StageScaleDuel();
+            int id=game.SpanFixture(0,Hull.Worker,0,-46000,ore:true);
+            int y=game.View(0).Layout.MainY;
+            var order=new Directive(Maneuver.March,id,OriginX+18000,y,flags:OrderFlags.Direct|OrderFlags.Exact);
+            Require(game.Apply(0,order),"Fogged approach rejected");
+            var twin=Scenario.Fork(capture.Capture(),game.Tick);
+            var trace=new List<RidgeRouteSignal>();
+            twin.RouteObserved+=(actor,result)=>{ if(actor==id) trace.Add(result); };
+            twin.CutBoth();
+            Require(trace.Count==0 && twin.View(0).Layout.Open(0) && twin.Apply(0,order) &&
+                trace.SequenceEqual(new[]{Cached}) && game.Apply(0,order),
+                "Unseen closure changed a route or order decision");
+            Advance(twin,Rate);
+            Advance(game,Rate);
+            var a=Actor(game,0,id);
+            var b=Actor(twin,0,id);
+            Require(At(a,(b.X,b.Y)) && a.X>OriginX-46000 && game.KnowledgePath(id).SequenceEqual(twin.KnowledgePath(id)) &&
+                SeatPacket(game.View(0)).SequenceEqual(SeatPacket(twin.View(0))),
+                "Hidden loss disclosed through a stalled march");
+            twin.SpanFixture(0,Hull.Scout,0,-6000);
+            Require(trace.Contains(PassageInvalidated) && !twin.View(0).Layout.Open(0) && Actor(twin,0,id).Cargo==7 &&
+                !Actor(game,0,id).RouteHeld,"Authorized sight failed to distinguish the lost bridge");
+            Console.WriteLine("PASS fogged collapse preserves seat route until a scout sees it");
+        }
+
+        private static void RouteWithdrawal()
+        {
+            var d=IntentRiver();
+            using var record=Scenario.Record(d,90,30,seed:68231);
+            CapacityStart(d);
+            int actor=d.SpanFixture(0,Hull.Worker,0,-16000,ore:true);
+            int local=d.SpanFixture(0,Hull.Heavy,0,-24000);
+            int blocker=d.SpanFixture(1,Hull.Patrol,0,18000);
+            int y=d.View(0).Layout.MainY;
+            var goal=(X:OriginX+18000,Y:y);
+            var journey=new Directive(Maneuver.March,actor,goal.X,goal.Y,flags:OrderFlags.Direct|OrderFlags.Exact);
+            var trace=new List<(int Actor,RidgeRouteSignal Result)>();
+            d.RouteObserved+=(id,result)=>trace.Add((id,result));
+            Require(d.Apply(0,journey) && d.Apply(0,journey) && trace.Contains((actor,Cached)),
+                "Repeated move discarded an active path");
+            March(d,0,local,(OriginX-20000,y));
+            var path=d.KnowledgePath(local);
+            Require(!d.Apply(0,new Directive(Maneuver.March,local,OriginX,y+9000)) &&
+                trace.Contains((local,DestinationInvalid)) && d.KnowledgePath(local).SequenceEqual(path),
+                "Invalid destination disturbed the original move");
+            d.CutBoth();
+            Require(trace.Contains((actor,PassageInvalidated)) && !trace.Contains((local,PassageChecked)) &&
+                d.KnowledgePath(local).SequenceEqual(path) && Actor(d,0,actor).RouteHeld,
+                "Lost span invalidated unrelated traffic or missed the crossing");
+            Advance(d,Rate);
+            Require(trace.Contains((actor,Failed)) && Actor(d,0,actor).Cargo==7,
+                "An isolated valid destination was confused with an invalid one");
+            d.RestoreIntentPassage();
+            Until(d,30*Rate,()=>trace.Contains((actor,DestinationOccupied)),"Arrival at occupied far bank");
+            Advance(d,2*Rate);
+            Require(At(Actor(d,1,blocker),goal) && !At(Actor(d,0,actor),goal) &&
+                !trace.Contains((actor,RetryPlanned)) && !trace.Contains((actor,RetryFailed)) &&
+                Actor(d,0,actor).Cargo==7 && d.View(0).Delivered==0,
+                "The occupied endpoint triggered a search, displaced its owner or gave free delivery");
+            March(d,1,blocker,(OriginX+22000,y));
+            Until(d,4*Rate,()=>At(Actor(d,0,actor),goal),"Original loaded march after release");
+            Require(Actor(d,0,actor).Cargo==7 && d.View(0).Delivered==0,"Cargo changed on a manual march");
+            CapacityReplay(record,d);
+            Console.WriteLine($"PASS one interrupted route, unchanged local route, occupied far bank and release at {d.Tick}");
+        }
+
+        // Each moving heavy starts at its legal gap from three stationary
+        // workers. Only the player can clear the forward obstruction.
+        private static void RouteQueue()
+        {
+            var d=CapacityGame(CapacityRules(("fog",0)),solo:false);
+            using var record=Scenario.Record(d,30,10,seed:68231);
+            CapacityStart(d);
+            d.StageScaleDuel();
+            var map=d.View(0).Layout;
+            int gap=map.Scale.Gap(Hull.Heavy,Hull.Worker);
+            var moves=new List<(int Heavy,int Front,int X,int Y)>();
+            using (var deployment=new Scenario.Edit(d))
+            for(int y=map.Bottom-6500;y>map.Top+6500 && moves.Count<8;y-=18000)
+            for(int x=OriginX-map.Margin+6000;x<OriginX-26000 && moves.Count<8;x+=28000)
+            {
+                if (!RidgeConvoy.Clear(map,Hull.Heavy,x,y,x+10000,y) ||
+                    !RidgeConvoy.Fits(map,Hull.Worker,x,y-gap) || !RidgeConvoy.Fits(map,Hull.Worker,x,y+gap)) continue;
+                int Add(Hull kind,int dx,int dy)=>d.StageScaleActor(0,kind,(x+dx,y+dy),hold:true);
+                moves.Add((Add(Hull.Heavy,0,0),Add(Hull.Worker,gap,0),x,y));
+                Add(Hull.Worker,0,-gap);
+                Add(Hull.Worker,0,gap);
+            }
+            Require(moves.Count==8,"Missing simultaneous legal approach slots");
+            var retried=new List<(int Id,int Tick)>();
+            var deferred=new HashSet<int>();
+            d.RouteObserved+=(id,result)=>
+            {
+                if(result==RetryPlanned || result==RetryFailed) retried.Add((id,d.Tick));
+                if(result==RetryDeferred) deferred.Add(id);
+            };
+            foreach(var m in moves) March(d,0,m.Heavy,(m.X+5400,m.Y));
+            Advance(d,8);
+            Require(deferred.Count>0 && retried.Select(r=>r.Id).Distinct().Count()==moves.Count &&
+                retried.GroupBy(r=>r.Tick).All(g=>g.Count()<=2) &&
+                moves.All(m=>At(Actor(d,0,m.Heavy),(m.X,m.Y)) && At(Actor(d,0,m.Front),(m.X+gap,m.Y))),
+                $"Retry budget or voluntary obstruction changed at {d.Tick}: {retried.Count} tried, {deferred.Count} deferred");
+            foreach(var m in moves) March(d,0,m.Front,(m.X+10000,m.Y));
+            int speed=Math.Min(Actor(d,0,moves[0].Heavy).Speed,Actor(d,0,moves[0].Front).Speed);
+            Until(d,2*Rate+Rate*5400/speed,()=>moves.All(m=>At(Actor(d,0,m.Heavy),(m.X+5400,m.Y))),"Freed heavy queue");
+            CapacityReplay(record,d);
+            Console.WriteLine($"PASS {deferred.Count} eligible deferrals, {retried.Count} attempts and {moves.Count} arrivals");
+        }
+    }
+}

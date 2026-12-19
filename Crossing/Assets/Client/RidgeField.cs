@@ -413,20 +413,26 @@ namespace Crossing
             if(motion.Lead(first)!=0) SetMode(first==own ? 1 : 2);
         }
 
-        public void Navigate(bool pointerBlocked = false)
+        private readonly RidgeBindings defaults=new RidgeBindings();
+        public void Navigate(bool pointerBlocked = false)=>Navigate(pointerBlocked,defaults);
+        internal void Navigate(bool pointerBlocked,RidgeBindings keys,bool keyboardAim=false)
         {
-            var input = new Vector2((Input.GetKey(KeyCode.D) ? 1 : 0)-(Input.GetKey(KeyCode.A) ? 1 : 0),
-                                    (Input.GetKey(KeyCode.W) ? 1 : 0)-(Input.GetKey(KeyCode.S) ? 1 : 0));
-            CameraPath.Pan(input,Mathf.Min(.1f,Time.unscaledDeltaTime));
-            CameraPath.Tilt(((Input.GetKey(KeyCode.UpArrow)?1:0)-(Input.GetKey(KeyCode.DownArrow)?1:0))*38f*Mathf.Min(.1f,Time.unscaledDeltaTime));
-            if (Input.GetKeyDown(KeyCode.Tab)) NextLead();
-            if (Input.GetKeyDown(KeyCode.Home)) SetMode(0);
-            if (Input.GetKeyDown(KeyCode.LeftBracket)) CameraPath.RiverView(false);
-            if (Input.GetKeyDown(KeyCode.RightBracket)) CameraPath.RiverView(true);
+            var input=keyboardAim ? Vector2.zero : new Vector2(keys.Axis(RidgeKey.East,RidgeKey.West),
+                keys.Axis(RidgeKey.North,RidgeKey.South));
+            float motion=keys.Motion*.01f;
+            float dt=Mathf.Min(.1f,Time.unscaledDeltaTime)*motion;
+            CameraPath.Pan(input,dt,RidgeBindings.Shift);
+            CameraPath.Tilt(keys.Axis(RidgeKey.Rise,RidgeKey.Lower)*38f*dt);
+            if (keys.Down(RidgeKey.Lead)) NextLead();
+            if (keys.Down(RidgeKey.Overview)) SetMode(0);
+            if (keys.Down(RidgeKey.Upstream)) CameraPath.RiverView(false);
+            if (keys.Down(RidgeKey.Downstream)) CameraPath.RiverView(true);
             float turn = !pointerBlocked && Input.GetMouseButton(2) ? Input.GetAxis("Mouse X") * 4 : 0;
-            turn += ((Input.GetKey(KeyCode.E) ? 1 : 0)-(Input.GetKey(KeyCode.Q) ? 1 : 0))*Time.unscaledDeltaTime*65;
-            CameraPath.Orbit(turn);
-            if (!pointerBlocked) CameraPath.Zoom(Input.mouseScrollDelta.y,Input.mousePosition);
+            turn += keys.Axis(RidgeKey.Right,RidgeKey.Left)*Time.unscaledDeltaTime*65;
+            CameraPath.Orbit(turn*motion);
+            int zoom=keys.Axis(RidgeKey.ZoomIn,RidgeKey.ZoomOut);
+            if (zoom!=0) CameraPath.Zoom(zoom*8*dt,Lens.pixelRect.center);
+            else if (!pointerBlocked) CameraPath.Zoom(Input.mouseScrollDelta.y*motion,Input.mousePosition);
         }
 
         private static void Show(Transform root, bool visible)

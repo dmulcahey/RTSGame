@@ -48,6 +48,7 @@ namespace Crossing
                     ? Path.Combine(output, "home") :
 #endif
                 Application.persistentDataPath;
+            if (!Application.isBatchMode) keys.Load(profile);
             personalRules = new RidgePresets(Path.Combine(profile, "RidgeRules"), worldScale: true);
             library = new MatchLibrary(Path.Combine(profile, "RidgeMatches"));
             if (!personalRules.TryBoot(out adminNext, out adminError)) adminNext = RidgeConfig.Standard;
@@ -369,7 +370,7 @@ namespace Crossing
         private void AdjustAdmin(RidgeConfig shown, int revision, int index, int direction, EditScope scope, int actor)
         {
             var field = AdminField(index);
-            int stride = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift) ? 5 : 1;
+            int stride = RidgeBindings.Shift ? 5 : 1;
             int value = Mathf.Clamp(shown[index] + direction * stride * field.Step, field.Min, field.Max);
             ChangeRule(shown, revision, index, value, scope, actor);
         }
@@ -474,7 +475,7 @@ namespace Crossing
                 ui.Text(new Rect(x + 425, y + 16, 185, 34), $"Tick {v!.Tick:N0}", 21, White, true, TextAnchor.MiddleRight);
                 ui.Text(new Rect(x + 425, y + 49, 185, 24), $"{Duel.Rate} ticks per second", 15, Quiet, false, TextAnchor.MiddleRight);
             }
-            else AdminButton(new Rect(x + 446, y + 20, 164, 42), "Close    F2", () => SetAdmin(false));
+            else AdminButton(new Rect(x + 446, y + 20, 164, 42), "Close    "+Shortcut(RidgeKey.Admin), () => SetAdmin(false));
             if (live)
             {
                 ui.Label(x, y + 75, $"TYPE {cfg.Digest}   /   V{cfg.PresetVersion}   /   REV {revision}", Mint, 338);
@@ -885,7 +886,7 @@ namespace Crossing
                 if (v != null) AdminButton(new Rect(x + 170, y + 62, 173, 43), "Use rules as default",
                     () => SetPersonalRules(cfg, false), enabled: free);
                 AdminButton(new Rect(x + (live ? 353 : 170), y + 62, live ? 257 : 440, 43),
-                    live ? v!.Paused ? "Close & resume    F2" : "Close panel    F2" :
+                    live ? v!.Paused ? "Close & resume    "+Shortcut(RidgeKey.Admin) : "Close panel    "+Shortcut(RidgeKey.Admin) :
                         "Use for host or solo", () => SetAdmin(false), true, valid);
                 string help = !valid ? "Load valid rules or use Standard before hosting." :
                     live ? "Saved rules exclude single-unit and future overrides." :
@@ -982,7 +983,7 @@ namespace Crossing
                 var current = view;
                 if (epoch != adminEpoch || !adminOpen || adminClosing || adminNaming || adminPending != null ||
                     current == null || !SoloAdmin(current)) return;
-                adminId = RidgeSelection.Pick(ridge!, current, Input.mousePosition);
+                adminId = RidgeSelection.Pick(ridge!, current, FieldPixel);
                 var inspected = AdminActor(current,adminId);
                 if (adminScope == EditScope.Actor && inspected != null) ShowActorFields(current,inspected);
                 adminNote = "";

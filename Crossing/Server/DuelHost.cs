@@ -61,7 +61,13 @@ namespace Crossing
                     game = new Duel(map, first, other, config, bot, survey, starts, worldScale:map==Arena.Ridge);
                 }
                 using var recording = HostRecordings.Start(game, owner);
-                Play(game, players, recording, owner);
+                void Changed(RidgeOrderResult result)
+                {
+                    if ((uint)result.Seat < players.Count) players[result.Seat].Notify(result);
+                }
+                game.OrderChanged += Changed;
+                try { Play(game, players, recording, owner); }
+                finally { game.OrderChanged -= Changed; }
                 return 0;
             }
             catch (Exception e) when (DuelWire.NetworkError(e)) { return 3; }
@@ -133,7 +139,8 @@ namespace Crossing
                 // Poll input normally during a solo pause. Publish accepted
                 // changes even when Tick is frozen. The idle heartbeat is a
                 // normal Playing snapshot, never a return to the lobby.
-                if (!duel.Paused || changed || duel.Winner != -1 || clock.ElapsedTicks >= heartbeat)
+                if (!duel.Paused || changed || duel.Winner != -1 || clock.ElapsedTicks >= heartbeat ||
+                    players[0].ReportDue)
                 {
                     for (int seat = 0; seat < players.Count; seat++)
                         if (!players[seat].Send(duel.View(seat)) && duel.Winner == -1)
@@ -169,7 +176,60 @@ namespace Crossing
             }
         }
 
-        private sealed class Peer : IDisposable
+        // A retry key belongs to this connection and issuing seat. Cache the
+        // decision, never the world. Expired, out-of-order or altered retries
+        // have no safe interpretation and terminate the stream explicitly.
+        internal sealed class Commands
+        {
+            private readonly (Directive Order, RidgeOrderResult Result)[] history =
+                new (Directive, RidgeOrderResult)[DuelOrders.Window];
+            internal long Received { get; private set; }
+
+            internal bool Decide(Duel game, int seat, long sequence, Directive order,
+                out bool changed, out RidgeOrderResult result)
+            {
+                changed = false;
+                result = default;
+                if (sequence <= 0 || sequence <= Received - history.Length) return false;
+                ref var entry = ref history[sequence % history.Length];
+                if (sequence <= Received)
+                {
+                    if (!entry.Order.Equals(order)) return false;
+                    result = entry.Result;
+                    return true;
+                }
+                if (sequence != Received + 1) return false;
+                result = Decide(game, seat, order, out changed);
+                entry = (order, result);
+                Received = sequence;
+                return true;
+            }
+
+            private static RidgeOrderResult Decide(Duel game, int seat, Directive order, out bool changed)
+            {
+                changed = false;
+                RidgeOrderResult Refused() => new RidgeOrderResult(game.Tick, seat, order.Unit,
+                    RidgeOrderStage.Refused, RidgeReason.Unavailable);
+                if (!DirectiveCodec.ValidExtension(order, game.ScaledMatch)) return Refused();
+                if (game.Tick == 0 && order.Action is not (Maneuver.Commit or Maneuver.Concede or Maneuver.FoundHome))
+                    return Refused();
+                if (game.Map == Arena.Ridge && order.Action == Maneuver.Commit)
+                {
+                    if (order.Unit != 1 || order.X != game.BoardAgreement || order.Y != game.ConfigRevision)
+                        return Refused();
+                    changed = game.Submit(seat, new Directive(Maneuver.Commit, 1), InputOrigin.Host);
+                    return changed ? new RidgeOrderResult(game.Tick, seat, order.Unit, RidgeOrderStage.Accepted) : Refused();
+                }
+                if (game.Map == Arena.Ridge
+                    ? !DirectiveCodec.RidgeFrame(order, game.Solo && seat == 0, game.ScaledMatch)
+                    : order.Action > Maneuver.Concede || (uint)order.X > 1000 || (uint)order.Y > 600)
+                    return Refused();
+                changed = game.Apply(seat, order, out var decision);
+                return decision;
+            }
+        }
+
+        internal sealed class Peer : IDisposable
         {
             private readonly TcpClient socket;
             private readonly NetworkStream stream;
@@ -177,7 +237,23 @@ namespace Crossing
             private readonly ViewWriter views = new ViewWriter();
             private readonly Stopwatch idle = Stopwatch.StartNew();
             public Side Side { get; private set; }
-            public long ReceivedOrders { get; private set; }
+            private readonly Commands commands = new Commands();
+            private readonly List<RidgeOrderResult> transitions = new List<RidgeOrderResult>();
+            private bool invited, deciding;
+            public long ReceivedOrders => commands.Received;
+            public bool ReportDue { get; private set; }
+            internal long AdmittedAt { get; private set; }
+            internal long LastPulse { get; private set; }
+            internal long LastCommand { get; private set; }
+            internal long LastDecision { get; private set; }
+            internal string Disconnect { get; private set; } = "";
+
+            public void Notify(RidgeOrderResult change)
+            {
+                if (deciding && transitions.Count < BattleEvent.Backlog) transitions.Add(change);
+                else views.Outcome(0, change);
+            }
+
             public void Resume(int serial) => views.Resume(serial);
 
             public Peer(TcpClient client)
@@ -204,21 +280,37 @@ namespace Crossing
             {
                 try
                 {
-                    if (idle.ElapsedMilliseconds >= 3000) return false;
-                    if (Available() < DuelWire.HelloBytes) return null;
-                    uint version = input.ReadUInt32();
-                    byte[] invite = input.ReadBytes(token.Length);
-                    Side = (Side)input.ReadByte();
-                    if (version == DuelWire.Version && Side <= Side.FarShore &&
-                        CryptographicOperations.FixedTimeEquals(invite, token))
+                    if (idle.ElapsedMilliseconds >= 3000) return Stop("admission timeout");
+                    if (!invited)
                     {
-                        idle.Restart();
-                        views.Start(stream);
-                        return true;
+                        if (Available() < DuelWire.HelloBytes) return null;
+                        uint version = input.ReadUInt32();
+                        byte[] invite = input.ReadBytes(token.Length);
+                        Side = (Side)input.ReadByte();
+                        if (version != DuelWire.Version || Side > Side.FarShore ||
+                            !CryptographicOperations.FixedTimeEquals(invite, token))
+                            return Deny();
+                        invited = true;
                     }
-                    stream.WriteByte(DuelWire.Denied);
+                    if (Available() < DuelTransport.CapabilityBytes) return null;
+                    if (!DuelTransport.Compatible(input, out bool gzip)) return Deny();
+                    idle.Restart();
+                    AdmittedAt = Stopwatch.GetTimestamp();
+                    views.Start(stream, gzip);
+                    return true;
                 }
-                catch (Exception e) when (DuelWire.NetworkError(e)) { }
+                catch (Exception e) when (DuelWire.NetworkError(e)) { return Stop("admission closed"); }
+            }
+
+            private bool Deny()
+            {
+                stream.WriteByte(DuelWire.Denied);
+                return Stop("refused");
+            }
+
+            private bool Stop(string cause)
+            {
+                Disconnect = cause;
                 return false;
             }
 
@@ -229,46 +321,52 @@ namespace Crossing
                 changed = false;
                 try
                 {
-                    int orders = Available() / DuelWire.OrderBytes;
-                    if (orders > 2*DuelWire.OrderLimit || idle.ElapsedMilliseconds >= 6000) return false;
+                    int orders = Available() / DuelTransport.CommandBytes;
+                    if (orders > DuelOrders.Window) return Stop("order flood");
+                    if (idle.ElapsedMilliseconds >= 6000) return Stop("idle");
                     if (orders != 0) idle.Restart();
                     for (int i = 0; i < orders; i++)
                     {
-                        var order = DirectiveCodec.Read(input);
-                        byte action = (byte)order.Action;
-                        int unit = order.Unit, x = order.X, y = order.Y;
-                        if (action == DuelWire.Pulse)
+                        var (epoch, sequence, order) = DuelTransport.ReadCommand(input);
+                        if ((byte)order.Action == DuelWire.Pulse)
                         {
-                            if ((unit | x | y) != 0 || DirectiveCodec.Extended(order)) return false;
+                            if (sequence != 0 || epoch != 0 && epoch != views.Epoch ||
+                                (order.Unit | order.X | order.Y) != 0 || DirectiveCodec.Extended(order))
+                                return Stop("bad pulse");
+                            LastPulse = Stopwatch.GetTimestamp();
                             continue;
                         }
-                        ReceivedOrders++;
-                        if (duel == null || action > (byte)RidgeStanding.Last) return false;
-                        if (!DirectiveCodec.ValidExtension(order, duel.ScaledMatch)) continue;
-                        // Both clients must have been sent the first live tick before
-                        // orders can count, even for a batch containing the last commit.
-                        if (duel.Tick == 0 && action != (byte)Maneuver.Commit &&
-                            action != (byte)Maneuver.Concede && action != (byte)Maneuver.FoundHome) continue;
-                        if (duel.Map == Arena.Ridge && action == (byte)Maneuver.Commit)
+                        LastCommand = Stopwatch.GetTimestamp();
+                        if (duel == null || order.Action > RidgeStanding.Last || epoch != views.Epoch)
+                            return Stop("bad command");
+                        deciding = true;
+                        bool ok = commands.Decide(duel, seat, sequence, order, out bool applied, out var result);
+                        deciding = false;
+                        LastDecision = Stopwatch.GetTimestamp();
+                        if (!ok) { views.Fail(DuelTransport.OrderFailure); return Stop("retry refused"); }
+                        changed |= applied;
+                        ReportDue = true;
+                        if (!views.Outcome(sequence, result)) return Stop("order overflow");
+                        foreach (var transition in transitions)
                         {
-                            if (unit != 1 || x != duel.BoardAgreement || y != duel.ConfigRevision) continue;
-                            changed |= duel.Submit(seat, new Directive(Maneuver.Commit, 1), InputOrigin.Host);
-                            continue;
+                            // Reservation was the command decision itself.
+                            if (transition.Stage == RidgeOrderStage.Reserved &&
+                                result.Stage == transition.Stage && result.Ticket == transition.Ticket) continue;
+                            if (!views.Outcome(0, transition)) return Stop("order overflow");
                         }
-                        // Follow each directive’s typed frame. Do not
-                        // interpret IDs, costs or rule values as destinations.
-                        if (duel.Map == Arena.Ridge
-                            ? !DirectiveCodec.RidgeFrame(order, duel.Solo && seat == 0, duel.ScaledMatch)
-                            : action > (byte)Maneuver.Concede || (uint)x > 1000 || (uint)y > 600) continue;
-                        changed |= duel.Apply(seat, order);
+                        transitions.Clear();
                         if (duel.Winner != -1) break;
                     }
                     return true;
                 }
-                catch (Exception e) when (DuelWire.NetworkError(e)) { return false; }
+                catch (Exception e) when (DuelWire.NetworkError(e)) { return Stop("input closed"); }
             }
 
-            public bool Send(DuelView? view) => views.Send(view);
+            public bool Send(DuelView? view)
+            {
+                ReportDue = false;
+                return views.Send(view) || Stop(views.Failure);
+            }
 
             public void Dispose()
             {
@@ -280,50 +378,73 @@ namespace Crossing
 
         internal sealed class ViewWriter
         {
-            // The latest state replaces unsent state. Event delivery has a
-            // separate ordered queue per connection, including the final volley.
-            private readonly Channel<DuelView?> views = Channel.CreateBounded<DuelView?>(
-                new BoundedChannelOptions(1)
+            // Only state can be replaced. Every queued state fences the two
+            // ordered streams. Include in-flight records in the same bounds.
+            private readonly Channel<(DuelView? View, long Through, long At)> views =
+                Channel.CreateBounded<(DuelView?, long, long)>(new BoundedChannelOptions(1)
                 {
                     SingleReader = true,
                     AllowSynchronousContinuations = false,
                     FullMode = BoundedChannelFullMode.DropOldest
                 });
-            private readonly Queue<BattleEvent> pending = new Queue<BattleEvent>();
+            private readonly Queue<(BattleEvent Event, long At)> pending = new Queue<(BattleEvent, long)>();
+            private readonly Queue<(long Sequence, RidgeOrderResult Result)> outcomes =
+                new Queue<(long, RidgeOrderResult)>();
             private int queuedSerial, sentSerial, eventTick;
-            private volatile bool deliveryFailed;
+            private long queuedOrders, sentOrders;
+            private volatile byte failed;
             private Task? pump;
+            internal readonly int Epoch = RandomNumberGenerator.GetInt32(1, int.MaxValue);
+            internal long SentBytes, SentFrames, LastSend, MaxAge, MaxEventAge, DrainTicks;
+            internal string Failure { get; private set; } = "";
 
-            public void Start(Stream stream) => pump = WriteViews(stream);
+            public void Start(Stream stream, bool gzip = false) => pump = WriteViews(stream, gzip);
 
-            // Begin delivery after the history already present in the restored
-            // game. Newly generated events continue at the next exact serial.
             public void Resume(int serial)
             {
                 lock (pending) queuedSerial = sentSerial = serial;
             }
 
-            public bool Send(DuelView? view)
+            internal bool Fail(byte error)
             {
                 lock (pending)
                 {
-                    if (deliveryFailed) return false;
-                    if (view != null && view.Map == Arena.Ridge && !Append(view))
+                    if (failed == 0)
                     {
-                        // A lost serial or sustained pressure is a failed
-                        // connection. Do not publish a state missing its hits.
-                        deliveryFailed = true;
+                        Failure = error == DuelWire.EventFailure ? "combat delivery" : "order delivery";
+                        failed = error;
                         views.Writer.TryComplete();
-                        return false;
                     }
-                    return views.Writer.TryWrite(view);
+                    return false;
                 }
             }
 
-            private bool Append(DuelView view)
+            internal bool Outcome(long sequence, RidgeOrderResult result)
             {
-                // Bound the entire unacknowledged window including any batch
-                // already being written. Copy only the new tail of local history.
+                lock (pending)
+                {
+                    if (failed != 0) return false;
+                    if (outcomes.Count == BattleEvent.Backlog) return Fail(DuelTransport.OrderFailure);
+                    outcomes.Enqueue((sequence, result));
+                    queuedOrders++;
+                    return true;
+                }
+            }
+
+            public bool Send(DuelView? view)
+            {
+                long now = Stopwatch.GetTimestamp();
+                lock (pending)
+                {
+                    if (failed != 0) return false;
+                    if (view != null && view.Map == Arena.Ridge && !Append(view, now))
+                        return Fail(DuelWire.EventFailure);
+                    return views.Writer.TryWrite((view, queuedOrders, now));
+                }
+            }
+
+            private bool Append(DuelView view, long now)
+            {
                 int through = view.EventSerial;
                 if (through < queuedSerial || through - sentSerial > BattleEvent.Backlog ||
                     view.Events.Length > BattleEvent.Limit ||
@@ -335,71 +456,98 @@ namespace Crossing
                     var e = view.Events[i];
                     if (e.Serial != queuedSerial + 1 || e.Tick < eventTick || e.Tick > view.Tick ||
                         view.Tick - e.Tick >= BattleEvent.Lifetime) return false;
-                    pending.Enqueue(e);
+                    pending.Enqueue((e, now));
                     queuedSerial = e.Serial;
                     eventTick = e.Tick;
                 }
                 return true;
             }
 
-            private BattleEvent[] Batch(int through)
+            private void Batch(int serial, long through, out BattleEvent[] events,
+                out (long, RidgeOrderResult)[] decisions)
             {
                 lock (pending)
                 {
-                    // A newer state may already be waiting behind this one.
-                    // Events beyond this frame's serial belong to that state.
-                    int count = through - sentSerial;
-                    if ((uint)count > pending.Count) throw new InvalidDataException();
-                    if (count == 0) return Array.Empty<BattleEvent>();
-                    var batch = new BattleEvent[count];
-                    for (int i = 0; i < count; i++) batch[i] = pending.Dequeue();
-                    return batch;
+                    int count = serial - sentSerial;
+                    long orders = through - sentOrders;
+                    if ((uint)count > pending.Count || orders < 0 || orders > outcomes.Count)
+                        throw new InvalidDataException();
+                    events = count == 0 ? Array.Empty<BattleEvent>() : new BattleEvent[count];
+                    decisions = orders == 0 ? Array.Empty<(long, RidgeOrderResult)>() :
+                        new (long, RidgeOrderResult)[orders];
+                    int i = 0;
+                    foreach (var entry in pending)
+                    {
+                        if (i == count) break;
+                        events[i++] = entry.Event;
+                    }
+                    i = 0;
+                    foreach (var entry in outcomes)
+                    {
+                        if (i == orders) break;
+                        decisions[i++] = entry;
+                    }
                 }
             }
 
-            private async Task WriteViews(Stream stream)
+            private async Task WriteViews(Stream stream, bool gzip)
             {
                 using var output = new MemoryStream();
+                using var encoded = gzip ? new MemoryStream() : null;
                 using var writer = new BinaryWriter(output);
                 using var deadline = new CancellationTokenSource();
-                int sentRevision = -1;
                 try
                 {
-                    await foreach (var view in views.Reader.ReadAllAsync())
+                    await foreach (var (view, through, at) in views.Reader.ReadAllAsync())
                     {
-                        if (deliveryFailed) break;
+                        if (failed != 0) break;
                         output.SetLength(0);
                         if (view == null) writer.Write(DuelWire.Waiting);
-                        else DuelWire.WriteView(writer, view, sentRevision, Batch(view.EventSerial));
+                        else
+                        {
+                            Batch(view.EventSerial, through, out var events, out var decisions);
+                            DuelTransport.WriteReport(writer, Epoch, SentFrames + 1, view, events, through, decisions);
+                        }
+                        var frame = view != null && encoded != null ? DuelTransport.Pack(output, encoded) : output;
                         deadline.CancelAfter(5000);
-                        await stream.WriteAsync(output.GetBuffer().AsMemory(0, (int)output.Length), deadline.Token);
+                        await stream.WriteAsync(frame.GetBuffer().AsMemory(0, (int)frame.Length), deadline.Token);
                         deadline.CancelAfter(Timeout.Infinite);
-                        // A queued view can disappear under pressure. Never
-                        // reference its settings until a write actually succeeds.
+                        LastSend = Stopwatch.GetTimestamp();
+                        SentBytes += frame.Length;
+                        MaxAge = Math.Max(MaxAge, LastSend - at);
                         if (view != null)
                         {
-                            sentRevision = view.ConfigRevision;
-                            lock (pending) sentSerial = view.EventSerial;
+                            SentFrames++;
+                            lock (pending)
+                            {
+                                while (sentSerial < view.EventSerial)
+                                {
+                                    MaxEventAge = Math.Max(MaxEventAge, LastSend - pending.Dequeue().At);
+                                    sentSerial++;
+                                }
+                                while (sentOrders < through) { outcomes.Dequeue(); sentOrders++; }
+                            }
                         }
                     }
-                    if (deliveryFailed)
+                    if (failed != 0)
                     {
                         deadline.CancelAfter(5000);
-                        await stream.WriteAsync(new byte[] { DuelWire.EventFailure }, deadline.Token);
+                        await stream.WriteAsync(new byte[] { failed }, deadline.Token);
                     }
                 }
                 catch (Exception e) when (DuelWire.NetworkError(e) || e is OperationCanceledException)
                 {
-                    // Refuse the next enqueue so the other seat gets its result.
+                    Failure = e is OperationCanceledException ? "write timeout" : "write failed";
                     views.Writer.TryComplete();
                 }
             }
 
             public void Complete()
             {
-                // Drain the last view only after authority has stopped.
+                long start = Stopwatch.GetTimestamp();
                 views.Writer.TryComplete();
                 pump?.GetAwaiter().GetResult();
+                DrainTicks = Stopwatch.GetTimestamp() - start;
             }
         }
     }

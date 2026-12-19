@@ -12,8 +12,8 @@ namespace Crossing
         private enum FieldGesture { Context, Move, AttackMove }
         private FieldGesture fieldGesture;
         private bool cautiousTravel,autoRally,exactGroup;
-        private static bool RidgeAlt => Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
-        private FieldGesture Gesture => Input.GetKey(KeyCode.X) ? FieldGesture.AttackMove :
+        private static bool RidgeAlt => RidgeBindings.Alt;
+        private FieldGesture Gesture => !keys.TapAttack && keys.Held(RidgeKey.AttackMove) ? FieldGesture.AttackMove :
             RidgeAlt ? FieldGesture.Move : fieldGesture;
         private OrderFlags Travel => cautiousTravel ? OrderFlags.Cautious : OrderFlags.Direct;
 
@@ -26,8 +26,9 @@ namespace Crossing
             ordersOpen=false;
             fieldGesture=gesture;
             painted=Sheet.None;
-            Notice(gesture==FieldGesture.AttackMove ? "Right-click to attack-move. Esc cancels." :
-                "Right-click to move to the exact point. Esc cancels.");
+            string key=keyboardAim ? "Enter" : "Right-click";
+            Notice(gesture==FieldGesture.AttackMove ? $"{key} to attack-move. Esc cancels." :
+                $"{key} to move to the exact point. Esc cancels.");
         }
 
         private Target BareGround(Vector2 pixel)
@@ -121,10 +122,10 @@ namespace Crossing
             Pair(308,"Pinned","Automatic",autoRally,b=>autoRally=b);
             ui.Button(new Rect(x+13,351,165,36),"Exact move   Alt",()=>ArmGesture(FieldGesture.Move),
                 enabled:t.Movers>0,size:15);
-            ui.Button(new Rect(x+184,351,165,36),"Attack-move   X",()=>ArmGesture(FieldGesture.AttackMove),
+            ui.Button(new Rect(x+184,351,165,36),"Attack-move   "+Shortcut(RidgeKey.AttackMove),()=>ArmGesture(FieldGesture.AttackMove),
                 enabled:t.Movers>0,size:15);
-            Say(391,"Hold Alt or X and right-click through targets.",White);
-            Say(416,"Shift + right-click queues. Stop clears the route.",White);
+            Say(391,"Alt or "+Shortcut(RidgeKey.AttackMove)+" to move through targets. F1 for controls.",White);
+            Say(416,"Shift queues. "+Shortcut(RidgeKey.Append)+" toggles queue and add.",White);
             Say(441,"Alt + group number selects the carriers.",Quiet);
             string queue="Select one crew to inspect its queue.";
             if (t.Count==1 && t.First is Contact u)

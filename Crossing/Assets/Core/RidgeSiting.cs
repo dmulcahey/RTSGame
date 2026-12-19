@@ -381,6 +381,7 @@ namespace Crossing
                 {
                     if(known.WorldScale && !AffectedSite(siteBuffer,known.Scale.Wall(u.Kind),x,y,p.X,p.Y) ||
                         RidgeConvoy.Clear(known,u.Kind,x,y,p.X,p.Y)) { x=p.X; y=p.Y; continue; }
+                    RouteObserved?.Invoke(u.Id,RidgeRouteSignal.SiteInvalidated);
                     var route=FieldRoute(u,u.TargetX,u.TargetY);
                     if(route!=null && (u.Duty==Duty.Off || SafeTrip(u,route)))
                     {

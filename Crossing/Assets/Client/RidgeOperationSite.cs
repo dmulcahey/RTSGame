@@ -104,7 +104,7 @@ namespace Crossing
             if (actor==null || OperationSiteKind(actor,operationSite) is not Hull kind) return;
             string reason="Choose a position near the highlighted facility.";
             Color colour=White;
-            if ((!siteOverHud || fixedPoint.HasValue) && TrySiteGround(v,Input.mousePosition,out int x,out int y))
+            if ((!siteOverHud || fixedPoint.HasValue) && TrySiteGround(v,FieldPixel,out int x,out int y))
             {
                 var order=Positioned(x,y);
                 reason=ExactOperationNeed(v,actor,order);

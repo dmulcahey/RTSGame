@@ -220,7 +220,7 @@ namespace Crossing
                 if(ui.LabelWidth(status,12,false)>width) status=sky+forecast;
                 if(ui.LabelWidth(status,12,false)>width) status=forecast;
             }
-            CommandTab(CommandTool.Tactics,"T","Tactics",ToggleTactics,tacticsOpen,status);
+            CommandTab(CommandTool.Tactics,Shortcut(RidgeKey.Tactics),"Tactics",ToggleTactics,tacticsOpen,status);
             if(!tacticsOpen) return;
             var actor=TacticalActor(v);
             ui.Card(new Rect(16,161,566,425));

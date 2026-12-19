@@ -191,15 +191,15 @@ namespace Crossing
             if(Input.GetMouseButtonDown(1)) return ExitHomestead();
             if (v.Layout.WorldScale)
             {
-                if (Input.GetKeyDown(KeyCode.LeftArrow)) { CycleHomeCrew(-1); return true; }
-                if (Input.GetKeyDown(KeyCode.RightArrow)) { CycleHomeCrew(1); return true; }
-                if (AdjustAim(v,Input.mousePosition)) return true;
+                if (keys.Down(RidgeKey.PreviousSite)) { CycleHomeCrew(-1); return true; }
+                if (keys.Down(RidgeKey.NextSite)) { CycleHomeCrew(1); return true; }
+                if (AdjustAim(v,FieldPixel)) return true;
             }
-            if(Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
+            if(keys.Down(RidgeKey.Confirm))
             { AcceptHomestead(); return true; }
             bool blocked=ui.Hit(pointer,false);
-            ridge!.Navigate(blocked);
-            if(!blocked) AimHomestead(v,Input.mousePosition,Input.GetMouseButtonDown(0));
+            ridge!.Navigate(blocked,keys,keyboardAim);
+            if(!blocked) AimHomestead(v,FieldPixel,Input.GetMouseButtonDown(0) || keyboardAim && keys.Down(RidgeKey.Pick));
             return true;
         }
 

@@ -41,6 +41,7 @@ namespace Crossing
     {
         private void ActorState(MatchStream stream)
         {
+            if (stream.Reading) candidates = null;
             var actors = new ActorTable(stream, ScaledMatch, sides);
             units.Transfer(stream, actors.RosterEntry, ScaledMatch ? RidgeCapacity.Contacts : 200_000);
             stream.List(quarters, actors.Room, ScaledMatch ? RidgeCapacity.Contacts : 200_000);

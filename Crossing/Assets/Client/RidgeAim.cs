@@ -19,7 +19,7 @@ namespace Crossing
         private float rotateAgain;
         private bool SiteAiming => choosingHome || placement.HasValue || PlacingCampus || positioningOperation;
         private bool CanTurn => homeCrew==0 && placement!=Hull.Ferry;
-        private static bool ConfirmPoint => Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter);
+        private bool ConfirmPoint => keys.Down(RidgeKey.Confirm);
         private bool ConfirmPinned => fixedPoint.HasValue && ConfirmPoint;
 
         private void ResetAim()
@@ -92,7 +92,7 @@ namespace Crossing
         {
             if (!v.Layout.WorldScale || !SiteAiming && !(PlacingBridge && v.Layout.FreeSpans) ||
                 homePending || ridge==null) return false;
-            if (Input.GetKeyDown(KeyCode.N))
+            if (keys.Down(RidgeKey.Coordinates))
             {
                 coordinateText="";
                 coordinateError=false;
@@ -100,22 +100,22 @@ namespace Crossing
                 return true;
             }
             if (PlacingBridge) return false;
-            if (Input.GetKeyDown(KeyCode.Backspace))
+            if (keys.Down(RidgeKey.Unpin))
             {
                 fixedPoint=null;
                 homePinned=false;
                 return true;
             }
-            if (CanTurn && placement!=Hull.Dock && Input.GetKeyDown(KeyCode.F6)) trafficHints=!trafficHints;
+            if (CanTurn && placement!=Hull.Dock && keys.Down(RidgeKey.Traffic)) trafficHints=!trafficHints;
             if (!PlacingCampus && !positioningOperation && CanTurn && placement!=Hull.Dock)
             {
-                if (Input.GetKeyDown(KeyCode.F7)) gunHints=!gunHints;
-                if (Input.GetKeyDown(KeyCode.F8)) sightHints=!sightHints;
+                if (keys.Down(RidgeKey.Guns)) gunHints=!gunHints;
+                if (keys.Down(RidgeKey.Sight)) sightHints=!sightHints;
             }
             if (!CanTurn) return false;
-            int direction=Input.GetKey(KeyCode.Period) ? 1 : Input.GetKey(KeyCode.Comma) ? -1 : 0;
-            bool fresh=Input.GetKeyDown(KeyCode.Period) || Input.GetKeyDown(KeyCode.Comma);
-            bool reset=Input.GetKeyDown(KeyCode.R),align=Input.GetKeyDown(KeyCode.Z);
+            int direction=keys.Held(RidgeKey.Next) ? 1 : keys.Held(RidgeKey.Previous) ? -1 : 0;
+            bool fresh=keys.Down(RidgeKey.Next) || keys.Down(RidgeKey.Previous);
+            bool reset=keys.Down(RidgeKey.ResetAngle),align=keys.Down(RidgeKey.Align);
             if (!reset && !align && (direction==0 || !fresh && Time.unscaledTime<rotateAgain)) return false;
             bool valid=CurrentAim(v,pixel,out int x,out int y,out int heading);
             if (reset) aimHeading=null;
@@ -164,7 +164,7 @@ namespace Crossing
             if (coordinateText==null) return false;
             if (v==null || !v.Layout.WorldScale || !SiteAiming && !PlacingBridge ||
                 (choosingHome ? !HomeReady(v) || homePending : !CanCommand) || adminOpen || confirming ||
-                Input.GetKeyDown(KeyCode.Escape) || Input.GetMouseButtonDown(1))
+                keys.Down(RidgeKey.Cancel) || Input.GetMouseButtonDown(1))
             {
                 coordinateText=null;
                 painted=Sheet.None;
@@ -217,23 +217,23 @@ namespace Crossing
                 bool turn=CanTurn;
                 const float width=450;
                 ui.Surface(new Rect(16,top,width,turn ? 102 : 56));
-                bool target=CurrentAim(v,Input.mousePosition,out int x,out int y,out int heading);
+                bool target=CurrentAim(v,FieldPixel,out int x,out int y,out int heading);
                 string position=target ? $"X {x}   Y {y} mm" : "Aim at the ground";
-                string lockText=fixedPoint.HasValue ? "Pinned   ·   Enter confirms   ·   Backspace releases" : "N   coordinates";
+                string lockText=fixedPoint.HasValue ? "Pinned   ·   Enter confirms   ·   Backspace releases" : Shortcut(RidgeKey.Coordinates)+"   coordinates";
                 string bearing=turn ? "   ·   "+Degrees(heading) : "";
                 ui.Fit(new Rect(28,top+3,width-24,23),position+bearing+"   ·   "+lockText,15,Mint,true);
                 if (turn)
                 {
-                    ui.Fit(new Rect(28,top+26,width-24,23),", / .   Turn 15°   ·   Shift 1°   ·   Alt 0.1°   ·   R reset   ·   Z align",15,White);
+                    ui.Fit(new Rect(28,top+26,width-24,23),$"{Shortcut(RidgeKey.Previous)} / {Shortcut(RidgeKey.Next)}   Turn 15°   ·   Shift 1°   ·   Alt 0.1°   ·   {Shortcut(RidgeKey.ResetAngle)} reset   ·   {Shortcut(RidgeKey.Align)} align",15,White);
                     string State(bool on)=>on ? "on" : "off";
                     string hints=placement==Hull.Dock ? "Slip and exit marked   ·   Amber warns of obstructions" :
                         PlacingCampus || positioningOperation ?
-                        $"F6 Access {State(trafficHints)}   ·   Z copies nearest friendly building" :
-                        $"F6 Access {State(trafficHints)}   ·   F7 Range {State(gunHints)}   ·   F8 Sight {State(sightHints)}";
+                        $"{Shortcut(RidgeKey.Traffic)} Access {State(trafficHints)}   ·   {Shortcut(RidgeKey.Align)} copies nearest friendly building" :
+                        $"{Shortcut(RidgeKey.Traffic)} Access {State(trafficHints)}   ·   {Shortcut(RidgeKey.Guns)} Range {State(gunHints)}   ·   {Shortcut(RidgeKey.Sight)} Sight {State(sightHints)}";
                     ui.Fit(new Rect(28,top+49,width-24,23),hints,14,Quiet);
                 }
                 string note=turn ? placement==Hull.Dock && !aimHeading.HasValue ? "Aligned to bank" :
-                    "Heading clockwise from north   ·   Z copies nearest friendly building" : "Click to choose   ·   Esc cancels";
+                     $"Heading clockwise from north   ·   {Shortcut(RidgeKey.Align)} copies nearest friendly building" : "Click to choose   ·   Esc cancels";
                 if (turn && target && placement!=Hull.Dock && v.Layout.Contains(x,y) &&
                     PreviewLot(v,x,y,heading) is RidgeSite site)
                 {

@@ -194,7 +194,7 @@ namespace Crossing
             string status=blocked==null || blocked.BlockedExit || blocked.Evacuating || blocked.GridMode==RidgeGrid.Suspended ? alert :
                 blocked.GridHeld==RidgeGrid.Power ? "Low power" :
                 blocked.GridHeld==RidgeGrid.Compute ? "Low compute" : "Power + compute";
-            CommandTab(CommandTool.Services,"U","Services",ToggleUtilities,utilitiesOpen,status,blocked!=null);
+            CommandTab(CommandTool.Services,Shortcut(RidgeKey.Utilities),"Services",ToggleUtilities,utilitiesOpen,status,blocked!=null);
             if(!utilitiesOpen) return;
             if (v.Layout.WorldScale) SiteGrid(v);
             ui.Card(new Rect(16,119,554,461));

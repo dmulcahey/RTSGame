@@ -15,13 +15,13 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL24 carries the survey scale, bearings and bounded owner command queues.
+    // DL25 adds capacity checks and ordered, issuer-only outcomes.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x34324C44;
+        public const uint Version = 0x35324C44;
         public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size, OrderLimit = PlanRow.Budget + 1;
         private const byte ScaledArena = 0x80;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
@@ -1095,13 +1095,13 @@ namespace Crossing
     public sealed class DuelLink : IDisposable
     {
         private readonly TcpClient socket = new TcpClient(AddressFamily.InterNetwork);
-        private readonly Queue<Directive> pending = new Queue<Directive>();
+        private readonly DuelOrders pending = new DuelOrders();
+        private readonly DuelTransport.Receiver reports = new DuelTransport.Receiver();
         private readonly Queue<BattleEvent> inbox = new Queue<BattleEvent>();
         private bool unread;
         private int receivedSerial, receivedTick;
         private readonly bool localBot, restored;
-        private long submittedOrders;
-        internal long SubmittedOrders { get { lock (pending) return submittedOrders; } }
+        internal long SubmittedOrders { get { lock (pending) return pending.Submitted; } }
         private volatile DuelView? latest;
         private volatile string status = "Connecting";
         private volatile bool closed;
@@ -1127,7 +1127,7 @@ namespace Crossing
             }
         }
 
-        private bool Publish(DuelView view)
+        private bool Publish(DuelView view, (long Sequence, RidgeOrderResult Result)[] outcomes)
         {
             lock (inbox)
             {
@@ -1142,12 +1142,16 @@ namespace Crossing
                     status = "Match disconnected. Too many unread combat events.";
                     return false;
                 }
-                foreach (var e in view.Events) inbox.Enqueue(e);
-                receivedSerial = view.EventSerial;
-                if (view.Events.Length > 0) receivedTick = view.Events[view.Events.Length - 1].Tick;
-                status = view.Winner == -1 ? "Connected" : "Match complete";
-                latest = view;
-                unread = true;
+                lock (pending)
+                {
+                    pending.Publish(outcomes, view);
+                    foreach (var e in view.Events) inbox.Enqueue(e);
+                    receivedSerial = view.EventSerial;
+                    if (view.Events.Length > 0) receivedTick = view.Events[view.Events.Length - 1].Tick;
+                    status = view.Winner == -1 ? "Connected" : "Match complete";
+                    latest = view;
+                    unread = true;
+                }
                 return true;
             }
         }
@@ -1166,18 +1170,21 @@ namespace Crossing
         // The server remains paused through the last planned command. A
         // partial TCP read can delay Resume, never let a tick race the plan.
         private int submittedAt=-1;
-        public bool SubmitPlan(Directive[] orders,int tick)
+        public bool SubmitPlan(Directive[] orders,int tick) => SubmitPlan(orders, tick, out _);
+
+        public bool SubmitPlan(Directive[] orders, int tick, out long firstSequence)
         {
+            firstSequence = 0;
             lock(pending)
             {
                 var v=latest;
                 if(orders==null || tick==submittedAt || closed || !localBot || v==null || !v.Solo || v.Map!=Arena.Ridge ||
                     v.Seat!=0 || v.Tick!=tick || !v.Paused || v.Winner>=0 ||
-                    orders.Length>=DuelWire.OrderLimit-pending.Count) return false;
+                    !pending.Fits(orders.Length + 1)) return false;
                 foreach(var d in orders)
                     if(!PlanRow.Allowed(d.Action) || !DirectiveCodec.ValidExtension(d,v.Layout.WorldScale)) return false;
                 submittedAt=tick;
-                submittedOrders += orders.Length + 1;
+                firstSequence = pending.Submitted + 1;
                 foreach(var d in orders) pending.Enqueue(d);
                 pending.Enqueue(new Directive(Maneuver.Pause,0));
                 Monitor.Pulse(pending);
@@ -1185,13 +1192,22 @@ namespace Crossing
             }
         }
 
-        public bool Send(Directive order)
+        // Read on the game thread, including after the terminal view.
+        public bool TryReadReceipt(out OrderReceipt receipt)
         {
+            lock (pending) return pending.TryRead(out receipt);
+        }
+
+        public bool Send(Directive order) => Send(order, out _);
+
+        public bool Send(Directive order, out long sequence)
+        {
+            sequence = 0;
             lock (pending)
             {
                 var view = latest;
                 bool admin = order.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Pause or Maneuver.Step;
-                if (closed || view == null || view.Winner != -1 || pending.Count >= DuelWire.OrderLimit ||
+                if (closed || view == null || view.Winner != -1 || !pending.Fits(1) ||
                     order.Action > (view.Map == Arena.Ridge ? RidgeStanding.Last : Maneuver.Concede) ||
                     (admin && (!localBot || !view.Solo || view.Seat != 0)) ||
                     !DirectiveCodec.ValidExtension(order,view.Map==Arena.Ridge && view.Layout.WorldScale))
@@ -1203,8 +1219,7 @@ namespace Crossing
                     // fingerprint detects drift. Only the host grants permissions.
                     order = new Directive(Maneuver.Commit, 1, view.Layout.Agreement(view.Config), view.ConfigRevision);
                 }
-                pending.Enqueue(order);
-                submittedOrders++;
+                sequence = pending.Enqueue(order);
                 Monitor.Pulse(pending);
                 return true;
             }
@@ -1233,6 +1248,7 @@ namespace Crossing
                 w.Write(DuelWire.Version);
                 w.Write(Encoding.ASCII.GetBytes(token));
                 w.Write((byte)side);
+                DuelTransport.WriteCapabilities(w, true);
                 output.WriteTo(stream);
                 new Thread(() => WriteOrders(stream))
                     { IsBackground = true, Name = "Duel orders" }.Start();
@@ -1240,15 +1256,18 @@ namespace Crossing
                 {
                     byte message = reader.ReadByte();
                     if (message == DuelWire.Denied) { status = "Invite rejected"; return; }
+                    if (message == DuelTransport.OrderFailure) { status = "Match disconnected. Order delivery failed."; return; }
                     if (message == DuelWire.EventFailure) { status = "Match disconnected. Combat delivery failed."; return; }
                     if (message == DuelWire.Waiting && latest == null)
                         status = "Waiting for opponent";
-                    else if (message == DuelWire.Playing)
+                    else if (message is DuelTransport.Report or DuelTransport.Gzip)
                     {
-                        DuelView view = DuelWire.ReadView(reader, latest);
+                        DuelView view = message == DuelTransport.Gzip
+                            ? reports.Unpack(reader, latest, out var outcomes)
+                            : reports.Read(reader, latest, out outcomes);
                         if (view.Own != side && !(view.Map == Arena.Ridge && view.Seat == 1)) throw new InvalidDataException();
                         if (view.Map == Arena.Ridge && view.Solo != localBot) throw new InvalidDataException();
-                        if (!Publish(view) || view.Winner != -1) return;
+                        if (!Publish(view, outcomes) || view.Winner != -1) return;
                     }
                     else throw new InvalidDataException();
 
@@ -1266,13 +1285,25 @@ namespace Crossing
             finally { Dispose(); }
         }
 
+        // Explicit retries use this link's unacknowledged original bytes.
+        // Never turn a new gesture into an implicit retry on payload equality.
+        internal bool Retry(long sequence)
+        {
+            lock (pending)
+            {
+                if (closed || latest?.Winner != -1 || !pending.Retry(sequence)) return false;
+                Monitor.Pulse(pending);
+                return true;
+            }
+        }
+
         // One writer after the hello. Neither a quiet server nor a partial
         // inbound frame delays an order. Never touch the socket under the lock.
         private void WriteOrders(NetworkStream stream)
         {
             try
             {
-                using var output = new MemoryStream(DuelWire.OrderLimit * DuelWire.OrderBytes);
+                using var output = new MemoryStream(DuelWire.OrderLimit * DuelTransport.CommandBytes);
                 using var w = new BinaryWriter(output);
                 while (true)
                 {
@@ -1283,12 +1314,13 @@ namespace Crossing
                         if (closed || latest?.Winner >= 0) return;
                         while (pending.Count > 0)
                         {
-                            DirectiveCodec.Write(w,pending.Dequeue());
+                            var next = pending.Dequeue();
+                            DuelTransport.WriteCommand(w, reports.Epoch, next.Sequence, next.Order);
                         }
                     }
                     if (output.Length == 0)
                     {
-                        DirectiveCodec.Write(w,new Directive((Maneuver)DuelWire.Pulse));
+                        DuelTransport.WriteCommand(w, reports.Epoch, 0, new Directive((Maneuver)DuelWire.Pulse));
                     }
                     output.WriteTo(stream);
                 }

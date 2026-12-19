@@ -300,8 +300,12 @@ namespace Crossing
             if (!Active(v) || !v.Layout.FreePlacement || !DirectiveCodec.ValidExtension(d,v.Layout.WorldScale)) return false;
             if (d.Action==Maneuver.ResumeSite)
                 return d.Y==0 && RidgeSiting.ResumeProbe(v,d.Unit,d.X).Length==0;
-            return RidgeSiting.IsPlacement(d.Action) &&
-                RidgeSiting.Probe(v,d.Unit,RidgeSiting.Kind(d.Action),d.X,d.Y,d.Heading).Length==0;
+            // Historical fixtures do not carry a deployment plan. Preserve
+            // their offline probe while live positions use the shared preview.
+            if (!v.Layout.WorldScale)
+                return RidgeSiting.IsPlacement(d.Action) &&
+                    RidgeSiting.Probe(v,d.Unit,RidgeSiting.Kind(d.Action),d.X,d.Y,d.Heading).Length==0;
+            return RidgeOrderResult.PreviewSite(v,d).Stage is RidgeOrderStage.Preview or RidgeOrderStage.Warning;
         }
 
         internal static Order Resolve(RidgeField field,DuelView v,IReadOnlyCollection<int> ids,
@@ -583,6 +587,14 @@ namespace Crossing
                 return true;
             }
             int count=pending.Count;
+            // An intact formation can already have this exact footprint, just
+            // translated. A clipped diamond's centroid need not be its aim.
+            // Keep the usual terrain probes and reservations in either case.
+            bool aligned=view.Layout.WorldScale && !water && count<=RidgeCapacity.Mobile;
+            var first=pending[0];
+            for(int i=1;aligned && i<count;i++)
+                aligned=pending[i].Kind==first.Kind && (pending[i].X-first.X)%pitch==0 && (pending[i].Y-first.Y)%pitch==0;
+            var assigned=aligned ? new List<Contact>(count) : null;
             int originX=(int)(sx/count),originY=(int)(sy/count);
             for (int ring=0;pending.Count>0 && ring<=24;ring++)
             for (int k=0;k<Math.Max(1,4*ring) && pending.Count>0;k++)
@@ -606,11 +618,44 @@ namespace Crossing
                     best=j;
                 }
                 if (best<0) continue;
-                if (!send(new Directive(Maneuver.March,pending[best].Id,tx,ty))) return count-pending.Count;
+                if (assigned!=null) assigned.Add(pending[best]);
+                else if (!send(new Directive(Maneuver.March,pending[best].Id,tx,ty))) return count-pending.Count;
                 reserved.Add((tx,ty,pending[best].Kind));
                 pending.RemoveAt(best);
             }
-            return count-pending.Count;
+            if (assigned==null) return count-pending.Count;
+            Span<int> idsBySlot=stackalloc int[assigned.Count];
+            bool keep=pending.Count==0 && Translated(assigned,reserved,idsBySlot);
+            for (int i=0;i<assigned.Count;i++)
+            {
+                var slot=reserved[i];
+                if (!send(new Directive(Maneuver.March,keep ? idsBySlot[i] : assigned[i].Id,slot.x,slot.y))) return i;
+            }
+            return assigned.Count;
+        }
+
+        // Match only a complete one-to-one translation. All actors have the
+        // same clearance. A missing position keeps the original assignment
+        // for the entire selection, including partially filled formations.
+        private static bool Translated(List<Contact> actors,List<(int x,int y,Hull kind)> slots,Span<int> ids)
+        {
+            long dx=0,dy=0;
+            for(int i=0;i<actors.Count;i++)
+            {
+                dx+=actors[i].X-slots[i].x;
+                dy+=actors[i].Y-slots[i].y;
+            }
+            if(dx%actors.Count!=0 || dy%actors.Count!=0) return false;
+            dx/=actors.Count;
+            dy/=actors.Count;
+            for(int i=0;i<slots.Count;i++)
+            {
+                int j=0;
+                while(j<actors.Count && (actors[j].X!=slots[i].x+dx || actors[j].Y!=slots[i].y+dy)) j++;
+                if(j==actors.Count) return false;
+                ids[i]=actors[j].Id;
+            }
+            return true;
         }
     }
 }

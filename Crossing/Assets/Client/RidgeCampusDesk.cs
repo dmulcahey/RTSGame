@@ -112,7 +112,7 @@ namespace Crossing
                 SitePhase.Seating when k.Pending=>"En route",
                 _=>state
             } : state;
-            CommandTab(CommandTool.Works, "V", "Works", ToggleCampus, campusOpen, tab, !k.Online || k.Arrears>0);
+            CommandTab(CommandTool.Works, Shortcut(RidgeKey.Campus), "Works", ToggleCampus, campusOpen, tab, !k.Online || k.Arrears>0);
             if(!campusOpen) return;
             if(PlacingCampus && CheckCampusSite(v)) { DrawCampusSite(v); return; }
             bool Fresh()=>campusOpen && CanCommand && (!planning || v.Layout.WorldScale) && view!=null && view.Layout.Fingerprint==v.Layout.Fingerprint &&

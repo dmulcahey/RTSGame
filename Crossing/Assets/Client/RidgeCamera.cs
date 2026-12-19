@@ -458,7 +458,7 @@ namespace Crossing
         // Reuse ViewRig's screen-relative movement at the current range. Its
         // rescue view has no tether to an individual Ridge support to release.
         public void Pan(Vector2 motion, float dt) => Pan(motion, dt, motion != Vector2.zero &&
-            (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)));
+            RidgeBindings.Shift);
 
         internal void Pan(Vector2 motion, float dt, bool boost)
         {

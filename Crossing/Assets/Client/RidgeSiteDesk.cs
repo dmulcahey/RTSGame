@@ -151,9 +151,12 @@ namespace Crossing
                 if (held && order.Allowed) return "Launch path obstructed. Click to build here anyway.";
             }
             else DrawLandSite(v,site,order.Allowed,obstructed,ink);
-            if (obstructed) return v.Layout.WorldScale ? $"Occupied. Click to send worker #{order.WorkerId} and wait." :
-                $"Clear the footprint before arrival. Left-click to send worker #{order.WorkerId}.";
-            return order.Allowed ? "Left-click   ·   "+order.Hint : order.Hint;
+            if (obstructed)
+            {
+                var (cause,hint)=RidgeOrderResult.Describe(RidgeReason.Occupied);
+                return $"{cause}. {hint}";
+            }
+            return order.Allowed ? (keyboardAim ? "Enter" : "Left-click")+"   ·   "+order.Hint : order.Hint;
         }
 
         private void DrawLandSite(DuelView v,RidgeSite site,bool allowed,bool obstructed,Color ink)

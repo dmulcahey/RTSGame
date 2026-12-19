@@ -1,0 +1,293 @@
+#nullable enable
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using Crossing;
+
+internal static partial class NetworkChecks
+{
+    private static void WriteOpening(BinaryWriter writer, DuelView view) =>
+        DuelTransport.WriteReport(writer, 123, 1, view, view.Events, 0, Array.Empty<(long, RidgeOrderResult)>());
+
+    private static Duel FrozenGame()
+    {
+        var game = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, solo:true, worldScale:true);
+        var ready = new Directive(Maneuver.Commit, 1);
+        Require(game.Apply(0, ready) && game.Apply(1, ready), "transport fixture opening");
+        game.Step();
+        Require(game.Apply(0, new Directive(Maneuver.Pause, 1)), "transport fixture pause");
+        return game;
+    }
+
+    // Lose the acknowledgement after execution and retry against the actual
+    // history. A new, intentional copy of the directive must remain a new job.
+    private static void CommandHistory()
+    {
+        var game = FrozenGame();
+        var start = game.View(0);
+        var train = new Directive(Maneuver.Train, Headquarters(start).Id, (int)Hull.Worker);
+        var history = new DuelHost.Commands();
+        var client = new DuelOrders();
+        long first = client.Enqueue(train);
+        Require(history.Decide(game, 0, first, client.Dequeue().Order, out var accepted, out var lost) &&
+            accepted && lost.Stage == RidgeOrderStage.Reserved && lost.Ticket > 0 && lost.Alloy > 0 && lost.Pending == 1,
+            "first reservation");
+        long applied = game.Operation;
+        Require(client.Retry(first), "lost acknowledgement must be retryable");
+        var retry = client.Dequeue();
+        Require(history.Decide(game, 0, retry.Sequence, retry.Order, out accepted, out var replay) &&
+            !accepted && replay.Equals(lost) && game.Operation == applied && history.Received == 1,
+            "retry repeated execution");
+        client.Publish(new[] { (first, replay), (first, replay) }, game.View(0));
+        Require(client.TryRead(out var received) && received.Sequence == 1 && received.Result.Equals(lost) &&
+            received.ReceivedAt >= received.EnqueuedAt && !client.TryRead(out _) && !client.Retry(first),
+            "duplicate retry delivery");
+        Require(!history.Decide(game, 0, first, new Directive(Maneuver.Concede), out _, out _) &&
+            !history.Decide(game, 0, 3, train, out _, out _), "changed or gapped retry");
+        long second = client.Enqueue(train);
+        Require(history.Decide(game, 0, second, client.Dequeue().Order, out accepted, out var repeated) &&
+            accepted && repeated.Ticket != lost.Ticket && repeated.Alloy == lost.Alloy && repeated.Pending == 2 &&
+            game.View(0).Stock == start.Stock - 2 * lost.Alloy && game.Operation == applied + 1,
+            "deliberate duplicate was deduplicated");
+        var bad = new Directive(Maneuver.Attack, train.Unit, int.MaxValue);
+        Require(history.Decide(game, 0, 3, bad, out accepted, out var refused) && !accepted &&
+            refused.Stage == RidgeOrderStage.Refused && refused.Actor == 0 && refused.Ticket == 0 &&
+            refused.Reason is RidgeReason.Target or RidgeReason.Unavailable &&
+            refused.Tick == repeated.Tick && refused.Tick == lost.Tick, "revealing or missing refusal");
+        for (long seq = 4; seq <= DuelOrders.Window + 1; ++seq)
+            Require(history.Decide(game, 0, seq, bad, out _, out _), "bounded refusal history");
+        Require(!history.Decide(game, 0, 1, train, out _, out _) && game.Operation == applied + 1 &&
+            history.Decide(game, 0, 2, train, out accepted, out replay) && !accepted && replay.Equals(repeated),
+            "oldest surviving or expired retry misidentified");
+        Console.WriteLine($"PASS paused tick {lost.Tick}, lost acknowledgement, changed/gapped/expired retries, two paid tickets, neutral refusal");
+    }
+
+    // Exercise the real peer and link, including a retry crossing the original
+    // in flight, a refusal while paused and the last command before closure.
+    private static void ReceiptConnection()
+    {
+        var game = FrozenGame();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start(1);
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        string token = Guid.NewGuid().ToString("N");
+        using var link = new DuelLink("127.0.0.1", port, token, Side.FarShore, true);
+        Wait(listener.Pending, "receipt connection");
+        using var peer = new DuelHost.Peer(listener.AcceptTcpClient());
+        var invitation = Encoding.ASCII.GetBytes(token);
+        Wait(() => peer.CheckInvite(invitation) == true, "receipt admission");
+        game.OrderChanged += peer.Notify;
+        try
+        {
+            Require(peer.Send(game.View(0)), "receipt opening");
+            Wait(() => link.Latest?.Paused == true, "receipt opening view");
+            int tick = game.Tick;
+            void Receive(long through, bool changed)
+            {
+                bool applied = false;
+                Wait(() => {
+                    Require(peer.Receive(game, 0, out bool accepted), $"receive {through} {peer.Disconnect}");
+                    applied |= accepted;
+                    return peer.ReceivedOrders == through;
+                }, $"orders through {through}");
+                Require(applied == changed && peer.ReportDue && peer.LastDecision >= peer.LastCommand &&
+                    peer.LastCommand >= peer.AdmittedAt, "invalid command admission or save fence");
+            }
+            OrderReceipt Next()
+            {
+                OrderReceipt receipt = default;
+                Wait(() => link.TryReadReceipt(out receipt), $"receipt at tick {game.Tick}");
+                Require(receipt.Result.Seat == 0 && receipt.Result.Tick == tick, "wrong receipt audience or tick");
+                return receipt;
+            }
+            var initial = link.Latest!;
+            int baseId = Headquarters(initial).Id;
+            var train = new Directive(Maneuver.Train, baseId, (int)Hull.Worker);
+            Require(link.Send(train, out long sequence) && sequence == 1, "first input");
+            Receive(1, true);
+            Require(link.Retry(sequence), "in-flight retry");
+            var denied = new Directive(Maneuver.Repair, baseId, int.MaxValue);
+            Require(link.Send(denied, out long refusal) && refusal == 2, "refusal enqueue");
+            Receive(2, false);
+            Require(peer.Send(game.View(0)), "retry/decision batch");
+            var paid = Next();
+            var rejected = Next();
+            Require(paid.Sequence == sequence && paid.Order.Equals(train) &&
+                paid.Result.Stage == RidgeOrderStage.Reserved && paid.Result.Ticket > 0 && paid.Result.Pending == 1 &&
+                rejected.Sequence == refusal && rejected.Result.Stage == RidgeOrderStage.Refused &&
+                !link.TryReadReceipt(out _) && !link.Retry(sequence) && initial.Stock == game.View(0).Stock + paid.Result.Alloy,
+                "lost or repeated paused receipt");
+            Require(link.Send(new Directive(Maneuver.CancelJob, baseId, paid.Result.Ticket)), "cancel enqueue");
+            Receive(3, true);
+            Require(peer.Send(game.View(0)), "cancel batch");
+            var cancel = Next();
+            var settled = Next();
+            Require(cancel.Sequence == 3 && cancel.Result.Stage == RidgeOrderStage.Accepted &&
+                !settled.Decision && settled.Result.Stage == RidgeOrderStage.Cancelled &&
+                settled.Result.Ticket == paid.Result.Ticket && initial.Stock == game.View(0).Stock, "payment settlement");
+            Wait(() => {
+                Require(peer.Receive(game, 0, out _), "heartbeat");
+                return peer.LastPulse != 0;
+            }, "missing quiet heartbeat", 3);
+            Require(link.Send(new Directive(Maneuver.Concede), out sequence) && sequence == 4, "final receipt enqueue");
+            Receive(4, true);
+            Require(peer.Send(game.View(0)), "final receipt report");
+            Wait(() => link.Closed, "receipt terminal");
+            Require(Next().Sequence == 4 && !link.TryReadReceipt(out _) && link.Latest?.Winner == 1 &&
+                link.SubmittedOrders == peer.ReceivedOrders, "final receipt lost");
+            Console.WriteLine("PASS paid order, retry in flight, refusal, cancellation, heartbeat and final decision on one paused TCP tick");
+        }
+        finally { game.OrderChanged -= peer.Notify; }
+    }
+
+    private static void LostTerminal(DuelLink link, Stream stream)
+    {
+        var duel = Duel.RidgeVolleyFixture();
+        using var writer = new BinaryWriter(stream, Encoding.UTF8, true);
+        WriteOpening(writer, duel.View(0));
+        Wait(() => link.Latest != null, "truncated terminal opening");
+        duel.Step();
+        Require(duel.Apply(1, new Directive(Maneuver.Concede)), "truncated terminal fixture");
+        var end = duel.View(0);
+        using var data = new MemoryStream();
+        using var output = new BinaryWriter(data);
+        DuelTransport.WriteReport(output, 123, 2, end, end.Events, 0, Array.Empty<(long, RidgeOrderResult)>());
+        stream.Write(data.GetBuffer(), 0, (int)data.Length - 1);
+        stream.Dispose();
+        Wait(() => link.Closed, "lost final volley remained live");
+        Require(link.Status.Contains("lost") && link.Latest!.Winner == -1 && link.Latest.EventSerial == 0 &&
+            link.Consume()?.Events.Length == 0, "partial terminal published or silent loss");
+        Console.WriteLine("PASS missing final byte disconnects before any of 70 impacts or the result publish");
+    }
+
+    private static void ZeroProgress()
+    {
+        using var gate = new DelayedStream();
+        var writer = new DuelHost.ViewWriter();
+        var game = FrozenGame();
+        writer.Start(gate);
+        Require(writer.Send(game.View(0)) && gate.Entered.Task.Wait(2000), "zero progress entry");
+        writer.Complete();
+        Require(writer.Failure == "write timeout" && !writer.Send(game.View(0)) && writer.SentFrames == 0,
+            "zero progress writer accepted another state");
+        Console.WriteLine("PASS zero-progress stream refused after bounded drain");
+    }
+
+    private static void StateRecovery()
+    {
+        var game = FrozenGame();
+        var start = game.View(0);
+        Require(game.Apply(0,new Directive(Maneuver.Reserve,0,20,10)), "same-tick update");
+        var middle = game.View(0);
+        Require(game.Apply(0,new Directive(Maneuver.Reserve,0,40,10)), "same-tick replacement");
+        var last = game.View(0);
+        byte[] Packet(DuelView view, long revision, bool gzip, int epoch = 83, long through = 0)
+        {
+            using var data = new MemoryStream();
+            using var compressed = new MemoryStream();
+            using var output = new BinaryWriter(data);
+            DuelTransport.WriteReport(output, epoch, revision, view, view.Events, through,
+                Array.Empty<(long, RidgeOrderResult)>());
+            return (gzip ? DuelTransport.Pack(data, compressed) : data).ToArray();
+        }
+        static DuelView Receive(DuelTransport.Receiver receiver, byte[] bytes, DuelView? prior)
+        {
+            using var input = new BinaryReader(new MemoryStream(bytes, false));
+            var view = input.ReadByte() switch
+            {
+                DuelTransport.Gzip => receiver.Unpack(input, prior, out _),
+                DuelTransport.Report => receiver.Read(input, prior, out _),
+                _ => throw new InvalidDataException()
+            };
+            Require(input.BaseStream.Position == bytes.Length, "trailing report data");
+            return view;
+        }
+        static void Reject(Action read, string why)
+        {
+            try { read(); }
+            catch (Exception e) when (e is EndOfStreamException or InvalidDataException) { return; }
+            throw new InvalidOperationException("accepted " + why);
+        }
+        foreach (bool compressed in new[] { false, true })
+        {
+            var receiver = new DuelTransport.Receiver();
+            var first = Packet(start,1,compressed);
+            var missing = Packet(middle,2,compressed);
+            var current = Packet(last,3,compressed);
+            Require(first[0] == (compressed ? DuelTransport.Gzip : DuelTransport.Report), "wrong negotiated codec");
+            var prior = Receive(receiver,first,null);
+            Reject(() => Receive(receiver,current[..^1],prior),"truncated report");
+            Require(receiver.Revision==1, "partial input advanced baseline");
+            Reject(() => Receive(receiver,Packet(last,3,compressed,through:1),prior),"missing outcome");
+            var recovered = Receive(receiver,current,prior);
+            Require(recovered.Tick==prior.Tick && recovered.KeepAlloy==40 && recovered.KeepRare==10 &&
+                prior.KeepAlloy==0 && receiver.Revision==3, "skipped or mutable report");
+            Reject(() => Receive(receiver,missing,recovered),"stale report");
+            Reject(() => Receive(receiver,current,recovered),"duplicate report");
+            Reject(() => Receive(receiver,Packet(last,4,compressed,84),recovered),"changed epoch");
+            var restart = Receive(new DuelTransport.Receiver(),Packet(last,1,compressed,84),null);
+            Require(restart.KeepAlloy==40 && restart.Config.Equals(last.Config), "session did not reset to a full report");
+            if (compressed)
+            {
+                BitConverter.GetBytes(DuelTransport.MaxReport+1).CopyTo(current,1);
+                Reject(() => Receive(new DuelTransport.Receiver(),current,null),"oversized output");
+            }
+        }
+        Scenario.Audience(game);
+        var spectator = game.WatchReport(RidgeWatch.All);
+        Reject(() => Packet(spectator,1,true),"unfiltered spectator packet");
+        var writer = new DuelHost.ViewWriter();
+        var ticket = new RidgeOrderResult(last.Tick,0,Headquarters(last).Id,RidgeOrderStage.Completed,
+            job:new Job{Id=1});
+        using var stream = new MemoryStream();
+        writer.Start(stream);
+        for (int i=0;i<BattleEvent.Backlog;i++) Require(writer.Outcome(0,ticket), "premature decision overflow");
+        Require(!writer.Outcome(0,ticket) && !writer.Send(last), "silent decision loss");
+        writer.Complete();
+        Require(stream.Length==1 && stream.GetBuffer()[0]==DuelTransport.OrderFailure,"missing order delivery failure");
+        Console.WriteLine("PASS full and compressed gap recovery, stale, partial, duplicate, epoch, oversized, spectator and outcome-overflow refusal");
+    }
+
+    private static void AdmissionChecks()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback,0);
+        listener.Start(1);
+        var token=Encoding.ASCII.GetBytes(Guid.NewGuid().ToString("N"));
+        using var client=new TcpClient(AddressFamily.InterNetwork) { NoDelay=true,ReceiveTimeout=1500 };
+        client.Connect((IPEndPoint)listener.LocalEndpoint);
+        using var peer=new DuelHost.Peer(listener.AcceptTcpClient());
+        using var send=new BinaryWriter(client.GetStream());
+        send.Write(DuelWire.Version); send.Write(token); send.Write((byte)Side.Custodians);
+        Require(peer.CheckInvite(token)==null, "partial hello committed a seat");
+        send.Write(RidgeCapacity.Default.Version); send.Write(RidgeCapacity.Mobile+1);
+        send.Write(RidgeCapacity.Sites); send.Write(DuelWire.OrderLimit); send.Write(DuelTransport.Report);
+        Wait(()=> peer.CheckInvite(token)==false,"incompatible capacity admitted");
+        Require(client.GetStream().ReadByte()==DuelWire.Denied && peer.AdmittedAt==0, "incompatible peer got a view");
+
+        using var sender=new TcpClient(AddressFamily.InterNetwork) {NoDelay=true};
+        sender.Connect((IPEndPoint)listener.LocalEndpoint);
+        using var stalled=new DuelHost.Peer(listener.AcceptTcpClient());
+        using var output=new BinaryWriter(sender.GetStream());
+        output.Write(DuelWire.Version); output.Write(token); output.Write((byte)Side.Custodians);
+        DuelTransport.WriteCapabilities(output);
+        Wait(()=>stalled.CheckInvite(token)==true,"partial-frame sender admission");
+        output.Write((byte)0);
+        Wait(()=>!stalled.Receive(null,0,out _),"partial sender renewed heartbeat",8);
+        Require(stalled.Disconnect=="idle" && stalled.ReceivedOrders==0,"partial sender counted as progress");
+        Console.WriteLine("PASS incompatible capacity rejected and idle partial sender disconnected without occupying the command queue");
+    }
+
+    internal static void TransportChecks()
+    {
+        CommandHistory();
+        StateRecovery();
+        AdmissionChecks();
+        ReceiptConnection();
+        VolleyConnection(LostTerminal);
+        ZeroProgress();
+    }
+}

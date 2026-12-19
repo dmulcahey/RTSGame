@@ -33,7 +33,7 @@ namespace Crossing
         private AudioSource audioBus = null!;
         private AudioClip orderSound = null!, shotSound = null!;
         private static string NameOf(Side value) => value == Side.Custodians ? "Custodians" : "Far Shore";
-        private Vector2 Pointer => new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
+        private Vector2 Pointer => new Vector2(FieldPixel.x, Screen.height - FieldPixel.y);
         private float Scale => FieldHud.LayoutScale(Screen.width, Screen.height);
         private static string ElapsedPlay(int ticks)
         {
@@ -183,10 +183,9 @@ namespace Crossing
         private void Update()
         {
             if (retiring?.IsCompleted == true) FinishRetiring();
-            if (Input.GetKeyDown(KeyCode.F11)) toggle();
+            if (ridge==null && Input.GetKeyDown(KeyCode.F11)) toggle();
             PollLibrary();
-            if (BoardTyping()) return;
-            if (!matchNaming && !(adminOpen && adminNaming) && Input.GetKeyDown(KeyCode.M)) audioBus.mute = !audioBus.mute;
+            if (ridge==null && Input.GetKeyDown(KeyCode.M)) audioBus.mute = !audioBus.mute;
             if (watch!=null) { WatchUpdate(); return; }
             if (session != null)
             {
@@ -227,6 +226,7 @@ namespace Crossing
                         nextShot = Time.unscaledTime + .28f;
                     }
                 }
+                ReadOrders(link);
                 if (closed && (view == null || view.Winner < 0))
                 {
                     string reason = link!.Status;
@@ -281,11 +281,25 @@ namespace Crossing
             !planning || order.Action==Maneuver.Concede ? Transmit(order) :
             order.Action==Maneuver.Pause ? order.Unit==0 && SubmitPendingPlan() : PlanOrder(order);
 
-        private bool SendPlan(Directive[] orders,int tick) => session?.Link?.SubmitPlan(orders,tick)==true;
+        private bool SendPlan(Directive[] orders,int tick)
+        {
+            var link=session?.Link;
+            long now=System.Diagnostics.Stopwatch.GetTimestamp();
+            if(link==null || !link.SubmitPlan(orders,tick,out long first)) return false;
+            for(int i=0;i<orders.Length;i++) Submitted(link,first+i,orders[i],now);
+            Submitted(link,first+orders.Length,new Directive(Maneuver.Pause,0),now);
+            return true;
+        }
 
         private bool Transmit(Directive order)
         {
-            if (session?.Link?.Send(order) == true) return true;
+            var link=session?.Link;
+            long now=System.Diagnostics.Stopwatch.GetTimestamp();
+            if (link!=null && link.Send(order,out long sequence))
+            {
+                if(ridge!=null) Submitted(link,sequence,order,now);
+                return true;
+            }
             Notice("Order could not be sent.");
             return false;
         }
@@ -309,8 +323,9 @@ namespace Crossing
         private void OnGUI()
         {
             if (Event.current.type != EventType.Repaint || Scale <= 0) return;
+            ui.TextSize=ridge!=null ? keys.TextSize : 100;
             ui.Begin(Pointer);
-            if (ridge != null) { DrawRidge(); return; }
+            if (ridge != null) { DrawRidge(); DrawKeyboardAim(); ui.DrawFocus(); return; }
             var board = Board;
             ui.Fill(new Rect(0,0,ui.W,board.y),Ink);
             ui.Fill(new Rect(0,board.yMax,ui.W,ui.H-board.yMax),Ink);

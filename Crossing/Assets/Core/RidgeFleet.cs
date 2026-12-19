@@ -189,9 +189,15 @@ namespace Crossing
         {
             if(u.Speed<=0 || !RidgeStats.Marine(u.Kind)) return false;
             if(u.TargetX==x && u.TargetY==y && (u.Path?.Count>0 || Distance2(u,x,y)<.000001))
-                return true;
-            var path=RidgeFleet.Plan(TravelFor(u.Seat),u.X,u.Y,x,y,u.Seat);
-            if(path==null) return false;
+                return RouteResult(u,RidgeRouteSignal.Cached,true);
+            var known=TravelFor(u.Seat);
+            var path=RidgeFleet.Plan(known,u.X,u.Y,x,y,u.Seat);
+            if(path==null)
+            {
+                RouteObserved?.Invoke(u.Id,RidgeFleet.Navigable(known,x,y,u.Seat)
+                    ? RidgeRouteSignal.Failed : RidgeRouteSignal.DestinationInvalid);
+                return false;
+            }
             if(u.Kind==Hull.Ferry)
             {
                 if(layout.WorldScale) CancelRamp(u);
@@ -200,7 +206,7 @@ namespace Crossing
             }
             u.Path=path;
             u.TargetX=x;u.TargetY=y;u.Retry=u.Stalled=u.AvoidId=u.Turn=0;
-            return true;
+            return RouteResult(u,RidgeRouteSignal.Planned,true);
         }
 
         // A hull-sized separation disc sweeps the complete segment. This

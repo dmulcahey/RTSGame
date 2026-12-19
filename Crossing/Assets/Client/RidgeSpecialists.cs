@@ -250,7 +250,7 @@ namespace Crossing
             if (actor==null) return "Select another operator.";
             if (field)
             {
-                var target=RidgeTarget(v,Input.mousePosition);
+                var target=RidgeTarget(v,FieldPixel);
                 if (target.What==RidgeSelection.Subject.Unit)
                 {
                     string need=RidgeOrders.OperationNeed(v,selected,actor.Id,operationTarget,target.Id);
@@ -292,19 +292,19 @@ namespace Crossing
         {
             if (!chord)
             {
-                int step=Input.GetKeyDown(KeyCode.Comma) ? -1 : Input.GetKeyDown(KeyCode.Period) ? 1 : 0;
+                int step=keys.Down(RidgeKey.Previous) ? -1 : keys.Down(RidgeKey.Next) ? 1 : 0;
                 if (step!=0)
                 {
                     if (RidgeShift && !ChoosingOperationTarget) SwitchOperator(step);
                     else MoveOperationCursor(step);
                     return true;
                 }
-                if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
+                if (keys.Down(RidgeKey.Confirm))
                 { UseOperationRow(operationCursor); return true; }
             }
             if (!ChoosingOperationTarget) return false;
             if (Input.GetMouseButtonDown(1)) ClearOperationTarget();
-            else if (!blocked && Input.GetMouseButtonDown(0))
+            else if (!blocked && (Input.GetMouseButtonDown(0) || keyboardAim && keys.Down(RidgeKey.Pick)))
             {
                 var target=RidgeTarget(v,pixel);
                 if (target.What==RidgeSelection.Subject.Unit)
@@ -446,7 +446,7 @@ namespace Crossing
                 "Faction sites" : first!=null && RidgeEconomy.Trainer(first.Kind) &&
                 Array.Exists(RidgeDesigns.All,d=>d.Side==v.Own && RidgeDesigns.CanProduce(first.Kind,d.Kind)) ?
                 "Train crews" : "";
-            CommandTab(CommandTool.Operations,"L","Operations",ToggleOperations,operationsOpen,cue);
+            CommandTab(CommandTool.Operations,Shortcut(RidgeKey.Operations),"Operations",ToggleOperations,operationsOpen,cue);
             if (!operationsOpen) return;
             var actor=RidgeSelection.Find(v,operationActor);
             if (actor==null || !selected.Contains(actor.Id) || actor.Seat!=v.Seat)

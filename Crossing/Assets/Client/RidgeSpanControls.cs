@@ -163,8 +163,8 @@ namespace Crossing
         {
             bridgePointer=pixel;
             bridgeOverHud=blocked;
-            if (Input.GetKeyDown(KeyCode.Backspace)) { pinnedSpan=null; firstBank=null; return; }
-            if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
+            if (keys.Down(RidgeKey.Unpin)) { pinnedSpan=null; firstBank=null; return; }
+            if (keys.Down(RidgeKey.Confirm))
             {
                 if (SpanPreview(v,out int west,out int east)) OrderSpan(v,west,east);
                 else Notice(FreeBridgeHint);

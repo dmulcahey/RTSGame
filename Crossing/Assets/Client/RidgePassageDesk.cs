@@ -220,7 +220,7 @@ namespace Crossing
             bool damaged=Array.Exists(v.Passages,p=>p.Seen && p.Open && p.Health<p.Maximum);
             string title=danger>=0 ? PassageName(v.Layout,danger)+" falling" : held>0 ? held==1 ? "1 route held" : $"{held} routes held" :
                 damaged ? "Bridge damaged" : "";
-            CommandTab(CommandTool.Crossings,"K","Crossings",ToggleCrossings,crossingsOpen,title,title.Length>0);
+            CommandTab(CommandTool.Crossings,Shortcut(RidgeKey.Crossings),"Crossings",ToggleCrossings,crossingsOpen,title,title.Length>0);
             if (!crossingsOpen) return;
             var choices=PassageChoices(v);
             if (!choices.Contains(crossing)) { ClearBridgeSite(); crossing=0; }

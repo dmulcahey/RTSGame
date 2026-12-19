@@ -93,7 +93,7 @@ namespace Crossing
                             witnessed[seat,id]=siteHits[id];
                             cleared|=1UL<<id;
                         }
-                bool changed = false;
+                int warningChanges = 0;
                 for (int i = 0; i < layout.SpanCount; i++)
                 {
                     sites[i]=known.SpanNearY(i);
@@ -101,7 +101,7 @@ namespace Crossing
                     int bit = 1 << i;
                     if ((sawBreak[seat] & bit) == 0 && !SeeSpan(seat, i)) continue;
                     var report = SurveySpan(i, true);
-                    changed |= PassageHazard(seat, i) != (report.Warning > 0);
+                    if (PassageHazard(seat, i) != (report.Warning > 0)) warningChanges |= bit;
                     lastSpan[seat, i] = report;
                     if(report.Built) built|=bit;
                     cables=report.Cable ? cables|bit : cables&~bit;
@@ -123,7 +123,7 @@ namespace Crossing
                             if (ConflictingBridge(observed,u) || RidgeBridgePermit.Full(observed,u.Span,u.SpanLimit))
                                 WorkUnavailable(u);
                         }
-                if (changed || observed!=known) PassageReplan(seat);
+                if (warningChanges!=0 || observed!=known) PassageReplan(seat,known,warningChanges);
             }
         }
 

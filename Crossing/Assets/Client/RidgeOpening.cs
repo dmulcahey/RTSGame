@@ -23,8 +23,8 @@ namespace Crossing
                 : $"Civic uses {rules.WorksReserve} MW or build for {rules.WorksBuildPrice} alloy.";
         }
 
-        private static string OpeningChoice(Side team)=>team==Side.FarShore ?
-            "V   Place your foundry." : "V   Choose your power supply.";
+        private string OpeningChoice(Side team)=>team==Side.FarShore ?
+            $"{Shortcut(RidgeKey.Campus)}   Place your foundry." : $"{Shortcut(RidgeKey.Campus)}   Choose your power supply.";
 
         private void OpeningChoices(float x,float y)
         {
@@ -148,21 +148,21 @@ namespace Crossing
             if (!depot && pausedDepot>0)
                 return (FirstFocus.Resume,pausedDepot,"Depot needs a worker","Right-click to resume free.","Find depot");
             if (works.Phase==SitePhase.Disabled && !works.Committed)
-                return (FirstFocus.Works,0,"Rebuild your works","Choose a free worker, then V.","View works");
+                return (FirstFocus.Works,0,"Rebuild your works",$"Choose a free worker, then {Shortcut(RidgeKey.Campus)}.","View works");
             if (works.Phase==SitePhase.Cold && fs)
                 return (FirstFocus.Works,0,"Anchor your foundry",
-                    CompactCommands ? "V   Anchor to earn alloy." : "V   Pick clear ground. Loads wait for anchoring.","View works");
+                    CompactCommands ? $"{Shortcut(RidgeKey.Campus)}   Anchor to earn alloy." : $"{Shortcut(RidgeKey.Campus)}   Pick clear ground. Loads wait for anchoring.","View works");
             int due=v.Config.WorksBuildPrice-v.Stock;
             if (works.Phase==SitePhase.Cold && (paid || due<=0))
                 return (FirstFocus.Works,0,paid?receipt:"Choose your supply",
-                    due>0?$"Plant needs {due} more alloy.":"V   Civic or independent.","View works");
+                    due>0?$"Plant needs {due} more alloy.":$"{Shortcut(RidgeKey.Campus)}   Civic or independent.","View works");
             if (hauler!=null && !paid)
             {
                 string cargo=hauler.Cargo>0 ? $"{hauler.Cargo} raw aboard" :
                     hauler.WorkTicks>0 ? "Loading ore" : "Heading to ore";
                 return (FirstFocus.Follow,hauler.Id,hauler.RouteHeld?"Route on hold":cargo,
                     fs && works.Busy ? "Loads wait for anchoring." :
-                    works.Phase==SitePhase.Moving ? "V   Anchor before payment." :
+                    works.Phase==SitePhase.Moving ? $"{Shortcut(RidgeKey.Campus)}   Anchor before payment." :
                     "Ore pays only on delivery.","Follow");
             }
             if (!paid && !free && works.Busy && works.Builder>0)
@@ -174,7 +174,7 @@ namespace Crossing
                 if (scout!=null)
                     return (FirstFocus.Select,scout.Id,receipt,"Right-click ground to scout.","Select scout");
                 if (producer!=null)
-                    return (FirstFocus.Select,producer.Id,receipt,training ? "Scout queued · J for crews." :
+                    return (FirstFocus.Select,producer.Id,receipt,training ? $"Scout queued · {Shortcut(RidgeKey.Roster)} for crews." :
                         $"Scout {v.Config.Price(Hull.Scout)} alloy · HQ or depot","Select base");
             }
             if (producer!=null && !free && hauler==null && !paid)
@@ -184,7 +184,7 @@ namespace Crossing
                 return (FirstFocus.Build,0,receipt,CompactCommands ? $"Depot {price} · Pick a site." : $"Depot {price} alloy · left-click open ground.","Place depot");
             int node=OpeningAlloy(v);
             if (node<0) return default;
-            string detail=works.Phase==SitePhase.Cold ? $"V · Civic free or +{due} for plant" :
+            string detail=works.Phase==SitePhase.Cold ? $"{Shortcut(RidgeKey.Campus)} · Civic free or +{due} for plant" :
                 alloy ? $"Depot {price} · {price-v.Stock} alloy short" :
                 paid ? "Worker · Right-click Alloy." : "Send idle workers to haul.";
             return (FirstFocus.Alloy,node,paid?receipt:"Right-click Alloy to gather",detail,"Find alloy");

@@ -144,7 +144,7 @@ namespace Crossing
             // click target, even when a footprint crosses a card or inset.
             Color previewTint=White;
             string? preview=v.Layout.FreePlacement && placement.HasValue && (!siteOverHud || fixedPoint.HasValue) ?
-                DrawSitePreview(v,placement.Value,Input.mousePosition,out previewTint) : null;
+                DrawSitePreview(v,placement.Value,FieldPixel,out previewTint) : null;
             DrawFellingPreview(v);
             DrawCampusGhost(v);
             if (positioningOperation) DrawOperationSite(v);
@@ -179,7 +179,7 @@ namespace Crossing
             }
             // Inspecting an action must never silence a refusal or warning.
             bool notice=Time.unscaledTime<until && message.Length>0;
-            bool field=!ui.Hit(Pointer,false) && !dragging && ridge!.Lens.pixelRect.Contains(Input.mousePosition);
+            bool field=!ui.Hit(Pointer,false) && !dragging && ridge!.Lens.pixelRect.Contains(FieldPixel);
             var strip=new Rect(actions.x+12,actions.y+1,actions.width-24,29);
             var top=new Rect(strip.x,strip.y-1,strip.width,16);
             var bottom=new Rect(strip.x,strip.y+13,strip.width,16);
@@ -195,14 +195,22 @@ namespace Crossing
             string hint=notice ? message : ChoosingOperationTarget ? OperationHint(v,field) :
                 PlacingCampus ? CampusSiteHint : PlacingBridge ? v.Layout.FreeSpans ? FreeBridgeHint : BridgeSiteHint :
                 advice ?? (field && t.Count>0 ? RidgeHint(v) : title);
-            if (showFieldKeys && !notice && !targeting && !placement.HasValue && advice==null)
+            string? decision=OrderLine(v,t.Blocked ?? (t.Count==1 ? t.First : null),out bool warning);
+            string mode=stickyQueue ? "Queue ON   ·   " : "";
+            if(keyboardAim) mode+=Shortcut(RidgeKey.Pick)+" select   ·   Enter order   ·   ";
+            if(decision!=null || mode.Length>0)
+            {
+                ui.Fit(top,mode+(decision??Shortcut(RidgeKey.History)+"  Recent orders"),14,warning ? Amber : White,true);
+                ui.Fit(bottom,hint,14,notice || targeting ? Amber : Quiet);
+            }
+            else if (showFieldKeys && !notice && !targeting && !placement.HasValue && advice==null)
             {
                 ui.Fit(top,
-                    "WASD pan    Shift faster    ↑↓ tilt    Q/E orbit    Wheel zoom    Tab lead    L operations    "+
-                    (planning ? "P resume" : "H hide HUD")+"    Esc close or surrender",
+                    $"{PanKeys} pan    Shift faster    {OrbitKeys} orbit    Wheel zoom    {Shortcut(RidgeKey.Lead)} lead    {Shortcut(RidgeKey.Operations)} operations    F1 controls    F4 buttons    {Shortcut(RidgeKey.History)} orders    "+
+                    (planning ? Shortcut(RidgeKey.Plan)+" resume" : Shortcut(RidgeKey.Clean)+" hide HUD")+"    Esc close or surrender",
                     14,White);
                 ui.Fit(bottom,
-                    v.Layout.WorldScale ? "Shift + right-click queues    Alt moves    X attack-moves    O orders    1–9 groups    Alt + number carriers" :
+                    v.Layout.WorldScale ? $"Shift + right-click queues    Alt moves    {Shortcut(RidgeKey.AttackMove)} attack-moves    {Shortcut(RidgeKey.Orders)} orders    1–9 groups    Alt + number carriers" :
                         "Shift-click toggle    1–9 recall    Ctrl/Cmd + number save    Add Shift to detach    Ctrl/Cmd + A select all",
                     14,Quiet);
             }
@@ -251,11 +259,11 @@ namespace Crossing
             var tint=ui.Cell(idle,SelectIdle,t.Idle>0,t.Idle>0);
             ui.Text(new Rect(idle.x+14,17,110,18),"Idle workers",14,Quiet);
             ui.Text(new Rect(idle.x+14,33,69,30),t.Idle.ToString(),22,tint,true);
-            ui.Text(new Rect(idle.xMax-32,26,22,28),"I",15,tint,true,TextAnchor.MiddleCenter,true);
+            ui.Text(new Rect(idle.xMax-32,26,22,28),Shortcut(RidgeKey.Idle),15,tint,true,TextAnchor.MiddleCenter,true);
             var admin=QuietTools && !v.Paused ? new Rect(888,HeaderY+8,110,HeaderHeight-16) :
                 new Rect(888,HeaderY,110,HeaderHeight);
             ui.Fill(admin,Slate);
-            CommandKey(admin,v.Paused && !planning ? "Paused" : "Admin","F2",ShowAdmin,!planning,v.Paused && !planning,secondary:QuietTools);
+            CommandKey(admin,v.Paused && !planning ? "Paused" : "Admin",Shortcut(RidgeKey.Admin),ShowAdmin,!planning,v.Paused && !planning,secondary:QuietTools);
         }
 
         // Paid orders retain their own duration and fee across live edits.
@@ -270,7 +278,7 @@ namespace Crossing
         private static string RidgeFee(Contact u) => u.PaidRare>0
             ? $"{u.PaidAlloy} alloy and {u.PaidRare} rare" : $"{u.PaidAlloy} alloy";
 
-        private static string RidgeStatus(DuelView v,Contact u)
+        private string RidgeStatus(DuelView v,Contact u)
         {
             if (u.GridHeld!=0 && u.GridMode==RidgeGrid.Suspended) return "Suspended by order   ·   U";
             var lab=RidgeAdvance.StudyAt(v,u);
@@ -292,7 +300,7 @@ namespace Crossing
             {
                 string next=RidgeTitle(u.Next,v.Own);
                 if (RidgeDesigns.Added(u.Next) && RidgeDesigns.Need(v,u.Next).Length>0)
-                    return $"{next} held   ·   L for requirements";
+                    return $"{next} held   ·   {Shortcut(RidgeKey.Operations)} for requirements";
                 if (u.Bay!=0 && u.State==Work.Blocked) return $"{next} ready   ·   Clear marked bay";
                 return u.State==Work.Blocked ? $"{next} ready   ·   Clear exit" :
                     $"{next}   ·   {RidgeProgress(u)}%   ·   {u.Queued} queued";
@@ -306,7 +314,7 @@ namespace Crossing
                     Work.Engineer => u.WorkTicks>0 ? "Engineering a crossing" : "To the landing",
                     Work.Fell => u.WorkTicks>0 ? "Clearing   ·   "+JobTime(u.WorkTicks)+" left" : "To woodlot",
                     Work.Salvage => (u.Capturing?"Rebuilding #":"Stripping #")+u.WreckId,
-                    Work.Commission =>"Terrace works    ·    V",
+                    Work.Commission =>$"Terrace works    ·    {Shortcut(RidgeKey.Campus)}",
                     Work.Resupply => u.AmmoPack>0?"Deliver to #"+u.ResupplyId:"Loading for #"+u.ResupplyId,
                     Work.Repair => (u.WorkTicks>0 ? "Repairing #" : "To repair #")+u.RepairId,
                     Work.Build when u.Placement => u.FoundationId>0 ? $"Building #{u.FoundationId}" :
@@ -392,9 +400,9 @@ namespace Crossing
             var overview=new Rect(selection.x,y,131,36);
             var follow=new Rect(overview.xMax,y,132,36);
             var keys=new Rect(follow.xMax,y,selection.xMax-follow.xMax,36);
-            CommandKey(overview,"Overview","Home",()=>ridge!.SetMode(0));
+            CommandKey(overview,"Overview",Shortcut(RidgeKey.Overview),()=>ridge!.SetMode(0));
             Divider(follow);
-            CommandKey(follow,"Follow","Space",()=>FocusSelection(v),t.Count>0,alert:t.Count>0 && !onScreen);
+            CommandKey(follow,"Follow",Shortcut(RidgeKey.Focus),()=>FocusSelection(v),t.Count>0,alert:t.Count>0 && !onScreen);
             Divider(keys);
             CommandKey(keys,"Keys","",()=>showFieldKeys=!showFieldKeys,active:showFieldKeys);
 
@@ -405,11 +413,11 @@ namespace Crossing
                 if(left>0) Divider(key);
                 return key;
             }
-            CommandKey(Key(0,96),baseLabel,"B",SelectHQ);
+            CommandKey(Key(0,96),baseLabel,Shortcut(RidgeKey.HQ),SelectHQ);
             CommandKey(Key(96,110),$"Workers {t.Workers}","",SelectWorkers,t.Workers>0);
-            CommandKey(Key(206,110),$"Army {t.Army}","F",SelectArmy,t.Army>0);
+            CommandKey(Key(206,110),$"Army {t.Army}",Shortcut(RidgeKey.Army),SelectArmy,t.Army>0);
             var scouts=Key(316,110);
-            CommandKey(scouts,$"Scouts {t.Scouts}","G",SelectScouts,t.Scouts>0);
+            CommandKey(scouts,$"Scouts {t.Scouts}",Shortcut(RidgeKey.Scouts),SelectScouts,t.Scouts>0);
             CommandKey(Key(426,99),"All units","",()=>SelectAll(v),t.Mobile>0);
             int id=t.Lab?.Id ?? -1;
             string status=v.Research>0 ? $"Tech {StudyPercent(v)}%" :
@@ -715,7 +723,7 @@ namespace Crossing
             else if (!placement.HasValue && t.Count==1 && t.First is Contact active && active.BuildTicks==0 &&
                 (RidgeDesigns.Added(active.Kind) || active.Kind is Hull.Patrol or Hull.Heavy or Hull.Scout))
             {
-                CommandKey(new Rect(x,band.y,158,band.height),"Operations","L",ToggleOperations,
+                CommandKey(new Rect(x,band.y,158,band.height),"Operations",Shortcut(RidgeKey.Operations),ToggleOperations,
                     active:operationsOpen);
                 ui.Fit(new Rect(x+170,band.y,orderWidth-182,band.height),OperationStatus(v,active,CompactCommands),16,White);
             }
@@ -941,9 +949,9 @@ namespace Crossing
                 (crossingsOpen || !InsetFrame(v.Layout).Contains(pointer)) &&
                 !projects.Contains(pointer) && !(planning && PlanBox.Contains(pointer));
             if (!inspect) pointer=new Vector2(-10000,-10000);
-            int nodeLabel=inspect ? RidgeNodeLabel(Input.mousePosition) : -1;
-            int padLabel=inspect && !v.Layout.FreePlacement ? RidgePadLabel(Input.mousePosition) : -1;
-            int unitLabel=inspect ? RidgeContactLabel(Input.mousePosition) : -1;
+            int nodeLabel=inspect ? RidgeNodeLabel(FieldPixel) : -1;
+            int padLabel=inspect && !v.Layout.FreePlacement ? RidgePadLabel(FieldPixel) : -1;
+            int unitLabel=inspect ? RidgeContactLabel(FieldPixel) : -1;
             ridgeNodes.Clear();
             ridgePads.Clear();
             ridgeContacts.Clear();

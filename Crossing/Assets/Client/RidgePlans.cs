@@ -194,7 +194,7 @@ namespace Crossing
             if (!MergePlan(plans,out int replaced))
             { Notice("Plan full. Earlier orders kept. Remove an order or resume first."); return; }
             Notice(replaced>0 ? $"Replaced {replaced} earlier routes   ·   {plans.Count} pending" :
-                $"Plan {plans.Count} pending   ·   P sends your orders and resumes.");
+                $"Plan {plans.Count} pending   ·   {Shortcut(RidgeKey.Plan)} sends your orders and resumes.");
         }
 
         // Append preserves every earlier leg for that ID. A replacement
@@ -375,7 +375,7 @@ namespace Crossing
                 split ? "Resume" : v.Paused ? $"Resume · {plans.Count} pending" : "Pause & plan";
             var plan=new Rect(1005,HeaderY,173,HeaderHeight);
             ui.Fill(plan,Slate);
-            CommandKey(plan,label,"P",TogglePlanning,!waiting,v.Paused,detail:split ? $"{plans.Count} pending" : "");
+            CommandKey(plan,label,Shortcut(RidgeKey.Plan),TogglePlanning,!waiting,v.Paused,detail:split ? $"{plans.Count} pending" : "");
             if (!planning || !v.Paused || resumeRequested) return;
             var box=PlanBox;
             ui.Card(box);

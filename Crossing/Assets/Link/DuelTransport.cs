@@ -1,0 +1,160 @@
+#nullable enable
+using System;
+using System.IO;
+using System.IO.Compression;
+
+namespace Crossing
+{
+    // DL25 is a bounded envelope. The body is still the independent full
+    // player codec, including its validation and owner-only filtering.
+    internal static class DuelTransport
+    {
+        internal const byte Report = 5, OrderFailure = 6, Gzip = 7;
+        internal const int CommandBytes = sizeof(int) + sizeof(long) + DuelWire.OrderBytes;
+        internal const int CapabilityBytes = 4 * sizeof(int) + 1;
+        // The declared output and source are both bounded before allocation.
+        // Reserve an envelope for rules, geography, roster and ordered events
+        // in addition to every contact carrying a full legal directive queue.
+        internal const int MaxReport = 1024 * 1024 + RidgeCapacity.Contacts *
+            (4096 + DirectiveCodec.QueueLimit * DirectiveCodec.Size);
+
+        internal static void WriteCapabilities(BinaryWriter w, bool gzip = false)
+        {
+            w.Write(RidgeCapacity.Default.Version);
+            w.Write(RidgeCapacity.Mobile);
+            w.Write(RidgeCapacity.Sites);
+            w.Write(DuelWire.OrderLimit);
+            w.Write(gzip ? Gzip : Report);
+        }
+
+        internal static bool Compatible(BinaryReader r, out bool gzip)
+        {
+            int version = r.ReadInt32(), mobile = r.ReadInt32(), sites = r.ReadInt32(), maximum = r.ReadInt32();
+            byte mode = r.ReadByte();
+            gzip = mode == Gzip;
+            return (gzip || mode == Report) && version == RidgeCapacity.Default.Version && mobile == RidgeCapacity.Mobile &&
+                sites == RidgeCapacity.Sites && maximum == DuelWire.OrderLimit;
+        }
+
+        internal static void WriteCommand(BinaryWriter w, int epoch, long sequence, Directive order)
+        {
+            w.Write(epoch);
+            w.Write(sequence);
+            DirectiveCodec.Write(w, order);
+        }
+
+        internal static (int Epoch, long Sequence, Directive Order) ReadCommand(BinaryReader r) =>
+            (r.ReadInt32(), r.ReadInt64(), DirectiveCodec.Read(r));
+
+        internal static void WriteReport(BinaryWriter w, int epoch, long revision, DuelView view,
+            BattleEvent[] events, long through, (long Sequence, RidgeOrderResult Result)[] outcomes)
+        {
+            w.Write(Report);
+            w.Write(epoch);
+            w.Write(revision);
+            w.Write(through);
+            w.Write(outcomes.Length);
+            DuelWire.WriteView(w, view, -1, events);
+            foreach (var (sequence, result) in outcomes)
+            {
+                if (result.Seat != view.Seat) throw new InvalidDataException();
+                w.Write(sequence);
+                w.Write(result.Tick);
+                w.Write(result.Unit);
+                w.Write((byte)result.Stage);
+                w.Write((byte)result.Reason);
+                w.Write(result.Ticket);
+                w.Write(result.Alloy);
+                w.Write(result.Rare);
+                w.Write(result.Actor);
+                w.Write(result.Pending);
+            }
+        }
+
+        // Compress only a complete, already filtered report. Both peers keep
+        // the full codec. A write never depends on a previous delivery.
+        internal static MemoryStream Pack(MemoryStream body, MemoryStream encoded)
+        {
+            if (body.Length > MaxReport) throw new InvalidDataException();
+            encoded.SetLength(0);
+            using var w = new BinaryWriter(encoded, System.Text.Encoding.UTF8, true);
+            w.Write(Gzip);
+            w.Write((int)body.Length);
+            w.Write(0);
+            using (var zip = new GZipStream(encoded, CompressionLevel.Fastest, true))
+                body.WriteTo(zip);
+            if (encoded.Length >= body.Length) return body;
+            encoded.Position = 1 + sizeof(int);
+            w.Write((int)encoded.Length - 1 - 2 * sizeof(int));
+            return encoded;
+        }
+
+        internal sealed class Receiver
+        {
+            internal int Epoch { get; private set; }
+            internal long Revision { get; private set; }
+            private long received;
+
+            internal DuelView Unpack(BinaryReader r, DuelView? previous,
+                out (long Sequence, RidgeOrderResult Result)[] outcomes)
+            {
+                int size = r.ReadInt32(), packed = r.ReadInt32();
+                if (size <= 0 || size > MaxReport || packed <= 0 || packed >= size)
+                    throw new InvalidDataException();
+                byte[] payload = r.ReadBytes(packed);
+                if (payload.Length != packed) throw new EndOfStreamException();
+                using var input = new MemoryStream(payload, false);
+                using var zip = new GZipStream(input, CompressionMode.Decompress);
+                byte[] raw = new byte[size];
+                int at = 0;
+                while (at < size)
+                {
+                    int count = zip.Read(raw, at, size - at);
+                    if (count == 0) throw new InvalidDataException();
+                    at += count;
+                }
+                if (zip.ReadByte() != -1) throw new InvalidDataException();
+                using var body = new BinaryReader(new MemoryStream(raw, false));
+                if (body.ReadByte() != Report) throw new InvalidDataException();
+                return Read(body, previous, out outcomes, true);
+            }
+
+            // Read after the Report byte. A missing replaceable snapshot is
+            // harmless. Check both reliable cursors before publishing any data.
+            internal DuelView Read(BinaryReader r, DuelView? previous,
+                out (long Sequence, RidgeOrderResult Result)[] outcomes, bool bounded = false)
+            {
+                int epoch = r.ReadInt32();
+                long revision = r.ReadInt64(), through = r.ReadInt64();
+                int count = r.ReadInt32();
+                if (epoch <= 0 || Epoch != 0 && epoch != Epoch || revision <= Revision ||
+                    (uint)count > BattleEvent.Backlog || through < count || through - count != received)
+                    throw new InvalidDataException();
+                if (r.ReadByte() != DuelWire.Playing) throw new InvalidDataException();
+                DuelView view = DuelWire.ReadView(r, previous);
+                outcomes = count == 0 ? Array.Empty<(long, RidgeOrderResult)>() :
+                    new (long, RidgeOrderResult)[count];
+                for (int i = 0; i < count; ++i)
+                {
+                    long sequence = r.ReadInt64();
+                    int tick = r.ReadInt32(), unit = r.ReadInt32();
+                    var stage = (RidgeOrderStage)r.ReadByte();
+                    var reason = (RidgeReason)r.ReadByte();
+                    var job = new Job { Id = r.ReadInt32(), Alloy = r.ReadInt32(), Rare = r.ReadInt32() };
+                    int actor = r.ReadInt32(), pending = r.ReadInt32();
+                    if (sequence < 0 || stage > RidgeOrderStage.Destroyed || tick < 0 || tick > view.Tick ||
+                        reason > RidgeReason.Occupied || job.Id < 0 || job.Alloy < 0 || job.Rare < 0 ||
+                        actor < 0 || pending < 0 || sequence == 0 && job.Id == 0 && reason != RidgeReason.QueueEnded)
+                        throw new InvalidDataException();
+                    outcomes[i] = (sequence, new RidgeOrderResult(tick, view.Seat, unit, stage,
+                        reason, job, actor, pending));
+                }
+                if (bounded && r.BaseStream.Position != r.BaseStream.Length) throw new InvalidDataException();
+                Epoch = epoch;
+                Revision = revision;
+                received = through;
+                return view;
+            }
+        }
+    }
+}

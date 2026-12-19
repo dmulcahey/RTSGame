@@ -308,6 +308,17 @@ namespace Crossing
         // first. Automatic fire never replaces a march or starts a pursuit.
         private Unit? RidgeAim(Unit u,bool potential=false)
         {
+            var grid = candidates?.Ready(this,RidgePhase.Combat)==true ? candidates : null;
+            var target = AimRows(u,potential,grid);
+#if CROSSING_SPATIAL_SHADOW
+            if (grid!=null && target!=AimRows(u,potential,null))
+                throw new InvalidOperationException($"Aim mismatch for {u.Id} at {Tick}.");
+#endif
+            return target;
+        }
+
+        private Unit? AimRows(Unit u,bool potential,CandidateGrid? grid)
+        {
             Unit? best = null;
             long nearest = long.MaxValue;
             bool danger = false;
@@ -317,8 +328,12 @@ namespace Crossing
             int search=layout.WorldScale ? reach+RidgeBody.Bound(u.Kind,Scale) : reach;
             bool strict=layout.WorldScale && !potential && u.AttackId>0 &&
                 (u.Speed==0 || (u.Flags&OrderFlags.Direct)!=0);
-            foreach (var other in units)
+            Span<uint> rows = stackalloc uint[grid?.Words ?? 0];
+            grid?.Targets(rows,x,y,search);
+            var scan = new CandidateRows(rows,units.Count);
+            for (int index=scan.Next(); index>=0; index=scan.Next())
             {
+                var other=units[index];
                 if (other.Seat == u.Seat || other.Health <= 0) continue;
                 bool focus = other.Id == u.AttackId;
                 if(strict && !focus) continue;
@@ -357,6 +372,7 @@ namespace Crossing
 
         private void RidgeCombat()
         {
+            PrepareCandidates(RidgePhase.Combat);
             foreach (var u in units)
             {
                 u.FiringAt = -1;

@@ -12,7 +12,7 @@ namespace Crossing
     {
         private RidgeField? ridge;
         private static readonly Color Copper=new Color(1,.59f,.34f);
-        private static bool RidgeShift=>Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+        private bool RidgeShift=>RidgeBindings.Shift || stickyQueue;
         private static string Machine(Side s)=>s==Side.FarShore ? "Lintel" : "April";
 
         private bool clean,adminOpen,ridgeStarted;
@@ -20,7 +20,7 @@ namespace Crossing
         private int placementFoundation;
         private readonly Dictionary<int,HashSet<int>> groups=new Dictionary<int,HashSet<int>>();
         private int lastIdle;
-        private enum Sheet { None, Library, Save, Watch, Lobby, Connecting, Ready, Waiting, Admin, Command, Clean, Confirm, Result }
+        private enum Sheet { None, Controls, History, Library, Save, Watch, Lobby, Connecting, Ready, Waiting, Admin, Command, Clean, Confirm, Result }
         private Sheet painted;
         private int paintedRevision,paintedProject,paintedSite;
         private string? studyRequest;
@@ -28,6 +28,8 @@ namespace Crossing
 
         private Sheet CurrentSheet()
         {
+            if (controlsOpen) return Sheet.Controls;
+            if (historyOpen) return Sheet.History;
             if (matchNaming) return Sheet.Save;
             if (libraryOpen) return Sheet.Library;
             if (watch!=null) return Sheet.Watch;
@@ -41,6 +43,8 @@ namespace Crossing
 
         private void ResetRidge()
         {
+            ResetControls();
+            ResetReceipts();
             ResetAim();
             fieldGesture=FieldGesture.Context;
             cautiousTravel=autoRally=exactGroup=false;
@@ -83,6 +87,8 @@ namespace Crossing
             }
             if (v.Winner>=0)
             {
+                ResetControls();
+                historyOpen=false;
                 CloseOperations();
                 campusOpen=tacticsOpen=crossingsOpen=rosterOpen=utilitiesOpen=ordersOpen=false;
                 if (adminOpen) SetAdmin(false);
@@ -138,7 +144,7 @@ namespace Crossing
             if (!planning && view?.Layout.WorldScale==true) CancelBuild();
             ClearBridgeSite();
             ClearCampusSite();
-            if (planning) { Notice("Resume your plan with P before opening Admin."); return; }
+            if (planning) { Notice($"Resume your plan with {Shortcut(RidgeKey.Plan)} before opening Admin."); return; }
             if (adminOpen || view?.Winner>=0 || (session!=null && view==null)) return;
             CloseOperations();
             placement=null;
@@ -399,19 +405,19 @@ namespace Crossing
             if (PlacingCampus) return CampusSiteHint;
             if (PlacingBridge) return v.Layout.FreeSpans ? FreeBridgeHint : BridgeSiteHint;
             const string help="Shift-click toggles    1–9 recall    Ctrl/Cmd + number saves    Add Shift to detach selected";
-            var pixel=(Vector2)Input.mousePosition;
+            var pixel=FieldPixel;
             if (dragging || !ridge!.Lens.pixelRect.Contains(pixel) || ui.Hit(Pointer,false))
-                return v.Layout.WorldScale ? "Shift + right-click queues    Alt moves    X attack-moves    O order options" : help;
+                return v.Layout.WorldScale ? "Shift + right-click queues    Alt moves    "+Shortcut(RidgeKey.AttackMove)+" attack-moves    "+Shortcut(RidgeKey.Orders)+" order options" : help;
             var order=ResolveRidge(v,pixel);
             if (!order.Allowed) return order.Hint;
             if (v.Layout.WorldScale && !placement.HasValue)
             {
                 string label=CommandLabel(order);
-                string how=(order.Flags&OrderFlags.Append)!=0 ? "Queue" : "Right-click";
+                string how=(order.Flags&OrderFlags.Append)!=0 ? "Queue" : keyboardAim ? "Enter" : "Right-click";
                 return how+"   ·   "+(label.Length==0 ? order.Hint : label+"   ·   "+order.Hint)+
-                    (RidgeStanding.Queueable(order.Action) ? "   ·   Shift queues   ·   O options" : "");
+                    (RidgeStanding.Queueable(order.Action) ? $"   ·   Shift queues   ·   {Shortcut(RidgeKey.Orders)} options" : "");
             }
-            return (placement.HasValue ? "Left-click   ·   " : "Right-click   ·   ")+order.Hint;
+            return (keyboardAim ? "Enter   ·   " : placement.HasValue ? "Left-click   ·   " : "Right-click   ·   ")+order.Hint;
         }
 
         private void DispatchRidge(DuelView v,Vector2 pixel)
@@ -474,9 +480,12 @@ namespace Crossing
         {
             addingPlan=false;
             var v=view;
+            if (KeyboardInput()) return;
+            pointer=Pointer;
+            if (BoardTyping()) return;
             if (ReadCoordinates(v)) return;
             if (LibraryInput(pointer)) return;
-            if (Input.GetKeyDown(KeyCode.Escape))
+            if (keys.Down(RidgeKey.Cancel))
             {
                 if (adminOpen) SetAdmin(false);
                 else if (ExitHomestead()) return;
@@ -495,7 +504,7 @@ namespace Crossing
                 else ConfirmConcede();
                 return;
             }
-            if (Input.GetKeyDown(KeyCode.F2) && !confirming)
+            if (keys.Down(RidgeKey.Admin) && !confirming)
             {
                 if (adminOpen) SetAdmin(false);
                 else ShowAdmin();
@@ -506,8 +515,7 @@ namespace Crossing
             // Hit lists are built on Repaint. Never click through a newly
             // opened sheet or a stale selection. Individual actions also
             // revalidate their actor, target and price against the current view.
-            if (painted!=CurrentSheet() || (v!=null && (paintedRevision!=v.ConfigRevision ||
-                (painted==Sheet.Command && (paintedProject!=v.Research || paintedSite!=v.ResearchSite)))))
+            if (!SheetReady)
             { dragging=false; return; }
             if (Input.GetMouseButtonDown(0) && ui.Hit(pointer,false))
             {
@@ -519,7 +527,7 @@ namespace Crossing
             if (adminOpen)
             {
                 if (v!=null && v.Paused && SoloAdmin(v) && !adminNaming)
-                    ridge!.Navigate(AdminBlocksCamera(pointer));
+                    ridge!.Navigate(AdminBlocksCamera(pointer),keys);
                 return;
             }
             if (v!=null && HomesteadInput(v,pointer)) return;
@@ -530,30 +538,36 @@ namespace Crossing
         private void OrderOnRidge(DuelView v,Vector2 pointer)
         {
             var fieldView=ridge!;
-            bool chord=Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand)
-                || Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
-            var pixel=(Vector2)Input.mousePosition;
+            bool chord=RidgeBindings.Modifier;
+            var pixel=FieldPixel;
             bool blocked=ui.Hit(pointer,false) || !fieldView.Lens.pixelRect.Contains(pixel);
             siteOverHud=blocked;
             if (!chord && v.Layout.WorldScale && AdjustAim(v,pixel)) return;
-            if (!chord) fieldView.Navigate(blocked);
-            if (!chord && Input.GetKeyDown(KeyCode.L)) { ToggleOperations(); return; }
-            if (!chord && Input.GetKeyDown(KeyCode.P) && SoloAdmin(v)) { TogglePlanning(); return; }
-            if (!chord && Input.GetKeyDown(KeyCode.V)) { ToggleCampus();return; }
-            if (!chord && Input.GetKeyDown(KeyCode.T)) { ToggleTactics(); return; }
-            if (!chord && Input.GetKeyDown(KeyCode.K)) { ToggleCrossings(); return; }
-            if (!chord && Input.GetKeyDown(KeyCode.J)) { ToggleRoster(); return; }
-            if (!chord && Input.GetKeyDown(KeyCode.U)) { ToggleUtilities(); return; }
-            if (!chord && Input.GetKeyDown(KeyCode.O)) { ToggleOrders(); return; }
-            if (Input.GetKeyDown(KeyCode.H) && !planning) { CloseOperations(); CancelBuild(); clean=!clean; return; }
-            if (Input.GetKeyDown(KeyCode.Space)) FocusSelection(v);
-            if (chord && Input.GetKeyDown(KeyCode.A)) { SelectAll(v); return; }
+            if (!chord) fieldView.Navigate(blocked,keys,keyboardAim);
+            if (!chord && v.Layout.WorldScale)
+            {
+                if(keys.Down(RidgeKey.Append))
+                { stickyQueue=!stickyQueue; Notice(stickyQueue ? "Queue and add on." : "Queue and add off."); return; }
+                if(keys.Down(RidgeKey.Exact)) { ArmGesture(FieldGesture.Move); return; }
+                if(keys.TapAttack && keys.Down(RidgeKey.AttackMove)) { ArmGesture(FieldGesture.AttackMove); return; }
+            }
+            if (!chord && keys.Down(RidgeKey.Operations)) { ToggleOperations(); return; }
+            if (!chord && keys.Down(RidgeKey.Plan) && SoloAdmin(v)) { TogglePlanning(); return; }
+            if (!chord && keys.Down(RidgeKey.Campus)) { ToggleCampus();return; }
+            if (!chord && keys.Down(RidgeKey.Tactics)) { ToggleTactics(); return; }
+            if (!chord && keys.Down(RidgeKey.Crossings)) { ToggleCrossings(); return; }
+            if (!chord && keys.Down(RidgeKey.Roster)) { ToggleRoster(); return; }
+            if (!chord && keys.Down(RidgeKey.Utilities)) { ToggleUtilities(); return; }
+            if (!chord && keys.Down(RidgeKey.Orders)) { ToggleOrders(); return; }
+            if (keys.Down(RidgeKey.Clean) && !planning) { CloseOperations(); CancelBuild(); clean=!clean; return; }
+            if (keys.Down(RidgeKey.Focus)) { FocusSelection(v); return; }
+            if (chord && keys.Down(RidgeKey.All)) { SelectAll(v); return; }
             for (int n=1;n<=9;n++)
                 if (Input.GetKeyDown((KeyCode)((int)KeyCode.Alpha0+n))) { Group(v,n,chord); return; }
-            if (!chord && Input.GetKeyDown(KeyCode.F)) { SelectArmy(); return; }
-            if (!chord && Input.GetKeyDown(KeyCode.G)) { SelectScouts(); return; }
-            if (!chord && Input.GetKeyDown(KeyCode.I)) { SelectIdle(); return; }
-            if (!chord && Input.GetKeyDown(KeyCode.B)) { SelectHQ(); return; }
+            if (!chord && keys.Down(RidgeKey.Army)) { SelectArmy(); return; }
+            if (!chord && keys.Down(RidgeKey.Scouts)) { SelectScouts(); return; }
+            if (!chord && keys.Down(RidgeKey.Idle)) { SelectIdle(); return; }
+            if (!chord && keys.Down(RidgeKey.HQ)) { SelectHQ(); return; }
 
             if (OperationSiteInput(v,pixel,blocked) || CampusSiteInput(v,pixel,blocked) || BridgeSiteInput(v,pixel,blocked)) return;
             if (operationsOpen && OperationInput(v,pixel,blocked,chord)) return;
@@ -563,6 +577,16 @@ namespace Crossing
                 { DispatchRidge(v,pixel); return; }
                 if (RidgeDesigns.Added(kind) && !Input.GetMouseButtonDown(0) && !Input.GetMouseButtonDown(1))
                     PreviewOperationSite(v,kind,pixel);
+            }
+            if (!chord && !blocked && keyboardAim && !placement.HasValue && ConfirmPoint)
+            { DispatchRidge(v,pixel); return; }
+            if (!chord && !blocked && keyboardAim && keys.Down(RidgeKey.Pick))
+            {
+                if (placement.HasValue) { DispatchRidge(v,pixel); return; }
+                var target=RidgeTarget(v,pixel);
+                if(target.What is Subject.None or Subject.Ground && !RidgeShift && PickSupport(v,pixel)) return;
+                RidgeSelection.Apply(fieldView,v,pixel,pixel,RidgeShift,selected,target);
+                return;
             }
             if (Input.GetMouseButtonDown(1))
             {
@@ -595,6 +619,8 @@ namespace Crossing
             paintedRevision=v?.ConfigRevision ?? 0;
             paintedProject=v?.Research ?? 0;
             paintedSite=v?.ResearchSite ?? -1;
+            if (controlsOpen) { DrawControls(); return; }
+            if (historyOpen) { DrawHistory(); return; }
             if (matchNaming) { DrawSaveMatch(); return; }
             if (libraryOpen) { DrawLibrary(); return; }
             if (watch!=null && v!=null) { DrawWatch(v); return; }
@@ -609,7 +635,8 @@ namespace Crossing
             bool alert=painted!=Sheet.Result && Time.unscaledTime<until && message.Length>0;
             ui.Fill(footer,Panel);
             ui.Block(footer);
-            ui.Text(footer,alert ? message : "F11   Window      M   Sound      F2   Match rules",16,
+            ui.Button(new Rect(8,ui.H-36,208,33),"Controls    F1",ShowControls);
+            ui.Text(new Rect(224,footer.y,footer.width-228,footer.height),alert ? message : "Tab   Browse buttons      "+Shortcut(RidgeKey.Window)+"   Window      "+Shortcut(RidgeKey.Sound)+"   Sound      "+Shortcut(RidgeKey.Admin)+"   Match rules",16,
                 alert ? Amber : White,false,TextAnchor.MiddleCenter);
         }
 
@@ -680,7 +707,7 @@ namespace Crossing
             else if(view!=null) ui.Text(new Rect(x,y+252,364,39),$"{view.Layout.Code}  ·  {view.Layout.Width} m  ·  {view.Layout.Capacity} starts",18,Amber,true);
             if (session==null)
             {
-                ui.Button(new Rect(x,y+302,364,44),"Admin   F2   /   "+AdminSummary(),ShowAdmin);
+                ui.Button(new Rect(x,y+302,364,44),"Admin   "+Shortcut(RidgeKey.Admin)+"   /   "+AdminSummary(),ShowAdmin);
                 ui.Button(new Rect(x,y+358,364,54),"Skirmish vs AI",()=>Begin(true),true);
                 string network=address==0 ? addresses.Count==1 ? "This Mac only" : "This Mac only   /   Switch to LAN ›" :
                     "Private LAN   "+addresses[address]+"  ›";

@@ -265,7 +265,7 @@ namespace Crossing
                 else holding++;
             }
 
-            CommandTab(CommandTool.Orders,"O","Orders",ToggleOrders,ordersOpen);
+            CommandTab(CommandTool.Orders,Shortcut(RidgeKey.Orders),"Orders",ToggleOrders,ordersOpen);
             var report=warning==null ? (Status:"",Hint:"") : RidgeStanding.Support(v,warning);
             if(warning!=null)
             {

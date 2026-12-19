@@ -146,9 +146,9 @@ namespace Crossing
                 }
                 return true;
             }
-            if(Input.GetKeyDown(KeyCode.Space)) PlayPause();
-            else if(Input.GetKeyDown(KeyCode.Period)) StepReplay();
-            else if(Input.GetKeyDown(KeyCode.Comma)) ReplaySeek(watch.Tick-1);
+            if(keys.Down(RidgeKey.Play)) PlayPause();
+            else if(keys.Down(RidgeKey.Step)) StepReplay();
+            else if(keys.Down(RidgeKey.Back)) ReplaySeek(watch.Tick-1);
             else return false;
             return true;
         }

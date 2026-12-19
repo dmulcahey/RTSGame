@@ -114,7 +114,7 @@ namespace Crossing
         private void WatchUpdate()
         {
             if(watch==null) return;
-            if(Input.GetKeyDown(KeyCode.Escape)) { ExitWatch(); return; }
+
             double time=Time.realtimeSinceStartupAsDouble;
             long stamp=(long)(time*1000000);
             // Bound catch-up after suspension. Neither the game tick nor
@@ -129,6 +129,8 @@ namespace Crossing
                 sampledAt=time;
                 sampledTick=watch.Tick;
             }
+            if(KeyboardInput()) return;
+            if(keys.Down(RidgeKey.Cancel)) { ExitWatch(); return; }
             var pointer=Pointer;
             if (watch.Playback && ReplayInput(pointer)) return;
             if (sliding)
@@ -137,12 +139,12 @@ namespace Crossing
                 sliding=Input.GetMouseButton(0);
             }
             if (painted==Sheet.Watch && Input.GetMouseButtonDown(0) && ui.Hit(pointer,true)) return;
-            if (Input.GetKeyDown(KeyCode.Alpha1)) SwitchReport(RidgeWatch.All);
-            if (Input.GetKeyDown(KeyCode.Alpha2)) SwitchReport(0);
-            if (Input.GetKeyDown(KeyCode.Alpha3)) SwitchReport(1);
-            if (Input.GetKeyDown(KeyCode.Alpha4)) WatchBase(0);
-            if (Input.GetKeyDown(KeyCode.Alpha5)) WatchBase(1);
-            ridge!.Navigate(sliding || ui.Hit(pointer,false));
+            if (keys.Down(RidgeKey.FullMap)) SwitchReport(RidgeWatch.All);
+            if (keys.Down(RidgeKey.WestView)) SwitchReport(0);
+            if (keys.Down(RidgeKey.EastView)) SwitchReport(1);
+            if (keys.Down(RidgeKey.WestBase)) WatchBase(0);
+            if (keys.Down(RidgeKey.EastBase)) WatchBase(1);
+            ridge!.Navigate(sliding || ui.Hit(pointer,false),keys);
         }
 
         private void WatchReport(DuelView report,float x,Color accent)
@@ -213,7 +215,7 @@ namespace Crossing
             var playback=new Rect(left+396,y-46,670,82);
             ui.Surface(pov);
             ui.Surface(playback);
-            ui.Fit(new Rect(left+12,pov.y+2,360,24),"WASD pan · Shift faster · ↑↓ tilt · Tab follow",
+            ui.Fit(new Rect(left+12,pov.y+2,360,24),$"{PanKeys} pan · Shift faster · {Shortcut(RidgeKey.Rise)}{Shortcut(RidgeKey.Lower)} tilt · {Shortcut(RidgeKey.Lead)} follow",
                 15,Quiet,align:TextAnchor.MiddleCenter);
             void Lens(int bank,int dx,int width,string key,string name)
             {
@@ -221,13 +223,13 @@ namespace Crossing
                 if(dx>8) Divider(cell);
                 CommandKey(cell,name,key,()=>SwitchReport(bank),enabled:bank!=RidgeWatch.All || watch.CanWatchAll,active:watchPov==bank);
             }
-            Lens(-1,8,148,"1","Full map");
-            Lens(0,156,110,"2",SeatName(0));
-            Lens(1,266,110,"3",SeatName(1));
+            Lens(-1,8,148,Shortcut(RidgeKey.FullMap),"Full map");
+            Lens(0,156,110,Shortcut(RidgeKey.WestView),SeatName(0));
+            Lens(1,266,110,Shortcut(RidgeKey.EastView),SeatName(1));
 
             int speed=watch.SpeedTenths;
             ui.Text(new Rect(playback.x+12,playback.y+2,96,24),"Requested",15,Quiet);
-            ui.Fit(new Rect(playback.x+107,playback.y+2,388,24),"Q/E orbit   ·   Wheel zoom   ·   Home overview",
+            ui.Fit(new Rect(playback.x+107,playback.y+2,388,24),$"{OrbitKeys} orbit   ·   Wheel zoom   ·   {Shortcut(RidgeKey.Overview)} overview",
                 15,Quiet,align:TextAnchor.MiddleCenter);
             ui.Fit(new Rect(playback.xMax-163,playback.y+2,150,24),watch.Finished ? "Finished" : watch.PlaybackPaused ? "Paused" :
                 achieved==0 ? "Measuring…" : $"Actual {achieved:0.0}×",15,White,align:TextAnchor.MiddleRight);

@@ -4,8 +4,25 @@ using System.Collections.Generic;
 
 namespace Crossing
 {
+    // Optional simulator diagnostics. The observer receives only the actor
+    // and the decision, never an obstacle, location or hidden seat report.
+    internal enum RidgeRouteSignal
+    {
+        DestinationInvalid, DestinationOccupied, Cached, Planned, Failed,
+        PassageChecked, PassageInvalidated, SiteInvalidated,
+        RetryDeferred, RetryPlanned, RetryFailed
+    }
+
     public sealed partial class Duel
     {
+        internal event Action<int,RidgeRouteSignal>? RouteObserved;
+
+        private bool RouteResult(Unit u,RidgeRouteSignal result,bool accepted)
+        {
+            RouteObserved?.Invoke(u.Id,result);
+            return accepted;
+        }
+
         // Authoritative millimetres. The clearance allowance covers rounding
         // both centres into the integer coordinates used by the client.
         private const int LeadGap = 1322, WalkerGap = 1702, MixedGap = 2102;
@@ -37,16 +54,17 @@ namespace Crossing
             if (RidgeStats.Marine(u.Kind)) return SeaRoute(u,x,y);
             var known = TravelFor(u.Seat);
             if (u.Speed <= 0 || !known.Contains(x,y) ||
-                !(known.WorldScale && RidgeConvoy.Large(u.Kind)) && !RidgeConvoy.Fits(known,u.Kind,x,y)) return false;
+                !(known.WorldScale && RidgeConvoy.Large(u.Kind)) && !RidgeConvoy.Fits(known,u.Kind,x,y))
+                return RouteResult(u,RidgeRouteSignal.DestinationInvalid,false);
             if (u.TargetX == x && u.TargetY == y && (u.Path?.Count > 0 || Distance2(u, x, y) < .000001))
-                return true;
+                return RouteResult(u,RidgeRouteSignal.Cached,true);
             var route = FieldRoute(u, x, y);
-            if (route == null) return false;
+            if (route == null) return RouteResult(u,RidgeRouteSignal.Failed,false);
             u.Path = route;
             u.TargetX = x;
             u.TargetY = y;
             u.Retry = u.Stalled = u.AvoidId = u.Turn = 0;
-            return true;
+            return RouteResult(u,RidgeRouteSignal.Planned,true);
         }
 
         // Never direct a new trip into a known collapse warning. A unit already
@@ -118,21 +136,40 @@ namespace Crossing
 
         // Called only when this seat learns of damage. Preserve the order and
         // any paid work or load. A fresh player order may still explore fog.
-        private void PassageReplan(int seat)
+        private void PassageReplan(int seat,RidgeMap previous,int warningChanges)
         {
+            var known = TravelFor(seat);
+            int lost = previous.OpenMask & ~known.OpenMask;
+            if (known.WorldScale)
+            {
+                // An opening, a felled tree or a lifted warning cannot break
+                // a valid path. Do not consult the unobserved physical layer.
+                for (int i=0; i<known.SpanCount; i++)
+                    if (previous.Open(i) && ((warningChanges & (1 << i)) != 0 && PassageHazard(seat,i) ||
+                        previous.LaneClearance(i)>known.LaneClearance(i) ||
+                        previous.SpanNearY(i)!=known.SpanNearY(i) || previous.SpanFarY(i)!=known.SpanFarY(i)))
+                        lost |= 1 << i;
+                if (lost == 0) return;
+            }
             foreach (var u in units)
             {
                 if (u.Seat != seat || u.Health <= 0 || u.Speed <= 0 || RidgeStats.Marine(u.Kind) || !(u.Path?.Count > 0)) continue;
-                var map = PassagePlan(u, u.X, u.Y);
-                double x = u.X, y = u.Y;
+                RidgeMap? map = null;
                 bool broken = false;
+                double x = u.X, y = u.Y;
                 foreach (var point in u.Path)
                 {
-                    if (!RidgeConvoy.Clear(map,u.Kind,x,y,point.X,point.Y)) { broken = true; break; }
+                    if (!known.WorldScale || previous.AffectedPassage(lost,known.Scale.Wall(u.Kind),x,y,point.X,point.Y))
+                    {
+                        map ??= PassagePlan(u, u.X, u.Y);
+                        RouteObserved?.Invoke(u.Id,RidgeRouteSignal.PassageChecked);
+                        if (!RidgeConvoy.Clear(map,u.Kind,x,y,point.X,point.Y)) { broken = true; break; }
+                    }
                     x = point.X;
                     y = point.Y;
                 }
-                if (!broken) continue;
+                if (!broken || map == null) continue;
+                RouteObserved?.Invoke(u.Id,RidgeRouteSignal.PassageInvalidated);
                 var path = FieldRoute(u, u.TargetX, u.TargetY, map);
                 if (!Committed(u) && !SafeTrip(u, path))
                 {
@@ -163,8 +200,23 @@ namespace Crossing
         private Unit? Conflict(Unit u, double x, double y,bool sweep=true,
             ReadOnlySpan<(double X,double Y)> before=default)
         {
+            var grid = candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null;
+            var hit = ConflictRows(u,x,y,sweep,before,grid);
+#if CROSSING_SPATIAL_SHADOW
+            if (grid!=null && hit!=ConflictRows(u,x,y,sweep,before,null))
+                throw new InvalidOperationException($"Blocker mismatch for {u.Id} at {Tick}.");
+#endif
+            return hit;
+        }
+
+        private Unit? ConflictRows(Unit u,double x,double y,bool sweep,
+            ReadOnlySpan<(double X,double Y)> before,CandidateGrid? grid)
+        {
             bool sea=RidgeStats.Marine(u.Kind);
-            for (int i=0;i<units.Count;i++)
+            Span<uint> rows = stackalloc uint[grid?.Words ?? 0];
+            grid?.Obstructions(rows,this,u,x,y,sweep);
+            var scan = new CandidateRows(rows,units.Count);
+            for (int i=scan.Next();i>=0;i=scan.Next())
             {
                 var v=units[i];
                 if (v == u || v.Health <= 0 || v.Speed <= 0 || sea!=RidgeStats.Marine(v.Kind)) continue;
@@ -248,7 +300,8 @@ namespace Crossing
         // intended endpoint even when an approach waypoint must change.
         private bool Detour(Unit u, Unit? trappedBy = null)
         {
-            if (u.Retry > Tick || searches == 0) return false;
+            if (u.Retry > Tick) return false;
+            if (searches == 0) return RouteResult(u,RidgeRouteSignal.RetryDeferred,false);
             searches--;
             u.Retry = Tick + Rate + u.Id % 11;
             (int X, int Y)? exit = null;
@@ -279,11 +332,11 @@ namespace Crossing
                 NorthernJob(u)
                 ? FrontierCampus.Plan(NorthReport(u),u.Speed,sx,sy,u.TargetX,u.TargetY,boxes)
                 : RidgeConvoy.Plan(PassagePlan(u,sx,sy),u.Kind,sx,sy,u.TargetX,u.TargetY,boxes);
-            if (path == null) return false;
+            if (path == null) return RouteResult(u,RidgeRouteSignal.RetryFailed,false);
             if (exit.HasValue) path.Push(exit.Value);
             u.Path = path;
             u.Turn = u.AvoidId = 0;
-            return true;
+            return RouteResult(u,RidgeRouteSignal.RetryPlanned,true);
         }
 
         private bool Walkable(Unit u, double x, double y) =>
@@ -401,7 +454,11 @@ namespace Crossing
                 if (u.Path.Count == 1 && Distance2(blocker, p.X, p.Y) < (long)gap * gap &&
                     (!(blocker.Path?.Count > 0) ||
                     (long)(blocker.TargetX - p.X) * (blocker.TargetX - p.X) +
-                    (long)(blocker.TargetY - p.Y) * (blocker.TargetY - p.Y) < (long)gap * gap)) return;
+                    (long)(blocker.TargetY - p.Y) * (blocker.TargetY - p.Y) < (long)gap * gap))
+                {
+                    RouteObserved?.Invoke(u.Id,RidgeRouteSignal.DestinationOccupied);
+                    return;
+                }
                 // Queue briefly behind traffic going the same way. Do not
                 // queue forever behind a slow or stationary convoy.
                 if (!Waiting(blocker) && u.Stalled < Rate / 2 &&
@@ -423,12 +480,20 @@ namespace Crossing
             int count=layout.WorldScale ? units.Count : 0;
             Span<(double X,double Y)> before=count<=RidgeCapacity.Contacts ?
                 stackalloc (double,double)[count] : new (double,double)[count];
-            for (int i=0;i<count;i++) before[i]=(units[i].X,units[i].Y);
+            int moving=0;
+            for (int i=0;i<count;i++)
+            {
+                var actor=units[i];
+                before[i]=(actor.X,actor.Y);
+                if (actor.Path?.Count>0) ++moving;
+            }
+            PrepareCandidates(RidgePhase.Travel,moving);
             // Rotate the first mover across the current live roster. Avoidance
             // belongs to the unit, so a casualty never changes another retry.
             for (int i = 0; i < units.Count; i++)
             {
-                var u = units[(Tick + i) % units.Count];
+                int index = (Tick+i)%units.Count;
+                var u = units[index];
                 double x=u.X, y=u.Y;
                 if(layout.Frontier) ReviewNorth(u);
                 if (!FerryCrossing(u) && !IntentHold(u) && !EscortRegroup(u)) RidgeMove(u,before);
@@ -455,6 +520,8 @@ namespace Crossing
                 }
                 if(sea && (u.State==Work.Land || u.X!=x || u.Y!=y)) SeaArrival(u);
                 if (u.State == Work.Move && !(u.Path?.Count > 0)) u.State = Work.Idle;
+                if ((u.X!=x || u.Y!=y) && candidates?.Ready(this,RidgePhase.Travel)==true)
+                    candidates.Moved(this,index,u,x,y);
             }
         }
     }

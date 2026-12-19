@@ -141,7 +141,7 @@ namespace Crossing
                 if(boardNaming) EndBoardName();
                 return false;
             }
-            if(Input.GetKeyDown(KeyCode.Escape))
+            if(keys.Down(RidgeKey.Cancel))
             {
                 if(boardNaming) EndBoardName();
                 else boardOpen=false;
@@ -159,7 +159,7 @@ namespace Crossing
                 else if(RidgePresets.ValidCharacter(c) && boardEntry.Length<RidgePresets.NameLength)
                     boardEntry+=c;
             }
-            return input.Length!=0 || Input.GetKeyDown(KeyCode.M);
+            return input.Length!=0;
         }
 
         private void SaveBoard()

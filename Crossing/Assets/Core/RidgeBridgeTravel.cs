@@ -18,6 +18,27 @@ namespace Crossing
             return a<=b;
         }
 
+        // Test the old seat report. Only a segment touching a withdrawn
+        // surface can lose support. Clip to the gap and the deck normal with
+        // the resolved turning envelope. The usual sweep still decides fits
+        // for a long chassis in line, or an actor backing out of a warning.
+        internal bool AffectedPassage(int lost,int wall,double x,double y,double tx,double ty)
+        {
+            if (Math.Min(x,tx)>OriginX+ThirdHalf+wall || Math.Max(x,tx)<OriginX-ThirdHalf-wall) return false;
+            for(int i=0;i<SpanCount;i++)
+            {
+                if((lost&(1<<i))==0) continue;
+                int half=GapHalf(i)+wall;
+                double a=0,b=1;
+                if(!WaterClip(x-OriginX,tx-x,-half,half,ref a,ref b)) continue;
+                var deck=new BridgeBody(SpanNearY(i),SpanFarY(i));
+                double lateral=(y-deck.Centre)*deck.Cos-(x-OriginX)*deck.Sin;
+                double width=LaneClearance(i)+wall*(deck.Cos+Math.Abs(deck.Sin));
+                if(WaterClip(lateral,(ty-y)*deck.Cos-(tx-x)*deck.Sin,-width,width,ref a,ref b)) return true;
+            }
+            return false;
+        }
+
         public bool RiverClear(double x,double y,double tx,double ty,int halfX=0,int halfY=0,int heading=-1)
         {
             if(!FreeSpans) return true;
