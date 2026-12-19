@@ -102,7 +102,7 @@ namespace Crossing
             {
                 session = join ? DuelSession.Join(side, GUIUtility.systemCopyBuffer) :
                     new DuelSession(executable, side, map, ai, addresses[address],
-                        ridge == null ? null : HostOptions(), ridge == null ? null : BoardOptions());
+                        ridge == null ? null : HostOptions(), ridge == null ? null : BoardOptions(), library);
             }
             catch (Exception e) { Notice(e.Message); }
         }
@@ -110,6 +110,7 @@ namespace Crossing
         private void Leave()
         {
             EndWatch();
+            CloseLibrary();
             ClearMonitor();
             var previous = session;
             session = null;
@@ -121,7 +122,11 @@ namespace Crossing
             if (previous == null) return;
 
             // The worker owns this exact old session, never its replacement.
-            var stop = Task.Run(previous.Dispose);
+            Retire(Task.Run(previous.Dispose));
+        }
+
+        private static void Retire(Task stop)
+        {
             if (retiring == null)
             {
                 retiring = stop;
@@ -173,8 +178,9 @@ namespace Crossing
         {
             if (retiring?.IsCompleted == true) FinishRetiring();
             if (Input.GetKeyDown(KeyCode.F11)) toggle();
+            PollLibrary();
             if (BoardTyping()) return;
-            if (!(adminOpen && adminNaming) && Input.GetKeyDown(KeyCode.M)) audioBus.mute = !audioBus.mute;
+            if (!matchNaming && !(adminOpen && adminNaming) && Input.GetKeyDown(KeyCode.M)) audioBus.mute = !audioBus.mute;
             if (watch!=null) { WatchUpdate(); return; }
             if (session != null)
             {
@@ -195,6 +201,7 @@ namespace Crossing
                     if (view == null) { map = latest.Map; side = latest.Own; }
                     if (latest.Winner >= 0 && (view == null || view.Winner < 0))
                     {
+                        matchNaming=false;
                         resultTime = Time.unscaledTime;
                         dragging = confirming = false;
                         selected.Clear();
@@ -202,7 +209,11 @@ namespace Crossing
                     bool first = view == null;
                     view = latest;
                     if (ridge == null) PruneLabSelection(latest);
-                    else RidgeSnapshot(latest, first);
+                    else
+                    {
+                        RidgeSnapshot(latest, first);
+                        if (first && continuedFrom!=null) AnnouncePosition(latest);
+                    }
                     // Ridge plays the authorized impact stream separately.
                     if (ridge == null && Time.unscaledTime >= nextShot && Array.Exists(latest.Units, u => u.FiringAt >= 0))
                     {

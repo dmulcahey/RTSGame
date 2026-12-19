@@ -34,6 +34,9 @@ namespace Crossing
         public int EndTick => archive?.EndTick ?? Tick;
         public int Applied => cursor?.Applied ?? game.Recording?.InputCount ?? 0;
         public bool CanWatchAll => game.CanWatch;
+        public int FirstAtTick => archive?.Position(Tick,true) ?? Applied;
+        public int LastAtTick => archive?.Position(Tick) ?? Applied;
+        public bool CanPractice => Playback && game.BothReady && game.Tick>0 && game.Winner<0;
         public bool Finished => archive == null ? Winner >= 0 :
             Tick == archive.EndTick && Applied == archive.InputCount;
         // This local clock is independent of the recorded player's pause orders.

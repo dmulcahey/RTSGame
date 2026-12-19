@@ -212,7 +212,7 @@ namespace Crossing
             ui.Surface(faction);
             FactionMark(new Vector2(42,faction.center.y),v.Own);
             ui.Text(new Rect(68,16,135,27),NameOf(v.Own),19,White,true);
-            ui.Text(new Rect(68,41,135,21),"vs "+NameOf(v.Rival),15,Quiet);
+            ui.Fit(new Rect(68,41,135,21),practicing ? "Solo practice" : "vs "+NameOf(v.Rival),15,practicing ? Mint : Quiet);
 
             var ledger=new Rect(218,HeaderY,660,HeaderHeight);
             ui.Surface(ledger);

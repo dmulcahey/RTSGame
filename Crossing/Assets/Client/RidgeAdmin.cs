@@ -39,7 +39,9 @@ namespace Crossing
             adminPages.Clear();
             adminGroups.Clear();
             _ = RidgeEffects.Detail;
-            personalRules = new RidgePresets(Path.Combine(Application.persistentDataPath, "RidgeRules"));
+            string profile = Application.persistentDataPath;
+            personalRules = new RidgePresets(Path.Combine(profile, "RidgeRules"));
+            library = new MatchLibrary(Path.Combine(profile, "RidgeMatches"));
             if (!personalRules.TryBoot(out adminNext, out adminError)) adminNext = RidgeConfig.Default;
             for (int i = 0; i < RidgeConfig.Count; i++)
             {
@@ -455,12 +457,14 @@ namespace Crossing
                 live ? "SOLO   /   " + SoloPhase(v!) :
                 v!.Tick == 0 ? "BEFORE PLAY" : "1V1   /   LOCKED";
             ui.Label(x, y + 15, "RIDGE  /  " + status, live && v!.Paused ? Amber : Mint, live ? 370 : 440);
-            ui.Text(new Rect(x, y + 36, 425, 41), editing ? "Match setup" :
+            ui.Text(new Rect(x, y + 36, live ? 250 : 425, 41), editing ? "Match setup" :
                 live ? "Match inspector" : "Match rules", 28, White, true);
             if (live)
             {
-                ui.Text(new Rect(x + 372, y + 16, 238, 34), $"Tick {v!.Tick:N0}", 21, White, true, TextAnchor.MiddleRight);
-                ui.Text(new Rect(x + 372, y + 49, 238, 24), $"{Duel.Rate} ticks per second", 15, Quiet, false, TextAnchor.MiddleRight);
+                AdminButton(new Rect(x+258,y+32,163,38),session?.Saving==true ? "Saving…" : "Save game  /  F5",
+                    NameMatch,enabled:CanSaveMatch);
+                ui.Text(new Rect(x + 425, y + 16, 185, 34), $"Tick {v!.Tick:N0}", 21, White, true, TextAnchor.MiddleRight);
+                ui.Text(new Rect(x + 425, y + 49, 185, 24), $"{Duel.Rate} ticks per second", 15, Quiet, false, TextAnchor.MiddleRight);
             }
             else AdminButton(new Rect(x + 446, y + 20, 164, 42), "Close    F2", () => SetAdmin(false));
             if (live)
@@ -893,16 +897,17 @@ namespace Crossing
                 }
                 else AdminButton(new Rect(x, y + 79, 610, 48), "Back", () => SetAdmin(false), true);
             }
+            bool saving=live && lastSave.Length!=0 && Time.unscaledTime<until && message==lastSave;
             string note = adminClosing ? "Waiting for play to resume before closing…" :
                 !free ? "Waiting for server confirmation…" :
-                adminNote.Length > 0 ? adminNote : v == null && adminError.Length > 0 ? adminError :
+                saving ? lastSave : adminNote.Length > 0 ? adminNote : v == null && adminError.Length > 0 ? adminError :
                 entryHelp != null ? entryHelp :
                 live && adminScope == EditScope.Actor ? "Only matching stats on the inspected ID change. HP stays proportional." :
                 live && adminScope == EditScope.Future ? "Role stats apply to newly accepted orders. Existing jobs keep their quote." :
                 live ? "Type edits replace overrides for that field, including paid jobs." :
                 "Amber values differ from Standard.";
             ui.Text(new Rect(x, y + 151, 610, 45), note, 16,
-                free && adminNote.Length == 0 && (v != null || adminError.Length == 0) ? Quiet : Amber);
+                free && !saving && adminNote.Length == 0 && (v != null || adminError.Length == 0) ? Quiet : Amber);
         }
 
         private Rect InspectorBox => new Rect(24, (ui.H - 766) * .5f + 388, 517, 294);

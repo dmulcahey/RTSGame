@@ -17,7 +17,7 @@ namespace Crossing
             }
 
             var live = new RidgeWatch(Side.FarShore, RidgeConfig.Default, RidgeMap.Generate(68231), 7);
-            Require(!live.Playback && live.CanWatchAll && !live.PlaybackPaused, "Live clock");
+            Require(!live.Playback && !live.CanPractice && live.CanWatchAll && !live.PlaybackPaused, "Live clock");
             Refuse<InvalidOperationException>(() => live.Seek(0));
             Refuse<InvalidOperationException>(() => live.SingleStep());
             using var capture = live.StartRecording();
@@ -28,7 +28,7 @@ namespace Crossing
                 "Missing recorded AI history");
             var player = new RidgeWatch(match);
             Require(player.Playback && player.PlaybackPaused && !player.Finished && player.CanWatchAll &&
-                player.StartTick == 0 && player.Tick == 0 && player.Applied == match.Position(0) &&
+                !player.CanPractice && player.StartTick == 0 && player.Tick == 0 && player.Applied == match.Position(0) &&
                 player.EndTick == live.Tick && player.Advance(long.MaxValue) == 0, "Playback opening");
             Refuse<InvalidOperationException>(() => player.StartRecording());
             Refuse<ArgumentOutOfRangeException>(() => player.Advance(-1));
@@ -52,6 +52,11 @@ namespace Crossing
             }
             player.SpeedTenths = 1;
             player.Seek(30);
+            Require(player.CanPractice && player.FirstAtTick == match.Position(30,true) &&
+                player.LastAtTick == match.Position(30) && player.LastAtTick == player.Applied, "Practice playhead");
+            var tryWest = match.Practice(player.Tick, player.Applied);
+            Require(tryWest.Solo && tryWest.Tick == 30 && tryWest.CanWatch && !player.WatchFixture.Solo,
+                "Practice did not isolate the AI observation");
             Require(player.SpeedTenths == RidgeWatch.Minimum && player.Advance(33333) == 0 &&
                 player.Advance(1) == 1, "Seek retained fractional time or changed playback mode");
             player.SpeedTenths = 100;
@@ -121,14 +126,16 @@ namespace Crossing
             var archive = RecordedMatch.Decode(record.Capture().Encode());
             var replay = new RidgeWatch(archive);
             replay.Seek(13, held);
-            Require(replay.Observe(0).Paused && replay.Applied == held && replay.Tick == 13, "Paused prefix");
+            Require(replay.Observe(0).Paused && replay.Applied == held && replay.Tick == 13 &&
+                replay.CanPractice && replay.FirstAtTick < replay.Applied && replay.LastAtTick > replay.Applied,
+                "Paused prefix");
             replay.PlaybackPaused = false;
             Require(replay.Advance(33334) == 1 && replay.Tick == 14 && replay.Winner == 1 &&
                 replay.Finished && replay.PlaybackPaused, "Held step or terminal command lost");
             replay.Seek(14, prior);
-            Require(!replay.Finished && replay.Winner < 0 && !replay.Observe(0).Paused, "Terminal rewind");
+            Require(!replay.Finished && replay.CanPractice && replay.Winner < 0 && !replay.Observe(0).Paused, "Terminal rewind");
             replay.SingleStep();
-            Require(replay.Tick == 14 && replay.Winner == 1 && replay.Finished, "Last same-tick operation");
+            Require(replay.Tick == 14 && replay.Winner == 1 && replay.Finished && !replay.CanPractice, "Last same-tick operation");
             replay.Seek(13, 0);
             Require(!replay.Observe(0).Paused && replay.Winner < 0 && !replay.Finished, "Earlier controls leaked");
             replay.Seek(13);

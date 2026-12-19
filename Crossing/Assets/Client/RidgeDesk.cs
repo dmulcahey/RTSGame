@@ -20,7 +20,7 @@ namespace Crossing
         private int placementFoundation;
         private readonly Dictionary<int,HashSet<int>> groups=new Dictionary<int,HashSet<int>>();
         private int lastIdle;
-        private enum Sheet { None, Watch, Lobby, Connecting, Ready, Waiting, Admin, Command, Clean, Confirm, Result }
+        private enum Sheet { None, Library, Save, Watch, Lobby, Connecting, Ready, Waiting, Admin, Command, Clean, Confirm, Result }
         private Sheet painted;
         private int paintedRevision,paintedProject,paintedSite;
         private string? studyRequest;
@@ -28,6 +28,8 @@ namespace Crossing
 
         private Sheet CurrentSheet()
         {
+            if (matchNaming) return Sheet.Save;
+            if (libraryOpen) return Sheet.Library;
             if (watch!=null) return Sheet.Watch;
             if (adminOpen) return Sheet.Admin;
             if (view==null) return session==null ? Sheet.Lobby : Sheet.Connecting;
@@ -423,6 +425,7 @@ namespace Crossing
         {
             addingPlan=false;
             var v=view;
+            if (LibraryInput(pointer)) return;
             if (Input.GetKeyDown(KeyCode.Escape))
             {
                 if (adminOpen) SetAdmin(false);
@@ -540,6 +543,8 @@ namespace Crossing
             paintedRevision=v?.ConfigRevision ?? 0;
             paintedProject=v?.Research ?? 0;
             paintedSite=v?.ResearchSite ?? -1;
+            if (matchNaming) { DrawSaveMatch(); return; }
+            if (libraryOpen) { DrawLibrary(); return; }
             if (watch!=null && v!=null) { DrawWatch(v); return; }
             if (adminOpen) { DrawAdmin(v); return; }
             if (painted==Sheet.Clean) return;
@@ -629,7 +634,8 @@ namespace Crossing
                 ui.Button(new Rect(x,y+478,176,48),"Host 1v1",()=>Begin(false));
                 ui.Button(new Rect(x+188,y+478,176,48),"Join copied link",()=>Begin(false,true));
                 ui.Button(new Rect(x,y+535,364,40),"Watch AI vs AI",BeginWatch,true);
-                ui.Button(new Rect(x,y+583,364,46),"Rescue exercise",()=>
+                ui.Button(new Rect(x,y+583,176,46),"Saves & replays",()=>OpenLibrary());
+                ui.Button(new Rect(x+188,y+583,176,46),"Rescue exercise",()=>
                 {
                     gameObject.SetActive(false);
                     Destroy(gameObject);

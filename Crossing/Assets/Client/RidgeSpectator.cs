@@ -14,7 +14,8 @@ namespace Crossing
         private long lastFrame;
         private double sampledAt, achieved;
         private int sampledTick;
-        private static string SeatName(int bank) => bank==0 ? "AI A" : "AI B";
+        private string SeatName(int bank) => watch?.Playback==true ?
+            bank==0 ? "West" : "East" : bank==0 ? "AI A" : "AI B";
 
         private void BeginWatch()
         {
@@ -26,6 +27,7 @@ namespace Crossing
                 var occupancy=new System.Random(Guid.NewGuid().GetHashCode());
                 int Draw(int bank) => survey.StartBasin(bank,occupancy.Next(survey.Slots(bank)),occupancy.Next(RidgeMap.StartsPerBank*2));
                 watch=new RidgeWatch(side,rules,survey,Draw(0)+RidgeMap.StartsPerBank*Draw(1));
+                if(library!=null) audienceCapture=watch.StartRecording();
                 boardOpen=solo=false;
                 lastFrame=0;
                 watch.Advance((1000000L+Duel.Rate-1)/Duel.Rate);
@@ -37,6 +39,11 @@ namespace Crossing
         private void EndWatch()
         {
             if (watch==null) return;
+            audienceCapture?.Dispose();
+            audienceCapture=null;
+            writingReplay=null; // Retire still drains any pending save.
+            seeking=false;
+            watchNote="";
             watch=null;
             secondReport=null;
             sliding=false;
@@ -56,7 +63,7 @@ namespace Crossing
 
         private void SwitchReport(int bank)
         {
-            if (watch==null) return;
+            if (watch==null || bank==RidgeWatch.All && !watch.CanWatchAll) return;
             bool opening=view==null;
             if (!opening && watchPov==bank) return;
             watchPov=bank;
@@ -107,7 +114,7 @@ namespace Crossing
         private void WatchUpdate()
         {
             if(watch==null) return;
-            if(Input.GetKeyDown(KeyCode.Escape)) { Leave(); return; }
+            if(Input.GetKeyDown(KeyCode.Escape)) { ExitWatch(); return; }
             double time=Time.realtimeSinceStartupAsDouble;
             long stamp=(long)(time*1000000);
             // Bound catch-up after suspension. Neither the game tick nor
@@ -115,7 +122,7 @@ namespace Crossing
             long micros=lastFrame==0 ? 0 : Math.Min(250000,Math.Max(0,stamp-lastFrame));
             lastFrame=stamp;
             if(sampledAt==0) { sampledAt=time; sampledTick=watch.Tick; }
-            if (watch.Advance(micros)>0) ReadWatch();
+            if(!AdvanceWatch(micros)) return;
             if(time-sampledAt>=1)
             {
                 achieved=(watch.Tick-sampledTick)/((time-sampledAt)*Duel.Rate);
@@ -123,6 +130,7 @@ namespace Crossing
                 sampledTick=watch.Tick;
             }
             var pointer=Pointer;
+            if (watch.Playback && ReplayInput(pointer)) return;
             if (sliding)
             {
                 if (Input.GetMouseButton(0) || Input.GetMouseButtonUp(0)) DragWatch(pointer.x/Scale);
@@ -148,7 +156,7 @@ namespace Crossing
             }
             // In a seat's view there is no second ledger. Reserve enough room
             // for its visible contact count even at the minimum font size.
-            string context=secondReport==null ? seen+" contacts" : report.Seat==0 ? "West" : "East";
+            string context=secondReport==null ? seen+" contacts" : watch?.Playback==true ? "Replay" : report.Seat==0 ? "West" : "East";
             string caption=SeatName(report.Seat)+" · "+context;
             // Keep the home button still as the contact count changes.
             float extra=secondReport==null ? 108 : 0;
@@ -187,14 +195,14 @@ namespace Crossing
             // second bank disappear atomically when leaving the audience view.
             var identity=new Rect(FieldMargin,HeaderY,194,HeaderHeight);
             ui.Surface(identity);
-            string result=v.Winner<0 ? "Live "+ElapsedPlay(v.Tick) : v.Winner==2 ? "Draw" : SeatName(v.Winner)+" wins";
+            string result=v.Winner<0 ? (watch.Playback ? "Replay " : "Live ")+ElapsedPlay(v.Tick) : v.Winner==2 ? "Draw" : SeatName(v.Winner)+" wins";
             ui.Fit(new Rect(21,16,121,25),result,17,Mint,true);
             ui.Fit(new Rect(21,40,121,21),v.Winner>=0 ? ElapsedPlay(v.Tick) :
                 watchPov<0 ? "Full vision" : SeatName(watchPov)+" sight only",14,White);
             var leave=new Rect(144,HeaderY,66,HeaderHeight);
             Divider(leave);
-            var ink=ui.Cell(leave,Leave);
-            ui.Text(new Rect(leave.x,16,leave.width,25),"Leave",16,ink,true,TextAnchor.MiddleCenter);
+            var ink=ui.Cell(leave,ExitWatch);
+            ui.Text(new Rect(leave.x,16,leave.width,25),watch.Playback ? "Back" : "Leave",16,ink,true,TextAnchor.MiddleCenter);
             ui.Text(new Rect(leave.x,40,leave.width,21),"Esc",14,Quiet,false,TextAnchor.MiddleCenter,true);
             WatchReport(v,220,Mint);
             if (secondReport!=null) WatchReport(secondReport,704,Copper);
@@ -210,17 +218,17 @@ namespace Crossing
             {
                 var cell=new Rect(left+dx,y-18,width,45);
                 if(dx>8) Divider(cell);
-                CommandKey(cell,name,key,()=>SwitchReport(bank),active:watchPov==bank);
+                CommandKey(cell,name,key,()=>SwitchReport(bank),enabled:bank!=RidgeWatch.All || watch.CanWatchAll,active:watchPov==bank);
             }
             Lens(-1,8,148,"1","Full map");
-            Lens(0,156,110,"2","AI A");
-            Lens(1,266,110,"3","AI B");
+            Lens(0,156,110,"2",SeatName(0));
+            Lens(1,266,110,"3",SeatName(1));
 
             int speed=watch.SpeedTenths;
             ui.Text(new Rect(playback.x+12,playback.y+2,96,24),"Requested",15,Quiet);
             ui.Fit(new Rect(playback.x+107,playback.y+2,388,24),"Q/E orbit   ·   Wheel zoom   ·   Home overview",
                 15,Quiet,align:TextAnchor.MiddleCenter);
-            ui.Fit(new Rect(playback.xMax-163,playback.y+2,150,24),v.Winner>=0 ? "Finished" :
+            ui.Fit(new Rect(playback.xMax-163,playback.y+2,150,24),watch.Finished ? "Finished" : watch.PlaybackPaused ? "Paused" :
                 achieved==0 ? "Measuring…" : $"Actual {achieved:0.0}×",15,White,align:TextAnchor.MiddleRight);
             ui.Text(new Rect(playback.x+12,y-18,89,43),
                 (speed/(float)RidgeWatch.Scale).ToString("0.0")+"×",25,Mint,true);
@@ -241,9 +249,11 @@ namespace Crossing
             ui.Fill(new Rect(RailLeft+fill-6,y-13,12,26),White);
             ui.Block(new Rect(RailLeft-17,y-23,RailWidth+34,46),()=>{sliding=true; DragWatch(ui.PressPoint.x);});
             StepSpeed(1011,1,"+",speed<RidgeWatch.Maximum);
+            if(watch.Playback) DrawTimeline(left,ui.H-176);
+            if(watchNote.Length!=0 && Time.unscaledTime<watchNoteUntil) survey=watchNote;
             if(survey!=null)
             {
-                var tip=new Rect(left,ui.H-135,1066,32);
+                var tip=new Rect(left,ui.H-(watch.Playback ? 214 : 135),1066,32);
                 ui.Surface(tip);
                 ui.Fit(tip,survey,16,White,align:TextAnchor.MiddleCenter);
             }

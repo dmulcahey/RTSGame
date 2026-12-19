@@ -1,0 +1,189 @@
+#nullable enable
+using System;
+using System.Threading.Tasks;
+using UnityEngine;
+using static Crossing.FieldHud;
+
+namespace Crossing
+{
+    internal sealed partial class DuelDesk
+    {
+        private MatchRecording? audienceCapture;
+        private Task<bool>? writingReplay;
+        private bool seeking;
+        private int previewTick;
+        private string watchNote="";
+        private float watchNoteUntil;
+
+        private void ExitWatch()
+        {
+            var entry=playingEntry;
+            Leave();
+            if(entry!=null) OpenLibrary(entry.Id);
+        }
+
+        private void WatchNote(string text)
+        {
+            watchNote=text;
+            watchNoteUntil=Time.unscaledTime+6;
+        }
+
+        private void FinishAudience()
+        {
+            var capture=audienceCapture;
+            var local=library;
+            if(capture==null || local==null || view==null) return;
+            audienceCapture=null;
+            using(capture)
+            {
+                try
+                {
+                    var history=capture.Capture();
+                    string winner=view.Winner==2 ? "Draw" : view.Winner==0 ? "West won" : "East won";
+                    string title=$"AI match · Ridge {view.Layout.Code} · {winner}";
+                    writingReplay=Task.Run(()=>
+                    {
+                        try { local.Store(title,history); return true; }
+                        catch(Exception) { return false; }
+                    });
+                    Retire(writingReplay);
+                    WatchNote("Saving replay…");
+                }
+                catch(Exception) { WatchNote("Could not save this replay. Check your local match folder."); }
+            }
+        }
+
+        private void ReplayFault(Exception error)
+        {
+            ExitWatch();
+            libraryNote=MatchError(error);
+        }
+
+        private bool AdvanceWatch(long micros)
+        {
+            if(watch==null) return false;
+            int applied=watch.Applied;
+            try
+            {
+                if(watch.Advance(micros)>0 || watch.Applied!=applied) ReadWatch();
+                if(watch.Playback) return true;
+            }
+            catch(Exception e) when (watch.Playback) { ReplayFault(e); return false; }
+            if(audienceCapture?.Error!=null)
+            {
+                WatchNote("The replay could not be recorded. Live play continues.");
+                audienceCapture.Dispose();
+                audienceCapture=null;
+            }
+            if(watch.Finished && audienceCapture!=null) FinishAudience();
+            if(writingReplay?.IsCompleted==true)
+            {
+                WatchNote(writingReplay.Result ? "Replay saved in Saves & replays." : "Could not save this replay. Check your local match folder.");
+                writingReplay=null;
+            }
+            return true;
+        }
+
+        private void ReplaySeek(int tick,int applied=-1)
+        {
+            if(watch?.Playback!=true) return;
+            try
+            {
+                watch.PlaybackPaused=true;
+                watch.Seek(Mathf.Clamp(tick,watch.StartTick,watch.EndTick),applied);
+                // Never carry future sightings, cached motions, or cues from
+                // the old position into a different point in the match.
+                ridge!.Survey.Forget();
+                ReadWatch();
+                ridge.CutView(view!.EventSerial,true);
+                sampledAt=achieved=lastFrame=0;
+                painted=Sheet.None;
+            }
+            catch(Exception e) { ReplayFault(e); }
+        }
+
+        private void PlayPause()
+        {
+            if(watch?.Playback!=true) return;
+            if(watch.Finished)
+            {
+                ReplaySeek(watch.StartTick);
+                if(watch==null) return;
+            }
+            watch.PlaybackPaused=!watch.PlaybackPaused;
+            sampledAt=achieved=lastFrame=0;
+        }
+
+        private void StepReplay()
+        {
+            if(watch?.Playback!=true || watch.Finished) return;
+            try
+            {
+                watch.SingleStep();
+                ReadWatch();
+                sampledAt=achieved=lastFrame=0;
+            }
+            catch(Exception e) { ReplayFault(e); }
+        }
+
+        private int TimelineTick(float x)
+        {
+            var player=watch!;
+            float t=Mathf.Clamp01((x-WatchLeft-242)/428);
+            return player.StartTick+Mathf.RoundToInt((player.EndTick-player.StartTick)*t);
+        }
+
+        private bool ReplayInput(Vector2 pointer)
+        {
+            if(watch==null) return false;
+            if(seeking)
+            {
+                previewTick=TimelineTick(pointer.x/Scale);
+                if(!Input.GetMouseButton(0))
+                {
+                    seeking=false;
+                    if(Input.GetMouseButtonUp(0)) ReplaySeek(previewTick);
+                }
+                return true;
+            }
+            if(Input.GetKeyDown(KeyCode.Space)) PlayPause();
+            else if(Input.GetKeyDown(KeyCode.Period)) StepReplay();
+            else if(Input.GetKeyDown(KeyCode.Comma)) ReplaySeek(watch.Tick-1);
+            else return false;
+            return true;
+        }
+
+        private void DrawTimeline(float x,float y)
+        {
+            var player=watch!;
+            var entry=playingEntry!;
+            int tick=seeking ? previewTick : player.Tick;
+            ui.Surface(new Rect(x,y,1066,72));
+            ui.Button(new Rect(x+10,y+11,110,50),player.Finished ? "Restart" : player.PlaybackPaused ? "Play" : "Pause",PlayPause,true);
+            ui.Button(new Rect(x+128,y+11,95,50),"Step",StepReplay,enabled:!player.Finished);
+            ui.Fit(new Rect(x+242,y+5,428,28),$"{ElapsedPlay(tick)} / {ElapsedPlay(player.EndTick)}     ·     Tick {tick:N0}",
+                17,White,true);
+            const float width=428;
+            float filled=width*(tick-player.StartTick)/(float)Math.Max(1,player.EndTick-player.StartTick);
+            ui.Fill(new Rect(x+242,y+46,width,4),Hair);
+            ui.Fill(new Rect(x+242,y+46,filled,4),Mint);
+            ui.Fill(new Rect(x+236+filled,y+37,12,22),White);
+            ui.Block(new Rect(x+230,y+30,width+24,38),()=>
+            {
+                if(watch!=player) return;
+                player.PlaybackPaused=true;
+                previewTick=TimelineTick(ui.PressPoint.x);
+                seeking=true;
+            });
+            int first=player.FirstAtTick,last=player.LastAtTick;
+            ui.Button(new Rect(x+692,y+12,41,48),"‹",()=>ReplaySeek(player.Tick,player.Applied-1),enabled:player.Applied>first,size:22);
+            ui.Fit(new Rect(x+736,y+11,110,22),"Inputs at tick",14,Quiet,align:TextAnchor.MiddleCenter);
+            ui.Fit(new Rect(x+736,y+33,110,27),$"{player.Applied-first} / {last-first}",16,White,true,TextAnchor.MiddleCenter);
+            ui.Button(new Rect(x+849,y+12,41,48),"›",()=>ReplaySeek(player.Tick,player.Applied+1),enabled:player.Applied<last,size:22);
+            ui.Button(new Rect(x+902,y+11,154,50),"Practice · West",()=>
+            {
+                if(watch==player && player.CanPractice) EnterPosition(entry,player.Tick,player.Applied);
+            },enabled:player.CanPractice);
+        }
+    }
+}
