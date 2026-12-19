@@ -12,6 +12,8 @@ namespace Crossing
     internal sealed class RidgeField : IDisposable
     {
         private readonly ValleyScene valley;
+        private readonly RidgeSceneClock scenery;
+        internal ValleyScene Valley => valley;
         private RidgeMap layout = RidgeMap.Reference;
         private readonly ViewRig rig;
         private readonly Mesh carrier;
@@ -22,7 +24,11 @@ namespace Crossing
         private readonly Color oldHorizon = RenderSettings.ambientEquatorColor;
         private readonly Color oldDeck = RenderSettings.ambientGroundColor;
         private readonly ReflectionProbe[] probes;
-        private RenderTexture[]? radiance;
+        private readonly RenderTexture?[] radiance;
+        private const int FirstWorkyard = 3;
+        private int captured;
+        private RidgeMap? reflectedSurvey;
+        private bool reflectedFreePlacement, showingWorkyards;
         private readonly RidgeFilm april, lintel;
         private readonly RidgeIndustry industry;
         private readonly RidgeSpecialistView specialists;
@@ -31,6 +37,7 @@ namespace Crossing
         private readonly RidgeRoles roles;
         private readonly RidgeEffects effects;
         private readonly RidgeShroud shroud = new RidgeShroud();
+        private readonly RidgeWeather weather = new RidgeWeather();
         private readonly VolumeProfile skyProfile;
         private readonly ColorAdjustments skyGrade;
         private readonly Volume skyVolume;
@@ -47,7 +54,7 @@ namespace Crossing
                 1=>new Color(.83f,.92f,1),2=>new Color(.74f,.84f,1),3=>new Color(1,.89f,.84f),_=>Color.white
             });
         }
-        private float crawling, fold = .075f;
+        private float fold = .075f;
         private readonly RidgeMotion motion = new RidgeMotion();
         internal RidgeCompany Company { get; }
         public Camera Lens => rig.Tactical;
@@ -59,6 +66,7 @@ namespace Crossing
         public RidgeField(Transform root)
         {
             RiverMirror.Configure();
+            scenery = root.gameObject.AddComponent<RidgeSceneClock>();
             valley = new ValleyScene(root,flushDeck:true);
             // A separate URP volume keeps board conditions on the active field
             // and never edits the shared rescue lighting or camera assets.
@@ -120,11 +128,14 @@ namespace Crossing
                 DeckReflection(root),
                 Shop(root,"East lift",new Vector3(13,4,-66),new Vector3(21,8,-71),new Vector3(32,21,48)),
                 Shop(root,"West booking",new Vector3(-19.89f,7.35f,70.61f),new Vector3(-23,7,72),new Vector3(26,14,26)),
+                // FirstWorkyard begins here. These courts do not exist in the lobby.
                 Shop(root,"Ferry market",new Vector3(39,3.25f,37),new Vector3(40,7,45),new Vector3(54,18,25)),
                 Shop(root,"Garden court",new Vector3(34,3.25f,-11),new Vector3(40,7,-17),new Vector3(54,18,29)),
                 Shop(root,"Collector hall",new Vector3(-32,3.25f,-9),new Vector3(-40,7,-19),new Vector3(54,18,25)),
                 Shop(root,"Collector cut",new Vector3(-37,4.75f,35),new Vector3(-40,7,45),new Vector3(54,18,25))
             };
+            radiance = new RenderTexture?[probes.Length];
+            for (int i=FirstWorkyard;i<probes.Length;i++) probes[i].customBakedTexture = null;
         }
 
         private ReflectionProbe DeckReflection(Transform root)
@@ -162,17 +173,16 @@ namespace Crossing
             return probe;
         }
 
-        private void CaptureDeck()
+        private void CaptureDeck(int count)
         {
             // OnAwake probes stay empty without a drawable. Render the
             // static scenery once, with one camera for every local position.
-            radiance = new RenderTexture[probes.Length];
             var capture = new GameObject("Local reflection capture").AddComponent<Camera>();
             capture.enabled = false;
             capture.clearFlags = CameraClearFlags.Skybox;
             capture.allowHDR = true;
             capture.allowMSAA = false;
-            for (int i=0;i<probes.Length;i++)
+            for (int i=captured;i<count;i++)
             {
                 var probe = probes[i];
                 var texture = new RenderTexture(probe.resolution,probe.resolution,24,
@@ -181,20 +191,59 @@ namespace Crossing
                     name = probe.name, dimension = TextureDimension.Cube,
                     useMipMap = true, autoGenerateMips = false, filterMode = FilterMode.Trilinear
                 };
-                radiance[i] = texture;
-                texture.Create();
                 capture.transform.position = probe.transform.position;
                 capture.nearClipPlane = probe.nearClipPlane;
                 capture.farClipPlane = probe.farClipPlane;
                 capture.cullingMask = probe.cullingMask;
-                if (capture.RenderToCubemap(texture))
+                if (texture.Create() && capture.RenderToCubemap(texture))
                 {
                     texture.GenerateMips();
+                    radiance[i] = texture;
                     probe.customBakedTexture = texture;
                 }
-                else Debug.LogWarning("Using sky reflection for " + probe.name);
+                else
+                {
+                    texture.Release();
+                    Object.Destroy(texture);
+                    Debug.LogWarning("Using sky reflection for " + probe.name);
+                }
             }
+            captured = count;
             Object.Destroy(capture.gameObject);
+        }
+
+        private void PresentReflections()
+        {
+            // The real menu presents the reference valley before a player
+            // enters a survey. Capture each static volume at most once.
+            int count = layout.WorkyardCount > 0 ? probes.Length : FirstWorkyard;
+            bool changed = captured < count;
+            if (changed)
+            {
+                valley.PresentWardDrives(false);
+                try { CaptureDeck(count); }
+                finally { valley.PresentWardDrives(); }
+                if (count == probes.Length)
+                {
+                    reflectedSurvey = layout.Survey;
+                    reflectedFreePlacement = layout.FreePlacement;
+                    showingWorkyards = true;
+                }
+            }
+            // Returning to this public survey can reuse its captures. Other
+            // maps get the current sky, never the previous map's buildings.
+            bool same = reflectedFreePlacement == layout.FreePlacement &&
+                        ValleyScene.SameSurvey(reflectedSurvey,layout.Survey);
+            if (same != showingWorkyards)
+            {
+                showingWorkyards = same;
+                changed = true;
+                for (int i=FirstWorkyard;i<probes.Length;i++)
+                    probes[i].customBakedTexture = same ? radiance[i] : null;
+            }
+            // Newly assigned custom cubemaps otherwise stay out of URP's
+            // culling data even when the renderer already sees the volume.
+            if (changed) ReflectionProbe.UpdateCachedState();
         }
 
         public static Vector3 World(int x, int y, int station=0) =>
@@ -223,12 +272,42 @@ namespace Crossing
 
         internal RidgeCombatMount? PatrolLeaf(Contact unit) => roles.PatrolLeaf(unit);
 
+        internal Vector3? SiteMuzzle(Contact unit, int serial, Vector3 aim) =>
+            industry.Muzzle(unit, serial, aim);
+
+        // Only service a currently presented surface. A terminal event can
+        // still know a previous body, but never attach to a retired display.
+        internal Vector3? DamagePoint(DuelView view,Contact target)
+        {
+            if (target.Kind == Hull.Lead || target.BuildTicks != 0 || target.Health <= 0 ||
+                !motion.Visible(target.Id)) return null;
+            ref readonly var pose = ref motion[target.Id];
+            if (pose.Kind != target.Kind || pose.Seat != target.Seat ||
+                pose.Faction != (target.Seat == view.Seat ? view.Own : view.Rival)) return null;
+            if (RidgeFleetView.Afloat(target.Kind)) return fleet.DamagePoint(target);
+            if (RidgeDesigns.Added(target.Kind)) return specialists.DamagePoint(target);
+            if (!RidgeStats.Mobile(target.Kind)) return industry.DamagePoint(target);
+            return roles.DamagePoint(view,target);
+        }
+
         internal Vector3 CombatPort(DuelView view, Contact unit, Vector3 ground, Vector3 aim) =>
             unit.Kind==Hull.Cutter ? fleet.Fire(view,unit,ground,aim,UnitTime)
                                   : roles.CombatPort(view,unit,ground,aim);
 
         internal UnityEngine.Pose? SupplySocket(DuelView view, Contact receiver) =>
             roles.SupplySocket(view, receiver);
+
+        internal UnityEngine.Pose? SurveySocket(DuelView view,Contact unit,bool right) =>
+            roles.SurveySocket(view,unit,right);
+
+        internal UnityEngine.Pose? CuttingPoint(Contact unit,bool right) =>
+            specialists.CuttingPoint(unit,right);
+
+        internal Vector3? OrePoint(int node,Vector3 from) => industry.OrePoint(node,from);
+        internal Vector3? CablePoint(DuelView view,int id) => industry.CablePoint(view,id);
+        internal Vector3? WorkPoint(Contact site,bool network) => RidgeDesigns.Added(site.Kind)
+            ? specialists.HoistPoint(site) : industry.WorkPoint(site,network);
+        internal Vector3? AssemblyPoint(Contact site,int stroke) => specialists.AssemblyPoint(site,stroke);
 
         private static bool Small(DuelView view, Contact unit) =>
             (unit.Seat == view.Seat ? view.Own : view.Rival) == Side.FarShore;
@@ -363,10 +442,11 @@ namespace Crossing
             CameraPath.Observe(match);
             Atmosphere(match);
             valley.BindSurvey(match);
-            valley.Present(time,-1,true,false,true);
             valley.PresentPassages(match);
             float poseDelta = dt;
-            float walking = 0, weight = 0, active = 0;
+            float walking = 0, crawling = 0, weight = 0, active = 0;
+            Vector4 carrierPlant=default, carrierSwing=default;
+            Vector4 lintelPlant=default, lintelSwing=default;
             float aprilDamage = 0, lintelDamage = 0;
             lintel.SetLintelGameplay(match != null);
             if (match == null)
@@ -375,21 +455,20 @@ namespace Crossing
                 Company.Clear();
                 Show(walker,true);
                 Show(lintel.Root,true);
-                crawling = 0;
+                fold = .075f;
                 // On the same steel deck as the live encounter, away from the white stripe.
                 walker.SetPositionAndRotation(new Vector3(-3,0,1), Quaternion.Euler(0,125,0));
                 lintel.Root.SetPositionAndRotation(new Vector3(3,0,1), Quaternion.Euler(0,224,0));
             }
             else
             {
-                poseDelta = motion.Advance(match,valley,dt*speed/RidgeWatch.Scale);
+                poseDelta = motion.Advance(match,valley,dt*speed/RidgeWatch.Scale,lintel.Stride);
                 if (motion.NewSession)
                 {
                     Company.Clear();
                     if(preserveLens) CameraPath.SwitchObserver(match);
                     else CameraPath.Start(match,fullMap);
                     preserveLens=false;
-                    crawling = 0;
                     fold = .075f;
                 }
                 int farSeat = match.Own == Side.FarShore ? match.Seat : 1 - match.Seat;
@@ -406,26 +485,33 @@ namespace Crossing
                     lintel.Root.SetPositionAndRotation(far.Position,far.Rotation);
                     active = far.Weight;
                     lintelDamage = far.Damage;
-                    crawling = lintel.LintelTravel(crawling,far.Travel,active > 0,poseDelta);
+                    crawling = far.Travel;
+                    lintelPlant = far.ContactPlane;
+                    lintelSwing = far.Flight;
                 }
-                else { crawling = 0; fold = .075f; }
+                else fold = .075f;
                 if (carrierId != 0)
                 {
                     ref readonly var custodian = ref motion[carrierId];
                     walker.SetPositionAndRotation(custodian.Position,custodian.Rotation);
                     walking = custodian.Travel;
                     weight = custodian.Weight;
+                    carrierPlant = custodian.ContactPlane;
+                    carrierSwing = custodian.Flight;
                     aprilDamage = custodian.Damage;
                 }
             }
-            // Units, attachments and the carrier mount use one simulation
-            // clock. Camera input and lobby animation keep their own clocks.
+            // The landscape, reflected water and units share one display
+            // time. Camera input and lobby animation keep their own clocks.
             UnitTime = match == null ? time : motion.Seconds;
+            valley.Present(UnitTime,-1,true,false,true);
             Shader.SetGlobalFloat("_FieldTime",UnitTime);
             if (walker.gameObject.activeSelf)
             {
                 paint.SetFloat("_Motion",weight);
                 paint.SetFloat("_Stride",walking);
+                paint.SetVector("_HeavyPlant",carrierPlant);
+                paint.SetVector("_HeavySwing",carrierSwing);
                 april.Root.localPosition = WalkerFactory.AprilMount(walking,weight,UnitTime);
                 april.Root.localRotation = WalkerFactory.AprilRotation(walking,weight,UnitTime);
                 april.Pose(walking,weight,aprilDamage);
@@ -433,7 +519,7 @@ namespace Crossing
             if (lintel.Root.gameObject.activeSelf)
             {
                 fold = Mathf.MoveTowards(fold,active > 0 ? .18f : .075f,poseDelta*.72f);
-                lintel.Pose(crawling,fold,lintelDamage);
+                lintel.Pose(crawling,fold,lintelDamage,lintelPlant,lintelSwing);
             }
             Side own = match?.Own ?? chosen;
             if (match != null)
@@ -443,16 +529,18 @@ namespace Crossing
             }
             requestedMode = requestedFocus = -1;
             CameraPath.Present(match != null,own,dt,time);
-            valley.FrameShops(Lens);
+            valley.FrameShops(Lens,UnitTime);
             if (walker.gameObject.activeSelf) april.SetLens(Lens);
             if (lintel.Root.gameObject.activeSelf) lintel.SetLens(Lens);
             // Capture before enabling any destructible site or combat light.
-            if (radiance == null) CaptureDeck();
+            PresentReflections();
             industry.Present(match);
             specialists.Present(match,motion);
             shroud.Present(match,Lens,fullMap,motion,specialists);
             campuses.Present(match);
             fleet.Present(match,motion);
+            scenery.Present(UnitTime);
+            weather.Present(match,Lens,valley.PublicCourts);
             rig.Reflect();
             roles.Begin(match);
             if (match != null)
@@ -464,7 +552,8 @@ namespace Crossing
                         RidgeDesigns.Added(c.Kind)) continue;
                     ref readonly var pose = ref motion[c.Id];
                     Quaternion rotation = pose.Rotation;
-                    Company.Add(c.Id,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,RidgeCompany.Armoured(c.Kind,pose.Faction),pose.ContactPlane,pose.Flight);
+                    Company.Add(c.Id,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,
+                        RidgeCompany.Armoured(c.Kind,pose.Faction),pose.ContactPlane,pose.Flight,RidgeCondition.Loss(c));
                     // The head may traverse independently of a Heavy's armoured
                     // front. Only use a visible contact, never order coordinates.
                     int focus = c.FiringAt > 0 ? c.FiringAt : c.AttackId;
@@ -486,17 +575,21 @@ namespace Crossing
             RenderSettings.ambientSkyColor = oldSky;
             RenderSettings.ambientEquatorColor = oldHorizon;
             RenderSettings.ambientGroundColor = oldDeck;
-            if (radiance != null)
-                for (int i=0;i<probes.Length;i++)
-                {
-                    probes[i].customBakedTexture = null;
-                    radiance[i].Release();
-                    Object.Destroy(radiance[i]);
-                }
+            for (int i=0;i<probes.Length;i++)
+            {
+                if (probes[i]) probes[i].customBakedTexture = null;
+                var texture = radiance[i];
+                if (texture == null) continue;
+                texture.Release();
+                Object.Destroy(texture);
+                radiance[i] = null;
+            }
+            if (captured != 0) ReflectionProbe.UpdateCachedState();
             skyVolume.enabled=false;
             skyVolume.sharedProfile=null;
             Object.Destroy(skyProfile);
             Object.Destroy(skyVolume.gameObject);
+            weather.Dispose();
             shroud.Dispose();
             effects.Dispose();
             fleet.Dispose();
@@ -509,6 +602,7 @@ namespace Crossing
             april.Dispose();
             rig.Dispose();
             valley.Dispose();
+            Object.Destroy(scenery);
             Object.Destroy(paint);
             Object.Destroy(carrier);
         }

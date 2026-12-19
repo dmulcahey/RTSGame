@@ -22,7 +22,7 @@ struct WalkerVarying
     float4 local : TEXCOORD4;
     float4 detail : TEXCOORD5;
     half4 rest : TEXCOORD6;
-    nointerpolation float2 identity : TEXCOORD7;
+    nointerpolation float3 identity : TEXCOORD7;
 };
 
 WalkerVarying WalkerForward(WalkerVertex input)
@@ -75,7 +75,8 @@ WalkerVarying WalkerForward(WalkerVertex input)
         }
     }
     float serial = input.joint.w > 1.5 ? 0 : UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _UnitSerial);
-    output.identity = float2(serial, frac(serial * .618034));
+    float loss = input.joint.x == 0 ? UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _RidgeLoss) : 0;
+    output.identity = float3(serial, frac(serial * .618034), loss);
     return output;
 }
 
@@ -501,6 +502,7 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
     // lighting model. The distant rescue silhouettes retain their cheap path.
     if (i.local.w > 1.5 && _HeavyFinish < .5)
     {
+        RidgeScar(i.local.xyz,_RidgeScar,i.identity.z,f.paint,f.metal,f.roughness);
         float3 tactical = f.paint * (ambient + sun.color * saturate(dot(n, sun.direction)) * shadow);
         return half4(WalkerHaze(tactical, i.world, v, sun.direction), 1);
     }
@@ -523,6 +525,9 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
         float3 diffuseProbe = lerp(ProbeReflection(f.normal, 1), clamp(SampleSH(f.normal),.064,.9), .52);
         ambient = lerp(ambient, diffuseProbe, .52);
     }
+
+    if (f.emission == 0 && i.detail.y != 8)
+        RidgeScar(i.local.xyz,_RidgeScar,i.identity.z,f.paint,f.metal,f.roughness);
 
     // This single instanced mesh carries many material finishes. Feed each one
     // into URP Lit's metallic workflow and use the supplied filtered valley probe.

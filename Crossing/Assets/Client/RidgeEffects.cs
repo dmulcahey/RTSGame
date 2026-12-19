@@ -53,6 +53,7 @@ namespace Crossing
         private readonly Material glints = new Material(Resources.Load<Shader>("RidgeImpulse"));
         private const int Works = RidgeSiting.MaxStructures * RidgeMap.Players;
         private readonly List<ParticleSystem> particles = new(4 + Works);
+        private readonly List<ParticleSystemRenderer> heldBounds = new(4);
         private readonly ParticleSystem muzzle, impact, fracture, weld;
         private readonly Dictionary<int, (ParticleSystem Emitter,int Next)> smoke = new(Works);
         private readonly Stack<ParticleSystem> unused = new(Works);
@@ -60,6 +61,12 @@ namespace Crossing
         private readonly LineRenderer[] lines = new LineRenderer[BattleEvent.Limit];
         private readonly float[] expires = new float[BattleEvent.Limit];
         private readonly Gun[] traces = new Gun[BattleEvent.Limit];
+        private readonly (int Source, int Target)[] endpoints = new (int, int)[BattleEvent.Limit];
+        private readonly HashSet<int> visible = new(), emitters = new(), struck = new();
+        private ParticleSystem.Particle[]? cueSamples;
+        private float lastTrace;
+        private readonly Light[] flashes = new Light[4];
+        private readonly int[] lit = new int[4];
         private readonly AudioSource[] voices;
         private readonly AudioClip[] clips;
         private AudioSource? controls;
@@ -88,7 +95,7 @@ namespace Crossing
                     PlayerPrefs.SetInt(DetailKey, chosen);
                     PlayerPrefs.Save();
                 }
-                catch (PlayerPrefsException e) { Debug.LogWarning("Particle detail applies this session. " + e.Message); }
+                catch (PlayerPrefsException e) { Debug.LogWarning("Effects detail applies this session. " + e.Message); }
             }
         }
 
@@ -221,6 +228,7 @@ namespace Crossing
         {
             bool hold = view.Paused && view.Winner < 0;
             float step = previous == null ? 0 : Mathf.Min(2, (view.Tick - previous.Tick) / (float)Duel.Rate);
+            if (!hold && paused) ReleaseBounds();
             if (hold != paused || hold && step > 0)
             {
                 foreach (var system in particles)
@@ -235,11 +243,57 @@ namespace Crossing
             return elapsed;
         }
 
+        // As with RidgeWake.Drop, an explicit Emit can resume a paused
+        // Shuriken system after Simulate. Latch once after the entire report,
+        // including work, smoke and site births, never once per fragment.
+        private void HoldBursts()
+        {
+            if (!paused) return;
+            ReleaseBounds();
+            foreach (var system in particles)
+            {
+                system.Pause(false);
+                if (system.particleCount == 0) continue;
+                // A first world-space burst can appear several hundred metres
+                // from the previous bounds. A frozen emitter has no automatic
+                // simulation pass to refresh them. Enclose just its live marks.
+                cueSamples ??= new ParticleSystem.Particle[BurstCapacity];
+                int count = system.GetParticles(cueSamples);
+                if (count == 0) continue;
+                var area = new Bounds(cueSamples[0].position, Vector3.zero);
+                float radius = .5f;
+                for (int i = 0; i < count; i++)
+                {
+                    area.Encapsulate(cueSamples[i].position);
+                    radius = Mathf.Max(radius, cueSamples[i].startSize);
+                }
+                area.Expand(radius * 2);
+                var renderer = system.GetComponent<ParticleSystemRenderer>();
+                renderer.bounds = area;
+                heldBounds.Add(renderer);
+            }
+        }
+
+        private void ReleaseBounds()
+        {
+            foreach (var renderer in heldBounds) renderer.ResetBounds();
+            heldBounds.Clear();
+        }
+
         internal void CutView(int through)
         {
             Clear();
             serial = through;
         }
+
+        // New work and site actions compare two fresh, compatible reports.
+        // Cleanup must also see a disclosure change at a frozen tick.
+        partial void CullWorkCues(DuelView view);
+        partial void WorkCues(DuelView before, DuelView view);
+        partial void InfrastructureCues(DuelView before, DuelView view);
+        partial void InfrastructureView(DuelView view);
+        partial void ClearWorkCues();
+        partial void ClearInfrastructureCues();
 
         private int window = FreshTicks;
         internal void Present(DuelView? view, int speed=RidgeWatch.Minimum)
@@ -274,48 +328,45 @@ namespace Crossing
             if (audible && !sound) Silence();
             audible = sound;
             float now = Advance(view);
+            bool advancing = !paused || view.Tick != previous?.Tick;
+            bool checkSight = view != previous && (now < lastTrace || emitters.Count != 0 || struck.Count != 0);
+            if (checkSight) CullContacts(view);
             for (int i = 0; i < allocated; i++)
             {
                 if (expires[i] <= 0) continue;
                 var line = lines[i];
-                if (expires[i] <= now)
+                var ends = endpoints[i];
+                if (expires[i] <= now || checkSight && (!visible.Contains(ends.Source) ||
+                    ends.Target > 0 && !visible.Contains(ends.Target)))
                 {
                     line.enabled = false;
                     expires[i] = 0;
                 }
-                else if (!paused || view.Tick != previous?.Tick)
-                    Expose(line, traces[i], (expires[i] - now) / Exposure);
+                else if (advancing)
+                    Expose(line, traces[i], (expires[i] - now) / traces[i].Duration);
             }
+            FadeFlashes(now, advancing);
 
-            // No replay on rediscovery, material retune or disclosure reset.
-            // A surveyed impact never identifies a hidden shooter.
-            if(previous!=null && previous.Tick<view.Tick && previous.ConfigRevision==view.ConfigRevision &&
-               previous.Features.Length==view.Features.Length)
-                for(int i=0;i<view.Features.Length;i++)
+            bool refresh = level > 0 && (view != previous || changed);
+            if (refresh) CullWorkCues(view);
+            if (previous != null && previous.Tick < view.Tick && view.Tick - previous.Tick <= window &&
+                previous.ConfigRevision == view.ConfigRevision && previous.EffectsThrough == view.EffectsThrough)
+            {
+                if (level > 0)
                 {
-                    var before=previous.Features[i]; var current=view.Features[i];
-                    if(!before.Seen || !current.Seen || current.Health>=before.Health) continue;
-                    // Direction comes from the viewer, never an unobserved attacker.
-                    bool civil=RidgeFeature.Relay(i);
-                    var eye=field.Lens.transform.position;
-                    var edge=civil ? view.Layout.ServicePoint(RidgeFeature.Bank(i))
-                        : RidgeFeature.Point(view.Layout,i,RidgeLayout.OriginX+Mathf.RoundToInt(eye.x*1000),
-                        RidgeLayout.SouthY-view.Layout.Station-Mathf.RoundToInt(eye.z*1000));
-                    var point=field.Ground(edge.X,edge.Y);
-                    point+=Vector3.up*(civil?1.5f:2.2f);
-                    // A relay shorts at its fitting. Torn foliage falls from
-                    // the exposed edge without a flash or an incoming trail.
-                    if (civil)
-                        Burst(impact, point, Vector3.up, current.Health == 0 ? RelayFailure : ShortCircuit);
-                    else
-                        Burst(fracture, point, Vector3.up, current.Health == 0 ? Branches : Splinters);
-                    Sound(1,point);
+                    FieldService(previous, view);
+                    WorkCues(previous, view);
                 }
-            if(level>0 && previous!=null && previous.ConfigRevision==view.ConfigRevision && view!=previous &&
-                previous.EffectsThrough==view.EffectsThrough)
-                FieldService(previous,view);
-            if (level > 0 && (view != previous || changed)) Maintenance(view);
-            if (view == previous) return;
+                // Site reports still carry sound when particle detail is off.
+                InfrastructureCues(previous, view);
+            }
+            if (level > 0) InfrastructureView(view);
+            if (refresh) Maintenance(view);
+            if (view == previous)
+            {
+                if (refresh) HoldBursts();
+                return;
+            }
             // The observer can drain several ticks at once. Budget by the
             // newly received local stream, never by the global battle state.
             int received = Math.Min(view.Events.Length, Math.Max(1, view.EventSerial - serial));
@@ -335,6 +386,7 @@ namespace Crossing
                 }
                 else if (action.Damage > 0) Emit(view, action, now);
             }
+            HoldBursts();
             previous = view;
         }
 
@@ -347,22 +399,9 @@ namespace Crossing
         // extra emitter, inventory hint or lingering mark on rediscovery.
         private void FieldService(DuelView old,DuelView next)
         {
-            int ticks=next.Tick-old.Tick;
-            if (ticks > window) return;
-            foreach(var unit in next.Units)
+            foreach (var unit in next.Units)
             {
-                if(!next.Reports(unit) || unit.Health<=0) continue;
-                if(unit.Kind==Hull.Scout)
-                {
-                    bool pulse=ticks>0 && old.Tick/Duel.Rate!=next.Tick/Duel.Rate;
-                    if(!pulse && !unit.Jamming) continue;
-                    var prior=RidgeSelection.Find(old,unit.Id);
-                    if(prior==null || unit.State!=Work.Idle || (!pulse && prior.Jamming)) continue;
-                    var antenna=field.Ground(unit.X,unit.Y)+Vector3.up*(RidgeField.Height(next,unit)+.34f);
-                    Burst(weld, antenna, Vector3.up, unit.Jamming ? Jamming : Listening);
-                    continue;
-                }
-                if(unit.Kind!=Hull.Worker || ticks<=0) continue;
+                if (unit.Kind != Hull.Worker || !next.Reports(unit) || unit.Health <= 0) continue;
                 var previousCrew=RidgeSelection.Find(old,unit.Id);
                 if (previousCrew == null || previousCrew.Seat != unit.Seat || previousCrew.Kind != Hull.Worker) continue;
                 if(previousCrew.ResupplyId>0 && unit.AmmoPack!=previousCrew.AmmoPack)
@@ -441,17 +480,18 @@ namespace Crossing
                 bool continuing = smoke.TryGetValue(u.Id,out var state);
                 if (continuing && view.Tick < state.Next) continue;
                 var emitter = continuing ? state.Emitter : unused.Count != 0 ? unused.Pop() : Plume();
-                Vector3 vent = u.Kind == Hull.Dock
+                Vector3 vent = field.DamagePoint(view, u) ?? (u.Kind == Hull.Dock
                     ? field.FleetHitPoint(view, u, field.Member(u),
                         Quaternion.Euler(0, RidgeFleetView.Heading(view.Layout, u, 0), 0) * Vector3.right)
-                    : field.Member(u) + Vent(u.Kind);
+                    : field.Member(u) + Vent(u.Kind));
                 bool critical = u.Health <= .3f * u.Maximum;
                 VentSmoke(view, u, emitter, vent, critical);
                 smoke[u.Id] = (emitter,view.Tick + (critical ? 3 : 5));
             }
 
             var before = previous;
-            if (before == null || view.Tick <= before.Tick || view.Tick - before.Tick > window) return;
+            if (before == null || view.Tick <= before.Tick || view.Tick - before.Tick > window ||
+                view.ConfigRevision != before.ConfigRevision) return;
             foreach (var worker in before.Units)
             {
                 // Blue sparks mark an observed service interval only. Approach,
@@ -479,7 +519,9 @@ namespace Crossing
             var target = Body(view, action.Target);
             if (worker != null && (!view.Reports(worker) || worker.Kind != Hull.Worker)) return;
             if (target != null && !view.Reports(target)) return;
-            Repair(view, field.Ground(action.X, action.Y), At(view,target,action.TX,action.TY), target, true);
+            bool current = target != null && target.X == action.TX && target.Y == action.TY &&
+                RidgeSelection.Find(view, action.Target) == target;
+            Repair(view, field.Ground(action.X, action.Y), At(view,target,action.TX,action.TY), target, true, current);
         }
 
         private Vector3 At(DuelView view, Contact? body, int x, int y)
@@ -501,13 +543,15 @@ namespace Crossing
             return center + new Vector3(Mathf.Sign(from.x) * 1.82f, .68f, facing * z);
         }
 
-        private void Repair(DuelView view, Vector3 origin, Vector3 center, Contact? target, bool restored)
+        private void Repair(DuelView view, Vector3 origin, Vector3 center, Contact? target, bool restored,
+            bool current = true)
         {
             Vector3 from = Vector3.ProjectOnPlane(origin - center, Vector3.up);
             Vector3 point;
             Side faction=target!=null && target.Seat!=view.Seat ? view.Rival : view.Own;
             bool marine = target != null && RidgeFleetView.Afloat(target.Kind);
             if (target == null) point = center + Vector3.up * .5f;
+            else if (current && field.DamagePoint(view, target) is Vector3 scar) point = scar;
             else if (marine) point = field.FleetHitPoint(view, target, center, from);
             else if (target.Kind == Hull.Base || target.Kind == Hull.Depot)
                 point = ServicePost(target.Kind, center, from);
@@ -531,21 +575,33 @@ namespace Crossing
                 restored ? ActionCue.Paid : ActionCue.Working, marine);
         }
 
-        private Vector3 Port(DuelView view, Contact? unit, Vector3 ground, Vector3 aim)
+        private Vector3? Port(DuelView view, Contact unit, BattleEvent shot, Vector3 ground, Vector3 aim)
         {
-            if (unit == null) return ground + Vector3.up * .5f;
+            if (unit.BuildTicks != 0 || aim.sqrMagnitude < 1e-8f) return null;
             if (unit.Kind == Hull.Tower || unit.Kind == Hull.Base)
-                return RidgeIndustry.Muzzle(unit.Kind, ground, aim);
+                return field.SiteMuzzle(unit, shot.Serial, aim);
             if (unit.Kind is Hull.Patrol or Hull.Heavy or Hull.Cutter)
-                return field.CombatPort(view, unit, ground, aim);
-            if (RidgeDesigns.Added(unit.Kind))
-                return field.SpecialistHitPoint(unit,ground,aim);
-            return ground + Vector3.up * RidgeField.Height(view, unit) + aim * RidgeField.Radius(view, unit);
+            {
+                // A current firing pose can still be interpolating. A later
+                // report at another position must not move a historical shot.
+                var station = unit.X == shot.X && unit.Y == shot.Y ? field.Member(unit) : ground;
+                return field.CombatPort(view, unit, station, aim);
+            }
+            // Neither Lead nor the Eccentric's sweep has a modeled bore.
+            return null;
         }
 
         private void Emit(DuelView view, BattleEvent shot, float now)
         {
-            var victim = Body(view, shot.Target);
+            // A packet can combine a hit with loss of sight. Consume the
+            // serial, but never start a new cue towards a vanished survivor.
+            // Only an authorized lethal report can outlive the struck body.
+            var victim = RidgeSelection.Find(view, shot.Target);
+            if (victim == null)
+            {
+                if (!shot.Lethal) return;
+                if (previous != null) victim = RidgeSelection.Find(previous, shot.Target);
+            }
             float height = victim == null ? .5f : RidgeField.Height(view, victim);
             Vector3 target = At(view,victim,shot.TX,shot.TY);
             Vector3 hit = target + Vector3.up * height;
@@ -554,11 +610,12 @@ namespace Crossing
             bool specialist = victim != null && RidgeDesigns.Added(victim.Kind);
             // Authorized, nonlethal hits release foil at the physical lip.
             // A redacted source never supplies a bearing or a launch cue.
-            var torn=shot.Source>0 && !shot.Lethal && victim!=null && victim.Kind==Hull.Patrol &&
+            var actor = RidgeSelection.Find(view, shot.Source);
+            var torn=actor!=null && !shot.Lethal && victim!=null && victim.Kind==Hull.Patrol &&
+                victim.X==shot.TX && victim.Y==shot.TY &&
                 Finish(view,victim)==FinishKind.Basalt ? field.PatrolLeaf(victim) : null;
-            if (shot.Source > 0)
+            if (actor != null)
             {
-                var actor = Body(view, shot.Source);
                 Vector3 origin = At(view,actor,shot.X,shot.Y);
                 if (marine) hit = field.FleetHitPoint(view, victim!, target, Vector3.ProjectOnPlane(origin - target, Vector3.up));
                 if (specialist) hit = field.SpecialistHitPoint(victim!,target,origin-target);
@@ -567,31 +624,41 @@ namespace Crossing
                 // Only the Cutter needs the full horizontal distance to aim
                 // from the turret bearing ahead of its hull centre. This call
                 // owns recoil and alternating ports. Never sample it twice.
-                Vector3 port = Port(view, actor, origin, actor?.Kind == Hull.Cutter ? displacement : aim);
+                Vector3? port = Port(view, actor, shot, origin, actor.Kind == Hull.Cutter ? displacement : aim);
                 // The last hit lands on the same receiving face as a surviving hit.
                 if(torn!=null) hit=torn.Tear;
                 else if (!marine && !specialist && victim != null)
-                    hit -= aim * Mathf.Min(RidgeField.Radius(view, victim), .45f * Vector3.Distance(port, hit));
+                    hit -= aim * Mathf.Min(RidgeField.Radius(view, victim), .45f * Vector3.Distance(port ?? origin, hit));
                 normal = (Vector3.up - aim * .88f).normalized;
-                if ((hit - port).sqrMagnitude > .001f)
-                    Discharge(view, actor, origin, port, hit, now);
-                Sound(0, port);
+                if (port.HasValue && (hit - port.Value).sqrMagnitude > .001f)
+                {
+                    Discharge(view, actor, origin, port.Value, hit, now, shot.Lethal ? 0 : shot.Target);
+                    Sound(0, port.Value);
+                }
             }
             else if (marine)
             {
-                // A hidden origin must not choose a facing, a fender or a
-                // reflected launch. Use the neutral surface on this body.
-                hit = field.FleetHitPoint(view, victim!, target, Vector3.zero);
+                // A zero-bearing centre can lie below the deck. Only use
+                // the fixed visible damage panel while the recipient still
+                // occupies the awarded point. Never infer a firing side.
+                Vector3? panel = !shot.Lethal && victim != null && victim.X == shot.TX && victim.Y == shot.TY
+                    ? field.DamagePoint(view, victim) : null;
+                hit = panel ?? field.FleetHitPoint(view, victim!, target, Vector3.zero);
             }
-            Vector3 surface = !marine && shot.Source <= 0 && !shot.Lethal && victim != null &&
-                victim.BuildTicks == 0 && !RidgeStats.Mobile(victim.Kind)
-                ? target + Vent(victim.Kind) : hit;
+            Vector3 surface = hit;
+            if (!marine && actor == null && !shot.Lethal && victim != null &&
+                victim.BuildTicks == 0 && !RidgeStats.Mobile(victim.Kind))
+            {
+                var scar = victim.X == shot.TX && victim.Y == shot.TY &&
+                    RidgeSelection.Find(view, victim.Id) == victim ? field.DamagePoint(view, victim) : null;
+                surface = scar ?? target + Vent(victim.Kind);
+            }
             if (level > 0)
             {
                 var shell = Finish(view, victim);
                 float force = victim == null ? 1 : Mathf.Lerp(.86f, marine ? 1.62f : 1.32f,
                     shot.Damage * 10f / Mathf.Max(1, victim.Maximum));
-                Strike(shell, surface, normal, force,torn?.Outward);
+                Strike(shell, surface, normal, force, torn?.Outward, shot.Lethal ? 0 : shot.Target);
                 if (shot.Lethal)
                 {
                     if (marine) Founder(view, victim!, shell, target, hit);
@@ -624,7 +691,7 @@ namespace Crossing
             line.endColor = b;
         }
 
-        private void Streak(Vector3 start, Vector3 end, float now, in Gun gun)
+        private void Streak(Vector3 start, Vector3 end, float now, in Gun gun, int source, int target)
         {
             int i = 0;
             while (i < allocated && expires[i] > now) i++;
@@ -642,15 +709,100 @@ namespace Crossing
             }
             var line = lines[i];
             traces[i] = gun;
+            endpoints[i] = (source, target);
             line.widthCurve = gun.Taper;
-            line.textureScale = new Vector2(1 / gun.Weight, 1);
+            line.textureScale = new Vector2((gun.RailShot ? -1 : 1) / gun.Weight, 1);
             Expose(line, gun, 1);
             float depth = Vector3.Distance(field.Lens.transform.position, (start + end) * .5f);
             line.widthMultiplier = Mathf.Clamp(depth * .0057f * gun.Weight, .071f, .28f);
             line.SetPosition(0, start);
             line.SetPosition(1, end);
-            expires[i] = now + Exposure;
+            expires[i] = now + gun.Duration;
+            lastTrace = Mathf.Max(lastTrace, expires[i]);
             line.enabled = true;
+            if (level > 0) Flash(i, start, gun);
+        }
+
+        // A shooter and receiver can leave sight independently. A terminal
+        // hit has no surviving receiver and keeps its authorized debris.
+        private void CullContacts(DuelView view)
+        {
+            visible.Clear();
+            foreach (var unit in view.Units)
+                if (unit.Health > 0) visible.Add(unit.Id);
+            CullContacts(muzzle, emitters);
+            CullContacts(impact, struck);
+        }
+
+        private void CullContacts(ParticleSystem pool, HashSet<int> owners)
+        {
+            if (owners.Count == 0) return;
+            if (pool.particleCount == 0) { owners.Clear(); return; }
+            if (owners.IsSubsetOf(visible)) return;
+            // Work and site debris share the impact pool. Inspect only on
+            // a sight change, and remove only marks we actually registered.
+            cueSamples ??= new ParticleSystem.Particle[BurstCapacity];
+            int count = pool.GetParticles(cueSamples), keep = 0;
+            for (int i = 0; i < count; i++)
+            {
+                uint tag = cueSamples[i].randomSeed;
+                if (tag > int.MaxValue || !owners.Contains((int)tag) || visible.Contains((int)tag))
+                    cueSamples[keep++] = cueSamples[i];
+            }
+            owners.IntersectWith(visible);
+            if (keep == 0) pool.Clear(false);
+            else if (keep < count) pool.SetParticles(cueSamples, keep);
+        }
+
+        // Let the native Valley surface, glazing and river shaders receive
+        // this brief light. No shadow maps, per-receiver materials or timers.
+        private void Flash(int line, Vector3 port, in Gun gun)
+        {
+            Vector3 p = field.Lens.WorldToViewportPoint(port);
+            if (p.z <= 0 || p.x < -.1f || p.x > 1.1f || p.y < -.1f || p.y > 1.1f) return;
+            for (int i = 0; i < flashes.Length; i++)
+            {
+                var lamp = flashes[i];
+                if (lamp == null)
+                {
+                    flashes[i] = lamp = Child("Bore light").AddComponent<Light>();
+                    lamp.type = LightType.Point;
+                    lamp.shadows = LightShadows.None;
+                    lamp.cullingMask = 1 << 8;
+                }
+                else if (lamp.enabled) continue;
+                lit[i] = line;
+                lamp.transform.position = port;
+                lamp.range = gun.Weight * (gun.Bronze ? 1.56f : 1.94f);
+                lamp.color = gun.LightColour;
+                lamp.intensity = FlashPower(gun, 1);
+                lamp.enabled = true;
+                return;
+            }
+        }
+
+        private static float FlashPower(in Gun gun, float remaining)
+        {
+            float hot = Mathf.InverseLerp(gun.Bronze ? .32f : .17f, 1, remaining);
+            return hot * hot * gun.Weight * (gun.Bronze ? 1.28f : 1.86f);
+        }
+
+        private void FadeFlashes(float now, bool advancing)
+        {
+            for (int i = 0; i < flashes.Length; i++)
+            {
+                var lamp = flashes[i];
+                if (lamp == null || !lamp.enabled) continue;
+                int line = lit[i];
+                if (expires[line] <= 0) { lamp.enabled = false; continue; }
+                // Preserve the exact initial intensity across repeated
+                // holds, even when expiry minus onset lost precision.
+                if (!advancing) continue;
+                var gun = traces[line];
+                float power = FlashPower(gun, (expires[line] - now) / gun.Duration);
+                if (power <= 0) lamp.enabled = false;
+                else if (lamp.intensity != power) lamp.intensity = power;
+            }
         }
 
         private void Sound(int kind, Vector3 point)
@@ -694,19 +846,28 @@ namespace Crossing
                 expires[i] = 0;
             }
             ClearParticles();
-            elapsed = 0;
+            elapsed = lastTrace = 0;
+            visible.Clear();
             Silence();
         }
 
         private void ClearParticles()
         {
+            ReleaseBounds();
             foreach (var system in particles) system.Clear(false);
             foreach (var state in smoke.Values) unused.Push(state.Emitter);
             smoke.Clear();
+            emitters.Clear();
+            struck.Clear();
+            foreach (var flash in flashes)
+                if (flash != null) flash.enabled = false;
+            ClearWorkCues();
+            ClearInfrastructureCues();
         }
 
         public void Dispose()
         {
+            Clear();
             if (root != null) Object.Destroy(root.gameObject);
             Object.Destroy(ink);
             Object.Destroy(glints);

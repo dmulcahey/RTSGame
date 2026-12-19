@@ -339,12 +339,24 @@ namespace Crossing
                 span.Box(seam, .012f, (.41f + .549f * i) * side, .311f, .009f, .088f, Carbon);
         }
 
+        private const float RailOffset = 5.09f, PostStep = 1.68f, PostDepth = .672f;
+        private const float FootLength = 3.96f, FootDepth = .57f, FootClip = .071f;
+
+        // Work reaches the straight edge just inside the corner chamfer.
+        // A warning escapes at the heavier shoe around each upright.
+        internal static Vector3 RailContact(int side, int end, int post)
+        {
+            float x = end == 0 ? post * PostStep : end * (FootLength * .5f - FootClip - .004f);
+            float z = RailOffset + .5f * (end == 0 ? PostDepth : FootDepth);
+            return V(x, .27f, side * (z + .003f));
+        }
+
         private static void Bulwark(ValleyMesh span, int section, int side, bool northern)
         {
             uint paint = northern ? Alloy : section == 1 || section == 4 ? Oxide : Safety;
             uint seat = northern ? Steel : Primer;
-            Vector3 Point(float x, float y, float offset = 0) => V(x, y, side * (5.09f + offset));
-            float z = 5.09f * side;
+            Vector3 Point(float x, float y, float offset = 0) => V(x, y, side * (RailOffset + offset));
+            float z = RailOffset * side;
             span.Box(0, -.16f, z, 3.993f, .43f, .693f, seat);
             span.Box(0, -.92f, z, 3.97f, .96f, .198f, Carbon);
             span.Box(0, -1.39f, z, 3.99f, .16f, .696f, seat);
@@ -361,7 +373,7 @@ namespace Crossing
             // A continuous steel kick plate keeps the wheel path clear and
             // carries a second, independently segmented rail behind it.
             float high = northern ? .72f : side > 0 ? .97f : .71f;
-            span.Housing(Point(0, .16f), V(3.96f, .33f, .57f), .071f, .04f, paint);
+            span.Housing(Point(0, .16f), V(FootLength, .33f, FootDepth), FootClip, .04f, paint);
             span.Box(0, .294f, z, 3.93f, .068f, .5f, Carbon);
             span.Pipe(Point(-1.997f, high), Point(1.997f, high), .061f, Iron, 7);
             span.Pipe(Point(-1.997f, high * .68f), Point(1.997f, high * .68f), .031f, Steel, 6);
@@ -369,9 +381,9 @@ namespace Crossing
             span.Pipe(Point(-2, -.039f, .38f), Point(2, -.039f, .38f), .045f, Iron, 7);
             for (int i = 0; i < 3; i++)
             {
-                float x = (i - 1) * 1.68f;
+                float x = (i - 1) * PostStep;
                 span.Box(x, high * .51f, z, .118f, high, .17f, Steel);
-                span.Box(x, .231f, z, .21f, .477f, .672f, seat);
+                span.Box(x, .231f, z, .21f, .477f, PostDepth, seat);
                 span.Box(x, high, z, .167f, .152f, .173f, Alloy);
                 span.Box(x, -.089f, side * 5.45f, .074f, .366f, .227f, Iron);
             }

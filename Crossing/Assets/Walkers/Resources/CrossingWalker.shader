@@ -13,6 +13,8 @@ Shader "Crossing/RescueWalker"
         _Stride("Travel in metres", Float) = 0
         _Motion("Walking weight", Float) = 1
         _UnitSerial("Fleet index", Float) = 0
+        [HideInInspector] _RidgeScar("Skin area", Vector) = (0,0,0,0)
+        [HideInInspector] _RidgeLoss("Missing health", Float) = 0
     }
 
     SubShader

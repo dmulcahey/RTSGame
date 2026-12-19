@@ -93,12 +93,12 @@ namespace Crossing
 
         private readonly Survey[] surveys={new Survey(),new Survey()};
         private Texture2D? mask, ground, ink;
-        private byte[] image=Array.Empty<byte>();
+        private byte[] image=Array.Empty<byte>(), coverage=Array.Empty<byte>();
         private Color32[] veil=Array.Empty<Color32>();
         private int width,height,left,bottom,survey;
         private bool bound;
         private DuelView? displayed;
-        private static readonly Color32 Unknown=new Color32(13,24,36,255);
+        internal static readonly Color32 Unknown=new Color32(13,24,36,255);
         private static readonly Color32 Remembered=new Color32(20,39,61,146);
         private static readonly Color32 ClearCell=new Color32(20,39,61,0);
         private static readonly int Seconds = Shader.PropertyToID("_MistSeconds");
@@ -117,7 +117,9 @@ namespace Crossing
             if (mask == null || mask.width!=width || mask.height!=height)
             {
                 if (mask!=null) Object.Destroy(mask);
-                mask = new Texture2D(width,height,TextureFormat.R8,true,true)
+                // Filter current and unknown occupancy independently. A
+                // blurred mixture of both must not look like explored ground.
+                mask = new Texture2D(width,height,TextureFormat.RG16,true,true)
                 {
                     name="Current observation", filterMode=FilterMode.Trilinear, wrapMode=TextureWrapMode.Clamp
                 };
@@ -129,12 +131,12 @@ namespace Crossing
                 };
                 mist.SetTexture("_Ground",ground);
                 image = new byte[width*height];
+                coverage = new byte[2*image.Length];
                 if(ink!=null) Object.Destroy(ink);
                 ink=new Texture2D(width,height,TextureFormat.RGBA32,false)
                 {
                     name="Survey memory",filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp
                 };
-                mist.SetTexture("_Ink",ink);
                 veil=new Color32[image.Length];
             }
             var metres=new float[width*height];
@@ -150,11 +152,9 @@ namespace Crossing
             mist.SetFloat("_Top",peak+21);
             Vector3 origin=RidgeField.World(left,bottom,map.Station);
             mist.SetVector("_Survey",new Vector4(origin.x,origin.z,width*Cell*.001f,height*Cell*.001f));
-            // Transparent water may leave a much deeper bed in camera depth.
-            // Give the shader just the public wet station and the water plane.
-            mist.SetVector("_SeaSurface",map.Coast is { } coast
-                ? new Vector4(RidgeFleetView.Water,(map.MainY-coast.ShelfTop)*.001f,
-                              (map.MainY-coast.Top)*.001f,1) : Vector4.zero);
+            // Both the transparent river and inlet leave the bed in opaque
+            // depth. Supply the public mean surface, never a contact depth.
+            mist.SetFloat("_WaterLevel",map.Coastal ? RidgeFleetView.Water : ValleyFall.Water);
         }
 
         // The same elevation, sloped ground, obstruction, optical fit and
@@ -249,7 +249,9 @@ namespace Crossing
         // Called for the two ordinary seat reports, never for AudienceView.
         internal void Observe(DuelView v)
         {
-            if(!v.Config.Fog || (uint)v.Seat>=surveys.Length) return;
+            // Full shares the west seat number. It must never enter a sheet,
+            // even if a replay cut arrives out of order.
+            if(v.PublicAudience || !v.Config.Fog || (uint)v.Seat>=surveys.Length) return;
             var map=v.Layout;
             var sheet=surveys[v.Seat];
             if(!bound || survey!=map.Fingerprint || v.Tick<sheet.Last)
@@ -327,11 +329,12 @@ namespace Crossing
 
         internal int State(DuelView v,int x,int y)
         {
-            if(!bound || survey!=v.Layout.Fingerprint || (uint)v.Seat>=surveys.Length ||
+            if(!bound || v.PublicAudience || !v.Config.Fog || survey!=v.Layout.Fingerprint ||
+                (uint)v.Seat>=surveys.Length ||
                 x<left || x>OriginX+v.Layout.Margin || y>bottom || y<v.Layout.Top) return 0;
             int i=Math.Min(width-1,(x-left)/Cell),j=Math.Min(height-1,(bottom-y)/Cell);
             var sheet=surveys[v.Seat];
-            if(sheet.Last<0) return 0;
+            if(sheet.Last!=v.Tick) return 0;
             int k=j*width+i;
             return (displayed==v ? image[k] : sheet.Sight[k])!=0 ? 2 : sheet.Seen[k]!=0 ? 1 : 0;
         }
@@ -344,7 +347,7 @@ namespace Crossing
             RidgeSpecialistView? specialists=null)
         {
             if(state==null) { Forget(); return; }
-            if(fullMap || !state.Config.Fog) { displayed=null; return; }
+            if(fullMap || state.PublicAudience || !state.Config.Fog) { CutDisplay(); return; }
             var v=state;
             if(displayed!=v)
             {
@@ -440,14 +443,22 @@ namespace Crossing
                 Campus(v,v.HomeWorks,v.Seat,v.Own);
                 Campus(v,v.AwayWorks,1-v.Seat,v.Rival);
                 for(int i=0;i<image.Length;i++)
-                    veil[i]=image[i]!=0 ? ClearCell : sheet.Seen[i]!=0 ? Remembered : Unknown;
-                mask!.SetPixelData(image,0);
+                {
+                    bool unknown=image[i]==0 && sheet.Seen[i]==0;
+                    coverage[2*i]=image[i];
+                    coverage[2*i+1]=unknown ? (byte)255 : (byte)0;
+                    veil[i]=unknown ? Unknown : image[i]!=0 ? ClearCell : Remembered;
+                }
+                mask!.SetPixelData(coverage,0);
                 mask.Apply(true,false);
                 ink!.SetPixelData(veil,0);
                 ink.Apply(false,false);
                 displayed=v;
             }
             mist.SetFloat(Seconds,v.Tick/(float)Duel.Rate);
+            // Quality changes at a paused tick too. Only the cosmetic volume
+            // changes. The same mandatory surface and map masks stay bound.
+            mist.SetFloat("_MistDetail",RidgeEffects.Detail);
             var draw=new RenderParams(mist)
             {
                 camera=lens, layer=8, shadowCastingMode=ShadowCastingMode.Off,

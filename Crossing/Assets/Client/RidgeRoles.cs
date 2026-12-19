@@ -64,7 +64,7 @@ namespace Crossing
         {
             if (view != null && (retired != view.EffectsThrough || seat != view.Seat || own != view.Own || audience!=view.PublicAudience))
             {
-                foreach (var item in live.Values) item.Weapon?.Reset();
+                foreach (var item in live.Values) item.Reset();
                 retired = view.EffectsThrough;
             }
             audience=view?.PublicAudience==true;
@@ -109,8 +109,8 @@ namespace Crossing
             var fitting = Bind(passenger.Id, passenger.Kind, faction);
             if (passenger.Kind == Hull.Worker) fitting.Load(0, false, 0);
             fitting.Pose(passenger.Id, position, heading, distance, weight, time);
+            fitting.Reset();
             fitting.Posture(false,position,heading,time,surface);
-            fitting.Weapon?.Reset();
             fitting.Weapon?.Track(position, Vector3.zero, 0, time);
         }
 
@@ -137,6 +137,25 @@ namespace Crossing
         internal RidgeCombatMount? PatrolLeaf(Contact unit) =>
             live.TryGetValue(unit.Id,out var item) && item.Kind==Hull.Patrol &&
             item.Faction==Side.FarShore ? item.Weapon : null;
+
+        // Reuse the mounted deck's actual sway, pitch and bounce. Deck is
+        // rooted at the fitting socket, while the chip is in chassis metres.
+        internal Vector3? DamagePoint(DuelView view,Contact unit)
+        {
+            if (view.Seat!=seat || view.PublicAudience!=audience || view.Own!=own ||
+                !live.TryGetValue(unit.Id,out var item) || item.Kind!=unit.Kind ||
+                item.Faction!=(unit.Seat==seat ? own : view.Rival) || !item.Deck.gameObject.activeInHierarchy)
+                return null;
+            Vector3 mark = RidgeCondition.DeckPoint(unit,item.Faction);
+            return item.Deck.TransformPoint((mark - Fitting.Socket(item.Kind,item.Faction)) * Scale);
+        }
+
+        // The caller authorizes a reporting scout or a currently identified
+        // jammer. Resolve only the attached instrument in this frame.
+        internal UnityEngine.Pose? SurveySocket(DuelView view,Contact unit,bool right) =>
+            unit.Kind==Hull.Scout && unit.Health>0 && view.Seat==seat && view.PublicAudience==audience &&
+            view.Own==own && live.TryGetValue(unit.Id,out var item) && item.Kind==unit.Kind &&
+            item.Faction==(unit.Seat==seat ? own : view.Rival) ? item.SurveySocket(right) : null;
 
         internal Vector3 CombatPort(DuelView view, Contact unit, Vector3 ground, Vector3 aim)
         {
@@ -220,12 +239,24 @@ namespace Crossing
                 ? Vector3.up*RidgeCombatMount.SeatHeight(false) : kind == Hull.Heavy
                 ? RidgeCombatMount.HeavySocket : new Vector3(0, 1.081f, -.152f);
             private readonly Transform? alloy, rare, survey;
+            private readonly Vector3 bearing;
+            private float paddleClock = float.NaN, lift;
             private readonly float reelRadius;
             private Transform? secondAlloy, secondRare, pack, support;
             private (int amount, bool rare, int rounds) displayed = (-1, false, 0);
             internal readonly Transform Deck;
             internal readonly RidgeCombatMount? Weapon;
             internal Transform? Coupling => Kind == Hull.Worker ? pack : Weapon?.Magazine;
+            internal UnityEngine.Pose? SurveySocket(bool right)
+            {
+                if (survey==null || !survey.gameObject.activeInHierarchy) return null;
+                // Measured in prefab metres on ScoutPaddleCU's two opal
+                // windows and ScoutFanFS's lens. Read the live yaw and scale.
+                var local = Faction==Side.Custodians
+                    ? new Vector3(right ? .309f : -.309f,.421f,-.040f)
+                    : new Vector3(.159f,.663f,-.105f);
+                return new UnityEngine.Pose(survey.TransformPoint(local),survey.rotation);
+            }
             internal readonly Hull Kind;
             internal readonly Side Faction;
 
@@ -256,10 +287,18 @@ namespace Crossing
                     pack.localRotation = Quaternion.Euler(0, 90, 0);
                     reelRadius = -pack.GetComponentInChildren<MeshFilter>(true).sharedMesh.bounds.min.y;
                 }
+                else if (kind == Hull.Scout && faction == Side.Custodians)
+                {
+                    var mount = RidgeKit.Place(Deck,"ScoutMountCU",Vector3.zero,surface);
+                    mount.localScale = Scale * Vector3.one;
+                    var hinge = mount.Find("Bearing");
+                    if (!hinge) throw new InvalidOperationException("ScoutMountCU needs its Bearing anchor");
+                    bearing = hinge.localPosition;
+                    survey = RidgeKit.Place(mount,"ScoutPaddleCU",Vector3.zero,surface);
+                }
                 else if (kind == Hull.Scout)
                 {
-                    string key = faction == Side.FarShore ? "ScoutFanFS" : "ScoutPaddleCU";
-                    survey = RidgeKit.Place(Deck,key,Vector3.zero,surface);
+                    survey = RidgeKit.Place(Deck,"ScoutFanFS",Vector3.zero,surface);
                     survey.localScale = Scale * Vector3.one;
                 }
                 else Weapon = new RidgeCombatMount(Deck,kind,faction,surface,drum);
@@ -271,10 +310,27 @@ namespace Crossing
             {
                 if (survey != null)
                 {
-                    // A stationary report sweeps about the instrument base.
-                    // Seat changes, travel and embarkation restore the latch.
-                    survey.localRotation = deployed ? Quaternion.Euler(0,58 * Mathf.Sin(1.84f*seconds),0)
+                    float sweep = deployed ? 1 : 0;
+                    if (Faction == Side.Custodians)
+                    {
+                        // CU-Y51. Raise the mast before sweeping, centre it
+                        // before folding. The mesh already leans back 12°.
+                        const float stroke = .4f, swivel = .2f;
+                        float target = deployed ? stroke + swivel : 0;
+                        float elapsed = seconds - paddleClock;
+                        paddleClock = seconds;
+                        lift = elapsed >= 0 ? Mathf.MoveTowards(lift,target,elapsed) : target;
+                        if (lift < stroke)
+                        {
+                            var fold = Quaternion.Euler(Mathf.SmoothStep(-78,0,lift/stroke),0,0);
+                            survey.SetLocalPositionAndRotation(bearing - fold * bearing,fold);
+                            return;
+                        }
+                        sweep = Mathf.SmoothStep(0,1,(lift-stroke)/swivel);
+                    }
+                    var yaw = sweep > 0 ? Quaternion.Euler(0,58 * sweep * Mathf.Sin(1.84f*seconds),0)
                         : Quaternion.identity;
+                    survey.SetLocalPositionAndRotation(Vector3.zero,yaw);
                     return;
                 }
                 if (Kind is not (Hull.Patrol or Hull.Heavy)) return;
@@ -389,7 +445,7 @@ namespace Crossing
                 // Like WalkerFactory.AprilMount, follow WalkerPose.hlsl's rigid
                 // deck. The instanced walkers also have a per-serial gait seed.
                 float seed = Mathf.Repeat((id - 1) * .618034f, 1f);
-                float phase = Mathf.Repeat(travel / Scale / (RidgeCompany.Armoured(Kind,Faction) ? WalkerFactory.HeavyCycle : .96f) + seed, 1f) * (2 * Mathf.PI);
+                float phase = Mathf.Repeat(travel / Scale / (RidgeCompany.Armoured(Kind,Faction) ? WalkerFactory.HeavyCycle : WalkerFactory.LightCycle) + seed, 1f) * (2 * Mathf.PI);
                 float idle = Mathf.Sin(1.69f * seconds + 2 * Mathf.PI * seed);
                 float weight = Mathf.Clamp01(motion);
                 float bounce = Mathf.Lerp(.0017f * idle, .0033f * Mathf.Cos(2 * phase - .27f), weight);
@@ -401,10 +457,16 @@ namespace Crossing
                 if (!Deck.gameObject.activeSelf) Deck.gameObject.SetActive(true);
             }
 
+            internal void Reset()
+            {
+                paddleClock = float.NaN;
+                Weapon?.Reset();
+            }
+
             internal void Hide()
             {
                 Deck.gameObject.SetActive(false);
-                Weapon?.Reset();
+                Reset();
                 if (Kind == Hull.Worker) Load(0, false, 0);
             }
         }

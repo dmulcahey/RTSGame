@@ -10,7 +10,7 @@ namespace Crossing
     // with the origin on the two clips and the forward optics toward +Z.
     public static class RidgeBodyGeometry
     {
-        public static readonly string[] Keys = { "CollectorCU", "CollectorFS", "ScoutPaddleCU", "ScoutFanFS" };
+        public static readonly string[] Keys = { "CollectorCU", "CollectorFS", "ScoutMountCU", "ScoutPaddleCU", "ScoutFanFS" };
         // FS-Y38. Worn metal lining on the load-bearing face only.
         public const uint CollectorBed = 0xa49784;
         private const float Floor = .0495f;
@@ -24,6 +24,7 @@ namespace Crossing
         public static (string name, Vector3 point)[] Sockets(string key) => key switch
         {
             "CollectorCU" or "CollectorFS" => new[] { ("Load", Vector3.up * Floor) },
+            "ScoutMountCU" => new[] { ("Bearing", PaddlePoint(0, Sleeve)) },
             "ScoutPaddleCU" or "ScoutFanFS" => Array.Empty<(string, Vector3)>(),
             _ => throw new ArgumentOutOfRangeException(nameof(key))
         };
@@ -32,11 +33,14 @@ namespace Crossing
         {
             if ((uint)lod > 2) throw new ArgumentOutOfRangeException(nameof(lod));
             var m = new ValleyMesh();
-            Seat(m, lod);
+            // The deployed mount followed by the paddle reproduces the
+            // original streams in order. Only the paddle leaves its stop.
+            if (key != "ScoutPaddleCU") Seat(m, lod);
             switch (key)
             {
                 case "CollectorCU": Hopper(m, lod, true); break;
                 case "CollectorFS": Hopper(m, lod, false); break;
+                case "ScoutMountCU": InstrumentBase(m, lod, Porcelain); break;
                 case "ScoutPaddleCU": Paddle(m, lod); break;
                 case "ScoutFanFS": Fan(m, lod); break;
                 default: throw new ArgumentOutOfRangeException(nameof(key));
@@ -224,14 +228,17 @@ namespace Crossing
             else m.Box(0,.043f,0,.394f,.05f,.145f,paint);
         }
 
+        private const float Sleeve = .043f;
+        private static readonly Quaternion PaddleRake = Quaternion.Euler(-12,0,0);
+        private static Vector3 PaddlePoint(float x,float y,float z = 0) => P(0,.061f,0) + PaddleRake * P(x,y,z);
+
         private static void Paddle(ValleyMesh m, int lod)
         {
             // CU-U07. The narrow sapphire body continues above both pale
             // transverse tabs. Rake the assembly back to reveal the two
             // shoulders from the command camera without tilting the chassis.
-            InstrumentBase(m,lod,Porcelain);
-            var rake = Quaternion.Euler(-12,0,0);
-            Vector3 At(float x,float y,float z = 0) => P(0,.061f,0) + rake * P(x,y,z);
+            var rake = PaddleRake;
+            Vector3 At(float x,float y,float z = 0) => PaddlePoint(x,y,z);
             void Plate(Vector3 centre, float w, float h, float d, float radius, uint paint)
             {
                 if (lod == 2)
@@ -255,7 +262,7 @@ namespace Crossing
             Plate(At(0,.314f),.139f,.625f,.082f,.061f,Cobalt);
             if (lod != 2)
             {
-                m.Prism(At(0,.043f),P(.183f,.086f,.111f),Gasket,rake);
+                m.Prism(At(0,Sleeve),P(.183f,.086f,.111f),Gasket,rake);
                 m.Prism(At(0,.076f),P(.165f,.027f,.116f),Steel,rake);
             }
             for (int s = -1; s <= 1; s += 2)

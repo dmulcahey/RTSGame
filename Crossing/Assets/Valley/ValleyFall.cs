@@ -22,6 +22,38 @@ namespace Crossing
 
         internal enum Part { Deck, Clevis, Panel, Tie }
 
+        // The rescue bridge was sampled at y=0. Ridge can stand higher,
+        // move upstream, or carry a narrow cable. Stretch vertical travel by
+        // the drop ratio and time by its square root to preserve gravity.
+        // Apply exactly the same mapping to the rendered bay and wet edge.
+        internal readonly struct Deck
+        {
+            internal readonly Vector3 Origin;
+            internal readonly float Width, Duration;
+            private readonly float drop, time;
+
+            internal Deck(Vector3 origin, float width)
+            {
+                Origin = origin;
+                Width = width;
+                drop = (origin.y - Water) / -Water;
+                time = Mathf.Sqrt(drop);
+                Duration = (float)Steps / Hz * time;
+            }
+
+            internal float Seconds(float age) => age * time;
+            internal Pose At(Track track, float age) => Place(track.At(age / time));
+            internal Pose Place(Pose pose)
+            {
+                pose.position.y *= drop;
+                pose.position.z *= Width;
+                pose.position += Origin;
+                return pose;
+            }
+        }
+
+        private static readonly Deck Reference = new(Vector3.zero, 1);
+
         internal readonly struct Entry
         {
             public readonly Vector3 Point;
@@ -63,18 +95,29 @@ namespace Crossing
             }
 
             // Entry times differ across the girder as it rolls into the water.
-            public bool TryEntry(Vector3 local, out Entry entry)
+            public bool TryEntry(Vector3 local, out Entry entry) => TryEntry(Reference, local, out entry);
+
+            internal bool TryKeel(in Deck deck, int corner, out Entry entry)
             {
-                Vector3 a = Keys[0].position + local;
+                var local = Keel[corner];
+                local.z *= deck.Width;
+                return TryEntry(deck, local, out entry);
+            }
+
+            private bool TryEntry(in Deck deck, Vector3 local, out Entry entry)
+            {
+                Vector3 a = deck.Place(Keys[0]).position + local;
                 for (int i = Start + 1; i <= Steps; i++)
                 {
-                    Vector3 b = Keys[i].position + Keys[i].rotation * local;
+                    var pose = deck.Place(Keys[i]);
+                    Vector3 b = pose.position + pose.rotation * local;
                     if (b.y <= Water)
                     {
                         float fraction = (a.y - Water) / (a.y - b.y);
                         Vector3 point = Vector3.Lerp(a, b, fraction);
                         point.y = Water;
-                        entry = new Entry(point, (i - 1 + fraction) / Hz, (a.y - b.y) * Hz);
+                        entry = new Entry(point, deck.Seconds((i - 1 + fraction) / Hz),
+                            (a.y - b.y) * Hz / deck.Seconds(1));
                         return true;
                     }
                     a = b;
@@ -84,7 +127,7 @@ namespace Crossing
             }
         }
 
-        public const int Fittings = 18;
+        public const int PerJoint = 3, Fittings = (Decks + 1) * PerJoint;
         public readonly Track[] Tracks = new Track[Decks + Fittings];
 
         public ValleyFall()
@@ -103,20 +146,20 @@ namespace Crossing
             // enamel cover and a broken tie. The two rails fail out of phase.
             var random = new System.Random(8437);
             float Range(float a, float b) => Mathf.Lerp(a, b, (float)random.NextDouble());
-            for (int joint = 0; joint < 6; joint++)
+            for (int joint = 0; joint <= Decks; joint++)
             {
                 int bank = joint < 3 ? -1 : 1;
                 float x = Mathf.Clamp((joint - 2.5f) * 4, -8.44f, 8.44f);
                 int start = Release[joint < 3 ? joint : joint - 1];
                 int side = joint % 2 == 0 ? 1 : -1;
-                for (int j = 0; j < 3; j++)
+                for (int j = 0; j < PerJoint; j++)
                 {
                     Vector3 origin = new Vector3(x, j == 2 ? .13f : .63f,
                         j == 2 ? Range(-3.2f, 3.2f) : side * (j == 0 ? 5.33f : -5.1f));
                     var velocity = new Vector3(-bank * Range(.44f, 2.94f), Range(2.1f, 5.32f),
                                                Mathf.Sign(origin.z) * Range(1.37f, 3.95f));
                     var spin = new Vector3(Range(-8, 8), Range(-6, 6), side * Range(4.1f, 9.2f));
-                    Tracks[Decks + joint * 3 + j] = new Track((Part)(j + 1), start + j * 2, origin, velocity, spin);
+                    Tracks[Decks + joint * PerJoint + j] = new Track((Part)(j + 1), start + j * 2, origin, velocity, spin);
                 }
             }
 

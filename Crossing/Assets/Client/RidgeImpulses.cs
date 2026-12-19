@@ -31,34 +31,32 @@ namespace Crossing
         private readonly struct Gun
         {
             internal readonly AnimationCurve Taper;
-            internal readonly Color Breech, Tip;
-            internal readonly float Weight;
-            internal readonly bool Heavy;
+            internal readonly Color Breech, Tip, LightColour;
+            internal readonly float Weight, Duration;
+            internal readonly bool Heavy, Bronze;
+            internal bool RailShot => Bronze && !Heavy;
 
-            internal Gun(FinishKind finish, Hull? mount)
+            internal Gun(FinishKind finish, Hull mount)
             {
-                bool slate = finish == FinishKind.Basalt;
+                bool slate = Bronze = finish == FinishKind.Basalt;
                 Heavy = mount == Hull.Heavy;
                 Weight = Heavy ? 1.28f : mount == Hull.Base || mount == Hull.Tower ? 1.10f :
                     mount == Hull.Cutter ? (slate ? .97f : 1.22f) : mount == Hull.Patrol ? .88f : .73f;
                 Taper = slate ? Rail : Slit;
+                // These are visual decay times, independent of weapon rate.
+                // The pale puff goes dark early, the amber rail leaves a longer ember.
+                Duration = slate ? (Heavy ? .102f : .126f * Weight) : .084f * Weight;
+                LightColour = slate ? new Color(1, .49f, .12f) : new Color(.72f, .88f, 1);
                 Breech = slate ? new Color(1, .56f, .13f) : new Color(.85f, .95f, 1);
                 Tip = slate ? new Color(1, .73f, .32f) : new Color(.54f, .79f, 1);
-                if (finish == FinishKind.Bare)
-                {
-                    Taper = Unknown;
-                    Breech = new Color(.84f, .84f, .82f);
-                    Tip = new Color(.95f, .95f, .93f);
-                }
-                else if (mount == Hull.Cutter && !slate)
-                    Breech = new Color(1, .79f, .47f);
+                if (mount == Hull.Cutter && !slate)
+                    LightColour = Breech = new Color(1, .79f, .47f);
             }
 
             // A single line covers the resolved segment. Tapers read in
             // opposite ways even with the colour removed.
             private static readonly AnimationCurve Rail = AnimationCurve.Linear(0, .90f, 1, 1.14f);
             private static readonly AnimationCurve Slit = AnimationCurve.Linear(0, 1.17f, 1, .89f);
-            private static readonly AnimationCurve Unknown = AnimationCurve.Constant(0, 1, .92f);
         }
 
         private static readonly Color
@@ -80,22 +78,39 @@ namespace Crossing
 
         // A positioned element stays in world coordinates while the pooled
         // emitter moves. Only real tumbling fragments have angular velocity.
-        private static void Element(ParticleSystem system, Vector3 at, Vector3 velocity, Color colour,
-            float diameter, float seconds, float roll = 0)
+        // The mixed chip pool reserves positive signed IDs for surviving
+        // targets. High-bit seeds belong to work, sites or a terminal hit.
+        private const uint UnboundChip = 0x80000000u;
+        private void Element(ParticleSystem system, Vector3 at, Vector3 velocity, Color colour,
+            float diameter, float seconds, float roll = 0, uint source = 0)
         {
-            system.Emit(new ParticleSystem.EmitParams
+            var part = new ParticleSystem.EmitParams
             {
                 position = at, velocity = velocity, startColor = colour, startSize = diameter,
                 startLifetime = seconds, rotation = roll * .31f, angularVelocity = roll
-            }, 1);
+            };
+            if (source != 0) part.randomSeed = source;
+            else if (system == impact) part.randomSeed = UnboundChip;
+            system.Emit(part, 1);
         }
 
         private static void Grain(ParticleSystem system, Vector3 at, Vector3 direction, Color colour,
-            int count, float spin = 0)
+            int count, float spin = 0, uint owner = 0)
         {
             if (count <= 0) return;
-            system.transform.SetPositionAndRotation(at, Quaternion.FromToRotation(Vector3.forward, direction));
-            system.Emit(new ParticleSystem.EmitParams { startColor = colour, angularVelocity = spin }, count);
+            var rotation = Quaternion.FromToRotation(Vector3.forward, direction);
+            system.transform.SetPositionAndRotation(at, rotation);
+            var grain = new ParticleSystem.EmitParams { startColor = colour, angularVelocity = spin };
+            // Both loose grains must keep the same full contact ID. Turn
+            // the native cone for the second sample to separate their paths.
+            if (owner != 0)
+            {
+                grain.randomSeed = owner;
+                system.Emit(grain, 1);
+                if (--count == 0) return;
+                system.transform.rotation = rotation * Quaternion.AngleAxis(137.5f, Vector3.forward);
+            }
+            system.Emit(grain, count);
         }
 
         private static Vector3 Across(Vector3 direction)
@@ -104,36 +119,39 @@ namespace Crossing
             return axis.sqrMagnitude < 1e-6f ? Vector3.right : axis.normalized;
         }
 
-        private void Discharge(DuelView view, Contact? actor, Vector3 ground, Vector3 port, Vector3 hit, float now)
+        private void Discharge(DuelView view, Contact actor, Vector3 ground, Vector3 port, Vector3 hit,
+            float now, int recipient)
         {
             var finish = Finish(view, actor);
-            var gun = new Gun(finish, actor?.Kind);
-            Streak(port, hit, now, gun);
+            var gun = new Gun(finish, actor.Kind);
+            Streak(port, hit, now, gun, actor.Id, recipient);
             int count = Mathf.Min(receiptLimit, Quantity(4));
             if (count == 0) return;
 
+            // All four launch samples have explicit speed, size and lifetime.
+            // Tag only this dedicated world-space pool for selective sight loss.
+            void Gas(Vector3 at, Vector3 velocity, Color tint, float size, float life)
+            {
+                Element(muzzle, at, velocity, tint, size, life, source: (uint)actor.Id);
+            }
+            emitters.Add(actor.Id);
             Vector3 bore = (hit - port).normalized;
-            bool ship = actor?.Kind == Hull.Cutter;
+            bool ship = actor.Kind == Hull.Cutter;
             bool ivory = finish == FinishKind.Ceramic;
-            bool rail = finish == FinishKind.Basalt && !gun.Heavy;
+            bool rail = gun.RailShot;
             float scale = gun.Weight;
             // One pressure node centred on the live socket. The already
             // resolved line carries the leading flare along the same axis.
-            Color centre = finish == FinishKind.Bare ? Spark : ivory && !ship ? Arc : new Color(1, .79f, .40f);
-            Element(muzzle, port, bore * .12f, centre, Apparent(port, (rail ? .254f : .348f) * scale),
-                rail ? .096f : .120f);
+            Color centre = ivory && !ship ? Arc : new Color(1, .79f, .40f);
+            float crown = rail ? .254f : gun.Bronze ? .418f : .348f;
+            Gas(port, bore * .12f, centre, Apparent(port, crown * scale), gun.Duration);
             if (count == 1) return;
-            if (finish == FinishKind.Bare)
-            {
-                Grain(muzzle, port, bore, Steel, count - 1);
-                return;
-            }
 
             // FS-N07/11 reach a needle just ahead of the crown. CU-N12
             // has a white core and pale exhaust. CU-N03 has a warmer lip.
             float reach = Mathf.Min(scale, Vector3.Distance(port, hit) * .8f);
             Vector3 tip = port + bore * ((rail ? .085f : .047f) * reach);
-            Element(muzzle, tip, bore * ((rail ? 10.2f : 5.3f) * reach),
+            Gas(tip, bore * ((rail ? 10.2f : 5.3f) * reach),
                 rail || ship && ivory ? Ember : Spark, Apparent(port, (rail ? .074f : .115f) * scale),
                 rail ? .084f : .073f);
             if (count == 2) return;
@@ -143,30 +161,38 @@ namespace Crossing
             {
                 // No second streak. The bronze vent throws a brief return
                 // of hot gas around the open forward sector.
-                Element(muzzle, tip, bore * 3.6f + Vector3.up * .26f, Spark, .083f, .063f);
+                Gas(tip, bore * 3.6f + Vector3.up * .26f, Spark, .083f, .063f);
                 if (count > 3)
-                    Element(muzzle, port, Vector3.up * .84f - bore * .91f,
+                    Gas(port, Vector3.up * .84f - bore * .91f,
                         new Color(.60f, .39f, .24f, .36f), .38f * scale, .206f);
                 return;
             }
             Color gas = ivory ? new Color(.88f, .89f, .90f, .42f) : new Color(.67f, .49f, .32f, .48f);
             Vector3 drift = bore * (ivory ? 2.40f : 1.75f) + Vector3.up * .85f;
-            Element(muzzle, tip, drift + side * .77f, gas, Apparent(port, .424f * scale), .234f);
+            // The Far Shore Heavy's single upper bore vents a broad short
+            // pressure cloud. Its paired counterparts remain compact and pale.
+            Gas(tip, drift + side * (ivory ? .77f : 1.21f), gas,
+                Apparent(port, (ivory ? .424f : .562f) * scale), ivory ? .234f : .167f);
             if (count == 3) return;
             if (gun.Heavy && ivory)
             {
                 // CU-Y46. The shoe sheds a little grit under recoil.
                 Vector3 ahead = Vector3.Cross(side, Vector3.up);
-                Element(muzzle, ground + ahead * .49f + Vector3.up * .054f,
+                Gas(ground + ahead * .49f + Vector3.up * .054f,
                     ahead * .85f + Vector3.up * .52f, Chalk, .52f, .187f);
             }
-            else Element(muzzle, tip, drift * .68f - side * 1.31f, gas, .33f * scale, .193f);
+            else Gas(tip, drift * .68f - side * 1.31f, gas, .33f * scale, .193f);
         }
 
-        private void Strike(FinishKind shell, Vector3 point, Vector3 normal, float force, Vector3? leaf=null)
+        private void Strike(FinishKind shell, Vector3 point, Vector3 normal, float force,
+            Vector3? leaf=null, int recipient=0)
         {
             int count = Mathf.Min(receiptLimit, Quantity(7));
             if (count == 0) return;
+            if (recipient > 0) struck.Add(recipient);
+            uint tag = recipient > 0 ? (uint)recipient : UnboundChip;
+            void Chip(Vector3 velocity, Color colour, float diameter, float life, float roll = 0) =>
+                Element(impact, point, velocity, colour, diameter, life, roll, tag);
             bool ceramic = shell == FinishKind.Ceramic;
             bool slate = shell == FinishKind.Basalt;
             Color face = ceramic ? Porcelain : slate ? Graphite : Steel;
@@ -175,7 +201,7 @@ namespace Crossing
             // A masked source supplies only up. Do not derive a bearing from
             // the armoured face, the camera or a previous actor.
             Vector3 tangent = Across(normal);
-            Element(impact, point, normal * .12f, hot, Apparent(point, .364f * force), .124f);
+            Chip(normal * .12f, hot, Apparent(point, .364f * force), .124f);
             if (count == 1) return;
             if(slate && leaf.HasValue)
             {
@@ -183,28 +209,28 @@ namespace Crossing
                 var chippedSlate=new Color(.105f,.136f,.227f);
                 var along=Vector3.Cross(leaf.Value,Vector3.up).normalized;
                 var outboard=leaf.Value*.64f+along*.79f;
-                Element(impact,point,outboard+Vector3.up*.71f,Brass,Apparent(point,.107f),.36f,-72);
-                if(count>2) Element(impact,point,outboard-Vector3.up*.22f,chippedSlate,.089f,.348f,-245);
-                if(count>3) Element(impact,point,outboard-Vector3.up*.52f+tangent*.115f+along*.114f,chippedSlate,.082f,.325f,-317);
-                if(count>4) Element(impact,point,normal*force,Grit,.245f,.162f);
-                Grain(impact,point,normal,Graphite,count-5,-341);
+                Chip(outboard+Vector3.up*.71f,Brass,Apparent(point,.107f),.36f,-72);
+                if(count>2) Chip(outboard-Vector3.up*.22f,chippedSlate,.089f,.348f,-245);
+                if(count>3) Chip(outboard-Vector3.up*.52f+tangent*.115f+along*.114f,chippedSlate,.082f,.325f,-317);
+                if(count>4) Chip(normal*force,Grit,.245f,.162f);
+                Grain(impact,point,normal,Graphite,count-5,-341,tag);
                 return;
             }
-            Element(impact, point, normal * (1.83f * force),
+            Chip(normal * (1.83f * force),
                 ceramic ? Chalk : Grit, Apparent(point, .472f * force), .266f);
             if (count <= 2) return;
 
             // CU-N10 drops a broken ceramic lip. On FS-N10 a shorter dark
             // scale falls clear of the brass underneath. Keep both at low detail.
-            Element(impact, point, (normal * (ceramic ? 1.78f : .97f) + tangent * .50f) * force,
+            Chip((normal * (ceramic ? 1.78f : .97f) + tangent * .50f) * force,
                 face, (ceramic ? .153f : .121f) * force, .348f, turn);
             if (count <= 3) return;
-            Element(impact, point, (normal * 3.32f - tangent * 2.14f) * force,
+            Chip((normal * 3.32f - tangent * 2.14f) * force,
                 hot, Apparent(point, .078f), .148f);
             if (count <= 4) return;
-            Element(impact, point, (normal * 2.35f + tangent * 2.74f) * force,
+            Chip((normal * 2.35f + tangent * 2.74f) * force,
                 slate ? Brass : Arc, Apparent(point, .054f), .186f);
-            Grain(impact, point, normal, face, count - 5, turn * 1.37f);
+            Grain(impact, point, normal, face, count - 5, turn * 1.37f, tag);
         }
 
         // Waterline effects only at points on the public wet survey. Hull

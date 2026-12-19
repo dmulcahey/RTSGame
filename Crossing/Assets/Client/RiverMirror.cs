@@ -13,6 +13,7 @@ namespace Crossing
     {
         private readonly Camera source, reflected;
         internal Camera Lens => reflected;
+        internal bool WaterInView { get; private set; }
         private readonly Plane[] planes = new Plane[6];
         private readonly int clipMatrix, eye, texture;
         private readonly RenderTexture view;
@@ -71,14 +72,17 @@ namespace Crossing
         internal void Prepare(Bounds? sea = null)
         {
             reflected.enabled = false;
+            WaterInView = false;
             Shader.SetGlobalVector(eye, Vector4.zero);
-            if (!source.enabled || Disabled) return;
+            if (!source.isActiveAndEnabled || (source.cullingMask & (1 << 4)) == 0) return;
             GeometryUtility.CalculateFrustumPlanes(source, planes);
             // Both water surfaces share one elevation and the same authorized
             // camera. The sea may fill the frame while the river is offscreen.
             if (!GeometryUtility.TestPlanesAABB(planes, Channel) &&
                 !(wideRiver && GeometryUtility.TestPlanesAABB(planes, Bends)) &&
                 !(sea.HasValue && GeometryUtility.TestPlanesAABB(planes, sea.Value))) return;
+            WaterInView = true;
+            if (Disabled) return;
             if (!view.IsCreated()) view.Create();
             Vector3 origin = source.transform.position;
             Vector3 mirror = origin;
@@ -89,7 +93,12 @@ namespace Crossing
             reflected.transform.SetPositionAndRotation(mirror, Quaternion.LookRotation(
                 Vector3.Reflect(source.transform.forward, Vector3.up),
                 Vector3.Reflect(source.transform.up, Vector3.up)));
-            reflected.fieldOfView = source.fieldOfView;
+            // Leave a guard band for perturbed rays. Matching the lens FOV
+            // exactly places the outer water pixels in the mirror's fade to
+            // sky even on a flat surface. Preserve the Rescue comparison.
+            reflected.fieldOfView = wideRiver
+                ? 2 * Mathf.Rad2Deg * Mathf.Atan(1.09f * Mathf.Tan(.5f * Mathf.Deg2Rad * source.fieldOfView))
+                : source.fieldOfView;
             reflected.aspect = source.aspect;
             reflected.nearClipPlane = source.nearClipPlane;
             reflected.farClipPlane = source.farClipPlane;

@@ -42,7 +42,8 @@ namespace Crossing
         // including during single-step inspection of a paused simulation.
         internal static readonly Vector3 AprilSeat = new Vector3(0, 1.09f, .319f);
 
-        private static float Phase(float travel) => Mathf.Repeat(travel / .96f, 1) * (2 * Mathf.PI);
+        public const float LightCycle = .96f;
+        private static float Phase(float travel) => Mathf.Repeat(travel / LightCycle, 1) * (2 * Mathf.PI);
 
         public static Quaternion AprilRotation(float travel, float motion) =>
             AprilRotation(travel, motion, Time.time);
@@ -103,6 +104,8 @@ namespace Crossing
                 name = veteran ? "Rescue | Sunburst" : "Rescue | Glacier",
                 enableInstancing = true
             };
+            // The contact solver, body sway and carrier mount share this stride.
+            paint.SetVector("_HeavyFoot", new Vector4(.089f, .382f, LightCycle, .083f));
             // Alpha flags the veteran’s ochre overhaul on the large removable skins.
             paint.SetVector("_StripeTint", veteran
                 ? new Vector4(.83f, .343f, .028f, 1)

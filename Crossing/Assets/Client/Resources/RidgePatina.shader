@@ -68,8 +68,9 @@ Shader "Crossing/RidgePatina"
                 // The wear follows the rigid part and stays registered on moving foil.
                 bool foil=_DetailAlbedoMapScale>0 && _DetailAlbedoMapScale<=.5;
                 bool finished=_DetailAlbedoMapScale<0;
-                bool fret=v.rest.w<-1.5;
-                bool tray=v.rest.w<0 && !fret;
+                bool membrane=v.rest.w<-2.5;
+                bool fret=v.rest.w<-1.5 && !membrane;
+                bool tray=v.rest.w<0 && v.rest.w>-1.5;
                 float2 uv=(v.rest.xy+v.rest.z*float2(.537,-.812))*8.1;
                 // The leaves lie in local XZ. Map across the ribs and along
                 // them independently, including through the Gather shapes.
@@ -172,17 +173,28 @@ Shader "Crossing/RidgePatina"
                 surface.clearCoatSmoothness=GeometricNormalFiltering(saturate(_ClearCoatSmoothness-variation),n,.12,.16);
                 surface.emission=_EmissionColor.rgb;
                 surface.occlusion=occlusion;
-                if (fret)
+                if (fret || membrane)
                 {
-                    // CU-P01. Keep the lower enamel lit under the ivory brow.
-                    // As the actual 6 mm pitch drops from four to two pixels,
-                    // soften highlights and approach the blue membrane behind it.
-                    float footprint=max(length(ddx(v.rest.xy)),length(ddy(v.rest.xy)));
-                    float fine=smoothstep(.0015,.003,footprint);
-                    float brow=smoothstep(-.045,.085,v.rest.y);
-                    surface.occlusion*=1.0-.33*brow;
-                    surface.emission*=lerp(1.0-.55*brow,.46,fine);
-                    surface.smoothness*=1.0-.35*fine;
+                    // CU-P01. Measure one 6 mm cell in the camera projection.
+                    // The through-cut walls and membrane must agree on pitch
+                    // even though their surface derivatives differ sharply.
+                    float depth=abs(TransformWorldToHClip(v.world).w);
+                    float pitch=.006*abs(UNITY_MATRIX_P._m11)*_ScaledScreenParams.y/max(2*depth,.00001);
+                    float fine=1.0-smoothstep(2.0,5.5,pitch);
+                    if (fret)
+                    {
+                        float brow=smoothstep(-.045,.085,v.rest.y);
+                        surface.occlusion*=1.0-.33*brow;
+                        surface.emission*=1.0-.55*brow;
+                    }
+                    // The exposed cell is about half diaphragm. Its cobalt
+                    // reflectance is half that of the raised enamel. Approach
+                    // their area mean before the grille drops out at distance.
+                    float3 cell=_BaseColor.rgb*(fret ? .75 : 1.5);
+                    surface.albedo=lerp(surface.albedo,.45*cell,fine);
+                    surface.emission=lerp(surface.emission,.16*cell,fine);
+                    surface.smoothness=lerp(surface.smoothness,.38,fine);
+                    surface.metallic=lerp(surface.metallic,.24,fine);
                 }
                 surface.alpha=1;
                 URP_LIGHT_ACCUM4 color=UniversalFragmentPBR(data,surface,false,true,false,

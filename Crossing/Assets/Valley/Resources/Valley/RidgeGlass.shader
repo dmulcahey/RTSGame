@@ -88,10 +88,9 @@ Shader "Crossing/RidgeGlass"
                 return o;
             }
 
-            // The windows are fixed to the court. A stationary oblique
-            // projection follows the haunches and avoids repeating the
-            // same mark at every mullion. The imported detail is linear,
-            // mip-filtered slope (RG) and grain (B), shared with the river.
+            // An oblique projection in the sheet's own metres keeps the
+            // roll registered when the arcade turns. The imported detail
+            // is linear, mip-filtered slope (RG) and grain (B).
             float2 SheetPoint(float3 p)
             {
                 return float2(p.x + .47*p.z, p.y + .83*p.z);
@@ -140,11 +139,11 @@ Shader "Crossing/RidgeGlass"
                 float3 guide = 0;
                 UNITY_BRANCH if (_CourtLaminate > .5)
                 {
-                    float2 q = SheetPoint(i.world);
-                    grain = SAMPLE_TEXTURE2D_GRAD(_LaminateDetail,sampler_LaminateDetail,
-                        q*.21,SheetPoint(sx)*.21,SheetPoint(sy)*.21).rgb;
+                    float3 sheet = TransformWorldToObject(i.world);
+                    float2 q = SheetPoint(sheet)*.21;
+                    grain = SAMPLE_TEXTURE2D_GRAD(_LaminateDetail,sampler_LaminateDetail,q,ddx(q),ddy(q)).rgb;
                     float2 tilt = (grain.rg-.5)*lerp(.032,.046,insert);
-                    float3 warp = float3(tilt.x,tilt.y,dot(tilt,float2(.47,.83)));
+                    float3 warp = TransformObjectToWorldNormal(float3(tilt,dot(tilt,float2(.47,.83))),false);
                     n = normalize(n + warp - n*dot(warp,n));
                     // CU-W01. Return daylight through the cobalt liner.
                     // Keep the broad roll in local metres across rib and
@@ -153,18 +152,26 @@ Shader "Crossing/RidgeGlass"
                     {
                         float3 inside = refract(-v,n,1.0/1.5);
                         float path = max(.74,-dot(inside,n));
-                        float3 p = TransformWorldToObject(i.world + inside*(.029/path));
+                        float3 p = sheet + TransformWorldToObjectDir(inside,false)*(.029/path);
                         float2 bed = float2(p.x*.083, (p.y+p.z)*.212 + p.x*.013);
                         float lod = max(4.0,log2(max(.001,512*max(pixel.x*.09,pixel.y*.31))));
-                        float roll = SAMPLE_TEXTURE2D_LOD(_LaminateDetail,sampler_LaminateDetail,bed,lod).b;
+                        float3 roll = SAMPLE_TEXTURE2D_LOD(_LaminateDetail,sampler_LaminateDetail,bed,lod).rgb;
+                        // The slopes in this same filtered sample turn the
+                        // liner towards or away from the eye. The response
+                        // fades back to neutral under a head-on view.
+                        float2 delta = roll.rg-.5;
+                        float3 bedSlope = float3(.083*delta.x+.013*delta.y,.212*delta.yy);
+                        float3 incline = TransformObjectToWorldNormal(bedSlope,false);
+                        float rake = dot(incline,v-n*dot(v,n));
+                        float gather = lerp(.68,1.32,smoothstep(-.025,.025,rake));
                         // Pressure ribs shade the edges. The bowed sheet
                         // picks up a broad view-dependent return between them.
                         float2 pane = saturate(i.edges.xy/max(.04,span));
                         float crown = 4*pane.x*(1-pane.x);
                         float bandY = .39+.21*dot(v,n)+.10*(pane.x-.5);
                         float band = exp2(-12*Sq(pane.y-bandY));
-                        float light = smoothstep(.37,.58,roll)*.62 + .38*band;
-                        float body = (.48+.52*crown) * light * path;
+                        float light = smoothstep(.37,.58,roll.b)*.62 + .38*band;
+                        float body = (.48+.52*crown) * light * path * gather;
                         float lower = marked.y * exp2(-i.edges.y*7) * saturate(.18/pixel.y);
                         guide = i.coating.rgb * float3(.58,.77,1.13) * (.18*path)
                               + float3(.009,.048,.105) * lower
@@ -225,7 +232,10 @@ Shader "Crossing/RidgeGlass"
                     // clear vestibule a second, cooler dielectric return.
                     density = lerp(density, .91+.08*lightReturn, insert);
                     reflected += reflected * Sq(1-reflected) * (1-density);
-                    reflected += (1-reflected)*lerp(.077,.088,insert);
+                    // Two clear sheets overlap at the stocked bays. Keep
+                    // the oblique return without veiling them head on.
+                    float clearReturn = lerp(.018,.077,smoothstep(.17,.75,edge));
+                    reflected += (1-reflected)*lerp(clearReturn,.088,insert);
                     fill *= 1-.86*insert;
                 }
                 float coating = density * (1 - reflected);
@@ -236,7 +246,7 @@ Shader "Crossing/RidgeGlass"
                     // Reuse the existing filtered box reflection on the
                     // internal pass. Bound the HDR response of the liner.
                     if (insert > .5)
-                        guide *= .83 + .29*key + .75*env/(.32+env);
+                        guide *= .80 + .27*key + 1.19*env/(.29+env);
                     lit += _LightGuide * guide * density * (1-.65*reflected);
                 }
                 else

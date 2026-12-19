@@ -1,5 +1,6 @@
 #ifndef CROSSING_ATMOSPHERE_INCLUDED
 #define CROSSING_ATMOSPHERE_INCLUDED
+#include "RidgeWeather.hlsl"
 
 #ifndef CROSSING_LIGHT_PROBES
 #define CROSSING_LIGHT_PROBES
@@ -32,6 +33,11 @@ float3 Dusk(float3 direction, float lod)
     float horizon = pow(1 - saturate(direction.y), 5);
     float alignment = saturate(dot(direction, _ValleySun.xyz));
     float3 sky = radiance * float3(.92, .89, .86);
+    // Wet overcast and night share one horizon with the river. The public
+    // main light is still the key. Preserve the authored dry daylight.
+    float luma = dot(sky,float3(.213,.715,.072));
+    sky = lerp(sky,float3(.63,.76,.92)*luma,_RidgeClimate.x*.74);
+    sky *= lerp(1,float3(.26,.34,.50),_RidgeClimate.z);
     float hazePower = _ValleySun.w > .5 ? .06 : 1;
     return sky + horizon * float3(.12, .114, .103) + pow(alignment, 43) * float3(.71, .44, .175)*hazePower;
 }
@@ -45,10 +51,13 @@ float3 ValleySky(float3 d)
     float3 sky = lerp(haze, Dusk(d, 0), smoothstep(-.035, .105, d.y) * .95);
     if (_ValleySun.w > .5)
     {
-        float warm = pow(sun,10);
+        float clear = 1-max(_RidgeClimate.x,_RidgeClimate.z);
+        float warm = pow(sun,10)*clear;
+        sky *= lerp(1,float3(.93,.80,.74),_RidgeClimate.w*(1-saturate(d.y)));
+        sky *= lerp(1,float3(.22,.29,.46),_RidgeClimate.z*(1-smoothstep(.0,.12,d.y)));
         sky = lerp(sky,sky*float3(1.09,.805,.723),warm);
-        sky += float3(.18,.089,.047) * pow(sun,580);
-        return sky + float3(13,7.42,3.8)*smoothstep(.999918,.999955,sun);
+        sky += float3(.18,.089,.047) * pow(sun,580) * clear;
+        return sky + float3(13,7.42,3.8)*smoothstep(.999918,.999955,sun)*clear;
     }
     return sky + float3(9,6.34,3.28) * smoothstep(.99984,.99994,sun);
 }
@@ -65,6 +74,7 @@ float3 AerialPerspective(float3 color, float3 positionWS, float3 view, float rid
         // Let the first inhabited ledges keep their colour. Fade the whole
         // outer valley continuously into the HDR horizon seen from this eye.
         float lengthInAir = max(0,depth-12) / (184 + 2.6*altitude);
+        lengthInAir *= 1 + .68*_RidgeClimate.x + .24*_RidgeClimate.w;
         float air = 1 - exp2(-1.78*lengthInAir*lengthInAir);
         air *= 1-.8*smoothstep(.18,.85,view.y);
         result = lerp(color, ValleySky(-view), air);

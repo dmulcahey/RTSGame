@@ -20,9 +20,10 @@ namespace Crossing
         internal static void Install(Transform arcade)
         {
             // Arcade-local metres. The west strip picks up the stock behind
-            // cobalt glass. The east strip lights the service shelves behind
+            // both display windows, including the outboard shelves.
+            // The east strip lights the service shelves behind
             // the parked lift. Keep all three beams off the middle pier.
-            Aim(arcade, West, new Vector3(RidgeCourtPlan.ScaleX-2.50f,1.28f,-.06f),5.2f,41f,54,100);
+            Aim(arcade, West, new Vector3(RidgeCourtPlan.ScaleX-2.95f,1.54f,-.34f),6.2f,41f,56,102);
             Aim(arcade, East, new Vector3(3.15f,1.45f,-.36f),5.2f,43f,56,98);
 
             // The middle strip casts a warm pool through the open counter bay.

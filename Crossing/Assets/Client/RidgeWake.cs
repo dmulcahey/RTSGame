@@ -17,7 +17,7 @@ namespace Crossing
             private readonly Renderer nearHull;
             private readonly float halfBeam,entryWidth,entrySetback,throwScale;
             private readonly Vector3 drift;
-            private readonly bool cutter,splitBow,beachcomb;
+            private readonly bool cutter,splitBow,beachcomb,ferry;
             private uint random;
             private float distance,drip,fetch;
 
@@ -30,6 +30,7 @@ namespace Crossing
                 // and Beachcomb's long projection belongs to the rake alone.
                 halfBeam=Beam(kind,fs)*.5f;
                 cutter=kind==Hull.Cutter;
+                ferry=kind==Hull.Ferry;
                 beachcomb=fs && kind==Hull.Skimmer;
                 splitBow=cutter && !fs;
                 nearHull=hull.GetComponent<LODGroup>().GetLODs()[0].renderers[0];
@@ -41,7 +42,9 @@ namespace Crossing
                 {
                     Hull.Cutter => fs ? (.93f,.52f,.54f) : (.96f,.95f,1f),
                     Hull.Skimmer => fs ? (3.65f,1.68f,.59f) : (.47f,1.93f,.69f),
-                    _ => (.48f,halfBeam-.13f,.68f)
+                    // Pilgrim has a blunt end. The return under Blueway's
+                    // curved horn recedes further before reaching full beam.
+                    _ => fs ? (.28f,halfBeam-.15f,.61f) : (.54f,halfBeam-.20f,.68f)
                 };
                 // Pack actual size and age into TEXCOORD0.zw, as for the
                 // native impulse streams. Set once while assembling the pool.
@@ -119,7 +122,8 @@ namespace Crossing
             {
                 float spin=Scatter();
                 bool plume=cutter && system==spray;
-                bool strand=cutter && filament.sqrMagnitude>.0001f;
+                bool wash=(cutter || ferry) && system==foam;
+                bool strand=wash && filament.sqrMagnitude>.0001f;
                 // Align the long axis of a horizontal billboard with the
                 // outgoing arm of the wake. Heading stays in world space.
                 float angle=strand ? Mathf.Atan2(filament.x,filament.z)*Mathf.Rad2Deg+6*spin-3
@@ -132,7 +136,7 @@ namespace Crossing
                     // layer a particle belongs to. Zero red marks the wash,
                     // zero green marks spray. RidgeWhitewater restores tint.
                     // Quarter red identifies the wide split-bow spray.
-                    startColor=new Color(cutter && system==foam ? 0 : plume && splitBow ? .25f : .88f,
+                    startColor=new Color(wash ? 0 : plume && splitBow ? .25f : .88f,
                                          plume ? 0 : .96f,plume ? spin : strand ? 0 : 1,alpha)
                 };
                 // A broad, shallow sheet overlaps the adjacent wavelets.
@@ -215,13 +219,32 @@ namespace Crossing
                     crestLife=Mathf.Lerp(crestLife,longest,.64f*push);
                     crestAlpha+=.13f*push;
                 }
-                if(cutter)
+                if(cutter || ferry)
                 {
                     turn=Vector3.Lerp(turn,exit+outboard*.28f,.55f);
                     churn=Vector3.Lerp(churn,drift+outboard*.94f-along*.73f,.63f);
-                    crestWidth=1.2f+crestWidth*.93f;
+                    crestWidth=(ferry ? .85f : 1.2f)+crestWidth*.93f;
                 }
                 Drop(foam,turn,churn,crestWidth,crestLife,crestAlpha*speed,-along+outboard*.25f);
+                if(ferry)
+                {
+                    // Long parallel pontoons displace water along their full
+                    // wet sides. Keep a narrow pressure line at command range,
+                    // even when the entry and trailing sockets trade places.
+                    int cells=fine ? 6 : 4;
+                    float phase=Mathf.Repeat(fetch*halfBeam/spacing*.38f,1f);
+                    var axis=bow.forward;
+                    var middle=shoulder+axis*Vector3.Dot((entry+exit)*.5f-shoulder,axis);
+                    float length=Mathf.Abs(Vector3.Dot(entry-exit,axis))-.9f;
+                    for(int n=0;n<cells;n++)
+                    {
+                        float t=(n+phase)/cells;
+                        var contact=middle+axis*((t-.5f)*length)+outboard*(.025f+.07f*Scatter());
+                        Drop(foam,contact,drift+outboard*(.28f+.43f*push)-along*.29f,
+                             (fine ? 2.44f : 3.42f)+.46f*Scatter(),.32f,
+                             (.34f+.27f*push+.06f*roll)*speed,axis);
+                    }
+                }
                 if(!fine) return;
 
                 // A second return current draws entrained air into the
@@ -256,7 +279,7 @@ namespace Crossing
                              1.65f+.75f*push+.22f*Scatter(),.25f,(.32f+.37f*push+.09f*roll)*speed,tangent);
                     }
                 }
-                else
+                else if(!ferry)
                 {
                     Drop(foam,lip,trail+outboard*(.38f+.51f*Scatter()),.29f+.53f*Scatter(),.68f+.34f*Scatter(),.88f*speed);
                     if(Scatter()<.79f)
@@ -302,7 +325,7 @@ namespace Crossing
                 int level=RidgeEffects.Detail;
                 if(level==0 || dt>1)
                 {
-                    if(distance!=0 || drip!=0 || foam.particleCount!=0 || spray.particleCount!=0) Clear();
+                    if(distance!=0 || drip!=0 || fetch!=0 || foam.particleCount!=0 || spray.particleCount!=0) Clear();
                     return;
                 }
                 if(dt<=0) return;
@@ -316,6 +339,12 @@ namespace Crossing
                 // affects detail only. Hidden contacts are cleared by Hide.
                 bool fine=level==2 && nearHull.isVisible;
                 float spacing=fine ? .18f : .32f;
+                // Keep the standard ferry cadence at 2.2 m/s. At higher
+                // configured speeds the long sides can ask for more than
+                // 304 live cells. Spread at most three stations across a
+                // coalesced report, retaining both pontoons at every station.
+                int maxStations=ferry ? 3 : 10;
+                if(ferry) spacing=Mathf.Max(spacing,travelled/Mathf.Min(14f*dt,maxStations));
                 distance+=travelled;
                 if(travelled>.0001f && distance>=spacing)
                 {
@@ -327,7 +356,7 @@ namespace Crossing
                     float speed=Mathf.Clamp(travelled/dt/(RidgeStats.Speed(Hull.Cutter)*.001f),.16f,1);
                     // Sample the latest section of a coalesced update and
                     // bound emission during accelerated spectator play.
-                    int count=Mathf.Min(10,(int)(distance/spacing));
+                    int count=Mathf.Min(maxStations,(int)(distance/spacing));
                     distance%=spacing;
                     for(int k=count-1;k>=0;k--)
                     {

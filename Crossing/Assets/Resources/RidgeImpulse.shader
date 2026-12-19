@@ -44,24 +44,34 @@ Shader "Crossing/RidgeImpulse"
             // entire line inside a pixel, so integrate the hot edge separately.
             half4 Exposure(half2 uv, half4 tint)
             {
-                half x = max(0, uv.x * .5h + .5h);
+                // Signed tiling identifies the actual mount independently of
+                // heat colour. Cutwater has a warm lip and a cool wake.
+                half travel = uv.x * .5h + .5h;
+                half x = abs(travel);
+                half bronze = step(travel, -.0001h);
                 half y = abs(uv.y);
                 half edge = clamp(.5h * fwidth(uv.y), .045h, .62h);
                 half age = 1 - tint.a;
-                half bronze = saturate(2 * (tint.r - tint.b));
-                half flare = saturate(1 - abs(x - .092h) * lerp(4.8h, 2.8h, bronze));
-                flare *= flare * (1 - smoothstep(.1h, .84h, age));
-                half radius = .193h + flare * lerp(.43h, .19h, bronze);
+                // A broad white release at the lip versus a sharp hot knot
+                // ahead of a narrow rail. Both expose the full resolved ray
+                // immediately. Only residual brightness changes along it.
+                half throat = saturate(1 - abs(x - .052h) * 4.2h);
+                half needle = saturate(1 - abs(x - .191h) * 3.55h);
+                half flare = lerp(throat, needle, bronze);
+                flare *= flare * (1 - smoothstep(.05h, .82h, age));
+                half radius = lerp(.20h, .137h, bronze) + flare * lerp(.56h, .25h, bronze);
                 half filament = 1 - smoothstep(radius - edge, radius + edge, y);
                 half glare = saturate(1 - y * y);
                 glare *= glare;
                 // The hot knot fades first. Extinction changes radiance, not
                 // the line's width or the point of impact. No travelling bolt.
-                half live = 1 - smoothstep(.04h, 1, age);
+                half distanceFade = x / (1 + x);
+                half ash = age * (1 + distanceFade * lerp(.63h, .17h, bronze));
+                half live = 1 - smoothstep(.04h, 1, ash);
                 half skirt = .24h + .58h * flare;
                 // A longer hot plume accompanies the amber rail. A shorter
                 // white discharge leaves a quieter, cool vapour trace.
-                half pressure = rcp(1 + x * lerp(1.9h, .93h, bronze));
+                half pressure = rcp(1 + x * lerp(2.6h, .77h, bronze));
                 half alpha = saturate(filament * .86h + skirt * glare) * live * (.61h + .39h * pressure);
                 half3 heat = tint.rgb * (.95h + .53h * filament + .52h * pressure + .87h * flare);
                 heat += half3(.57h, .53h, .40h) * (filament * flare);

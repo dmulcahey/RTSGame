@@ -9,6 +9,9 @@ namespace Crossing
     // to a wet, inhabited bank. Nothing here participates in simulation.
     internal sealed class RidgeSettlements : MonoBehaviour
     {
+        const int FirstLane=18, ReceivingLane=43;
+        internal const float DriveHalfWidth=2f, DriveReach=6f;
+        const float MaxDriveReach=2*DriveReach;
         const uint Stone = 0x019f9d92, Ivory = 0x01ece6d2, Dark = 0x262f37,
             Steel = 0x65717b, Brass = 0xd29a4e, Blue = 0x1554ad,
             Strip = 0xbfffc878, Glass = 0x1f4861, Basalt = 0x0144494a,
@@ -16,6 +19,8 @@ namespace Crossing
             Copper = 0xad7041, Graphite = 0x333b42, Enamel = 0xd5c9b2;
         readonly List<Mesh> meshes = new();
         readonly List<(Transform car, float bottom, float range, float phase)> lifts = new();
+        Vector4 drives;
+        Vector2 driveEnds,driveBends;
         RidgePlanting stands = null!;
         Material works = null!, leaf = null!;
         static Vector3 V(float x, float y, float z) => new Vector3(x,y,z);
@@ -39,7 +44,7 @@ namespace Crossing
         // kit faces local -Z and the service yard extends along local +Z.
         // Orient before baking because instanced plants store world poses.
         internal static GameObject HomeWard(Transform basin, Material alloy, Material foliage,
-                                            Side faction, int seat, Vector3 entrance)
+                                            Side faction, int seat, Vector3 entrance, RidgeMap survey)
         {
             const int liveLayer = 8;
             var host = Child(basin,"Ridge | home ward");
@@ -52,6 +57,11 @@ namespace Crossing
             site.stands = new RidgePlanting(foliage,liveLayer);
             int district = faction==Side.Custodians ? 1 : -1;
             site.Ward(district,district,true);
+            if(survey.Wilds)
+            {
+                site.driveEnds.x=site.Headland(survey,site.drives.y,out site.driveBends.x);
+                site.driveEnds.y=site.Headland(survey,site.drives.z,out site.driveBends.y);
+            }
             // Include inactive prefab levels, skinned children and any lamps.
             // The whole hierarchy stays out of the permanent cubemap.
             foreach(var part in host.GetComponentsInChildren<Transform>(true))
@@ -59,12 +69,80 @@ namespace Crossing
             return host.gameObject;
         }
 
+        // Match ValleySurface. Retain a straight throat at the paving and
+        // approach the end of the worn strip on a parallel tangent.
+        internal static float DriveOffset(float inward,float reach,float bend)
+        {
+            float t=Mathf.Clamp01((inward-DriveHalfWidth)/(Mathf.Max(DriveReach,reach)-DriveHalfWidth));
+            return bend*t*t*(3-2*t);
+        }
+
+        // Only the original survey participates. Check the centre and both
+        // shoulders before placing a bend through the cultivated ground.
+        bool ClearTurn(RidgeMap survey,float z,float reach,float bend)
+        {
+            for(float d=DriveHalfWidth;d<=reach;d+=.5f)
+            {
+                int x=RidgeLayout.OriginX+Mathf.RoundToInt((drives.x+drives.w*d)*1000);
+                float centre=z+DriveOffset(d,reach,bend);
+                for(int side=-1;side<=1;side++)
+                    if(survey.Blocked(x,survey.MainY-Mathf.RoundToInt((centre+side*DriveHalfWidth)*1000)))
+                        return false;
+            }
+            return true;
+        }
+
+        // The two gates may face different diagonal cuts in a field.
+        // Prefer a straight join. Look sideways only when none lies ahead,
+        // once at placement. Leave a short fading turnout on an open plot.
+        float Headland(RidgeMap survey,float z,out float bend)
+        {
+            const float step=.25f;
+            bend=0;
+            for(float d=DriveReach-DriveHalfWidth;d<=MaxDriveReach;d+=step)
+            {
+                float x=drives.x+drives.w*d;
+                if(ValleyTerrain.ParcelEdge(survey,x,z)<=step)
+                    return Mathf.Clamp(d+step,DriveReach,MaxDriveReach);
+            }
+            // Favor the gentlest turn. The maximum excursion keeps the
+            // two approaches separate even when they bend toward each other.
+            for(float d=MaxDriveReach;d>DriveReach;d-=1)
+            for(float shift=step;shift<=.7f*(d-DriveHalfWidth);shift+=step)
+            for(int side=-1;side<=1;side+=2)
+            {
+                float turn=side*shift;
+                if(ValleyTerrain.ParcelEdge(survey,drives.x+drives.w*d,z+turn)>step) continue;
+                if(!ClearTurn(survey,z,d,turn)) continue;
+                bend=turn;
+                return d;
+            }
+            return 0;
+        }
+
+        // Never stamp a private arrival into the shared survey. A concealed
+        // entrance gives both the field material and the verge a zero mask.
+        internal static Vector4 Drives(GameObject? home,out Vector2 ends,out Vector2 bends)
+        {
+            if(home!=null && home.activeInHierarchy && home.TryGetComponent<RidgeSettlements>(out var site))
+            {
+                ends=site.driveEnds;
+                bends=site.driveBends;
+                return site.drives;
+            }
+            ends=bends=default;
+            return default;
+        }
+
         // Call beside FrameShops after resolving this observer's visibility.
         // Inactive roots also stop their normal lift, cart and crew updates.
-        internal static void DrawHome(GameObject? root, Camera lens)
+        internal static void DrawHome(GameObject? root, Camera lens, float seconds)
         {
             if(root != null && root.activeInHierarchy && root.TryGetComponent<RidgeSettlements>(out var site))
+            {
+                site.PresentLifts(seconds);
                 site.stands.Draw(lens);
+            }
         }
 
         void Make(Material alloy, Material foliage)
@@ -91,9 +169,8 @@ namespace Crossing
             return child;
         }
 
-        void Update()
+        void PresentLifts(float t)
         {
-            float t = Time.time;
             foreach (var lift in lifts)
             {
                 float cycle = Mathf.Clamp01(.5f + .64f*Mathf.Sin(t*.29f+lift.phase));
@@ -118,7 +195,14 @@ namespace Crossing
             var root = Child(transform,district);
             // Centre the home on the four-metre receiving lane at 43. The
             // ward spans roughly -28..22 m across it and 0..22 m inland.
-            if(home) root.localPosition = V(-43*s,0,0);
+            if(home)
+            {
+                root.localPosition = V(-ReceivingLane*s,0,0);
+                Vector3 side=root.TransformPoint(V(FirstLane*s,0,0));
+                Vector3 main=root.TransformPoint(V(ReceivingLane*s,0,0));
+                // Rim X, both Z centres, and direction from the ramp out to the field.
+                drives=new Vector4(main.x,side.z,main.z,-Mathf.Sign(root.forward.x));
+            }
             else
             {
                 root.localPosition = V(0,0,end > 0 ? 36 : -10);
@@ -135,9 +219,9 @@ namespace Crossing
             shell.Box(15.525f*s,-.55f,1.06f,.95f,1.46f,2.02f,plinth);
             shell.Box(30.5f*s,-.55f,1.06f,21,1.46f,2.02f,plinth);
             shell.Box(54.95f*s,-.55f,1.06f,19.9f,1.46f,2.02f,plinth);
-            Promenade(shell,detail,s,20,41,east);
-            Promenade(shell,detail,s,45,64.9f,east);
-            foreach (int x in new[]{18,43})
+            Promenade(shell,detail,s,FirstLane+DriveHalfWidth,ReceivingLane-DriveHalfWidth,east);
+            Promenade(shell,detail,s,ReceivingLane+DriveHalfWidth,64.9f,east);
+            foreach (int x in new[]{FirstLane,ReceivingLane})
                 Landing(root,shell,detail,panes,trees,x*s,s,east,north);
             // The public lift and the high fan exchange ends across the river.
             // Each secondary site has its own footprint, route and roof plant.
@@ -224,9 +308,10 @@ namespace Crossing
             bool inner = Mathf.Abs(x)<30;
             uint trimPaint = east ? Blue : Brass;
             uint wall = east ? Chalk : Graphite;
-            // The two four-metre lanes continue into recessed receiving bays.
-            body.Beam(V(x,-.025f,0),V(x,.168f,2.12f),3.99f,.084f,east ? 0x02989387u : 0x02606464u);
-            body.Box(x,.188f,8.45f,3.99f,.046f,12.66f,east ? 0x02989387u : 0x02606464u);
+            // Leave a 5 mm joint on each side of the four-metre ramp.
+            const float paving=2*DriveHalfWidth-.01f;
+            body.Beam(V(x,-.025f,0),V(x,.168f,2.12f),paving,.084f,east ? 0x02989387u : 0x02606464u);
+            body.Box(x,.188f,8.45f,paving,.046f,12.66f,east ? 0x02989387u : 0x02606464u);
             for(int j=-1;j<=1;j+=2)
             {
                 float a=x+j*1.82f;

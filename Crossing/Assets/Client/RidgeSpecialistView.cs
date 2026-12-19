@@ -180,6 +180,17 @@ namespace Crossing
             (live,next) = (next,live);
         }
 
+        internal UnityEngine.Pose? CuttingPoint(Contact unit,bool right) =>
+            live.TryGetValue(unit.Id,out var actor) && actor.Kind==unit.Kind && actor.Seat==unit.Seat
+                ? actor.Harvest?.CuttingPoint(right) : null;
+
+        internal Vector3? HoistPoint(Contact unit) =>
+            live.TryGetValue(unit.Id,out var actor) && actor.Kind==unit.Kind && actor.Seat==unit.Seat
+                ? actor.HoistPoint(unit) : null;
+
+        internal Vector3? AssemblyPoint(Contact unit,int stroke) =>
+            !BayBounds(unit).IsEmpty ? live[unit.Id].Joint(stroke) : null;
+
         private static float InitialHeading(int seat) => seat == 0 ? 90 : -90;
         internal static float Heading(Contact u) => RidgeDesigns.Building(u.Kind) ? 0 :
             u.FaceX == 0 && u.FaceY == 0 ? InitialHeading(u.Seat) : Mathf.Atan2(u.FaceX,-u.FaceY) * Mathf.Rad2Deg;
@@ -270,6 +281,7 @@ namespace Crossing
             private readonly Renderer[] parts;
             private readonly byte[] fittedAt;
             private readonly Bounds[] occupied;
+            private readonly List<(Transform Part,byte Stage,Vector3 Pin)> joins=new();
             private Vector3 point;
             private int count, stage = -1;
 
@@ -282,7 +294,8 @@ namespace Crossing
                 {
                     // RidgeKit preserves the authored key above every LOD.
                     var kit = parts[i].transform.parent;
-                    fittedAt[i] = kit.name switch
+                    var key=kit.name;
+                    fittedAt[i] = key switch
                     {
                         Kit.Axle => 0,
                         Kit.Lead or Kit.LeadGlass or Kit.Door or Kit.DoorGlass => 1,
@@ -295,7 +308,41 @@ namespace Crossing
                         Kit.Deck => 3,
                         _ => byte.MaxValue // Staff, service lights and deployed stairs.
                     };
+                    if (i>0 && parts[i-1].transform.parent==kit) continue;
+                    // Hub pins, crawler pivots and the final load runners are
+                    // present at every native level. Never mark the midpoint
+                    // of a bounding box across an open wheelset.
+                    if (key==Kit.Axle)
+                    {
+                        joins.Add((kit,fittedAt[i],Vector3.left*5.24f));
+                        joins.Add((kit,fittedAt[i],Vector3.right*5.24f));
+                    }
+                    else if (key==Kit.Truck)
+                    {
+                        float side=Mathf.Sign(root.InverseTransformPoint(kit.position).x);
+                        joins.Add((kit,fittedAt[i],new Vector3(side*.687f,.622f,0)));
+                    }
+                    else if (key==Kit.Deck)
+                        for (int s=-1;s<=1;s+=2)
+                            joins.Add((kit,fittedAt[i],new Vector3(s*RidgeKilnModel.PackedRail,Kit.DeckHeight,0)));
                 }
+            }
+
+            internal Vector3? Joint(int stroke)
+            {
+                int active=-1,count=0;
+                foreach (var pin in joins)
+                {
+                    if (pin.Stage>stage || pin.Stage<active) continue;
+                    if (pin.Stage>active) { active=pin.Stage; count=0; }
+                    count++;
+                }
+                if (count==0) return null;
+                int chosen=stroke%count;
+                foreach (var pin in joins)
+                    if (pin.Stage==active && chosen--==0)
+                        return pin.Part.gameObject.activeInHierarchy ? pin.Part.TransformPoint(pin.Pin) : null;
+                return null;
             }
 
             internal bool At(Vector3 location) => stage >= 0 && point == location;
@@ -329,6 +376,10 @@ namespace Crossing
             }
         }
 
+        internal Vector3? DamagePoint(Contact target) =>
+            live.TryGetValue(target.Id,out var actor) && actor.Kind == target.Kind && actor.Seat == target.Seat
+                ? actor.DamagePoint : null;
+
         private sealed class Display
         {
             internal readonly Hull Kind;
@@ -337,9 +388,41 @@ namespace Crossing
             private readonly Action<Contact,float,float> pose;
             private readonly RidgeKilnModel? kiln;
             private readonly RidgeLandmarkModel? landmark;
+            internal readonly RidgeHarvestModel? Harvest;
+            private readonly Transform? hoist;
+
+            internal Vector3? Joint(int stroke) => assembly?.partsInBay?.Joint(stroke);
+
+            internal Vector3? HoistPoint(Contact u)
+            {
+                if (skirt==null || !skirt.gameObject.activeInHierarchy) return null;
+                if (u.BuildTicks>0)
+                {
+                    // Weld the floor marks, skid lip or crane base. A build's
+                    // clipped roof line may be entirely over an open bay.
+                    var d=RidgeDesigns.Get(Kind);
+                    int mark=(u.BuildTicks/5)%5-2;
+                    var edge=Kind switch
+                    {
+                        Hull.Crane => new Vector3(1.313f+.65f*mark,.345f,-7.37f),
+                        Hull.Workshop or Hull.Radiator => new Vector3(.82f*mark,.30f,-RidgeKilnModel.PackedWidth*.5f),
+                        _ => new Vector3(.49f*mark,.24f,-.0005f*d.Depth+.28f)
+                    };
+                    var contact=skirt.position+edge;
+                    return drafting && contact.y>lastLevel ? null : contact;
+                }
+                if (hoist==null) return Root.TransformPoint(Vent(Kind));
+                if (!hoist.gameObject.activeInHierarchy) return null;
+                // Traverse amber strip and trolley pick rail in local kit
+                // metres. Use the animated assembly, including a held stroke.
+                return hoist.TransformPoint(Kind==Hull.Hall ? new Vector3(0,-.49f,-.91f) :
+                    new Vector3(0,-1.73f,-.79f));
+            }
             private readonly Transform? skirt;
             private Transform? radiator, workshop;
             private readonly Renderer[] surfaces;
+            private readonly RidgeCondition condition;
+            internal Vector3 DamagePoint => condition.Point;
             private readonly Material[] finishes;
             private Display? assembly;
             private BayParts? partsInBay;
@@ -365,7 +448,8 @@ namespace Crossing
                 switch (kind)
                 {
                     case Hull.Sluice: case Hull.Sifter:
-                        pose = new RidgeHarvestModel(model,kind,owner.works).Pose;
+                        Harvest = new RidgeHarvestModel(model,kind,owner.works);
+                        pose = Harvest.Pose;
                         break;
                     case Hull.Procession: case Hull.Mover:
                         landmark = new RidgeLandmarkModel(model,kind,owner.works);
@@ -382,7 +466,15 @@ namespace Crossing
                         break;
                     default: throw new ArgumentOutOfRangeException(nameof(kind));
                 }
+                condition = new RidgeCondition(model,d.Side);
                 var parts = LiveParts(model);
+                if (kind is Hull.Hall or Hull.Workshop)
+                    foreach (var part in parts)
+                        if (part.transform.parent.name==(kind==Hull.Hall ? RidgeCivicModel.Traverse : RidgeKilnModel.Trolley))
+                        {
+                            hoist=part.transform.parent;
+                            break;
+                        }
                 surfaces = skirt != null || landmark != null ? parts : Array.Empty<Renderer>();
                 finishes = skirt != null ? new Material[surfaces.Length] : Array.Empty<Material>();
                 for (int i = 0; i < finishes.Length; i++) finishes[i] = surfaces[i].sharedMaterial;
@@ -399,6 +491,7 @@ namespace Crossing
 
             internal void Hide(RidgeSpecialistView owner)
             {
+                condition.Clear();
                 Show(Root,false);
                 if (assembly != null) owner.Retire(assembly);
                 assembly = null;
@@ -442,6 +535,7 @@ namespace Crossing
 
             internal void Drive(RidgeSpecialistView owner,Contact u,in RidgeMotion.Pose current,float clock)
             {
+                condition.Show(u);
                 Seat = u.Seat;
                 if (previous != current.Position || heading != current.Heading)
                 {
@@ -546,6 +640,8 @@ namespace Crossing
                     buildTime = u.BuildTotal > 0 ? u.BuildTotal : Mathf.Max(u.BuildTicks,view.Config.Duration(Kind));
                 }
                 if (!LinkedLift(view,u,clock)) pose(u,clock,0);
+                // Construction tint owns every property block until delivery.
+                if (preview || u.BuildTicks > 0) condition.Clear();
                 if (owner.blueprint != null)
                 {
                     bool draw = preview || u.BuildTicks > 0;
@@ -576,6 +672,7 @@ namespace Crossing
                         }
                     drafting = draw;
                 }
+                if (!preview && u.BuildTicks == 0) condition.Show(u);
                 Show(Root,true);
             }
         }

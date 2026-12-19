@@ -221,7 +221,11 @@ namespace Crossing
                             .5f - .25f * speed * Mathf.Clamp(slope, -.72f, .72f), .5f - .25f * speed);
                 }
             }
-            if (ridge) Divert(pixels);
+            if (ridge)
+            {
+                Divert(pixels);
+                FollowRims(pixels, edge);
+            }
             bankMap.SetPixels32(pixels);
             bankMap.Apply(false, !ridge);
             return bankMap;
@@ -283,6 +287,37 @@ namespace Crossing
             }
         }
 
+        // A bar's nominal radius describes the large turn, not the angled
+        // waterline of its cap and offcuts. Remove the through-wall velocity
+        // at the surveyed rim. The cross-channel and downstream differences
+        // use the same metre spacing. Average along each edge to damp the
+        // one-texel steps of the scan without closing narrow wet passages.
+        private static void FollowRims(Color32[] pixels, float[] edge)
+        {
+            const float reach = .62f;
+            for (int z = 1; z < Height - 1; z++)
+            for (int i = 1; i < Width - 1; i++)
+            {
+                int k = z * Width + i;
+                float d = edge[k];
+                if (d <= 0 || d >= reach) continue;
+                int a = k - Width, b = k + Width;
+                Vector2 normal = new Vector2(
+                    2 * (edge[k + 1] - edge[k - 1]) + edge[a + 1] - edge[a - 1] + edge[b + 1] - edge[b - 1],
+                    2 * (edge[b] - edge[a]) + edge[b + 1] - edge[a + 1] + edge[b - 1] - edge[a - 1]);
+                float length2 = normal.sqrMagnitude;
+                if (length2 < .0001f) continue;
+                Color p = pixels[k];
+                Vector2 flow = new Vector2(4 * p.b - 2, 4 * p.a - 2);
+                float lockToRim = Mathf.SmoothStep(1, 0, (d - Step) / (reach - Step));
+                flow -= normal * (lockToRim * Vector2.Dot(flow, normal) / length2);
+                // Never change the dry threshold or the traced wet distance.
+                p.b = .5f + .25f * flow.x;
+                p.a = .5f + .25f * flow.y;
+                pixels[k] = p;
+            }
+        }
+
         // Give Unity separate bounds to reject off-camera sections. Adjacent
         // edges share exact world positions and the same world-space waves.
         internal static IEnumerable<Mesh> Surfaces(bool ridge)
@@ -333,6 +368,14 @@ namespace Crossing
             float inset = lip - ValleyTerrain.RiverX(x, z);
             return ValleyTerrain.CoastX(x,z,mouth)
                 + inset * Mathf.SmoothStep(0,1,(mouth-z)/ValleyTerrain.CoastTaper);
+        }
+
+        // The vertical water datum extends under the bank. Reject truss
+        // corners outside the same wetted lips used to register the current.
+        internal static bool InChannel(RidgeMap map, Vector3 point)
+        {
+            float mouth = map.Coastal ? (map.MainY - map.ShelfTop) * .001f : float.PositiveInfinity;
+            return point.x > Lip(-1, point.z, mouth) && point.x < Lip(1, point.z, mouth);
         }
 
         private static Vector2 ShoreCurrent(int side, float z, float mouth)

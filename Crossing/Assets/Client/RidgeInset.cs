@@ -14,6 +14,7 @@ namespace Crossing
         private int insetCode;
         private ulong insetCleared;
         private bool insetLarge, insetFree;
+        private readonly Vector2[] insetCorners = new Vector2[4];
         private static readonly Color SurveyWater = new Color(.085f,.325f,.403f);
         private static readonly Color SurveyRidge = new Color(.085f,.16f,.195f);
         private static readonly Color SurveyRoad = new Color(.46f,.525f,.49f);
@@ -33,6 +34,58 @@ namespace Crossing
         private static Vector2Int InsetTarget(RidgeMap map, Rect box, Vector2 point) =>
             new Vector2Int(OriginX + Mathf.RoundToInt(2f * map.Margin * ((point.x - box.center.x) / box.width)),
                 map.Top + Mathf.RoundToInt((map.Bottom - map.Top) * ((point.y - box.y) / box.height)));
+
+        private static Vector2 InsetWorld(RidgeMap map,Rect box,Vector3 p) =>
+            InsetPoint(map,box,OriginX+Mathf.RoundToInt(1000*p.x),map.MainY-Mathf.RoundToInt(1000*p.z));
+
+        // Project the lens onto the horizontal plane of its aim. Raycasts
+        // against units or structures would turn the outline into a sensor.
+        internal static void InsetFootprint(RidgeMap map,Rect box,Camera lens,float altitude,Vector2[] corners)
+        {
+            for(int i=0;i<4;i++)
+            {
+                var ray=lens.ViewportPointToRay(new Vector3(i==1 || i==2 ? 1 : 0,i>=2 ? 1 : 0,0));
+                float distance=ray.direction.y>=0 ? lens.farClipPlane :
+                    Mathf.Clamp((altitude-ray.origin.y)/ray.direction.y,0,lens.farClipPlane);
+                corners[i]=InsetWorld(map,box,ray.GetPoint(distance));
+            }
+        }
+
+        // Clip each span, not its corners. Clamping both far corners to
+        // the rim would invent a visible edge when the lens covers the map.
+        internal static bool ClipInset(Rect box,ref Vector2 a,ref Vector2 b)
+        {
+            float enter=0,exit=1;
+            bool Axis(float start,float travel,float low,float high)
+            {
+                if(Mathf.Abs(travel)<.0001f) return start>=low && start<=high;
+                float first=(low-start)/travel,last=(high-start)/travel;
+                enter=Mathf.Max(enter,Mathf.Min(first,last));
+                exit=Mathf.Min(exit,Mathf.Max(first,last));
+                return enter<exit;
+            }
+            Vector2 d=b-a;
+            if(!Axis(a.x,d.x,box.xMin,box.xMax) || !Axis(a.y,d.y,box.yMin,box.yMax)) return false;
+            b=a+exit*d;
+            a+=enter*d;
+            return (b-a).sqrMagnitude>=1;
+        }
+
+        private void InsetView(RidgeMap map,Rect box)
+        {
+            if(Event.current.type!=EventType.Repaint) return;
+            var scene=ridge!;
+            InsetFootprint(map,box,scene.Lens,scene.CameraPath.SurveyCentre.y,insetCorners);
+            // At close inspection the four permanent aim marks suffice.
+            if((insetCorners[2]-insetCorners[0]).sqrMagnitude<18*18) return;
+            var tint=new Color(.88f,.96f,1,.60f);
+            for(int i=0;i<4;i++)
+            {
+                var a=insetCorners[i];
+                var b=insetCorners[(i+1)%4];
+                if(ClipInset(box,ref a,ref b)) Line(a,b,tint,1.5f);
+            }
+        }
 
         private void CacheSurvey(RidgeMap source)
         {
@@ -250,6 +303,8 @@ namespace Crossing
             GUI.DrawTexture(ui.Actual(box),insetLand!);
             var overlay=ridge!.Survey.Overlay(v);
             if(overlay!=null) GUI.DrawTexture(ui.Actual(box),overlay);
+            else if(!v.PublicAudience && v.Config.Fog) ui.Fill(box,RidgeShroud.Unknown);
+            InsetView(map,box);
             ui.Edge(box,Hair);
             LastReports(v,box,large);
             // A muted deck is the seat's last report, never a query into a
@@ -319,8 +374,7 @@ namespace Crossing
             }
             // White corner marks locate the camera's aim even on steep grades.
             var centre = ridge!.CameraPath.SurveyCentre;
-            var focus = InsetPoint(map,box,OriginX+Mathf.RoundToInt(1000*centre.x),
-                map.MainY-Mathf.RoundToInt(1000*centre.z));
+            var focus = InsetWorld(map,box,centre);
             focus.x = Mathf.Clamp(focus.x,box.x+1,box.xMax-1);
             focus.y = Mathf.Clamp(focus.y,box.y+1,box.yMax-1);
             for (int sx=-1;sx<=1;sx+=2)

@@ -6,6 +6,7 @@ Shader "Crossing/ValleyRiver"
         _Detail("Short waves and foam", 2D) = "gray" {}
         _Sheltered("Sheltered reach", Float) = 0
         _Still("Reflection alignment check", Float) = 0
+        [HideInInspector] _RefractionLimit("Maximum refracted viewport shift", Float) = .038
         [HideInInspector] _Estuary("Inlet station, inverse length and bearing", Vector) = (0,0,0,0)
     }
     SubShader
@@ -40,8 +41,12 @@ Shader "Crossing/ValleyRiver"
             float4x4 _RiverProjectionA, _RiverProjectionB;
             float4 _RiverEyeA, _RiverEyeB;
             float _ValleySeconds, _ValleyWakeOn;
+            // Reported span entries only. XZ metres, age in seconds, strength.
+            float4 _RidgeWaterHits[10];
+            float _RidgeWaterCount, _RidgeWaterLifetime;
             CBUFFER_START(UnityPerMaterial)
                 float _Still;
+                float _RefractionLimit;
                 float _Sheltered;
                 float4 _Estuary;
             CBUFFER_END
@@ -180,19 +185,47 @@ Shader "Crossing/ValleyRiver"
                     (q + twist + .13*(broad.rg-.5)) * float2(.36,.092));
             }
 
+            // A pressure ridge and trailing trough start on each actual wet
+            // rail. There is no accumulated field to survive a sight cut.
+            // Return the radial surface slope and the breaking front.
+            float3 SpanPressure(float2 p, float2 flow)
+            {
+                float3 response = 0;
+                float lifetime = max(.001,_RidgeWaterLifetime);
+                [loop] for (int k = 0; k < min(10,(int)_RidgeWaterCount); k++)
+                {
+                    float4 hit = _RidgeWaterHits[k];
+                    float age = hit.z;
+                    if (age < 0 || age >= lifetime) continue;
+                    float2 along = p - hit.xy - flow * (.31 * age);
+                    float radius = age * 2.65;
+                    float d2 = dot(along,along);
+                    if (d2 > (radius+.48)*(radius+.48)) continue;
+                    float d = sqrt(max(d2,.0001));
+                    float x = (d-radius) / (.27 + .09*age);
+                    float energy = saturate(hit.w) * (1-smoothstep(0,lifetime,age));
+                    float front = exp2(-2*x*x);
+                    float tail = exp2(-1.4*(x+1.7)*(x+1.7));
+                    response.xy += along / d * energy * (.12*tail-.23*front) * smoothstep(0,.16,d);
+                    response.z += energy * front;
+                }
+                return response;
+            }
+
             float3 Reflected(float3 world, float3 normal, float3 v, float foam, float footprint, float anchor)
             {
                 float3 ray = reflect(-v, normal);
                 float3 farSky = _Sheltered > .5 ? ValleySky(ray) : Dusk(ray, 1.6);
                 float3 da = _WorldSpaceCameraPos - _RiverEyeA.xyz;
                 float3 db = _WorldSpaceCameraPos - _RiverEyeB.xyz;
-                bool overhead = _RiverEyeA.w > .5 && dot(da,da)<.05;
-                if (!overhead && !(_RiverEyeB.w > .5 && dot(db,db)<.05)) return farSky;
+                float tolerance = _Sheltered > .5 ? .0001 : .05;
+                bool overhead = _RiverEyeA.w > .5 && dot(da,da)<tolerance;
+                if (!overhead && !(_RiverEyeB.w > .5 && dot(db,db)<tolerance)) return farSky;
                 float3 planeRay = float3(-v.x,v.y,-v.z);
                 float3 offset = (ray - planeRay) * min(6.4, .11 * distance(world,_WorldSpaceCameraPos) + 2.1);
                 // Keep the mirror attached to the foot of each wall. Only
                 // open water can pull the projected image far from its base.
-                offset *= lerp(1, (.11 + .68 * anchor) * (1-.21*saturate(v.y)), _Sheltered);
+                offset *= lerp(1, .79 * anchor * (1-.21*saturate(v.y)), _Sheltered);
                 float4 projected = float4(world + clamp(offset, -2.16,2.16), 1);
                 float4 clip = overhead ? mul(_RiverProjectionA,projected) : mul(_RiverProjectionB,projected);
                 float2 uv = .5 + .5*clip.xy / max(.00001,clip.w);
@@ -211,29 +244,91 @@ Shader "Crossing/ValleyRiver"
                 return lerp(farSky, reflected, valid);
             }
 
-            float3 Refracted(float2 uv, float depth, float3 n, float3 v, float shadow, float daylight,
+            // The bilinear opaque image can see a bright rail even when the
+            // single depth texel at the bent ray lies behind it. Reject the
+            // whole reconstruction footprint. At half resolution each of
+            // the four contributing colours already spans 2x2 depth texels.
+            float FrontDepth(float2 query)
+            {
+                #if defined(PLATFORM_SUPPORT_GATHER)
+                float nearest = 0;
+                if (_Sheltered > .5)
+                {
+                    float2 texel = abs(_CameraOpaqueTexture_TexelSize.xy);
+                    float2 q = ClampAndScaleUVForBilinear(UnityStereoTransformScreenSpaceTex(query),texel);
+                    float4 depths = 0;
+                    if (texel.x > 1.5 * abs(_CameraDepthTexture_TexelSize.x))
+                    {
+                        float2 baseUV = (floor(q * _CameraOpaqueTexture_TexelSize.zw - .5) + .5) * texel;
+                        float4 a = GATHER_RED_TEXTURE2D_X(_CameraDepthTexture,sampler_PointClamp,baseUV);
+                        float4 b = GATHER_RED_TEXTURE2D_X(_CameraDepthTexture,sampler_PointClamp,baseUV+float2(texel.x,0));
+                        float4 c = GATHER_RED_TEXTURE2D_X(_CameraDepthTexture,sampler_PointClamp,baseUV+float2(0,texel.y));
+                        float4 d = GATHER_RED_TEXTURE2D_X(_CameraDepthTexture,sampler_PointClamp,baseUV+texel);
+                        #if UNITY_REVERSED_Z
+                            depths = max(max(a,b),max(c,d));
+                        #else
+                            depths = min(min(a,b),min(c,d));
+                        #endif
+                    }
+                    else depths = GATHER_RED_TEXTURE2D_X(_CameraDepthTexture,sampler_PointClamp,q);
+                    #if UNITY_REVERSED_Z
+                        nearest = max(max(depths.x,depths.y),max(depths.z,depths.w));
+                    #else
+                        nearest = min(min(depths.x,depths.y),min(depths.z,depths.w));
+                    #endif
+                }
+                else nearest = SampleSceneDepth(query);
+                return nearest;
+                #else
+                return SampleSceneDepth(query);
+                #endif
+            }
+
+            float3 Refracted(float2 uv, float3 world, float depth, float3 n, float3 v, float shadow, float daylight,
                              float light, float caustic, float3 sea, out float path, out float shorePath, out float shelfDepth)
             {
                 float bottom = LinearEyeDepth(SampleSceneDepth(uv), _ZBufferParams);
                 float thickness = max(0, bottom-depth);
-                float2 shift = TransformWorldToViewDir(float3(n.x,0,n.z), false).xy;
-                float2 aspect = lerp(float2(.67,1),float2(_ScaledScreenParams.y/_ScaledScreenParams.x,1),_Sheltered);
-                float2 query = saturate(uv + shift * aspect * min(.079,thickness*.33/max(1,depth)));
-                float through = LinearEyeDepth(SampleSceneDepth(query), _ZBufferParams);
+                // Depth is along camera forward. Measure the visible vertical
+                // drop separately from the path taken by a bent light ray.
+                float rayScale = rcp(max(.25,abs(TransformWorldToViewDir(v,false).z)));
+                shorePath = thickness * rayScale;
+                float drop = shorePath * saturate(v.y);
+                float2 query;
+                float inclination = 1;
+                if (_Sheltered > .5)
+                {
+                    // Project the air-to-water ray to the first bed estimate.
+                    // Bound excursions near disocclusions and the image edge.
+                    float3 bent = refract(-v,n,.7502);
+                    inclination = max(.35,-bent.y);
+                    float3 target = world + bent * min(6,drop/inclination);
+                    float2 shift = ComputeNormalizedDeviceCoordinates(target, UNITY_MATRIX_VP) - uv;
+                    float2 edge = min(uv,1-uv);
+                    // Squeeze the offset, not the image. Letting the shift
+                    // consume most of the edge margin drags the last few
+                    // rows of the bed into long vertical streaks.
+                    float limit = min(_RefractionLimit,.20*min(edge.x,edge.y));
+                    query = uv + shift * (limit * rsqrt(dot(shift,shift)+limit*limit+1e-8));
+                }
+                else
+                {
+                    float2 shift = TransformWorldToViewDir(float3(n.x,0,n.z), false).xy;
+                    query = saturate(uv + shift * float2(.67,1) * min(.079,thickness*.33/max(1,depth)));
+                }
+                float through = LinearEyeDepth(FrontDepth(query), _ZBufferParams);
                 // Reject offsets that cross the silhouette of a foreground bank.
                 if (through <= depth + .025) { query = uv; through = bottom; }
-                // Scene depth is measured along camera forward. At the edge
-                // of the image the optical path through the water is longer.
-                float rayScale = rcp(max(.25,abs(TransformWorldToViewDir(v,false).z)));
-                path = clamp((through-depth)*lerp(1,rayScale,_Sheltered),0,12);
+                path = clamp(through-depth,0,12);
+                if (_Sheltered > .5)
+                    path = min(12,min(drop/inclination,max(0,through-depth)*rayScale));
                 // Use the unshifted visible bottom for shore contact. Otherwise
                 // a rippling normal drags the waterline up and down a quay.
-                shorePath = thickness * rayScale;
                 // A submerged hull or pile shortens the optical path and
                 // catches the contact fringe. It does not raise the seabed.
                 // Blend to the public sounding over the same reach as the
                 // sea material so neither silt colour nor surf follows it.
-                shelfDepth = lerp(shorePath * max(.36,v.y),sea.z,sea.x);
+                shelfDepth = lerp(drop,sea.z,sea.x);
                 float3 bed = SampleSceneColor(query);
                 // Keep one defined result across the nested Metal branches.
                 float3 result = bed;
@@ -296,6 +391,7 @@ Shader "Crossing/ValleyRiver"
                 wake *= smoothstep(0,.04,min(i.uv.y,1-i.uv.y));
                 float4 meander, fine, rafts, silk, swirl;
                 float2 slope = i.gradient + wake.gb;
+                float pressure = 0;
                 UNITY_BRANCH
                 if (_Sheltered > .5)
                 {
@@ -335,6 +431,13 @@ Shader "Crossing/ValleyRiver"
                     UNITY_BRANCH
                     if (i.channel.w < 0)
                         slope += SeaChop(p,curl,fine,swirl,sea.x,sea.y,sea.z);
+                    UNITY_BRANCH
+                    if (_RidgeWaterCount > .5 && i.channel.w >= 0)
+                    {
+                        float3 pulse = SpanPressure(p,flow);
+                        slope += pulse.xy;
+                        pressure = saturate(pulse.z);
+                    }
                 }
                 else
                 {
@@ -361,6 +464,14 @@ Shader "Crossing/ValleyRiver"
                         (q + (silk.rg-.5)*.63 + float2(0,t*.26))*float2(.069,.065));
                 }
                 slope *= 1 - _Still;
+                float rainTip = 0;
+                UNITY_BRANCH if (_RidgeClimate.x > 0 && _RainDetail > 0 && _Still < .5)
+                {
+                    float pixel = max(length(ddx(i.world.xz)),length(ddy(i.world.xz)));
+                    float3 contact = RidgeRainContact(i.world,_ValleySeconds,pixel);
+                    slope += contact.xy * .095;
+                    rainTip = contact.z;
+                }
                 float3 n = normalize(float3(-slope.x,1,-slope.y));
                 // Normal variance over the pixel footprint broadens the
                 // specular lobe and filters the mipmapped mirror together.
@@ -378,7 +489,7 @@ Shader "Crossing/ValleyRiver"
                                            + dot(n.xz,sun.direction.xz)*.89);
                 float path, shorePath, shelfDepth;
                 float daylight = lerp(1, saturate(dot(sun.color,float3(.25,.50,.25))), _Sheltered);
-                float3 water = Refracted(uv,i.depth,n,v,shadow*daylight,daylight,irradiance,caustic,
+                float3 water = Refracted(uv,i.world,i.depth,n,v,shadow*daylight,daylight,irradiance,caustic,
                                          sea,path,shorePath,shelfDepth);
                 float channel = smoothstep(.28,.72,swirl.b*.58 + rafts.b*.42);
                 float trail = pow(saturate(wake.a),.71);
@@ -406,7 +517,8 @@ Shader "Crossing/ValleyRiver"
                     // Keep a dark gap between them and the attached bow.
                     float streak = smoothstep(.43,.70,.58*rafts.b+.42*silk.b);
                     float riffle = shoal * saturate(dot(flow,flow)-.28) * (.08+.29*streak);
-                    foam = saturate((breaker + riffle)*patches + wash*(.12+.88*patches));
+                    foam = saturate((breaker + riffle)*patches + wash*(.12+.88*patches)
+                                  + pressure*(.13+.41*bubbles+.28*patches));
                     // Diffuse submerged air follows the same torn edge. Keep
                     // quiet water transparent between adjacent rock groups.
                     water *= lerp(float3(.83,.88,.93),float3(1.14,1.10,1.05),channel);
@@ -447,6 +559,7 @@ Shader "Crossing/ValleyRiver"
                 float3 spray = float3(.58,.71,.72)*(.35+shadow*.65+fine.w*.19+.17*irradiance);
                 spray *= daylight;
                 float3 color = lerp(water,reflection,fresnel) + light*glint;
+                color += float3(.75,.86,1) * rainTip;
                 color += float3(.048,.083,.091) * trail * (1-_Still) * (.36+patchiness) * (1-fresnel);
                 #if defined(_ADDITIONAL_LIGHTS)
                 InputData inputData = (InputData)0;

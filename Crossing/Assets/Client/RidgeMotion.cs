@@ -24,27 +24,40 @@ namespace Crossing
             public Quaternion Rotation => Quaternion.Euler(0,Heading,0);
         }
 
+        internal enum Rig { Heavy, Light, Carrier, Lintel }
+
         // A diagonal carries one rigid plane. Keep the support plane in body
         // coordinates, hand it to the other diagonal at the edge of travel.
         internal static void Plant(ref Vector4 contact, ref Vector4 flight, ref int swaps, Vector3 delta,
-            float previous, float current, float dt, int id)
+            float previous, float current, float dt, int id, Rig rig=Rig.Heavy, float lintelStride=0)
         {
-            const float radius = .66f; // world m enclosing ankle pivots at .75 scale
-            const float limit = WalkerFactory.HeavyCycle * RidgeCompany.Scale * .25f;
+            // World radii enclose the ankle bearings. The carrier is full
+            // size, the same link mesh in a company has a shorter stride.
+            bool small = rig==Rig.Lintel;
+            float scale = small ? RidgeFilm.LintelGameScale : rig==Rig.Carrier ? 1 : RidgeCompany.Scale;
+            float radius = small ? .09f*scale : rig==Rig.Heavy ? .66f : .55f*scale;
+            float cycle = small ? lintelStride : rig==Rig.Heavy ? WalkerFactory.HeavyCycle : WalkerFactory.LightCycle;
+            float limit = cycle*scale*.25f;
+            // Lintel's 42.5 mm links have less outward reach than fore-aft
+            // travel. Bound the stance and its incoming swing by one ellipse.
+            float Cost(Vector2 v) { if(small) v.x*=1.3f; return v.magnitude; }
             float yaw = Mathf.DeltaAngle(previous,current) * Mathf.Deg2Rad;
             float length = delta.magnitude + radius * Mathf.Abs(yaw);
             if(length<.000001f && Mathf.Abs(contact.w)<=1) return;
             float diagonal = contact.w == 0 ? ((id & 1) == 0 ? 1 : -1) : Mathf.Sign(contact.w);
-            Vector2 shift = new Vector2(contact.x,contact.y) * RidgeCompany.Scale;
-            Vector2 swing = new Vector2(flight.x,flight.y) * RidgeCompany.Scale;
+            Vector2 shift = new Vector2(contact.x,contact.y) * scale;
+            Vector2 swing = new Vector2(flight.x,flight.y) * scale;
             float tilt = Mathf.Asin(flight.z), elapsed = flight.w;
-            const float edge = limit-.002f;
-            const float lead = limit-.009f;
+            if (rig!=Rig.Heavy && length<=.00001f) elapsed=0;
+            float edge = limit-(small ? .0002f : .002f);
+            float lead = limit-(small ? .001f : .009f);
             float angle = Mathf.Asin(contact.z);
-            float extent = shift.magnitude + radius * Mathf.Abs(angle), remaining = edge;
+            float extent = Cost(shift) + radius * Mathf.Abs(angle), remaining = edge;
             // Subdivide only at a possible touchdown. Account for all travel
             // between display frames without changing the actor or the clock.
-            int count = length + extent < edge ? 1 : Mathf.Clamp(Mathf.CeilToInt(length/.004f),1,192);
+            float bound=small ? length*1.3f : length;
+            int count = bound + extent < edge ? 1 :
+                Mathf.Clamp(Mathf.CeilToInt(bound/(small ? .001f : .004f)),1,192);
             float step = yaw/count;
             float c = Mathf.Cos(step), s = Mathf.Sin(step);
             float initial = previous * Mathf.Deg2Rad;
@@ -56,8 +69,8 @@ namespace Crossing
                 move = Rotate(move);
                 Vector2 next = Rotate(shift)-move;
                 float turn = angle+step;
-                float size = next.magnitude + radius*Mathf.Abs(turn);
-                float h=length/count;
+                float size = Cost(next) + radius*Mathf.Abs(turn);
+                float h=small ? Cost(move)+radius*Mathf.Abs(step) : length/count;
                 remaining=edge+(size<extent ? size : -size);
                 // A new direction must also retarget the airborne sole.
                 // Mirroring the previous stand would retain old offsets.
@@ -77,16 +90,28 @@ namespace Crossing
                     next*=cap; turn*=cap;
                     (next,swing)=(swing,next);
                     (turn,tilt)=(tilt,turn);
-                    size=next.magnitude + radius*Mathf.Abs(turn);
+                    size=Cost(next) + radius*Mathf.Abs(turn);
                     elapsed=0;
                 }
                 shift=next; angle=turn; extent=size;
             }
             float phase=Mathf.Clamp01(2*Mathf.Min(elapsed,remaining)/(lead+edge));
             float arc=phase*(2-phase);
-            float lift=length<=.00001f ? Mathf.Max(0,Mathf.Abs(contact.w)-1-dt*12) : arc*arc;
-            flight=new Vector4(swing.x/RidgeCompany.Scale,swing.y/RidgeCompany.Scale,Mathf.Sin(tilt),elapsed);
-            contact=new Vector4(shift.x/RidgeCompany.Scale,shift.y/RidgeCompany.Scale,
+            float lower=Mathf.Max(0,Mathf.Abs(contact.w)-1-dt*12);
+            float lift=length<=.00001f ? lower : arc*arc;
+            if (rig!=Rig.Heavy && dt>0)
+            {
+                // The final fractions of a degree of target tracking can
+                // otherwise leave a leg at full lift for half a second.
+                // Settle the unloaded pair as speed falls, retaining the
+                // ordinary descent limit on an abrupt brake.
+                float speed=length/dt;
+                float height=Mathf.SmoothStep(0,1,Mathf.InverseLerp(.003f,.24f,speed));
+                lift=Mathf.Min(lift,Mathf.Max(lower,height));
+                if (height==0) elapsed=0;
+            }
+            flight=new Vector4(swing.x/scale,swing.y/scale,Mathf.Sin(tilt),elapsed);
+            contact=new Vector4(shift.x/scale,shift.y/scale,
                 Mathf.Sin(angle),diagonal*(1+lift));
         }
 
@@ -191,18 +216,32 @@ namespace Crossing
         private const int Capacity = RidgeSiting.MaxContacts;
         private Dictionary<int,Track> live = new(Capacity), next = new(Capacity);
         private readonly Stack<Track> spare = new(Capacity);
+        // A real shore contact can be visible while its ferry ramp is still
+        // lowering. Draw and pick that ID once at its crossing pose. Never
+        // feed the deck position back into terrain or interpolation samples.
+        internal sealed class Passenger { internal Pose Pose; }
+        private readonly Dictionary<int,Passenger> passengers = new();
+        internal void Disembark(int id,Passenger passenger) => passengers.Add(id,passenger);
         private readonly int[] leads = new int[2];
         private DuelView? latest;
         private const float Rate = Duel.Rate;
         private float clock;
         public float Seconds => Mathf.Max(0,clock) / Rate;
         public bool NewSession { get; private set; }
-        public ref readonly Pose this[int id] => ref live[id].Pose;
+        public ref readonly Pose this[int id]
+        {
+            get
+            {
+                if(passengers.Count!=0 && passengers.TryGetValue(id,out var passenger)) return ref passenger.Pose;
+                return ref live[id].Pose;
+            }
+        }
         public bool Visible(int id) => live.ContainsKey(id);
         public int Lead(int seat) => leads[seat];
 
         public void Clear()
         {
+            passengers.Clear();
             foreach (var track in live.Values) spare.Push(track);
             live.Clear();
             latest = null;
@@ -244,8 +283,10 @@ namespace Crossing
         internal static float Surface(ValleyScene valley, Vector3 p, Hull kind) =>
             valley.SurfaceY(p.x,p.z) + (kind != Hull.Lead && RidgeStats.Mobile(kind) ? .002f : 0);
 
-        public float Advance(DuelView view, ValleyScene valley, float frameDelta)
+        public float Advance(DuelView view, ValleyScene valley, float frameDelta, float lintelStride)
         {
+            // A visible ferry must renew each transfer from this report.
+            passengers.Clear();
             NewSession = latest == null || view.Tick < latest.Tick ||
                 latest.Seat != view.Seat || latest.Own != view.Own || latest.PublicAudience != view.PublicAudience;
             float prior = clock;
@@ -308,26 +349,27 @@ namespace Crossing
                 pose.Heading = Mathf.SmoothDampAngle(previous,pose.Facing,
                     ref pose.TurnRate,.085f,RidgeDesigns.Landmark(unit.Kind) ? 64f : 390f,dt);
 
+                if (moving)
+                {
+                    // WalkerPose and Lintel both plant along local +Z. Back
+                    // through the first part of a reversal, then advance as
+                    // the hull turns. A stop never resets the stride.
+                    float yaw = Mathf.LerpAngle(previous,pose.Heading,.5f);
+                    Vector3 forward = Quaternion.Euler(0,yaw,0) * Vector3.forward;
+                    pose.Travel += Vector3.Dot(delta,forward);
+                }
                 if (unit.Kind != Hull.Lead)
                 {
-                    if (moving)
-                    {
-                        // WalkerPose plants feet along local +Z. Back through
-                        // the first part of a reversal, then advance as the
-                        // hull turns. Never reset the phase on a stop or order.
-                        float yaw = Mathf.LerpAngle(previous,pose.Heading,.5f);
-                        Vector3 forward = Quaternion.Euler(0,yaw,0) * Vector3.forward;
-                        pose.Travel += Vector3.Dot(delta,forward);
-                    }
                     pose.Gait = Mathf.MoveTowards(pose.Gait, moving ? 1 : 0, dt * 6);
                     pose.Weight = Mathf.SmoothStep(0,1,pose.Gait);
                 }
-                else
+                else pose.Weight = Mathf.MoveTowards(pose.Weight, moving ? 1 : 0, dt * 10);
+                if (unit.Kind==Hull.Lead || !RidgeDesigns.Added(unit.Kind))
                 {
-                    pose.Travel += delta.magnitude;
-                    pose.Weight = Mathf.MoveTowards(pose.Weight, moving ? 1 : 0, dt * 10);
+                    Rig rig=unit.Kind==Hull.Lead ? (pose.Faction==Side.FarShore ? Rig.Lintel : Rig.Carrier) :
+                        RidgeCompany.Armoured(unit.Kind,pose.Faction) ? Rig.Heavy : Rig.Light;
+                    Plant(ref pose.ContactPlane,ref pose.Flight,ref pose.Transfers,delta,previous,pose.Heading,dt,unit.Id,rig,lintelStride);
                 }
-                if (RidgeCompany.Armoured(unit.Kind,pose.Faction)) Plant(ref pose.ContactPlane,ref pose.Flight,ref pose.Transfers,delta,previous,pose.Heading,dt,unit.Id);
                 // Stopped actors retain the sampled height.
                 p.y = moving ? Surface(valley,p,unit.Kind) : pose.Position.y;
                 pose.Position = p;

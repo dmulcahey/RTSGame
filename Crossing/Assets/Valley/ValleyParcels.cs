@@ -24,6 +24,10 @@ namespace Crossing
             // the other. The extent of wear varies with the local holdings.
             public float ServiceBias => (longFields ? 1f : -1f)*(.6f+.4f*((district>>24)/255f));
 
+            // Use these same surveyed axes and metre offset for the worked
+            // rows in ValleySurface. R still chooses the longer of U and V.
+            public Vector2 RowPlan => new Vector2(skew,phase);
+
             public FieldPlan(RidgeMap map, int bank)
             {
                 climate = map.Dress(bank);
@@ -109,14 +113,13 @@ namespace Crossing
         // Reuse the road texture's extent, pitch and lifetime. Red
         // describes the crop, green is the headland distance, blue is wear
         // (below 128 for a copse floor) and alpha blends out at the watershed.
-        internal static void BindParcels(RidgeMap map, byte[] roads, int width, int south,
+        internal static void BindParcels(RidgeMap map, byte[] roads, int width, int height, int south,
             Material stone, ref Texture2D? parcels, List<UnityEngine.Object> owned)
         {
             stone.SetFloat("_Cultivated", map.Wilds ? 1 : 0);
             if (!map.Wilds) return;
             // BindStreets already supplied an empty, public map in the
             // selected placement mode. Survey alone drops that mode.
-            int height = roads.Length/width;
             if (parcels == null)
             {
                 parcels = new Texture2D(width,height,TextureFormat.RGBA32,true,true)
@@ -129,9 +132,13 @@ namespace Crossing
             else if (parcels.height != height) parcels.Reinitialize(width,height);
 
             const float pitch=.5f; // ValleyScene.RoadMask, two texels per metre
+            stone.SetFloat("_ParcelDepth",height*pitch);
             var paint=parcels.GetPixelData<Color32>(0);
             var west = new FieldPlan(map,0);
             var east = new FieldPlan(map,1);
+            var w = west.RowPlan;
+            var e = east.RowPlan;
+            stone.SetVector("_FieldCuts",new Vector4(w.x,w.y,e.x,e.y));
             // Historical wear only. Both rollers and the parked ring have
             // the same ground preparation, whichever side arrives here.
             stone.SetVector("_WorksPlan",new Vector4(west.ServiceBias,east.ServiceBias,

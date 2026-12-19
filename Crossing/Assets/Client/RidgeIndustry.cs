@@ -13,7 +13,7 @@ namespace Crossing
         internal const float PadHeight = .17f, SiteHeight = .60f;
         internal const float SiteRadius = RidgeLayout.PadHalfX * .001f;
         internal const float WetRadius = 4.25f; // MarineOre crowns around a surveyed shoal
-        private const float Roof = 3.455f, TowerBearing = 2.36f;
+        private const float Roof = 3.455f;
         private const int Batches = 3;
         private readonly Transform root;
         private readonly Material works, foliage;
@@ -48,10 +48,64 @@ namespace Crossing
 
         internal const float PlateDepth = .30f;
 
-        // Same bearing and socket as the authored WatchTower Turret/Muzzle.
-        internal static Vector3 Muzzle(Hull kind, Vector3 ground, Vector3 direction) =>
-            ground + Vector3.up * (PadHeight + (kind == Hull.Base ? Roof : TowerBearing) + .48f)
-                + direction * 1.03f;
+        // Headquarters and towers share the linked WatchTower head. Never
+        // substitute a foundation height or a remembered building for its bore.
+        internal Vector3? Muzzle(Contact unit, int serial, Vector3 aim) =>
+            buildings.TryGetValue(unit.Id, out var site) && site.Seat == unit.Seat && site.Kind == unit.Kind
+                ? site.Muzzle(serial, aim) : null;
+
+        // Read the mounted kit's upper face, including the current tilt and
+        // grade. Native levels share the same attachment and outer envelope.
+        private static Vector3 Crown(Transform kit,bool reel=false)
+        {
+            // The shared reel has a valley between its tall end plates.
+            // The foreground flange carries this vertex at both levels.
+            if (reel) return kit.TransformPoint(new Vector3(0,.51f,-.424f));
+            var mesh=kit.GetComponentInChildren<MeshFilter>(true);
+            var bounds=mesh.sharedMesh.bounds;
+            return mesh.transform.TransformPoint(bounds.center+Vector3.up*bounds.extents.y);
+        }
+
+        internal Vector3? OrePoint(int node,Vector3 from)
+        {
+            if ((uint)node>=trays.Length) return null;
+            Transform? nearest=null;
+            float range=float.PositiveInfinity;
+            for (int i=0;i<Batches;i++)
+            {
+                var load=loads[node,i];
+                if (!load.gameObject.activeInHierarchy) continue;
+                float d=(load.position-from).sqrMagnitude;
+                if (d>=range) continue;
+                nearest=load;
+                range=d;
+            }
+            // Pickup marks the lifting height over the centre of the batch.
+            // The highest shared alloy chip and the rim of the rare sample
+            // are off-axis, at these local offsets on all three native levels.
+            if (nearest==null || survey==null) return null;
+            var pickup=nearest.Find("Pickup");
+            if (pickup==null) return null;
+            return pickup.TransformPoint(RidgeLayout.IsRare(survey.Site(node).Type)
+                ? new Vector3(-.309f,-.035f,-.08f) : new Vector3(-.09157f,0,.02639f));
+        }
+
+        internal Vector3? CablePoint(DuelView view,int id)
+        {
+            if (wreckReport!=view) return null;
+            int slot=0;
+            foreach (var w in view.Wrecks)
+            {
+                if (w.Amount<=0 && !w.Reusable) continue;
+                if (w.Id==id) return slot<visibleWrecks ? remains[slot]?.Cable : null;
+                slot++;
+            }
+            return null;
+        }
+
+        internal Vector3? WorkPoint(Contact unit,bool network) =>
+            buildings.TryGetValue(unit.Id,out var site) && site.Seat==unit.Seat && site.Kind==unit.Kind
+                ? site.WorkPoint(network) : null;
 
         private static Transform Child(Transform parent, string label)
         {
@@ -218,6 +272,10 @@ namespace Crossing
             Show(root, true);
         }
 
+        internal Vector3? DamagePoint(Contact target) =>
+            buildings.TryGetValue(target.Id,out var site) && site.Kind == target.Kind && site.Seat == target.Seat
+                ? site.DamagePoint : null;
+
         private sealed class Building
         {
             // FreightRack's authored origin is below the feet. These same
@@ -227,7 +285,9 @@ namespace Crossing
             internal readonly Hull Kind;
             internal readonly int Seat;
             private readonly Transform plate, skirt, site, delivery, frame, fittings;
-            private readonly Transform? head;
+            private readonly RidgeCondition condition;
+            internal Vector3 DamagePoint => condition.Point;
+            private readonly Transform? head, muzzle;
             private readonly Transform? fieldRack, payOut, receiver, cases, lid;
             private readonly Transform? sampleTray, alloySample, rareSample;
             private readonly RidgeWaterfront? staff;
@@ -259,6 +319,8 @@ namespace Crossing
                     var support = RidgeKit.Place(frame, tower, Vector3.zero, works);
                     head = Turret(support);
                     head.SetParent(fittings, false);
+                    condition = new RidgeCondition(support,side);
+                    muzzle = head.Find("Muzzle");
                     return;
                 }
 
@@ -267,7 +329,7 @@ namespace Crossing
                 RidgeKit.Place(delivery, "FreightRack", Vector3.down * RackFeet, works);
                 string cover = office ? (custodian ? "CommandArchCU" : "CommandDrumFS") :
                     (custodian ? "DockCanopyCU" : "DockCanopyFS");
-                RidgeKit.Place(frame, cover, Vector3.zero, works);
+                condition = new RidgeCondition(RidgeKit.Place(frame, cover, Vector3.zero, works),side);
                 if (!office) site.localRotation = Quaternion.Euler(0, 180, 0);
                 // Only occupied sites get a service team. The waterfront batch
                 // places the existing skinned prefabs and hand poses. It does
@@ -335,12 +397,23 @@ namespace Crossing
                 var prefab = RidgeKit.RequirePrefab(tower);
                 head = Object.Instantiate(Turret(prefab.transform), fittings, false);
                 head.localPosition = Vector3.up * Roof;
+                muzzle = head.Find("Muzzle");
                 foreach (var part in head.GetComponentsInChildren<Transform>(true))
                     part.gameObject.layer = 8;
             }
 
             private static Transform Turret(Transform tower) => tower.Find("Turret")
                 ?? throw new InvalidOperationException("Missing watch tower bearing");
+
+            internal Vector3? Muzzle(int serial, Vector3 aim)
+            {
+                if (head == null || muzzle == null || !muzzle.gameObject.activeInHierarchy) return null;
+                if (serial == lastShot) return muzzle.position;
+                // Watch can drain several receipts together. Sample the same
+                // actual offset at the earlier bearing without turning the head back.
+                return head.position + Quaternion.LookRotation(aim) *
+                    head.InverseTransformDirection(muzzle.position - head.position);
+            }
 
             private void FieldService(int stage, int tick)
             {
@@ -367,6 +440,21 @@ namespace Crossing
                     Show(lid, !installing);
                     lid.localRotation = Quaternion.Euler(180, active ? 90 : 0, 0);
                 }
+            }
+
+            internal Vector3? WorkPoint(bool network)
+            {
+                if (!site.gameObject.activeInHierarchy) return null;
+                if (delivery.gameObject.activeSelf) return Crown(delivery.GetChild(0),Kind==Hull.Tower);
+                if (!fittings.gameObject.activeSelf) return Crown(frame.GetChild(0));
+                if (network && fieldRack!=null && fieldRack.gameObject.activeSelf)
+                {
+                    var fitting=payOut!=null && payOut.gameObject.activeSelf ? payOut : receiver ?? lid;
+                    if (fitting!=null && fitting.gameObject.activeInHierarchy)
+                        return Crown(fitting,fitting==payOut || fitting==receiver);
+                }
+                if (loadingLight!=null) return loadingLight.transform.position;
+                return head!=null ? head.position : null;
             }
 
             // CU-B01. Keep the planted edges attached to the arch shoulders
@@ -505,6 +593,7 @@ namespace Crossing
                     if (head != null) head.localRotation = rest;
                 }
                 bool complete = u.BuildTicks == 0;
+                condition.Show(u);
                 bool assembled = u.BuildTicks <= buildTime / 2;
                 Show(delivery, !assembled);
                 Show(frame, assembled);
@@ -559,6 +648,7 @@ namespace Crossing
 
             internal void Hide()
             {
+                condition.Clear();
                 Show(plate, false);
                 id = -1;
             }

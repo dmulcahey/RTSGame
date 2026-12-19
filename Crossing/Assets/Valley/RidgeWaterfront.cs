@@ -20,7 +20,22 @@ namespace Crossing
         readonly List<Transform> axles = new();
         readonly List<(Transform head, Quaternion rest, Vector3 up, Vector3 across, float phase, float sweep)> looks = new();
         RidgePlanting stands = null!;
+        RidgeSceneClock? clock;
         Material works = null!, leaves = null!, glazing = null!;
+
+        // The same component serves permanent landings and pooled, observed
+        // crews. Rejoin the field clock on reveal and leave it on concealment.
+        void OnEnable()
+        {
+            clock=GetComponentInParent<RidgeSceneClock>();
+            if(clock!=null) clock.Register(this);
+        }
+
+        void OnDisable()
+        {
+            if(clock!=null) clock.Unregister(this);
+            clock=null;
+        }
 
         static Vector3 P(float x, float y, float z) => new(x,y,z);
         static Vector3 Up(float h) => Vector3.up*h;
@@ -58,8 +73,67 @@ namespace Crossing
         readonly List<(ValleyMesh Plants,Transform Root,Material Material)> planters=new();
         bool outerBanks;
         int? bankStation;
-        internal void BindBanks(RidgeMap map)
+        int? strandMap;
+        RidgePlanting? strand;
+        List<Rect> clearings=new(), visible=new();
+
+        // These clumps have their own occupancy cache. The dry terrain,
+        // trees on rock and the public road atlas never change with sight.
+        void BindStrand(RidgeMap map,DuelView? view)
         {
+            int? fingerprint=map.Coastal ? map.Fingerprint : (int?)null;
+            if (strandMap!=fingerprint)
+            {
+                clearings.Clear();
+                strandMap=fingerprint;
+                strand=null;
+                if (map.Coast is { } survey)
+                {
+                    strand=new RidgePlanting(leaves,gameObject.layer);
+                    strand.Add(ValleyTerrain.Strand(map,survey),transform);
+                }
+            }
+            if (strand==null || map.Coast is not { } coast) return;
+            visible.Clear();
+            void Reserve((int L,int T,int R,int B) box)
+            {
+                var a=RidgeField.World(box.L,box.B,map.Station);
+                var b=RidgeField.World(box.R,box.T,map.Station);
+                const float r=ValleyTerrain.StrandRadius;
+                visible.Add(Rect.MinMaxRect(a.x-r,a.z-r,b.x+r,b.z+r));
+            }
+            if (view!=null)
+            foreach (var unit in view.Units)
+            {
+                if (unit.Health<=0 || unit.Y>coast.ShelfTop) continue;
+                if (unit.Kind==Hull.Dock)
+                {
+                    if (coast.TryDock(unit.X,unit.Y,out var dock)) Reserve(dock.DockBounds);
+                }
+                else if (unit.Kind==Hull.Ferry)
+                {
+                    if (RidgeFleet.TryRamp(map,unit.X,unit.Y,out var beach))
+                        Reserve(beach.Bounds(-2*RidgeCoast.StepDistance,0,RidgeCoast.SlipHalf));
+                }
+                else if (!RidgeStats.Mobile(unit.Kind))
+                {
+                    var lot=new RidgeSite(unit);
+                    Reserve((lot.X-lot.HalfX,lot.Y-lot.HalfY,lot.X+lot.HalfX,lot.Y+lot.HalfY));
+                }
+            }
+            if (visible.Count==clearings.Count)
+            {
+                int i=0;
+                while (i<visible.Count && visible[i]==clearings[i]) i++;
+                if (i==visible.Count) return;
+            }
+            strand.ClearGround(visible);
+            (clearings,visible)=(visible,clearings);
+        }
+
+        internal void BindBanks(RidgeMap map,DuelView? view)
+        {
+            BindStrand(map,view);
             int? station=map.FreeBanks ? map.Station : (int?)null;
             if(outerBanks==map.Wilds && station==bankStation)return;
             outerBanks=map.Wilds;
@@ -82,7 +156,11 @@ namespace Crossing
             foreach(var item in planters) stands.Add(item.Plants,item.Root,item.Material);
         }
 
-        internal void DrawBanks(Camera lens) => stands.Draw(lens);
+        internal void DrawBanks(Camera lens)
+        {
+            stands.Draw(lens);
+            strand?.Draw(lens);
+        }
 
         internal static void Ward(Transform root, Material alloy, Material foliage, int shore, int end, RidgePlanting stands)
         {
@@ -121,25 +199,26 @@ namespace Crossing
         void Run(Transform carrier, Vector3 from, Vector3 to, float phase, float speed)
         {
             runs.Add((carrier,from,to,phase,speed));
-            Update();
+            Present(0);
         }
 
         // Same scaled clock as RidgeField and the ward lifts. Ease in from a
         // standstill and dwell at each stop. The axles follow chassis travel.
-        void Update()
+        internal void Present(float seconds)
         {
             // Neck motion stays above the shoulder chain. A person can look
             // up from a docket without the fingers drifting off its handle.
             foreach(var look in looks)
             {
-                float t=Time.time*.47f+look.phase;
+                float t=seconds*.47f+look.phase;
                 float turn=Mathf.SmoothStep(-1,1,.5f+.78f*Mathf.Sin(t));
                 look.head.localRotation=Quaternion.AngleAxis(turn*look.sweep,look.up)
                     *Quaternion.AngleAxis(2.6f*Mathf.Sin(1.71f*t),look.across)*look.rest;
             }
+            foreach(var reader in readers) reader.Present(seconds);
             foreach(var run in runs)
             {
-                float angle=Time.time*run.speed+run.phase;
+                float angle=seconds*run.speed+run.phase;
                 float progress=Mathf.SmoothStep(0,1,.5f+.605f*Mathf.Sin(angle));
                 Vector3 travel=(run.to-run.from)*progress;
                 run.carrier.localPosition=run.from+travel;
@@ -608,6 +687,20 @@ namespace Crossing
 
         // CU-W01 tending a planter, FS-W01 drum handling and CW-W01 parcel
         // traffic. Feet and handles are always expressed in the same batch.
+        // CU-N01. This whole group belongs to the observed, commissioned
+        // landing, including its pause and retirement. The aisle through the
+        // portal stays open. The waiting bays face one another between the
+        // glazed sill at −2.97 m and the bench fronts at −4.39 m.
+        internal static void LandingShift(ValleyMesh shift)
+        {
+            const float floor=(RidgeCoast.BankHeight-RidgeCoast.Water)*.001f+.012f;
+            Attendant(shift,P(-3.83f,floor,-1.65f),true,false,1.15f);
+            Attendant(shift,P(3.83f,floor,-1.65f),true,true,-1.32f);
+            Attendant(shift,P(-5.26f,floor,-3.76f),true,true,1.56f);
+            Attendant(shift,P(-6.75f,floor,-3.77f),true,false,-1.56f);
+            Attendant(shift,P(6.58f,floor,-3.74f),true,false,.25f);
+        }
+
         internal static void Attendant(ValleyMesh m,Vector3 root,bool east,bool reading,float yaw)
             => Resident(m,root,east,reading,yaw,null);
 
@@ -624,12 +717,80 @@ namespace Crossing
             throw new System.InvalidOperationException("Missing citizen joint "+name);
         }
 
+        enum Palm { Holding, Hanging, Raised }
+
+        // The bind pose closes every finger around a 30 mm crossbar.
+        // Uncurl a free hand around that same transverse axis before
+        // turning its palm in. Keep a little more bend in the outer digits.
+        static void FreeHand(Transform wrist,Transform actor,bool left,Palm pose)
+        {
+            if(pose==Palm.Holding) return;
+            string suffix=left ? "_l" : "_r";
+            Vector3 across=actor.right;
+            void Open(Transform joint,float degrees) =>
+                joint.rotation=Quaternion.AngleAxis(-degrees,across)*joint.rotation;
+            void Finger(string digit,float baseAngle,float middle,float tip)
+            {
+                var root=wrist.Find(digit+"_01"+suffix);
+                var hinge=root.Find(digit+"_02"+suffix);
+                Open(root,baseAngle);
+                Open(hinge,middle);
+                Open(hinge.Find(digit+"_03"+suffix),tip);
+            }
+            Finger("index",39,38,22);
+            Finger("middle",37,35,20);
+            Finger("ring",33,31,18);
+            Finger("pinky",29,26,15);
+            Finger("thumb",17,11,8);
+            float inward=(left ? -1 : 1)*(pose==Palm.Raised ? 17 : 46);
+            wrist.rotation=Quaternion.AngleAxis(inward,actor.up)*wrist.rotation;
+        }
+
+        // The docket turns about the line through both wrists. The forearms
+        // and feet can stay planted while the bar and both hands turn as one.
+        // Store the axes in parent space so an entire lift or vessel can move.
+        readonly List<Reader> readers=new();
+        readonly struct Reader
+        {
+            readonly Transform docket,left,right;
+            readonly Vector3 pivot,offset,axis,leftAxis,rightAxis;
+            readonly Quaternion page,leftHand,rightHand;
+            readonly float phase;
+
+            internal Reader(Transform docket,Transform left,Transform right,float phase)
+            {
+                this.docket=docket;
+                this.left=left;
+                this.right=right;
+                this.phase=phase;
+                var line=(right.position-left.position).normalized;
+                pivot=docket.parent.InverseTransformPoint(left.position);
+                offset=docket.localPosition-pivot;
+                axis=docket.parent.InverseTransformDirection(line);
+                leftAxis=left.parent.InverseTransformDirection(line);
+                rightAxis=right.parent.InverseTransformDirection(line);
+                page=docket.localRotation;
+                leftHand=left.localRotation;
+                rightHand=right.localRotation;
+            }
+
+            internal void Present(float seconds)
+            {
+                float angle=6*Mathf.SmoothStep(-1,1,.5f+.58f*Mathf.Sin(seconds*.77f+phase));
+                var tilt=Quaternion.AngleAxis(angle,axis);
+                docket.SetLocalPositionAndRotation(pivot+tilt*offset,tilt*page);
+                left.localRotation=Quaternion.AngleAxis(angle,leftAxis)*leftHand;
+                right.localRotation=Quaternion.AngleAxis(angle,rightAxis)*rightHand;
+            }
+        }
+
         // Imported generic rigs preserve the hand curl and the relative
         // orientations at the bar. Set shoulder, elbow and wrist rotations
         // once, leaving skinning, normals and parent motion to Unity.
         readonly struct Contact
         {
             readonly Transform upper,lower,wrist,handle;
+            internal Transform Wrist => wrist;
             readonly Vector3 wristPoint,goal,pole;
             readonly Quaternion orientation;
             readonly float arm,forearm,fold;
@@ -711,8 +872,9 @@ namespace Crossing
                 float spread=step.z>0 ? 4 : working ? 11 : 6+n%8;
                 foot.rotation=Quaternion.AngleAxis(spread*Mathf.Sign(step.x),actor.up)*foot.rotation;
             }
-            Contact Arm(bool left)
+            Contact Arm(bool left,out Palm palm)
             {
+                palm=Palm.Holding;
                 var socket=Joint(bones,left ? "GripL" : "GripR");
                 float side=Mathf.Sign(actor.InverseTransformPoint(socket.position).x);
                 Vector3 point;
@@ -729,16 +891,22 @@ namespace Crossing
                 {
                     bool carry=cargo && side==hand;
                     bool resting=!cargo && side==hand && n%3!=0;
+                    if(!carry) palm=resting ? Palm.Raised : Palm.Hanging;
+                    // The two fitted sleeves have different resting reach.
+                    // Keep some bend and trail the rear wrist beside the
+                    // seam instead of pulling it behind the hip.
+                    bool leading=side==hand;
+                    float hang=harbor ? (leading ? .890f : .902f) : .961f;
                     point=carry ? centre : resting ? P(side*.179f,1.013f+.024f*(n%4),.19f)
-                        : P(side*(.249f+.01f*(n%4)),.855f+.012f*(n%5),.042f+.093f*side*hand);
+                        : P(side*(.249f+.01f*(n%4)),hang+.005f*(n%5),leading ? .135f : .060f);
                     pitch=resting ? 18 : carry ? 56 : 68;
                 }
                 // Leave room to bend under load instead of locking an elbow.
                 float fold=working ? (east ? .021f : .041f) : .006f;
                 return new Contact(bones,actor,left,actor.TransformPoint(point),pitch,fold);
             }
-            var a=Arm(true);
-            var bArm=Arm(false);
+            var a=Arm(true,out var leftPalm);
+            var bArm=Arm(false,out var rightPalm);
             Transform waist=Joint(bones,"spine_01");
             Quaternion upright=Quaternion.AngleAxis(turn,actor.up)*waist.rotation;
             // Both rest poses include an 8–10 degree work lean.
@@ -752,8 +920,10 @@ namespace Crossing
             }
             a.Set();
             bArm.Set();
-            if(surface && (reading || cargo))
-                RidgeKit.Place(actor,reading ? "QuayDocket" : "QuayBag",centre,surface);
+            FreeHand(a.Wrist,actor,true,leftPalm);
+            FreeHand(bArm.Wrist,actor,false,rightPalm);
+            var load=surface && (reading || cargo)
+                ? RidgeKit.Place(actor,reading ? "QuayDocket" : "QuayBag",centre,surface) : null;
 
             Transform head=Joint(bones,"head");
             float nod=reading ? (showing ? -1 : 19) : working ? (giving ? -5 : east ? 10 : 7) : -4;
@@ -763,8 +933,11 @@ namespace Crossing
             if (!animate) return;
             var site=parent.GetComponentInParent<RidgeWaterfront>();
             if(!site) site=parent.gameObject.AddComponent<RidgeWaterfront>();
+            float phase=.29f*(n%79);
+            if(reading && load!=null)
+                site.readers.Add(new Reader(load,a.Wrist,bArm.Wrist,phase));
             site.looks.Add((head,head.localRotation,head.parent.InverseTransformDirection(actor.up),
-                head.parent.InverseTransformDirection(actor.right),.29f*(n%79),reading ? 2 : grip.HasValue ? 4 : 11));
+                head.parent.InverseTransformDirection(actor.right),phase,reading ? 2 : grip.HasValue ? 4 : 11));
         }
 
     }

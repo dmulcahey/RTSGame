@@ -495,7 +495,7 @@ namespace Crossing
             ui.Card(new Rect(left, y + 700, 517, 66));
             ui.Label(left + 18, y + 722, "THIS DEVICE ONLY", Quiet, 202);
             string detail = RidgeEffects.Detail == 0 ? "Off" : RidgeEffects.Detail == 1 ? "Reduced" : "Full";
-            AdminButton(new Rect(left + 224, y + 712, 275, 43), "Particle detail    /    " + detail,
+            AdminButton(new Rect(left + 224, y + 712, 275, 43), "Effects detail    /    " + detail,
                 () => RidgeEffects.Detail = (RidgeEffects.Detail + 1) % 3, enabled: !adminNaming);
         }
 

@@ -1,0 +1,357 @@
+#nullable enable
+using System;
+using UnityEngine;
+
+namespace Crossing
+{
+    internal sealed partial class RidgeEffects
+    {
+        private readonly ValleyCollapse.Break?[] failures = new ValleyCollapse.Break?[RidgeMap.MaxPassages];
+        private readonly Transform?[] signalRemains = new Transform?[RidgeMap.Players];
+        private static readonly int WaterCount = Shader.PropertyToID("_RidgeWaterCount");
+        private static readonly int WaterHits = Shader.PropertyToID("_RidgeWaterHits");
+        private static readonly int WaterLifetime = Shader.PropertyToID("_RidgeWaterLifetime");
+        private const float CrestSeconds = 1.9f;
+        private readonly Vector4[] crests = new Vector4[2 * RidgeMap.MaxPassages];
+        private int wet;
+        private float siteClock = -1;
+        private Action<int, ValleyFall.Entry, int>? throwSpray;
+
+        // Existing shared chips retain their count and material. Tag only
+        // site particles so losing this lot cannot erase an adjacent volley.
+        private const uint FeatureTag = 0xb6da9100;
+        private const int SiteCapacity = 512;
+        private ulong featuresInFlight;
+        private int spansInFlight;
+        private ParticleSystem.Particle[]? siteSamples;
+        private ParticleSystem? sitePool;
+        private ParticleSystem SitePool
+        {
+            get
+            {
+                if (sitePool != null) return sitePool;
+                sitePool = Emitter("Site fragments", 0, 1.25f, 1, .09f, 1, 0, .047f);
+                var main = sitePool.main;
+                main.maxParticles = SiteCapacity;
+                return sitePool;
+            }
+        }
+
+        partial void ClearInfrastructureCues()
+        {
+            foreach (var item in failures) item?.Clear();
+            foreach (var item in signalRemains)
+                if (item != null) item.gameObject.SetActive(false);
+            featuresInFlight = 0;
+            spansInFlight = 0;
+            siteClock = -1;
+            PublishWater(0);
+        }
+
+        private void PublishWater(int count)
+        {
+            if (wet == 0 && count == 0) return;
+            if (count < wet) Array.Clear(crests, count, wet - count);
+            Shader.SetGlobalVectorArray(WaterHits, crests);
+            Shader.SetGlobalFloat(WaterLifetime, CrestSeconds);
+            Shader.SetGlobalFloat(WaterCount, count);
+            wet = count;
+        }
+
+        // EngineeringView can keep sending our repair clock after the span
+        // goes dark. It must never keep a witnessed breach or spray visible.
+        // Only a new crossing can have paid work before a span exists to see.
+        private static bool SiteVisible(in RidgePassage site, DuelView view) =>
+            site.Seen || !site.Built && !site.Open && site.Builder > 0 && site.Side == view.Seat &&
+            site.Total > site.Left && site.Left > 0;
+
+        private void CullSites(DuelView view, bool reset)
+        {
+            if (featuresInFlight != 0)
+            {
+                ulong lost = featuresInFlight;
+                if (!reset)
+                    for (int i = 0; i < view.Features.Length; i++)
+                        if (view.Features[i].Seen) lost &= ~(1UL << i);
+                if (lost != 0)
+                {
+                    CullSiteChips(impact, lost, false);
+                    CullSiteChips(fracture, lost, false);
+                    featuresInFlight &= ~lost;
+                }
+            }
+            if (spansInFlight != 0 && sitePool != null)
+            {
+                int lost = spansInFlight;
+                if (!reset)
+                    for (int i = 0; i < view.Passages.Length; i++)
+                        if (SiteVisible(view.Passages[i], view)) lost &= ~(1 << i);
+                if (lost != 0)
+                {
+                    CullSiteChips(sitePool, (uint)lost, true);
+                    spansInFlight &= ~lost;
+                }
+            }
+        }
+
+        private void CullSiteChips(ParticleSystem system, ulong lost, bool span)
+        {
+            if (system.particleCount == 0) return;
+            siteSamples ??= new ParticleSystem.Particle[BurstCapacity];
+            int n = system.GetParticles(siteSamples), keep = 0;
+            for (int i = 0; i < n; i++)
+            {
+                uint index = siteSamples[i].randomSeed ^ FeatureTag;
+                if (index < (span ? RidgeMap.MaxPassages : RidgeFeature.Limit) &&
+                    (lost & (1UL << (int)index)) != 0) continue;
+                siteSamples[keep++] = siteSamples[i];
+            }
+            if (keep < n) system.SetParticles(siteSamples, keep);
+        }
+
+        // Births are gated centrally by a fresh pair of compatible, seat-only
+        // reports. A known gap or broken relay may still be drawn on first
+        // sight, but a warning, splinter, fault or fall must not be replayed.
+        partial void InfrastructureCues(DuelView before, DuelView view)
+        {
+            if (before.Layout.Fingerprint != view.Layout.Fingerprint) return;
+            if (before.Features.Length == view.Features.Length)
+                for (int i = 0; i < view.Features.Length; i++)
+                {
+                    var old = before.Features[i];
+                    var next = view.Features[i];
+                    if (old.Seen && next.Seen && old.Health > next.Health)
+                        FractureSite(before, view, i, next.Health == 0);
+                }
+            if (level == 0 || before.Passages.Length != view.Passages.Length) return;
+            for (int i = 0; i < view.Passages.Length; i++)
+            {
+                var old = before.Passages[i];
+                var next = view.Passages[i];
+                if (!SiteVisible(next, view) || old.Y != next.Y) continue;
+                if (next.Seen && old.Seen && next.Built)
+                {
+                    if (old.Open && !next.Open)
+                    {
+                        var fall = failures[i] ??= new ValleyCollapse.Break(field.Valley, root, i);
+                        fall.Begin(RegisteredDeck(view, i), field.UnitTime, view.Layout);
+                    }
+                    if (!next.Open && failures[i] is { Running: true } current)
+                        current.Spray(field.UnitTime, i, throwSpray ??= ThrowSpray);
+                    if (old.Open && next.Open && (next.Health < old.Health ||
+                        next.Warning > 0 && old.Warning / 6 > next.Warning / 6))
+                        RailBurst(i, ValleyCollapse.Sections / 2, 0, true, next.Warning > 0);
+                }
+                if (!old.Open && next.Open && old.Seen && next.Seen)
+                    RailBurst(i, ValleyCollapse.Sections / 2, 0, false, true);
+                if (next.Open || next.Builder <= 0 || next.Builder != old.Builder ||
+                    next.Total <= 0 || old.Total != next.Total || next.Left <= 0 ||
+                    old.Left <= next.Left || next.Side != old.Side || old.Left != old.Total &&
+                    old.Left / 6 == next.Left / 6) continue;
+                // A visible opposing worker without a disclosed job clock
+                // does not supply a completion percentage or an active tool.
+                foreach (var actor in view.Units)
+                {
+                    if (actor.Id != next.Builder || actor.Seat != next.Side || !view.Reports(actor) ||
+                        !RidgeBridgePermit.Builder(actor.Kind) || actor.State != Work.Engineer) continue;
+                    int bank = actor.X < RidgeLayout.OriginX ? -1 : 1;
+                    // Follow the actual leaf hinge, or the innermost laid bay
+                    // at the working bank. Never throw sparks from open air.
+                    int section = ValleyCollapse.Sections / 2;
+                    int direction = (RidgeMap.OriginalPassages & (1 << i)) != 0 ? bank : -bank;
+                    while (section >= 0 && section < ValleyCollapse.Sections)
+                    {
+                        if (field.Valley.PassagePart(i, section)!.gameObject.activeSelf)
+                        {
+                            RailBurst(i, section, direction, false, false);
+                            break;
+                        }
+                        section += bank;
+                    }
+                    break;
+                }
+            }
+        }
+
+        private ValleyFall.Deck RegisteredDeck(DuelView view, int span)
+        {
+            var origin = RidgeField.SpanPoint(view.Layout, RidgeLayout.OriginX, view.Passages[span].Y);
+            // A seek can land on an already missing middle bay. Use the
+            // same disclosed clearance that PresentPassages applies on show.
+            float width = view.Passages[span].ReportedClearance(view) / (float)RidgeLayout.LaneHalfWidth;
+            return new ValleyFall.Deck(origin, width);
+        }
+
+        partial void InfrastructureView(DuelView view)
+        {
+            if (previous == view && siteClock == field.UnitTime) return;
+            bool reset = previous != null && (previous.Layout.Fingerprint != view.Layout.Fingerprint ||
+                previous.ConfigRevision != view.ConfigRevision || previous.EffectsThrough != view.EffectsThrough ||
+                view.Tick - previous.Tick > window);
+            // Re-enabling detail on a held report restores the authorized
+            // static wreck, without reissuing the original fault.
+            if (previous != view || siteClock < 0)
+            {
+                CullSites(view, reset);
+                for (int bank = 0; bank < signalRemains.Length; bank++) SignalWreck(view, bank);
+            }
+            siteClock = field.UnitTime;
+            int count = 0;
+            for (int i = 0; i < failures.Length; i++)
+            {
+                var broken = failures[i];
+                if (reset) broken?.Clear();
+                if (i >= view.Passages.Length || !view.Passages[i].Seen ||
+                    !view.Passages[i].Built || view.Passages[i].Open)
+                {
+                    broken?.Clear();
+                    continue;
+                }
+                broken ??= failures[i] = new ValleyCollapse.Break(field.Valley, root, i);
+                var site = view.Passages[i];
+                bool repairing = site.Builder > 0 && (site.Total == 0 || site.Left < site.Total);
+                broken.Present(RegisteredDeck(view, i), siteClock, repairing, crests, ref count, CrestSeconds);
+            }
+            PublishWater(count);
+        }
+
+        private void SignalWreck(DuelView view, int bank)
+        {
+            int id = RidgeFeature.Service(bank);
+            var wreck = signalRemains[bank];
+            var post = field.Valley.SignalPost(bank);
+            if (id >= view.Features.Length || !view.Features[id].Seen || view.Features[id].Health > 0 || post == null)
+            {
+                if (wreck != null && wreck.gameObject.activeSelf) wreck.gameObject.SetActive(false);
+                return;
+            }
+            if (wreck == null)
+            {
+                wreck = signalRemains[bank] = Child("Severed signal " + bank).transform;
+                var reel = RidgeKit.Place(wreck, "QuayReel", new Vector3(.54f, .51f, -.18f), field.Valley.CampusMaterial);
+                reel.localRotation = Quaternion.Euler(0, -32, 26);
+                var cover = ValleyCollapse.Loose(field.Valley.LooseFitting(ValleyFall.Part.Panel), wreck, "Torn housing");
+                cover.SetLocalPositionAndRotation(new Vector3(-.41f, .18f, .21f), Quaternion.Euler(-15, 12, -8));
+                var tie = ValleyCollapse.Loose(field.Valley.LooseFitting(ValleyFall.Part.Tie), wreck, "Broken mast");
+                tie.SetLocalPositionAndRotation(new Vector3(-.23f, .22f, -.17f), Quaternion.Euler(0, 26, 12));
+            }
+            wreck.SetPositionAndRotation(post.position, post.rotation);
+            if (!wreck.gameObject.activeSelf) wreck.gameObject.SetActive(true);
+        }
+
+        private static (int X, int Y) FractureEdge(DuelView before, DuelView view, int id, bool lethal)
+        {
+            // FinishFelling has already released the task by the time the
+            // clearance is reported. Only a witnessed final stroke at the
+            // same lip can locate it. Anonymous damage has no attack vector.
+            if (lethal && RidgeFeature.IsGrove(id))
+                foreach (var hand in before.Units)
+                {
+                    if (hand.Kind != Hull.Worker || !before.Reports(hand) || hand.Health <= 0 ||
+                        hand.State != Work.Fell || hand.AimSite != id || hand.WorkTicks <= 0 ||
+                        hand.WorkTicks > view.Tick - before.Tick) continue;
+                    var now = RidgeSelection.Find(view, hand.Id);
+                    if (now == null || !view.Reports(now) || now.Seat != hand.Seat || now.Kind != hand.Kind ||
+                        now.Health <= 0 || now.State != Work.Idle || now.Standby != Standby.Ready ||
+                        now.X != hand.X || now.Y != hand.Y) continue;
+                    var lip = RidgeFeature.Point(view.Layout, id, now.X, now.Y);
+                    long dx = now.X - lip.X, dy = now.Y - lip.Y;
+                    if (dx * dx + dy * dy <= (long)RidgeSite.Access * RidgeSite.Access) return lip;
+                }
+            return RidgeFeature.Point(view.Layout, id, RidgeLayout.OriginX, view.Layout.MainY);
+        }
+
+        private void FractureSite(DuelView before, DuelView view, int id, bool lethal)
+        {
+            bool relay = RidgeFeature.Relay(id), grove = RidgeFeature.IsGrove(id);
+            int bank = RidgeFeature.Bank(id);
+            var map = view.Layout;
+            Vector3 low, high;
+            if (relay)
+            {
+                var post = field.Valley.SignalPost(bank);
+                var point = map.ServicePoint(bank);
+                low = post?.Find("QuayReel")?.position ?? field.Ground(point.X, point.Y) + Vector3.up * .51f;
+                high = post?.GetChild(0).Find("Turret")?.position ?? low + Vector3.up;
+            }
+            else
+            {
+                var edge = FractureEdge(before, view, id, lethal);
+                var point = field.Ground(edge.X, edge.Y);
+                if (field.Valley.TryGroveTrunk(id, point, out var foot, out float height))
+                {
+                    float cut = grove ? Mathf.Min(.94f, height * .18f) : ValleyTerrain.StumpHeight(height);
+                    low = foot + Vector3.up * cut;
+                    high = foot + Vector3.up * (height * .68f);
+                }
+                else
+                {
+                    var bounds = grove ? RidgeFeature.Woodlot(map, id) : map.Cover(bank, id % RidgeFeature.PerBank);
+                    var centre = field.Ground(bounds.X, bounds.Y);
+                    low = Vector3.Lerp(point, centre, .35f) + Vector3.up * .63f;
+                    high = Vector3.Lerp(point, centre, .61f) + Vector3.up * 2.47f;
+                }
+            }
+            Sound(1, low);
+            if (level == 0) return;
+            var profile = relay ? (lethal ? RelayFailure : ShortCircuit) : (lethal ? Branches : Splinters);
+            var system = relay ? impact : fracture;
+            int n = Mathf.Min(Quantity(profile.Count), BurstCapacity - system.particleCount);
+            if (n <= 0) return;
+            featuresInFlight |= 1UL << id;
+            for (int k = 0; k < n; k++)
+            {
+                float phase = k * 2.39996f + id;
+                float f = (k * 7 % 17) / 16f;
+                var outward = new Vector3(Mathf.Cos(phase), 0, Mathf.Sin(phase));
+                bool upper = k % 3 != 0;
+                var point = upper ? high : low;
+                bool stone = !relay && !grove && !upper;
+                Color colour = relay ? (upper ? profile.Contact : profile.Ejecta) : stone ? Steel :
+                    upper ? Color.Lerp(new Color(.29f,.42f,.098f), Branches.Ejecta, f) : Splinters.Contact;
+                float size = k == 0 ? profile.Diameter : relay ? .048f + .055f * f :
+                    stone ? .21f : upper ? .17f + .21f * f : .11f + .12f * f;
+                float life = relay ? .17f + .16f * f : stone ? .32f : upper ? .77f + .47f * f : .45f;
+                var velocity = outward * (relay ? 2 + 4 * f : .89f + 2.12f * f) +
+                    Vector3.up * (relay ? 3.2f - 5 * f : upper ? .6f + 2 * f : 1.3f + f);
+                Element(system, point, velocity, colour, Apparent(point, size), life,
+                    relay ? 0 : (upper ? -1 : 1) * (133 + 211 * f), FeatureTag | (uint)id);
+            }
+        }
+
+        private void RailBurst(int span, int section, int end, bool danger, bool strong)
+        {
+            var bay = field.Valley.PassagePart(span, section);
+            if (bay == null || !bay.gameObject.activeSelf) return;
+            int n = Mathf.Min(Quantity(strong ? 16 : 8), SiteCapacity - SitePool.particleCount);
+            spansInFlight |= 1 << span;
+            for (int i = 0; i < n; i++)
+            {
+                int side = (i & 1) == 0 ? 1 : -1;
+                float f = i * .618034f % 1;
+                var point = bay.TransformPoint(ValleyWorks.RailContact(side, end, (i & 2) == 0 ? 1 : -1));
+                bool core = i < (end == 0 ? 4 : 2);
+                var velocity = core ? new Vector3(0, .58f, side * .11f) :
+                    new Vector3((f - .5f) * 3, .85f + f * 2.6f, side * (f + .52f));
+                float diameter = core ? (danger ? .39f : .32f) : (danger ? .17f : .11f);
+                Element(SitePool, point, velocity, danger ? Ember : Arc,
+                    Apparent(point, diameter), core ? .13f : .15f + .19f * f, 0, FeatureTag | (uint)span);
+            }
+        }
+
+        private void ThrowSpray(int span, ValleyFall.Entry contact, int side)
+        {
+            int n = Mathf.Min(Quantity(16), SiteCapacity - SitePool.particleCount);
+            spansInFlight |= 1 << span;
+            for (int i = 0; i < n; i++)
+            {
+                float f = i * .618034f % 1;
+                float rise = Mathf.Clamp(contact.Speed * (.33f + f * .39f), 1.6f, 6.12f);
+                var jet = new Vector3(Mathf.Sin(2.4f * i) * 2.23f, rise, side * (.28f + 2.26f * f) - .36f);
+                var colour = Color.Lerp(new Color(.43f,.68f,.72f,.85f), new Color(.86f,.97f,.96f), f);
+                Element(SitePool, contact.Point, jet, colour, Apparent(contact.Point, .12f + .22f * (1 - f)),
+                    2 * rise / 9.81f, 0, FeatureTag | (uint)span);
+            }
+        }
+    }
+}

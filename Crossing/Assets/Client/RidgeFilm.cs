@@ -29,9 +29,11 @@ namespace Crossing
         private readonly List<(Material Paint,float Metal,float Gloss,float Relief)> fanFinishes = new(2);
         private float fanBlend;
         private bool command;
-        private readonly List<(Transform Bone, UnityEngine.Pose[] Keys, string Part)> motion = new();
+        private readonly List<(Transform Bone, UnityEngine.Pose[] Keys, string Part, int Swing)> motion = new();
         private readonly int poses;
         private readonly float stride;
+        internal float Stride => stride;
+        private readonly Foot[] feet;
         private float presentationScale = 1f;
 
         private static Vector3 V(BinaryReader r) => new(r.ReadSingle(),r.ReadSingle(),r.ReadSingle());
@@ -162,6 +164,8 @@ namespace Crossing
             }
             for(int i=0;i<parts;i+=96) Batch(r,Math.Min(parts-i,96));
             if (r.BaseStream.Position!=r.BaseStream.Length) throw new InvalidDataException(name+" trailing bytes");
+            feet=lintel ? new[] { new Foot(this,"footFL"),new Foot(this,"footFR"),
+                new Foot(this,"footBL"),new Foot(this,"footBR") } : Array.Empty<Foot>();
             Pose(0,0);
         }
 
@@ -185,8 +189,10 @@ namespace Crossing
                 bind[i]=Matrix4x4.identity;
                 int size=r.ReadInt32(), sub=r.ReadInt32(), shapes=r.ReadInt32();
                 // UV0.w is constant per rigid part, also on the reduced mesh.
-                // Tag the pierced plate independently of its shared cobalt rim.
-                float phase=i==fretBone ? -2f : label=="shuttle/April / Polished recess" ? -1f : Mathf.Repeat(i*.381966f,1f);
+                // The fret and its membrane share a subpixel finish. The
+                // surrounding lip keeps its own fully resolved enamel.
+                float phase=i==fretBone ? -2f : label=="voice/April / Loaded membrane" ? -3f :
+                    label=="shuttle/April / Polished recess" ? -1f : Mathf.Repeat(i*.381966f,1f);
                 int start=vertices.Count;
                 var points=new Vector3[shapes-1][];
                 var axes=new Vector3[shapes-1][];
@@ -218,7 +224,7 @@ namespace Crossing
                 var keys=new UnityEngine.Pose[poses];
                 for(int j=0;j<poses;j++)
                     keys[j]=new UnityEngine.Pose(V(r),new Quaternion(r.ReadSingle(),r.ReadSingle(),r.ReadSingle(),r.ReadSingle()));
-                motion.Add((bone,keys,label));
+                motion.Add((bone,keys,label,SwingDiagonal(keys)));
             }
             var mesh=new Mesh{name=Root.name,indexFormat=IndexFormat.UInt32};
             mesh.SetVertices(vertices);
@@ -345,13 +351,107 @@ namespace Crossing
             Root.localScale=Vector3.one*scale;
         }
 
-        // Convert distance to the exported gait's metres so each planted
-        // foot travels with the ground. Stop on the nearest half cycle.
-        internal float LintelTravel(float previous,float travel,bool moving,float dt)
+        // At the two double-support keys in ridge_film.py, the hub, probes
+        // and fixed bearings coincide. Only the four leg chains differ.
+        // Classify those by their quadrant once, including the upper links
+        // exported under gaze/ and fittings split across skin batches.
+        private static int SwingDiagonal(UnityEngine.Pose[] keys)
         {
-            if (moving) return travel/presentationScale;
-            float half=stride*.5f;
-            return Mathf.MoveTowards(previous,Mathf.Round(previous/half)*half,half*4f*dt);
+            if (keys.Length==1) return 0;
+            var start=keys[0];
+            var opposite=keys[keys.Length/2];
+            if (start.position==opposite.position && start.rotation==opposite.rotation) return 0;
+            return start.position.x*start.position.z>0 ? 1 : -1;
+        }
+
+        // The four Lintel chains are rigid groups split across skin batches.
+        // Recover the neutral ankle midpoint, bend radius and lift directly
+        // from the two grounded keys and the highest returning shoe.
+        private sealed class Foot
+        {
+            private readonly UnityEngine.Pose[] hip;
+            private readonly Vector3 centre, axis;
+            private readonly Quaternion inverseBend;
+            private readonly float radiusSquared, lift;
+            private readonly int sign;
+            private readonly Link thigh, shin, knee, pad;
+
+            private sealed class Link
+            {
+                private readonly Vector3 origin;
+                private readonly List<(Transform Bone,Vector3 Offset,Quaternion Rotation)> parts = new();
+                private UnityEngine.Pose[]? track;
+                public Link(Vector3 origin) => this.origin=origin;
+                public void Add(Transform bone,UnityEngine.Pose[] keys)
+                {
+                    track ??= keys;
+                    parts.Add((bone,keys[0].position-origin,keys[0].rotation));
+                }
+                public void Place(Vector3 p,Quaternion q)
+                {
+                    foreach(var (bone,offset,rotation) in parts)
+                        bone.SetLocalPositionAndRotation(p+q*offset,q*rotation);
+                }
+                // Keep the authored twist. Correct only the link's aim so
+                // the rigid ceramic sleeve closes exactly at the bearing.
+                public void Aim(Vector3 p,Vector3 end,int a,int b,float t)
+                {
+                    var keys=track!;
+                    var q=Quaternion.Slerp(keys[a].rotation,keys[b].rotation,t);
+                    Place(p,Quaternion.FromToRotation(q*Vector3.up,end-p)*q*Quaternion.Inverse(keys[0].rotation));
+                }
+            }
+
+            public Foot(RidgeFilm model,string name)
+            {
+                string journal="gaze/Lintel / "+name+" journal";
+                hip=model.motion.Find(m=>m.Part==journal).Keys;
+                var elbow=model.motion.Find(m=>m.Part==journal+".001").Keys[0].position;
+                var ankle=model.motion.Find(m=>m.Part==name+"/Lintel / "+name+" journal.002").Keys;
+                var top=hip[0].position;
+                var bottom=ankle[0].position;
+                centre=(bottom+ankle[ankle.Length/2].position)*.5f;
+                axis=Vector3.ProjectOnPlane(centre-top,Vector3.up);
+                inverseBend=Quaternion.Inverse(Quaternion.FromToRotation(axis,bottom-top));
+                radiusSquared=(elbow-top).sqrMagnitude;
+                foreach(var key in ankle) lift=Mathf.Max(lift,key.position.y-centre.y);
+                sign=centre.x*centre.z>0 ? 1 : -1;
+
+                thigh=new Link(top);
+                knee=new Link(elbow);
+                shin=new Link(elbow);
+                pad=new Link(bottom);
+                var upper=(elbow-top).normalized;
+                var lower=(bottom-elbow).normalized;
+                foreach(var (bone,keys,part,diagonal) in model.motion)
+                {
+                    if(diagonal!=sign || keys[0].position.x*centre.x<0) continue;
+                    Vector3 along=keys[0].rotation*Vector3.up;
+                    var link=part.StartsWith(name+"/",StringComparison.Ordinal) ? pad :
+                        Vector3.Dot(upper,along)>.9999f ? thigh :
+                        Vector3.Dot(lower,along)>.9999f ? shin : knee;
+                    link.Add(bone,keys);
+                }
+            }
+
+            public void Plant(Vector4 support,Vector4 swing,int a,int b,float t)
+            {
+                bool airborne=sign*support.w<0;
+                var plane=airborne ? swing : support;
+                var yaw=Quaternion.AngleAxis(-Mathf.Asin(plane.z)*Mathf.Rad2Deg,Vector3.up);
+                float rise=airborne ? lift*(Mathf.Abs(support.w)-1) : 0;
+                var bottom=yaw*centre+new Vector3(plane.x,rise,plane.y);
+                var top=Vector3.Lerp(hip[a].position,hip[b].position,t);
+                Vector3 span=bottom-top;
+                // Same outward bisector and equal-radius links as the master.
+                var bend=Quaternion.FromToRotation(axis,span);
+                float height=Mathf.Sqrt(Mathf.Max(0,radiusSquared-span.sqrMagnitude*.25f));
+                var elbow=top+span*.5f+(bend*Vector3.up)*height;
+                thigh.Aim(top,elbow,a,b,t);
+                knee.Place(elbow,bend*inverseBend);
+                shin.Aim(elbow,bottom,a,b,t);
+                pad.Place(bottom,yaw);
+            }
         }
 
         // FS-U06. As a 50 mm leaf shrinks from eight pixels to two, its
@@ -395,19 +495,22 @@ namespace Crossing
 
         // Damage is the visible lead's current missing HP fraction. Rebuild
         // from the authored keys on every pose, including repair and reveal.
-        public void Pose(float distanceMetres,float activity,float damage=0f)
+        public void Pose(float distanceMetres,float activity,float damage=0f,
+            Vector4 contact=default,Vector4 flight=default)
         {
-            float cycle=poses>1 ? Mathf.Repeat(distanceMetres/stride,1)*poses : 0;
+            float cycle=poses>1 ? Mathf.Repeat(distanceMetres/(stride*presentationScale),1)*poses : 0;
             int a=(int)cycle%poses,b=(a+1)%poses;
             float t=cycle-Mathf.Floor(cycle);
+            bool planted=feet.Length>0 && presentationScale==LintelGameScale;
             activity=Mathf.Clamp01(activity);
             damage=Mathf.Clamp01(damage);
             // April draws in the tray and steadies the complete swivel
             // within its original 55 mm travel and five-degree yaw.
             float extension=activity*(1f-.65f*damage);
             float swivel=Mathf.Lerp(activity,.5f,damage);
-            foreach(var (bone,keys,part) in motion)
+            foreach(var (bone,keys,part,diagonal) in motion)
             {
+                if (planted && diagonal!=0) continue;
                 var p=Vector3.Lerp(keys[a].position,keys[b].position,t);
                 var q=Quaternion.Slerp(keys[a].rotation,keys[b].rotation,t);
                 if(poses==1)
@@ -423,6 +526,8 @@ namespace Crossing
                 }
                 bone.SetLocalPositionAndRotation(p,q);
             }
+            if (planted)
+                foreach (var foot in feet) foot.Plant(contact,flight,a,b,t);
             // Lintel holds more of the existing travel fold at rest.
             // Keep the same export-checked gather limit on both levels.
             float gather=Mathf.Lerp(activity,.18f,damage);

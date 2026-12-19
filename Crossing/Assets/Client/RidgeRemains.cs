@@ -19,20 +19,21 @@ namespace Crossing
         {
             internal readonly Side? Paint;
             internal readonly Quaternion Heading;
+            internal readonly Vector3? Coil;
             internal readonly int X, Y;
             internal readonly Hull Kind;
 
-            internal Loss(Wreck w, Contact victim, DuelView before)
+            internal Loss(Wreck w, Side? paint, Quaternion heading, Vector3? coil = null)
             {
                 X = w.X;
                 Y = w.Y;
                 Kind = w.Kind;
-                Paint = victim.Seat == before.Seat ? before.Own : before.Rival;
-                Heading = victim.FaceX == 0 && victim.FaceY == 0 ? Quaternion.identity :
-                    Quaternion.LookRotation(new Vector3(victim.FaceX, 0, -victim.FaceY));
+                Paint = w.Reusable ? paint : null;
+                Heading = heading;
+                Coil = coil;
             }
 
-            internal bool Matches(Wreck w) => Paint.HasValue && Kind == w.Kind && X == w.X && Y == w.Y;
+            internal bool Matches(Wreck w) => Kind == w.Kind && X == w.X && Y == w.Y;
         }
 
         private static Loss Witness(DuelView? before, DuelView now, Wreck w)
@@ -49,7 +50,9 @@ namespace Crossing
                     shot.TX != w.X || shot.TY != w.Y) continue;
                 foreach (var victim in before.Units)
                     if (victim.Id == w.Id && victim.Health > 0 && victim.Kind == w.Kind)
-                        return new Loss(w, victim, before);
+                        return new Loss(w, victim.Seat == before.Seat ? before.Own : before.Rival,
+                            victim.FaceX == 0 && victim.FaceY == 0 ? Quaternion.identity :
+                            Quaternion.LookRotation(new Vector3(victim.FaceX, 0, -victim.FaceY)));
             }
             return default;
         }
@@ -66,7 +69,9 @@ namespace Crossing
         private void PresentWrecks(DuelView view)
         {
             if (wreckReport == view) return;
-            if (wreckReport != null && (wreckReport.Own != view.Own || wreckReport.Rival != view.Rival ||
+            if (wreckReport != null && (wreckReport.PublicAudience != view.PublicAudience ||
+                wreckReport.Seat != view.Seat || wreckReport.Tick > view.Tick ||
+                wreckReport.Own != view.Own || wreckReport.Rival != view.Rival ||
                 wreckReport.EffectsThrough != view.EffectsThrough || wreckReport.EventSerial > view.EventSerial))
                 ClearWrecks();
             // RidgeField.CutView also calls Present(null) for Audience↔West,
@@ -76,15 +81,10 @@ namespace Crossing
             foreach (var w in view.Wrecks)
             {
                 if (w.Amount <= 0 && !w.Reusable) continue;
-                Loss loss = default;
-                if (w.Reusable)
-                {
-                    if (!losses.TryGetValue(w.Id, out loss) || !loss.Matches(w))
-                        loss = Witness(wreckReport, view, w);
-                    if (loss.Paint.HasValue) observed.Add(w.Id, loss);
-                }
+                if (!losses.TryGetValue(w.Id, out var loss) || !loss.Matches(w))
+                    loss = w.Reusable ? Witness(wreckReport, view, w) : default;
                 var site = remains[slot++] ??= new Remains(root, works);
-                site.Place(w, loss, ground, view.Layout);
+                observed.Add(w.Id, site.Place(w, loss, ground, view.Layout));
             }
             for (int i = slot; i < visibleWrecks; i++) remains[i]!.Hide();
             visibleWrecks = slot;
@@ -102,6 +102,10 @@ namespace Crossing
             private readonly Material works;
             private readonly Transform?[] frames = new Transform?[3];
             private Transform? frame, race, cable;
+            // The exposed ferrule survives as the raised button on the
+            // distant kit. The middle of the cable coil is open.
+            internal Vector3? Cable => cable!=null && cable.gameObject.activeInHierarchy
+                ? cable.TransformPoint(new Vector3(.192f,.058f,.029f)) : null;
             private int x, y;
             private RidgeMap? surface;
             private Quaternion slope;
@@ -124,9 +128,9 @@ namespace Crossing
                 hull.Find(key) is { } point ? point.localPosition :
                     throw new InvalidOperationException("Missing recovery socket " + key);
 
-            internal void Place(Wreck w, Loss loss, RidgeField ground, RidgeMap map)
+            internal Loss Place(Wreck w, Loss loss, RidgeField ground, RidgeMap map)
             {
-                var heading = loss.Paint.HasValue ? loss.Heading : Quaternion.identity;
+                var heading = loss.Paint.HasValue || loss.Coil.HasValue ? loss.Heading : Quaternion.identity;
                 // Grade is allowed to change at the same coordinates when a
                 // crossing falls or is rebuilt. Align the entire resting pose.
                 if (surface != map || x != w.X || y != w.Y)
@@ -147,7 +151,14 @@ namespace Crossing
                 {
                     int style = loss.Paint switch { Side.Custodians => 1, Side.FarShore => 2, _ => 0 };
                     string key = style switch { 1 => "WreckCU", 2 => "WreckFS", _ => "WreckBare" };
-                    nextFrame = frames[style] ??= RidgeKit.Place(site, key, Vector3.zero, works);
+                    nextFrame = frames[style];
+                    if (nextFrame == null)
+                    {
+                        nextFrame = frames[style] = RidgeKit.Place(site, key, Vector3.zero, works);
+                        // The unpainted first sight must give away no identity.
+                        // Apply a terminal crease once to the witnessed skin only.
+                        if (loss.Paint is Side side) RidgeCondition.Broken(nextFrame,side);
+                    }
                 }
                 if (frame != nextFrame)
                 {
@@ -164,14 +175,18 @@ namespace Crossing
                 if (race != null) Show(race, bearing);
 
                 // A new hull can be worth zero. The first successful strip
-                // removes the chassis even when there is more than one load.
+                // removes the chassis while the remaining stock stays at its
+                // observed socket. An unseen strip gives no socket or bearing.
+                Vector3? coil = null;
                 if (w.Amount > 0)
                 {
                     cable ??= RidgeKit.Place(site, "WreckCable", Vector3.zero, works);
-                    cable.localPosition = frame != null ? Socket(frame, "Cable") : Vector3.zero;
+                    cable.localPosition = frame != null ? Socket(frame, "Cable") : loss.Coil ?? Vector3.zero;
+                    coil = cable.localPosition;
                 }
                 if (cable != null) Show(cable, w.Amount > 0);
                 Show(site, true);
+                return new Loss(w, loss.Paint, heading, coil);
             }
         }
     }

@@ -1,7 +1,9 @@
 #nullable enable
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.RenderGraphModule;
 using UnityEngine.Rendering.Universal;
+using UnityEngine.Rendering.Universal.Internal;
 
 namespace Crossing
 {
@@ -26,6 +28,7 @@ namespace Crossing
         private bool cut;
         private readonly Volume lens;
         private readonly RiverMirror commandMirror, closeMirror;
+        private readonly WaterDepth? waterDepth;
         private DepthOfField? depthOfField;
         private readonly ScreenSpaceAmbientOcclusionVolumeOverride? occlusion;
 
@@ -70,6 +73,12 @@ namespace Crossing
             Close.GetUniversalAdditionalCameraData().volumeLayerMask = 1 | (1 << 24);
             commandMirror = new RiverMirror(Tactical, "A",renderer,landscape.WideRiver);
             closeMirror = new RiverMirror(Close, "B",renderer,landscape.WideRiver);
+            if (landscape.WideRiver && GraphicsSettings.TryGetRenderPipelineSettings<UniversalRendererResources>(
+                out var resources) && resources.copyDepthPS)
+            {
+                waterDepth = new WaterDepth(resources.copyDepthPS);
+                RenderPipelineManager.beginCameraRendering += RefreshWaterDepth;
+            }
             Close.farClipPlane = 260;
             Inset = new RenderTexture(640, 360, 24, RenderTextureFormat.ARGB32)
             { name = "Independent field feed", antiAliasing = 1 };
@@ -88,7 +97,8 @@ namespace Crossing
             data.volumeLayerMask = 1 | (1 << 24);
             // Feather the existing close profile as the camera descends.
             // Brightness, AO and focus should not cut at one zoom threshold.
-            lens.weight = Mathf.SmoothStep(0,1,Mathf.InverseLerp(11,4,distance));
+            const float lensRange = 11;
+            lens.weight = Mathf.SmoothStep(0,1,Mathf.InverseLerp(lensRange,4,distance));
             exposure ??= lens.profile.Add<ColorAdjustments>();
             exposure.postExposure.Override(-.055f);
             // The tactical radius is larger than the entire lunar machine.
@@ -101,7 +111,18 @@ namespace Crossing
             }
             if (depthOfField == null) return;
             depthOfField.gaussianStart.value = distance * 1.39f;
-            depthOfField.gaussianEnd.value = distance * 3.25f;
+            float end = distance * 3.25f;
+            if (valley.WideRiver && lens.weight > 0 && distance > 8)
+            {
+                // URP enables Gaussian at any positive weight. As the lens
+                // fades, extend the blur interval to the far plane so the
+                // default 10–30 m blur cannot cut out at the last step.
+                // The volume stack multiplies this offset by lens.weight.
+                float t = Mathf.InverseLerp(8,lensRange,distance);
+                float reach = end * t * t / Mathf.Max(.001f,1-t);
+                end += Mathf.Min(Tactical.farClipPlane,reach) / lens.weight;
+            }
+            depthOfField.gaussianEnd.value = end;
         }
 
         public void Reflect()
@@ -111,8 +132,38 @@ namespace Crossing
             closeMirror.Prepare(sea);
         }
 
+        // The water reads opaque depth for refraction, then writes the wave
+        // surface to the active depth attachment. Refresh URP's existing copy
+        // for close focus only after both steps. Otherwise the sharp outline
+        // of the submerged bed cuts through a blurred reflection.
+        private sealed class WaterDepth : CopyDepthPass
+        {
+            private const string Label = "Ridge water focus";
+            internal WaterDepth(Shader copy) : base(RenderPassEvent.BeforeRenderingPostProcessing,
+                copy, customPassName: Label) { }
+
+            public override void RecordRenderGraph(RenderGraph graph, ContextContainer frame)
+            {
+                var targets = frame.Get<UniversalResourceData>();
+                var from = targets.activeDepthTexture;
+                var to = targets.cameraDepthTexture;
+                if (from.IsValid() && to.IsValid() && from != to)
+                    Render(graph, frame, to, from, true, Label);
+            }
+        }
+
+        private void RefreshWaterDepth(ScriptableRenderContext context, Camera camera)
+        {
+            if (camera != Tactical || !commandMirror.WaterInView || !lens.isActiveAndEnabled ||
+                lens.weight <= 0 || depthOfField == null || !depthOfField.active || !depthOfField.IsActive()) return;
+            var data = camera.GetUniversalAdditionalCameraData();
+            if (data.renderPostProcessing) data.scriptableRenderer.EnqueuePass(waterDepth);
+        }
+
         public void Dispose()
         {
+            RenderPipelineManager.beginCameraRendering -= RefreshWaterDepth;
+            waterDepth?.Dispose();
             commandMirror.Dispose();
             closeMirror.Dispose();
             Tactical.targetTexture = Close.targetTexture = null;

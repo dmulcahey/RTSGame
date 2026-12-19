@@ -2,6 +2,7 @@
 #define CROSSING_WALKER_POSE
 
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+#include "../../Valley/Resources/Valley/RidgeCondition.hlsl"
 
 CBUFFER_START(UnityPerMaterial)
     float4 _StripeTint;
@@ -9,12 +10,14 @@ CBUFFER_START(UnityPerMaterial)
     float4 _HeavyLink;
     float4 _HeavyFoot;
     float4 _HeavySplay;
+    float4 _RidgeScar;
 CBUFFER_END
 
 UNITY_INSTANCING_BUFFER_START(WalkerInstance)
     UNITY_DEFINE_INSTANCED_PROP(float, _Stride)
     UNITY_DEFINE_INSTANCED_PROP(float, _Motion)
     UNITY_DEFINE_INSTANCED_PROP(float, _UnitSerial)
+    UNITY_DEFINE_INSTANCED_PROP(float, _RidgeLoss)
     UNITY_DEFINE_INSTANCED_PROP(float4, _HeavyPlant)
     UNITY_DEFINE_INSTANCED_PROP(float4, _HeavySwing)
 UNITY_INSTANCING_BUFFER_END(WalkerInstance)
@@ -54,6 +57,8 @@ float2 ChassisPoint(float2 yz, float2 tilt, float bounce)
 
 void PoseWalker(inout float3 p, inout float3 n, float4 joint)
 {
+    if (joint.x == 0)
+        RidgeYield(p,n,_RidgeScar,UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _RidgeLoss));
     if (joint.w > 1.5)
         return;
 
@@ -64,7 +69,7 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     // Heavy uses -1 and -2 for its two articulated levels. The shared
     // positive value 2 remains the nonmoving tactical silhouette.
     bool heavy = joint.w < 0;
-    float travelCycle = heavy ? _HeavyFoot.z : .96;
+    float travelCycle = _HeavyFoot.z;
     float cycle = frac(travelMeters / travelCycle + seed);
     float idle = sin(1.69 * _FieldTime + 2.0 * PI * seed);
     float strideAngle = cycle * 2.0 * PI;
@@ -101,13 +106,12 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     float side = joint.z;
     float2 hip = float2(.737, .329 * fore);
     float2 knee = float2(.425, .548 * fore);
-    float2 ankle = float2(.089, .382 * fore);
+    float2 ankle = _HeavyFoot.xy * float2(1, fore);
     if (heavy)
     {
         float2 mirror = float2(1, fore);
         hip = _HeavyLink.xy * mirror;
         knee = _HeavyLink.zw * mirror;
-        ankle = _HeavyFoot.xy * mirror;
     }
 
     // Diagonal trot. The planted half-cycle moves back exactly as far as the
@@ -117,30 +121,29 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     float arc = 4.0 * swing * (1.0 - swing);
     float travel = travelCycle * (.25 - phase + swing * swing * (3.0 - 2.0 * swing));
     float lift = weight * arc * arc;
-    float2 footTravel = float2((heavy ? _HeavyFoot.w : .083) * lift * (1.095 - .19 * swing), weight * travel);
+    float2 footTravel = float2(_HeavyFoot.w * lift * (1.095 - .19 * swing), weight * travel);
     float lateral = 0;
     float2 soleTurn = float2(1,0);
-    if (heavy)
+    float4 plant = UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _HeavyPlant);
+    bool planted = abs(plant.w) >= 1;
+    if (planted)
     {
-        float4 plant = UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _HeavyPlant);
-        if (abs(plant.w) >= 1)
+        float signPair = side * fore * sign(plant.w);
+        float4 stepPose = signPair > 0 ? plant : UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _HeavySwing);
+        float angle = stepPose.z;
+        soleTurn = float2(sqrt(saturate(1-angle*angle)),angle);
+        float ankleX = heavy ? _HeavySplay.x + (fore > 0 ? _HeavySplay.y : _HeavySplay.z) : .395;
+        float2 pivot = float2(side * ankleX, ankle.y);
+        float2 offset = stepPose.xy + RotatePlane(pivot,soleTurn)-pivot;
+        lateral = offset.x;
+        lift = signPair > 0 ? 0 : abs(plant.w)-1;
+        footTravel = float2(_HeavyFoot.w * lift,offset.y);
+        if (joint.x > 3.5 && joint.x < 4.5)
         {
-            float signPair = side*fore*sign(plant.w);
-            float4 stepPose = signPair>0 ? plant : UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _HeavySwing);
-            float angle = stepPose.z;
-            soleTurn = float2(sqrt(saturate(1-angle*angle)),angle);
-            float2 pivot = float2(side*(_HeavySplay.x+(fore>0?_HeavySplay.y:_HeavySplay.z)),ankle.y);
-            float2 offset = stepPose.xy + RotatePlane(pivot,soleTurn)-pivot;
-            lateral = offset.x;
-            lift = signPair>0 ? 0 : abs(plant.w)-1;
-            footTravel = float2(_HeavyFoot.w*lift,offset.y);
-            if (joint.x > 3.5 && joint.x < 4.5)
-            {
-                p.xz = RotatePlane(p.xz,soleTurn) + stepPose.xy;
-                n.xz = RotatePlane(n.xz,soleTurn);
-                p.y += footTravel.x;
-                return;
-            }
+            p.xz = RotatePlane(p.xz,soleTurn) + stepPose.xy;
+            n.xz = RotatePlane(n.xz,soleTurn);
+            p.y += footTravel.x;
+            return;
         }
     }
     if (joint.x > 3.5 && joint.x < 4.5)
@@ -156,6 +159,8 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     float2 newAnkle = ankle + footTravel;
     float2 movedOrigin = 0;
     float2 fromPlane = float2(1, 0);
+    float2 lean = float2(1, 0);
+    float2 axle = float2(.395 * side, newHip.x);
     if (heavy)
     {
         // The feet plant on straight tracks. The leg rotates in the vertical
@@ -176,6 +181,15 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
         hip.y = 0;
         newHip.y = 0;
     }
+    else if (planted)
+    {
+        // A light ankle can pass directly below its hip. Tilt the sagittal
+        // plane sideways about the hip, keeping the knee facing forwards
+        // through zero fore-aft separation and on reversals.
+        float2 span = float2(newHip.x - newAnkle.x, lateral - sway);
+        lean = normalize(span);
+        newAnkle.x = newHip.x - length(span);
+    }
     float2 upper = knee - hip;
     float2 lower = ankle - knee;
     float2 delta = newAnkle - newHip;
@@ -193,7 +207,7 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     float bend = sqrt(max(0.0, dot(upper, upper) / d2 - projection * projection));
     float2 newKnee = newHip + delta * projection + float2(delta.y, -delta.x) * (fore * bend);
 
-    if (!heavy) p.x += sway * saturate((p.y - ankle.x) / (hip.x - ankle.x));
+    if (!heavy && !planted) p.x += sway * saturate((p.y - ankle.x) / (hip.x - ankle.x));
     if (joint.x < 2.5)
         FitLink(p, n, hip, newHip, upper, newKnee - newHip);
     else if (heavy)
@@ -213,6 +227,16 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
         // axis. The polished shaft slides into the barrel as the knee compresses.
         float2 anchor = float2(.722, .145 * fore);
         float2 newAnchor = ChassisPoint(anchor, tilt, bounce);
+        if (planted)
+        {
+            // The shock mounts 38 mm inboard of both bearings. Fit its
+            // own plane to the transformed knee and the chassis anchor.
+            float2 drop = (newHip.x - newKnee.x) * lean;
+            drop.x += newAnchor.x - newHip.x;
+            lean = normalize(drop);
+            newKnee.x = newAnchor.x - length(drop);
+            axle = float2(.357 * side, newAnchor.x);
+        }
         float2 axis = normalize(knee - anchor);
         float2 newAxis = normalize(newKnee - newAnchor);
         if (joint.x < 5.5)
@@ -224,6 +248,11 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     {
         p.xz = movedOrigin + RotatePlane(p.xz, fromPlane);
         n.xz = RotatePlane(n.xz, fromPlane);
+    }
+    else if (planted)
+    {
+        p.xy = axle + RotatePlane(p.xy - axle, lean) + float2(sway, 0);
+        n.xy = RotatePlane(n.xy, lean);
     }
 }
 

@@ -198,12 +198,15 @@ namespace Crossing
                 if(!tree)return;
                 // Limit inward spread to the space left by the widest portal.
                 // Face the longer crown towards the court on each hand.
-                var design=RidgeEast.TreeDesign(draw.Next(2));
                 var anchor=Group(rim,"Orchard shade",soil,x>0?0:180);
-                // The narrow planting strip beside the market needs a raised
-                // crown so the parasol's low branches clear the upper return.
-                float spread=(besideArcade?draw.Next(31,34):draw.Next(43,49))*.01f;
-                float height=draw.Next(besideArcade?98:81,103)*.01f;
+                // Keep all three survey draws so the same cart, bed colours
+                // and planting face the street on either bank. Only the well
+                // by the arcade carries the high, spreading CU-W01 parasol.
+                int form=draw.Next(2);
+                float spread=draw.Next(43,49)*.01f;
+                float height=draw.Next(81,103)*.01f;
+                if(besideArcade) (form,spread,height)=(1,.77f,1.28f);
+                var design=RidgeEast.TreeDesign(form);
                 anchor.localScale=new Vector3(spread,height,spread);
                 RidgeKit.Place(anchor,design.name+"Wood",Vector3.zero,works);
                 RidgeKit.Place(anchor,design.name+"Leaf",Vector3.zero,leaves);

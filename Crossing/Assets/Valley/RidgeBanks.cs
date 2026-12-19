@@ -125,7 +125,7 @@ namespace Crossing
                 float level = Range(.19f, .74f) + .46f * (1 - fan);
                 Vector3 toe = new Vector3(lip + side * inland, Water + level, z);
                 float reach = Mathf.Min(.74f + .75f * fan, breadth + .36f);
-                Shelf(toe, Water - .96f, reach, depth, pitch, 1.11f, fan);
+                toe = Shelf(toe, Water - .96f, reach, depth, pitch, 1.11f, fan);
                 if (fan > .44f) crown.CopyTo(planted, 0);
                 // The lower split of each outcrop is drowned at one end.
                 int count = random.Next(1, 4);
@@ -139,7 +139,7 @@ namespace Crossing
                 }
                 if (fan > .44f)
                 {
-                    Sedges(toe, depth, Range(.26f, .78f));
+                    Sedges(toe, Range(.26f, .78f));
                     Shingle(side, z, depth);
                 }
             }
@@ -154,14 +154,15 @@ namespace Crossing
             float height = r * (low ? .24f : Range(.34f, .63f));
             var cap = new Vector3(x, Water + height, z);
             float length = r * (low ? .47f : Range(.62f, .99f));
-            Shelf(cap, Water - 4.2f, r, length, turn, 1.17f, low ? .14f : .91f);
+            cap = Shelf(cap, Water - 4.2f, r, length, turn, 1.17f, low ? .14f : .91f);
+            if (r >= .88f) crown.CopyTo(planted, 0);
             Vector3 strike = ValleyMesh.Radial(turn);
             Vector3 along = new Vector3(-strike.z, 0, strike.x);
             Vector3 chip = cap - along * length * .76f + strike * r * Range(-.38f, .42f);
             chip.y = Water + (low ? -.12f : height * .56f);
             Shelf(chip, Water - 4.2f, r * .71f, length * .57f, turn, 1.1f, low ? 0 : .55f);
             if (r >= .88f)
-                Sedges(cap, .39f * length, Mathf.Min(.39f, r * .29f));
+                Sedges(cap, Mathf.Min(.39f, r * .29f));
             if (Mathf.Abs(z) > 90) return;
             for (int i = 0; i < 6; i++)
             {
@@ -174,7 +175,7 @@ namespace Crossing
 
         // Build clipped and weathered corners. The near-horizontal cap and
         // recessed base are independent of height, even on deeply rooted bars.
-        private void Shelf(Vector3 centre, float bottom, float width, float length,
+        private Vector3 Shelf(Vector3 centre, float bottom, float width, float length,
                            float yaw, float light, float moss)
         {
             Vector3 axis = ValleyMesh.Radial(yaw);
@@ -323,6 +324,7 @@ namespace Crossing
                 stone.Face(peak, next, high);
                 if (bank && width > .48f) Seam(a, b, centre, edge, flank);
             }
+            return centre;
         }
 
         // Broken stone wedged into a seam. Each piece encloses a point on
@@ -417,22 +419,20 @@ namespace Crossing
                   Range(-.59f, .31f), Range(.8f, 1.36f), 0);
         }
 
-        private void Sedges(Vector3 cap, float spread, float height)
+        private void Sedges(Vector3 cap, float height)
         {
             // Tucked under the lip to keep roots firmly planted. Wind comes
             // from the existing wind-break shader, with less flex at the base.
             int tufts = random.Next(4, 11);
             for (int i = 0; i < tufts; i++)
             {
-                Vector3 root = cap + new Vector3(Range(-.12f, .12f), -.13f, Range(-.46f, .41f) * spread);
-                if (islands == null)
-                {
-                    int sector = cap.x > 0 ? 3 : 8;
-                    sector = (sector + i % 3) % planted.Length;
-                    Vector3 inner = Vector3.Lerp(planted[sector], planted[(sector + 1) % planted.Length],
-                                                 Mathf.InverseLerp(-.12f, .12f, root.x - cap.x));
-                    root = Vector3.Lerp(cap, inner, .33f + Mathf.Abs(root.z - cap.z) / spread) - Vector3.up * .074f;
-                }
+                // Use a point on the final cap triangle even on the sloping
+                // skerries. Keep the two layout draws so downstream shelves,
+                // shoreline samples and channel obstacles do not change.
+                int sector = islands == null ? (cap.x > 0 ? 3 : 8) + i % 3 : 4 * i;
+                Vector3 edge = Vector3.Lerp(planted[sector % planted.Length],
+                    planted[(sector + 1) % planted.Length], Range(.08f, .92f));
+                Vector3 root = Vector3.Lerp(cap, edge, Range(.23f, .78f)) - Vector3.up * .051f;
                 float high = height * Range(.57f, 1.14f);
                 for (int j = 0; j < 8; j++)
                 {

@@ -15,6 +15,18 @@ namespace Crossing
         private static readonly MaterialPropertyBlock RareOre=new();
         private readonly List<Renderer> cargo=new();
         private bool rare;
+        private Transform edge=null!;
+        private Transform? other;
+        private bool lowered;
+
+        // Sample after Pose. The contact follows both the graded chassis and
+        // the articulated tool. A lifted edge cannot throw grit.
+        internal UnityEngine.Pose? CuttingPoint(bool right)
+        {
+            var tip=right && other!=null ? other : edge;
+            return lowered && tip.gameObject.activeInHierarchy
+                ? new UnityEngine.Pose(tip.position,tip.rotation) : null;
+        }
 
         static RidgeHarvestModel() => RareOre.SetFloat("_RareCargo",1);
 
@@ -85,6 +97,7 @@ namespace Crossing
             var rear=Mount(body,"RearAxle",Axle,surface);
             float radius=front.parent.localPosition.y;
             var bowl=Mount(body,"BowlPivot",Bowl,surface);
+            edge=Socket(bowl,"CuttingEdge");
             var scoop=Pile(Mount(bowl,"ScoopLoad",Bite,surface));
             var hopper=Pile(Mount(body,"Hopper",HopperLoad,surface));
             return (unit,clock,travel)=>
@@ -97,6 +110,7 @@ namespace Crossing
                 float volume=Volume(unit);
                 float curl=volume>0 ? Since(clock,unit.Detail.Charge,.75f) : 1;
                 float folded=Cutting(unit) ? 1-Ease(Cut(unit)*3) : Ease(curl);
+                lowered=Cutting(unit) && folded<=.001f;
                 bowl.localRotation=Quaternion.Euler(-97*folded,0,0);
                 float feed=Ease(Mathf.InverseLerp(.55f,1,curl));
                 float size=Ore(scoop,volume*(1-feed));
@@ -134,6 +148,8 @@ namespace Crossing
             var rear=Mount(body,"RearBeam",Step,surface);
             var foot=Socket(left,"Foot").localPosition;
             var rake=Mount(body,"CrescentPivot",Rake,surface);
+            edge=Socket(rake,"LeftTip");
+            other=Socket(rake,"RightTip");
             var screen=Mount(body,"ScreenPivot",RidgeCollectors.Screen,surface);
             var lift=Mount(body,"LiftPivot",Lift,surface);
             var bin=Mount(lift,"TipPivot",Bin,surface);
@@ -160,6 +176,7 @@ namespace Crossing
                 float dig=cutting ? Cut(unit) : 0;
                 float down=cutting ? Ease(dig*4) : 0;
                 float raised=1-down;
+                lowered=cutting && raised<=.001f;
                 float shake=down*Mathf.Abs(Mathf.Sin(dig*6*Mathf.PI));
                 rake.localRotation=Quaternion.Euler(-8*raised,0,0);
                 screen.localRotation=Quaternion.Euler(-8*raised-5*shake,0,0);

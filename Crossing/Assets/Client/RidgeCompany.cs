@@ -56,6 +56,10 @@ namespace Crossing
         {
             if (valley == null) throw new ArgumentNullException(nameof(valley));
             cobalt.SetVector("_StripeTint", new Vector4(.045f, .19f, .62f, 0));
+            RidgeCondition.Bind(cobalt,false,Side.Custodians);
+            RidgeCondition.Bind(gold,false,Side.FarShore);
+            RidgeCondition.Bind(ivory,true,Side.Custodians);
+            RidgeCondition.Bind(basalt,true,Side.FarShore);
             // Keep one conservative envelope through LOD changes and turns.
             Bounds allLevels = custodians[0].bounds;
             foreach (Mesh mesh in custodians) allLevels.Encapsulate(mesh.bounds);
@@ -84,7 +88,8 @@ namespace Crossing
             river.Clear();
         }
 
-        public void Add(int id, Side faction, Vector3 position, Quaternion heading, float distance, float weight, bool heavy, Vector4 plane=default, Vector4 flight=default)
+        public void Add(int id, Side faction, Vector3 position, Quaternion heading, float distance, float weight,
+                        bool heavy, Vector4 plane=default, Vector4 flight=default, float loss=0)
         {
             var pose = Matrix4x4.TRS(position, heading, Vector3.one * Scale);
             // Project the actual animated mesh bounds onto world axes, including
@@ -95,8 +100,13 @@ namespace Crossing
                 Mathf.Abs(pose.m00) * size.x + Mathf.Abs(pose.m01) * size.y + Mathf.Abs(pose.m02) * size.z,
                 Mathf.Abs(pose.m10) * size.x + Mathf.Abs(pose.m11) * size.y + Mathf.Abs(pose.m12) * size.z,
                 Mathf.Abs(pose.m20) * size.x + Mathf.Abs(pose.m21) * size.y + Mathf.Abs(pose.m22) * size.z));
-            var walker = new Walker { Heavy = heavy, Plane = plane, Flight = flight, Pose = pose, Serial = id - 1, Stride = distance / Scale, Motion = weight };
-            int direct = main.Submit(faction, bounds, walker);
+            var walker = new Walker { Heavy = heavy, Plane = plane, Flight = flight, Pose = pose,
+                Serial = id - 1, Stride = distance / Scale, Motion = weight, Loss = loss };
+            // Low armoured decks can fill more of the command view than a
+            // taller walker. Use the short side of the swept footprint for
+            // the limited detail slots, before yaw inflates the world AABB.
+            float breadth = Mathf.Min(size.x, size.z) * Scale;
+            int direct = main.Submit(faction, bounds, walker, breadth);
             int reflected = reflecting ? river.Submit(faction, bounds, walker) : Hidden;
             switch (direct)
             {
@@ -135,7 +145,7 @@ namespace Crossing
             internal bool Heavy;
             internal int Serial, Next;
             internal Vector4 Plane, Flight;
-            internal float Stride, Motion;
+            internal float Stride, Motion, Loss;
         }
 
         // FormationView's RenderMeshInstanced path with a separate visibility
@@ -160,6 +170,7 @@ namespace Crossing
             private readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
             private readonly Matrix4x4[] poses = new Matrix4x4[Capacity];
             private readonly float[] serial = new float[Capacity], stride = new float[Capacity], motion = new float[Capacity];
+            private readonly float[] losses = new float[Capacity];
             private Camera lens = null!;
             private Vector3 eye, forward;
             private float focalPixels, detailedHeight, articulatedHeight;
@@ -198,7 +209,7 @@ namespace Crossing
                 GeometryUtility.CalculateFrustumPlanes(camera, planes);
             }
 
-            internal int Submit(Side faction, Bounds bounds, Walker walker)
+            internal int Submit(Side faction, Bounds bounds, Walker walker, float breadth = 0)
             {
                 bool visible = GeometryUtility.TestPlanesAABB(planes, bounds);
                 if (!visible)
@@ -212,7 +223,8 @@ namespace Crossing
 
                 Vector3 center = bounds.center;
                 float depth = orthographic ? 1 : Mathf.Max(.01f, Vector3.Dot(forward, center - eye));
-                float pixels = bounds.size.y * focalPixels / depth;
+                float pixelsPerMetre = focalPixels / depth;
+                float pixels = bounds.size.y * pixelsPerMetre;
                 // Hysteresis follows the unit's ID across cells, regardless of
                 // submission order. Full rig for inspection, articulated hull
                 // at command scale, cut-down silhouette only at tiny sizes.
@@ -226,7 +238,8 @@ namespace Crossing
                 int x = Mathf.FloorToInt(center.x / 12), z = Mathf.FloorToInt(center.z / 12);
                 int index = count++;
                 instances[index] = walker;
-                if (visible && lod == 1 && pixels >= detailedHeight * (prior == 1 ? .85f : 1))
+                if (visible && lod == 1 &&
+                    Mathf.Max(bounds.size.y, breadth) * pixelsPerMetre >= detailedHeight * (prior == 1 ? .85f : 1))
                 {
                     // Prioritize the formation under the reticle. Break ties by
                     // stable ID and favour the last frame through small pans.
@@ -270,13 +283,17 @@ namespace Crossing
                         poses[n] = walker.Pose;
                         serial[n] = walker.Serial;
                         stride[n] = walker.Stride;
-                        if(walker.Heavy){ contacts[n]=walker.Plane; flights[n]=walker.Flight; }
+                        losses[n] = walker.Loss;
+                        contacts[n]=walker.Plane;
+                        flights[n]=walker.Flight;
                         motion[n++] = walker.Motion;
                     }
                     properties.SetFloatArray(Identity, serial);
                     properties.SetFloatArray(Stride, stride);
                     properties.SetFloatArray(Motion, motion);
-                    if(pair.Key.heavy){ properties.SetVectorArray(Plant,contacts); properties.SetVectorArray(Swing,flights); }
+                    properties.SetFloatArray(RidgeCondition.Amount,losses);
+                    properties.SetVectorArray(Plant,contacts);
+                    properties.SetVectorArray(Swing,flights);
                     var cell = pair.Key;
                     // Unity derives a tight combined bound per occupied cell.
                     // Layer 8 also keeps the walkers out of the static deck probe.

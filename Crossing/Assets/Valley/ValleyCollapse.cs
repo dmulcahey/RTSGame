@@ -14,6 +14,167 @@ namespace Crossing
 
         public static Vector3 Center(int index) => Vector3.right * ((index - 2) * 4);
 
+        // Share only the render data. A new collider, picker or script on a
+        // future source must never come along with a falling piece of steel.
+        internal static Transform Loose(Transform source, Transform parent, string name)
+        {
+            var part = new GameObject(name) { layer = 8 };
+            part.transform.SetParent(parent, false);
+            part.AddComponent<MeshFilter>().sharedMesh = source.GetComponent<MeshFilter>().sharedMesh;
+            var renderer = part.AddComponent<MeshRenderer>();
+            renderer.sharedMaterial = source.GetComponent<MeshRenderer>().sharedMaterial;
+            renderer.lightProbeUsage = LightProbeUsage.Off;
+            renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
+            return part.transform;
+        }
+
+        // Unlike the rescue collapse, a failed permanent Ridge bridge loses
+        // just its central leaf. An installed field crossing loses all bays.
+        // One reusable set per observed site, with no private simulation.
+        internal sealed class Break
+        {
+            private readonly Transform ends, load;
+            private readonly List<(Transform part, ValleyFall.Track track, Bounds bounds)> falling = new();
+            private readonly int first, last;
+            private readonly ValleyFall.Entry[] contacts = new ValleyFall.Entry[Sections * 4];
+            private readonly ValleyFall.Entry[] crests = new ValleyFall.Entry[2];
+            private ValleyFall.Deck deck;
+            private float start, covered;
+            private bool running;
+            internal bool Running => running;
+
+            internal Break(ValleyScene scene, Transform parent, int span)
+            {
+                float gap = RidgeMap.GapHalf(span) * .001f;
+                first = 0;
+                while (first < Sections && Mathf.Abs(Center(first).x) >= gap) first++;
+                last = Sections - first;
+                ends = new GameObject("Torn bearings " + span) { layer = 8 }.transform;
+                ends.SetParent(parent, false);
+                load = new GameObject("Released deck " + span) { layer = 8 }.transform;
+                load.SetParent(parent, false);
+                Clear();
+                if (first == 0)
+                    Loose(scene.BrokenEnds, ends, "Sheared anchor shoes");
+                else
+                {
+                    // Seat the outer end of each bent tie under the remaining
+                    // truss. Keep it under the road and out of the lane.
+                    for (int bank = -1; bank <= 1; bank += 2)
+                    for (int side = -1; side <= 1; side += 2)
+                    {
+                        var tie = Loose(scene.LooseFitting(ValleyFall.Part.Tie), ends, "Hanging tie");
+                        tie.SetLocalPositionAndRotation(new Vector3(bank * (gap - .24f), -.56f, side * 5.09f),
+                            Quaternion.Euler(17 * side, 8 * side, bank * (42 + 9 * side)));
+                        var pin = Loose(scene.LooseFitting(ValleyFall.Part.Clevis), ends, "Exposed pivot");
+                        pin.localPosition = new Vector3(bank * (gap + .06f), -.21f, side * 5.09f);
+                    }
+                }
+
+                void Piece(Transform source, ValleyFall.Track track, string name)
+                {
+                    var part = Loose(source, load, name);
+                    falling.Add((part, track, part.GetComponent<MeshFilter>().sharedMesh.bounds));
+                }
+                for (int i = first; i < last; i++)
+                    Piece(scene.PassagePart(span, i)!, Motion.Tracks[i], "Released bay " + i);
+                // Three fittings share each of the sampled expansion joints.
+                for (int joint = first; joint <= last; joint++)
+                for (int i = 0; i < ValleyFall.PerJoint; i++)
+                {
+                    var track = Motion.Tracks[Sections + joint * ValleyFall.PerJoint + i];
+                    Piece(scene.LooseFitting(track.Kind), track, "Loose " + track.Kind);
+                }
+            }
+
+            internal void Clear()
+            {
+                running = false;
+                if (ends.gameObject.activeSelf) ends.gameObject.SetActive(false);
+                if (load.gameObject.activeSelf) load.gameObject.SetActive(false);
+            }
+
+            internal void Begin(in ValleyFall.Deck site, float seconds, RidgeMap map)
+            {
+                deck = site;
+                start = seconds;
+                covered = -1;
+                running = true;
+                crests[0] = crests[1] = default;
+                for (int i = first; i < last; i++)
+                for (int k = 0; k < 4; k++)
+                {
+                    ref var contact = ref contacts[i * 4 + k];
+                    if (!Motion.Tracks[i].TryKeel(deck, k, out contact)) continue;
+                    if (!RiverBanks.InChannel(map, contact.Point))
+                    {
+                        contact = default;
+                        continue;
+                    }
+                    ref var crest = ref crests[k / 2];
+                    if (crest.Speed == 0 || contact.Time < crest.Time) crest = contact;
+                }
+            }
+
+            // Consume each corner once, only during fresh report advancement.
+            internal void Spray(float seconds, int span, System.Action<int, ValleyFall.Entry, int> burst)
+            {
+                float age = seconds - start;
+                for (int i = first * 4; i < last * 4; i++)
+                {
+                    var contact = contacts[i];
+                    if (contact.Speed > 0 && contact.Time > covered && contact.Time <= age)
+                        burst(span, contact, i % 4 < 2 ? -1 : 1);
+                }
+                covered = age;
+            }
+
+            internal void Present(in ValleyFall.Deck site, float seconds, bool repairing,
+                Vector4[] hits, ref int count, float lifetime)
+            {
+                if (running && (deck.Origin != site.Origin || deck.Width != site.Width)) Clear();
+                float age = seconds - start;
+                if (running && age >= deck.Duration)
+                {
+                    running = false;
+                    load.gameObject.SetActive(false);
+                }
+                // A sought or newly discovered breach has static damage only.
+                bool showEnds = !repairing && (!running || age >= .35f);
+                if (showEnds)
+                {
+                    ends.position = site.Origin;
+                    ends.localScale = new Vector3(1, 1, site.Width);
+                }
+                if (ends.gameObject.activeSelf != showEnds) ends.gameObject.SetActive(showEnds);
+                if (!running) return;
+                if (!load.gameObject.activeSelf) load.gameObject.SetActive(true);
+                foreach (var (part, track, bounds) in falling)
+                {
+                    var pose = deck.At(track, age);
+                    bool bay = track.Kind == ValleyFall.Part.Deck;
+                    var scale = bay ? new Vector3(1, 1, deck.Width) : Vector3.one;
+                    // Project the *actual* scaled bounds, including tilted
+                    // narrow rails and panel covers, onto world vertical.
+                    var up = Vector3.Scale(Quaternion.Inverse(pose.rotation) * Vector3.up, scale);
+                    var ext = bounds.extents;
+                    float top = pose.position.y + Vector3.Dot(up, bounds.center) +
+                        Mathf.Abs(up.x) * ext.x + Mathf.Abs(up.y) * ext.y + Mathf.Abs(up.z) * ext.z;
+                    bool show = (bay || age > deck.Seconds(track.Delay)) && top > ValleyFall.Water - .08f;
+                    if (part.gameObject.activeSelf != show) part.gameObject.SetActive(show);
+                    if (!show) continue;
+                    part.localScale = scale;
+                    part.SetPositionAndRotation(pose.position, pose.rotation);
+                }
+                foreach (var crest in crests)
+                {
+                    float since = age - crest.Time;
+                    if (crest.Speed <= 0 || since < 0 || since >= lifetime) continue;
+                    hits[count++] = new Vector4(crest.Point.x, crest.Point.z, since, Mathf.Clamp01(crest.Speed / 11));
+                }
+            }
+        }
+
         public static void Move(Transform segment, int index, float age)
         {
             Pose pose = age < 0 ? new Pose(Center(index), Quaternion.identity) : Motion.Tracks[index].At(age);
@@ -76,6 +237,7 @@ namespace Crossing
     internal sealed class ValleyDebris
     {
         private readonly Transform[] pieces = new Transform[ValleyFall.Fittings];
+        internal Transform Source(ValleyFall.Part kind) => pieces[(int)kind - 1];
 
         public ValleyDebris(Transform basin, Material alloy, List<Object> owned)
         {

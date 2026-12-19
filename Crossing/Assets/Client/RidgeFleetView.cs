@@ -23,6 +23,10 @@ namespace Crossing
         private readonly Transform?[] shoals = new Transform?[RidgeCoast.ShoalCount];
         private DuelView? previous;
 
+        internal Vector3? DamagePoint(Contact target) =>
+            live.TryGetValue(target.Id,out var hull) && hull.Owner==target.Seat && hull.Kind==target.Kind
+                ? hull.DamagePoint : null;
+
         internal static bool Afloat(Hull kind) => kind==Hull.Dock || RidgeStats.Marine(kind);
         internal static float Height(Hull kind) => kind==Hull.Dock ? 1.65f : .60f;
         private static Vector3 Rack(int sign) => new Vector3(sign*6,Deck,-4);
@@ -109,7 +113,7 @@ namespace Crossing
                 idle.RemoveAt(i);
                 return item;
             }
-            return new Display(root,works,spray,kind,side);
+            return new Display(this,kind,side);
         }
 
         private void Retire(Display display)
@@ -144,7 +148,7 @@ namespace Crossing
                 if(live.TryGetValue(c.Id,out var item))
                 {
                     live.Remove(c.Id);
-                    if(item.Kind!=c.Kind || item.Side!=faction)
+                    if(item.Kind!=c.Kind || item.Side!=faction || item.Owner!=c.Seat)
                     {
                         Retire(item);
                         item=Take(c.Kind,faction);

@@ -79,6 +79,12 @@ namespace Crossing
             return false;
         }
 
+        // Bed and water share the public sounding in survey mm. Along the
+        // scenic return outside either bank, continue the last surveyed
+        // profile. The visible flanks stop before the deep offshore mesh.
+        internal static int Sounding(RidgeCoast coast, int x, int y) =>
+            coast.Depth(Mathf.Clamp(x, coast.Left, coast.Right), Mathf.Max(y, coast.Top));
+
         // Distance to upwind land in the public survey. Three bearings soften
         // the boundary of a headland's lee. No camera-dependent wave switches.
         private static float Fetch(RidgeCoast coast, int x, int y, float windX)
@@ -102,7 +108,7 @@ namespace Crossing
             int top = coast.ShelfTop;
             int station = map.MainY - top;
             var (xx, yy) = Grid(coast);
-            var xs = new List<int>(xx.Length + 16) { -Offshore };
+            var xs = new List<int>(xx.Length + 18) { -Offshore };
             var zs = new List<int>(yy.Length + 8);
             for (int d = 256000; d >= 4000; d /= 2) xs.Add(coast.Left - origin - d);
             foreach (int x in xx) xs.Add(x - origin);
@@ -114,6 +120,16 @@ namespace Crossing
             }
             xs.Add(Offshore);
             zs.Add(Offshore);
+            // Retain the exact survey grid. Outside it the submerged return
+            // ends at the last dry flank, between the spaced ocean columns.
+            void AddFlank(int offset)
+            {
+                if (origin + offset >= coast.Left && origin + offset <= coast.Right) return;
+                int index = xs.BinarySearch(offset);
+                if (index < 0) xs.Insert(~index, offset);
+            }
+            AddFlank(-ValleyTerrain.EstuaryFlank);
+            AddFlank(ValleyTerrain.EstuaryFlank);
             float offshoreDepth = coast.Depth(origin, coast.Top) * .001f;
             int width = xs.Count;
             var positions = new Vector3[width * zs.Count];
@@ -131,8 +147,9 @@ namespace Crossing
                     positions[index] = new Vector3(worldX, RidgeCoast.Water * .001f,
                         (station + zs[row]) * .001f);
                     bool outside = x < coast.Left || x > coast.Right || y < coast.Top;
-                    float depth = outside ? offshoreDepth : coast.Depth(x, y) * .001f;
-                    float exposure = outside ? 1 : .25f * Fetch(coast, x, y, WindX - .26f)
+                    bool offshore = outside && (y < coast.Top || Math.Abs(xs[col]) > ValleyTerrain.EstuaryFlank);
+                    float depth = offshore ? offshoreDepth : Sounding(coast, x, y) * .001f;
+                    float exposure = offshore ? 1 : .25f * Fetch(coast, x, y, WindX - .26f)
                                    + .50f * Fetch(coast, x, y, WindX)
                                    + .25f * Fetch(coast, x, y, WindX + .30f);
                     float drift = .046f + .19f * exposure;
