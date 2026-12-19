@@ -100,6 +100,9 @@ namespace Crossing
             var site = Shell(root, Clinic, ClinicGlass, surface);
             RidgeForklift.Place(site, surface, ServiceLift);
             var service = Fit(site, "Bench", Arm, surface);
+            // The pedestal rests on the bench between shifts and on the
+            // service apron during repairs. Both seats are in site space.
+            var apron = new Vector3(4.95f, DoorFloor, -6.4f) - service.parent!.localPosition;
             var operatorGroup = Reader(site, Vector3.zero, -.97f, surface);
             var front = Fit(site, "FrontCot", Gurney, surface);
             var rear = Fit(site, "RearCot", Gurney, surface);
@@ -121,10 +124,11 @@ namespace Crossing
                 front.localRotation = treating ? receiving : Quaternion.identity;
                 rear.localRotation = treating ? receiving : parked;
                 Show(operatorGroup, staffed);
-                operatorGroup.localPosition = repairing ? new Vector3(3.2f, DoorFloor, 2.6f)
+                bool servicing = staffed && repairing;
+                operatorGroup.localPosition = servicing ? new Vector3(2.42f, DoorFloor, -6.85f)
                     : new Vector3(-5.28f, DoorFloor, -6.85f);
-                service.localRotation = Quaternion.Euler(0, staffed && repairing
-                    ? -35 + 38 * Mathf.Sin(clock * 1.6f) : 46, 0);
+                service.localPosition = servicing ? apron : Vector3.zero;
+                service.localRotation = Quaternion.Euler(0, servicing ? 13 * Mathf.Sin(clock * 1.6f) : 46, 0);
             };
         }
 

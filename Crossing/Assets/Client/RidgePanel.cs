@@ -336,9 +336,13 @@ namespace Crossing
                 title=RidgeTitle(t.First.Kind,v.Own)+"  #"+t.First.Id;
             if (t.Count==1 && RidgeStats.Marine(t.First.Kind))
                 title=VesselName(v.Own,t.First.Kind)+"   ·   "+title;
-            if (t.Count==1 && t.First.Veteran>0 && v.Config.Progression)
-                title+="   ·   Rank "+t.First.Veteran;
             float aside=onScreen ? 0 : ui.LabelWidth("Offscreen",15,true);
+            if (t.Count==1 && t.First.Veteran>0 && v.Config.Progression)
+            {
+                title+="   ·   Rank "+t.First.Veteran;
+                if (ui.LabelWidth(title,13,true)>width-aside)
+                    title=$"{RidgeTitle(t.First.Kind,v.Own)} #{t.First.Id} · Rank {t.First.Veteran}";
+            }
             ui.Fit(new Rect(x,y+5,width-aside,27),title,20,White,true);
             if (!onScreen) ui.Text(new Rect(x+width-aside,y+5,aside,27),"Offscreen",15,Amber,true,TextAnchor.MiddleRight);
             float ratio=t.Maximum>0 ? Mathf.Clamp01(t.Health/(float)t.Maximum) : 0;
@@ -455,8 +459,11 @@ namespace Crossing
             bool choosing=v.Doctrine==0;
             int first=choosing ? 1 : 3;
             int last=choosing ? 2 : RidgeAdvance.LastProject;
-            float left=choosing ? 416 : 252;
-            float stride=choosing ? 260 : (box.width-28-left)/(last-first+1);
+            // At the font floor the two doctrine benefits need more space.
+            // After the choice the longer delivery requirement needs it instead.
+            bool compact=CompactCommands;
+            float left=choosing ? (compact ? 376 : 416) : (compact ? 264 : 252);
+            float stride=choosing && !compact ? 260 : (box.width-28-left)/(last-first+1);
             string heading=choosing ? "Choose one doctrine for this match" : RidgeAdvance.Name(v.Own,v.Doctrine);
             string delivered=choosing ? $"Delivered   {v.Delivered}/{c.RequiredAlloy(first)} alloy   ·   {v.DeliveredRare}/{c.RequiredRare(first)} rare" :
                 $"Delivered   {v.Delivered} A   ·   {v.DeliveredRare} R";
