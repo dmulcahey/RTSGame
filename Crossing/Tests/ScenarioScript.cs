@@ -1,0 +1,387 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text.Json;
+
+namespace Crossing
+{
+    // Local test runner only. Compile the complete script (including paths and
+    // argument types) before opening the archive. Migration uses the same parser.
+    internal static class ScenarioScript
+    {
+        internal const int Version = 1;
+        internal static int Assertions(string json) => Parse(json).Assertions;
+
+        internal static RecordedMatch Run(string json, RecordedMatch source, Action<Duel>? observe = null)
+        {
+            var script = Parse(json);
+            var game = source.Fork(script.Tick, script.Applied);
+            using var recording = game.Record(source.SnapshotEvery, source.FingerprintEvery, watch:game.CanWatch, seed:source.Seed);
+            var branch = new Branch(game);
+            try
+            {
+                observe?.Invoke(game);
+                foreach (var step in script.Steps)
+                {
+                    step(branch);
+                    ++branch.Step;
+                }
+                return recording.Capture();
+            }
+            catch (Exception error)
+            {
+                try { error.Data["ScenarioRun"] = recording.Capture(); }
+                catch (Exception capture) { error.Data["ScenarioCaptureError"] = capture.Message; }
+                throw;
+            }
+        }
+
+        private static InvalidDataException Invalid(string problem) => new InvalidDataException("Scenario: " + problem);
+
+        internal static JsonDocument Document(string json)
+        {
+            if (json.Length > 1_048_576) throw Invalid("script exceeds 1,048,576 characters.");
+            try { return JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 12 }); }
+            // Duplicate-key checking decodes property names eagerly. A lone
+            // UTF-16 surrogate can fail here or later when reading a value.
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
+            { throw new InvalidDataException("Scenario JSON: " + ex.Message, ex); }
+        }
+
+        private static Script Parse(string json)
+        {
+            using var doc = Document(json);
+            try { return new Script(doc.RootElement); }
+            catch (InvalidOperationException ex) { throw new InvalidDataException("Scenario JSON: " + ex.Message, ex); }
+        }
+
+        private static void Fields(JsonElement obj, params string[] allowed)
+        {
+            if (obj.ValueKind != JsonValueKind.Object || !obj.EnumerateObject().Any()) throw Invalid("expected a nonempty object.");
+            foreach (var field in obj.EnumerateObject())
+                if (allowed.Length != 0 && !allowed.Contains(field.Name)) throw Invalid($"unknown field '{field.Name}'.");
+        }
+
+        private static JsonElement Need(JsonElement obj, string field) =>
+            obj.TryGetProperty(field, out var value) ? value : throw Invalid($"missing '{field}'.");
+
+        private static int Number(JsonElement e, int min = int.MinValue, int max = int.MaxValue) =>
+            e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out int n) && n >= min && n <= max
+                ? n : throw Invalid($"expected integer in [{min}, {max}], got {e.GetRawText()}.");
+
+        private static string Text(JsonElement e) => e.ValueKind == JsonValueKind.String
+            ? e.GetString()! : throw Invalid("expected a string.");
+
+        private static string Name(string name) =>
+            name.Length is > 0 and <= 64 && char.IsAsciiLetter(name[0]) && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')
+                ? name : throw Invalid($"invalid name '{name}'.");
+
+        private static object Member(Type type, string name) =>
+            Enum.IsDefined(type, name) ? Enum.Parse(type, name) : throw Invalid($"unknown {type.Name} '{name}'.");
+
+        // All reads, including actor resolution and timeouts, use a fresh seat
+        // view. Store IDs, never a Contact from a previous tick or perspective.
+        private sealed class Branch
+        {
+            internal readonly Duel Game;
+            internal readonly Dictionary<string, int> Actors = new();
+            internal readonly Dictionary<string, object> Saved = new();
+            internal int Step, Perspective;
+            internal int[] AI = Array.Empty<int>();
+            internal DuelView View => Game.View(Perspective);
+            internal Branch(Duel game) => Game = game;
+
+            internal InvalidOperationException Failure(string detail)
+            {
+                var v = View;
+                var actors = v.Units.Where(u => Actors.ContainsValue(u.Id)).Take(8)
+                    .Select(u => $"{u.Kind}#{u.Id} {u.State} hp={u.Health} queue={u.Queued} ticks={u.QueueTicks} paid={u.PaidAlloy}");
+                return new InvalidOperationException($"Scenario step {Step}, tick {v.Tick}, seat {v.Seat}: {detail}. " +
+                    $"Stock={v.Stock} Rare={v.Rare} Paused={v.Paused} Ready={Game.BothReady} Winner={v.Winner} " +
+                    string.Join(", ", actors));
+            }
+
+            internal void Next(string? waiting = null)
+            {
+                int tick = Game.Tick;
+                foreach (int seat in AI) Game.Think(seat);
+                Game.Step();
+                if (Game.Tick != tick + 1)
+                    throw Failure($"expected tick {tick + 1}, actual {Game.Tick} (clock held){waiting}");
+                if (Game.Recording == null) throw Failure("recording stopped");
+            }
+        }
+
+        private delegate object? Read(Branch branch, DuelView view);
+        private delegate string? Test(Branch branch, DuelView view);
+
+        private sealed class Script
+        {
+            internal readonly int Tick, Applied;
+            internal readonly List<Action<Branch>> Steps = new();
+            internal int Assertions;
+            private readonly HashSet<string> actors = new();
+            private readonly Dictionary<string, Type> saved = new();
+            private int remaining = RecordedMatch.MaximumEntries;
+
+            internal Script(JsonElement root)
+            {
+                Fields(root, "version", "tick", "applied", "perspective", "ai", "actors", "steps");
+                if (Number(Need(root, "version")) != Version) throw Invalid("unsupported script version.");
+                Tick = Number(Need(root, "tick"), 0);
+                Applied = root.TryGetProperty("applied", out var applied) ? Number(applied, 0) : -1;
+                int seat = root.TryGetProperty("perspective", out var perspective) ? Number(perspective, 0, 1) : 0;
+                int[] ai = root.TryGetProperty("ai", out var controllers) ? Seats(controllers) : Array.Empty<int>();
+                var select = root.TryGetProperty("actors", out var aliases) ? Select(aliases) : null;
+                Steps.Add(b => { b.Perspective = seat; b.AI = ai; select?.Invoke(b); }); // setup is step zero
+                var steps = Need(root, "steps");
+                if (steps.ValueKind != JsonValueKind.Array) throw Invalid("steps must be an array.");
+                foreach (var step in steps.EnumerateArray())
+                {
+                    Fields(step);
+                    if (step.EnumerateObject().Count() != 1) throw Invalid("each step needs exactly one operation.");
+                    var op = step.EnumerateObject().First();
+                    Steps.Add(Compile(op.Name, op.Value));
+                }
+                if (Assertions == 0) throw Invalid("at least one assertion is required.");
+            }
+
+            private static int[] Seats(JsonElement e)
+            {
+                if (e.ValueKind != JsonValueKind.Array || e.GetArrayLength() > 2) throw Invalid("ai must be an array of seats.");
+                var seats = e.EnumerateArray().Select(item => Number(item, 0, 1)).ToArray();
+                if (seats.Distinct().Count() != seats.Length) throw Invalid("duplicate AI seat.");
+                return seats;
+            }
+
+            private int Budget(JsonElement e)
+            {
+                int ticks = Number(e, 1, remaining);
+                remaining -= ticks;
+                return ticks;
+            }
+
+            private Action<Branch> Compile(string op, JsonElement e)
+            {
+                switch (op)
+                {
+                    case "perspective":
+                        int seat = Number(e, 0, 1);
+                        return b => b.Perspective = seat;
+                    case "ai":
+                        int[] seats = Seats(e);
+                        return b => b.AI = seats;
+                    case "actors": return Select(e);
+                    case "order": return Order(e);
+                    case "advance":
+                        int ticks = Budget(e);
+                        return b => { for (int i = 0; i < ticks; ++i) b.Next(); };
+                    case "remember":
+                        Fields(e);
+                        var captures = new List<(string name, string path, Read read)>();
+                        foreach (var item in e.EnumerateObject())
+                        {
+                            string key = Name(item.Name), path = Text(item.Value);
+                            var (type, read) = Path(path);
+                            if (!saved.TryAdd(key, type)) throw Invalid($"duplicate memory '{key}'.");
+                            captures.Add((key, path, read));
+                        }
+                        return b =>
+                        {
+                            var view = b.View;
+                            foreach (var item in captures)
+                                b.Saved.Add(item.name, item.read(b, view) ?? throw b.Failure($"cannot read {item.path}"));
+                        };
+                    case "expect": return Expect(e, 0);
+                    case "waitUntil":
+                        Fields(e, "expect", "timeout");
+                        return Expect(Need(e, "expect"), Budget(Need(e, "timeout")));
+                    default: throw Invalid($"unknown operation '{op}'.");
+                }
+            }
+
+            private Action<Branch> Select(JsonElement e)
+            {
+                Fields(e);
+                var selectors = new List<Action<Branch, DuelView>>();
+                foreach (var item in e.EnumerateObject())
+                {
+                    string key = Name(item.Name);
+                    if (key is "view" or "count" || !actors.Add(key)) throw Invalid($"duplicate or reserved actor '{key}'.");
+                    var s = item.Value;
+                    Fields(s, "id", "kind", "seat", "index");
+                    int? id = s.TryGetProperty("id", out var i) ? Number(i, 1) : null;
+                    Hull? kind = s.TryGetProperty("kind", out var k) ? (Hull)Member(typeof(Hull), Text(k)) : null;
+                    int? seat = s.TryGetProperty("seat", out var p) ? Number(p, 0, 1) : null;
+                    int? index = s.TryGetProperty("index", out var n) ? Number(n, 0) : null;
+                    if (kind == null && id == null || id != null && index != null) throw Invalid($"invalid selector for '{key}'.");
+                    selectors.Add((b, v) =>
+                    {
+                        var matches = v.Units.Where(u => (id == null || u.Id == id) && (kind == null || u.Kind == kind)
+                            && (seat == null || u.Seat == seat)).OrderBy(u => u.Id).ToArray();
+                        if (index == null ? matches.Length != 1 : index >= matches.Length)
+                            throw b.Failure($"actor '{key}' expected {(index == null ? "one match" : $"index {index}")}, actual {matches.Length} matches");
+                        b.Actors.Add(key, matches[index ?? 0].Id);
+                    });
+                }
+                return b => { var v = b.View; foreach (var select in selectors) select(b, v); };
+            }
+
+            private string Memory(string reference, Type type)
+            {
+                if (!reference.StartsWith('$') || !saved.TryGetValue(reference[1..], out var found) || found != type)
+                    throw Invalid($"expected saved {type.Name}, got '{reference}'.");
+                return reference[1..];
+            }
+
+            private Func<Branch, int> Argument(JsonElement order, string key)
+            {
+                if (!order.TryGetProperty(key, out var e)) return _ => 0;
+                if (e.ValueKind == JsonValueKind.Number) { int n = Number(e); return _ => n; }
+                string value = Text(e);
+                if (actors.Contains(value)) return b => b.Actors[value];
+                if (value.StartsWith("Hull.", StringComparison.Ordinal))
+                {
+                    int kind = (int)(Hull)Member(typeof(Hull), value[5..]);
+                    return _ => kind;
+                }
+                string name = Memory(value, typeof(int));
+                return b => (int)b.Saved[name];
+            }
+
+            private Action<Branch> Order(JsonElement e)
+            {
+                Fields(e, "action", "seat", "unit", "x", "y");
+                var action = (Maneuver)Member(typeof(Maneuver), Text(Need(e, "action")));
+                int? seat = e.TryGetProperty("seat", out var p) ? Number(p, 0, 1) : null;
+                var unit = Argument(e, "unit");
+                var x = Argument(e, "x");
+                var y = Argument(e, "y");
+                return b =>
+                {
+                    int issuer = seat ?? b.Perspective;
+                    var order = new Directive(action, unit(b), x(b), y(b));
+                    if (!b.Game.Apply(issuer, order))
+                        throw b.Failure($"seat {issuer} {action} {order.Unit} ({order.X},{order.Y}) expected accepted, actual rejected");
+                };
+            }
+
+            // Restrict reflection to public scalar fields of the named report
+            // types. No arbitrary object traversal, methods or private state.
+            private (Type, Read) Path(string path)
+            {
+                var parts = path.Split('.');
+                if (parts.Length < 2 || parts.Length > 3) throw Invalid($"unknown path '{path}'.");
+                if (parts[0] == "count" && parts.Length == 3 && parts[1] is "0" or "1" or "*")
+                {
+                    int? seat = parts[1] == "*" ? null : parts[1][0] - '0';
+                    Hull? kind = parts[2] == "*" ? null : (Hull)Member(typeof(Hull), parts[2]);
+                    return (typeof(int), (_, v) => v.Units.Count(u => (seat == null || u.Seat == seat) && (kind == null || u.Kind == kind)));
+                }
+                string key = parts[0];
+                Contact? Actor(Branch b, DuelView v) => Array.Find(v.Units, u => u.Id == b.Actors[key]);
+                Type owner;
+                Read row;
+                if (key == "view" && parts.Length == 2)
+                {
+                    owner = typeof(DuelView);
+                    row = (_, v) => v;
+                }
+                else if (actors.Contains(key))
+                {
+                    if (parts.Length == 2)
+                    {
+                        if (parts[1] == "visible") return (typeof(bool), (b, v) => Actor(b, v) != null);
+                        if (parts[1] == "jobs") return (typeof(int), (b, v) => Actor(b, v)?.Jobs.Length);
+                        owner = typeof(Contact);
+                        row = Actor;
+                    }
+                    else if (parts[1] == "job")
+                    {
+                        owner = typeof(Job);
+                        row = (b, v) => Actor(b, v)?.Jobs is { Length: > 0 } jobs ? jobs[0] : null;
+                    }
+                    else if (parts[1] == "detail")
+                    {
+                        owner = typeof(FieldDetail);
+                        row = (b, v) => Actor(b, v)?.Detail;
+                    }
+                    else throw Invalid($"unknown actor path '{path}'.");
+                }
+                else throw Invalid($"unknown path '{path}'.");
+                var field = owner.GetField(parts[^1], BindingFlags.Public | BindingFlags.Instance);
+                if (field == null) throw Invalid($"unknown field '{path}'.");
+                var type = field.FieldType;
+                if (type == typeof(byte)) return (typeof(int), (b, v) => row(b, v) is object o ? (int)(byte)field.GetValue(o)! : null);
+                if (type != typeof(int) && type != typeof(bool) && !type.IsEnum) throw Invalid($"unsupported field '{path}'.");
+                return (type, (b, v) => row(b, v) is object item ? field.GetValue(item) : null);
+            }
+
+            private Func<Branch, object> Operand(JsonElement e, Type type)
+            {
+                if (e.ValueKind == JsonValueKind.String && Text(e).StartsWith('$'))
+                {
+                    string key = Memory(Text(e), type);
+                    return b => b.Saved[key];
+                }
+                object value = type.IsEnum ? Member(type, Text(e)) :
+                    type == typeof(int) ? Number(e) :
+                    e.ValueKind is JsonValueKind.True or JsonValueKind.False ? e.GetBoolean() :
+                    throw Invalid("expected a boolean.");
+                return _ => value;
+            }
+
+            private Test Condition(string path, JsonElement e)
+            {
+                var (type, read) = Path(path);
+                string op = "eq";
+                string? delta = null;
+                if (e.ValueKind == JsonValueKind.Object)
+                {
+                    Fields(e, "eq", "ne", "gt", "lt", "ge", "le", "delta");
+                    var comparisons = e.EnumerateObject().Where(p => p.Name != "delta").ToArray();
+                    if (comparisons.Length != 1) throw Invalid($"expected one comparison at '{path}'.");
+                    op = comparisons[0].Name;
+                    if (e.TryGetProperty("delta", out var from)) delta = Memory(Text(from), typeof(int));
+                    if (type != typeof(int) && (delta != null || op is not ("eq" or "ne")))
+                        throw Invalid($"numeric comparison on '{path}'.");
+                    e = comparisons[0].Value;
+                }
+                var operand = Operand(e, type);
+                return (b, v) =>
+                {
+                    object expected = operand(b);
+                    object? actual = read(b, v);
+                    if (actual == null) return $"{path} expected {op} {expected}, actual unavailable";
+                    if (delta != null) actual = (long)(int)actual - (int)b.Saved[delta];
+                    int cmp = type == typeof(int) ? Convert.ToInt64(actual).CompareTo((long)(int)expected) : actual.Equals(expected) ? 0 : 1;
+                    bool ok = op switch { "eq" => cmp == 0, "ne" => cmp != 0, "gt" => cmp > 0,
+                        "lt" => cmp < 0, "ge" => cmp >= 0, "le" => cmp <= 0, _ => throw Invalid("bad comparison.") };
+                    return ok ? null : $"{path}{(delta == null ? "" : $" - ${delta}")} expected {op} {expected}, actual {actual}";
+                };
+            }
+
+            private Action<Branch> Expect(JsonElement e, int timeout)
+            {
+                Fields(e);
+                var tests = e.EnumerateObject().Select(p => Condition(p.Name, p.Value)).ToArray();
+                Assertions += tests.Length;
+                return b =>
+                {
+                    for (int elapsed = 0; ; ++elapsed)
+                    {
+                        var v = b.View;
+                        string diff = string.Join(", ", tests.Select(test => test(b, v)).Where(s => s != null));
+                        if (diff.Length == 0) return;
+                        if (elapsed == timeout)
+                            throw b.Failure(timeout == 0 ? diff : $"timeout after {timeout} ticks: {diff}");
+                        b.Next(", waiting for " + diff);
+                    }
+                };
+            }
+        }
+    }
+}

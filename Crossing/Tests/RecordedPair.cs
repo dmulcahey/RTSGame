@@ -1,0 +1,234 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+using Crossing;
+
+internal static class RecordedPair
+{
+    internal static void Run(string executable)
+    {
+        string[] keys = { "CROSSING_RECORD_DIR", "CROSSING_RECORD_SNAPSHOT", "CROSSING_RECORD_FINGERPRINT", "CROSSING_RECORD_KEEP" };
+        var saved = keys.Select(Environment.GetEnvironmentVariable).ToArray();
+        var root = Directory.CreateTempSubdirectory("crossing-pair-");
+        try
+        {
+            Environment.SetEnvironmentVariable(keys[0], root.FullName);
+            Environment.SetEnvironmentVariable(keys[1], "4");
+            Environment.SetEnvironmentVariable(keys[2], "3");
+            Environment.SetEnvironmentVariable(keys[3], "2");
+            CheckStorage(root.FullName);
+            NetworkChecks.RecordedRounds(executable, root.FullName);
+            Environment.SetEnvironmentVariable(keys[0], null);
+            Environment.SetEnvironmentVariable(keys[1], "-1");
+            Environment.SetEnvironmentVariable(keys[2], "0");
+            Environment.SetEnvironmentVariable(keys[3], "123456789012345");
+            using var disabled = HostRecordings.Start(new Duel(Arena.Ridge, Side.Custodians, Side.FarShore));
+            if (disabled != null || HostRecordings.SnapshotEvery != MatchRecording.DefaultSnapshotEvery ||
+                HostRecordings.FingerprintEvery != MatchRecording.DefaultFingerprintEvery || HostRecordings.Keep <= 0)
+                throw new InvalidOperationException("Invalid capture defaults");
+        }
+        catch
+        {
+            Console.Error.WriteLine("Preserved failed pair at " + root.FullName);
+            throw;
+        }
+        finally
+        {
+            for (int i = 0; i < keys.Length; ++i) Environment.SetEnvironmentVariable(keys[i], saved[i]);
+        }
+        if (Environment.GetEnvironmentVariable("CROSSING_KEEP_RECORDED_PAIR") == "1")
+            Console.WriteLine("Retained pair in " + root.FullName);
+        else root.Delete(true);
+    }
+
+    private static void CheckStorage(string root)
+    {
+        static void Reject(string path)
+        {
+            try { HostRecordings.PrivateDirectory(path); }
+            catch (Exception e) when (e is ArgumentException or UnauthorizedAccessException) { return; }
+            throw new InvalidOperationException("Unsafe recording path was accepted");
+        }
+        Reject("relative");
+        string file = Path.Combine(root, "original");
+        HostRecordings.WriteNew(file, new byte[] { 1 });
+        try
+        {
+            HostRecordings.WriteNew(file, new byte[] { 2 });
+            throw new InvalidOperationException("Capture replaced its source");
+        }
+        catch (IOException) { }
+        if (File.ReadAllBytes(file).Single() != 1 || File.Exists(file + ".partial"))
+            throw new InvalidOperationException("Capture damaged its source or left pending data");
+        if (!OperatingSystem.IsWindows())
+        {
+            string shared = Path.Combine(root, "shared");
+            Directory.CreateDirectory(shared);
+            File.SetUnixFileMode(shared, File.GetUnixFileMode(shared) | UnixFileMode.GroupRead);
+            Reject(shared);
+            Directory.CreateSymbolicLink(Path.Combine(root, "alias"), shared);
+            Reject(Path.Combine(root, "alias"));
+        }
+    }
+}
+
+internal static partial class NetworkChecks
+{
+    internal static void RecordedRounds(string executable, string root)
+    {
+        string completed = Path.Combine(root, "completed");
+        string[] Files() => Directory.Exists(completed) ? Directory.GetFiles(completed, "*.rcm") : Array.Empty<string>();
+        string Round(bool rematch)
+        {
+            var before = Files();
+            var rules = rematch ? RoleRules(true) : RidgeConfig.Default;
+            var board = rematch ? RoleBoard() : null;
+            var west = rematch ? Side.FarShore : Side.Custodians;
+            using var host = new DuelSession(executable, west, Arena.Ridge, false, "127.0.0.1", rules, board);
+            Wait(() => { host.Poll(); return host.Link?.Status == "Waiting for opponent"; }, "recorded pair lobby");
+            using var guest = DuelSession.Join(rematch ? Side.Custodians : Side.FarShore, host.Invite);
+            var links = new[] { host.Link!, guest.Link! };
+            DuelView[] Views() => links.Select(l => l.Latest!).ToArray();
+            void Until(Func<DuelView, bool> test, string reason)
+            {
+                try { Wait(() => links.All(l => l.Latest != null && test(l.Latest)), reason); }
+                catch (TimeoutException)
+                {
+                    foreach (var l in links)
+                    {
+                        var v = l.Latest;
+                        Console.Error.WriteLine($"{reason} status={l.Status}, tick={v?.Tick}, seat={v?.Seat}, plan={v?.Plan}, " +
+                            $"winner={v?.Winner}, stock={v?.Stock}, queue={v?.Units.FirstOrDefault(c=>c.Kind==Hull.Base && c.Seat==v.Seat)?.Queued}");
+                    }
+                    throw;
+                }
+            }
+            Until(v => v.Tick == 0, "recorded opening");
+            var opening = Views();
+            RidgePair(opening[0], opening[1]);
+            Require(opening[0].Own == west && opening.All(v => v.Plan == 0 && v.Stock == rules.StartAlloy &&
+                v.RivalHomePad < 0 && v.Units.All(u => u.Seat == v.Seat) && Headquarters(v).Queued == 0 &&
+                v.Config.Equals(rules)), "recorded opening inherited private state or prior orders");
+            Require(links.All(l => l.Send(new Directive(Maneuver.Commit, 1))), "recorded commits");
+            Until(v => v.Tick > 0, "recorded start");
+            foreach (var link in links)
+            {
+                int hq = Headquarters(link.Latest!).Id;
+                Require(link.Send(new Directive(Maneuver.CancelJob, hq, 1)) &&
+                    link.Send(new Directive(Maneuver.Train, hq, (int)Hull.Patrol)), "recorded orders");
+            }
+            Until(v => v.Tick >= 12 && Headquarters(v).Queued == 1, "recorded payment");
+            Require(Files().SequenceEqual(before), "a live match was published");
+            int loser = rematch ? 0 : 1;
+            Require(links[loser].Send(new Directive(Maneuver.Concede)), "recorded concession");
+            Until(v => v.Winner == 1 - loser, "recorded result");
+            var final = Views();
+            RidgePair(final[0], final[1]);
+            string path = Files().Except(before).Single();
+            if (!OperatingSystem.IsWindows())
+                Require(File.GetUnixFileMode(path) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "public recording");
+            return VerifyRound(path, rematch, rules, opening, final, loser);
+        }
+
+        Require(Round(false) != Round(true) && Files().Length == 2, "missing independent rematch");
+        // Exercise retention in a separate private directory so both halves
+        // of the representative pair can be kept as replayable references.
+        string controls = Path.Combine(root, "controls");
+        Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", controls);
+        Environment.SetEnvironmentVariable("CROSSING_RECORD_KEEP", "1");
+        var interrupted = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore);
+        using (HostRecordings.Start(interrupted))
+        {
+            Require(interrupted.Apply(0, new Directive(Maneuver.Commit, 1)) &&
+                interrupted.Apply(1, new Directive(Maneuver.Commit, 1)), "interrupted ready");
+            for (int i = 0; i < 5; i++) interrupted.Step();
+            Require(interrupted.Apply(0, new Directive(Maneuver.Concede)), "interrupted finish");
+            interrupted.Recording!.Dispose(); // Simulate recording failure after the last valid tick.
+        }
+        string failed = Directory.GetFiles(Path.Combine(controls, "failed"), "*.rcm").Single();
+        var first = File.ReadAllBytes(failed);
+        var prefix = RecordedMatch.Decode(first);
+        prefix.Verify();
+        Require(prefix.EndTick == 4 && prefix.InputCount == 2 && prefix.Fork(4).Winner == -1 &&
+            File.Exists(Path.ChangeExtension(failed, ".txt")), "retained an incomplete tail");
+        string oldest = HostRecordings.Store(controls, RecordedMatch.Decode(File.ReadAllBytes(Files()[0])), false);
+        string rotated = Path.Combine(controls, "completed");
+        string unrelated = Path.Combine(rotated, "host-original.rcm");
+        File.WriteAllText(unrelated, "original");
+        using (var solo = new DuelSession(executable, Side.Custodians, Arena.Ridge, true, "127.0.0.1"))
+        {
+            Wait(() => { solo.Poll(); return solo.Link?.Latest != null; }, "recorded solo admission");
+            Require(solo.Link!.Send(new Directive(Maneuver.Commit, 1)), "recorded solo ready");
+            Wait(() => solo.Link.Latest!.Tick >= 6, "recorded solo play");
+            solo.Link.Dispose();
+            Wait(() => !File.Exists(oldest), "recorded disconnect and rotation");
+        }
+        string fresh = Directory.GetFiles(rotated, "*.rcm").Single(f => f != unrelated);
+        var last = RecordedMatch.Decode(File.ReadAllBytes(fresh));
+        last.Verify();
+        var end = last.Input(last.InputCount - 1);
+        Require(Files().Length == 2 && File.ReadAllText(unrelated) == "original" && first.SequenceEqual(File.ReadAllBytes(failed)) &&
+            end.Origin == InputOrigin.Host && end.Order.Action == Maneuver.Concede && end.Accepted &&
+            last.Inputs.Any(i => i.Origin == InputOrigin.Controller && i.Accepted) && last.Fork(last.EndTick).Winner == 1,
+            "recorded disconnect, AI, rotation or failure retention");
+        Console.WriteLine("PASS recorded solo AI, host disconnect, bounded successes and retained interrupted evidence");
+    }
+
+    private static string VerifyRound(string path, bool rematch, RidgeConfig rules,
+        DuelView[] opening, DuelView[] final, int loser)
+    {
+        var match = RecordedMatch.Decode(File.ReadAllBytes(path));
+        match.Verify(); // Starts at the first checkpoint, in this process, separate from the native authority.
+        Require(!match.Staged && match.StartTick == 0 && match.EndTick == final[0].Tick &&
+            match.SnapshotEvery == 4 && match.FingerprintEvery == 3 && match.CheckpointCount >= 4 &&
+            match.FingerprintCount > match.CheckpointCount && (rematch || match.Seed.HasValue), "capture metadata");
+        var start = match.Fork(0, 0);
+        var result = match.Fork(match.EndTick);
+        try
+        {
+            RecordedPacket(start.WatchReport(-1));
+            throw new InvalidOperationException("A spectator packet reached the player wire");
+        }
+        catch (InvalidDataException) { }
+        Require(start.CanWatch && start.Winner == -1 && result.Winner == 1 - loser &&
+            match.InputCount == 7 && match.Input(6).Origin == InputOrigin.Player &&
+            match.Input(6).Order.Action == Maneuver.Concede && match.Input(6).Seat == loser, "recorded end");
+        for (int seat = 0; seat < 2; seat++)
+        {
+            var inputs = match.Inputs.Where(i => i.Seat == seat).ToArray();
+            Require(inputs[0].Origin == InputOrigin.Host && inputs[0].Tick == 0 &&
+                inputs[0].Order.Action == Maneuver.Commit && inputs[0].Accepted && inputs[0].Order.X == 0 &&
+                inputs[1].Order.Action == Maneuver.CancelJob && !inputs[1].Accepted &&
+                inputs[2].Order.Action == Maneuver.Train && inputs[2].Accepted &&
+                inputs.Skip(1).All(i => i.Origin == InputOrigin.Player), "recorded authority or input order");
+            Require(RecordedPacket(opening[seat]).SequenceEqual(RecordedPacket(start.View(seat))) &&
+                RecordedPacket(final[seat]).SequenceEqual(RecordedPacket(result.View(seat))), "recorded seat " + seat + " changed");
+            var job = Headquarters(final[seat]).Jobs.Single();
+            Require(job.Id == 1 && job.Kind == Hull.Patrol && job.Alloy == rules.Price(Hull.Patrol) &&
+                job.Alloy > 0 && final[seat].Stock == opening[seat].Stock - job.Alloy, "wrong recorded ticket");
+        }
+        // At the same tick, just before the concession, cancel the exact
+        // paid ticket instead. The other seat and original outcome stay intact.
+        var alternative = match.Fork(match.EndTick, 6);
+        var site = Headquarters(alternative.View(loser));
+        var cancel = new Directive(Maneuver.CancelJob, site.Id, site.Jobs.Single().Id);
+        Require(alternative.Winner == -1 && alternative.Apply(loser, cancel) && !alternative.Apply(loser, cancel) &&
+            alternative.View(loser).Stock == rules.StartAlloy && Headquarters(alternative.View(loser)).Queued == 0 &&
+            Headquarters(alternative.View(1 - loser)).Queued == 1 &&
+            alternative.Apply(1 - loser, new Directive(Maneuver.Concede)) && alternative.Winner == loser &&
+            match.Fork(match.EndTick).SaveState().SequenceEqual(result.SaveState()), "recorded branch leaked");
+        Console.WriteLine($"PASS recorded {(rematch ? "rematch" : "match")} board={start.BoardCode} seed={match.Seed} " +
+            $"draw={start.StartDraw} ticks={match.EndTick} checkpoints={match.CheckpointCount} winner={result.Winner} " +
+            $"bytes={new FileInfo(path).Length} hash={match.FinalFingerprint}");
+        return start.BoardCode;
+    }
+
+    private static byte[] RecordedPacket(DuelView view)
+    {
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        DuelWire.WriteView(writer, view);
+        return buffer.ToArray();
+    }
+}

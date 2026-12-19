@@ -48,7 +48,9 @@ namespace Crossing
                 var survey = map == Arena.Ridge ? board ?? RidgeMap.Generate(RandomNumberGenerator.GetInt32(int.MaxValue),false,config?.CoverCount ?? RidgeMap.Breaks) : null;
                 int Draw(int bank) => survey!.StartBasin(bank,RandomNumberGenerator.GetInt32(survey.Slots(bank)),RandomNumberGenerator.GetInt32(RidgeMap.StartsPerBank*2));
                 int starts = survey == null ? 0 : Draw(0) + RidgeMap.StartsPerBank*Draw(1);
-                Play(new Duel(map, first, other, config, bot, survey, starts), players);
+                var game = new Duel(map, first, other, config, bot, survey, starts);
+                using var recording = HostRecordings.Start(game);
+                Play(game, players, recording);
                 return 0;
             }
             catch (Exception e) when (DuelWire.NetworkError(e)) { return 3; }
@@ -107,13 +109,16 @@ namespace Crossing
             finally { foreach (Peer p in pending) p.Dispose(); }
         }
 
-        private static void Play(Duel duel, List<Peer> players)
+        private static void Play(Duel duel, List<Peer> players, HostRecordings? recording)
         {
             var clock = Stopwatch.StartNew();
             long step = Stopwatch.Frequency / Duel.Rate, next = step, heartbeat = 0;
             bool changed = true;
             while (true)
             {
+                // Finish private capture before the final report can trigger
+                // disposal of this short-lived host by the session owner.
+                if (duel.Winner != -1) recording?.Dispose();
                 // Poll input normally during a solo pause. Publish accepted
                 // changes even when Tick is frozen. The idle heartbeat is a
                 // normal Playing snapshot, never a return to the lobby.
@@ -122,7 +127,8 @@ namespace Crossing
                     for (int seat = 0; seat < players.Count; seat++)
                         if (!players[seat].Send(duel.View(seat)) && duel.Winner == -1)
                         {
-                            duel.Apply(seat, new Directive(Maneuver.Concede));
+                            duel.Submit(seat, new Directive(Maneuver.Concede), InputOrigin.Host);
+                            recording?.Dispose();
                             if (players.Count == 2)
                                 players[1 - seat].Send(duel.View(1 - seat));
                             return;
@@ -137,7 +143,7 @@ namespace Crossing
                 for (int seat = 0; seat < players.Count && duel.Winner == -1; seat++)
                 {
                     if (!players[seat].Receive(duel, seat, out bool accepted))
-                        changed |= duel.Apply(seat, new Directive(Maneuver.Concede));
+                        changed |= duel.Submit(seat, new Directive(Maneuver.Concede), InputOrigin.Host);
                     changed |= accepted;
                 }
                 if (duel.Winner == -1 && (!duel.Paused || changed))
@@ -222,7 +228,7 @@ namespace Crossing
                         if (duel.Map == Arena.Ridge && action == (byte)Maneuver.Commit)
                         {
                             if (unit != 1 || x != duel.BoardAgreement || y != duel.ConfigRevision) continue;
-                            changed |= duel.Apply(seat, new Directive(Maneuver.Commit, 1));
+                            changed |= duel.Submit(seat, new Directive(Maneuver.Commit, 1), InputOrigin.Host);
                             continue;
                         }
                         // Follow each directive’s typed frame. Do not

@@ -46,7 +46,13 @@ internal static class Checks
         {
             RunProbes(MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.OpponentStateChecks,
                 DuelChecks.MatchStateChecks, DuelChecks.RecordingChecks,
-                DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut);
+                DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,
+                DuelChecks.ScenarioScriptChecks);
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("CROSSING_RECORDED_PAIR") == "1")
+        {
+            RecordedPair.Run(Path.GetFullPath("Builds/Host/CrossingServer"));
             return;
         }
         if (Environment.GetEnvironmentVariable("CROSSING_ROLE_HOST") == "1")

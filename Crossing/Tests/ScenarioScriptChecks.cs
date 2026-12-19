@@ -1,0 +1,132 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        internal static void ScenarioScriptChecks()
+        {
+            var game = Match(solo:true);
+            using var recorder = game.Record(41, 13, watch:true);
+            game.Step();
+            Order(game, 0, Maneuver.Pause, 1);
+            Order(game, 0, Maneuver.Pause, 0);
+            Advance(game, 4);
+            var source = recorder.Capture();
+            byte[] archive = source.Encode();
+
+            // Restore between two inputs in the same tick, pay once, and
+            // track both the original ticket and the resulting head count.
+            const string production = @"{
+                ""version"":1,""tick"":1,""applied"":1,
+                ""actors"":{""base"":{""kind"":""Base"",""seat"":0},""first"":{""kind"":""Worker"",""seat"":0,""index"":0}},
+                ""steps"":[
+                    {""expect"":{""view.Paused"":true,""first.visible"":true,""base.detail.Offline"":false}},
+                    {""remember"":{""before"":""view.Stock"",""workers"":""count.0.Worker"",""kind"":""first.Kind""}},
+                    {""order"":{""action"":""Step""}},{""advance"":1},
+                    {""expect"":{""view.Paused"":true,""view.Tick"":2}},
+                    {""order"":{""action"":""Pause""}},
+                    {""order"":{""action"":""Train"",""unit"":""base"",""x"":""Hull.Worker""}},
+                    {""remember"":{""stock"":""view.Stock"",""paid"":""base.PaidAlloy"",""ticket"":""base.job.Id""}},
+                    {""expect"":{""base.jobs"":1,""base.job.Alloy"":""$paid"",""base.job.Kind"":""$kind"",
+                        ""view.Stock"":{""lt"":""$before""},""base.QueueTicks"":{""gt"":0}}},
+                    {""perspective"":1},{""expect"":{""view.Seat"":1,""base.visible"":false,""count.0.Worker"":0}},
+                    {""perspective"":0},{""advance"":1},
+                    {""expect"":{""base.job.Id"":""$ticket"",""base.State"":""Train""}},
+                    {""waitUntil"":{""expect"":{""base.jobs"":0,""count.0.Worker"":{""delta"":""$workers"",""eq"":1}},""timeout"":600}},
+                    {""advance"":15},{""expect"":{""base.Queued"":0,""view.Stock"":""$stock"",""count.0.Worker"":{""delta"":""$workers"",""eq"":1}}}
+                ]}";
+            int forks = 0;
+            var paid = ScenarioScript.Run(production, source, branch =>
+            {
+                ++forks;
+                Require(branch.Tick == 1 && branch.Paused && branch.CanWatch && branch.Recording != null, "Script observer timing");
+            });
+            Require(forks == 1 && ScenarioScript.Assertions(production) == 20 && paid.InputCount == 3 &&
+                paid.Input(2).Order.Action == Maneuver.Train && !paid.Staged, "Script conditions, order count or provenance");
+            RecordedMatch.Decode(paid.Encode()).Verify();
+            Require(ScenarioScript.Run(production, source).FinalFingerprint == paid.FinalFingerprint, "Repeated fork diverged");
+
+            // An alternative from the just-paid frame uses the saved ticket as
+            // a real order argument. It must leave the successful run untouched.
+            const string cancel = @"{""version"":1,""tick"":2,""steps"":[
+                {""actors"":{""home"":{""id"":3,""kind"":""Base""}}},
+                {""remember"":{""stock"":""view.Stock"",""price"":""home.job.Alloy"",""ticket"":""home.job.Id""}},
+                {""order"":{""action"":""CancelJob"",""unit"":""home"",""x"":""$ticket""}},
+                {""waitUntil"":{""timeout"":1,""expect"":{""home.jobs"":0,""view.Stock"":{""delta"":""$stock"",""eq"":""$price""}}}}
+            ]}";
+            var refund = ScenarioScript.Run(cancel, paid);
+            refund.Verify();
+            Require(refund.EndTick == 2 && refund.InputCount == 1 && paid.Fork(2).View(0).Units.Single(u => u.Id == 3).Jobs.Length == 1,
+                "Immediate refund changed paid history or consumed an extra tick");
+
+            const string ai = @"{""version"":1,""tick"":1,""ai"":[1],""steps"":[
+                {""expect"":{""view.Paused"":false}},{""advance"":90},{""ai"":[]},{""advance"":90},
+                {""expect"":{""view.Tick"":181}}]}";
+            var fresh = ScenarioScript.Run(ai, source);
+            fresh.Verify();
+            Require(fresh.Inputs.Any(i => i.Origin == InputOrigin.Decision) &&
+                fresh.Inputs.All(i => i.Seat == 1 && i.Tick < 91), "Fresh AI selection or stop");
+            ScriptFailures(source);
+            Require(archive.SequenceEqual(source.Encode()) && game.Tick == 5, "Branch rewrote the original");
+            recorder.Staged();
+            const string staged = @"{""version"":1,""tick"":5,""steps"":[{""expect"":{""view.Tick"":5}}]}";
+            var marked = RecordedMatch.Read(ScenarioScript.Run(staged, recorder.Capture()).Encode());
+            marked.Verify();
+            Require(marked.Staged && marked.InputCount == 0 && !source.Staged, "Staged fork lost provenance or relabelled original");
+            Console.WriteLine($"PASS scenario script v{ScenarioScript.Version}, paid release by {paid.EndTick}, refund, staging, private views, clock, " +
+                $"AI, {fresh.InputCount} fresh records, failure archives, schema rejection");
+        }
+
+        private static void ScriptFailures(RecordedMatch source)
+        {
+            static string Script(string steps) => "{\"version\":1,\"tick\":1,\"steps\":[" + steps + "]}";
+            const string tick = "{\"expect\":{\"view.Tick\":1}}";
+            foreach (string invalid in new[]
+            {
+                Script(""), Script("{\"advance\":1}"), Script(tick).Replace("\"version\":1", "\"version\":2"),
+                Script(tick).Replace("\"tick\":1", "\"tick\":1,\"extra\":false"),
+                Script("{\"expect\":{\"view.Tick\":1,\"view.Tick\":2}}"),
+                Script("{\"expect\":{\"\\ud800.State\":0}}"), Script("{\"expect\":{\"view.Map\":\"\\ud800\"}}"),
+                Script("{\"expect\":{\"view.Map\":\"\ud800\"}}"),
+                Script("{\"expect\":{\"view.Tick\":true}}"), Script("{\"expect\":{\"view.Stock\":\"$missing\"}}"),
+                Script("{\"expect\":{\"view.Map\":\"2\"}}"), Script("{\"expect\":{\"view.Config\":0}}"),
+                Script("{\"expect\":{\"view.Paused\":{\"lt\":true}}}"),
+                Script("{\"waitUntil\":{\"timeout\":0,\"expect\":{\"view.Tick\":1}}}"),
+                Script("{\"ai\":[1,1]}," + tick), Script("{\"advance\":1,\"ai\":[]}," + tick),
+                Script("{\"spawn\":{}}," + tick), Script("{\"order\":{\"action\":\"0\"}}," + tick),
+                Script("{\"order\":{\"action\":\"Stop\",\"unit\":\"absent\"}}," + tick),
+                Script("{\"actors\":{\"a\":{\"id\":5,\"index\":0}}}," + tick),
+                Script("{\"advance\":1000001}," + tick),
+                Script("{\"remember\":{\"flag\":\"view.Paused\"}},{\"expect\":{\"view.Tick\":\"$flag\"}}")
+            })
+            {
+                try { ScenarioScript.Assertions(invalid); throw new Exception("Accepted invalid scenario " + invalid); }
+                catch (InvalidDataException) { }
+            }
+
+            void Failure(string json, int at, params string[] fragments)
+            {
+                try { ScenarioScript.Run(json, source); throw new Exception("Missed scenario failure"); }
+                catch (InvalidOperationException ex)
+                {
+                    Require(fragments.All(ex.Message.Contains), "Missing live diagnostics: " + ex.Message);
+                    Require(ex.Data["ScenarioRun"] is RecordedMatch, "Missing failure archive");
+                    var failed = (RecordedMatch)ex.Data["ScenarioRun"]!;
+                    Require(failed.EndTick == at, "Stale failure tick");
+                    failed.Verify();
+                }
+            }
+            Failure(Script("{\"waitUntil\":{\"timeout\":3,\"expect\":{\"view.Tick\":8}}}"), 4,
+                "step 1, tick 4", "timeout", "expected eq 8, actual 4", "Stock=");
+            Failure(Script("{\"order\":{\"seat\":1,\"action\":\"Pause\",\"unit\":1}}," + tick), 1,
+                "step 1, tick 1", "actual rejected");
+            Failure(Script("{\"actors\":{\"a\":{\"kind\":\"Worker\"}}}," + tick), 1, "one match");
+            Failure(Script("{\"advance\":1}," + tick).Replace("\"tick\":1", "\"tick\":1,\"applied\":1"), 1,
+                "clock held", "Paused=True");
+        }
+    }
+}
