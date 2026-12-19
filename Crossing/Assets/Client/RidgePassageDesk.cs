@@ -158,8 +158,13 @@ namespace Crossing
             string site=v.Layout.Wilds && NewSpan(i) && (p.Built || p.Builder>0 || planned!=0)
                 ? "   "+BridgePosition(v.Layout,GuideBridgeY(v,i)) : "";
             string rating=p.Cable ? "  ·  "+CableRating : "";
-            return $"{PassageName(v.Layout,i)}{site}  ·  {source}  ·  {state}{rating}";
+            string row=$"{PassageName(v.Layout,i)}{site}  ·  {source}  ·  {state}{rating}";
+            if (ui.LabelWidth(row,PassageSize(row),true)>524)
+                row=row.Replace("Last seen ","Seen ").Replace("   "," ").Replace("  "," ");
+            return row;
         }
+
+        private static int PassageSize(string summary)=>summary.Length>60 ? 14 : 15;
 
         private void PassagePins(DuelView v,Rect card)
         {
@@ -238,7 +243,7 @@ namespace Crossing
                     ClearBridgeSite();
                     crossing=index;
                     painted=Sheet.None;
-                },active:i==crossing,size:summary.Length>60 ? 14 : 15);
+                },active:i==crossing,size:PassageSize(summary));
             }
             int price=permit.Alloy,duration=permit.Ticks;
             int planned=PlannedEngineer(span),exposed=0,attacking=0;
@@ -280,7 +285,8 @@ namespace Crossing
                 own ? $"{job}   ·   Agreed time on site {JobTime(p.Total)}" :
                 $"{job}    ·    Current quote {price} alloy    ·    {JobTime(duration)} on site";
             int top=213+spacing*v.Passages.Length;
-            RosterLine(top,report,p.Warning>0 ? Amber : White,15,true);
+            RosterLine(top,report,p.Warning>0 ? Amber : White,15,true,
+                p.Open && p.Warning==0 ? $"Breach · {attacking} assigned · {exposed} of yours on the break section" : "");
             if (own)
             {
                 var crew=RidgeSelection.Find(v,p.Builder);

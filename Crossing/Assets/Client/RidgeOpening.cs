@@ -93,7 +93,7 @@ namespace Crossing
                 campusOpen || tacticsOpen || crossingsOpen || ordersOpen || utilitiesOpen || rosterOpen) return default;
             var works=v.HomeWorks;
             bool fs=v.Own==Side.FarShore;
-            Contact? hauler=null,producer=null,scout=null;
+            Contact? hauler=null,producer=null,scout=null,marching=null;
             bool free=false,depot=false,building=false,training=false;
             int pausedDepot=0;
             foreach (var u in v.Units)
@@ -124,12 +124,20 @@ namespace Crossing
                 }
                 if (u.Kind==Hull.Scout) scout??=u;
                 if (u.Kind!=Hull.Worker) continue;
+                if (u.Cargo>0 && u.State==Work.Move && selected.Contains(u.Id)) marching??=u;
                 free|=OpeningWorker(u);
                 if (u.Scrap==0 && u.AmmoPack==0 &&
                     (u.State==Work.Gather || u.State==Work.Return || fs && works.Online && u.State==Work.Commission))
                 {
                     if (hauler==null || hauler.Cargo==0 && u.Cargo>0) hauler=u;
                 }
+            }
+            if (marching!=null)
+            {
+                float dx=marching.TargetX-marching.X,dy=marching.TargetY-marching.Y;
+                string load=marching.CargoKind==1 ? "rare" : "alloy";
+                return (FirstFocus.Follow,marching.Id,$"{marching.Cargo} {load} aboard",
+                    $"{Mathf.Sqrt(dx*dx+dy*dy)*.001f:0.#} m to destination","Follow");
             }
             bool alloy=v.Delivered>0 || v.AlloyFraction>0;
             bool paid=alloy || v.DeliveredRare>0 || v.RareFraction>0;

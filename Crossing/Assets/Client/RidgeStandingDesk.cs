@@ -272,13 +272,24 @@ namespace Crossing
                 int id=warning.Id;
                 ui.Fill(FirstOrderArea,Slate);
                 ui.Cell(FirstOrderArea,()=>SelectContact(id),warning:true);
-                ui.Fit(FirstOrderArea,$"{waits} waiting   ·   #{id}  "+report.Status+(report.Hint.Length>0 && !ordersOpen ? "   ·   O" : ""),
-                    15,Amber,true,TextAnchor.MiddleCenter);
+                string actor=$"{waits} waiting   ·   #{id}";
+                string key=report.Hint.Length>0 && !ordersOpen ? "   ·   O" : "";
+                string notice=actor+"  "+report.Status+key;
+                if(ui.LabelWidth(notice,13,true)<=FirstOrderArea.width)
+                    ui.Fit(FirstOrderArea,notice,15,Amber,true,TextAnchor.MiddleCenter);
+                else
+                {
+                    var line=FirstOrderArea;
+                    line.height=19;
+                    ui.Fit(line,actor+key,14,Amber,true,TextAnchor.MiddleCenter);
+                    line.y=FirstOrderArea.yMax-line.height;
+                    ui.Fit(line,report.Status,14,Amber,align:TextAnchor.MiddleCenter);
+                }
             }
             if(!ordersOpen) return;
             ui.Card(new Rect(16,119,500,451));
-            void Note(int y,string text,Color colour,int size=16,bool strong=false) =>
-                ui.Text(new Rect(32,y,468,25),text,size,colour,strong);
+            void Note(int y,string text,Color colour,int size=16,bool strong=false,string compact="") =>
+                CommandLine(new Rect(32,y,468,25),text,size,colour,strong,compact);
             void Choice(int n,int y,int cols,string title,Action action,bool enabled,bool current)
             {
                 float w=474f/cols;
@@ -324,14 +335,16 @@ namespace Crossing
                 Job(1,"Rare",Duty.Rare,rare,workers>0);
                 Job(2,"Repair here",Duty.Service,service,available>0);
                 Job(3,"Manual",Duty.Off,0,active>0);
-                Note(255,workers>0 && available<workers ? "Loaded workers must unload before repair duty." :
-                    "Repair near this post. Gatherers stay on the same resource.",Quiet,15);
+                if(workers>0 && available<workers) Note(255,"Loaded workers must unload before repair duty.",Quiet,15);
+                else Note(255,"Repair near this post. Gatherers stay on the same resource.",Quiet,15,
+                    compact:"Repair nearby. Gatherers keep the same resource.");
                 ui.Button(new Rect(32,287,228,38),"Scout   /   withdraw  "+(retreat>0?retreat.ToString():""),
                     ()=>SetPolicy(Maneuver.Duty,(int)Duty.ReturnOnContact),enabled:scouts>0,active:retreat>0,size:15);
-                NoteRight("Return to launch point when\ninside a visible threat’s range.");
-                void NoteRight(string text) => ui.Text(new Rect(271,281,229,51),text,15,Quiet);
+                CommandLine(new Rect(271,281,229,51),"Return to launch point when\ninside a visible threat’s range.",
+                    15,Quiet,compact:"Return to start if within\na visible threat’s range.");
             }
-            Note(351,"LOCAL FIRE    /    EXPLICIT TARGETS TAKE PRIORITY",Mint,14,true);
+            Note(351,"LOCAL FIRE    /    EXPLICIT TARGETS TAKE PRIORITY",Mint,14,true,
+                "LOCAL FIRE / EXPLICIT TARGETS TAKE PRIORITY");
             void Fire(int i,string title,FirePolicy policy,int n) => Choice(i,377,3,title+(n>0?"  "+n:""),
                 ()=>SetPolicy(Maneuver.Stance,(int)policy),armed>0,n>0);
             Fire(0,"At will",FirePolicy.Free,free);

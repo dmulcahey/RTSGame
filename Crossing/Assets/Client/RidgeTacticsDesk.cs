@@ -208,19 +208,29 @@ namespace Crossing
             int stage=RidgeTactics.Phase(cfg,v.Tick),light=RidgeTactics.Light(cfg,v.Tick);
             int remains=cfg.WeatherTicks==0?0:cfg.WeatherTicks-v.Tick%cfg.WeatherTicks;
             string sky=RidgeTactics.Sky(stage);
-            string next=remains>0 && remains<=Duel.Rate*15?
-                $"→{RidgeTactics.Sky((stage+1)%4)} {(remains+Duel.Rate-1)/Duel.Rate}s":"";
-            CommandTab(CommandTool.Tactics,"T","Tactics",ToggleTactics,tacticsOpen,$"{sky} {light}%{next}");
+            string next=RidgeTactics.Sky((stage+1)%4);
+            int seconds=(remains+Duel.Rate-1)/Duel.Rate;
+            string status=$"{sky} {light}%";
+            if(remains>0 && remains<=Duel.Rate*15)
+            {
+                float width=ToolArea(CommandTool.Tactics).width-(CompactCommands ? 2 : 8);
+                string forecast=$"→{next} {seconds}s";
+                status+=forecast;
+                if(ui.LabelWidth(status,12,false)>width) status=sky+forecast;
+                if(ui.LabelWidth(status,12,false)>width) status=forecast;
+            }
+            CommandTab(CommandTool.Tactics,"T","Tactics",ToggleTactics,tacticsOpen,status);
             if(!tacticsOpen) return;
             var actor=TacticalActor(v);
             ui.Card(new Rect(16,161,566,425));
-            void Line(int y,string t,Color col,int size=16,bool strong=false)=>
-                ui.Text(new Rect(31,y,536,26),t,size,col,strong);
-            Line(170,$"{sky}   ·   {light}% sight    ·    downhill up to +{cfg.HighSight}%    ·    edge −{cfg.CoverGuard}%",White,16,true);
+            void Line(int y,string t,Color col,int size=16,bool strong=false,string compact="")=>
+                CommandLine(new Rect(31,y,536,26),t,size,col,strong,compact);
+            Line(170,$"{sky}   ·   {light}% sight    ·    downhill up to +{cfg.HighSight}%    ·    edge −{cfg.CoverGuard}%",White,16,true,
+                $"{sky} · {light}% sight · downhill up to +{cfg.HighSight}% · edge −{cfg.CoverGuard}%");
             string incoming=actor==null?"":IncomingText(v,actor);
             if(incoming.Length!=0) ui.Fit(new Rect(31,198,536,26),incoming,16,Amber,true);
             else Line(198, cfg.WeatherTicks==0?"Clear daylight fixed in Admin":
-                $"Next  {RidgeTactics.Sky((stage+1)%4)}   ·   {(remains+Duel.Rate-1)/Duel.Rate}s    ·    weapon range unchanged",Quiet);
+                $"Next  {next}   ·   {seconds}s    ·    weapon range unchanged",Quiet);
             if(actor==null)
             {
                 Line(248,"Select one mobile unit to give field orders.",White,18,true);
@@ -349,7 +359,8 @@ namespace Crossing
                     active:u.AimSite==choice,enabled:u.AimSite!=choice,size:15);
             }
             Line(533,v.Layout.Wilds?"Clear a blocking grove to pass. Rock under tree screens stays solid.":
-                "Trees hide scouts. Relays watch the bank. Rock stays solid.",Quiet,15);
+                "Trees hide scouts. Relays watch the bank. Rock stays solid.",Quiet,15,
+                compact:v.Layout.Wilds ? "Clear groves to pass. Rock under tree screens stays solid." : "");
         }
     }
 }

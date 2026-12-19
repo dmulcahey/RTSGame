@@ -233,8 +233,14 @@ namespace Crossing
                 int id=flagged.Id;
                 string issue=t.Blocked!=null ? "Exit blocked" : "Needs worker";
                 ui.Cell(queue,()=>SelectContact(id),warning:true);
-                ui.Fit(new Rect(queue.x+4,17,128,21),$"{RidgeTitle(flagged.Kind,v.Own)} · {t.Queued} queued",
-                    15,White,align:TextAnchor.MiddleCenter);
+                var caption=new Rect(queue.x+4,17,128,21);
+                string summary=$"{RidgeTitle(flagged.Kind,v.Own)} · {t.Queued} queued";
+                if (ui.LabelWidth(summary,13,false)>caption.width)
+                {
+                    summary=$"#{id} · {t.Queued} queued";
+                    if (ui.LabelWidth(summary,13,false)>caption.width) summary=$"#{id} · Q {t.Queued}";
+                }
+                ui.Fit(caption,summary,15,White,align:TextAnchor.MiddleCenter);
                 ui.Text(new Rect(queue.x,37,queue.width,23),issue,16,Amber,true,TextAnchor.MiddleCenter);
             }
             else StockValue(queue,StockMark.Queue,"Queued",t.Queued.ToString(),White);

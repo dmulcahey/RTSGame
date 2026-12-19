@@ -66,12 +66,14 @@ namespace Crossing
         private readonly List<Intent> plans=new List<Intent>(PlanRows);
         private bool planning,addingPlan,resumeRequested;
         private int planSent,planSkipped;
+        private Directive plannedResume;
 
         private void ClearPlans()
         {
             if (planning) adminPending=null;
             planning=addingPlan=resumeRequested=false;
             planSent=planSkipped=0;
+            plannedResume=default;
             plans.Clear();
         }
 
@@ -107,6 +109,7 @@ namespace Crossing
             if (!SendPlan(batch.ToArray(),v.Tick)) return false;
             planSent=batch.Count;
             planSkipped=skipped;
+            plannedResume=skipped==0 && batch.Count==1 && batch[0].Action==Maneuver.ResumeSite ? batch[0] : default;
             // The writer now owns the batch. A late confirmation cannot
             // cause an automatic retry, even if Admin's timeout expires.
             plans.Clear();
@@ -126,7 +129,10 @@ namespace Crossing
             }
             Notice(!resumeRequested && planSent==0 ? "Pause not confirmed. No planned orders sent." :
                 planSkipped>0 ? $"Resumed   ·   {planSent} sent   ·   {planSkipped} stale orders skipped" :
+                planSent==1 ? "Resumed   ·   1 order sent for validation" :
                 planSent>0 ? $"Resumed   ·   {planSent} orders sent for validation" : "Resumed.");
+            if (resumeRequested && plannedResume.Action==Maneuver.ResumeSite)
+                ObserveResumedSite(v,plannedResume);
             ClearPlans();
             painted=Sheet.None;
         }

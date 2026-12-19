@@ -10,6 +10,7 @@ namespace Crossing
         private bool siteOverHud;
         private string? siteNotice;
         private RidgeOrders.Order requestedSiteOrder;
+        private int completingSite;
 
         private bool HasSelectedWorker(DuelView v)
         {
@@ -28,15 +29,37 @@ namespace Crossing
                 "build "+RidgeTitle(RidgeSiting.Kind(order.Action),v.Own);
             Acknowledge($"Worker #{order.WorkerId}   ·   Requested to {action}.");
             if (planning) return;
+            completingSite=0;
             requestedSiteOrder=order;
+            siteNotice=message;
+        }
+
+        // A resume receipt alone cannot establish whether a planned order succeeded.
+        // Only the matching worker and the owner's actual site report can do so.
+        private void ObserveResumedSite(DuelView v,Directive order)
+        {
+            var worker=RidgeSelection.Find(v,order.Unit);
+            if (worker!=null && worker.Seat==v.Seat && worker.State==Work.Build && worker.FoundationId==order.X)
+                Notice($"Worker #{worker.Id} assigned to resume #{order.X}.");
+            completingSite=order.X;
             siteNotice=message;
         }
 
         private void ObserveSiteOrder(DuelView v)
         {
             if (siteNotice==null) return;
-            if (message!=siteNotice || !v.Layout.FreePlacement || Time.unscaledTime>=until)
+            if (!ReferenceEquals(message,siteNotice) || !v.Layout.FreePlacement || Time.unscaledTime>=until)
             { siteNotice=null; return; }
+            if (completingSite!=0)
+            {
+                var site=RidgeSelection.Find(v,completingSite);
+                if (site!=null && site.Seat==v.Seat && site.Health>0 && site.BuildTicks==0)
+                {
+                    Notice($"{RidgeTitle(site.Kind,v.Own)} #{site.Id} complete.");
+                    siteNotice=null;
+                }
+                return;
+            }
             var request=requestedSiteOrder;
             var u=RidgeSelection.Find(v,request.WorkerId);
             if (u==null || u.Seat!=v.Seat || u.State!=Work.Build) return;

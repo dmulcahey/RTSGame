@@ -72,8 +72,8 @@ namespace Crossing
             else ProductionPage(v);
         }
 
-        private void RosterLine(int y,string text,Color color,int size=15,bool bold=false) =>
-            ui.Text(new Rect(30,y,524,26),text,size,color,bold);
+        private void RosterLine(int y,string text,Color color,int size=15,bool bold=false,string compact="") =>
+            CommandLine(new Rect(30,y,524,26),text,size,color,bold,compact);
 
         private static string JobTime(int ticks) => ticks>0 && ticks<Duel.Rate ?
             $"{ticks/(float)Duel.Rate:0.00} s" : $"{ticks/(float)Duel.Rate:0.0} s";
@@ -215,7 +215,8 @@ namespace Crossing
                     $"{info.Members}/{complement} staffed    ·    {info.Originals} original    ·    {info.Replacements} replacements to date",White);
                 RosterLine(307,$"Rank {info.Rank}/{CrewInfo.TopRank}    ·    Highest rank {info.Honours}    ·    Service credits {info.Credits}",White);
                 RosterLine(337,complement==1 ? "Service and honours belong to this individual." :
-                    "New members train on duty. The crew keeps its name and honours.",Quiet,14);
+                    "New members train on duty. The crew keeps its name and honours.",Quiet,14,
+                    compact:"New members train on duty. Crew name and honours stay.");
             }
             ui.Fill(new Rect(30,374,524,1),Hair);
             RosterLine(382,$"Honour roll    ·    Last {CrewInfo.RollLimit} lost crews",Amber,16,true);

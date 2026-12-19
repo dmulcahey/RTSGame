@@ -89,6 +89,12 @@ namespace Crossing
         // Below this scale even a 12-point label reaches FieldHud's eight-pixel floor.
         private bool CompactCommands=>Scale<2f/3f;
 
+        private void CommandLine(Rect box,string text,int size,Color color,bool bold=false,string compact="")
+        {
+            if(compact.Length>0 && ui.LabelWidth(text,size,bold)>box.width) text=compact;
+            ui.Text(box,text,size,color,bold);
+        }
+
         private void CommandTab(CommandTool tool,string key,string label,Action activate,
             bool open,string detail="",bool warning=false)
         {
