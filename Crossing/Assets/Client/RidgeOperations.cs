@@ -241,11 +241,14 @@ namespace Crossing
                     capture==Standby.Budget?"Need more stock":
                     recovery.CanStrip && recovery.Carrier!=recovery.Builder?$"Strip #{recovery.Carrier} · Rebuild #{recovery.Builder}":
                     "Worker #"+recovery.Builder;
-                Line(488,$"{RidgeOrders.Name(w.Kind)} #{id}   ·   {w.Amount} scrap   ·   {note}    {i+1}/{v.Wrecks.Length}",White,15,true);
-                ui.Button(new Rect(30,522,112,37),"Next wreck",()=>wreckId=nextScrap,enabled:v.Wrecks.Length>1,size:14);
-                ui.Button(new Rect(149,522,145,37),"Strip one load",
+                ui.Fit(new Rect(30,482,424,22),$"{RidgeOrders.Name(w.Kind)} #{id}   ·   {w.Amount} scrap",15,White,true);
+                ui.Fit(new Rect(454,482,97,22),$"{i+1}/{v.Wrecks.Length}",14,Quiet,align:TextAnchor.MiddleRight);
+                ui.Fit(new Rect(30,504,521,22),note,15,recovery.CanRebuild ? Mint : White);
+                const int row = 532;
+                ui.Button(new Rect(30,row,112,37),"Next wreck",()=>wreckId=nextScrap,enabled:v.Wrecks.Length>1,size:14);
+                ui.Button(new Rect(149,row,145,37),"Strip one load",
                     ()=>Utility(new Directive(Maneuver.Recover,recovery.Carrier,id)),enabled:recovery.CanStrip,size:14);
-                ui.Button(new Rect(302,522,249,37),$"Rebuild   {price} alloy  {rare} rare",
+                ui.Button(new Rect(302,row,249,37),$"Rebuild   {price} alloy  {rare} rare",
                     ()=>Utility(new Directive(Maneuver.Recover,recovery.Builder,id,1)),
                     enabled:recovery.CanRebuild,size:14);
             }
