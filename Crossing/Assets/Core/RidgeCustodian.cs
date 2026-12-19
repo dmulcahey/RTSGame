@@ -135,10 +135,11 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private int HouseholdSupply(int seat)
+        private int HouseholdSupply(int seat,int? depotPower=null)
         {
             int power = Config.WorksPower;
             if (power >= Config.WorksReserve) return power;
+            if (depotPower.HasValue) return power+depotPower.Value;
             foreach (var site in units)
                 if (site.Seat == seat && site.Kind == Hull.Depot && site.BuildTicks == 0 && site.Health > 0)
                     power += Config.DepotPower;
@@ -258,11 +259,12 @@ namespace Crossing
                 ? worker : null;
         }
 
-        private void CivicBudget(int seat, GridBudget budget)
+        private void CivicBudget(int seat, GridBudget budget,bool clinics)
         {
             if (sides[seat] != Side.Custodians) return;
             var plans = budget == grid[seat] ? clinicFeeds[seat] : clinicForecast;
             plans.Clear();
+            if (!clinics) return;
             int draw = Config.ClinicPower, capacity = 2 * draw * Config.WorksSeat;
             bool reserve = study[seat].Branch == 2, mutual = study[seat].Branch == 1;
             foreach (var site in units)

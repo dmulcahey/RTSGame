@@ -146,7 +146,7 @@ namespace Crossing
                     // in the owner's report, including during paused edits.
                     bool idle=u.RepairId>=0 && (Find(u.RepairId) is not Unit repair ||
                             opening && repair.Seat!=seat || !RidgeVisible(seat,repair)) ||
-                        u.State==Work.Salvage && !KnownWreck(u);
+                        u.State==Work.Salvage && VisibleWreck(u.Seat,u.WreckId)<0;
                     stands[count++]=new RidgeHarvestFacts.Stand(u.Id,u.Kind,
                         idle ? Round(u.X) : u.TargetX,idle ? Round(u.Y) : u.TargetY);
                 }
@@ -154,13 +154,6 @@ namespace Crossing
             return new RidgeHarvestFacts(seat,sides[seat],roads,Config,homePads[seat],
                 RidgeActions.KilnClosed(works[seat]),warnings,observed,amount,stands,count,target,
                 threats?.ToArray() ?? Array.Empty<Contact>());
-        }
-
-        private bool KnownWreck(Unit u)
-        {
-            foreach(var w in wrecks)
-                if(w.Id==u.WreckId && RidgeVisible(u.Seat,w.X,w.Y)) return true;
-            return false;
         }
     }
 }

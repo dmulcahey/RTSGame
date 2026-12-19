@@ -116,75 +116,92 @@ namespace Crossing
 
         private bool GridRuns(Unit u) => !grid[u.Seat].Held.ContainsKey(u.Id);
 
+        private readonly struct GridLoad
+        {
+            internal readonly int Id, Categories;
+            internal readonly byte Mode;
+            internal GridLoad(Unit site,int categories)
+            { Id=site.Id; Mode=site.GridMode; Categories=categories; }
+        }
+
+        // Rebuild for each observation. A paused order, a volley or a lost
+        // operator can change the answer without a new clock tick. Retain no
+        // actor references or memberships across either allocation boundary.
         private void GridBudgetFor(int seat, GridBudget budget)
         {
             budget.Reset();
-            bool preferred = false;
+            bool preferred=false, clinics=false, service=false;
+            int count=0, depotPower=0;
+            Span<GridLoad> loads=stackalloc GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)];
             foreach (var u in units)
             {
-                if (u.Seat != seat || u.Health <= 0 || u.BuildTicks != 0) continue;
-                preferred |= u.GridMode == RidgeGrid.First;
-                if (u.Kind == Hull.Base)
+                if (u.Seat!=seat || u.Health<=0) continue;
+                if (u.Kind==Hull.Procession && u.Detail.Mode==FieldOp.Service) service=true;
+                if (u.BuildTicks!=0) continue;
+                if (u.Kind==Hull.Base)
                 {
-                    budget.PowerSupply += Config.BasePower;
-                    budget.ComputeSupply += Config.BaseCompute;
+                    budget.PowerSupply+=Config.BasePower;
+                    budget.ComputeSupply+=Config.BaseCompute;
                 }
-                else if (u.Kind == Hull.Depot)
+                else if (u.Kind==Hull.Depot)
                 {
-                    budget.PowerSupply += Config.DepotPower;
-                    budget.ComputeSupply += Config.DepotCompute;
+                    depotPower+=Config.DepotPower;
+                    budget.ComputeSupply+=Config.DepotCompute;
                 }
+                else if (u.Kind==Hull.Clinic) clinics=true;
+
+                // A finished job holding its physical exit draws no power.
+                int categories=u.Kind==Hull.Tower ? 1<<RidgeGrid.Defence : 0;
+                if ((u.QueueTicks>0 || u.DeployTicks>0) && u.Training.Count!=0)
+                    categories|=1<<RidgeGrid.Production;
+                if (layout.WorldScale ? u.Lab.Id!=0 : study[seat].Id!=0 && study[seat].Site==u.Id)
+                    categories|=1<<RidgeGrid.Research;
+                if (categories==0) continue;
+                if (count==loads.Length)
+                {
+                    // Unusual staged rosters can exceed the installed site
+                    // envelope. Never truncate a valid load or grow the stack.
+                    var expanded=new GridLoad[units.Count];
+                    loads.CopyTo(expanded);
+                    loads=expanded;
+                }
+                loads[count++]=new GridLoad(u,categories);
+                preferred|=u.GridMode==RidgeGrid.First;
             }
 
-            SupplyWorks(seat,budget);
-            LandmarkBudget(seat,budget);
-            // Stable construction order breaks ties. Passive guns at HQ,
-            // manual labour, field repairs and completed jobs awaiting an
-            // open exit all remain available during a shortage.
-            void Allocate(int category, bool first)
+            budget.PowerSupply+=depotPower;
+            SupplyWorks(seat,budget,depotPower);
+            if(service) LandmarkBudget(seat,budget);
+            if(count!=0)
             {
-                foreach (var u in units)
-                {
-                    if (u.Seat != seat || u.Health <= 0 || u.BuildTicks != 0 ||
-                        (u.GridMode == RidgeGrid.First) != first) continue;
-                    int power, compute;
-                    switch (category)
-                    {
-                        case RidgeGrid.Production:
-                            if (u.QueueTicks <= 0 && u.DeployTicks <= 0 || u.Training.Count == 0) continue;
-                            power = Config.TrainPower;
-                            compute = Config.TrainCompute;
-                            break;
-                        case RidgeGrid.Research:
-                            if (layout.WorldScale ? u.Lab.Id == 0 :
-                                study[seat].Id == 0 || study[seat].Site != u.Id) continue;
-                            power = Config.StudyPower;
-                            compute = Config.StudyCompute;
-                            break;
-                        default:
-                            if (u.Kind != Hull.Tower) continue;
-                            power = Config.TowerPower;
-                            compute = 0;
-                            break;
-                    }
-                    // A disconnected load claims neither power nor compute.
-                    // Its ticket and the original paid terms stay intact.
-                    if (u.GridMode == RidgeGrid.Suspended) budget.Held.Add(u.Id, RidgeGrid.Power);
-                    else budget.Request(u.Id, power, compute);
-                }
+                var active=loads.Slice(0,count);
+                if(preferred) RequestGrid(seat,budget,active,true);
+                RequestGrid(seat,budget,active,false);
             }
+            CivicBudget(seat,budget,clinics);
+        }
 
-            void Categories(bool first)
+        // Priority before category, then original roster order. Never reserve
+        // compute for a disconnected site or split a joint request.
+        private void RequestGrid(int seat,GridBudget budget,ReadOnlySpan<GridLoad> loads,bool first)
+        {
+            int priority=gridPriority[seat];
+            RequestCategory(budget,loads,first,priority);
+            if(priority!=RidgeGrid.Production) RequestCategory(budget,loads,first,RidgeGrid.Production);
+            if(priority!=RidgeGrid.Defence) RequestCategory(budget,loads,first,RidgeGrid.Defence);
+            if(priority!=RidgeGrid.Research) RequestCategory(budget,loads,first,RidgeGrid.Research);
+        }
+
+        private void RequestCategory(GridBudget budget,ReadOnlySpan<GridLoad> loads,bool first,int category)
+        {
+            foreach(var load in loads)
             {
-                int priority = gridPriority[seat];
-                Allocate(priority, first);
-                if (priority != RidgeGrid.Production) Allocate(RidgeGrid.Production, first);
-                if (priority != RidgeGrid.Defence) Allocate(RidgeGrid.Defence, first);
-                if (priority != RidgeGrid.Research) Allocate(RidgeGrid.Research, first);
+                if ((load.Categories&(1<<category))==0 || (load.Mode==RidgeGrid.First)!=first) continue;
+                if (load.Mode==RidgeGrid.Suspended) budget.Held.Add(load.Id,RidgeGrid.Power);
+                else if(category==RidgeGrid.Production) budget.Request(load.Id,Config.TrainPower,Config.TrainCompute);
+                else if(category==RidgeGrid.Research) budget.Request(load.Id,Config.StudyPower,Config.StudyCompute);
+                else budget.Request(load.Id,Config.TowerPower,0);
             }
-            if (preferred) Categories(true);
-            Categories(false);
-            CivicBudget(seat,budget);
         }
 
         // Called only at the first lethal crossing in the simultaneous volley.

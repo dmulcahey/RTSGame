@@ -1,5 +1,6 @@
 #nullable enable
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Crossing
 {
@@ -159,6 +160,26 @@ namespace Crossing
 
         public static bool Prefer(Contact site, Contact? current) => current == null ||
             site.Queued < current.Queued || site.Queued == current.Queued && site.Id < current.Id;
+
+        // Choose only among the facilities the issuer selected. Queue depth
+        // then ID breaks ties. A busy but eligible site remains available if
+        // the player chose it alone. Use this roster only with its own report.
+        public Contact? Next(DuelView view,IReadOnlyCollection<int> selected,Hull kind,out int donor)
+        {
+            donor=0;
+            if (view.Seat!=seat || !RidgeStanding.Recruit(kind)) return null;
+            if (kind==Hull.Worker && RetrainId>0) donor=RetrainId;
+            bool specialist=RidgeDesigns.Added(kind);
+            Contact? best=null;
+            foreach (var site in view.Units)
+            {
+                if (site.Seat!=seat || site.Health<=0 || site.BuildTicks!=0 ||
+                    !Prefer(site,best) || !selected.Contains(site.Id)) continue;
+                if (specialist ? RidgeDesigns.Eligible(view,site,kind,this).Length==0 :
+                    Check(site,kind,donor>0)==Standby.Ready) best=site;
+            }
+            return best;
+        }
 
         public Standby Check(Contact site, Hull product, bool convert = false) =>
             Check(new RidgeProducer(seat, site), product, convert);

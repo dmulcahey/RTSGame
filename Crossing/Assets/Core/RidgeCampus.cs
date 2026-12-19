@@ -139,7 +139,7 @@ namespace Crossing
             works[seat].Rack-=take;reserveSpent[seat]+=take;
             return take;
         }
-        private void SupplyWorks(int seat,GridBudget budget)
+        private void SupplyWorks(int seat,GridBudget budget,int depotPower)
         {
             if(!works[seat].Online) return;
             budget.PowerSupply+=Config.WorksPower;
@@ -148,7 +148,7 @@ namespace Crossing
             // District output and completed depots serve households before
             // production. Preserve the HQ's emergency circuit on a shortfall.
             budget.PowerDemand+=demand;
-            budget.PowerUsed+=Math.Min(demand,HouseholdSupply(seat));
+            budget.PowerUsed+=Math.Min(demand,HouseholdSupply(seat,depotPower));
         }
         private void CivicUse(int seat)
         {

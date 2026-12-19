@@ -79,11 +79,14 @@ namespace Crossing
             return bay==0 ? "Clear a full-size assembly bay beside the producer." : "";
         }
 
-        public static string Eligible(DuelView v,Contact producer,Hull kind)
+        public static string Eligible(DuelView v,Contact producer,Hull kind) =>
+            Eligible(v,producer,kind,null);
+
+        internal static string Eligible(DuelView v,Contact producer,Hull kind,RidgeRecruitment? roster)
         {
             string reason=Prerequisite(v,producer,kind);
             if(reason.Length!=0) return reason;
-            return RidgeRecruitment.From(v).Check(producer,kind) switch
+            return (roster ?? RidgeRecruitment.From(v)).Check(producer,kind) switch
             {
                 Standby.Ready => "",
                 Standby.Capacity => "Free a queue or crew slot.",

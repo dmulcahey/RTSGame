@@ -80,31 +80,16 @@ namespace Crossing
             _=>RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Name : kind.ToString()
         };
 
-        private static Contact? Producer(DuelView v,IReadOnlyCollection<int> ids,Hull kind,
-            RidgeRecruitment roster,out int donor)
-        {
-            donor=kind==Hull.Worker ? Math.Max(0,roster.RetrainId) : 0;
-            if (!Active(v) || !RidgeStanding.Recruit(kind)) return null;
-            bool specialist=RidgeDesigns.Added(kind);
-            Contact? producer=null;
-            foreach (var u in v.Units)
-            {
-                if (!Selected(v,ids,u) || !RidgeRecruitment.Prefer(u,producer)) continue;
-                if (specialist ? RidgeDesigns.Eligible(v,u,kind).Length==0 :
-                    roster.Check(u,kind,donor>0)==Standby.Ready) producer=u;
-            }
-            return producer;
-        }
-
         internal static bool CanTrain(DuelView v,IReadOnlyCollection<int> ids,Hull kind) =>
             CanTrain(v,ids,kind,RidgeRecruitment.From(v));
 
         internal static bool CanTrain(DuelView v,IReadOnlyCollection<int> ids,Hull kind,RidgeRecruitment roster) =>
-            Producer(v,ids,kind,roster,out _)!=null;
+            Active(v) && roster.Next(v,ids,kind,out _)!=null;
 
         internal static int Train(DuelView v,IReadOnlyCollection<int> ids,Hull kind,Func<Directive,bool> send)
         {
-            var producer=Producer(v,ids,kind,RidgeRecruitment.From(v),out int donor);
+            if (!Active(v)) return 0;
+            var producer=RidgeRecruitment.From(v).Next(v,ids,kind,out int donor);
             return producer!=null && send(new Directive(Maneuver.Train,producer.Id,(int)kind,donor)) ? 1 : 0;
         }
 
