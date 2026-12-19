@@ -99,16 +99,16 @@ namespace Crossing
             Hull.Shuttle=>"Use Crossings   K   to work on a bridge.",
             Hull.Parasol=>"Use cover in the field or refit for cooling at a radiator yard.",
             Hull.Eccentric=>"A sweep needs a visible enemy in reach and room to turn.",
-            Hull.Procession when actor.Detail.Offline=>"Restore both substations, civic service, power and compute to resume.",
-            Hull.Procession=>"Right-click this hull with a crew selected to board. Services   U   controls exits.",
-            Hull.Mover when actor.Detail.Load>0 && actor.Detail.Offline=>"Landing held. Clear the site, redirect to a working crane or return.",
+            Hull.Procession when actor.Detail.Offline=>"Restore both substations, civic service, power and compute.",
+            Hull.Procession=>"Select crew and right-click to board. Use Services (U) to exit.",
+            Hull.Mover when actor.Detail.Load>0 && actor.Detail.Offline=>"Landing held. Clear the site, change crane or return.",
             Hull.Mover=>"Lift an idle workshop or radiator. The original site stays reserved.",
             Hull.Patrol or Hull.Heavy=>"Deploy while stationary. Moving or attacking ends the hold.",
             Hull.Scout=>"Observe from a stationary position. Move to end the report.",
             _=>"Select a worker, producer or specialist to see its operations."
         };
 
-        private static string OperationStatus(DuelView v,Contact u)
+        private static string OperationStatus(DuelView v,Contact u,bool summary=false)
         {
             var d=u.Detail;
             bool held=PatchHeld(u);
@@ -141,14 +141,23 @@ namespace Crossing
                     $"   ·   {aboard}/{v.Config.Bunks} aboard";
             }
             if (u.Kind==Hull.Mover && d.Load>0)
-                return $"{state}   ·   {RidgeTitle(d.Payload,v.Own)} #{d.Load}   ·   Crane #{d.Destination}"+progress;
-            if (u.Kind==Hull.Cradle) return state+target+progress+(d.Fitted ? "   ·   Bridge kit" : "   ·   Ramps");
+            {
+                if (summary) return $"{state} · #{d.Load}"+(d.Destination>0 ? $" · Crane #{d.Destination}" : "");
+                string end=d.Destination>0 ? $" · Crane #{d.Destination}" : "";
+                string remaining=d.Total>0 && d.Left>0 ? " · "+JobTime(d.Left) : "";
+                return $"{state} · {RidgeTitle(d.Payload,v.Own)} #{d.Load}"+end+remaining;
+            }
+            if (u.Kind==Hull.Cradle)
+            {
+                if (summary && d.Mode==FieldOp.BridgeKit) return state+target+progress;
+                return state+target+progress+(d.Fitted ? "   ·   Bridge kit" : "   ·   Ramps");
+            }
             if (u.Kind==Hull.Parasol) return (d.Deployed ? "Deployed" : state+target+progress)+
                 (d.Fitted ? "   ·   Cooling kit" : "   ·   Cover kit");
             if (u.Kind==Hull.Eccentric && d.Charge>0) return "Cooling   ·   "+JobTime(d.Charge);
             if (RidgeDesigns.Industrial(u.Kind))
                 return state+target+progress+load+(u.Kind==Hull.Thimble && d.Deployed ?
-                    "   ·   Survey "+CampusLocation(v.Layout,d.SurveyX,d.SurveyY) : "");
+                    summary ? " · Surveyed" : "   ·   Survey "+CampusLocation(v.Layout,d.SurveyX,d.SurveyY) : "");
             if (v.Own==Side.FarShore && RidgeEconomy.Trainer(u.Kind) && u.Kind!=Hull.Dock)
                 return (d.Returning ? "Cooling" : state+target+progress)+
                     $"   ·   Heat {d.Charge}/{FieldOrders.FarDuty(v)} t   ·   {FieldOrders.FarCooling(v)} hot slots";

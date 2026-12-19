@@ -57,7 +57,7 @@ namespace Crossing
             int change=Crossing.RidgeActions.HouseholdTransition(v.Config,v.Tick);
             int next=Crossing.RidgeActions.HouseholdDemand(v.Config,change);
             return now==next ? $"Residents need {now} MW" :
-                $"Residents   {now} MW now   ·   {next} MW in {JobTime(change-v.Tick)}";
+                $"Residents {now} MW now · {next} MW in {JobTime(change-v.Tick)}";
         }
 
         private void DrawCampus(DuelView v)
@@ -81,7 +81,18 @@ namespace Crossing
             if(k.Phase==SitePhase.None || !CanCommand || planning) return;
             bool fs=v.Own==Side.FarShore;
             var cfg=v.Config;
-            CommandTab(CommandTool.Works, "V", "Works", ToggleCampus, campusOpen, state, !k.Online || k.Arrears>0);
+            string tab=CompactCommands ? k.Phase switch
+            {
+                SitePhase.Active when k.Arrears==0 && !fs=>"Civic online",
+                SitePhase.Disabled=>"Offline",
+                SitePhase.Isolated=>"Independent",
+                SitePhase.Cold when !fs=>"Pick supply",
+                SitePhase.Cold when free=>"Anchor",
+                SitePhase.Moving=>"Moving",
+                SitePhase.Seating when k.Pending=>"En route",
+                _=>state
+            } : state;
+            CommandTab(CommandTool.Works, "V", "Works", ToggleCampus, campusOpen, tab, !k.Online || k.Arrears>0);
             if(!campusOpen) return;
             if(PlacingCampus && CheckCampusSite(v)) { DrawCampusSite(v); return; }
             bool Fresh()=>campusOpen && CanCommand && !planning && view!=null && view.Layout.Fingerprint==v.Layout.Fingerprint &&

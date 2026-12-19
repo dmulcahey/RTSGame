@@ -181,6 +181,7 @@ namespace Crossing
             var strip=new Rect(actions.x+12,actions.y+1,actions.width-24,29);
             var top=new Rect(strip.x,strip.y-1,strip.width,16);
             var bottom=new Rect(strip.x,strip.y+13,strip.width,16);
+            if (field && preview==null && ChoosingOperationTarget) preview=OperationHint(v,true);
             if (field && preview!=null)
             {
                 // The current footprint and an independent owner notice can
@@ -276,7 +277,7 @@ namespace Crossing
                 return $"Building {RidgeProgress(u)}%   ·   "+
                     (HasBuilder(v,u) ? "Worker assigned" : "Needs worker");
             if (u.Detail.Mode!=FieldOp.None || u.Detail.Offline ||
-                RidgeDesigns.Added(u.Kind) && u.Queued==0) return OperationStatus(v,u);
+                RidgeDesigns.Added(u.Kind) && u.Queued==0) return OperationStatus(v,u,summary:true);
             if (u.Queued>0)
             {
                 string next=RidgeTitle(u.Next,v.Own);
@@ -330,8 +331,9 @@ namespace Crossing
                 title=VesselName(v.Own,t.First.Kind)+"   ·   "+title;
             if (t.Count==1 && t.First.Veteran>0 && v.Config.Progression)
                 title+="   ·   Rank "+t.First.Veteran;
-            ui.Fit(new Rect(x,y+5,onScreen ? width : width-86,27),title,20,White,true);
-            if (!onScreen) ui.Text(new Rect(x+width-86,y+5,86,27),"Offscreen",15,Amber,true,TextAnchor.MiddleRight);
+            float aside=onScreen ? 0 : ui.LabelWidth("Offscreen",15,true);
+            ui.Fit(new Rect(x,y+5,width-aside,27),title,20,White,true);
+            if (!onScreen) ui.Text(new Rect(x+width-aside,y+5,aside,27),"Offscreen",15,Amber,true,TextAnchor.MiddleRight);
             float ratio=t.Maximum>0 ? Mathf.Clamp01(t.Health/(float)t.Maximum) : 0;
             ui.Fill(new Rect(x,y+42,144,5),Hair);
             ui.Fill(new Rect(x,y+42,144*ratio,5),ratio<.3f ? Coral : Mint);
@@ -480,7 +482,9 @@ namespace Crossing
                         fit ? "This fit is shared. Research the other fit to switch. Each change costs the listed fee." : benefit;
                     continue;
                 }
-                delivered=$"Delivered   {v.Delivered}/{c.RequiredAlloy(project)} A   ·   {v.DeliveredRare}/{c.RequiredRare(project)} R";
+                delivered=CompactCommands ?
+                    $"{v.Delivered}/{c.RequiredAlloy(project)} A · {v.DeliveredRare}/{c.RequiredRare(project)} R" :
+                    $"Delivered   {v.Delivered}/{c.RequiredAlloy(project)} A   ·   {v.DeliveredRare}/{c.RequiredRare(project)} R";
                 string reason=RidgeAdvance.Need(v,site,project);
                 string effect=network ? "Needs two complete depots" :
                     fit && v.Fit!=0 ? "Replaces "+RidgeAdvance.Name(v.Own,v.Fit)+" on completion" :
@@ -519,7 +523,7 @@ namespace Crossing
             {
                 title=OperationHint(v,false);
                 ui.Fit(new Rect(x+12,band.y,orderWidth-24,band.height),
-                    "Left-click a target or choose a row in Operations. Right-click to cancel.",17,White,true);
+                    "Click a target or an Operations row. Right-click to cancel.",17,White,true);
                 CommandKey(new Rect(x+orderWidth,band.y,ActionWidth-orderWidth,band.height),
                     "Cancel","Esc",ClearOperationTarget,active:true);
                 return null;
@@ -687,7 +691,7 @@ namespace Crossing
             {
                 CommandKey(new Rect(x,band.y,158,band.height),"Operations","L",ToggleOperations,
                     active:operationsOpen);
-                ui.Fit(new Rect(x+170,band.y,orderWidth-182,band.height),OperationStatus(v,active),16,White);
+                ui.Fit(new Rect(x+170,band.y,orderWidth-182,band.height),OperationStatus(v,active,CompactCommands),16,White);
             }
             else
             {
@@ -756,6 +760,9 @@ namespace Crossing
         private void RidgeTag(List<(Rect Box,int Id)>? labels,int id,Vector2 anchor,float gap,
             string caption,float width,Color color,bool compact,bool chosen=false,float flank=0)
         {
+            // Reserve enough space for the minimum physical font before hit
+            // testing. A truncated tag can hide a cargo count or task state.
+            if (CompactCommands) width=Mathf.Max(width,4+ui.LabelWidth(caption,12,true));
             float h=compact ? 20 : 25;
             float sign=flank==0 ? (anchor.x<ui.W*.5f ? -1 : 1) : flank;
             for (int attempt=0;attempt<8;attempt++)
@@ -1144,9 +1151,14 @@ namespace Crossing
             mobileGroups.Add(new MobileGroup { Seat=u.Seat, Kind=u.Kind, Count=1, Low=p, High=p });
         }
 
-        private static string RoleLetter(Hull kind) =>
-            kind switch { Hull.Worker=>"W", Hull.Scout=>"S", Hull.Heavy=>"H", Hull.Cutter=>"C",
-                Hull.Ferry=>"F", Hull.Skimmer=>"Sk", _=>"G" };
+        // Both the individual marker and the survey count use the same name
+        // as Operations. Keep the single G for an actual guard.
+        private static readonly string[] CrewBadges=System.Array.ConvertAll(
+            RidgeDesigns.All,design=>design.Name.Substring(0,2));
+        private static string RoleLetter(Hull kind) => RidgeDesigns.Added(kind)
+            ? CrewBadges[(int)kind-(int)Hull.Hall]
+            : kind switch { Hull.Worker=>"W", Hull.Scout=>"S", Hull.Heavy=>"H", Hull.Cutter=>"C",
+                Hull.Ferry=>"F", Hull.Skimmer=>"Sk", Hull.Patrol=>"G", _=>"?" };
 
         private void GroupCaptions(DuelView v)
         {
@@ -1155,9 +1167,9 @@ namespace Crossing
                 var centre=(group.Low+group.High)*.5f;
                 var span=(group.High-group.Low)*.5f;
                 Color tint=group.Seat==v.Seat ? Mint : Copper;
-                float w=group.Count==1 ? 16 : group.Count<10 ? 37 : 45;
                 string label=RoleLetter(group.Kind);
                 if(group.Count>1) label+=" ×"+group.Count;
+                float w=Mathf.Max(16,Mathf.Ceil(ui.LabelWidth(label,13,true)));
                 // Move the small count around the cluster, never over a
                 // damage meter, work order, individual body or another count.
                 for(int i=0;i<4;i++)
@@ -1257,11 +1269,12 @@ namespace Crossing
             // exposing a rival's standing order or labelling the whole line.
             bool held=u.Seat==view?.Seat && u.Kind==Hull.Patrol && u.EscortId>0 &&
                 (u.RouteHeld || u.Standby!=Standby.Ready);
-            float width=held ? (u.Id<100 ? 46 : 56) : u.Kind==Hull.Skimmer ? 24 : 16;
+            string label=held ? $"G #{u.Id}" : RoleLetter(u.Kind);
+            float width=Mathf.Max(16,Mathf.Ceil(ui.LabelWidth(label,13,true)));
             var badge=new Rect(p.x-width*.5f,p.y+r+2,width,16);
             ridgePins.Add(badge);
             ui.Fill(badge,Ink);
-            ui.Text(badge,held ? $"G #{u.Id}" : RoleLetter(u.Kind),13,held ? Amber : tint,true,TextAnchor.MiddleCenter);
+            ui.Text(badge,label,13,held ? Amber : tint,true,TextAnchor.MiddleCenter);
             if (u.Kind==Hull.Skimmer) WorkerLoad(u,badge);
         }
     }

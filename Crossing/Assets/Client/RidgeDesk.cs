@@ -568,7 +568,7 @@ namespace Crossing
             if (done || confirming)
             {
                 string line=v.DeadPosition ? "Neither side can field a unit or attack a building." :
-                    v.Winner==2 ? "Both sides lost their last building together." :
+                    v.Winner==2 ? "Neither side has a completed HQ, depot or tower left." :
                     done ? "Match complete" : "Your opponent wins if you surrender.";
                 ui.Text(new Rect(x+12,y+53,616,34),line,17,Quiet,false,TextAnchor.MiddleCenter);
             }

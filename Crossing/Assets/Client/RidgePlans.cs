@@ -318,20 +318,20 @@ namespace Crossing
             if (!planning || !v.Paused || resumeRequested) return;
             var box=PlanBox;
             ui.Card(box);
-            ui.Text(new Rect(box.x+12,124,246,25),"PAUSED   /   PRIVATE PLAN",14,Amber,true);
+            ui.Text(new Rect(box.x+12,124,246,25),"PAUSED / PRIVATE PLAN",14,Amber,true);
             for (int i=0;i<plans.Count;i++)
             {
                 int index=i;
                 var row=plans[i];
                 float y=154+37*i;
-                string text=$"{i+1}.  {IntentLabel(v,row)}";
-                ui.Fit(new Rect(box.x+12,y,182,32),text,15,White,minimum:12);
-                ui.Button(new Rect(box.x+198,y,61,32),"Cancel",()=>
+                string text=$"{i+1}. {IntentLabel(v,row)}";
+                ui.Fit(new Rect(box.x+8,y,188,32),text,15,White,minimum:12);
+                ui.Button(new Rect(box.x+198,y,66,32),"Cancel",()=>
                 {
                     if (index<plans.Count && plans[index]==row) CancelPlan(index);
                 },enabled:!waiting,size:14);
             }
-            ui.Text(new Rect(box.x+12,153+37*plans.Count,246,30),"Orders are checked on resume.",15,Quiet);
+            ui.Text(new Rect(box.x+12,153+37*plans.Count,246,30),"Orders checked on resume.",15,Quiet);
         }
     }
 }

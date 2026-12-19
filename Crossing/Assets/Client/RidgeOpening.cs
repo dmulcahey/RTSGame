@@ -11,8 +11,8 @@ namespace Crossing
         private static string OpeningBudget(RidgeConfig rules,int stock)
         {
             int cost=rules.Price(Hull.Depot);
-            string gap=cost>stock ? $"   ·   {cost-stock} short" : "";
-            return $"Start {stock} alloy   ·   Depot {cost}"+gap;
+            string gap=cost>stock ? $" · {cost-stock} short" : "";
+            return $"Start {stock} alloy · Depot {cost}"+gap;
         }
 
         private static string OpeningBrief(RidgeConfig rules,Side team,bool works)
@@ -33,7 +33,7 @@ namespace Crossing
             bool local=session==null;
             bool works=adminNext.WorksEnabled && (board==null || board.Extended);
             void Line(int offset,string text,Color tint)=>ui.Fit(new Rect(x,y+offset,366,22),text,16,tint);
-            Line(104,"Destroy every completed enemy building.",White);
+            Line(104,"Destroy enemy HQs, depots and towers.",White);
             if (local)
             {
                 Line(126,works ? OpeningChoice(side) : "No industrial works on this map.",Amber);
@@ -60,9 +60,9 @@ namespace Crossing
             string brief=OpeningBrief(v.Config,v.Own,works);
             if (works) brief=OpeningChoice(v.Own)+"   "+brief;
             ui.Fit(new Rect(x+12,y+50,616,23),brief,16,White,false,TextAnchor.MiddleCenter);
-            string placement=v.Plan==0 && v.Layout.FreePlacement ? "Deploy where shown or use Place HQ." :
-                "Losing your last completed building means defeat.";
-            ui.Fit(new Rect(x+12,y+73,616,22),OpeningBudget(v.Config,v.Stock)+"   ·   "+placement,
+            string placement=v.Plan==0 && v.Layout.FreePlacement ? "Deploy or choose Place HQ." :
+                "Keep a completed HQ, depot or tower.";
+            ui.Fit(new Rect(x+12,y+73,616,22),OpeningBudget(v.Config,v.Stock)+" · "+placement,
                 15,Quiet,false,TextAnchor.MiddleCenter);
         }
 
@@ -163,7 +163,7 @@ namespace Crossing
                     return (FirstFocus.Select,scout.Id,receipt,"Right-click ground to scout.","Select scout");
                 if (producer!=null)
                     return (FirstFocus.Select,producer.Id,receipt,training ? "Scout queued · check crews with J." :
-                        $"Scout {v.Config.Price(Hull.Scout)} alloy · train at HQ or depot.","Select base");
+                        $"Scout {v.Config.Price(Hull.Scout)} alloy · HQ or depot","Select base");
             }
             if (producer!=null && !free && hauler==null && !paid)
                 return (FirstFocus.Select,producer.Id,"No idle worker","Check crew and worker training.","Select base");
@@ -172,8 +172,8 @@ namespace Crossing
                 return (FirstFocus.Build,0,receipt,$"Depot {price} alloy · left-click open ground.","Place depot");
             int node=OpeningAlloy(v);
             if (node<0) return default;
-            string detail=works.Phase==SitePhase.Cold ? $"{due} more alloy for independent works." :
-                alloy ? $"Depot {price} · need {price-v.Stock} more alloy." :
+            string detail=works.Phase==SitePhase.Cold ? $"V · Civic free or +{due} for plant" :
+                alloy ? $"Depot {price} · {price-v.Stock} alloy short" :
                 paid ? "Right-click Alloy with a worker." : "Use idle workers for deliveries.";
             return (FirstFocus.Alloy,node,paid?receipt:"Right-click Alloy to gather",detail,"Find alloy");
         }

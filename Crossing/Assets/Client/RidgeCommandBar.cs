@@ -93,7 +93,7 @@ namespace Crossing
             bool open,string detail="",bool warning=false)
         {
             var area=ToolArea(tool);
-            bool compact=tool==CommandTool.Operations && CompactCommands;
+            bool compact=CompactCommands;
             void CompactTitle(Rect row,Color name,Color hint)
             {
                 // At 640 px the regular title needs 40 px and the key needs six.
@@ -228,8 +228,9 @@ namespace Crossing
             var color=ui.Cell(cell,action,enabled,active,alert);
             bool quiet=secondary && !active && !alert && !cell.Contains(Pointer/Scale);
             if(quiet) color=Quiet;
-            float keyWidth=key.Length==0 ? 0 : key.Length*9+13;
-            var name=new Rect(cell.x+4,cell.y,cell.width-8-keyWidth,cell.height);
+            float keyWidth=key.Length==0 ? 0 : CompactCommands ? ui.LabelWidth(key,13,true,true) : key.Length*9+13;
+            float inset=CompactCommands ? 1 : 4;
+            var name=new Rect(cell.x+inset,cell.y,cell.width-2*inset-keyWidth,cell.height);
             if(detail.Length>0)
             {
                 name.height*=.5f;
@@ -238,7 +239,7 @@ namespace Crossing
             }
             ui.Fit(name,label,15,color,active,TextAnchor.MiddleCenter);
             if(keyWidth>0)
-                ui.Text(new Rect(name.xMax,cell.y,keyWidth-2,cell.height),key,13,
+                ui.Text(new Rect(name.xMax,cell.y,keyWidth-inset*.5f,cell.height),key,13,
                     enabled && !quiet ? Mint : Quiet,true,TextAnchor.MiddleCenter,true);
         }
     }

@@ -146,25 +146,30 @@ namespace Crossing
                 else if(unit.Kind==Hull.Worker) workers++;
                 else if(RidgeStats.Mobile(unit.Kind)) deployed++;
             }
-            var area=new Rect(x,HeaderY,474,HeaderHeight);
+            // In a seat's view there is no second ledger. Reserve enough room
+            // for its visible contact count even at the minimum font size.
+            string context=secondReport==null ? seen+" contacts" : report.Seat==0 ? "West" : "East";
+            string caption=SeatName(report.Seat)+" · "+context;
+            // Keep the home button still as the contact count changes.
+            float extra=secondReport==null ? 108 : 0;
+            var area=new Rect(x,HeaderY,474+extra,HeaderHeight);
             ui.Surface(area);
             FactionMark(new Vector2(x+22,area.center.y),report.Own);
             ui.Fit(new Rect(x+43,area.y+3,112,24),NameOf(report.Own),17,White,true);
-            string context=secondReport==null ? seen+" contacts" : report.Seat==0 ? "West" : "East";
-            ui.Fit(new Rect(x+43,area.y+27,112,21),SeatName(report.Seat)+" · "+context,14,accent,true);
+            ui.Fit(new Rect(x+43,area.y+27,112+extra,21),caption,14,accent,true);
             void Stat(int offset,int width,string label,string value)
             {
-                var cell=new Rect(x+offset,area.y,width,area.height);
+                var cell=new Rect(x+extra+offset,area.y,width,area.height);
                 Divider(cell);
                 ui.Fit(new Rect(cell.x+2,area.y+3,width-4,18),label,14,Quiet,false,TextAnchor.MiddleCenter);
                 ui.Fit(new Rect(cell.x+2,area.y+20,width-4,29),value,20,White,true,TextAnchor.MiddleCenter);
             }
-            Stat(158,68,"Alloy",StockAmount(report.Stock,report.AlloyFraction));
-            Stat(226,61,"Rare",StockAmount(report.Rare,report.RareFraction));
-            Stat(287,64,"Workers",workers.ToString());
-            Stat(351,71,"Deployed",deployed.ToString());
+            Stat(158,59,"Alloy",StockAmount(report.Stock,report.AlloyFraction));
+            Stat(217,51,"Rare",StockAmount(report.Rare,report.RareFraction));
+            Stat(268,72,"Workers",workers.ToString());
+            Stat(340,82,"Deployed",deployed.ToString());
             int bank=report.Seat;
-            var home=new Rect(x+422,area.y,52,area.height);
+            var home=new Rect(area.xMax-52,area.y,52,area.height);
             Divider(home);
             Color baseInk=ui.Cell(home,()=>WatchBase(bank));
             string subject=RidgeHomeBuilding(report)==null ? "Alloy" : "Base";
@@ -183,10 +188,10 @@ namespace Crossing
             var identity=new Rect(FieldMargin,HeaderY,194,HeaderHeight);
             ui.Surface(identity);
             string result=v.Winner<0 ? "Live "+ElapsedPlay(v.Tick) : v.Winner==2 ? "Draw" : SeatName(v.Winner)+" wins";
-            ui.Fit(new Rect(28,16,101,25),result,17,Mint,true);
-            ui.Fit(new Rect(28,40,105,21),v.Winner>=0 ? ElapsedPlay(v.Tick) :
+            ui.Fit(new Rect(21,16,121,25),result,17,Mint,true);
+            ui.Fit(new Rect(21,40,121,21),v.Winner>=0 ? ElapsedPlay(v.Tick) :
                 watchPov<0 ? "Full vision" : SeatName(watchPov)+" sight only",14,White);
-            var leave=new Rect(136,HeaderY,74,HeaderHeight);
+            var leave=new Rect(144,HeaderY,66,HeaderHeight);
             Divider(leave);
             var ink=ui.Cell(leave,Leave);
             ui.Text(new Rect(leave.x,16,leave.width,25),"Leave",16,ink,true,TextAnchor.MiddleCenter);
@@ -199,7 +204,7 @@ namespace Crossing
             var playback=new Rect(left+396,y-46,670,82);
             ui.Surface(pov);
             ui.Surface(playback);
-            ui.Fit(new Rect(left+12,pov.y+2,360,24),"WASD pan   ·   Shift faster   ·   ↑↓ tilt   ·   Tab follow",
+            ui.Fit(new Rect(left+12,pov.y+2,360,24),"WASD pan · Shift faster · ↑↓ tilt · Tab follow",
                 15,Quiet,align:TextAnchor.MiddleCenter);
             void Lens(int bank,int dx,int width,string key,string name)
             {

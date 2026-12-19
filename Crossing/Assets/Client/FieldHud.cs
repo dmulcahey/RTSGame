@@ -136,6 +136,11 @@ namespace Crossing
         // Quotes, rank names and fractional balances vary with the rules.
         // Measure with the same OS face and pixel size as the final label.
         private readonly GUIContent measure = new GUIContent();
+        internal float LabelWidth(string text,int size,bool bold,bool fixedWidth=false)
+        {
+            measure.text=text;
+            return (Style(size,bold,TextAnchor.MiddleCenter,fixedWidth).CalcSize(measure).x+2)/scale;
+        }
         public void Fit(Rect box,string text,int size,Color color,bool bold=false,
             TextAnchor align=TextAnchor.MiddleLeft,int minimum=13)
         {
