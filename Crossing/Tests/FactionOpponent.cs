@@ -18,8 +18,6 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        // Opt-in opening. Neither seat receives staged actors, orders,
-        // income, research, a selected start, or the other seat's report.
         public static void FactionOpponent()
         {
             FactionResponse();
@@ -28,6 +26,8 @@ namespace Crossing
             FactionBlockade();
             FactionOpening(Side.FarShore);
             FactionOpening(Side.Custodians);
+            FactionOpening(Side.FarShore,guided:true);
+            FactionOpening(Side.Custodians,guided:true);
         }
 
         private static (int X,int Y) ServiceBay(DuelView v)
@@ -144,7 +144,9 @@ namespace Crossing
             Console.WriteLine("PASS staged field-deck spotting, breach and friendly-traffic veto on both banks");
         }
 
-        private static void FactionOpening(Side west)
+        // The autonomous pair uses only Think. The separate guided pair
+        // changes orders, keeping stock, costs, site rules and fog intact.
+        private static void FactionOpening(Side west,bool guided=false)
         {
             var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
             var cfg=RidgeConfig.Default;
@@ -153,27 +155,30 @@ namespace Crossing
             d.Think(1);
             Require(d.BothReady && cfg.Fog,"Faction opening must use two committed, screened opponents");
             d.Step();
-            var reports=new[]{new FactionReport(d.View(0)),new FactionReport(d.View(1))};
+            var reports=new[]{new FactionReport(d.View(0),guided),new FactionReport(d.View(1),guided)};
+            string mode=guided ? "guided" : "autonomous";
             while (d.Tick<=40000 && d.Winner<0)
             {
                 for (int seat=0;seat<2;seat++)
                 {
                     var before=d.View(seat);
-                    d.Think(seat);
+                    if (guided) reports[seat].Guide(d,before);
+                    else d.Think(seat);
                     reports[seat].Observe(before,d.View(seat));
                 }
                 if (reports.All(r=>r.Complete))
                 {
-                    foreach(var report in reports) Console.WriteLine($"PASS autonomous {map.Code} {report}");
+                    if (guided) reports[west==Side.Custodians ? 0 : 1].ShareCircuit(d);
+                    foreach(var report in reports) Console.WriteLine($"PASS {mode} {map.Code} {report}");
                     return;
                 }
                 Advance(d,cfg.ThinkTicks);
             }
-            throw new InvalidOperationException($"Incomplete faction opening at {d.Tick} on {map.Code}: " +
-                $"{reports[0]}, {reports[1]}");
+            throw new InvalidOperationException($"Incomplete {mode} opening at {d.Tick} on {map.Code}: " +
+                string.Join(" / ",reports.Select((report,seat)=>report.Status(d.View(seat)))));
         }
 
-        private sealed class FactionReport
+        private sealed partial class FactionReport
         {
             private readonly int seat;
             private readonly Side side;
@@ -183,14 +188,18 @@ namespace Crossing
             private readonly Dictionary<int,(int Credits,int Delivered)> transfers=new();
             private int shop,originX,originY,destination;
             private int supports;
-            internal FactionReport(DuelView start)
+            internal FactionReport(DuelView start,bool guided)
             {
                 seat=start.Seat;
                 side=start.Own;
+                if (guided) planner=Duel.TrialOpponent();
                 Require(start.Stock==start.Config.StartAlloy && start.Rare==0 && start.Doctrine==0 &&
+                    start.Delivered==0 && start.DeliveredRare==0 && start.Research==0 &&
+                    start.HomeWorks.Phase==SitePhase.Cold && !start.HomeWorks.Committed &&
                     !start.Units.Any(c=>RidgeDesigns.Added(c.Kind)),"Expected an ordinary economic opening");
             }
-            internal bool Complete=>supports==2 && RidgeDesigns.All.Where(d=>d.Side==side).All(d=>
+            internal bool Complete=>BranchesComplete && (planner!=null || CatalogueComplete);
+            private bool CatalogueComplete=>supports==2 && RidgeDesigns.All.Where(d=>d.Side==side).All(d=>
                 orders.Contains(d.Kind) && arrived.ContainsKey(d.Kind)) &&
                 (side==Side.Custodians ? actions.ContainsKey("clinic") && actions.ContainsKey("ward") &&
                     actions.ContainsKey("sluice receipt") && actions.ContainsKey("service") :
@@ -198,6 +207,8 @@ namespace Crossing
                     actions.ContainsKey("canopy") && actions.ContainsKey("relocated"));
             internal void Observe(DuelView before,DuelView after)
             {
+                ObserveBranches(before,after);
+                if (planner!=null) return;
                 int tick=before.Tick;
                 void Seen(string label) { if (!actions.ContainsKey(label)) actions.Add(label,tick); }
                 int links=0;
@@ -259,9 +270,10 @@ namespace Crossing
                 }
                 supports=Math.Max(supports,links);
             }
-            public override string ToString()=>$"bank {seat} {side}, ordered {string.Join(",",orders)} " +
+            public override string ToString()=>$"bank {seat} {side}, {Branches}" +
+                (planner!=null ? "" : $" ordered {string.Join(",",orders)} " +
                 $"released {string.Join(",",arrived.Select(p=>p.Key+"@"+p.Value))} links {supports} " +
-                $"actions {string.Join(",",actions.Select(p=>p.Key+"@"+p.Value))}";
+                $"actions {string.Join(",",actions.Select(p=>p.Key+"@"+p.Value))}");
         }
 
         // Staged positions only. A deployed support is worth countering

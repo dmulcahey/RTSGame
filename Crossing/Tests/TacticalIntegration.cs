@@ -37,6 +37,7 @@ namespace Crossing
                 WalkingCrest(bank);
                 VeteranDetour(bank,true);
                 VeteranDetour(bank,false);
+                TacticalCrossing(bank);
             }
             foreach(bool survive in new[]{false,true})
             {
