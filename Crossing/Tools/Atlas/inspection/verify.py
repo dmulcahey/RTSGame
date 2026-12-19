@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 import sys
+from check_workers import check_view
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"regions"))
 import atlas_regions as regions_tool
@@ -53,6 +54,7 @@ def inspect(folder,plan,regions):
         original=Image.open(folder/base).convert('RGB')
         if image.size!=original.size:raise ValueError('Resolution '+label)
         if view not in results:
+            check_view(log, view)
             if case['name']!='baseline':raise ValueError('Start every view with baseline')
             results[view]={'pose':pose,'frame':0,'cases':{}}
         row=results[view]

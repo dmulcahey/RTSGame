@@ -88,6 +88,7 @@ namespace Crossing.Editor
                           "unavailable for isolated transfer "+path);
                 var root = AssetDatabase.LoadAssetAtPath<GameObject>(Kits+key+".prefab");
                 var levels = root.GetComponent<LODGroup>().GetLODs();
+                RidgeKitTransfer.CheckRigidRenderers(root,levels.Length);
                 Check(levels.Length==3 && levels[lod].renderers.Length==1, "LOD "+name);
                 var renderer = levels[lod].renderers[0];
                 Check(renderer.sharedMaterial==works && renderer.GetComponent<MeshFilter>().sharedMesh==m,

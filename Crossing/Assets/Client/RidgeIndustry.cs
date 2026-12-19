@@ -204,8 +204,7 @@ namespace Crossing
 
         private Building Acquire(Contact contact, Side faction)
         {
-            // Keep the linked kit and its LOD groups. A crew, its colours
-            // and the bearing's rest direction belong to one bank and role.
+            // Keep each bank’s native kit, LOD groups and rest bearing together.
             for (int i = idle.Count - 1; i >= 0; i--)
             {
                 var candidate = idle[i];
@@ -316,8 +315,6 @@ namespace Crossing
             private readonly Transform? head, muzzle;
             private readonly Transform? fieldRack, payOut, receiver, cases, lid;
             private readonly Transform? sampleTray, alloySample, rareSample;
-            private readonly RidgeWaterfront? staff;
-            private readonly SkinnedMeshRenderer[] bodies = Array.Empty<SkinnedMeshRenderer>();
             private readonly Light? loadingLight;
             private readonly Quaternion rest;
             private int id = -1, x, y, heading, buildTime, lastShot;
@@ -351,10 +348,6 @@ namespace Crossing
                     return;
                 }
 
-                // Only occupied sites get a service team. The waterfront batch
-                // places the existing skinned prefabs and hand poses. It does
-                // not bake a mesh or add simulation contacts or picking targets.
-                var shift = new ValleyMesh();
                 if (watch)
                     RidgeKit.Place(delivery, "QuayReel", Vector3.up * .51f, works);
                 else
@@ -367,18 +360,14 @@ namespace Crossing
                 if (WorldScale)
                 {
                     fit = new RidgeBuildingFit(side, Kind);
-                    Assemble(shell, works, foliage, shift, lifts);
+                    Assemble(shell, works, foliage, lifts);
                 }
                 else
                 {
                     if (!office) site.localRotation = Quaternion.Euler(0, 180, 0);
-                    if (custodian) Custodian(fittings, works, foliage, office, u.Seat, shift);
-                    else FarShore(fittings, works, office, shift);
+                    if (custodian) Custodian(fittings, works, foliage, office, u.Seat);
+                    else FarShore(fittings, works, office);
                 }
-                var people = Child(fittings, "Receiving crew");
-                shift.PlaceChildren(people, works);
-                staff = people.GetComponent<RidgeWaterfront>();
-                bodies = fittings.GetComponentsInChildren<SkinnedMeshRenderer>(true);
                 if (WorldScale && (office || watch))
                     battery = new Battery(fittings, works, fit, rest);
                 if (watch) return;
@@ -526,7 +515,7 @@ namespace Crossing
             // CU-K01/K11. A glazed service booth faces home ore. The outpost
             // uses a separate measuring counter, with the window at its real sill.
             private static void Custodian(Transform parent, Material works, Material foliage, bool office,
-                                          int seat, ValleyMesh shift)
+                                          int seat)
             {
                 float edge = office ? 2.22f : 1.84f;
                 float height = office ? 2.48f : Roof;
@@ -535,12 +524,9 @@ namespace Crossing
                 if (office)
                 {
                     var booth = RidgeKit.Place(parent, "PublicLift", Vector3.forward * .45f, works);
-                    // Turn the open sector towards the receiving clerk. The
-                    // booth's fixed bench occupies the rear 36 cm of the car.
+                    // Keep the rear bench clear of the receiving lane.
                     booth.localRotation = Quaternion.Euler(0, 32, 0);
                     RidgeGlass.Place(booth, RidgeGlass.PublicCar);
-                    RidgeWaterfront.Attendant(shift, new Vector3(-.20f, .3035f, -.028f), true, true, 2.61f);
-                    RidgeWaterfront.Attendant(shift, new Vector3(-.86f, 0, -1.19f), true, false, -.51f);
                     return;
                 }
                 // EastWeighBay spans z -1.70..2.8725. Turn its long axis onto
@@ -553,8 +539,6 @@ namespace Crossing
                 // The canopy turns 180 degrees on a depot. Keep the outward
                 // face of the inspection pane towards the south approach.
                 Screen(parent, new Vector3(sign * .98f, 2.03f, .78f), 1.68f, 2.20f, rear: true);
-                RidgeWaterfront.Attendant(shift, new Vector3(sign * .58f, 0, .43f), true, true, -sign * 2.50f);
-                RidgeWaterfront.Attendant(shift, new Vector3(sign * 1.19f, 0, -.39f), true, false, sign * .64f);
             }
 
             // A fixed glazed windscreen occupies one jamb of the receiving
@@ -591,7 +575,7 @@ namespace Crossing
 
             // FS-K03/04. These are skidded service bays, not a scaled-down kiln.
             // Reuse the same reel/axle seating and handcart pivot as LoadingBay.
-            private static void FarShore(Transform parent, Material works, bool office, ValleyMesh shift)
+            private static void FarShore(Transform parent, Material works, bool office)
             {
                 RidgeKit.Place(parent, "FreightRack", new Vector3(0, -RackFeet, .93f), works);
                 Cassette(parent, works, office, -1);
@@ -601,29 +585,16 @@ namespace Crossing
                     var dolly = RidgeKit.Place(parent, "QuayDolly", new Vector3(-1.19f, 0, -1.02f), works);
                     var reel = RidgeKit.Place(dolly, "QuayReel", new Vector3(1.291f, .989f, 0), works);
                     reel.localScale = Vector3.one * .91f;
-                    RidgeWaterfront.Resident(shift, dolly.localPosition + Vector3.left * .108f, false, false,
-                        -Mathf.PI * .5f, dolly.localPosition + new Vector3(.504f, 1.162f, 0));
-                    RidgeWaterfront.Attendant(shift, new Vector3(1.28f, 0, -1.02f), false, true, 1.80f);
                     Screen(parent, new Vector3(1.035f, 1.70f, -1.57f), .85f, 1.05f);
                 }
                 else
                 {
                     var cradle = RidgeKit.Place(parent, "AssayTray", new Vector3(-.86f, 0, -.80f), works);
                     RidgeKit.Place(AssayFloor(cradle), "QuayReel", Vector3.up * .51f, works);
-                    RidgeWaterfront.Attendant(shift, new Vector3(.63f, 0, -.61f), false, true, 1.77f);
                     Screen(parent, new Vector3(-.98f, 2.03f, -1.48f), 1.68f, 2.20f);
                     const float sill = RackTop - RackFeet, lintel = 3.125f;
                     Screen(parent, new Vector3(0, (sill + lintel) * .5f, .78f), 3.64f, lintel - sill, rear: true);
                 }
-            }
-
-            private bool CrewInView()
-            {
-                // Use Unity's actual LOD and camera visibility (including the
-                // river pass) for cosmetic head motion only. The figures stay
-                // under the same contact root even when animation is stopped.
-                foreach (var body in bodies) if (body.isVisible) return true;
-                return false;
             }
 
             internal void Present(Contact u, DuelView view, RidgeField field)
@@ -659,11 +630,6 @@ namespace Crossing
                     Show(sampleTray, owner);
                     Show(alloySample, owner && view.Stock > 0);
                     Show(rareSample, owner && view.Rare > 0);
-                }
-                if (staff != null)
-                {
-                    bool animate = complete && !view.Paused && CrewInView();
-                    if (staff.enabled != animate) staff.enabled = animate;
                 }
                 Show(fittings, complete);
                 if (Kind == Hull.Depot) FieldService(complete ? u.FieldStage : 0, view.Tick);

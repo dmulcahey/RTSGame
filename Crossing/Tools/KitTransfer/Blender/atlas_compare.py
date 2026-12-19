@@ -8,7 +8,8 @@ import subprocess
 import time
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
+from atlas_metrics import exclusions, polygon
 
 
 def fit(config, size):
@@ -18,8 +19,8 @@ def fit(config, size):
     if len(items) < 4:
         raise ValueError('Need four independent points or use a locked camera')
     excluded = Image.new('1', size)
-    for polygon in config.get('exclude', []):
-        ImageDraw.Draw(excluded).polygon(list(map(tuple, polygon)), fill=1)
+    for area in exclusions(config):
+        polygon(excluded, area, 1)
     if any(excluded.getpixel(tuple(map(int, item['pixel']))) for item in items):
         raise ValueError('Excluded landmark used for fit')
     world = np.array([v['world'] for v in items])
@@ -128,6 +129,9 @@ def main():
     score(out)
     from atlas_view import write_view
     write_view(out)
+    if config.get('components'):
+        active = json.loads((out/'preflight.json').read_text())['component_selectors']
+        config['components'] = {key: config['components'][key] for key in active}
     if config.get('components'):
         from atlas_component_report import report
         report(out, config, args.previous)

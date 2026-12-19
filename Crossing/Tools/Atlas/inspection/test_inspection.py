@@ -9,6 +9,8 @@ from PIL import Image
 from stage import patch, stage
 import hashlib
 from verify import inspect, matches
+from check_workers import check_view
+from mesh_policy import KITS
 
 
 class Inspection(unittest.TestCase):
@@ -35,6 +37,8 @@ class Inspection(unittest.TestCase):
             (r/'staged.json').write_text(json.dumps({str(f.relative_to(dest)):hashlib.sha256(f.read_bytes()).hexdigest()}))
             stage(dest,Path(__file__).with_name('benchmark.json'),refresh=True)
             self.assertIn('guideTest',f.read_text())
+            for kit in KITS:
+                self.assertIn(json.dumps(kit),f.read_text())
             f.write_text('unrelated change')
             with self.assertRaises(AssertionError):stage(dest,refresh=True)
             self.assertEqual(f.read_text(),'unrelated change')
@@ -58,7 +62,7 @@ class Inspection(unittest.TestCase):
             plan=dict(cases=[dict(view='crop',name=n) for n in names])
             regions=dict(regions=dict(crop=dict(glass=[[1,1],[4,1],[4,4],[1,4]])),
                          checks=dict(crop=dict(glass=[dict(case='changed',restore='restored')])))
-            lines=[]
+            lines=['ATLASFIGURES crop renderers=15 retired=0']
             for i,name in enumerate(names):
                 label='crop-inspect-'+name
                 Image.new('RGB',(8,8),'red' if i==1 else 'gray').save(folder/(label+'.jpg'))
@@ -70,6 +74,16 @@ class Inspection(unittest.TestCase):
             self.assertTrue(inspect(folder,plan,regions)['failed_ordering'])
             log.write_text(log.read_text().replace('frame=18','frame=15'))
             with self.assertRaises(ValueError):inspect(folder,plan,regions)
+
+    def test_market_needs_equipment_without_display_people(self):
+        view = 'ward0_0-plate'
+        valid = f'ATLASFIGURES {view} renderers=15 retired=0'
+        check_view(valid, view)
+        for bad in ('', valid+'\n'+valid, valid.replace('retired=0','retired=1'),
+                    valid.replace('renderers=15','renderers=0'),
+                    f'ATLASWORKERS {view} neutral renderers=2 materials=HarborEast,FreightEast'):
+            with self.assertRaisesRegex(ValueError, 'inventory'):
+                check_view(bad, view)
 
 
 if __name__=='__main__':

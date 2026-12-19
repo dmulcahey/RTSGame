@@ -235,18 +235,8 @@ namespace Crossing
                 m.Pipe(P(-10.88f+s*.69f,2.43f,-1.1f),P(-10.88f+s*.69f,2.58f,-1.1f),.59f,Iron,12);
                 fine.Pipe(P(-10.88f+s*.69f,2.58f,-1.1f),P(-10.88f+s*.69f,2.63f,-1.1f),.21f,Metal);
             }
-            // Reuse the actual CW coat, helmet and tool case at human scale.
             RollTrolley(fine);
-            RidgeWaterfront.Attendant(fine,P(-5.3f,0,-5.14f),false,false,2.72f);
-            RidgeWaterfront.Resident(fine,P(-5.04f,0,-10.235f),false,false,Mathf.PI,P(-5.04f,1.02f,-10.84f));
-            RidgeWaterfront.Attendant(fine,P(-4.19f,0,-9.74f),false,true,2.16f);
-            RidgeWaterfront.Attendant(fine,P(-2.37f,0,-7.27f),false,true,-2.31f);
-            RidgeWaterfront.Attendant(fine,P(-1.53f,0,-7.91f),false,false,.91f);
-            RidgeWaterfront.Attendant(fine,P(.16f,.24f,-3.61f),false,true,3.68f);
-            RidgeWaterfront.Attendant(fine,P(1.09f,0,-5.3f),false,false,.21f);
             var bar=Bay(5.53f,-.09f,1.36f,.925f);
-            var clerk=P(bar.x,.24f*fit.y,bar.z-.595f);
-            RidgeWaterfront.Resident(fine,clerk,false,false,0,bar,gripScale:fit.x);
             var reach=Vector3.right*(.35f*fit.x);
             fine.Pipe(bar-reach,bar+reach,.024f,Brass);
             foreach(int side in new[]{-1,1})
@@ -254,9 +244,6 @@ namespace Crossing
                 var post=bar+Vector3.right*(side*.33f*fit.x);
                 fine.Pipe(post-Vector3.up*(.21f*fit.y),post,.026f,Iron);
             }
-            RidgeWaterfront.Attendant(fine,P(4.827f,0,-5.38f),false,false,2.04f);
-            RidgeWaterfront.Attendant(fine,P(6.12f,0,-6.16f),false,true,-1.206f);
-            RidgeWaterfront.Attendant(fine,P(2.51f,0,-9.97f),false,false,-2.17f);
             Bed(m,verge,P(-10.53f,0,-9.21f),1.01f,4.81f,3);
             for(int j=0;j<3;j++) Bed(m,verge,P(6.81f+j*.64f,0,-10.32f),.316f,.57f,j+5);
             ServicePanels(m,fine);
@@ -367,13 +354,11 @@ namespace Crossing
             Batch(root,"Roll Office | broken retaining cap",outcrops,rock);
         }
 
-        // Reuse the quay worker and two-handed dolly grip. Here the load
-        // is the office dispatch chest and the day's cylindrical map tubes.
+        // The dolly carries the dispatch chest and the day's map tubes.
         static void RollTrolley(ValleyMesh m)
         {
             var foot=P(-8.72f,0,-8.04f);
             var bar=foot+P(.655f,1.162f,0);
-            RidgeWaterfront.Resident(m,foot,false,false,-Mathf.PI*.5f,bar);
             m.Pipe(bar-Vector3.forward*.335f,bar+Vector3.forward*.335f,.018f,Brass,10);
             var bed=foot+P(1.47f,.392f,0);
             m.Housing(bed,P(1.21f,.16f,.858f),.061f,.036f,Iron);
@@ -502,16 +487,10 @@ namespace Crossing
                 trim.Box(x,h+.204f,-3.14f,.38f,.19f,.05f,x<0 ? 0x10486355u : 0x0e674526u);
                 trim.Box(x+.51f,h+.126f,-3.01f,.39f,.134f,.289f,Metal);
             }
-            RidgeWaterfront.Attendant(trim,P(-5.82f,4.305f,-2.12f),false,true,-2.59f);
-            RidgeWaterfront.Attendant(trim,P(-4.94f,4.305f,-2.36f),false,false,1.17f);
             var bar=P(-1.08f,5.407f,-2.77f);
-            RidgeWaterfront.Resident(trim,P(-1.08f,4.305f,-2.164f),false,false,Mathf.PI,bar);
             trim.Pipe(bar-Vector3.right*.39f,bar+Vector3.right*.39f,.019f,Brass);
             foreach(float dx in new[]{-.36f,.36f})
                 trim.Box(bar.x+dx,5.31f,bar.z,.071f,.201f,.069f,Iron);
-            RidgeWaterfront.Attendant(trim,P(-.16f,4.305f,-2.22f),false,false,1.65f);
-            RidgeWaterfront.Attendant(trim,P(1.69f,4.305f,-2.13f),false,true,3.31f);
-            RidgeWaterfront.Attendant(trim,P(4.79f,4.305f,-2.12f),false,false,2.37f);
             for(int s=-1;s<=1;s+=2)
             {
                 m.Beam(P(s*8.67f,4.22f,-3.89f),P(s*8,6.17f,-3.32f),.317f,.279f,Moss);
@@ -720,8 +699,6 @@ namespace Crossing
             }
             Rail(fine,P(-14,5.1f,87.37f),P(-26.41f,5.1f,87.37f));
             Rail(fine,P(-12.41f,5.1f,96.31f),P(-12.41f,5.1f,100));
-            RidgeWaterfront.Attendant(fine,P(-18.16f,5.1f,87.98f),false,false,-.73f);
-            RidgeWaterfront.Attendant(fine,P(-12.86f,5.1f,96.77f),false,true,1.75f);
             m.Box(-12.83f,5.56f,94.19f,.39f,.91f,2.87f,Shade);
             m.Box(-12.83f,6.02f,94.19f,.48f,.19f,2.98f,Ochre);
             var truck=Child(root,"CW-U04 | loading apron");
@@ -739,7 +716,6 @@ namespace Crossing
                  Front(9.0685f,-7.44f),P(-15.09f,3.49f,80.58f),
                  P(-15.96f,4.53f,83.56f),P(-16.59f,4.53f,84.79f),
                  YardPoint(-12.204f,90.69f));
-            RidgeWaterfront.Attendant(path,P(-16.06f,4.53f,84.16f),false,false,.69f);
             Batch(transform,"Yard | river stair",path,works);
         }
 
@@ -994,7 +970,7 @@ namespace Crossing
             Batch(transform,"Mill | tidal level",m,works);
         }
 
-        // CW-U04. Resting 5.9 m pit dray, offset driver and open high rim.
+        // CW-U04. Resting 5.9 m pit dray, offset cab and open high rim.
         static void Dray(ValleyMesh m,Vector3 p)
         {
             m.Housing(p+Up(1.13f),P(2.51f,.86f,5.75f),.39f,.14f,Moss);
@@ -1092,7 +1068,6 @@ namespace Crossing
                 Front(-12.83f,-7.02f),P(-34,4.27f,61.82f),P(-40,5.38f,65.44f),
                 P(-43.15f,6.61f,71.11f),P(-41.46f,7.32f,76.16f),P(-44.97f,9.12f,81.5f),
                 P(-49.76f,10.2f,83.08f));
-            // The three figures stand on level sections between pitches.
             WalkEnds(m,bluff,2.76f,Vector3.right,Vector3.right,
                 P(-53,10.2f,102.205f),P(-53.67f,11.55f,104.38f),
                 P(-54.06f,11.55f,105.68f),P(-55.36f,13.37f,109.7f),
@@ -1102,9 +1077,6 @@ namespace Crossing
             WalkEnds(m,bluff,2.2f,Vector3.back,Vector3.forward,
                 P(-49.76f,10.2f,86.27f),P(-48.31f,10.5f,88.91f),P(-48.51f,10.5f,91),
                 P(-48.87f,10.89f,94.77f),P(-49.76f,10.2f,99.65f));
-            RidgeWaterfront.Attendant(m,P(-48.47f,10.5f,90.31f),false,false,2.78f);
-            RidgeWaterfront.Attendant(m,P(-47.92f,10.5f,89.85f),false,true,3.28f);
-            RidgeWaterfront.Attendant(m,P(-53.81f,11.55f,105.03f),false,false,.26f);
             for(int i=0;i<14;i++)
             {
                 float z=83.66f+i*1.31f;

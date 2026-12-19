@@ -26,9 +26,7 @@ namespace Crossing
 
         internal Vector3 Point(Vector3 local) => Vector3.Scale(local,Scale);
 
-        // A changed hull moves loose equipment and people with their socket.
-        // Their dimensions still belong to their own catalogue rows. Cancel
-        // inherited stretch before the occupant's yaw or reclining rotation.
+        // Loose equipment moves with its socket and retains its own dimensions.
         internal static void Resize(Transform frame,Vector3 scale)
         {
             if (frame.localScale == scale) return;
@@ -37,10 +35,7 @@ namespace Crossing
             // Only when switching between differently sized kit variants.
             foreach (var part in frame.GetComponentsInChildren<Transform>(true))
             {
-                if (part.name is not ("HarborEast" or "HarborWest" or "FreightEast" or "FreightWest"
-                    or RidgeCivicModel.Gurney or RidgeForklift.Body or "QuayDolly")) continue;
-                // A reclining passenger is already in the cot's rigid frame.
-                if (part.parent.name == RidgeCivicModel.CotPassenger) continue;
+                if (part.name is not (RidgeCivicModel.Gurney or RidgeForklift.Body or "QuayDolly")) continue;
                 var mount = part.parent;
                 if (mount.name != seat)
                 {

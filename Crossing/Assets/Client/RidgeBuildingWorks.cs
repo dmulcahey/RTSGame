@@ -88,11 +88,11 @@ namespace Crossing
             private float liftSeconds, lastClock;
             private bool carKnown;
 
-            private void Assemble(Transform shell, Material works, Material foliage, ValleyMesh shift, RidgeBuildingCabin lifts)
+            private void Assemble(Transform shell, Material works, Material foliage, RidgeBuildingCabin lifts)
             {
                 if (fit.Watch)
                 {
-                    if (fit.City) Gallery(shell,works,shift,lifts);
+                    if (fit.City) Gallery(shell,works,lifts);
                     else BatteryDrum(shell,works);
                     return;
                 }
@@ -104,9 +104,9 @@ namespace Crossing
                     coupling.localRotation = Quaternion.LookRotation(normal);
                     coupling.localScale = new Vector3(1,.36f,1);
                 }
-                if (!fit.Office) Dispatch(shell,works,foliage,shift);
-                else if (fit.City) CommandArch(shell,works,foliage,shift,lifts);
-                else MachineDeck(shell,works,shift);
+                if (!fit.Office) Dispatch(shell,works,foliage);
+                else if (fit.City) CommandArch(shell,works,foliage,lifts);
+                else MachineDeck(shell,works);
             }
 
             // Cars turn between the shaft’s outward lower entrance and its
@@ -114,7 +114,6 @@ namespace Crossing
             private sealed class LiftCar
             {
                 private readonly Transform car;
-                private readonly RidgeWaterfront? riders;
                 private readonly float datum, travel;
 
                 internal LiftCar(Transform root, Material works, RidgeBuildingCabin lifts,
@@ -124,19 +123,10 @@ namespace Crossing
                     sill.localPosition = point;
                     var shaft = RidgeKit.Place(sill,"CampusShaft",Vector3.zero,works);
                     RidgeGlass.Place(shaft,"CampusGlazing");
-                    car = RidgeKit.Lift(sill,works,fitShaft:true);
+                    car = RidgeKit.Lift(sill,works,fitShaft:true,field:true);
                     travel = stop-CabinFloor;
                     lifts.Fit(shaft,car,stop);
                     datum = car.localPosition.y;
-                    var passenger = new ValleyMesh();
-                    RidgeWaterfront.Passenger(passenger,new Vector3(-.2f,0,-.33f),2.61f);
-                    var rider = Child(car,"Lift passenger");
-                    var s = Vector3.Scale(car.localScale,sill.localScale);
-                    rider.localScale = new Vector3(1/s.x,1/s.y,1/s.z);
-                    rider.localPosition = Vector3.up * CabinFloor;
-                    passenger.PlaceChildren(rider,works);
-                    riders = rider.GetComponent<RidgeWaterfront>();
-
                     // The apron, the two landing steps and the railings are
                     // fixed. Nothing bridges the moving interior of the car.
                     float edge = CabinRadius * sill.localScale.z + .018f;
@@ -147,12 +137,11 @@ namespace Crossing
                     bridge.localScale = new Vector3(.337f,1,(rear-point.z-edge+.12f)/4);
                 }
 
-                internal void Present(float phase,bool animate)
+                internal void Present(float phase)
                 {
                     float fraction = Mathf.SmoothStep(0,1,.5f - .62f * Mathf.Cos(phase));
                     car.SetLocalPositionAndRotation(Vector3.up * (datum+travel*fraction),
                         Quaternion.Euler(0,180*Mathf.SmoothStep(0,1,(fraction-.1f)/.8f),0));
-                    if (riders != null && riders.enabled != animate) riders.enabled = animate;
                 }
             }
 
@@ -165,7 +154,7 @@ namespace Crossing
 
             // Landing and observation room face each other. The car stops
             // outside the finished floor instead of underneath a sealed disc.
-            private LiftCar Room(Material works, ValleyMesh shift, RidgeBuildingCabin lifts,
+            private LiftCar Room(Material works, RidgeBuildingCabin lifts,
                 Vector3 centre, float width, float depth, float height,float liftX)
             {
                 // The floor skin begins 11 mm above the datum of the
@@ -176,20 +165,15 @@ namespace Crossing
                 room.localScale = new Vector3(width / (2*CabinRadius),height / CabinHeight,depth / (2*CabinRadius));
                 RidgeGlass.Place(room,RidgeGlass.PublicCar);
                 float floor = height * (CabinFloor / CabinHeight);
-                foreach (int side in new[]{-1,1})
-                {
-                    var point = centre + new Vector3(side * width * .209f,floor,depth * .16f);
-                    RidgeWaterfront.Attendant(shift,point,true,side>0,side * .4f);
-                }
                 return new LiftCar(fittings,works,lifts,new Vector3(liftX,0,fit.LiftZ),
                     centre.y+floor,centre.z-depth*.5f);
             }
 
-            private void Gallery(Transform shell, Material works, ValleyMesh shift, RidgeBuildingCabin lifts)
+            private void Gallery(Transform shell, Material works, RidgeBuildingCabin lifts)
             {
                 shell.localScale = WatchLegs(fit);
                 float h = fit.Crown - fit.Bearing;
-                upper = Room(works,shift,lifts,new Vector3(0,fit.Bearing,fit.RoomZ),
+                upper = Room(works,lifts,new Vector3(0,fit.Bearing,fit.RoomZ),
                     2*fit.Ring,fit.Depth*.665f,h,0);
                 var mast = Vector3.up * fit.BatteryY;
                 var scale = Vector3.one * ((fit.Top - fit.BatteryY) / .682f);
@@ -219,15 +203,15 @@ namespace Crossing
                     Step(fittings,works,0,fit.Hatch-.629f-i*.29f,.17f*(4-i),1.32f,.29f);
             }
 
-            private void CommandArch(Transform shell, Material works, Material foliage, ValleyMesh shift, RidgeBuildingCabin lifts)
+            private void CommandArch(Transform shell, Material works, Material foliage, RidgeBuildingCabin lifts)
             {
                 float z = fit.RoomZ;
                 shell.localPosition = Vector3.forward * z;
                 shell.localScale = new Vector3(fit.Size.ScaleX,fit.Deck / Roof,fit.Depth * .177f);
-                float offset = fit.Width * .089f, entry = fit.Width * .139f;
-                lower = Room(works,shift,lifts,new Vector3(-offset,fit.Deck,z),
+                float offset = fit.UpperX, entry = fit.Width * .139f;
+                lower = Room(works,lifts,new Vector3(-offset,fit.Deck,z),
                     fit.Width*.81f,fit.Depth*.665f,fit.Storey,-entry);
-                upper = Room(works,shift,lifts,new Vector3(offset,fit.Deck+fit.Storey,z),
+                upper = Room(works,lifts,new Vector3(offset,fit.Deck+fit.Storey,z),
                     fit.Width*.794f,fit.Depth*.61f,fit.Storey,entry);
                 float sill = .073f * shell.localScale.y;
                 for (int sign=-1;sign<=1;sign+=2)
@@ -238,7 +222,6 @@ namespace Crossing
                     RidgeGlass.Place(station,"EastShopGlass");
                     Garden(fittings,works,foliage,new Vector3(sign * 2.22f * shell.localScale.x,
                         2.48f * shell.localScale.y,z),90 * sign);
-                    RidgeWaterfront.Attendant(shift,new Vector3(sign*2.24f,sill,-1.67f),true,sign>0,sign*.27f);
                 }
             }
 
@@ -252,12 +235,11 @@ namespace Crossing
                 }
             }
 
-            private void MachineDeck(Transform shell, Material works, ValleyMesh shift)
+            private void MachineDeck(Transform shell, Material works)
             {
                 shell.localScale = new Vector3(fit.Size.ScaleX,fit.Bearing / Roof,fit.Size.ScaleZ);
                 RidgeKit.Place(fittings,"FreightRack",fit.Sample - Vector3.up * RackTop,works);
-                RidgeCart.Handcart(fittings,works,shift,new Vector3(-fit.Width * .235f,0,-fit.Depth * .256f),0);
-                RidgeWaterfront.Attendant(shift,new Vector3(fit.Width * .154f,0,-fit.Depth * .274f),false,true,1.80f);
+                RidgeCart.Handcart(fittings,works,new Vector3(-fit.Width * .235f,0,-fit.Depth * .256f),0);
                 Partition(works,new Vector3(3.21f,1.7f,-1.57f * shell.localScale.z),1.28f,1.05f);
                 for (int sign=-1;sign<=1;sign+=2)
                 {
@@ -269,7 +251,7 @@ namespace Crossing
                 }
             }
 
-            private void Dispatch(Transform shell, Material works, Material foliage, ValleyMesh shift)
+            private void Dispatch(Transform shell, Material works, Material foliage)
             {
                 // Move the roof and its columns together. Leave a separate
                 // service apron behind it for the paid receiver and cases.
@@ -283,8 +265,6 @@ namespace Crossing
                 {
                     var bay = RidgeKit.Place(fittings,"EastWeighBay",new Vector3(desk,-.006f,-1.33f),works);
                     RidgeGlass.Place(bay,"EastShopGlass");
-                    RidgeWaterfront.Attendant(shift,new Vector3(desk+.32f,0,-.89f),true,true,2.5f);
-                    RidgeWaterfront.Attendant(shift,new Vector3(desk+.35f,0,.16f),true,false,-.64f);
                     var arch = RidgeKit.Place(frame,"CommandArchCU",new Vector3(fit.Width * .056f,0,fit.Depth * .379f),works);
                     arch.localScale = new Vector3(fit.Width * .166f,fit.Top * (3.12f / (Roof * Roof)),.235f);
                     for (int sign=-1;sign<=1;sign+=2)
@@ -296,7 +276,6 @@ namespace Crossing
                     RidgeKit.Place(fittings,"FreightRack",new Vector3(desk,-RackFeet,.95f),works);
                     var tray = RidgeKit.Place(fittings,"AssayTray",new Vector3(desk+.64f,0,-.93f),works);
                     RidgeKit.Place(AssayFloor(tray),"QuayReel",Vector3.up * .51f,works);
-                    RidgeWaterfront.Attendant(shift,new Vector3(desk,0,2.43f),false,true,2.84f);
                     Partition(works,new Vector3(desk,2.02f,2.97f),1.68f,2.2f,true);
                     // Recess the upright cassettes on the separate apron.
                     for (int side=-1;side<=1;side+=2)
@@ -337,9 +316,8 @@ namespace Crossing
                 else if (powered && !view.Paused) liftSeconds += clock - lastClock;
                 lastClock = clock;
                 carKnown = true;
-                bool animate = powered && !view.Paused && CrewInView();
-                upper.Present(liftSeconds*.34f,animate);
-                lower?.Present(liftSeconds*.49f,animate);
+                upper.Present(liftSeconds*.34f);
+                lower?.Present(liftSeconds*.49f);
             }
         }
     }

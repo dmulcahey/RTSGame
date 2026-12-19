@@ -46,6 +46,8 @@ class Components(unittest.TestCase):
         (self.out/'camera.json').write_text(json.dumps(c))
         check_previous(self.cfg,dict(c,actual_anchor_rms_px=2),self.out)
         check_previous(dict(self.cfg,size=(8,8)),c,self.out)
+        with self.assertRaisesRegex(ValueError, 'static human'):
+            check_previous(dict(self.cfg,static_humans=[[[0,0],[1,1],[0,1]]]), c,self.out)
         for key in c:
             with self.assertRaises(ValueError):
                 check_previous(self.cfg,dict(c,**{key:123}),self.out)
@@ -71,3 +73,6 @@ class Components(unittest.TestCase):
         self.assertEqual(len(list(path.glob('*.png'))),10)
         self.cfg['exclude'] = [[[1,2],[5,2],[5,3],[1,3]]]
         self.assertEqual(component(self.out,self.cfg,'test',self.s,None)['pixels']['extra'],0)
+        self.cfg['static_humans'] = self.cfg.pop('exclude')
+        self.assertEqual(component(self.out,self.cfg,'test',self.s,None)['pixels'],
+                         dict(extra=0,missing=3,shared=3))

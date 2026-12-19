@@ -80,6 +80,25 @@ namespace Crossing
         // stays round at every yaw and the bore recoils on its own axis.
         private readonly Vector3 seatOffset;
         private readonly float recoilScale;
+        private readonly GuardTube tube;
+
+        // The sliding tube and its turned lip use one round section. Extend
+        // from the machined breech inside the receiver, never from the race
+        // centre. The parent and the native muzzle socket keep their pivots.
+        internal readonly struct GuardTube
+        {
+            internal readonly Vector3 Origin, Scale;
+            internal GuardTube(RidgeWalkerFit fit,Vector3 muzzle)
+            {
+                const float breech = .076f;
+                float length = (fit.GuardReach/fit.Head.z-breech)/(muzzle.z-breech);
+                float gauge = .80f*fit.Head.x;
+                Scale = new Vector3(gauge/fit.Head.x,gauge/fit.Head.y,length);
+                Origin = new Vector3(0,muzzle.y*(1-Scale.y),breech*(1-length));
+            }
+
+            internal Vector3 AtRest(Vector3 point) => Origin + Vector3.Scale(Scale,point);
+        }
 
         private static string Key(Hull kind, Side faction) => (kind,faction) switch
         {
@@ -118,6 +137,9 @@ namespace Crossing
             {
                 barrel = RidgeRigParts.Link(head,"Sliding tube");
                 parts.Bind(head,barrel);
+                tube = new GuardTube(fit,muzzle.localPosition);
+                barrel.localScale = tube.Scale;
+                barrel.localPosition = tube.Origin;
                 muzzle.SetParent(barrel,false);
             }
             if (heavy)
@@ -176,7 +198,7 @@ namespace Crossing
             }
             head.localRotation = turn;
             var kick = Vector3.back * (recoilScale * recoil);
-            if (barrel!=null) barrel.localPosition = kick;
+            if (barrel!=null) barrel.localPosition = tube.Origin + kick*tube.Scale.z;
             else head.localPosition = station + turn * (kick * head.localScale.z);
         }
 
@@ -207,7 +229,8 @@ namespace Crossing
                 // Aim is the complete displacement from the reported station.
                 // Subtract the deck's current sway and pitch exactly once.
                 Vector3 target=deck.InverseTransformPoint(chassis+aim)-seatOffset-pivot;
-                firingTurn=Sight(target,Vector3.Scale(port.localPosition,head.localScale)-pivot);
+                var socket = barrel==null ? port.localPosition : tube.AtRest(port.localPosition);
+                firingTurn=Sight(target,Vector3.Scale(socket,head.localScale)-pivot);
             }
             Point(aim,0,true);
             second = !second;
@@ -245,6 +268,7 @@ namespace Crossing
             {
                 var pivot=Hinge(kind,fit);
                 var seat=Vector3.Scale(socket+SeatOffset(kind,faction),fit.Body)+pivot;
+                if(fit.GuardReach>0) port=new GuardTube(fit,port).AtRest(port);
                 var offset=Vector3.Scale(port,fit.Head)-pivot;
                 return ground+seat+Sight(aim-seat,offset)*offset;
             }

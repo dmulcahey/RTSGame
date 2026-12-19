@@ -4,7 +4,7 @@ import json
 import math
 import numpy as np
 from PIL import Image, ImageDraw
-from atlas_metrics import polygon
+from atlas_metrics import exclusions, polygon
 
 
 def check_previous(config, camera, previous):
@@ -13,6 +13,8 @@ def check_previous(config, camera, previous):
     for k in ('asset','sha256','size','lod'):
         if (list(config[k]) if k=='size' else config[k])!=old[k]:
             raise ValueError(f'Previous {k} differs. Regenerate previous assembly with identical inputs.')
+    if old.get('static_humans', []) != config.get('static_humans', []):
+        raise ValueError('Previous static human exclusions differ. Re-register the prior comparison.')
     for k in ('eye','target','lens','shift'):
         if view.get(k,[0,0])!=camera.get(k,[0,0]):
             raise ValueError(f'Previous camera {k} differs. Rerender the prior geometry.')
@@ -91,7 +93,7 @@ def component(out,config,key,s,previous):
         for area in areas:
             polygon(im,area,255)
         return np.array(im.crop(box))>0
-    excluded = region(config.get('exclude',[])+s.get('exclude',[]))
+    excluded = region(exclusions(config)+exclusions(s))
     warnings = []
     diff = np.zeros((height,width,3),np.uint8)
     stats = None

@@ -21,8 +21,8 @@ namespace Crossing
         static readonly string[] Channels={"final","base","geometry","normal","metal","rough","ao",
                                             "direct","indirect","reflection","transparency","emission","neutral","coverage"};
         const string Embedded = "";
-        static bool Worker(Material m) => m && (m.name=="FreightEast" || m.name=="FreightWest" ||
-                                                m.name=="HarborEast" || m.name=="HarborWest");
+        // stage.py binds the exact retired display kits. Other actors keep their real materials.
+        static readonly string[] RetiredKits = Array.Empty<string>();
         static void Check(bool ok,string msg)
         {
             if(!ok)throw new InvalidDataException("Atlas inspection "+msg);
@@ -37,6 +37,11 @@ namespace Crossing
             var list=plan.cases.Where(x=>x.view==view).ToArray();
             if(list.Length==0)yield break;
             Check(list.Select(x=>x.name).Distinct().Count()==list.Length,"duplicate label");
+            Check(RetiredKits.Length>0,"unstaged figure policy");
+            var inventory=UnityEngine.Object.FindObjectsByType<Renderer>(FindObjectsInactive.Include);
+            var retired=inventory.Where(r=>r.sharedMaterials.Any(m=>m && RetiredKits.Contains(m.name))).ToArray();
+            Debug.Log($"ATLASFIGURES {view} renderers={inventory.Length} retired={retired.Length}");
+            Check(retired.Length==0,"retired display figure in "+view+" "+string.Join(",",retired.Select(r=>r.name)));
             var sun=RenderSettings.sun;
             Check(sun!=null,"missing key");
             var key=sun.transform.rotation;
@@ -76,25 +81,8 @@ namespace Crossing
                         Check(!Mathf.Approximately(old,c.value),"unchanged value");
                     }
                 }
-                var people=(mode==12 || mode==13)
-                    ? UnityEngine.Object.FindObjectsByType<SkinnedMeshRenderer>()
-                        .Where(r=>r.sharedMaterials.Any(Worker)).Select(r=>(skin:r,slots:r.sharedMaterials)).ToArray()
-                    : Array.Empty<(SkinnedMeshRenderer skin,Material[] slots)>();
                 try
                 {
-                    if(people.Length>0)
-                    {
-                        var matte=Resources.Load<Material>("Valley/RidgeWorks");
-                        Check(matte && matte.shader.name=="Crossing/ValleySurface","missing neutral proxy");
-                        foreach(var entry in people)
-                        {
-                            Check(entry.slots.All(Worker),"unsupported mixed worker slots");
-                            entry.skin.sharedMaterials=entry.slots.Select(_=>matte).ToArray();
-                        }
-                        Debug.Log($"ATLASWORKERS {view} {c.name} renderers={people.Length} materials="+
-                            string.Join(",",people.SelectMany(e=>e.slots).Select(m=>m.name).Distinct()));
-                    }
-                    if(mode==12 && view.StartsWith("ward"))Check(people.Length>0,"no neutral market workers");
                     if(binding)
                     {
                         if(replacement)m.SetTexture(c.property,replacement);
@@ -131,7 +119,6 @@ namespace Crossing
                 }
                 finally
                 {
-                    foreach(var entry in people)entry.skin.sharedMaterials=entry.slots;
                     Shader.SetGlobalFloat("_AtlasChannel",channel);
                     Shader.SetGlobalFloat("_AtlasEnvironment",env);
                     sun.transform.rotation=key;

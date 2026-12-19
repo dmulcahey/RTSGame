@@ -55,12 +55,17 @@ for name in ('_HeavyLink','_HeavyFoot','_HeavySplay'):
     assert all(name in file for file in (cs,shader,draw))
 assert shader.count('PoseWalker(input.positionOS, input.normalOS, input.joint);')==1
 assert draw.count('#include "WalkerPose.hlsl"')==4
+assert 'Vector2 ankle = HeavyAnkle(farShore);' in cs
+assert 'paint.SetVector("_HeavySplay", HeavySplay(farShore));' in cs
+ankle=cs.split('Vector2 HeavyAnkle(bool shore) =>',1)[1].split(';',1)[0]
+splay=cs.split('Vector4 HeavySplay(bool shore) =>',1)[1].split(';',1)[0]
 for shore in (False,True):
     def values(line,n):
         matches=re.findall(r'new Vector'+str(n)+r'\((.*?)\)',line)
         return [float(x.strip().rstrip('f')) for x in matches[0 if shore else 1].split(',')]
-    links=[values(next(x for x in cs.splitlines() if 'Vector2 '+k+' = farShore' in x),2) for k in ('hip','knee','ankle')]
-    lateral,front,rear,roll=values(cs.split('SetVector("_HeavySplay"',1)[1],4)
+    links=[values(next(x for x in cs.splitlines() if 'Vector2 '+k+' = farShore' in x),2) for k in ('hip','knee')]
+    links.append(values(ankle,2))
+    lateral,front,rear,roll=values(splay,4)
     assert roll==.32
     for fore in (-1,1):
         for side in (-1,1):

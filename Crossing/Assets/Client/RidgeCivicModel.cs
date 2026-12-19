@@ -21,9 +21,7 @@ namespace Crossing
             WardTop = 2.78f, DoorFloor = .22f;
         // Authored cot sockets start 530 mm from the spine. Stop the casters
         // inboard of the lane instead of parking at the outer wing edge.
-        internal const float CotTravel = .20f, AttendantOffset = 1.87f;
-        internal const string CotPassenger = "Cot passenger";
-        internal const float PatientHeight = .936f, PatientToe = .76f, PatientPitch = -88, BackAngle = 22.4f;
+        internal const float CotTravel = .20f;
         // The brass shoe stays on the existing rail at both stops. At zero
         // roll the padded face extends 324 mm inward from its carriage.
         internal const float JawOpen = .27f, JawInset = .324f, JawClearance = .025f;
@@ -60,21 +58,6 @@ namespace Crossing
             return RidgeKit.Place(at, key, Vector3.zero, surface);
         }
 
-        // Reuse the posed HarborEast operator and docket. The collector holds
-        // placements only, no new faces. Keep the existing ambient animation
-        // disabled so a paused battle also holds its readers still.
-        private static Transform Reader(Transform body, Vector3 feet, float yaw, Material surface)
-        {
-            var group = new GameObject("Shift").transform;
-            group.SetParent(body, false);
-            var staff = new ValleyMesh();
-            RidgeWaterfront.Attendant(staff, feet, true, true, yaw);
-            staff.PlaceChildren(group, surface);
-            var ambient = group.GetComponent<RidgeWaterfront>();
-            if (ambient) ambient.enabled = false;
-            return group;
-        }
-
         private static void Show(Transform part, bool visible)
         {
             if (part.gameObject.activeSelf != visible) part.gameObject.SetActive(visible);
@@ -93,11 +76,8 @@ namespace Crossing
         {
             var hall = Shell(root, Hall, HallGlass, surface);
             var crane = Fit(hall, "Rail", Traverse, surface);
-            var clerk = Reader(hall, new Vector3(-8.38f, DoorFloor, 2.06f), -1.42f, surface);
             return (unit, clock, travel) =>
             {
-                bool open = Powered(unit);
-                Show(clerk, open);
                 float q = unit.QueueTotal > 0 ? Mathf.Clamp01((float)unit.QueueTicks / unit.QueueTotal) : 0;
                 crane.localPosition = Vector3.forward * (-4.3f * Mathf.Cos(2 * Mathf.PI * q));
             };
@@ -111,7 +91,6 @@ namespace Crossing
             // The pedestal rests on the bench between shifts and on the
             // service apron during repairs. Both seats are in site space.
             var apron = new Vector3(4.95f, DoorFloor, -6.4f) - service.parent!.localPosition;
-            var operatorGroup = Reader(site, Vector3.zero, -.97f, surface);
             var front = Fit(site, "FrontCot", Gurney, surface);
             var rear = Fit(site, "RearCot", Gurney, surface);
             var parked = Quaternion.Euler(0, 180, 0);
@@ -131,10 +110,7 @@ namespace Crossing
                 rear.localPosition = treating ? new Vector3(aisle, 0, -reach) : Vector3.zero;
                 front.localRotation = treating ? receiving : Quaternion.identity;
                 rear.localRotation = treating ? receiving : parked;
-                Show(operatorGroup, staffed);
                 bool servicing = staffed && repairing;
-                operatorGroup.localPosition = servicing ? new Vector3(2.42f, DoorFloor, -6.85f)
-                    : new Vector3(-5.28f, DoorFloor, -6.85f);
                 service.localPosition = servicing ? apron : Vector3.zero;
                 service.localRotation = Quaternion.Euler(0, servicing ? 13 * Mathf.Sin(clock * 1.6f) : 46, 0);
             };
@@ -220,17 +196,6 @@ namespace Crossing
             var partition = Fit(vehicle, "Shutter", WardScreen, surface);
             var beds = new[] { Fit(vehicle, "PortCot", Gurney, surface),
                                Fit(vehicle, "StarboardCot", Gurney, surface) };
-            var attendants = new Transform[2];
-            var patients = new Transform[2];
-            for (int i = 0; i < beds.Length; i++)
-            {
-                int side = i == 0 ? -1 : 1;
-                attendants[i] = Reader(vehicle,Vector3.zero,side * Mathf.PI * .5f,surface);
-                attendants[i].localPosition = new Vector3(side * AttendantOffset,0,beds[i].parent.localPosition.z);
-                patients[i] = Patient(beds[i]);
-                Show(patients[i],false);
-                Show(attendants[i],false);
-            }
             return (unit, clock, travel) =>
             {
                 Roll(wheels, travel, WardRadius);
@@ -246,33 +211,7 @@ namespace Crossing
                 float roll = (unit.WorldScale ? CotTravel : .94f) * reach;
                 beds[0].localPosition = Vector3.left * roll;
                 beds[1].localPosition = Vector3.right * roll;
-                for (int i = 0; i < beds.Length; i++)
-                {
-                    // A deployed ward has a public shift. Patient activity
-                    // follows the filtered report, never a nearby unit count.
-                    bool open = unit.WorldScale && d.Deployed && !d.Offline;
-                    bool occupied = open && (i == 0 ? d.Target : d.Partner) > 0;
-                    Show(attendants[i],open && (i == 0 || d.Fitted));
-                    Show(patients[i],occupied);
-                }
             };
-        }
-
-        private static Transform Patient(Transform bed)
-        {
-            // The unladen rig already leans at the waist. Fit its pelvis,
-            // heels and head against the seat and inclined pillow together.
-            var frame = new GameObject(CotPassenger).transform;
-            frame.SetParent(bed,false);
-            RidgeWaterfront.PlaceResident(frame,null,Vector3.zero,true,false,0,null,inspector:true,animate:false);
-            foreach (var bone in frame.GetComponentsInChildren<Transform>(true))
-                if (bone.name == "spine_01")
-                {
-                    bone.rotation = Quaternion.AngleAxis(BackAngle,frame.right) * bone.rotation;
-                    break;
-                }
-            frame.SetLocalPositionAndRotation(new Vector3(0,PatientHeight,PatientToe),Quaternion.Euler(PatientPitch,0,0));
-            return frame;
         }
 
         private static Action<Contact,float,float> Restraint(Transform root, Material surface)

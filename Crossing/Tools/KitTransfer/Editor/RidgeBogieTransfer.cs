@@ -120,6 +120,7 @@ namespace Crossing.Editor
             var group=source.GetComponent<LODGroup>();
             RidgeKitTransfer.RequireObject(group,"source LODs");
             Need(group.lodCount==2,"source LODs");
+            RidgeKitTransfer.CheckRigidRenderers(source,group.lodCount);
             var old=group.GetLODs();
             var data=new[]{new Level(0),new Level(1)};
             Need(data[0].Pin==data[1].Pin,"LOD kingpin mismatch");
@@ -171,6 +172,7 @@ namespace Crossing.Editor
                 var group=root.AddComponent<LODGroup>();
                 group.SetLODs(levels);
                 group.RecalculateBounds();
+                RidgeKitTransfer.CheckRigidRenderers(root,levels.Length*2);
                 PrefabUtility.SaveAsPrefabAsset(root,Path,out bool ok);
                 Need(ok,"failed saving "+Path);
             }
@@ -186,6 +188,7 @@ namespace Crossing.Editor
                 var pin=root.transform.Find("Steering");
                 RidgeKitTransfer.RequireObject(group,"reopened LODs");
                 RidgeKitTransfer.RequireObject(pin,"steering pivot");
+                RidgeKitTransfer.CheckRigidRenderers(root,old.Length*2);
                 Need(root.layer==8 && group.lodCount==old.Length &&
                     pin.localPosition==data[0].Pin && pin.localRotation==Quaternion.identity &&
                     pin.localScale==Vector3.one && root.GetComponentsInChildren<MeshRenderer>(true).Length==4,

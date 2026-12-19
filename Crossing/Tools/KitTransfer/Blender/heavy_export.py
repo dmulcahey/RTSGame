@@ -2,6 +2,8 @@
 import bpy,sys,struct
 from pathlib import Path
 from mathutils import Vector
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'Atlas'))
+import mesh_policy
 dest=Path(sys.argv[-1])
 expected={f'Heavy{side}_LOD{lod}' for side in ('CU','FS') for lod in range(3)}
 assert {c.name for c in bpy.data.collections if c.name.startswith('Heavy')}==expected
@@ -38,9 +40,10 @@ for c in bpy.data.collections:
  graph=bpy.context.evaluated_depsgraph_get()
  vertices={}
  indices=[]
- for ob in sorted(c.all_objects,key=lambda o:o.name):
+ for ob in sorted(mesh_policy.parts(c.all_objects),key=lambda o:o.name):
   obj=ob.evaluated_get(graph)
   mesh=obj.to_mesh()
+  mesh_policy.check_materials(ob.name,mesh.materials)
   matrix=obj.matrix_world
   normal=matrix.to_3x3().inverted().transposed()
   assert matrix.to_3x3().determinant()>0

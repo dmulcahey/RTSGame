@@ -218,8 +218,9 @@ namespace Crossing
                 var planes=GeometryUtility.CalculateFrustumPlanes(lens);
                 result.renderers=renderers.Select(r=>{
                     var b=r.bounds;var m=r.GetComponent<MeshFilter>();
+                    var mesh=r is SkinnedMeshRenderer skin?skin.sharedMesh:m?m.sharedMesh:null;
                     var part=new Part{path=PathOf(r.transform,actor),active=r.enabled && r.gameObject.activeInHierarchy && !r.forceRenderingOff,
-                        draw=witnesses[r].frame,mesh=m && m.sharedMesh?m.sharedMesh.name:"",
+                        draw=witnesses[r].frame,mesh=mesh?mesh.name:"",
                         outside=!GeometryUtility.TestPlanesAABB(planes,b),
                         bounds=new[]{b.min.x,b.min.y,b.min.z,b.max.x,b.max.y,b.max.z},
                         materials=r.sharedMaterials.Select(x=>x?x.name:"").ToArray(),

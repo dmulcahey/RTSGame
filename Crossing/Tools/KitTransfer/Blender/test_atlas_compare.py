@@ -26,6 +26,9 @@ class Registration(unittest.TestCase):
         self.data['exclude'] = [[[145,190],[155,190],[155,210],[145,210]]]
         with self.assertRaisesRegex(ValueError, 'Excluded'):
             fit(self.data,(600,400))
+        self.data['static_humans'] = self.data.pop('exclude')
+        with self.assertRaisesRegex(ValueError, 'Excluded'):
+            fit(self.data,(600,400))
 
     def test_degenerate(self):
         for v in self.data['landmarks'].values():

@@ -4,21 +4,30 @@ using UnityEngine;
 
 namespace Crossing
 {
-    // A field can create and retire individual wards, crews and dock interiors
-    // as sight changes. Drive only the active residents of this field. They
-    // must see the same pose as the hulls before the water camera renders.
+    // Update only the active waterfronts before the water camera renders.
     internal sealed class RidgeSceneClock : MonoBehaviour
     {
-        private readonly List<RidgeWaterfront> residents = new();
+        private readonly List<RidgeWaterfront> sites = new();
+        private readonly RidgeBuildingCabin cabins = new();
 
-        internal void Register(RidgeWaterfront resident) => residents.Add(resident);
-        internal void Unregister(RidgeWaterfront resident) => residents.Remove(resident);
+        // Keep one set of public cabin meshes across rebuilds of lots and
+        // districts. Standalone previews can have no running field clock.
+        internal static RidgeBuildingCabin Cabins(Transform site)
+        {
+            var clock=site.GetComponentInParent<RidgeSceneClock>(true);
+            if(clock==null) clock=site.root.gameObject.AddComponent<RidgeSceneClock>();
+            return clock.cabins;
+        }
+
+        void OnDestroy() => cabins.Dispose();
+
+        internal void Register(RidgeWaterfront site) => sites.Add(site);
+        internal void Unregister(RidgeWaterfront site) => sites.Remove(site);
 
         internal void Present(float seconds)
         {
             // Absolute time also handles a paused single step or a replay cut.
-            // A new resident can appear without the simulation tick changing.
-            foreach (var resident in residents) resident.Present(seconds);
+            foreach (var site in sites) site.Present(seconds);
         }
     }
 }

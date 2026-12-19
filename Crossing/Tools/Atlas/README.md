@@ -2,6 +2,12 @@
 
 Use the [mesh intake](../../../.agents/skills/crossing-atlas-mesh/SKILL.md) first. Keep the original approved plate, controls, working files and QA overlays private. These tools add no game mechanics and do not publish anything. Select only the relevant check, then finish with an independent review of the complete asset in the actual player.
 
+## Standing rule for static humans
+
+Ignore static humans in every Atlas comparison and mesh build. This includes scale figures, posed staff, idle bystanders and display riders attached to moving equipment. Keep illustrations and archived masters intact. Trace visible people and their personal props as narrow `static_humans` polygons in the registered reference. Omit them from anchors, required parts, feature and material targets, measured outlines, proportions, motion and acceptance criteria. Check the obscured construction from another view. Keep cabins, controls, railings, seating, cargo, clearances, landmarks and their checks. Gameplay passengers and future independent human units retain their own rules.
+
+A static person in a finished asset is a defect. Inspect every LOD, shadow, reflection and baked surface. Correct fused geometry in its editable master. Never mask a defect in the candidate. The [source selector](mesh_policy.py), [inspection overlay](inspection/README.md) and game build use [retired figure identities](retired-figures.json). See the [mesh build instructions](../KitTransfer/README.md) for tagging. Re-register affected cases against the same original. Retain old evidence separately.
+
 ## Route a correction
 
 1. [Record the contract and defect](evidence/README.md). From the project root run `python3 -B Crossing/Tools/Atlas/evidence/atlas_evidence.py init DIR ASSET REVISION` in a new private directory, fill in the real owners and inputs, then use `plan DIR`. Record the last successful check as well as failures. Missing evidence is unverified. A changed input invalidates dependent results.

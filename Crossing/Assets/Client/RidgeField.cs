@@ -271,6 +271,8 @@ namespace Crossing
         internal Vector3 FleetHitPoint(DuelView v,Contact c,Vector3 ground,Vector3 from) =>
             fleet.Surface(v,c,ground,from);
 
+        internal RidgeIndustry.PickKit? GuardParts(DuelView view,Contact unit) => roles.GuardParts(view,unit);
+
         internal RidgeCombatMount? PatrolLeaf(Contact unit) => roles.PatrolLeaf(unit);
 
         internal Vector3? SiteMuzzle(Contact unit, int serial, Vector3 aim) =>

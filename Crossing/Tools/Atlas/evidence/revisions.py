@@ -29,6 +29,10 @@ def _recipes(root,files,signatures):
             e.fields(recipe, ("player",))
             e.require((root/recipe["player"]).is_file(), "missing player executable")
         paths = [recipe[k] for k in ACTION_FILES if e.text(recipe.get(k))]
+        if recipe['type'] in ('compare','preflight','inspection','materials','frames','regions'):
+            # A policy change also invalidates old receipts that predate this dependency.
+            atlas = Path(__file__).resolve().parents[1]
+            paths.extend(str(atlas / filename) for filename in ('mesh_policy.py', 'retired-figures.json'))
         for key in ("files","tools"):
             paths.extend(e.strings(recipe.get(key,[]),key,empty=True))
         members = set()

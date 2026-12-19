@@ -54,6 +54,21 @@ class Appearance(unittest.TestCase):
         self.assertEqual(len(report['findings']),2)
         json.dumps(report,allow_nan=False)
 
+    def test_static_human_occlusion_preserves_adjacent_support(self):
+        config=self.build()
+        for k,frame in config['frames'].items():
+            frame['silhouette']=k+'-mask.png'
+        config['static_humans']=[[[3,0],[4,0],[4,9],[3,9]]]
+        report=run(config,self.root)
+        self.assertEqual(report['frames']['play-0']['object_pixels'],10)
+        self.assertEqual(report['comparisons'][-1]['regions']['leg']['color']['lost_pixels'],10)
+        config['static_humans']=self.config['regions']['leg']['include']
+        with self.assertRaisesRegex(ValueError,'empty material region'):
+            run(config,self.root)
+        self.rows[2]['renderers']=[dict(path='Cabin/HarborEast[3]',draw=-1)]
+        with self.assertRaisesRegex(ValueError,'retired display figure'):
+            self.build()
+
     def test_camera_and_level(self):
         self.rows[0]['camera'][-1]=30
         with self.assertRaises(ValueError):self.build()

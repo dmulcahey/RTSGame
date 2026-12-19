@@ -16,18 +16,21 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 sys.path.insert(0, str(stage.parent))
 runpy.run_path(str(stage))['stage'](root, cfg['asset'], cfg['lod'])
 scene = bpy.context.scene
-meshes = [o for o in scene.objects if o.type == 'MESH' and not o.hide_render]
+staged = [o for o in scene.objects if not o.hide_render]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atlas_preflight
-record = atlas_preflight.run(meshes, cfg, out)
+record = atlas_preflight.run(staged, cfg, out)
+cfg['components'] = {key: dict(cfg['components'][key], **selectors)
+                     for key, selectors in record['component_selectors'].items()}
+meshes = [o for o in staged if o.type == 'MESH' and not o.hide_render]
 if not meshes:
     raise ValueError('Empty stage')
 parts = {prefix: sum(name.startswith(prefix) and geometry['triangles']>0
                      for name,geometry in record['actual'].items())
-         for prefix in cfg.get('required_parts', {})}
+         for prefix in record['required_parts']}
 (out/'parts.json').write_text(json.dumps(parts,indent=2))
 for prefix, count in parts.items():
-    if count < cfg['required_parts'][prefix]:
+    if count < record['required_parts'][prefix]:
         raise ValueError(f'Incomplete assembly: {prefix} has {count} visible mesh parts')
 scene.render.engine = 'CYCLES'
 scene.cycles.samples = 2

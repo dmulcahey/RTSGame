@@ -18,7 +18,7 @@ namespace Crossing
             Chalk = 0x01d9d7c8, Tile = 0x01878780, Hearth = 0x1ed39b60,
             Copper = 0xad7041, Graphite = 0x333b42, Enamel = 0xd5c9b2;
         readonly List<Mesh> meshes = new();
-        readonly List<(Transform car, float bottom, float range, float phase)> lifts = new();
+        readonly List<(Transform car, float bottom, float range, float phase, float step, float yaw)> lifts = new();
         Vector4 drives;
         Vector2 driveEnds,driveBends;
         RidgePlanting stands = null!;
@@ -135,7 +135,7 @@ namespace Crossing
         }
 
         // Call beside FrameShops after resolving this observer's visibility.
-        // Inactive roots also stop their normal lift, cart and crew updates.
+        // Inactive roots also stop normal lift and cart updates.
         internal static void DrawHome(GameObject? root, Camera lens, float seconds)
         {
             if(root != null && root.activeInHierarchy && root.TryGetComponent<RidgeSettlements>(out var site))
@@ -174,7 +174,12 @@ namespace Crossing
             foreach (var lift in lifts)
             {
                 float cycle = Mathf.Clamp01(.5f + .64f*Mathf.Sin(t*.29f+lift.phase));
-                lift.car.localPosition = Y(lift.bottom + lift.range*Mathf.SmoothStep(0,1,cycle));
+                float travel = lift.range*Mathf.SmoothStep(0,1,cycle);
+                lift.car.localPosition = Y(lift.bottom + travel);
+                // Only the quay entrance faces out. Finish turning before
+                // the first bridge and face the hall at all upper landings.
+                if(lift.step>0)
+                    lift.car.localRotation = Quaternion.Euler(0,Mathf.SmoothStep(0,lift.yaw,(travel/lift.step-.1f)/.8f),0);
             }
         }
 
@@ -698,8 +703,10 @@ namespace Crossing
             float edge=1.16f*span;
             for (int level=1;level<levels;level++)
             {
-                Vector3 stop = basePt+Y(step*level);
-                body.Beam(stop+toHall*edge,stop+toHall*3.65f,1.65f,.156f,Ivory);
+                Vector3 stop = basePt+Y(step*level+RidgeKit.PublicDeck);
+                const float thickness=.156f;
+                Vector3 deck = stop-Y(thickness*.5f);
+                body.Beam(deck+toHall*edge,deck+toHall*3.65f,1.65f,thickness,Ivory);
                 Vector3 side=Vector3.Cross(toHall,Vector3.up)*.768f;
                 for(int j=-1;j<=1;j+=2)
                 {
@@ -727,7 +734,7 @@ namespace Crossing
                     // head above the entry spans the gap to the next ring.
                     for(int floor=0;floor<levels;floor++)
                     {
-                        Vector3 head=Y(floor*step+Mathf.Min(step,2.53f*fit.y+datum));
+                        Vector3 head=Y(floor*step+Mathf.Min(step,RidgeBuildingCabin.PublicHeader*fit.y+datum+.025f));
                         Vector3 ring=Y((floor+1)*step+.18f);
                         trim.Beam(u+head,v+head,.05f,.05f,Steel);
                         glass.Quad(u+head,u+ring,v+ring,v+head,Glass);
@@ -747,7 +754,8 @@ namespace Crossing
             sill.localPosition = basePt;
             Transform car = RidgeKit.Lift(sill,works);
             car.name = "Market lift";
-            lifts.Add((car,car.localPosition.y,(levels-1)*step,phase));
+            float yaw=Vector3.SignedAngle(Vector3.back,toHall,Vector3.up);
+            lifts.Add((car,car.localPosition.y,(levels-1)*step,phase,step,yaw));
         }
 
         static void Vine(ValleyMesh leaves,Vector3 p,Vector3 outwards,int seed)
@@ -1355,7 +1363,7 @@ namespace Crossing
             sill.localPosition=basePt;
             var pallet=RidgeKit.Place(sill,"FreightRack",Vector3.zero,works);
             pallet.name="Freight rack";
-            lifts.Add((pallet,0,h,phase+3));
+            lifts.Add((pallet,0,h,phase+3,0,0));
         }
 
 

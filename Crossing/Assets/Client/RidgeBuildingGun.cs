@@ -16,7 +16,7 @@ namespace Crossing
             private readonly Quaternion rest;
             private readonly Barrel main;
             private readonly Barrel? close;
-            private readonly Transform[] fins = Array.Empty<Transform>();
+            private Transform[] fins = Array.Empty<Transform>();
             private Barrel? fired;
             private int serial;
             private float now, shotAt;
@@ -25,12 +25,12 @@ namespace Crossing
             {
                 private readonly Transform pitch, gun, bore;
                 private readonly Vector3 pivot;
-                private readonly float size;
+                private readonly Vector3 scale;
                 private float stroke;
 
-                internal Barrel(Transform parent, Material works, bool city, float size, Vector3 at)
+                internal Barrel(Transform parent, Material works, bool city, Vector3 scale, Vector3 at)
                 {
-                    this.size = size;
+                    this.scale = scale;
                     pitch = Child(parent,"Elevation");
                     pitch.localPosition = at;
                     // The CU pair is stacked. Roll once about the barrel axis
@@ -39,7 +39,7 @@ namespace Crossing
                     if (city) gun.localRotation = Quaternion.Euler(0,0,-90);
                     bore = gun.Find("Muzzle") ?? throw new InvalidOperationException("Missing battery muzzle");
                     Vector3 socket = bore.localPosition;
-                    pivot = new Vector3(socket.x,socket.y,-.42f);
+                    pivot = new Vector3(socket.x,socket.y,at.y > 0 ? -.42f : -.20f);
                     Reset();
                 }
 
@@ -48,8 +48,8 @@ namespace Crossing
                 internal void Reset()
                 {
                     pitch.localRotation = Quaternion.identity;
-                    gun.localScale = Vector3.one * size;
-                    stroke = .14f * size;
+                    gun.localScale = scale;
+                    stroke = .14f * scale.z;
                     Recoil(0);
                 }
 
@@ -67,8 +67,8 @@ namespace Crossing
                     pitch.rotation = Quaternion.LookRotation(line,up);
                     // A very short exposure draws the tube back through its
                     // cradle before firing. Keep the cross section full size.
-                    float extended = Mathf.Min(size,.82f * length / (bore.localPosition.z - pivot.z));
-                    gun.localScale = new Vector3(size,size,extended);
+                    float extended = Mathf.Min(scale.z,.82f * length / (bore.localPosition.z - pivot.z));
+                    gun.localScale = new Vector3(scale.x,scale.y,extended);
                     stroke = .14f * extended;
                     Recoil(0);
                 }
@@ -86,42 +86,18 @@ namespace Crossing
                 this.fit = fit;
                 this.rest = rest;
                 bearing = Child(site,"Traverse");
-                bearing.localPosition = Vector3.up * fit.BatteryY;
+                bearing.localPosition = fit.BatteryStation;
                 if (fit.Watch)
                 {
-                    if (fit.City)
-                    {
-                        // Reach over the external landing from a roof journal.
-                        // The two cheeks leave space for full depression.
-                        Axle(bearing,works,Vector3.down*(fit.BatteryY-fit.Crown+.025f),Vector3.zero,.83f);
-                        for (int side=-1;side<=1;side+=2)
-                        {
-                            float x = side * .49f;
-                            Axle(bearing,works,new Vector3(x,-.18f,.28f),
-                                new Vector3(x,0,fit.Rail),.14f);
-                        }
-                    }
-                    else
-                    {
-                        Axle(bearing,works,Vector3.back * 1.7f,Vector3.forward * (fit.Rail - .8f),.38f);
-                        for (int side=-1;side<=1;side+=2)
-                            Axle(bearing,works,Vector3.forward * (fit.Rail - 1.15f),
-                                new Vector3(.72f*side,0,fit.Rail),.16f);
-                        Axle(bearing,works,new Vector3(-.94f,0,-1.47f),new Vector3(.94f,0,-1.47f),.18f);
-                        fins = new Transform[7];
-                        for (int i=0;i<fins.Length;i++)
-                        {
-                            var vane = RidgeKit.Place(bearing,"ParasolLeafFS",new Vector3((i-3)*.29f,0,-1.47f),works);
-                            vane.localScale = new Vector3(.165f,1,(fit.Top-fit.BatteryY-.02f) / 2.938f);
-                            fins[i] = vane;
-                        }
-                        Cool(0);
-                    }
-                    Axle(bearing,works,new Vector3(-.83f,0,fit.Rail),new Vector3(.83f,0,fit.Rail),fit.City ? .22f : .36f);
+                    if (fit.City) GalleryArm(works);
+                    else DrumArm(works);
                 }
                 else
                 {
-                    Axle(bearing,works,Vector3.down * (fit.BatteryY-fit.Bearing+.025f),Vector3.zero,.44f);
+                    // A low, broad race sits on the actual top floor, with
+                    // the bearing of the armored cradle keyed into the rim.
+                    float floor = fit.Bearing-fit.BatteryY;
+                    Axle(bearing,works,Vector3.up*(floor-.025f),Vector3.up*(floor+fit.MantleHeight*.29f),fit.Journal);
                     // A steep command shot cannot pass through the roof. Each
                     // jamb carries a recessed collar. Only the selected collar
                     // opens and the same paid event drives one recoiling bore.
@@ -129,21 +105,91 @@ namespace Crossing
                     {
                         Vector3 socket = Jamb(n);
                         var foot = new Vector3(socket.x,0,socket.z);
-                        if (fit.City && n<2) foot.x -= Mathf.Sign(socket.x) * .20f;
-                        Axle(site,works,foot,socket,.195f);
+                        if (fit.City && n<2) foot.x -= Mathf.Sign(socket.x) * fit.PortRadius * 1.4f;
+                        Axle(site,works,foot,socket,fit.PortRadius);
                     }
-                    close = new Barrel(site,works,fit.City,.31f,Jamb(0));
+                    close = new Barrel(site,works,fit.City,fit.PortScale,Jamb(0));
                     close.Visible(false);
                 }
-                main = new Barrel(bearing,works,fit.City,fit.Watch ? 1.22f : .83f,Vector3.forward * fit.Rail);
+                Cradle(works);
+                main = new Barrel(bearing,works,fit.City,fit.TubeScale,Vector3.forward * fit.Rail);
                 Reset(0);
+            }
+
+            // The arch needs extra reach to clear the external lift. A
+            // covered box girder carries the two exposed return cylinders.
+            // Stop the covers at the fixed fork, clear of the pitching gun.
+            private void GalleryArm(Material works)
+            {
+                float h = fit.MantleHeight, z = fit.Rail;
+                Axle(bearing,works,Vector3.down*(fit.BatteryY-fit.Crown+.025f),Vector3.zero,fit.Journal);
+                var spine = RidgeKit.Place(bearing,"HallTraverseCU",new Vector3(0,h*.155f,z*.452f),works);
+                spine.localRotation = Quaternion.Euler(0,90,0);
+                spine.localScale = new Vector3(z*.746f/12.17f,h*.88f,fit.MantleWidth*.46f/1.2f);
+                for (int side=-1;side<=1;side+=2)
+                {
+                    float x = side * fit.Pin * .72f;
+                    Axle(bearing,works,new Vector3(x*.69f,-.29f*h,.04f*z),
+                        new Vector3(x,0,z),fit.MantleWidth*.071f);
+                    var cover = RidgeKit.Place(bearing,"WardWingCU",
+                        new Vector3(side*.019f*fit.MantleWidth,.047f*h,z*.448f),works);
+                    cover.localScale = new Vector3(fit.MantleWidth*.323f,h*1.19f,z*.248f);
+                    if (side < 0) cover.localRotation = Quaternion.Euler(0,180,0);
+                }
+            }
+
+            // Tie the forward cradle to a broad heat-exchanger counterweight.
+            // The radiator bank and vane axle traverse with the drive. The
+            // leaves fan outward from that axle as the gun cools.
+            private void DrumArm(Material works)
+            {
+                float w = fit.MantleWidth, h = fit.MantleHeight, z = fit.Rail;
+                var rear = new Vector3(0,0,-z*.325f);
+                Axle(bearing,works,rear,Vector3.forward * (z - fit.MantleDepth*.19f),w*.106f);
+                var bank = RidgeKit.Place(bearing,"HeatBankFS",rear-Vector3.up*(h*.767f),works);
+                bank.localScale = new Vector3(w*.176f,h*.193f,z*.081f);
+                for (int side=-1;side<=1;side+=2)
+                {
+                    var origin = new Vector3(w*.221f*side,-h*.151f,-z*.192f);
+                    var end = new Vector3(fit.Pin*.855f*side,0,z);
+                    var link = RidgeKit.Place(bearing,"SweepLinkFS",origin,works);
+                    link.localRotation = Quaternion.LookRotation(end-origin);
+                    link.localScale = new Vector3(w*1.18f,h*4.13f,(end-origin).magnitude/.336f);
+                }
+                var feed = RidgeKit.Place(bearing,"ShuttleTongueFS",new Vector3(0,h*.206f,z*.297f),works);
+                feed.localScale = new Vector3(w*.907f,h*2.17f,z*.687f);
+                Axle(bearing,works,rear-Vector3.right*(w*.386f),rear+Vector3.right*(w*.386f),h*.155f);
+                fins = new Transform[7];
+                for (int i=0;i<fins.Length;i++)
+                {
+                    var vane = RidgeKit.Place(bearing,"ParasolLeafFS",rear+Vector3.right*((i-3)*w*.109f),works);
+                    vane.localScale = new Vector3(w*.062f,1,(fit.Top-fit.BatteryY-.02f) / 2.938f);
+                    fins[i] = vane;
+                }
+                Cool(0);
+            }
+
+            // Both native armored mantles have a central race and a fork
+            // around local +Z. Keep those cheeks fixed to traverse. The
+            // transverse pin supports the independently pitching breech.
+            private void Cradle(Material works)
+            {
+                float height = fit.MantleHeight;
+                float seat = fit.Watch ? -.5f * height : fit.Bearing-fit.BatteryY+.065f;
+                var shield = RidgeKit.Place(bearing,fit.City ? "CombatMantleCU" : "CombatMantleFS",
+                    new Vector3(0,seat,fit.Rail-fit.MantleDepth*.27f),works);
+                shield.localScale = new Vector3(fit.MantleWidth/(fit.City ? .908f : .918f),
+                    height/.247f,fit.MantleDepth/(fit.City ? .727f : .730f));
+                var pin = Vector3.right*fit.Pin;
+                var root = Vector3.forward*fit.Rail;
+                Axle(bearing,works,root-pin,root+pin,fit.MantleWidth*(fit.City ? .064f : .082f));
             }
 
             private Vector3 Jamb(int face)
             {
                 float sign = (face & 1) == 0 ? 1 : -1;
-                return face < 2 ? new Vector3(sign*(fit.Width*.5f-(fit.City ? .02f : .22f)),.51f,.91f)
-                                : new Vector3(.91f,.51f,sign*(fit.Depth*.5f-.22f));
+                return face < 2 ? new Vector3(sign*(fit.Width*.5f+(fit.City ? fit.PortRadius*.395f : -.22f)),fit.PortY,fit.Depth*.076f)
+                                : new Vector3(fit.Width*.057f,fit.PortY,sign*(fit.Depth*.5f-.22f));
             }
 
             private void Cool(float opening)
@@ -152,7 +198,7 @@ namespace Crossing
                 {
                     float offset = i - (fins.Length-1)*.5f;
                     fins[i].localRotation = Quaternion.Euler(-96 - Mathf.Abs(offset)*(8 + 5*opening),
-                        offset*(8+6*opening),offset*5);
+                        -offset*(8+6*opening),offset*5);
                 }
             }
 
@@ -191,8 +237,11 @@ namespace Crossing
                 if (flat.sqrMagnitude > 1e-7f) bearing.rotation = Quaternion.LookRotation(flat);
                 fired?.Recoil(0);
                 close?.Visible(false);
-                float x = Mathf.Abs(local.x)/(fit.Width*.5f), z = Mathf.Abs(local.z)/(fit.Depth*.5f);
-                float atEdge = fit.BatteryY + (local.y-fit.BatteryY) / Mathf.Max(1,Mathf.Max(x,z));
+                Vector3 start = fit.BatteryStation;
+                Vector3 ray = local-start;
+                float x = Mathf.Abs(ray.x)/(fit.Width*.5f - Mathf.Sign(ray.x)*start.x);
+                float z = Mathf.Abs(ray.z)/(fit.Depth*.5f - Mathf.Sign(ray.z)*start.z);
+                float atEdge = start.y + ray.y / Mathf.Max(1,Mathf.Max(x,z));
                 if (close != null && (atEdge < fit.Bearing + .76f || fit.City && local.z < 0 && atEdge < fit.BatteryY))
                 {
                     var station = Jamb(x > z ? local.x > 0 ? 0 : 1 : local.z > 0 ? 2 : 3);

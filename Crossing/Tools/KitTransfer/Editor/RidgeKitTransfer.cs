@@ -56,6 +56,24 @@ namespace Crossing.Editor
             if(!good) throw new InvalidOperationException("Kit transfer: "+reason);
         }
 
+        // These rigid kit masters contain only their declared equipment. An idle
+        // figure must never ride a socket, even on an inactive or distant LOD.
+        // Independently spawned game units have no part in this prefab inventory.
+        internal static void CheckRigidRenderers(GameObject root, int expected)
+        {
+            var renderers=root.GetComponentsInChildren<Renderer>(true);
+            var filters=root.GetComponentsInChildren<MeshFilter>(true);
+            Check(renderers.Length==expected && filters.Length==expected,
+                "unexpected attached geometry "+root.name);
+            foreach(var renderer in renderers)
+            {
+                var filter=renderer.GetComponent<MeshFilter>();
+                Check(renderer is MeshRenderer && filter && filter.sharedMesh &&
+                    renderer.name==filter.sharedMesh.name && renderer.sharedMaterials.Length==1,
+                    "unexpected renderer, mesh or material slots "+root.name+"/"+renderer.name);
+            }
+        }
+
         public static void Export() => Process(true,Families);
         public static void Verify() => Process(false,Families);
 
@@ -136,6 +154,7 @@ namespace Crossing.Editor
                 group.SetLODs(levels);
                 group.RecalculateBounds();
                 family.Align?.Invoke(key,group);
+                CheckRigidRenderers(root,levels.Length);
                 PrefabUtility.SaveAsPrefabAsset(root,Prefab(key),out bool ok);
                 Check(ok,"failed to create "+key);
             }
@@ -150,6 +169,7 @@ namespace Crossing.Editor
                 var group=root.GetComponent<LODGroup>();
                 var sockets=family.Sockets(key);
                 RequireObject(group, key);
+                CheckRigidRenderers(root,family.Cut.Length);
                 Check(root.layer==MovingLayer && group.size>0 && root.transform.localPosition==Vector3.zero &&
                     root.transform.localRotation==Quaternion.identity && root.transform.localScale==Vector3.one &&
                     root.transform.childCount==family.Cut.Length+sockets.Length,"bad origin or count "+key);
@@ -177,7 +197,7 @@ namespace Crossing.Editor
                         "bad renderer "+path);
                     var mesh=r.GetComponent<MeshFilter>().sharedMesh;
                     RequireObject(mesh,key);
-                    Check(AssetDatabase.GetAssetPath(mesh)==path && mesh.isReadable &&
+                    Check(mesh.name==key+"_LOD"+i && AssetDatabase.GetAssetPath(mesh)==path && mesh.isReadable &&
                         mesh.vertexCount>0 && mesh.subMeshCount==1 && mesh.GetIndexCount(0)>0 &&
                         mesh.HasVertexAttribute(VertexAttribute.Normal) && mesh.colors32.Length==mesh.vertexCount &&
                         mesh.GetVertexAttributeDimension(VertexAttribute.TexCoord0)==4,"bad vertex streams "+path);

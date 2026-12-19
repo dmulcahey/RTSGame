@@ -117,6 +117,15 @@ namespace Crossing
             Target best=default, assisted=default;
             int occupied=0;
 
+            void Assist(Subject what,int id,float distance)
+            {
+                if (distance<slop*slop && distance<bestSlop)
+                {
+                    bestSlop=distance;
+                    assisted=new Target(what,id);
+                }
+            }
+
             void Mounted(Contact unit,Vector3 basePoint,Vector3 center)
             {
                 var p=lens.WorldToScreenPoint(center);
@@ -138,10 +147,7 @@ namespace Crossing
                 // Help survey-size symbols only after a physical miss. A
                 // magnified arch or the gap between legs stays transparent.
                 if(Mathf.Min(size.WidthM,size.DepthM)*focal/p.z>2*slop) return;
-                float distance=(pixel-(Vector2)p).sqrMagnitude;
-                if(distance>=slop*slop || distance>=bestSlop) return;
-                bestSlop=distance;
-                assisted=new Target(Subject.Unit,unit.Id);
+                Assist(Subject.Unit,unit.Id,(pixel-(Vector2)p).sqrMagnitude);
             }
 
             void Consider(Subject what,int id,Vector3 center,float radius,Vector3 size)
@@ -161,11 +167,7 @@ namespace Crossing
                     nearest=depth;
                     best=new Target(what,id);
                 }
-                else if (distance<slop*slop && distance<bestSlop)
-                {
-                    bestSlop=distance;
-                    assisted=new Target(what,id);
-                }
+                else Assist(what,id,distance);
             }
 
             foreach (var u in v.Units)
@@ -180,6 +182,14 @@ namespace Crossing
                     {
                         nearest=depth;
                         best=new Target(Subject.Unit,u.Id);
+                    }
+                    else if (best.What==Subject.None && RidgeSpecialistView.PicksShell(u))
+                    {
+                        // The Eccentric's centre can be open all the way to
+                        // the ground. Any real hit still wins through the gap.
+                        var p=lens.WorldToScreenPoint(center);
+                        if (p.z>=lens.nearClipPlane && p.z<=lens.farClipPlane)
+                            Assist(Subject.Unit,u.Id,(pixel-(Vector2)p).sqrMagnitude);
                     }
                 }
                 else if (RidgeStats.Marine(u.Kind) || u.Kind==Hull.Dock)
@@ -263,6 +273,15 @@ namespace Crossing
             var scale=new Vector3(size.WidthM,topY,size.DepthM);
             var body=new Bounds(Vector3.up*(scale.y*.38f),new Vector3(scale.x,scale.y*.76f,scale.z));
             bool hit=body.IntersectRay(local,out depth);
+            if(actor.Kind==Hull.Patrol && size.Faction==Side.Custodians && field.GuardParts(view,actor) is { } parts)
+            {
+                if(field.CameraPath.FittingHit(parts,ray,out float fitting) && (!hit || fitting<depth))
+                {
+                    depth=fitting;
+                    return true;
+                }
+                return hit;
+            }
             var top=new Bounds(Vector3.up*(scale.y*.84f),new Vector3(scale.x*.78f,scale.y*.32f,scale.z*.78f));
             if(top.IntersectRay(local,out var at) && (!hit || at<depth)) { depth=at; hit=true; }
             if(actor.Kind==Hull.Scout)

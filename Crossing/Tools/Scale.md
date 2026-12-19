@@ -6,7 +6,7 @@ The game and the Atlas measurement generator read one catalogue. Each key has an
 
 ## Preview and apply
 
-Run from the project root. List one or more keys, or omit them to see all 84. Resize takes metres and rounds once to the nearest millimetre. A factor multiplies the current field size. Add `--apply` to commit an edit to the catalogue.
+Run from the project root. List one or more keys, or omit them to see all 80 active designs (41 faction roles and 39 world assemblies). Resize takes metres and rounds once to the nearest millimetre. A factor multiplies the current field size. Add `--apply` to commit an edit to the catalogue.
 
 ```sh
 python3 -B Crossing/Tools/scale.py list CU-Tower FS-Tower
@@ -29,6 +29,10 @@ python3 -B Crossing/Tools/scale.py import "$work/edited.csv" --apply
 # On an isolated experiment, restore the starting dimensions after review.
 python3 -B Crossing/Tools/scale.py import "$work/original.csv" --apply
 ```
+
+## What is outside the catalogue
+
+The original survey also measured four decorative people. Their [source files](../SourceAssets/DeferredFigures/README.md) are preserved outside Unity. Ignore any figures shown in an Atlas scene when fitting, building or verifying an assembly. Keep doors, lift cars, controls, cargo, ramps and access clearances functional. Human units will require independent assets and orders in a future pass.
 
 ## What follows the size
 

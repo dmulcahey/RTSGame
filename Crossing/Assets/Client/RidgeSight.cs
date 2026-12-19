@@ -26,6 +26,9 @@ namespace Crossing
             return actor.FaceX!=0 || actor.FaceY!=0 ? Mathf.Atan2(actor.FaceX,-actor.FaceY)*Mathf.Rad2Deg : actor.Heading*.1f;
         }
 
+        internal bool FittingHit(RidgeIndustry.PickKit fitting,Ray ray,out float depth) =>
+            fitting.Hit(lens,presentation,ray,out depth);
+
         internal bool StructureHit(DuelView report,Contact unit,Vector3 ground,Ray ray,out float depth)
         {
             depth=float.PositiveInfinity;

@@ -6,13 +6,24 @@ using Object = UnityEngine.Object;
 
 namespace Crossing
 {
-    // Field lift variants share the original shaft, glazing and car streams.
+    // Lift variants share the original shaft, glazing and car streams.
     // Only the two entry posts, landing height and headroom need refitting.
     // No source asset edits or per-building private meshes.
     internal sealed class RidgeBuildingCabin : IDisposable
     {
         private const float Landing = 3.995f, Head = 2.409f, Clear = 2.22f;
-        private readonly Dictionary<(Mesh,float),Mesh> variants = new();
+        internal const float PublicHeader = RidgeKit.PublicDeck + Clear;
+        private readonly Dictionary<(Mesh,float,bool),Mesh> variants = new();
+
+        internal void FitPublic(Transform car)
+        {
+            // The glass is already attached. Raise its top with the header
+            // and keep the deck, sill and outer dimensions at their datums.
+            foreach (var filter in car.GetComponentsInChildren<MeshFilter>(true))
+                filter.sharedMesh = Fit(filter.sharedMesh,0,publicCar:true);
+            foreach (var group in car.GetComponentsInChildren<LODGroup>(true))
+                group.RecalculateBounds();
+        }
 
         internal void Fit(Transform shaft,Transform car,float stop)
         {
@@ -28,18 +39,35 @@ namespace Crossing
             car.localPosition = Vector3.up * RidgeKit.LiftDatum(false,height);
         }
 
-        private Mesh Fit(Mesh source,float stop)
+        private Mesh Fit(Mesh source,float stop,bool publicCar=false)
         {
-            if (variants.TryGetValue((source,stop),out var instance)) return instance;
+            var key = (source,stop,publicCar);
+            if (variants.TryGetValue(key,out var instance)) return instance;
+            bool lowDeck = publicCar && source.name == "PublicLift_LOD1";
             var vertices = source.vertices;
             for (int i=0;i<vertices.Length;i++)
-                vertices[i] = stop > 0 ? Guide(vertices[i],stop) : Entrance(vertices[i]);
+            {
+                var p = stop > 0 ? Guide(vertices[i],stop) : Entrance(vertices[i]);
+                vertices[i] = publicCar ? Interior(p,lowDeck) : p;
+            }
             instance = Object.Instantiate(source);
-            instance.name = source.name + " | Field landing";
+            instance.name = source.name + (publicCar ? " | Public landing" : " | Field landing");
             instance.vertices = vertices;
             instance.RecalculateBounds();
-            variants.Add((source,stop),instance);
+            variants.Add(key,instance);
             return instance;
+        }
+
+        private static Vector3 Interior(Vector3 p,bool lowDeck)
+        {
+            // LOD1 omits the upper floor disc. Bring its exposed base up
+            // to the same walking surface. Keep the full-detail discs apart.
+            if (lowDeck && Mathf.Abs(p.y-.261f)<.0001f) p.y = RidgeKit.PublicDeck;
+            // Compress only the roof courses. The field cars instead grow
+            // vertically inside their individually fitted shafts.
+            const float top = 2.62f;
+            if (p.y >= Head) p.y = Mathf.Lerp(PublicHeader,top,Mathf.InverseLerp(Head,top,p.y));
+            return p;
         }
 
         // The full-height posts on the entry chord are only 556 mm apart.

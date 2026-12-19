@@ -141,12 +141,6 @@ namespace Crossing
                             : section == 1 ? 0 : -2.9f;
                         wheels[count++] = (pivot,axle,steer);
                     }
-                    // A facility attendant, independent of the actual crews
-                    // sheltered in the concourse. Use the existing posed rig
-                    // and its distance culling without a scene-time driver.
-                    int side = section == 1 ? -1 : 1;
-                    RidgeWaterfront.PlaceResident(car,surface,new Vector3(side*1.83f,Threshold,motor ? 7.3f : 4.95f),
-                        false,true,-side*Mathf.PI*.5f,null,inspector:true,animate:false);
                 }
                 Fit(lead,0);
                 Fit(centre,1);

@@ -107,7 +107,10 @@ def _native(mount, lod, drum):
 
 def stage(root, asset, lod):
     import bpy
+    import sys
     from mathutils import Vector
+    sys.path.insert(0, str(Path(root)/'Crossing/Tools/Atlas'))
+    import mesh_policy
     if not bpy.app.background or lod not in (0, 1, 2):
         raise ValueError('Use a disposable background Blender process and LOD 0, 1 or 2')
     mount = _Mount(root, asset)
@@ -121,7 +124,7 @@ def stage(root, asset, lod):
     group = dst.collections[0]
     scene = bpy.context.scene
     scene.collection.children.link(group)
-    keep = set(group.objects)
+    keep = set(mesh_policy.parts(group.objects))
     for obj in list(scene.objects):
         if obj not in keep and obj.type not in ('LIGHT', 'CAMERA'):
             bpy.data.objects.remove(obj, do_unlink=True)

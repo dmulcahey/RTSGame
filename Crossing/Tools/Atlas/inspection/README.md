@@ -40,7 +40,7 @@ Switch to heavy.json and heavy-regions.json for the mounted assemblies. A case i
 
 ## Read the outputs
 
-Every diagnostic channel applies to ValleySurface, RidgeGlass and WalkerSurface. The transparent pass outputs an opaque debug sheet for individual values, so hidden contents must be evaluated separately using the driver’s pane-off and restored pairs. Harbor and Freight workers normally use URP Lit. For neutral and coverage the overlay routes all of their skinned slots through the diagnostic ValleySurface material, restores the original slot arrays in finally and prints ATLASWORKERS. The other channels leave their URP Lit appearance intact. Water and sky retain their normal response. Isolate only covered materials. Use coverage (white) and the corresponding production captures to confirm the region. This is a combined path mask, not an object ID.
+Every diagnostic channel applies to ValleySurface, RidgeGlass and WalkerSurface. The transparent pass outputs an opaque debug sheet for individual values, so hidden contents must be evaluated separately using the driver’s pane-off and restored pairs. Apply the [static human rule](../README.md#standing-rule-for-static-humans). The overlay checks the renderer inventory, including inactive levels, against the retired figure materials before capturing each view. Keep independent actors and their materials untouched. Water and sky retain their normal response. Isolate only covered materials. Use coverage (white) and the corresponding production captures to confirm the region. This mask combines covered shader paths.
 
 | Channel | Value before camera color management |
 |---|---|
@@ -68,9 +68,7 @@ Use benchmark.json and benchmark-regions.json for the two market orientations. F
 
 Replay with the same plan by absolute path. Keep the signed test binary fixed, switch the single parameter in the external plan, and run again. Use separate output directories and preserve all actual JSON inputs with their fingerprints. Compare the same altered value and restoration in a separately rebuilt constant trial. These paired trials demonstrate the cost of the input-binding loop. An unchanged source rebuild does not measure the cost of editing a constant. Neither method establishes the time to artistic acceptance. The constant path is only a control.
 
-For each market neutral shot check ATLASWORKERS names and count, inspect every visible worker against the final restoration, and check representative jacket patches for loss and recovery of chroma. Isolate unsupported paths rather than accepting a partial neutral frame. Do not compare benchmark timings under concurrent activity.
-
-Run `benchmark/.venv/bin/python -B "$I/check_workers.py" "$PROOF_OUT"` on the paired 1440 × 900 market inspections. Three preselected patches test the pier, customer and display worker. Inspect the occluded seller manually. The control with a color worker in a gray scene must fail. Run `benchmark/.venv/bin/python -B "$I/test_inspection.py"` for staging and evidence tests independent of Unity.
+Each inspected view requires one `ATLASFIGURES` inventory with renderers present and zero retired bindings. The normal verifier checks this along with the captures, pose, regional changes and restoration. The paired market inventory can also be checked with `benchmark/.venv/bin/python -B "$I/check_workers.py" "$PROOF_OUT"`. Inspect the exposed counter and display fittings. Archive the old clothing controls with their original builds. Run `benchmark/.venv/bin/python -B "$I/test_inspection.py"` for staging and evidence tests independent of Unity. Do not compare benchmark timings under concurrent activity.
 
 ## Reusable assembly, surface and event harness
 

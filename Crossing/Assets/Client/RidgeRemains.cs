@@ -93,6 +93,37 @@ namespace Crossing
             wreckReport = view;
         }
 
+        // Only an observed Heavy can contribute a shoulder. The compact
+        // folded legs keep the wreck's dimensions. The loose race carried
+        // the rotating head, so its bore remains round on a wider chassis.
+        internal readonly struct FallenMount
+        {
+            internal readonly Vector3 Shoulder, Race;
+
+            internal FallenMount(Side side, RidgeSize wreck, Vector3 socket)
+            {
+                const float stock = RidgeCompany.Scale;
+                var fit = RidgeWalkerFit.For(side, Hull.Heavy, true);
+                bool cu = side == Side.Custodians;
+
+                // Span of the fixed Heavy armour / span of the salvaged
+                // CombatMantle. Keep the fork's proportions on both axes.
+                float span = cu ? .908f : .918f;
+                float reach = cu ? .473f : .486f;
+                float fold = Mathf.Min((cu ? .92512f : 1.174f) / span,
+                    Mathf.Min(wreck.WidthM / (span * fit.Body.x),
+                        (wreck.DepthM * .5f - socket.z * stock) / (reach * fit.Body.z)));
+                Shoulder = new Vector3(fold * fit.Body.x, fit.Body.y, fold * fit.Body.z) / stock;
+
+                // Swivel base on the authored deck / outer radius of the
+                // split arc. The raised torn tab, not the band's flat face,
+                // sets the maximum rise above the wreck's Bearing socket.
+                float radius = (cu ? .183f : .254f) * fit.Head.x / .209f;
+                float rise = Mathf.Min(fit.Head.y, (wreck.HeightM - socket.y * stock) / .1285f);
+                Race = new Vector3(radius, rise, radius) / stock;
+            }
+        }
+
         // One reusable local bearing for the wreck and the pile of stripped
         // fittings. All native levels share the live walker scale. Nothing
         // enters physics, the command target set or the static reflection bake.
@@ -101,7 +132,7 @@ namespace Crossing
             private readonly Transform site;
             private readonly Material works;
             private readonly Transform?[] frames = new Transform?[3];
-            private Transform? frame, race, cable;
+            private Transform? frame, race, cable, ivory, basalt;
             // The exposed ferrule survives as the raised button on the
             // distant kit. The middle of the cable coil is open.
             internal Vector3? Cable => cable!=null && cable.gameObject.activeInHierarchy
@@ -147,6 +178,7 @@ namespace Crossing
                 }
                 site.localRotation = slope * heading;
                 Transform? nextFrame = null;
+                RidgeSize size = default;
                 if (w.Reusable)
                 {
                     int style = loss.Paint switch { Side.Custodians => 1, Side.FarShore => 2, _ => 0 };
@@ -159,10 +191,11 @@ namespace Crossing
                         // Apply a terminal crease once to the witnessed skin only.
                         if (loss.Paint is Side side) RidgeCondition.Broken(nextFrame,side);
                     }
-                    nextFrame.localScale=map.WorldScale ? RidgeKit.Factor(style switch
+                    if (map.WorldScale) size = RidgeScale.Get(style switch
                     {
                         1 => "Wreck-CU", 2 => "Wreck-FS", _ => "Wreck-Bare"
-                    }) : Vector3.one;
+                    });
+                    nextFrame.localScale = map.WorldScale ? RidgeKit.Factor(size) : Vector3.one;
                 }
                 if (frame != nextFrame)
                 {
@@ -171,13 +204,32 @@ namespace Crossing
                     if (frame != null) Show(frame, true);
                 }
                 bool bearing = frame != null && w.Kind == Hull.Heavy;
+                Transform? shoulder = null;
                 if (bearing)
                 {
                     race ??= RidgeKit.Place(site, "WreckRace", Vector3.zero, works);
-                    race.localScale = frame!.localScale;
-                    race.localPosition = Socket(frame, "Bearing");
+                    var pin = Socket(frame!, "Bearing");
+                    race.localPosition = pin;
+                    if (map.WorldScale && loss.Paint is Side side)
+                    {
+                        var mount = new FallenMount(side, size, pin);
+                        race.localScale = mount.Race;
+                        shoulder = side == Side.Custodians
+                            ? ivory ??= RidgeKit.Place(site, "CombatMantleCU", Vector3.zero, works)
+                            : basalt ??= RidgeKit.Place(site, "CombatMantleFS", Vector3.zero, works);
+                        shoulder.localScale = mount.Shoulder;
+                        // Follow the pitch of the fallen crown in RidgeWreckGeometry.
+                        // Pivot the fork at the shattered joint, leaving the loose
+                        // thrust race resting level across its high edge.
+                        var pitch = Quaternion.Euler(8.5f, 0, 0);
+                        var seat = Vector3.up * (RidgeCombatMount.Bearing * mount.Shoulder.y);
+                        shoulder.SetLocalPositionAndRotation(pin - pitch * seat, pitch);
+                    }
+                    else race.localScale = frame!.localScale;
                 }
                 if (race != null) Show(race, bearing);
+                if (ivory != null) Show(ivory, shoulder == ivory);
+                if (basalt != null) Show(basalt, shoulder == basalt);
 
                 // A new hull can be worth zero. The first successful strip
                 // removes the chassis while the remaining stock stays at its

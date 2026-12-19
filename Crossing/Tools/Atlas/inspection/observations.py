@@ -15,6 +15,10 @@ import math
 from pathlib import Path
 import re
 import struct
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mesh_policy import leaked_renderer
 
 
 def require(condition, message):
@@ -60,6 +64,8 @@ def inspector_frames(rows, cases=None):
         require(type(forced) is int and forced >= -1, 'invalid forced tier')
         groups, draws, hidden = {}, 0, []
         for renderer in row['renderers']:
+            if leaked_renderer(renderer):
+                problems.append([key, 'retired display figure', renderer['path']])
             draw = renderer['draw']
             if draw == -1:
                 if renderer['active']:

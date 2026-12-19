@@ -4,6 +4,9 @@ from pathlib import Path
 import hashlib
 import json
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mesh_policy import KITS
+
 common = """
 float _AtlasChannel, _AtlasEnvironment;
 float3 AtlasEnv(float3 source)
@@ -96,6 +99,8 @@ def stage(p,embed=None,refresh=False):
     overlay=p/'Assets/Client/AtlasInspection.cs'
     receipt=p.parent/'AtlasInspection'
     code=Path(__file__).with_name('AtlasInspection.cs').read_text()
+    code=patch(code,'RetiredKits = Array.Empty<string>();',
+               'RetiredKits = {'+', '.join(map(json.dumps,sorted(KITS)))+'};')
     if embed:
         plan=json.dumps(json.loads(embed.read_text()),separators=(',',':'))
         code=patch(code,'const string Embedded = "";','const string Embedded = '+json.dumps(plan)+';')

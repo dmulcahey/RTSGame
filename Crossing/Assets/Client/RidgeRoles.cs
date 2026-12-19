@@ -159,14 +159,27 @@ namespace Crossing
             live.TryGetValue(unit.Id,out var item) && item.Kind==Hull.Patrol &&
             item.Faction==Side.FarShore ? item.Weapon : null;
 
+        // The shield and retracting tube turn independently of the chassis.
+        // Reuse the building picker so both follow the visible LOD and recoil.
+        private readonly Dictionary<Mesh,RidgeIndustry.PickMesh> mountedMeshes=new();
+        private Fitting? CurrentFitting(DuelView view,Contact unit) =>
+            view.Seat==seat && view.PublicAudience==audience && view.Own==own &&
+            live.TryGetValue(unit.Id,out var item) && item.Kind==unit.Kind &&
+            item.Faction==(unit.Seat==seat ? own : view.Rival) && item.Deck.gameObject.activeInHierarchy ? item : null;
+
+        internal RidgeIndustry.PickKit? GuardParts(DuelView view,Contact unit)
+        {
+            var item=CurrentFitting(view,unit);
+            if(item==null) return null;
+            return item.Picking ??= new RidgeIndustry.PickKit(item.Deck,mountedMeshes);
+        }
+
         // Reuse the mounted deck's actual sway, pitch and bounce. Deck is
         // rooted at the fitting socket, while the chip is in chassis metres.
         internal Vector3? DamagePoint(DuelView view,Contact unit)
         {
-            if (view.Seat!=seat || view.PublicAudience!=audience || view.Own!=own ||
-                !live.TryGetValue(unit.Id,out var item) || item.Kind!=unit.Kind ||
-                item.Faction!=(unit.Seat==seat ? own : view.Rival) || !item.Deck.gameObject.activeInHierarchy)
-                return null;
+            var item=CurrentFitting(view,unit);
+            if(item==null) return null;
             Vector3 mark = RidgeCondition.DeckPoint(unit,item.Faction);
             return item.DeckPoint(mark);
         }
@@ -256,6 +269,7 @@ namespace Crossing
             private (int amount, bool rare, int rounds) displayed = (-1, false, 0);
             internal readonly Transform Deck;
             internal readonly RidgeCombatMount? Weapon;
+            internal RidgeIndustry.PickKit? Picking;
             internal Transform? Coupling => Kind == Hull.Worker ? pack : Weapon?.Magazine;
             internal UnityEngine.Pose? SurveySocket(bool right)
             {

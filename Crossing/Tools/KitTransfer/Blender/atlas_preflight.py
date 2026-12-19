@@ -4,7 +4,11 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import sys
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'Atlas'))
+import mesh_policy
 
 # These invalidate subsequent measurements even in diagnostic runs.
 FATAL = {'empty', 'nonfinite', 'transform', 'topology', 'missing', 'contract'}
@@ -47,6 +51,7 @@ def inspect_mesh(obj, graph, report, issue, detail):
         if not mesh or not mesh.polygons:
             issue(name, 'empty', 'no evaluated faces')
             return
+        mesh_policy.check_materials(name, mesh.materials)
         points = [mat @ v.co for v in mesh.vertices]
         if not all(math.isfinite(q) for p in points for q in p):
             issue(name, 'nonfinite', 'invalid evaluated position')
@@ -196,7 +201,12 @@ def run(meshes, cfg, out):
                   source='evaluated world coordinates, current frame',
                   frame=bpy.context.scene.frame_current)
     issues = {}
-    rules = options.get('rules', [])
+    selected = mesh_policy.parts(meshes)
+    names = {o.name for o in selected}
+    omitted = sorted(o.name for o in meshes if o.name not in names)
+    meshes = [o for o in selected if o.type == 'MESH']
+    required, rules, components = mesh_policy.requirements(cfg, omitted, {o.name for o in meshes})
+    report.update(ignored_static_humans=omitted, required_parts=required, component_selectors=components)
     exceptions = options.get('exceptions', [])
     def issue(name, check, value):
         entry = issues.setdefault((name, check), dict(object=name, check=check, count=0, samples=[]))
@@ -220,7 +230,7 @@ def run(meshes, cfg, out):
             seen[shape] = name
             objects[name] = (tree, pts)
     actual = report['actual']
-    for prefix, count in cfg.get('required_parts', {}).items():
+    for prefix, count in required.items():
         if sum(n.startswith(prefix) for n in objects) < count:
             issue(prefix, 'missing', count)
     covered = set()
@@ -256,6 +266,8 @@ def run(meshes, cfg, out):
         report['sockets'][s['name']] = observed
         for key in ('a','b'):
             n = s[key]
+            if n in omitted or mesh_policy.retired(n):
+                continue
             if n not in objects:
                 issue(n, 'missing', s['name'])
                 continue

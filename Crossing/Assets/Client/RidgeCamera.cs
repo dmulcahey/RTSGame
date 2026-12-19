@@ -527,6 +527,39 @@ namespace Crossing
             if (FocusId!=0 || progress<1) Detach();
         }
 
+        private void FrameYard(DuelView entry,Contact home,float window,ref float opening)
+        {
+            var map=entry.Layout;
+            float hudHeight=1/FieldHud.LayoutScale(lens.aspect,1f);
+            var frame=new RidgeLensFit.Yard(CommandPitch,lens.fieldOfView,lens.aspect,1-2*166/hudHeight);
+            Vector3 yard=centre;
+            void Include(int x,int y,RidgeSize size,int halfX,int halfY)
+            {
+                var point=RidgeField.World(x,y,map.Station);
+                // A player can leave crew or the first deposit across the map.
+                // Keep the camera on the HQ when that happens.
+                if((point-yard).sqrMagnitude>window*window) return;
+                frame.Include(point.x,.001f*map.Grade(x,y),point.z,.001f*halfX,size.HeightM,.001f*halfY);
+            }
+            int last=RidgeHomestead.OpeningId(Seat,RidgeLayout.SlotCount+RidgeMap.GuardStartCount);
+            foreach(var unit in entry.Units)
+            {
+                if(unit.Seat!=Seat || unit.Id>last || unit.Health<=0) continue;
+                var size=RidgeScale.For(entry.Own,unit.Kind);
+                var body=new RidgeSite(unit.Id,unit.Seat,unit.Kind,unit.X,unit.Y,size.HalfX,size.HalfY,unit.Heading,true);
+                Include(unit.X,unit.Y,size,body.HalfX,body.HalfY);
+            }
+            var seam=map.Site(RidgeLayout.HomeNode(entry.HomePad));
+            var ore=RidgeScale.DryOre(seam.Type);
+            Include(seam.X,seam.Y,ore,ore.HalfX,ore.HalfY);
+            float floor=.001f*map.Grade(home.X,home.Y);
+            var pose=frame.Fit(floor);
+            floor=LocalGrade(new Vector3(pose.X,floor,pose.Z),floor);
+            pose=frame.Fit(floor);
+            centre=new Vector3(pose.X,floor,pose.Z);
+            opening=Mathf.Clamp(pose.Distance,opening,MaximumDistance);
+        }
+
         public void Start(DuelView entry,bool whole=false)
         {
             active = true;
@@ -547,10 +580,15 @@ namespace Crossing
             centre=RidgeField.World(x,y,entry.Layout.Station);
             float opening=38f*AspectScale;
             float window=opening*Mathf.Tan(.5f*lens.fieldOfView*Mathf.Deg2Rad)*lens.aspect;
-            if(lead!=0 && (!entry.Layout.WorldScale || (motion[lead].Position-centre).sqrMagnitude<window*window))
-                centre=Vector3.Lerp(centre,motion[lead].Position,.35f);
-            centre.y=entry.Layout.Grade(RidgeLayout.OriginX+Mathf.RoundToInt(centre.x*1000),
-                entry.Layout.MainY-Mathf.RoundToInt(centre.z*1000))*.001f;
+            if(!whole && entry.Layout.WorldScale && home!=null)
+                FrameYard(entry,home,window,ref opening);
+            else
+            {
+                if(lead!=0 && (!entry.Layout.WorldScale || (motion[lead].Position-centre).sqrMagnitude<window*window))
+                    centre=Vector3.Lerp(centre,motion[lead].Position,.35f);
+                centre.y=entry.Layout.Grade(RidgeLayout.OriginX+Mathf.RoundToInt(centre.x*1000),
+                    entry.Layout.MainY-Mathf.RoundToInt(centre.z*1000))*.001f;
+            }
             offset = centre - Span;
             if (whole) { centre=Span; offset=Vector3.zero; }
             targetDistance = distance = whole ? Overview : opening;

@@ -2,6 +2,8 @@
 
 Run after identifying the published reference and before modeling detail. Use an isolated checkout, a trusted stage script and private output. A Blender stage executes Python. Do not run untrusted stages or publish the output. Keep the artist's master closed. The comparison never saves the Blender scene or transfers assets.
 
+Apply the [static human rule](../../Atlas/README.md#standing-rule-for-static-humans) before fitting cameras or preparing any tier. Keep figures and their personal props out of the assembly and its anchors, component selectors, minimum counts and preflight rules. Retain the original art. Trace only their visible pixels in `static_humans` and review the covered equipment in another registered view. Treat any figure visible in a finished mesh as a defect. Use the [source marker](../README.md#before-every-mesh-build) for private reference objects.
+
 ## Inputs
 
 Use the existing benchmark Python with NumPy and Pillow, plus Blender in background mode. No add-ons. Use the project's existing exclusive wrapper and the private disposable project operator. Set R to the absolute copied benchmark/run-comparison.sh path, lane to its disposable project name and caseDir to the private case directory. From the checkout root run the following.
@@ -29,6 +31,7 @@ Provide a JSON object. Use a native unmirrored image without stretching or rotat
 |camera|Object with eye and target arrays of three coordinates, lens in mm and shift as two Blender sensor offsets. Horizontal sensor 36 mm, square pixels, world up, zero roll.|
 |confidence, notes|Registration confidence, evidence and limits. Record any disagreement among different perspective cues.|
 |outline, holes, exclude|One outer polygon of [x,y] pairs, then two arrays of polygons. Trace genuine open space. Exclude occluders and inference. Do not mask errors.|
+|static_humans|Optional polygons in the same native coordinates as exclude. They apply to silhouette, camera fitting and component comparisons. Supply the same registration for previous and current captures.|
 |landmarks|Map stable names to objects with pixel [x,y], world [x,y,z] and role fit, check or critical. Save uncertainty if known. Keep independent anchors and do not classify a guessed point as visible.|
 |ratios, angles|Arrays of four names for segment AB divided by CD, or two names for a directed segment measured clockwise in screen coordinates. Choose sufficiently long baselines. Reversed endpoint order changes the angle.|
 
@@ -51,6 +54,8 @@ These check projection, withheld data, degeneracy, synthetic overlap, missing ev
 Open index.html from a completed directory to slide between the plate and study at the original aspect ratio. Select silhouette, landmark offsets, trace or exclusions to inspect the evidence. The links open the original, camera and raw measurements. The viewer needs no web service.
 
 Set `required_parts` in each case to a dictionary of unique mesh-name prefixes and minimum counts. For example, CU-N14 near uses `{"CombatHeavyCU_LOD":1,"QuayReel_LOD":1,"Upper spar":4,"Foot crown":4}`. A failed count leaves parts.json and the render log, without a score. Verify the actual frame too. Prefix counts do not establish that parts are visible, correctly placed or connected. Choose corresponding proxy names for a true blockout.
+
+The preflight report records `ignored_static_humans` and effective `required_parts`. Only exact retired identities and omitted figure objects are removed from part requirements. A prefix that also matches equipment retains its full minimum. Review mixed selectors and outdated contacts at intake. A figure cannot satisfy a missing equipment check or make an empty stage pass.
 
 ## Before paying for renders
 

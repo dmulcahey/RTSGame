@@ -14,4 +14,4 @@ sys.path.insert(0,str(Path(stage).resolve().parent))
 runpy.run_path(stage)['stage'](root,cfg['asset'],cfg['lod'])
 sys.path.insert(0,str(root/'Crossing/Tools/KitTransfer/Blender'))
 import atlas_preflight
-atlas_preflight.run([o for o in bpy.context.scene.objects if o.type=='MESH' and not o.hide_render],cfg,Path(out))
+atlas_preflight.run([o for o in bpy.context.scene.objects if not o.hide_render],cfg,Path(out))

@@ -53,6 +53,42 @@ namespace Crossing
                                 .74001,.58001),"Inspection cropped a turned body or covered it with the HUD");
                     }
                 }
+                // Project a tall turned HQ, an off-centre Guard and the alloy
+                // tray directly. Moving the ground intercept must not move the eye.
+                foreach(var side in new[]{Side.Custodians,Side.FarShore})
+                foreach(int bearing in new[]{0,375,900,1365})
+                foreach(float gain in new[]{1f,1.3f})
+                {
+                    const float pitch=41;
+                    float visible=1-332/Math.Max(810f,1440/aspect);
+                    var yard=new RidgeLensFit.Yard(pitch,fov,aspect,visible);
+                    var home=RidgeScale.For(side,Hull.Base);
+                    var site=new RidgeSite(true,3,0,Hull.Base,0,0,bearing);
+                    var ore=RidgeScale.DryOre(0);
+                    var guard=RidgeScale.For(side,Hull.Patrol);
+                    var boxes=new[]{
+                        (X:-102f,Y:2f,Z:77f,W:.001f*site.HalfX*gain,H:home.HeightM*gain,D:.001f*site.HalfY),
+                        (X:-102f,Y:1.6f,Z:63f,W:.5f*ore.WidthM,H:ore.HeightM,D:.5f*ore.DepthM*gain),
+                        (X:-118f,Y:2.2f,Z:70f,W:.5f*guard.WidthM,H:guard.HeightM,D:.5f*guard.DepthM)
+                    };
+                    foreach(var b in boxes) yard.Include(b.X,b.Y,b.Z,b.W,b.H,b.D);
+                    foreach(float floor in new[]{1f,2f,3f})
+                    {
+                        var pose=yard.Fit(floor);
+                        double sn=Math.Sin(pitch*radians),cs=Math.Cos(pitch*radians);
+                        foreach(var b in boxes)
+                        for(int i=0;i<8;i++)
+                        {
+                            double x=b.X+((i&1)==0 ? b.W : -b.W)-pose.X;
+                            double y=b.Y+((i&2)==0 ? 0 : b.H)-floor;
+                            double z=b.Z+((i&4)==0 ? b.D : -b.D)-pose.Z;
+                            double edge=(pose.Distance-y*sn+z*cs)*tangent;
+                            Require(edge>0 && Math.Abs(x)<edge*aspect*.58001 &&
+                                Math.Abs(y*cs+z*sn)<edge*(visible+.00001),"Opening yard under HUD");
+                        }
+                    }
+                }
+
                 foreach(bool compact in new[]{false,true})
                 foreach(float halfZ in new[]{54f,181,355})
                 foreach(float tilt in new[]{28f,41,65})

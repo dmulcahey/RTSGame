@@ -69,26 +69,12 @@ namespace Crossing
 
         internal static float Roll(float distance,Vector3 scale) => -distance*Mathf.Rad2Deg/(Hub*scale.y);
 
-        internal static (Vector3 feet,Vector3 handle) Grip(Vector3 fit)
-        {
-            var handle=Vector3.Scale(fit,new Vector3(.504f,1.162f,0));
-            return (new Vector3(handle.x-.612f,0,0),handle);
-        }
-
-        // The operator remains at human scale. Move the handle with the
-        // dolly and seat the feet at their original distance from the bar.
-        internal static void Handcart(Transform parent,Material works,ValleyMesh? crew,Vector3 point,
-                                      float yaw,float stance=0)
+        internal static void Handcart(Transform parent,Material works,Vector3 point,float yaw)
         {
             var dolly=RidgeKit.Place(parent,"QuayDolly",point,works);
             dolly.localRotation=Quaternion.Euler(0,yaw,0);
             dolly.localScale=RidgeKit.Factor("Handcart");
             RidgeKit.Place(dolly,"QuayReel",new Vector3(1.291f,.989f,0),works).localScale=Vector3.one*.91f;
-            var (feet,handle)=Grip(dolly.localScale);
-            feet=point+dolly.localRotation*feet;
-            handle=point+dolly.localRotation*handle;
-            if(crew!=null)RidgeWaterfront.Resident(crew,feet,false,false,stance,handle,gripScale:dolly.localScale.z);
-            else RidgeWaterfront.PlaceResident(parent,works,feet,false,false,stance,handle,gripScale:dolly.localScale.z);
         }
     }
 }

@@ -15,6 +15,17 @@ def sample():
 
 
 class FrameTests(unittest.TestCase):
+    def test_inactive_figure_still_fails_assembly(self):
+        row=sample()
+        part=dict(path='Harbor[0]/FreightRack[2]',mesh='FreightRack_LOD2',
+                  materials=['RidgeWorks'],active=False,draw=-1)
+        row['renderers'].append(part)
+        self.assertFalse(inspector_frames([row])['problems'])
+        for fault in [dict(path='Cabin/Lift passenger[2]/FreightWest(Clone)[0]/shirt'),
+                      dict(mesh='Harbor_LOD2'), dict(materials=['FreightEast (Instance)'])]:
+            row['renderers'][-1]=dict(part,**fault)
+            self.assertIn('retired display figure',inspector_frames([row])['problems'][0])
+
     def test_frame(self):
         self.assertEqual(inspector_frames([sample()])['problems'], [])
         with self.assertRaises(ValueError):

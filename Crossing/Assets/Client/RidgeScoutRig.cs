@@ -20,36 +20,71 @@ namespace Crossing
             RidgeRigParts? fan)
         {
             bool paddle = fan==null;
-            pitch = paddle ? -55 : -46;
             joint = paddle ? bearing : Heel;
+            (pitch,closed,open) = Stops(paddle,joint,fit,socketY);
             if (paddle) arm = Lens = instrument;
             else
             {
                 arm = RidgeRigParts.Link(instrument,"Fan elbow");
                 Lens = RidgeRigParts.Link(instrument,"Gold sight");
-                fan!.Bind(instrument,arm,Lens);
+                // A long elbow would stretch its bottom axle through the
+                // clip plane. Keep those two native drums in the fixed seat
+                // when the extended radius consumes the journal clearance.
+                bool pin = (Heel.y-.024153f)*open > Heel.y-.002f;
+                fan!.Bind(instrument,arm,Lens,pin);
                 var group = instrument.GetComponent<LODGroup>();
                 group.size = Mathf.Max(group.size,(fit.WorkingTop-socketY)/RidgeCompany.Scale);
             }
+        }
 
-            // Controlling upper witnesses on the two native LOD0 lenses.
-            // Solve the arm length about its bearing for the requested height
-            // at both stops. The FS foil opens only after clearing the clips.
+        // The top and the aft corner lie on different edges of the lens.
+        // Use the supporting points of the native LOD0 profiles in the fold
+        // plane. A taller instrument can stand more upright for transport
+        // without protruding behind a short chassis. Solve once per fitting.
+        internal static (float pitch,float closed,float open) Stops(bool paddle,Vector3 joint,
+            RidgeWalkerFit fit,float socketY)
+        {
             float top = (fit.StowedTop-socketY)/RidgeCompany.Scale - joint.y;
             float raised = (fit.WorkingTop-socketY)/RidgeCompany.Scale - joint.y;
-            float angle = pitch*Mathf.Deg2Rad;
-            if (paddle)
+            float open = paddle ? raised / (.682334f-joint.y) :
+                (raised - OpenFan*(.695494f-Hub.y))/(Hub.y-joint.y);
+            // The CU and FS rear extremities are .636 and .702 in chassis
+            // space. Reserve the signed margins for deck pitch and LOD rims.
+            float room = ((paddle ? .626f : .684f) + RidgeWalkerFit.Clips.z)
+                * fit.Body.z / RidgeCompany.Scale;
+            float Reach(float pitch,out float arm)
             {
-                closed = (top + Mathf.Sin(angle)*(-.082590f-joint.z)) /
-                    (Mathf.Cos(angle)*(.673207f-joint.y));
-                open = raised / (.682334f-joint.y);
+                float angle = pitch*Mathf.Deg2Rad;
+                float s = Mathf.Sin(angle), c = Mathf.Cos(angle);
+                if (paddle)
+                {
+                    float Span(float y,float z) => (top+s*(z-joint.z))/(c*(y-joint.y));
+                    arm = Mathf.Min(Span(.673207f,-.082590f),Span(.682334f,-.090153f));
+                    return -joint.z - Mathf.Min(
+                        s*arm*(.665285f-joint.y)+c*(-.170361f-joint.z),
+                        s*arm*(.653871f-joint.y)+c*(-.173557f-joint.z));
+                }
+                // The foil stays at its authored size relative to the hub
+                // until it clears the deck. Only the lower link extends.
+                float Edge(float y,float z) => c*(y-Hub.y)-s*(z-Hub.z);
+                float crest = pitch == -46 ? .198091f : Mathf.Max(Edge(.686658f,-.107935f),
+                    Mathf.Max(Edge(.692784f,-.114111f),Edge(.695494f,-.124196f)));
+                arm = (top-crest+s*Hub.z)/(c*(Hub.y-joint.y));
+                float Back(float y,float z) => s*(y-Hub.y)+c*z;
+                return -s*arm*(Hub.y-joint.y)-Mathf.Min(Back(.675146f,-.186120f),
+                    Mathf.Min(Back(.671284f,-.189590f),Back(.665158f,-.192466f)));
             }
-            else
+            float folded = paddle ? -55 : -46;
+            if (Reach(folded,out var closed)<=room) return (folded,closed,open);
+            float upright = 0;
+            for (int i=0;i<14;i++)
             {
-                closed = (top - .198091f + Mathf.Sin(angle)*Hub.z) /
-                    (Mathf.Cos(angle)*(Hub.y-joint.y));
-                open = (raised - OpenFan*(.695494f-Hub.y))/(Hub.y-joint.y);
+                float trial = (folded+upright)*.5f;
+                if (Reach(trial,out _)>room) folded = trial;
+                else upright = trial;
             }
+            Reach(upright,out closed);
+            return (upright,closed,open);
         }
 
         internal UnityEngine.Pose Socket(bool right)

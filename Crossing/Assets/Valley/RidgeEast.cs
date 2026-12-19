@@ -46,8 +46,7 @@ namespace Crossing
                 data.PlaceChildren(part.transform,material);
                 renderer.lightProbeUsage = LightProbeUsage.Off;
                 if (!fine) return part.transform;
-                // These are also the pedestrians and cart wheels. Keep their
-                // shadows on the quay for the whole life of the close LOD.
+                // Retain the cart and trim shadows at the close LOD.
                 renderer.shadowCastingMode = ShadowCastingMode.On;
                 var lod = part.AddComponent<LODGroup>();
                 lod.SetLODs(new[]{new LOD(.24f,new Renderer[]{renderer})});
@@ -75,22 +74,7 @@ namespace Crossing
             sill.transform.localPosition=basePoint;
             owner.cabin=RidgeKit.Lift(sill.transform,alloy,east:true);
             owner.cabinDatum=owner.cabin.localPosition.y;
-            // The resident's identity, stance and coat use the original
-            // world-space anchor. Parent only the rider to the moving car.
-            var rider=new ValleyMesh();
-            var seat=Shaft(square,frit,windows,basePoint,4);
-            RidgeWaterfront.Passenger(rider,basePoint+seat,1.17f);
-            Transform passenger=Draw("Lift passenger",rider,alloy);
-            passenger.SetParent(owner.cabin,false);
-            passenger.localPosition=-basePoint;
-            var fit=owner.cabin.localScale;
-            if(!fit.Equals(Vector3.one))
-            {
-                // Cancel the car ratio only on the person. The seat still
-                // follows the cabin floor and lateral clearance at each stop.
-                passenger.localScale=RidgeKit.BeforeFit(Vector3.one,fit);
-                passenger.localPosition=seat-RidgeKit.BeforeFit(basePoint+seat,fit);
-            }
+            Shaft(square,frit,windows,basePoint,4);
             owner.Update();
             Market(square,fittings,green,district.transform,alloy);
             Garden(square,fittings,green);
@@ -109,7 +93,7 @@ namespace Crossing
 
             var slope = new ValleyMesh();
             var canopy = new ValleyMesh();
-            Terrace(slope,canopy,V(23.9f,Floor,-89.8f),5.9f,3,1,staff:fittings,glass:windows);
+            Terrace(slope,canopy,V(23.9f,Floor,-89.8f),5.9f,3,1,linen:fittings,glass:windows);
             Shaft(slope,frit,windows,V(16.1f,Floor,-87),3);
             RidgeKit.Lift(district.transform,alloy,true,V(16.1f,Floor+2*Storey,-87));
             Terrace(slope,canopy,V(30.4f,Floor,-103.6f),4.55f,4,2);
@@ -127,7 +111,7 @@ namespace Crossing
             Tree(slope,canopy,V(54.7f,6.5f,-99.9f),6,10);
             Draw("Upper terraces",slope,alloy);
             Draw("Upper canopy",canopy,foliage);
-            Draw("Shop fittings and walkers",fittings,alloy,true);
+            Draw("Shop fittings",fittings,alloy,true);
 
             var high = new ValleyMesh();
             var glade = new ValleyMesh();
@@ -411,10 +395,6 @@ namespace Crossing
             // A shallow threshold separates the running rails from the walk.
             for(int i=0;i<path.Length;i++) path[i]+=Up(.055f);
             Arcade(m,path,2.45f,1.68f,tram:trim);
-            RidgeWaterfront.Attendant(trim,path[2]-Vector3.right*1.21f,true,true,.89f);
-            var transfer=path[5]-Vector3.right*1.55f;
-            RidgeWaterfront.Attendant(trim,transfer,true,false,-2.68f);
-            RidgeWaterfront.Attendant(trim,transfer+V(.49f,0,-1.05f),true,true,.39f);
         }
 
         // The cut behind the shops is also the public stair. Its lower
@@ -872,13 +852,7 @@ namespace Crossing
             m.Beam(At(-3.36f,4.03f,9.66f),At(3.36f,4.03f,9.66f),.23f,.57f,Enamel);
             // Linked shells, counters and panes are an artist-editable unit.
             // The row centre is at the threshold. Its +Z faces the quay.
-            var row=RidgeKit.PlaceMarketRow(district,At(0,0,8),Quaternion.LookRotation(front,Vector3.up),useLiveLayer:false);
-            for(int sign=-1;sign<=1;sign+=2)
-            {
-                var (feet,grip)=RidgeCourtPlan.Counter(row.localScale,-sign,.23f,0);
-                RidgeWaterfront.Resident(detail,row.localPosition+row.localRotation*feet,true,false,
-                    sign==1 ? .326f : -2.816f,row.localPosition+row.localRotation*grip,gripScale:row.localScale.x);
-            }
+            RidgeKit.PlaceMarketRow(district,At(0,0,8),Quaternion.LookRotation(front,Vector3.up),useLiveLayer:false);
             // Suspended pools of light under the dark blue roof.
             for(int i=-1;i<=2;i++)
             {
@@ -925,13 +899,6 @@ namespace Crossing
                             R(l*1.57f+1.57f)*.3f,.06f,0x304224,0x7d9634,.27f,.05f);
                 }
             }
-            // One handover on either side of the cart, stallholder and
-            // customer under the vault, next consignment arriving by lift.
-            RidgeWaterfront.Attendant(detail,At(2.04f,0,-1.07f),true,true,-1.17f);
-            RidgeWaterfront.Attendant(detail,At(4.33f,0,-.67f),true,false,1.91f);
-            RidgeWaterfront.Attendant(detail,At(-4.88f,0,5.22f),true,false,.27f);
-            RidgeWaterfront.Attendant(detail,At(-5.21f,0,3.49f),true,true,-2.73f);
-            RidgeWaterfront.Attendant(detail,V(16.02f,Floor,-63.57f),true,false,-.51f);
         }
 
         internal static uint Goods(int seed) => (seed%7) switch
@@ -943,7 +910,7 @@ namespace Crossing
         // Living floors step back at different rates. Recess the glass behind
         // the columns. The sunlit edge is continuous across each apartment.
         static void Terrace(ValleyMesh m, ValleyMesh leaves, Vector3 p, float r, int levels,
-                            int seed, ValleyMesh? detail=null,ValleyMesh? staff=null,ValleyMesh? glass=null)
+                            int seed, ValleyMesh? detail=null,ValleyMesh? linen=null,ValleyMesh? glass=null)
         {
             int n=detail!=null ? 32 : 20;
             float step=2*Mathf.PI/n;
@@ -1054,23 +1021,10 @@ namespace Crossing
                         }
                         else if(k%5==0) Trail(leaves,left+u*.16f+Up(.55f),u,j+floor);
                     }
-                    if(staff!=null && floor==2)
-                    {
-                        if(j==6) Linen(staff,left-u*.56f,right-v*.56f,u);
-                        if(j==7)
-                        {
-                            var bar=Vector3.Lerp(left,right,.25f)+Up(1.27f);
-                            var radial=Vector3.Lerp(u,v,.25f).normalized;
-                            var feet=bar-Up(1.02f)-radial*.52f;
-                            RidgeWaterfront.Resident(staff,feet,true,false,Mathf.Atan2(-radial.x,radial.z),bar);
-                        }
-                    }
+                    if(linen!=null && floor==2 && j==6)
+                        Linen(linen,left-u*.56f,right-v*.56f,u);
                     if(detail==null || j<5 || j>21) continue;
                     Vector3 centre=(a+b)*.5f;
-                    if(floor==1 && (j==16 || j==17))
-                        RidgeWaterfront.Attendant(detail,centre+(u+v)*.42f+Up(.25f),true,j==16,j==16 ? .82f : 2.77f);
-                    if(floor==0 && j==15)
-                        RidgeWaterfront.Attendant(detail,centre+u*.23f+Up(.25f),true,false,.77f);
                     if(floor>0) detail.Beam(centre+Up(.4f),centre+Up(3.18f),.056f,.06f,Metal);
                     if(k<5)
                     {
@@ -1293,7 +1247,7 @@ namespace Crossing
             }
         }
 
-        static Vector3 Shaft(ValleyMesh m, ValleyMesh frit, ValleyMesh windows, Vector3 p, int floors)
+        static void Shaft(ValleyMesh m, ValleyMesh frit, ValleyMesh windows, Vector3 p, int floors)
         {
             var design=RidgeScale.Get("Lift-east");
             var fit=RidgeKit.Factor(design);
@@ -1351,7 +1305,6 @@ namespace Crossing
                     m.Pipe(cable,cable-Up(height-.47f),.027f,Metal,5);
                 }
             }
-            return Up(RidgeKit.EastDeck+.0005f)+across*.16f+front*.15f;
         }
 
         static void Trail(ValleyMesh leaves, Vector3 p, Vector3 outward,int seed)
@@ -1433,8 +1386,6 @@ namespace Crossing
             detail.Pipe(push-b*.341f,push+b*.341f,.017f,Bronze,6);
             for(int side=-1;side<=1;side+=2)
                 detail.Beam(push+b*(side*.326f),cart+axis*.49f+Up(.99f)+b*(side*.42f),.049f,.055f,Metal);
-            RidgeWaterfront.Resident(detail,cart+axis*1.337f,true,false,2.78f,push);
-            RidgeWaterfront.Attendant(detail,cart+b*.87f-axis*.26f,true,true,-1.08f);
             for(int j=-1;j<=1;j+=2)
             {
                 const float radius=.155f;

@@ -10,7 +10,7 @@ namespace Crossing
     {
         internal readonly bool Scaled;
         internal readonly Vector3 Body, Head;
-        internal readonly float PlantRadius, Stride;
+        internal readonly float PlantRadius, Stride, GuardReach;
         internal readonly float StowedTop, WorkingTop;
         internal readonly Vector3 Support;
         private const float Stock = RidgeCompany.Scale;
@@ -66,6 +66,7 @@ namespace Crossing
             Head = lintel ? Body : new Vector3(Stride,Body.y,Stride);
             StowedTop = WorkingTop = size.HeightM;
             Support = Body;
+            GuardReach = 0;
         }
 
         private RidgeWalkerFit(bool armoured,RidgeSize size)
@@ -84,7 +85,12 @@ namespace Crossing
             // The short dimension limits both a cylindrical race and the
             // leg stroke at full turn. FS Guard carries an independent long
             // deck rail, with a travel stop measured from the turn axis.
-            float radial = Mathf.Min(Body.x,Body.z);
+            Stride = Mathf.Min(Body.x,Body.z);
+            // CU-N12 has a compact circular guard on a wide shoulder.
+            // Keep the race on both clips and size the exposed tube from
+            // chassis length, independently of the rim and the deck height.
+            float radial = guard && cu ? .69f*Body.x : Stride;
+            GuardReach = guard && cu ? .44f*size.DepthM : 0;
             Head = new Vector3(radial,Body.y,radial);
             if (guard && !cu)
                 Head = new Vector3(Body.x,Body.y,Mathf.Min(Body.z,.90f/1.172f));
@@ -93,7 +99,6 @@ namespace Crossing
             Support = guard && cu
                 ? new Vector3(Stock * (size.WidthM + .32f) / 1.17619f,Body.y,Body.z)
                 : Body;
-            Stride = radial;
             PlantRadius = !Scaled ? (armoured ? .66f : .55f*Stock)
                 : WalkerFactory.PlantRadius(armoured,!cu,Body);
         }

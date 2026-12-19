@@ -92,7 +92,7 @@ namespace Crossing
         private Dictionary<int,Display> live = new(), next = new();
         private readonly List<Contact> transfers = new();
         private readonly List<Contact> lifts = new();
-        private int station;
+        private int station, presentation;
         private Display? preview;
         private readonly Contact plan = new() { BuildTicks = 1 };
         private DuelView? planReport;
@@ -185,6 +185,7 @@ namespace Crossing
             bool placing = planFrame == Time.frameCount && planReport == view && plan.Seat == view.Seat;
             planReport = null;
             if (motion.NewSession) Clear();
+            presentation++;
             station = view.Layout.Station;
             if (preview != null && (!placing || preview.Kind != plan.Kind))
             {
@@ -257,11 +258,29 @@ namespace Crossing
 
         private static Quaternion Bearing(Contact u) => Quaternion.Euler(0,Heading(u),0);
 
-        // Use the presented orientation. A new arrival can be clicked during
-        // Update, before LateUpdate has mounted the first copy of its kit.
+        internal static bool PicksShell(Contact u) =>
+            u.WorldScale && u.Kind is Hull.Eccentric or Hull.Parasol or Hull.Thimble;
+
+        // The sweep, splayed legs and opening leaves have large empty spaces
+        // inside their travel boxes. Reject distant rays before looking up
+        // the mounted parts. This reach never counts as a click.
+        internal static bool NearShell(Hull kind,in RidgeSpecialistFit fit,Vector3 origin,Ray ray)
+        {
+            float span = kind == Hull.Parasol ? OpenCanopy * Mathf.Max(fit.Scale.x,fit.Scale.z)
+                : Mathf.Max(fit.Width,fit.Depth);
+            return Vector3.Cross(ray.direction,origin-ray.origin).sqrMagnitude <= span*span + fit.Height*fit.Height;
+        }
+
         internal bool Hit(DuelView view,Contact u,Ray ray,out float depth)
         {
             bool seen = live.TryGetValue(u.Id,out var actor) && actor.Kind == u.Kind && actor.Seat == u.Seat;
+            if (PicksShell(u))
+            {
+                // A newly reported body cannot steal a click before its first
+                // presentation. A miss between the parts belongs to the rear unit.
+                depth = float.PositiveInfinity;
+                return seen && actor!.HitShell(this,view,ray,out depth);
+            }
             var point = seen ? actor!.Root.position : Ground(view,u);
             var inverse = Quaternion.Inverse(seen ? actor!.Root.rotation : Bearing(u));
             var local = new Ray(inverse * (ray.origin - point),inverse * ray.direction);
@@ -436,6 +455,7 @@ namespace Crossing
             internal readonly Transform Root;
             private readonly Transform model;
             private RidgeSpecialistFit fit;
+            private RidgeIndustry.PickKit? shell;
             internal int Seat { get; private set; }
             private readonly Action<Contact,float,float> pose;
             private readonly RidgeKilnModel? kiln;
@@ -446,6 +466,13 @@ namespace Crossing
             private readonly Transform? hoist;
 
             internal Vector3? Joint(int stroke) => assembly?.partsInBay?.Joint(stroke);
+
+            internal bool HitShell(RidgeSpecialistView owner,DuelView view,Ray ray,out float depth)
+            {
+                depth = float.PositiveInfinity;
+                return fit.WorldScale && NearShell(Kind,fit,Root.position,ray) &&
+                    owner.industry.HitSpecialist(view,model,ref shell,owner.presentation,ray,out depth);
+            }
 
             internal Vector3? HoistPoint(Contact u)
             {
@@ -867,6 +894,20 @@ namespace Crossing
                 if (!preview && u.BuildTicks == 0) condition.Show(u);
                 Show(Root,true);
             }
+        }
+    }
+
+    internal sealed partial class RidgeIndustry
+    {
+        // Share the field camera and mesh acceleration structures across
+        // every instance. Only the posed list of visible parts is per display.
+        internal bool HitSpecialist(DuelView view,Transform model,ref PickKit? shell,int frame,Ray ray,out float depth)
+        {
+            depth = float.PositiveInfinity;
+            if (view.Seat != seat || view.Tick < tick || view.Config.Fog != fog || view.Layout.Survey != survey)
+                return false;
+            shell ??= new PickKit(model,pickMeshes);
+            return shell.Hit(ground.Lens,frame,ray,out depth);
         }
     }
 }

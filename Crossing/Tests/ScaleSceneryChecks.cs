@@ -5,14 +5,12 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
-        // These frame names are used by the client for the four residents
-        // and the fixed, rolling and planted civilian assemblies. A second
+        // These field frames cover fixed, rolling and planted equipment. A second
         // resize must still use the native master as its reference.
         internal static void ScaleScenery()
         {
             foreach (string key in new[]
             {
-                "HarborEast", "HarborWest", "FreightEast", "FreightWest",
                 "Handcart", "Cart-drums", "Cart-flowers", "Cart-floats", "Forklift",
                 "Lift-public", "Lift-east", "Booth-west", "MarketRow", "Canteen",
                 "Glasshouse", "Cable-gantry", "Loft", "Market", "Market-with-lift",

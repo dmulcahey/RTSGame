@@ -60,6 +60,15 @@ class TestAtlasMetrics(unittest.TestCase):
         self.assertAlmostEqual(r["max_ratio_error"], abs(2*60/(60**2+88**2)**.5-1))
         self.assertEqual(r["max_angle_error_deg"], 90)
 
+    def test_figure_trace_does_not_mask_adjacent_equipment(self):
+        self.config["static_humans"] = [rectangle(35,35,44,44)]
+        ImageDraw.Draw(self.mask).rectangle((35,35,45,44), fill=0)
+        r = self.evaluate()
+        self.assertEqual(r["pixels"]["excluded_reference"], 100)
+        self.assertEqual(r["pixels"]["missing"], 10)
+        self.assertIsNone(r["critical_max"])
+        self.assertEqual(r["held_out_count"], 2)
+
     def test_visible_hole_and_extra(self):
         self.config["holes"] = [rectangle(16, 16, 25, 25)]
         draw = ImageDraw.Draw(self.mask)

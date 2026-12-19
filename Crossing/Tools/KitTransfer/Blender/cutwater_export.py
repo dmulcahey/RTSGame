@@ -19,6 +19,9 @@ import time
 import bpy
 from mathutils import Vector
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'Atlas'))
+import mesh_policy
+
 KEYS = tuple(f"{part}_LOD{level}" for level in range(3)
              for part in ("Cutwater", "CutwaterGlass"))
 MARKS = {"OriginCheck": (0, 0, 0), "StarboardCheck": (1, 0, 0),
@@ -53,7 +56,7 @@ def pack(name, graph, work):
     vertices, faces, slots, face_slot, normals, distances = [], [], [], [], [], []
     shaded_quads = 0
     parts = 0
-    for original in sorted(src.all_objects, key=lambda item: item.name):
+    for original in sorted(mesh_policy.parts(src.all_objects), key=lambda item: item.name):
         if original.type != 'MESH':
             if original.type != 'EMPTY':
                 raise ValueError(f"Convert unsupported {original.type} in {name}: {original.name}")
@@ -66,6 +69,7 @@ def pack(name, graph, work):
         normal = linear.inverted().transposed()
         data = obj.to_mesh()
         try:
+            mesh_policy.check_materials(original.name, data.materials)
             start = len(vertices)
             vertices.extend(transform @ v.co for v in data.vertices)
             edge_table = {}

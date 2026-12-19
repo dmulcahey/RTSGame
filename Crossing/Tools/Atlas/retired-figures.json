@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "kits": [
+    "FreightEast",
+    "FreightWest",
+    "HarborEast",
+    "HarborWest"
+  ],
+  "masters": [
+    "Freight",
+    "Harbor"
+  ]
+}

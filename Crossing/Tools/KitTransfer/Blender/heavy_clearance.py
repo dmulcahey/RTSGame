@@ -8,10 +8,14 @@ import bpy
 import json
 import math
 import runpy
+import sys
 from collections import defaultdict
 from pathlib import Path
 from mathutils import Vector, Matrix
 from mathutils.bvhtree import BVHTree
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'Atlas'))
+import mesh_policy
 
 rig = runpy.run_path(str(Path(__file__).with_name('heavy_rig_check.py')))
 metrics = runpy.run_path(str(Path(__file__).with_name('heavy_motion_metrics.py')))
@@ -52,7 +56,7 @@ def matrices(fs,f,s,t,w,cycle=.40):
 def gather(group):
     result = defaultdict(list)
     graph = bpy.context.evaluated_depsgraph_get()
-    for o in group.objects:
+    for o in mesh_policy.parts(group.objects):
         obj = o.evaluated_get(graph)
         mesh = obj.to_mesh()
         mesh.calc_loop_triangles()

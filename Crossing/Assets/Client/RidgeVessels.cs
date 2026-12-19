@@ -151,8 +151,7 @@ namespace Crossing
             internal bool Deployed { get; private set; }
             private readonly Transform shell;
             private readonly RidgeCondition condition;
-            private readonly Transform? commissioning, personnel;
-            private readonly RidgeWaterfront? staff;
+            private readonly Transform? commissioning;
             private readonly Light? lamp;
             private readonly Vector3 loadFoot;
             private readonly Transform? hinge, cargo, wetLoad, mouth, discharge, bearing, gun, left, right;
@@ -202,16 +201,6 @@ namespace Crossing
                         var rack=RidgeKit.Place(commissioning,"FreightRack",Rack(sign),works);
                         var frame=rack.GetComponentInChildren<MeshFilter>(true);
                         rack.localPosition-=Vector3.up*frame.sharedMesh.bounds.min.y;
-                    }
-                    if(!fs)
-                    {
-                        // CU-N01 threshold clerks. FS-N01 is an unattended
-                        // machine shop. Never put a human shift on its apron.
-                        personnel=Child(shell,"Checking the transfer");
-                        var shift=new ValleyMesh();
-                        RidgeWaterfront.LandingShift(shift);
-                        shift.PlaceChildren(personnel,works);
-                        staff=personnel.GetComponent<RidgeWaterfront>();
                     }
                     var lampPost=Socket(shell,"WorkLight");
                     lampPost.localRotation=Quaternion.Euler(83,0,0);
@@ -299,8 +288,6 @@ namespace Crossing
                     Show(commissioning!,!assembled);
                     Show(shell,assembled);
                     if(lamp!=null) lamp.enabled=complete;
-                    if(personnel!=null) Show(personnel,complete);
-                    if(staff!=null) staff.enabled=complete;
                     Show(Root,true);
                     return;
                 }

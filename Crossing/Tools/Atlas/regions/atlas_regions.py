@@ -3,9 +3,13 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import sys
 
 import numpy as np
 from PIL import Image, ImageDraw
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mesh_policy import leaked_renderer
 
 
 def digest(path):
@@ -120,7 +124,9 @@ def run(config, root):
     size = tuple(config["size"])
     if len(size) != 2 or any(type(v) != int or v < 1 for v in size):
         raise ValueError("invalid image size")
-    regions = {name: mask(size, region) for name, region in config["regions"].items()}
+    figures = config.get("static_humans", [])
+    regions = {name: mask(size, dict(region, exclude=region.get("exclude", []) + figures))
+               for name, region in config["regions"].items()}
     if not regions or not config["frames"]:
         raise ValueError("need regions and frames")
     camera = config["camera"]
@@ -161,6 +167,8 @@ def run(config, root):
                     raise ValueError("expected same-size coverage mask or RGBA alpha")
                 alpha = layer.getchannel("A") if layer.mode == "RGBA" else layer.convert("L")
                 silhouette = np.asarray(alpha) >= 128
+                if figures:
+                    silhouette &= ~mask(size, {"include": figures})
             report["frames"][name]["silhouette_sha256"] = digest(source)
             report["frames"][name]["object_pixels"] = int(silhouette.sum())
         absent = None
@@ -243,6 +251,8 @@ def harness_config(config, log):
         raise ValueError("invalid camera")
     frames = {}
     for name, row in rows.items():
+        if any(leaked_renderer(r) for r in row.get("renderers", [])):
+            raise ValueError("retired display figure in "+name)
         if row["renders"]!=1 or row["frame"]!=row["lastDraw"] or row["frame"]!=row["readback"]:
             raise ValueError("frame association failed "+name)
         if row["scope"]!=rows[base]["scope"] or row["image"]==row["absent"]:

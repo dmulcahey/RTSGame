@@ -1,6 +1,7 @@
 """Exercise resizing against an isolated copy of the real C# catalogue."""
 import contextlib
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -32,7 +33,7 @@ class ScaleEdits(unittest.TestCase):
     def test_round_trip(self):
         listing = self.invoke("list")
         self.sheet.write_text(listing)
-        self.assertEqual(84, len(listing.splitlines()) - 1)
+        self.assertEqual(80, len(listing.splitlines()) - 1)
         self.invoke("resize", "--all", "--by", "1.07")
         self.assertEqual(self.start, self.path.read_bytes())
         first = scale.catalogue(self.path.read_text())
@@ -44,6 +45,13 @@ class ScaleEdits(unittest.TestCase):
             self.assertTrue(all(b > a for a, b in zip(scale.dimensions(row), scale.dimensions(second[key]))))
         self.invoke("import", str(self.sheet), "--apply")
         self.assertEqual(self.start, self.path.read_bytes())
+
+    def test_decorative_figures_are_archived(self):
+        retired = json.loads(Path(__file__).with_name("Atlas").joinpath("retired-figures.json").read_bytes())
+        active = scale.catalogue(self.path.read_text())
+        for name in retired["kits"]:
+            self.assertNotIn(name, active)
+            self.refused("resize", name, "--by", "1.2")
 
     def test_pad_and_separate_heights(self):
         source = scale.catalogue(self.path.read_text())

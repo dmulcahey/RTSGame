@@ -35,7 +35,7 @@ namespace Crossing
             (east ? EastDeck : PublicDeck)*(1-vertical);
 
         internal static Transform Lift(Transform sill, Material finish, bool east=false,
-                                       Vector3 position=default, bool fitShaft=false)
+                                       Vector3 position=default, bool fitShaft=false, bool field=false)
         {
             var fit=Factor(east ? "Lift-east" : "Lift-public");
             position.y+=LiftDatum(east,fit.y);
@@ -49,6 +49,9 @@ namespace Crossing
             }
             else car.localScale=fit;
             RidgeGlass.Place(car,east ? RidgeGlass.EastCar : RidgeGlass.PublicCar);
+            // HQ and watch refit their moving cars together with the shaft.
+            // Public buildings keep the signed outer envelope at every stop.
+            if(!east && !field) RidgeSceneClock.Cabins(sill).FitPublic(car);
             return car;
         }
 

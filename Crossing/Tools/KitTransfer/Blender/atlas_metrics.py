@@ -32,6 +32,11 @@ def polygon(mask, vertices, value):
     ImageDraw.Draw(mask).polygon([point(p) for p in vertices], fill=value)
 
 
+def exclusions(config):
+    """Keep original plate pixels. Trace only the static figure's visible footprint."""
+    return config.get('exclude', []) + config.get('static_humans', [])
+
+
 def segment(a, b):
     if a == b:
         return None
@@ -94,7 +99,7 @@ def score(directory: Path):
     polygon(ref, outline, 255)
     for hole in config.get("holes", []):
         polygon(ref, hole, 0)
-    for area in config.get("exclude", []):
+    for area in exclusions(config):
         polygon(ignored, area, 255)
     ref.save(directory / "reference-mask.png")
     ignored.save(directory / "exclusion-mask.png")

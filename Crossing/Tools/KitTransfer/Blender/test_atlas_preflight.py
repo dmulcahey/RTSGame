@@ -39,6 +39,14 @@ def exercise(out):
         print('PREFLIGHT CONTROL', label,result['status'],flush=True)
         return result
     check('original')
+    rider = cube('Display rider', 4)
+    rider['ridge_static_human'] = True
+    with_rider = dict(cfg, required_parts={'Support':1,'Journal':1,'Display rider':1,'HarborWest':1})
+    filtered = check('omit-rider',parts=(a,b,rider),contract=with_rider)
+    assert filtered['ignored_static_humans']==[rider.name] and rider.hide_render
+    assert set(filtered['actual'])=={'Support','Journal'}
+    check('rider-no-substitute','missing',parts=(a,rider),contract=with_rider)
+    check('rider-only','empty',parts=(rider,),contract=with_rider)
     b.location.x=2.1
     check('broken-socket','socket')
     b.location.x=0
