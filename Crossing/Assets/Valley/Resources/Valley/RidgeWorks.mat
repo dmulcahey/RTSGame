@@ -94,6 +94,7 @@ Material:
     m_Ints: []
     m_Floats:
     - _FlushDeck: 1
+    - _RidgeEquipment: 1
     - _Surface: 2
     m_Colors:
     - _VergeMap: {r: 0, g: 0, b: 0, a: 0}

@@ -31,7 +31,8 @@ namespace Crossing
         private static Vector3 Up(float y) => Vector3.up * y;
         private static readonly int[] Signs = { -1, 1 };
         private const float CradleTrack = 5.44f, CradlePitch = 1.35f, WardTrack = 1.05f,
-            WardPitch = .902f, WardFront = 1.68f, JawX = .64f, JawY = 1.58f;
+            WardPitch = .902f, WardFront = 1.68f, JawX = .64f, JawY = 1.58f,
+            JawRail = 1.46f, JawHead = 1.755f, SlingX = 2.3f, SlingZ = 3.33f;
 
         public static (string name,Vector3 point)[] Sockets(string key)
         {
@@ -760,8 +761,11 @@ namespace Crossing
         // Nothing spans the ground between the two sides of the carrier.
         private static void Recovery(ValleyMesh m, int lod, bool glass)
         {
-            var roof = new Vault(0,1.86f,0,12.82f,4.74f,1.94f,.73f,8.38f,.154f,
-                shoulder:.049f, rake:.21f, inset:true);
+            // Keep the original 8.94 m opening. Pull the fairing inboard of
+            // the bogies and sweep its ends back behind the hoist drums.
+            const float width = 11.04f;
+            var roof = new Vault(0,1.86f,0,width,4.74f,width*.5f-4.47f,.73f,6.94f,.154f,
+                shoulder:.049f, rake:.285f, inset:true);
             roof.Form(m,lod,glass,5,Lapis);
             if (glass)
             {
@@ -773,18 +777,24 @@ namespace Crossing
             foreach (int s in Signs)
             {
                 Inlet(m,roof,lod,s*.655f,.109f,.306f,6);
-                m.Housing(V(s*CradleTrack,1.49f,0),V(1.95f,.44f,8.7f),.36f,.094f,Steel);
-                m.Housing(V(s*CradleTrack,1.83f,0),V(2.06f,.45f,8.68f),.42f,.11f,Pearl);
-                m.Box(s*4.91f,.81f,0,.29f,.97f,6.31f,Seal);
-                if (lod < 2) m.Box(s*6.414f,1.49f,0,.062f,.11f,6.74f,Blue);
+                m.Housing(V(s*5.05f,1.54f,0),V(1.23f,.372f,8.41f),.27f,.086f,Steel);
+                m.Housing(V(s*5.05f,1.83f,0),V(1.29f,.45f,8.36f),.342f,.11f,Pearl);
+                m.Box(s*4.91f,.86f,0,.29f,1.08f,6.31f,Seal);
+                if (lod < 2) m.Box(s*5.66f,1.54f,0,.062f,.11f,6.74f,Blue);
                 foreach (int e in Signs)
                 {
                     float z = 3.92f*e;
+                    // Captive inner runners retain either cassette through
+                    // its full downward stroke, clear of the wheel axles.
+                    m.Box(s*4.548f,1.746f,e*2.43f,.205f,2.48f,.36f,Steel);
                     m.Housing(V(s*CradleTrack,1.38f,z),V(1.45f,1.61f,1.01f),.26f,.11f,Ivory);
                     m.Box(s*CradleTrack,1.54f,4.423f*e,1.07f,.213f,.118f,Seal);
                     m.Box(s*CradleTrack,1.55f,4.482f*e,.84f,.103f,.032f,e > 0 ? Amber : Ocher);
-                    var central = V(s*2.3f,5.54f,e*1.99f);
-                    m.Housing(central,V(1.01f,.62f,1.16f),.23f,.095f,Steel);
+                    // The rails reach back under the arch. The free ends
+                    // carry the winches forward of the rolled lip.
+                    var central = V(s*SlingX,5.54f,e*SlingZ);
+                    m.Housing(V(s*SlingX,5.596f,e*(SlingZ-.68f)),V(.83f,.466f,2.56f),.16f,.09f,Steel);
+                    m.Housing(central,V(1.01f,.62f,1.16f),.23f,.095f,Pearl);
                     m.Pipe(central-V(0,.23f,.58f),central+V(0,-.23f,.58f),.253f,Brass,N(lod,16,10,6));
                     if (lod == 2) continue;
                     m.Box(s*6.146f,1.39f,z,.065f,.17f,.42f,Blue);
@@ -792,16 +802,16 @@ namespace Crossing
                     var b = roof.At(.73f*s,-.027f,.21f*e);
                     m.Beam(a,b,.13f,.108f,Amber);
                 }
-                if (lod == 2) continue;
                 for (int i=-2;i<=2;i++)
                 {
-                    var at = V(CradleTrack*s,.71f,i*CradlePitch);
-                    m.Pipe(at-Vector3.right*.59f,at+Vector3.right*.59f,.24f,Steel,10);
+                    var at = V(CradleTrack*s,WheelRadius,i*CradlePitch);
+                    var axle = Vector3.right*(s*CradleAxle);
+                    m.Pipe(at-axle,at+axle,.219f,Steel,lod == 2 ? 6 : 10);
                     if (lod == 0)
                     {
                         var top = roof.At(.53f*s,1.008f,.4f*i);
                         m.Pipe(top-Up(.072f),top+Up(.019f),.094f,Nickel,8);
-                        m.Box(s*6.475f,1.82f,at.z,.034f,.043f,.66f,Stitch);
+                        m.Box(s*5.698f,1.82f,at.z,.034f,.043f,.66f,Stitch);
                     }
                 }
             }
@@ -826,13 +836,13 @@ namespace Crossing
             // Two pliant U loops pay out relative to their common drum line.
             foreach (int s in Signs)
             {
-                float z = s*1.99f;
+                float z = s*SlingZ;
                 foreach (int side in Signs)
                 {
-                    m.Box(side*2.3f,-2.16f,z,.118f,4.32f,.507f,Seal);
+                    m.Box(side*SlingX,-2.16f,z,.118f,4.32f,.507f,Navy);
                     int count = N(lod,12,7,4);
                     Vector3 Loop(float u, float radius, float offset) =>
-                        V(side*(1.65f+radius*Mathf.Cos(.5f*Pi*u)),
+                        V(side*(SlingX-.65f+radius*Mathf.Cos(.5f*Pi*u)),
                             -4.32f-radius*Mathf.Sin(.5f*Pi*u), z+offset);
                     foreach (int edge in Signs)
                     {
@@ -841,12 +851,12 @@ namespace Crossing
                     }
                     if (lod < 2)
                     {
-                        m.Box(side*2.3f,-3.96f,z,.142f,.163f,.55f,Ocher);
-                        if (lod == 0)
-                            m.Box(side*2.303f,-2.16f,z+.19f,.121f,4.32f,.039f,Brass);
+                        m.Box(side*SlingX,-3.96f,z,.155f,.34f,.55f,Ocher);
+                        m.Box(side*SlingX,-2.16f,z+s*.21f,.124f,4.32f,.087f,Brass);
                     }
                 }
-                m.Box(0,-4.97f,z,3.31f,.12f,.507f,Seal);
+                m.Box(0,-4.97f,z,2*(SlingX-.65f),.118f,.507f,Seal);
+                m.Box(0,-4.97f,z,.92f,.19f,.532f,Ocher);
             }
         }
 
@@ -855,16 +865,16 @@ namespace Crossing
             foreach (int s in Signs)
             {
                 var rail = V(s*4.18f,1.84f,0);
-                m.Housing(rail,V(.65f,1.34f,5.93f),.19f,.104f,Steel);
+                m.Housing(rail,V(.65f,1.34f,7.22f),.19f,.104f,Steel);
                 foreach (int e in Signs)
                 {
-                    m.Box(s*3.84f,1.84f+e*.54f,0,.169f,.19f,5.84f,Ocher);
-                    if (lod < 2) m.Box(s*3.84f,1.84f,e*2.76f,.16f,1.13f,.19f,Pearl);
+                    m.Box(s*3.84f,1.84f+e*.54f,0,.169f,.19f,7.08f,Ocher);
+                    m.Housing(V(s*4.118f,1.84f,e*3.57f),V(.74f,1.32f,.37f),.099f,.069f,Ocher);
                 }
                 if (lod == 2) continue;
                 int n = lod == 0 ? 13 : 7;
                 for (int i=0;i<n;i++)
-                    m.Box(s*3.82f,1.84f,5.1f*i/(n-1)-2.55f,.11f,.97f,.105f,Nickel);
+                    m.Box(s*3.82f,1.84f,6.46f*i/(n-1)-3.23f,.11f,.97f,.105f,Nickel);
             }
         }
 
@@ -874,15 +884,20 @@ namespace Crossing
             foreach (int s in Signs)
             {
                 float x = s*2.67f;
-                m.Pipe(V(x,2.08f,-3.01f),V(x,2.08f,3.01f),.73f,Navy,n);
+                m.Pipe(V(x,2.08f,-3.36f),V(x,2.08f,3.36f),.73f,Navy,n);
                 foreach (int end in Signs)
                 {
-                    m.Pipe(V(x,2.08f,end*3.01f),V(x,2.29f,end*3.79f),.73f,Blue,n,.47f);
+                    m.Pipe(V(x,2.08f,end*3.36f),V(x,2.29f,end*4.27f),.73f,Blue,n,.47f);
                     m.Box(x,2.23f,end*2.18f,1.58f,1.89f,.27f,Ocher);
                     if (lod < 2) m.Box(x,3.35f,end*2.18f,.86f,.41f,.34f,Steel);
                 }
             }
-            m.Housing(V(0,2.99f,0),V(8.99f,.58f,6.93f),.49f,.082f,Nickel);
+            m.Housing(V(0,2.99f,0),V(8.99f,.58f,7.61f),.49f,.082f,Nickel);
+            foreach (int e in Signs)
+            {
+                m.Housing(V(0,2.99f,e*3.886f),V(7.73f,.54f,.81f),.228f,.072f,Blue);
+                m.Box(0,3.258f,e*4.063f,6.99f,.06f,.208f,Enamel);
+            }
             if (lod == 2) return;
             for (int j=-3;j<=3;j++)
                 m.Box(j*1.13f,3.34f,0,.104f,.127f,6.72f,Steel);
@@ -1034,10 +1049,12 @@ namespace Crossing
             foreach (int s in Signs)
             {
                 Inlet(m,roof,lod,s*.36f,.074f,.36f,5);
-                m.Housing(V(s*JawX,1.747f,0),V(.456f,.372f,1.21f),.185f,.08f,Steel);
-                m.Pipe(V(s*JawX,JawY,-.594f),V(s*JawX,JawY,.594f),.15f,Nickel,N(lod,16,10,6));
                 foreach (int e in Signs)
                 {
+                    // The two cross-slides carry a longitudinal spindle. Its
+                    // ends return over the rim where the stroke stays visible.
+                    m.Housing(V(s*JawX,1.758f,e*JawRail),V(.81f,.226f,.228f),.065f,.047f,Seal);
+                    m.Pipe(V(s*.272f,JawY,e*JawRail),V(s*1.03f,JawY,e*JawRail),.086f,Nickel,N(lod,12,8,6));
                     var centre = V(s*1.255f,1.534f,e*1.212f);
                     m.Housing(centre,V(.589f,.37f,1.036f),.162f,.073f,Pearl);
                     m.Box(s*1.255f,1.495f,e*1.736f,.311f,.073f,.046f,Amber);
@@ -1082,6 +1099,24 @@ namespace Crossing
             var pin=Vector3.zero;
             var neck=V(.073f,-.253f,0); var elbow=V(.158f,-.638f,0);
             var heel=V(.078f,-1.04f,0); var tip=V(-.14f,-1.353f,0);
+            // One rigid jaw from the lined lower hook to both exposed drive
+            // heads. Each blue shoe follows the same carriage and spindle.
+            m.Pipe(V(0,0,-JawHead),V(0,0,JawHead),.082f,Steel,N(lod,12,8,6));
+            foreach (int e in Signs)
+            {
+                float z = e*JawHead;
+                m.Box(0,0,e*JawRail,.23f,.219f,.213f,Brass);
+                Loft(m,n/2,V(0,-.107f,z),V(0,.327f,z),.112f,.128f,.147f,.176f,Steel,true);
+                Loft(m,n,V(-.028f,.221f,z),V(-.109f,.508f,z),.199f,.208f,.231f,.24f,Blue,true,true);
+                m.Box(-.31f,.398f,z,.103f,.237f,.327f,Seal);
+                m.Box(-.175f,.507f,z,.098f,.041f,.349f,Amber);
+                if (lod < 2)
+                {
+                    var cap = V(0,.044f,z);
+                    m.Pipe(cap,cap+Vector3.forward*(e*.159f),.098f,Nickel,n/2);
+                    m.Pipe(cap+Vector3.forward*(e*.153f),cap+Vector3.forward*(e*.18f),.061f,Brass,n/2);
+                }
+            }
             m.Pipe(pin,neck,.119f,Steel,n);
             Loft(m,n,elbow,neck,.218f,.491f,.153f,.354f,Ivory,false,true);
             Loft(m,n,heel,elbow,.189f,.418f,.218f,.491f,Pearl);

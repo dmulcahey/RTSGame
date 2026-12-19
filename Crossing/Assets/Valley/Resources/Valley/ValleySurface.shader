@@ -4,6 +4,7 @@ Shader "Crossing/ValleySurface"
     {
         [Enum(None,0,Bearing,1,Winding,2)] _BronzeFinish("Heavy bronze", Float) = 0
         [ToggleUI] _CourtFinish("Market shell and apron", Float) = 0
+        [ToggleUI] _RidgeEquipment("Reflect cool sky on equipment", Float) = 0
         _Stone("River rock", 2D) = "gray" {}
         _Asphalt("Asphalt", 2D) = "gray" {}
         _Plate("Deck", 2D) = "gray" {}
@@ -72,7 +73,7 @@ Shader "Crossing/ValleySurface"
                 float4 _RouteExtent, _ShelfBays, _ShelfLanes, _WorksPlan;
                 float4 _HighBank, _LowBanks;
                 float4 _VergeMap, _InlandWorks, _InlandEast, _OuterWorks, _OuterEast;
-                float _CanopyMix, _BronzeFinish, _CourtFinish;
+                float _CanopyMix, _BronzeFinish, _CourtFinish, _RidgeEquipment;
             CBUFFER_END
 
             float _ValleyQuality, _ValleySeconds, _ValleyCollapse;
@@ -1163,6 +1164,21 @@ Shader "Crossing/ValleySurface"
                     float peak = max(0,Luminance(localSky)-.8);
                     localSky *= rcp(1+.38*peak);
                     env = lerp(env,localSky,slab ? .14+.77*wetness*wetness : .68*wetRoad);
+                }
+                // The low blue key leaves the dark plated hulls almost black
+                // against water. Broaden the sky reflection on exposed metal
+                // and brass as the key cools, preserving the warm daytime rig.
+                if (_RidgeEquipment > .5)
+                {
+                    float blue = 1 - sun.color.r / max(.001, sun.color.b);
+                    float cool = smoothstep(.31, .65, blue);
+                    float sky = saturate(.52 + .48 * n.y);
+                    // Retain the existing values of the pale enamel and rail
+                    // lights. Most of the fill belongs on the dark lames.
+                    float dark = 1 - smoothstep(.05, .38, Luminance(albedo));
+                    float3 bounce = float3(.85,.89,1) * cool * sky * lerp(.14,2.05,dark);
+                    env += bounce * (.48 + .52 * saturate(ray.y));
+                    ambient += bounce * (.12 + .42 * metal);
                 }
                 float3 lit = EnvironmentBRDF(finish, ambient, env, fresnel);
                 lit += LightingPhysicallyBased(finish, sun, n, v, true, false);

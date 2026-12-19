@@ -659,6 +659,23 @@ namespace Crossing
             }
             float Level(float t)=>.974f+.034f*Mathf.Cos(Turn*t*3)+.047f*Mathf.Sin(Turn*t*5);
             Strip(m,n,u=>Plan(u,.738f,.019f),u=>Plan(u,.94f,.748f),Ore);
+            if(shape==2)
+            {
+                // Keep the Sifter's floor, shoulders and peak. Break up the
+                // old smooth lid with visible ore even at the coarsest level.
+                Vector3 Edge(float u)=>Plan(u,.613f,Level(u)-.13f);
+                Strip(m,n,u=>Plan(u,.94f,.748f),Edge,Rubber);
+                Lid(m,n,Edge,Plan(0,0,.905f),Ore,true);
+                int chunks=Detail(lod,28,14,7);
+                for(int i=0;i<chunks;i++)
+                {
+                    float t=i/(float)chunks;
+                    float radius=.111f-.032f*t;
+                    var p=Plan(i*.618034f,.616f*Mathf.Sqrt(t),1.056f-.089f*t);
+                    AlloyChip(m,p-Up(radius),radius,i);
+                }
+                return;
+            }
             Strip(m,n,u=>Plan(u,.94f,.748f),u=>Plan(u,.613f,Level(u)),Rubber);
             Lid(m,n,u=>Plan(u,.613f,Level(u)),Plan(0,0,1.056f),Ore,true);
             if(lod==2)return;
@@ -666,7 +683,7 @@ namespace Crossing
             for(int i=0;i<chips;i++)
             {
                 float u=i*.618034f,r=.847f*Mathf.Sqrt((i+.6f)/chips);
-                float size=(shape==2?.058f:.092f)*(.53f+.117f*(i%5));
+                float size=.092f*(.53f+.117f*(i%5));
                 var p=Plan(u,r,Mathf.Lerp(1.006f,.735f,r*r));
                 var paint=i%4==0?Sill:i%3==0?Iron:Boot;
                 m.Prism(p,V(size*1.27f,size,size*1.17f),paint,Quaternion.Euler(i*19,i*41,i*29));

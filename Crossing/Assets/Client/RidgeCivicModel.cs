@@ -17,7 +17,7 @@ namespace Crossing
             Ward = "WardCU", WardGlass = "WardGlassCU", Wing = "WardWingCU", WardScreen = "WardScreenCU",
             Brace = "WardBraceCU", Bailiff = "BailiffCU", BailiffGlass = "BailiffGlassCU",
             Boot = "BailiffLegCU", Pincer = "BailiffJawCU";
-        internal const float WheelRadius = .654f, WardRadius = .438f, WardHinge = .83f,
+        internal const float WheelRadius = .654f, CradleAxle = .59f, WardRadius = .438f, WardHinge = .83f,
             WardTop = 2.78f, DoorFloor = .22f;
         internal static readonly Vector3 ServiceLift = new Vector3(4.64f, 1.02f, -3.54f);
         private readonly Action<Contact,float,float> pose;
@@ -153,6 +153,10 @@ namespace Crossing
         {
             var vehicle = Shell(root, Cradle, CradleGlass, surface);
             var wheels = Wheels(vehicle, surface, 5, WheelRadius);
+            // Offset only the carrier's hubs along their stub axles. The
+            // smaller Ward shares the tyre but mounts it flush to the socket.
+            for (int i = 0; i < wheels.Length; i++)
+                wheels[i].localPosition = Vector3.right * (i < wheels.Length/2 ? -CradleAxle : CradleAxle);
             var jacks = Feet(vehicle, surface, Jack);
             var sling = Fit(vehicle, "Winch", Sling, surface);
             var ramps = Fit(vehicle, "Rack", Ramps, surface);
@@ -178,7 +182,7 @@ namespace Crossing
                 // Keep the rigid rails and the metal winches at their own size.
                 float pay = d.Mode == FieldOp.Recover || d.Mode == FieldOp.Evacuate
                     ? Phase(p, .16f, .61f) - .4f * Phase(p, .74f, 1) : 0;
-                sling.localScale = new Vector3(1, .31f + .69f * pay, 1);
+                sling.localScale = new Vector3(1, Mathf.Lerp(.62f, 1, pay), 1);
             };
         }
 
@@ -234,7 +238,13 @@ namespace Crossing
                     float z = swing ? 2*Mathf.SmoothStep(0,1,t)-t-.5f : .5f-t;
                     legs[i].localPosition = walking ? new Vector3(0,.13f*lift*lift,reach*z) : Vector3.zero;
                 }
-                float angle = holding ? Mathf.Lerp(12, -9, Phase(Progress(d), .06f, .76f)) : 12;
+                // Opposed carriages first run along the crown rails. Their
+                // padded tips roll in during the last part of the stroke.
+                float p = holding ? Progress(d) : 0;
+                float shift = Mathf.Lerp(.21f, -.18f, Phase(p, 0, .48f));
+                port.localPosition = Vector3.left * shift;
+                starboard.localPosition = Vector3.right * shift;
+                float angle = Mathf.Lerp(4, -4, Phase(p, .32f, .76f));
                 port.localRotation = Quaternion.Euler(0, 180, angle);
                 starboard.localRotation = Quaternion.Euler(0, 0, angle);
             };

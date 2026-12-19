@@ -312,13 +312,25 @@ namespace Crossing
             private void Payload(bool precious)
             {
                 m.Drum(Vector3.zero,.323f,.318f,.118f,precious ? Copper : Coal,pin);
+                if(!precious)
+                {
+                    // FS-Y02. Keep a broken crown above the brass lip even
+                    // at command distance, with each chip seated in the fill.
+                    int chips=Count(15,10,6);
+                    for(int i=0;i<chips;i++)
+                    {
+                        float t=i/(float)chips;
+                        var p=Ray(i*2.4f)*(.224f*Mathf.Sqrt(t))+Y(.097f-.028f*t);
+                        RidgeCollectors.AlloyChip(m,p,.121f-.039f*t,i);
+                    }
+                    return;
+                }
                 int lumps=Count(10,6,3);
                 for(int i=0;i<lumps;i++)
                 {
                     var t=i/(float)lumps;
                     var p=Ray(i*2.4f)*(.24f*Mathf.Sqrt(t))+Y(.153f-.069f*t);
-                    Cast(p,V(.138f,.13f,.151f),.043f,precious ? (i%2==0 ? Polish : Gold) :
-                        (i%2==0 ? Flint : Rock),i*71);
+                    Cast(p,V(.138f,.13f,.151f),.043f,i%2==0 ? Polish : Gold,i*71);
                 }
             }
 
