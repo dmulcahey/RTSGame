@@ -158,7 +158,7 @@ namespace Crossing
             if (site==null)
             {
                 ui.Fit(new Rect(590,125,289,23),"SITE PRIORITY",15,Mint,true);
-                ui.Fit(new Rect(590,150,289,26),"Select one working producer or tower.",14,Quiet);
+                ui.Fit(new Rect(590,150,289,26),"Pick a working producer or tower.",14,Quiet);
                 return;
             }
             int id=site.Id;
@@ -247,7 +247,7 @@ namespace Crossing
                 ui.Button(new Rect(382,267,170,36),"Evacuate all",
                     ()=>Utility(new Directive(Maneuver.Evacuate,host)),enabled:count>0,size:15);
                 Line(308,hold ? $"HOLD    ·    {RidgeShelter.Reduction(armed,v.Config)}% protection. Crews die if this site falls." :
-                    $"Auto exit below {v.Config.EvacPercent}% HP. Hold to protect the site with eligible crews.",hold ? Amber : Quiet,15);
+                    $"Auto exit below {v.Config.EvacPercent}% HP. Hold so eligible crews defend the site.",hold ? Amber : Quiet,15);
                 int slot=0;
                 foreach(var r in v.Residents)
                 {

@@ -87,8 +87,9 @@ namespace Crossing
             if (held==RidgeReason.Returning) return site.State==Work.Blocked ? "Return blocked" : $"Returning #{job.DonorId}";
             if (held==RidgeReason.Exit) return "Exit blocked";
             if (held==RidgeReason.Assembly) return "Assembly blocked";
-            if (held==RidgeReason.Producer) return site.Detail.Offline ? "Offline" : "Cooling";
+            if (held==RidgeReason.Producer) return site.Detail.Offline ? "Offline" : "In service";
             if (held!=RidgeReason.None) return RidgeOrderResult.Describe(held).Status;
+            if (site.Detail.Returning && Crossing.RidgeActions.FarHot(job.Kind)) return "Cooling";
             if (site.DeployTicks>0) return "Deploying   "+JobTime(site.DeployTicks);
             return "Training   "+JobTime(site.QueueTicks);
         }

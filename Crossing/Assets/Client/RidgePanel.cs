@@ -181,8 +181,8 @@ namespace Crossing
             bool notice=Time.unscaledTime<until && message.Length>0;
             bool field=!ui.Hit(Pointer,false) && !dragging && ridge!.Lens.pixelRect.Contains(FieldPixel);
             var strip=new Rect(actions.x+12,actions.y+1,actions.width-24,29);
-            var top=new Rect(strip.x,strip.y-1,strip.width,16);
-            var bottom=new Rect(strip.x,strip.y+13,strip.width,16);
+            var top=new Rect(strip.x,strip.y-(CompactCommands ? 4 : 1),strip.width,16);
+            var bottom=new Rect(strip.x,strip.y+(CompactCommands ? 15 : 13),strip.width,16);
             if (field && preview==null && ChoosingOperationTarget) preview=OperationHint(v,true);
             if ((field || fixedPoint.HasValue) && preview!=null)
             {
@@ -195,13 +195,19 @@ namespace Crossing
             string hint=notice ? message : ChoosingOperationTarget ? OperationHint(v,field) :
                 PlacingCampus ? CampusSiteHint : PlacingBridge ? v.Layout.FreeSpans ? FreeBridgeHint : BridgeSiteHint :
                 advice ?? (field && t.Count>0 ? RidgeHint(v) : title);
-            string? decision=OrderLine(v,t.Blocked ?? (t.Count==1 ? t.First : null),out bool warning);
+            string? decision=OrderLine(v,t.Blocked ?? (t.Count==1 ? t.First : null),out string remedy);
             string mode=stickyQueue ? "Queue ON   ·   " : "";
             if(keyboardAim) mode+=Shortcut(RidgeKey.Pick)+" select   ·   Enter order   ·   ";
             if(decision!=null || mode.Length>0)
             {
-                ui.Fit(top,mode+(decision??Shortcut(RidgeKey.History)+"  Recent orders"),14,warning ? Amber : White,true);
-                ui.Fit(bottom,hint,14,notice || targeting ? Amber : Quiet);
+                bool warning=remedy.Length>0;
+                string summary=mode+(decision??Shortcut(RidgeKey.History)+"  Recent orders");
+                if(mode.Length>0 && decision!=null && ui.LabelWidth(summary,13,true)>top.width)
+                    summary=decision;
+                bool split=warning && ui.LabelWidth(summary+"  ·  "+remedy,13,true)>top.width;
+                if(warning && !split) summary+="  ·  "+remedy;
+                ui.Fit(top,summary,14,warning ? Amber : White,true);
+                ui.Fit(bottom,split ? remedy : hint,14,split || notice || targeting ? Amber : Quiet);
             }
             else if (showFieldKeys && !notice && !targeting && !placement.HasValue && advice==null)
             {

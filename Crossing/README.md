@@ -73,6 +73,10 @@ Wait for boarding to finish before moving a ferry. Check the passenger list and 
 
 ### Command panels
 
+Press **F1** to change shortcuts, text size or camera speed. Choose **Restore defaults** to return to the keys listed here. Press **F3** to review recent orders, why an order was refused and what happened to paid jobs.
+
+For keyboard play, press **F4** to browse the controls on screen. Move between them with Tab or the arrows, press Enter to activate one and Esc to leave. On the field, press **C** for the keyboard pointer. Use the movement keys to aim or the semicolon key to cycle through visible contacts. Press **Y** to select and **Enter** to issue an order. **F9** toggles adding to the selection or queue. **F10** arms an exact move.
+
 | Key | Panel | What to do |
 | --- | --- | --- |
 | **O** | Standing orders | Assign an area, escort or fire policy. Set production targets and reserves. Check the reason when a route is on hold. |

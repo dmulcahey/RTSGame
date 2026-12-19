@@ -50,8 +50,10 @@ namespace Crossing
                     string alloy=CompactCommands ? "A" : " alloy";
                     title+=$"\nBridge {adminNext.BridgePrice(team,true)}{alloy} · {adminNext.BridgeTicks(team,true)/(float)Duel.Rate:0.#} s";
                 }
-                ui.Button(new Rect(left,y+199,176,46),title,()=>side=team,
-                    active:side==team,enabled:local,size:15);
+                var area=new Rect(left,y+199,176,46);
+                int size=15;
+                while(size>12 && ui.LabelWidth(title,size,true)>area.width) size--;
+                ui.Button(area,title,()=>side=team,active:side==team,enabled:local,size:size);
             }
             Choice(x,Side.FarShore);
             Choice(x+188,Side.Custodians);

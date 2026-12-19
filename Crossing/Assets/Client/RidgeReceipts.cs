@@ -84,7 +84,20 @@ namespace Crossing
             bannerPainted=false;
         }
 
+        private static string Explain(RidgeReason reason)
+        {
+            var (cause,next)=RidgeOrderResult.Describe(reason);
+            return cause.Length==0 ? "" : $"{cause}. {next.Replace('\n',' ')}";
+        }
+
         private static string ReceiptLine(OrderReceipt receipt)
+        {
+            var message=ReceiptSummary(receipt);
+            var cause=Explain(receipt.Result.Reason);
+            return cause.Length==0 ? message : message+"  ·  "+cause;
+        }
+
+        private static string ReceiptSummary(OrderReceipt receipt)
         {
             var result=receipt.Result;
             string command=receipt.Decision ? $"#{receipt.Sequence}  {receipt.Order.Action}" : "Update";
@@ -102,8 +115,7 @@ namespace Crossing
                 fee+=$"  ·  paid {result.Alloy} alloy, {result.Rare} rare";
             if(result.Pending>0) fee+=$"  ·  {result.Pending} queued";
             if(result.Actor>0 && result.Stage==RidgeOrderStage.Completed) fee+=$"  ·  deployed #{result.Actor}";
-            var (cause,next)=RidgeOrderResult.Describe(result.Reason);
-            return $"{command}{actor}  ·  {state}{fee}"+(cause.Length==0 ? "" : $"  ·  {cause}. {next.Replace('\n',' ')}");
+            return $"{command}{actor}  ·  {state}{fee}";
         }
 
         private void ToggleHistory()
@@ -133,7 +145,8 @@ namespace Crossing
                 ui.Fill(new Rect(x+24,top,1212,1),Rule);
                 bool alert=receipt.Result.Reason!=RidgeReason.None;
                 ui.Text(new Rect(x+24,top+3,190,55),$"Tick {receipt.Result.Tick}",16,Quiet);
-                ui.Fit(new Rect(x+214,top+3,1020,55),ReceiptLine(receipt),17,alert ? Amber : White,true);
+                ui.Fit(new Rect(x+214,top+3,1020,alert ? 29 : 55),ReceiptSummary(receipt),17,alert ? Amber : White,true);
+                if(alert) ui.Fit(new Rect(x+214,top+32,1020,29),Explain(receipt.Result.Reason),17,Amber);
                 OrderDisplayed(receipt,Clock.GetTimestamp());
             }
             if(receiptCount==0) ui.Text(new Rect(x+24,y+75,1180,55),"No decisions received yet.",19,Quiet);
@@ -143,14 +156,14 @@ namespace Crossing
             ui.Button(new Rect(x+995,y+627,240,48),"Close   /   Esc",ToggleHistory,true);
         }
 
-        private string? OrderLine(DuelView v,Contact? selectedActor,out bool warning)
+        private string? OrderLine(DuelView v,Contact? selectedActor,out string remedy)
         {
-            warning=false;
+            remedy="";
             if(banner is OrderReceipt receipt && receipt.Result.Seat==v.Seat && Time.unscaledTime<receiptUntil)
             {
                 if(!bannerPainted) { OrderDisplayed(receipt,Clock.GetTimestamp()); bannerPainted=true; }
-                warning=receipt.Result.Reason!=RidgeReason.None;
-                return ReceiptLine(receipt);
+                remedy=Explain(receipt.Result.Reason);
+                return ReceiptSummary(receipt);
             }
             if(selectedActor!=null && selectedActor.Seat==v.Seat)
             {
@@ -158,12 +171,11 @@ namespace Crossing
                 if(live.Stage is RidgeOrderStage.Blocked or RidgeOrderStage.Interrupted ||
                     live.Ticket>0 || live.Pending>0 || live.Alloy>0 || live.Rare>0)
                 {
-                    warning=live.Reason!=RidgeReason.None;
-                    var (cause,next)=RidgeOrderResult.Describe(live.Reason);
+                    remedy=Explain(live.Reason);
                     string paid=live.Ticket>0 ? $"  ·  job #{live.Ticket}" : "";
                     if(live.Ticket>0 || live.Alloy>0 || live.Rare>0)
                         paid+=$"  ·  paid {live.Alloy} alloy, {live.Rare} rare";
-                    return $"{live.Pending} queued{paid}  ·  "+(warning ? $"{cause}. {next.Replace('\n',' ')}" : live.Stage.ToString());
+                    return $"{live.Pending} queued{paid}  ·  {live.Stage}";
                 }
             }
             return issued.Count>0 ? $"{issued.Count} awaiting a decision" : null;

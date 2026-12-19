@@ -100,6 +100,22 @@ namespace Crossing
         {
             var area=ToolArea(tool);
             bool compact=CompactCommands;
+            if(key.Length>1)
+            {
+                // Named keys such as Space and PgDn need the width of the
+                // whole line. Preserve an active hold or other status below.
+                ui.Fill(area,Slate);
+                if(tool!=CommandTool.Orders) Divider(area);
+                Color ink=ui.Cell(area,activate,current:open,warning:warning);
+                var head=new Rect(area.x+1,area.y+1,area.width-2,20);
+                string both=label+"  "+key;
+                bool statusHere=detail.Length>0;
+                ui.Fit(head,statusHere && ui.LabelWidth(both,12,true)<=head.width ? both : label,14,ink,true,
+                    TextAnchor.MiddleCenter,minimum:12);
+                ui.Fit(new Rect(head.x,area.y+21,head.width,20),statusHere ? detail : key,14,
+                    warning ? Amber : statusHere ? Quiet : Mint,align:TextAnchor.MiddleCenter,minimum:12);
+                return;
+            }
             void CompactTitle(Rect row,Color name,Color hint)
             {
                 // At 640 px the regular title needs 40 px and the key needs six.
@@ -123,7 +139,7 @@ namespace Crossing
                     return;
                 }
                 ui.Fit(new Rect(button.x+3,button.y,button.width-26,button.height),
-                    label,14,over ? ink : White,align:TextAnchor.MiddleCenter);
+                    label,14,over ? ink : White,align:TextAnchor.MiddleCenter,minimum:12);
                 ui.Text(new Rect(button.xMax-25,button.y,22,button.height),key,13,
                     over ? White : Quiet,true,TextAnchor.MiddleCenter,true);
                 return;
@@ -145,7 +161,7 @@ namespace Crossing
             if(!status || area.width>=135)
                 ToolMark(tool,new Vector2(x-(status?53:13),y),open || warning ? title : Quiet);
             if(status)
-                ui.Fit(new Rect(x-47,y-10,76,20),label,14,title,true,TextAnchor.MiddleCenter);
+                ui.Fit(new Rect(x-47,y-10,76,20),label,14,title,true,TextAnchor.MiddleCenter,minimum:12);
             var cue=new Rect(x+(status?27:4),y-10,18,20);
             ui.Text(cue,key,14,open ? White : Mint,true,TextAnchor.MiddleCenter,true);
             ui.Fit(new Rect(area.x+4,area.y+20,area.width-8,19),status ? detail : label,14,
