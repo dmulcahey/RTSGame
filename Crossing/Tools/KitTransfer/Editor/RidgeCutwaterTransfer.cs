@@ -167,10 +167,8 @@ namespace Crossing.Editor
                 $"{label} source={AssetDatabase.GetAssetPath(mesh)} slots={slots.Length} submeshes={mesh.subMeshCount}");
             var p = mesh.vertices;
             var n = mesh.normals;
-            var uv0 = mesh.uv;
-            var uv1 = mesh.uv2;
-            Require(n.Length == p.Length && uv0.Length == p.Length && uv1.Length == p.Length,
-                $"{label} vertices={p.Length} normals={n.Length} UV0={uv0.Length} UV1={uv1.Length}");
+            var distances = RidgeVertexLayout.PlateDistances(mesh);
+            Require(n.Length == p.Length, label+" missing corner normals");
             var toHull = frame * filter.transform.localToWorldMatrix;
             Require(float.IsFinite(toHull.determinant) && toHull.determinant != 0, label + " singular transform");
             var toNormal = toHull.inverse.transpose;
@@ -196,7 +194,7 @@ namespace Crossing.Editor
                     indices.Add((v,paint),index);
                     points.Add(toHull.MultiplyPoint3x4(p[v]));
                     normals.Add(toNormal.MultiplyVector(n[v]).normalized);
-                    edges.Add(new Vector4(uv0[v].x,uv0[v].y,uv1[v].x,uv1[v].y));
+                    edges.Add(distances[v]);
                     colors.Add(paint);
                     return index;
                 }
@@ -213,7 +211,7 @@ namespace Crossing.Editor
             output.SetVertices(points);
             output.SetNormals(normals);
             output.SetColors(colors);
-            output.SetUVs(0,edges);
+            RidgeVertexLayout.Edges.Write(output,edges);
             output.SetTriangles(triangles,0);
             output.UploadMeshData(false);
             Debug.Log($"CUTWATER FBX {label} sourceVertices={p.Length} slots={slots.Length} mirrored={flip} det={toHull.determinant:G7}");
@@ -266,8 +264,32 @@ namespace Crossing.Editor
             return top;
         }
 
+        // Each triangle of a measured quad has exactly two boundary edges.
+        // Recompute their opposite distances in metres, independent of UV order.
+        private static void CheckPlate(string key, int triangle, Vector3[] points, List<Vector4> d, int a, int b, int c)
+        {
+            if (d[a].sqrMagnitude==0 && d[b].sqrMagnitude==0 && d[c].sqrMagnitude==0) return;
+            const float tolerance = .00001f;
+            bool Boundary(int x, int y, int z, int edge)
+            {
+                if (d[x][edge]>tolerance || d[y][edge]>tolerance) return false;
+                var line = points[y]-points[x];
+                float distance = Vector3.Cross(line,points[z]-points[x]).magnitude/line.magnitude;
+                if (!(Mathf.Abs(distance-d[z][edge])<=tolerance))
+                    throw new InvalidDataException($"{key} stale panel distance on triangle {triangle} edge {edge}");
+                return true;
+            }
+            int boundaries = 0;
+            for (int edge = 0; edge < 4; edge++)
+                if (Boundary(a,b,c,edge) || Boundary(b,c,a,edge) || Boundary(c,a,b,edge)) boundaries++;
+            Require(boundaries==2, $"{key} incomplete panel distances on triangle {triangle}");
+        }
+
         private static void Audit(Mesh[] levels)
         {
+            const string valley = "Assets/Valley/Resources/Valley/";
+            RidgeVertexLayout.Cutwater.CheckReader(valley+"ValleySurface.shader","Input");
+            RidgeVertexLayout.Cutwater.CheckReader(valley+"RidgeGlass.shader","Input",true);
             var pivot = AssetDatabase.LoadAssetAtPath<GameObject>(Kit.Prefab(Hull)).transform.Find("Bearing");
             Kit.RequireObject(pivot,"Cutwater/Bearing");
             for (int i = 0; i < levels.Length; i++)
@@ -277,14 +299,11 @@ namespace Crossing.Editor
                 var p = mesh.vertices;
                 var normals = mesh.normals;
                 var colors = mesh.colors32;
-                var uv = new List<Vector4>();
-                mesh.GetUVs(0,uv);
+                RidgeVertexLayout.Cutwater.CheckNative(mesh);
+                var uv = RidgeVertexLayout.Edges.Read(mesh);
                 var t = mesh.triangles;
                 Require(mesh.indexFormat == Format(p.Length,lod,mesh.name) && mesh.subMeshCount == 1 &&
                     mesh.GetTopology(0) == MeshTopology.Triangles && t.Length > 0 && t.Length % 3 == 0 &&
-                    mesh.GetVertexAttributeDimension(VertexAttribute.TexCoord0) == 4 &&
-                    mesh.GetVertexAttributeFormat(VertexAttribute.Color) == VertexAttributeFormat.UNorm8 &&
-                    mesh.vertexBufferCount == 1 && mesh.GetVertexBufferStride(0) == 44 &&
                     normals.Length == p.Length && uv.Count == p.Length && colors.Length == p.Length,
                     mesh.name + " expected native position, normal, RGBA8 and UV0.xyzw");
                 int bands = 0;
@@ -299,7 +318,8 @@ namespace Crossing.Editor
                         throw new InvalidOperationException($"{mesh.name} vertex {v} outside envelope or bad normal at {point:F6} n={normals[v]:F6}");
                     bool band = d.x+d.z > .0001f && d.y+d.w > .0001f;
                     if (!float.IsFinite(d.sqrMagnitude) || d.x < 0 || d.y < 0 || d.z < 0 || d.w < 0 ||
-                        (!band && d.sqrMagnitude > 0) || (key == Glass && (band || colors[v].a != 0)))
+                        (!band && d.sqrMagnitude > 0) || (key == Glass && (band || colors[v].a != 0)) ||
+                        (band && ((d.x==0)==(d.z==0) || (d.y==0)==(d.w==0))))
                         throw new InvalidOperationException($"{mesh.name} edge or emission at vertex {v} UV={d:F6} color={colors[v]}");
                     if (band) bands++;
                     if (point.z >= 5.7385f)
@@ -311,6 +331,7 @@ namespace Crossing.Editor
                 for (int j = 0; j < t.Length; j += 3)
                 {
                     int a = t[j], b = t[j+1], c = t[j+2];
+                    CheckPlate(mesh.name,j/3,p,uv,a,b,c);
                     var face = Vector3.Cross(p[b]-p[a],p[c]-p[a]);
                     if (!(Vector3.Dot(face,normals[a]+normals[b]+normals[c]) > 0))
                         throw new InvalidOperationException($"{mesh.name} collapsed or inverted triangle {j/3} at {p[a]:F6}, {p[b]:F6}, {p[c]:F6}");
@@ -329,18 +350,6 @@ namespace Crossing.Editor
             }
         }
 
-        private static bool Same(Mesh a, Mesh b)
-        {
-            var left = new List<Vector4>();
-            var right = new List<Vector4>();
-            a.GetUVs(0,left);
-            b.GetUVs(0,right);
-            return a.name == b.name && a.indexFormat == b.indexFormat && a.bounds.Equals(b.bounds) &&
-                a.vertices.SequenceEqual(b.vertices) && a.normals.SequenceEqual(b.normals) &&
-                a.colors32.SequenceEqual(b.colors32) && left.SequenceEqual(right) &&
-                a.triangles.SequenceEqual(b.triangles);
-        }
-
         public static void Export()
         {
             var target = Native(true);
@@ -355,18 +364,18 @@ namespace Crossing.Editor
                 // prefab save, material extraction or project-wide SaveAssets.
                 var metadata = target.Select(m => Sha(AssetDatabase.GetAssetPath(m) + ".meta")).ToArray();
                 for (int i = 0; i < target.Length; i++)
-                    Require(!Same(target[i],source[i]), target[i].name + " unchanged input");
+                    Require(!RidgeVertexLayout.Same(target[i],source[i]), target[i].name + " unchanged input");
                 for (int i = 0; i < target.Length; i++)
                 {
                     EditorUtility.CopySerialized(source[i],target[i]);
                     EditorUtility.SetDirty(target[i]);
                 }
                 for (int i = 0; i < target.Length; i++)
-                    Require(Same(target[i],source[i]), target[i].name + " in-memory stream mismatch");
+                    Require(RidgeVertexLayout.Same(target[i],source[i]), target[i].name + " in-memory stream mismatch");
                 foreach (var mesh in target) AssetDatabase.SaveAssetIfDirty(mesh);
                 var saved = Native(false);
                 for (int i = 0; i < saved.Length; i++)
-                    Require(Same(saved[i],source[i]) && Sha(AssetDatabase.GetAssetPath(saved[i]) + ".meta") == metadata[i],
+                    Require(RidgeVertexLayout.Same(saved[i],source[i]) && Sha(AssetDatabase.GetAssetPath(saved[i]) + ".meta") == metadata[i],
                         saved[i].name + " saved stream or metadata mismatch");
                 Debug.Log($"CUTWATER PASS mode=export meshes={saved.Length} sourceSHA256={Sha(Source)}");
             }

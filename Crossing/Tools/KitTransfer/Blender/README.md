@@ -15,7 +15,7 @@ Use Cutwater.blend for future edits after acceptance. The Python construction fi
 
 ## Editor transfer
 
-Use the existing Unity Editor version, an isolated clean authoring copy and the kit transfer dependencies. Bring in only the generated FBX as Assets/Editor/Cutwater.fbx. Never ship an Editor copy of the master. Verify preserved identities, extents, color conversion, native UV and normal channels and the complete existing marine assembly. Remove the temporary transfer input from the disposable copy after export. Reopen natively before integration.
+Use the existing Unity Editor version, an isolated clean authoring copy and the kit transfer dependencies. Stage RidgeVertexLayout.cs with RidgeCutwaterTransfer.cs and follow the [vertex data contract](Channels.md). Bring in only the generated FBX as Assets/Editor/Cutwater.fbx. Never ship an Editor copy of the master. Verify preserved identities, extents, color conversion, native UV and normal channels and the complete existing marine assembly. Remove the temporary transfer input from the disposable copy after export. Reopen natively before integration.
 
 
 The Blender file is the source. For inspection without export use Atlas preflight. A diagnostic comparison can render held geometry. It never approves a transfer. To export the reviewed file from a disposable checkout use the [isolated slot](../../Atlas/README.md#run-a-production-case) and the [shared background launcher](background.py). It resolves [the Blender executable](Atlas.md#inputs) and the matching trusted exporter. It never runs the authoring generator.

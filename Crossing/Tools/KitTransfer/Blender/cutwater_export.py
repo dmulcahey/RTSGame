@@ -21,6 +21,8 @@ from mathutils import Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'Atlas'))
 import mesh_policy
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from vertex_channels import CornerUVs, PLATE_PAIRS
 
 KEYS = tuple(f"{part}_LOD{level}" for level in range(3)
              for part in ("Cutwater", "CutwaterGlass"))
@@ -67,9 +69,11 @@ def pack(name, graph, work):
         linear = transform.to_3x3()
         reverse = linear.determinant() < 0
         normal = linear.inverted().transposed()
-        data = obj.to_mesh()
+        data = obj.to_mesh(preserve_all_data_layers=True, depsgraph=graph)
         try:
             mesh_policy.check_materials(original.name, data.materials)
+            uv = CornerUVs(data)
+            splits = {}
             start = len(vertices)
             vertices.extend(transform @ v.co for v in data.vertices)
             edge_table = {}
@@ -84,6 +88,20 @@ def pack(name, graph, work):
                     shaded_quads += 1
             data.calc_loop_triangles()
             corners = data.corner_normals
+            # Keep the original point order when there is no seam. FBX
+            # transports the two distance pairs and split normals per loop.
+            def corner(k):
+                point = start + data.loops[k].vertex_index
+                if not uv.layers:
+                    return point
+                variants = splits.setdefault(point, {})
+                texture = uv.key(k)
+                if texture not in variants:
+                    variants[texture] = len(vertices) if variants else point
+                    if variants[texture] != point:
+                        vertices.append(vertices[point].copy())
+                return variants[texture]
+
             for tri in data.loop_triangles:
                 mat = obj.material_slots[tri.material_index].material
                 if not mat or not re.fullmatch('P_[0-9a-fA-F]{8}_.+', mat.name):
@@ -94,7 +112,7 @@ def pack(name, graph, work):
                     slots.append(mat)
                 face_slot.append(slots.index(mat))
                 loops = tuple(reversed(tri.loops)) if reverse else tuple(tri.loops)
-                ids = tuple(start + data.loops[k].vertex_index for k in loops)
+                ids = tuple(corner(k) for k in loops)
                 a, b, c = (vertices[i] for i in ids)
                 geom = (b - a).cross(c - a)
                 if geom.length < 1e-11:
@@ -126,7 +144,8 @@ def pack(name, graph, work):
         poly.material_index = slot
         poly.use_smooth = True
     target.normals_split_custom_set(normals)
-    for offset, uvname in ((0, 'PlateNear'), (2, 'PlateFar')):
+    for pair, uvname in enumerate(PLATE_PAIRS):
+        offset = pair * 2
         layer = target.uv_layers.new(name=uvname, do_init=False)
         flat = [value for d in distances for value in d[offset:offset+2]]
         layer.uv.foreach_set("vector", flat)
