@@ -59,6 +59,28 @@ namespace Crossing
                 return false;
             }
 
+            // Compare consecutive private reports. A carrier can switch doors
+            // without moving, so track its position, not its destination.
+            private Dictionary<int, (int X, int Y, int Tick, int Cargo)> returns = new(), lastReturns = new();
+            private readonly List<Contact> waitingCarriers = new();
+
+            private void ObserveReturns(Contact[] team, int tick)
+            {
+                (lastReturns, returns) = (returns, lastReturns);
+                returns.Clear();
+                waitingCarriers.Clear();
+                foreach (var c in team)
+                {
+                    if (c.Kind != Hull.Worker || c.State != Work.Return || c.Cargo == 0 || c.RouteHeld) continue;
+                    returns[c.Id] = (c.X, c.Y, tick, c.Cargo);
+                    if (!lastReturns.TryGetValue(c.Id, out var prior) || tick <= prior.Tick || c.Cargo != prior.Cargo)
+                        continue;
+                    int expected = c.Speed * (tick - prior.Tick) / Rate;
+                    if (Distance(c, prior.X, prior.Y) < Squared(Math.Min(Clearance, expected / 2)))
+                        waitingCarriers.Add(c);
+                }
+            }
+
             // A one-decision projection from the owner's report. The map supplies
             // geography, never a list of places where buildings must go. Prices,
             // authority, collision on arrival and cargo routing remain in Core.
@@ -194,6 +216,40 @@ namespace Crossing
                     if (noReceiver && w.Cargo>0 && w.State is Work.Idle or Work.Return) return true;
                     return CampusReport.EmptyWorker(w.Kind,w.Cargo,w.Scrap,w.AmmoPack) &&
                         w.State is Work.Idle or Work.Move or Work.Gather;
+                }
+
+                // Only spare crews step away from a congested unloading face.
+                // Leave active orders, cargo and the carrier's own route alone.
+                internal bool ClearDelivery(Contact idle, Contact carrier, Func<int, Directive, bool> apply)
+                {
+                    if (idle.State != Work.Idle || !Eligible(idle) || idle.Cargo != 0 || idle.NodeId >= 0 ||
+                        Distance(idle, carrier.X, carrier.Y) > Squared(2 * WalkerGap)) return false;
+                    foreach (var receiver in safe)
+                    {
+                        var site = new RidgeSite(receiver);
+                        int apron = site.HalfX + RidgeSite.Access + WalkerGap;
+                        if (Distance(idle, site.X, site.Y) > Squared(apron) ||
+                            Distance(carrier, site.X, site.Y) > Squared(apron + WalkerGap) ||
+                            Distance(receiver, carrier.TargetX, carrier.TargetY) > Squared(apron)) continue;
+                        long best = long.MaxValue;
+                        (int X, int Y) goal = default;
+                        for (int i = 0; i < BerthCount; i++)
+                        {
+                            var p = site.Muster(i);
+                            long cost = Distance(idle, p.X, p.Y);
+                            if (cost >= best || Distance(carrier, p.X, p.Y) < Squared(2 * WalkerGap) ||
+                                !view.Layout.Clear(idle.X, idle.Y, p.X, p.Y) ||
+                                UnderFire(view, p.X, p.Y, (int)Math.Ceiling(Math.Sqrt(cost))) ||
+                                ours.Any(u => u != idle &&
+                                    (TargetOverlap(idle.Kind, p.X, p.Y, u.Kind, u.TargetX, u.TargetY) ||
+                                     TargetOverlap(idle.Kind, p.X, p.Y, u.Kind, u.X, u.Y)))) continue;
+                            best = cost;
+                            goal = p;
+                        }
+                        if (best < long.MaxValue && apply(view.Seat,
+                            new Directive(Maneuver.March, idle.Id, goal.X, goal.Y))) return true;
+                    }
+                    return false;
                 }
 
                 internal bool CanAssign(Contact[] workers) => workers.Any(Eligible);

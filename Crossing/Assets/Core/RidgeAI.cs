@@ -580,6 +580,8 @@ namespace Crossing
                     if (c != builder && c != engineer && c.NodeId >= 0) assigned[c.NodeId]++;
                 // Keep the outer starting lanes in place. Send the workers
                 // closest to the expansion to build and work the north bank.
+                if (free) ObserveReturns(ours, view.Tick);
+                bool clearedDelivery = false;
                 var expansion = logistics?.Forward ?? view.Layout.Expansion(seat);
                 foreach (var worker in workers.OrderByDescending(c => Distance(c, expansion.X, expansion.Y)))
                 {
@@ -654,6 +656,14 @@ namespace Crossing
                         }
                         if (recovered) continue;
                     }
+                    // Reserve at most one new muster point per report.
+                    if (!clearedDelivery && logistics != null)
+                        foreach (var waiting in waitingCarriers)
+                            if (logistics.ClearDelivery(worker, waiting, apply))
+                            {
+                                clearedDelivery = true;
+                                break;
+                            }
                     // Cross only for a scouted seam once local alloy runs dry.
                     if (!free)
                         foreach (int id in remoteOre)

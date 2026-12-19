@@ -53,7 +53,59 @@ namespace Crossing
                     d.View(seat).Stock==initial.Stock-cfg.Price(Hull.Worker),"Revealing work restarted a canceled task");
             }
             AdjacentPickups();
+            DeliveryClearance();
             Console.WriteLine("PASS home berths on both banks: full, refused order, single vacancy, nearer safe source, fog interrupted and group Stop");
+        }
+
+        // Feed the chooser successive private reports with a loaded hauler
+        // stopped beside an idle worker. No test-only motion is sent to Core.
+        private static void DeliveryClearance()
+        {
+            foreach (int seat in new[] { 0, 1 })
+            {
+                var cfg = Preset((GridField("startAlloy"), 0), (GridField("startingWorkers"), 2));
+                var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, cfg);
+                Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Unloading test readiness");
+                d.Step();
+                var site = new RidgeSite(Own(d, seat, Hull.Base));
+                var workers = d.View(seat).Units.Where(c => c.Kind == Hull.Worker).ToArray();
+                int idle = workers[0].Id, carrier = workers[1].Id;
+                var brain = Duel.TrialOpponent();
+                int tick = 1;
+                void Report(bool expectMove, Duty duty = Duty.Off, bool held = false)
+                {
+                    var v = d.View(seat);
+                    v.Tick = tick;
+                    tick += cfg.ThinkTicks;
+                    Array.Clear(v.Remaining, 0, v.Remaining.Length);
+                    var a = v.Units.Single(c => c.Id == idle);
+                    var b = v.Units.Single(c => c.Id == carrier);
+                    (a.X, a.Y) = (a.TargetX, a.TargetY) = site.Delivery(2, true);
+                    (b.X, b.Y) = site.Delivery(3, true);
+                    (b.TargetX, b.TargetY) = site.Delivery(3, false);
+                    a.Duty = duty;
+                    b.State = Work.Return;
+                    b.Cargo = cfg.Load(false);
+                    b.RouteHeld = held;
+                    int moves = 0;
+                    brain(v, (owner, order) =>
+                    {
+                        if (order.Action != Maneuver.March || (order.Unit != idle && order.Unit != carrier)) return false;
+                        Require(owner == seat && order.Unit == idle &&
+                            Enumerable.Range(0, BerthCount).Any(i => site.Muster(i) == (order.X, order.Y)) &&
+                            v.Layout.Clear(a.X, a.Y, order.X, order.Y), "Invalid release of a busy receiving face");
+                        moves++;
+                        return true;
+                    });
+                    Require(moves == (expectMove ? 1 : 0), $"Seat {seat} unloading moves {moves}, expected {expectMove}");
+                }
+                Report(false);
+                Report(false, Duty.Service);
+                Report(false, held: true);
+                Report(false);
+                Report(true);
+            }
+            Console.WriteLine("PASS both banks: blocked delivery retains carrier, duty and held route, moves only idle crew");
         }
 
         // Two nearby seams have distinct indices but overlapping pickup space.
