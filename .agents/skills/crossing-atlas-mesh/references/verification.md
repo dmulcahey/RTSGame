@@ -2,6 +2,8 @@
 
 Use one private history per asset lineage. Start with the [asset contract](production-contract.md) and [tool index](../../../../Crossing/Tools/Atlas/README.md). Keep the known-good player, held candidate and approved reference distinct.
 
+Apply [the decorative figure exclusion](production-contract.md#decorative-people) to every pass. Check that no display figures survive in exported assemblies, LODs or the actual player. Inspect the scale of each working part relative to the complete model at field and close distances.
+
 ## Choose tools for the affected work
 
 - **P0** Use the [component and assembly comparator](../../../../Crossing/Tools/KitTransfer/Blender/Atlas.md), [evaluated geometry preflight](../../../../Crossing/Tools/KitTransfer/Blender/Preflight.md), [mechanical preflight](mechanical-validation.md) and [Unity resource inspector](../../../../Crossing/Tools/Atlas/inspection/README.md) with [effect playback](../../../../Crossing/Tools/Atlas/effects/README.md) to identify defects before integration. Check each tool against a known fault and restoration. Record unsupported paths as unverified.

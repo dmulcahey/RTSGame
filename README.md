@@ -6,12 +6,12 @@ A real-time strategy prototype for Apple silicon Macs. On Ridge, scout the oppos
 
 Open **The Crossing.app**. In **Map**, use **Roll new map** for a coastal board. Save separate copies to compare **Base**, **Richer**, **Larger** and **Combined** on the same terrain. Older boards preserve their earlier boundaries. A named map stores the terrain and optionally the ore settings. Each new match has its own starting choices.
 
-Choose a faction and **Skirmish vs AI**. **Deploy** uses the proposed HQ. To move it first, choose **Place HQ**, click a valid spot inside the starting alloy ring, then **Use site**. Right-click nearby alloy with workers selected. When the northern works are enabled, press **V**. Far Shore needs to anchor its shop to refine ore. Custodians can connect civic supply or fund independent works.
+Choose a faction and **Skirmish vs AI**. **Deploy** uses the proposed HQ. **HQ and crew** lets you position your base and each starting unit before you commit. Right-click nearby alloy with workers selected. When northern works are enabled, press **V**. Far Shore needs to anchor its shop to refine ore. Custodians can connect civic supply or fund independent works.
 
-* **Build and travel.** Select an empty worker. Choose a building, inspect its outline, then click clear ground with usable approaches. Right-click a woodlot to clear it. Use a nearby depot to shorten a busy return trip. Roads serve as landmarks.
+* **Build and travel.** Select an empty worker and choose a building. Turn the outline with comma or period and place it on suitable ground. You can close a road or seal your own exits. Blocked crews and paid jobs wait for access. Shift-right-click to queue orders.
 * **Develop your faction.** Press **L** to see what the selected crew or site can do. Choose a worker for specialist buildings or a producer for new crews. Research a doctrine at a depot and work toward the [Procession or House mover](Crossing/README.md#field-operations).
-* **Cross the river.** Press **K** with an unloaded worker. Choose an unused permit and **View banks**, then **Choose site**. Position your crossing where both landings fit. **Field** is independent of **Extra A** and **Extra B**. Admin sets how many extra crossings can be funded. A completed bridge retains its footing after a breach.
-* **Work the coast.** Build a dock on a free shoreline with a clear exit. Use a skimmer to recover alloy, a cutter to fight or a ferry to move troops. Board or unload at a legal landing.
+* **Cross the river.** Press **K** with an unloaded worker, choose a free crossing and select one endpoint on each bank. The footing and deck must fit. A completed bridge retains its footing after a breach.
+* **Work the coast.** Match a dock to a supported shoreline. Leave its slip clear for launches. Use a skimmer to recover alloy, a cutter to fight or a ferry to move troops. Board or unload at a legal landing.
 * **Watch a simulation.** Choose **Watch AI vs AI**. Press **1** for the full map, **2** for AI A or **3** for AI B. The slider runs from **1.0× to 8.0×** in tenths. Both opponents scout under fog and use the same simulation clock at every speed.
 * **Move the camera.** Use **WASD**, hold **Shift** to move faster, tilt with **↑/↓** and use **Home** for an overview. Press **F2** in solo play to inspect or tune the rules.
 
@@ -32,7 +32,9 @@ The build compiles the local host, runs the checks, builds the native pointer pl
 
 ## Project workflows
 
-Start every mesh or material change and visual review with the [Atlas mesh workflow](.agents/skills/crossing-atlas-mesh/SKILL.md). Match the original silhouette and angular transitions before judging surface treatment. Keep failed comparisons open even after a successful import.
+Use the [scale guide](Crossing/Tools/Scale.md) to resize an existing design. The same catalogue supplies the game's dimensions and the Atlas measurement tables. Changes are previewed before writing.
+
+Start every mesh or material change and visual review with the [Atlas mesh workflow](.agents/skills/crossing-atlas-mesh/SKILL.md). Match the original silhouette, working part proportions and angular transitions before judging surface treatment. Follow the [decorative people exclusion](.agents/skills/crossing-atlas-mesh/references/production-contract.md#decorative-people) when building or verifying assets. Keep failed comparisons open even after a successful import.
 
 After mesh intake, use [surfaces](.agents/skills/crossing-atlas-surfaces/SKILL.md) for materials and [effects](.agents/skills/crossing-atlas-effects/SKILL.md) for event timing, visibility and contact. The [coastal trial](Crossing/Tools/Atlas/studies/README.md) is an optional inspection fixture for a disposable project.
 

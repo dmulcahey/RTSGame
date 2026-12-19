@@ -20,7 +20,7 @@ Group opaque static pieces only when material, visibility, movement, culling and
 
 ## Inspect the assembled view
 
-Before multiplying variants, include adjacent materials, occupants, a light receiver, floor and a moving contact. Record camera, clock, pose, weather, exposure, visibility, seed and build. Restore a single isolated change under those same conditions. If vegetation, lighting, framing or simulation state changed unintentionally, repair the comparison. Capture normal use, reverse, close and command distance. Check shadows, depth and motion as well as color.
+Before multiplying variants, include adjacent materials, actual gameplay units, a light receiver, floor and a moving contact. Record camera, clock, pose, weather, exposure, visibility, seed and build. Restore a single isolated change under those same conditions. If vegetation, lighting, framing or simulation state changed unintentionally, repair the comparison. Capture normal use, reverse, close and command distance. Check shadows, depth and motion as well as color.
 
 Record evidence and a separate Pass, Hold or Unverified for shape, construction, transfer, finish, light, motion and contact, readability, visibility and cost. State why any item is inapplicable. An unresolved defining cue holds the asset. Keep the last accepted source recoverable. Record time to first clay, first player view and independent acceptance separately.
 

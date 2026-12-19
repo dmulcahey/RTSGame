@@ -5,6 +5,8 @@ description: Check an explicitly selected The Crossing Atlas edition against the
 
 # Maintain the reader edition
 
+Apply the [decorative people exclusion](../crossing-atlas-mesh/references/production-contract.md#decorative-people). Keep the original illustrations intact. Ignore static human figures in field measurements, required matches and mesh acceptance. Omit their entries from the active model comparison.
+
 The studio owns the private guide. The reader has its own repository and audience. A model revision by itself does not change the selected illustration.
 
 1. Establish the existing reader commit, edition, selected IDs, review holds, and exact original artwork. Compare the requested change to the last published selection. Keep a failed alternative or missing file out even if the ID sequence has gaps. Never collect an edition by directory glob.

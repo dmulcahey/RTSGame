@@ -2,6 +2,12 @@
 
 Use this once per asset across mesh, surfaces and effects. The [published Atlas](https://the-crossing-faction-atlas.dmulcahey.chatgpt.site) is the minimum for the complete result. Bind the original selection to its asset ID, faction and revision. Check the full plate, any approved crop or addition, recorded exceptions and strongest comparable player evidence. Preserve previous rejections until the affected revision passes independent review. An illustration alone cannot authorize a gameplay change.
 
+## Decorative people
+
+Ignore static human figures in every Atlas comparison and every mesh build. This includes people drawn on a plate, figures fused into geometry, attached riders, lift passengers, bystanders and posed crew. A gesture, idle loop or moving parent does not make a display figure an independent unit. Preserve original plates and archived sources. Exclude the figures from required regions, correspondence, silhouette and size measurements, scores and acceptance. Never fill their absence with a placeholder or penalize an asset for omitting one.
+
+Build and verify the equipment itself, including its controls, access, cargo, doors and clearances. Omit figures and their personal props throughout modeling, baking, export, LODs and placement. A static human visible on the actual assembly is a defect. Inspect for residual geometry, shadows, reflections and decals. Continue to test the real crew and passenger rules. Future human units need their own playable models.
+
 ## 1.1 Before authoring or changing anything
 
 Use the [tool index](../../../../Crossing/Tools/Atlas/README.md) and [evidence recorder](../../../../Crossing/Tools/Atlas/evidence/README.md). From the repository root, with a new private review directory and the real IDs, generate the editable JSON template and defect form.
@@ -36,7 +42,7 @@ Cover all four classes, explaining any inapplicable cue. Before detailing, add o
 | primary | Overall form, proportions, silhouette, major masses and negative spaces | Mandatory |
 | secondary | Sections, construction, component relationships, transitions and articulation | Mandatory |
 | tertiary | Fasteners, seams, material variation, wear and fine detail | Mandatory wherever visible |
-| contextual | Supporting objects, occupants, terrain contact, lighting and environmental interaction | Mandatory where applicable |
+| contextual | Supporting objects, gameplay units, terrain contact, lighting and environmental interaction | Mandatory where applicable |
 
 Resolve visible higher-priority failures before spending significant effort on lower ones. A missing contextual support affecting the silhouette also blocks primary review.
 

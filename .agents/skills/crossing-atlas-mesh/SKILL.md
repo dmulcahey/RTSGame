@@ -9,6 +9,8 @@ A successful handoff gives the next artist one editable source and a reproducibl
 
 ## Before editing
 
+Apply the [standing exclusion for decorative people](references/production-contract.md#decorative-people) at intake, construction, transfer and verification. Check the proportions of individual parts against their parent from normal command distance. A correct outside dimension alone cannot establish the size of a turret, door, bearing or tool.
+
 1. Read the project agreement and current game decisions, including the user's latest correction. Stay on the requested revision. Separate the project root containing the private Atlas and review evidence from the working Git checkout of the client. Do not commit private material.
 2. Open the full original plate, any reference crop supplied by the user, and the strongest existing player frame at a comparable angle. Use the approved selection and evidence to resolve identity. An unselected variation cannot silently become the target. If an input is missing, inventory what exists and identify the exact missing reference before approval. Never replace the standard with a rendering of the candidate.
 3. Find the current editable source, shared meshes, prefab identities, materials, sockets, animation, collision and every consumer. Record the baseline commit, actual player setup, camera and the details that fail. Reuse built-in engine and Blender features first. State any remaining gap before adding tooling. Prefer fixing the relevant shared master. Put site-specific changes on the instance.
