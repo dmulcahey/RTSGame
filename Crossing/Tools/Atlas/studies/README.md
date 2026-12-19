@@ -2,12 +2,12 @@
 
 The [patch](coastal-trial.patch) preserves the CU-N01 landing, CU-N11 ferry, FS-N02 Beachcomb and FS-N10 Patrol trial together with their staged geometry sources, native meshes, shared shaders and QA driver. It includes camera, input, visibility and scenario overrides. Keep it out of the normal player, release builds and performance comparisons.
 
-Use a fresh disposable copy under `/private/tmp` on macOS. From the Git root containing this version of the fixture, run
+Replay the historical trial on its [original source snapshot](https://github.com/dmulcahey/RTSGame/commit/4e0565f7e19a8a7bb7211f4c822e1f20ffce53d0) in a disposable folder on macOS. The patch includes entire native assets and assumes their earlier versions. For the current playable models use the ordinary build without applying the fixture.
 
 ```sh
 set -eu
 trial=$(mktemp -d /private/tmp/CrossingStudy.XXXXXXXX)
-git archive HEAD Crossing benchmark | tar -xf - -C "$trial"
+git archive 4e0565f7e19a8a7bb7211f4c822e1f20ffce53d0 Crossing benchmark | tar -xf - -C "$trial"
 cd "$trial"
 fixture=Crossing/Tools/Atlas/studies/coastal-trial.patch
 git apply --check --whitespace=nowarn "$fixture"
