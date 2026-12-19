@@ -1,6 +1,6 @@
 # Watch AI vs AI diagnostics
 
-Private development tools for macOS. The ordinary player keeps its 1×–8× slider and original rules. No server, editor or rendering is required for the first two modes. Use Python 3.10+, .NET 11 and a clean checkout. From the repository root, use new absolute output directories. The benchmark wrapper runs commands from the benchmark folder.
+Private development tools for macOS. The ordinary player keeps its 1×–8× slider and original rules. No server, editor or rendering is required for the first two modes. Use the [project Python environment](../Tools/dependencies/README.md), .NET 11 and a clean checkout. From the repository root, use new absolute output directories. The benchmark wrapper runs commands from the benchmark folder.
 
 ## First run
 

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Fail closed on omitted, duplicate, out-of-order or failed offscreen groups."""
 from pathlib import Path
 import argparse

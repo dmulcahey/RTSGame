@@ -1,5 +1,9 @@
 #!/bin/bash
 set -euo pipefail
+if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
+  echo 'Usage: Tools/preview.sh [REVIEW_ARGUMENTS...]  (display required, use offscreen Watch for diagnostics)'
+  exit 0
+fi
 cd "$(dirname "$0")/.."
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   exec ./Tools/python.sh ../benchmark/isolation.py ./Tools/preview.sh "$@"

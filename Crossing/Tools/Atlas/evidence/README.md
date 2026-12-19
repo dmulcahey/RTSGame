@@ -1,6 +1,6 @@
 # Atlas evidence recorder
 
-Run this Python 3.10+ tool from the repository root. Use a private directory for each asset lineage. Keep records and source paths out of player content. The tool extends the SHA-256 manifest convention in [check_inputs.py](../../../../.agents/skills/crossing-release/scripts/check_inputs.py) with per-check input selection and a linked JSON-lines history. It consumes evidence from existing tools such as the [Blender comparison](../../KitTransfer/Blender/Atlas.md) and [planned group verifier](../../../../.agents/skills/crossing-playtest/scripts/check_groups.py). It never builds, profiles, edits models, interprets images or grants permission to promote.
+Run this tool through the [project launcher](../../dependencies/README.md) from the repository root. Use a private directory for each asset lineage. Keep records and source paths out of player content. The tool extends the SHA-256 manifest convention in [check_inputs.py](../../../../.agents/skills/crossing-release/scripts/check_inputs.py) with per-check input selection and a linked JSON-lines history. It consumes evidence from existing tools such as the [Blender comparison](../../KitTransfer/Blender/Atlas.md) and [planned group verifier](../../../../.agents/skills/crossing-playtest/scripts/check_groups.py). It never builds, profiles, edits models, interprets images or grants permission to promote.
 
 ## Intake
 

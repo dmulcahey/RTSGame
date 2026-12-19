@@ -19,7 +19,15 @@ A faction loses when its last completed HQ, depot or tower falls. The game has n
 
 ## Build on macOS
 
-Use Unity 6000.7.0f1 installed in its standard Unity Hub location with Mac build support, the .NET 11 SDK with Native AOT support, Xcode command line tools, Python 3.11 or newer and codespell. The host build expects Homebrew's openssl@3, brotli and zstd static libraries under /opt/homebrew.
+Follow the [development tools setup](Crossing/Tools/dependencies/README.md) for the pinned Homebrew Python versions, uv, and separate project and benchmark virtual environments. Use the [project's Unity revision](Crossing/ProjectSettings/ProjectVersion.txt) with Mac build support, the .NET 11 SDK with Native AOT support, Xcode and the Homebrew static libraries for openssl@3, brotli and zstd. The project environment includes codespell.
+
+After installing the prerequisites, run these commands from the repository root. The launcher verifies the project environment on each invocation. Benchmark setup is separate and only needed for benchmark work.
+
+```sh
+./Crossing/Tools/python.sh --setup
+./Crossing/Tools/python.sh Crossing/Tools/toolchain.py editor --path editor
+./Crossing/Tools/python.sh Crossing/Tools/toolchain.py host --path dotnet
+```
 
 Close the editor and any running player before building. From the repository root run
 

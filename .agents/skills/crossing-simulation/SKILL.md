@@ -9,13 +9,19 @@ Locate the intended checkout with `git status -sb` and `git rev-parse HEAD`. Che
 
 ## Choose the smallest useful reproduction
 
-Start with the [scenario recipes](../../../Crossing/Tests/SCENARIOS.md). They contain a runnable sequence for all nine commands, a declarative case and a compatible upgrade. Run those shell blocks from `Crossing` in one disposable checkout. The older diagnostic commands below run from the repository root.
+Start with the [scenario recipes](../../../Crossing/Tests/SCENARIOS.md). Start with the [uv-managed project environment](../../../Crossing/Tools/dependencies/README.md). The recipes cover a recorded run, a batch, a declarative case and a compatible upgrade. Run those shell blocks from `Crossing` in one disposable checkout. The older diagnostic commands below run from the repository root.
 
 1. **A failure exists.** Start with its automatic bundle. Read `case.json` and `failure.json` or `review.json`, then `recent.json` if present. Check the expected and actual observations, tick, applied input count, game version, rules, seed and build. Inspect `related-*` histories separately. If attribution is unknown, report it. Keep the last valid checkpoint even if the final history cannot be verified.
-2. **A recording exists.** Use `verify` for the complete replay, then `replay` to restore the relevant tick. Include `--applied` for a particular operation boundary, including when paused. The scenario CLI counts from the start of the archive. The [Watch camera runner](../../../Crossing/Tools/Watch.md) counts `--inputs` within one tick. Keep those positions distinct. Check both seat views and any allowed full view when visibility matters.
+2. **A recording exists.** Use `verify` for the complete replay, then `replay` to restore the relevant tick. Include `--applied` for a particular operation boundary, including when paused. `--applied` counts from the start of the archive. Both the CLI and the [Watch camera runner](../../../Crossing/Tools/Watch.md) accept `--inputs` within one tick. Choose one boundary and verify its reported applied count. Keep those positions distinct. Check both seat views and any allowed full view when visibility matters.
 3. **The question needs an alternative.** Use `fork` with recorded inputs as the control. Restore exactly the same starting position for fresh AI or no AI. Vary one choice. Use a JSON `run` case for named actors, legal orders, remembered values and bounded waits. Observe the actual simulation. Keep C# for assertions or staging that the common runner cannot express. Never present staged changes as autonomous behavior.
 4. **No history exists.** Find a registered case with `list` and run it with `suite`. Tests capture histories by default. Supply a private absolute `CROSSING_RECORD_DIR` to the development host. Use `record` for a repeatable generated match. A seed alone cannot reconstruct missing commands from an old match. Use the diagnostic workflow below for freezes, timing and historical cases.
 5. **A correction or schema change is ready.** Rerun `regress` against the original bundle with fresh output. For existing accepted inputs, `migrate` with the prior baseline. Apply declared defaults, aliases and exact conversions while preserving old enum IDs and assertions. Retain both versions for review on removed data, semantic changes, different outcomes, incompatible formats or changed checks. Accept a new baseline only after the original assertions, replay and applicable fingerprint comparisons pass. Review native bundle provenance before explicitly allowing a local host.
+
+## Run a group or repeat a failure
+
+Use `Tools/scenario.sh list --json` for canonical selectors and host requirements. Follow the [batch example](../../../Crossing/Tests/SCENARIOS.md#run-a-verified-batch) for the ordered group and comparison. `Tools/check.sh targeted` also accepts tools and catalogue checks. Prefer a named group over an environment flag.
+
+On a failed command, preserve the sealed receipt and the first affected folder. Use `batch --retry RECEIPT --first --out NEW_DIRECTORY` through the same launcher. A trusted native rerun also needs an explicit `--allow-native 1` after verifying the helper. For a missing or stale helper, run `Tools/host.sh` on the same revision. Rebuild stale managed outputs by dropping `--no-build`. Reproduce the original assertion before deciding to update data.
 
 ## Decide which evidence still applies
 
@@ -34,7 +40,7 @@ For performance work, feed both sides identical recorded commands, tick ranges, 
 
 ## Prepare a fresh case
 
-Prefer a disposable source snapshot for builds. Reuse the existing isolated checkout when its inputs match. Check available .NET 11, Python 3.10+ and any required native tools. Keep all timing sequential. Use the benchmark wrapper, leave unrelated jobs alone and wait for the isolation slot if occupied. Keep the desktop untouched. Never launch the app interactively or install a diagnostic build. Use existing evidence when remeasurement is unnecessary.
+Prefer a disposable source snapshot for builds. Reuse the existing isolated checkout when its inputs match. Verify .NET 11 and the tools for the selected operation with the [offline tool check](../../../Crossing/Tools/dependencies/README.md#resolve-one-operation). Keep all timing sequential. Use the benchmark wrapper, leave unrelated jobs alone and wait for the isolation slot if occupied. Keep the desktop untouched. Never launch the app interactively or install a diagnostic build. Use existing evidence when remeasurement is unnecessary.
 
 ```sh
 root="$(git rev-parse --show-toplevel)"
@@ -43,7 +49,7 @@ umask 077
 cases="$(mktemp -d)"
 cases="$(cd "$cases" && pwd -P)"
 worker="$root/Crossing/Diagnostics/bin/Release/net11.0/Diagnostics"
-python3 benchmark/isolation.py dotnet build Crossing/Diagnostics -c Release
+Crossing/Tools/python.sh benchmark/isolation.py dotnet build Crossing/Diagnostics -c Release
 ```
 
 Keep `root`, `cases` and `worker` in the same shell or substitute their absolute values in later calls. Use a new child directory for each run. The wrapper changes working directory. For an existing case, set `worker` to its original trusted binary and skip the build.

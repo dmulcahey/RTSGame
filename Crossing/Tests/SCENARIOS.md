@@ -29,6 +29,22 @@ Tools/scenario.sh verify "$cases/fresh.rcm"
 
 The `recorded` fork retains the original decisions inside a recorded interval. Choose `west`, `east` or `both` for fresh decisions, or `none` for no new AI orders. A held clock needs a legal resume before it can advance. Use new output names for every branch. Keep the parent immutable.
 
+## Run a verified batch
+
+Set up the [project Python environment](../Tools/dependencies/README.md) before using these tools. Discover selectors with `Tools/scenario.sh list --json`. The batch launcher builds the checks once, runs each case in a separate process and writes a sealed receipt with input and output hashes. Every output must be a fresh directory. Run these examples in the same shell as the first case.
+
+```sh
+Tools/scenario.sh list --json >"$cases/selectors.json"
+Tools/scenario.sh batch --out "$cases/first" BOARD_LIBRARY
+Tools/scenario.sh batch --out "$cases/again" --no-build --compare "$cases/first/receipt.json" BOARD_LIBRARY
+```
+
+Use the same selectors in the same order to compare outcomes. To test a mixture of commands, pass `--plan FILE` with a JSON array of objects. For example, `[{"key":"opening","args":["suite","BOARD_LIBRARY"]}]` names one output. `--retry RECEIPT --first` selects the first failure, keeping the prior folder intact. Omit `--first` to retry each failure. Inspect the first case's `output.log`, its linked bundle and the live tick and applied count before changing a test. A nonzero result can be the expected outcome of a fault injection.
+
+`--no-build` refuses stale managed inputs or outputs. Omit it to rebuild. A native selector also needs a matching helper built with `Tools/host.sh`. Review the local binary and inputs and pass `--allow-native 1` explicitly on each trusted batch. Set `--wait SECONDS` to bound the shared slot wait and `--timeout SECONDS` for each case. For an interrupted paid order, run the registered `SCALE` suite and inspect its power settlement history. A completed but blocked ticket remains paid until release or cancellation.
+
+For an exact paused boundary in `replay` or `fork`, supply `--at T` and either `--inputs N` within T or `--applied N` from the start of the archive. If both counts are omitted, the position includes all commands at that tick. `replay --case CASE` resolves the opening actors without applying the script. Watch uses the same in-tick count.
+
 ## Test field scale
 
 Use `Tools/scenario.sh suite SCALE` to exercise both banks, rotated foundations, deliberate obstruction, contact, transport, field bridges and the directive format used by DL25. For a size edit, follow [Resizing a Ridge design](../Tools/Scale.md) and repeat the dependent player checks. Use the native host and two peers to verify a live rematch. A staged order round trip alone cannot establish how another seat sees it.

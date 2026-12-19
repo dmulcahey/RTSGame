@@ -1,5 +1,11 @@
 #!/bin/bash
 set -euo pipefail
+if [[ "$#" -gt 0 ]]; then
+  echo 'Usage: Tools/sign.sh'
+  echo 'Sign the staged app. CROSSING_VERIFY_PACKAGE=1 also compares the signed copies.'
+  [[ "$#" == 1 && ( "$1" == -h || "$1" == --help ) ]] && exit 0
+  exit 2
+fi
 cd "$(dirname "$0")/.."
 # Code sign away from the File Provider folder. Finder can otherwise add
 # metadata between the native framework and outer application signatures.
@@ -19,5 +25,8 @@ codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
 ditto --noextattr --norsrc "$app" "Builds/Stage/The Crossing.app"
 codesign --verify --deep "Builds/Stage/The Crossing.app"
+if [[ "${CROSSING_VERIFY_PACKAGE:-0}" == 1 ]]; then
+  ./Tools/python.sh ../.agents/skills/crossing-release/scripts/release.py signed "$(cd .. && pwd -P)" "$(cd "$scratch" && pwd -P)"
+fi
 file "$app/Contents/MacOS/The Crossing"
 grep -E 'Crossing built|error CS|Shader error' Logs/build.log

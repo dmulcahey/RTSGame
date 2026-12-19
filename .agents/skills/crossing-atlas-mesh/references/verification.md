@@ -63,9 +63,9 @@ Take the union for combined changes. Include affected protected properties and d
 
 ```sh
 tool=Crossing/Tools/Atlas/evidence/atlas_evidence.py
-python3 "$tool" plan "$DIR"
-python3 "$tool" record "$DIR" "$EVENT"
-python3 "$tool" summary "$DIR"
+Crossing/Tools/python.sh --atlas "$tool" plan "$DIR"
+Crossing/Tools/python.sh --atlas "$tool" record "$DIR" "$EVENT"
+Crossing/Tools/python.sh --atlas "$tool" summary "$DIR"
 ```
 
 Use one event file per result following the recorder schema. A `check` event includes `check`, `status` (`pass`, `hold` or `unverified`), `reviewer`, `note` and `evidence` files. Record independent G6 art findings separately. Submit the reserved `unity` sign-off last with independent reviewer evidence once all checks including cost and regressions pass and all defects are resolved. An open plan is expected during work. Resolve it with observed evidence. Keep missing coverage explicit.

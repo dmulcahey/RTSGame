@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Private Atlas records. Run with --help. No engine or asset modification."""
 from __future__ import annotations
 import argparse

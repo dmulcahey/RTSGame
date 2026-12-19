@@ -4,7 +4,10 @@ cd -P "$(dirname "$0")/.."
 case "${1:-}" in
   import|build|diagnostics) [[ "$#" == 1 ]] || { echo 'Unexpected Editor arguments' >&2; exit 2; };;
   pipeline) ;;
-  *) echo "Usage: Tools/editor.sh import|pipeline [serve|check|test FILTER]|build|diagnostics" >&2; exit 2;;
+  *)
+    echo "Usage: Tools/editor.sh import|pipeline [serve|check|test FILTER]|build|diagnostics"
+    [[ "${1:-}" == --help || "${1:-}" == -h ]] && exit 0
+    exit 2;;
 esac
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   exec ./Tools/python.sh -B ../benchmark/isolation.py --resource editor --wait 600 --timeout 2700 ./Tools/editor.sh "$@"

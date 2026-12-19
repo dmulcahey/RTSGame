@@ -6,7 +6,7 @@ Use the worker and output root from SKILL.md. Start with the supplied case or a 
 
 ```sh
 benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/live" -- --seed 68231 --compact 0 --starts 0 --west 1 --speed 10 --pace 0 --ticks 6000 --audit 1
-python3 -m json.tool "$cases/live/audit.json"
+Crossing/Tools/python.sh -m json.tool "$cases/live/audit.json"
 ```
 
 The default live full trace enables the audit. A reduced trace or staged terminal fixture omits it. A short opening can finish before the first delivery. For the same board and positions, swap `--west 1` (Far Shore) to `--west 0` (Custodians) to separate a bank-specific clue from faction behavior. Changing `--compact` changes geography. Changing `--starts` changes deployment. Vary one input per comparison.

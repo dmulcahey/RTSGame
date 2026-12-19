@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Read a selected Atlas supplement, reviewed originals and staged reader."""
 import argparse, hashlib, json, re
 from pathlib import Path

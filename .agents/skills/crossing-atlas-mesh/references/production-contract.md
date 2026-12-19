@@ -13,7 +13,7 @@ Build and verify the equipment itself, including its controls, access, cargo, do
 Use the [tool index](../../../../Crossing/Tools/Atlas/README.md) and [evidence recorder](../../../../Crossing/Tools/Atlas/evidence/README.md). From the repository root, with a new private review directory and the real IDs, generate the editable JSON template and defect form.
 
 ```sh
-python3 Crossing/Tools/Atlas/evidence/atlas_evidence.py init "$DIR" "$ASSET" "$REVISION"
+Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/evidence/atlas_evidence.py init "$DIR" "$ASSET" "$REVISION"
 ```
 
 Complete `contract.json` before the first edit. For an existing asset, retain the previous record, compare current inputs and revise only affected entries. Keep a single source of truth for each changeable property. Point to the owning file, selector, units and coordinate system. Generate dependent representations from that source. A frozen review baseline may record independent expected values. Never overwrite them from the candidate.

@@ -4,13 +4,13 @@ Use the root and fresh case directories from SKILL.md. Use separate runs for Cor
 
 ## Measure a rendered problem
 
-On a clean isolated checkout with Unity 6000.7.0f1 and Metal, build the dedicated batch player. The build may regenerate project assets. Never replace the installed game or reuse the release player.
+On a clean isolated checkout with the [pinned Editor](../../../../Crossing/ProjectSettings/ProjectVersion.txt) and Metal, build the dedicated batch player. The build may regenerate project assets. Never replace the installed game or reuse the release player.
 
 ```sh
 Crossing/Tools/editor.sh diagnostics
 benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/core" -- --ticks 150 --speed 10
 benchmark/run-comparison.sh --watch --cycles 3 --ticks 150 --view all --output "$cases/render"
-python3 Crossing/Diagnostics/compare.py --rendered "$cases/core" "$cases/render"
+Crossing/Tools/python.sh Crossing/Diagnostics/compare.py --rendered "$cases/core" "$cases/render"
 ```
 
 Repeat with `--view west` or `east` for a command view in another directory. Keep the same seed, start pair, board width, quality and resolution. Unity uses `--west FarShore` or `Custodians` and a presence-only `--compact` flag. The worker uses numeric flags. Match the actual terminal tick and both seat reports in seats.csv. An overshoot or missing camera invalidates the comparison. Confirm the board code, viewpoint, start pair and rules in player.txt. Older worker cases lack a rules fingerprint, so the comparator skips that check. A matching packet pair cannot establish hidden cross-runtime equality.

@@ -1,5 +1,9 @@
 #!/bin/bash
 set -euo pipefail
+if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
+  echo 'Usage: Tools/playtest.sh check|controls|water|water-live|verify|relay|ridge|first|stage|final  (foreground)'
+  exit 0
+fi
 cd "$(dirname "$0")/.."
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   exec ./Tools/python.sh ../benchmark/isolation.py ./Tools/playtest.sh "$@"

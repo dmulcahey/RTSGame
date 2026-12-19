@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,42 @@ from unittest.mock import patch
 
 from editor_pipeline import Editor, completed, identity, ready, wait_for_exit
 import toolchain
+
+
+class ProjectLaunch(unittest.TestCase):
+    def test_help_precedes_build_lock_or_desktop(self):
+        # A regression here must fail in an empty fixture, never touch the app.
+        with tempfile.TemporaryDirectory(prefix="help only ") as folder:
+            root = Path(folder)
+            tools = root / "Crossing/Tools"
+            tools.mkdir(parents=True)
+            (root / "benchmark").mkdir()
+            for source in [*Path(__file__).parent.glob("*.sh"),
+                           toolchain.PROJECT.parent / "benchmark/run-comparison.sh"]:
+                if source.name == "scenario.sh":  # Needs ScenarioCommand.Usage
+                    continue
+                dest = (tools if source.parent.name == "Tools" else root / "benchmark") / source.name
+                shutil.copy2(source, dest)
+                before = set(root.rglob("*"))
+                result = subprocess.run([dest, "--help"], cwd=root, text=True, capture_output=True,
+                                        timeout=5, env={"HOME": folder, "PATH": "/usr/bin:/bin"})
+                self.assertEqual(result.returncode, 0, (source, result.stderr))
+                self.assertIn("Usage:", result.stdout + result.stderr)
+                self.assertEqual(set(root.rglob("*")), before)
+
+    def test_missing_environment_never_uses_path_python(self):
+        with tempfile.TemporaryDirectory(prefix="offline setup ") as folder:
+            root = Path(folder)
+            canary = root / "python3"
+            canary.write_text('#!/bin/sh\ntouch "$HOME/unexpected"\nexit 83\n')
+            canary.chmod(0o700)
+            launcher = Path(__file__).with_name("python.sh")
+            result = subprocess.run([launcher, "-V"], cwd=root, text=True, capture_output=True,
+                                    timeout=5, env={"HOME": folder, "CROSSING_TOOLS": folder,
+                                                    "PATH": folder + ":/usr/bin:/bin"})
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Homebrew", result.stderr)
+            self.assertFalse((root / "unexpected").exists())
 
 
 class Discovery(unittest.TestCase):

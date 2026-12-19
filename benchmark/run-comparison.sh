@@ -2,6 +2,13 @@
 set -euo pipefail
 cd -P "$(dirname "$0")"
 python="$PWD/../Crossing/Tools/python.sh"
+case "${1:-}" in
+  -h|--help)
+    echo 'Usage: run-comparison.sh [--preview]'
+    echo '       run-comparison.sh --mesh SLOT run|measure COMMAND [ARG ...]'
+    echo '       run-comparison.sh --batch|--scorecard|--verify-diagnostics|--diagnostics|--watch|--crossing [ARG ...]'
+    exit 0;;
+esac
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   exec "$python" isolation.py ./run-comparison.sh "$@"
 fi

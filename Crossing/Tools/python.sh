@@ -14,6 +14,14 @@ setup="Tools/python.sh --setup in a fresh CROSSING_TOOLS directory"
 fail() { printf 'Crossing Python: %s\n' "$*" >&2; exit 2; }
 [[ "$CROSSING_TOOLS" = /* ]] || fail "Set CROSSING_TOOLS to an absolute project tools directory."
 case "${1:-}" in
+  -h|--help)
+    cat <<EOF
+Usage: Tools/python.sh [--benchmark|--atlas] [--path|--uv|PYTHON_ARGUMENTS...]
+       Tools/python.sh [--benchmark] --setup [--offline]
+Use uv $uv_pin with the pinned Homebrew interpreters. Setup verifies existing
+environments without reinstalling. See Tools/dependencies/README.md.
+EOF
+    exit 0;;
   --benchmark)
     shift
     profile=benchmark

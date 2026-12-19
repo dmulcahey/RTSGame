@@ -8,7 +8,7 @@ The game and the Atlas measurement generator read one catalogue. Each key has an
 
 Use the [project uv environment](dependencies/README.md#python). Run examples from the repository root in a disposable source copy. The generated files and their source belong in the same change.
 
-Run from the project root in an isolated checkout with Python 3.10+ and the project .NET SDK. List one or more keys, or omit them to see all active designs. Revision 1 migrated 41 faction roles and 39 supporting assemblies. Resize takes metres and rounds once to the nearest millimetre. A factor multiplies the current field size. Add `--apply` to write the reviewed changes. Numeric previews and imports use the same [compiled adapter](Scale/Program.cs) and Core resolver. The adapter builds incrementally under `Crossing/Builds/Tools/Scale`.
+Run from the project root in an isolated checkout with the [project Python environment](dependencies/README.md) and the project .NET SDK. List one or more keys, or omit them to see all active designs. Revision 1 migrated 41 faction roles and 39 supporting assemblies. Resize takes metres and rounds once to the nearest millimetre. A factor multiplies the current field size. Add `--apply` to write the reviewed changes. Numeric previews and imports use the same [compiled adapter](Scale/Program.cs) and Core resolver. The adapter builds incrementally under `Crossing/Builds/Tools/Scale`.
 
 ```sh
 Crossing/Tools/python.sh Crossing/Tools/scale.py list CU-Tower FS-Tower

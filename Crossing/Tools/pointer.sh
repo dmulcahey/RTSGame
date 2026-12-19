@@ -1,5 +1,11 @@
 #!/bin/bash
 set -euo pipefail
+if [[ "$#" -gt 0 ]]; then
+  echo 'Usage: Tools/pointer.sh'
+  echo 'Build the native Mac pointer plugin.'
+  [[ "$#" == 1 && ( "$1" == -h || "$1" == --help ) ]] && exit 0
+  exit 2
+fi
 cd "$(dirname "$0")/.."
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   exec ./Tools/python.sh ../benchmark/isolation.py ./Tools/pointer.sh "$@"

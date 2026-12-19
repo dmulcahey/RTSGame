@@ -1,0 +1,370 @@
+"""Inspect signed build copies and historical records. Never install or launch a player."""
+from __future__ import annotations
+
+import argparse
+import collections
+import ctypes
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+from check_inputs import read_manifest
+
+ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT / "Crossing/Tools"))
+import toolchain
+from workspace import input_path, relative, require, sha, unique
+
+APP = "The Crossing.app"
+GUIDE = {"settings.html", "review.html", "rules.txt", "catalogue.tsv"}
+PLAYER, HOST, PLUGIN = "MacOS/The Crossing", "Helpers/CrossingServer", "PlugIns/CrossingWindow.bundle"
+BINARIES = (PLAYER, HOST, PLUGIN)
+BUNDLE = "games.meridian.crossing"
+MANAGED = "Resources/Data/Managed/"
+BOOT = "Resources/Data/boot.config"
+
+
+def private(path):
+    """Only canonical, private temporary trees can supply executable or mutable fixtures."""
+    path = Path(path).absolute()
+    bases = {Path("/private/tmp"), Path("/tmp")}
+    if sys.platform == "darwin":
+        bases.add(Path(subprocess.check_output(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True).strip()).resolve())
+    require(any(p in path.parents for p in bases) and ".." not in path.parts and
+            not any(p.endswith(".app") for p in path.parts), "Expected an isolated temporary directory")
+    require(path.resolve(strict=True) == path and path.is_dir(), "Unexpected link or directory")
+    info = path.stat()
+    require(info.st_uid == os.getuid() and not info.st_mode & 0o077, "Expected private owner and mode 700")
+    return path
+
+
+def inventory(folder):
+    require(folder.is_dir() and folder.resolve() == folder, "Missing or linked fixture")
+    rows = {}
+    for base, dirs, names in os.walk(folder, onerror=raise_error):
+        for name in dirs + names:
+            p = Path(base) / name
+            key = relative(p.relative_to(folder).as_posix())
+            info = p.lstat()
+            require(info.st_uid == os.getuid(), f"Unexpected owner for {key}")
+            if stat.S_ISDIR(info.st_mode):
+                rows[key] = ["directory"]
+            else:
+                require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, f"Unexpected link or special file {key}")
+                rows[key] = ["file", info.st_size, sha(p), stat.S_IMODE(info.st_mode)]
+    return rows
+
+
+def raise_error(exc):
+    raise exc
+
+
+def match(actual, expected, label):
+    changed = sorted(k for k in actual.keys() | expected.keys() if actual.get(k) != expected.get(k))
+    require(not changed, f"{label} mismatch: {changed[:3]}")
+
+
+def load(folder, name):
+    return json.loads(input_path(folder, name).read_bytes(), object_pairs_hook=unique)
+
+
+def commit_id(value):
+    require(isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value), "Expected full commit")
+    return value
+
+
+def validate_receipt(data, revision):
+    """The unversioned signed receipt is schema 1. Its location is never used."""
+    require(data.get("version", 1) == 1 and data["commit"] == commit_id(revision), "Wrong receipt version or commit")
+    rows = data["files"]
+    require(isinstance(rows, dict) and rows, "Invalid payload inventory")
+    require(data["details"]["CFBundleIdentifier"] == BUNDLE and data["details"]["CFBundleName"] == APP[:-4],
+            "Wrong application identity")
+    for key, row in rows.items():
+        require(relative(key).split("/")[0] == "Contents", "Wrong application root")
+        if row != ["directory"]:
+            require(len(row) == 4 and row[0] == "file" and type(row[1]) is int and row[1] >= 0 and
+                    re.fullmatch("[0-9a-f]{64}", row[2]) and type(row[3]) is int and 0 <= row[3] <= 0o777,
+                    f"Invalid file receipt for {key}")
+        require(key == "Contents" or rows.get(str(Path(key).parent)) == ["directory"], "Missing directory")
+    require(dict(collections.Counter(r[0] for r in rows.values())) == data["counts"], "Wrong receipt counts")
+    for key in BINARIES:
+        row = rows["Contents/" + key]
+        require(row[0] == "file" and row[1] and row[3] & 0o100, f"Wrong binary mode for {key}")
+    return rows
+
+
+def history(folder, commit=None, build=None, staged=False):
+    """Inspect evidence only. Historical path, rollback and location fields are inert."""
+    folder = folder.absolute()
+    require(folder.resolve() == folder and not any(p.endswith(".app") for p in folder.parts), "Linked or app path")
+    stem = "staged" if staged else "installed"
+    record = load(folder, stem + ".json")
+    require(record.get("version", 1) == 1, "Unsupported historical version")
+    if commit:
+        require(record["revision"] == commit_id(commit) and record["status"] in (("staged",) if staged else ("verified", "installed")),
+                "Wrong historical commit or status")
+        count, digest = record["files"], record["manifestSHA256"]
+    else:
+        require(not staged and build and record["build"] == build and "revision" not in record, "Wrong historical build")
+        count, digest = record["installedFiles"], record["installedManifestSHA256"]
+    manifest = input_path(folder, stem + "-files.json.gz")
+    require(sha(manifest) == digest, "Wrong historical manifest digest")
+    entries = read_manifest(manifest)
+    require(len(entries) == count, "Wrong historical file count")
+    signed = record["signed"]
+    require(re.fullmatch("[a-f0-9]{40}", signed["cdhash"]), "Invalid signature receipt")
+    prefix = APP + "/Contents/"
+    for name in BINARIES:
+        require(prefix + name in entries, f"Missing historical binary {name}")
+    if "binaries" in signed:
+        require(set(BINARIES) <= signed["binaries"].keys() and signed["threading"] == "gfx-threading-mode=4"
+                and signed["environment"] == {"MTL_HUD_ENABLED": "1"}, "Wrong historical release settings")
+        for name, value in {**signed["binaries"], "Info.plist": signed["infoSHA256"], BOOT: signed["bootSHA256"]}.items():
+            require(entries[prefix + relative(name)] == value, f"Wrong historical binary {name}")
+    else:
+        rows = validate_receipt(load(folder, "receipt.json"), commit)
+        expected = {APP + "/" + k: r[2] for k, r in rows.items() if r[0] == "file"}
+        require(set(record["companion"]) == GUIDE, "Wrong companion set")
+        match(entries, {**expected, **record["companion"]}, "Historical payload")
+        sig = input_path(folder, "codesign.txt").read_text().splitlines()
+        require("CDHash=" + signed["cdhash"] in sig and "Identifier=" + BUNDLE in sig and
+                "Signature=adhoc" in sig, "Wrong historical signature")
+    return {"identity": commit or build, "files": count, "cdhash": signed["cdhash"], "scope": "historical evidence"}
+
+
+def signature(app, tools):
+    for path in (app, app / "Contents" / HOST):
+        toolchain.run(tools["codesign"], "--verify", "--strict", "--deep", path)
+    details = subprocess.check_output([tools["codesign"], "-d", "--verbose=4", app],
+                                      stderr=subprocess.STDOUT, text=True, timeout=20).splitlines()
+    require("Signature=adhoc" in details and "Identifier=" + BUNDLE in details, "Wrong signature identity")
+    hashes = [line[7:] for line in details if re.fullmatch("CDHash=[a-f0-9]{40}", line)]
+    require(len(hashes) == 1, "Missing or ambiguous CDHash")
+    return hashes[0]
+
+
+def inspect(app, tools):
+    data = app / "Contents"
+    files = inventory(app)
+    info = plistlib.loads((data / "Info.plist").read_bytes())
+    require(info["CFBundleIdentifier"] == BUNDLE and info["CFBundleName"] == APP[:-4] and
+            info["CFBundleExecutable"] == APP[:-4], "Wrong application identity")
+    require(info.get("LSEnvironment") == {"MTL_HUD_ENABLED": "1"} and
+            "gfx-threading-mode=4" in (data / BOOT).read_text().splitlines(), "Wrong release settings")
+    for key in BINARIES:
+        path = data / key
+        kind = "bundle" if key == PLUGIN else "executable"
+        require(os.access(path, os.X_OK) and f"Mach-O 64-bit {kind} arm64" in
+                toolchain.run(tools["file"], "-b", path), f"Wrong native binary {key}")
+    for assembly, required in {"Assembly-CSharp": ["OpenLibrary"], "Crossing.Link": [],
+                               "Crossing.Core": ["RidgeFabrication", "RecordedMatch", "RidgeScale",
+                                                 "RidgeCapacity", "DirectiveCodec", "RidgeGangway"]}.items():
+        blob = (data / MANAGED / (assembly + ".dll")).read_bytes()
+        for marker in required:
+            require(marker.encode() in blob, f"Missing {marker} in {assembly}")
+        for marker in ("RidgeReview HarborProof OperationProof RouteProof PairProof SoloProof DiagnosticPacket "
+                       "WatchProof Rehearsal PlayerArchive ProbeHistory MatchLibraryProof ScenarioCommand "
+                       "Atlas12Scale Atlas12Capture Atlas12Boarding Atlas12Stops ProofStage RidgeScaleProof").split():
+            require(marker.encode() + b"\0" not in blob, f"Private overlay {marker} in {assembly}")
+    return files, signature(app, tools)
+
+
+def signed(root, peer):
+    """Compare final signed scratch against the copied stage, including the current native inputs."""
+    root, peer = private(root), private(peer)
+    project = root / "Crossing"
+    stage = project / "Builds/Stage" / APP
+    source = peer / APP
+    require(stage.resolve() != source.resolve(), "Need an independent signed copy")
+    tools = toolchain.resolve("sign")["paths"]
+    expected = inventory(source)
+    actual, code = inspect(stage, tools)
+    match(actual, expected, "Signed stage")
+    require(code == signature(source, tools), "Different copied signature")
+    # Re-sign independent copies, since the ad hoc signatures change the build bytes.
+    with tempfile.TemporaryDirectory(dir=root) as copy:
+        for native, key in (("Builds/Host/CrossingServer", HOST), ("Assets/Plugins/CrossingWindow.bundle", PLUGIN)):
+            duplicate = Path(copy) / Path(key).name
+            shutil.copy2(input_path(project, native), duplicate)
+            toolchain.run(tools["codesign"], "--force", "--sign", "-", duplicate)
+            require(sha(duplicate) == actual["Contents/" + key][2], f"Stale signed native input {key}")
+    return {"version": 1, "cdhash": code, "helper": actual["Contents/" + HOST][2], "entries": len(actual),
+            "payloadSHA256": hashlib.sha256(json.dumps(actual, sort_keys=True).encode()).hexdigest()}
+
+
+def exchange(first, second):
+    # Rename both trees atomically. No unlink or destructive fallback.
+    libc = ctypes.CDLL(None, use_errno=True)
+    paths = os.fsencode(first), os.fsencode(second)
+    if sys.platform == "darwin":
+        rc = libc.renamex_np(*paths, 2)  # RENAME_SWAP
+    else:
+        rc = libc.renameat2(-100, paths[0], -100, paths[1], 2)  # AT_FDCWD, RENAME_EXCHANGE
+    if rc:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+class Rehearsal:
+    """Own both slots in a newly allocated private replica, with no caller-supplied target."""
+    def __init__(self, directory, old, new):
+        self.root = Path(tempfile.mkdtemp(prefix="exchange-", dir=private(directory)))
+        self.before, self.after = inventory(private(old)), inventory(private(new))
+        require(self.before and self.after and self.before != self.after, "Expected distinct nonempty payloads")
+        self.current, self.pending = self.root / "Current", self.root / "Incoming"
+        for slot, src, expected in ((self.current, old, self.before), (self.pending, new, self.after)):
+            shutil.copytree(src, slot, symlinks=True)
+            match(inventory(slot), expected, "Staging")
+        self.owner = self.root / ".owner"
+        self.owner.touch(mode=0o600, exist_ok=False)
+        self.identity = self.root.stat(), self.owner.stat()
+        self.slots = self.current.stat(), self.pending.stat()
+
+    def verify(self, current, pending):
+        require(os.path.samestat(private(self.root).stat(), self.identity[0]),
+                "Wrong root identity")
+        identity = self.slots if current is self.before else self.slots[::-1]
+        require(os.path.samestat(self.current.lstat(), identity[0]) and
+                os.path.samestat(self.pending.lstat(), identity[1]), "Wrong slot identity")
+        match(inventory(self.current), current, "Current")
+        match(inventory(self.pending), pending, "Incoming")
+
+    def trial(self, after_swap):
+        with input_path(private(self.root), ".owner").open() as lock:
+            require(os.path.samestat(os.fstat(lock.fileno()), self.identity[1]), "Wrong owner identity")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError("Active owner") from exc
+            self.verify(self.before, self.after)
+            try:
+                exchange(self.current, self.pending)
+                self.verify(self.after, self.before)
+                after_swap()
+            finally:
+                if os.path.samestat(self.pending.lstat(), self.slots[0]):
+                    match(inventory(self.pending), self.before, "Recovery")
+                    exchange(self.current, self.pending)
+                self.verify(self.before, self.after)
+
+
+def exercise(root, helper, checks):
+    """Only run trusted helper tests against a copy of the signed bytes."""
+    import xml.etree.ElementTree as ET
+    sys.path[:0] = [str(ROOT / "Crossing/Diagnostics"), str(ROOT / "benchmark")]
+    import isolation
+    import runner
+
+    project = private(root) / "Crossing"
+    app = project / "Builds/Stage" / APP
+    require(sha(input_path(app / "Contents", HOST)) == helper, "Wrong signed helper")
+    tf = ET.parse(input_path(project, "Tests/Checks.csproj")).findtext(".//TargetFramework")
+    dll = input_path(project, f"Tests/bin/Release/{tf}/Checks.dll")
+    require(sha(dll) == checks, "Wrong test assembly")
+    dotnet = toolchain.resolve("scenario", project)["paths"]
+    report = {"checks": checks, "helper": helper, "passed": []}
+    with isolation.slot("native", wait=300):
+        tools = toolchain.resolve("sign")["paths"]
+        files, report["cdhash"] = inspect(app, tools)
+        require(files["Contents/" + HOST][2] == helper, "Wrong signed helper")
+        evidence = Path(tempfile.mkdtemp(dir=root, prefix="helper-"))
+        print(f"Private helper evidence: {evidence}", file=sys.stderr)
+        host = evidence / "Builds/Host/CrossingServer"
+        host.parent.mkdir(parents=True)
+        shutil.copy2(app / "Contents" / HOST, host)
+        toolchain.run(tools["codesign"], "--verify", "--strict", host)
+        for suite in ("ROLE_HOST", "RECORDED_PAIR", "SAVE_HOST", "RIDGE_FOCUS"):
+            work = evidence / suite
+            work.mkdir(mode=0o700)
+            env = dict(HOME=str(work), TMPDIR=str(work) + "/", CFFIXED_USER_HOME=str(work),
+                       PATH=os.defpath, DOTNET_CLI_HOME=str(work), DOTNET_ROOT=dotnet["dotnet_root"],
+                       DOTNET_CLI_TELEMETRY_OPTOUT="1", CROSSING_RECORD_DIR=str(work / "evidence"))
+            if suite == "RIDGE_FOCUS":
+                (evidence / "export").mkdir(mode=0o700)
+                env["CROSSING_RULE_REFERENCE"] = str(evidence / "export")
+            require(sha(host) == helper and sha(dll) == checks, "Helper or checks changed")
+            with (work / "test.log").open("xb") as log:
+                proc = runner.command([dotnet["dotnet"], dll, "scenario", "suite", suite], timeout=600,
+                                      cwd=evidence, env=env, stdout=log, stderr=subprocess.STDOUT)
+            require(proc.returncode == 0 and any(line.startswith("PASS") for line in
+                    (work / "test.log").read_text().splitlines()), f"Failed signed helper {suite}")
+            report["passed"].append(suite)
+        require(sha(host) == helper and sha(dll) == checks, "Helper or checks changed")
+        report["evidence"] = str(evidence)
+    return report
+
+
+def rehearse(old, new, old_manifest, new_manifest):
+    """Verify an exchange and an interrupted exchange in fresh replicas."""
+    private(old)
+    private(new)
+    with tempfile.TemporaryDirectory(dir=old.parent) as tmp:
+        copy = Rehearsal(Path(tmp), old, new)
+        for rows, manifest in ((copy.before, old_manifest), (copy.after, new_manifest)):
+            expected = read_manifest(manifest)
+            match({k: r[2] for k, r in rows.items() if r[0] == "file"}, expected, "Wrong payload")
+            parents = {str(p) for k in expected for p in Path(k).parents if p != Path(".")}
+            require({k for k, r in rows.items() if r == ["directory"]} == parents, "Wrong payload directories")
+        copy.trial(lambda: None)
+
+        class InterruptedSwap(Exception):
+            pass
+
+        def interrupt():
+            raise InterruptedSwap
+        try:
+            copy.trial(interrupt)
+        except InterruptedSwap:
+            pass
+        else:
+            raise ValueError("Missed interruption")
+        copy.verify(copy.before, copy.after)
+    return {"restored": True, "interrupted": True, "priorEntries": len(copy.before)}
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    actions = cli.add_subparsers(dest="action", required=True)
+    hist = actions.add_parser("history", help="Check previous records without accessing any recorded paths")
+    hist.add_argument("folder", type=Path)
+    hist.add_argument("--staged", action="store_true", help="Check the staged manifest instead")
+    identity = hist.add_mutually_exclusive_group(required=True)
+    identity.add_argument("--commit")
+    identity.add_argument("--build")
+    verify = actions.add_parser("signed", help="Check a disposable build against the signed scratch directory")
+    verify.add_argument("root", type=Path)
+    verify.add_argument("peer", type=Path)
+    native = actions.add_parser("helper", help="Run trusted signed helper suites in fresh private homes")
+    native.add_argument("root", type=Path)
+    native.add_argument("--helper-sha256", required=True)
+    native.add_argument("--checks-sha256", required=True)
+    swap = actions.add_parser("rehearse", help="Copy two approved fixtures and restore both after interruption")
+    for name in ("old", "new", "old_manifest", "new_manifest"):
+        swap.add_argument(name, type=Path)
+    args = cli.parse_args()
+    if args.action == "history":
+        result = history(args.folder, args.commit, args.build, args.staged)
+    elif args.action == "helper":
+        result = exercise(args.root, args.helper_sha256, args.checks_sha256)
+    elif args.action == "rehearse":
+        result = rehearse(args.old, args.new, args.old_manifest, args.new_manifest)
+    else:
+        result = signed(args.root, args.peer)
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError) as error:
+        raise SystemExit(f"FAIL {error}") from None

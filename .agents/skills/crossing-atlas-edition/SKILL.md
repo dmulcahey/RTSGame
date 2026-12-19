@@ -20,7 +20,7 @@ The studio owns the private guide. The reader has its own repository and audienc
 From the private project root, use the tool below for a field or coastal supplement in the current reader layout. It reads files and never executes site JavaScript or writes the reader.
 
 ```sh
-python3 -B .agents/skills/crossing-atlas-edition/scripts/check_edition.py \
+Crossing/Tools/python.sh -B .agents/skills/crossing-atlas-edition/scripts/check_edition.py \
   studio/factions/guide-r1/coast \
   design/review/ridge-foundry/atlas-coast-images.json sites/crossing-reader/dist
 ```

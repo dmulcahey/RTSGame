@@ -1,7 +1,6 @@
-#!/usr/bin/env python3
 """Compare an exact build manifest to one committed Crossing source tree."""
 from __future__ import annotations
-import argparse, gzip, hashlib, json, subprocess
+import argparse, gzip, hashlib, json, subprocess, sys
 from pathlib import Path
 
 
@@ -24,22 +23,17 @@ def read_manifest(file: Path):
     for key, value in data.items():
         if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
             raise ValueError(f"expected lowercase SHA-256 for {key}")
-        if Path(key).is_absolute() or str(Path(key)) != key or ".." in Path(key).parts or "\\" in key:
+        if (not Path(key).parts or Path(key).is_absolute() or str(Path(key)) != key
+                or ".." in Path(key).parts or any(c in key for c in ("\\", "\0", "\n", "\r"))):
             raise ValueError(f"unexpected path {key}")
     return data
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("manifest", type=Path, help="release-inputs.json.gz or source.json")
-    ap.add_argument("--repo", type=Path, default=Path.cwd())
-    ap.add_argument("--commit", default="HEAD", help="Git commit to verify")
-    args = ap.parse_args()
-    expected = read_manifest(args.manifest)
-
+def verify(manifest: Path, repo: Path, commit: str, copy: Path | None = None):
+    expected = read_manifest(manifest)
     def git(*parts):
-        return subprocess.check_output(["git","--no-optional-locks","-C",str(args.repo), *parts])
+        return subprocess.check_output(["git","--no-optional-locks","-C",str(repo), *parts])
 
-    rev = git("rev-parse","--verify","--end-of-options",args.commit+"^{commit}").decode().strip()
+    rev = git("rev-parse","--verify","--end-of-options",commit+"^{commit}").decode().strip()
     blobs = {}
     for rec in git("ls-tree","-rz",rev,"--","Crossing","benchmark").split(b"\0"):
         if not rec:
@@ -54,7 +48,7 @@ def main():
         raise ValueError(f"{len(changed)} missing or extra input names, first {changed[:4]}")
     wrong = []
     order = sorted(blobs)
-    with subprocess.Popen(["git", "--no-optional-locks", "-C", str(args.repo), "cat-file", "--batch"],
+    with subprocess.Popen(["git", "--no-optional-locks", "-C", str(repo), "cat-file", "--batch"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         for key in order:
             proc.stdin.write(blobs[key]+b"\n")
@@ -72,11 +66,32 @@ def main():
             raise ValueError("git cat-file failed")
     if wrong:
         raise ValueError(f"{len(wrong)} changed input digests, first {wrong[:4]}")
-    print(f"PASS {rev} {len(order)} committed inputs. Check the installed app and working files separately.")
+    if copy is not None:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "Crossing/Tools"))
+        import workspace
+        # The workspace also contains project skills. Verify the seal, then
+        # compare game and benchmark files to the independent release manifest.
+        with workspace.lease(copy, None) as seal:
+            if seal["changes"] or seal["revision"] != rev:
+                raise ValueError("wrong workspace revision or overlays present")
+            workspace.verify(copy, seal)
+            if {k:v for k,v in seal["files"].items() if k.startswith(("Crossing/", "benchmark/"))} != expected:
+                raise ValueError("workspace inputs do not match the release manifest")
+    return rev, len(order)
 
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("manifest", type=Path, help="release-inputs.json.gz or source.json")
+    ap.add_argument("--repo", type=Path, default=Path.cwd())
+    ap.add_argument("--commit", default="HEAD", help="Git commit to verify")
+    ap.add_argument("--copy", type=Path, help="Also check a pristine, isolated workspace before opening Unity")
+    args = ap.parse_args()
+    rev, count = verify(args.manifest, args.repo, args.commit, args.copy)
+    print(f"PASS {rev} {count} committed inputs" + (" and isolated files." if args.copy else ". Check working files separately."))
 
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"FAIL {exc}")

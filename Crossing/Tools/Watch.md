@@ -1,6 +1,6 @@
 # Offscreen Watch diagnostics
 
-On macOS with Unity 6000.7.0f1, use a clean disposable checkout. From its root, with no other editors, players or heavy jobs running, use the isolated launchers in order.
+On macOS, use a clean disposable checkout with the [pinned Editor](../ProjectSettings/ProjectVersion.txt) and the [project environment](dependencies/README.md). From its root, with no other editors, players or heavy jobs running, use the isolated launchers in order.
 
 ```sh
 Crossing/Tools/editor.sh diagnostics

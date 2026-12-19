@@ -14,7 +14,7 @@ From the project root use the private records under `design/review/atlas-pilots`
 
 ```sh
 A=design/review/atlas-pilots
-python3 -B .agents/skills/crossing-playtest/scripts/check_groups.py "$PLAN" "$RUN/result.log"
+Crossing/Tools/python.sh -B .agents/skills/crossing-playtest/scripts/check_groups.py "$PLAN" "$RUN/result.log"
 benchmark/.venv/bin/python -B "$A/independent-effects/review.py" "$A/runs/baseline" "$RUN"
 benchmark/.venv/bin/python -B "$A/independent-effects/layers.py" "$RUN"
 ```

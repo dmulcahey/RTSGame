@@ -14,19 +14,62 @@ Separate the player, the instrumented test copy, and private evidence. Keep one 
 3. For changed art use `$crossing-atlas-mesh` before export and again in the actual player. Stage only reviewed deltas. Verify in a fresh editor session. Keep generated project caches, tool state, private scripts and editor-only overlays outside shipping inputs.
 4. Freeze a commit and manifest. Run targeted controls in a disposable instrumented copy. Retain the pre-injection digest and every overlay separately. Build the normal uninstrumented player in an isolated checkout. Check the actual packaged helper and player path. A test executable alone cannot prove the delivery. A difference in production inputs requires a new comparison or a documented, reviewed equivalence.
 
-## Verify
+## Verify a disposable build
 
-Run from the clean repository root. Use the candidate's independently captured input manifest and its recorded commit.
+Operate from the root of the checkout containing these tools. Keep source, stage, and QA evidence separate. Use canonical, owner-only temporary directories created with `mktemp -d` and physical paths from `pwd -P`. No command below needs an installed application, an existing profile, an interactive browser or a publication target.
+
+Set `revision` to the full frozen commit, `inputs` to the independently collected plain or gzip JSON map of Crossing and benchmark paths to SHA-256, and `copy` to a matching clean workspace created by `Crossing/Tools/workspace.py`. Check the sealed files **before** Unity import or overlays. Without `--copy`, the original manifest command checks Git objects only. A different commit or edited file must fail. A historical manifest with a different root set requires its original scope.
 
 ```sh
-python3 -B .agents/skills/crossing-release/scripts/check_inputs.py "$inputs" --commit "$revision"
-git status --porcelain
+py=./Crossing/Tools/python.sh
+rel=.agents/skills/crossing-release/scripts
+"$py" "$rel/check_inputs.py" "$inputs" --commit "$revision" --copy "$copy"
+"$py" "$rel/test_release.py" -v
+"$py" -OO "$rel/test_release.py" -v
+```
+
+Use the [qualified tools](../../../Crossing/Tools/dependencies/README.md) in the disposable build. Set `CROSSING_VERIFY_PACKAGE=1` for `Crossing/Tools/build.sh` to compare Stage with the signed scratch directory before that directory is removed. To repeat the comparison with a separately prepared fixture, use the following check. `peer` is the physical parent of the scratch app. The command verifies strict ad hoc signatures, release settings, native identities, managed content, directory entries, modes and digests. It independently signs copies of the built host and pointer plugin and reports the packaged helper digest. Preserve the JSON with the build receipt. The failure controls below affect new replicas only.
+
+```sh
+"$py" "$rel/release.py" signed "$copy" "$peer"
+"$py" -O "$rel/test_release.py" --signed "$copy" "$peer"
+```
+
+On failure, retain both digest reports and use the original read-only signature commands inside the isolated build. Remove the disposable copies at the end of review.
+
+```sh
+app="$copy/Crossing/Builds/Stage/The Crossing.app"
 codesign --verify --deep --strict "$app"
 codesign -dv --verbose=4 "$app"
 ```
 
-The checker compares each committed file under `Crossing/` and `benchmark/` to a plain or gzip JSON map of path to SHA-256. It checks neither the working tree nor the installed binaries. A useful failure control is the same manifest against a known different revision. For example, the combined Revision 1 manifest at `a27e522` must fail against `2026e04` for the changed player guide alone. Historical manifests with different root sets require a scoped verifier.
+Use the helper digest from the signed comparison and the separately recorded SHA-256 of the trusted Release Checks.dll from this build. Run its existing ROLE_HOST, RECORDED_PAIR, SAVE_HOST and RIDGE_FOCUS suites on a byte-identical copy of the signed helper with isolated homes. The native slot is exclusive. Save the reported evidence directory privately. `export` below points to its `export` subfolder from CROSSING_RULE_REFERENCE. This test exercises the packaged helper. The normal offscreen player smoke test remains separate.
 
-* Compare installed paths, bytes, identity, native binaries, links and release settings with the signed receipt. Verify the companion guide and exported rules. Keep a short recovery path to the previous build until the replacement is confirmed. Record what was and was not exercised, including any ad hoc signature or display limitations.
+```sh
+"$py" "$rel/release.py" helper "$copy" --helper-sha256 "$helperDigest" --checks-sha256 "$checksDigest"
+```
+
+Generate the companion files from that game export and the same checkout’s player instructions. Set `guide` to a private copy containing only review.html, settings.html, catalogue.tsv and rules.txt. Use the exact displayed commit label. The reader uses the local Node, Playwright and Chromium resolved by `Crossing/Tools/toolchain.py browser`. Keep the dependency locks together. A missing browser fails before playback. Both pages and local links run offline in a clean temporary context with external requests blocked. Keep logs and any traces private.
+
+```sh
+"$py" "$rel/check_guide.py" "$guide" --export "$export" --commit "$label"
+"$py" -O "$rel/test_release.py" --browser "$guide" "$export" "$label"
+```
+
+## Verify recovery
+
+Use `history` against a **receipt directory** only. Pass `--staged` for the earlier staged pair or replace `--commit "$previous"` with `--build "$buildName"` for named pre-commit records. The verifier checks the saved manifest and available signature evidence. Recorded paths never select a target. Historical evidence does not attest to any current installation.
+
+To rehearse, prepare two different disposable payload trees and their independently captured plain or gzip digest maps. Use only approved replicas and preserve private evidence on failure. The command copies both trees into new owned slots, rejects an active owner or altered payload, exchanges the slots atomically, injects an interruption and verifies restoration of the prior files and directory identity. It never updates an original. For a real interrupted delivery, stop promotion, preserve both versions, audit their identities and recover the approved prior version under the agreed release scope.
+
+```sh
+"$py" "$rel/release.py" history "$records" --commit "$previous"
+"$py" "$rel/release.py" rehearse "$oldCopy" "$newCopy" "$oldManifest" "$newManifest"
+```
+
+Revert a failed tool change to the previous verified commands, pins and operator record together. Preserve the failure output. Discard only owned isolated workspaces after retaining verification evidence.
+
+## Promotion and retirement
+
 * Commit only authorized content. Verify the actual remote head via `git ls-remote` and match the source manifest again. If the remote diverged, compare the changes and preserve both sides. Stop promotion on a mismatch.
 * With explicit cleanup scope, recheck every candidate's identity, ancestry, unique files and active processes immediately before retirement. Verify recovery copies. Retire only the enumerated superseded items, preferably reversibly. Preserve originals, saves, unrelated branches and retained evidence. Recheck the surviving build and repository after cleanup. Use the last verified receipt to restore a previous release if integrity fails.

@@ -22,7 +22,7 @@ for speed in 1 8 10 0; do
   benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/rate-$speed" -- --speed "$speed" --ticks 54000 --interval 300 --pace 0
 done
 for speed in 8 10 0; do
-  python3 Crossing/Diagnostics/compare.py "$cases/rate-1" "$cases/rate-$speed"
+  Crossing/Tools/python.sh Crossing/Diagnostics/compare.py "$cases/rate-1" "$cases/rate-$speed"
 done
 ```
 
