@@ -14,7 +14,7 @@ namespace Crossing
         private readonly int[] plans = new int[2], stock = { 100, 100 }, nextId = { 1, 2 };
         private readonly (int X, int Y)[] sites;
         private readonly int[] owners;
-        private readonly List<Unit> units = new List<Unit>();
+        private readonly ActorRoster units = new();
         public bool BothReady => plans[0] != 0 && plans[1] != 0;
         public int Tick { get; private set; }
         public int Winner { get; private set; } = -1;

@@ -18,7 +18,7 @@ namespace Crossing
             // Per-instance query epochs and observers have no archived identity.
             if (owner == typeof(Duel) && field is "<Phase>k__BackingField" or "<Operation>k__BackingField" or
                 "<Revision>k__BackingField" or "PhaseChanged" or "OrderChanged") return true;
-            // V1/2 rebuild the installed design at load. Site and works
+            // The verified profile is reconstructed on load. Site and works
             // references mirror that same immutable match definition.
             if (owner == typeof(RidgeMap) && field == "<Scale>k__BackingField") return true;
             if ((owner == typeof(RidgeSite) || owner == typeof(CampusReport)) && field == "scale") return true;
@@ -58,8 +58,20 @@ namespace Crossing
                 foreach (var field in type.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic))
                 {
                     if (Derived(type,field.Name)) continue;
-                    schema.Add(Name(type)+"."+field.Name, Name(field.FieldType));
-                    Visit(field.FieldType);
+                    var stored = field.FieldType;
+                    // A roster wraps the same ordered List<Unit> contract.
+                    // Its lookup policy and index are local. Any other field
+                    // or a change to the row type must still trip drift.
+                    if (type == typeof(Duel) && field.Name == "units" && stored.DeclaringType == type && stored.Name == "ActorRoster")
+                    {
+                        var rows = stored.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)
+                            .Where(f => f.Name is not ("byId" or "scanOnly")).ToArray();
+                        if (rows.Length != 1 || rows[0].Name != "ordered")
+                            throw new InvalidOperationException("Review the actor roster persistence contract.");
+                        stored = rows[0].FieldType;
+                    }
+                    schema.Add(Name(type)+"."+field.Name, Name(stored));
+                    Visit(stored);
                 }
             }
             Visit(typeof(Duel));

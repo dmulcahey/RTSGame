@@ -45,14 +45,6 @@ namespace Crossing
         private readonly int[] alloyFraction=new int[2], rareFraction=new int[2];
         private readonly int[] remaining;
 
-        private Unit? Find(int id)
-        {
-            if (id > 0)
-                foreach (var u in units)
-                    if (u.Id == id) return u;
-            return null;
-        }
-
         private Unit RidgeAdd(int seat, Hull kind, (int X, int Y) point, RidgeConfig? stats=null,int heading=0)
         {
             var u = new Unit(nextId[seat], seat, kind, point.X, point.Y, sides[seat]) { Stats=stats, Heading=heading };
@@ -66,8 +58,8 @@ namespace Crossing
             }
             if(kind==Hull.Heavy) u.Rounds=Config.Magazine;
             if(RidgeStats.Mobile(kind)) u.SalvageBasis=Config.Price(kind);
-            nextId[seat] += 2;
             units.Add(u);
+            nextId[seat] += 2;
             return u;
         }
 
