@@ -120,6 +120,8 @@ def invoke(dll, args, native, timeout=3600, wait=0, **options):
                 args[i] = str(Path(args[i]).absolute())
                 i += 1
     with isolation.slot("native" if native else "managed", wait):
+        if native:
+            managed.require_host(PROJECT)
         return runner.command(["dotnet", dll, "scenario", *args], cwd=cwd,
                               timeout=timeout, **options).returncode
 

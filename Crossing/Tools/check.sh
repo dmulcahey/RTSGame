@@ -29,6 +29,7 @@ fi
 sdk="$(./Tools/python.sh -B Tools/toolchain.py check --path dotnet)"
 export DOTNET_ROOT="$(dirname "$sdk")"
 export PATH="$DOTNET_ROOT:$PATH"
+./Tools/python.sh Tools/managed.py verify-host
 "$sdk" run -c Release --project Tests/Checks.csproj
 ./Tools/python.sh -B Tools/test_measure.py
 ./Tools/python.sh -B Tools/test_scale.py

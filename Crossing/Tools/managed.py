@@ -49,3 +49,102 @@ def inputs(project, spec, profile, tools, env=None, artifacts=None):
         files.add(Path(tools["paths"][key]))
     return dict(profile=data["Properties"],
                 files={os.path.relpath(p, project): projections.digest(p) for p in sorted(files)})
+
+
+def host_inputs(project):
+    tools = toolchain.resolve("host", project)
+    paths = tools["paths"]
+    source = inputs(project, project/"Server/CrossingServer.csproj", "Release", tools)
+    source["versions"] = tools["versions"]
+    source["native"] = {
+        key: [path, projections.digest(Path(path).resolve(strict=True))]
+        for key, path in paths.items() if key in ("ilc", "clang") or path.endswith(".a")}
+    source["appleSdk"] = paths["macos_sdk"]
+    for name in ("managed.py", "host.sh", "toolchain.py"):
+        source["files"]["Tools/"+name] = projections.digest(project/"Tools"/name)
+    source["environment"] = {key: os.environ.get(key) for key in (
+        "DEVELOPER_DIR", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "DOTNET_ROLL_FORWARD")}
+    return source, paths
+
+
+def host_matches(project, source):
+    binary = project/"Builds/Host/CrossingServer"
+    try:
+        record = json.loads((project/"Builds/Tools/native-host.json").read_bytes())
+        return (os.access(binary, os.X_OK) and record["source"] == source
+                and record["binary"] == projections.digest(binary))
+    except (KeyError, ValueError, TypeError, OSError):
+        return False
+
+
+def require_host(project):
+    if not host_matches(project, host_inputs(project)[0]):
+        raise ValueError("Missing or stale native host. Run Tools/host.sh on these sources before native checks.")
+
+
+def publish(project):
+    """Publish a fresh native executable only when its actual inputs changed."""
+    import tempfile
+    import sys
+    sys.path.insert(0, str(project.parent/"benchmark"))
+    import isolation
+    isolation.owned()
+    source, paths = host_inputs(project)
+    if host_matches(project, source):
+        print("Native host unchanged")
+        return
+    output = project/"Builds/Host"
+    cache = project/"Builds/Tools"
+    for folder in (output, cache):
+        if folder.is_symlink() or not folder.resolve().is_relative_to(project):
+            raise ValueError("Expected local host output directories")
+        folder.mkdir(parents=True, exist_ok=True)
+    receipt = cache/"native-host.json"
+    # Private intermediates keep old object files and stale archive links out
+    # of a rebuild. Never publish an unverified or partially written helper.
+    with tempfile.TemporaryDirectory(prefix=".publish-", dir=cache) as tmp:
+        stage = Path(tmp)
+        libraries = stage/"lib"
+        libraries.mkdir()
+        for path, _ in source["native"].values():
+            if path.endswith(".a"):
+                (libraries/Path(path).name).symlink_to(path)
+        env = dict(os.environ, DOTNET_ROOT=paths["dotnet_root"], LIBRARY_PATH=str(libraries),
+                   DOTNET_GENERATE_ASPNET_CERTIFICATE="false", DOTNET_CLI_USE_MSBUILD_SERVER="0")
+        command = [paths["dotnet"], "publish", "Server/CrossingServer.csproj", "-c", "Release",
+                   "--artifacts-path", stage/"artifacts", "--output", stage/"published",
+                   "--disable-build-servers", "-p:NuGetAudit=false", "-p:UseSharedCompilation=false"]
+        subprocess.run(command, env=env, cwd=project, check=True, timeout=900)
+        binary = stage/"published/CrossingServer"
+        toolchain.arm64(binary)
+        links = toolchain.run("/usr/bin/otool", "-L", binary)
+        if "/opt/homebrew" in links or not os.access(binary, os.X_OK):
+            raise ValueError("Native host is not a standalone executable")
+        if host_inputs(project)[0] != source:
+            raise ValueError("Host inputs changed during publish. Retry on a sealed source.")
+        data = dict(source=source, binary=projections.digest(binary))
+        (stage/"receipt.json").write_text(json.dumps(data, sort_keys=True))
+        symbols = binary.with_suffix(".dSYM")
+        destination = output/symbols.name
+        if destination.is_symlink():
+            raise ValueError("Refusing linked symbol output")
+        if destination.exists():
+            os.replace(destination, stage/"previous.dSYM")
+        if symbols.is_dir():
+            os.replace(symbols, destination)
+        os.replace(binary, output/binary.name)
+        os.replace(stage/"receipt.json", receipt)
+        print(links.replace(str(binary), str(output/binary.name)))
+
+
+if __name__ == "__main__":
+    import sys
+    try:
+        if sys.argv[1:] == ["verify-host"]:
+            require_host(toolchain.PROJECT)
+        elif sys.argv[1:] == ["publish-host"]:
+            publish(toolchain.PROJECT)
+        else:
+            sys.exit("Expected verify-host or publish-host")
+    except (ValueError, OSError, KeyError, subprocess.SubprocessError) as exc:
+        sys.exit(f"Native helper: {exc}")

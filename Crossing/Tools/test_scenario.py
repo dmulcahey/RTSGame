@@ -100,6 +100,34 @@ class Batches(unittest.TestCase):
             with self.assertRaises(ValueError):
                 scenario.prepare(True)
 
+    def test_native_host_requires_source_and_executable(self):
+        source = {"versions": {"sdk": "one"}, "files": {"Core.cs": "original"}}
+        receipt = self.root / "Builds/Tools/native-host.json"
+        host = self.root / "Builds/Host/CrossingServer"
+        for path in (receipt, host):
+            path.parent.mkdir(parents=True)
+        host.write_bytes(b"native")
+        host.chmod(0o700)
+        with patch.object(scenario.managed, "host_inputs", return_value=(source, {})):
+            def rejected():
+                with self.assertRaisesRegex(ValueError, "Missing or stale"):
+                    scenario.managed.require_host(self.root)
+            rejected()
+            receipt.write_text("partial")
+            rejected()
+            runner.save(receipt, dict(source=source, binary=scenario.digest(host)))
+            scenario.managed.require_host(self.root)
+            for key in ("versions", "files"):
+                with patch.dict(source[key], added="changed"):
+                    rejected()
+            host.chmod(0o600)
+            rejected()
+            host.chmod(0o700)
+            host.write_bytes(b"changed")
+            rejected()
+            host.unlink()
+            rejected()
+
     def test_only_sealed_reference_is_reusable(self):
         key = "case"
         path = self.root / "receipt.json"
