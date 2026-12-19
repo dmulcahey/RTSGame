@@ -1,4 +1,4 @@
 interface:
-  display_name: "The Crossing Simulation Diagnostics"
-  short_description: "Test detectors and investigate simulation batches"
-  default_prompt: "Use $crossing-simulation to review a simulation batch and identify the most useful case to investigate next."
+  display_name: "The Crossing Simulation"
+  short_description: "Replay, branch and verify recorded scenarios"
+  default_prompt: "Use $crossing-simulation to inspect a preserved case, reproduce it at the relevant tick and verify the original assertions."

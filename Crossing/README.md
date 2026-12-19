@@ -116,6 +116,16 @@ Choose the board and western faction, then **Watch AI vs AI**. Press **1** for t
 
 Drag the speed slider or click its minus and plus controls for tenths from 1.0× through 8.0×. Actual playback speed depends on the machine. Only the rate of advancing fixed simulation ticks changes. Press Home to frame the battlefield or Esc to return to setup.
 
+### Save and replay a match
+
+In a solo game, press **F5** to save a quick copy. To name it, press **F2**, choose **Name save…**, type a title and press **Return**. Wait for the save confirmation. Each save creates another entry on this Mac. **Save rules as…** stores a rule set for future games.
+
+From the lobby, open **Saves & replays**. Select an unfinished solo game and choose **Resume solo**. A running game continues immediately. A paused game opens in planning mode. Review or cancel pending orders before pressing **P** to submit them and resume. Unsent orders in the saved plan incur no charge until accepted.
+
+Finished solo games, matches you host and AI games you watch through the result appear here as replays. Choose **Watch replay** to open one paused. Drag the timeline and release it to jump. **Space** plays or pauses, **,** goes back one tick and **.** steps forward. Use **‹** and **›** to inspect orders at a single tick. Press **1** for the full map when available, **2** for West and **3** for East. Each bank shows its own view.
+
+To try a different order, pause at a playable point after deployment and before the result. Choose **Practice · West**. You take the west side in a new solo game against the AI. Save it to keep your branch. The original match remains available. For a file that has moved, select **Refresh**. Incompatible entries need the game version that wrote them.
+
 ### Rules and inspection
 
 Before launch, use **Admin** to browse categories, type a value or use its step buttons. **Save as** keeps a local revision. **Set as my default** affects your future hosted and solo matches. **Reset my default** restores Standard. The panel displays the location of the editable `RidgeRules/rules.txt` file. Edit a copy first, then use **Load rules.txt** to validate and review changes.
@@ -179,6 +189,8 @@ Walkers already across continue. The prototype retrieves those still on the brid
 **Replay collapse** starts a fresh crossing with the current exercise settings. It does not replay a recording of mouse events. Changing army size or switching between **Offline** and **Local dedicated** also starts over. The panel shows server checks, moving and held counts. You can adjust spacing, speed, maximum health and impact there. Health changes preserve the surviving members’ percentage, rounded to the nearest hit point.
 
 ## Project checks
+
+Use the [scenario guide](Tests/SCENARIOS.md) to record a match, replay a failure, fork at a tick or run the original expectations after a data upgrade. Use [offscreen Watch](Tools/Watch.md) to inspect a named camera stop.
 
 From the RTSGame folder, run `./Crossing/Tools/host.sh` after changing the simulation or server. Then `./Crossing/Tools/check.sh` runs the simulation, local host, measurement and spelling checks. `./Crossing/Tools/build.sh` includes both steps and packages and signs the Stage player. The released copy stays separate. Ridge defaults come from [RidgeConfig](Assets/Core/RidgeConfig.cs). The Rescue exercise uses [field-rules.json](Assets/StreamingAssets/field-rules.json).
 

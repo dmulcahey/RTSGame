@@ -1,0 +1,94 @@
+# Reproduce a Ridge match
+
+Use a recorded game whenever one is available. Start with the failure folder, including the exact executable and configuration for that run. Ordinary tests use legal orders and the same simulation as a match. Mark direct fixture mutations as staged. A player's filtered network report cannot restore a game.
+
+## Run a first case
+
+Run the shell blocks in order, in one Bash session from `Crossing` in a disposable checkout. The launcher builds the .NET 11 checks and resolves arguments from the caller's directory. Use a new owner-only, physical folder outside the checkout. Recordings contain both banks' private information. Never distribute them through a live connection or place them in a player library. Leave saves and previous evidence in place.
+
+```sh
+set -eu
+umask 077
+cases="$(mktemp -d)"
+cases="$(cd "$cases" && pwd -P)"
+export CROSSING_RECORD_DIR="$cases/evidence"
+export CROSSING_RECORD_SNAPSHOT=60 CROSSING_RECORD_FINGERPRINT=15
+printf 'Private cases in %s\n' "$cases"
+Tools/scenario.sh list
+Tools/scenario.sh suite BOARD_LIBRARY
+Tools/scenario.sh record --seed 68231 --starts 7 --ticks 300 --output "$cases/game.rcm"
+Tools/scenario.sh verify "$cases/game.rcm"
+Tools/scenario.sh replay "$cases/game.rcm" --at 89
+Tools/scenario.sh fork "$cases/game.rcm" --at 89 --ticks 90 --ai recorded --output "$cases/control.rcm"
+Tools/scenario.sh fork "$cases/game.rcm" --at 89 --ticks 90 --ai both --output "$cases/fresh.rcm"
+Tools/scenario.sh verify "$cases/control.rcm"
+Tools/scenario.sh verify "$cases/fresh.rcm"
+```
+
+`record` starts a generated Ridge AI match. `verify` replays the full history and checks authoritative fingerprints. `replay` restores the nearest preceding checkpoint and advances to the requested tick. Check `RestoredTick`, `Applied` and the observations. To stop among orders issued at the same tick, give `replay` or `fork` an absolute `--applied` count from the beginning of this archive, including earlier ticks. Omit it for the position after that tick's recorded inputs.
+
+The `recorded` fork retains the original decisions inside a recorded interval. Choose `west`, `east` or `both` for fresh decisions, or `none` for no new AI orders. A held clock needs a legal resume before it can advance. Use new output names for every branch. Keep the parent immutable.
+
+## Declare the behavior you want to test
+
+```sh
+cat > "$cases/clock.json" <<'JSON'
+{
+  "version": 1,
+  "tick": 89,
+  "steps": [
+    {"expect":{"view.Tick":89}},
+    {"remember":{"start":"view.Tick"}},
+    {"advance":1},
+    {"waitUntil":{"expect":{"view.Tick":91},"timeout":30}},
+    {"expect":{"view.Tick":{"delta":"$start","eq":2}}}
+  ]
+}
+JSON
+Tools/scenario.sh run "$cases/clock.json" "$cases/game.rcm" --output "$cases/first"
+```
+
+A script starts a new branch. Each step has one operation. Set `perspective` to 0 or 1 for West or East and `ai` to a list of seats to make fresh decisions. Defaults are West and an empty list. The optional `applied` position has the same meaning as on the command line. Name actors by ID or by visible seat, kind and optional index. Send a normal `order`, observe a fresh seat view with `expect`, or use `waitUntil` with a tick budget. Save a value with `remember` and refer to it with `$name`. A script must make at least one assertion.
+
+[ScenarioScriptChecks.cs](ScenarioScriptChecks.cs) supplies executable examples for actors, production, movement, visibility and bounded waits. Add a shared operation only when more than one case needs it. Keep specialized C# assertions in a named suite. Use `Scenario.Edit` only for deliberate test staging and retain provenance. The ordinary player rejects staged histories.
+
+## Carry a case forward
+
+```sh
+set -- "$cases/first/regressions"/run-*
+test "$#" -eq 1
+first="$1"
+Tools/scenario.sh migrate "$cases/clock.json" "$cases/game.rcm" --baseline "$first/baseline.json" --output "$cases/check"
+Tools/scenario.sh regress "$first" --output "$cases/repeat"
+```
+
+`run` and `migrate` both apply supported data conversions. For an existing accepted case supply its original bytes and its previous `baseline.json`. `regress` retrieves these from a retained bundle. Each attempt goes into a new folder. It retains the originals, writes the converted data, runs the old assertions and verifies the resulting history. A supplied prior fingerprint must also agree before a new baseline is written. A missing, changed or unsupported input needs review.
+
+This separate example exercises an older schema with a declared tick alias, default perspective and a seconds-to-ticks conversion. No expectations are inferred from the result.
+
+```sh
+cat > "$cases/v0.json" <<'JSON'
+{"version":0,"restoreTick":89,"steps":[
+  {"expect":{"view.Tick":89}},
+  {"waitUntil":{"expect":{"view.Tick":91},"timeoutSeconds":1}}
+]}
+JSON
+Tools/scenario.sh migrate "$cases/v0.json" "$cases/game.rcm" --output "$cases/upgrade"
+```
+
+For a schema change, declare the version, allowed additions, defaults, field aliases and exact conversions in [ScenarioUpgrade.cs](ScenarioUpgrade.cs) or the authoritative file reader. Preserve every existing enum ID. Test unknown values, conflicts, removed fields, unsupported versions and changed semantics. Keep the old recording and candidate together on divergence. Use `review.json` to identify the phase and compare expected and actual results. Never regenerate the previous expected answer to hide a difference.
+
+## Investigate a failed run
+
+1. Read the failure report, build, configuration, last good checkpoint, observed predicate and nearby commands and events. Inspect related histories separately. A failure involving multiple games can lack an attributable tick.
+2. Use `verify` on the preserved history and `replay` at the failing position. Check for a recorded prefix if capture itself failed. Reproduce with the original build before changing code.
+3. Run `regress` on the bundle into a fresh sibling directory. For a built-in suite, this checks the pinned evidence and reruns the original assertions for the suite. Only opt into a trusted local native suite with `--allow-native 1` under the project isolation wrapper. If a changed build requires review, keep the refusal and run the identified suite separately. An unverified change must stay visible.
+4. Preserve the bundle after correction. Keep the first failure, the smallest passing control and the result of the original assertions. Use the [diagnostic runner](../Diagnostics/README.md) for hangs, process crashes or cases without a usable recording.
+
+Managed checks attach histories automatically. A development host records when `CROSSING_RECORD_DIR` points to an absolute private directory. The same setting selects the evidence root for tests. `CROSSING_RECORD_KEEP` bounds the regular completed pool, default 16. The snapshot and fingerprint settings above are in ticks. Their normal defaults are 900 and 120. Failed cases require separate retention. Explicit archives and player saves stay outside routine rotation. Keep recordings, reviews, logs and receipts out of Git.
+
+## Verify in the player or compare runs
+
+Use [offscreen Watch](../Tools/Watch.md) for a recorded camera stop. Its `--inputs` argument is local to the selected tick. Record the archive fingerprint, tick and command position, viewpoint, pose, build, resolution and frame result. The player-facing [Saves & replays](../README.md#save-and-replay-a-match) menu works with private player entries.
+
+For timing, run sequentially via `benchmark/run-comparison.sh`. Compare the same history, range, decisions, views, capture settings, build options and measurement windows. Check matching fingerprints first. A fresh AI branch is a separate experiment. Keep evidence for the actual exercise, including the scenario and seed, source and dependencies, rules and map digests, runner and platform, settings and outcome. Reuse a result only when the inputs and exercised dependencies still agree. A simulation match alone cannot certify rendering or multiplayer behavior.
