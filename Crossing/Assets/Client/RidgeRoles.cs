@@ -17,11 +17,12 @@ namespace Crossing
         private const float Scale = RidgeCompany.Scale;
         private static readonly int FieldTime = Shader.PropertyToID("_FieldTime");
         private readonly Transform root;
-        private readonly Material bronze, winding;
+        private readonly Material surface, bronze, winding;
         private readonly ObjectPool<Fitting> cups, hoppers, fans, paddles;
         private readonly ObjectPool<Fitting> patrolCU, patrolFS, heavyCU, heavyFS;
         private Dictionary<int, Fitting> live = new(Limit), next = new(Limit);
         private int seat = -1;
+        private bool audience;
         private Side own;
         private float time;
         private int retired;
@@ -32,7 +33,7 @@ namespace Crossing
 
         public RidgeRoles(Transform parent)
         {
-            var surface = Resources.Load<Material>("Valley/RidgeWorks");
+            surface = Resources.Load<Material>("Valley/RidgeWorks");
             if (!surface) throw new InvalidOperationException("Missing Valley/RidgeWorks");
             // One finish per shared part across all Far Shore Heavy instances.
             bronze = new Material(surface) { name = "Heavy | worn bronze" };
@@ -61,11 +62,12 @@ namespace Crossing
 
         public void Begin(DuelView? view)
         {
-            if (view != null && (retired != view.EffectsThrough || seat != view.Seat || own != view.Own))
+            if (view != null && (retired != view.EffectsThrough || seat != view.Seat || own != view.Own || audience!=view.PublicAudience))
             {
                 foreach (var item in live.Values) item.Weapon?.Reset();
                 retired = view.EffectsThrough;
             }
+            audience=view?.PublicAudience==true;
             seat = view?.Seat ?? -1;
             if (view == null)
             {
@@ -85,26 +87,29 @@ namespace Crossing
                 return;
 
             var fitting = Bind(unit.Id, unit.Kind, faction);
+            bool reports=audience || unit.Seat==seat && faction==own;
             if (unit.Kind == Hull.Worker)
             {
-                // Keep cargo across stops and redirects. Only owner snapshots
-                // expose its amount, even while the other seat sees the hull.
-                int amount = unit.Seat == seat && faction == own ? unit.Cargo : 0;
+                // Keep cargo across stops and redirects for the owner and Full Watch.
+                int amount = reports ? unit.Cargo : 0;
                 bool rare = amount > 0 && unit.CargoKind == 1;
-                fitting.Load(amount, rare, unit.Seat == seat && faction == own ? unit.AmmoPack : 0);
+                fitting.Load(amount, rare, reports ? unit.AmmoPack : 0);
             }
             fitting.Pose(unit.Id, position, heading, distance, weight, time);
+            fitting.Posture(unit.Detail.Deployed,position,heading,time,surface);
             fitting.Weapon?.Track(position, aim,
-                unit.Seat == seat && faction == own ? unit.Rounds : 0, time);
+                reports ? unit.Rounds : 0, time);
         }
 
-        internal void Aboard(Resident passenger, Side faction, Vector3 position, Quaternion heading)
+        internal void Aboard(Resident passenger, Side faction, Vector3 position, Quaternion heading,
+                             float distance, float weight)
         {
             // A berth carries identity and role. Stores and weapon state are
             // stowed until the server returns a field contact on disembarkation.
             var fitting = Bind(passenger.Id, passenger.Kind, faction);
             if (passenger.Kind == Hull.Worker) fitting.Load(0, false, 0);
-            fitting.Pose(passenger.Id, position, heading, 0, 0, time);
+            fitting.Pose(passenger.Id, position, heading, distance, weight, time);
+            fitting.Posture(false,position,heading,time,surface);
             fitting.Weapon?.Reset();
             fitting.Weapon?.Track(position, Vector3.zero, 0, time);
         }
@@ -129,22 +134,26 @@ namespace Crossing
             return fitting;
         }
 
+        internal RidgeCombatMount? PatrolLeaf(Contact unit) =>
+            live.TryGetValue(unit.Id,out var item) && item.Kind==Hull.Patrol &&
+            item.Faction==Side.FarShore ? item.Weapon : null;
+
         internal Vector3 CombatPort(DuelView view, Contact unit, Vector3 ground, Vector3 aim)
         {
             var faction = unit.Seat == view.Seat ? view.Own : view.Rival;
             if (live.TryGetValue(unit.Id,out var item) && item.Kind == unit.Kind &&
                 item.Faction == faction && item.Weapon != null)
                 return item.Weapon.Fire(ground, aim, time);
-            return RidgeCombatMount.LastPort(unit.Kind, faction, Fitting.Socket(unit.Kind), ground, aim);
+            return RidgeCombatMount.LastPort(unit.Kind, faction, Fitting.Socket(unit.Kind,faction), ground, aim);
         }
 
         // Called only on an observed change of pack. Draw has already
         // retired lost IDs and bound both lenses to this frame's fittings.
         internal UnityEngine.Pose? SupplySocket(DuelView view, Contact receiver)
         {
-            if (receiver.Seat != seat || view.Seat != seat || view.Own != own || receiver.Health <= 0 ||
+            if (!view.Reports(receiver) || view.PublicAudience!=audience || view.Seat != seat || view.Own != own || receiver.Health <= 0 ||
                 !live.TryGetValue(receiver.Id, out var item) || item.Kind != receiver.Kind ||
-                item.Faction != own || !item.Deck.gameObject.activeSelf) return null;
+                item.Faction != (receiver.Seat==seat ? own : view.Rival) || !item.Deck.gameObject.activeSelf) return null;
             var reel = item.Coupling;
             if (reel == null || !reel.gameObject.activeInHierarchy) return null;
             // The worker carries its reel upright. A Heavy can hold the
@@ -206,11 +215,13 @@ namespace Crossing
             private const float BatchScale = .266f, HalfPitch = .173f;
             private static readonly Vector3 Pivot = new(0, .737f, 0);
             // The Heavy bearing rises .223 above its prefab origin.
-            internal static Vector3 Socket(Hull kind) => kind == Hull.Heavy
+            internal static Vector3 Socket(Hull kind, Side faction) =>
+                kind==Hull.Patrol && faction==Side.FarShore
+                ? Vector3.up*RidgeCombatMount.SeatHeight(false) : kind == Hull.Heavy
                 ? RidgeCombatMount.HeavySocket : new Vector3(0, 1.081f, -.152f);
-            private readonly Transform? alloy, rare;
+            private readonly Transform? alloy, rare, survey;
             private readonly float reelRadius;
-            private Transform? secondAlloy, secondRare, pack;
+            private Transform? secondAlloy, secondRare, pack, support;
             private (int amount, bool rare, int rounds) displayed = (-1, false, 0);
             internal readonly Transform Deck;
             internal readonly RidgeCombatMount? Weapon;
@@ -248,9 +259,79 @@ namespace Crossing
                 else if (kind == Hull.Scout)
                 {
                     string key = faction == Side.FarShore ? "ScoutFanFS" : "ScoutPaddleCU";
-                    RidgeKit.Place(Deck, key, Vector3.zero, surface).localScale = Scale * Vector3.one;
+                    survey = RidgeKit.Place(Deck,key,Vector3.zero,surface);
+                    survey.localScale = Scale * Vector3.one;
                 }
                 else Weapon = new RidgeCombatMount(Deck,kind,faction,surface,drum);
+            }
+
+            // These are field fittings on the current walkers. Keep the
+            // tracking head, ammunition sockets and muzzle clear of the hold.
+            internal void Posture(bool deployed,Vector3 position,Quaternion heading,float seconds,Material surface)
+            {
+                if (survey != null)
+                {
+                    // A stationary report sweeps about the instrument base.
+                    // Seat changes, travel and embarkation restore the latch.
+                    survey.localRotation = deployed ? Quaternion.Euler(0,58 * Mathf.Sin(1.84f*seconds),0)
+                        : Quaternion.identity;
+                    return;
+                }
+                if (Kind is not (Hull.Patrol or Hull.Heavy)) return;
+                if (deployed) support ??= Support(surface);
+                if (support == null) return;
+                if (support.gameObject.activeSelf != deployed) support.gameObject.SetActive(deployed);
+                // Planted supports stay on their feet through deck vibration.
+                if (deployed) support.SetPositionAndRotation(position,heading);
+            }
+
+            private Transform Support(Material surface)
+            {
+                var post = new GameObject("Field hold") { layer = MovingLayer }.transform;
+                post.SetParent(Deck,false);
+                post.localScale = Vector3.one * Scale;
+                for (int s = -1; s <= 1; s += 2)
+                {
+                    if (Faction == Side.Custodians)
+                    {
+                        // Cordon's shallow cheeks leave the back open. A
+                        // Citadel seats two broad returns under its bearing.
+                        if (Kind == Hull.Patrol)
+                        {
+                            var anchor = new Vector3(s*.38f,.80f,.415f);
+                            var turn = Quaternion.Euler(0,s*27,0);
+                            var crest = RidgeKit.Place(post,RidgeCivicModel.WardScreen,anchor,surface);
+                            crest.localRotation = turn;
+                            crest.localScale = new Vector3(.175f,.189f,.22f);
+                            var cheek = RidgeKit.Place(post,RidgeCivicModel.Wing,
+                                anchor + turn * new Vector3(0,.36f,.068f),surface);
+                            cheek.localRotation = turn * Quaternion.Euler(0,-90,-90);
+                            cheek.localScale = Vector3.one * .254f;
+                        }
+                        else
+                        {
+                            var wing = RidgeKit.Place(post,RidgeCivicModel.Wing,new Vector3(s*.338f,.645f,.056f),surface);
+                            wing.localScale = Vector3.one * .28f;
+                            wing.localRotation = Quaternion.Euler(0,s > 0 ? 0 : 180,-6);
+                        }
+                    }
+                    else if (Kind == Hull.Patrol) Brace(s,0);
+                    else { Brace(s,-1); Brace(s,1); }
+                }
+                return post;
+
+                void Brace(int side,int end)
+                {
+                    // Seat the Patrol's single pair on the fixed sidewalls below the bearing.
+                    var pin = end == 0 ? new Vector3(side*.322f,.440f,0)
+                        : new Vector3(side*.255f,.584f,end*.209f);
+                    var foot = new Vector3(side*.665f,.07f,end*.338f);
+                    var link = RidgeKit.Place(post,RidgeKilnModel.Shank,pin,surface);
+                    var run = foot-pin;
+                    link.localRotation = Quaternion.LookRotation(run,Vector3.Cross(Vector3.forward,run));
+                    link.localScale = Vector3.one * (run.magnitude / link.Find("Ankle").localPosition.z);
+                    RidgeKit.Place(post,end == 0 ? RidgeKilnModel.Pad : RidgeKilnModel.Shoe,foot,surface);
+                }
             }
 
             internal void Load(int amount, bool isRare, int rounds)
@@ -308,14 +389,14 @@ namespace Crossing
                 // Like WalkerFactory.AprilMount, follow WalkerPose.hlsl's rigid
                 // deck. The instanced walkers also have a per-serial gait seed.
                 float seed = Mathf.Repeat((id - 1) * .618034f, 1f);
-                float phase = Mathf.Repeat(travel / Scale / (Kind == Hull.Heavy ? WalkerFactory.HeavyCycle : .96f) + seed, 1f) * (2 * Mathf.PI);
+                float phase = Mathf.Repeat(travel / Scale / (RidgeCompany.Armoured(Kind,Faction) ? WalkerFactory.HeavyCycle : .96f) + seed, 1f) * (2 * Mathf.PI);
                 float idle = Mathf.Sin(1.69f * seconds + 2 * Mathf.PI * seed);
                 float weight = Mathf.Clamp01(motion);
                 float bounce = Mathf.Lerp(.0017f * idle, .0033f * Mathf.Cos(2 * phase - .27f), weight);
                 float sway = .007f * Mathf.Sin(phase - .3f) * weight;
                 float pitch = Mathf.Lerp(.0028f * idle, .017f + .0047f * Mathf.Sin(2 * phase), weight);
                 var tilt = Quaternion.AngleAxis(pitch * Mathf.Rad2Deg, Vector3.right);
-                var socket = Pivot + new Vector3(sway, bounce, 0) + tilt * (Socket(Kind) - Pivot);
+                var socket = Pivot + new Vector3(sway, bounce, 0) + tilt * (Socket(Kind,Faction) - Pivot);
                 Deck.SetPositionAndRotation(position + heading * (socket * Scale), heading * tilt);
                 if (!Deck.gameObject.activeSelf) Deck.gameObject.SetActive(true);
             }

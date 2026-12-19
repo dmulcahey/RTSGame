@@ -116,24 +116,121 @@ namespace Crossing
                 Mesh.Face(i,i+1,i+2,i+3);
             }
 
+            // Both level shoes seat on the sill behind a single ribbed fall.
+            // The bank render batch yields to the new surface, not the collider.
+            private const float Quay=4.03f, Bearing=2.18f, Approach=-2.34f;
+            private void BluewayApron()
+            {
+                const float gate=-1.75f, shoe=-1.28f, rear=-8.74f;
+                // The level service gauge overlaps 1.0 m or 0.5 m of bank.
+                // Carry the last 100 mm of the shorter nose on the dry sill.
+                const float knee=-.40f, toe=.04f;
+                int flutes=Count(30,18,8);
+                void Course(float a,float b,bool seam)
+                {
+                    uint skin=seam?Graphite:Clay;
+                    void Strip(float start,float y0,float end,float y1,uint color)
+                        =>Plate(V(a,y0,start),V(a,y1,end),V(b,y1,end),V(b,y0,start),color);
+                    Strip(Entry,Deck,rear,Plinth,Base);
+                    Strip(rear,Plinth,-3.24f,Plinth,seam?Steel:Weather);
+                    Strip(-3.24f,Plinth,gate,Plinth,skin);
+                    Strip(gate,Plinth,shoe,Deck,skin);
+                    Strip(shoe,Deck,knee,Deck,skin);
+                    Strip(knee,Deck,0,toe,skin);
+                    Strip(0,toe,0,-.556f,seam?Graphite:Wet);
+                }
+                for(int i=0;i<flutes;i++)
+                {
+                    float a=Mathf.Lerp(-Bearing,Bearing,(float)i/flutes);
+                    float b=Mathf.Lerp(-Bearing,Bearing,(i+1f)/flutes);
+                    if(Far) Course(a,b,false);
+                    else
+                    {
+                        float groove=Close?.032f:.054f;
+                        Course(a,b-groove,false);
+                        Course(b-groove,b,true);
+                    }
+                }
+                for(int side=-1;side<=1;side+=2)
+                {
+                    const float wing=11.98f-Quay;
+                    Mesh.Box(side*(Quay+wing*.5f),.094f,-.09f,wing,1.30f,.18f,Stone);
+                    Color32 paint=new Color32(43,48,53,0);
+                    // One fanned profile from the dry jamb to the waterline.
+                    void Face(Vector3 a,Vector3 b,Vector3 c,Vector3 d,uint coat)
+                    {
+                        if(side>0)Plate(a,b,c,d,coat);
+                        else Plate(d,c,b,a,coat);
+                    }
+                    Vector3 At(float x,float y,float z)=>V(side*x,y,z);
+                    void Cover(float inner,float outer,float z0,float y0,float z1,float y1)
+                        =>Face(At(inner,y0,z0),At(inner,y1,z1),At(outer,y1,z1),At(outer,y0,z0),Weather);
+                    Cover(Bearing,Lane,Entry,Deck,rear,Plinth);
+                    Cover(Bearing,Lane,rear,Plinth,Approach,Plinth);
+                    Cover(Bearing,Quay,Approach,Plinth,gate,Plinth);
+                    Cover(Bearing,Quay,gate,Plinth,shoe,Deck);
+                    // Share the actual section edges across finish, apron
+                    // and submerged face. No floating ends or inner gussets.
+                    const float throat=3.48f;
+                    int courses=Count(13,8,3);
+                    Vector3 Head(float t)=>At(Mathf.Lerp(Bearing,throat,t),Deck,knee);
+                    Vector3 Rim(float t)=>At(Mathf.Lerp(Bearing,Quay,t),toe,0);
+                    void Panel(float t,float u,uint coat)
+                    {
+                        var a=Head(t);var b=Head(u);
+                        var r=Rim(t);var q=Rim(u);
+                        Face(At(side*a.x,Deck,shoe),a,b,At(side*b.x,Deck,shoe),coat);
+                        Face(a,r,q,b,coat);
+                        Face(r,At(side*r.x,-.556f,0),At(side*q.x,-.556f,0),q,coat==Clay?Wet:coat);
+                    }
+                    Cover(throat,Quay,shoe,Deck,knee,Deck);
+                    for(int j=0;j<courses;j++)
+                    {
+                        float t=(float)j/courses,u=(j+1f)/courses;
+                        float seam=Far?u:u-.23f/courses;
+                        Panel(t,seam,Clay);
+                        if(!Far) Panel(seam,u,Graphite);
+                    }
+                    // The cheek faces the water, the outer return the incline.
+                    void Gusset(Vector3 a,Vector3 b,Vector3 c)
+                    {
+                        if(side<0)(b,c)=(c,b);
+                        Vector3 n=Vector3.Cross(b-a,c-a).normalized;
+                        int first=Mesh.Add(a,n,paint);
+                        Mesh.Add(b,n,paint);Mesh.Add(c,n,paint);
+                        Mesh.Face(first,first+1,first+2);
+                    }
+                    Gusset(Head(1),Rim(1),At(Quay,Deck,0));
+                    Gusset(Head(1),At(Quay,Deck,0),At(Quay,Deck,knee));
+                    var outer=At(2.79f,.786f,Approach);
+                    var flare=At(Quay,.786f,-.06f);
+                    Mesh.Beam(outer-Up*.018f,flare-Up*.018f,.102f,.108f,Steel);
+                    RailRun(outer+Up*.032f-Out*.005f,flare+Up*.032f-Out*.135f,2,.84f);
+                }
+            }
+
             internal void Landing()
             {
-                // Flush 5 m landing. Leave the last 1.01 m of the real level
-                // bank exposed for the two ramp noses and avoid a second
-                // coplanar top face. Both ends taper up to the 12 mm finish.
-                int bays=Count(28,14,4);
-                for(int i=0;i<bays;i++)
+                if(!fs) BluewayApron();
+                else
                 {
-                    float z0=Mathf.Lerp(-8.74f,-1.75f,(float)i/bays);
-                    float z1=Mathf.Lerp(-8.74f,-1.75f,(i+1f)/bays);
-                    float seam=Close?z1-.038f:z1;
-                    Plate(V(-Lane,Plinth,z0),V(-Lane,Plinth,seam),V(Lane,Plinth,seam),V(Lane,Plinth,z0),
-                        fs?(i%3==0?Steel:Graphite):(i%4==0?Weather:Clay));
-                    if(Close) Mesh.Box(0,.747f,z1-.019f,4.997f,.03f,.038f,fs?Bronze:Steel);
+                    // Flush 5 m landing. Leave the last 1.01 m of the real level
+                    // bank exposed for the two ramp noses and avoid a second
+                    // coplanar top face. Both ends taper up to the 12 mm finish.
+                    int bays=Count(28,14,4);
+                    for(int i=0;i<bays;i++)
+                    {
+                        float z0=Mathf.Lerp(-8.74f,-1.75f,(float)i/bays);
+                        float z1=Mathf.Lerp(-8.74f,-1.75f,(i+1f)/bays);
+                        float seam=Close?z1-.038f:z1;
+                        Plate(V(-Lane,Plinth,z0),V(-Lane,Plinth,seam),V(Lane,Plinth,seam),V(Lane,Plinth,z0),
+                            i%3==0?Steel:Graphite);
+                        if(Close) Mesh.Box(0,.747f,z1-.019f,4.997f,.03f,.038f,Bronze);
+                    }
+                    Plate(V(-Lane,Deck,Entry),V(-Lane,Plinth,-8.74f),V(Lane,Plinth,-8.74f),V(Lane,Deck,Entry),Base);
+                    Plate(V(-Lane,Plinth,-1.75f),V(-Lane,Deck,-1.01f),V(Lane,Deck,-1.01f),V(Lane,Plinth,-1.75f),Base);
+                    Mesh.Box(0,.094f,-.09f,23.96f,1.30f,.18f,DarkStone);
                 }
-                Plate(V(-Lane,Deck,Entry),V(-Lane,Plinth,-8.74f),V(Lane,Plinth,-8.74f),V(Lane,Deck,Entry),Base);
-                Plate(V(-Lane,Plinth,-1.75f),V(-Lane,Deck,-1.01f),V(Lane,Deck,-1.01f),V(Lane,Plinth,-1.75f),Base);
-                Mesh.Box(0,.094f,-.09f,23.96f,1.30f,.18f,fs?DarkStone:Stone);
                 for(int s=-1;s<=1;s+=2)
                 {
                     int rows=Count(6,3,1), cols=Count(6,4,1);
@@ -143,18 +240,35 @@ namespace Crossing
                     {
                         float x=s*(Lane+w*(j+.5f));
                         uint coat=fs?((i+j)%4==1?DarkStone:Graphite):((i+j)%4==1?Stone:Wet);
-                        Mesh.Box(x,Plinth-.068f,Entry+d*(i+.5f),w-.006f,.136f,d-.006f,coat);
+                        if(fs || Lane+j*w>=Quay || Entry+d*(i+1)<=Approach)
+                        {
+                            Mesh.Box(x,Plinth-.068f,Entry+d*(i+.5f),w-.006f,.136f,d-.006f,coat);
+                            continue;
+                        }
+                        // Trim actual paving to the apron, including reduced levels.
+                        float x0=Lane+j*w,x1=x0+w,z0=Entry+d*i,z1=z0+d;
+                        if(z0<Approach)
+                            Mesh.Box(x,Plinth-.068f,(z0+Approach)*.5f,w-.006f,.136f,Approach-z0-.003f,coat);
+                        if(x1>Quay)
+                        {
+                            float from=Mathf.Max(z0,Approach);
+                            Mesh.Box(s*(x1+Quay)*.5f,Plinth-.068f,(from+z1)*.5f,x1-Quay-.003f,.136f,z1-from-.003f,coat);
+                        }
                     }
-                    Mesh.Box(s*2.555f,.784f,-4.49f,.105f,.07f,8.92f,Rail);
-                    RailRun(V(s*2.71f,Plinth,-.21f),V(s*2.71f,Plinth,fs?-8.81f:-2.34f),fs?5:2,.84f);
+                    if(fs)
+                    {
+                        Mesh.Box(s*2.555f,.784f,-4.49f,.105f,.07f,8.92f,Rail);
+                        RailRun(V(s*2.71f,Plinth,-.21f),V(s*2.71f,Plinth,-8.81f),5,.84f);
+                    }
+                    else Mesh.Box(s*2.555f,.784f,-5.645f,.105f,.07f,6.61f,Rail);
                     RailRun(V(s*(fs?10.37f:8.39f),Plinth,-.18f),V(s*11.79f,Plinth,-.18f),fs?1:3,.84f);
-                    if(!fs) RailRun(V(s*11.79f,Plinth,-.18f),V(s*11.79f,Plinth,-1.69f),1,.84f);
+                    if(!fs) RailRun(V(s*11.79f,Plinth,-.18f),V(s*11.79f,Plinth,-1.69f),1,.84f,true);
                     Light(s);
                     Finger(s);
                 }
             }
 
-            private void RailRun(Vector3 a,Vector3 b,int panels,float height)
+            private void RailRun(Vector3 a,Vector3 b,int panels,float height,bool sharedFirst=false)
             {
                 Vector3 top=Up*height;
                 if(Far)
@@ -167,7 +281,7 @@ namespace Crossing
                     Rod(a+top,b+top,.036f,Rail);
                     Rod(a+top*.52f,b+top*.52f,.021f,Rail);
                 }
-                for(int i=0;i<=panels;i++)
+                for(int i=sharedFirst?1:0;i<=panels;i++)
                 {
                     Vector3 p=Vector3.Lerp(a,b,(float)i/panels);
                     if(!Far)Rod(p,p+top,.032f,Rail);
@@ -444,7 +558,14 @@ namespace Crossing
                     if(glass){Facade(a,b,c,d,0xffffff);continue;}
                     Facade(d,c,V(u,Ceiling(u,z)+.09f,z),V(x,Ceiling(x,z)+.09f,z),Cobalt);
                     Vector3 push=Out*(dir*.045f);
-                    Mesh.Beam(d+push,c+push,.123f,.132f,Blue);
+                    // A continuous flat header has no paired internal end caps.
+                    if(d.y!=c.y)Mesh.Beam(d+push,c+push,.123f,.132f,Blue);
+                    else if(i==0 || Top(X(i-1))!=d.y)
+                    {
+                        int endPanel=i+1;
+                        while(endPanel<panels && Top(X(endPanel+1))==d.y)endPanel++;
+                        Mesh.Beam(d+push,V(X(endPanel),d.y,z)+push,.123f,.132f,Blue);
+                    }
                     if(!Far)Rod(d+push+Up*.089f,c+push+Up*.089f,.021f,Nickel);
                     if(!Far && i%2==0)
                     {
@@ -565,8 +686,15 @@ namespace Crossing
                         Vector3 tip=mid+dir*.214f+Up*.095f;
                         uint color=i%2==1?0x507349u:0x769154u;
                         Vector3 a=mid+perp-Up*.074f,b=mid-perp-Up*.074f;
-                        Mesh.Quad(start,a,tip,b,color);
-                        Mesh.Quad(start,b,tip,a,0x365235);
+                        // Separate folded faces give the upper leaf its own
+                        // normals and a darker underside around the midrib.
+                        Vector3 rib=(start+tip)*.5f-Up*.014f;
+                        Mesh.Triangle(start,b,tip,color);
+                        Mesh.Triangle(start,tip,a,color);
+                        Mesh.Triangle(start,a,rib,0x365235);
+                        Mesh.Triangle(a,tip,rib,0x365235);
+                        Mesh.Triangle(tip,b,rib,0x365235);
+                        Mesh.Triangle(b,start,rib,0x365235);
                     }
                 }
             }

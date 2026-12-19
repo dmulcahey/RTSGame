@@ -25,7 +25,7 @@ namespace Crossing
         }
 
         private static bool IsShelter(DuelView v, Contact? u) => u!=null && u.Seat==v.Seat &&
-            u.Health>0 && u.BuildTicks==0 && RidgeStanding.Producer(u.Kind);
+            u.Health>0 && u.BuildTicks==0 && RidgeShelter.Post(u.Kind);
 
         private void Utility(Directive d)
         {
@@ -40,7 +40,13 @@ namespace Crossing
                     if(!selected.Contains(d.Unit) || !RidgeWreckRecovery.Allows(v,d)) return;
                 }
                 else if(!IsShelter(v,RidgeSelection.Find(v,d.Action==Maneuver.Shelter ? d.X : d.Unit))) return;
-                else if(d.Action==Maneuver.Shelter && (!selected.Contains(d.Unit) || !RidgeStats.Mobile(actor.Kind) || RidgeStats.Marine(actor.Kind))) return;
+                else if(d.Action==Maneuver.Shelter)
+                {
+                    var host=RidgeSelection.Find(v,d.X)!;
+                    if(!selected.Contains(d.Unit) || actor.BoardingId!=0 || !RidgeShelter.CanBoard(actor.Kind,host.Kind) ||
+                        RidgeOrders.ShelterRoom(v,host)==0)
+                    { Notice("Boarding unavailable. Check the crew and open bunks."); return; }
+                }
                 else if(d.Action==Maneuver.Evacuate && !Array.Exists(v.Residents,r=>r.Host==d.Unit && (d.X==0 || r.Id==d.X))) return;
             }
             if(!Send(d)) return;
@@ -138,7 +144,7 @@ namespace Crossing
         private void Utilities(DuelView v)
         {
             ObserveRecovery(v);
-            Contact? blocked=null,post=null,first=null,next=null,mover=null;
+            Contact? blocked=null,post=null,first=null,next=null;
             int sites=0;
             foreach(var u in v.Units)
             {
@@ -151,8 +157,6 @@ namespace Crossing
                     if(post!=null && next==null) next=u;
                     if(u.Id==shelterId) post=u;
                 }
-                if(!selected.Contains(u.Id) || !RidgeStats.Mobile(u.Kind) || RidgeStats.Marine(u.Kind)) continue;
-                if(u.BoardingId==0) mover??=u;
             }
             string alert=blocked==null ? "" : blocked.BlockedExit ? "Exit blocked" :
                 blocked.Evacuating ? "Evacuating" : "Needs "+UtilityHold(blocked.GridHeld);
@@ -188,19 +192,24 @@ namespace Crossing
             {
                 int host=shelterId=post.Id, nextId=next?.Id??host;
                 int count=0,armed=0,inbound=0;
-                foreach(var c in v.Units) if(c.Seat==v.Seat && c.BoardingId==host) inbound++;
+                int toBoard=0;
+                foreach(var c in v.Units)
+                {
+                    if(c.Seat!=v.Seat) continue;
+                    if(c.BoardingId==host) inbound++;
+                    else if(toBoard==0 && c.BoardingId==0 && c.Health>0 && selected.Contains(c.Id) &&
+                        RidgeShelter.CanBoard(c.Kind,post.Kind)) toBoard=c.Id;
+                }
                 foreach(var r in v.Residents) if(r.Host==host)
                 {
                     count++; if(RidgeShelter.ProvidesCover(r.Kind,v.Own,v.HomeWorks)) armed++;
                 }
                 Line(232,$"Shelter   {RidgeTitle(post.Kind,v.Own)} #{host}    {count}/{v.Config.Bunks}    ·    {inbound} inbound",White,16,true);
                 ui.Button(new Rect(427,228,125,33),"Next site",()=>shelterId=nextId,enabled:sites>1,size:15);
-                int toBoard=mover?.Id??0;
-                bool risk=(long)post.Health*100<(long)post.Maximum*v.Config.EvacPercent;
                 bool hold=post.HoldPost;
                 ui.Button(new Rect(30,267,170,36),toBoard>0 ? $"Board #{toBoard}" : "Select a unit",
                     ()=>Utility(new Directive(Maneuver.Shelter,toBoard,host)),
-                    enabled:toBoard>0 && count+inbound<v.Config.Bunks && (!risk || hold),size:15);
+                    enabled:toBoard>0 && RidgeOrders.ShelterRoom(v,post)>0,size:15);
                 ui.Button(new Rect(206,267,170,36),hold ? "Release hold" : "Hold post",
                     ()=>Utility(new Directive(Maneuver.HoldPost,host,hold ? 0 : 1)),active:hold,size:15);
                 ui.Button(new Rect(382,267,170,36),"Evacuate all",

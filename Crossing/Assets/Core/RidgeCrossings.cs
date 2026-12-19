@@ -17,6 +17,12 @@ namespace Crossing
         public int SpanCount=>Wilds?MaxPassages:PassageCount;
         public ulong ClearedMask { get; }
         public int BuiltMask { get; }=OriginalPassages;
+        // The rating belongs to the physical footing and survives a breach.
+        // It is sent only after a seat observes the span or finishes the job.
+        public const int CableHalfWidth=1500;
+        public int CableMask { get; }
+        public bool Cable(int i) => (uint)i<SpanCount && (CableMask&(1<<i))!=0;
+        public int LaneClearance(int i) => Cable(i) ? CableHalfWidth : LaneHalfWidth;
         private readonly int[]? deckSites;
         public const int SouthReach=24000, NorthReach=53000;
         // The high shelf and the lower river have independent foundations.
@@ -59,10 +65,12 @@ namespace Crossing
         public bool Cleared(int id)=>RidgeFeature.IsGrove(id) && (ClearedMask&(1UL<<id))!=0;
         // Slot positions are indexed like the contacts on a seat report.
         // Retain an immutable copy only when the physical geometry changes.
-        public RidgeMap WithWorks(int mask, ReadOnlySpan<int> sites, int built, ulong cleared)
+        public RidgeMap WithWorks(int mask, ReadOnlySpan<int> sites, int built, ulong cleared, int? cables=null)
         {
+            int rating=cables??(CableMask&built);
             if (sites.Length!=SpanCount || (uint)built>=(1u<<SpanCount) ||
-                (mask&~built)!=0 || (built&OriginalPassages)!=OriginalPassages)
+                (mask&~built)!=0 || (built&OriginalPassages)!=OriginalPassages ||
+                (rating&(~built|OriginalPassages))!=0 || rating!=0 && !FreeBanks)
                 throw new ArgumentException("Unknown crossing");
             if (FreeBanks && built!=BuiltMask) ValidateFootings(sites,built);
             bool moved=false;
@@ -73,33 +81,33 @@ namespace Crossing
                     throw new ArgumentException("Unsupported landing");
                 moved=true;
             }
-            if(!moved && mask==OpenMask && built==BuiltMask && cleared==ClearedMask) return this;
+            if(!moved && mask==OpenMask && built==BuiltMask && cleared==ClearedMask && rating==CableMask) return this;
             ulong valid=0;
             if(Wilds)
                 for(int s=0;s<Players;s++) for(int g=0;g<GroveCount;g++) valid|=1UL<<RidgeFeature.Grove(s,g);
             if((cleared & ~valid)!=0) throw new ArgumentException("Unknown obstruction");
-            return new RidgeMap(this,mask,moved?sites.ToArray():deckSites,built,cleared);
+            return new RidgeMap(this,mask,moved?sites.ToArray():deckSites,built,cleared,cables:rating);
         }
 
         // Seeing the near lip can reveal a bridge before a remembered tower
         // on the opposite shore is scouted again. Validate that discovery on
         // public terrain and known footings. Keep the old obstacle until the
         // seat actually sees it go. Physical handoff always uses WithWorks.
-        internal RidgeMap WithReportedWorks(int mask,ReadOnlySpan<int> sites,int built,ulong cleared)
+        internal RidgeMap WithReportedWorks(int mask,ReadOnlySpan<int> sites,int built,ulong cleared,int? cables=null)
         {
             if (!FreeBanks || built==BuiltMask || Structures.Length==0 && Supports.Length==0)
-                return WithWorks(mask,sites,built,cleared);
+                return WithWorks(mask,sites,built,cleared,cables);
             var ground=WithSites(Array.Empty<RidgeSite>());
-            return ground.WithWorks(mask,sites,built,cleared).WithSites(Structures,Supports);
+            return ground.WithWorks(mask,sites,built,cleared,cables).WithSites(Structures,Supports);
         }
         // Old survey callers use an int bit pattern. Never sign-extend bit 31.
         public RidgeMap WithClearings(int cleared)=>WithClearings((ulong)(uint)cleared);
         public RidgeMap WithClearings(ulong cleared)=>WithGround(OpenMask,-1,0,cleared);
-        internal RidgeMap WithGround(int mask,int id,int y,ulong cleared)
+        internal RidgeMap WithGround(int mask,int id,int y,ulong cleared,bool cable=false)
         {
             Span<int> positions=stackalloc int[SpanCount];
             for(int i=0;i<positions.Length;i++) positions[i]=id==i?y:SpanY(i);
-            return WithWorks(mask,positions,BuiltMask|(id>=0?1<<id:0),cleared);
+            return WithWorks(mask,positions,BuiltMask|(id>=0?1<<id:0),cleared,CableMask|(cable?1<<id:0));
         }
         // The dry banks stay continuous. Water is a movement obstacle, not
         // a sight wall. Closed intervals leave the exact two lane edges dry.
@@ -140,10 +148,10 @@ namespace Crossing
             for(int index=0;index<count;index++)
             {
                 int i=ordered[index];
-                int y=SpanY(i);
-                Water(ThirdHalf,cursor,y-LaneHalfWidth-1);
-                if(!Open(i)) Water(GapHalf(i),y-LaneHalfWidth,y+LaneHalfWidth);
-                cursor=y+LaneHalfWidth+1;
+                int y=SpanY(i),half=LaneClearance(i);
+                Water(ThirdHalf,cursor,y-half-1);
+                if(!Open(i)) Water(GapHalf(i),y-half,y+half);
+                cursor=y+half+1;
             }
             Water(ThirdHalf,cursor,MaxY);
             return list.ToArray();

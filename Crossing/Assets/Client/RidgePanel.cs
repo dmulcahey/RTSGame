@@ -19,7 +19,7 @@ namespace Crossing
             public Contact? First, Producer, Lab, Blocked, Unstaffed;
             public int Guards, Linked, ScrapLoad;
             public Contact? Guard, Ally, HeldGuard;
-            public bool MixedFire, ShowConvoy, Skimmer;
+            public bool MixedFire, ShowConvoy, Skimmer, Collector;
             public bool Convoy => Guards>0 && Ally!=null && Count==Guards+1 && Movers==Count;
         }
 
@@ -51,10 +51,10 @@ namespace Crossing
                     if (u.Kind==Hull.Worker)
                     {
                         t.Workers++;
-                        if (u.State==Work.Idle) t.Idle++;
+                        if (IdleWorker(u)) t.Idle++;
                     }
                     else if (u.Kind==Hull.Scout) t.Scouts++;
-                    else if (!RidgeStats.Marine(u.Kind) || u.Kind==Hull.Cutter) t.Army++;
+                    else if (RidgeStanding.Armed(u.Kind)) t.Army++;
                 }
                 else
                 {
@@ -70,6 +70,12 @@ namespace Crossing
                 if (RidgeStats.Mobile(u.Kind)) t.Movers++;
                 if (RidgeStats.Marine(u.Kind)) t.Vessels++;
                 if (u.Kind==Hull.Skimmer) { t.Skimmer=true; t.AlloyLoad+=u.Cargo; }
+                if (RidgeDesigns.Industrial(u.Kind))
+                {
+                    t.Collector=true;
+                    if (u.CargoKind==1) t.RareLoad+=u.Cargo;
+                    else t.AlloyLoad+=u.Cargo;
+                }
                 if (u.Kind==Hull.Patrol)
                 {
                     t.Guards++;
@@ -88,7 +94,8 @@ namespace Crossing
                     if (u.CargoKind==1) t.RareLoad+=u.Cargo;
                     else t.AlloyLoad+=u.Cargo;
                 }
-                if (t.Roster.Available(u) && RidgeRecruitment.Prefer(u,t.Producer)) t.Producer=u;
+                if (!RidgeDesigns.Added(u.Kind) && t.Roster.Available(u) &&
+                    RidgeRecruitment.Prefer(u,t.Producer)) t.Producer=u;
             }
             // Count escorts of this specific ally only after identifying
             // the entire selection. Report order can put a guard first.
@@ -106,18 +113,20 @@ namespace Crossing
         private static string RidgeTitle(Hull kind,Side side) => kind switch
         {
             Hull.Base => "HQ", Hull.Lead => Machine(side), Hull.Patrol => "Guard",
-            _ => kind.ToString()
+            _ => RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Name : kind.ToString()
         };
 
         private bool showFieldKeys;
         private void RidgePanel(DuelView v)
         {
+            if (operationsOpen && (ordersOpen || rosterOpen || campusOpen || tacticsOpen || utilitiesOpen ||
+                crossingsOpen || placement.HasValue)) CloseOperations();
             if (placement.HasValue && (campusOpen || ordersOpen || rosterOpen || tacticsOpen ||
                 utilitiesOpen || crossingsOpen)) CancelBuild();
             ObserveStudy(v);
             ObserveEscort(v);
             var t=CountRidge(v);
-            bool targeting=PlacingCampus || PlacingBridge;
+            bool targeting=PlacingCampus || PlacingBridge || ChoosingOperationTarget;
             t.ShowConvoy=t.Convoy && !targeting && !placement.HasValue && (t.Builders==0 ||
                 !CanBuildSelection(v,Hull.Depot) && !CanBuildSelection(v,Hull.Tower) && !CanBuildSelection(v,Hull.Base) &&
                 (!v.Layout.Coastal || !CanBuildSelection(v,Hull.Dock)));
@@ -128,7 +137,8 @@ namespace Crossing
             var actions=ActionArea;
             float projectWidth=v.Doctrine!=0 && v.Research==0 ? 1144 : 960;
             var projects=new Rect(actions.xMax-projectWidth,actions.y-85,projectWidth,79);
-            bool onScreen=RidgeMarkers(v,t.Builders>0 && !targeting,study ? projects : default,t.Skimmer && !targeting);
+            bool onScreen=RidgeMarkers(v,t.Builders>0 && !targeting,study ? projects : default,
+                t.Skimmer && !targeting,t.Collector && !targeting);
             // Draw construction below the HUD. Its paint never creates a
             // click target, even when a footprint crosses a card or inset.
             Color previewTint=White;
@@ -137,7 +147,7 @@ namespace Crossing
             DrawFellingPreview(v);
             DrawCampusGhost(v);
             RidgeEconomyStrip(v,t);
-            DrawFirstOrders(v,FirstOrderArea);
+            if (!operationsOpen) DrawFirstOrders(v,FirstOrderArea);
 
             // Parent hits go before their children. Unpainted gutters remain
             // available for panning, drag selection and ordinary field orders.
@@ -153,6 +163,7 @@ namespace Crossing
             DrawCrossings(v);
             TacticalPanel(v);
             DrawCampus(v);
+            DrawOperations(v,t.First);
             DrawPlans(v);
             if (!crossingsOpen) advice=DrawInset(v) ?? advice;
             if (t.Count==1 && t.First!=null && v.Config.Progression &&
@@ -178,12 +189,13 @@ namespace Crossing
                 ui.Fit(notice ? bottom : strip,preview,notice ? 14 : 17,previewTint);
                 return;
             }
-            string hint=notice ? message : PlacingCampus ? CampusSiteHint : PlacingBridge ? BridgeSiteHint :
+            string hint=notice ? message : ChoosingOperationTarget ? OperationHint(v,field) :
+                PlacingCampus ? CampusSiteHint : PlacingBridge ? BridgeSiteHint :
                 advice ?? (field && t.Count>0 ? RidgeHint(v) : title);
             if (showFieldKeys && !notice && !targeting && !placement.HasValue && advice==null)
             {
                 ui.Fit(top,
-                    "WASD pan    Shift faster    ↑↓ tilt    Q/E orbit    Wheel zoom    Tab lead    "+
+                    "WASD pan    Shift faster    ↑↓ tilt    Q/E orbit    Wheel zoom    Tab lead    L operations    "+
                     (planning ? "P resume" : "H hide HUD")+"    Esc close or surrender",
                     14,White);
                 ui.Fit(bottom,
@@ -256,14 +268,20 @@ namespace Crossing
                 return RidgeStanding.Support(v,u).Status;
             if (RidgeStats.Marine(u.Kind)) return VesselStatus(v,u);
             if (u.State==Work.Board) return "Boarding #"+u.BoardingId;
+            if (u.Kind==Hull.Scout && u.JammerId>0)
+                return $"Jammed by #{u.JammerId} · close {v.Config.CloseDetect/1000f:0.#} m";
             if (u.Kind==Hull.Scout)
-                return (u.Jamming?"Jamming":u.Concealed?"In cover":u.State==Work.Move?"Exposed · moving":"Exposed · listening")+$"   ·   {RidgeAdvance.Sight(v,u.Kind)/1000f:0.#} m sight";
+                return (u.Jamming?"Jamming":u.Detail.Deployed?"Reporting":u.Concealed?"In cover":u.State==Work.Move?"Exposed · moving":"Exposed · listening")+$"   ·   {RidgeAdvance.Sight(v,u)/1000f:0.#} m sight";
             if (u.BuildTicks>0)
                 return $"Building {RidgeProgress(u)}%   ·   "+
                     (HasBuilder(v,u) ? "Worker assigned" : "Needs worker");
+            if (u.Detail.Mode!=FieldOp.None || u.Detail.Offline ||
+                RidgeDesigns.Added(u.Kind) && u.Queued==0) return OperationStatus(v,u);
             if (u.Queued>0)
             {
                 string next=RidgeTitle(u.Next,v.Own);
+                if (RidgeDesigns.Added(u.Next) && RidgeDesigns.Need(v,u.Next).Length>0)
+                    return $"{next} held   ·   L for requirements";
                 return u.State==Work.Blocked ? $"{next} ready   ·   Clear exit" :
                     $"{next}   ·   {RidgeProgress(u)}%   ·   {u.Queued} queued";
             }
@@ -287,7 +305,7 @@ namespace Crossing
                 if (u.AmmoPack>0) return $"{job}   ·   {u.AmmoPack} "+(u.AmmoPack==1?"round":"rounds");
                 return $"{job}   ·   "+(u.Cargo==0 ? "Empty" : $"Carrying {u.Cargo} "+(u.CargoKind==1 ? "rare" : "alloy"));
             }
-            if(u.Kind==Hull.Heavy && u.Rounds==0) return "Empty   ·   Worker + T to supply";
+            if(u.Kind==Hull.Heavy) return HeavyStatus(v,u);
             if(u.AimSite>=0) return "Clearing site #"+(u.AimSite+1);
             if (u.FiringAt>0) return "Firing";
             if (u.State==Work.Attack || u.AttackId>0) return "Attacking";
@@ -306,6 +324,8 @@ namespace Crossing
                 return;
             }
             string title=SelectionTitle(v,t);
+            if (!onScreen && t.Count==1)
+                title=RidgeTitle(t.First.Kind,v.Own)+"  #"+t.First.Id;
             if (t.Count==1 && RidgeStats.Marine(t.First.Kind))
                 title=VesselName(v.Own,t.First.Kind)+"   ·   "+title;
             if (t.Count==1 && t.First.Veteran>0 && v.Config.Progression)
@@ -317,9 +337,9 @@ namespace Crossing
             ui.Fill(new Rect(x,y+42,144*ratio,5),ratio<.3f ? Coral : Mint);
             ui.Fit(new Rect(x+150,y+31,width-150,25),$"{t.Health} / {t.Maximum} HP",16,White,align:TextAnchor.MiddleRight);
             string detail=t.ShowConvoy ? RidgeStatus(v,t.Ally!) : t.Count==1 ? RidgeStatus(v,t.First) :
-                t.Convoy ? ConvoyLine(v,t) : t.Builders>0 ? GroupLoad(t) :
+                t.Convoy ? ConvoyLine(v,t) : t.Builders>0 || t.Collector ? GroupLoad(t) :
                 t.Vessels>0 ? $"{t.Vessels} at sea   ·   {t.AlloyLoad} alloy aboard" :
-                t.Count==t.Recon ? "Scouting group" : t.Count==t.Movers && t.Recon==0 ? "Combat group" :
+                t.Count==t.Recon ? "Scouting group" : t.Count==t.Movers && t.Recon==0 ? "Mobile group" :
                 t.Movers==0 ? "Buildings" : "Mixed group";
             ui.Fit(new Rect(x,y+54,width,24),detail,16,
                 t.HeldGuard!=null ? Amber : t.Linked>0 ? Mint : Quiet);
@@ -337,7 +357,7 @@ namespace Crossing
             if(t.RoundsLoad>0) cargo+=(cargo.Length==0 ? "" : " · ")+t.RoundsLoad+(t.RoundsLoad==1 ? " round" : " rounds");
             if(t.ScrapLoad>0) cargo+=(cargo.Length==0 ? "" : " · ")+t.ScrapLoad+" scrap";
             if(cargo.Length==0) cargo="Empty cargo";
-            if(t.Builders==t.Count || t.Convoy) return cargo;
+            if(t.Builders==0 || t.Builders==t.Count || t.Convoy) return cargo;
             return (t.Builders==1 ? "1 worker" : t.Builders+" workers")+" · "+cargo;
         }
 
@@ -378,7 +398,7 @@ namespace Crossing
             CommandKey(tech,status,"",()=>SelectContact(id),id>0 && v.Config.Progression,
                 v.Research>0,v.NetworkBuilt && !v.NetworkActive);
             bool escCloses=placement.HasValue || ordersOpen || utilitiesOpen || rosterOpen || crossingsOpen ||
-                tacticsOpen || campusOpen || dragging;
+                tacticsOpen || campusOpen || operationsOpen || dragging;
             CommandKey(Key(660,140),"Surrender…",escCloses ? "" : "Esc",ConfirmConcede,secondary:QuietTools);
             var p=Pointer/Scale;
             if (overview.Contains(p)) return "Home shows the whole map. Tab follows a visible lead.";
@@ -495,6 +515,15 @@ namespace Crossing
             const float orderWidth=654;
             var band=new Rect(x,y+30,ActionWidth,52);
             ui.Fill(band,Blue);
+            if (ChoosingOperationTarget)
+            {
+                title=OperationHint(v,false);
+                ui.Fit(new Rect(x+12,band.y,orderWidth-24,band.height),
+                    "Left-click a target or choose a row in Operations. Right-click to cancel.",17,White,true);
+                CommandKey(new Rect(x+orderWidth,band.y,ActionWidth-orderWidth,band.height),
+                    "Cancel","Esc",ClearOperationTarget,active:true);
+                return null;
+            }
             if (placement is Hull.Ferry or Hull.Dock)
             {
                 Hull mode=placement.Value;
@@ -543,15 +572,17 @@ namespace Crossing
             else if (building && t.Count==1 && t.First!=null && t.First.State==Work.Build &&
                 (t.First.PaidAlloy>0 || t.First.PaidRare>0))
                 title="Build   /   Reserved "+RidgeFee(t.First)+".";
-            else if (building && v.Layout.Coastal) title="Choose a building or right-click a deposit, woodlot or foundation.";
+            else if (building && v.Layout.Coastal) title="L   Faction sites   ·   Right-click a deposit, woodlot or foundation.";
             else if (building) title=v.Layout.FreePlacement ?
-                "Choose a building, then click terrain. Right-click a foundation to resume." :
+                "L   Faction sites   ·   Choose a building, then click terrain. Right-click a foundation to resume." :
                 "Build   /   Right-click to gather or repair an ally.";
             else if (t.First!=null && t.First.BuildTicks>0) title="Construction   /   Paid "+RidgeFee(t.First)+".";
             else if (t.Count>0 && t.Count==t.Recon) title="Scouts are unarmed. Right-click ground to explore.";
             else if (t.Vessels>0) title="Right-click open water to sail. Select one vessel to berth at a friendly dock.";
+            else if (t.Count==1 && t.First!=null && RidgeDesigns.Added(t.First.Kind))
+                title=OperationPurpose(v,t.First);
             else if (t.Count>0) title="Right-click a visible enemy to attack.";
-            else title=v.Layout.Coastal ? "Destroy all completed enemy land buildings." : "Destroy every completed enemy building.";
+            else title="Destroy the opposing HQs, depots and towers.";
             // A live build, resume or paid order always keeps its normal
             // button. An unavailable construction row can describe the team.
             if (t.Count==1 && t.First?.Kind==Hull.Ferry)
@@ -650,6 +681,13 @@ namespace Crossing
                     ui.Fit(caption,(launching ? "Launch " : train ? "Train " : "Build ")+label,17,tint,true,TextAnchor.MiddleCenter);
                     ui.Fit(subline,cost,15,enabled ? White : Quiet,align:TextAnchor.MiddleCenter);
                 }
+            }
+            else if (!placement.HasValue && t.Count==1 && t.First is Contact active && active.BuildTicks==0 &&
+                (RidgeDesigns.Added(active.Kind) || active.Kind is Hull.Patrol or Hull.Heavy or Hull.Scout))
+            {
+                CommandKey(new Rect(x,band.y,158,band.height),"Operations","L",ToggleOperations,
+                    active:operationsOpen);
+                ui.Fit(new Rect(x+170,band.y,orderWidth-182,band.height),OperationStatus(v,active),16,White);
             }
             else
             {
@@ -850,7 +888,7 @@ namespace Crossing
         private readonly (Rect Body,float Radius,Contact? Unit)[] ridgeLeads=
             new (Rect,float,Contact?)[2];
 
-        private bool RidgeMarkers(DuelView v,bool builders,Rect projects,bool skimmers=false)
+        private bool RidgeMarkers(DuelView v,bool builders,Rect projects,bool skimmers=false,bool collectors=false)
         {
             var scene=ridge!;
             var lens=scene.Lens;
@@ -859,6 +897,7 @@ namespace Crossing
             bool visible=false;
             Vector2 pointer=Pointer/scale;
             bool inspect=!dragging && !PlacingBridge && !PlacingCampus && pointer.y>=120 && pointer.y<ui.H-142 &&
+                !(operationsOpen && OperationsArea.Contains(pointer)) &&
                 (crossingsOpen || !InsetFrame(v.Layout).Contains(pointer)) &&
                 !projects.Contains(pointer) && !(planning && PlanBox.Contains(pointer));
             if (!inspect) pointer=new Vector2(-10000,-10000);
@@ -874,6 +913,7 @@ namespace Crossing
             {
                 ridgePins.Add(new Rect(FieldMargin,73,ToolEdges[ToolEdges.Length-1]-FieldMargin,42));
                 ridgePins.Add(FirstOrderArea);
+                if (operationsOpen) ridgePins.Add(OperationsArea);
                 if (planning) ridgePins.Add(PlanBox);
             }
             if (!crossingsOpen) ridgePins.Add(InsetFrame(v.Layout));
@@ -978,6 +1018,8 @@ namespace Crossing
                 };
                 if (own && u.BuildTicks>0) name+=HasBuilder(v,u) ? $" {RidgeProgress(u)}%" : " · paused";
                 else if (own && u.Id==v.ResearchSite && v.Research!=0) name+=$" · Tech {StudyPercent(v)}%";
+                else if (own && u.Detail.Offline) name+=" · offline";
+                else if (own && u.Detail.Returning && RidgeEconomy.Trainer(u.Kind)) name+=" · cooling";
                 else if (own && u.State==Work.Blocked) name+=" · blocked";
                 else if (own && u.Queued>0) name+=expanded ? $" · {u.Queued} queued" : $" +{u.Queued}";
                 if(inspectSite && u.Maximum>0 && name.Length<=10) name+=$"  {u.Health}/{u.Maximum}";
@@ -1010,7 +1052,7 @@ namespace Crossing
                     }
                 }
             }
-            RidgeSiteTags(v,builders,skimmers,pointer,nodeLabel,padLabel);
+            RidgeSiteTags(v,builders || collectors,skimmers,pointer,nodeLabel,padLabel);
             if (detail!=null && detailGap<ui.H*.25f && !PlacingBridge && !PlacingCampus)
             {
                 bool mine=detail.Seat==v.Seat;

@@ -19,6 +19,8 @@ namespace Crossing
             internal Vector4 ContactPlane, Flight;
             internal int Transfers;
             internal float Facing, TurnRate, Gait;
+            internal float RampPitch;
+            internal bool BackingOff;
             public Quaternion Rotation => Quaternion.Euler(0,Heading,0);
         }
 
@@ -88,16 +90,45 @@ namespace Crossing
                 Mathf.Sin(angle),diagonal*(1+lift));
         }
 
+        // A land order ends at the physical bank. The route may reverse on
+        // the very next tick. Back clear while lifting the plate, then turn
+        // under the same clock as the hull, its crew and the picking volume.
+        private static void Ferry(DuelView view,Contact boat,ref Pose pose,float heading,float dt,bool first)
+        {
+            const float stowed=-84, degreesPerSecond=120;
+            if(!first && (view.Paused || view.Winner>=0)) return;
+            if(first || !pose.BackingOff) pose.Heading=heading;
+            else if(pose.RampPitch==stowed)
+            {
+                pose.Heading=Mathf.MoveTowardsAngle(pose.Heading,heading,dt*degreesPerSecond);
+                pose.BackingOff=Mathf.Abs(Mathf.DeltaAngle(pose.Heading,heading))>.001f;
+            }
+            bool landed=RidgeFleetView.Landed(view,boat,pose.Position,pose.Rotation);
+            float target=landed ? 0 : stowed;
+            pose.RampPitch=first ? target : Mathf.MoveTowards(pose.RampPitch,target,dt*degreesPerSecond);
+            if(landed) pose.BackingOff=true;
+        }
+
         private sealed class Track
         {
             public Pose Pose;
             private readonly (int tick, Vector3 position)[] samples = new (int, Vector3)[6];
             private int count, head;
 
+            // A lifted workshop can return in a new place with its original
+            // identity even if no intermediate report reached this observer.
+            public bool Relocated(Contact unit,int station)
+            {
+                if (!RidgeDesigns.Added(unit.Kind) || !RidgeDesigns.Building(unit.Kind)) return false;
+                var site = RidgeField.World(unit.X,unit.Y,station);
+                return site.x != Pose.Position.x || site.z != Pose.Position.z;
+            }
+
             public void Start(DuelView view, Contact unit, ValleyScene valley)
             {
                 count = head = 0;
                 float facing = unit.Seat == 0 ? 90 : -90;
+                if (RidgeDesigns.Added(unit.Kind)) facing = RidgeSpecialistView.Heading(unit);
                 Vector3 point;
                 if (RidgeFleetView.Afloat(unit.Kind))
                 {
@@ -118,6 +149,7 @@ namespace Crossing
                     Faction = unit.Seat == view.Seat ? view.Own : view.Rival,
                     Height = RidgeField.Height(view,unit), Radius = RidgeField.Radius(view,unit)
                 };
+                if(unit.Kind==Hull.Ferry) Ferry(view,unit,ref Pose,facing,0,true);
             }
 
             public void Push(int tick, Contact unit, int station)
@@ -126,6 +158,12 @@ namespace Crossing
                 // injury, replay an old hit, or delay a same-tick repair.
                 if (unit.Kind == Hull.Lead)
                     Pose.Damage = unit.Maximum > 0 ? Mathf.Clamp01(1f - unit.Health / (float)unit.Maximum) : 0;
+                if (RidgeDesigns.Added(unit.Kind))
+                {
+                    // Seating cargo or opening a parasol changes framing in place.
+                    Pose.Height = RidgeSpecialistView.Height(unit);
+                    Pose.Radius = RidgeSpecialistView.Radius(unit);
+                }
                 if (count == 0) count = 1;
                 else if (tick > samples[head].tick)
                 {
@@ -182,7 +220,8 @@ namespace Crossing
                     live.Remove(unit.Id);
                     // A different opening site repositions the same IDs at
                     // tick zero. It is a placement, not travel across the map.
-                    if (view.Tick == 0 && view.Layout.FreePlacement)
+                    if (view.Tick == 0 && view.Layout.FreePlacement || track.Pose.Kind != unit.Kind ||
+                        track.Relocated(unit,view.Layout.Station))
                         track.Start(view,unit,valley);
                 }
                 else
@@ -208,7 +247,7 @@ namespace Crossing
         public float Advance(DuelView view, ValleyScene valley, float frameDelta)
         {
             NewSession = latest == null || view.Tick < latest.Tick ||
-                latest.Seat != view.Seat || latest.Own != view.Own;
+                latest.Seat != view.Seat || latest.Own != view.Own || latest.PublicAudience != view.PublicAudience;
             float prior = clock;
             if (NewSession)
             {
@@ -245,24 +284,29 @@ namespace Crossing
                 {
                     // A vessel backs out of a slip without swinging its stern
                     // through a pier. Gun aim is independent of hull bearing.
-                    pose.Heading = RidgeFleetView.Heading(view.Layout,unit,previous);
+                    p.y = RidgeFleetView.Water;
+                    pose.Position = p;
+                    float heading=RidgeFleetView.Heading(view.Layout,unit,previous);
+                    if(unit.Kind==Hull.Ferry) Ferry(view,unit,ref pose,heading,dt,false);
+                    else pose.Heading=heading;
                     pose.Facing = pose.Heading;
                     pose.Weight = moving ? 1 : 0;
                     pose.Travel += delta.magnitude;
-                    p.y = RidgeFleetView.Water;
-                    pose.Position = p;
                     continue;
                 }
                 bool cutting=unit.Kind==Hull.Worker && unit.State==Work.Fell &&
                     unit.AimSite>=0 && unit.WorkTicks>0 && !moving;
-                if ((unit.Kind==Hull.Heavy || cutting) && (unit.FaceX!=0 || unit.FaceY!=0))
+                // Extraction and transfers have an observed bearing at rest.
+                // The other seat need not know the seam or transfer partner.
+                bool working = !moving && RidgeDesigns.Industrial(unit.Kind);
+                if ((unit.Kind==Hull.Heavy || cutting || working) && (unit.FaceX!=0 || unit.FaceY!=0))
                     facing=new Vector3(unit.FaceX,0,-unit.FaceY);
                 else if (!moving && target > 0 && live.TryGetValue(target,out var opponent))
                     facing = opponent.Sample(clock) - p;
                 if (facing.sqrMagnitude > 1e-12f)
                     pose.Facing = Mathf.Atan2(facing.x,facing.z) * Mathf.Rad2Deg;
                 pose.Heading = Mathf.SmoothDampAngle(previous,pose.Facing,
-                    ref pose.TurnRate,.085f,390f,dt);
+                    ref pose.TurnRate,.085f,RidgeDesigns.Landmark(unit.Kind) ? 64f : 390f,dt);
 
                 if (unit.Kind != Hull.Lead)
                 {
@@ -283,7 +327,7 @@ namespace Crossing
                     pose.Travel += delta.magnitude;
                     pose.Weight = Mathf.MoveTowards(pose.Weight, moving ? 1 : 0, dt * 10);
                 }
-                if (unit.Kind==Hull.Heavy) Plant(ref pose.ContactPlane,ref pose.Flight,ref pose.Transfers,delta,previous,pose.Heading,dt,unit.Id);
+                if (RidgeCompany.Armoured(unit.Kind,pose.Faction)) Plant(ref pose.ContactPlane,ref pose.Flight,ref pose.Transfers,delta,previous,pose.Heading,dt,unit.Id);
                 // Stopped actors retain the sampled height.
                 p.y = moving ? Surface(valley,p,unit.Kind) : pose.Position.y;
                 pose.Position = p;

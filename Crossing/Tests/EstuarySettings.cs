@@ -9,8 +9,9 @@ namespace Crossing
         internal static void EstuarySettings()
         {
             var stock = RidgeConfig.Default;
-            Require(RidgeConfig.Version == 14 && RidgeConfig.Count == 218 &&
-                Enumerable.Range(0, RidgeConfig.Count).Count(i => RidgeConfig.Setting(i).Live) == 208 &&
+            // Keep the original 218 fields, including ten setup locks. The
+            // versioned specialist tail is checked separately in RoleBindings.
+            Require(Enumerable.Range(0, 218).Count(i => RidgeConfig.Setting(i).Live) == 208 &&
                 stock.FerryCapacity == 4 && stock.FellTicks == 90 && stock.SkimmerTicks == 120 &&
                 stock.SkimmerLoad == 40 && stock.CoastSeams == 2 && stock.ShoalPairs == 3 &&
                 stock.CoastAlloy == 7400 && stock.CoastRare == 1200 && stock.ShoalAlloy == 8000,

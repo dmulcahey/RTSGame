@@ -1,0 +1,411 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        private sealed partial class RidgeOpponent
+        {
+            private static bool Operate(DuelView view,Contact actor,FieldOp op,int target,
+                Func<int,Directive,bool> apply) =>
+                RidgeActions.Need(view,actor,op,target).Length==0 &&
+                apply(view.Seat,new Directive(Maneuver.Operate,actor.Id,(int)op,target));
+
+            private static bool TrySweep(DuelView view,Contact actor,Contact enemy,Func<int,Directive,bool> apply)
+            {
+                if (actor.State==Work.Idle) return Operate(view,actor,FieldOp.Sweep,enemy.Id,apply);
+                // Finish the current approach. Reacquire and check the arc
+                // again on the next report before ordering an actual pass.
+                return actor.State is Work.Move or Work.Attack &&
+                    RidgeActions.SweepNeed(view.Layout,actor,enemy).Length==0 &&
+                    apply(view.Seat,new Directive(Maneuver.Stop,actor.Id));
+            }
+
+            private static bool OnDeck(Contact actor,RidgeMap map,int span) =>
+                RidgeStats.Mobile(actor.Kind) && !RidgeStats.Marine(actor.Kind) &&
+                Math.Abs(actor.X-OriginX)<=RidgeMap.GapHalf(span) &&
+                Math.Abs(actor.Y-map.SpanY(span))<=map.LaneClearance(span);
+
+            // Spot a used field deck from safety. An expired sighting is
+            // never grounds for keeping a scout, or firing, at that site.
+            private static bool WatchCrossing(DuelView view,Contact scout,Contact[] seen,
+                Func<int,Directive,bool> apply)
+            {
+                var map=view.Layout;
+                if (!UnderFire(view,scout.X,scout.Y))
+                for (int i=0;i<view.Passages.Length;i++)
+                {
+                    if (!RidgeBridgePermit.IsField(i) || !map.Open(i) || !view.Passages[i].Seen ||
+                        Distance(scout,OriginX,map.SpanY(i))>Squared(RidgeTactics.Sight(view,scout,OriginX,map.SpanY(i))) ||
+                        !map.FireLine(scout.X,scout.Y,OriginX,map.SpanY(i)) ||
+                        !seen.Any(c=>OnDeck(c,map,i))) continue;
+                    if (scout.Detail.Deployed) return true;
+                    if (scout.State==Work.Move) return apply(view.Seat,new Directive(Maneuver.Stop,scout.Id));
+                    return Operate(view,scout,FieldOp.Service,0,apply);
+                }
+                return scout.Detail.Deployed && Operate(view,scout,FieldOp.StandDown,0,apply);
+            }
+
+            private static bool DenyCrossing(DuelView view,Contact gun,Contact[] ours,Contact[] seen,
+                Func<int,Directive,bool> apply)
+            {
+                if (gun.Rounds==0 || seen.Length<2) return false;
+                var map=view.Layout;
+                for (int i=0;i<view.Passages.Length;i++)
+                {
+                    if (!RidgeBridgePermit.IsField(i) || !map.Open(i) ||
+                        Distance(gun,OriginX,map.SpanY(i))>Squared(gun.Reach) ||
+                        !map.FireLine(gun.X,gun.Y,OriginX,map.SpanY(i)) ||
+                        !RidgeBridgePermit.Target(view,i) || ours.Any(c=>OnDeck(c,map,i)) ||
+                        seen.Count(c=>OnDeck(c,map,i))<2) continue;
+                    return gun.State==Work.Breach && gun.Span==i ||
+                        apply(view.Seat,new Directive(Maneuver.Breach,gun.Id,i));
+                }
+                return false;
+            }
+
+            private sealed partial class SupplyMap
+            {
+                private bool Crossing(Contact rig,ref int alloy,out Contact? surveyor,Func<int,Directive,bool> apply)
+                {
+                    surveyor=null;
+                    if (!view.Layout.FreeBanks || Front==null || view.Config.OuterLimit==0 ||
+                        ours.Any(c=>c.State==Work.Engineer)) return false;
+                    var map=view.Layout;
+                    int bank=RidgeBridgePermit.BankOf(rig.X);
+                    if (bank!=RidgeBridgePermit.BankOf(Front.X)) return false;
+                    // A single open flanking route is enough. Prefer restoring
+                    // known foundations. The public map supplies the candidate
+                    // geography, current sightings can veto either landing.
+                    var spans=Enumerable.Range(0,view.Passages.Length).Where(RidgeBridgePermit.IsField);
+                    if (spans.Any(i=>view.Passages[i].Open)) return false;
+                    foreach (int i in spans.OrderByDescending(i=>view.Passages[i].Built))
+                    {
+                        var permit=RidgeBridgePermit.Preview(view,i);
+                        if (permit.Assigned || permit.LimitReached) continue;
+                        int x=map.Approach(i,bank).X;
+                        int stand=RidgeBridgePermit.StandX(map,i,bank,rig.Kind);
+                        int y=0;
+                        bool accessible=false;
+                        for(int offset=0;offset<5;offset++)
+                        {
+                            int preference=Front.Y+(offset%2==0 ? 1 : -1)*((offset+1)/2)*view.Config.ScanRadius;
+                            if (!map.TryBridgeSite(i,preference,out int candidate) ||
+                                UnderFire(view,x,candidate) || UnderFire(view,map.Approach(i,1-bank).X,candidate) ||
+                                RidgeConvoy.Plan(map,rig.Kind,rig.X,rig.Y,stand,candidate)==null) continue;
+                            y=candidate;
+                            accessible=true;
+                            break;
+                        }
+                        if (!accessible) continue;
+                        if (rig.Kind==Hull.Cradle && !rig.Detail.Fitted)
+                        {
+                            var hall=ours.FirstOrDefault(c=>c.Kind==Hull.Hall && c.BuildTicks==0);
+                            if (hall==null) return false;
+                            return Operate(view,rig,FieldOp.BridgeKit,hall.Id,apply) ||
+                                Approach(rig,new RidgeSite(hall),apply);
+                        }
+                        if (rig.Kind==Hull.Shuttle && !RidgeActions.Surveyed(view,x,y))
+                        {
+                            if (!view.HomeWorks.Online) return false;
+                            if (ours.Any(c=>c.Kind==Hull.Thimble && (c.Detail.Mode==FieldOp.Survey ||
+                                c.State==Work.Move && c.Detail.Mode==FieldOp.None &&
+                                Squared(c.TargetX-x)+Squared(c.TargetY-y)<=Squared(view.Config.ScanRadius)))) return true;
+                            foreach (var hand in ours.Where(c=>c.Kind==Hull.Thimble && c.Detail.Mode==FieldOp.None &&
+                                c.State is Work.Idle or Work.Gather && c.BoardingId==0 && c.Cargo==0 &&
+                                RidgeBridgePermit.BankOf(c.X)==bank).OrderBy(c=>c.State!=Work.Idle).ThenBy(c=>Distance(c,x,y)))
+                            {
+                                if (hand.State==Work.Gather && apply(view.Seat,new Directive(Maneuver.Stop,hand.Id)))
+                                { surveyor=hand; return true; }
+                                int px=RidgeBridgePermit.StandX(map,i,bank,hand.Kind);
+                                // Leave the reel's full turning circle free.
+                                // A survey may be taken alongside the stand.
+                                int gap=RidgeConvoy.Radius(hand.Kind)+RidgeConvoy.Radius(rig.Kind)+Clearance;
+                                if (Distance(hand,x,y)<=Squared(view.Config.ScanRadius) &&
+                                    Distance(hand,stand,y)>=Squared(gap) && Operate(view,hand,FieldOp.Survey,0,apply))
+                                { surveyor=hand; return true; }
+                                for (int sign=-1;sign<=1;sign+=2)
+                                {
+                                    int py=y+sign*gap;
+                                    if (Squared(px-x)+Squared(py-y)>Squared(view.Config.ScanRadius) ||
+                                        UnderFire(view,px,py) || !RidgeConvoy.Fits(map,hand.Kind,px,py)) continue;
+                                    if (apply(view.Seat,new Directive(Maneuver.March,hand.Id,px,py)))
+                                    { surveyor=hand; return true; }
+                                }
+                            }
+                            continue;
+                        }
+                        var order=permit.ChooseSite ? new Directive(Maneuver.SiteBridge,rig.Id,i,y) :
+                            new Directive(Maneuver.Engineer,rig.Id,i);
+                        if (alloy<permit.Alloy) return true;
+                        if (permit.UnavailableAtBank(rig) ||
+                            !RidgeBridgePermit.Allows(view,order)) continue;
+                        if (apply(view.Seat,order)) { alloy-=permit.Alloy; return true; }
+                    }
+                    return false;
+                }
+
+                private HashSet<int>? patients;
+                private bool FreeForDuty(Contact actor) => patients?.Contains(actor.Id)!=true;
+                private bool Treat(Contact provider,FieldOp action,Contact patient,Func<int,Directive,bool> apply)
+                {
+                    if (!FreeForDuty(patient) || !Operate(view,provider,action,patient.Id,apply)) return false;
+                    (patients??=new()).Add(patient.Id);
+                    return true;
+                }
+
+                // These jobs are issued before idle hands return to their ore
+                // lanes. A crew assigned here may not take a second order from
+                // the same report. Ongoing actions retain their own targets.
+                internal void FieldOrders(Contact[] seen,ref Contact[] workers,ref Contact[] army,
+                    ref Contact[] scouts,ref int alloy,ref RidgeRecruitment roster,Func<int,Directive,bool> apply)
+                {
+                    foreach (var c in ours)
+                        if (c.Kind is Hull.Cradle or Hull.Workshop or Hull.Procession &&
+                            c.Detail.Mode is FieldOp.Service or FieldOp.Recover && c.Detail.Target>0)
+                            (patients??=new()).Add(c.Detail.Target);
+                    if (view.Own==Side.Custodians)
+                    {
+                        foreach (var clinic in ours)
+                            if (clinic.Kind==Hull.Clinic && clinic.BuildTicks==0)
+                            {
+                                var hand=Staff(clinic,workers,apply);
+                                if (hand!=null) workers=Array.FindAll(workers,c=>c!=hand);
+                            }
+                    }
+                    else if (!roster.Full && view.HomeWorks.Phase is SitePhase.Cold or SitePhase.Moving or SitePhase.Disabled &&
+                        !Present(Hull.Thimble))
+                    {
+                        var home=ours.FirstOrDefault(c=>c.Kind==Hull.Base && c.BuildTicks==0);
+                        if (home!=null && Operate(view,home,FieldOp.Recover,0,apply)) roster.AddJob(Hull.Thimble);
+                    }
+
+                    Contact? surveyor=null;
+                    var rig=ours.FirstOrDefault(c=>c.Kind is Hull.Cradle or Hull.Shuttle && c.State==Work.Idle &&
+                        c.Detail.Mode==FieldOp.None && c.BoardingId==0);
+                    bool bridging=rig!=null && Crossing(rig,ref alloy,out surveyor,apply);
+                    var caller=ours.FirstOrDefault(c=>c.Kind==Hull.Sifter && c.Cargo>0 && c.Detail.Mode==FieldOp.None);
+                    Contact? carrier=null;
+                    if (caller!=null)
+                    {
+                        foreach (var hand in ours.Where(c=>c!=surveyor && c.Kind==Hull.Thimble &&
+                            c.Cargo==0 && c.State is Work.Idle or Work.Gather && c.Detail.Mode==FieldOp.None)
+                            .OrderBy(c=>c.State!=Work.Idle).ThenBy(c=>Distance(c,caller.X,caller.Y)))
+                            if (hand.State==Work.Gather ? apply(view.Seat,new Directive(Maneuver.Stop,hand.Id)) :
+                                Operate(view,caller,FieldOp.Transfer,hand.Id,apply))
+                            { carrier=hand; break; }
+                    }
+                    foreach (var actor in ours)
+                    {
+                        if (!RidgeDesigns.Added(actor.Kind) || actor.BuildTicks!=0 || actor.BoardingId!=0 ||
+                            actor==surveyor || actor==carrier || actor==rig && bridging || actor.State!=Work.Idle ||
+                            !FreeForDuty(actor) ||
+                            actor.Detail.Mode!=FieldOp.None && actor.Kind is not (Hull.Procession or Hull.Mover))
+                            continue;
+                        switch (actor.Kind)
+                        {
+                            case Hull.Sluice:
+                            case Hull.Sifter:
+                            case Hull.Thimble:
+                                Collect(actor,apply);
+                                break;
+                            case Hull.Ward:
+                                Operate(view,actor,FieldOp.Deploy,0,apply);
+                                break;
+                            case Hull.Parasol:
+                                Canopy(actor,apply);
+                                break;
+                            case Hull.Cradle:
+                                Rescue(actor,apply);
+                                break;
+                            case Hull.Bailiff:
+                                Dislodge(actor,seen,apply);
+                                break;
+                            case Hull.Workshop:
+                                foreach (var patient in ours)
+                                    if (patient.Health<patient.Maximum &&
+                                        Treat(actor,FieldOp.Service,patient,apply)) break;
+                                break;
+                            case Hull.Procession:
+                                if (actor.Detail.Mode==FieldOp.None)
+                                    Operate(view,actor,FieldOp.Service,0,apply);
+                                else if (Front!=null && Distance(actor,Front.X,Front.Y)>Squared(view.Config.RelaySight+
+                                    RidgeConvoy.Radius(actor.Kind))) Approach(actor,new RidgeSite(Front),apply);
+                                break;
+                            case Hull.Mover:
+                                MoveShop(actor,apply);
+                                break;
+                        }
+                    }
+
+                    // A repair is interrupted by a new march or ore job.
+                    // Reserve a patch and the actual patient, never a class
+                    // of units or an extra production slot.
+                    if (patients!=null)
+                    {
+                        workers=Array.FindAll(workers,FreeForDuty);
+                        army=Array.FindAll(army,FreeForDuty);
+                        scouts=Array.FindAll(scouts,FreeForDuty);
+                        alloy=Math.Max(0,alloy-view.Config.RepairCost*patients.Count);
+                    }
+                }
+
+                private Contact? Staff(Contact clinic,Contact[] workers,Func<int,Directive,bool> apply)
+                {
+                    if (clinic.Detail.Mode!=FieldOp.None)
+                    {
+                        if (workers.Length<2) Operate(view,clinic,FieldOp.StandDown,0,apply);
+                        else if (clinic.Detail.Deployed)
+                        {
+                            bool repair=ours.Any(c=>c!=clinic && c.Health<c.Maximum && c.BuildTicks==0 &&
+                                RidgeActions.CivicReach(view.Layout,clinic.Kind,clinic.X,clinic.Y,c.Kind,c.X,c.Y,
+                                    view.Config.RelaySight) && c.Crew.Members>=CrewInfo.Complement(c.Kind));
+                            var shift=repair ? FieldOp.Repair : FieldOp.Treat;
+                            if (clinic.Detail.Mode!=shift) Operate(view,clinic,shift,0,apply);
+                        }
+                        return null;
+                    }
+                    if (workers.Length<SlotCount || UnderFire(view,clinic.X,clinic.Y)) return null;
+                    foreach (var hand in workers.Where(c=>Eligible(c) && FreeForDuty(c) && c.Cargo==0 &&
+                        c.State is Work.Idle or Work.Gather).OrderBy(c=>c.State!=Work.Idle)
+                        .ThenBy(c=>Distance(c,clinic.X,clinic.Y)))
+                    {
+                        if (hand.State==Work.Idle ? Operate(view,clinic,FieldOp.Service,hand.Id,apply) :
+                            apply(view.Seat,new Directive(Maneuver.Stop,hand.Id))) return hand;
+                    }
+                    return null;
+                }
+
+                private bool Approach(Contact actor,RidgeSite site,Func<int,Directive,bool> apply,bool axial=false)
+                {
+                    foreach (var door in Enumerable.Range(0,axial ? 4 : RidgeSite.ExitCount)
+                        .Select(i=>RidgeConvoy.Door(site,actor.Kind,i)).OrderBy(p=>Distance(actor,p.X,p.Y)))
+                    {
+                        if (UnderFire(view,door.X,door.Y) || !RidgeConvoy.Fits(view.Layout,actor.Kind,door.X,door.Y) ||
+                            ours.Any(c=>c!=actor && RidgeStats.Mobile(c.Kind) &&
+                                TargetOverlap(actor.Kind,door.X,door.Y,c.Kind,c.TargetX,c.TargetY))) continue;
+                        if (Distance(actor,door.X,door.Y)<Squared(Clearance)) return true;
+                        if (apply(view.Seat,new Directive(Maneuver.March,actor.Id,door.X,door.Y))) return true;
+                    }
+                    return false;
+                }
+
+                private void Rescue(Contact actor,Func<int,Directive,bool> apply)
+                {
+                    if (actor.Detail.Fitted)
+                    {
+                        var hall=ours.FirstOrDefault(c=>c.Kind==Hull.Hall && c.BuildTicks==0);
+                        if (hall!=null && !Operate(view,actor,FieldOp.BridgeKit,hall.Id,apply))
+                            Approach(actor,new RidgeSite(hall),apply);
+                        return;
+                    }
+                    foreach (var host in ours.Where(c=>c.Kind is Hull.Depot or Hull.Base && !c.HoldPost &&
+                        view.Residents.Any(r=>r.Host==c.Id && !r.Leaving) && (c.BlockedExit || UnderFire(view,c.X,c.Y))))
+                        if (Operate(view,actor,FieldOp.Evacuate,host.Id,apply) || Approach(actor,new RidgeSite(host),apply)) return;
+                    foreach (var patient in ours.Where(c=>RidgeActions.RescueHull(c.Kind) && FreeForDuty(c) && c.Health<c.Maximum &&
+                        c.State==Work.Idle && c.Detail.Mode==FieldOp.None && !UnderFire(view,c.X,c.Y))
+                        .OrderBy(c=>Distance(actor,c.X,c.Y)))
+                    {
+                        if (Treat(actor,FieldOp.Recover,patient,apply)) return;
+                        int r=RidgeConvoy.Radius(patient.Kind);
+                        if (Approach(actor,new RidgeSite(patient.Id,patient.Seat,patient.Kind,patient.X,patient.Y,r,r),apply)) return;
+                    }
+                }
+
+                private void Dislodge(Contact actor,Contact[] seen,Func<int,Directive,bool> apply)
+                {
+                    foreach (var enemy in seen.Where(e=>e.Kind is Hull.Scout or Hull.Worker or Hull.Patrol)
+                        .OrderBy(e=>Distance(actor,e.X,e.Y)))
+                    {
+                        if (Operate(view,actor,FieldOp.Dislodge,enemy.Id,apply)) return;
+                        if (!ours.Any(c=>c.BuildTicks==0 && RidgeActions.CivicExit(view.Layout,c.Kind,c.X,c.Y,
+                            enemy.Kind,enemy.X,enemy.Y,c.Queued>0 ? c.Next : Hull.Worker))) continue;
+                        int r=RidgeConvoy.Radius(enemy.Kind);
+                        if (Approach(actor,new RidgeSite(enemy.Id,enemy.Seat,enemy.Kind,enemy.X,enemy.Y,r,r),apply)) return;
+                    }
+                }
+
+                private void Collect(Contact actor,Func<int,Directive,bool> apply)
+                {
+                    bool thimble=actor.Kind==Hull.Thimble;
+                    var home=view.HomeWorks;
+                    if (thimble && home.Phase is SitePhase.Disabled or SitePhase.Cold or SitePhase.Moving)
+                    {
+                        bool restart=home.Phase==SitePhase.Disabled && home.Committed && actor.CargoKind==0 &&
+                            actor.Cargo>=view.Config.Load(false);
+                        if (restart || actor.Health<actor.Maximum)
+                        {
+                            if (!Operate(view,actor,restart ? FieldOp.Recover : FieldOp.Repair,0,apply))
+                                Approach(actor,home.Footprint(view.Seat,view.Own),apply,true);
+                            return;
+                        }
+                    }
+                    if (actor.Cargo>0)
+                    {
+                        if (actor.Kind!=Hull.Sifter) Operate(view,actor,FieldOp.Unload,0,apply);
+                        return;
+                    }
+                    if (thimble && !actor.Detail.Deployed && Operate(view,actor,FieldOp.Survey,0,apply)) return;
+                    if (thimble && home.Phase!=SitePhase.Disabled &&
+                        ours.Any(c=>c.Kind==Hull.Sifter && c.Detail.Partner==0)) return;
+                    foreach (var id in seams.Where(i=>!IsRare(view.Layout.Site(i).Type))
+                        .OrderBy(i=>Distance(actor,view.Layout.Site(i).X,view.Layout.Site(i).Y)))
+                    {
+                        if (RidgeActions.HarvestAccess(view,actor,id) &&
+                            apply(view.Seat,new Directive(Maneuver.Gather,actor.Id,id))) return;
+                    }
+                }
+
+                private void Canopy(Contact actor,Func<int,Directive,bool> apply)
+                {
+                    var home=view.HomeWorks;
+                    bool cool=home.Online && ours.Count(c=>c.Queued>0 && RidgeActions.FarHot(c.Next))>
+                        RidgeActions.FarCooling(view);
+                    if (actor.Detail.Deployed)
+                    {
+                        if (cool && !actor.Detail.Fitted || actor.Detail.Fitted && !home.Online)
+                            Operate(view,actor,FieldOp.Pack,0,apply);
+                        return;
+                    }
+                    if (cool!=actor.Detail.Fitted)
+                    {
+                        var yard=ours.FirstOrDefault(c=>c.Kind==Hull.Radiator && c.BuildTicks==0 && !c.Detail.Offline);
+                        if (yard!=null && (Operate(view,actor,cool ? FieldOp.Cooling : FieldOp.Cover,yard.Id,apply) ||
+                            Approach(actor,new RidgeSite(yard),apply))) return;
+                    }
+                    if (actor.Detail.Fitted && !RidgeActions.AtFarShop(view.Layout,view.Seat,home,
+                        actor.X,actor.Y,view.Config.CanopyRadius) && Approach(actor,home.Footprint(view.Seat,view.Own),apply)) return;
+                    Operate(view,actor,FieldOp.Deploy,0,apply);
+                }
+
+                private void MoveShop(Contact mover,Func<int,Directive,bool> apply)
+                {
+                    var d=mover.Detail;
+                    if (d.Load>0)
+                    {
+                        if (d.Offline && !Operate(view,mover,FieldOp.Unload,0,apply) &&
+                            !Operate(view,mover,FieldOp.Return,0,apply))
+                            foreach (var crane in ours)
+                                if (crane.Kind==Hull.Crane && !UnderFire(view,crane.X,crane.Y) &&
+                                    Operate(view,mover,FieldOp.Relocate,crane.Id,apply)) break;
+                        return;
+                    }
+                    if (d.Mode!=FieldOp.None) return;
+                    foreach (var lot in ours.Where(c=>c.Kind==Hull.Workshop && c.Queued==0 && c.BuildTicks==0))
+                    {
+                        var pair=RidgeActions.CranePair(view,lot.X,lot.Y);
+                        var origin=ours.FirstOrDefault(c=>c.Id==pair.Origin);
+                        var away=ours.FirstOrDefault(c=>c.Id==pair.Away);
+                        if (origin==null || away==null || FrontDistance(away)>=FrontDistance(origin) ||
+                            UnderFire(view,away.X,away.Y)) continue;
+                        if (Operate(view,mover,FieldOp.MoveShop,lot.Id,apply)) return;
+                    }
+                }
+            }
+        }
+    }
+}

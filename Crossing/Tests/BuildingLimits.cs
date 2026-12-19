@@ -18,8 +18,8 @@ namespace Crossing
                 (Key: "dockLimit",  Slot: 187, Role: Hull.Dock,  Initial: 2, Max: 4)
             };
             var standard = RidgeConfig.Default;
-            Require(RidgeConfig.MaxLandBuildingsPerSide == 24 && RidgeConfig.MaxDocks == 4 &&
-                RidgeConfig.MaxBuildingsPerSide == 28 && standard.BuildingLimit((Hull)255) == 0,
+            Require(RidgeConfig.MaxLandBuildingsPerSide == 34 && RidgeConfig.MaxDocks == 4 &&
+                RidgeConfig.MaxBuildingsPerSide == 38 && standard.BuildingLimit((Hull)255) == 0,
                 "Building transport capacity or unknown role");
             var text = standard.ExportText();
             var solo = Match(solo: true);

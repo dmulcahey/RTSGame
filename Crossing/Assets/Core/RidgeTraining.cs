@@ -58,6 +58,14 @@ namespace Crossing
         {
             int seat = producer.Seat;
             if (donorId < 0 || lastJobId[seat] == int.MaxValue) return Standby.Capacity;
+            if (producer.Detail.Offline || producer.Kind==Hull.Workshop && producer.Detail.Mode==FieldOp.Service)
+                return Standby.NoReceiver;
+            if (RidgeDesigns.Added(kind))
+            {
+                var view=RidgeView(seat);
+                var source=System.Array.Find(view.Units,c=>c.Id==producer.Id);
+                if(source==null || RidgeDesigns.Prerequisite(view,source,kind).Length!=0) return Standby.Research;
+            }
             var site = new RidgeProducer(producer.Kind, producer.Id, producer.Training.Count,
                 producer.Health > 0 && producer.BuildTicks == 0);
             var status = roster.Check(site, kind, donorId > 0, keepStock, keepPremium);
@@ -132,6 +140,7 @@ namespace Crossing
 
         private int SiteExitCount => layout.FreePlacement ? RidgeSite.ExitCount : RidgeLayout.SlotCount;
         private (int X,int Y) SiteExit(Unit site,int index) =>
+            site.Kind==Hull.Procession ? RidgeConvoy.Door(SiteOf(site),Hull.Worker,index) :
             layout.FreePlacement ? SiteOf(site).Exit(index) : layout.ExitAt(site.Pad,index);
 
         // Evacuation and training use the same physical openings. A rally
@@ -140,6 +149,8 @@ namespace Crossing
         private bool ReleaseDoor(Unit host,Unit occupant,Hull kind,bool protect,
             out (int X,int Y) exit)
         {
+            if(RidgeConvoy.Large(kind) || RidgeConvoy.Large(host.Kind))
+                return ConvoyDoor(host,occupant,kind,protect,out exit);
             exit=default;
             bool directs=layout.FreePlacement && host.HasRally;
             int x=host.RallyX,y=host.RallyY;
@@ -174,6 +185,8 @@ namespace Crossing
         private void RidgeProduce(Unit producer)
         {
             var job = producer.Training.Peek();
+            if (producer.Detail.Offline || producer.Kind==Hull.Workshop && producer.Detail.Mode==FieldOp.Service ||
+                RidgeDesigns.Added(job.Kind) && !ProjectReady(producer.Seat,job.Kind) || !FarProduction(producer)) return;
             if (producer.QueueTicks > 0)
             {
                 if (--producer.QueueTicks > 0) return;
@@ -207,6 +220,7 @@ namespace Crossing
             {
                 child = RidgeAdd(producer.Seat, job.Kind, exit,job.Stats);
                 child.SalvageBasis = job.Alloy;
+                if(job.Kind==Hull.Thimble && job.Alloy==0) SpendSurveyor(producer.Seat);
                 if (job.Donor != null) CrewTransfer(job.Donor, child);
             }
             producer.Training.Dequeue();
@@ -237,7 +251,7 @@ namespace Crossing
             {
                 // Only refundable money held by this worker is available
                 // on reassignment. Ammunition already loaded is physical.
-                if (u.State == Work.Build) c.BuildTotal = u.ConstructionTicks;
+                if (u.State is Work.Build or Work.Engineer) c.BuildTotal = u.ConstructionTicks;
                 c.PaidAlloy = u.Escrow;
                 c.PaidRare = u.RareEscrow;
             }

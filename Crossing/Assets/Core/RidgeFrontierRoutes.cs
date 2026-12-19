@@ -20,6 +20,12 @@ namespace Crossing
             foreach(var u in view.Units)
                 if(u.Seat==view.Seat && u.Health>0 && u.BuildTicks==0 &&
                    Covers(u.X,u.Y,RidgeTactics.Sight(view,u,x,y))) return true;
+            int radius=RidgeActions.ShopVision(view.Own,view.HomeWorks,view.Config,view.Tick);
+            if(radius>0)
+            {
+                var shop=view.HomeWorks.Point(view.Layout,view.Seat);
+                if(Covers(shop.X,shop.Y,radius)) return true;
+            }
             int relay=RidgeFeature.Service(view.Seat);
             if(relay>=view.Features.Length || view.Features[relay].Health<=0) return false;
             var p=view.Layout.ServicePoint(view.Seat);

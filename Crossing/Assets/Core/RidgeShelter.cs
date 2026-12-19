@@ -6,6 +6,10 @@ namespace Crossing
 {
     public static class RidgeShelter
     {
+        public static bool Post(Hull host) => RidgeStanding.Producer(host) || host==Hull.Procession;
+        public static bool CanBoard(Hull guest,Hull host) =>
+            RidgeFleet.Weight(guest)>0 && (host==Hull.Ferry || Post(host));
+
         public static bool ProvidesCover(Hull kind, Side faction, CampusReport works) =>
             RidgeStanding.Armed(kind) || kind==Hull.Worker && works.LinkedCivic(faction) && works.Arrears==0;
 
@@ -63,7 +67,7 @@ namespace Crossing
 
         private int PostDamage(Unit target, int incoming)
         {
-            if (incoming <= 1 || !RidgeStanding.Producer(target.Kind)) return incoming;
+            if (incoming <= 1 || !RidgeShelter.Post(target.Kind)) return incoming;
             var q = Post(target);
             if (q == null || !q.Hold) return incoming;
             int guards = 0;
@@ -166,7 +170,7 @@ namespace Crossing
                 if (host == null || host.Seat != u.Seat || host.Health <= 0 ||
                     host.BuildTicks != 0) return false;
                 if(host.Kind==Hull.Ferry) return BoardFerry(u,host);
-                if(!RidgeStanding.Producer(host.Kind)) return false;
+                if(!RidgeShelter.Post(host.Kind) || host.Kind==Hull.Procession && !Stationary(host)) return false;
                 var post = Post(host);
                 if (AtRisk(host) && post?.Hold != true) return false;
                 if (Boarding(u, host.Id)) return true;
@@ -180,7 +184,7 @@ namespace Crossing
             {
                 if(o.Action!=Maneuver.Evacuate || !Ramp(u,out _)) return false;
             }
-            else if (!RidgeStanding.Producer(u.Kind)) return false;
+            else if (!RidgeShelter.Post(u.Kind)) return false;
             var q = Post(u);
             if (o.Action == Maneuver.HoldPost)
             {
@@ -223,7 +227,7 @@ namespace Crossing
         {
             var host = Find(crew.Receiver);
             if (host == null || host.Health <= 0 || host.BuildTicks != 0 || host.Seat != crew.Seat ||
-                host.Kind!=Hull.Ferry && !RidgeStanding.Producer(host.Kind) || (uint)crew.Slot >= SiteExitCount)
+                !RidgeShelter.CanBoard(crew.Kind,host.Kind) || host.Kind==Hull.Procession && !Stationary(host) || (uint)crew.Slot >= SiteExitCount)
             {
                 CancelBoarding(crew);
                 return;
@@ -345,14 +349,14 @@ namespace Crossing
         {
             v.Evacuated = evacuated[v.Seat];
             v.LostCrew = lostCrew[v.Seat];
-            int count = HousedCount(v.Seat);
+            int count = HousedCount(v.Seat) + (v.PublicAudience ? HousedCount(1-v.Seat) : 0);
             if (count > 0) v.Residents = new Resident[count];
             int index = 0;
             foreach (var c in v.Units)
             {
-                if (c.Seat != v.Seat) continue;
+                if (!v.Reports(c)) continue;
                 if (c.State == Work.Board) c.BoardingId = Find(c.Id)?.Receiver ?? 0;
-                if (!RidgeStanding.Producer(c.Kind) && c.Kind!=Hull.Ferry) continue;
+                if (!RidgeShelter.Post(c.Kind) && c.Kind!=Hull.Ferry) continue;
                 foreach (var q in quarters)
                 {
                     if (q.Host.Id != c.Id) continue;

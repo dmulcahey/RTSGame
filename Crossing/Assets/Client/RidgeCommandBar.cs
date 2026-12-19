@@ -14,8 +14,8 @@ namespace Crossing
         private static readonly Rect FirstOrderArea=new Rect(736,76,442,37);
         private Rect SelectionArea=>new Rect(FieldMargin,ui.H-FieldMargin-CommandHeight,SelectionWidth,CommandHeight);
         private Rect ActionArea=>new Rect((ui.W-1440)*.5f+360,SelectionArea.y,ActionWidth,CommandHeight);
-        private enum CommandTool { Orders, Roster, Services, Crossings, Tactics, Works }
-        private static readonly int[] ToolEdges={16,106,194,304,423,563,728};
+        private enum CommandTool { Orders, Roster, Services, Crossings, Tactics, Works, Operations }
+        private static readonly int[] ToolEdges={16,97,173,270,378,502,622,728};
         private static Rect ToolArea(CommandTool tool)
         {
             int i=(int)tool;
@@ -74,11 +74,17 @@ namespace Crossing
                     Bar(-1,-4,2,5);
                     Stroke(0,0,7,-3);
                     break;
+                case CommandTool.Operations:
+                    Bar(-8,-6,16,2);
+                    Bar(-8,4,16,2);
+                    Bar(-4,-8,3,6);
+                    Bar(2,2,3,6);
+                    break;
             }
         }
 
         private bool QuietTools=>!showFieldKeys && !ordersOpen && !rosterOpen && !utilitiesOpen &&
-            !crossingsOpen && !tacticsOpen && !campusOpen && !planning && !placement.HasValue;
+            !crossingsOpen && !tacticsOpen && !campusOpen && !operationsOpen && !planning && !placement.HasValue;
 
         private void CommandTab(CommandTool tool,string key,string label,Action activate,
             bool open,string detail="",bool warning=false)

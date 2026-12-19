@@ -25,6 +25,7 @@ namespace Crossing
         private RenderTexture[]? radiance;
         private readonly RidgeFilm april, lintel;
         private readonly RidgeIndustry industry;
+        private readonly RidgeSpecialistView specialists;
         private readonly RidgeFleetView fleet;
         private readonly RidgeCampusScene campuses;
         private readonly RidgeRoles roles;
@@ -107,6 +108,7 @@ namespace Crossing
             RenderSettings.ambientGroundColor = new Color(.41f,.378f,.328f);
             Company = new RidgeCompany(valley);
             industry = new RidgeIndustry(root,this,valley.CampusFoliage);
+            specialists = new RidgeSpecialistView(root,industry,valley);
             fleet = new RidgeFleetView(root);
             campuses=new RidgeCampusScene(root,valley.CampusMaterial);
             roles = new RidgeRoles(root);
@@ -207,8 +209,19 @@ namespace Crossing
         internal bool FleetHit(DuelView v,Contact c,Ray ray,out float depth) =>
             fleet.Hit(v,c,ray,out depth);
 
+        internal bool SpecialistHit(DuelView v,Contact c,Ray ray,out float depth) =>
+            specialists.Hit(v,c,ray,out depth);
+
+        internal Vector3 SpecialistHitPoint(Contact unit,Vector3 ground,Vector3 from) =>
+            specialists.Surface(unit,ground,from);
+
+        internal void SpecialistPreview(DuelView view,RidgeSite site,Color ink) =>
+            specialists.Preview(view,site,ink);
+
         internal Vector3 FleetHitPoint(DuelView v,Contact c,Vector3 ground,Vector3 from) =>
             fleet.Surface(v,c,ground,from);
+
+        internal RidgeCombatMount? PatrolLeaf(Contact unit) => roles.PatrolLeaf(unit);
 
         internal Vector3 CombatPort(DuelView view, Contact unit, Vector3 ground, Vector3 aim) =>
             unit.Kind==Hull.Cutter ? fleet.Fire(view,unit,ground,aim,UnitTime)
@@ -225,10 +238,12 @@ namespace Crossing
         public static float Height(DuelView view, Contact unit) => unit.Kind == Hull.Lead
             ? (Small(view,unit) ? RidgeFilm.LintelGameHeight : .77f)
             : RidgeFleetView.Afloat(unit.Kind) ? RidgeFleetView.Height(unit.Kind)
+            : RidgeDesigns.Added(unit.Kind) ? RidgeSpecialistView.Height(unit)
             : RidgeStats.Mobile(unit.Kind) ? .56f : RidgeIndustry.Height(unit.Kind);
         public static float Radius(DuelView view, Contact unit) => unit.Kind == Hull.Lead
             ? (Small(view,unit) ? RidgeFilm.LintelGameRadius : .82f)
             : RidgeFleetView.Afloat(unit.Kind) ? RidgeFleetView.HalfLength(unit.Kind,Small(view,unit))
+            : RidgeDesigns.Added(unit.Kind) ? RidgeSpecialistView.Radius(unit)
             : RidgeStats.Mobile(unit.Kind) ? .51f : RidgeIndustry.Radius(unit.Kind);
         internal static Vector3 SpanPoint(RidgeMap map,int x,int y)
         {
@@ -329,6 +344,7 @@ namespace Crossing
             // ResetRidge / Present(null) owns session teardown.
             shroud.CutDisplay();
             industry.Present(null);
+            specialists.Clear();
             fleet.Clear();
             effects.CutView(through);
             campuses.Present(null); // Audience and west share seat 0. Retire the outgoing steering sample.
@@ -427,13 +443,14 @@ namespace Crossing
             }
             requestedMode = requestedFocus = -1;
             CameraPath.Present(match != null,own,dt,time);
-            shroud.Present(match,Lens,fullMap);
+            shroud.Present(match,Lens,fullMap,motion);
             valley.FrameShops(Lens);
             if (walker.gameObject.activeSelf) april.SetLens(Lens);
             if (lintel.Root.gameObject.activeSelf) lintel.SetLens(Lens);
             // Capture before enabling any destructible site or combat light.
             if (radiance == null) CaptureDeck();
             industry.Present(match);
+            specialists.Present(match,motion);
             campuses.Present(match);
             fleet.Present(match,motion);
             rig.Reflect();
@@ -443,10 +460,11 @@ namespace Crossing
                 Company.Begin(Lens,rig.DeckMirror);
                 foreach (var c in match.Units)
                 {
-                    if (c.Kind == Hull.Lead || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;
+                    if (c.Kind == Hull.Lead || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind) ||
+                        RidgeDesigns.Added(c.Kind)) continue;
                     ref readonly var pose = ref motion[c.Id];
                     Quaternion rotation = pose.Rotation;
-                    Company.Add(c.Id,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,c.Kind == Hull.Heavy,pose.ContactPlane,pose.Flight);
+                    Company.Add(c.Id,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,RidgeCompany.Armoured(c.Kind,pose.Faction),pose.ContactPlane,pose.Flight);
                     // The head may traverse independently of a Heavy's armoured
                     // front. Only use a visible contact, never order coordinates.
                     int focus = c.FiringAt > 0 ? c.FiringAt : c.AttackId;
@@ -484,6 +502,7 @@ namespace Crossing
             fleet.Dispose();
             roles.Dispose();
             campuses.Dispose();
+            specialists.Dispose();
             industry.Dispose();
             Company.Dispose();
             lintel.Dispose();

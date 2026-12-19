@@ -104,6 +104,36 @@ Shader "Crossing/RidgeImpulse"
                 half age = saturate(s.uv.w);
                 half4 tint = s.pigment;
                 half edge = clamp(max(fwidth(p.x), fwidth(p.y)) * .52h, .032h, .48h);
+                // RotationSpeed has used either radians or degrees across stream paths.
+                if ((abs(spin+1.25664h)<.01h || abs(spin+72.h)<.04h) && tint.r>2*tint.b)
+                {
+                    half u=.84h*p.x+.54h*p.y;
+                    half v=-.54h*p.x+.84h*p.y;
+                    half bend=sin(u*4.1h+age*2.h);
+                    half z=v-.29h*bend;
+                    half width=.102h+.053h*cos(5.h*u+age*3.h)+.049h*u;
+                    half d=max(abs(z)-width,abs(u)-.80h);
+                    half glint=pow(saturate(.5h+.5h*cos(9.h*u+age*8.h)),6.h);
+                    half3 foil=half3(.96h,.438h,.055h)*(.78h+.28h*bend+z*2.h)+glint*half3(.97h,.77h,.33h);
+                    return half4(foil,tint.a*(1-smoothstep(-edge,edge,d)));
+                }
+                // Broken squat scales. Tumble varies the exposed face but
+                // always leaves a dark return and a small rolled rim.
+                if(tint.b>1.45h*tint.r && (abs(spin+4.276h)<.014h || abs(spin+5.533h)<.014h ||
+                    abs(spin+245.h)<.15h || abs(spin+317.h)<.15h))
+                {
+                    half u=p.x;
+                    half v=p.y+.13h*u;
+                    half breadth=.47h+.10h*cos(5.6h*age+spin);
+                    half d=max(abs(u)-.79h,abs(v)-breadth);
+                    d=max(d,.78h*u+.65h*v-.67h);
+                    d=max(d,-.43h*u-.91h*v-.55h);
+                    half glint=saturate(1-11*abs(v+.22h+.16h*u));
+                    half lip=saturate(1-9*abs(d+.092h));
+                    half3 face=half3(.036h,.030h,.025h)+.105h*glint+.19h*lip;
+                    half coverage=1-smoothstep(-edge,edge,d);
+                    return half4(face,coverage*min(1,2.45h*tint.a));
+                }
                 if (abs(spin) > .001h) return Flake(p, spin, age, tint, edge);
 
                 // Remove the common fade when classifying fragments. A cooling

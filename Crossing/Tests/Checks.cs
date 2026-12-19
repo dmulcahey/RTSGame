@@ -22,6 +22,11 @@ internal static class Checks
             DuelChecks.FleetChecks, DuelChecks.HullPriority,
             DuelChecks.EstuaryHarvest, DuelChecks.PortDenial, DuelChecks.BeachConvoy,
             DuelChecks.EstuaryAI };
+        RunProbes(cases);
+    }
+
+    private static void RunProbes(params Action[] cases)
+    {
         var failures = new System.Collections.Generic.List<Exception>();
         foreach (var probe in cases)
         {
@@ -37,6 +42,24 @@ internal static class Checks
 
     public static void Main()
     {
+        if (Environment.GetEnvironmentVariable("CROSSING_ROLE_HOST") == "1")
+        {
+            NetworkChecks.RoleHost(Path.GetFullPath("Builds/Host/CrossingServer"));
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("CROSSING_RIDGE_ROLES") == "1")
+        {
+            RunProbes(DuelChecks.FieldReports, DuelChecks.SpecialistSettings, DuelChecks.TacticalIntegration,
+                DuelChecks.ConvoyChecks, DuelChecks.CustodianServices, DuelChecks.FarShoreServices,
+                DuelChecks.IndustrialHarvest, DuelChecks.SpecialistBridges, DuelChecks.LandmarkChecks,
+                DuelChecks.Endings);
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("CROSSING_RIDGE_OPENINGS") == "1")
+        {
+            RunProbes(DuelChecks.FactionOpponent, DuelChecks.CoastExpedition);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("CROSSING_OUTPOST") == "1")
         {
             DuelChecks.OutpostChecks();

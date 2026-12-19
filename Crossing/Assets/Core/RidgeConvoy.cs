@@ -1,0 +1,218 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    // Use one swept envelope from the production bay through a field order.
+    // A turn can present either end and its outer corner to a nearby wall.
+    // The packed building occupies the mover's existing freight cradle.
+    public static class RidgeConvoy
+    {
+        // Two millimetres allow independently rounded centres in reports.
+        private const int Rounding = 2;
+        private static readonly int[] radii = TurningCircles();
+        private static int[] TurningCircles()
+        {
+            var sizes = new int[(int)RidgeDesigns.Last + 1];
+            foreach (var design in RidgeDesigns.All)
+            {
+                if (design.Speed == 0) continue;
+                long square = (long)design.Width * design.Width + (long)design.Depth * design.Depth;
+                sizes[(int)design.Kind] = (int)Math.Ceiling(Math.Sqrt(square) / 2) + Rounding;
+            }
+            return sizes;
+        }
+
+        public static bool Large(Hull kind) => RidgeDesigns.Added(kind) && radii[(int)kind] > 0;
+        public static int Radius(Hull kind) => Large(kind) ? radii[(int)kind] : Clearance;
+
+        // Keep the usual site allowance on the worker, and test the exposed
+        // corners of a large machine before a foundation or a plant can seat.
+        public static bool Blocks(RidgeSite site, Hull kind, double x, double y)
+        {
+            int radius = Radius(kind);
+            return Math.Abs(Math.Round(x) - site.X) <= site.HalfX + radius &&
+                Math.Abs(Math.Round(y) - site.Y) <= site.HalfY + radius;
+        }
+
+        // Keep the existing order and fallback sides of the service faces.
+        // A mobile host also needs room to turn after releasing its guests.
+        public static (int X, int Y) Door(RidgeSite site, Hull occupant, int index)
+        {
+            if ((uint)index>=RidgeSite.ExitCount) throw new ArgumentOutOfRangeException(nameof(index));
+            if (!Large(site.Kind) && !Large(occupant)) return site.Exit(index);
+            int hx = Large(site.Kind) ? Radius(site.Kind) : site.HalfX;
+            int hy = Large(site.Kind) ? Radius(site.Kind) : site.HalfY;
+            int distance = Radius(occupant) + (RidgeSite.Access - Clearance);
+            int side = index % 4, along = index < 4 ? 0 : index < 8 ? 1 : -1;
+            int sign = (side & 1) == 0 ? 1 : -1;
+            if (side < 2)
+                return (site.X + (site.Seat == 0 ? sign : -sign) * (hx + distance), site.Y + along * hy);
+            return (site.X + along * hx, site.Y - sign * (hy + distance));
+        }
+
+        public static bool Fits(RidgeMap map, Hull kind, int x, int y) =>
+            !map.Blocked(x,y) && (!Large(kind) || Battlefield.Clear(map.ConvoyWalls(kind),x,y,x,y));
+
+        // The two feeder roads are straight but too narrow to turn a long
+        // chassis around. Enter and leave in line. An interrupted trip can
+        // continue or back out, never turn broadside against a hillside.
+        private const int Corner = 8;
+        internal static int Half(int size) => (size+1)/2 + Rounding;
+        private static bool InGate(RidgeMap map,Hull kind,double x,double y,double ty)
+        {
+            if (!map.Extended || !RidgeDesigns.Landmark(kind)) return false;
+            int pad = Radius(kind)+Corner;
+            if (Math.Min(y,ty)<SouthY-RidgeMap.ShelfEntry-pad || Math.Max(y,ty)>MinY+pad) return false;
+            int room = RidgeMap.GateHalf-Half(RidgeDesigns.Get(kind).Width);
+            double r = Math.Abs(x-OriginX);
+            return Math.Abs(r-map.GateRadius(0))<=room || Math.Abs(r-map.GateRadius(1))<=room;
+        }
+
+        internal static bool Clear(RidgeMap map,Hull kind,double x,double y,double tx,double ty) =>
+            !Large(kind) ? map.Clear(x,y,tx,ty) :
+            Battlefield.Clear(map.ConvoyWalls(kind),x,y,tx,ty) ||
+            x==tx && InGate(map,kind,x,y,ty) && Battlefield.Clear(map.ConvoyWalls(kind,true),x,y,tx,ty);
+
+        // The caller supplies the same map it uses for ordinary orders.
+        // Optional known traffic boxes already include both vehicles' radii.
+        public static Stack<(int X,int Y)>? Plan(RidgeMap map, Hull kind, double x, double y, int tx, int ty,
+            List<(int L,int T,int R,int B)>? traffic=null)
+        {
+            if (!Large(kind)) return map.Route(x,y,tx,ty,traffic);
+            if (!Fits(map,kind,tx,ty)) return null;
+            var walls = map.ConvoyWalls(kind);
+            bool turning = Battlefield.Clear(walls,x,y,x,y);
+            if (turning)
+            {
+                var route = Battlefield.Route(Arena.Ridge,x,y,tx,ty,traffic,map,walls);
+                if (route != null) return route;
+            }
+            if (!map.Extended || !RidgeDesigns.Landmark(kind) || Math.Sign(x-OriginX)!=Math.Sign(tx-OriginX))
+                return null;
+            int radius = Radius(kind), north = SouthY-RidgeMap.ShelfEntry-radius-Corner, south = MinY+radius+Corner;
+            if (ty>north && ty<south || turning && (ty<=north)==(y<=(north+south)/2)) return null;
+            int enter = ty<=north ? south : north, leave = ty<=north ? north : south;
+            var parked = traffic?.ToArray();
+            Stack<(int X,int Y)>? best = null;
+            double distance = double.PositiveInfinity;
+            void Lane(int at)
+            {
+                double from = turning ? enter : y;
+                if (!InGate(map,kind,at,from,leave) || !Fits(map,kind,at,leave) ||
+                    !Battlefield.Clear(map.ConvoyWalls(kind,true),at,from,at,leave) ||
+                    parked != null && !Battlefield.Clear(parked,at,from,at,leave)) return;
+                var approach = turning ? Battlefield.Route(Arena.Ridge,x,y,at,enter,traffic,map,walls) : null;
+                if (turning && approach == null) return;
+                var route = Battlefield.Route(Arena.Ridge,at,leave,tx,ty,traffic,map,walls);
+                if (route == null) return;
+                if (at!=tx || leave!=ty) route.Push((at,leave));
+                if (approach != null)
+                {
+                    var points = approach.ToArray();
+                    for (int i=points.Length-1; i>=0; --i)
+                        if (i>0 || points[i].X!=x || points[i].Y!=y) route.Push(points[i]);
+                }
+                double length = RidgeStanding.RouteLength(x,y,route);
+                if (length < distance) { distance=length; best=route; }
+            }
+            if (!turning)
+            {
+                if (x==Math.Round(x)) Lane((int)x);
+                return best;
+            }
+            int room = RidgeMap.GateHalf-Half(RidgeDesigns.Get(kind).Width);
+            for (int gate=0; gate<2; ++gate)
+            {
+                int centre = OriginX+Math.Sign(tx-OriginX)*map.GateRadius(gate);
+                Lane(centre);
+                Lane(centre-room);
+                Lane(centre+room);
+            }
+            return best;
+        }
+    }
+
+    public sealed partial class RidgeMap
+    {
+        // The map snapshot is immutable. Never share the geometry cache
+        // across a clearance change, sight change or new bridge alignment.
+        private (int L,int T,int R,int B)[][]? convoyWalls;
+        internal (int L,int T,int R,int B)[] ConvoyWalls(Hull kind,bool aligned=false)
+        {
+            int index = (int)kind*2 + (aligned ? 1 : 0);
+            var cache = convoyWalls ??= new (int,int,int,int)[((int)RidgeDesigns.Last + 1)*2][];
+            if (cache[index] is { } prior) return prior;
+            int hx = RidgeConvoy.Radius(kind), hy = hx;
+            if (aligned)
+            {
+                var design=RidgeDesigns.Get(kind);
+                hx=RidgeConvoy.Half(design.Width);
+                hy=RidgeConvoy.Half(design.Depth);
+            }
+            var result = new (int,int,int,int)[walls.Length + 4];
+            // MovementWalls places already inflated foundations, deposits
+            // and supports between bare terrain and water/deck closures.
+            int lotsEnd = terrain.Length + footprints.Length +
+                (FreePlacement ? Supports.Length : Extended ? Players : 0);
+            int i = 0;
+            foreach (var w in walls)
+            {
+                int buffer = i >= terrain.Length && i < lotsEnd ? Clearance : 0;
+                result[i++] = (w.L-hx+buffer,w.T-hy+buffer,w.R+hx-buffer,w.B+hy-buffer);
+            }
+            int left = OriginX - Margin, right = OriginX + Margin;
+            result[i++] = (left,Top,left + hx - 1,Bottom);
+            result[i++] = (right - hx + 1,Top,right,Bottom);
+            result[i++] = (left,Top,right,Top + hy - 1);
+            result[i] = (left,Bottom - hy + 1,right,Bottom);
+            cache[index] = result;
+            return result;
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        // A new order still belongs to the producer until release. Use the
+        // child's envelope even when the waiting ticket has no donor actor.
+        private bool ConvoyDoor(Unit host, Unit occupant, Hull kind, bool protect, out (int X,int Y) exit)
+        {
+            exit = default;
+            var site = SiteOf(host);
+            bool free = false;
+            double best = double.PositiveInfinity;
+            for (int i=0; i<RidgeSite.ExitCount; ++i)
+            {
+                var door = RidgeConvoy.Door(site,kind,i);
+                if (!RidgeConvoy.Fits(CurrentPassages,kind,door.X,door.Y) ||
+                    protect && Threat(host.Seat,door.X,door.Y)) continue;
+                bool occupied = false;
+                foreach (var other in units)
+                {
+                    if (other == occupant || other.Health <= 0 || other.Speed <= 0 ||
+                        RidgeStats.Marine(other.Kind)) continue;
+                    int gap = Gap(kind,other.Kind);
+                    if (Distance2(other,door.X,door.Y) < (long)gap * gap ||
+                        other.Seat == host.Seat && TargetOverlap(kind,door.X,door.Y,other.Kind,other.TargetX,other.TargetY))
+                    {
+                        occupied = true;
+                        break;
+                    }
+                }
+                if (occupied) continue;
+                if (!free) { exit = door; free = true; }
+                if (!host.HasRally || RidgeConvoy.Large(host.Kind)) return true;
+                double dx = host.RallyX - door.X, dy = host.RallyY - door.Y;
+                if (dx * dx + dy * dy >= best * best) continue;
+                var map = PassagePlan(host.Seat,door.X,door.Y);
+                var route = RidgeConvoy.Plan(map,kind,door.X,door.Y,host.RallyX,host.RallyY);
+                if (route == null) continue;
+                double length = RidgeStanding.RouteLength(door.X,door.Y,route);
+                if (length < best) { best = length; exit = door; }
+            }
+            return free;
+        }
+    }
+}

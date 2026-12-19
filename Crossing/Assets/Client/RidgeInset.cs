@@ -261,7 +261,7 @@ namespace Crossing
                 Vector2 a = InsetPoint(map,box,OriginX-Bank,y);
                 Vector2 b = InsetPoint(map,box,OriginX+Bank,y);
                 Color tint = span.Warning>0 ? Amber : span.Seen ? White : Quiet;
-                float h = Mathf.Max(2,box.height*LaneHalfWidth/(map.Bottom-map.Top));
+                float h = Mathf.Max(2,box.height*2*span.ReportedClearance(v)/(map.Bottom-map.Top));
                 float stub = (b.x-a.x)*.23f;
                 if (span.Open)
                     ui.Fill(new Rect(a.x,a.y-h*.5f,b.x-a.x,h),tint);

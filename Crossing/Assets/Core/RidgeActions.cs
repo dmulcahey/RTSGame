@@ -1,0 +1,227 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+
+namespace Crossing
+{
+    public static partial class RidgeDesigns
+    {
+        // Both production ticks and player previews use this same count and
+        // dependency test. A loss pauses a paid job without replacing its quote.
+        internal struct Support
+        {
+            private int clinics, substations, radiators, workshops, cranes;
+            internal void Add(Hull kind,bool available)
+            {
+                if(!available) return;
+                switch(kind)
+                {
+                    case Hull.Clinic: clinics++; break;
+                    case Hull.Substation: substations++; break;
+                    case Hull.Radiator: radiators++; break;
+                    case Hull.Crane: cranes++; break;
+                    case Hull.Workshop: workshops++; break;
+                }
+            }
+
+            internal readonly string Reason(Hull k,CampusReport works,bool doctrine)
+            {
+                if(k!=Hull.Thimble && works.Phase!=SitePhase.None && !works.Online)
+                    return "Commission or restore your home works.";
+                if(k==Hull.Eccentric && (workshops==0 || radiators==0))
+                    return "Complete a workshop and radiator yard.";
+                if(k==Hull.Ward && clinics==0) return "Power a clinic first.";
+                if(k is Hull.Substation or Hull.Crane or Hull.Procession or Hull.Mover)
+                {
+                    if(!doctrine) return "Choose a doctrine first.";
+                    if(k is Hull.Substation or Hull.Procession && clinics==0) return "Power a clinic first.";
+                    if(k is Hull.Crane or Hull.Mover && radiators==0) return "Restore a radiator yard first.";
+                    if(k==Hull.Procession && substations<2) return "Complete both substations first.";
+                    if(k==Hull.Mover && cranes<2) return "Complete both cranes first.";
+                }
+                return "";
+            }
+        }
+
+        public static string Need(DuelView v,Hull kind)
+        {
+            if(!Added(kind)) return "";
+            if(!Supports(v.Own,kind)) return "Choose a design from your faction.";
+            if(!v.Layout.FreePlacement) return "Choose a free-placement map.";
+            var support=new Support();
+            foreach(var c in v.Units)
+                if(c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0)
+                    support.Add(c.Kind,!c.Detail.Offline && (c.Kind!=Hull.Clinic || c.GridHeld==0));
+            return support.Reason(kind,v.HomeWorks,!v.Config.Progression || v.Doctrine!=0);
+        }
+
+        internal static string Prerequisite(DuelView v,Contact producer,Hull kind)
+        {
+            if(producer.Seat!=v.Seat || producer.Health<=0 || producer.BuildTicks>0 ||
+                !v.Config.CanTrain(producer.Kind,kind)) return "Choose a compatible producer.";
+            if(producer.Detail.Offline || producer.Kind==Hull.Workshop && producer.Detail.Mode==FieldOp.Service)
+                return "Return the producer to service.";
+            var reason=Need(v,kind);
+            if(reason.Length!=0 || !Landmark(kind)) return reason;
+            foreach(var c in v.Units)
+            {
+                if(c.Seat!=v.Seat || c.Health<=0) continue;
+                if(c.Kind==kind) return "Already in the field.";
+                foreach(var job in c.Jobs) if(job.Kind==kind) return "Already in production.";
+            }
+            return "";
+        }
+
+        public static string Eligible(DuelView v,Contact producer,Hull kind)
+        {
+            string reason=Prerequisite(v,producer,kind);
+            if(reason.Length!=0) return reason;
+            return RidgeRecruitment.From(v).Check(producer,kind) switch
+            {
+                Standby.Ready => "",
+                Standby.Capacity => "Free a queue or crew slot.",
+                Standby.Budget => $"Need {v.Config.Price(kind)} alloy and {v.Config.RareCost(kind)} rare.",
+                Standby.Study => "Finish the current study.",
+                Standby.Research => "Complete the required research.",
+                _ => "Choose an available producer."
+            };
+        }
+    }
+
+    // All orders pass through this filtered report, whether issued directly,
+    // stored while paused or chosen by the opponent. Targets are never guessed.
+    public static partial class RidgeActions
+    {
+        private static readonly FieldOp[] plant={ FieldOp.Deploy }, pack={ FieldOp.Pack },
+            watch={ FieldOp.Service }, leave={ FieldOp.StandDown };
+
+        public static FieldOp[] Options(DuelView v,Contact actor)
+        {
+            if(actor.Seat!=v.Seat || actor.Health<=0 || actor.BuildTicks!=0 ||
+               !RidgeDesigns.Supports(v.Own,actor.Kind)) return Array.Empty<FieldOp>();
+            switch(actor.Kind)
+            {
+                case Hull.Patrol: case Hull.Heavy: return actor.Detail.Deployed ? pack : plant;
+                case Hull.Scout: return actor.Detail.Deployed ? leave : watch;
+                case Hull.Clinic: case Hull.Ward: case Hull.Cradle: case Hull.Bailiff: return CivicOptions(v,actor);
+                case Hull.Procession: case Hull.Mover: return LandmarkOptions(v,actor);
+                case Hull.Sluice: case Hull.Sifter: return HarvestOptions(v,actor);
+                case Hull.Thimble:
+                    var ops=FarOptions(v,actor);
+                    if(actor.Detail.Mode==FieldOp.None && actor.Cargo>0)
+                    {
+                        Array.Resize(ref ops,ops.Length+1);
+                        ops[ops.Length-1]=FieldOp.Unload;
+                    }
+                    return ops;
+                default: return FarOptions(v,actor);
+            }
+        }
+
+        public static bool Targeted(FieldOp op,Hull kind) => op switch
+        {
+            FieldOp.Service => kind is Hull.Clinic or Hull.Workshop,
+            FieldOp.Recover => kind==Hull.Cradle,
+            FieldOp.Evacuate or FieldOp.BridgeKit or FieldOp.Dislodge or FieldOp.Transfer or FieldOp.Cooling
+                or FieldOp.Cover or FieldOp.Sweep or FieldOp.MoveShop or FieldOp.Relocate => true,
+            _ => false
+        };
+
+        public static string Label(FieldOp op) => op switch
+        {
+            FieldOp.BridgeKit => "Swap ramp kit", FieldOp.MoveShop => "Lift site",
+            FieldOp.StandDown => "Stand down", FieldOp.Service => "Start service",
+            FieldOp.Cover => "Fit cover", FieldOp.Cooling => "Fit cooling",
+            FieldOp.Relocate => "Deliver to crane", _ => op.ToString()
+        };
+
+        public static string MarchNeed(DuelView v,Contact actor)
+        {
+            if(actor.Seat!=v.Seat || !RidgeStats.Mobile(actor.Kind) || actor.Health<=0)
+                return "Choose a mobile crew.";
+            if(actor.Kind==Hull.Mover && actor.Detail.Mode is FieldOp.Pack or FieldOp.Unload)
+                return "Finish the lift first.";
+            if(actor.Kind==Hull.Procession && (actor.Detail.Mode!=FieldOp.Service || actor.Detail.Offline || actor.GridHeld!=0))
+                return "Restore service before moving.";
+            return "";
+        }
+
+        private static bool Handling(Hull kind,FieldOp op) =>
+            kind is Hull.Sluice or Hull.Sifter || kind==Hull.Thimble && op==FieldOp.Unload;
+
+        public static string Need(DuelView v,Contact actor,FieldOp op,int target)
+        {
+            if(Array.IndexOf(Options(v,actor),op)<0) return "Choose an available action.";
+            if(Targeted(op,actor.Kind) ? target<=0 : target!=0) return "Choose a valid target.";
+            if(Handling(actor.Kind,op)) return HarvestNeed(v,actor,op,target);
+            return actor.Kind switch
+            {
+                Hull.Clinic or Hull.Ward or Hull.Cradle or Hull.Bailiff => CivicNeed(v,actor,op,target),
+                Hull.Procession or Hull.Mover => LandmarkNeed(v,actor,op,target),
+                Hull.Patrol or Hull.Heavy or Hull.Scout =>
+                    actor.Detail.Deployed || actor.State==Work.Idle ? "" : "Stop before deploying.",
+                _ => FarNeed(v,actor,op,target)
+            };
+        }
+
+        public static Contact[] Targets(DuelView v,Contact actor,FieldOp op)
+        {
+            if(!Targeted(op,actor.Kind)) return Array.Empty<Contact>();
+            var matches=new List<Contact>();
+            foreach(var other in v.Units)
+                if(other.Id!=actor.Id && Need(v,actor,op,other.Id)=="") matches.Add(other);
+            long Distance(Contact c)
+            {
+                long dx=(long)c.X-actor.X,dy=(long)c.Y-actor.Y;
+                return dx*dx+dy*dy;
+            }
+            matches.Sort((a,b)=>
+            {
+                int order=Distance(a).CompareTo(Distance(b));
+                return order==0 ? a.Id.CompareTo(b.Id) : order;
+            });
+            return matches.ToArray();
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        private bool ProjectReady(int seat,Hull kind)
+        {
+            var support=new RidgeDesigns.Support();
+            foreach(var u in units)
+                if(u.Seat==seat && u.Health>0 && u.BuildTicks==0)
+                    support.Add(u.Kind,!u.Detail.Offline && (u.Kind!=Hull.Clinic || GridRuns(u)));
+            return support.Reason(kind,works[seat],!Config.Progression || study[seat].Branch!=0)=="";
+        }
+
+        private bool Operate(Unit u,Directive order)
+        {
+            if(!RidgeStanding.Valid(order.Action,u.Id,order.X,order.Y)) return false;
+            FieldOp op=(FieldOp)order.X;
+            int target=order.Y;
+            var view=RidgeView(u.Seat);
+            var actor=Array.Find(view.Units,c=>c.Id==u.Id);
+            if(actor==null || RidgeActions.Need(view,actor,op,target)!="") return false;
+            switch(u.Kind)
+            {
+                case Hull.Patrol: case Hull.Heavy: case Hull.Scout:
+                    if(u.Detail.Deployed) u.Detail=default;
+                    else
+                    {
+                        RidgeStop(u);
+                        ReleaseTask(u);
+                        u.Duty=Duty.Off;
+                        u.Detail=new FieldDetail { Mode=op, Deployed=true };
+                    }
+                    return true;
+                case Hull.Clinic: case Hull.Ward: case Hull.Cradle: case Hull.Bailiff:
+                    return CivicOrder(u,op,target);
+                case Hull.Mover: case Hull.Procession: return LandmarkOrder(u,op,target);
+                case Hull.Sluice: case Hull.Sifter: case Hull.Thimble when op==FieldOp.Unload:
+                    return HarvestOrder(u,op,target);
+                default: return FarOrder(u,op,target);
+            }
+        }
+    }
+}

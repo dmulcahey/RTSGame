@@ -1,0 +1,174 @@
+#nullable enable
+using System;
+using UnityEngine;
+using static Crossing.RidgeCollectors;
+
+namespace Crossing
+{
+    // CU-U06 and FS-U07 face +Z. All poses come from the current report and
+    // simulation clock so a paused game or a newly visible unit needs no replay.
+    internal sealed class RidgeHarvestModel
+    {
+        private readonly Action<Contact,float,float> pose;
+        private static readonly Contact Rest=new();
+
+        public RidgeHarvestModel(Transform root,Hull kind,Material surface)
+        {
+            pose=kind switch
+            {
+                Hull.Sluice => Excavator(root,surface),
+                Hull.Sifter => Separator(root,surface),
+                _ => throw new ArgumentOutOfRangeException(nameof(kind))
+            };
+            pose(Rest,0,0);
+        }
+
+        public void Pose(Contact unit,float clock,float travel) => pose(unit,clock,travel);
+
+        private static float Ease(float t) => Mathf.SmoothStep(0,1,t);
+        private static bool Cutting(Contact u) => u.State==Work.Gather && u.WorkTicks>0 && u.Cargo==0;
+        private static float Cut(Contact u) => 1f-u.WorkTicks/(float)Mathf.Max(1,u.Detail.Total);
+        private static float Since(float clock,int tick,float duration) =>
+            tick>0 ? Mathf.Clamp01((clock-tick/(float)Duel.Rate)/duration) : 1;
+
+        // The model sees only the cargo in its filtered report. Scale a
+        // partial final batch about the floor, leaving even one unit visible.
+        private static float Volume(Contact u)
+        {
+            if(u.Cargo<=0) return 0;
+            int capacity=(u.ActorStats??RidgeConfig.Default).Load(u.CargoKind==1);
+            return Mathf.Lerp(.12f,1f,u.Cargo/(float)Mathf.Max(1,capacity));
+        }
+
+        private static float Ore(Transform pile,float volume,float floor=0)
+        {
+            bool loaded=volume>0;
+            if(pile.gameObject.activeSelf!=loaded) pile.gameObject.SetActive(loaded);
+            if(!loaded) return 0;
+            float scale=Mathf.Pow(volume,1f/3f);
+            pile.localScale=Vector3.one*scale;
+            // The lower ring of the ore sits just above its pivot. Seat that
+            // ring on the receiver floor even for the last partial load.
+            if(floor>0) pile.localPosition=Vector3.up*(-floor*scale);
+            return scale;
+        }
+
+        private static Action<Contact,float,float> Excavator(Transform root,Material surface)
+        {
+            var body=RidgeKit.Place(root,Sluice,Vector3.zero,surface);
+            RidgeGlass.Place(body,Canopy);
+            var front=Mount(body,"FrontAxle",Axle,surface);
+            var middle=Mount(body,"CentreAxle",Axle,surface);
+            var rear=Mount(body,"RearAxle",Axle,surface);
+            float radius=front.parent.localPosition.y;
+            var bowl=Mount(body,"BowlPivot",Bowl,surface);
+            var scoop=Mount(bowl,"ScoopLoad",Bite,surface);
+            var hopper=Mount(body,"Hopper",HopperLoad,surface);
+            return (unit,clock,travel)=>
+            {
+                front.localRotation=middle.localRotation=rear.localRotation=
+                    Quaternion.AngleAxis(travel*Mathf.Rad2Deg/radius,Vector3.right);
+
+                // Lower the edge at the seam. No ore appears until the debit.
+                // Charge records the extraction tick, including a stopped load.
+                float volume=Volume(unit);
+                float curl=volume>0 ? Since(clock,unit.Detail.Charge,.75f) : 1;
+                float folded=Cutting(unit) ? 1-Ease(Cut(unit)*3) : Ease(curl);
+                bowl.localRotation=Quaternion.Euler(-97*folded,0,0);
+                float feed=Ease(Mathf.InverseLerp(.55f,1,curl));
+                float size=Ore(scoop,volume*(1-feed));
+                // A smaller bite nests deeper in the curved liner. Local
+                // offsets in metres fitted against all three bucket levels.
+                if(size>0) scoop.localPosition=Vector3.up*(size*(.024f+.040f*size)-.14f);
+                Ore(hopper,volume*feed,.012f);
+            };
+        }
+
+        // Each rigid lateral beam sweeps about its hip. During stance the
+        // roller travels back the distance advanced by the chassis. The rear
+        // roller faces along the road and supports the trailing yoke.
+        private static void Beam(Transform beam,int side,Vector3 foot,float travel,bool walking)
+        {
+            const float stride=.54f, stance=2f/3f;
+            float cycle=walking ? Mathf.Repeat(travel/stride+(side+1)/3f,1) : 0;
+            float swing=Mathf.InverseLerp(stance,1,cycle);
+            float pitch=-5*Mathf.Sin(Mathf.PI*swing);
+            float yaw=180;
+            if(side!=0)
+            {
+                float step=cycle<stance ? stance*.5f-cycle : stance*(Ease(swing)-.5f);
+                float reach=foot.z*Mathf.Cos(pitch*Mathf.Deg2Rad)+foot.y*Mathf.Sin(pitch*Mathf.Deg2Rad);
+                yaw=side*(walking ? Mathf.Acos(step*stride/reach)*Mathf.Rad2Deg : 90);
+            }
+            beam.localRotation=Quaternion.Euler(pitch,yaw,0);
+        }
+
+        private static Action<Contact,float,float> Separator(Transform root,Material surface)
+        {
+            var body=RidgeKit.Place(root,Sifter,Vector3.zero,surface);
+            var left=Mount(body,"LeftBeam",Step,surface);
+            var right=Mount(body,"RightBeam",Step,surface);
+            var rear=Mount(body,"RearBeam",Step,surface);
+            var foot=Socket(left,"Foot").localPosition;
+            var rake=Mount(body,"CrescentPivot",Rake,surface);
+            var screen=Mount(body,"ScreenPivot",RidgeCollectors.Screen,surface);
+            var lift=Mount(body,"LiftPivot",Lift,surface);
+            var bin=Mount(lift,"TipPivot",Bin,surface);
+            var load=Mount(bin,"BinLoad",BinLoad,surface);
+            var outlet=Socket(bin,"Discharge");
+            var stream=new Transform[3];
+            for(int i=0;i<stream.Length;i++)
+                stream[i]=RidgeKit.Place(body,BinLoad,Vector3.zero,surface);
+            // The two actors face the same way. The reserved centre stand is
+            // behind the Sifter and the receiving chute reaches forward.
+            int spacing=RidgeConvoy.Door(new RidgeSite(0,0,Hull.Sifter,0,0),Hull.Thimble,0).X;
+            var intake=RidgeKilnModel.Intake-Vector3.forward*(spacing*.001f);
+            return (unit,clock,travel)=>
+            {
+                var d=unit.Detail;
+                bool cutting=Cutting(unit);
+                bool walking=unit.State==Work.Move ||
+                    unit.State==Work.Gather && !cutting && unit.Cargo==0 &&
+                    (unit.X!=unit.TargetX || unit.Y!=unit.TargetY);
+                Beam(left,-1,foot,travel,walking);
+                Beam(right,1,foot,travel,walking);
+                Beam(rear,0,foot,travel,walking);
+
+                float dig=cutting ? Cut(unit) : 0;
+                float down=cutting ? Ease(dig*4) : 0;
+                float raised=1-down;
+                float shake=down*Mathf.Abs(Mathf.Sin(dig*6*Mathf.PI));
+                rake.localRotation=Quaternion.Euler(-8*raised,0,0);
+                screen.localRotation=Quaternion.Euler(-8*raised-5*shake,0,0);
+
+                // A travel reservation alone cannot raise the bin. The server
+                // starts the timer at contact and credits the Thimble once.
+                float volume=Volume(unit);
+                bool tipping=volume>0 && d.Mode==FieldOp.Transfer && d.Left>0 && d.Total>0;
+                float phase=tipping ? 1f-d.Left/(float)d.Total :
+                    volume==0 ? 1-Since(clock,d.Charge,.75f) : 0;
+                float raise=55*Ease(phase/.62f);
+                float tip=27*Ease(Mathf.InverseLerp(.34f,.70f,phase));
+                lift.localRotation=Quaternion.Euler(-raise,0,0);
+                bin.localRotation=Quaternion.Euler(raise-tip,0,0);
+
+                float pour=tipping ? Mathf.Clamp01(1-d.Left/Mathf.Min(.30f*d.Total,.60f*Duel.Rate)) : 0;
+                Ore(load,volume*(1-Ease(pour)),.014f);
+                var lip=pour>0 ? body.InverseTransformPoint(outlet.position) : Vector3.zero;
+                for(int i=0;i<stream.Length;i++)
+                {
+                    float t=pour*2-i*.5f;
+                    var chunk=stream[i];
+                    bool falling=t>0 && t<1;
+                    Ore(chunk,falling ? volume*.012f : 0);
+                    if(!falling) continue;
+                    // Constant horizontal speed, free fall to the open chute.
+                    var point=Vector3.Lerp(lip,intake,t);
+                    point.y=Mathf.Lerp(lip.y,intake.y,t*t);
+                    point.x+=(i-1)*.06f;
+                    chunk.localPosition=point;
+                }
+            };
+        }
+    }
+}

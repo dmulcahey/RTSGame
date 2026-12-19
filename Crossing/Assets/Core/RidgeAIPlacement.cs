@@ -84,7 +84,7 @@ namespace Crossing
             // A one-decision projection from the owner's report. The map supplies
             // geography, never a list of places where buildings must go. Prices,
             // authority, collision on arrival and cargo routing remain in Core.
-            private sealed class SupplyMap
+            private sealed partial class SupplyMap
             {
                 private readonly DuelView view;
                 private readonly Contact[] ours, safe;
@@ -98,8 +98,10 @@ namespace Crossing
                 internal readonly int Mills, Wanted;
                 internal readonly (int X, int Y) Forward;
 
-                internal SupplyMap(DuelView v, Contact[] team, bool[] exhausted, Func<int,int,bool> overrunAt)
+                internal SupplyMap(DuelView v, Contact[] team, bool[] exhausted, Func<int,int,bool> overrunAt,
+                    Dictionary<Hull,int> retry)
                 {
+                    reconsider=retry;
                     view = v;
                     ours = team;
                     overrun = overrunAt;
@@ -156,13 +158,15 @@ namespace Crossing
                     return best;
                 }
 
-                private long FrontDistance(Contact site)
+                private long FrontDistance(Contact site) => FrontDistance(site.X,site.Y);
+
+                private long FrontDistance(int x,int y)
                 {
                     long cost=long.MaxValue;
                     for (int i=0;i<view.Layout.SpanCount;++i)
                     {
                         if (!view.Layout.Open(i)) continue;
-                        cost=Math.Min(cost,Distance(site,OriginX,view.Layout.SpanY(i)));
+                        cost=Math.Min(cost,Squared(x-OriginX)+Squared(y-view.Layout.SpanY(i)));
                     }
                     return cost;
                 }
@@ -295,6 +299,14 @@ namespace Crossing
                         }
                     }
 
+                    // Restore ordinary output and its first short freight
+                    // routes before spending on specialist facilities.
+                    if (Industry(workers, raid, out var sponsor) is Hull facility)
+                    {
+                        focus=(sponsor!.X,sponsor.Y,0,-1);
+                        return facility;
+                    }
+
                     // The first working mill enables research. Later sites must
                     // remove a long haul or provide a missing research resource.
                     if (!CanAdd(Hull.Depot) || workers.Length<4 && LocalAlloy &&
@@ -359,6 +371,9 @@ namespace Crossing
                         return null;
                     }
 
+                    if (RidgeDesigns.Added(kind))
+                        return Facility(kind,focus.X,focus.Y,hands,apply);
+
                     var map=view.Layout;
                     int near=focus.Node>=0 ? Partner(focus.Node) : -1;
                     var shape=new RidgeSite(0,view.Seat,kind,0,0);
@@ -386,7 +401,8 @@ namespace Crossing
                         var site=new RidgeSite(0,view.Seat,kind,x,y);
                         if (!map.Fits(site) || overrun(x,y)) return;
                         foreach (var c in view.Units)
-                            if (RidgeStats.Mobile(c.Kind) && site.Blocks(c.X,c.Y)) return;
+                            if (RidgeStats.Mobile(c.Kind) && RidgeConvoy.Blocks(site,c.Kind,c.X,c.Y)) return;
+                        if (!KeepsDoors(site)) return;
                         foreach (var wreck in view.Wrecks)
                             if (site.Contains(wreck.X,wreck.Y)) return;
                         int exits=0;

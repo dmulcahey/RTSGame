@@ -196,14 +196,22 @@ namespace Crossing
             }
         }
 
-        private void ExposeVessel(DuelView v, Contact c)
+        private void ExposeVessel(DuelView v, Contact c, RidgeMotion? motion)
         {
             // Use the actual oriented hull plus a grid-cell cushion. Its
             // navigation circle includes water on either side of the beam.
             bool fs=(c.Seat==v.Seat ? v.Own : v.Rival)==Side.FarShore;
-            float half=RidgeFleetView.Beam(c.Kind,fs)*500+Cell;
-            float length=RidgeFleetView.HalfLength(c.Kind,fs)*1000+Cell;
-            float yaw=RidgeFleetView.Heading(v.Layout,c,0)*Mathf.Deg2Rad;
+            float heading=motion!=null && motion.Visible(c.Id) ? motion[c.Id].Heading :
+                RidgeFleetView.Heading(v.Layout,c,0);
+            ExposeOriented(c,RidgeFleetView.Beam(c.Kind,fs)*500,
+                RidgeFleetView.HalfLength(c.Kind,fs)*1000,heading);
+        }
+
+        private void ExposeOriented(Contact c,float half,float length,float heading)
+        {
+            half+=Cell;
+            length+=Cell;
+            float yaw=heading*Mathf.Deg2Rad;
             float x=Mathf.Sin(yaw), y=-Mathf.Cos(yaw);
             int range=Mathf.CeilToInt(Mathf.Sqrt(half*half+length*length));
             int x0=Math.Max(0,(c.X-left-range)/Cell), x1=Math.Min(width-1,(c.X-left+range)/Cell);
@@ -258,11 +266,20 @@ namespace Crossing
             // passage, or coarse position. Sample smaller motion by game
             // tick so an equal report sequence is independent of wall time.
             int sources=0;
+            int shopRadius=RidgeActions.ShopVision(v.Own,v.HomeWorks,v.Config,v.Tick);
+            var shop=v.HomeWorks.Point(map,v.Seat);
+            if(shopRadius>0) unchecked
+            {
+                sources=(sources*397)^shopRadius;
+                sources=(sources*397)^((shop.X-left)/Cell);
+                sources=(sources*397)^((bottom-shop.Y)/Cell);
+            }
             foreach(var c in v.Units)
                 if(c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0)
                     unchecked
                     {
                         sources=(sources*397)^c.Id;
+                        if(c.Kind==Hull.Scout) sources=(sources*397)^(c.Detail.Deployed?1:0);
                         sources=(sources*397)^((c.X-left)/Cell);
                         sources=(sources*397)^((bottom-c.Y)/Cell);
                     }
@@ -289,7 +306,8 @@ namespace Crossing
                 Array.Clear(sight,0,sight.Length);
                 foreach(var c in v.Units)
                     if(c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0)
-                        Reveal(sight,v,c.X,c.Y,RidgeAdvance.Sight(v,c.Kind),true);
+                        Reveal(sight,v,c.X,c.Y,RidgeAdvance.Sight(v,c),true);
+                if(shopRadius>0) Reveal(sight,v,shop.X,shop.Y,shopRadius,false);
                 if(active!=0)
                 {
                     var p=map.ServicePoint(v.Seat);
@@ -322,7 +340,7 @@ namespace Crossing
         internal IReadOnlyList<Footprint> Reports(DuelView v) =>
             displayed==v ? surveys[v.Seat].Buildings : Array.Empty<Footprint>();
 
-        internal void Present(DuelView? state, Camera lens, bool fullMap)
+        internal void Present(DuelView? state, Camera lens, bool fullMap,RidgeMotion? motion=null)
         {
             if(state==null) { Forget(); return; }
             if(fullMap || !state.Config.Fog) { displayed=null; return; }
@@ -357,13 +375,28 @@ namespace Crossing
                     }
                     if(RidgeStats.Marine(c.Kind))
                     {
-                        ExposeVessel(v,c);
+                        ExposeVessel(v,c,motion);
                         continue;
                     }
                     if(!RidgeStats.Mobile(c.Kind))
                     {
                         var site=new RidgeSite(c);
                         Expose(site.X,site.Y,site.HalfX,site.HalfY,false);
+                        continue;
+                    }
+                    // A broadside Procession must not cut a 36 m circle
+                    // through the veil. Match the visible body in this frame.
+                    if(RidgeConvoy.Large(c.Kind))
+                    {
+                        var d=RidgeDesigns.Get(c.Kind);
+                        float angle=motion!=null && motion.Visible(c.Id) ? motion[c.Id].Heading :
+                            RidgeSpecialistView.Heading(c);
+                        if(c.Kind==Hull.Parasol && c.Detail.Deployed)
+                        {
+                            float half=RidgeSpecialistView.Radius(c)*1000;
+                            ExposeOriented(c,half,half,angle);
+                        }
+                        else ExposeOriented(c,d.Width*.5f,d.Depth*.5f,angle);
                         continue;
                     }
                     int r=Mathf.CeilToInt(RidgeField.Radius(v,c)*1000);

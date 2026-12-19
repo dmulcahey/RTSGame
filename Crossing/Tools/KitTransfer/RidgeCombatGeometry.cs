@@ -26,7 +26,7 @@ namespace Crossing
         private const uint Gold = 0xf3be58, Amber = 0x9affb652;
         private const float Seat = RidgeCombatMount.Bearing, Turn = Mathf.PI * 2;
         private static readonly Vector3 GuardTube = new(0, .425f, .648f);
-        private static readonly Vector3 GuardRail = new(0, .354f, .623f);
+        private static readonly Vector3 GuardRail = new(0, 0.257f, 1.172f);
         private static readonly Vector3 HeavyTube = new(0, .346f, .795f);
         private static readonly Vector3 CustodianTube = new(.058f, .353f, .362f);
         private static readonly Vector3 Magazine = new(0, .313f, -.079f);
@@ -423,91 +423,166 @@ namespace Crossing
         // visible under each cutback, even at the coarsest level.
         private static void Leaves(ValleyMesh m,int lod)
         {
-            Bearing(m,lod,false);
             bool near=lod==0, far=lod==2;
-            int n=near ? 24 : far ? 9 : 14;
+            int n=near?32:far?12:20;
             Vector3 hub=Vector3.forward*.064f;
-            m.Pipe(Y(Seat),Y(.326f),.163f,Basalt,n,.82f);
-            m.Pipe(hub+Y(.301f),hub+Y(.424f),.146f,Copper,n,.925f);
-            m.Pipe(hub+Y(.421f),hub+Y(.463f),.145f,Bronze,n,.678f);
-            m.Pipe(hub+Y(.462f),hub+Y(.48f),.084f,Gold,n,.81f);
-            m.Pipe(hub+Y(.479f),hub+Y(.483f),.056f,Basalt,n);
-            if(!far) m.Arc(hub+Y(.43f),.131f,.147f,.012f,Nickel,0,Turn,n);
-            const int blades=12;
+            m.Pipe(Y(0),Y(.061f),.291f,Boot,n,.987f);
+            m.Pipe(Y(.060f),Y(.119f),.285f,Steel,n,.94f);
+            m.Pipe(Y(.118f),Y(.255f),.268f,Gunmetal,n,.69f);
+            m.Pipe(hub+Y(.209f),hub+Y(.317f),.149f,Copper,n,.982f);
+            m.Pipe(hub+Y(.316f),hub+Y(.347f),.147f,Bronze,n,.81f);
+            m.Pipe(hub+Y(.346f),hub+Y(.373f),.119f,Copper,n,.66f);
+            m.Pipe(hub+Y(.372f),hub+Y(.384f),.078f,Bronze,n,.55f);
+            m.Pipe(hub+Y(.383f),hub+Y(.386f),.043f,Basalt,n);
+            if(!far)
+                for(int j=0;j<16;j++){
+                    var bolt=hub+V(.133f*Mathf.Sin(j*Turn/16),.328f,.133f*Mathf.Cos(j*Turn/16));
+                    m.Pipe(bolt-Y(.008f),bolt+Y(.006f),.0045f,Gunmetal,6);
+                }
+            // Closed curved underlap with radial edge returns. Roll the
+            // rear hem below the exposed tips, clearing the shoulder plane.
+            const int blades=14;
+            int intervals=(blades-1)*(far?2:4);
+            Vector3 Back(int t,int station,bool lower){
+                float theta=Mathf.Lerp(.91f,Turn-.91f,(float)t/intervals);
+                float r=station==0?.136f:station==1?.315f:station==2?.495f:
+                    .608f-.062f*Mathf.Pow(Mathf.Abs(2f*t/intervals-1),4);
+                float h=station==0?.243f:station==1?.217f:station==2?.159f:.119f;
+                return hub+V(r*Mathf.Sin(theta),h-(lower?.012f:0),.88f*r*Mathf.Cos(theta));
+            }
+            for(int t=0;t<intervals;t++)
+            {
+                for(int j=0;j<3;j++){
+                    m.Quad(Back(t,j,false),Back(t,j+1,false),Back(t+1,j+1,false),Back(t+1,j,false),Basalt);
+                    m.Quad(Back(t+1,j,true),Back(t+1,j+1,true),Back(t,j+1,true),Back(t,j,true),Boot);
+                }
+                m.Quad(Back(t,3,false),Back(t,3,true),Back(t+1,3,true),Back(t+1,3,false),Gunmetal);
+                m.Quad(Back(t+1,0,false),Back(t+1,0,true),Back(t,0,true),Back(t,0,false),Steel);
+            }
+            for(int j=0;j<3;j++){
+                m.Quad(Back(0,j,false),Back(0,j,true),Back(0,j+1,true),Back(0,j+1,false),Gunmetal);
+                m.Quad(Back(intervals,j+1,false),Back(intervals,j+1,true),Back(intervals,j,true),Back(intervals,j,false),Gunmetal);
+            }
             for(int i=0;i<blades;i++)
             {
-                float a=Mathf.Lerp(.598f,Turn-.598f,i/(blades-1f));
-                float lap=(i%2)*.014f;
-                float reach=i==0||i==blades-1 ? .387f : i%2==0 ? .446f : .43f;
-                Vector3 Point(float r,float angle,float y) => hub+
-                    V(Mathf.Sin(a+angle)*r,y+lap,.844f*r*Mathf.Cos(a+angle));
-                var heel=Point(.121f,0,.381f);
-                var l0=Point(.139f,-.118f,.377f);
-                var r0=Point(.139f,.118f,.377f);
-                var tail=Point(.131f,0,.398f);
-                var l1=Point(.287f,-.202f,.35f);
-                var r1=Point(.287f,.232f,.341f);
-                var crest=Point(.294f,.046f,.38f);
-                var l2=Point(reach-.032f,-.089f,.287f);
-                var r2=Point(reach-.035f,.216f,.279f);
-                var nose=Point(reach,.077f,.284f);
-                var ridge=Point(reach-.069f,.069f,.322f);
-                var belly=Point(.282f,.012f,.326f);
-                m.Quad(l0,l1,crest,tail,Ash); m.Quad(tail,crest,r1,r0,Basalt);
-                m.Quad(l1,l2,ridge,crest,i%3==0 ? Slate : Ash);
-                m.Quad(crest,ridge,r2,r1,Gunmetal);
-                m.Triangle(l2,nose,ridge,Ash); m.Triangle(ridge,nose,r2,Basalt);
-                m.Quad(l0,heel,belly,l1,Boot); m.Quad(heel,r0,r1,belly,Steel);
-                m.Triangle(l1,belly,l2,Boot); m.Triangle(belly,r1,r2,Boot);
-                m.Triangle(l2,belly,nose,Boot); m.Triangle(nose,belly,r2,Steel);
-                m.Triangle(l0,tail,heel,Steel); m.Triangle(heel,tail,r0,Steel);
-                // Fold from a common clamped root, exposing gold on the
-                // underside of the leading black blade. No flat colour decal.
-                int folds=near ? 8 : far ? 2 : 4;
-                Vector3 Fold(int j) => Point(.434f-(j%2)*.012f,
-                    Mathf.Lerp(.091f,.307f,(float)j/folds),.248f+(j%2)*.022f);
-                var lug=Point(.129f,.144f,.326f);
-                for(int j=0;j<folds;j++)
+                float a=RidgeCombatMount.LeafAngle(i);
+                Vector3 Point(float r,float angle,float y) => hub +
+                    V(Mathf.Sin(a+angle)*r,y,.88f*r*Mathf.Cos(a+angle));
+                // One vaulted, closed leaf with an asymmetric dropped edge.
+                float reach=.695f-.08f*Mathf.Pow(Mathf.Abs(i-6.5f)/6.5f,4);
+                bool torn=i==RidgeCombatMount.Torn;
+                Vector3 Section(int j,int k)
                 {
-                    var a0=Fold(j); var a1=Fold(j+1);
-                    m.Triangle(lug,a0,a1,j%2==0 ? Gold : Foil);
-                    m.Triangle(lug,a1,a0,j%2==0 ? Bronze : Copper);
+                    float s=k-1;
+                    float bend=j==0?0:j==1?.046f:j==2?.144f:.196f;
+                    float angle=(j==0?.147f:j==1?.224f:j==2?.224f:.179f)*s+bend;
+                    float r=j==0?.133f:j==1?.314f:j==2?reach-.156f:reach-(s<0?.117f:.052f)*Mathf.Abs(s);
+                    float h=j==0?.285f:j==1?.272f:j==2?.226f:.157f;
+                    if(torn && j==3 && k==1) return RidgeCombatMount.Break;
+                    return Point(r,angle,h-(j==0?.012f:.020f)*s-.006f*s*s);
                 }
-                if(far) continue;
-                m.Beam(heel,tail,.041f,.035f,Bronze);
-                m.Beam(crest,ridge,.01f,.009f,Slate);
-                if(!near) continue;
-                var hinge=Point(.155f,0,.383f);
+                Vector3 Under(int j,int k)=>Section(j,k)-Y(j==3?.011f:.018f);
+                for(int j=0;j<3;j++)
+                {
+                    for(int k=0;k<2;k++)
+                    {
+                        uint face=k==0?Ash:Basalt;
+                        m.Quad(Section(j,k),Section(j+1,k),Section(j+1,k+1),Section(j,k+1),face);
+                        m.Quad(Under(j,k+1),Under(j+1,k+1),Under(j+1,k),Under(j,k),Boot);
+                    }
+                    m.Quad(Section(j,0),Under(j,0),Under(j+1,0),Section(j+1,0),Gunmetal);
+                    m.Quad(Section(j+1,2),Under(j+1,2),Under(j,2),Section(j,2),Boot);
+                }
+                for(int k=0;k<2;k++)
+                {
+                    m.Quad(Section(0,k+1),Under(0,k+1),Under(0,k),Section(0,k),Copper);
+                    m.Quad(Section(3,k),Under(3,k),Under(3,k+1),Section(3,k+1),torn?Gold:Gunmetal);
+                    if(torn)
+                    {
+                        var p=Section(3,k); var q=Section(3,k+1);
+                        var u=Vector3.Lerp(p,q,k==0?.67f:.29f)+Y(.004f);
+                        var t=Vector3.Lerp(p,q,.40f)+Y(.003f);
+                        m.Triangle(p+Y(.002f),u,Vector3.Lerp(t,Section(2,1),.23f)+Y(.012f),Foil);
+                    }
+                }
+                var hinge=Point(.16f,0,.291f);
+                m.Pipe(Point(.126f,0,.294f),Point(.224f,0,.281f),.024f,Bronze,near?10:6);
                 var axis=V(Mathf.Cos(a),0,-Mathf.Sin(a));
-                m.Pipe(hinge-axis*.036f,hinge+axis*.036f,.017f,Copper,9);
-                m.Pipe(hinge+axis*.035f,hinge+axis*.042f,.012f,Gold,7);
-                m.Pipe(l1-Y(.006f),l1+Y(.004f),.0075f,Nickel,6);
-                m.Pipe(crest-Y(.004f),crest+Y(.009f),.007f,Steel,6);
-                m.Beam(tail,crest,.012f,.008f,Steel);
+                m.Pipe(hinge-axis*.036f,hinge+axis*.036f,.017f,Copper,far?6:9);
+                if(!near) continue;
+                for(int j=0;j<3;j++)
+                    for(int k=0;k<3;k++){
+                        var rivet=Vector3.Lerp(Section(j,k),Section(j+1,k),.46f);
+                        m.Pipe(rivet-Y(.006f),rivet+Y(.005f),.005f,Steel,6);
+                    }
             }
 
             // A single slender projector with daylight between the two
             // truss chords. Only the central axial tip emits.
             Fairing(m,lod,Basalt,
-                new(.131f,0,.074f,.306f,.391f),
-                new(.21f,0,.089f,.299f,.414f),
-                new(.295f,0,.056f,.312f,.395f));
-            for(int s=-1;s<=1;s+=2)
-            {
-                m.Beam(V(0,.354f+.04f*s,.271f),V(0,.354f+.031f*s,.541f),
-                        .053f,.015f,s==1 ? Slate : Boot);
-                if(!far)
+                new(.133f,0,.072f,.190f,.285f),
+                new(.238f,0,.092f,.161f,.298f),
+                new(.373f,0,.067f,.182f,.298f),
+                new(.468f,0,.051f,.213f,.286f));
+            // Nested tapered cheek over the return and recessed service rail.
+            Fairing(m,lod,Gunmetal,
+                new(.208f,0,.193f,.104f,.173f),
+                new(.339f,0,.258f,.100f,.194f),
+                new(.544f,0,.246f,.048f,.153f),
+                new(.683f,0,.197f,-.014f,.129f),
+                new(.782f,0,.154f,-.059f,.098f),
+                new(.861f,0,.119f,-.083f,.048f),
+                new(.923f,0,.073f,-.104f,-.026f));
+            for(int cheek=-1;cheek<=1;cheek+=2){
+                Fairing(m,lod,Basalt,
+                    new(.565f,cheek*.154f,.054f,-.036f,.076f),
+                    new(.665f,cheek*.136f,.056f,-.102f,.048f),
+                    new(.767f,cheek*.111f,.041f,-.134f,-.006f),
+                    new(.843f,cheek*.090f,.021f,-.127f,-.050f));
+                // Follow the tapered cheek normal. The reflector sits behind
+                // the bronze lip, below the shoulder of the prow.
+                var axis=V(cheek,.06f,.43f).normalized;
+                var rim=V(cheek*.198f,-.062f,.739f);
+                int sides=near?16:far?8:12;
+                var u=Vector3.Cross(axis,Vector3.up).normalized;
+                var v=Vector3.Cross(axis,u);
+                Vector3 Ray(int i)=>u*Mathf.Cos(Turn*i/sides)+v*Mathf.Sin(Turn*i/sides);
+                m.Pipe(rim-axis*.048f,rim,.050f,Boot,sides,.90f,false);
+                for(int j=0;j<sides;j++)
                 {
-                    var p=V(.078f*s,.356f,.222f);
-                    m.Pipe(p,p+Vector3.right*(s*.021f),.035f,Bronze,near ? 12 : 6);
+                    var a=Ray(j);
+                    var b=Ray(j+1);
+                    var seat=rim-axis*.048f;
+                    m.Triangle(seat,seat+b*.050f,seat+a*.050f,Boot);
+                    var p=rim+a*.036f;
+                    var q=rim+b*.036f;
+                    m.Quad(p,rim+a*.045f,rim+b*.045f,q,Bronze);
+                    m.Quad(p,q,q-axis*.007f,p-axis*.007f,Shadow);
+                    var l=p-axis*.007f;
+                    var r=q-axis*.007f;
+                    var c=rim-axis*.002f+a*.022f;
+                    var d=rim-axis*.002f+b*.022f;
+                    m.Quad(c,l,r,d,0x68ee820e);
+                    m.Triangle(rim-axis*.001f,c,d,Amber);
                 }
             }
-            for(int i=0;i<3;i++)
+            m.Beam(V(0,.197f,.339f),V(0,.132f,.683f),.033f,.007f,Bronze);
+            m.Beam(V(0,.132f,.683f),V(0,.101f,.782f),.033f,.007f,Bronze);
+            m.Beam(V(0,.101f,.782f),V(0,.051f,.861f),.033f,.007f,Bronze);
+            m.Beam(V(0,.051f,.861f),V(0,-.023f,.923f),.033f,.007f,Bronze);
+            for(int s=-1;s<=1;s+=2)
             {
-                float z=.284f+.087f*i;
-                m.Beam(V(0,.32f,z),V(0,.39f,z+.059f),.028f,.018f,i==0 ? Copper : Gunmetal);
+                m.Beam(V(0,.257f+.032f*s,.425f),V(0,.257f+.021f*s,GuardRail.z-.067f),
+                       .041f,.013f,s==1 ? Gunmetal : Boot);
+                var p=V(.072f*s,.245f,.32f);
+                m.Pipe(p,p+Vector3.right*(s*.021f),.030f,Steel,near?12:6);
             }
-            Bore(m,lod,GuardRail,.511f,.034f,Bronze);
+            for(int i=0;i<8;i++)
+            {
+                float z=.448f+.082f*i;
+                m.Beam(V(0,.232f,z),V(0,.282f,z+.054f),.023f,.014f,Steel);
+            }
+            Bore(m,lod,GuardRail,GuardRail.z-.099f,.024f,Bronze);
         }
 
         // Use the actual runtime fit for the editor checks, including the

@@ -104,6 +104,7 @@ namespace Crossing
                 if (free) ObservePickups(ours);
                 bool Available(Contact c) => c.BoardingId == 0 && c.State != Work.Board;
                 Contact[] workers = Array.FindAll(ours, c => c.Kind == Hull.Worker && Available(c) &&
+                    c.Detail.Mode==FieldOp.None &&
                     c.State != Work.Engineer && c.State != Work.Commission && c.State!=Work.Fell &&
                     !(c.Placement && c.PlannedKind==Hull.Dock) &&
                     !(view.Layout.Frontier && c.RouteHeld && c.NodeId>=0));
@@ -358,7 +359,7 @@ namespace Crossing
                     if (view.Observed(i)) exhausted[i] = view.Remaining[i] == 0;
                 // A free survey uses actual receivers, never an inferred building
                 // or a privileged opponent start. Old test boards retain pad orders.
-                var logistics = free ? new SupplyMap(view, ours, exhausted, OverrunAt) : null;
+                var logistics = free ? new SupplyMap(view, ours, exhausted, OverrunAt, reconsider) : null;
                 int home = view.HomePad, homeNode = free ? -1 : RidgeLayout.HomeNode(home);
                 int homePost = free ? -1 : RidgeLayout.HomePost(home);
                 int reserve = free ? -1 : seat * 3 + 1, mineral = reserve + 1;
@@ -422,6 +423,8 @@ namespace Crossing
                         }
                     }
                 }
+                if (logistics!=null)
+                    logistics.FieldOrders(seen,ref workers,ref army,ref scouts,ref alloy,ref recruitment,apply);
                 // Only the seat's last observed losses justify diverting a
                 // crew. Leave a working economy, a rebuilding HQ and every
                 // active job intact. An idle worker on either bank can mend
@@ -728,12 +731,19 @@ namespace Crossing
                     !view.Residents.Any(r => r.Kind == Hull.Scout) && !ours.Any(c => c.Kind == Hull.Scout) &&
                     !ours.Any(c => c.Queued > 0 && c.Next == Hull.Scout) &&
                     !seen.Any(c => c.Kind == Hull.Base) && !raid && incoming;
+                int specialistSite=0;
+                if (logistics!=null && !emergency && !preparing && working>=RidgeLayout.SlotCount &&
+                    army.Length>=3 && !recruitment.Full && (desired==null || builder!=null))
+                {
+                    var role=logistics.Specialist(alloy,rare,studying,raid,incoming,apply,out specialistSite,out preparing);
+                    if (role is Hull hired) { Spend(hired); recruitment.AddJob(hired); }
+                }
                 // Train at the front when possible, keeping home output
                 // available under a raid. Heavies need a covering screen.
                 foreach (var works in ours.OrderBy(c => logistics?.Priority(c) ??
                     (c.Pad == reserve && holdFront ? 0 : c.Pad == yard && holdYard ? 1 : c.Kind == Hull.Base ? 2 : 3)))
                 {
-                    if (works.Kind==Hull.Dock) continue;
+                    if (works.Kind==Hull.Dock || works.Id==specialistSite) continue;
                     recruitment.Plan(alloy, rare, studying);
                     if (!recruitment.Accepting(works, emergency) ||
                         (works.Queued > 0 && (!raid || works.Queued >= 2 || works.QueueTicks == 0))) continue;
@@ -803,6 +813,7 @@ namespace Crossing
                 HashSet<int>? claimed=scouts.Length>1 ? new HashSet<int>() : null;
                 foreach (var scout in scouts)
                 {
+                    if (free && WatchCrossing(view,scout,seen,apply)) continue;
                     int next = Destination(view, scout, claimed);
                     if(next<0) { claimed?.Clear(); next=Destination(view,scout); }
                     if(next<0) continue;
@@ -834,11 +845,14 @@ namespace Crossing
                 for (int i = 0; i < army.Length; i++)
                 {
                     var unit = army[i];
+                    if (unit.Detail.Mode==FieldOp.Sweep) continue;
+                    if (free && unit.Kind==Hull.Heavy && DenyCrossing(view,unit,ours,seen,apply)) continue;
                     bool guard = unit.Kind == Hull.Lead && army.Length >= 3 && incoming;
                     bool defend = guard || Array.IndexOf(screen,unit.Id)>=0 || (!advancing && OnBank(unit));
                     var foe = Target(unit, seen, defend, view);
                     if (foe != null)
                     {
+                        if (unit.Kind==Hull.Eccentric && TrySweep(view,unit,foe,apply)) continue;
                         if (unit.AttackId != foe.Id)
                             apply(seat, new Directive(Maneuver.Attack, unit.Id, foe.Id));
                         continue;
@@ -864,6 +878,9 @@ namespace Crossing
                         : free ? GuardPoint(view, unit, guard ? baseWorks ?? screenSite : screenSite, i)
                         : guard ? view.Layout.StartAt(seat, home, 0)
                         : Reserve(view, reservePad, i);
+                    if (defend && free && unit.State==Work.Idle && unit.Kind is Hull.Patrol or Hull.Heavy &&
+                        unit.TargetX==point.X && unit.TargetY==point.Y && !unit.Detail.Deployed)
+                        Operate(view,unit,FieldOp.Deploy,0,apply);
                     if (!Across(unit, point.X) && (unit.TargetX != point.X || unit.TargetY != point.Y))
                         apply(seat, new Directive(Maneuver.March, unit.Id, point.X, point.Y));
                 }
@@ -962,15 +979,21 @@ namespace Crossing
                         !view.Units.Any(c=>c.Seat==view.Seat && RidgeStanding.Producer(c.Kind) &&
                             Distance(c,enemy.X,enemy.Y)<=Squared(AlertRange)))) continue;
                     bool building = !RidgeStats.Mobile(enemy.Kind);
-                    long distance = Distance(unit, enemy.X, enemy.Y);
+                    var hit=RidgeTargeting.Point(unit,enemy);
+                    long distance = Distance(unit,hit.X,hit.Y);
                     if ((RidgeStats.Marine(enemy.Kind) || enemy.Kind==Hull.Dock) &&
                         (distance>Squared(reach) || !view.Layout.FireLine(unit.X,unit.Y,enemy.X,enemy.Y))) continue;
                     if (enemy.Kind == Hull.Scout && distance > (long)reach * reach) continue;
                     if (defend && distance > Squared(RidgeAdvance.Sight(view,unit.Kind)+ChaseSeconds*unit.Speed)) continue;
                     int priority = building && unit.Kind == Hull.Heavy || unit.Kind == Hull.Patrol && enemy.Kind == Hull.Heavy ? 0 :
                         view.Config.Damage(enemy.Kind) > 0 && !building ? 1 : building ? 2 : 3;
+                    priority=PriorityTarget(unit,enemy,priority);
+                    // Guards can suppress an identified jammer instead of
+                    // firing on a closer decoy. Never chase a lost signal.
+                    if(unit.Kind==Hull.Patrol && enemy.Kind==Hull.Scout &&
+                        view.Units.Any(c=>c.Seat==view.Seat && c.JammerId==enemy.Id)) priority=2;
                     if (distance <= (long)reach * reach &&
-                        view.Layout.FireLine(unit.X, unit.Y, enemy.X, enemy.Y)) priority -= 4;
+                        view.Layout.FireLine(unit.X,unit.Y,hit.X,hit.Y)) priority -= 4;
                     if (priority > bestPriority || (priority == bestPriority &&
                         (distance > nearest || (distance == nearest && best != null && enemy.Id > best.Id)))) continue;
                     best = enemy;

@@ -100,6 +100,10 @@ namespace Crossing
             }
             foreach(var q in quarters)
                 foreach(var g in q.Guests) Set(ref g.Crew.Stats);
+            // A packed shop keeps its actor profile off the field. Rebase
+            // unrelated keys too, so only its own overrides go over the wire.
+            foreach(var lift in houseLifts)
+                if(lift.Mover.Detail.Load!=0) Set(ref lift.Lot.Stats);
             return changed;
         }
     }

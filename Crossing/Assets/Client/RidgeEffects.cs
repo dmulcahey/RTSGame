@@ -251,6 +251,7 @@ namespace Crossing
                 return;
             }
             if (previous != null && (previous.Seat != view.Seat || previous.Own != view.Own ||
+                previous.PublicAudience!=view.PublicAudience ||
                 view.Tick == 0 && previous.Tick > 0)) Clear();
             if (previous != null && view.Tick < previous.Tick) return;
             if (view.EffectsThrough > retired)
@@ -350,7 +351,7 @@ namespace Crossing
             if (ticks > window) return;
             foreach(var unit in next.Units)
             {
-                if(unit.Seat!=next.Seat || unit.Health<=0) continue;
+                if(!next.Reports(unit) || unit.Health<=0) continue;
                 if(unit.Kind==Hull.Scout)
                 {
                     bool pulse=ticks>0 && old.Tick/Duel.Rate!=next.Tick/Duel.Rate;
@@ -363,18 +364,18 @@ namespace Crossing
                 }
                 if(unit.Kind!=Hull.Worker || ticks<=0) continue;
                 var previousCrew=RidgeSelection.Find(old,unit.Id);
-                if (previousCrew == null || previousCrew.Seat != next.Seat || previousCrew.Kind != Hull.Worker) continue;
+                if (previousCrew == null || previousCrew.Seat != unit.Seat || previousCrew.Kind != Hull.Worker) continue;
                 if(previousCrew.ResupplyId>0 && unit.AmmoPack!=previousCrew.AmmoPack)
                 {
                     bool load=unit.AmmoPack>previousCrew.AmmoPack;
                     var receiver=load?unit:RidgeSelection.Find(next,previousCrew.ResupplyId);
-                    if (receiver != null && receiver.Seat == next.Seat && receiver.Health > 0)
+                    if (receiver != null && receiver.Seat == unit.Seat && receiver.Health > 0)
                     {
                         // A redirect between samples must not mark the old
                         // recipient. Suppress ambiguous transfers, including
                         // an entire pack fired between two observations.
                         var before = load ? null : RidgeSelection.Find(old, receiver.Id);
-                        if (load || before != null && before.Seat == next.Seat && before.Kind == receiver.Kind &&
+                        if (load || before != null && before.Seat == unit.Seat && before.Kind == receiver.Kind &&
                             (receiver.Kind == Hull.Heavy ? receiver.Rounds > before.Rounds :
                                 receiver.AmmoPack > before.AmmoPack))
                             Couple(next, unit, receiver, load);
@@ -386,7 +387,7 @@ namespace Crossing
                 foreach(var wreck in next.Wrecks)
                     if(wreck.Id==unit.WreckId && wreck.Reusable)
                     {
-                        Service(next.Own, field.Ground(wreck.X, wreck.Y) + Vector3.up * .24f,
+                        Service(unit.Seat==next.Seat ? next.Own : next.Rival, field.Ground(wreck.X, wreck.Y) + Vector3.up * .24f,
                             Vector3.up, ActionCue.Fit);
                         break;
                     }
@@ -411,7 +412,7 @@ namespace Crossing
 
         // Fixed tower bearing or the weathered corner of the canopy. This
         // exposed fitting has no dependence on an attacker's position.
-        private static Vector3 Vent(Hull kind) => kind == Hull.Tower
+        private static Vector3 Vent(Hull kind) => RidgeDesigns.Added(kind) ? RidgeSpecialistView.Vent(kind) : kind == Hull.Tower
             ? new Vector3(.34f, 2.53f, 0) : new Vector3(1.58f, 3.625f, -1.27f);
 
         private static bool Smoking(Contact unit) => !RidgeStats.Mobile(unit.Kind) &&
@@ -455,11 +456,11 @@ namespace Crossing
             {
                 // Blue sparks mark an observed service interval only. Approach,
                 // a fresh assignment and a health edit cannot finish a repair.
-                if (worker.Seat != view.Seat || worker.Kind != Hull.Worker || worker.State != Work.Repair ||
+                if (!view.Reports(worker) || worker.Kind != Hull.Worker || worker.State != Work.Repair ||
                     worker.WorkTicks <= 0 || worker.RepairId <= 0) continue;
                 var crew = RidgeSelection.Find(view, worker.Id);
                 var target = RidgeSelection.Find(view, worker.RepairId);
-                if (crew == null || target == null || target.Seat != view.Seat ||
+                if (crew == null || target == null || target.Seat != worker.Seat ||
                     target.Health <= 0 || target.BuildTicks != 0 || target.Health >= target.Maximum ||
                     crew.State != Work.Repair || crew.RepairId != target.Id ||
                     crew.WorkTicks <= 0 || crew.WorkTicks >= worker.WorkTicks) continue;
@@ -476,8 +477,8 @@ namespace Crossing
         {
             var worker = Body(view, action.Source);
             var target = Body(view, action.Target);
-            if (worker != null && (worker.Seat != view.Seat || worker.Kind != Hull.Worker)) return;
-            if (target != null && target.Seat != view.Seat) return;
+            if (worker != null && (!view.Reports(worker) || worker.Kind != Hull.Worker)) return;
+            if (target != null && !view.Reports(target)) return;
             Repair(view, field.Ground(action.X, action.Y), At(view,target,action.TX,action.TY), target, true);
         }
 
@@ -504,6 +505,7 @@ namespace Crossing
         {
             Vector3 from = Vector3.ProjectOnPlane(origin - center, Vector3.up);
             Vector3 point;
+            Side faction=target!=null && target.Seat!=view.Seat ? view.Rival : view.Own;
             bool marine = target != null && RidgeFleetView.Afloat(target.Kind);
             if (target == null) point = center + Vector3.up * .5f;
             else if (marine) point = field.FleetHitPoint(view, target, center, from);
@@ -513,7 +515,7 @@ namespace Crossing
             {
                 // WatchTowerCU straddles an open arch. Place the arc on the
                 // near blue shoe. WatchTowerFS has one bronze central collar.
-                if (view.Own == Side.Custodians)
+                if (faction == Side.Custodians)
                 {
                     float side = Mathf.Sign(from.x);
                     point = center + new Vector3(.741f * side, .656f, 0);
@@ -525,7 +527,7 @@ namespace Crossing
             else
                 point = center + Vector3.up * RidgeField.Height(view, target) +
                     from.normalized * RidgeField.Radius(view, target);
-            Service(view.Own, point, Vector3.up + from.normalized * .55f,
+            Service(faction, point, Vector3.up + from.normalized * .55f,
                 restored ? ActionCue.Paid : ActionCue.Working, marine);
         }
 
@@ -536,6 +538,8 @@ namespace Crossing
                 return RidgeIndustry.Muzzle(unit.Kind, ground, aim);
             if (unit.Kind is Hull.Patrol or Hull.Heavy or Hull.Cutter)
                 return field.CombatPort(view, unit, ground, aim);
+            if (RidgeDesigns.Added(unit.Kind))
+                return field.SpecialistHitPoint(unit,ground,aim);
             return ground + Vector3.up * RidgeField.Height(view, unit) + aim * RidgeField.Radius(view, unit);
         }
 
@@ -547,11 +551,17 @@ namespace Crossing
             Vector3 hit = target + Vector3.up * height;
             Vector3 normal = Vector3.up;
             bool marine = victim != null && RidgeFleetView.Afloat(victim.Kind);
+            bool specialist = victim != null && RidgeDesigns.Added(victim.Kind);
+            // Authorized, nonlethal hits release foil at the physical lip.
+            // A redacted source never supplies a bearing or a launch cue.
+            var torn=shot.Source>0 && !shot.Lethal && victim!=null && victim.Kind==Hull.Patrol &&
+                Finish(view,victim)==FinishKind.Basalt ? field.PatrolLeaf(victim) : null;
             if (shot.Source > 0)
             {
                 var actor = Body(view, shot.Source);
                 Vector3 origin = At(view,actor,shot.X,shot.Y);
                 if (marine) hit = field.FleetHitPoint(view, victim!, target, Vector3.ProjectOnPlane(origin - target, Vector3.up));
+                if (specialist) hit = field.SpecialistHitPoint(victim!,target,origin-target);
                 Vector3 displacement = Vector3.ProjectOnPlane(hit - origin, Vector3.up);
                 Vector3 aim = displacement.normalized;
                 // Only the Cutter needs the full horizontal distance to aim
@@ -559,7 +569,8 @@ namespace Crossing
                 // owns recoil and alternating ports. Never sample it twice.
                 Vector3 port = Port(view, actor, origin, actor?.Kind == Hull.Cutter ? displacement : aim);
                 // The last hit lands on the same receiving face as a surviving hit.
-                if (!marine && victim != null)
+                if(torn!=null) hit=torn.Tear;
+                else if (!marine && !specialist && victim != null)
                     hit -= aim * Mathf.Min(RidgeField.Radius(view, victim), .45f * Vector3.Distance(port, hit));
                 normal = (Vector3.up - aim * .88f).normalized;
                 if ((hit - port).sqrMagnitude > .001f)
@@ -580,7 +591,7 @@ namespace Crossing
                 var shell = Finish(view, victim);
                 float force = victim == null ? 1 : Mathf.Lerp(.86f, marine ? 1.62f : 1.32f,
                     shot.Damage * 10f / Mathf.Max(1, victim.Maximum));
-                Strike(shell, surface, normal, force);
+                Strike(shell, surface, normal, force,torn?.Outward);
                 if (shot.Lethal)
                 {
                     if (marine) Founder(view, victim!, shell, target, hit);

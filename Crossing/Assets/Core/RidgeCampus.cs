@@ -114,7 +114,7 @@ namespace Crossing
             }
         }
         private bool ColdShop(int seat)=>sides[seat]==Side.FarShore && works[seat].Phase!=SitePhase.None &&
-            !works[seat].Committed;
+            !works[seat].Online;
         private bool LinkedCivic(int seat)=>works[seat].LinkedCivic(sides[seat]);
         private int DrawRack(int seat)
         {
@@ -128,15 +128,17 @@ namespace Crossing
             if(!works[seat].Online) return;
             budget.PowerSupply+=Config.WorksPower;
             if(!LinkedCivic(seat)) return;
-            // Household use precedes discretionary requests. The service fuse
-            // cannot drop a grid below its unconnected emergency capacity.
-            budget.Request(-1,Math.Min(Config.WorksReserve,Config.WorksPower),0);
+            int demand=RidgeActions.HouseholdDemand(Config,Tick);
+            // District output and completed depots serve households before
+            // production. Preserve the HQ's emergency circuit on a shortfall.
+            budget.PowerDemand+=demand;
+            budget.PowerUsed+=Math.Min(demand,HouseholdSupply(seat));
         }
         private void CivicUse(int seat)
         {
             if(!LinkedCivic(seat)) return;
-            var b=grid[seat];
-            bool peak=b.PowerDemand> b.PowerSupply || Config.WorksReserve>Config.WorksPower;
+            // A denied discretionary load is not a missed household shift.
+            bool peak=RidgeActions.HouseholdDemand(Config,Tick)>HouseholdSupply(seat);
             works[seat].Arrears=Math.Clamp(works[seat].Arrears+(peak?1:-1),0,Config.WorksSeat);
         }
         private bool SeesWorks(Unit u,int s,bool gun)
@@ -299,7 +301,7 @@ namespace Crossing
                 {
                     if(a!=null){RidgeStop(a);ReleaseTask(a);}else CancelWorks(seat);
                     if(k.Phase==SitePhase.Moving) StopShop(seat);
-                    k.Phase=SitePhase.Disabled;k.Target=0;k.Arrears=0;
+                    k.Phase=SitePhase.Disabled;k.Target=0;
                     continue;
                 }
                 if(k.Phase==SitePhase.Moving)
@@ -336,6 +338,14 @@ namespace Crossing
                     }
                 }
                 if(--k.Left>0) continue;
+                // Seating holds the folding kit. Only the last physical
+                // clearance check consumes it and establishes the cold shop.
+                if(k.Phase==SitePhase.Seating && layout.FreePlacement && sides[seat]==Side.FarShore && !ShopCanSeat(seat))
+                {
+                    CancelWorks(seat);
+                    RefreshBuildings();
+                    continue;
+                }
                 if(k.Phase==SitePhase.Rebuilding) { k.Health=k.Max;basisMax[seat]=0; }
                 else
                 {

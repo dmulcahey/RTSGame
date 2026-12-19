@@ -23,6 +23,7 @@ namespace Crossing
         {
             internal readonly int Id, Seat;
             internal int Service, Veteran;
+            internal FieldDetail Detail;
             internal int Maximum, Damage, Speed, Range, Period;
             internal readonly Hull Kind;
             internal int BasisHealth, BasisMax, LastScaledHealth, LastScaledMax;

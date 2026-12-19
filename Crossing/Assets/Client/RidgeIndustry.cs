@@ -46,7 +46,7 @@ namespace Crossing
             return surface;
         }
 
-        private const float PlateDepth = .30f;
+        internal const float PlateDepth = .30f;
 
         // Same bearing and socket as the authored WatchTower Turret/Muzzle.
         internal static Vector3 Muzzle(Hull kind, Vector3 ground, Vector3 direction) =>
@@ -115,12 +115,19 @@ namespace Crossing
         {
             var site = Child(root, label);
             site.localPosition = ground + Vector3.up * PadHeight;
-            basePlate = Child(site, "Bearing plate");
+            basePlate = BearingPlate(site,halfX,halfZ);
+            return site;
+        }
+
+        // The same slab and wet paving join every field kit to the terrain.
+        internal Transform BearingPlate(Transform site, int halfX, int halfZ)
+        {
+            var basePlate = Child(site, "Bearing plate");
             basePlate.localScale = new Vector3((float)halfX / RidgeLayout.PadHalfX, 1,
                                                (float)halfZ / RidgeLayout.PadHalfZ);
             basePlate.gameObject.AddComponent<MeshFilter>().sharedMesh = slab;
             basePlate.gameObject.AddComponent<MeshRenderer>().sharedMaterial = works;
-            return site;
+            return basePlate;
         }
 
         private Building Acquire(Contact contact, Side faction)
@@ -186,7 +193,7 @@ namespace Crossing
             // Only today's contacts can create a renderer, lamp or shadow.
             foreach (var u in view.Units)
             {
-                if (u.Health <= 0 || RidgeStats.Mobile(u.Kind) || u.Kind==Hull.Dock) continue;
+                if (u.Health <= 0 || RidgeStats.Mobile(u.Kind) || u.Kind==Hull.Dock || RidgeDesigns.Added(u.Kind)) continue;
                 if (buildings.TryGetValue(u.Id, out var building))
                     buildings.Remove(u.Id);
                 else

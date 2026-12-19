@@ -132,6 +132,13 @@ namespace Crossing
                         }
                     }
                     ShelterRetune();
+                    foreach(var lift in houseLifts)
+                    {
+                        if(lift.Mover.Detail.Load==0) continue;
+                        RidgeApplyStats(lift.Lot);
+                        lift.Mover.Detail.Health=lift.Lot.Health;
+                        lift.Mover.Detail.Maximum=lift.Lot.Maximum;
+                    }
                     RefreshSeams();
                     if (reviewFire) { RidgeReviewFire(); ObservePassages(); ObserveBuildings(); }
                     return true;

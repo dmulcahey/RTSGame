@@ -69,7 +69,7 @@ namespace Crossing
         // Recompute from the seat's last report, even after a skipped snapshot.
         // Only dismissal persists. No timer, simulated progress or wallet deltas.
         private enum FirstFocus { None, Works, Alloy, Follow, Select, Resume, Build, Complete }
-        private static bool OpeningWorker(Contact u) => EmptyWorker(u) && u.State==Work.Idle && u.Duty==Duty.Off;
+        private static bool OpeningWorker(Contact u) => IdleWorker(u) && EmptyWorker(u) && u.Duty==Duty.Off;
 
         private static int OpeningAlloy(DuelView v)
         {

@@ -51,6 +51,15 @@ namespace Crossing
         private static bool EmptyWorker(Contact c)=>c.BoardingId==0 &&
             CampusReport.EmptyWorker(c.Kind,c.Cargo,c.Scrap,c.AmmoPack);
 
+        private static string HouseholdForecast(DuelView v)
+        {
+            int now=Crossing.RidgeActions.HouseholdDemand(v.Config,v.Tick);
+            int change=Crossing.RidgeActions.HouseholdTransition(v.Config,v.Tick);
+            int next=Crossing.RidgeActions.HouseholdDemand(v.Config,change);
+            return now==next ? $"Residents need {now} MW" :
+                $"Residents   {now} MW now   ·   {next} MW in {JobTime(change-v.Tick)}";
+        }
+
         private void DrawCampus(DuelView v)
         {
             var k=v.HomeWorks;
@@ -197,10 +206,10 @@ namespace Crossing
                 else
                 {
                     int due=cfg.WorksBuildPrice-v.Stock;
-                    Row(231,$"Civic    ·    {cfg.WorksStock} raw    ·    +{cfg.WorksPower} MW    ·    Residents need {cfg.WorksReserve} MW.",White);
-                    Row(257,cfg.WorksReserve>cfg.WorksPower ? "Demand exceeds output. Civic debt will block the racks." :
+                    Row(231,$"Civic    ·    {cfg.WorksStock} raw    ·    +{cfg.WorksPower} MW    ·    "+HouseholdForecast(v),White);
+                    Row(257,cfg.WorksReserve>cfg.WorksPower ? "Peak demand exceeds site output. Unpaid service blocks the racks." :
                         cfg.CoverPerGuard==0 ? "Civic supply draws on grid power before training." :
-                        "With power, sheltered workers help defend posts on Hold.",cfg.WorksReserve>cfg.WorksPower?Amber:Quiet);
+                        "Sheltered workers help defend posts on Hold while civic service is paid.",cfg.WorksReserve>cfg.WorksPower?Amber:Quiet);
                     Row(283,$"Independent    ·    {cfg.WorksPrime} raw    ·    +{cfg.WorksPower} MW with no civic demand.",White);
                     Key(0,319,"Connect civic   ·   free",WorksAction.Commission,allow:sponsor);
                     bool ready=sponsor && worker!=0 && due<=0;
@@ -244,15 +253,15 @@ namespace Crossing
                     Row(265,k.Rack==0 && k.Builder==0?"Reserve exhausted.":k.Builder==0?$"Select an empty worker to harvest the {face}.":$"Worker #{k.Builder} assigned to the {face}.",Quiet);
                     if(k.Builder==0) Key(0,306,"Harvest "+face,WorksAction.Harvest,worker,sponsor && worker!=0 && k.HasNorthernOre(v.Own));
                     else Key(0,306,"Release worker",WorksAction.Cancel);
-                    Row(353,"Alloy arrives only when a worker unloads at the ring.",Quiet);
+                    Row(353,$"Cooling   ·   {Crossing.RidgeActions.FarCooling(v)} hot jobs   ·   Operations   L   for heat and expansion.",Quiet);
                 }
                 else
                 {
-                    Row(266,k.Independent?"Independent supply. No residential demand.":$"Residential demand {cfg.WorksReserve} MW    ·    Missed service {k.Arrears} ticks",k.Arrears>0?Amber:Quiet);
+                    Row(266,k.Independent?"Independent supply. No residential demand.":
+                        HouseholdForecast(v)+$"    ·    Missed service {k.Arrears} ticks",k.Arrears>0?Amber:Quiet);
                     Row(298,$"Each delivered alloy load draws up to {cfg.WorksRelease} raw from the racks.",White);
                     Row(330,k.Arrears==0?"Alloy still requires physical delivery." :
-                        cfg.WorksReserve>cfg.WorksPower?"Civic demand exceeds site output. Racks are offline." :
-                        "Reduce demand to clear service debt and reopen the racks.",Quiet);
+                        "Free grid power to pay down civic debt and reopen the racks.",Quiet);
                 }
             }
             ui.Fill(new Rect(31,401,546,1),Hair);
@@ -265,7 +274,7 @@ namespace Crossing
             }
             else Row(423,free?"Scout to locate opposing works.":"Scout the opposite terrace to find hostile support.",Quiet);
             int alloy=firstOrdersDismissed || !idle || v.Delivered!=0 || v.AlloyFraction!=0 ? -1 : OpeningAlloy(v);
-            if (alloy<0) Row(492,"Destroy every completed enemy HQ, depot and post to win.",Quiet,15);
+            if (alloy<0) Row(492,"Destroy every completed enemy HQ, depot and tower to win.",Quiet,15);
             else
             {
                 Row(492,"Find idle workers, then right-click Alloy.",Quiet,15);

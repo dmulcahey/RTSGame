@@ -26,8 +26,8 @@ namespace Crossing
         internal static bool Afloat(Hull kind) => kind==Hull.Dock || RidgeStats.Marine(kind);
         internal static float Height(Hull kind) => kind==Hull.Dock ? 1.65f : .60f;
         private static Vector3 Rack(int sign) => new Vector3(sign*6,Deck,-4);
-        private static bool Assembled(DuelView v,Contact c) =>
-            c.BuildTicks==0 || (c.Seat==v.Seat && c.BuildTotal>0 && c.BuildTicks<=c.BuildTotal/2);
+        internal static bool Assembled(DuelView v,Contact c) =>
+            c.BuildTicks==0 || (v.Reports(c) && c.BuildTotal>0 && c.BuildTicks<=c.BuildTotal/2);
 
         // Extents of the authored waterlines, in local metres. Keep the
         // clearance circle for a turning vessel out of the picking calculation.
@@ -63,6 +63,10 @@ namespace Crossing
                 return Mathf.Atan2(shore.DX,-shore.DY)*Mathf.Rad2Deg;
             return c.FaceX==0 && c.FaceY==0 ? fallback : Mathf.Atan2(c.FaceX,-c.FaceY)*Mathf.Rad2Deg;
         }
+
+        internal static bool Landed(DuelView v,Contact c,Vector3 centre,Quaternion rotation) =>
+            RidgeOrders.AtRamp(v,c,out var site) && (Centre(v.Layout,c)-centre).sqrMagnitude<.000004f &&
+            Vector3.Dot(rotation*Vector3.forward,new Vector3(-site.DX,0,site.DY))>.999f;
 
         internal RidgeFleetView(Transform parent)
         {
@@ -131,6 +135,7 @@ namespace Crossing
                 return;
             }
             if(previous!=null && (motion.NewSession || previous.Layout.Survey!=v.Layout.Survey ||
+                                  previous.PublicAudience!=v.PublicAudience || previous.Seat!=v.Seat ||
                                   previous.EffectsThrough!=v.EffectsThrough)) Clear();
             foreach(var c in v.Units)
             {
@@ -146,7 +151,7 @@ namespace Crossing
                     }
                 }
                 else item=Take(c.Kind,faction);
-                item.Present(v,c,motion);
+                item.Present(v,c,motion,previous);
                 next.Add(c.Id,item);
             }
             foreach(var d in live.Values) Retire(d);
@@ -204,13 +209,13 @@ namespace Crossing
             var faction=c.Seat==v.Seat ? v.Own : v.Rival;
             var centre=Centre(v.Layout,c);
             var rotation=Quaternion.Euler(0,Heading(v.Layout,c,0),0);
-            bool deployed=false;
-            if(previous!=null && previous.Seat==v.Seat && previous.Own==v.Own &&
+            Display? ferry=null;
+            if(previous!=null && previous.Seat==v.Seat && previous.Own==v.Own && previous.PublicAudience==v.PublicAudience &&
                live.TryGetValue(c.Id,out var ship) && ship.Kind==c.Kind && ship.Side==faction)
             {
                 centre=ship.Root.position;
                 rotation=ship.Root.rotation;
-                deployed=ship.Deployed;
+                if(c.Kind==Hull.Ferry) ferry=ship;
             }
             var inverse=Quaternion.Inverse(rotation);
             var local=new Ray(inverse*(ray.origin-centre),inverse*ray.direction);
@@ -240,10 +245,14 @@ namespace Crossing
                 float length=HalfLength(c.Kind,fs);
                 Test(0,0,Beam(c.Kind,fs),length*2,1.35f);
                 Test(0,-length*.39f,Beam(c.Kind,fs)*.72f,length*.71f,2.7f);
-                if(c.Kind==Hull.Ferry)
+                if(ferry!=null)
+                {
+                    if(ferry.RampHit(ray,out float t))nearest=Mathf.Min(nearest,t);
+                }
+                else if(c.Kind==Hull.Ferry)
                 {
                     float hinge=length-1;
-                    if(deployed) Test(0,hinge+2,4,4,Deck+.12f);
+                    if(Landed(v,c,centre,rotation)) Test(0,hinge+2,4,4,Deck+.12f);
                     else Test(0,hinge+.2f,4,.6f,Deck+4);
                 }
             }

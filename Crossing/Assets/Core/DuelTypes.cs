@@ -3,8 +3,11 @@ namespace Crossing
 {
     public enum Side : byte { Custodians, FarShore }
     public enum Arena : byte { Narrows, Divide, Ridge }
-    public enum Maneuver : byte { Commit, Train, March, Concede, Gather, Build, Attack, Rally, Stop, Tune, Pause, Step, Repair, Research, CancelResearch, Stance, Duty, Maintain, Reserve, RallyNode, Shelter, Evacuate, HoldPost, Grid, Recover, CancelJob, Breach, Engineer, Escort, TuneActor, TuneFuture, Face, Signal, Resupply, ClearSite, Found, SiteBridge, PlaceBase, PlaceDepot, PlaceTower, ResumeSite, SiteWorks, FoundHome, PlaceDock, Land }
-    public enum Hull : byte { Base, Patrol, Heavy, Lead, Worker, Depot, Tower, Scout, Dock, Skimmer, Cutter, Ferry }
+    public enum Maneuver : byte { Commit, Train, March, Concede, Gather, Build, Attack, Rally, Stop, Tune, Pause, Step, Repair, Research, CancelResearch, Stance, Duty, Maintain, Reserve, RallyNode, Shelter, Evacuate, HoldPost, Grid, Recover, CancelJob, Breach, Engineer, Escort, TuneActor, TuneFuture, Face, Signal, Resupply, ClearSite, Found, SiteBridge, PlaceBase, PlaceDepot, PlaceTower, ResumeSite, SiteWorks, FoundHome, PlaceDock, Land,
+        PlaceHall, PlaceClinic, PlaceSubstation, PlaceRadiator, PlaceWorkshop, PlaceCrane, Operate }
+    public enum Hull : byte { Base, Patrol, Heavy, Lead, Worker, Depot, Tower, Scout, Dock, Skimmer, Cutter, Ferry,
+        Hall, Clinic, Substation, Radiator, Workshop, Crane, Sluice, Cradle, Ward, Bailiff,
+        Thimble, Sifter, Parasol, Shuttle, Eccentric, Procession, Mover }
     public enum Work : byte { Idle, Move, Gather, Return, Build, Attack, Train, Blocked, Repair, Board, Salvage, Breach, Engineer, Resupply, Commission, Fell, Land }
 
     // Map coordinates are metres for the tactical boards and millimetres for Ridge.
@@ -43,6 +46,7 @@ namespace Crossing
     }
     public sealed class Contact
     {
+        public FieldDetail Detail;
         public int Id, Seat, X, Y, Health, Maximum, TargetX, TargetY, FiringAt;
         public Hull Kind;
         public int Pad = -1, NodeId = -1, Cargo, CargoKind, BuildTicks, AttackId = -1, RepairId = -1;
@@ -71,6 +75,8 @@ namespace Crossing
         public int BoardingId, WreckId, Scrap;
         public int Rounds, AmmoPack, ResupplyId, FaceX, FaceY, AimSite=-1;
         public bool Capturing, Concealed, Jamming;
+        // A listening scout identifies only a currently visible disruptor.
+        public int JammerId;
         public bool HoldPost, BlockedExit, Evacuating;
         public byte GridHeld;
         public Work State;
@@ -93,6 +99,10 @@ namespace Crossing
         public int Tick, Seat, Winner = -1, Stock, Plan, Rare, KeepAlloy, KeepRare;
         public RidgeConfig Config = RidgeConfig.Default, FutureStats = RidgeConfig.Default;
         public bool Solo, Paused, DeadPosition;
+        // Only the local all-seats Watch report has this privilege. A paired
+        // client cannot request or receive it over the wire.
+        public bool PublicAudience { get; internal set; }
+        public bool Reports(Contact actor) => PublicAudience || actor.Seat==Seat;
         public Resident[] Residents=System.Array.Empty<Resident>();
         public CrewInfo[] HonourRoll=System.Array.Empty<CrewInfo>();
         public Job Cancelled;

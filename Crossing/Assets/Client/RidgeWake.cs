@@ -17,7 +17,7 @@ namespace Crossing
             private readonly Renderer nearHull;
             private readonly float halfBeam,entryWidth,entrySetback,throwScale;
             private readonly Vector3 drift;
-            private readonly bool cutter,splitBow;
+            private readonly bool cutter,splitBow,beachcomb;
             private uint random;
             private float distance,drip,fetch;
 
@@ -30,6 +30,7 @@ namespace Crossing
                 // and Beachcomb's long projection belongs to the rake alone.
                 halfBeam=Beam(kind,fs)*.5f;
                 cutter=kind==Hull.Cutter;
+                beachcomb=fs && kind==Hull.Skimmer;
                 splitBow=cutter && !fs;
                 nearHull=hull.GetComponent<LODGroup>().GetLODs()[0].renderers[0];
                 var wind=ValleySea.Bearing;
@@ -52,6 +53,7 @@ namespace Crossing
                 };
                 foam=Emitter(hull,material,false,streams);
                 spray=Emitter(hull,material,true,streams);
+
             }
 
             private ParticleSystem Emitter(Transform hull,Material material,bool airborne,
@@ -69,7 +71,7 @@ namespace Crossing
                 main.simulationSpace=ParticleSystemSimulationSpace.World;
                 main.maxParticles=airborne ? 88 : 304;
                 if(airborne) main.gravityModifier=1;
-                if(airborne && splitBow) main.startSize3D=true;
+                if(airborne && (splitBow || beachcomb)) main.startSize3D=true;
                 var emission=system.emission;
                 emission.enabled=false;
                 var shape=system.shape;
@@ -93,7 +95,8 @@ namespace Crossing
                 // Keep the wash on the sea plane. The separate fine spray
                 // can cross a crest and fall behind it at a grazing angle.
                 if(!airborne) renderer.renderMode=ParticleSystemRenderMode.HorizontalBillboard;
-                renderer.maxParticleSize=airborne ? (splitBow ? .114f : cutter ? .043f : .024f) : .13f;
+                else if(beachcomb) renderer.renderMode=ParticleSystemRenderMode.VerticalBillboard;
+                renderer.maxParticleSize=airborne ? (splitBow ? .114f : cutter ? .043f : beachcomb ? .204f : .024f) : .13f;
                 return system;
             }
 
@@ -112,7 +115,7 @@ namespace Crossing
                 return (random>>8)*(1f/16777216f);
             }
 
-            private void Drop(ParticleSystem system,Vector3 point,Vector3 velocity,float diameter,float lifetime,float alpha,Vector3 filament=default)
+            private void Drop(ParticleSystem system,Vector3 point,Vector3 velocity,float diameter,float lifetime,float alpha,Vector3 filament=default,float ribbon=0,bool churn=false)
             {
                 float spin=Scatter();
                 bool plume=cutter && system==spray;
@@ -134,7 +137,19 @@ namespace Crossing
                 };
                 // A broad, shallow sheet overlaps the adjacent wavelets.
                 // Keep the vertical scale independent of the visible span.
-                if(plume && splitBow)
+                if(ribbon>0)
+                {
+                    // Upright, thin, overlapping veils. Only the loaded mouth
+                    // asks for these. Ordinary wake spray stays round.
+                    particle.startSize3D=new Vector3(diameter,ribbon,diameter);
+                    particle.rotation=spin*12-6;
+                    particle.startColor=new Color(.79f,.49f,spin,alpha);
+                }
+                else if(churn)
+                {
+                    particle.startColor=new Color(.31f,.49f,spin,alpha);
+                }
+                else if(plume && splitBow)
                 {
                     particle.startSize3D=new Vector3(2.62f*diameter,.82f*diameter,diameter);
                     particle.rotation=spin*19-9.5f;
@@ -334,6 +349,48 @@ namespace Crossing
                 }
                 if(mouth==null || (!digging && !draining)) { drip=0; return; }
                 drip+=dt;
+                if(beachcomb && draining && !digging)
+                {
+                    // Gravity streams along the bowed screen lip, followed by
+                    // short foam contacts at the lake. Use existing pause,
+                    // observer, reset and quality gates and the same world pool.
+                    if(drip<(fine ? .068f : .11f)) return;
+                    drip=0;
+                    int jets=fine ? 19 : 13;
+                    for(int i=0;i<jets;i++)
+                    {
+                        float t=1.62f*((i+Scatter())/jets-.5f);
+                        float energy=.42f+.58f*Scatter();
+                        // Start just outside the actual forward crossbar, below its
+                        // centre. Vertical billboard height is now in world metres.
+                        var source=mouth.TransformPoint(2.01144f*t,.146f*t*t-.017f,.215f*t*t+.056f);
+                        float y=source.y-Water;
+                        if(y<=.008f) continue;
+                        float length=y*(1.49f+.22f*energy);
+                        float fall=Mathf.Sqrt(2*y/9.81f);
+                        Vector3 speed=bow.forward*(.063f+.145f*Scatter())+bow.right*(.097f*(Scatter()-.5f));
+                        // The wet profile starts on the front face. The shader
+                        // animates breakup down the column in particle age.
+                        // Keep the upper edge against the crossbar as the spray
+                        // curve contracts. Lighter broken tips travel independently.
+                        float life=Mathf.Min(.167f,.54f*fall);
+                        var anchor=source-Vector3.up*(y*.45f);
+                        var travel=delta/dt+Vector3.up*(.5f*9.81f*life)+bow.right*(Scatter()-.5f)*.156f;
+                        Drop(spray,anchor,travel,.14f+.236f*energy,life,.4f+.3f*energy,ribbon:length);
+                        var splash=source+speed*fall;
+                        splash.y=Water+.046f+.019f*Scatter();
+                        Drop(foam,splash,drift+speed+bow.forward*.21f,.45f+.36f*Scatter(),
+                            .298f+.147f*energy,.44f+.21f*energy,churn:true);
+                        if(fine && i%4==0)
+                        {
+                            // Low-angle foam needs real upward spray as well
+                            // as a horizontal receiver patch.
+                            Drop(spray,splash,speed+Vector3.up*(.68f+.58f*energy),
+                                .016f+.041f*Scatter(),.159f,.45f);
+                        }
+                    }
+                    return;
+                }
                 if(drip<(level==2 ? .075f : .14f)) return;
                 drip=0;
                 var point=mouth.position;

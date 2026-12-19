@@ -15,13 +15,13 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL21 adds coastal hulls, shore orders and a 64-bit deposit observation mask.
+    // DL22 adds faction roles, private assignments and the weight class of observed bridges.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x31324C44;
+        public const uint Version = 0x32324C44;
         public const int HelloBytes = 37, OrderBytes = 13, OrderLimit = 128;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
 
@@ -49,6 +49,7 @@ namespace Crossing
 
         public static void WriteView(BinaryWriter w, DuelView v, int sentRevision = -1, BattleEvent[]? batch = null)
         {
+            if(v.PublicAudience) throw new InvalidDataException("A local spectator report is not a player packet");
             bool ridge = v.Map == Arena.Ridge;
             w.Write(Playing);
             w.Write(v.Tick); w.Write(v.Seat); w.Write(v.Winner); w.Write(v.Stock); w.Write(v.Plan);
@@ -210,7 +211,7 @@ namespace Crossing
                 for(int i=0;i<u.Jobs.Length;i++)
                 {
                     var job=ReadJob(r);
-                    if(!RidgeEconomy.CanTrain(u.Kind,job.Kind) || i>0 && job.Id<=u.Jobs[i-1].Id)
+                    if(!RidgeDesigns.Supports(v.Own,job.Kind) || !RidgeEconomy.CanTrain(u.Kind,job.Kind) || i>0 && job.Id<=u.Jobs[i-1].Id)
                         throw new InvalidDataException();
                     u.Jobs[i]=job;
                 }
@@ -232,7 +233,7 @@ namespace Crossing
             {
                 var p=v.Passages[i];
                 w.Write(v.Layout.SpanY(i));
-                w.Write(p.Built);
+                w.Write(p.Built); w.Write(p.Cable);
                 w.Write(p.Seen); w.Write(p.Open); w.Write(p.Health); w.Write(p.Warning); w.Write(p.LastSeen);
                 w.Write(p.Builder);
                 if(p.Builder>0) { w.Write(p.Y); w.Write((byte)p.Side); w.Write(p.Left); w.Write(p.Total); }
@@ -242,7 +243,7 @@ namespace Crossing
         private static void ReadSpans(BinaryReader r,DuelView v)
         {
             v.Passages=new RidgePassage[v.Layout.SpanCount];
-            int mask=0,built=0;
+            int mask=0,built=0,cables=0;
             Span<int> sites=stackalloc int[v.Passages.Length];
             for(int i=0;i<v.Passages.Length;i++)
             {
@@ -250,8 +251,13 @@ namespace Crossing
                     v.Layout.FreePlacement ? v.Layout.BridgeCoordinate(i,y) : v.Layout.CanBridge(i,y);
                 int value=r.ReadInt32();
                 sites[i]=value;
-                var p=new RidgePassage { Y=value,Built=Flag(r),Seen=Flag(r),Open=Flag(r),Maximum=v.Config.SpanHP,Health=r.ReadInt32(),
+                var p=new RidgePassage { Y=value,Built=Flag(r),Cable=Flag(r),Seen=Flag(r),Open=Flag(r),Maximum=v.Config.SpanHP,Health=r.ReadInt32(),
                     Warning=r.ReadInt32(),LastSeen=r.ReadInt32(),Builder=r.ReadInt32(),Side=-1 };
+                if(p.Cable)
+                {
+                    if(!p.Built || i<2) throw new InvalidDataException("Invalid bridge class");
+                    cables|=1<<i;
+                }
                 if(p.Built)
                 {
                     if(!Valid(value)) throw new InvalidDataException();
@@ -269,7 +275,7 @@ namespace Crossing
                     p.Side=r.ReadByte(); p.Left=r.ReadInt32(); p.Total=r.ReadInt32();
                     if(p.Side>=RidgeMap.Players || p.Left<0 || p.Total<p.Left ||
                         p.Side!=v.Seat && (!p.Seen && (!v.Layout.Wilds || i<2 || p.Built) || p.Left!=0 || p.Total!=0) ||
-                        !Array.Exists(v.Units,x=>x.Id==p.Builder && x.Kind==Hull.Worker && x.Seat==p.Side))
+                        !Array.Exists(v.Units,x=>x.Id==p.Builder && RidgeBridgePermit.Builder(x.Kind) && x.Seat==p.Side))
                         throw new InvalidDataException();
                 }
                 v.Passages[i]=p;
@@ -280,7 +286,7 @@ namespace Crossing
             // packet's authorized sites and remembered obstacles.
             if(v.Layout.FreeBanks && built!=v.Layout.BuiltMask)
                 v.Layout=v.Layout.WithSites(Array.Empty<RidgeSite>());
-            try { v.Layout=v.Layout.WithWorks(mask,sites,built,0); }
+            try { v.Layout=v.Layout.WithWorks(mask,sites,built,0,cables); }
             catch(ArgumentException error) { throw new InvalidDataException("Invalid crossing geometry",error); }
         }
 
@@ -317,7 +323,7 @@ namespace Crossing
         // Dock orders and live actors use the exact dry lip. A stale obstacle
         // retains only its centre. Recover its axes from public shore geometry.
         private static bool Building(Hull kind) =>
-            kind is Hull.Base or Hull.Depot or Hull.Tower or Hull.Dock;
+            RidgeDesigns.Building(kind);
 
         private static bool SitePoint(RidgeMap map,Hull kind,int x,int y) =>
             SurveyPoint(map,x,y) && (kind!=Hull.Dock ||
@@ -359,7 +365,7 @@ namespace Crossing
                     sites.Add(RidgeSiting.Site(v.Layout,u.Id,u.Seat,u.Kind,u.X,u.Y));
                 }
                 if(u.Seat!=v.Seat || u.Kind!=Hull.Worker || u.State!=Work.Build) continue;
-                if(!u.Placement || !SitePoint(v.Layout,u.PlannedKind,u.PlannedX,u.PlannedY) ||
+                if(!u.Placement || !RidgeDesigns.Supports(v.Own,u.PlannedKind) || !SitePoint(v.Layout,u.PlannedKind,u.PlannedX,u.PlannedY) ||
                    u.FoundationId!=0 && !Array.Exists(v.Units,c=>c.Id==u.FoundationId && c.Seat==u.Seat &&
                         c.X==u.PlannedX && c.Y==u.PlannedY && c.Kind==u.PlannedKind && c.BuildTicks>0))
                     throw new InvalidDataException("Invalid owner work site");
@@ -369,7 +375,7 @@ namespace Crossing
             {
                 int id=r.ReadInt32(); Hull kind=(Hull)r.ReadByte();
                 int x=r.ReadInt32(),y=r.ReadInt32();
-                if(id<=0 || !ids.Add(id) || !Building(kind) || !SurveyPoint(v.Layout,x,y))
+                if(id<=0 || !ids.Add(id) || !Building(kind) || !RidgeDesigns.Supports(v.Rival,kind) || !SurveyPoint(v.Layout,x,y))
                     throw new InvalidDataException();
                 var site=new RidgeSite(id,1-v.Seat,kind,x,y);
                 if(kind==Hull.Dock)
@@ -417,11 +423,13 @@ namespace Crossing
             foreach(var u in v.Units)
             {
                 w.Write(u.FaceX); w.Write(u.FaceY);
+                WriteDetail(w,u,u.Seat==v.Seat);
                 if(u.Seat!=v.Seat) continue;
                 w.Write(u.Speed); w.Write(u.Reach); w.Write(u.Damage); w.Write(u.Period);
                 if(v.Solo) WriteProfile(w,v.Config,u.ActorStats);
                 w.Write((byte)(u.AimSite+1)); w.Write(u.Rounds); w.Write(u.AmmoPack); w.Write(u.ResupplyId);
                 w.Write(u.Capturing); w.Write(u.Concealed); w.Write(u.Jamming);
+                if(u.Kind==Hull.Scout) w.Write(u.JammerId);
                 w.Write(u.GridHeld); w.Write(u.BoardingId); w.Write(u.WreckId); w.Write(u.Scrap);
                 w.Write(u.HoldPost); w.Write(u.BlockedExit); w.Write(u.Evacuating); w.Write(u.RouteHeld); w.Write(u.EscortId); w.Write((byte)(u.Span+1));
             }
@@ -516,6 +524,7 @@ namespace Crossing
             foreach(var u in v.Units)
             {
                 u.FaceX=r.ReadInt32(); u.FaceY=r.ReadInt32();
+                u.Detail=ReadDetail(r,u.Kind,u.Seat==v.Seat);
                 if(Math.Abs((long)u.FaceX)>1000000 || Math.Abs((long)u.FaceY)>1000000)
                     throw new InvalidDataException();
                 if(u.Seat!=v.Seat) continue;
@@ -524,6 +533,13 @@ namespace Crossing
                 u.AimSite=r.ReadByte()-1;
                 u.Rounds=Amount(r); u.AmmoPack=Amount(r); u.ResupplyId=Amount(r);
                 u.Capturing=Flag(r); u.Concealed=Flag(r); u.Jamming=Flag(r);
+                if(u.Kind==Hull.Scout)
+                {
+                    u.JammerId=Amount(r);
+                    if(u.JammerId>0 && (u.Jamming || u.State!=Work.Idle || !v.Config.Fog ||
+                        !Array.Exists(v.Units,c=>c.Id==u.JammerId && c.Seat!=v.Seat && c.Kind==Hull.Scout)))
+                        throw new InvalidDataException("Unknown counter-signal");
+                }
                 if(u.AimSite>=RidgeFeature.Limit ||
                    u.Rounds>(u.Kind==Hull.Heavy?v.Config.Magazine:0) || u.AmmoPack>RidgeConfig.MagazineLimit ||
                    (u.AmmoPack>0 && u.Kind!=Hull.Worker && !RidgeStanding.Producer(u.Kind)) ||
@@ -547,11 +563,11 @@ namespace Crossing
                 if(u.Span>=v.Layout.SpanCount || (u.Span>=0)!=(u.State==Work.Engineer || u.State==Work.Breach)) throw new InvalidDataException();
                 if(RidgeStats.Mobile(u.Kind)) onField++;
                 if((u.GridHeld & ~(RidgeGrid.Power|RidgeGrid.Compute))!=0 ||
-                   u.GridHeld!=0 && RidgeStats.Mobile(u.Kind) ||
+                   u.GridHeld!=0 && RidgeStats.Mobile(u.Kind) && u.Kind!=Hull.Procession ||
                    (u.Scrap>0 && (u.Scrap!=u.Cargo || u.Kind!=Hull.Worker || u.CargoKind!=0)) ||
                    (u.State==Work.Salvage)!=(u.WreckId>0) ||
                    (u.State==Work.Board)!=(u.BoardingId!=0) ||
-                   (u.HoldPost || u.BlockedExit || u.Evacuating) && !RidgeStanding.Producer(u.Kind) && u.Kind!=Hull.Ferry)
+                   (u.HoldPost || u.BlockedExit || u.Evacuating) && !RidgeShelter.Post(u.Kind) && u.Kind!=Hull.Ferry)
                     throw new InvalidDataException();
             }
             int count=r.ReadByte();
@@ -562,14 +578,14 @@ namespace Crossing
             {
                 var z=new Resident { Id=Amount(r), Host=Amount(r), Kind=(Hull)r.ReadByte(),
                     Health=Amount(r), Maximum=Amount(r), Veteran=r.ReadByte(), Leaving=Flag(r), Crew=ReadCrew(r) };
-                if(z.Id==0 || z.Kind>Hull.Scout || !RidgeStats.Mobile(z.Kind) || z.Health==0 ||
+                if(z.Id==0 || !RidgeDesigns.Supports(v.Own,z.Kind) || !RidgeStats.Mobile(z.Kind) || z.Health==0 ||
                     z.Maximum<z.Health || z.Veteran>2) throw new InvalidDataException();
                 Contact? host=null;
                 foreach(var actor in v.Units)
                 {
                     if(actor.Id==z.Id) throw new InvalidDataException();
                     if(actor.Id==z.Host && actor.Seat==v.Seat && actor.BuildTicks==0 &&
-                        (RidgeStanding.Producer(actor.Kind) || actor.Kind==Hull.Ferry)) host=actor;
+                        RidgeShelter.CanBoard(z.Kind,actor.Kind)) host=actor;
                 }
                 if(host==null) throw new InvalidDataException();
                 bool ferry=host.Kind==Hull.Ferry;
@@ -624,7 +640,8 @@ namespace Crossing
                     Id = r.ReadInt32(), Seat = r.ReadInt32(), Kind = (Hull)r.ReadByte(),
                     X = r.ReadInt32(), Y = r.ReadInt32(), Health = r.ReadInt32(), Maximum = r.ReadInt32()
                 };
-                if ((uint)c.Seat > 1 || c.Kind > (ridge ? Hull.Ferry : Hull.Heavy) ||
+                if ((uint)c.Seat > 1 || c.Kind > (ridge ? RidgeDesigns.Last : Hull.Heavy) ||
+                    ridge && !RidgeDesigns.Supports(c.Seat==v.Seat ? v.Own : v.Rival,c.Kind) ||
                     c.Id <= 0 || !ids.Add(c.Id)) throw new InvalidDataException();
                 bool own = c.Seat == v.Seat;
                 c.TargetX = ridge && !own ? c.X : r.ReadInt32();
@@ -644,6 +661,73 @@ namespace Crossing
             }
             if (ridge) ReadRidgeState(r, v, previous);
             return v;
+        }
+
+        // A one-byte zero is the common case. Only the owning seat gets
+        // identities, progress, cargo condition or a destination. Filter again
+        // at serialization, even if the caller supplied an observer report.
+        private static void WriteDetail(BinaryWriter w,Contact c,bool own)
+        {
+            var d=own ? c.Detail : c.Detail.Observed(c.Kind);
+            bool extra=d.Target!=0 || d.Left!=0 || d.Total!=0 || d.Charge!=0 || d.Partner!=0 || d.Load!=0 ||
+                d.OriginX!=0 || d.OriginY!=0 || d.Destination!=0 || d.Health!=0 || d.Maximum!=0 ||
+                d.SurveyX!=0 || d.SurveyY!=0 || d.Payload!=default;
+            int flags=(d.Deployed?1:0)|(d.Fitted?2:0)|(d.Offline?4:0)|(d.Returning?8:0)|
+                (d.Mode!=FieldOp.None?16:0)|(extra?32:0);
+            w.Write((byte)flags);
+            if(d.Mode!=FieldOp.None) w.Write((byte)d.Mode);
+            if(!extra) return;
+            w.Write((byte)d.Payload);
+            if(!own)
+            {
+                w.Write(d.Load!=0); w.Write(d.Charge!=0);
+                return;
+            }
+            w.Write(d.Target); w.Write(d.Left); w.Write(d.Total); w.Write(d.Charge);
+            w.Write(d.Partner); w.Write(d.Load); w.Write(d.OriginX); w.Write(d.OriginY);
+            w.Write(d.Destination); w.Write(d.Health); w.Write(d.Maximum);
+            w.Write(d.SurveyX); w.Write(d.SurveyY);
+        }
+
+        private static FieldDetail ReadDetail(BinaryReader r,Hull kind,bool own)
+        {
+            int bits=r.ReadByte();
+            if(bits==0) return default;
+            if(bits>63 || !own && (bits&8)!=0) throw new InvalidDataException("Invalid field posture");
+            var d=new FieldDetail { Deployed=(bits&1)!=0,Fitted=(bits&2)!=0,Offline=(bits&4)!=0,
+                Returning=(bits&8)!=0 };
+            if((bits&16)!=0)
+            {
+                d.Mode=(FieldOp)r.ReadByte();
+                if(d.Mode==FieldOp.None || d.Mode>FieldOp.StandDown || !own && kind==Hull.Base)
+                    throw new InvalidDataException("Invalid field assignment");
+            }
+            if((bits&32)==0) return d;
+            d.Payload=(Hull)r.ReadByte();
+            if(d.Payload!=default && (kind!=Hull.Mover || d.Payload is not (Hull.Workshop or Hull.Radiator)))
+                throw new InvalidDataException("Invalid lift");
+            if(!own)
+            {
+                d.Load=Flag(r)?1:0;
+                d.Charge=Flag(r)?1:0;
+                if(d.Load!=0 && (kind!=Hull.Mover || d.Payload==default) ||
+                   d.Charge!=0 && kind!=Hull.Eccentric) throw new InvalidDataException("Invalid visible load");
+                return d;
+            }
+            int Value()
+            {
+                int value=r.ReadInt32();
+                return value>=0 ? value : throw new InvalidDataException("Invalid assignment value");
+            }
+            static bool Point(int x,int y) => x==0 && y==0 || OnMap(x,y);
+            d.Target=Value(); d.Left=Value(); d.Total=Value(); d.Charge=Value();
+            d.Partner=Value(); d.Load=Value(); d.OriginX=r.ReadInt32(); d.OriginY=r.ReadInt32();
+            d.Destination=Value(); d.Health=Value(); d.Maximum=Value();
+            d.SurveyX=r.ReadInt32(); d.SurveyY=r.ReadInt32();
+            if(d.Left>d.Total || !Point(d.OriginX,d.OriginY) || !Point(d.SurveyX,d.SurveyY) ||
+               kind==Hull.Mover && d.Load>0 && (d.Health<=0 || d.Health>d.Maximum || d.Payload==default))
+                throw new InvalidDataException("Invalid field progress");
+            return d;
         }
 
         private static bool OnMap(int x, int y) =>
@@ -694,7 +778,7 @@ namespace Crossing
             if (c.NodeId < -1 || c.NodeId >= RidgeLayout.MaxSites || c.Cargo < 0 || (uint)c.CargoKind > 1 ||
                 c.AttackId < -1 || c.RepairId < -1 || c.QueueTicks < 0 || (uint)c.Queued > RidgeEconomy.QueueLimit ||
                 c.QueueTotal < 0 || c.BuildTotal < 0 || c.PaidAlloy < 0 || c.PaidRare < 0 ||
-                !OnMap(c.RallyX, c.RallyY) || c.WorkTicks < 0 || c.Next > Hull.Ferry ||
+                !OnMap(c.RallyX, c.RallyY) || c.WorkTicks < 0 || c.Next > RidgeDesigns.Last ||
                 c.Queued==0 && c.Next!=default || c.State > Work.Land ||
                 (c.State==Work.Commission || c.State==Work.Fell) && c.Kind!=Hull.Worker ||
                 c.State==Work.Land && c.Kind!=Hull.Ferry)

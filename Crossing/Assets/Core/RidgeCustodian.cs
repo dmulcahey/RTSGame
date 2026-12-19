@@ -1,0 +1,639 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+
+namespace Crossing
+{
+    public static partial class RidgeActions
+    {
+        // The timetable is public even before adoption. A district has three
+        // busy shifts followed by two baseline shifts to repay service debt.
+        private const int BusyShifts = 3, Shifts = BusyShifts + 2;
+        public static int HouseholdTransition(RidgeConfig cfg, int tick)
+        {
+            int phase = tick / cfg.WorksSeat % Shifts;
+            int next = phase < BusyShifts ? BusyShifts : Shifts;
+            return (int)Math.Min(int.MaxValue, (long)tick - tick % cfg.WorksSeat + (next - phase) * cfg.WorksSeat);
+        }
+
+        public static int HouseholdDemand(RidgeConfig cfg, int tick) =>
+            tick / cfg.WorksSeat % Shifts < BusyShifts ? cfg.WorksReserve :
+            Math.Min((cfg.WorksReserve + 1) / 2, cfg.DepotPower);
+
+        private static readonly FieldOp[] hire = { FieldOp.Service };
+        private static readonly FieldOp[] treatment = { FieldOp.Treat, FieldOp.StandDown };
+        private static readonly FieldOp[] repairs = { FieldOp.Repair, FieldOp.StandDown };
+        private static readonly FieldOp[] openWard = { FieldOp.Deploy };
+        private static readonly FieldOp[] closeWard = { FieldOp.Pack };
+        private static readonly FieldOp[] cradleRamps = { FieldOp.Recover, FieldOp.Evacuate, FieldOp.BridgeKit };
+        private static readonly FieldOp[] cradleFloats = { FieldOp.BridgeKit };
+        private static readonly FieldOp[] bailiff = { FieldOp.Dislodge };
+        private static readonly FieldOp[] cancelCivic = { FieldOp.StandDown };
+
+        public static FieldOp[] CivicOptions(DuelView v, Contact actor)
+        {
+            if (v.Own != Side.Custodians || actor.Seat != v.Seat || actor.BuildTicks != 0 || actor.Health <= 0)
+                return Array.Empty<FieldOp>();
+            bool active = actor.Detail.Mode != FieldOp.None;
+            return actor.Kind switch
+            {
+                Hull.Clinic => !active ? hire : actor.Detail.Mode == FieldOp.Treat ? repairs : treatment,
+                Hull.Ward => active ? closeWard : openWard,
+                Hull.Cradle => active ? cancelCivic : actor.Detail.Fitted ? cradleFloats : cradleRamps,
+                Hull.Bailiff => active ? cancelCivic : bailiff,
+                _ => Array.Empty<FieldOp>()
+            };
+        }
+
+        // Measure from actual hulls and foundation faces. Visibility is evaluated
+        // against the observer's geometry on orders and live geometry on arrival.
+        internal static bool CivicReach(RidgeMap map, Hull a, int x, int y, Hull b, int tx, int ty, int reach)
+        {
+            var first = new RidgeSite(0, 0, a, x, y);
+            var last = new RidgeSite(0, 0, b, tx, ty);
+            bool site = RidgeDesigns.Building(a), targetSite = RidgeDesigns.Building(b);
+            long dx = Math.Max(0, Math.Abs((long)tx - x) - (site ? first.HalfX : 0) - (targetSite ? last.HalfX : 0));
+            long dy = Math.Max(0, Math.Abs((long)ty - y) - (site ? first.HalfY : 0) - (targetSite ? last.HalfY : 0));
+            long extent = reach + (site ? 0 : RidgeConvoy.Radius(a)) + (targetSite ? 0 : RidgeConvoy.Radius(b));
+            return dx * dx + dy * dy <= extent * extent && map.Visible(x, y, tx, ty);
+        }
+
+        internal static bool WardCover(DuelView v, Contact target)
+        {
+            foreach (var ward in v.Units)
+                if (ward.Id != target.Id && ward.Kind == Hull.Ward && ward.Seat == target.Seat &&
+                    ward.Health > 0 && ward.Detail.Deployed && ward.State == Work.Idle &&
+                    ward.Detail.Mode == FieldOp.Deploy && CivicReach(v.Layout, ward.Kind, ward.X, ward.Y,
+                        target.Kind, target.X, target.Y, v.Config.RelaySight)) return true;
+            return false;
+        }
+
+        internal static bool CivicExit(RidgeMap map, Hull building, int bx, int by,
+            Hull kind, int x, int y, Hull product = Hull.Worker)
+        {
+            if (building is not (Hull.Base or Hull.Depot or Hull.Hall)) return false;
+            return Duel.BlocksCivicDoor(map, new RidgeSite(0, 0, building, bx, by), product, kind, x, y);
+        }
+
+        internal static bool RescueHull(Hull kind) =>
+            RidgeStats.Mobile(kind) && !RidgeStats.Marine(kind) && !RidgeDesigns.Landmark(kind) && kind != Hull.Cradle;
+
+        internal const int RampReach = 2 * RidgeSite.Access;
+
+        public static string CivicNeed(DuelView v, Contact actor, FieldOp op, int target)
+        {
+            if (Array.IndexOf(CivicOptions(v, actor), op) < 0) return "Action unavailable";
+            if (op is FieldOp.Treat or FieldOp.Repair or FieldOp.StandDown or FieldOp.Pack)
+                return target == 0 ? "" : "No target needed";
+            if (actor.Kind != Hull.Clinic && actor.State != Work.Idle) return "Stop first";
+            if (op == FieldOp.Deploy) return target == 0 ? "" : "No target needed";
+            Contact? other = null;
+            foreach (var c in v.Units) if (c.Id == target) { other = c; break; }
+            if (other == null || other.Health <= 0 || other.BuildTicks != 0 || other.Id == actor.Id)
+                return "Select a completed target";
+            if (op == FieldOp.Dislodge)
+            {
+                if (other.Seat == v.Seat || other.Kind is not (Hull.Worker or Hull.Scout or Hull.Patrol))
+                    return "Select an enemy light machine";
+                bool obstructed = false;
+                foreach (var c in v.Units)
+                    if (c.Seat == v.Seat && c.BuildTicks == 0 && c.Health > 0 &&
+                        CivicExit(v.Layout, c.Kind, c.X, c.Y, other.Kind, other.X, other.Y,
+                            c.Queued > 0 ? c.Next : Hull.Worker))
+                    { obstructed = true; break; }
+                if (!obstructed) return "Target must block a friendly exit";
+            }
+            else if (other.Seat != v.Seat) return "Select a friendly target";
+            if (op == FieldOp.Service)
+            {
+                if (!CampusReport.EmptyWorker(other.Kind, other.Cargo, other.Scrap, other.AmmoPack) ||
+                    other.State != Work.Idle || other.Duty != Duty.Off || other.Detail.Mode != FieldOp.None)
+                    return "Select an idle, empty operator";
+                return "";
+            }
+            if (!CivicReach(v.Layout, actor.Kind, actor.X, actor.Y, other.Kind, other.X, other.Y, RampReach))
+                return "Move alongside with a clear approach";
+            switch (op)
+            {
+                case FieldOp.Recover:
+                    if (!RescueHull(other.Kind) || other.State != Work.Idle || other.Detail.Mode != FieldOp.None ||
+                        other.Health >= other.Maximum) return "Select a stopped, damaged vehicle";
+                    if (v.Stock < v.Config.RepairCost) return "Need repair alloy";
+                    break;
+                case FieldOp.Evacuate:
+                    if (other.Kind is not (Hull.Base or Hull.Depot) || other.HoldPost) return "Release a friendly post";
+                    foreach (var resident in v.Residents)
+                        if (resident.Host == target && !resident.Leaving) return "";
+                    return "No waiting residents";
+                case FieldOp.BridgeKit:
+                    if (other.Kind != Hull.Hall) return "Select a transit hall";
+                    break;
+            }
+            return "";
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        private int HouseholdSupply(int seat)
+        {
+            int power = Config.WorksPower;
+            if (power >= Config.WorksReserve) return power;
+            foreach (var site in units)
+                if (site.Seat == seat && site.Kind == Hull.Depot && site.BuildTicks == 0 && site.Health > 0)
+                    power += Config.DepotPower;
+            return power;
+        }
+
+        private bool CivicClose(Unit a, Unit b, int reach) =>
+            RidgeActions.CivicReach(CurrentPassages, a.Kind, Round(a.X), Round(a.Y),
+                b.Kind, Round(b.X), Round(b.Y), reach);
+
+        private bool CivicOrder(Unit u, FieldOp op, int target)
+        {
+            if (op is FieldOp.Pack or FieldOp.StandDown)
+            {
+                CivicRelease(u);
+                return true;
+            }
+            if (u.Kind == Hull.Clinic)
+            {
+                if (op == FieldOp.Service)
+                {
+                    var crew = Find(target);
+                    if (crew == null || !Stationary(crew) || !RepairApproach(crew, u, false)) return false;
+                    ReleaseTask(crew);
+                    crew.Detail = new FieldDetail { Mode = FieldOp.Service, Target = u.Id };
+                    crew.Duty = Duty.Off;
+                    crew.Standby = Standby.Ready;
+                    if (crew.Path?.Count > 0) crew.State = Work.Move;
+                    u.Detail.Target = crew.Id;
+                    op = FieldOp.Treat;
+                }
+                u.Detail.Mode = op;
+                u.Detail.Total = u.Detail.Left = Config.RepairTicks;
+                u.Detail.Deployed = false;
+                u.Standby = Standby.Ready;
+                return true;
+            }
+            if (!Stationary(u)) return false;
+            var subject = Find(target);
+            ReleaseTask(u);
+            RidgeStop(u);
+            u.Duty = Duty.Off;
+            ref var action = ref u.Detail;
+            action.Mode = op;
+            action.Target = target;
+            action.Total = action.Left = op == FieldOp.Dislodge ? Config.CaptureTicks : Config.RepairTicks;
+            if (u.Kind != Hull.Ward)
+            {
+                action.Deployed = true;
+                u.RepairTerms = Config;
+                action.OriginX = Round(subject!.X);
+                action.OriginY = Round(subject.Y);
+            }
+            return true;
+        }
+
+        private void CivicRelease(Unit u)
+        {
+            ref var d = ref u.Detail;
+            switch (u.Kind)
+            {
+                case Hull.Worker when d.Mode == FieldOp.Service:
+                    var clinic = Find(d.Target);
+                    if (clinic?.Kind == Hull.Clinic && clinic.Detail.Target == u.Id)
+                    {
+                        clinic.Detail = new FieldDetail { Charge = clinic.Detail.Charge, Offline = clinic.Detail.Offline };
+                        clinic.Standby = Standby.Ready;
+                    }
+                    d = default;
+                    break;
+                case Hull.Clinic:
+                    var worker = Find(d.Target);
+                    if (worker?.Kind == Hull.Worker && worker.Detail.Mode == FieldOp.Service && worker.Detail.Target == u.Id)
+                    {
+                        worker.Detail = default;
+                        worker.RepairTerms = null;
+                        RidgeStop(worker);
+                        worker.State = Work.Idle;
+                    }
+                    d = new FieldDetail { Charge = d.Charge, Offline = d.Offline };
+                    u.Standby = Standby.Ready;
+                    break;
+                case Hull.Ward:
+                    u.RepairTerms = null;
+                    d = new FieldDetail { Fitted = d.Fitted, Load = d.Load };
+                    u.Standby = Standby.Ready;
+                    break;
+                case Hull.Cradle:
+                    u.RepairTerms = null;
+                    d = new FieldDetail { Fitted = d.Fitted };
+                    break;
+                case Hull.Bailiff:
+                    u.RepairTerms = null;
+                    d = default;
+                    break;
+            }
+        }
+
+        // Grid allocation runs before and after the volley and again for
+        // previews. Only the surviving post-volley plan commits energy.
+        private struct ClinicFeed
+        {
+            internal Unit Site;
+            internal bool Staffed;
+            internal int Charge, Partner;
+        }
+
+        private readonly List<ClinicFeed>[] clinicFeeds = { new List<ClinicFeed>(), new List<ClinicFeed>() };
+        private readonly List<ClinicFeed> clinicForecast = new List<ClinicFeed>();
+        private readonly List<Unit> civicTeams = new List<Unit>();
+
+        private Unit? ClinicOperator(Unit site)
+        {
+            var worker = Find(site.Detail.Target);
+            return worker != null && worker.Kind == Hull.Worker && worker.Health > 0 &&
+                worker.Seat == site.Seat && worker.Detail.Mode == FieldOp.Service && worker.Detail.Target == site.Id
+                ? worker : null;
+        }
+
+        private void CivicBudget(int seat, GridBudget budget)
+        {
+            if (sides[seat] != Side.Custodians) return;
+            var plans = budget == grid[seat] ? clinicFeeds[seat] : clinicForecast;
+            plans.Clear();
+            int draw = Config.ClinicPower, capacity = 2 * draw * Config.WorksSeat;
+            bool reserve = study[seat].Branch == 2, mutual = study[seat].Branch == 1;
+            foreach (var site in units)
+            {
+                if (site.Seat != seat || site.Kind != Hull.Clinic || site.Health <= 0 || site.BuildTicks != 0) continue;
+                var worker = ClinicOperator(site);
+                var plan = new ClinicFeed
+                {
+                    Site = site,
+                    Charge = reserve ? Math.Min(site.Detail.Charge, capacity) : 0,
+                    Staffed = worker != null && Stationary(worker) && RepairReach(worker, site)
+                };
+                // Every clinic gets first consideration for its basic load.
+                // An idle clinic may yield its live circuit to one neighbour.
+                budget.Request(site.Id, draw, 0);
+                plans.Add(plan);
+            }
+            for (int i = 0; i < plans.Count; i++)
+            {
+                var p = plans[i];
+                bool held = budget.Held.ContainsKey(p.Site.Id);
+                if (!p.Staffed && !held) continue;
+                if (p.Staffed) budget.PowerDemand += draw;
+                int need = (held ? draw : 0) + (p.Staffed ? draw : 0);
+                int live = Math.Min(need, budget.PowerSupply - budget.PowerUsed);
+                if (live + p.Charge >= need)
+                {
+                    budget.PowerUsed += live;
+                    p.Charge -= need - live;
+                    budget.Held.Remove(p.Site.Id);
+                }
+                else if (!held && mutual)
+                {
+                    for (int j = 0; j < plans.Count; j++)
+                    {
+                        var donor = plans[j];
+                        if (donor.Staffed || donor.Partner != 0 || budget.Held.ContainsKey(donor.Site.Id) ||
+                            !CivicClose(p.Site, donor.Site, Config.RelaySight)) continue;
+                        donor.Partner = p.Site.Id;
+                        p.Partner = donor.Site.Id;
+                        budget.Held.Add(donor.Site.Id, RidgeGrid.Power);
+                        plans[j] = donor;
+                        break;
+                    }
+                    if (p.Partner == 0) budget.Held.Add(p.Site.Id, RidgeGrid.Power);
+                }
+                else budget.Held[p.Site.Id] = RidgeGrid.Power;
+                plans[i] = p;
+            }
+            if (!reserve) return;
+            // A stored MW-tick always costs a real MW-tick from the surplus.
+            for (int i = 0; i < plans.Count; i++)
+            {
+                var p = plans[i];
+                if (budget.Held.ContainsKey(p.Site.Id)) continue;
+                int charge = Math.Min(Math.Min(capacity - p.Charge, draw), budget.PowerSupply - budget.PowerUsed);
+                budget.PowerDemand += charge;
+                budget.PowerUsed += charge;
+                p.Charge += charge;
+                plans[i] = p;
+            }
+        }
+
+        private void CivicPreview(Contact c)
+        {
+            // GridView calls this only for the owning seat's contacts. Reflect
+            // a just-issued order without advancing the bank or the shift.
+            foreach (var plan in clinicForecast)
+                if (plan.Site.Id == c.Id && plan.Site.Seat == c.Seat)
+                {
+                    c.Detail.Offline = c.GridHeld != 0;
+                    c.Detail.Partner = plan.Partner;
+                    return;
+                }
+        }
+
+        private void ClinicStep(ClinicFeed plan)
+        {
+            var site = plan.Site;
+            ref var d = ref site.Detail;
+            d.Charge = plan.Charge;
+            d.Partner = plan.Partner;
+            d.Offline = !GridRuns(site);
+            if (d.Mode == FieldOp.None) return;
+            var worker = ClinicOperator(site);
+            if (worker == null || !plan.Staffed && worker.State != Work.Move)
+            {
+                CivicRelease(site);
+                return;
+            }
+            if (!plan.Staffed || d.Offline) return;
+            if (d.Left > 0 && --d.Left > 0) return;
+            if (d.Deployed)
+            {
+                var patient = CivicPatient(site, d.Mode, 0);
+                if (patient != null && !CivicPatch(worker, patient, worker.RepairTerms ?? Config, site))
+                {
+                    d.Left = 1;
+                    return;
+                }
+            }
+            site.Standby = Standby.Ready;
+            d.Deployed = true;
+            worker.RepairTerms = Config;
+            d.Total = d.Left = Config.RepairTicks;
+        }
+
+        // A treatment shift restores a depleted crew. The repair shift can
+        // mend its chassis afterwards, or fix a neighbouring building.
+        private Unit? CivicPatient(Unit site, FieldOp mode, int skip)
+        {
+            Unit? choice = null;
+            foreach (var p in units)
+            {
+                if (p.Seat != site.Seat || p == site || p.Id == skip || p.Health <= 0 || p.Health >= p.Maximum ||
+                    p.BuildTicks != 0 || RidgeStats.Marine(p.Kind) || p.Kind == Hull.Dock ||
+                    RidgeStats.Mobile(p.Kind) && !Stationary(p)) continue;
+                if (mode == FieldOp.Treat && CrewStatus(p).Members >= CrewInfo.Complement(p.Kind)) continue;
+                if (choice != null && (long)p.Health * choice.Maximum >= (long)choice.Health * p.Maximum) continue;
+                if (CivicClose(site, p, Config.RelaySight)) choice = p;
+            }
+            return choice;
+        }
+
+        // Each automatic patch checks the live reserve at payment. A staffed
+        // clinic reports the hold on the site but credits the worker. A Cradle
+        // recovery has an explicit target and can spend the reserve.
+        private bool CivicPatch(Unit operatorUnit, Unit patient, RidgeConfig terms, Unit? automaticSite = null)
+        {
+            int restored = Math.Min(terms.RepairAmount, patient.Maximum - patient.Health);
+            if (restored <= 0 || patient.Health <= 0) return false;
+            int reserve = automaticSite == null ? 0 : keepAlloy[operatorUnit.Seat];
+            if (stock[operatorUnit.Seat] - terms.RepairCost < reserve)
+            {
+                if (automaticSite != null) automaticSite.Standby = Standby.Budget;
+                return false;
+            }
+            if (automaticSite != null) automaticSite.Standby = Standby.Ready;
+            stock[operatorUnit.Seat] -= terms.RepairCost;
+            patient.Health += restored;
+            CrewRepair(patient);
+            RidgeCredit(operatorUnit);
+            RidgeServiceEvent(operatorUnit, patient, restored);
+            return true;
+        }
+
+        private static bool WardOnDuty(Unit u) => u.Kind == Hull.Ward && u.Health > 0 &&
+            u.Detail.Mode == FieldOp.Deploy && u.Detail.Deployed && Stationary(u);
+
+        private bool WardCover(Unit target)
+        {
+            foreach (var ward in units)
+                if (ward != target && ward.Seat == target.Seat && WardOnDuty(ward) &&
+                    CivicClose(ward, target, Config.RelaySight)) return true;
+            return false;
+        }
+
+        private bool DualTriage(Unit ward)
+        {
+            ref var d = ref ward.Detail;
+            var crew = CrewStatus(ward);
+            if (!Config.Progression) return false;
+            if (crew.Originals > 0) return ward.Veteran > 0;
+            // A qualification belongs to living operators. The replacement
+            // counter follows the same round-robin turnover as CrewRecord.
+            if (d.Fitted && crew.Replacements - d.Load < crew.Members) return true;
+            d.Fitted = false;
+            foreach (var mentor in units)
+            {
+                if (mentor == ward || mentor.Seat != ward.Seat || !WardOnDuty(mentor) ||
+                    mentor.Veteran == 0 || CrewStatus(mentor).Originals == 0 ||
+                    !CivicClose(ward, mentor, Config.RelaySight)) continue;
+                if (++d.Charge < Config.WorksSeat) return false;
+                d.Charge = 0;
+                d.Load = crew.Replacements;
+                d.Fitted = true;
+                return true;
+            }
+            d.Charge = 0;
+            return false;
+        }
+
+        private void WardStep(Unit ward)
+        {
+            ref var d = ref ward.Detail;
+            if (!d.Deployed)
+            {
+                if (--d.Left > 0) return;
+                d.Deployed = true;
+            }
+            bool dual = DualTriage(ward);
+            var patient = CivicPatient(ward, FieldOp.Treat, 0);
+            var second = dual && patient != null ? CivicPatient(ward, FieldOp.Treat, patient.Id) : null;
+            if (patient == null)
+            {
+                d.Left = d.Total = d.Target = d.Partner = 0;
+                ward.RepairTerms = null;
+                ward.Standby = Standby.Ready;
+                return;
+            }
+            if (d.Target != patient.Id || d.Partner != (second?.Id ?? 0) || d.Left == 0)
+            {
+                d.Target = patient.Id;
+                d.Partner = second?.Id ?? 0;
+                ward.RepairTerms = Config;
+                ward.Standby = Standby.Ready;
+                d.Left = d.Total = Config.RepairTicks;
+            }
+            if (--d.Left > 0) return;
+            var terms = ward.RepairTerms ?? Config;
+            if (!CivicPatch(ward, patient, terms, ward))
+            {
+                d.Left = 1;
+                return;
+            }
+            if (second != null) CivicPatch(ward, second, terms, ward);
+            ward.RepairTerms = null;
+        }
+
+        // A queued Cradle can be obstructed several metres beyond the
+        // ordinary foot exit. Use the dispatcher's doors and separation.
+        internal static bool BlocksCivicDoor(RidgeMap map, RidgeSite site, Hull product, Hull kind, int x, int y)
+        {
+            for (int i = 0; i < RidgeSite.ExitCount; i++)
+            {
+                var door = RidgeConvoy.Door(site, product, i);
+                if (TargetOverlap(product, door.X, door.Y, kind, x, y) &&
+                    RidgeConvoy.Fits(map, product, door.X, door.Y) && map.Visible(x, y, site.X, site.Y)) return true;
+            }
+            return false;
+        }
+
+        private static Hull CivicDispatch(Unit site) =>
+            site.Training.Count > 0 ? site.Training.Peek().Kind : Hull.Worker;
+
+        // Never teleport a rescued or displaced chassis. Choose an empty
+        // destination with a clear swept path, then use its ordinary motion.
+        private bool RampMove(Unit vehicle, Unit source, bool pull)
+        {
+            double bearing = Math.Atan2(vehicle.Y - source.Y, vehicle.X - source.X);
+            if (pull) bearing += Math.PI;
+            var product = CivicDispatch(source);
+            int reach = pull ? RidgeActions.RampReach : Math.Max(RidgeActions.RampReach,
+                Gap(product, vehicle.Kind) + RidgeSite.Access);
+            for (int i = 0; i < (pull ? 16 : 32); i++)
+            {
+                int side = i % 2 == 0 ? 1 : -1;
+                double angle = bearing + side * ((i % 16 + 1) / 2) * Math.PI / 8;
+                int distance = reach * (1 + i / 16);
+                int x = Round(vehicle.X + distance * Math.Cos(angle));
+                int y = Round(vehicle.Y + distance * Math.Sin(angle));
+                if (!pull && BlocksCivicDoor(CurrentPassages, SiteOf(source), product, vehicle.Kind, x, y)) continue;
+                if (!RidgeOpen(vehicle, x, y) || Assigned(vehicle, x, y) ||
+                    !RidgeConvoy.Clear(CurrentPassages, vehicle.Kind, vehicle.X, vehicle.Y, x, y) ||
+                    !RidgeRoute(vehicle, x, y)) continue;
+                ReleaseTask(vehicle);
+                vehicle.Duty = Duty.Off;
+                vehicle.Standby = Standby.Ready;
+                vehicle.State = Work.Move;
+                return true;
+            }
+            return false;
+        }
+
+        // A blocked ramp keeps its occupants and its position. Neither a
+        // closed door nor a shortfall can create a second release or payment.
+        private bool CradleComplete(Unit u, Unit other)
+        {
+            switch (u.Detail.Mode)
+            {
+                case FieldOp.BridgeKit:
+                    if (other.Kind == Hull.Hall) u.Detail.Fitted = !u.Detail.Fitted;
+                    return true;
+                case FieldOp.Recover:
+                    var terms = u.RepairTerms ?? Config;
+                    if (!Stationary(other) || other.Detail.Mode != FieldOp.None ||
+                        other.Health >= other.Maximum) return true;
+                    if (stock[u.Seat] < terms.RepairCost || !RampMove(other, u, true)) return false;
+                    CivicPatch(u, other, terms);
+                    return true;
+                case FieldOp.Evacuate:
+                    var q = Post(other);
+                    if (q == null || q.Hold) return true;
+                    for (int i = 0; i < q.Guests.Count; i++)
+                    {
+                        var guest = q.Guests[i];
+                        if (guest.Leaving) continue;
+                        if (!TryLeave(q, guest.Crew)) return false;
+                        q.Guests.RemoveAt(i);
+                        if (!q.Guests.Exists(g => !g.Leaving)) return true;
+                        u.Detail.Left = u.Detail.Total;
+                        return false;
+                    }
+                    return true;
+                default: return true;
+            }
+        }
+
+        private Unit? BlockedBy(int seat, Unit vehicle)
+        {
+            foreach (var site in units)
+                if (site.Seat == seat && site.BuildTicks == 0 && site.Health > 0 &&
+                    RidgeActions.CivicExit(CurrentPassages, site.Kind, Round(site.X), Round(site.Y),
+                        vehicle.Kind, Round(vehicle.X), Round(vehicle.Y), CivicDispatch(site))) return site;
+            return null;
+        }
+
+        private void BailiffComplete(Unit u, Unit other)
+        {
+            var exit = BlockedBy(u.Seat, other);
+            if (exit == null || !Stationary(other)) return;
+            var terms = u.RepairTerms ?? Config;
+            // Only an abandoned, empty light chassis can change hands. A fit
+            // machine (or a full roster) gets moved away from the exit.
+            if (!AtRisk(other) || other.Cargo + other.AmmoPack + other.Scrap != 0 ||
+                other.Detail.Mode != FieldOp.None || CaptureCheck(u, other.Kind, terms) != Standby.Ready)
+            {
+                RampMove(other, exit, false);
+                return;
+            }
+            stock[u.Seat] -= RidgeGrid.CaptureCost(terms.Price(other.Kind), terms);
+            rare[u.Seat] -= RidgeGrid.CaptureCost(terms.RareCost(other.Kind), terms);
+            ReleaseTask(other);
+            EscortLost(other.Id);
+            units.Remove(other);
+            var replacement = RidgeAdd(u.Seat, other.Kind, (Round(other.X), Round(other.Y)), other.Stats);
+            replacement.Health = Math.Clamp((int)((long)replacement.Maximum * other.Health / other.Maximum), 1, replacement.Maximum);
+            replacement.Cooldown = other.Cooldown;
+            replacement.SalvageBasis = other.SalvageBasis;
+            CrewTransfer(other, replacement);
+            RidgeCredit(u);
+            RidgeReviewFire(false);
+        }
+
+        private void PlantedStep(Unit u)
+        {
+            ref var d = ref u.Detail;
+            var other = Find(d.Target);
+            if (other != null && other.Health > 0 &&
+                Round(other.X) == d.OriginX && Round(other.Y) == d.OriginY &&
+                CivicClose(u, other, RidgeActions.RampReach) &&
+                (d.Mode != FieldOp.Dislodge || RidgeVisible(u.Seat, other) && BlockedBy(u.Seat, other) != null))
+            {
+                if (d.Left > 0 && --d.Left > 0) return;
+                if (u.Kind == Hull.Bailiff) BailiffComplete(u, other);
+                else if (!CradleComplete(u, other))
+                {
+                    d.Offline = d.Left == 0;
+                    return;
+                }
+            }
+            CivicRelease(u);
+        }
+
+        private void CivicStep(int seat)
+        {
+            if (sides[seat] != Side.Custodians) return;
+            // A rescue can release a resident and a capture changes the field
+            // roster. Take the set of active crews once before either happens.
+            civicTeams.Clear();
+            foreach (var u in units)
+                if (u.Seat == seat && u.Health > 0 && u.Detail.Mode != FieldOp.None &&
+                    u.Kind is Hull.Ward or Hull.Cradle or Hull.Bailiff) civicTeams.Add(u);
+            foreach (var team in civicTeams)
+            {
+                if (!Stationary(team)) CivicRelease(team);
+                else if (team.Kind != Hull.Ward) PlantedStep(team);
+            }
+            foreach (var plan in clinicFeeds[seat]) ClinicStep(plan);
+            foreach (var team in civicTeams)
+                if (team.Kind == Hull.Ward && team.Detail.Mode == FieldOp.Deploy) WardStep(team);
+        }
+    }
+}

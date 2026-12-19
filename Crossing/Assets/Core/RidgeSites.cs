@@ -15,8 +15,10 @@ namespace Crossing
         public const int MaxRelief=600;
 
         public RidgeSite(int id,int seat,Hull kind,int x,int y)
-            : this(id,seat,kind,x,y,kind==Hull.Tower ? TowerHalf : PadHalfX,
-                kind==Hull.Tower ? TowerHalf : PadHalfZ) { }
+            : this(id,seat,kind,x,y,RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Width/2 :
+                    kind==Hull.Tower ? TowerHalf : PadHalfX,
+                RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Depth/2 :
+                    kind==Hull.Tower ? TowerHalf : PadHalfZ) { }
         public RidgeSite(Contact c) : this(c.Id,c.Seat,c.Kind,c.X,c.Y) { }
         public RidgeSite(int id,int seat,Hull kind,int x,int y,int halfX,int halfY)
         {
@@ -116,7 +118,7 @@ namespace Crossing
             if (candidate.Kind==Hull.Dock) return RidgeSiting.FitsDock(this,candidate);
             int x=candidate.X,y=candidate.Y,hx=candidate.HalfX,hy=candidate.HalfY;
             if ((uint)candidate.Seat>=Players ||
-                (candidate.Id>=0 && candidate.Kind is not (Hull.Base or Hull.Depot or Hull.Tower)) ||
+                (candidate.Id>=0 && !RidgeDesigns.Building(candidate.Kind)) ||
                 hx<=0 || hy<=0 || hx>Margin || hy>(Bottom-Top)/2 ||
                 x<OriginX-Margin+hx || x>OriginX+Margin-hx || y<Top+hy || y>Bottom-hy ||
                 y+hy>=ShelfTop && Math.Abs(x-OriginX)<Bank+hx) return false;

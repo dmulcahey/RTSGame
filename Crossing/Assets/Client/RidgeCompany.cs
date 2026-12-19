@@ -17,6 +17,8 @@ namespace Crossing
         // at this scale, leaving .112 m between envelopes at 1.8 m pitch.
         // Scale travel with the legs.
         internal const float Scale = .75f;
+        internal static bool Armoured(Hull kind, Side side) =>
+            kind == Hull.Heavy || (kind == Hull.Patrol && side == Side.FarShore);
         private const int Hidden = -2, Shadow = -1;
         private readonly Mesh[] custodians = Chassis(false), farShore = Chassis(true);
         private static Mesh[] Chassis(bool farShore) => new[]

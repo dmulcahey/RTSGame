@@ -123,7 +123,6 @@ namespace Crossing
                 RidgeKit.Place(t,"FreightRack",V(-.26f,.165f,-11.58f),works);
                 RidgeKit.Place(t,"AssayTray",V(.6f,.18f,-13.43f),works);
                 RidgeKit.Place(t,"QuayReel",V(3.38f,.69f,-12.24f),works);
-                RidgeCollectors.ParkSifter(t,works);
             }
             else
             {
@@ -207,10 +206,8 @@ namespace Crossing
             Desk(t,works,-5.15f,-4.58f);
             Kit(t,"CommandArchCU",works,-.42f,Kerb,-5.15f);
             Kit(t,"FreightRack",works,10.55f,Kerb-.015f,-4.99f);
-            // Keep the small transfer cart beside the shutter, clear of
-            // the collector wheels and the existing public entrance.
+            // Keep the receiving shutter and the public entrance clear.
             Kit(t,"QuayDolly",works,3.57f,Kerb,-4.9f,90);
-            RidgeCollectors.ParkSluice(t,works,true);
             Kit(t,"GardenWell",works,-11.79f,Kerb+.005f,-6.49f);
             return t;
         }
@@ -227,7 +224,6 @@ namespace Crossing
             Kit(t,"QuayReel",works,5.43f,Kerb+.51f,-7.45f,90);
             Kit(t,"QuayDolly",works,.66f,Kerb,-7.43f,21);
             Kit(t,"AssayTray",works,-4.46f,Kerb,-6.18f);
-            RidgeCollectors.ParkSluice(t,works,false);
             return t;
         }
     }

@@ -32,8 +32,8 @@ namespace Crossing
         }
 
         internal static bool CanBoard(DuelView v,Contact u,Contact ferry) =>
-            ferry.Seat==v.Seat && u.Seat==v.Seat && RidgeStats.Mobile(u.Kind) &&
-            !RidgeStats.Marine(u.Kind) && u.BoardingId!=ferry.Id && AtRamp(v,ferry) &&
+            ferry.Seat==v.Seat && u.Seat==v.Seat && RidgeShelter.CanBoard(u.Kind,ferry.Kind) &&
+            u.BoardingId!=ferry.Id && AtRamp(v,ferry) &&
             FerryLoad(v,ferry.Id,out _,out _)+RidgeFleet.Weight(u.Kind)<=v.Config.FerryCapacity;
 
         // Hover and actual dispatch take passengers in the same roster order.
@@ -45,8 +45,7 @@ namespace Crossing
             int count=0;
             foreach (var u in v.Units)
             {
-                if (!Selected(v,ids,u) || !RidgeStats.Mobile(u.Kind) ||
-                    RidgeStats.Marine(u.Kind) || u.BoardingId==ferry.Id) continue;
+                if (!Selected(v,ids,u) || !RidgeShelter.CanBoard(u.Kind,ferry.Kind) || u.BoardingId==ferry.Id) continue;
                 int cost=RidgeFleet.Weight(u.Kind);
                 if (cost>room) continue;
                 if (send!=null && !send(new Directive(Maneuver.Shelter,u.Id,ferry.Id))) break;
@@ -78,7 +77,7 @@ namespace Crossing
             if (host.Kind!=Hull.Ferry) return null;
             foreach (var u in v.Units)
             {
-                if (!Selected(v,ids,u) || !RidgeStats.Mobile(u.Kind) || RidgeStats.Marine(u.Kind)) continue;
+                if (!Selected(v,ids,u) || !RidgeShelter.CanBoard(u.Kind,host.Kind)) continue;
                 if (!AtRamp(v,host))
                     return host.Health<host.Maximum ? null : new Order("Land the ferry on a clear shore before boarding.");
                 int count=Board(v,ids,host);

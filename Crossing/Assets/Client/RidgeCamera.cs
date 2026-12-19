@@ -10,6 +10,7 @@ namespace Crossing
         // Depression from horizontal. Keep inspection and river looks independent
         // while using the same projection for command, overview fitting and dolly.
         private const float DefaultPitch = 41;
+        private const float SpecialistPitch = 43;
         // Distance-relative keyboard speed in lens ranges per real second.
         // Keep precision at inspection scale. Shift raises the cruise limit too.
         private const float CommandPan = 1.6f, PanLimit = 170f, FastPan = 1.65f;
@@ -90,6 +91,22 @@ namespace Crossing
             if (id != 0) Focus(id);
         }
 
+        // A long vehicle can turn while followed. Fit its swept corners
+        // and the taller plant roofs between both HUD bars, accounting for
+        // the nearer bottom edge of a tilted view.
+        internal static float SpecialistRange(in RidgeMotion.Pose pose,float fieldOfView,float aspect)
+        {
+            var d = RidgeDesigns.Get(pose.Kind);
+            float reach = new Vector2(d.Width,d.Depth).magnitude * .0005f;
+            if (pose.Kind == Hull.Parasol) reach = Mathf.Max(reach,pose.Radius * Mathf.Sqrt(2));
+            float sine = Mathf.Sin(SpecialistPitch*Mathf.Deg2Rad), cosine = Mathf.Cos(SpecialistPitch*Mathf.Deg2Rad);
+            float tangent = Mathf.Tan(fieldOfView*.5f*Mathf.Deg2Rad);
+            float vertical = (sine*reach+cosine*pose.Height)/(.58f*tangent)
+                + Mathf.Abs(cosine*reach-sine*pose.Height);
+            float horizontal = reach/(.74f*tangent*aspect) + cosine*reach + sine*pose.Height;
+            return Mathf.Max(vertical,horizontal);
+        }
+
         // RidgeMotion already samples the rendered pose. Do not add a second
         // network buffer or follow a predicted order destination.
         public void Focus(int id)
@@ -108,6 +125,12 @@ namespace Crossing
             focusedKind = pose.Kind;
             Mode = pose.Seat == Seat ? 1 : 2;
             followSmall = !Support && pose.Faction == Side.FarShore;
+            if (RidgeDesigns.Added(pose.Kind))
+            {
+                FlyTo(SpecialistRange(pose,lens.fieldOfView,lens.aspect),SpecialistPitch,
+                    Structure ? (pose.Seat == 0 ? -22 : 22) : pose.Heading+148);
+                return;
+            }
             if (RidgeStats.Marine(pose.Kind))
             {
                 FlyTo(4.7f*pose.Radius*AspectScale,43,pose.Heading+148);
@@ -394,7 +417,8 @@ namespace Crossing
                 // Reverse immediately even while a long trackpad flick is easing out.
                 if ((targetDistance - distance) * wheel > 0) targetDistance = distance;
                 targetDistance = Mathf.Clamp(targetDistance * Mathf.Exp(-wheel * .115f),
-                    Mode == 0 ? .19f : (Structure || RidgeStats.Marine(focusedKind)) ? 2.4f * motion[FocusId].Radius :
+                    Mode == 0 ? .19f : (Structure || RidgeStats.Marine(focusedKind) || RidgeConvoy.Large(focusedKind))
+                    ? 2.4f * motion[FocusId].Radius :
                     Support ? 1.04f : followSmall ? .136f * RidgeFilm.LintelGameScale : .64f, MaximumDistance);
                 wheel = 0;
             }
@@ -498,7 +522,7 @@ namespace Crossing
             // Instanced walkers have no Transform. Use the same local-space
             // sweep as the leads around the 0.75-scale WalkerGeometry bounds.
             ref readonly var pose = ref motion[FocusId];
-            if (Structure || RidgeStats.Marine(pose.Kind))
+            if (Structure || RidgeStats.Marine(pose.Kind) || RidgeConvoy.Large(pose.Kind))
                 return Intersects(eye - pose.Position, step, new Vector3(
                     pose.Radius + .22f, pose.Height * 1.15f, pose.Radius + .22f));
             Quaternion inverse = Quaternion.Inverse(pose.Rotation);

@@ -132,7 +132,7 @@ namespace Crossing
                 d.StrikeSite(hq);
                 d.Step();
                 Require(d.Winner==1-seat && Actor(d,seat,id).Health>0,"A dock alone prevented defeat");
-                Console.WriteLine($"PASS DL21 {opening.Layout.Code} bank {seat} dock {s.X}/{s.Y} escrow, blocked dry face, resume, launch, paid blockage, exact rally and land loss");
+                Console.WriteLine($"PASS DL22 {opening.Layout.Code} bank {seat} dock {s.X}/{s.Y} escrow, blocked dry face, resume, launch, paid blockage, exact rally and land loss");
             }
         }
     }

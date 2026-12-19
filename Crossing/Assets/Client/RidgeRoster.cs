@@ -78,11 +78,14 @@ namespace Crossing
         private static string JobTime(int ticks) => ticks>0 && ticks<Duel.Rate ?
             $"{ticks/(float)Duel.Rate:0.00} s" : $"{ticks/(float)Duel.Rate:0.0} s";
 
-        private static string JobStage(Contact site,Job job,int slot)
+        private static string JobStage(DuelView v,Contact site,Job job,int slot)
         {
             if (slot!=0) return job.Returning ? "Return queued" : "Waiting";
             if (site.State==Work.Blocked) return job.Returning ? "Return blocked" : "Exit blocked";
             if (site.GridHeld!=0) return "Needs "+UtilityHold(site.GridHeld);
+            if (site.Detail.Offline) return "Offline";
+            if (site.Detail.Returning && Crossing.RidgeActions.FarHot(job.Kind)) return "Cooling";
+            if (RidgeDesigns.Added(job.Kind) && RidgeDesigns.Need(v,job.Kind).Length>0) return "Support needed";
             if (job.Returning) return $"Returning #{job.DonorId}";
             if (site.DeployTicks>0) return "Deploying   "+JobTime(site.DeployTicks);
             return "Training   "+JobTime(site.QueueTicks);
@@ -110,7 +113,7 @@ namespace Crossing
             if (site==null)
             {
                 rosterTicket=0;
-                RosterLine(212,first==null ? "No completed production site." : v.Layout.Coastal ? "Select a completed HQ, depot or dock." : "Select one completed HQ or depot.",White);
+                RosterLine(212,first==null ? "No completed production site." : "Choose one completed production site.",White);
                 return;
             }
             int host=site.Id;
@@ -122,14 +125,15 @@ namespace Crossing
                 Job job=jobs[i];
                 bool focus=job.Id==rosterTicket;
                 if (focus) picked=job;
-                string stage=CancellationPlanned(host,job.Id) ? "Cancel planned" : JobStage(site,job,i);
+                string stage=CancellationPlanned(host,job.Id) ? "Cancel planned" : JobStage(v,site,job,i);
                 string role=job.DonorId>0 ? $"Refit #{job.DonorId}" : RidgeTitle(job.Kind,v.Own);
                 string paid=job.DonorId>0 ? "No charge" : $"{job.Alloy} A   {job.Rare} R";
                 ui.Button(new Rect(30,248+36*i,524,32),$"#{job.Id}   {role}     ·     {stage}     ·     {paid}",
                     ()=>PickTicket(host,job,false),active:focus,size:15);
             }
             if (jobs.Length==0)
-                RosterLine(252,host==v.ResearchSite ? "Research in progress." : "Queue empty. Train a unit in the action bar.",Quiet);
+                RosterLine(252,host==v.ResearchSite ? "Research in progress." : RidgeDesigns.Added(site.Kind) ?
+                    "Queue empty. Open Operations   L   to train here." : "Queue empty. Train a unit in the action bar.",Quiet);
             if (picked.Id==0)
             {
                 rosterTicket=0;

@@ -71,6 +71,11 @@ namespace Crossing
                 if(siteSight && structures!=null && i<structures.Length && structures[i].Kind==Hull.Dock &&
                     ((x>=w.L && x<=w.R && y>=w.T && y<=w.B) ||
                      (tx>=w.L && tx<=w.R && ty>=w.T && ty<=w.B))) continue;
+                // An exposed face can be a sight or weapon endpoint. Never
+                // exempt the far face, a ray beyond it or a movement path.
+                if(siteSight && structures!=null && i<structures.Length && RidgeDesigns.Added(structures[i].Kind) &&
+                    ((ty>=w.T && ty<=w.B && (tx==w.L && x<w.L || tx==w.R && x>w.R)) ||
+                     (tx>=w.L && tx<=w.R && (ty==w.T && y<w.T || ty==w.B && y>w.B)))) continue;
                 double enter = 0, leave = 1;
                 if (Clip(x, tx - x, w.L, w.R, ref enter, ref leave) &&
                     Clip(y, ty - y, w.T, w.B, ref enter, ref leave)) return false;

@@ -299,13 +299,14 @@ namespace Crossing
             walls = MovementWalls();
         }
         private RidgeMap(RidgeMap survey,int mask,int[]? sites,int built,ulong cleared,
-            RidgeSite[]? structures=null,RidgeSite[]? supports=null)
+            RidgeSite[]? structures=null,RidgeSite[]? supports=null,int? cables=null)
         {
             original=survey.Survey;
             plan=survey.plan;
             Fingerprint=survey.Fingerprint;
             deckSites=sites;
             BuiltMask=built; ClearedMask=cleared;
+            CableMask=cables??(survey.CableMask&built);
             OpenMask=mask;
             FreePlacement=survey.FreePlacement || structures!=null;
             Structures=structures??survey.Structures;

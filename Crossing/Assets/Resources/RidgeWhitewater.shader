@@ -62,6 +62,49 @@ Shader "Crossing/RidgeWhitewater"
                 half4 cells=SAMPLE_TEXTURE2D(_Detail,sampler_Detail,fold+life*float2(.038,-.065));
                 half mass=saturate(.53h+2.8h*(eddy.b-.5h)+2.1h*(cells.b-.5h));
                 half froth=saturate(.74h*cells.a+.62h*eddy.a);
+                // Beachcomb tags on owner's drain only. All default wakes
+                // supply green .96 or 0. Blue carries the emitter's random phase.
+                if(i.tint.g>.14h && i.tint.g<.78h)
+                {
+                    float seed=17.31*i.tint.b;
+                    half edge=1-smoothstep(.61h,.995h,max(abs(p.x),abs(p.y)));
+                    if(i.tint.r>.54h)
+                    {
+                        // Split thin films into broken transparent filaments.
+                        // Continue down the strand as the gravity particle falls.
+                        float u=p.x+.082*sin(4.2*p.y+seed)+.123*bend.x;
+                        float v=p.y+life*3.4;
+                        half4 streak=SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
+                            float2(u*.121+seed,v*.027+seed*.43));
+                        // Keep a continuous weak film. Separate its fine highlights
+                        // by seed rather than a repeating phase across every quad.
+                        float lane=u*(.94+1.62*frac(seed*3.71))+.57*streak.g+seed;
+                        lane+=.21*(cells.r-.5)+.12*sin(seed+v*2.1);
+                        float3 rnd=frac((floor(lane)+seed)*float3(.1843,.3569,.7133));
+                        rnd+=dot(rnd,rnd.yzx+19.19);
+                        rnd=frac((rnd.xxy+rnd.yzz)*rnd.zyx);
+                        float center=.23+.54*rnd.x+.054*p.y*(rnd.y-.5);
+                        float thread=abs(frac(lane)-center);
+                        float pixel=min(.19,.56*fwidth(lane));
+                        float width=.026+.153*rnd.y;
+                        half strandMask=1-smoothstep(.21*width-pixel,width+pixel,thread);
+                        half broken=saturate(.14h+2.76h*(streak.b-.5h)+.67h*streak.a+.42h*rnd.z);
+                        half glint=strandMask*broken*saturate(1.5h*rnd.x+.21h);
+                        glint+=.57h*smoothstep(.43h,.88h,streak.a)*mass;
+                        half film=saturate(.174h+.21h*mass+.8h*glint);
+                        half3 cool=lerp(half3(.28,.48,.55),half3(.93,1,1.07),.27h+.73h*glint);
+                        return half4(cool,i.tint.a*edge*film);
+                    }
+                    // Overlap short ragged ribbons on the lake. Fade coverage
+                    // independently of the vertical fall to avoid a solid line.
+                    half2 ripple=p+half2(bend.x,bend.y)*.32h;
+                    half r=length(ripple);
+                    half rings=1-smoothstep(.019h,.18h,abs(r-(.29h+.35h*life)));
+                    half lace=saturate(.38h+2.4h*(cells.b-.5h)+.69h*eddy.a);
+                    half coverage=(.17h+.56h*rings+.45h*mass)*lace;
+                    return half4(lerp(half3(.19,.39,.46),half3(.96,1,1),lace),
+                                 i.tint.a*edge*coverage);
+                }
                 if(spray)
                 {
                     // Vary the lean and spread of each ballistic sheet.

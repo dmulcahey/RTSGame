@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -45,7 +46,7 @@ namespace Crossing
         {
             Role = role;
             Stat = stat;
-            Faction = faction;
+            Faction = RidgeDesigns.Added(role) ? RidgeDesigns.Get(role).Side : faction;
             // Personal values travel in the low 16 bits of a directive.
             // Price, time and sight remain shared. The lead cannot be trained.
             ActorScope = Live && Min >= 0 && Max <= ushort.MaxValue &&
@@ -72,41 +73,47 @@ namespace Crossing
     // change, including changes to the base stats from which percentages derive.
     public sealed class RidgeConfig : IEquatable<RidgeConfig>
     {
-        public const int MagazineLimit = 60, Version = 14, Count = 218, CoverIndex=106;
+        public const int MagazineLimit = 60, Version = 15, CoverIndex=106;
+        public static int Count => settings.Length;
         private const int OuterLimitIndex = 183;
-        private const int PermitCount = OuterLimitIndex + 1, PlacementCount = 187;
+        private const int PermitCount = OuterLimitIndex + 1, PlacementCount = 187, CoastCount = 218;
         private const int MaxHeadquarters = 4, MaxDepots = 12, MaxTowers = 8;
         public const int MaxDocks = 4, MaxFerryCapacity = 8, MaxCoastAlloy = 10000;
         public const int MaxCoastSeams = RidgeCoast.SeamCount / RidgeMap.Players;
         public const int MaxShoalPairs = RidgeCoast.ShoalCount / RidgeMap.Players;
         // Protocol capacity must accommodate a roster after a live reduction.
-        public const int MaxLandBuildingsPerSide = MaxHeadquarters + MaxDepots + MaxTowers;
+        // A side can own the three support designs of its own faction only.
+        // Verify the fixed wire budget against both catalogues in RoleBindings.
+        public const int MaxSupportBuildings = 10;
+        public const int MaxLandBuildingsPerSide = MaxHeadquarters + MaxDepots + MaxTowers + MaxSupportBuildings;
         public const int MaxBuildingsPerSide = MaxLandBuildingsPerSide + MaxDocks;
         private const int LegacyCount = 10, BalanceCount = 69, EncounterCount = 73, DepthCount = 82, StudyCount = 102, StandardCount = 109;
-        public const int MaxTextLength = 16384;
+        public const int MaxTextLength = 32 * 1024;
 
         // The original per-role tables are the single source for stock stats.
         // Their limits and edit increments are shared by all three entry paths.
         private static RidgeSetting HealthField(string label, Hull k, string? group = null) =>
             new RidgeSetting(k, RidgeStat.Health, group ?? label, "hp", label + " HP", RidgeStats.Hits(k), 20, 1800, 5, "");
-        private static RidgeSetting DamageField(string label, Hull k) =>
-            new RidgeSetting(k, RidgeStat.Damage, label, "damage", label + " damage", RidgeStats.Damage(k), 1, 48, 1, "");
-        private static RidgeSetting RangeField(string label, Hull k, int min = 8000, int max = 12500) =>
-            new RidgeSetting(k, RidgeStat.Range, label, "rangeMm", label + " range", RidgeStats.Range(k), min, max, 500, " mm");
-        private static RidgeSetting PeriodField(string label, Hull k) =>
-            new RidgeSetting(k, RidgeStat.Period, label, "periodTicks", label + " interval", RidgeStats.Period(k), 12, 120, 3, " t");
+        private static RidgeSetting DamageField(string label, Hull k, string? group = null) =>
+            new RidgeSetting(k, RidgeStat.Damage, group ?? label, "damage", label + " damage", RidgeStats.Damage(k), 1, 48, 1, "");
+        private static RidgeSetting RangeField(string label, Hull k, int min = 8000, int max = 12500, string? group = null) =>
+            new RidgeSetting(k, RidgeStat.Range, group ?? label, "rangeMm", label + " range", RidgeStats.Range(k), min, max, 500, " mm");
+        private static RidgeSetting PeriodField(string label, Hull k, string? group = null) =>
+            new RidgeSetting(k, RidgeStat.Period, group ?? label, "periodTicks", label + " interval", RidgeStats.Period(k), 12, 120, 3, " t");
         private static RidgeSetting SpeedField(string label, Hull k, string? group = null) =>
             new RidgeSetting(k, RidgeStat.Speed, group ?? label, "speedMm", label + " speed", RidgeStats.Speed(k),
-                300, k == Hull.Scout || RidgeStats.Marine(k) ? 3000 : 1500, 50, " mm/s");
+                300, k == Hull.Scout || RidgeStats.Marine(k) || RidgeDesigns.Added(k) ? 3000 : 1500, 50, " mm/s");
         private static RidgeSetting MarineSight(string label, Hull k, string? group = null) =>
             new RidgeSetting(k, RidgeStat.Sight, group ?? label, "sightMm", label + " sight", RidgeStats.Sight(k),
                 20000, 40000, 500, " mm");
         private static RidgeSetting PriceField(string label, Hull k, string? group = null) =>
             new RidgeSetting(k, RidgeStat.Alloy, group ?? label, "alloy", label + " alloy", RidgeEconomy.Price(k), 5, 500, 5, "");
+        private static RidgeSetting RareField(string label, Hull k, string group) =>
+            new RidgeSetting(k, RidgeStat.Rare, group, "rare", label + " rare", RidgeEconomy.RareCost(k), 1, 100, 1, "");
         private static RidgeSetting TimeField(string label, Hull k, string? group = null) =>
             new RidgeSetting(k, RidgeStat.Duration, group ?? label, "ticks", label + " time", RidgeEconomy.Duration(k), 30, 1800, 30, " t");
 
-        private static readonly RidgeSetting[] settings = new RidgeSetting[Count]
+        private static RidgeSetting[] SharedSettings() => new RidgeSetting[CoastCount]
         {
             // 0..9 retain the original preset order.
             new RidgeSetting("Economy", "startAlloy", "Start alloy", 220, 0, 2000, 10, "", false),
@@ -154,7 +161,7 @@ namespace Crossing
             RangeField("Heavy", Hull.Heavy), PeriodField("Heavy", Hull.Heavy), SpeedField("Heavy", Hull.Heavy),
             PriceField("Guard", Hull.Patrol, "Recruit"), TimeField("Guard", Hull.Patrol, "Recruit"),
             PriceField("Heavy", Hull.Heavy, "Recruit"), TimeField("Heavy", Hull.Heavy, "Recruit"),
-            new RidgeSetting(Hull.Heavy, RidgeStat.Rare, "Recruit", "rare", "Heavy rare", RidgeEconomy.RareCost(Hull.Heavy), 1, 100, 1, ""),
+            RareField("Heavy", Hull.Heavy, "Recruit"),
             // 54..59 HQ, 60..65 tower, 66..68 depot.
             HealthField("HQ", Hull.Base), DamageField("HQ", Hull.Base),
             RangeField("HQ", Hull.Base), PeriodField("HQ", Hull.Base),
@@ -316,6 +323,44 @@ namespace Crossing
             new RidgeSetting("Coastal ore", "shoalAlloy", "Shoal alloy", 8000, 500, MaxCoastAlloy, 100, " raw")
         };
 
+        // Keep the signed v14 prefix byte for byte. Each specialist has a single
+        // owner and exposes only its real capabilities. A tool without a gun
+        // cannot acquire one by editing the damage of another unit.
+        private static RidgeSetting[] Catalogue()
+        {
+            var rows = new List<RidgeSetting>(SharedSettings())
+            {
+                new RidgeSetting("Power", "clinicPower", "Clinic demand", 1, 1, 5, 1, " MW"),
+                new RidgeSetting("FS kiln", "kilnDuty", "Hot batch", 90, 30, 900, 15, " t"),
+                new RidgeSetting("FS kiln", "canopyRadius", "Shelter radius", 6500, 4000, 12000, 500, " mm")
+            };
+            foreach (var design in RidgeDesigns.All)
+            {
+                Hull role = design.Kind;
+                string label = role.ToString();
+                string group = (design.Side == Side.Custodians ? "CU " : "FS ") + design.Name;
+                rows.Add(HealthField(label, role, group));
+                rows.Add(PriceField(label, role, group));
+                if (design.Rare > 0) rows.Add(RareField(label, role, group));
+                rows.Add(TimeField(label, role, group));
+                if (design.Limit > 0)
+                    rows.Add(new RidgeSetting(role, RidgeStat.BuildingLimit, group, "limit",
+                        label + " limit", design.Limit, 1, design.Limit, 1, ""));
+                if (design.Speed > 0) rows.Add(SpeedField(label, role, group));
+                if (design.Damage > 0)
+                {
+                    rows.Add(DamageField(label, role, group));
+                    rows.Add(RangeField(label, role, group: group));
+                    rows.Add(PeriodField(label, role, group));
+                }
+            }
+            foreach (var row in rows)
+                if (!row.Accepts(row.Initial))
+                    throw new InvalidOperationException($"Invalid design value for {row.Key}.");
+            return rows.ToArray();
+        }
+
+        private static readonly RidgeSetting[] settings = Catalogue();
         public static RidgeConfig Default { get; } =
             new RidgeConfig(Array.ConvertAll(settings, s => s.Initial));
         public static RidgeSetting Setting(int index) => settings[index];
@@ -361,6 +406,9 @@ namespace Crossing
         public int StudyPower => values[117];
         public int StudyCompute => values[118];
         public int TowerPower => values[119];
+        public int ClinicPower => values[CoastCount];
+        public int KilnDuty => values[CoastCount + 1];
+        public int CanopyRadius => values[CoastCount + 2];
         public int SalvagePercent => values[120];
         public int RenewTicks => values[121];
         public int CoverPerGuard => values[122];
@@ -532,10 +580,11 @@ namespace Crossing
         private static int SizeFor(int version) => version switch
         {
             1 => LegacyCount, 2 => BalanceCount, 3 => EncounterCount, 4 => DepthCount, 5 => StudyCount, 6 => StandardCount, 7 => 124, 8 => 125, 9 => 149,
-            10 => 171, 11 => OuterLimitIndex, 12 => PermitCount, 13 => PlacementCount, Version => Count, _ => 0
+            10 => 171, 11 => OuterLimitIndex, 12 => PermitCount, 13 => PlacementCount,
+            14 => CoastCount, Version => Count, _ => 0
         };
 
-        // Older imports inherit new building and coastal settings from Default.
+        // Older imports inherit new building, coastal and specialist settings from Default.
         // Only fields with historical defaults need fixes.
         private static void RestoreLegacyDefaults(int[] draft, int supplied)
         {
@@ -689,7 +738,8 @@ namespace Crossing
             checked((int)(((long)basis * percent + 50) / 100));
 
         // Bind once for all immutable snapshots, including personal and future
-        // quotes. Only speed varies by faction. Holes represent passive stats.
+        // quotes. A shared role can have a faction-specific speed. A specialist
+        // binds all its stats to the owning faction. Holes represent passive stats.
         private sealed class RoleIndex
         {
             private readonly int stride;
@@ -730,8 +780,9 @@ namespace Crossing
         private static readonly RoleIndex custodians = new RoleIndex(Side.Custodians);
         private static readonly RoleIndex farShore = new RoleIndex(Side.FarShore);
 
-        private int BaseStat(Hull kind, RidgeStat stat, Side side = Side.Custodians)
+        private int BaseStat(Hull kind, RidgeStat stat, Side? side = null)
         {
+            side ??= RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Side : Side.Custodians;
             int index = (side == Side.FarShore ? farShore : custodians).Get(kind, stat);
             if (index >= 0) return values[index];
             return stat == RidgeStat.Sight ? RidgeStats.Sight(kind) : 0;

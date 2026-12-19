@@ -14,19 +14,20 @@ namespace Crossing
     public static class RidgeStanding
     {
         public const int ReserveMax = 10000, ReserveStep = 10;
-        public const Maneuver Last = Maneuver.Land;
+        public const Maneuver Last = Maneuver.Operate;
         public static bool Producer(Hull h) => RidgeEconomy.CanTrain(h,Hull.Worker);
         public static bool Armed(Hull h) => h==Hull.Base || h==Hull.Tower || h==Hull.Patrol ||
-            h==Hull.Heavy || h==Hull.Lead || h==Hull.Cutter;
+            h==Hull.Heavy || h==Hull.Lead || h==Hull.Cutter || RidgeDesigns.Added(h) && RidgeDesigns.Get(h).Damage>0;
         public static bool Recruit(Hull h) => h==Hull.Patrol || h==Hull.Heavy || h==Hull.Worker ||
-            h==Hull.Scout || RidgeStats.Marine(h);
+            h==Hull.Scout || RidgeStats.Marine(h) || RidgeDesigns.Added(h) && !RidgeDesigns.Building(h);
         public static bool Valid(Maneuver op,int id,int x,int y) => op switch
         {
             Maneuver.Escort => id>0 && x>0 && id!=x && y==0,
             Maneuver.Breach or Maneuver.Engineer => id>0 && (uint)x<RidgeMap.MaxPassages && y==0,
             Maneuver.SiteBridge => id>0 && x>=2 && x<RidgeMap.MaxPassages && y>=RidgeMap.LowestY && y<=RidgeLayout.MaxY,
-            Maneuver.PlaceBase or Maneuver.PlaceDepot or Maneuver.PlaceTower or Maneuver.PlaceDock or
-                Maneuver.Land or Maneuver.Face => id>0 && Point(x,y),
+            Maneuver.Operate => id>0 && x>(int)FieldOp.None && x<=(int)FieldOp.StandDown && y>=0,
+            Maneuver.Land or Maneuver.Face => id>0 && Point(x,y),
+            _ when RidgeSiting.IsPlacement(op) => id>0 && Point(x,y),
             Maneuver.SiteWorks => id>=0 && Point(x,y),
             Maneuver.FoundHome => id==0 && Point(x,y),
             Maneuver.ResumeSite => id>0 && x>0 && x!=id && y==0,

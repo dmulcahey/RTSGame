@@ -97,6 +97,10 @@ namespace Crossing
             foreach (var c in v.Units)
                 if (c.Seat==v.Seat && selected.Contains(c.Id) && (uint)c.Span<v.Passages.Length)
                 { crossing=c.Span; return; }
+            if (v.Layout.FreeBanks && Array.Exists(v.Units,c=>c.Seat==v.Seat && selected.Contains(c.Id) &&
+                    c.Kind is Hull.Cradle or Hull.Shuttle))
+                for (int i=2;i<v.Passages.Length;i++)
+                    if (!v.Passages[i].Open && !PanelPermit(v,i).LimitReached) { crossing=i; return; }
             crossing=0;
         }
 
@@ -142,7 +146,7 @@ namespace Crossing
                     v.Layout.TryBridgeSite(i,v.Layout.MainY,out _) ? "Choose on the river" : "No room in survey";
                 return $"{PassageName(v.Layout,i)}   ·   No footing reported   ·   {option}";
             }
-            string source=p.Builder>0 ? (p.Side==v.Seat ? $"Your worker #{p.Builder}" : "Rival at work") :
+            string source=p.Builder>0 ? (p.Side==v.Seat ? BridgeBuilderName(v,p.Builder) : "Rival at work") :
                 p.Seen ? "In sight" : p.LastSeen<0 ? "Opening survey" :
                 $"Last seen {JobTime(Math.Max(0,v.Tick-p.LastSeen))} ago";
             string state=p.Warning>0 ? (p.Seen ? "Collapse in "+JobTime(p.Warning) : "Collapse warning") :
@@ -153,7 +157,8 @@ namespace Crossing
                 v.Layout.Wilds ? (RidgeMap.IsOuter(i) ? "Choose site" : "Independent site") : "Gap";
             string site=v.Layout.Wilds && NewSpan(i) && (p.Built || p.Builder>0 || planned!=0)
                 ? "   "+BridgePosition(v.Layout,GuideBridgeY(v,i)) : "";
-            return $"{PassageName(v.Layout,i)}{site}  ·  {source}  ·  {state}";
+            string rating=p.Cable ? "  ·  "+CableRating : "";
+            return $"{PassageName(v.Layout,i)}{site}  ·  {source}  ·  {state}{rating}";
         }
 
         private void PassagePins(DuelView v,Rect card)
@@ -240,6 +245,7 @@ namespace Crossing
             bool threat=false,unavailable=false;
             var guns=new List<int>();
             var worker=BridgeCrew(v,permit,out bool unloaded,out int replaces);
+            string need="";
             bool located=!choose || p.Builder!=0 || planned!=0;
             if (PlacingBridge)
             {
@@ -257,9 +263,10 @@ namespace Crossing
                     continue;
                 }
                 if (located && Math.Abs(u.X-centre)<=RidgeMap.GapHalf(span) &&
-                    Math.Abs(u.Y-y)<=RidgeLayout.LaneHalfWidth && RidgeStats.Mobile(u.Kind)) exposed++;
+                    Math.Abs(u.Y-y)<=v.Layout.LaneClearance(span) && RidgeStats.Mobile(u.Kind)) exposed++;
                 if (u.State==Work.Breach && u.Span==span) { attacking++; continue; }
                 if (!selected.Contains(u.Id)) continue;
+                if (!p.Open && worker==null && need.Length==0) need=permit.Requirement(u);
                 if (RidgeBridgePermit.Gun(u)) guns.Add(u.Id);
                 if (permit.UnavailableAtBank(u)) unavailable=true;
             }
@@ -279,30 +286,38 @@ namespace Crossing
                 var crew=RidgeSelection.Find(v,p.Builder);
                 int heldFee=crew?.PaidAlloy??0;
                 string hp=crew==null ? "" : $"   ·   {crew.Health}/{crew.Maximum} HP";
-                string stage=p.Left==p.Total ? (heldFee>0 ? $"En route   ·   {heldFee} alloy reserved" : "En route") :
+                string stage=crew?.Standby==Standby.Unsafe ?
+                    (heldFee>0 ? $"On hold   ·   {heldFee} alloy reserved" : $"Paused   ·   {JobTime(p.Left)} left") :
+                    p.Left==p.Total ? (heldFee>0 ? $"En route   ·   {heldFee} alloy reserved" : "En route") :
                     $"Paid   ·   {(p.Total-p.Left)*100/Math.Max(1,p.Total)}% built   ·   {JobTime(p.Left)} left";
-                RosterLine(top+27,$"Worker #{p.Builder}{hp}    ·    {stage}",Mint);
+                RosterLine(top+27,$"{BridgeBuilderName(v,p.Builder)}{hp}    ·    {stage}",Mint);
             }
             else if (choose && !limited && planned==0 && (PlacingBridge || p.Builder==0))
                 DrawBridgeRange(v,top+27);
-            else RosterLine(top+27,p.Builder>0 ? "Opposing worker building at the crossing." :
-                planned!=0 ? $"Worker #{planned} assigned in your plan." :
+            else RosterLine(top+27,p.Builder>0 ? "Opposing crew building at the crossing." :
+                planned!=0 ? $"{BridgeBuilderName(v,planned)} assigned in your plan." :
                 p.Warning>0 ? "New routes avoid the threatened section." :
                 p.Open ? $"At zero HP the evacuation window is {JobTime(v.Config.CollapseTicks)}." :
                 limited ? "Check the other permits for a repair or another site." :
                 "Alloy is reserved on dispatch and spent when work begins.",Quiet);
             bool conflict=PlacingBridge && located && !BridgeAvailable(v,y);
+            if (conflict) need=BridgeRequirement(v,y);
+            var assigned=own ? RidgeSelection.Find(v,p.Builder) : null;
+            bool paused=assigned?.Standby==Standby.Unsafe;
             RosterLine(top+54,limited ? "Bridge limit reached. Existing projects and repairs can continue." :
                 PlacingBridge ? BridgePreviewLabel(v) :
+                paused ? (assigned?.Kind==Hull.Shuttle ? "Check the kiln, survey and both landings to resume." :
+                    "Clear both landings to resume work.") :
                 build && replaces>=0 ? $"Reassigning #{worker!.Id} cancels their {PassageName(v.Layout,replaces)} order." :
                 threat ? "A visible enemy weapon covers the centre." :
                 unavailable ? RidgeStanding.Reason(Standby.NoLane)+". Check the crossing before retrying." :
                 planned!=0 ? "No alloy reserved until the plan is sent and accepted." :
+                p.Cable ? $"{CableRating}   ·   Light traffic only." :
                 choose ? "Green shows terrain fit. Alloy is spent when work begins." :
                 own ? "Scout the far landing before you move across." :
                 !p.Seen ? "Outside sight. Send a scout to refresh this report." :
                 "A break removes all units still on the failed section.",
-                conflict ? Coral : PlacingBridge ? Mint : limited || threat || unavailable || replaces>=0 ? Amber : Quiet);
+                conflict ? Coral : PlacingBridge ? Mint : paused || limited || threat || unavailable || replaces>=0 ? Amber : Quiet);
             RosterLine(top+81,p.Warning>0 ? "Move units to a landing before the deck falls." :
                 p.Open ? (!target ? "You need a clear view of the centre to breach." :
                     guns.Count==0 ? "Select armed mobile units to breach the crossing." :
@@ -311,16 +326,19 @@ namespace Crossing
                     "Stop cancels this job. Alloy spent at the bank is lost." :
                 limited ? (v.Layout.FreePlacement ? "Field is separate. A lost bridge keeps its permit for repairs." :
                     "Middle is separate. A broken outer bridge keeps its permit.") :
-                planned!=0 ? "Cancel that plan entry to change the assigned worker." :
+                planned!=0 ? "Cancel that plan entry to change the assigned crew." :
                 !room ? "Choose another permit or check again after obstacles are cleared." :
+                need.Length>0 ? need :
                 conflict ? "Check your other orders or choose a different position." :
                 PlacingBridge && replaces>=0 ? $"Reassigning #{bridgeWorker} cancels their {PassageName(v.Layout,replaces)} order." :
                 PlacingBridge && threat ? "A visible enemy may cover this position. Check the landings." :
                 PlacingBridge ? (planning ? "Click to plan. No alloy reserved before orders are accepted." :
                     "Click to order. Check both landings. Right-click or Esc cancels.") :
-                !unloaded ? "Select an unloaded worker to build from its bank." :
+                !unloaded ? (fresh && v.Layout.FreeBanks ? "Select an unloaded worker or bridge rig." :
+                    "Select an unloaded worker to build from its bank.") :
                 worker==null ? $"You need {price} alloy to start work." :
-                choose ? $"Worker #{worker.Id}   ·   The first completed deck fixes the location." :
+                worker.Kind==Hull.Shuttle ? $"{CableRating}   ·   Survey both landings with a Thimble." :
+                choose ? $"{BridgeBuilderName(v,worker.Id)}   ·   First deck fixes the location." :
                 v.Layout.Wilds && fresh && p.Built ? $"Restore the foundations at {BridgePosition(v.Layout,y)} of Main." :
                 "The crossing opens only when work finishes.",
                 PlacingBridge && (threat || replaces>=0 || conflict) ? Amber : Quiet);

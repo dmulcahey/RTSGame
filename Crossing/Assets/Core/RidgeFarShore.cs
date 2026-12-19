@@ -1,0 +1,538 @@
+#nullable enable
+using System;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    public static partial class RidgeActions
+    {
+        private static readonly FieldOp[] farReserve={FieldOp.Recover},
+            farHaul={FieldOp.Survey,FieldOp.Recover,FieldOp.Repair},
+            farFan={FieldOp.Deploy,FieldOp.Cooling}, farComb={FieldOp.Deploy,FieldOp.Cover},
+            farService={FieldOp.Service}, farSweep={FieldOp.Sweep};
+
+        public static FieldOp[] FarOptions(DuelView v,Contact actor)
+        {
+            if(!v.Layout.FreePlacement || v.Own!=Side.FarShore || actor.Seat!=v.Seat || actor.Detail.Offline)
+                return Array.Empty<FieldOp>();
+            if(FarBusy(actor.Kind,actor.Detail.Mode)) return leave;
+            if(actor.Detail.Mode!=FieldOp.None) return Array.Empty<FieldOp>();
+            return actor.Kind switch
+            {
+                Hull.Base => farReserve,
+                Hull.Thimble => farHaul,
+                Hull.Parasol => actor.Detail.Deployed ? pack : actor.Detail.Fitted ? farComb : farFan,
+                Hull.Workshop => farService,
+                Hull.Eccentric => farSweep,
+                _ => Array.Empty<FieldOp>()
+            };
+        }
+
+        internal static bool FarBusy(Hull kind,FieldOp mode) => kind switch
+        {
+            Hull.Thimble => mode is FieldOp.Survey or FieldOp.Recover or FieldOp.Repair,
+            Hull.Parasol => mode is FieldOp.Deploy or FieldOp.Cooling or FieldOp.Cover,
+            Hull.Workshop => mode==FieldOp.Service,
+            Hull.Eccentric => mode==FieldOp.Sweep,
+            _ => false
+        };
+
+        public static int ShopVision(Side side,CampusReport shop,RidgeConfig cfg,int tick) =>
+            side==Side.FarShore && shop.Health>0 && shop.Phase is SitePhase.Moving or SitePhase.Cold ?
+                RidgeTactics.Ambient(cfg,tick,cfg.Sight(Hull.Scout)) : 0;
+
+        internal static bool FarNear(int x,int y,int tx,int ty,int radius)
+        {
+            long dx=(long)x-tx,dy=(long)y-ty;
+            return dx*dx+dy*dy<=(long)radius*radius;
+        }
+
+        // Work at a real threshold, measured from the edge of the package.
+        // A service position on any face has the same clearance as a door.
+        internal static bool AtFarSite(RidgeMap map,Hull site,int sx,int sy,Hull mobile,int x,int y)
+        {
+            var design=RidgeDesigns.Get(site);
+            int dx=Math.Max(0,Math.Abs(x-sx)-design.Width/2),dy=Math.Max(0,Math.Abs(y-sy)-design.Depth/2);
+            return FarNear(dx,dy,0,0,RidgeConvoy.Radius(mobile)+RidgeSite.Access) && map.FireLine(x,y,sx,sy);
+        }
+
+        internal static bool AtFarShop(RidgeMap map,int seat,CampusReport shop,int x,int y,int radius)
+        {
+            if(shop.Phase==SitePhase.None) return false;
+            var face=shop.Face(map,seat,Side.FarShore,x,y);
+            return FarNear(x,y,face.X,face.Y,radius) && map.FireLine(x,y,face.X,face.Y);
+        }
+
+        internal static bool AtColdWorkshop(RidgeMap map,int seat,CampusReport shop,int x,int y) =>
+            AtFarShop(map,seat,shop,x,y,RidgeConvoy.Radius(Hull.Thimble)+RidgeSite.Access);
+
+        // The near sighting certifies a pair of opposing cable approaches.
+        // A later survey replaces that operator's previous measurement.
+        internal static bool FarMarker(RidgeConfig cfg,FieldDetail d,int x,int y) =>
+            d.Deployed && (FarNear(d.SurveyX,d.SurveyY,x,y,cfg.ScanRadius) ||
+                Math.Abs(x-OriginX)==RidgeMap.ApproachOffset && FarNear(d.SurveyX,d.SurveyY,2*OriginX-x,y,cfg.ScanRadius));
+
+        public static bool Surveyed(DuelView v,int x,int y)
+        {
+            if(v.Own!=Side.FarShore || !v.HomeWorks.Online) return false;
+            foreach(var c in v.Units)
+                if(c.Seat==v.Seat && c.Kind==Hull.Thimble && c.Health>0 && FarMarker(v.Config,c.Detail,x,y)) return true;
+            return false;
+        }
+
+        internal static int DutyLimit(RidgeConfig cfg,int branch) => branch==2 ?
+            (cfg.KilnDuty*(100+cfg.DoctrinePercent)+50)/100 : cfg.KilnDuty;
+        public static int FarDuty(DuelView v) => DutyLimit(v.Config,v.Doctrine);
+        public static bool FarHot(Hull kind) =>
+            kind is Hull.Sifter or Hull.Parasol or Hull.Shuttle or Hull.Eccentric or Hull.Mover;
+
+        internal static bool HoldingCover(Hull kind,FieldDetail d) =>
+            kind is Hull.Patrol or Hull.Heavy && d.Deployed;
+        internal static bool CoveringCrew(Hull kind,FieldDetail d) =>
+            kind==Hull.Parasol && d.Deployed && !d.Fitted && d.Mode==FieldOp.None;
+
+        // A canopy and a planted posture both use the existing cover rule.
+        // The tactical view and the volley choose a single source of cover.
+        public static bool DeployedCover(DuelView v,Contact target)
+        {
+            if(target.Seat!=v.Seat || target.State!=Work.Idle || !RidgeStats.Mobile(target.Kind) ||
+                RidgeStats.Marine(target.Kind)) return false;
+            if(HoldingCover(target.Kind,target.Detail)) return true;
+            if(v.Own==Side.Custodians) return WardCover(v,target);
+            foreach(var c in v.Units)
+                if(c.Id!=target.Id && c.Seat==target.Seat && c.Health>0 && c.State==Work.Idle &&
+                    CoveringCrew(c.Kind,c.Detail) && FarNear(c.X,c.Y,target.X,target.Y,v.Config.CanopyRadius) &&
+                    v.Layout.FireLine(c.X,c.Y,target.X,target.Y)) return true;
+            return false;
+        }
+
+        internal static bool ExtraCooling(RidgeMap map,int seat,CampusReport shop,RidgeConfig cfg,
+            Hull kind,int x,int y,FieldDetail d) => !d.Offline &&
+            (kind==Hull.Radiator || kind==Hull.Parasol && d.Deployed && d.Fitted &&
+             d.Mode==FieldOp.None && AtFarShop(map,seat,shop,x,y,cfg.CanopyRadius));
+
+        public static int FarCooling(DuelView v)
+        {
+            if(v.Own!=Side.FarShore || !v.HomeWorks.Online) return 0;
+            int slots=1; // The original radiator stays with the foundation.
+            foreach(var c in v.Units)
+                if(c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0 &&
+                    ExtraCooling(v.Layout,v.Seat,v.HomeWorks,v.Config,c.Kind,c.X,c.Y,c.Detail)) slots++;
+            return slots;
+        }
+
+        private static string ReserveNeed(DuelView v,Contact actor)
+        {
+            if(v.HomeWorks.Phase is not (SitePhase.Cold or SitePhase.Moving or SitePhase.Disabled))
+                return "The reserve surveyor serves a folded or disabled shop.";
+            if(actor.Detail.Deployed) return "The reserve surveyor has already deployed.";
+            foreach(var c in v.Units)
+            {
+                if(c.Seat!=v.Seat || c.Health<=0) continue;
+                if(c.Kind==Hull.Thimble) return "A Thimble remains in the field.";
+                foreach(var job in c.Jobs)
+                    if(job.Kind==Hull.Thimble) return "A Thimble is already due.";
+            }
+            foreach(var guest in v.Residents)
+                if(guest.Kind==Hull.Thimble) return "A sheltered Thimble can return.";
+            return RidgeRecruitment.From(v).Accepting(actor,false) ? "" : "Free a queue and crew slot at HQ.";
+        }
+
+        public static string FarNeed(DuelView v,Contact actor,FieldOp op,int target)
+        {
+            if(actor.Health<=0 || actor.BuildTicks!=0 || Array.IndexOf(FarOptions(v,actor),op)<0)
+                return "Choose an available Far Shore operator.";
+            bool aimed=op is FieldOp.Cooling or FieldOp.Cover or FieldOp.Service or FieldOp.Sweep;
+            if(!aimed && target!=0) return "This order takes no target.";
+            if(op==FieldOp.StandDown) return "";
+            if(actor.Kind==Hull.Base) return ReserveNeed(v,actor);
+            if(actor.State!=Work.Idle || actor.BoardingId>0 || actor.EscortId>0)
+                return "Stop the current job first.";
+            var shop=v.HomeWorks;
+            var cfg=v.Config;
+            if(actor.Kind==Hull.Thimble)
+            {
+                if(op==FieldOp.Survey)
+                {
+                    if(actor.Cargo!=0) return "Unload before surveying.";
+                    if(actor.Detail.Deployed && FarNear(actor.X,actor.Y,actor.Detail.SurveyX,actor.Detail.SurveyY,Clearance))
+                        return "Move to new ground before surveying again.";
+                    return v.Layout.Blocked(actor.X,actor.Y) ? "Choose open ground." : "";
+                }
+                if(!AtColdWorkshop(v.Layout,v.Seat,shop,actor.X,actor.Y))
+                    return "Bring the Thimble to the workshop rim.";
+                if(op==FieldOp.Repair)
+                {
+                    if(actor.Health>=actor.Maximum) return "The Thimble is intact.";
+                    if(shop.Phase is not (SitePhase.Cold or SitePhase.Moving) &&
+                        !(shop.Phase==SitePhase.Disabled && shop.Committed))
+                        return "Use the folded shop or the surviving cold workshop.";
+                    foreach(var c in v.Units)
+                        if(c.Seat==v.Seat && c.RepairId==actor.Id) return "Another crew is repairing this Thimble.";
+                    return "";
+                }
+                if(shop.Phase!=SitePhase.Disabled || !shop.Committed) return "The kiln must be down on its foundation.";
+                if(actor.CargoKind!=0 || actor.Scrap!=0 || actor.Cargo<cfg.Load(false))
+                    return "Deliver a full load of raw alloy ore.";
+                foreach(var c in v.Units)
+                    if(c.Seat==v.Seat && c.Kind==Hull.Thimble && c.Detail.Mode==FieldOp.Recover)
+                        return "A crew is already restarting the kiln.";
+                return "";
+            }
+            if(!aimed) return "";
+            var other=Array.Find(v.Units,c=>c.Id==target);
+            if(other==null || other.Health<=0) return "Choose a visible target.";
+            if(op==FieldOp.Sweep) return SweepNeed(v.Layout,actor,other);
+            if(other.Seat!=actor.Seat || other.BuildTicks!=0 || other.Detail.Offline)
+                return "Choose an available friendly target.";
+            if(op==FieldOp.Service)
+            {
+                if(!RidgeStats.Mobile(other.Kind) || RidgeStats.Marine(other.Kind) || other.Health>=other.Maximum ||
+                    other.State!=Work.Idle || other.BoardingId>0 || other.Detail.Mode!=FieldOp.None)
+                    return "Choose a damaged stationary ground crew.";
+                if(!AtFarSite(v.Layout,actor.Kind,actor.X,actor.Y,other.Kind,other.X,other.Y))
+                    return "Park at a workshop door.";
+                foreach(var c in v.Units)
+                    if(c.Seat==v.Seat && c.RepairId==target) return "A crew has already claimed this repair.";
+                return v.Stock>=cfg.RepairCost ? "" : "More alloy is needed for this patch.";
+            }
+            return other.Kind==Hull.Radiator && AtFarSite(v.Layout,other.Kind,other.X,other.Y,actor.Kind,actor.X,actor.Y)
+                ? "" : "Park the folded Parasol at a working radiator yard.";
+        }
+
+        // Fire at the near face, but keep the orbit around the target's
+        // centre. The opponent uses the same test before halting an approach.
+        internal static string SweepNeed(RidgeMap map,Contact actor,Contact other)
+        {
+            if(actor.Detail.Charge>0) return "Wait for the cooling vanes.";
+            var hit=RidgeTargeting.Point(actor,other);
+            if(other.Seat==actor.Seat || !FarNear(actor.X,actor.Y,hit.X,hit.Y,actor.Reach) ||
+                !map.FireLine(actor.X,actor.Y,hit.X,hit.Y))
+                return "Choose a visible enemy in reach.";
+            return SweepPoint(map,actor.X,actor.Y,other.X,other.Y,actor.Speed,actor.Period,1,out _) ||
+                SweepPoint(map,actor.X,actor.Y,other.X,other.Y,actor.Speed,actor.Period,-1,out _) ?
+                "" : "Clear an arc around the target.";
+        }
+
+        // A segment is a short chord of the orbit. Never pathfind around a
+        // solid to the back of a position as part of this attack.
+        internal static bool SweepPoint(RidgeMap map,int x,int y,int ox,int oy,int speed,int period,int direction,
+            out (int X,int Y) next)
+        {
+            double dx=x-ox,dy=y-oy;
+            double distance=Math.Sqrt(dx*dx+dy*dy);
+            double angle=direction*Math.Min(Math.PI/4,speed*(double)period/Duel.Rate/Math.Max(1,distance));
+            double cos=Math.Cos(angle),sin=Math.Sin(angle);
+            next=(ox+(int)Math.Round(dx*cos-dy*sin),oy+(int)Math.Round(dx*sin+dy*cos));
+            return (next.X!=x || next.Y!=y) && RidgeConvoy.Clear(map,Hull.Eccentric,x,y,next.X,next.Y);
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        private readonly int[] freeCooling=new int[RidgeMap.Players];
+        private readonly bool[] reserveSurveyorSpent=new bool[RidgeMap.Players];
+
+        private bool ShopSight(int seat,int x,int y)
+        {
+            int radius=RidgeActions.ShopVision(sides[seat],works[seat],Config,Tick);
+            if(radius==0) return false;
+            var p=works[seat].Point(layout,seat);
+            return RidgeActions.FarNear(x,y,p.X,p.Y,radius) && CurrentPassages.FireLine(p.X,p.Y,x,y);
+        }
+
+        private bool Surveyed(int seat,int x,int y)
+        {
+            if(sides[seat]!=Side.FarShore || !works[seat].Online) return false;
+            foreach(var u in units)
+                if(u.Seat==seat && u.Kind==Hull.Thimble && u.Health>0 && RidgeActions.FarMarker(Config,u.Detail,x,y)) return true;
+            return false;
+        }
+
+        private bool DeployedCover(Unit target)
+        {
+            if(!Stationary(target) || !RidgeStats.Mobile(target.Kind) || RidgeStats.Marine(target.Kind)) return false;
+            if(RidgeActions.HoldingCover(target.Kind,target.Detail)) return true;
+            if(sides[target.Seat]==Side.Custodians) return WardCover(target);
+            foreach(var u in units)
+            {
+                if(u==target || u.Seat!=target.Seat || u.Health<=0 || !RidgeActions.CoveringCrew(u.Kind,u.Detail) ||
+                    !Stationary(u)) continue;
+                if(RidgeSees(u,Round(target.X),Round(target.Y),Config.CanopyRadius)) return true;
+            }
+            return false;
+        }
+
+        private static bool HotJob(Unit producer) =>
+            producer.QueueTicks>0 && producer.Training.Count>0 && !producer.Training.Peek().Returning &&
+            RidgeActions.FarHot(producer.Training.Peek().Kind);
+
+        // The normal grid has already selected this producer. Allocate a
+        // cooling slot only while a paid hot batch actually advances.
+        private bool FarProduction(Unit producer)
+        {
+            int seat=producer.Seat;
+            if(sides[seat]!=Side.FarShore || works[seat].Phase==SitePhase.None || !HotJob(producer)) return true;
+            if(!works[seat].Online || producer.Detail.Returning || producer.Detail.Offline) return false;
+            if(freeCooling[seat]<0)
+            {
+                freeCooling[seat]=1;
+                foreach(var u in units)
+                    if(u.Seat==seat && u.Health>0 && u.BuildTicks==0 && RidgeActions.ExtraCooling(CurrentPassages,seat,
+                        works[seat],Config,u.Kind,Round(u.X),Round(u.Y),u.Detail)) freeCooling[seat]++;
+            }
+            if(freeCooling[seat]==0) return false;
+            freeCooling[seat]--;
+            if(++producer.Detail.Charge>=RidgeActions.DutyLimit(Config,study[seat].Branch)) producer.Detail.Returning=true;
+            return true;
+        }
+
+        // The reserve remains at the founding shop while a ticket is queued,
+        // including blocked exits. A cancellation never creates a cash refund.
+        private void SpendSurveyor(int seat)
+        {
+            reserveSurveyorSpent[seat]=true;
+            foreach(var u in units) if(u.Seat==seat && u.Kind==Hull.Base) u.Detail.Deployed=true;
+        }
+
+        private bool FarOrder(Unit u,FieldOp op,int target)
+        {
+            int seat=u.Seat;
+            if(u.Kind==Hull.Base)
+            {
+                if(reserveSurveyorSpent[seat] || lastJobId[seat]==int.MaxValue) return false;
+                u.Training.Enqueue(new TrainingOrder(++lastJobId[seat],Hull.Thimble,Config.Duration(Hull.Thimble),
+                    0,0,Config.DeployTicks,null){Stats=QuoteStats(seat,Hull.Thimble)});
+                if(u.Training.Count==1) PromoteTraining(u);
+                return true;
+            }
+            if(op==FieldOp.StandDown)
+            {
+                if(u.Kind==Hull.Eccentric) { RidgeStop(u); u.State=Work.Idle; }
+                CancelFarAction(u);
+                return true;
+            }
+            if(op==FieldOp.Pack) { u.Detail.Deployed=false; return true; }
+            int duration=Config.RepairTicks;
+            if(op==FieldOp.Sweep)
+            {
+                var other=Find(target);
+                if(other==null) return false;
+                int ox=Round(other.X),oy=Round(other.Y);
+                int direction=StartChord(u,ox,oy,1) ? 1 : StartChord(u,ox,oy,-1) ? -1 : 0;
+                if(direction==0) return false;
+                u.Detail.OriginX=ox; u.Detail.OriginY=oy;
+                u.Detail.Returning=direction<0;
+                u.State=Work.Move;
+                duration=4*u.Period;
+            }
+            if(op==FieldOp.Recover) duration=Config.WorksSeat;
+            if(op==FieldOp.Survey)
+            {
+                int x=Round(u.X),y=Round(u.Y),r=RidgeConvoy.Radius(u.Kind);
+                bool sloping=layout.Grade(x-r,y)!=layout.Grade(x+r,y) || layout.Grade(x,y-r)!=layout.Grade(x,y+r);
+                if(sloping && u.Veteran==0) duration*=2;
+            }
+            if(op is FieldOp.Service or FieldOp.Repair)
+            {
+                u.RepairTerms=Config;
+                u.RepairId=op==FieldOp.Service ? target : u.Id;
+            }
+            u.Detail.Mode=op;
+            u.Detail.Target=target;
+            u.Detail.Left=u.Detail.Total=duration;
+            return true;
+        }
+
+        private void CancelFarAction(Unit u)
+        {
+            if(u.Kind==Hull.Parasol) u.Detail.Deployed=false;
+            ref var d=ref u.Detail;
+            if(!RidgeActions.FarBusy(u.Kind,d.Mode)) return;
+            if(d.Mode==FieldOp.Sweep)
+            {
+                // A cancelled pass needs the same uninterrupted cooling cycle.
+                d.Charge=Math.Max(u.Period,Config.RepairTicks);
+                d.OriginX=d.OriginY=d.Partner=0;
+                d.Returning=false;
+                u.FiringAt=-1;
+            }
+            if(d.Mode is FieldOp.Repair or FieldOp.Service)
+            {
+                u.RepairId=-1;
+                u.RepairTerms=null;
+            }
+            d.Mode=FieldOp.None;
+            d.Target=d.Left=d.Total=0;
+        }
+
+        private bool StartChord(Unit u,int ox,int oy,int direction)
+        {
+            return RidgeActions.SweepPoint(TravelFor(u.Seat),Round(u.X),Round(u.Y),ox,oy,u.Speed,u.Period,direction,out var p) &&
+                RidgeRoute(u,p.X,p.Y);
+        }
+
+        private Unit? SweepAim(Unit u)
+        {
+            ref var d=ref u.Detail;
+            if(d.Mode!=FieldOp.Sweep) return RidgeAim(u);
+            if(u.State is not (Work.Move or Work.Idle) || u.AttackId>0) { CancelFarAction(u); return null; }
+            if(u.Stalled>0) return null;
+            Unit? best=null;
+            long distance=long.MaxValue;
+            foreach(var other in units)
+            {
+                if(other.Seat==u.Seat || other.Health<=0 || other.Id==d.Partner) continue;
+                bool focus=other.Id==d.Target;
+                if(!focus && (u.Fire==FirePolicy.Hold ||
+                    u.Fire==FirePolicy.ArmedOnly && (other.Damage==0 || other.BuildTicks!=0))) continue;
+                var p=AimCentre(u,other);
+                if(!RidgeSees(u,p.X,p.Y,LiveReach(u)) || !RidgeVisible(u.Seat,other)) continue;
+                long range=RidgeSpan(Round(u.X),Round(u.Y),p.X,p.Y);
+                if(focus && d.Partner==0) { best=other; break; }
+                if(range>distance || range==distance && best!=null && best.Id<other.Id) continue;
+                distance=range;
+                best=other;
+            }
+            if(best!=null && u.Cooldown==0) d.Partner=best.Id;
+            return best;
+        }
+
+        private void ContinueSweep(Unit u)
+        {
+            ref var d=ref u.Detail;
+            if(u.State is not (Work.Move or Work.Idle)) { CancelFarAction(u); return; }
+            if(--d.Left>0)
+            {
+                if(u.Path?.Count>0 && u.Stalled<Rate) return;
+                if(u.Stalled<Rate && StartChord(u,d.OriginX,d.OriginY,d.Returning ? -1 : 1))
+                { u.State=Work.Move; return; }
+            }
+            RidgeStop(u);
+            u.State=Work.Idle;
+            CancelFarAction(u);
+        }
+
+        private bool FarContested(Unit crew)
+        {
+            foreach(var other in units)
+                if(other.Seat!=crew.Seat && other.Health>0 && RidgeStats.Mobile(other.Kind) &&
+                   RidgeSees(crew,Round(other.X),Round(other.Y),Config.CloseDetect)) return true;
+            return false;
+        }
+
+        private bool CoolingStop(Unit u)
+        {
+            if(u.Path?.Count>0) return false;
+            foreach(var other in units)
+                if(other.Seat==u.Seat && other.Health>0 && other.RepairId==u.Id &&
+                    (other.Detail.Mode==FieldOp.Service || other.State==Work.Repair && other.WorkTicks>0)) return false;
+            return true;
+        }
+
+        private void FarService(Unit u)
+        {
+            var terms=u.RepairTerms ?? Config;
+            var target=Find(u.RepairId);
+            bool self=u.Detail.Mode==FieldOp.Repair;
+            int seat=u.Seat;
+            var shop=works[seat];
+            bool valid=self ? (shop.Phase is SitePhase.Cold or SitePhase.Moving ||
+                    shop.Phase==SitePhase.Disabled && shop.Committed) &&
+                    RidgeActions.AtColdWorkshop(CurrentPassages,seat,shop,Round(u.X),Round(u.Y)) :
+                target!=null && target.Detail.Mode==FieldOp.None && stock[seat]>=terms.RepairCost &&
+                    RidgeActions.AtFarSite(CurrentPassages,u.Kind,Round(u.X),Round(u.Y),target.Kind,Round(target.X),Round(target.Y));
+            if(valid && target!=null && target.Health>0 && target.Health<target.Maximum && Stationary(target))
+            {
+                if(--u.Detail.Left>0) return;
+                if(!FarContested(target))
+                {
+                    int restored=Math.Min(target.Maximum-target.Health,terms.RepairAmount);
+                    if(!self) stock[seat]-=terms.RepairCost;
+                    target.Health+=restored;
+                    CrewRepair(target);
+                    RidgeServiceEvent(u,target,restored);
+                    if(target.Health<target.Maximum && (self || stock[seat]>=Config.RepairCost))
+                    {
+                        u.RepairTerms=Config;
+                        u.Detail.Left=u.Detail.Total=Config.RepairTicks;
+                        return;
+                    }
+                }
+            }
+            CancelFarAction(u);
+        }
+
+        private void FarStep(int seat)
+        {
+            if(sides[seat]!=Side.FarShore) return;
+            freeCooling[seat]=-1;
+            foreach(var u in units)
+            {
+                if(u.Seat!=seat || u.Health<=0) continue;
+                ref var d=ref u.Detail;
+                if(u.Kind==Hull.Base && reserveSurveyorSpent[seat]) d.Deployed=true;
+                if(u.BuildTicks!=0 || d.Offline) continue;
+                if(u.Kind is Hull.Workshop or Hull.Depot or Hull.Crane)
+                {
+                    if(d.Charge>0 && (d.Returning || !HotJob(u)))
+                    {
+                        int duty=RidgeActions.DutyLimit(Config,study[seat].Branch);
+                        d.Charge=Math.Max(0,d.Charge-(duty+Config.RepairTicks-1)/Config.RepairTicks);
+                        if(d.Charge==0) d.Returning=false;
+                    }
+                }
+                // Movement and service do not substitute for a cooling stop.
+                if(u.Kind==Hull.Eccentric && d.Charge>0 && CoolingStop(u)) d.Charge--;
+                if(!RidgeActions.FarBusy(u.Kind,d.Mode)) continue;
+                if(d.Mode==FieldOp.Sweep) { ContinueSweep(u); continue; }
+                if(!Stationary(u)) { CancelFarAction(u); continue; }
+                if(d.Mode is FieldOp.Service or FieldOp.Repair) { FarService(u); continue; }
+                if(d.Mode is FieldOp.Cooling or FieldOp.Cover)
+                {
+                    var yard=Find(d.Target);
+                    if(yard==null || yard.Health<=0 || yard.Detail.Offline || yard.Kind!=Hull.Radiator ||
+                        !RidgeActions.AtFarSite(CurrentPassages,yard.Kind,Round(yard.X),Round(yard.Y),u.Kind,Round(u.X),Round(u.Y)))
+                    { CancelFarAction(u); continue; }
+                }
+                if(--d.Left>0) continue;
+                var op=d.Mode;
+                CancelFarAction(u);
+                if(FarContested(u)) continue;
+                switch(op)
+                {
+                    case FieldOp.Cooling:
+                    case FieldOp.Cover:
+                        d.Fitted=op==FieldOp.Cooling;
+                        break;
+                    case FieldOp.Deploy:
+                        d.Deployed=true;
+                        break;
+                    case FieldOp.Survey:
+                        if(CurrentPassages.Blocked(Round(u.X),Round(u.Y))) break;
+                        if(!d.Deployed || !RidgeActions.FarNear(d.SurveyX,d.SurveyY,Round(u.X),Round(u.Y),Config.ScanRadius))
+                            RidgeCredit(u);
+                        d.SurveyX=Round(u.X);
+                        d.SurveyY=Round(u.Y);
+                        d.Deployed=true;
+                        break;
+                    case FieldOp.Recover:
+                        ref var kiln=ref works[seat];
+                        if(!kiln.Committed || kiln.Phase!=SitePhase.Disabled || u.CargoKind!=0 || u.Scrap!=0 ||
+                            u.Cargo<Config.Load(false) || !RidgeActions.AtColdWorkshop(CurrentPassages,seat,kiln,
+                                Round(u.X),Round(u.Y))) break;
+                        // The raw load goes into the original drum. No
+                        // refining, new ore reserve, replacement site or kit.
+                        u.Cargo=u.CargoKind=0;
+                        u.LoadNode=-1;
+                        u.Standby=Standby.Ready;
+                        kiln.Phase=SitePhase.Active;
+                        kiln.Health=kiln.Max;
+                        basisMax[seat]=0;
+                        RidgeCredit(u);
+                        break;
+                }
+            }
+        }
+    }
+}

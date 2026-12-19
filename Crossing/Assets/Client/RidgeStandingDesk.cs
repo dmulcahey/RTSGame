@@ -98,12 +98,12 @@ namespace Crossing
         private static string SelectionTitle(DuelView v,RidgeTotals t)
         {
             if(t.Count==0) return "No selection";
-            if(t.Count==1 && t.First!=null) return RidgeTitle(t.First.Kind,v.Own)+"  #"+t.First.Id;
+            if(t.Count==1 && t.First!=null) return OperationName(v,t.First.Kind)+"  #"+t.First.Id;
             if(t.Convoy)
             {
                 var ally=t.Ally!;
-                string role=ally.Kind==Hull.Worker ? (ally.Cargo==0 && ally.Scrap==0 && ally.AmmoPack==0 ?
-                    "worker" : "loaded worker") : ally.Kind==Hull.Scout ? "scout" : ally.Kind==Hull.Heavy ? "heavy" : "lead";
+                string role=ally.Kind==Hull.Worker && (ally.Cargo>0 || ally.Scrap>0 || ally.AmmoPack>0) ?
+                    "loaded worker" : RidgeOrders.Name(ally.Kind);
                 return GuardCount(t.Guards)+" · 1 "+role;
             }
             return t.Builders==t.Count ? $"{t.Count} workers" : t.Recon==t.Count ? $"{t.Count} scouts" :
@@ -132,7 +132,7 @@ namespace Crossing
         {
             string state=t.HeldGuard!=null ? "Escort held" : t.Linked==0 ? "No escort" : t.Linked==t.Guards ? "Escorting" :
                 $"{t.Linked}/{t.Guards} escorting";
-            return state+"  ·  "+(t.Builders>0 ? GroupLoad(t) : RidgeTitle(t.Ally!.Kind,v.Own))+"  ·  "+GuardFire(t);
+            return state+"  ·  "+(t.Builders>0 || t.Collector ? GroupLoad(t) : RidgeTitle(t.Ally!.Kind,v.Own))+"  ·  "+GuardFire(t);
         }
 
         private void DrawConvoy(DuelView v,RidgeTotals t,Rect band,string status)
@@ -181,7 +181,7 @@ namespace Crossing
             string hint=recovery.Length>0 && selected.Count==1 ? recovery :
                 held>0 ? $"{GuardCount(held)} held. Select one\nfor recovery steps." :
                 targets>1 ? "Choose one mobile target." :
-                !ready && assigned==0 ? "Shift-select guards plus one\nworker, lead, scout or heavy." :
+                !ready && assigned==0 ? "Shift-select guards plus one\nother mobile ground unit." :
                 assigned>0 ? $"{GuardCount(assigned)} assigned\n{EscortSpacing(v)} · Stop to end" :
                 $"{GuardCount(guards.Count)} · {EscortSpacing(v)}\n{GuardFire(t)}";
             ui.Button(new Rect(32,530,224,34),label,()=>AssignEscort(guards,id),

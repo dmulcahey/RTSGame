@@ -1,0 +1,367 @@
+#nullable enable
+using System;
+using System.Linq;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        // Fixtures shorten two-bank walks and provide damaged vehicles and
+        // a late obstruction on a held site. Jobs, extraction, hauled ore,
+        // shots, cooling and releases run through the live engine.
+        internal int StageFar(int seat,Hull kind,(int X,int Y) p,int damage=0)
+        {
+            var u=RidgeAdd(seat,kind,p);
+            u.Health-=damage;
+            if(RidgeDesigns.Building(kind)) RefreshBuildings();
+            ObservePassages();
+            return u.Id;
+        }
+        internal void StageFarDeparture(int id)
+        {
+            var u=Find(id)!;
+            ReleaseTask(u);
+            units.Remove(u);
+            if(RidgeDesigns.Building(u.Kind)) RefreshBuildings();
+        }
+    }
+
+    public static partial class DuelChecks
+    {
+        public static void FarShoreServices()
+        {
+            var cfg=Preset((GridField("startAlloy"),1000),(GridField("startRare"),100),
+                (GridField("worksSeat"),30),(GridField("worksSpeed"),4500),(GridField("worksHP"),50),
+                (GridField("Heavy.damage"),48),(GridField("siege"),200),(GridField("repairTicks"),6),
+                (GridField("veteranWork"),2),(GridField("doctrine.ticks"),30),
+                (GridField("doctrine.requiredAlloy"),0),(GridField("doctrine.requiredRare"),0),
+                (GridField("kilnDuty"),30),(GridField("basePower"),8),(GridField("baseCompute"),8));
+            foreach(int seat in new[]{0,1})
+            {
+                int rival=1-seat;
+                var board=RidgeMap.Generate(68231,seat!=0).WithFrontier(true,true).WithWilds();
+                (int X,int Y) Point(int radial,int north=198743) => board.SurveyPoint(seat,radial,north);
+                var ring=Point(149137);
+                Duel Start(RidgeConfig? rules=null,bool free=true)
+                {
+                    var d=new Duel(Arena.Ridge,seat==0 ? Side.FarShore : Side.Custodians,
+                        seat==1 ? Side.FarShore : Side.Custodians,rules ?? cfg,false,board,0,freePlacement:free);
+                    Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Far Shore readiness");
+                    return d;
+                }
+                void Anchor(Duel d,bool late=false)
+                {
+                    Order(d,seat,Maneuver.SiteWorks,0,ring.X,ring.Y);
+                    Until(d,185,()=>d.View(seat).HomeWorks.Phase==SitePhase.Cold,"Folded shop travel");
+                    Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+                    if(late)
+                    {
+                        Advance(d,cfg.WorksSeat-1);
+                        int obstruction=d.StageFar(rival,Hull.Worker,(ring.X,ring.Y+16000));
+                        d.Step();
+                        var cancelled=d.View(seat).HomeWorks;
+                        Require(!cancelled.Committed && cancelled.Phase==SitePhase.Cold && cancelled.Rack==0 &&
+                            cancelled.Point(board,seat)==ring,"Late encroachment consumed the founding kit");
+                        d.StageFarDeparture(obstruction);
+                        Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+                    }
+                    Advance(d,cfg.WorksSeat);
+                    Require(d.View(seat).HomeWorks.Online && RidgeActions.FarCooling(d.View(seat))==1,
+                        "The committed kiln needs exactly one fixed radiator");
+                }
+                Contact Actor(Duel d,int id) => d.View(seat).Units.Single(c=>c.Id==id);
+                Contact Packet(Duel d,int observer,int id) => ShelterPacket(d,observer).Units.Single(c=>c.Id==id);
+                Directive Action(int id,FieldOp op,int target=0) => new Directive(Maneuver.Operate,id,(int)op,target);
+                void Do(Duel d,int id,FieldOp op,int target=0)
+                {
+                    var before=d.View(seat);
+                    var actor=before.Units.Single(c=>c.Id==id);
+                    string reason=RidgeActions.FarNeed(before,actor,op,target);
+                    Require(reason=="" && !d.Apply(rival,Action(id,op,target)) && d.Apply(seat,Action(id,op,target)),
+                        $"Bank {seat} cannot {op} {actor.Kind} {id} against {target} at {d.Tick} · {reason}");
+                }
+
+                var fixedMap=Start(free:false);
+                Require(!fixedMap.Apply(seat,Action(Own(fixedMap,seat,Hull.Base).Id,FieldOp.Recover)),
+                    "The reserve bypassed the free-placement roster");
+                var cold=Start();
+                var hq=Own(cold,seat,Hull.Base);
+                // Keep the capacity guard valid if a later carrier can house
+                // a Thimble. Today's transports cannot accept this chassis.
+                var occupied=cold.View(seat);
+                occupied.Residents=new[]{new Resident { Kind=Hull.Thimble, Host=hq.Id }};
+                Require(RidgeActions.FarNeed(occupied,hq,FieldOp.Recover,0)!="","A housed surveyor was ignored");
+                var folded=cold.View(seat).HomeWorks.Point(board,seat);
+                int eye=cold.StageFar(rival,Hull.Worker,(folded.X,folded.Y+19500));
+                Require(cold.View(seat).Units.Any(c=>c.Id==eye) &&
+                    RidgeVision.Current(cold.View(seat),folded.X,folded.Y+19500),"Folded shop failed to scout its actual position");
+                cold.StageFarDeparture(eye);
+                Do(cold,hq.Id,FieldOp.Recover);
+                Require(!cold.Apply(seat,Action(hq.Id,FieldOp.Recover)) && Packet(cold,seat,hq.Id).Jobs.Single().Alloy==0,
+                    "Reserve surveyor duplicated or charged");
+                int ticket=Actor(cold,hq.Id).Jobs.Single().Id;
+                Order(cold,seat,Maneuver.CancelJob,hq.Id,ticket);
+                Require(cold.View(seat).Stock==cfg.StartAlloy && !Actor(cold,hq.Id).Detail.Deployed,
+                    "Cancelled reserve paid alloy or spent its berth");
+                Do(cold,hq.Id,FieldOp.Recover);
+                Until(cold,cfg.Duration(Hull.Thimble)+10,()=>Actor(cold,hq.Id).Queued==0,"Reserve release");
+                int reserve=Own(cold,seat,Hull.Thimble).Id;
+                cold.StageFarDeparture(reserve);
+                Require(!cold.Apply(seat,Action(hq.Id,FieldOp.Recover)) && cold.View(seat).Stock==cfg.StartAlloy,
+                    "Repeat reserve after loss");
+                int hurt=cold.StageFar(seat,Hull.Thimble,(folded.X,folded.Y+15500),4);
+                Order(cold,seat,Maneuver.SiteWorks,0,ring.X,ring.Y);
+                Do(cold,hurt,FieldOp.Repair);
+                Advance(cold,cfg.RepairTicks);
+                Require(Actor(cold,hurt).Health==Actor(cold,hurt).Maximum && cold.View(seat).Stock==cfg.StartAlloy &&
+                    cold.View(seat).HomeWorks.Phase==SitePhase.Moving && cold.View(seat).HomeWorks.Point(board,seat)!=folded,
+                    "Cold mend while traveling failed");
+                Order(cold,seat,Maneuver.Found,0,(int)WorksAction.Cancel);
+                cold.StageFarDeparture(hurt);
+                Anchor(cold,true);
+                var active=cold.View(seat).HomeWorks;
+                var door=active.Door(board,seat);
+                int gun=cold.StageFar(rival,Hull.Heavy,door);
+                Order(cold,rival,Maneuver.Found,gun,(int)WorksAction.Attack);
+                cold.Step();
+                Require(cold.View(seat).HomeWorks.Phase==SitePhase.Disabled && RidgeActions.FarCooling(cold.View(seat))==0,
+                    "Broken rim retained cooling");
+                cold.StageFarDeparture(gun);
+                Order(cold,seat,Maneuver.Train,hq.Id,(int)Hull.Thimble);
+                Until(cold,cfg.Duration(Hull.Thimble)+10,()=>Actor(cold,hq.Id).Queued==0,"Paid Thimble in cold workshop");
+                int hauler=Own(cold,seat,Hull.Thimble).Id;
+                int node=HomeNode(cold.View(seat).HomePad);
+                int raw=cold.View(seat).Remaining[node];
+                Order(cold,seat,Maneuver.Gather,hauler,node);
+                Until(cold,1200,()=>Actor(cold,hauler).Cargo>=cfg.Load(false),"No ore for the disabled kiln");
+                Require(cold.View(seat).Remaining[node]==raw-cfg.Load(false) &&
+                    !cold.Apply(seat,Action(hauler,FieldOp.Recover)),"Restart used undebited or remote ore");
+                Order(cold,seat,Maneuver.March,hauler,door.X,door.Y);
+                Until(cold,6000,()=>Actor(cold,hauler).State==Work.Idle,"No physical path back to the disabled kiln");
+                Require(!cold.Apply(seat,Action(hauler,FieldOp.Survey)) && !cold.Apply(seat,Action(hauler,FieldOp.Unload)),
+                    "Loaded Thimble surveyed or refined at the broken drum");
+                Do(cold,hauler,FieldOp.Recover);
+                Advance(cold,cfg.WorksSeat-1);
+                Do(cold,hauler,FieldOp.StandDown);
+                Require(Packet(cold,seat,hauler).Cargo==cfg.Load(false) && !cold.View(seat).HomeWorks.Online,
+                    "Interrupted restart spent the load");
+                Do(cold,hauler,FieldOp.Recover);
+                int denial=cold.StageFar(rival,Hull.Worker,(door.X+3000,door.Y));
+                Advance(cold,cfg.WorksSeat);
+                Require(Actor(cold,hauler).Cargo==cfg.Load(false) && !cold.View(seat).HomeWorks.Online,
+                    "Contested restart spent the load");
+                cold.StageFarDeparture(denial);
+                Do(cold,hauler,FieldOp.Recover);
+                Advance(cold,cfg.WorksSeat);
+                var rebuilt=cold.View(seat);
+                Require(rebuilt.HomeWorks.Online && rebuilt.HomeWorks.Committed && rebuilt.HomeWorks.Point(board,seat)==ring &&
+                    rebuilt.HomeWorks.Rack==active.Rack && rebuilt.HomeWorks.Health==active.Max &&
+                    rebuilt.Stock==cfg.StartAlloy-cfg.Price(Hull.Thimble) &&
+                    rebuilt.Delivered==0 && Actor(cold,hauler).Cargo==0 && Actor(cold,hauler).Standby==Standby.Ready &&
+                    !cold.Apply(seat,Action(hauler,FieldOp.Recover)),
+                    "Restart changed ore, site or reserve provenance");
+
+                var near=board.Approach(0,seat);
+                var marker=(X:OriginX+(seat==0 ? -20000 : 20000),Y:near.Y);
+                cold.StageReach(hauler,marker);
+                Do(cold,hauler,FieldOp.Survey);
+                int claim=cold.StageFar(rival,Hull.Worker,(marker.X+3000,marker.Y));
+                Advance(cold,cfg.RepairTicks);
+                Require(!RidgeActions.Surveyed(cold.View(seat),marker.X,marker.Y),"Contested survey took effect");
+                cold.StageFarDeparture(claim);
+                Do(cold,hauler,FieldOp.Survey);
+                Advance(cold,cfg.RepairTicks);
+                var signed=Packet(cold,seat,hauler);
+                int watcher=cold.StageFar(rival,Hull.Worker,(marker.X+3000,marker.Y));
+                var observed=Packet(cold,rival,hauler);
+                Require((signed.Detail.SurveyX,signed.Detail.SurveyY)==marker &&
+                    observed.Detail.SurveyX==0 && observed.Detail.SurveyY==0,"Survey marker leaked or failed to travel");
+                cold.StageFarDeparture(watcher);
+                cold.StageReach(hauler,door);
+                Require(RidgeActions.Surveyed(cold.View(seat),near.X,near.Y) &&
+                    RidgeActions.Surveyed(cold.View(seat),2*OriginX-near.X,near.Y) &&
+                    !RidgeActions.Surveyed(cold.View(seat),2*OriginX-marker.X,marker.Y) &&
+                    !RidgeActions.Surveyed(cold.View(seat),marker.X,marker.Y+cfg.ScanRadius+1),
+                    "The marker followed its carrier or certified distant ground");
+                var slope=(X:OriginX+(seat==0 ? -84000 : 84000),Y:board.MainY);
+                cold.StageReach(hauler,slope);
+                Do(cold,hauler,FieldOp.Survey);
+                Require(Actor(cold,hauler).Veteran>0 && Actor(cold,hauler).Detail.Total==cfg.RepairTicks,
+                    "Qualified operator did not survey a slope in one pass");
+                cold.StageFarDeparture(hauler);
+                Require(!RidgeActions.Surveyed(cold.View(seat),marker.X,marker.Y),"A dead surveyor still certified land");
+                int novice=cold.StageFar(seat,Hull.Thimble,slope);
+                Do(cold,novice,FieldOp.Survey);
+                Require(Actor(cold,novice).Veteran==0 && Actor(cold,novice).Detail.Total==2*cfg.RepairTicks,
+                    "A replacement inherited the lost surveyor's qualification");
+
+                var heat=Start();
+                Anchor(heat);
+                int first=heat.StageFar(seat,Hull.Workshop,Point(60000));
+                int second=heat.StageFar(seat,Hull.Workshop,Point(94000));
+                Require(!heat.Apply(seat,new Directive(Maneuver.Train,first,(int)Hull.Eccentric)),
+                    "An Eccentric skipped its radiator yard");
+                Order(heat,seat,Maneuver.Train,first,(int)Hull.Sifter);
+                Order(heat,seat,Maneuver.Train,second,(int)Hull.Sifter);
+                int duration=Actor(heat,first).QueueTicks;
+                heat.Step();
+                Require(Actor(heat,first).QueueTicks==duration-1 && Actor(heat,second).QueueTicks==duration &&
+                    Actor(heat,first).Detail.Charge==1 && Actor(heat,second).Detail.Charge==0,
+                    "The folding radiator ran two simultaneous hot batches");
+                int yard=heat.StageFar(seat,Hull.Radiator,Point(115000));
+                heat.Step();
+                Require(Actor(heat,first).QueueTicks==duration-2 && Actor(heat,second).QueueTicks==duration-1 &&
+                    RidgeActions.FarCooling(heat.View(seat))==2 && RidgeDesigns.Need(heat.View(seat),Hull.Eccentric)=="",
+                    "Working yard did not release a second batch and the assault specialist");
+                Advance(heat,cfg.KilnDuty-2);
+                var threshold=Packet(heat,seat,first);
+                Require(threshold.Detail.Returning && threshold.Detail.Charge==cfg.KilnDuty &&
+                    !Actor(heat,second).Detail.Returning,"Heat threshold not per running job");
+                heat.Step();
+                Require(Actor(heat,first).QueueTicks==duration-cfg.KilnDuty && Actor(heat,second).Detail.Returning,
+                    "Hot production bypassed its cooling interval");
+                int lab=heat.StageFar(seat,Hull.Depot,Point(78000));
+                Order(heat,seat,Maneuver.Research,lab,2);
+                Advance(heat,cfg.ProjectTicks(2));
+                Require(RidgeActions.FarDuty(heat.View(seat))>cfg.KilnDuty &&
+                    !heat.Apply(seat,new Directive(Maneuver.Research,lab,1)),"Footings lost their fixed duty choice");
+                heat.StageFarDeparture(lab);
+                Until(heat,2*cfg.KilnDuty,()=>Actor(heat,first).Detail.Charge>cfg.KilnDuty,
+                    "Production did not sustain the longer duty after depot loss");
+                var light=Start();
+                int frameLab=light.StageFar(seat,Hull.Depot,Point(78000));
+                Order(light,seat,Maneuver.Research,frameLab,1);
+                Advance(light,cfg.ProjectTicks(1));
+                Require(light.View(seat).Doctrine==1 && RidgeActions.FarDuty(light.View(seat))==cfg.KilnDuty,
+                    "Light frames improved fixed duty");
+                int parasol=heat.StageFar(seat,Hull.Parasol,Point(115000,191743));
+                Do(heat,parasol,FieldOp.Cooling,yard);
+                Require(!heat.Apply(seat,Action(parasol,FieldOp.Deploy)),"Deployed mid-refit");
+                Do(heat,parasol,FieldOp.StandDown);
+                Require(!Actor(heat,parasol).Detail.Fitted,"Interrupted refit changed kit");
+                Do(heat,parasol,FieldOp.Cooling,yard);
+                Advance(heat,cfg.RepairTicks);
+                Require(Actor(heat,parasol).Detail.Fitted,"Fitted cooling comb missing");
+                Do(heat,parasol,FieldOp.Deploy);
+                Advance(heat,cfg.RepairTicks);
+                Require(RidgeActions.FarCooling(heat.View(seat))==2,"Remote cooling reached the kiln");
+                Do(heat,parasol,FieldOp.Pack);
+                heat.StageReach(parasol,(ring.X,ring.Y+21200));
+                Do(heat,parasol,FieldOp.Deploy);
+                Advance(heat,cfg.RepairTicks);
+                Require(RidgeActions.FarCooling(heat.View(seat))==3 &&
+                    !heat.Apply(seat,Action(parasol,FieldOp.Cover,yard)),"Deployed comb refitted or gave no local cooling");
+                heat.StageFarDeparture(yard);
+                Require(RidgeActions.FarCooling(heat.View(seat))==2,"Destroyed yard retained cooling");
+                Order(heat,seat,Maneuver.March,parasol,ring.X,ring.Y+23500);
+                Require(RidgeActions.FarCooling(heat.View(seat))==1,"March left the cooling comb deployed");
+
+                Require(cfg.TrySet(GridField("baseCompute"),1,out var shortGrid),"Grid fixture");
+                var limited=Start(shortGrid);
+                Anchor(limited);
+                int running=limited.StageFar(seat,Hull.Workshop,Point(60000));
+                int held=limited.StageFar(seat,Hull.Workshop,Point(94000));
+                limited.StageFar(seat,Hull.Radiator,Point(115000));
+                Order(limited,seat,Maneuver.Train,running,(int)Hull.Sifter);
+                Order(limited,seat,Maneuver.Train,held,(int)Hull.Sifter);
+                limited.Step();
+                var budget=limited.View(seat);
+                Require(RidgeActions.FarCooling(budget)==2 && budget.ComputeDemand==2*cfg.TrainCompute &&
+                    Actor(limited,running).Detail.Charge==1 && Actor(limited,held).GridHeld!=0 &&
+                    Actor(limited,held).Detail.Charge==0 && Actor(limited,held).QueueTicks==duration,
+                    "A cooling slot bypassed compute allocation or a suspended producer accumulated heat");
+                Order(limited,seat,Maneuver.CancelJob,running,Actor(limited,running).Jobs.Single().Id);
+                limited.Step();
+                Require(Actor(limited,running).Detail.Charge==0 && Actor(limited,held).Detail.Charge==1,
+                    "An empty queue consumed a cooling or grid slot");
+
+                var aid=Start();
+                int shop=aid.StageFar(seat,Hull.Workshop,Point(100000));
+                int patient=aid.StageFar(seat,Hull.Thimble,Point(100000,192743),5);
+                int intact=aid.StageFar(seat,Hull.Worker,Point(100000,204743));
+                Require(!aid.Apply(seat,Action(shop,FieldOp.Service,intact)),"Repair accepted intact target");
+                Do(aid,shop,FieldOp.Service,patient);
+                Advance(aid,cfg.RepairTicks-1);
+                Do(aid,shop,FieldOp.StandDown);
+                Require(aid.View(seat).Stock==cfg.StartAlloy,"Stand-down charged for an unfinished patch");
+                Do(aid,shop,FieldOp.Service,patient);
+                Advance(aid,cfg.RepairTicks);
+                Require(Actor(aid,patient).Health==Actor(aid,patient).Maximum && aid.View(seat).Stock==cfg.StartAlloy-cfg.RepairCost &&
+                    aid.View(seat).Events.Any(e=>e.Source==shop && e.Target==patient && e.Repaired==5),
+                    "Workshop failed to restore the exact paid damage");
+
+                int Incoming(bool deploy,bool moving,Hull kind=Hull.Worker,bool hold=false)
+                {
+                    var screen=Start();
+                    var p=Point(100000);
+                    int fan=screen.StageFar(seat,Hull.Parasol,(p.X,p.Y-4000));
+                    int crew=screen.StageFar(seat,kind,p);
+                    if(deploy) Do(screen,fan,FieldOp.Deploy);
+                    if(hold) Order(screen,seat,Maneuver.Operate,crew,(int)FieldOp.Deploy);
+                    Advance(screen,cfg.RepairTicks);
+                    int firer=screen.StageFar(rival,Hull.Heavy,(p.X,p.Y+7000));
+                    Order(screen,rival,Maneuver.Attack,firer,crew);
+                    if(moving) Order(screen,seat,Maneuver.March,crew,p.X+4500,p.Y);
+                    screen.Step();
+                    var view=screen.View(seat);
+                    var hit=RidgeTactics.Incoming(view,view.Units.Single(c=>c.Id==crew));
+                    Require(hit.Source==firer && hit.Covered==(!moving && (deploy || hold)),
+                        "Cover report disagrees with deployed positions");
+                    return view.Events.Single(e=>e.Source==firer && e.Target==crew).Damage;
+                }
+                int exposed=Incoming(false,false);
+                Require(Incoming(true,false)==Math.Max(1,(exposed*(100-cfg.CoverGuard)+50)/100) &&
+                    Incoming(true,true)==exposed,"Parasol failed to protect only a stationary crew");
+                foreach(var kind in new[]{Hull.Patrol,Hull.Heavy})
+                {
+                    int planted=Incoming(false,false,kind,true);
+                    Require(planted<Incoming(false,false,kind) && planted==Incoming(true,false,kind,true),
+                        "Deployed posture did not guard or stacked with the canopy");
+                }
+
+                var pass=Start();
+                var origin=Point(100000);
+                int rim=pass.StageFar(seat,Hull.Eccentric,origin,5);
+                int a=pass.StageFar(rival,Hull.Worker,(origin.X,origin.Y+6000));
+                int b=pass.StageFar(rival,Hull.Worker,(origin.X+2300,origin.Y+6000));
+                Require(!pass.Apply(seat,Action(rim,FieldOp.Sweep,rim)) && !pass.Apply(seat,Action(rim,FieldOp.Sweep,
+                    Own(pass,rival,Hull.Base).Id)),"Sweep accepted a hidden or friendly target");
+                Do(pass,rim,FieldOp.Sweep,a);
+                Advance(pass,Actor(pass,rim).Period+1);
+                var shots=pass.View(seat).Events.Where(e=>e.Source==rim).ToArray();
+                Require(shots.Length>=2 && shots[0].Target==a && shots[1].Target==b && Actor(pass,rim).X!=origin.X,
+                    "Moving sweep did not reach successive legal targets");
+                var own=Packet(pass,seat,rim).Detail;
+                var enemy=Packet(pass,rival,rim).Detail;
+                Require(own.Partner==b && own.Target==a && own.Left>0 && enemy.Mode==FieldOp.Sweep &&
+                    enemy.Partner==0 && enemy.Target==0 && enemy.OriginX==0 && enemy.OriginY==0 && enemy.Left==0,
+                    "Sweep exposed the next private order or dropped owner state");
+                Order(pass,seat,Maneuver.Stop,rim);
+                int heatLeft=Actor(pass,rim).Detail.Charge;
+                Require(heatLeft>1 && Packet(pass,rival,rim).Detail.Charge==1 &&
+                    !pass.Apply(seat,Action(rim,FieldOp.Sweep,a)),"Stopping erased heat or revealed the exact interval");
+                var parked=Actor(pass,rim);
+                int repairShop=pass.StageFar(seat,Hull.Workshop,(parked.X,parked.Y-7650));
+                Do(pass,repairShop,FieldOp.Service,rim);
+                Advance(pass,cfg.RepairTicks);
+                Require(Actor(pass,rim).Health==Actor(pass,rim).Maximum && Actor(pass,rim).Detail.Charge==heatLeft,
+                    "Workshop repair discharged crawler heat");
+                Order(pass,seat,Maneuver.March,rim,parked.X+1500,parked.Y);
+                Advance(pass,3);
+                Require(Actor(pass,rim).Detail.Charge==heatLeft && Actor(pass,rim).X!=parked.X,"Travel cooled an attacking rim");
+                Order(pass,seat,Maneuver.Stop,rim);
+                Advance(pass,heatLeft-1);
+                Require(Actor(pass,rim).Detail.Charge==1 && !pass.Apply(seat,Action(rim,FieldOp.Sweep,a)),
+                    "A partial interval restored the attack");
+                pass.Step();
+                Do(pass,rim,FieldOp.Sweep,a);
+                Advance(pass,Actor(pass,rim).Detail.Total);
+                Require(Actor(pass,rim).Detail.Mode==FieldOp.None && Actor(pass,rim).Detail.Charge>0,
+                    "Completed attack did not stop to cool");
+                Console.WriteLine($"PASS Far Shore bank {seat} staged opposition, reserve, public ore haul and restart, " +
+                    "survey qualification, grid, heat, doctrines, refit, service, deployed cover, sweep and seat packets");
+            }
+        }
+    }
+}

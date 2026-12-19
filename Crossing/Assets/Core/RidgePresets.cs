@@ -18,15 +18,16 @@ namespace Crossing
         public string EditablePath => Path.Combine(folder, "rules.txt");
         private string DefaultPath => Path.Combine(folder, "default.txt");
 
-        private const string Help =
+        private static readonly string Help =
             "Ridge match settings\n\n" +
-            "Edit rules.txt in a plain text editor and save as UTF-8 (16 KiB maximum).\n" +
+            $"Edit rules.txt in a plain text editor and save as UTF-8 ({MaxBytes / 1024} KiB maximum).\n" +
             "Keep the version and each key exactly once. Change only the numbers.\n" +
             "Lines starting with # are comments. Use the ranges and steps shown.\n\n" +
             "Before starting a game, open Admin with F2 and choose Load rules.txt.\n" +
             "Check the displayed values. The game rejects incomplete or invalid files.\n" +
             "Loading stages rules for your next solo or hosted game. It never changes a running match.\n" +
-            "Earlier presets use Standard values for any new settings. Review Buildings and Coastal ore before starting.\n" +
+            "Earlier presets keep your edits and use Standard values for new specialist settings.\n" +
+            "Review the CU and FS groups for faction units, support buildings and site limits.\n" +
             "Choose a coastal chart for docks and ships. Changing a preset keeps the current shoreline.\n" +
             "During solo play, lower limits keep existing sites and paid orders. Each side has its own allowance.\n" +
             "Save a named copy to keep a numbered revision. Reusing a name adds a new revision.\n" +
@@ -89,7 +90,7 @@ namespace Crossing
             }
             catch (Exception e) when (FileError(e))
             {
-                error = "Check rules.txt access, UTF-8 encoding and the 16 KiB limit.";
+                error = $"Check rules.txt access, UTF-8 encoding and the {MaxBytes / 1024} KiB limit.";
                 return false;
             }
         }

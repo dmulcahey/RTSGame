@@ -1,0 +1,420 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    public static partial class RidgeActions
+    {
+        private static readonly FieldOp[] transferLoad={FieldOp.Transfer}, unloadOre={FieldOp.Unload};
+        public static FieldOp[] HarvestOptions(DuelView v,Contact actor) => actor.Kind switch
+        {
+            Hull.Sifter => transferLoad,
+            Hull.Sluice or Hull.Thimble => unloadOre,
+            _ => Array.Empty<FieldOp>()
+        };
+
+        public static bool HarvestAccess(DuelView v,Contact actor,int node) =>
+            HarvestReason(v,actor,node).Length==0;
+
+        public static string HarvestReason(DuelView v,Contact actor,int node) =>
+            HarvestQuote(v,actor,node,out _);
+
+        internal static string HarvestQuote(DuelView v,Contact actor,int node,out HarvestLeg leg)
+        {
+            leg=default;
+            if(actor.Seat!=v.Seat || actor.Health<=0 || !RidgeDesigns.Industrial(actor.Kind) ||
+                !RidgeDesigns.Supports(v.Own,actor.Kind))
+                return "Select your collector.";
+            if((uint)node>=v.Layout.DrySites || !v.Layout.Active(v.Config,node))
+                return "Choose an active land deposit.";
+            if(actor.NodeId==node && actor.State is Work.Gather or Work.Return) return "";
+            if(actor.Detail.Mode!=FieldOp.None) return "Stop the current assignment first.";
+            if(actor.Cargo>0) return actor.Kind==Hull.Sifter ? "Transfer the load first." : "Unload first.";
+            var seam=v.Layout.Site(node);
+            if((seam.Seat!=v.Seat || v.Layout.CoastNode(node)) && (!v.Layout.FreePlacement || !v.Observed(node)))
+                return "Bring this deposit into sight.";
+            if((uint)node>=v.Remaining.Length || v.Remaining[node]<=0 ||
+                seam.Type==0 && seam.Seat==v.Seat && node!=HomeNode(v.HomePad))
+                return "No material available.";
+            leg=HarvestRoute(v,actor,node);
+            return leg.Path==null ? "No open approach for this collector." : "";
+        }
+
+        public static string HarvestNeed(DuelView v,Contact actor,FieldOp op,int target) =>
+            CargoQuote(v,actor,op,target,out _);
+
+        internal static string CargoQuote(DuelView v,Contact actor,FieldOp op,int target,out HarvestLeg leg)
+        {
+            leg=default;
+            if(actor.Seat!=v.Seat || actor.Health<=0 || !RidgeDesigns.Industrial(actor.Kind) ||
+                !RidgeDesigns.Supports(v.Own,actor.Kind))
+                return "Select your collector.";
+            if(actor.Detail.Mode!=FieldOp.None) return "Stop the current assignment first.";
+            if(actor.Cargo<=0) return "Gather a load first.";
+            if(op==FieldOp.Unload && target==0 && actor.Kind is Hull.Thimble or Hull.Sluice)
+            {
+                if(actor.State==Work.Return) return "Already returning this load.";
+                if(actor.Kind==Hull.Thimble && KilnClosed(v.HomeWorks)) return "Open the kiln or keep this load for recovery.";
+                leg=HarvestRoute(v,actor,-1);
+                return leg.Path==null ? "Open a route to a working HQ or depot." : "";
+            }
+            if(op!=FieldOp.Transfer || actor.Kind!=Hull.Sifter) return "Choose a valid cargo order.";
+            if(actor.State is not (Work.Idle or Work.Gather)) return "Stop the Sifter first.";
+            var carrier=Array.Find(v.Units,c=>c.Id==target && c.Seat==v.Seat && c.Kind==Hull.Thimble && c.Health>0);
+            if(carrier==null || carrier.State!=Work.Idle || carrier.Detail.Mode!=FieldOp.None || carrier.Cargo>0)
+                return "Choose an idle, empty Thimble of your own.";
+            leg=HarvestRoute(v,carrier,-1,actor);
+            return leg.Path==null ? "Clear the route to the Sifter’s rear bin." : "";
+        }
+
+        internal static bool KilnClosed(CampusReport k) => k.Phase!=SitePhase.None && !k.Online;
+
+        internal readonly struct HarvestLeg
+        {
+            internal readonly int Host, Face, X, Y;
+            internal readonly Stack<(int X,int Y)>? Path;
+            internal HarvestLeg(int host,int face,int x,int y,Stack<(int X,int Y)> path)
+            { Host=host; Face=face; X=x; Y=y; Path=path; }
+        }
+
+        // Quote the same working face for a player preview, a bot and an
+        // accepted assignment. Only allied destinations reserve a stand.
+        internal static HarvestLeg HarvestRoute(DuelView v,Contact mover,int node,
+            Contact? source=null,(int X,int Y)? avoid=null)
+        {
+            int mask=v.Layout.OpenMask;
+            for(int i=0;i<v.Passages.Length;i++)
+                if(v.Passages[i].Warning>0 && (Math.Abs(mover.X-OriginX)>RidgeMap.GapHalf(i) ||
+                    Math.Abs(mover.Y-v.Layout.SpanY(i))>v.Layout.LaneClearance(i))) mask&=~(1<<i);
+            var board=v.Layout.WithPassages(mask);
+            var options=new List<(long Cost,int Host,int Face,int X,int Y)>();
+            List<(int L,int T,int R,int B)>? traffic=null;
+            bool Taken(int x,int y)
+            {
+                foreach(var c in v.Units)
+                {
+                    if(c.Id==mover.Id || c.Seat!=v.Seat || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;
+                    long gap=Duel.Gap(mover.Kind,c.Kind);
+                    long dx=c.TargetX-x,dy=c.TargetY-y;
+                    if(dx*dx+dy*dy<gap*gap) return true;
+                }
+                return false;
+            }
+            void Offer(RidgeSite site,int i)
+            {
+                var p=RidgeConvoy.Door(site,mover.Kind,i);
+                if(avoid.HasValue && p==avoid.Value || Taken(p.X,p.Y) ||
+                    !RidgeConvoy.Fits(board,mover.Kind,p.X,p.Y) || !board.Visible(p.X,p.Y,site.X,site.Y)) return;
+                // A working Sifter needs both its scoop against the seam and
+                // the opposite stand clear for the Thimble it will call in.
+                if(mover.Kind==Hull.Sifter)
+                {
+                    var rear=RidgeConvoy.Door(new RidgeSite(mover.Id,v.Seat,mover.Kind,p.X,p.Y),Hull.Thimble,i);
+                    if(!RidgeConvoy.Fits(board,Hull.Thimble,rear.X,rear.Y) || !board.Visible(p.X,p.Y,rear.X,rear.Y)) return;
+                }
+                long dx=mover.X-p.X,dy=mover.Y-p.Y;
+                options.Add((dx*dx+dy*dy,site.Id,i,p.X,p.Y));
+            }
+            if(source!=null)
+            {
+                int r=Duel.Gap(source.Kind,mover.Kind);
+                if(Math.Abs(mover.X-source.X)>r || Math.Abs(mover.Y-source.Y)>r)
+                    traffic=new List<(int,int,int,int)>{ (source.X-r,source.Y-r,source.X+r,source.Y+r) };
+                for(int i=0;i<4;i++)
+                {
+                    var p=RidgeConvoy.Door(new RidgeSite(source),mover.Kind,i);
+                    if(source.NodeId>=0)
+                    {
+                        var seam=board.Site(source.NodeId);
+                        if(Math.Sign(p.X-source.X)!=Math.Sign(source.X-seam.X) ||
+                            Math.Sign(p.Y-source.Y)!=Math.Sign(source.Y-seam.Y)) continue;
+                    }
+                    Offer(new RidgeSite(source),i);
+                }
+            }
+            else if(node>=0)
+            {
+                var seam=board.Site(node);
+                var box=new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,PadHalfX,NodeHalfZ);
+                for(int i=0;i<(mover.Kind==Hull.Sifter ? 4 : RidgeSite.Faces);i++) Offer(box,i);
+            }
+            else foreach(var c in v.Units)
+                if(c.Seat==v.Seat && RidgeStanding.Producer(c.Kind) && c.BuildTicks==0 && c.Health>0)
+                    for(int i=0;i<RidgeSite.Faces;i++) Offer(new RidgeSite(c),i);
+
+            options.Sort();
+            foreach(var p in options)
+            {
+                var path=RidgeConvoy.Plan(board,mover.Kind,mover.X,mover.Y,p.X,p.Y,traffic);
+                if(path==null || FrontierCampus.Applies(board,v.Seat,mover.X,mover.Y,p.X,p.Y) &&
+                    !FrontierCampus.Safe(v,mover.Speed,mover.X,mover.Y,path)) continue;
+                return new HarvestLeg(p.Host,p.Face,p.X,p.Y,path);
+            }
+            return default;
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        private static Contact HarvestContact(DuelView view,Unit u) => Array.Find(view.Units,c=>c.Id==u.Id)!;
+
+        private void HarvestTravel(Unit u,RidgeActions.HarvestLeg leg)
+        {
+            u.TargetX=u.DeliveryX=leg.X;
+            u.TargetY=u.DeliveryY=leg.Y;
+            u.Slot=leg.Face;
+            u.ServiceAt=Tick+Rate;
+            ResumeNorth(u,leg.Path!);
+        }
+
+        private bool HarvestStart(Unit u,int node)
+        {
+            var view=RidgeView(u.Seat);
+            if(RidgeActions.HarvestQuote(view,HarvestContact(view,u),node,out var leg).Length!=0) return false;
+            if(leg.Path==null) return true; // Same assignment, including a quoted scoop.
+            ReleaseTask(u);
+            u.NodeId=node;
+            u.State=Work.Gather;
+            HarvestTravel(u,leg);
+            return true;
+        }
+
+        private bool HarvestOrder(Unit u,FieldOp op,int target)
+        {
+            var view=RidgeView(u.Seat);
+            if(RidgeActions.CargoQuote(view,HarvestContact(view,u),op,target,out var leg).Length!=0) return false;
+            if(op==FieldOp.Unload)
+            {
+                ReleaseTask(u);
+                u.DropOnly=u.Returning=true;
+                u.State=Work.Return;
+                u.Receiver=leg.Host;
+                HarvestTravel(u,leg);
+                return true;
+            }
+            var carrier=Find(target)!;
+            ReleaseTask(carrier);
+            carrier.State=Work.Move;
+            HarvestTravel(carrier,leg);
+            u.Detail.Partner=u.Detail.Target=carrier.Id;
+            carrier.Detail.Partner=carrier.Detail.Target=u.Id;
+            u.Detail.Mode=carrier.Detail.Mode=FieldOp.Transfer;
+            return true;
+        }
+
+        private bool DispatchThimble(Unit u,Unit carrier)
+        {
+            var v=RidgeView(u.Seat);
+            var leg=RidgeActions.HarvestRoute(v,HarvestContact(v,carrier),-1,HarvestContact(v,u));
+            if(leg.Path==null) return false;
+            carrier.State=Work.Move;
+            HarvestTravel(carrier,leg);
+            return true;
+        }
+
+        // A stopped or destroyed partner releases the rendezvous. Ore stays
+        // where it last changed hands. A laden carrier keeps its return leg.
+        private static void UnlinkHarvest(Unit u)
+        {
+            u.Detail.Mode=FieldOp.None;
+            u.Detail.Partner=u.Detail.Target=u.Detail.Left=0;
+            if(u.WorkTicks==0) u.Detail.Total=0;
+        }
+        private void LeaveHarvest(Unit u)
+        {
+            if(!RidgeDesigns.Industrial(u.Kind)) return;
+            if(u.WorkTicks>0) u.Detail.Total=0;
+            BreakTransfer(u);
+        }
+        private void BreakTransfer(Unit u)
+        {
+            if(u.Detail.Mode!=FieldOp.Transfer) return;
+            var other=Find(u.Detail.Partner);
+            UnlinkHarvest(u);
+            if(u.Kind==Hull.Sifter && u.Cargo>0) u.Standby=Standby.Carrying;
+            if(other==null || other.Detail.Mode!=FieldOp.Transfer || other.Detail.Partner!=u.Id) return;
+            UnlinkHarvest(other);
+            if(other.Kind==Hull.Thimble && other.Cargo==0)
+            {
+                RidgeStop(other);
+                ReleaseTask(other);
+                other.Standby=Standby.Ready;
+            }
+            else if(other.Kind==Hull.Sifter && other.Cargo>0) other.Standby=Standby.Carrying;
+        }
+
+        private void HarvestReturn(Unit u,bool alternate=false)
+        {
+            u.State=Work.Return;
+            u.Returning=true;
+            u.Receiver=-1;
+            u.ServiceAt=Tick+Rate;
+            if(u.Kind==Hull.Thimble && RidgeActions.KilnClosed(works[u.Seat]))
+            {
+                RidgeStop(u);
+                // Recovery needs an idle Thimble with the actual load. A
+                // still-folded opening shop instead keeps its standing order.
+                if(works[u.Seat].Phase==SitePhase.Disabled) ReleaseTask(u);
+                u.Standby=Standby.Carrying;
+                return;
+            }
+            var v=RidgeView(u.Seat);
+            var leg=RidgeActions.HarvestRoute(v,HarvestContact(v,u),-1,null,
+                alternate ? (u.DeliveryX,u.DeliveryY) : null);
+            if(leg.Path==null)
+            {
+                RidgeStop(u);
+                u.Standby=Array.Exists(v.Units,c=>c.Seat==u.Seat && RidgeStanding.Producer(c.Kind) &&
+                    c.BuildTicks==0 && c.Health>0) ? Standby.NoLane : Standby.NoReceiver;
+                return;
+            }
+            u.Receiver=leg.Host;
+            HarvestTravel(u,leg);
+        }
+
+        private void HarvestReceipt(Unit u)
+        {
+            var host=Find(u.Receiver);
+            if(host==null || host.Health<=0 || host.Seat!=u.Seat || host.BuildTicks>0 ||
+                !RidgeStanding.Producer(host.Kind) ||
+                u.Kind==Hull.Thimble && RidgeActions.KilnClosed(works[u.Seat]))
+            {
+                if(u.Receiver>=0 || Tick>=u.ServiceAt) HarvestReturn(u);
+                return;
+            }
+            if(u.Path?.Count>0)
+            {
+                if(u.Stalled>=2*Rate && Tick>=u.ServiceAt) HarvestReturn(u,true);
+                return;
+            }
+            var door=RidgeConvoy.Door(SiteOf(host),u.Kind,u.Slot);
+            if(Distance2(u,door.X,door.Y)>1 || !CurrentPassages.Visible(door.X,door.Y,Round(host.X),Round(host.Y)))
+            { HarvestReturn(u,true); return; }
+            SetHull(u,host.X-u.X,host.Y-u.Y);
+            DeliverSeam(u);
+            if(u.Kind==Hull.Sluice) u.Detail.Charge=0;
+            u.Standby=Standby.Ready;
+            u.Slot=-1;
+            if(u.Detail.Mode==FieldOp.Transfer)
+            {
+                u.State=Work.Idle;
+                u.DropOnly=false;
+                u.ServiceAt=Tick;
+                return;
+            }
+            if(u.DropOnly || u.NodeId<0 || !layout.Active(Config,u.NodeId)) { ReleaseTask(u); return; }
+            var seam=layout.Site(u.NodeId);
+            if(remaining[u.NodeId]==0 && RidgeVisible(u.Seat,seam.X,seam.Y)) { ReleaseTask(u); return; }
+            u.State=Work.Gather;
+            u.ServiceAt=Tick;
+        }
+
+        private void HarvestPickup(Unit u)
+        {
+            if(u.Slot<0 || u.Path?.Count>0)
+            {
+                if(Tick<u.ServiceAt || u.Slot>=0 && u.Stalled<2*Rate) return;
+                var v=RidgeView(u.Seat);
+                var leg=RidgeActions.HarvestRoute(v,HarvestContact(v,u),u.NodeId,null,
+                    u.Slot<0 ? null : (u.DeliveryX,u.DeliveryY));
+                if(leg.Path!=null) HarvestTravel(u,leg);
+                else
+                {
+                    RidgeStop(u);
+                    u.Slot=-1;
+                    u.ServiceAt=Tick+Rate;
+                    u.Standby=Standby.NoLane;
+                }
+                return;
+            }
+            var seam=layout.Site(u.NodeId);
+            if(Distance2(u,u.DeliveryX,u.DeliveryY)>1 || remaining[u.NodeId]<=0 ||
+                !CurrentPassages.Visible(u.DeliveryX,u.DeliveryY,seam.X,seam.Y))
+            { ReleaseTask(u); return; }
+            SetHull(u,seam.X-u.X,seam.Y-u.Y);
+            bool starting=u.WorkTicks==0;
+            if(!ExtractSeam(u))
+            {
+                if(starting) u.Detail.Total=u.WorkTicks+1;
+                return;
+            }
+            u.Detail.Total=0;
+            if(u.Kind==Hull.Sifter)
+            {
+                u.Detail.Charge=0;
+                u.Standby=Standby.Carrying;
+                return;
+            }
+            // Private action ticks let the carrying pose follow the committed
+            // scoop even after Stop, reconnection or a change of observer.
+            if(u.Kind==Hull.Sluice) u.Detail.Charge=Tick;
+            u.DropOnly=remaining[u.NodeId]==0;
+            HarvestReturn(u);
+        }
+
+        private void HarvestTransfer(Unit u,Unit carrier)
+        {
+            if(carrier.Returning) return;
+            if(carrier.Slot<0 || carrier.Path?.Count>0)
+            {
+                if(Tick<carrier.ServiceAt || carrier.Slot>=0 && carrier.Stalled<2*Rate) return;
+                if(!DispatchThimble(u,carrier))
+                {
+                    RidgeStop(carrier);
+                    carrier.Slot=-1;
+                    carrier.ServiceAt=Tick+Rate;
+                    carrier.Standby=Standby.NoLane;
+                }
+                return;
+            }
+            var rear=RidgeConvoy.Door(SiteOf(u),carrier.Kind,carrier.Slot);
+            if(carrier.Cargo!=0 || Distance2(carrier,rear.X,rear.Y)>1 ||
+                !CurrentPassages.Visible(rear.X,rear.Y,Round(u.X),Round(u.Y)))
+            { BreakTransfer(u); return; }
+            SetHull(u,u.X-carrier.X,u.Y-carrier.Y);
+            SetHull(carrier,u.X-carrier.X,u.Y-carrier.Y);
+            if(u.Detail.Left==0)
+            {
+                u.Detail.Total=carrier.Detail.Total=u.Detail.Left=Config.GatherTicks;
+                u.Standby=Standby.Ready;
+            }
+            carrier.Detail.Left=--u.Detail.Left;
+            if(u.Detail.Left>0) return;
+            // This is the sole handoff. The receiver will settle the raw
+            // units once through the same ledger as a worker or skimmer.
+            carrier.Cargo=u.Cargo;
+            carrier.CargoKind=u.CargoKind;
+            carrier.LoadNode=u.LoadNode;
+            carrier.DropOnly=true;
+            u.Cargo=u.CargoKind=u.Detail.Total=carrier.Detail.Total=0;
+            u.LoadNode=-1;
+            u.Detail.Charge=Tick;
+            RidgeCredit(u);
+            HarvestReturn(carrier);
+            if(u.NodeId<0 || !layout.Active(Config,u.NodeId) || remaining[u.NodeId]==0) ReleaseTask(u);
+        }
+
+        private void HarvestStep(int seat)
+        {
+            foreach(var u in units)
+            {
+                if(u.Seat!=seat || !RidgeDesigns.Industrial(u.Kind)) continue;
+                if(u.Detail.Mode==FieldOp.Transfer)
+                {
+                    var partner=Find(u.Detail.Partner);
+                    if(partner==null || partner.Health<=0 || partner.Detail.Partner!=u.Id ||
+                        partner.Detail.Mode!=FieldOp.Transfer)
+                    {
+                        BreakTransfer(u);
+                        if(u.Kind==Hull.Thimble && u.Cargo==0) { RidgeStop(u); ReleaseTask(u); }
+                    }
+                    else if(u.Kind==Hull.Sifter && u.Cargo>0) { HarvestTransfer(u,partner); continue; }
+                }
+                if(u.Returning && u.Cargo>0) HarvestReceipt(u);
+                else if(u.State==Work.Gather && u.NodeId>=0 && u.Cargo==0) HarvestPickup(u);
+            }
+        }
+    }
+}

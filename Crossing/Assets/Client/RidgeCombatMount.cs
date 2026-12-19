@@ -56,7 +56,6 @@ namespace Crossing
             }
         }
 
-        private readonly bool heavy;
         private Vector3 chassis, eventAim;
         private float shotTime = float.NegativeInfinity;
         private int load = -1;
@@ -96,10 +95,13 @@ namespace Crossing
         internal RidgeCombatMount(Transform deck, Hull kind, Side faction, Material surface, Material drum)
         {
             this.deck = deck;
-            heavy = kind == Hull.Heavy;
+            bool heavy = kind == Hull.Heavy;
             // The Heavy chassis mesh now includes the fixed shoulder and bearing.
             head = RidgeKit.Place(deck, Key(kind,faction), Vector3.zero, surface);
             recoilScale = faction == Side.Custodians ? .68f : .86f;
+            // The light rail uses a shorter stroke on the armored shoulder.
+            // The unarmored Custodian patrol keeps its fixed coupling.
+            if (!heavy) recoilScale *= RidgeCompany.Armoured(kind,faction) ? .5f : 0;
             seatOffset = SeatOffset(kind,faction);
             head.localPosition = seatOffset * Scale;
             head.localScale = Vector3.one * Scale;
@@ -134,7 +136,7 @@ namespace Crossing
             // A simulation pause freezes the movement. Roster loss resets it.
             float t = (seconds - shotTime) / .16f;
             bool kick = t >= 0 && t < 1;
-            float slide = kick && heavy ? .014f * (4*t*(1-t)) : 0;
+            float slide = kick ? .014f * (4*t*(1-t)) : 0;
             Point(kick ? eventAim : aim,slide);
             if (reel == null || load == rounds) return;
             load = rounds;
@@ -154,6 +156,16 @@ namespace Crossing
             return ground + (port.position - chassis);
         }
 
+        internal const int Torn=2;
+        internal static float LeafAngle(int i)=>Mathf.Lerp(.96f,Mathf.PI*2-.96f,i/13f);
+        internal static Vector3 Break {
+            get {
+                float a=LeafAngle(Torn)+.196f;
+                return new Vector3(.629f*Mathf.Sin(a),.170f,.064f+.88f*.629f*Mathf.Cos(a));
+            }
+        }
+        internal Vector3 Tear => head.TransformPoint(Break);
+        internal Vector3 Outward => head.TransformDirection(new Vector3(Break.x,0,Break.z).normalized);
         internal void Reset()
         {
             shotTime = float.NegativeInfinity;

@@ -11,7 +11,7 @@ namespace Crossing
     // This is an intent preview. Only the server can reserve a site, spend or fire.
     internal static partial class RidgeOrders
     {
-        private const int Pitch=1800, Mixed=2102;
+        private const int Pitch=1800;
 
         internal readonly struct Order
         {
@@ -69,7 +69,8 @@ namespace Crossing
         {
             Hull.Base=>"HQ", Hull.Patrol=>"guard", Hull.Heavy=>"heavy", Hull.Depot=>"depot",
             Hull.Tower=>"tower", Hull.Worker=>"worker", Hull.Scout=>"scout", Hull.Dock=>"dock",
-            Hull.Skimmer=>"skimmer", Hull.Cutter=>"cutter", Hull.Ferry=>"ferry", _=>"lead"
+            Hull.Skimmer=>"skimmer", Hull.Cutter=>"cutter", Hull.Ferry=>"ferry", Hull.Lead=>"lead",
+            _=>RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Name : kind.ToString()
         };
 
         private static Contact? Producer(DuelView v,IReadOnlyCollection<int> ids,Hull kind,
@@ -77,11 +78,13 @@ namespace Crossing
         {
             donor=kind==Hull.Worker ? Math.Max(0,roster.RetrainId) : 0;
             if (!Active(v) || !RidgeStanding.Recruit(kind)) return null;
+            bool specialist=RidgeDesigns.Added(kind);
             Contact? producer=null;
             foreach (var u in v.Units)
             {
-                if (Selected(v,ids,u) && roster.Check(u,kind,donor>0)==Standby.Ready &&
-                    RidgeRecruitment.Prefer(u,producer)) producer=u;
+                if (!Selected(v,ids,u) || !RidgeRecruitment.Prefer(u,producer)) continue;
+                if (specialist ? RidgeDesigns.Eligible(v,u,kind).Length==0 :
+                    roster.Check(u,kind,donor>0)==Standby.Ready) producer=u;
             }
             return producer;
         }
@@ -96,6 +99,21 @@ namespace Crossing
         {
             var producer=Producer(v,ids,kind,RidgeRecruitment.From(v),out int donor);
             return producer!=null && send(new Directive(Maneuver.Train,producer.Id,(int)kind,donor)) ? 1 : 0;
+        }
+
+        internal static string OperationNeed(DuelView v,IReadOnlyCollection<int> ids,int id,FieldOp op,int target)
+        {
+            var actor=RidgeSelection.Find(v,id);
+            if (!Active(v) || actor==null || !Selected(v,ids,actor)) return "Select a ready operator.";
+            if (target!=0 && RidgeSelection.Find(v,target)==null) return "Contact lost. Choose a visible target.";
+            return RidgeActions.Need(v,actor,op,target);
+        }
+
+        internal static bool Operate(DuelView v,IReadOnlyCollection<int> ids,int id,FieldOp op,int target,
+            Func<Directive,bool> send,out string need)
+        {
+            need=OperationNeed(v,ids,id,op,target);
+            return need.Length==0 && send(new Directive(Maneuver.Operate,id,(int)op,target));
         }
 
         internal static bool Study(DuelView v,IReadOnlyCollection<int> ids,int siteId,int project,
@@ -137,13 +155,40 @@ namespace Crossing
 
         private static long Distance2(long dx,long dy) => dx*dx+dy*dy;
 
-        private static bool CanAttack(DuelView v,Contact u,Contact target)
+        // Preview, dispatch and private-plan replay use only friendly occupants
+        // and inbound orders. A moving shelter doesn't become a new selection.
+        internal static int ShelterRoom(DuelView v,Contact host)
         {
-            int range=u.Reach;
-            if (range==0 || u.Seat==target.Seat || target.Health<=0) return false;
-            return RidgeStats.Mobile(u.Kind) || (Distance2(u.X-target.X,u.Y-target.Y)<=(long)range*range &&
-                v.Layout.Visible(u.X,u.Y,target.X,target.Y));
+            if (host.Seat!=v.Seat || host.Health<=0 || host.BuildTicks!=0 || !RidgeShelter.Post(host.Kind) ||
+                !host.HoldPost && (long)host.Health*100<(long)host.Maximum*v.Config.EvacPercent) return 0;
+            int room=v.Config.Bunks;
+            foreach (var r in v.Residents) if (r.Host==host.Id) room--;
+            foreach (var u in v.Units) if (u.Seat==v.Seat && u.BoardingId==host.Id) room--;
+            return Math.Max(0,room);
         }
+
+        private static int BoardProcession(DuelView v,IReadOnlyCollection<int> ids,Contact host,
+            Func<Directive,bool>? send=null)
+        {
+            int room=ShelterRoom(v,host),count=0;
+            foreach (var u in v.Units)
+            {
+                if (count>=room) break;
+                if (!Selected(v,ids,u) || u.BoardingId!=0 || !RidgeShelter.CanBoard(u.Kind,host.Kind)) continue;
+                if (send!=null && !send(new Directive(Maneuver.Shelter,u.Id,host.Id))) break;
+                count++;
+            }
+            return count;
+        }
+
+        private static bool LandRally(Hull kind) => kind!=Hull.Dock && RidgeEconomy.Trainer(kind);
+
+        private static string DryGatherNeed(DuelView v,Contact u,int node) =>
+            u.Kind==Hull.Worker ? (u.Cargo>0 || v.Remaining[node]!=0 ? "" : "Deposit exhausted.") :
+            RidgeActions.HarvestReason(v,u,node);
+
+        private static bool CanAttack(DuelView v,Contact u,Contact target) =>
+            RidgeTargeting.CanAttack(v,u,target);
 
         // One worker per job. Keep an existing repair assignment stable.
         private static Contact? Worker(DuelView v,IReadOnlyCollection<int> ids,int x,int y,
@@ -160,7 +205,7 @@ namespace Crossing
                 if (v.Stock+u.PaidAlloy<alloy || v.Rare+u.PaidRare<rare) continue;
                 long cost=Distance2(u.X-x,u.Y-y);
                 // Prefer an idle builder to interrupting an active delivery.
-                if (repair<0 && u.State!=Work.Idle) cost+=1L<<35;
+                if (repair<0 && (u.State!=Work.Idle || u.Detail.Mode!=FieldOp.None)) cost+=1L<<35;
                 if (repair<0 && (u.Cargo>0 || u.State==Work.Build || u.State==Work.Repair)) cost+=1L<<36;
                 if (cost<nearest || (cost==nearest && best!=null && u.Id<best.Id))
                 { nearest=cost; best=u; }
@@ -304,14 +349,21 @@ namespace Crossing
                 }
                 if (!RidgeSelection.KnownNode(v,node)) return new Order("Choose a visible deposit.");
                 string resource=RidgeLayout.IsRare(v.Layout.Site(node).Type) ? "rare" : "alloy";
-                Hull collector=wet ? Hull.Skimmer : Hull.Worker;
                 int workers=0;
+                string? refusal=null;
                 foreach (var u in v.Units)
-                    if (Selected(v,ids,u) && u.Kind==collector && (u.Cargo>0 || v.Remaining[node]!=0)) workers++;
+                {
+                    if (!Selected(v,ids,u)) continue;
+                    if (wet) { if (u.Kind==Hull.Skimmer) workers++; continue; }
+                    if (u.Kind!=Hull.Worker && !RidgeDesigns.Industrial(u.Kind)) continue;
+                    string need=DryGatherNeed(v,u,node);
+                    if (need.Length==0) workers++;
+                    else refusal??=need;
+                }
                 if (v.Layout.CoastNode(node) && !v.Observed(node) && v.Remaining[node]!=0)
                     return new Order("Scout the resource again before starting a new trip.");
                 if (v.Remaining[node]==0)
-                    return workers==0 ? new Order("Deposit exhausted. Choose another source.") :
+                    return workers==0 ? new Order(refusal ?? "Deposit exhausted. Choose another source.") :
                         new Order(target,Maneuver.Gather,node,0,workers,"Return the last load to a working depot");
                 if (wet) return workers==0 ? new Order("Select a skimmer to recover alloy here.") :
                     new Order(target,Maneuver.Gather,node,0,workers,$"Recover alloy   ·   {workers} selected   ·   Return to dock");
@@ -322,7 +374,7 @@ namespace Crossing
                         if(Selected(v,ids,u) && u.BuildTicks==0 && RidgeStanding.Producer(u.Kind)) supply++;
                     if(supply>0) return new Order(target,Maneuver.RallyNode,node,0,supply,$"New workers gather {resource} from here");
                 }
-                if (workers==0) return new Order($"Select workers to gather {resource}.");
+                if (workers==0) return new Order(refusal ?? $"Select workers or collectors to gather {resource}.");
                 return new Order(target,Maneuver.Gather,node,0,workers,$"Gather {resource}   ·   {workers} selected");
             }
             if (picked!=null)
@@ -331,6 +383,18 @@ namespace Crossing
                 {
                     var shore=FriendlyShore(v,ids,target,picked);
                     if (shore.HasValue) return shore.Value;
+                }
+                if (picked.Seat==v.Seat && picked.Kind==Hull.Procession)
+                {
+                    // Keep the worker's normal right-click repair on a damaged
+                    // Procession. Services remains available for boarding it.
+                    if (picked.Health<picked.Maximum && Array.Exists(v.Units,u=>
+                        u.Kind==Hull.Worker && Selected(v,ids,u))) return Repair(v,ids,picked);
+                    int board=BoardProcession(v,ids,picked);
+                    if (board>0) return new Order(target,Maneuver.Shelter,picked.Id,0,board,
+                        $"Board Procession #{picked.Id}   ·   {board} can board   ·   U for exits");
+                    if (!Includes(ids,picked.Id)) return new Order(ShelterRoom(v,picked)==0 ?
+                        "No open bunks or unsafe to board. Check Services   U." : "Select a crew that can board.");
                 }
                 if (picked.Seat==v.Seat && picked.Health<picked.Maximum) return Repair(v,ids,picked);
                 if (picked.Seat==v.Seat)
@@ -345,14 +409,25 @@ namespace Crossing
             if (target.What!=Subject.Ground || v.Layout.Blocked(target.X,target.Y))
                 return new Order("Choose open ground or a crossing.");
             int mobile=0,producers=0;
+            string? held=null;
+            Contact? mover=null;
             foreach (var u in v.Units)
             {
                 if (!Selected(v,ids,u)) continue;
-                if (RidgeStats.Mobile(u.Kind) && !RidgeStats.Marine(u.Kind)) mobile++;
-                if (u.Kind==Hull.Base || u.Kind==Hull.Depot) producers++;
+                if (RidgeStats.Mobile(u.Kind) && !RidgeStats.Marine(u.Kind))
+                {
+                    string need=RidgeActions.MarchNeed(v,u);
+                    if (need.Length==0) { mobile++; mover=u; }
+                    else held??=need;
+                }
+                if (LandRally(u.Kind)) producers++;
             }
+            if (mobile==1 && mover!=null && RidgeConvoy.Large(mover.Kind) &&
+                !RidgeConvoy.Fits(v.Layout,mover.Kind,target.X,target.Y))
+                return new Order($"Choose wider ground for {Name(mover.Kind)}.");
             if (mobile>0) return new Order(target,Maneuver.March,target.X,target.Y,mobile,
                 mobile==1 ? "Move" : $"Move formation   ·   {mobile} units");
+            if (held!=null) return new Order(held);
             if (producers>0) return new Order(target,Maneuver.Rally,target.X,target.Y,producers,"Set rally point");
             if (v.Layout.Coastal)
                 foreach (var u in v.Units)
@@ -388,6 +463,7 @@ namespace Crossing
             if (current.Action==Maneuver.Shelter)
             {
                 var host=RidgeSelection.Find(v,current.X);
+                if (host?.Kind==Hull.Procession) return BoardProcession(v,ids,host,send);
                 return host!=null && AtRamp(v,host) ? Board(v,ids,host,send) : 0;
             }
             if (current.Action==Maneuver.March)
@@ -413,10 +489,10 @@ namespace Crossing
                 {
                     Maneuver.Gather=>v.Layout.WetNode(current.X) ?
                         HasLastLoad(v,u,current.X) || (u.Kind==Hull.Skimmer && v.Observed(current.X) && v.Remaining[current.X]>0) :
-                        u.Kind==Hull.Worker && (u.Cargo>0 || v.Remaining[current.X]!=0),
+                        (u.Kind==Hull.Worker || RidgeDesigns.Industrial(u.Kind)) && DryGatherNeed(v,u,current.X).Length==0,
                     Maneuver.Attack=>target!=null && CanAttack(v,u,target),
                     Maneuver.RallyNode=>RidgeStanding.Producer(u.Kind) && u.BuildTicks==0,
-                    Maneuver.Rally=>order.Target.What==Subject.Water ? u.Kind==Hull.Dock : RidgeStanding.Producer(u.Kind),
+                    Maneuver.Rally=>order.Target.What==Subject.Water ? u.Kind==Hull.Dock : LandRally(u.Kind),
                     _=>false
                 };
                 if (!eligible) continue;
@@ -438,23 +514,39 @@ namespace Crossing
             if (!Active(view) || ids.Count==0 || Blocked(x,y)) return 0;
             int pitch=water ? RidgeFleet.Separation : Pitch;
             var pending=new List<Contact>(Math.Min(ids.Count,RidgeEconomy.Capacity));
-            var reserved=new List<(int x,int y,int clearance)>();
+            var reserved=new List<(int x,int y,Hull kind)>();
             long sx=0,sy=0;
             foreach (var unit in view.Units)
             {
                 if (unit.Seat!=view.Seat || unit.Health<=0 || !RidgeStats.Mobile(unit.Kind) ||
                     RidgeStats.Marine(unit.Kind)!=water) continue;
-                if (Selected(view,ids,unit))
+                if (Selected(view,ids,unit) && (water || RidgeActions.MarchNeed(view,unit).Length==0))
                 {
                     if (unit.Kind==Hull.Lead) pending.Insert(0,unit);
                     else pending.Add(unit);
                     sx+=unit.X;
                     sy+=unit.Y;
                 }
-                else reserved.Add((unit.TargetX,unit.TargetY,unit.Kind==Hull.Lead ? Mixed : pitch));
+                else reserved.Add((unit.TargetX,unit.TargetY,unit.Kind));
             }
             if (pending.Count==0) return 0;
-            if (pending.Count==1) return send(new Directive(Maneuver.March,pending[0].Id,x,y)) ? 1 : 0;
+            if (pending.Count==1)
+            {
+                var actor=pending[0];
+                if (RidgeConvoy.Large(actor.Kind) && RidgeConvoy.Plan(view.Layout,actor.Kind,actor.X,actor.Y,x,y)==null)
+                    return 0;
+                return send(new Directive(Maneuver.March,actor.Id,x,y)) ? 1 : 0;
+            }
+            bool ClearSlot(Hull kind,int tx,int ty)
+            {
+                if (RidgeConvoy.Large(kind) && !RidgeConvoy.Fits(view.Layout,kind,tx,ty)) return false;
+                foreach (var slot in reserved)
+                {
+                    int gap=Math.Max(pitch,Duel.Gap(kind,slot.kind));
+                    if (Distance2(tx-slot.x,ty-slot.y)<(long)gap*gap) return false;
+                }
+                return true;
+            }
             int count=pending.Count;
             int originX=(int)(sx/count),originY=(int)(sy/count);
             for (int ring=0;pending.Count>0 && ring<=24;ring++)
@@ -467,26 +559,19 @@ namespace Crossing
                 };
                 int tx=x+(view.Seat==0 ? -dx : dx)*pitch,ty=y+dy*pitch;
                 if (Blocked(tx,ty)) continue;
-                bool lead=pending[0].Kind==Hull.Lead;
-                bool occupied=false;
-                foreach (var slot in reserved)
+                int best=-1;
+                long cost=long.MaxValue;
+                for (int j=0;j<pending.Count;j++)
                 {
-                    int clearance=lead ? Mixed : slot.clearance;
-                    if (Distance2(tx-slot.x,ty-slot.y)<clearance*clearance) { occupied=true; break; }
+                    var candidate=pending[j];
+                    long d=candidate.Kind==Hull.Lead ? -1 : Distance2(candidate.X-originX-(tx-x),candidate.Y-originY-(ty-y));
+                    if (d>=cost || !ClearSlot(candidate.Kind,tx,ty)) continue;
+                    cost=d;
+                    best=j;
                 }
-                if (occupied) continue;
-                int best=0;
-                if (!lead)
-                {
-                    long cost=long.MaxValue;
-                    for (int j=0;j<pending.Count;j++)
-                    {
-                        long d=Distance2(pending[j].X-originX-(tx-x),pending[j].Y-originY-(ty-y));
-                        if (d<cost) { cost=d; best=j; }
-                    }
-                }
+                if (best<0) continue;
                 if (!send(new Directive(Maneuver.March,pending[best].Id,tx,ty))) return count-pending.Count;
-                reserved.Add((tx,ty,lead ? Mixed : pitch));
+                reserved.Add((tx,ty,pending[best].Kind));
                 pending.RemoveAt(best);
             }
             return count-pending.Count;

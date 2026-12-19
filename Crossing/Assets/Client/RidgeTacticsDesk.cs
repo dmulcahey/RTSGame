@@ -177,6 +177,30 @@ namespace Crossing
             int dir=Mathf.RoundToInt(Mathf.Atan2(u.FaceX,-u.FaceY)*4/Mathf.PI);
             return Compass[(dir+8)%8];
         }
+        private static string IncomingText(DuelView v,Contact u)
+        {
+            var hit=RidgeTactics.Incoming(v,u);
+            if(hit.Source==0) return "";
+            string arc=u.Kind==Hull.Heavy ? hit.Sector>0 ? "front · " : hit.Sector<0 ? "rear · " : "side · " : "";
+            string effect=hit.Percent>0 ? $"{hit.Percent}% damage" : "1 damage per hit";
+            return $"Aimed at by #{hit.Source}   ·   {arc}{(hit.Covered?"cover":"open angle")}   ·   {effect}";
+        }
+        private static string HeavyStatus(DuelView v,Contact u)
+        {
+            string face=ArmourDirection(u);
+            if(u.Rounds==0) return $"{face} · Empty · Worker + T to supply";
+            string action=u.AimSite>=0 ? "Clearing #"+(u.AimSite+1) :
+                u.FiringAt>0 ? "Firing" : u.State==Work.Attack ? "Attacking" :
+                u.State==Work.Breach ? "Breaching" : u.State==Work.Move ? "Moving" :
+                u.State==Work.Blocked || u.RouteHeld ? "Held" : "Ready";
+            var hit=RidgeTactics.Incoming(v,u);
+            if(hit.Source>0)
+            {
+                string side=hit.Sector>0?"Front":hit.Sector<0?"Rear":"Side";
+                action=side+(hit.Covered?" + cover":"")+(hit.Percent>0 ? $" {hit.Percent}%" : " 1 per hit");
+            }
+            return $"{face} · {u.Rounds}/{v.Config.Magazine} rounds · {action}";
+        }
         private void TacticalPanel(DuelView v)
         {
             if(!CanCommand) return;
@@ -193,7 +217,9 @@ namespace Crossing
             void Line(int y,string t,Color col,int size=16,bool strong=false)=>
                 ui.Text(new Rect(31,y,536,26),t,size,col,strong);
             Line(170,$"{sky}   ·   {light}% sight    ·    downhill up to +{cfg.HighSight}%    ·    edge −{cfg.CoverGuard}%",White,16,true);
-            Line(198, cfg.WeatherTicks==0?"Clear daylight fixed in Admin":
+            string incoming=actor==null?"":IncomingText(v,actor);
+            if(incoming.Length!=0) ui.Fit(new Rect(31,198,536,26),incoming,16,Amber,true);
+            else Line(198, cfg.WeatherTicks==0?"Clear daylight fixed in Admin":
                 $"Next  {RidgeTactics.Sky((stage+1)%4)}   ·   {(remains+Duel.Rate-1)/Duel.Rate}s    ·    weapon range unchanged",Quiet);
             if(actor==null)
             {
@@ -209,7 +235,7 @@ namespace Crossing
             Contact u=actor;
             int actorId=u.Id;
             int elevation=RidgeStats.Marine(u.Kind) ? RidgeCoast.Water : v.Layout.Grade(u.X,u.Y);
-            Line(232,$"#{u.Id}    {RidgeTitle(u.Kind,v.Own)}   ·   {elevation/1000f:0.0} m elevation   ·   {RidgeAdvance.Sight(v,u.Kind)/1000f:0.#} m level sight",Mint,17,true);
+            Line(232,$"#{u.Id}    {RidgeTitle(u.Kind,v.Own)}   ·   {elevation/1000f:0.0} m elevation   ·   {RidgeAdvance.Sight(v,u)/1000f:0.#} m level sight",Mint,17,true);
             if(u.Kind is Hull.Skimmer or Hull.Ferry)
             {
                 Line(270,VesselStatus(v,u),White,17,true);
@@ -277,8 +303,17 @@ namespace Crossing
                 Line(267,u.Jamming?"Broadcasting   ·   concealment and scan offline":u.Concealed?"Hidden in cover unless detected":"Exposed   ·   stop near a wooded outcrop",White);
                 ui.Button(new Rect(31,301,298,39),u.Jamming?"Return to listening":"Jam opposing scans",()=>FieldCommand(d),active:u.Jamming,enabled:TacticalValid(v,u,d));
                 Line(354,$"Close {cfg.CloseDetect/1000f:0.#} m   ·   scan {cfg.ScanRadius/1000f:0.#} m   ·   jam {cfg.JamRadius/1000f:0.#} m",Mint);
-                Line(391,"A stationary scout detects concealed scouts in sight.",White);
-                Line(422,"A jammer suppresses long scans on both banks.",Quiet);
+                if(u.JammerId>0)
+                {
+                    Line(391,$"Scan jammed by scout #{u.JammerId}   ·   close detection works",Amber,16,true);
+                    Line(422,"Approach the target or send a guard after the jammer.",White);
+                }
+                else
+                {
+                    Line(391,u.Detail.Deployed ? $"Reporting   ·   +{cfg.OpticsPercent}% base sight while stationed" :
+                        "Stop to scan for concealed scouts within sight.",White);
+                    Line(422,"Opposing signals suppress long scans.",Quiet);
+                }
                 Line(451,"No signal passes through a ridge. Movement ends jamming.",Quiet,15);
                 Line(484,$"Stop within {cfg.EdgeDepth/1000f:0.#} m of an intact wooded edge to hide.",Quiet);
                 Line(518,"An exposed unit can still go unseen in fog.",Quiet);

@@ -642,9 +642,8 @@ namespace Crossing
             m.Pipe(V(-.185f,0,0),V(.185f,0,0),.096f,Scrape,10);
         }
 
-        // Three fitted ore envelopes, never part of the empty shells.
-        // The active game has no collector orders for these two designs.
-        // An authorized renderer can attach one load to its current socket.
+        // Three fitted ore envelopes. RidgeHarvestModel moves the reported
+        // load through the scoop and hopper or out of the Sifter's rear bin.
         private static void Stones(ValleyMesh m,int lod,int shape)
         {
             int n=Detail(lod,28,14,8);

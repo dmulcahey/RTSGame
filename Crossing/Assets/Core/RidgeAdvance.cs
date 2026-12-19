@@ -11,13 +11,19 @@ namespace Crossing
 
         // A fitting changes future work or legal sight. It never changes the
         // branch, resets earned qualifications, or re-quotes work in flight.
-        internal static int Sight(RidgeConfig cfg, Side side, Hull kind, int fit, bool linked)
+        internal static int Sight(RidgeConfig cfg, Side side, Hull kind, int fit, bool linked, bool deployed=false)
         {
             int pct=kind==Hull.Scout && fit==Optics ? cfg.OpticsPercent :
                 linked && kind==Hull.Depot && side==Side.FarShore ? cfg.NetworkPercent : 0;
+            // A stationary field report adds the same configured gain as
+            // fitted optics. Apply both to base sight before light and grade.
+            if(kind==Hull.Scout && deployed) pct+=cfg.OpticsPercent;
             return (cfg.Sight(kind)*(100+pct)+50)/100;
         }
         public static int Sight(DuelView v,Hull kind) => RidgeTactics.Ambient(v.Config,v.Tick,Sight(v.Config,v.Own,kind,v.Fit,v.NetworkActive));
+        public static int Sight(DuelView v,Contact observer) => observer.Seat!=v.Seat ? 0 :
+            RidgeTactics.Ambient(v.Config,v.Tick,Sight(v.Config,v.Own,observer.Kind,v.Fit,
+                v.NetworkActive,observer.Detail.Deployed));
         public static string Name(Side side, int project) => project switch
         {
             1 => side == Side.Custodians ? "Mutual aid" : "Light frames",
@@ -29,8 +35,8 @@ namespace Crossing
         };
         public static string Benefit(Side side, int project) => project switch
         {
-            1 => side == Side.Custodians ? "Faster repairs" : "Faster workers",
-            2 => side == Side.Custodians ? "Faster guard training" : "Stronger HQ and guns",
+            1 => side == Side.Custodians ? "Faster repairs · shared power" : "Faster workers and packing",
+            2 => side == Side.Custodians ? "Guards train faster · battery" : "Tougher HQ · guns · longer runs",
             3 => "Unlock heavy training",
             Optics => "Scout sight", Tools => "Faster gathering",
             Network => side==Side.FarShore ? "Linked depot sight" : "Faster field repairs",
@@ -112,7 +118,7 @@ namespace Crossing
         private int FieldSight(Unit observer,bool fullDay=false) =>
             RidgeTactics.Ambient(Config,fullDay?0:Tick,
             RidgeAdvance.Sight(Config,sides[observer.Seat],observer.Kind,study[observer.Seat].Fit,
-                observer.Kind==Hull.Depot && NetworkOn(observer.Seat)));
+                observer.Kind==Hull.Depot && NetworkOn(observer.Seat),observer.Detail.Deployed));
 
         private static int FasterCycle(int ticks,int percent) =>
             Math.Max(1,(ticks*100+(100+percent)/2)/(100+percent));

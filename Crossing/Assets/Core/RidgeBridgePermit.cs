@@ -9,6 +9,8 @@ namespace Crossing
     public readonly struct RidgeBridgePermit
     {
         private readonly RidgeMap known;
+        private readonly Side side;
+        private readonly DuelView? view;
         private readonly int span, seat, stock;
         private readonly Bookings bookings;
         public readonly int Alloy, Ticks, OuterCount;
@@ -52,6 +54,11 @@ namespace Crossing
             internal void AddLot(int worker,int seat,Hull kind,int x,int y) =>
                 (lots ??= new List<RidgeSite>()).Add(new RidgeSite(worker,seat,kind,x,y));
 
+            internal void AddFreight(int seat,FieldDetail load)
+            {
+                if(load.Load>0) AddLot(load.Load,seat,load.Payload,load.OriginX,load.OriginY);
+            }
+
             internal readonly bool Overlaps(int worker,int y)
             {
                 if (first.Worker!=0 && first.Worker!=worker && RidgeMap.DecksOverlap(first.Y,y) ||
@@ -74,9 +81,11 @@ namespace Crossing
             CountOuter(map.BuiltMask | pending) >= limit;
 
         internal RidgeBridgePermit(RidgeMap known, int span, RidgeConfig config, Side side,
-            int seat, int stock, Bookings bookings)
+            int seat, int stock, Bookings bookings, DuelView? view=null)
         {
             this.known = known;
+            this.side = side;
+            this.view = view;
             this.span = span;
             this.seat = seat;
             this.stock = stock;
@@ -98,14 +107,71 @@ namespace Crossing
                     reservations.Add(span, i, view.Passages[i].Builder, view.Passages[i].Y);
             if (view.Layout.FreeBanks && IsField(span))
                 foreach (var actor in view.Units)
-                    if (actor.Seat==view.Seat && actor.Placement && actor.FoundationId==0)
+                {
+                    if(actor.Seat!=view.Seat) continue;
+                    if(actor.Kind==Hull.Mover) reservations.AddFreight(actor.Seat,actor.Detail);
+                    if(actor.Placement && actor.FoundationId==0)
                         reservations.AddLot(actor.Id,actor.Seat,actor.PlannedKind,actor.PlannedX,actor.PlannedY);
+                }
             return new RidgeBridgePermit(view.Layout, span, view.Config, view.Own, view.Seat,
-                view.Stock, reservations);
+                view.Stock, reservations, view);
         }
 
-        internal static bool Worker(Hull kind, int speed, int cargo, int scrap, int pack) =>
-            kind == Hull.Worker && speed > 0 && cargo == 0 && scrap == 0 && pack == 0;
+        public static bool Builder(Hull kind) => kind is Hull.Worker or Hull.Cradle or Hull.Shuttle;
+
+        // Float and reel rigs stay on dry land with the full chassis clear
+        // of the water. A survey marks the landing, not the driver's stand.
+        internal static int StandX(RidgeMap map,int span,int bank,Hull kind) =>
+            map.Approach(span,bank).X + (kind==Hull.Worker ? 0 : (bank==0 ? -1 : 1)*RidgeConvoy.Radius(kind));
+
+        internal bool Equipped(Hull kind,int speed,int cargo,int scrap,int pack,FieldDetail detail) =>
+            Builder(kind) && speed>0 && cargo==0 && scrap==0 && pack==0 &&
+            (kind==Hull.Worker || known.FreeBanks && FieldDeck && RidgeDesigns.Supports(side,kind) &&
+                detail.Mode==FieldOp.None && detail.Load==0 && detail.Partner==0 &&
+                (kind!=Hull.Cradle || detail.Fitted));
+
+        // With no pointer position yet, open a reel preview at the closest
+        // certified reach. The eventual click always keeps its exact Y.
+        public bool SuggestedLanding(Contact actor,out int y)
+        {
+            if (!known.TryBridgeSite(span,actor.Y,out y)) return false;
+            if (actor.Kind!=Hull.Shuttle) return true;
+            if (view==null) return false;
+            int x=known.Approach(span,BankOf(actor.X)).X;
+            if (RidgeActions.Surveyed(view,x,y)) return true;
+            int best=int.MaxValue;
+            foreach (var marker in view.Units)
+            {
+                if (marker.Seat!=seat || marker.Kind!=Hull.Thimble || !marker.Detail.Deployed ||
+                    !known.TryBridgeSite(span,marker.Detail.SurveyY,out int at) ||
+                    !RidgeActions.Surveyed(view,x,at)) continue;
+                int distance=System.Math.Abs(actor.Y-at);
+                if (distance>=best) continue;
+                y=at;
+                best=distance;
+            }
+            return best!=int.MaxValue;
+        }
+
+        // Every test here uses only this seat's report. An opponent at the
+        // far end can contest the real handoff without leaking via a preview.
+        public string Requirement(Contact actor,int? site=null)
+        {
+            if (actor.Seat!=seat || !Builder(actor.Kind) || actor.Kind==Hull.Worker) return "";
+            if (!FieldDeck || !known.FreeBanks) return "Select a field crossing or use a worker.";
+            if (actor.Kind==Hull.Cradle && !actor.Detail.Fitted) return "Fit the Cradle with floats at a Hall.";
+            if (!Eligible(actor)) return "Finish the current task before laying a bridge.";
+            if (actor.Kind==Hull.Shuttle && view?.HomeWorks.Online!=true)
+                return "Bring the kiln online before laying cable.";
+            if (!site.HasValue && ChooseSite)
+                return actor.Kind==Hull.Shuttle && !SuggestedLanding(actor,out _) ?
+                    "Use a Thimble to survey a clear landing." : "";
+            int y=site??known.SpanY(span), bank=BankOf(actor.X);
+            if (actor.Kind==Hull.Shuttle && (view==null || !RidgeActions.Surveyed(view,known.Approach(span,bank).X,y)))
+                return "Use a Thimble to survey here with a working kiln.";
+            return RidgeConvoy.Fits(known,actor.Kind,StandX(known,span,bank,actor.Kind),y)
+                ? "" : "The rig needs room on its bank.";
+        }
 
         // A breach requires the inland approach. The coastal basin has no
         // navigable connection to the river spans.
@@ -115,18 +181,19 @@ namespace Crossing
         public static bool Gun(Contact actor) => Gun(actor.Kind, actor.Speed, actor.Damage);
 
         private bool Eligible(Contact actor) => actor.Seat == seat && actor.Health > 0 && actor.BuildTicks == 0 &&
-            Worker(actor.Kind, actor.Speed, actor.Cargo, actor.Scrap, actor.AmmoPack);
+            Equipped(actor.Kind, actor.Speed, actor.Cargo, actor.Scrap, actor.AmmoPack, actor.Detail);
 
         // Reassignment releases only this worker's unspent reservation.
         private bool CanStart(int escrow) => !known.Open(span) && !Assigned && !LimitReached && (long)stock + escrow >= Alloy;
-        public bool CanSelect(Contact actor) => Eligible(actor) && CanStart(actor.PaidAlloy);
+        public bool CanSelect(Contact actor) => Eligible(actor) && CanStart(actor.PaidAlloy) &&
+            Requirement(actor).Length==0;
 
         // NoLane also serves other orders. Show it on the river panel only
         // for an idle worker at a landing belonging to the selected permit.
         public bool UnavailableAtBank(Contact actor)
         {
             if (actor.Standby != Standby.NoLane || actor.State != Work.Idle || actor.Duty != Duty.Off ||
-                !Eligible(actor) || System.Math.Abs(actor.X - known.Approach(span, BankOf(actor.X)).X) > 1) return false;
+                !Eligible(actor) || System.Math.Abs(actor.X - StandX(known,span,BankOf(actor.X),actor.Kind)) > 1) return false;
             return known.Wilds && FieldDeck ? known.BridgeCoordinate(span, actor.Y) :
                 System.Math.Abs(actor.Y - known.SpanY(span)) <= 1;
         }
@@ -183,7 +250,8 @@ namespace Crossing
                 if (actor.Seat != view.Seat || actor.Health <= 0 || actor.BuildTicks != 0) return false;
                 if (order.Action == Maneuver.Breach) return Gun(actor) && Target(view, order.X);
                 var permit = Preview(view, order.X);
-                return permit.Eligible(actor) && permit.TryWork(order, actor.PaidAlloy, out _);
+                return permit.Eligible(actor) && permit.TryWork(order, actor.PaidAlloy, out int site) &&
+                    (permit.Assigned || permit.Requirement(actor,site).Length==0);
             }
             return false;
         }
@@ -210,10 +278,11 @@ namespace Crossing
                 if (!CanStart(actor.PaidAlloy)) continue;
                 if (ChooseSite && known.FreePlacement)
                 {
-                    if (!target.HasValue && !known.TryBridgeSite(span,actor.Y,out y)) continue;
+                    if (!target.HasValue && !SuggestedLanding(actor,out y)) continue;
                     if (target.HasValue && bookings.Overlaps(actor.Id,y)) continue;
                 }
-                long dx = actor.X - known.Approach(span, BankOf(actor.X)).X, dy = actor.Y - y;
+                if ((!ChooseSite || target.HasValue) && Requirement(actor,target).Length!=0) continue;
+                long dx = actor.X - StandX(known,span,BankOf(actor.X),actor.Kind), dy = actor.Y - y;
                 long distance = dx * dx + dy * dy;
                 if (choice != null)
                 {

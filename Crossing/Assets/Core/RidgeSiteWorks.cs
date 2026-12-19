@@ -25,7 +25,7 @@ namespace Crossing
         {
             foreach(var u in units)
                 if(u.Id!=skip && u.Health>0 && RidgeStats.Mobile(u.Kind) &&
-                    lot.Blocks(Round(u.X),Round(u.Y)) && (!knownOnly || RidgeVisible(lot.Seat,u))) return false;
+                    RidgeConvoy.Blocks(lot,u.Kind,u.X,u.Y) && (!knownOnly || RidgeVisible(lot.Seat,u))) return false;
             foreach(var w in wrecks)
                 if(lot.Contains(w.X,w.Y) && (!knownOnly || RidgeVisible(lot.Seat,w.X,w.Y))) return false;
             return true;
@@ -49,7 +49,8 @@ namespace Crossing
         {
             var k=works[seat];
             var lot=CampusReport.Proposed(seat,Side.FarShore,k.X,k.Y,true);
-            return CampusReport.Fits(CurrentPassages,lot,Side.FarShore,true) && WorksClear(lot);
+            return CampusReport.Fits(CurrentPassages,lot,Side.FarShore,true) && WorksClear(lot) &&
+                (k.Phase!=SitePhase.Seating || !PadReserved(lot));
         }
 
         private bool SiteWorks(int seat,Directive order)
@@ -94,7 +95,8 @@ namespace Crossing
         {
             ref var k=ref works[seat];
             var lot=CampusReport.Proposed(seat,Side.Custodians,k.TargetX,k.TargetY,false);
-            if(!CampusReport.Fits(CurrentPassages,lot,Side.Custodians,false) || !WorksClear(lot)) return false;
+            if(!CampusReport.Fits(CurrentPassages,lot,Side.Custodians,false) || !WorksClear(lot) ||
+                PadReserved(lot)) return false;
             k.X=lot.X;k.Y=lot.Y;k.Radial=Math.Abs(k.X-OriginX);
             k.TargetX=k.TargetY=0;k.Pending=false;k.Independent=true;
             return true;

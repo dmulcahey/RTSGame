@@ -71,7 +71,7 @@ namespace Crossing
                 RidgeConfig.TryImportText(textV3, out var named3, out _) && named3.Equals(upgraded3) &&
                 upgraded3.ToArray().SequenceEqual(draft.Take(v3Fields).Concat(legacyDefaults.Skip(v3Fields))),
                 "Existing encounter settings should survive the inland expansion");
-            foreach(var (number,count) in new[]{(4,82),(5,102),(6,109),(7,124),(8,125),(9,149),(10,171),(11,183),(12,184),(13,187)})
+            foreach(var (number,count) in new[]{(4,82),(5,102),(6,109),(7,124),(8,125),(9,149),(10,171),(11,183),(12,184),(13,187),(14,218)})
             {
                 string compact=number+","+string.Join(",",draft.Take(count));
                 string named="version="+number+"\n"+string.Join("\n",text.Split('\n')
@@ -93,6 +93,7 @@ namespace Crossing
             foreach (string invalid in new[] { missing, text + "\nunknown=1", text + $"\n{key}=1",
                 missing + $"\n{key}=2", missing + $"\n{key}=2147483648", text.Replace(version, "version=99"),
                 text.Replace(version, "version=11"), text.Replace(version, "version=12"), text.Replace(version, "version=13"),
+                text.Replace(version, "version=14"),
                 text.Replace("outerLimit=1", ""),
                 text.Replace("outerLimit=1", "outerLimit=0"), text.Replace("outerLimit=1", "outerLimit=3"),
                 version + "\n" + v2Lines, v2Text + "\nstartingGuards=0", text + "\nattackStrength=6" })
@@ -185,7 +186,7 @@ namespace Crossing
                 Require(reopened.TryResetDefault(out error) && reopened.TryBoot(out var reset, out error) &&
                     reset.Equals(boot) && File.ReadAllText(reopened.EditablePath) == text &&
                     running.View(0).Config.Equals(custom), $"Reset changed draft or active rules ({error})");
-                File.WriteAllText(reopened.EditablePath, "#" + new string('a', 16384) + "\n" + text);
+                File.WriteAllText(reopened.EditablePath, "#" + new string('a', RidgeConfig.MaxTextLength) + "\n" + text);
                 File.AppendAllText(Path.Combine(path, "00000001.txt"), "\n# checksum changed");
                 File.WriteAllText(Path.Combine(path, "default.txt"), missing);
                 Require(!reopened.TryReadEditable(out _, out _) &&
@@ -195,7 +196,7 @@ namespace Crossing
                     "Oversize draft or damaged revision was silently accepted or damaged a later revision");
             }
             finally { root.Delete(recursive: true); }
-            Console.WriteLine($"PASS Ridge {draft.Length} fields, maxima, V1–V13 migration, validation, private defaults and history");
+            Console.WriteLine($"PASS Ridge {draft.Length} fields, maxima, v1–v14 migration, validation, private defaults and history");
         }
 
         private static void RidgeOuterEdits()

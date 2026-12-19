@@ -65,7 +65,7 @@ namespace Crossing
         private readonly Texture2D flow;
         private readonly Transform?[,] service = new Transform?[RidgeMap.MaxPassages, 2]; // Float and reel kits
         private readonly Transform[,] spools = new Transform[RidgeMap.MaxPassages, 2];
-        private readonly (bool, int, Side, float, float, float, bool)?[] shown = new (bool, int, Side, float, float, float, bool)?[RidgeMap.MaxPassages];
+        private readonly (bool, int, Side, float, float, float, bool, int)?[] shown = new (bool, int, Side, float, float, float, bool, int)?[RidgeMap.MaxPassages];
         private readonly List<Transform> inspection = new();
         private readonly Transform gate;
         private readonly Transform antenna;
@@ -340,13 +340,48 @@ namespace Crossing
         // Only the seat's known map may change a physical deck. A concealed
         // worksite cannot keep an active crew, shadow or reflection. Movement
         // and picking already use this map, so no new colliders are involved.
-        private readonly Vector3[] elevatedDecks = new Vector3[RidgeMap.MaxPassages];
+        private readonly (float y,float z,float halfWidth)[] elevatedDecks = new (float,float,float)[RidgeMap.MaxPassages];
         private int elevatedCount;
-        private static bool OnElevatedDeck(Vector3 point, Vector3 deck) =>
+        private static bool OnElevatedDeck(Vector3 point, (float y,float z,float halfWidth) deck) =>
             Mathf.Abs(point.x)<=RidgeMap.ThirdHalf*.001f+.001f &&
-            Mathf.Abs(point.z-deck.z)<=RidgeLayout.LaneHalfWidth*.001f+.001f;
+            Mathf.Abs(point.z-deck.z)<=deck.halfWidth+.001f;
+        private readonly List<(MeshFilter filter,Mesh original,ValleyMesh batch)> dockBanks=new();
+        private readonly List<Rect> occupied=new(), observed=new();
+
+        private void PresentAprons(DuelView? v)
+        {
+            if(dockBanks.Count==0)return;
+            observed.Clear();
+            if(v!=null && v.Layout.Coast is { } coast)
+            foreach(var c in v.Units)
+            {
+                if(c.Kind!=Hull.Dock || c.Health<=0 ||
+                   (c.Seat==v.Seat?v.Own:v.Rival)!=Side.Custodians ||
+                   !RidgeFleetView.Assembled(v,c) || !coast.TryDock(c.X,c.Y,out var site))continue;
+                // Cut only beneath the assembled bearing. The extra depth
+                // at each end hides the seam beneath the taper and water.
+                var box=site.Bounds(-1450,120,4050);
+                var a=RidgeField.World(box.L,box.B,v.Layout.Station);
+                var b=RidgeField.World(box.R,box.T,v.Layout.Station);
+                observed.Add(Rect.MinMaxRect(a.x,a.z,b.x,b.z));
+            }
+            bool same=occupied.Count==observed.Count;
+            for(int i=0;same && i<occupied.Count;i++)same=occupied[i]==observed[i];
+            if(same)return;
+            occupied.Clear();occupied.AddRange(observed);
+            foreach(var (filter,original,batch) in dockBanks)
+            {
+                var old=filter.sharedMesh;
+                var next=occupied.Count==0?original:batch.WithoutAprons(original.name,occupied);
+                if(next!=original)owned.Add(next);
+                filter.sharedMesh=next;
+                if(old!=original){owned.Remove(old);Object.Destroy(old);}
+            }
+        }
+
         public void PresentPassages(DuelView? v)
         {
+            PresentAprons(v);
             if (crossings == null) return;
             var map = v?.Layout ?? RidgeMap.Reference;
             if(waterfront!=null)waterfront.BindBanks(map);
@@ -370,7 +405,8 @@ namespace Crossing
                 float z=(map.MainY-y)*.001f, height=map.DeckHeight(y)*.001f;
                 // Rebuild the pick list before the pose cache. Any number of
                 // the known open decks can share the upper level.
-                if (open && height>0) elevatedDecks[elevatedCount++]=new Vector3(0,height,z);
+                int lane = v==null ? map.LaneClearance(i) : site.ReportedClearance(v);
+                if (open && height>0) elevatedDecks[elevatedCount++]=(height,z,lane*.001f);
                 int bank = 0;
                 Side faction = default;
                 float progress = 0;
@@ -384,7 +420,7 @@ namespace Crossing
                     {
                         foreach (var actor in v.Units)
                         {
-                            if (actor.Id != site.Builder || actor.Seat != site.Side || actor.Kind != Hull.Worker) continue;
+                            if (actor.Id != site.Builder || actor.Seat != site.Side || !RidgeBridgePermit.Builder(actor.Kind)) continue;
                             bank = actor.X < RidgeLayout.OriginX ? -1 : 1;
                             faction = own ? v.Own : v.Rival;
                             if (own) progress = 1 - (float)site.Left / site.Total;
@@ -393,16 +429,17 @@ namespace Crossing
                     }
                 }
                 bool ends = !map.Wilds || site.Built || bank!=0;
-                var pose = (open, bank, faction, progress, z, height, ends);
+                var pose = (open, bank, faction, progress, z, height, ends, lane);
                 if (shown[i] is { } old && old == pose) continue;
                 shown[i] = pose;
                 // A new deck can touch either civil alignment's outer steel.
                 // Keep the trolley within its own service strip on that map.
                 float serviceOffset=map.FreeBanks || (map.Wilds && i>=2)
-                    ? (RidgeLayout.LaneHalfWidth+RidgeLayout.Clearance)*.001f : map.MiddleZ*.5f;
+                    ? (lane+RidgeLayout.Clearance)*.001f : map.MiddleZ*.5f;
                 StageService(i, z, bank, faction, progress, serviceOffset, height);
                 float gap = RidgeMap.GapHalf(i) * .001f;
                 var parts = crossings[i];
+                var scale = new Vector3(1,1,lane/(float)RidgeLayout.LaneHalfWidth);
                 for (int j = 0; j < parts.Length; j++)
                 {
                     Vector3 p = ValleyCollapse.Center(j) + new Vector3(0,height,z);
@@ -429,6 +466,7 @@ namespace Crossing
                         }
                     }
                     var part = parts[j];
+                    if (show && i>=2 && part.localScale!=scale) part.localScale=scale;
                     if (show && (part.localPosition != p || part.localRotation != rotation))
                         part.SetLocalPositionAndRotation(p, rotation);
                     Active(part, show);
@@ -537,6 +575,9 @@ namespace Crossing
                 shelfMap != null && !shelfMap.Frontier && shelfMap.Station == next.Station) return;
             // Destroy is deferred until frame end. Retire the previous picking
             // surfaces synchronously, including shared edges on both banks.
+            foreach(var (filter,original,_) in dockBanks)
+                if(filter.sharedMesh!=original){owned.Remove(original);Object.Destroy(original);}
+            dockBanks.Clear();occupied.Clear();
             foreach (Transform tile in northTiles)
             {
                 tile.gameObject.SetActive(false);
@@ -621,6 +662,8 @@ namespace Crossing
                     var mesh=tile.Geometry.Bake(tile.Name,tile.Ground);
                     var surface=Draw(tile.Name,mesh,fieldStone,tile.Shadows);
                     northTiles.Add(surface);
+                    if(tile.Name is "Tidal approaches" or "Waterline strata")
+                        dockBanks.Add((surface.GetComponent<MeshFilter>(),mesh,tile.Geometry));
                     if (!tile.Ground) continue;
                     var collider=surface.gameObject.AddComponent<MeshCollider>();
                     collider.sharedMesh=mesh;

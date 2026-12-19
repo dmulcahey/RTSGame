@@ -117,7 +117,15 @@ namespace Crossing
                 if (u.Health<=0) continue;
                 float h=RidgeField.Height(v,u);
                 var center=field.Member(u)+Vector3.up*h;
-                if (RidgeStats.Marine(u.Kind) || u.Kind==Hull.Dock)
+                if (RidgeDesigns.Added(u.Kind))
+                {
+                    if (field.SpecialistHit(v,u,ray,out float depth) && depth>=0 && depth<nearest)
+                    {
+                        nearest=depth;
+                        best=new Target(Subject.Unit,u.Id);
+                    }
+                }
+                else if (RidgeStats.Marine(u.Kind) || u.Kind==Hull.Dock)
                 {
                     if (field.FleetHit(v,u,ray,out float depth) && depth>=0 && depth<nearest)
                     {

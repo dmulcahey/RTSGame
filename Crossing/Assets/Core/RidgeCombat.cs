@@ -22,8 +22,11 @@ namespace Crossing
             Hull.Skimmer=> (100,     0,  0,  0, 2400),
             Hull.Cutter => (175, 24000, 10, 30, 3000),
             Hull.Ferry  => (200,     0,  0,  0, 2200),
-            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+            _ => Specialist(RidgeDesigns.Get(kind))
         };
+
+        private static (int,int,int,int,int) Specialist(RidgeDesign d) =>
+            (d.Hits,d.Range,d.Damage,d.Period,d.Speed);
 
         public static int Hits(Hull kind) => For(kind).Hits;
         public static int Range(Hull kind) => For(kind).Range;
@@ -37,6 +40,43 @@ namespace Crossing
             Hull.Scout => 26000, Hull.Cutter => 28000,
             Hull.Skimmer or Hull.Ferry => 24000, _ => 19000
         };
+    }
+
+    // The new vehicles need room to turn. Their swept clearance can be
+    // wider than a weapon's reach, so fire at the actual near face instead
+    // of the clearance circle or an inaccessible pivot. All dimensions
+    // come from the same catalogue as siting, movement and the shroud.
+    public static class RidgeTargeting
+    {
+        public static (int X,int Y) Point(Contact source,Contact target) =>
+            Point(target.Kind,target.X,target.Y,target.FaceX,target.FaceY,source.X,source.Y);
+
+        internal static (int X,int Y) Point(Hull kind,int x,int y,int fx,int fy,int sx,int sy)
+        {
+            if(!RidgeDesigns.Added(kind)) return (x,y);
+            var design=RidgeDesigns.Get(kind);
+            int halfWidth=design.Width/2, halfDepth=design.Depth/2;
+            if(design.Speed==0)
+                return (Math.Clamp(sx,x-halfWidth,x+halfWidth), Math.Clamp(sy,y-halfDepth,y+halfDepth));
+            if(fx==0 && fy==0) fx=1;
+            double length=Math.Sqrt((long)fx*fx+(long)fy*fy);
+            double a=fx/length,b=fy/length;
+            int dx=sx-x,dy=sy-y;
+            double forward=Math.Clamp(dx*a+dy*b,-halfDepth,halfDepth);
+            double side=Math.Clamp(dy*a-dx*b,-halfWidth,halfWidth);
+            return (x+(int)Math.Round(forward*a-side*b),y+(int)Math.Round(forward*b+side*a));
+        }
+
+        // Only a mobile weapon may approach a visible target beyond reach.
+        public static bool CanAttack(DuelView view,Contact source,Contact target)
+        {
+            if(source.Seat!=view.Seat || source.Seat==target.Seat || source.Health<=0 ||
+                source.BuildTicks>0 || source.Reach<=0 || source.Damage<=0 || target.Health<=0) return false;
+            if(source.Speed>0) return true;
+            var p=Point(source,target);
+            long x=source.X-p.X,y=source.Y-p.Y;
+            return x*x+y*y<=(long)source.Reach*source.Reach && view.Layout.FireLine(source.X,source.Y,p.X,p.Y);
+        }
     }
 
     public sealed partial class Duel
@@ -70,11 +110,31 @@ namespace Crossing
             foreach (var observer in units)
                 if (observer.Seat == seat && observer.Health > 0 && observer.BuildTicks == 0 &&
                     RidgeSees(observer, x, y, ObserverSight(observer,x,y))) return true;
-            return ServiceSight(seat,x,y);
+            return ServiceSight(seat,x,y) || ShopSight(seat,x,y);
         }
 
         private bool RidgeVisible(int seat, Unit u) =>
             u.Health > 0 && (u.Seat == seat || Detect(seat,u));
+
+        // Keep the same endpoint for acquiring a new site and remembering
+        // its footprint. Workshops and relays also need an open sight line.
+        private bool BodyVisible(int seat,Hull kind,int x,int y,int fx=0,int fy=0)
+        {
+            if(!Config.Fog) return true;
+            foreach(var o in units)
+            {
+                if(o.Seat!=seat || o.Health<=0 || o.BuildTicks!=0) continue;
+                var p=RidgeTargeting.Point(kind,x,y,fx,fy,Round(o.X),Round(o.Y));
+                if(RidgeSees(o,p.X,p.Y,ObserverSight(o,p.X,p.Y))) return true;
+            }
+            var relay=layout.ServicePoint(seat);
+            var edge=RidgeTargeting.Point(kind,x,y,fx,fy,relay.X,relay.Y);
+            if(ServiceSight(seat,edge.X,edge.Y)) return true;
+            if(RidgeActions.ShopVision(sides[seat],works[seat],Config,Tick)==0) return false;
+            var shop=works[seat].Point(layout,seat);
+            edge=RidgeTargeting.Point(kind,x,y,fx,fy,shop.X,shop.Y);
+            return ShopSight(seat,edge.X,edge.Y);
+        }
 
         // Dock orders refer to the waterline. A boat shoots the real pier
         // centre, which is reachable broadside outside the launch clearance.
@@ -85,7 +145,14 @@ namespace Crossing
                 var pier=SiteOf(other);
                 return (pier.X,pier.Y);
             }
-            return (Round(other.X),Round(other.Y));
+            return RidgeTargeting.Point(other.Kind,Round(other.X),Round(other.Y),other.FaceX,other.FaceY,
+                Round(source.X),Round(source.Y));
+        }
+
+        private bool InFireRange(Unit source,Unit target)
+        {
+            var p=AimCentre(source,target);
+            return RidgeSees(source,p.X,p.Y,LiveReach(source));
         }
 
         // Scouts may guide an approach. A shot still requires the firer's own
@@ -95,15 +162,14 @@ namespace Crossing
             if (u.Health <= 0 || u.BuildTicks > 0 || u.Damage == 0 || targetId <= 0) return false;
             var target = Find(targetId);
             if (target == null || target.Seat == u.Seat || !RidgeVisible(u.Seat, target)) return false;
-            if (u.Speed == 0 && !RidgeSees(u, Round(target.X), Round(target.Y), LiveReach(u)))
-                return false;
+            if (u.Speed == 0 && !InFireRange(u,target)) return false;
             if (u.AttackId == targetId) return true;
             if (u.Speed > 0)
             {
                 RidgeStop(u);
-                LeaveEngineering(u);
-                LeaveEscort(u);
-                u.RouteHeld=false;
+                // Validation precedes interruption. A rejected focus keeps
+                // the current posture, paid order or sweep untouched.
+                ReleaseTask(u);
                 u.State = Work.Attack;
             }
             u.AttackId = targetId;
@@ -140,9 +206,14 @@ namespace Crossing
                 if (u.Speed == 0 || Tick < u.PursueAt) continue;
                 u.PursueAt = Tick + Rate / 2;
                 // Keep a valid route while its endpoint still covers the target.
-                if (u.Path?.Count > 0 &&
-                    RidgeSpan(u.TargetX, u.TargetY, tx, ty) <= (long)reach * reach &&
-                    CurrentPassages.FireLine(u.TargetX, u.TargetY, tx, ty)) continue;
+                if (u.Path?.Count > 0)
+                {
+                    if(RidgeDesigns.Added(target.Kind))
+                        (tx,ty)=RidgeTargeting.Point(target.Kind,Round(target.X),Round(target.Y),
+                            target.FaceX,target.FaceY,u.TargetX,u.TargetY);
+                    if(RidgeSpan(u.TargetX,u.TargetY,tx,ty)<=(long)reach*reach &&
+                        CurrentPassages.FireLine(u.TargetX,u.TargetY,tx,ty)) continue;
+                }
                 RidgeApproach(u, target, reach);
             }
         }
@@ -152,7 +223,9 @@ namespace Crossing
         private void RidgeApproach(Unit u, Unit target, int reach)
         {
             var (tx,ty)=AimCentre(u,target);
-            int gap=Gap(u,target);
+            bool body=RidgeDesigns.Added(target.Kind);
+            if(body) (tx,ty)=(Round(target.X),Round(target.Y));
+            int clearance=Gap(u,target), gap=body?RidgeConvoy.Radius(u.Kind):clearance;
             double bearing = Math.Atan2(u.Y - ty, u.X - tx);
             // At the shortest setting a half-metre inset would put the
             // near-side approach inside the HQ's reserved apron. At long
@@ -166,9 +239,23 @@ namespace Crossing
                 double angle = bearing + (slot % 2 == 0 ? slot / 2 : -(slot + 1) / 2) * Math.PI / 8;
                 int x = tx + Round(radius * Math.Cos(angle));
                 int y = ty + Round(radius * Math.Sin(angle));
+                int ax=tx,ay=ty;
+                if(body)
+                {
+                    var design=RidgeDesigns.Get(target.Kind);
+                    int extent=Math.Max(design.Width,design.Depth);
+                    var p=RidgeTargeting.Point(target.Kind,tx,ty,target.FaceX,target.FaceY,
+                        tx+Round(extent*Math.Cos(angle)),ty+Round(extent*Math.Sin(angle)));
+                    x+=p.X-tx;
+                    y+=p.Y-ty;
+                    if(target.Speed>0 && !RidgeStats.Marine(u.Kind) &&
+                        RidgeSpan(tx,ty,x,y)<=(long)clearance*clearance) continue;
+                    (ax,ay)=RidgeTargeting.Point(target.Kind,tx,ty,target.FaceX,target.FaceY,x,y);
+                    if(RidgeSpan(x,y,ax,ay)>(long)reach*reach) continue;
+                }
                 var known=TravelFor(u.Seat);
                 if (RidgeStats.Marine(u.Kind) ? !RidgeFleet.Navigable(known,x,y,u.Seat) : known.Blocked(x,y)) continue;
-                if (!known.FireLine(x,y,tx,ty)) continue;
+                if (!known.FireLine(x,y,ax,ay)) continue;
                 if (!Assigned(u, x, y) && RidgeRoute(u, x, y)) return;
             }
         }
@@ -217,8 +304,9 @@ namespace Crossing
                 if (u.Kind==Hull.Tower && !GridRuns(u)) continue;
                 if (u.Cooldown > 0) u.Cooldown--;
                 if(!HasRound(u)) continue;
+                if(u.Kind==Hull.Eccentric && u.Detail.Charge>0) continue;
                 if(FireOnWorks(u) || FireOnFeature(u) || BreachVolley(u)) continue;
-                var target = RidgeAim(u);
+                var target = u.Kind==Hull.Eccentric ? SweepAim(u) : RidgeAim(u);
                 if (target == null) continue;
                 u.FiringAt = target.Id;
                 if (u.Cooldown != 0) continue;
@@ -236,6 +324,10 @@ namespace Crossing
             // cue per victim, even when multiple shots land on that same tick.
             foreach (var u in units)
             {
+                // A hit breaks planted equipment even when repairs have put
+                // the chassis above the health it had on deployment.
+                if (u.Pending > 0 && u.Detail.Deployed && u.Kind is Hull.Cradle or Hull.Bailiff)
+                    CivicRelease(u);
                 u.Health -= u.Pending;
                 if(u.Health>0 && u.Pending>0 && RidgeStats.Mobile(u.Kind)) CrewDamage(u);
                 u.Pending = 0;
@@ -269,7 +361,7 @@ namespace Crossing
                     RidgeEndAttack(u);
                 else if (tuning)
                 {
-                    if (u.Speed == 0 && !RidgeSees(u, Round(target.X), Round(target.Y), LiveReach(u)))
+                    if (u.Speed == 0 && !InFireRange(u,target))
                         RidgeEndAttack(u);
                     else u.PursueAt = 0;
                 }
@@ -309,6 +401,9 @@ namespace Crossing
                 if (!RidgeVisible(seat, target)) continue;
                 bool seen = RidgeVisible(seat, source);
                 var (tx,ty)=AimCentre(source,target);
+                // A nearest-face hit encodes the attacker's bearing. A
+                // redacted impact must remain neutral even on a long hull.
+                if(!seen && RidgeDesigns.Added(target.Kind)) (tx,ty)=(Round(target.X),Round(target.Y));
                 RidgeRecord(seat, new BattleEvent
                 {
                     Source = seen ? source.Id : -1, Target = target.Id,

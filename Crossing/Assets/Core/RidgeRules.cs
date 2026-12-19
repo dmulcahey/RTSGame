@@ -14,22 +14,24 @@ namespace Crossing
         {
             Hull.Scout => 45, Hull.Worker => 30, Hull.Patrol => 70, Hull.Heavy => 125,
             Hull.Base => 140, Hull.Depot => 260, Hull.Tower => 160,
-            Hull.Dock => 180, Hull.Skimmer => 60, Hull.Cutter => 130, Hull.Ferry => 90, _ => 0
+            Hull.Dock => 180, Hull.Skimmer => 60, Hull.Cutter => 130, Hull.Ferry => 90, _ => RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Alloy : 0
         };
 
-        public static int RareCost(Hull kind) => kind == Hull.Heavy ? 30 : 0;
+        public static int RareCost(Hull kind) => kind == Hull.Heavy ? 30 : RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Rare : 0;
 
         public static int Duration(Hull kind) => kind switch
         {
             Hull.Worker => 180, Hull.Scout => 210, Hull.Patrol => 240, Hull.Base => 540,
             Hull.Heavy or Hull.Depot or Hull.Tower => 360,
-            Hull.Dock => 450, Hull.Skimmer => 240, Hull.Cutter => 420, Hull.Ferry => 330, _ => 0
+            Hull.Dock => 450, Hull.Skimmer => 240, Hull.Cutter => 420, Hull.Ferry => 330, _ => RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Ticks : 0
         };
 
-        public static bool Trainer(Hull kind) => kind is Hull.Base or Hull.Depot or Hull.Dock;
+        public static bool Trainer(Hull kind) =>
+            kind is Hull.Base or Hull.Depot or Hull.Dock or Hull.Hall or Hull.Substation or Hull.Workshop or Hull.Crane;
 
         public static bool CanTrain(Hull producer, Hull kind) =>
-            Trainer(producer) && RidgeStanding.Recruit(kind) &&
+            RidgeDesigns.Added(kind) ? RidgeDesigns.CanProduce(producer,kind) :
+            (producer is Hull.Base or Hull.Depot or Hull.Dock) && RidgeStanding.Recruit(kind) &&
             (producer == Hull.Dock) == RidgeStats.Marine(kind);
 
         public static bool CanRetrain(DuelView view) => RetrainId(view) > 0;
@@ -189,8 +191,12 @@ namespace Crossing
                 case Maneuver.Attack:
                     return order.Y == 0 && RidgeAttack(u, order.X);
                 case Maneuver.Gather:
+                    if(RidgeDesigns.Industrial(u.Kind)) return order.Y==0 && HarvestStart(u,order.X);
                     if(u.Kind==Hull.Skimmer) return order.Y==0 && Skim(u,order.X);
                     return u.Kind == Hull.Worker && order.Y == 0 && RidgeGather(u, order.X);
+                case Maneuver.Operate:
+                    return Operate(u,order);
+                case >= Maneuver.PlaceHall and <= Maneuver.PlaceCrane:
                 case Maneuver.PlaceBase:
                 case Maneuver.PlaceDepot:
                 case Maneuver.PlaceTower:
@@ -202,8 +208,10 @@ namespace Crossing
                 case Maneuver.Repair:
                     return u.Kind == Hull.Worker && order.Y == 0 && RidgeRepair(u, order.X);
                 case Maneuver.March:
-                    if (!RidgeStats.Mobile(u.Kind) || !RidgeRoute(u, order.X, order.Y)) return false;
+                    if (!RidgeStats.Mobile(u.Kind) || !LandmarkReadyToMarch(u) ||
+                        !RidgeRoute(u, order.X, order.Y)) return false;
                     ReleaseTask(u);
+                    LandmarkMarch(u);
                     u.State = Work.Move;
                     return true;
                 case Maneuver.Stop:
@@ -219,6 +227,7 @@ namespace Crossing
                     {
                         RidgeStop(u);
                         ReleaseTask(u);
+                        LandmarkStop(u);
                     }
                     else
                     {
@@ -233,27 +242,6 @@ namespace Crossing
         }
 
         private bool deadPosition;
-
-        // Evaluate only after resolving simultaneous fire, refunds and queued
-        // production. A mobile can still harvest, build, fight or retrain.
-        // A stationary gun on cooldown still threatens its target. There is
-        // no passive income or autonomous construction in this ruleset.
-        private bool RidgeDeadPosition()
-        {
-            if(HousedCount(0)>0 || HousedCount(1)>0) return false;
-            foreach (var u in units)
-                if (RidgeStats.Mobile(u.Kind) || u.Training.Count != 0 || study[u.Seat].Id != 0) return false;
-            foreach (var u in units)
-            {
-                if (u.BuildTicks > 0) continue;
-                if (u.Damage > 0 && (u.Kind!=Hull.Tower || GridRuns(u)) && RidgeAim(u,true) != null) return false;
-                bool CanBuy(Hull kind) => RidgeAdvance.Train(Config,study[u.Seat].Siege,u.Kind,kind) &&
-                    stock[u.Seat] >= Config.Price(kind) && rare[u.Seat] >= Config.RareCost(kind);
-                if (u.Kind==Hull.Dock ? CanBuy(Hull.Skimmer) || CanBuy(Hull.Cutter) || CanBuy(Hull.Ferry) :
-                    CanBuy(Hull.Worker) || CanBuy(Hull.Patrol) || CanBuy(Hull.Heavy) || CanBuy(Hull.Scout)) return false;
-            }
-            return true;
-        }
 
         private void RidgeStep()
         {
@@ -275,10 +263,11 @@ namespace Crossing
                 {
                     CrewLost(u);
                     if (u.Kind == Hull.Worker) ReleaseTask(u);
+                    else if (u.Kind==Hull.Clinic) CivicRelease(u);
                     continue;
                 }
                 // A dock supplies the field force but cannot keep a defeated bank alive.
-                if (u.BuildTicks == 0 && u.Kind!=Hull.Dock && !RidgeStats.Mobile(u.Kind)) survivors |= 1 << u.Seat;
+                if (u.BuildTicks == 0 && RidgeDesigns.Qualifies(u.Kind)) survivors |= 1 << u.Seat;
             }
             int casualties=units.RemoveAll(u => u.Health <= 0);
             if(casualties!=0) RefreshBuildings();
@@ -296,6 +285,14 @@ namespace Crossing
             {
                 Winner = survivors == 0 ? 2 : survivors - 1;
                 return;
+            }
+
+            for (int seat=0;seat<RidgeMap.Players;seat++)
+            {
+                CivicStep(seat);
+                FarStep(seat);
+                HarvestStep(seat);
+                LandmarkStep(seat);
             }
 
             // An actor created during this pass first acts on the next tick.
@@ -340,6 +337,10 @@ namespace Crossing
 
         private void ReleaseTask(Unit u)
         {
+            CivicRelease(u);
+            CancelFarAction(u);
+            LeaveHarvest(u);
+            if (u.Kind is Hull.Patrol or Hull.Heavy or Hull.Scout) u.Detail=default;
             LeaveEngineering(u);
             u.SiteTerms=null;
             u.PlannedX=u.PlannedY=u.DeliveryX=u.DeliveryY=0;
@@ -384,6 +385,7 @@ namespace Crossing
 
         private void RidgeDispatch(Unit producer, Unit child)
         {
+            if (child.Kind==Hull.Procession) return;
             if (producer.Kind==Hull.Dock)
             {
                 Launch(producer,child);
@@ -413,7 +415,8 @@ namespace Crossing
                     };
                     int x = producer.RallyX + (child.Seat == 0 ? dx : -dx) * 1800;
                     int y = producer.RallyY + dy * 1800;
-                    if (Assigned(child, x, y) || !TravelFor(producer.Seat).Clear(producer.RallyX, producer.RallyY, x, y) ||
+                    if (layout.FreePlacement && !RidgeConvoy.Fits(TravelFor(child.Seat),child.Kind,x,y) ||
+                        Assigned(child, x, y) || !TravelFor(producer.Seat).Clear(producer.RallyX, producer.RallyY, x, y) ||
                         !RidgeRoute(child, x, y)) continue;
                     child.State = Work.Move;
                     return;
@@ -424,7 +427,7 @@ namespace Crossing
             for (int i = 0; i < RidgeLayout.BerthCount; i++)
             {
                 var point = layout.FreePlacement ? SiteOf(producer).Muster(i) : layout.Muster(producer.Pad, i);
-                if(layout.FreePlacement && TravelFor(child.Seat).Blocked(point.X,point.Y)) continue;
+                if(layout.FreePlacement && !RidgeConvoy.Fits(TravelFor(child.Seat),child.Kind,point.X,point.Y)) continue;
                 double d = Distance2(child, point.X, point.Y);
                 if (d >= nearest || Assigned(child, point.X, point.Y)) continue;
                 best = point;
@@ -798,6 +801,7 @@ namespace Crossing
                 var c = new Contact
                 {
                     Id = u.Id, Seat = u.Seat, Kind = u.Kind, X = x, Y = y,
+                    Detail = all || u.Seat == seat ? u.Detail : u.Detail.Observed(u.Kind),
                     FaceX=u.FaceX, FaceY=u.FaceY,
                     Health = u.Health, Maximum = u.Maximum, TargetX = x, TargetY = y,
                     FiringAt = u.FiringAt, BuildTicks = u.BuildTicks,
@@ -807,7 +811,7 @@ namespace Crossing
                 if (all || u.Seat == seat)
                 {
                     c.AimSite=u.AimSite;
-                    c.Concealed=Concealed(u); c.Jamming=u.Jamming;
+                    c.Concealed=Concealed(u); c.Jamming=u.Jamming; c.JammerId=KnownJammer(u);
                     c.Rounds=u.Rounds; c.AmmoPack=u.AmmoPack; c.ResupplyId=u.ResupplyId;
                     c.Speed=u.Speed; c.Reach=LiveReach(u); c.Damage=u.Damage; c.Period=u.Period;
                     c.ActorStats=u.Stats;
@@ -887,7 +891,7 @@ namespace Crossing
             }
             var result = new DuelView
             {
-                Map = map, Tick = Tick, Seat = seat, Winner = Winner, Plan = plans[seat],
+                PublicAudience=all, Map = map, Tick = Tick, Seat = seat, Winner = Winner, Plan = plans[seat],
                 KeepAlloy=keepAlloy[seat], KeepRare=keepRare[seat],
                 Layout = layout, HomePad = homePads[seat], RivalHomePad = opening ? -1 : !all && Config.Fog ? discovered[seat] : homePads[1-seat],
                 Doctrine = study[seat].Branch, Siege = study[seat].Siege, Fit=study[seat].Fit,

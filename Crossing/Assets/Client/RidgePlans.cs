@@ -220,6 +220,8 @@ namespace Crossing
                     return PassageAllowed(v,u,d);
                 case Maneuver.Train:
                     return RidgeOrders.Train(v,one,(Hull)d.X,o=>o.Y==d.Y)>0;
+                case Maneuver.Operate:
+                    return RidgeOrders.OperationNeed(v,one,d.Unit,(FieldOp)d.X,d.Y).Length==0;
                 case Maneuver.CancelJob:
                     return d.Y==0 && ProductionSite(v,u) && d.X>0 &&
                         Array.Exists(u.Jobs,j=>j.Id==d.X && !j.Returning);
@@ -238,12 +240,12 @@ namespace Crossing
                 case Maneuver.Shelter:
                     var site=RidgeSelection.Find(v,d.X);
                     if (site?.Kind==Hull.Ferry) return RidgeOrders.CanBoard(v,u,site);
-                    return RidgeStats.Mobile(u.Kind) && !RidgeStats.Marine(u.Kind) && site!=null &&
-                        site.Seat==v.Seat && site.BuildTicks==0 && RidgeStanding.Producer(site.Kind);
-                case Maneuver.HoldPost: return RidgeStanding.Producer(u.Kind);
+                    return site!=null && IsShelter(v,site) && u.BoardingId==0 &&
+                        RidgeShelter.CanBoard(u.Kind,site.Kind) && RidgeOrders.ShelterRoom(v,site)>0;
+                case Maneuver.HoldPost: return IsShelter(v,u);
                 case Maneuver.Land:
                     return u.Kind==Hull.Ferry && RidgeFleet.TryLanding(v.Layout,d.X,d.Y,out _);
-                case Maneuver.Evacuate: return (RidgeStanding.Producer(u.Kind) || RidgeOrders.AtRamp(v,u)) &&
+                case Maneuver.Evacuate: return (IsShelter(v,u) || RidgeOrders.AtRamp(v,u)) &&
                     (d.X==0 || Array.Exists(v.Residents,r=>r.Host==d.Unit && r.Id==d.X));
             }
             Target target=d.Action switch
@@ -269,6 +271,7 @@ namespace Crossing
             {
                 Maneuver.Land=>$"Land ferry {actor}",
                 Maneuver.March=>$"Move {actor}", Maneuver.Stop=>$"Stop {actor}",
+                Maneuver.Operate=>$"{who} {Crossing.RidgeActions.Label((FieldOp)d.X)}"+(d.Y>0 ? $" #{d.Y}" : ""),
                 Maneuver.Train=>$"Train {RidgeOrders.Name((Hull)d.X)} at {actor}",
                 Maneuver.CancelJob=>$"Cancel job #{d.X} at {actor}",
                 Maneuver.Build=>$"Build {RidgeOrders.Name((Hull)d.Y)}",
@@ -321,7 +324,7 @@ namespace Crossing
                 var row=plans[i];
                 float y=154+37*i;
                 string text=$"{i+1}.  {IntentLabel(v,row)}";
-                ui.Text(new Rect(box.x+12,y,182,32),text,text.Length>23 ? 13 : 15,White);
+                ui.Fit(new Rect(box.x+12,y,182,32),text,15,White,minimum:12);
                 ui.Button(new Rect(box.x+198,y,61,32),"Cancel",()=>
                 {
                     if (index<plans.Count && plans[index]==row) CancelPlan(index);

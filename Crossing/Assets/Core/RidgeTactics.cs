@@ -24,7 +24,7 @@ namespace Crossing
             return sight+(int)(((long)sight*c.HighSight*rise+50L*FirstRise)/(100L*FirstRise));
         }
         public static int Sight(DuelView v,Contact observer,int tx,int ty) =>
-            Elevated(v.Config,v.Layout,observer.X,observer.Y,tx,ty,RidgeAdvance.Sight(v,observer.Kind));
+            Elevated(v.Config,v.Layout,observer.X,observer.Y,tx,ty,RidgeAdvance.Sight(v,observer));
         public static int Elevated(RidgeConfig cfg,RidgeMap layout,int x,int y,int tx,int ty,int sight)
         {
             if(!layout.Extended || Math.Min(y,ty)>=MinY) return Downhill(cfg,x,tx,sight);
@@ -41,6 +41,55 @@ namespace Crossing
         {
             long dx=x-ox,dy=y-oy;
             return dx*dx+dy*dy>=1000000 && !map.Blocked(x,y);
+        }
+
+        // Share one edge test between actual fire and the selected unit's
+        // report. Only the authority can consult the live health of a screen.
+        internal static int Fringe(RidgeMap map,int edge,Hull kind,int x,int y,Func<int,bool> intact)
+        {
+            if(!RidgeStats.Mobile(kind)) return -1;
+            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int i=0;i<map.CoverCount+(map.Wilds?map.GroveCount:0);i++)
+            {
+                int g=i-map.CoverCount;
+                int id=g<0?seat*RidgeFeature.PerBank+i:RidgeFeature.Grove(seat,g);
+                var p=g<0?map.Cover(seat,i):map.Grove(seat,g);
+                int dx=Math.Max(0,Math.Abs(x-p.X)-p.Width);
+                int dy=Math.Max(0,Math.Abs(y-p.Y)-p.Depth);
+                if(dx<=edge && dy<=edge && dx*dx+dy*dy<=edge*edge && intact(id)) return id;
+            }
+            return -1;
+        }
+        // A shot from the exposed side, or from the same edge, has no
+        // woodland reduction. Solid obstacles have already stopped the ray.
+        internal static bool CrossesEdge(RidgeMap map,int edge,int x,int y,int dx,int dy)
+        {
+            if(edge<0) return false;
+            var p=RidgeFeature.Point(map,edge,x,y);
+            return (long)dx*(p.X-x)+(long)dy*(p.Y-y)>0;
+        }
+        internal static int DamagePercent(RidgeConfig cfg,int sector,bool covered) =>
+            Math.Max(0,100 + (sector>0 ? -cfg.FrontalGuard : sector<0 ? cfg.FlankExposure : 0)
+                - (covered ? cfg.CoverGuard : 0));
+
+        // This describes the current bearing of one visible weapon, never
+        // the inferred origin of a previous or redacted impact.
+        public static (int Source,int Sector,bool Covered,int Percent) Incoming(DuelView v,Contact target)
+        {
+            if(target.Seat!=v.Seat || !RidgeStats.Mobile(target.Kind)) return default;
+            foreach(var source in v.Units)
+            {
+                if(source.Seat==v.Seat || source.FiringAt!=target.Id) continue;
+                bool Visible(int id)=>id<v.Features.Length && v.Features[id].Seen && v.Features[id].Health>0;
+                int Edge(Contact u)=>Fringe(v.Layout,v.Config.EdgeDepth,u.Kind,u.X,u.Y,Visible);
+                int x=target.X,y=target.Y,dx=source.X-x,dy=source.Y-y;
+                int sector=target.Kind==Hull.Heavy?Sector(target.FaceX,target.FaceY,dx,dy):0;
+                int edge=Edge(target);
+                bool covered=CrossesEdge(v.Layout,edge,x,y,dx,dy) && Edge(source)!=edge ||
+                    RidgeActions.DeployedCover(v,target);
+                return (source.Id,sector,covered,DamagePercent(v.Config,sector,covered));
+            }
+            return default;
         }
     }
 
@@ -161,39 +210,32 @@ namespace Crossing
             return true;
         }
 
-        private int Fringe(Unit u)
-        {
-            if(!RidgeStats.Mobile(u.Kind)) return -1;
-            int x=Round(u.X),y=Round(u.Y),edge=Config.EdgeDepth;
-            for(int seat=0;seat<RidgeMap.Players;seat++)
-            for(int i=0;i<layout.CoverCount+(layout.Wilds?layout.GroveCount:0);i++)
-            {
-                int g=i-layout.CoverCount;
-                int id=g<0?seat*RidgeFeature.PerBank+i:RidgeFeature.Grove(seat,g);
-                var p=g<0?layout.Cover(seat,i):layout.Grove(seat,g);
-                int dx=Math.Max(0,Math.Abs(x-p.X)-p.Width);
-                int dy=Math.Max(0,Math.Abs(y-p.Y)-p.Depth);
-                if(dx<=edge && dy<=edge && dx*dx+dy*dy<=edge*edge && FeatureHealth(id)>0) return id;
-            }
-            return -1;
-        }
+        private Func<int,bool>? intactEdge;
+        private int Fringe(Unit u) => RidgeTactics.Fringe(layout,Config.EdgeDepth,
+            u.Kind,Round(u.X),Round(u.Y),intactEdge??=id=>FeatureHealth(id)>0);
         private bool Concealed(Unit u)=>u.Kind==Hull.Scout && !u.Jamming && Stationary(u) && Fringe(u)>=0;
-        private bool Jammed(Unit observer)
+        // Only acknowledge interference from an emitter already detected by
+        // this side. A warning must never become a sensor through night fog.
+        private int KnownJammer(Unit scout) => Config.Fog && scout.Kind==Hull.Scout &&
+            Stationary(scout) && !scout.Jamming ? Jammer(scout,knownOnly:true) : 0;
+        private int Jammer(Unit observer,bool knownOnly=false)
         {
             foreach(var emitter in units)
                 if(emitter.Seat!=observer.Seat && emitter.Health>0 && emitter.Jamming &&
-                    RidgeSees(emitter,Round(observer.X),Round(observer.Y),Config.JamRadius)) return true;
-            return false;
+                    RidgeSees(emitter,Round(observer.X),Round(observer.Y),Config.JamRadius) &&
+                    (!knownOnly || RidgeVisible(observer.Seat,emitter))) return emitter.Id;
+            return 0;
         }
         private bool Detect(int seat,Unit u)
         {
             int x=Round(u.X),y=Round(u.Y);
             if(!Config.Fog) return true;
+            if(RidgeDesigns.Added(u.Kind)) return BodyVisible(seat,u.Kind,x,y,u.FaceX,u.FaceY);
             if(!Concealed(u)) return RidgeVisible(seat,x,y);
             foreach(var o in units)
             {
                 if(o.Seat!=seat||o.Health<=0||o.BuildTicks!=0) continue;
-                int scan=o.Kind==Hull.Scout && Stationary(o) && !o.Jamming && !Jammed(o)
+                int scan=o.Kind==Hull.Scout && Stationary(o) && !o.Jamming && Jammer(o)==0
                     ? Config.ScanRadius:Config.CloseDetect;
                 if(RidgeSees(o,x,y,Math.Min(scan,ObserverSight(o,x,y)))) return true;
             }
@@ -206,19 +248,10 @@ namespace Crossing
         private int Protection(Unit source,Unit target,int raw)
         {
             int x=Round(target.X),y=Round(target.Y),dx=Round(source.X)-x,dy=Round(source.Y)-y;
-            int pct=100;
-            if(target.Kind==Hull.Heavy)
-            {
-                int sector=RidgeTactics.Sector(target.FaceX,target.FaceY,dx,dy);
-                if(sector>0) pct-=Config.FrontalGuard;
-                if(sector<0) pct+=Config.FlankExposure;
-            }
+            int sector=target.Kind==Hull.Heavy?RidgeTactics.Sector(target.FaceX,target.FaceY,dx,dy):0;
             int id=Fringe(target);
-            if(id>=0)
-            {
-                var p=RidgeFeature.Point(layout,id,x,y);
-                if((long)dx*(p.X-x)+(long)dy*(p.Y-y)>0 && Fringe(source)!=id) pct-=Config.CoverGuard;
-            }
+            bool covered=RidgeTactics.CrossesEdge(layout,id,x,y,dx,dy) && Fringe(source)!=id || DeployedCover(target);
+            int pct=RidgeTactics.DamagePercent(Config,sector,covered);
             return Math.Max(1,(raw*pct+50)/100);
         }
         private bool SiteReach(Unit u,int id,int range)

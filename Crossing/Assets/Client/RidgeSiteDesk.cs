@@ -82,6 +82,16 @@ namespace Crossing
             if (invalid) { Stroke(nw,se); Stroke(ne,sw); }
         }
 
+        // Submit the model before the camera draws. Only the same clearances
+        // that allow the real order qualify for a preview on the terrain.
+        private void PreviewOperationSite(DuelView v,Hull kind,Vector2 pixel)
+        {
+            var order=ResolveRidge(v,pixel);
+            if (!order.Allowed || !RidgeSiting.IsPlacement(order.Action)) return;
+            var site=RidgeSiting.Site(v.Layout,0,v.Seat,kind,order.X,order.Y);
+            ridge!.SpecialistPreview(v,site,RidgeSiting.InUse(v,site,order.WorkerId) ? Amber : Mint);
+        }
+
         private string DrawSitePreview(DuelView v,Hull kind,Vector2 pixel,out Color ink)
         {
             var scene=ridge!;

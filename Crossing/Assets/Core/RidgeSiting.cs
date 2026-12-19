@@ -15,13 +15,16 @@ namespace Crossing
         public const int MaxRemembered=4*MaxStructures;
 
         public static bool IsPlacement(Maneuver action) =>
-            action is Maneuver.PlaceBase or Maneuver.PlaceDepot or Maneuver.PlaceTower or Maneuver.PlaceDock;
+            action is Maneuver.PlaceBase or Maneuver.PlaceDepot or Maneuver.PlaceTower or Maneuver.PlaceDock
+                or >= Maneuver.PlaceHall and <= Maneuver.PlaceCrane;
         public static Hull Kind(Maneuver action) => action switch
         {
             Maneuver.PlaceBase => Hull.Base,
             Maneuver.PlaceDepot => Hull.Depot,
             Maneuver.PlaceTower => Hull.Tower,
             Maneuver.PlaceDock => Hull.Dock,
+            >= Maneuver.PlaceHall and <= Maneuver.PlaceCrane =>
+                Hull.Hall + (action - Maneuver.PlaceHall),
             _ => throw new ArgumentOutOfRangeException(nameof(action))
         };
         public static Maneuver Action(Hull kind) => kind switch
@@ -30,6 +33,7 @@ namespace Crossing
             Hull.Depot => Maneuver.PlaceDepot,
             Hull.Tower => Maneuver.PlaceTower,
             Hull.Dock => Maneuver.PlaceDock,
+            >= Hull.Hall and <= Hull.Crane => Maneuver.PlaceHall + (kind - Hull.Hall),
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
 
@@ -65,7 +69,7 @@ namespace Crossing
 
         public static int Count(DuelView v,Hull kind,int exceptWorker=0)
         {
-            int used=0;
+            int used=kind is Hull.Workshop or Hull.Radiator ? RidgeActions.InTransit(v,kind) : 0;
             foreach(var c in v.Units)
                 if(c.Seat==v.Seat && c.Health>0 && (c.Kind==kind ||
                     c.Placement && c.FoundationId==0 && c.PlannedKind==kind && c.Id!=exceptWorker)) used++;
@@ -75,6 +79,11 @@ namespace Crossing
         public static string Ready(DuelView v,int worker,Hull kind)
         {
             if(kind==Hull.Dock && !v.Layout.Coastal) return "This chart has no coast.";
+            if(RidgeDesigns.Added(kind))
+            {
+                string reason=RidgeDesigns.Need(v,kind);
+                if(reason.Length!=0) return reason;
+            }
             int cap=v.Config.BuildingLimit(kind);
             if(!v.Layout.FreePlacement || cap==0) return "Choose a building.";
             var crew=Worker(v,worker);
@@ -111,7 +120,8 @@ namespace Crossing
                     if(u.Seat!=v.Seat || u.Kind!=Hull.Worker || u.Health<=0 || u.BuildTicks!=0 ||
                         !selected.Contains(u.Id)) continue;
                     long dx=(long)u.X-x,dy=(long)u.Y-y;
-                    int rank=u.State==Work.Idle ? 0 : u.State is Work.Build or Work.Repair ? 2 : 1;
+                    int rank=u.Detail.Mode!=FieldOp.None ? 3 : u.State==Work.Idle ? 0 :
+                        u.State is Work.Build or Work.Repair ? 2 : 1;
                     candidates[count++]=(rank,dx*dx+dy*dy,u.Id,i);
                 }
                 if(count>1) Array.Sort(candidates,0,count);
@@ -143,6 +153,7 @@ namespace Crossing
             sharedBlock=!checkedSite.HasValue && !v.Layout.Fits(site);
             if(sharedBlock) return kind==Hull.Dock ?
                 "Needs a clear shore, service face and launch lane." : "Needs clear, level land.";
+            if(RidgeActions.PadReserved(v,site)) return "Reserved return pad.";
             checkedSite=site;
             int worker=crew.Id;
             if(RidgeBridgePermit.ReservesGround(v,worker,site)) return "Conflicts with a bridge crew.";
@@ -218,6 +229,7 @@ namespace Crossing
         {
             if(RidgeSiting.TryShore(layout,site,out var shore))
                 return RidgeVisible(seat,shore.X,shore.Y);
+            if(RidgeDesigns.Added(site.Kind)) return BodyVisible(seat,site.Kind,site.X,site.Y);
             return RidgeVisible(seat,site.X,site.Y);
         }
 
@@ -256,6 +268,10 @@ namespace Crossing
                     {
                         if(siteBuffer.Count==RidgeSiting.MaxRemembered) break;
                         if(prior.Seat==seat || SiteVisible(seat,prior)) continue;
+                        // A transported shop keeps its ID. Seeing it at a new
+                        // address supersedes even an unseen memory of its pad.
+                        if(prior.Kind is Hull.Workshop or Hull.Radiator &&
+                            siteBuffer.Exists(site=>site.Id==prior.Id)) continue;
                         siteBuffer.Add(prior);
                     }
                 var rival=BothReady ? ReportWorks(seat,1-seat) : default;
@@ -277,13 +293,14 @@ namespace Crossing
                 double x=u.X,y=u.Y;
                 foreach(var p in u.Path)
                 {
-                    if(known.Clear(x,y,p.X,p.Y)) { x=p.X; y=p.Y; continue; }
+                    if(RidgeConvoy.Clear(known,u.Kind,x,y,p.X,p.Y)) { x=p.X; y=p.Y; continue; }
                     var route=FieldRoute(u,u.TargetX,u.TargetY);
                     if(route!=null && (u.Duty==Duty.Off || SafeTrip(u,route)))
                     {
                         u.Path=route;
                         u.Retry=u.Stalled=u.AvoidId=u.Turn=0;
                     }
+                    else if(u.Returning && RidgeDesigns.Industrial(u.Kind)) HarvestReturn(u,true);
                     else if(u.Returning && u.NodeId>=0)
                         RidgeReturn(u,true);
                     else HoldRoute(u);
@@ -350,13 +367,13 @@ namespace Crossing
             return RidgeStats.Marine(kind) ?
                 Math.Abs(x-site.X)<=site.HalfX+RidgeCoast.HullRadius &&
                 Math.Abs(y-site.Y)<=site.HalfY+RidgeCoast.HullRadius :
-                site.Blocks(Round(x),Round(y));
+                RidgeConvoy.Blocks(site,kind,x,y);
         }
 
         private bool CanCommitSite(Unit worker)
         {
             var site=RidgeSiting.Site(layout,0,worker.Seat,worker.PlannedKind,worker.PlannedX,worker.PlannedY);
-            if(!CurrentPassages.Fits(site) || MeetsActiveBridge(site)) return false;
+            if(!CurrentPassages.Fits(site) || MeetsActiveBridge(site) || PadReserved(site)) return false;
             foreach(var actor in units)
                 if(actor.Health>0 && OccupiesSite(site,actor.Kind,actor.X,actor.Y)) return false;
             foreach(var wreck in wrecks) if(site.Contains(wreck.X,wreck.Y)) return false;

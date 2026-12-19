@@ -670,8 +670,8 @@ namespace Crossing
             }
         }
 
-        static void PlaceResident(Transform parent,Material? surface,Vector3 feet,bool east,bool reading,float yaw,
-                                  Vector3? grip,bool inspector=false,bool? giver=null)
+        internal static void PlaceResident(Transform parent,Material? surface,Vector3 feet,bool east,bool reading,float yaw,
+                                  Vector3? grip,bool inspector=false,bool? giver=null,bool animate=true)
         {
             int n=Mathf.Abs(Mathf.RoundToInt(161*feet.x+73*feet.z+195*yaw));
             // At a straight counter the feet and the bar share X. Use the
@@ -760,6 +760,7 @@ namespace Crossing
             float glance=reading ? (inspector ? -8 : hand*6) : working ? 0 : hand*(9+n%12);
             head.rotation=Quaternion.AngleAxis(nod-Mathf.Max(0,lean)*.73f,actor.right)
                 *Quaternion.AngleAxis(glance-turn,actor.up)*head.rotation;
+            if (!animate) return;
             var site=parent.GetComponentInParent<RidgeWaterfront>();
             if(!site) site=parent.gameObject.AddComponent<RidgeWaterfront>();
             site.looks.Add((head,head.localRotation,head.parent.InverseTransformDirection(actor.up),

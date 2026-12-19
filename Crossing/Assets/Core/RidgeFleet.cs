@@ -12,14 +12,17 @@ namespace Crossing
 
         // The same swept disc protects motion, launch clearance and a
         // reported approach. A target exactly one hull spacing away is legal.
-        public static bool Obstructs(double x,double y,double ax,double ay,double bx,double by)
+        public static bool Obstructs(double x,double y,double ax,double ay,double bx,double by) =>
+            Obstructs(x,y,ax,ay,bx,by,Separation);
+
+        internal static bool Obstructs(double x,double y,double ax,double ay,double bx,double by,int separation)
         {
             double dx=bx-ax,dy=by-ay;
             x-=ax; y-=ay;
             double step=dx*dx+dy*dy;
             double t=step==0?0:Math.Clamp((x*dx+y*dy)/step,0,1);
             x-=t*dx; y-=t*dy;
-            return x*x+y*y<(long)Separation*Separation;
+            return x*x+y*y<(long)separation*separation;
         }
 
         public static bool InApproach(ShoreSite site,double x,double y)=>
@@ -49,7 +52,7 @@ namespace Crossing
             _=>0
         };
 
-        private static (int L,int T,int R,int B) Buffer(RidgeSite d)=>
+        internal static (int L,int T,int R,int B) Buffer(RidgeSite d)=>
             (d.X-d.HalfX-RidgeCoast.HullRadius,d.Y-d.HalfY-RidgeCoast.HullRadius,
              d.X+d.HalfX+RidgeCoast.HullRadius,d.Y+d.HalfY+RidgeCoast.HullRadius);
 

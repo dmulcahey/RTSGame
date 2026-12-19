@@ -69,7 +69,9 @@ namespace Crossing
 
         // A delegated haul can wait for its close escort. March, player
         // targets and a distant, threatened or held guard never gate travel.
-        private bool ConvoyLeg(Unit u) => layout.Frontier && u.Kind == Hull.Worker &&
+        // A closed river crossing can force the same blind bends as a
+        // frontier climb. Apply the rendezvous rule on either map.
+        private static bool ConvoyLeg(Unit u) => u.Kind == Hull.Worker &&
             u.Duty == Duty.Off && u.Path?.Count > 0 && !u.RouteHeld &&
             (u.State == Work.Gather || u.State == Work.Return || u.State == Work.Commission);
 

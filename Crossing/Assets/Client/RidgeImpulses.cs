@@ -163,7 +163,7 @@ namespace Crossing
             else Element(muzzle, tip, drift * .68f - side * 1.31f, gas, .33f * scale, .193f);
         }
 
-        private void Strike(FinishKind shell, Vector3 point, Vector3 normal, float force)
+        private void Strike(FinishKind shell, Vector3 point, Vector3 normal, float force, Vector3? leaf=null)
         {
             int count = Mathf.Min(receiptLimit, Quantity(7));
             if (count == 0) return;
@@ -177,6 +177,19 @@ namespace Crossing
             Vector3 tangent = Across(normal);
             Element(impact, point, normal * .12f, hot, Apparent(point, .364f * force), .124f);
             if (count == 1) return;
+            if(slate && leaf.HasValue)
+            {
+                // Reserved slow negative roll on the existing impact stream.
+                var chippedSlate=new Color(.105f,.136f,.227f);
+                var along=Vector3.Cross(leaf.Value,Vector3.up).normalized;
+                var outboard=leaf.Value*.64f+along*.79f;
+                Element(impact,point,outboard+Vector3.up*.71f,Brass,Apparent(point,.107f),.36f,-72);
+                if(count>2) Element(impact,point,outboard-Vector3.up*.22f,chippedSlate,.089f,.348f,-245);
+                if(count>3) Element(impact,point,outboard-Vector3.up*.52f+tangent*.115f+along*.114f,chippedSlate,.082f,.325f,-317);
+                if(count>4) Element(impact,point,normal*force,Grit,.245f,.162f);
+                Grain(impact,point,normal,Graphite,count-5,-341);
+                return;
+            }
             Element(impact, point, normal * (1.83f * force),
                 ceramic ? Chalk : Grit, Apparent(point, .472f * force), .266f);
             if (count <= 2) return;
@@ -419,6 +432,7 @@ namespace Crossing
                 if (!current.HasValue) return;
                 socket = current.Value;
             }
+            var side=worker.Seat==view.Seat ? view.Own : view.Rival;
             int count = Quantity(pickup ? 7 : 12);
             if (count == 0) return;
             Element(weld, socket.position, socket.up * .12f, Brass,
@@ -430,12 +444,12 @@ namespace Crossing
             {
                 float phase = (i + .5f) / (count - 1);
                 float angle = phase * (2 * Mathf.PI);
-                Vector3 offset = view.Own == Side.Custodians
+                Vector3 offset = side == Side.Custodians
                     ? socket.right * (.21f * (2 * phase - 1))
                     : (socket.right * Mathf.Cos(angle) + socket.forward * Mathf.Sin(angle)) * .158f;
                 offset += socket.up * .105f;
                 Element(weld, socket.position + offset, -offset * 5.8f,
-                    view.Own == Side.Custodians ? Spark : Brass, catchSize, .146f);
+                    side == Side.Custodians ? Spark : Brass, catchSize, .146f);
             }
         }
 

@@ -123,6 +123,7 @@ namespace Crossing
             }
 
             SupplyWorks(seat,budget);
+            LandmarkBudget(seat,budget);
             // Stable construction order breaks ties. Passive guns at HQ,
             // manual labour, field repairs and completed jobs awaiting an
             // open exit all remain available during a shortage.
@@ -154,6 +155,7 @@ namespace Crossing
             if (first != RidgeGrid.Production) Allocate(RidgeGrid.Production);
             if (first != RidgeGrid.Defence) Allocate(RidgeGrid.Defence);
             if (first != RidgeGrid.Research) Allocate(RidgeGrid.Research);
+            CivicBudget(seat,budget);
         }
 
         // Called only at the first lethal crossing in the simultaneous volley.
@@ -390,6 +392,7 @@ namespace Crossing
             {
                 if (c.Seat != v.Seat) continue;
                 if (gridPreview.Held.TryGetValue(c.Id, out var held)) c.GridHeld = held;
+                if (c.Kind == Hull.Clinic) CivicPreview(c);
                 if (c.State != Work.Salvage) continue;
                 var worker = Find(c.Id)!;
                 foreach (var w in v.Wrecks)

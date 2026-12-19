@@ -122,7 +122,7 @@ namespace Crossing
             var lot=Proposed(v.Seat,v.Own,x,y,anchor);
             if(!Fits(v.Layout,lot,v.Own,anchor)) return "Choose level ground with room for access.";
             foreach(var u in v.Units)
-                if(u.Id!=crew && u.Health>0 && RidgeStats.Mobile(u.Kind) && lot.Blocks(u.X,u.Y))
+                if(u.Id!=crew && u.Health>0 && RidgeStats.Mobile(u.Kind) && RidgeConvoy.Blocks(lot,u.Kind,u.X,u.Y))
                     return "Clear the footprint first.";
             foreach(var w in v.Wrecks)
                 if(lot.Contains(w.X,w.Y)) return "Clear the wreck first.";

@@ -29,7 +29,7 @@ namespace Crossing.Editor
         private static float Size(string key)=>key switch
         {
             "DockCU" or "DockGlassCU" or "DockFS"=>30,
-            "Rill" or "RillGlass" or "RillArm" or "MarineOre" or "Beachcomb" or "BeachcombRake"=>10,
+            "Rill" or "RillGlass" or "RillArm" or "MarineOre" or "Beachcomb" or "BeachcombRake" or "BeachcombOre" or "BeachcombCatch"=>10,
             "Cutwater" or "CutwaterGlass" or "CutwaterGun" or "Sundog" or "SundogGun"=>11.5f,
             "Blueway" or "BluewayGlass" or "BluewayRamp"=>17,
             "Pilgrim" or "PilgrimRamp"=>16,
@@ -51,7 +51,7 @@ namespace Crossing.Editor
                 RidgeDockGeometry.Sockets,.32f,.08f,0){Align=Align};
             var fleet=new Kit.Family(RidgeVesselGeometry.Keys,RidgeVesselGeometry.Take,
                 RidgeVesselGeometry.Sockets,.20f,.05f,0){Align=Align};
-            Require(yards.Keys.Length==3 && fleet.Keys.Length==16,"incomplete kit list");
+            Require(yards.Keys.Length==3 && fleet.Keys.Length==18,"incomplete kit list");
             var keys=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach(var family in new[]{yards,fleet})
             foreach(string key in family.Keys)
@@ -65,7 +65,7 @@ namespace Crossing.Editor
             foreach(var family in new[]{yards,fleet})
             foreach(string key in family.Keys) audit.Read(key);
             audit.Assemblies();
-            Debug.Log($"MARINE PASS mode={(write?"export":"verify")} prefabs=19 meshes=57 uniqueGuids=76 levels=3");
+            Debug.Log($"MARINE PASS mode={(write?"export":"verify")} prefabs=21 meshes=63 uniqueGuids=84 levels=3");
         }
 
         // Never synthesize a replacement during verification. These points,
@@ -110,6 +110,27 @@ namespace Crossing.Editor
                         min.z>=hi.z || max.z<=lo.z)continue;
                     throw new InvalidOperationException(Label+" obstructs "+name+" at "+a+" / "+b+" / "+c);
                 }
+            }
+
+            // Bound the complete rotating underside, including intersections
+            // of long facets with the bearing plane. For a positive local z,
+            // raising the ramp can only lift a point above the bank or leave
+            // it within this radius about the pin. Include the small axle at
+            // negative z, which rotates below the walking surface.
+            internal float HeelRadius()
+            {
+                float radius=0;
+                void Check(Vector3 p) => radius=Mathf.Max(radius,p.y*p.y+p.z*p.z);
+                for(int i=0;i<Faces.Length;i+=3)
+                for(int j=0;j<3;j++)
+                {
+                    var a=Points[Faces[i+j]];
+                    var b=Points[Faces[i+(j+1)%3]];
+                    if(a.y<0 || a.z<0)Check(a);
+                    if((a.y<0)!=(b.y<0))Check(Vector3.Lerp(a,b,-a.y/(b.y-a.y)));
+                    if((a.z<0)!=(b.z<0))Check(Vector3.Lerp(a,b,-a.z/(b.z-a.z)));
+                }
+                return Mathf.Sqrt(radius);
             }
 
             // Exact vertical line through the stored triangles. Return the
@@ -245,7 +266,7 @@ namespace Crossing.Editor
 
             internal void Assemblies()
             {
-                Require(ids.Count==76,"marine identity count");
+                Require(ids.Count==84,"marine identity count");
                 for(level=0;level<3;level++)
                 {
                     Docks();
@@ -375,9 +396,17 @@ namespace Crossing.Editor
                 Vector3 mouth=Expect(head,"Mouth",cu?P(0,-.68f,2.88f):P(0,-.54f,3.04f));
                 Vector3 cargo=Expect(key,"Cargo",cu?P(0,1.744f,-1.63f):P(0,1.09f,-2.71f));
                 Expect(key,"Discharge",cu?P(1.48f,1.71f,-1.54f):P(1.39f,1.40f,-3.19f));
-                var ore=ShapeOf("MarineOre").Bounds;
+                var ore=ShapeOf(cu?"MarineOre":"BeachcombOre").Bounds;
                 ore.center+=cargo;
                 b.Encapsulate(ore);
+                if(!cu)
+                {
+                    Expect("BeachcombOre","Foot",P(0,-.084f,-.013f));
+                    var catchBounds=Pitch(ShapeOf("BeachcombCatch"),pivot,-10,24);
+                    Require(catchBounds.max.z<=5.001f && catchBounds.min.x>=-2.301f &&
+                        catchBounds.max.x<=2.301f,"BeachcombCatch outside beam or reach");
+                    b.Encapsulate(Pose(ShapeOf("BeachcombCatch"),pivot,-2));
+                }
                 Shape tool=ShapeOf(head);
                 Bounds carry=Pose(tool,pivot,0);
                 b.Encapsulate(carry);
@@ -482,6 +511,22 @@ namespace Crossing.Editor
                 Bounds swept=Pitch(ramp,hinge,-84,0,10.5f);
                 Require(swept.min.x>=-2.151f && swept.max.x<=2.151f && swept.min.y>.62f &&
                     swept.max.y<=4.82f,ramp.Label+" sweep "+swept.ToString("F5"));
+
+                // A real board order uses the open bank. The service berth
+                // below is 250 mm farther out and misses an early touchdown.
+                float station=RidgeCoast.FerryDistance*.001f-hinge.z;
+                float radius=ramp.HeelRadius();
+                Require(radius<=station-.10f+Tolerance,ramp.Label+" bank sweep "+radius);
+                foreach(float x in new[]{-1.93f,0,1.93f})
+                foreach(float z in new[]{station,(station+lip.z)*.5f,lip.z-.013f})
+                {
+                    float lower=ramp.Hit(x,z,-.21f,true)+hinge.y;
+                    float upper=ramp.Hit(x,z,.21f,false)+hinge.y;
+                    float bankY=(RidgeCoast.BankHeight-RidgeCoast.Water)*.001f;
+                    Require(Mathf.Abs(lower-bankY)<Tolerance && upper>bankY && upper<=bankY+.05f,
+                        ramp.Label+" landing bearing "+x+"/"+z+" = "+lower+"/"+upper);
+                }
+                Debug.Log($"MARINE LANDING {ramp.Label} station={station:F4} sweptHeel={radius:F4} reserve={station-radius:F4}");
 
                 // Bow faces the shore when boarding. Check both dock designs
                 // independently at every level. The shell, ramp and actual

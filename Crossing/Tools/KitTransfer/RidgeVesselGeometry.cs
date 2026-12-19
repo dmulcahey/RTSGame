@@ -15,7 +15,7 @@ namespace Crossing
     {
         public static readonly string[] Keys =
         {
-            "Rill","RillGlass","RillArm","Beachcomb","BeachcombRake","MarineOre",
+            "Rill","RillGlass","RillArm","Beachcomb","BeachcombRake","MarineOre","BeachcombOre","BeachcombCatch",
             "Cutwater","CutwaterGlass","CutwaterGun","Sundog","SundogGun",
             "Blueway","BluewayGlass","BluewayRamp","Pilgrim","PilgrimRamp"
         };
@@ -53,6 +53,7 @@ namespace Crossing
                     if(rill) a.Add(("Bowl",P(0,1.16f,.70f)));
                     break;
                 case "RillArm": a.Add(("Mouth",RillMouth)); break;
+                case "BeachcombOre": a.Add(("Foot",PitCentre-BeachHold)); break;
                 case "BeachcombRake": a.Add(("Mouth",RakeMouth)); break;
                 case "Cutwater": case "Sundog":
                     Hull(11.5f,key=="Cutwater" ? 1.22f : .84f);
@@ -75,6 +76,7 @@ namespace Crossing
             }
             return a.ToArray();
         }
+        private static readonly Vector3 TubCentre=P(0,1.44f,-2.723f), PitCentre=TubCentre-Y(.434f);
         private static float Hinge(bool blue) => (blue ? 8.5f : 8f)+3-Run;
 
         public static Mesh Take(string key,int lod)
@@ -89,6 +91,8 @@ namespace Crossing
                 case "Beachcomb": v.Beachcomb(); break;
                 case "BeachcombRake": v.Crescent(); break;
                 case "MarineOre": v.Nodules(); break;
+                case "BeachcombOre": v.Bulk(); break;
+                case "BeachcombCatch": v.IntakeLoad(); break;
                 case "Cutwater": v.Cutwater(); break;
                 case "CutwaterGlass": v.Visor(true); break;
                 case "CutwaterGun": v.Cradle(true); break;
@@ -287,9 +291,10 @@ namespace Crossing
 
             // Pleated metal membranes. Every ridge is a fold in the model,
             // including the shadow face and the outer scalloped trailing edge.
-            private void Fan(Vector3 hub,Vector3 u,Vector3 v,float degrees,int folds)
+            private void Fan(Vector3 hub,Vector3 u,Vector3 v,float degrees,int folds,bool swept=false)
             {
                 Vector3 n=Vector3.Cross(u,v).normalized;
+                if(swept && n.y<0) n=-n;
                 int count=2*(far ? Mathf.Max(4,folds/2) : folds);
                 Vector3 Leaf(int i,float radius)
                 {
@@ -297,6 +302,12 @@ namespace Crossing
                     float a=Mathf.Deg2Rad*degrees*t;
                     Vector3 ray=(Mathf.Cos(a)*u+Mathf.Sin(a)*v);
                     float crest=(i%2==0 ? 1 : -1);
+                    if(swept)
+                    {
+                        float arc=Mathf.Sin(Mathf.PI*t);
+                        float span=.89f+.14f*arc+.021f*crest;
+                        return hub+radius*(span*ray+n*(.082f*crest+.123f*arc));
+                    }
                     return hub+radius*((1+.019f*crest)*ray+n*(.053f*crest+.113f*Mathf.Sin(Mathf.PI*t)));
                 }
                 for(int i=0;i<count;i++)
@@ -304,7 +315,12 @@ namespace Crossing
                     Vector3 a=Leaf(i,.085f),b=Leaf(i,1),c=Leaf(i+1,1),d=Leaf(i+1,.085f);
                     uint metal=i%2==0 ? Foil : Bronze;
                     M.Quad(a,b,c,d,metal); M.Quad(d,c,b,a,i%2==0 ? Copper : Brass);
-                    if(!far && i%2==0) Wire(a,b,.012f,Brass);
+                    if(swept && !far && i%2==0)
+                    {
+                        M.Beam(a,b,.022f,.034f,Brass);
+                        if(near) M.Beam(Leaf(i,.257f),Leaf(i,.742f),.036f,.047f,Copper);
+                    }
+                    else if(!far && i%2==0) Wire(a,b,.012f,Brass);
                     if(near) Wire(b,c,.009f,Foil);
                 }
                 Rod(hub,Leaf(0,1),.034f,Copper);
@@ -486,21 +502,56 @@ namespace Crossing
                     S(-1.27f,0,2.26f,.165f,.275f),S(.88f,0,2.24f,.165f,.275f),S(1.423f,0,1.41f,.165f,.275f));
                 Body(Iron,Slate,Steel,S(-5,0,1.61f,.266f,.59f),S(-4.43f,0,1.99f,.266f,.65f),
                     S(-1.27f,0,2.295f,.266f,.68f),S(.88f,0,2.28f,.266f,.61f),S(1.405f,0,1.41f,.266f,.52f));
-                M.Drum(P(0,.703f,.628f),.545f,.506f,.24f,Iron,round);
-                M.Drum(P(0,.86f,.628f),.465f,.459f,.119f,Bronze,round);
-                M.Drum(P(0,.94f,.628f),.353f,.321f,.079f,Copper,round);
-                M.Drum(P(0,.991f,.628f),.245f,.242f,.032f,Brass,round);
+                // High trunnions carry the screen. Keep the pin axis fixed
+                // while the return links rise over the full-width deck.
+                var cap=P(0,1.34f,.08f);
+                M.Drum(cap-Y(.445f),.534f,.428f,.55f,Iron,round);
+                M.Drum(cap-Y(.226f),.453f,.48f,.254f,Bronze,round);
+                M.Drum(cap-Y(.105f),.475f,.468f,.105f,Steel,round);
+                M.Drum(cap-Y(.058f),.446f,.439f,.068f,Copper,round);
+                M.Drum(cap-Y(.022f),.357f,.345f,.044f,Iron,round);
+                M.Drum(cap-Y(.017f),.323f,.314f,.037f,Copper,round);
+                M.Drum(cap-Y(.012f),.155f,.149f,.033f,Bronze,round);
+                // Extend the stepped gearbox to the cross-shaft. The open
+                // bore and separate axle stay on opposite sides of the hinge.
+                Body(Iron,Steel,Slate,
+                    S(.244f,0,.361f,.711f,1.124f),S(.608f,0,.359f,.676f,1.131f),
+                    S(1.065f,0,.269f,.774f,1.063f,.056f,.072f));
+                M.Pipe(P(-.285f,.92f,1.065f),P(.285f,.92f,1.065f),.139f,Oil,round);
+                for(int side=-1;side<=1;side+=2)
+                {
+                    var shoe=P(side*.209f,.92f,1.116f);
+                    M.Beam(shoe,shoe+Z(.154f),.112f,.156f,Steel);
+                    Pin(shoe,.079f,.082f,Copper);
+                    if(!far) Ram(P(side*.324f,.945f,.443f),P(side*.391f,.945f,1.233f),.064f,Copper);
+                }
+                M.Beam(cap-Y(.27f),P(0,1.015f,-1.24f),.285f,.183f,Iron);
                 for(int s=-1;s<=1;s+=2)
                 {
-                    Fan(P(s*.565f,.849f,.326f),P(s*1.472f,.155f,-.21f),P(0,.40f,-1.476f),65,8);
+                    var fan=P(s*.543f,1.081f,-.046f);
+                    // Mirror the camber as well as the fold positions on both wings.
+                    // Each rib rises out of a short collar and flares into the foil.
+                    Vector3 u=P(s*1.401f,.063f,-.176f), v=P(0,.283f,-1.409f);
+                    Fan(fan,u,v,68,9,true);
+                    M.Drum(fan-Y(.061f),.184f,.157f,.144f,Steel,round);
+                    M.Drum(fan+Y(.025f),.125f,.112f,.062f,Bronze,round);
+                    M.Beam(fan,cap-Y(.264f),.163f,.198f,Iron);
                     var pivot=Rake+X(s*1.147f);
-                    M.Beam(pivot,P(s*1.950f,.582f,.545f),.188f,.204f,Steel);
-                    M.Beam(pivot,P(s*.251f,.726f,.537f),.22f,.216f,Iron);
+                    var step=P(s*1.992f,.595f,.207f);
+                    var shoulder=P(s*1.88f,1.215f,.41f);
+                    var wrist=P(s*1.227f,1.155f,.725f);
+                    M.Beam(step,shoulder,.208f,.292f,Iron);
+                    M.Beam(shoulder,wrist,.262f,.237f,Steel);
+                    M.Beam(wrist,pivot,.198f,.206f,Iron);
+                    M.Beam(pivot,cap+P(s*.273f,-.275f,.016f),.217f,.198f,Steel);
                     Pin(pivot,.229f,.157f,Bronze);
-                    Rod(P(s*1.879f,.57f,.60f),P(s*1.879f,.776f,.60f),.191f,Copper);
+                    Pin(step+Y(.117f),.151f,.121f,Copper);
+                    Pin(shoulder,.175f,.158f,Bronze);
+                    Pin(wrist,.169f,.133f,Copper);
+                    Ram(wrist-X(s*.115f),cap+P(s*.405f,-.24f,.076f),.074f,Copper);
                     if(!far)
                     {
-                        Ram(P(s*.455f,.833f,.55f),P(s*1.86f,.78f,.59f),.084f,Copper);
+                        Ram(step+X(-s*.144f),wrist-X(s*.137f),.078f,Copper);
                         for(int i=0;i<14;i++)
                         {
                             float z=-4.365f+.375f*i;
@@ -515,16 +566,7 @@ namespace Crossing
                         Pin(post+P(-s*.148f,.524f,.064f),.202f,.116f,Bronze);
                     }
                 }
-                var centre=P(0,1.44f,-2.723f);
-                Vector3[] Tub(float scale,float lift)
-                {
-                    var a=new[]{P(.29f,0,1.538f),P(.44f,0,1.395f),P(1.269f,0,-1.181f),P(1.234f,0,-1.392f),
-                        P(.977f,0,-1.52f),P(-.977f,0,-1.52f),P(-1.234f,0,-1.392f),P(-1.269f,0,-1.181f),
-                        P(-.44f,0,1.395f),P(-.29f,0,1.538f)};
-                    for(int i=0;i<a.Length;i++)
-                        a[i]=centre+scale*a[i]+Y(lift-.167f*scale*a[i].z);
-                    return a;
-                }
+                var centre=TubCentre;
                 var baseRing=Tub(.865f,-.534f); var top=Tub(1,0); var inside=Tub(.93f,.012f); var pit=Tub(.79f,-.434f);
                 Band(baseRing,top,Steel); Band(top,inside,Alloy); Band(inside,pit,Iron);
                 Cap(pit,centre-Y(.434f),Coal); Cap(baseRing,centre-Y(.534f),Iron,false);
@@ -533,16 +575,32 @@ namespace Crossing
                 if(near) for(int i=0;i<top.Length;i++) Stud(top[i],Y(1),.037f,Bronze);
             }
 
+            private static Vector3[] Tub(float scale,float lift)
+            {
+                var a=new[]{P(.29f,0,1.538f),P(.44f,0,1.395f),P(1.269f,0,-1.181f),P(1.234f,0,-1.392f),
+                    P(.977f,0,-1.52f),P(-.977f,0,-1.52f),P(-1.234f,0,-1.392f),P(-1.269f,0,-1.181f),
+                    P(-.44f,0,1.395f),P(-.29f,0,1.538f)};
+                for(int i=0;i<a.Length;i++)
+                    a[i]=TubCentre+scale*a[i]+Y(lift-.167f*scale*a[i].z);
+                return a;
+            }
+            private static Vector3 Jaw(float a,float radius,float lift)
+            {
+                float x=Mathf.Sin(a)*radius;
+                float z=3.38f-2.104f*Mathf.Cos(a)*(radius/2.05f);
+                return P(x,-.275f+.115f*Mathf.Cos(a)+lift,z);
+            }
+
+            private static Vector3 CatchScreen(float t,float f)
+            {
+                var joint=Jaw(Mathf.Asin(t*.986f),2.04f,-.065f);
+                return Vector3.Lerp(joint,P(joint.x,RakeMouth.y+.146f*t*t,RakeMouth.z+.215f*t*t),f);
+            }
+
             internal void Crescent()
             {
                 // Two travelling knuckles carry a bowed cutting edge and open
                 // screening bed. Pivot X passes through both fixed bronze pins.
-                Vector3 Jaw(float a,float radius,float lift)
-                {
-                    float x=Mathf.Sin(a)*radius;
-                    float z=3.38f-1.72f*Mathf.Cos(a)*(radius/2.05f);
-                    return P(x,-.275f+.047f*Mathf.Cos(a)+lift,z);
-                }
                 int n=N(28,18,10);
                 for(int s=-1;s<=1;s+=2)
                 {
@@ -550,11 +608,27 @@ namespace Crossing
                     M.Beam(pivot,elbow,.163f,.184f,Iron); M.Beam(elbow,end,.19f,.178f,Steel);
                     Pin(elbow,.14f,.117f,Bronze); Pin(end,.142f,.125f,Copper);
                     Ram(pivot+X(-s*.241f),end-X(s*.106f),.083f,Copper);
-                    M.Beam(X(s*.245f),Jaw(s*.36f,2.08f,.132f),.125f,.157f,Bronze);
+                    var brace=Jaw(s*.36f,2.08f,.132f);
+                    M.Beam(X(s*.245f),brace,.181f,.117f,Steel);
+                    M.Drum(brace+Y(.068f),.101f,.095f,.083f,Bronze,round);
                     if(!far) M.Beam(X(s*.948f),X(s*.246f),.12f,.149f,Slate);
-                    Vector3 root=Jaw(s*Mathf.PI*.5f,2.06f,.026f);
-                    Vector3 point=P(s*2.109f,-.276f,3.702f);
-                    M.Pipe(root-Z(.074f),point,.143f,Bronze,round,.08f);
+
+                    // The cheeks sweep forward with the rake. Leave the central
+                    // perforated radial bed and the actuator slot open.
+                    Body(Iron,Slate,Steel,
+                        S(-.331f,s*1.931f,.302f,-.224f,-.089f,.033f,.038f),
+                        S(.045f,s*1.602f,.642f,-.243f,.043f,.047f,.059f),
+                        S(.721f,s*1.51f,.743f,-.319f,.069f),
+                        S(1.615f,s*1.659f,.572f,-.369f,.034f),
+                        S(2.371f,s*1.985f,.221f,-.431f,-.083f),
+                        S(3.056f,s*2.037f,.155f,-.459f,-.112f),
+                        S(3.289f,s*2.054f,.136f,-.494f,-.145f));
+                    // One forged cutting tip in place of the box and spike.
+                    Body(Copper,Bronze,Brass,
+                        S(3.286f,s*2.054f,.136f,-.494f,-.145f),
+                        S(3.42f,s*2.078f,.105f,-.531f,-.251f,.064f,.052f),
+                        S(3.548f,s*2.101f,.058f,-.568f,-.391f,.037f,.028f),
+                        S(3.639f,s*2.109f,.016f,-.576f,-.548f,.006f,.007f));
                 }
                 M.Beam(X(-1.13f),X(1.13f),.16f,.134f,Iron);
                 for(int i=0;i<n;i++)
@@ -563,7 +637,11 @@ namespace Crossing
                     var l=Jaw(a,2.065f,0); var r=Jaw(b,2.065f,0);
                     M.Beam(l,r,.262f,.33f,Iron);
                     M.Beam(l+Y(.161f),r+Y(.161f),.224f,.039f,Slate);
-                    if(i%4==2) M.Drum(l+Y(.202f),.082f,.081f,.106f,Bronze,round);
+                    if(i%4==2 && Mathf.Abs(Mathf.Abs(a)-.36f)>.17f)
+                    {
+                        M.Drum(l+Y(.192f),.078f,.068f,.07f,Bronze,round);
+                        if(!far) M.Drum(l+Y(.228f),.044f,.039f,.008f,Oil,round);
+                    }
                     Stud(l+Y(.183f),Y(1),.023f,Brass);
                 }
                 // Unfilled holes through both parts of the sieve. The open
@@ -574,19 +652,19 @@ namespace Crossing
                     float t=i*2f/bars-1, angle=Mathf.Asin(t*.986f);
                     var mid=Jaw(angle,2.04f,-.065f);
                     Vector3 rear=P(mid.x*.785f,-.086f,.335f+1.35f*t*t);
-                    Vector3 fore=P(mid.x,RakeMouth.y+.146f*t*t,RakeMouth.z+.215f*t*t);
-                    M.Beam(mid,rear,near ? .067f : .116f,.064f,Steel);
+                    Vector3 fore=CatchScreen(t,1);
+                    M.Beam(mid,rear,near ? .092f : .139f,.064f,Steel);
                     M.Beam(mid,fore,near ? .067f : .104f,.073f,Iron);
                     if(i==0) continue;
                     float q=2f*(i-1)/bars-1;
                     Vector3 before=Jaw(Mathf.Asin(q*.986f),2.04f,-.065f);
                     Vector3 tail=P(before.x*.785f,-.086f,.335f+1.35f*q*q);
-                    Vector3 tip=P(before.x,RakeMouth.y+.146f*q*q,RakeMouth.z+.215f*q*q);
+                    Vector3 tip=CatchScreen(q,1);
                     M.Beam(near ? tail : tail-Y(.015f),rear,.08f,.14f,Alloy);
                     M.Beam(tip,fore,.074f,.082f,Steel);
                 }
                 if(far) return;
-                int strips=N(10,5,3);
+                int strips=N(12,6,3);
                 for(int i=1;i<strips;i++) for(int s=-1;s<=1;s+=2)
                 {
                     float f=(float)i/strips;
@@ -599,6 +677,105 @@ namespace Crossing
                     }
                     for(int j=0;j<10;j++)
                         M.Beam(Row(j*.2f-1),Row((j+1)*.2f-1),.045f,.026f,Steel);
+                }
+            }
+
+            // Dry bulk and wet gravel use the same cut. Offset caps break
+            // straight highlight lines without per-frame mesh creation.
+            private void Gravel(Vector3 p,float radius,int i)
+            {
+                // Fractured faces with an offset table rather than identical peaks.
+                float a=i*2.399963f, twist=Mathf.Sin(i*3.597f);
+                int n=N(6,5,4);
+                var ring=new Vector3[n];
+                var table=new Vector3[n];
+                var cut=p+P(.17f*twist,.52f+.29f*Mathf.Sin(i*7.45f),.155f*Mathf.Cos(a))*radius;
+                for(int j=0;j<n;j++)
+                {
+                    float phase=a+Tau*j/n;
+                    float r=radius*(.895f+.105f*Mathf.Sin(j*4.25f+a));
+                    ring[j]=Oval(p+Y(.021f*Mathf.Sin(i+j)),phase,.893f*r,r);
+                    table[j]=Oval(cut+Y(radius*.114f*Mathf.Sin(phase)),phase+.144f,.54f*r,.656f*r);
+                }
+                uint tone=i%7==1 ? Soil : i%9==0 ? Slate : i%3==0 ? Iron : CoalOre;
+                if(far)
+                {
+                    // Preserve coarse coverage without the close cut's extra band.
+                    // Irregular table height and lean keep the small facets legible.
+                    var ridge=cut+Y(.104f*radius);
+                    Cap(ring,ridge,tone);
+                    Cap(ring,p-Y(.59f*radius),Soil,false);
+                    return;
+                }
+                Band(ring,table,tone);
+                Cap(table,cut+Y(radius*.085f),tone);
+                Cap(ring,p-Y(.65f*radius),Soil,false);
+            }
+
+            internal void Bulk()
+            {
+                var foot=Tub(.756f,-.434f);
+                var crown=Tub(.81f,-.128f);
+                for(int i=0;i<foot.Length;i++) {foot[i]-=BeachHold; crown[i]-=BeachHold;}
+                Band(foot,crown,Soil);
+                Cap(foot,PitCentre-BeachHold,Coal,false);
+                Cap(crown,TubCentre-BeachHold,CoalOre);
+                int rows=N(15,13,12);
+                int k=0;
+                for(int i=0;i<rows;i++)
+                {
+                    float t=(i+.5f)/rows;
+                    float z=Mathf.Lerp(-1.094f,1.08f,t);
+                    float width=.615f-.31f*z;
+                    int columns=Mathf.Max(2,Mathf.RoundToInt(width*rows*.87f));
+                    for(int j=0;j<columns;j++,k++)
+                    {
+                        float x=width*((j+.5f+.218f*Mathf.Sin(k*4.81f))*2/columns-1);
+                        float h=-.167f*z-.104f*Mathf.Max(Mathf.Abs(x)/width,Mathf.Abs(z))+.038f*Mathf.Sin(k*3.87f);
+                        Gravel(TubCentre-BeachHold+P(x,h,z+.045f*Mathf.Cos(4.137f*k)),N(111,127,140)*.001f+.031f*Mathf.Cos(k*2.65f),k);
+                    }
+                }
+            }
+
+            internal void IntakeLoad()
+            {
+                // A continuously supported gravel bed follows the same
+                // curved bars. End short of the blade and inner rim.
+                int strips=N(28,18,10);
+                Vector3[] Section(float t)
+                {
+                    // Shorten the gravel bed near both returns. The oblique
+                    // shoulder of the crescent otherwise cuts into the load.
+                    var a=CatchScreen(t,.16f+.347f*t*t)+Y(.031f);
+                    var b=CatchScreen(t,.986f)+Y(.031f);
+                    float rise=.166f+.101f*(1-t*t);
+                    return new[]{a,b,b+Y(.094f),CatchScreen(t,.605f)+Y(rise),a+Y(.127f)};
+                }
+                var prev=Section(-.862f);
+                for(int i=1;i<4;i++) M.Triangle(prev[0],prev[i],prev[i+1],Soil);
+                for(int i=1;i<=strips;i++)
+                {
+                    var next=Section(.862f*(2f*i/strips-1));
+                    for(int j=0;j<5;j++)
+                    {
+                        int l=(j+1)%5;
+                        M.Quad(prev[j],next[j],next[l],prev[l],j<2 ? Soil : CoalOre);
+                    }
+                    prev=next;
+                }
+                for(int i=1;i<4;i++) M.Triangle(prev[0],prev[i+1],prev[i],Soil);
+                int columns=N(24,21,19), k=0;
+                for(int i=0;i<columns;i++)
+                {
+                    float t=.806f*(2f*i/(columns-1)-1);
+                    int rows=Mathf.Max(2,Mathf.RoundToInt(N(9,8,7)*(1-.57f*t*t)));
+                    for(int j=0;j<rows;j++,k++)
+                    {
+                        float start=.219f+.374f*t*t;
+                        float f=Mathf.Lerp(start,.93f,(j+.51f+.34f*Mathf.Cos(k*5.44f))/rows);
+                        float h=.141f+(.118f-.067f*t*t)*Mathf.Sin((f-.21f)*4.38f)+.039f*Mathf.Cos(k*4.1f);
+                        Gravel(CatchScreen(t+.031f*Mathf.Sin(k*2.41f),f)+Y(h),N(121,140,154)*.001f+.044f*Mathf.Sin(k*1.72f),k);
+                    }
                 }
             }
 
@@ -956,15 +1133,20 @@ namespace Crossing
 
             internal void Ramp(bool cu)
             {
-                // Top and bottom of the last metre taper to a low flush shoe.
-                // Its underside, not a suspended marker, bears on the dry dock.
+                // Blueway lands closer to the bank than the service berth.
+                // Allow 100 mm for yaw and final alignment at the outer rail.
+                float bearing=RidgeCoast.FerryDistance*.001f-Hinge(cu)-.10f;
                 uint skin=cu ? Alloy : Iron, edge=cu ? Nickel : Bronze;
-                Body(skin,skin,edge,
+                var profile=new List<Station>
+                {
                     S(0,0,2.132f,.000f,.027f,.007f,.005f),
                     S(.194f,0,2.132f,-.103f,.036f,.013f,.015f),
-                    S(2.61f,0,2.132f,-.111f,.036f,.013f,.015f),
-                    S(2.995f,0,2.132f,0,.034f,.009f,.011f),
-                    S(Run,0,2.132f,0,.013f,.004f,.003f));
+                    S(cu ? bearing-.385f : 2.61f,0,2.132f,-.111f,.036f,.013f,.015f)
+                };
+                if(cu)profile.Add(S(bearing,0,2.132f,0,.036f,.009f,.011f));
+                profile.Add(S(2.995f,0,2.132f,0,.034f,.009f,.011f));
+                profile.Add(S(Run,0,2.132f,0,.013f,.004f,.003f));
+                Body(skin,skin,edge,profile.ToArray());
                 int bars=cu ? N(29,16,5) : N(49,21,7);
                 for(int i=1;i<=bars;i++)
                 {
@@ -993,6 +1175,145 @@ namespace Crossing
                 }
             }
 
+            // One closed casting from aft to nose. The inboard return clears
+            // the ram while the outer cheek rises continuously from the boot.
+            private void BluewaySheer(int s)
+            {
+                // x = centre of sponson, w = half-beam. Seat remains the cap
+                // height in the straight body. Rise pulls up the rolled crown.
+                Vector3[] Ring(float z,float x,float w,float bottom,float seat,float rise,float reveal=0)
+                {
+                    float h=seat-bottom;
+                    Vector3 At(float u,float v,float crest=0,float inner=0) =>
+                        P(s*(x+w*u+reveal*inner),bottom+h*v+rise*crest,z);
+                    return new[]{
+                        At(.81f,0), At(1,.16f), At(1,.82f),
+                        At(.941f,.934f,.31f), At(.824f,.99f,.58f),
+                        At(.65f,1,.81f), At(.445f,1,.956f),
+                        At(.236f,1,1), At(.031f,1,.991f),
+                        // Roll a thin lip over the inboard ram pocket. The shoulder
+                        // lands on a wide sill, then returns to the uncut hull.
+                        At(-.176f,1,.969f), At(-.393f,1,.93f),
+                        At(-.68f,1,.88f,.12f), At(-.76f,.95f,.791f,.49f),
+                        At(-.84f,.884f,.716f,1.28f), At(-.89f,.81f,.65f,1.97f),
+                        At(-1,.67f,.375f,2.21f), At(-1,.57f,.335f,1.91f),
+                        At(-1,.45f,.335f), At(-1,.16f), At(-.81f,0)
+                    };
+                }
+                var rows=new[]{
+                    Ring(-8.441f,2.82f,.373f,.295f,1.051f,0),
+                    Ring(-8.06f,2.866f,.691f,.306f,1.245f,0),
+                    Ring(-7.411f,2.956f,.739f,.312f,1.318f,0),
+                    Ring(4.78f,2.963f,.731f,.309f,1.324f,0),
+                    Ring(5.08f,2.96f,.721f,.311f,1.318f,0),
+                    Ring(5.207f,2.96f,.718f,.312f,1.282f,.103f,.012f),
+                    Ring(5.277f,2.96f,.716f,.312f,1.256f,.452f,.022f),
+                    Ring(5.324f,2.96f,.715f,.312f,1.24f,.813f,.033f),
+                    Ring(5.362f,2.96f,.714f,.312f,1.232f,.924f,.044f),
+                    Ring(5.436f,2.96f,.713f,.312f,1.219f,.996f,.082f),
+                    Ring(5.58f,2.958f,.709f,.312f,1.191f,1.047f,.167f),
+                    Ring(5.863f,2.954f,.705f,.311f,1.15f,1.07f,.278f),
+                    Ring(6.306f,2.95f,.692f,.31f,1.096f,1.043f,.299f),
+                    Ring(6.72f,2.946f,.679f,.309f,1.032f,.981f,.308f),
+                    Ring(7.13f,2.94f,.663f,.308f,.957f,.882f,.298f),
+                    Ring(7.49f,2.936f,.644f,.308f,.892f,.723f,.239f),
+                    Ring(7.753f,2.931f,.628f,.308f,.821f,.555f,.196f),
+                    Ring(7.994f,2.933f,.574f,.311f,.771f,.371f,.135f),
+                    Ring(8.148f,2.934f,.497f,.314f,.722f,.244f,.06f),
+                    Ring(8.292f,2.936f,.389f,.318f,.675f,.126f),
+                    Ring(8.38f,2.937f,.288f,.321f,.642f,.067f),
+                    Ring(8.427f,2.938f,.203f,.322f,.624f,.021f)
+                };
+                if(!near)
+                {
+                    // Retain the crest, the recess and the lamp seat even in silhouette LOD.
+                    int[] stations=far ? new[]{0,1,2,3,5,7,10,12,14,16,18,20,21}
+                        : new[]{0,1,2,3,4,5,7,8,10,11,12,13,14,15,16,17,18,19,20,21};
+                    int[] arc=far ? new[]{0,1,2,5,7,10,11,12,13,14,15,16,17,18,19}
+                        : new[]{0,1,2,4,5,7,9,11,12,13,14,15,16,17,18,19};
+                    rows=Array.ConvertAll(stations,k=>Array.ConvertAll(arc,i=>rows[k][i]));
+                }
+                int count=rows[0].Length;
+                int last=rows.Length-1;
+                void CapEnd(int k,int direction)
+                {
+                    var row=rows[k];
+                    var centre=(row[0]+row[count-1]+row[count/2]+row[count/2-1])*.25f;
+                    for(int i=0;i<count;i++)
+                        M.Triangle(centre,row[i],row[(i+count+direction*s)%count],Frost);
+                }
+                CapEnd(0,-1);
+                CapEnd(last,1);
+                Color32 swatch=((Color)new Color32((byte)((Pearl>>16)&255),(byte)((Pearl>>8)&255),(byte)(Pearl&255),0)).linear;
+                for(int k=0;k<=last;k++)
+                {
+                    var row=rows[k];
+                    for(int i=0;i<count;i++)
+                    {
+                        int next=(i+1)%count;
+                        Vector3 across=(row[next]-row[i]).normalized+
+                            (row[i]-row[(i+count-1)%count]).normalized;
+                        Vector3 along=(rows[Math.Min(k+1,last)][i]-row[i]).normalized+
+                            (row[i]-rows[Math.Max(k-1,0)][i]).normalized;
+                        Vector3 n=Vector3.Cross(across,along).normalized*s;
+                        int index=M.Add(row[i],n,swatch);
+                        if(k==0) continue;
+                        // Complete each cell after all four corners exist.
+                        void Join(int a,int b)
+                        {
+                            if(s>0) M.Face(a-count,b-count,b,a);
+                            else M.Face(b-count,a-count,a,b);
+                        }
+                        if(i>0) Join(index-1,index);
+                        if(i==count-1) Join(index,index-count+1);
+                    }
+                }
+            }
+
+            // Sweep a rounded guard and the lamp profiles over their actual
+            // contact paths. Coordinates are authored on the positive side.
+            private void BluewayTrim(int s,Vector3[] path,float radius,float height,uint paint,bool lens)
+            {
+                int count=lens ? N(10,8,6) : N(14,10,8);
+                int last=path.Length-1;
+                Color32 tint=((Color)new Color32((byte)((paint>>16)&255),(byte)((paint>>8)&255),
+                    (byte)(paint&255),(byte)(paint>>24))).linear;
+                Vector3 Reflect(Vector3 p)=>P(s*p.x,p.y,p.z);
+                int first=-1;
+                var aft=new Vector3[count]; var fore=new Vector3[count];
+                for(int k=0;k<=last;k++)
+                {
+                    Vector3 tangent=path[Math.Min(last,k+1)]-path[Math.Max(0,k-1)];
+                    Vector3 outboard=Vector3.Cross(Vector3.up,tangent).normalized;
+                    float taper=lens && (k==0 || k==last) ? .38f : 1;
+                    for(int j=0;j<count;j++)
+                    {
+                        float t=Tau*j/count;
+                        Vector3 side=outboard*Mathf.Cos(t), rise=Y(Mathf.Sin(t));
+                        Vector3 position=path[k]+taper*(radius*side+height*rise);
+                        int v=M.Add(Reflect(position),Reflect(side*height+rise*radius).normalized,tint);
+                        if(k==0) aft[j]=Reflect(position);
+                        if(k==last) fore[j]=Reflect(position);
+                        if(first<0) first=v;
+                    }
+                }
+                for(int k=1;k<=last;k++)
+                for(int j=0;j<count;j++)
+                {
+                    int a=first+(k-1)*count+j, b=first+(k-1)*count+(j+1)%count;
+                    if(s>0) M.Face(a,b,b+count,a+count);
+                    else M.Face(b,a,a+count,b+count);
+                }
+                // At the narrow light ends an edge fan produces slivers too
+                // small for Unity to normalize. Span each sector from its axis.
+                for(int j=0;j<count;j++)
+                {
+                    int i=(j+(s>0?1:0))%count, h=(j+(s>0?0:1))%count;
+                    M.Triangle(Reflect(path[0]),aft[i],aft[h],paint);
+                    M.Triangle(Reflect(path[last]),fore[h],fore[i],paint);
+                }
+            }
+
             // CU-U11 and CU-N11 · Blueway. Rounded landing horns, protected
             // black waterline collar, open doors and actual seating behind glass.
             internal void Blueway()
@@ -1002,28 +1323,57 @@ namespace Crossing
                 {
                     Body(Tyre,Oil,Black,
                         S(-8.5f,2.80f*s,.39f,-.535f,.304f),S(-8.16f,2.87f*s,.74f,-.732f,.324f),
-                        S(-7.46f,2.935f*s,.815f,-.88f,.329f),S(6.673f,2.987f*s,.763f,-.88f,.329f),
-                        S(7.767f,2.974f*s,.693f,-.674f,.327f),S(8.273f,2.941f*s,.501f,-.31f,.331f),
-                        S(8.5f,2.922f*s,.19f,-.061f,.331f));
-                    Body(Frost,Pearl,Chalk,
-                        S(-8.441f,s*2.82f,.373f,.295f,1.051f),S(-8.06f,s*2.866f,.691f,.306f,1.245f),
-                        S(-7.411f,s*2.956f,.739f,.312f,1.318f,.176f),S(4.78f,s*2.963f,.731f,.309f,1.324f,.171f),
-                        S(5.228f,s*2.941f,.696f,.312f,1.172f),S(7.753f,s*2.931f,.628f,.308f,.798f),
-                        S(8.205f,s*2.933f,.477f,.316f,.723f),S(8.427f,s*2.938f,.203f,.322f,.634f));
-                    // Raised after edge and a descending, convex swept nose.
-                    Body(Pearl,Chalk,Pearl,
-                        S(5.267f,s*2.992f,.484f,1.132f,1.359f,.095f),
-                        S(5.376f,s*2.969f,.435f,1.087f,2.131f,.169f),
-                        S(5.58f,s*2.962f,.487f,1.039f,2.238f,.169f),
-                        S(6.306f,s*2.964f,.536f,.944f,2.098f,.19f),
-                        S(7.13f,s*2.961f,.575f,.817f,1.767f,.214f),
-                        S(7.757f,s*2.931f,.619f,.739f,1.344f,.171f),
-                        S(8.174f,s*2.936f,.476f,.692f,.945f),
-                        S(8.384f,s*2.937f,.251f,.601f,.730f));
-                    var a=P(s*3.447f,.702f,8.148f); var b=P(s*3.162f,.602f,8.431f); var c=P(s*2.759f,.594f,8.431f);
-                    M.Beam(a,b,.062f,.127f,Oil); M.Beam(b,c,.061f,.127f,Oil);
-                    M.Beam(a+X(s*.027f),b+Z(.037f),.026f,.071f,Lamp);
-                    M.Beam(b+Z(.037f),c+Z(.037f),.026f,.071f,Lamp);
+                        S(-7.46f,2.935f*s,.723f,-.88f,.329f),S(6.673f,2.987f*s,.659f,-.88f,.329f),
+                        S(7.767f,2.974f*s,.59f,-.674f,.327f),
+                        S(8.051f,2.956f*s,.504f,-.472f,.329f),
+                        S(8.273f,2.941f*s,.351f,-.31f,.331f),
+                        S(8.381f,2.934f*s,.208f,-.189f,.332f),
+                        S(8.429f,2.929f*s,.116f,-.103f,.332f));
+                    BluewayTrim(s,new[]{
+                        P(3.442f,.144f,-8.104f),P(3.583f,.144f,-7.465f),
+                        P(3.60f,.144f,6.673f),P(3.559f,.144f,7.575f),
+                        P(3.506f,.144f,7.827f),P(3.435f,.144f,8.016f),
+                        P(3.317f,.144f,8.176f),P(3.177f,.144f,8.283f),
+                        P(3.046f,.144f,8.339f),P(2.927f,.144f,8.35f),
+                        P(2.808f,.144f,8.335f),P(2.669f,.144f,8.278f),
+                        P(2.549f,.144f,8.174f),P(2.462f,.144f,8.004f),
+                        P(2.435f,.144f,7.784f),P(2.458f,.144f,7.45f)
+                    },.15f,.216f,Tyre,false);
+                    BluewaySheer(s);
+                    // The lamp turns across the front face of the horn. A
+                    // side-only strip disappears on the opposite quarter.
+                    // Coarse stations interpolate across omitted cast sections.
+                    var seat=new[]{
+                        P(3.584f,.652f,7.49f),P(3.58f,.648f,7.54f),
+                        P(3.559f,.634f,7.753f),P(far?3.481f:3.507f,.609f,7.994f),
+                        P(3.431f,.591f,8.148f),P(far?3.357f:3.37f,.578f,8.23f),
+                        P(far?3.303f:3.325f,.57f,8.292f),
+                        P(far?3.267f:3.278f,.561f,8.333f),
+                        P(3.225f,.55f,8.38f),P(3.18f,.545f,8.405f),
+                        P(3.143f,.542f,8.426f),P(3.086f,.54f,8.429f),
+                        P(2.938f,.54f,8.429f),P(2.79f,.54f,8.429f),
+                        P(2.736f,.542f,8.426f),P(2.695f,.545f,8.405f),
+                        P(2.649f,.55f,8.38f)
+                    };
+                    BluewayTrim(s,seat,.021f,.056f,Oil,true);
+                    var light=(Vector3[])seat.Clone();
+                    for(int j=0;j<seat.Length;j++)
+                    {
+                        Vector3 tangent=seat[Math.Min(seat.Length-1,j+1)]-seat[Math.Max(j-1,0)];
+                        light[j]+=Vector3.Cross(Vector3.up,tangent).normalized*.019f;
+                    }
+                    light[0]=Vector3.Lerp(light[0],light[1],.68f);
+                    int end=light.Length-1;
+                    light[end]=Vector3.Lerp(light[end],light[end-1],.68f);
+                    BluewayTrim(s,light,.009f,.029f,Lamp,true);
+                    // Retain the existing ram axis. The fixed clevis now spans the recess.
+                    if(!far)
+                    {
+                        Vector3 pin=P(s*2.497f,1.301f,6.119f);
+                        Block(pin+X(s*.277f),P(.476f,.236f,.203f),Steel,.031f,.013f);
+                        M.Pipe(pin-X(s*.084f),pin+X(s*.105f),.094f,Oil,N(12,8,6));
+                        M.Pipe(pin-X(s*.094f),pin-X(s*.082f),.052f,Nickel,N(10,7,6));
+                    }
                     RailRun(P(s*3.302f,1.283f,-7.401f),P(s*3.302f,1.312f,4.685f),12,.65f,Nickel);
                     Bollard(P(s*2.956f,1.312f,4.513f),Nickel);
                     Bollard(P(s*2.947f,1.303f,-7.238f),Nickel);
@@ -1041,9 +1391,6 @@ namespace Crossing
                         if(near) for(int k=0;k<6;k++)
                             M.Box(s*2.205f,.887f,z-.247f+k*.096f,.042f,.123f,.054f,Oil);
                     }
-                    M.Beam(P(s*2.759f,2.173f,5.681f),P(s*2.716f,2.056f,6.268f),.031f,.021f,Nickel);
-                    for(int i=0;i<4;i++)
-                        Stud(P(s*3.49f,1.371f,5.992f+i*.289f),X(s),.032f,Steel);
                 }
                 M.Beam(P(-2.702f,1.098f,-8.172f),P(2.702f,1.098f,-8.172f),.282f,.75f,Pearl);
                 RailRun(P(-2.741f,1.426f,-8.169f),P(2.741f,1.426f,-8.169f),6,.363f,Nickel);
@@ -1056,7 +1403,7 @@ namespace Crossing
             {
                 int steps=N(7,4,2);
                 var v=new List<Vector3>();
-                const float front=-3.17f,back=-7.57f,r=.839f,w=2.134f;
+                const float front=-3.17f,back=-7.57f,r=1.287f,w=2.134f;
                 v.Add(P(.713f,y,front-inset));
                 for(int k=0;k<4;k++)
                 {
@@ -1077,14 +1424,31 @@ namespace Crossing
                 var head=Cabin(2.778f,.116f);
                 if(glass)
                 {
-                    Band(sill,head,Pane,false);
+                    // Non-emissive cobalt. Use the existing RidgeGlass vertex tint and
+                    // leave the shared clear material and other vessels untouched.
+                    Band(sill,head,0x0a53cc,false);
                     return;
                 }
                 var foot=Cabin(.733f,0); var band=Cabin(1.248f,0);
                 var inside=Cabin(1.285f,.146f); var floor=Cabin(.746f,.146f);
                 Band(foot,band,Pearl,false); Band(band,sill,Frost,false);
                 Band(sill,inside,Nickel,false); Band(inside,floor,Ink,false);
-                Rim(sill,.041f,Ink,false); Rim(head,.069f,Ink,false);
+                // The centre station supports a mullion. A straight,
+                // capped beam at the far level must run past that station
+                // in one piece to avoid four pairs of internal end caps.
+                void Frame(Vector3[] loop,float width)
+                {
+                    if(!far){Rim(loop,width,Ink,false);return;}
+                    int from=0;
+                    for(int i=1;i<loop.Length;i++)
+                    {
+                        if(i+1<loop.Length && loop[from].x==loop[i].x && loop[i].x==loop[i+1].x)continue;
+                        Wire(loop[from],loop[i],width,Ink);
+                        from=i;
+                    }
+                }
+                Frame(sill,.041f);
+                Frame(head,.069f);
                 int stride=N(7,4,2)+2;
                 for(int i=0;i<sill.Length;i++)
                 {
@@ -1098,8 +1462,8 @@ namespace Crossing
                         M.Beam(sill[i],head[i],.067f,.061f,Ink);
                 }
                 // Curved rolled roof with a real underside and raised hatches.
-                var eave=Cabin(2.742f,-.052f); var fascia=Cabin(2.915f,-.069f);
-                var shoulder=Cabin(3.036f,.011f); var crown=Cabin(3.137f,.316f);
+                var eave=Cabin(2.742f,-.052f); var fascia=Cabin(2.846f,-.069f);
+                var shoulder=Cabin(2.988f,.024f); var crown=Cabin(3.119f,.316f);
                 var inner=Cabin(3.185f,.642f);
                 Cap(eave,P(0,2.74f,-5.37f),Frost,false);
                 Band(eave,fascia,Pearl); Band(fascia,shoulder,Chalk);
@@ -1130,7 +1494,7 @@ namespace Crossing
                     Rod(P(s*1.705f,2.521f,-5.38f),P(s*1.705f,2.781f,-5.38f),.047f,Steel);
                     // A padded bench meets the back wall, clear of the entry.
                     Block(P(s*.476f,1.153f,-6.849f),P(.924f,.214f,.587f),Bench);
-                    Block(P(s*.476f,1.493f,-7.114f),P(.924f,.659f,.147f),Bench);
+                    Block(P(s*.476f,1.493f,-7.114f),P(.924f,.659f,.147f),Bench,.041f,.018f);
                     M.Box(s*.475f,.902f,-6.872f,.696f,.311f,.371f,Ink);
                     Rod(P(s*1.067f,.748f,-4.672f),P(s*1.067f,1.624f,-4.672f),.059f,Nickel);
                     Block(P(s*1.04f,1.608f,-4.672f),P(.429f,.071f,.48f),Steel);

@@ -1,0 +1,329 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        internal int StageServiceSite(int seat,Hull kind,(int X,int Y) point)
+        {
+            var actor=RidgeAdd(seat,kind,point);
+            if (RidgeDesigns.Building(kind)) RefreshBuildings();
+            return actor.Id;
+        }
+    }
+
+    public static partial class DuelChecks
+    {
+        // Opt-in opening. Neither seat receives staged actors, orders,
+        // income, research, a selected start, or the other seat's report.
+        public static void FactionOpponent()
+        {
+            FactionResponse();
+            FactionDenial();
+            FactionCare();
+            FactionBlockade();
+            FactionOpening(Side.FarShore);
+            FactionOpening(Side.Custodians);
+        }
+
+        private static (int X,int Y) ServiceBay(DuelView v)
+        {
+            int sign=v.Seat==0 ? -1 : 1;
+            var map=v.Layout;
+            for (int x=Bank+25000;x<map.Margin-25000;x+=10000)
+            for (int y=map.Top+25000;y<map.Bottom-25000;y+=10000)
+            {
+                int px=OriginX+sign*x;
+                if (v.Units.Any(c=>Math.Abs(c.X-px)<25000 && Math.Abs(c.Y-y)<25000) ||
+                    !RidgeConvoy.Fits(map,Hull.Cradle,px,y) ||
+                    !map.Fits(new RidgeSite(0,v.Seat,Hull.Workshop,px,y)) ||
+                    !map.Clear(px-sign*16000,y,px,y)) continue;
+                return (px,y);
+            }
+            throw new InvalidOperationException("No clear service bay");
+        }
+
+        // Staged depot, light occupant and Bailiff. The blocker has no
+        // orders. The AI must use the observed machine at this actual exit.
+        public static void FactionBlockade()
+        {
+            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var cfg=RidgeConfig.Default;
+            for (int seat=0;seat<2;seat++)
+            {
+                var west=seat==0 ? Side.Custodians : Side.FarShore;
+                var d=new Duel(Arena.Ridge,west,Side.Custodians,cfg,false,map);
+                var point=ServiceBay(d.View(seat));
+                int host=d.StageServiceSite(seat,Hull.Depot,point);
+                var door=new RidgeSite(host,seat,Hull.Depot,point.X,point.Y).Exit(0);
+                int other=d.FleetActor(1-seat,Hull.Worker,door);
+                int stand=door.X+(seat==0 ? 1 : -1)*(Duel.Gap(Hull.Bailiff,Hull.Worker)+Clearance);
+                int rig=d.FleetActor(seat,Hull.Bailiff,(stand,door.Y));
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Exit counter setup");
+                d.Step();
+                d.Think(seat);
+                var order=Actor(d,seat,rig).Detail;
+                Require(order.Mode==FieldOp.Dislodge && order.Target==other,"Bailiff missed a blocked exit");
+                Advance(d,cfg.CaptureTicks+cfg.ThinkTicks);
+                var displaced=Actor(d,1-seat,other);
+                Require((displaced.X,displaced.Y)!=door,"Bailiff did not move the blocking machine");
+            }
+            Console.WriteLine("PASS staged observed exit blocker and physical Bailiff response on both banks");
+        }
+
+        // Staged casualties and service equipment. Think has to select the
+        // patient and keep it still through a real, paid repair interval.
+        public static void FactionCare()
+        {
+            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var cfg=RidgeConfig.Default;
+            for (int seat=0;seat<2;seat++)
+            foreach (var side in new[]{Side.Custodians,Side.FarShore})
+            {
+                var west=seat==0 ? side : side==Side.Custodians ? Side.FarShore : Side.Custodians;
+                var d=new Duel(Arena.Ridge,west,Side.Custodians,cfg,false,map);
+                var kind=side==Side.Custodians ? Hull.Cradle : Hull.Workshop;
+                var action=side==Side.Custodians ? FieldOp.Recover : FieldOp.Service;
+                var point=ServiceBay(d.View(seat));
+                int rig=d.StageServiceSite(seat,kind,point);
+                var door=RidgeConvoy.Door(new RidgeSite(rig,seat,kind,point.X,point.Y),Hull.Patrol,0);
+                int patient=d.FleetActor(seat,Hull.Patrol,door,50);
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Field service setup");
+                d.Step();
+                d.Think(seat);
+                var provider=Actor(d,seat,rig);
+                Require(provider.Detail.Mode==action && provider.Detail.Target==patient &&
+                    Actor(d,seat,patient).State==Work.Idle,
+                    $"Bank {seat} interrupted {kind} {provider.Detail.Mode} {Actor(d,seat,patient).State}");
+                Advance(d,cfg.RepairTicks+1);
+                Require(Actor(d,seat,patient).Health>50,$"Bank {seat} {kind} did not restore its patient");
+            }
+            Console.WriteLine("PASS staged Cradle and workshop orders through paid repair on both banks");
+        }
+
+        // Staged and funded, with short construction and high gun damage.
+        // The new deck itself is paid for, built and attacked by order.
+        // Adding one friendly on it must suppress the breach order.
+        public static void FactionDenial()
+        {
+            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var cfg=RiverSettings();
+            for (int seat=0;seat<2;seat++)
+            foreach (bool friend in new[]{false,true})
+            {
+                var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+                var v=d.View(seat);
+                const int span=2;
+                int dir=seat==0 ? -1 : 1;
+                Require(v.Layout.TryBridgeSite(span,SouthY,out int y),"No candidate field crossing");
+                var builder=Own(d,seat,Hull.Worker);
+                d.StageReach(builder.Id,(v.Layout.Approach(span,seat).X,y));
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Field counter setup");
+                Order(d,seat,Maneuver.SiteBridge,builder.Id,span,y);
+                Advance(d,1+cfg.ThinkTicks*((cfg.BridgeTicks(v.Own,true)+cfg.ThinkTicks-1)/cfg.ThinkTicks));
+                Require(d.View(seat).Layout.Open(span),"Paid deck did not open");
+                int gun=d.FleetActor(seat,Hull.Heavy,(OriginX+dir*11500,y+2500));
+                int scout=d.FleetActor(seat,Hull.Scout,(OriginX+dir*17000,y));
+                d.FleetActor(1-seat,Hull.Patrol,(OriginX-2500,y));
+                d.FleetActor(1-seat,Hull.Patrol,(OriginX+2500,y));
+                if (friend) d.FleetActor(seat,Hull.Patrol,(OriginX,y));
+                var before=d.View(seat);
+                Require(RidgeBridgePermit.Target(before,span),"Deck needs a current spotter");
+                d.Think(seat);
+                Require(Actor(d,seat,scout).Detail.Deployed,$"No live scout report on bank {seat}");
+                Require((Actor(d,seat,gun).State==Work.Breach)!=friend,
+                    $"Wrong breach decision on bank {seat}, friendly traffic {friend}");
+                d.Step();
+                Require((d.View(seat).Passages[span].Health<before.Passages[span].Health)!=friend,
+                    $"Breach shot did not match bank {seat} orders");
+            }
+            Console.WriteLine("PASS staged field-deck spotting, breach and friendly-traffic veto on both banks");
+        }
+
+        private static void FactionOpening(Side west)
+        {
+            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var cfg=RidgeConfig.Default;
+            var d=new Duel(Arena.Ridge,west,west==Side.FarShore ? Side.Custodians : Side.FarShore,cfg,false,map);
+            d.Think(0);
+            d.Think(1);
+            Require(d.BothReady && cfg.Fog,"Faction opening must use two committed, screened opponents");
+            d.Step();
+            var reports=new[]{new FactionReport(d.View(0)),new FactionReport(d.View(1))};
+            while (d.Tick<=40000 && d.Winner<0)
+            {
+                for (int seat=0;seat<2;seat++)
+                {
+                    var before=d.View(seat);
+                    d.Think(seat);
+                    reports[seat].Observe(before,d.View(seat));
+                }
+                if (reports.All(r=>r.Complete))
+                {
+                    foreach(var report in reports) Console.WriteLine($"PASS autonomous {map.Code} {report}");
+                    return;
+                }
+                Advance(d,cfg.ThinkTicks);
+            }
+            throw new InvalidOperationException($"Incomplete faction opening at {d.Tick} on {map.Code}: " +
+                $"{reports[0]}, {reports[1]}");
+        }
+
+        private sealed class FactionReport
+        {
+            private readonly int seat;
+            private readonly Side side;
+            private readonly HashSet<Hull> orders=new();
+            private readonly Dictionary<Hull,int> arrived=new();
+            private readonly Dictionary<string,int> actions=new();
+            private readonly Dictionary<int,(int Credits,int Delivered)> transfers=new();
+            private int shop,originX,originY,destination;
+            private int supports;
+            internal FactionReport(DuelView start)
+            {
+                seat=start.Seat;
+                side=start.Own;
+                Require(start.Stock==start.Config.StartAlloy && start.Rare==0 && start.Doctrine==0 &&
+                    !start.Units.Any(c=>RidgeDesigns.Added(c.Kind)),"Expected an ordinary economic opening");
+            }
+            internal bool Complete=>supports==2 && RidgeDesigns.All.Where(d=>d.Side==side).All(d=>
+                orders.Contains(d.Kind) && arrived.ContainsKey(d.Kind)) &&
+                (side==Side.Custodians ? actions.ContainsKey("clinic") && actions.ContainsKey("ward") &&
+                    actions.ContainsKey("sluice receipt") && actions.ContainsKey("service") :
+                    actions.ContainsKey("survey") && actions.ContainsKey("transfer receipt") &&
+                    actions.ContainsKey("canopy") && actions.ContainsKey("relocated"));
+            internal void Observe(DuelView before,DuelView after)
+            {
+                int tick=before.Tick;
+                void Seen(string label) { if (!actions.ContainsKey(label)) actions.Add(label,tick); }
+                int links=0;
+                foreach (var c in after.Units)
+                {
+                    if (c.Seat!=seat) continue;
+                    if (c.Placement && RidgeDesigns.Added(c.PlannedKind))
+                    {
+                        Require(RidgeDesigns.Supports(side,c.PlannedKind),"Wrong faction foundation");
+                        orders.Add(c.PlannedKind);
+                    }
+                    foreach (var j in c.Jobs)
+                    {
+                        if (!RidgeDesigns.Added(j.Kind)) continue;
+                        Require(RidgeDesigns.Supports(side,j.Kind) && RidgeDesigns.CanProduce(c.Kind,j.Kind) &&
+                            j.Alloy==after.Config.Price(j.Kind) && j.Rare==after.Config.RareCost(j.Kind),
+                            $"Invalid specialist receipt at {c.Kind} for {j.Kind}");
+                        orders.Add(j.Kind);
+                    }
+                    if (!RidgeDesigns.Added(c.Kind)) continue;
+                    if (c.BuildTicks>0) { orders.Add(c.Kind); continue; }
+                    if (!arrived.ContainsKey(c.Kind)) arrived[c.Kind]=tick;
+                    if (c.Kind is Hull.Substation or Hull.Crane) links++;
+                    if (c.Kind==Hull.Clinic && c.Detail.Deployed && !c.Detail.Offline && after.Units.Any(w=>
+                        w.Seat==seat && w.Kind==Hull.Worker && w.Detail.Mode==FieldOp.Service && w.Detail.Target==c.Id))
+                        Seen("clinic");
+                    if (c.Kind==Hull.Ward && c.Detail.Deployed) Seen("ward");
+                    if (c.Kind==Hull.Sluice && c.Crew.Credits>0) Seen("sluice receipt");
+                    if (c.Kind==Hull.Procession && c.Detail.Mode==FieldOp.Service && !c.Detail.Offline &&
+                        c.GridHeld==0 && before.Units.Any(p=>p.Id==c.Id && p.Detail.Mode==FieldOp.Service))
+                        Seen("service");
+                    if (c.Kind==Hull.Thimble && c.Detail.Deployed) Seen("survey");
+                    if (c.Kind==Hull.Sifter && c.Detail.Mode==FieldOp.Transfer) Seen("transfer");
+                    if (c.Kind==Hull.Thimble && c.Detail.Mode==FieldOp.Transfer)
+                    {
+                        if (transfers.TryGetValue(c.Id,out var paid) && c.Crew.Credits>paid.Credits &&
+                            after.Delivered>paid.Delivered) Seen("transfer receipt");
+                        if (c.Cargo>0) transfers[c.Id]=(c.Crew.Credits,after.Delivered);
+                    }
+                    if (c.Kind==Hull.Parasol && c.Detail.Deployed) Seen("canopy");
+                    if (c.Kind==Hull.Mover && c.Detail.Load!=0 && !c.Detail.Returning)
+                    {
+                        Seen("lifting");
+                        shop=c.Detail.Load;
+                        originX=c.Detail.OriginX;
+                        originY=c.Detail.OriginY;
+                        destination=c.Detail.Destination;
+                    }
+                    if (c.Kind==Hull.Workshop && c.Id==shop && (c.X,c.Y)!=(originX,originY) &&
+                        after.Units.Any(p=>p.Id==destination && p.Kind==Hull.Crane &&
+                            RidgeActions.LiftReach(c.X,c.Y,p.X,p.Y))) Seen("relocated");
+                    if (c.State==Work.Engineer) Seen(c.Kind+" bridge");
+                    if (c.Detail.Mode==FieldOp.Sweep) Seen("sweep");
+                    if (c.Detail.Mode==FieldOp.Dislodge) Seen("dislodge");
+                    if (c.Detail.Mode is FieldOp.Sweep or FieldOp.Dislodge &&
+                        !before.Units.Any(p=>p.Id==c.Id && p.Detail.Mode==c.Detail.Mode))
+                        Require(before.Units.Any(e=>e.Seat!=seat && e.Id==c.Detail.Target),
+                            "Specialist order selected a hidden opponent");
+                }
+                supports=Math.Max(supports,links);
+            }
+            public override string ToString()=>$"bank {seat} {side}, ordered {string.Join(",",orders)} " +
+                $"released {string.Join(",",arrived.Select(p=>p.Key+"@"+p.Value))} links {supports} " +
+                $"actions {string.Join(",",actions.Select(p=>p.Key+"@"+p.Value))}";
+        }
+
+        // Staged positions only. A deployed support is worth countering
+        // despite a closer guard. Against the same pair beyond detection,
+        // the command and serialized seat report must agree with no support.
+        public static void FactionResponse()
+        {
+            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var cfg=RidgeConfig.Default;
+            for(int seat=0;seat<2;seat++)
+            {
+                int other=1-seat;
+                Hull role=seat==0 ? Hull.Ward : Hull.Parasol;
+                Duel Start() => new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+                var shown=Start();
+                var hidden=Start();
+                var absent=Start();
+                var v=shown.View(seat);
+                int dir=seat==0 ? -1 : 1;
+                (int X,int Y) FindSite(int bank)
+                {
+                    int sign=bank==seat ? dir : -dir;
+                    for (int x=Bank+20000;x<map.Margin-24000;x+=7000)
+                    for (int y=map.Top+15000;y<map.Bottom-15000;y+=7000)
+                    {
+                        int px=OriginX+x*sign;
+                        int end=px+sign*6000;
+                        if (!v.Layout.Clear(px,y,end,y) || !v.Layout.FireLine(px,y,end,y) ||
+                            !RidgeConvoy.Fits(v.Layout,role,end,y) ||
+                            shown.View(bank).Units.Any(c=>Math.Abs(c.X-px)<30000 && Math.Abs(c.Y-y)<30000)) continue;
+                        return (px,y);
+                    }
+                    throw new InvalidOperationException("No unoccupied counterplay lane");
+                }
+                var spot=FindSite(seat);
+                var far=FindSite(other);
+                int gun=0,target=0;
+                foreach(var d in new[]{shown,hidden,absent})
+                {
+                    gun=d.FleetActor(seat,Hull.Heavy,spot);
+                    int decoy=d.FleetActor(other,Hull.Patrol,(spot.X-dir*3000,spot.Y));
+                    int plant=d==absent ? 0 : d.FleetActor(other,role,d==shown ?
+                        (spot.X+dir*6000,spot.Y) : (far.X-dir*6000,far.Y));
+                    Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Faction counter setup");
+                    Order(d,seat,Maneuver.Stance,gun,(int)FirePolicy.Hold);
+                    Order(d,other,Maneuver.Stance,decoy,(int)FirePolicy.Hold);
+                    if (plant>0) Order(d,other,Maneuver.Operate,plant,(int)FieldOp.Deploy);
+                    Advance(d,1+cfg.ThinkTicks*((cfg.RepairTicks+cfg.ThinkTicks-1)/cfg.ThinkTicks));
+                    if (d==shown)
+                    {
+                        target=plant;
+                        Require(Actor(d,seat,target).Detail.Deployed,"Visible field support failed to deploy");
+                    }
+                    else if (d==hidden) Require(!d.View(seat).Units.Any(c=>c.Id==plant),"Hidden field support was visible");
+                    Order(d,seat,Maneuver.Stance,gun,(int)FirePolicy.Free);
+                    d.Think(seat);
+                }
+                Require(Actor(shown,seat,gun).AttackId==target,$"No legal {role} counter from bank {seat}");
+                Require(SeatPacket(hidden.View(seat)).SequenceEqual(SeatPacket(absent.View(seat))),
+                    $"A hidden {role} altered the bank {seat} decision");
+            }
+            Console.WriteLine("PASS staged support counter and hidden/absent comparison on both banks");
+        }
+    }
+}

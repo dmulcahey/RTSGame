@@ -36,6 +36,19 @@ namespace Crossing
             var p=v.Passages[i];
             return p.Builder>0 && (p.Side==v.Seat || p.Seen) ? p.Y : v.Layout.SpanY(i);
         }
+        private static string BridgeBuilderName(DuelView v,int id)
+        {
+            var actor=RidgeSelection.Find(v,id);
+            return (actor==null ? "Crew" : RidgeDesigns.Name(v.Own,actor.Kind))+" #"+id;
+        }
+
+        private string BridgeRequirement(DuelView v,int y)
+        {
+            var actor=RidgeSelection.Find(v,bridgeWorker);
+            return actor==null ? "" : PanelPermit(v,crossing).Requirement(actor,y);
+        }
+
+        private static string CableRating => $"{RidgeMap.CableHalfWidth*.002f:0.##} m cable";
         private int GuideBridgeY(DuelView v,int i)
         {
             if (planning && !v.Passages[i].Built)
@@ -114,7 +127,7 @@ namespace Crossing
                 if (permit.ChooseSite && permit.CanSelect(worker) && BridgeReaches(v.Layout,crossing).Length>0)
                     return true;
             }
-            Notice("Site selection ended. Check your worker, the crossing and available alloy.");
+            Notice("Site selection ended. Check the crew, crossing and available alloy.");
             return false;
         }
 
@@ -139,7 +152,8 @@ namespace Crossing
                 {
                     var worker=PlacingBridge ? RidgeSelection.Find(v,bridgeWorker) :
                         BridgeCrew(v,PanelPermit(v,span),out _,out _);
-                    if (v.Layout.TryBridgeSite(span,worker?.Y??CameraLatitude(v.Layout),out int y)) proposal=y;
+                    if (worker!=null && PanelPermit(v,span).SuggestedLanding(worker,out int at)) proposal=at;
+                    else if (v.Layout.TryBridgeSite(span,CameraLatitude(v.Layout),out int y)) proposal=y;
                 }
                 // SpanY for an empty permit is not a usable location.
                 if (!proposal.HasValue || !v.Layout.CanBridge(span,proposal.Value))
@@ -161,7 +175,9 @@ namespace Crossing
             bridgeOverHud=true;
             if (!CheckBridgeWorker(v)) { ClearBridgeSite(); return; }
             var crew=RidgeSelection.Find(v,worker);
-            if (crew==null || !v.Layout.TryBridgeSite(span,preview ? crew.Y : (focus??crew.Y),out int site))
+            int site;
+            if (crew==null || !(preview || !focus.HasValue ? PanelPermit(v,span).SuggestedLanding(crew,out site) :
+                v.Layout.TryBridgeSite(span,focus.Value,out site)))
             { ClearBridgeSite(); Notice("No space for both landings in the current survey."); return; }
             bridgeFocus=site;
             if (preview) bridgeNudge=site;
@@ -216,9 +232,10 @@ namespace Crossing
         {
             if (!BridgePreview(v,out int y)) return bridgeNudge.HasValue ?
                 "Survey changed. Adjust the position before ordering." :
-                $"Worker #{bridgeWorker}   ·   Aim the centre line between the green banks.";
-            string state=BridgeAvailable(v,y) ? "Proposed" : "Order conflict";
-            return $"Worker #{bridgeWorker}   ·   {BridgePosition(v.Layout,y)} of Main   ·   {state}";
+                $"{BridgeBuilderName(v,bridgeWorker)}   ·   Aim between the green banks.";
+            string state=!BridgeAvailable(v,y) ? "Unavailable" :
+                RidgeSelection.Find(v,bridgeWorker)?.Kind==Hull.Shuttle ? CableRating : "Proposed";
+            return $"{BridgeBuilderName(v,bridgeWorker)}   ·   {BridgePosition(v.Layout,y)} of Main   ·   {state}";
         }
 
         private void ShiftBridgeSite(DuelView v,int direction)
@@ -281,9 +298,9 @@ namespace Crossing
             if (!PlacingBridge)
             {
                 bool ready=available && worker>0;
-                ui.Button(new Rect(30,473,258,38),"Preview near worker",
+                ui.Button(new Rect(30,473,258,38),"Preview near crew",
                     ()=>BeginBridgeSite(span,worker,v.ConfigRevision,preview:true),enabled:CanCommand && ready,size:15);
-                string label=ready ? $"Choose site   ·   Worker #{worker}" : "Choose site…";
+                string label=ready ? $"Choose site   ·   {BridgeBuilderName(v,worker)}" : "Choose site…";
                 ui.Button(new Rect(296,473,258,38),label,
                     ()=>BeginBridgeSite(span,worker,v.ConfigRevision),primary:ready,enabled:CanCommand && ready,size:15);
                 return;
@@ -309,11 +326,15 @@ namespace Crossing
             if (!PlacingBridge || view!=v || !CheckBridgeWorker(v)) { ClearBridgeSite(); return false; }
             var d=new Directive(Maneuver.SiteBridge,bridgeWorker,crossing,y);
             if (!v.Layout.CanBridge(crossing,y) || !BridgeAvailable(v,y))
-            { Notice("Site unavailable. Check the terrain and your other bridge orders."); return false; }
+            {
+                string need=BridgeRequirement(v,y);
+                Notice(need.Length>0 ? need : "Site unavailable. Check the terrain and other bridge orders.");
+                return false;
+            }
             if (!Send(d)) return false;
             ClearBridgeSite();
             painted=Sheet.None;
-            Acknowledge($"Worker #{d.Unit}   ·   Requested {PassageName(v.Layout,d.X)} at {BridgePosition(v.Layout,d.Y)} of Main.");
+            Acknowledge($"{BridgeBuilderName(v,d.Unit)}   ·   Requested {PassageName(v.Layout,d.X)} at {BridgePosition(v.Layout,d.Y)} of Main.");
             if (!planning) { bridgeRequest=d; bridgeNotice=message; }
             return true;
         }
@@ -328,11 +349,11 @@ namespace Crossing
             { bridgeNotice=null; return; }
             var p=v.Passages[d.X];
             if (p.Builder==d.Unit && p.Side==v.Seat && p.Y==d.Y)
-                Notice($"Worker #{d.Unit} assigned   ·   {PassageName(v.Layout,d.X)} at {BridgePosition(v.Layout,d.Y)} of Main.");
+                Notice($"{BridgeBuilderName(v,d.Unit)} assigned   ·   {PassageName(v.Layout,d.X)} at {BridgePosition(v.Layout,d.Y)} of Main.");
             else if (p.Open && p.Seen && v.Layout.SpanY(d.X)==d.Y)
                 Notice($"{PassageName(v.Layout,d.X)} is open at {BridgePosition(v.Layout,d.Y)} of Main.");
             else if (Time.unscaledTime>=until)
-                Notice("Bridge order unconfirmed. Check the worker, route and alloy before retrying.");
+                Notice("Bridge order unconfirmed. Check the crew, route and alloy before retrying.");
             else return;
             bridgeNotice=null;
         }
@@ -384,6 +405,14 @@ namespace Crossing
                 int half=m.FreePlacement ? RidgeMap.BridgeHalfWidth : RidgeLayout.LaneHalfWidth;
                 Stroke(left,y-half,right,y-half,flank,2);
                 Stroke(left,y+half,right,y+half,flank,2);
+                int id=PlacingBridge ? bridgeWorker : PlannedEngineer(crossing);
+                if (id!=0 && RidgeSelection.Find(v,id)?.Kind==Hull.Shuttle)
+                {
+                    // Keep the outer landing footprint visible alongside
+                    // the narrower traffic lane between the two cables.
+                    Stroke(left,y-RidgeMap.CableHalfWidth,right,y-RidgeMap.CableHalfWidth,guide,2);
+                    Stroke(left,y+RidgeMap.CableHalfWidth,right,y+RidgeMap.CableHalfWidth,guide,2);
+                }
                 Stroke(left,y,right,y,Ink,7);
                 Stroke(left,y,right,y,guide,3);
                 for (int bank=0;bank<2;bank++)
