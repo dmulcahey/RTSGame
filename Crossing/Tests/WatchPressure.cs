@@ -62,6 +62,11 @@ namespace Crossing
             var skipped = Duel.RidgeVolleyFixture(repair: true);
             frequent.OpenAudience();
             skipped.OpenAudience();
+            // Read the desk's presentation stream in addition to the raw
+            // histories. Rotate the active perspective between live volleys.
+            var lens = new RidgeWatch.Lens();
+            int active = RidgeWatch.All;
+            int cut = lens.Read(skipped, active).EventSerial;
             int[] seen = new int[3], repairs = new int[3], deaths = new int[3];
             for (int frame = 0; frame < 8; frame++)
             {
@@ -77,6 +82,23 @@ namespace Crossing
                     }
                 }
                 Require(skipped.Tick == (frame + 1) * window, "Skipped observation lost a step");
+                var live = lens.Read(skipped, active);
+                Require(live.EffectsThrough == cut &&
+                    live.Events.Where(e => e.Serial > live.EffectsThrough).SequenceEqual(expected[active + 1]),
+                    $"Observer lens lost new events at {live.Tick}");
+                Require(lens.Read(skipped, active).EffectsThrough == cut, "Rereading the active view cleared its new volley");
+                // Full → A → B → Full, plus one step, all at a held tick.
+                for (int swap = 0; swap < 4; swap++)
+                {
+                    int bank = active == 1 ? RidgeWatch.All : active + 1;
+                    var switched = lens.Read(skipped, bank);
+                    var raw = skipped.WatchReport(bank);
+                    Require(switched.EffectsThrough == raw.EventSerial &&
+                        switched.Events.SequenceEqual(raw.Events) && raw.EffectsThrough == 0,
+                        $"Old volley remained eligible after switching to {bank} at {switched.Tick}");
+                    active = bank;
+                    cut = switched.EffectsThrough;
+                }
                 foreach (int bank in new[] { 1, -1, 0 })
                 {
                     int k = bank + 1;
@@ -95,6 +117,7 @@ namespace Crossing
             }
             Require(seen.Min() > BattleEvent.Limit && deaths.Min() >= 1, "No sustained pressure or lethal event");
             Require(repairs[0] == 7 && repairs[1] == 7 && repairs[2] == 0, "Paid service lost or leaked");
+            Console.WriteLine("PASS 32 held-tick perspective switches, no stale cues, next volleys and private histories intact");
             Console.WriteLine($"PASS observer 8x {delayMs}ms gaps x8, Full/A/B events {string.Join("/", seen)}, repair {string.Join("/", repairs)}, lethal {string.Join("/", deaths)}");
         }
     }

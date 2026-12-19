@@ -5,7 +5,7 @@ using System.Collections.Generic;
 namespace Crossing
 {
     // One local match. No sockets, permissions, command sender or game time scale.
-    // Only Observe(-1) opens the observer report. Think always calls Duel.View.
+    // Only All opens the audience report. Think always calls Duel.View.
     public sealed class RidgeWatch
     {
         public const int All = -1, Minimum = 10, Maximum = 80, Scale = 10;
@@ -62,7 +62,34 @@ namespace Crossing
             return game.Tick - before;
         }
 
+        // Both surveys update even when neither is on screen. These reads must
+        // leave the active perspective and its presentation cutoff untouched.
         public DuelView Observe(int pov) => game.WatchReport(pov);
+
+        private readonly Lens lens = new Lens();
+        public DuelView Display(int pov) => lens.Read(game, pov);
+
+        internal sealed class Lens
+        {
+            private int? current;
+            private int through;
+
+            internal DuelView Read(Duel match, int pov)
+            {
+                var report = match.WatchReport(pov);
+                // Serial numbers are local to the incoming stream. Full and
+                // west share report.Seat but can have different histories.
+                if (current != pov)
+                {
+                    current = pov;
+                    through = report.EventSerial;
+                }
+                // Retain the history. Every cue consumer, including a newly
+                // visible turret, must skip events predating the switch.
+                report.EffectsThrough = Math.Max(report.EffectsThrough, through);
+                return report;
+            }
+        }
     }
 
     public sealed partial class Duel

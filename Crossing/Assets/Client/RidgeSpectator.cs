@@ -46,9 +46,9 @@ namespace Crossing
 
         private void ReadWatch()
         {
-            var a=watch!.Observe(0);
-            var b=watch.Observe(1);
-            view=watchPov==0 ? a : watchPov==1 ? b : watch.Observe(RidgeWatch.All);
+            view=watch!.Display(watchPov);
+            var a=watchPov==0 ? view : watch.Observe(0);
+            var b=watchPov==1 ? view : watch.Observe(1);
             secondReport=watchPov==RidgeWatch.All ? b : null;
             ridge!.SurveySeat(a);
             ridge.SurveySeat(b);
@@ -58,6 +58,7 @@ namespace Crossing
         {
             if (watch==null) return;
             bool opening=view==null;
+            if (!opening && watchPov==bank) return;
             watchPov=bank;
             ReadWatch();
             // Retire even the audience → A transition, where both snapshots
