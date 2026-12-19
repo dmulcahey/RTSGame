@@ -514,8 +514,8 @@ namespace Crossing
         {
             if(!RidgeStats.Mobile(kind)) return false;
             return RidgeStats.Marine(kind) ?
-                Math.Abs(x-site.X)<=site.HalfX+RidgeCoast.HullRadius &&
-                Math.Abs(y-site.Y)<=site.HalfY+RidgeCoast.HullRadius :
+                Math.Abs(x-site.X)<=site.HalfX+site.Marine.HullRadius &&
+                Math.Abs(y-site.Y)<=site.HalfY+site.Marine.HullRadius :
                 RidgeConvoy.Blocks(site,kind,x,y);
         }
 

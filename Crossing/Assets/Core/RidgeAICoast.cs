@@ -15,7 +15,7 @@ namespace Crossing
             private static List<ShoreSite> Beaches(RidgeCoast sea,int bank,int x,int y,bool dock)
             {
                 var options=new List<ShoreSite>();
-                int margin=dock ? sea.Pier.DockHalf : RidgeCoast.SlipHalf;
+                int margin=dock ? sea.Pier.DockHalf : sea.Marine.LandingHalf;
                 foreach(var edge in sea.Shores)
                 {
                     if(edge.Region!=bank || edge.Length<2*margin) continue;
@@ -154,16 +154,16 @@ namespace Crossing
                 foreach(var other in v.Units)
                 {
                     if(other.Id==boat.Id || !RidgeStats.Marine(other.Kind)) continue;
-                    if(Distance(other,p.X,p.Y)<Squared(RidgeFleet.Separation)) return false;
+                    if(Distance(other,p.X,p.Y)<Squared(v.Layout.Marine.Separation)) return false;
                     if(other.Seat!=v.Seat) continue;
-                    if(Squared(other.TargetX-p.X)+Squared(other.TargetY-p.Y)<Squared(RidgeFleet.Separation))
+                    if(Squared(other.TargetX-p.X)+Squared(other.TargetY-p.Y)<Squared(v.Layout.Marine.Separation))
                         return false;
                     if(other.Kind!=Hull.Skimmer || other.State!=Work.Return || other.Cargo<=0 ||
                         !RidgeFleet.TryBerth(v.Layout,other.TargetX,other.TargetY,out var slip) ||
                         !RidgeFleet.InApproach(slip,other.X,other.Y)) continue;
                     var mouth=slip.Exit;
                     if(!RidgeFleet.InApproach(slip,boat.X,boat.Y) &&
-                        RidgeFleet.Obstructs(mouth.X,mouth.Y,boat.X,boat.Y,first.X,first.Y)) return false;
+                        RidgeFleet.Obstructs(mouth.X,mouth.Y,boat.X,boat.Y,first.X,first.Y,v.Layout.Marine.Separation)) return false;
                 }
                 return true;
             }
@@ -236,7 +236,7 @@ namespace Crossing
                             continue;
                         }
                         if(boat.State==Work.Move) break;
-                        if(Distance(boat,p.X,p.Y)<=Squared(RidgeCoast.HullRadius)) continue;
+                        if(Distance(boat,p.X,p.Y)<=Squared(sea.Marine.HullRadius)) continue;
                         if(patrol && (ours.Any(u=>u.Kind==Hull.Skimmer && u.NodeId==id) ||
                             !OpenStation(v,boat,(p.X,p.Y),patrol:true))) continue;
                         if(apply(v.Seat,new Directive(Maneuver.March,boat.Id,p.X,p.Y))) break;
@@ -259,7 +259,7 @@ namespace Crossing
                     if(other.Id==ferry.Id || !RidgeStats.Mobile(other.Kind)) continue;
                     if(RidgeStats.Marine(other.Kind))
                     {
-                        if(Distance(other,berth.X,berth.Y)<Squared(RidgeFleet.Separation)) return true;
+                        if(Distance(other,berth.X,berth.Y)<Squared(v.Layout.Marine.Separation)) return true;
                     }
                     else
                     {
@@ -300,7 +300,7 @@ namespace Crossing
                 {
                     var exit=p.Landing;
                     if(LandingDenied(plan,ferry,p) ||
-                        moored && Distance(ferry,p.LandingBerth.X,p.LandingBerth.Y)<Squared(RidgeCoast.SlipHalf))
+                        moored && Distance(ferry,p.LandingBerth.X,p.LandingBerth.Y)<Squared(p.Marine.LandingHalf))
                         continue;
                     if(!loaded && FieldRoute(x,y,exit.X,exit.Y,v.Layout)==null) continue;
                     if(!OpenStation(v,ferry,p.LandingBerth)) continue;

@@ -75,7 +75,7 @@ namespace Crossing
         // two hulls, including the inbound boat's next simulation step.
         private static bool NearMouth(Unit boat,ShoreSite site)
         {
-            double reach=2*RidgeFleet.Separation+(double)boat.Speed/Rate;
+            double reach=2*site.Marine.Separation+(double)boat.Speed/Rate;
             return Distance2(boat,site.Exit.X,site.Exit.Y)<=reach*reach;
         }
 

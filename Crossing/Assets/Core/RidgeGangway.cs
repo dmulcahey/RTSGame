@@ -15,7 +15,8 @@ namespace Crossing
         public const int Stations=RidgeConfig.MaxFerryCapacity;
         public static int Step=>StepFor(RidgeScale.Default);
         public static int StepFor(RidgeScaleSnapshot scale)=>Math.Max(RidgeCoast.StepDistance,scale.Wall(Hull.Heavy)+2);
-        public static int Landing=>RidgeCoast.FerryDistance+Step;
+        public static int Landing=>LandingFor(RidgeScale.Default);
+        public static int LandingFor(RidgeScaleSnapshot scale)=>scale.Marine.FerryDistance+StepFor(scale);
 
         public static (int X,int Z) Station(Side side,int slot)=>Station(RidgeScale.Default.For(side,Hull.Ferry),slot);
 
@@ -48,7 +49,7 @@ namespace Crossing
         {
             var ferry=scale.For(side,Hull.Ferry);
             var a=Station(ferry,slot);
-            int landing=RidgeCoast.FerryDistance+StepFor(scale);
+            int landing=LandingFor(scale);
             var m=Merge(ferry,landing);
             return m.Start-a.Z+m.Diagonal+landing-m.End;
         }
@@ -58,7 +59,7 @@ namespace Crossing
         {
             var ferry=scale.For(side,Hull.Ferry);
             var a=Station(ferry,slot);
-            int landing=RidgeCoast.FerryDistance+StepFor(scale);
+            int landing=LandingFor(scale);
             var m=Merge(ferry,landing);
             int distance=Math.Max(0,progress);
             if(distance<=m.Start-a.Z) return (a.X,a.Z+distance);

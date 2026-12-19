@@ -30,7 +30,7 @@ namespace Crossing
             // Wall includes the large-chassis turning radius. Include a
             // resized Lead's actual sweep too, plus rounded endpoint slack.
             private static int Pad(RidgeScaleSnapshot scale,Hull kind) =>
-                RidgeStats.Marine(kind) ? RidgeFleet.Separation/2+1 :
+                RidgeStats.Marine(kind) ? scale.Marine.Separation/2+1 :
                     Math.Max(scale.Wall(kind),scale.Sweep(kind))+1;
 
             private int Column(double x) => Math.Clamp((int)((x-left)/Pitch),0,width-1);

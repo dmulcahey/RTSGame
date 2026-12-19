@@ -518,7 +518,7 @@ namespace Crossing
             bool Blocked(int tx,int ty) => water ? !RidgeFleet.Navigable(view.Layout,tx,ty,view.Seat) :
                 view.Layout.Blocked(tx,ty);
             if (!Active(view) || ids.Count==0 || Blocked(x,y)) return 0;
-            int pitch=water ? RidgeFleet.Separation : Pitch;
+            int pitch=water ? view.Layout.Marine.Separation : Pitch;
             var pending=new List<Contact>(Math.Min(ids.Count,view.Layout.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity));
             var reserved=new List<(int x,int y,Hull kind)>();
             long sx=0,sy=0;

@@ -128,7 +128,7 @@ namespace Crossing
                 if (!Clear(walls,ax,ay,bx,by,survey:oriented,halfX:halfX,halfY:halfY)) return false;
                 if (piers!=null)
                     foreach (var pier in piers)
-                        if (pier.IntersectsPath(ax,ay,bx,by,RidgeCoast.HullRadius,RidgeCoast.HullRadius,false))
+                        if (pier.IntersectsPath(ax,ay,bx,by,pier.Marine.HullRadius,pier.Marine.HullRadius,false))
                             return false;
                 return true;
             }
@@ -157,7 +157,7 @@ namespace Crossing
             }
             if (piers!=null)
                 foreach (var pier in piers)
-                    pier.RouteCorners(RidgeCoast.HullRadius,RidgeCoast.HullRadius,Add);
+                    pier.RouteCorners(pier.Marine.HullRadius,pier.Marine.HullRadius,Add);
             if (oriented!=null)
                 foreach (var p in oriented.RiverCorners(halfX,halfY)) Add(p.X,p.Y);
             var distance = new double[points.Count];

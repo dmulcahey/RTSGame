@@ -260,7 +260,7 @@ namespace Crossing
             var near=body.Nearest(sx,sy);
             double bearing=Math.Atan2(sy-near.Y,sx-near.X);
             bool ship=RidgeStats.Marine(u.Kind);
-            int room=ship ? RidgeCoast.HullRadius : Scale.Wall(u.Kind);
+            int room=ship ? known.Marine.HullRadius : Scale.Wall(u.Kind);
             int edge=ship ? Scale.For(sides[u.Seat],u.Kind).HalfY : CombatBody(u).Radius;
             int outer=reach+edge;
             int inset=Math.Min(500,Math.Max(0,(outer-room)/2));

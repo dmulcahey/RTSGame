@@ -46,7 +46,7 @@ namespace Crossing
                     (mode==Hull.Dock ? u.Kind==Hull.Worker : u.Id==landingFerry))
                 { crew=u; break; }
             if (crew==null) return;
-            int half=mode==Hull.Dock ? RidgePier.For(v.Layout.WorldScale,v.Layout.Scale).DockHalf : RidgeCoast.SlipHalf;
+            int half=mode==Hull.Dock ? RidgePier.For(v.Layout.WorldScale,v.Layout.Scale).DockHalf : v.Layout.Marine.LandingHalf;
             long nearest=long.MaxValue;
             ShoreSite focus=default;
             foreach (var edge in coast.Shores)
@@ -175,9 +175,8 @@ namespace Crossing
             }
             var pier=s.Pier;
             int dry=landing ? -s.Step : -pier.DryLength;
-            int half=landing ? RidgeCoast.SlipHalf : pier.DockHalf;
-            int wet=landing && s.WorldScale ? RidgeCoast.FerryDistance+v.Layout.Scale.For(v.Own,Hull.Ferry).HalfY :
-                pier.WetLength;
+            int half=landing ? s.Marine.LandingHalf : pier.DockHalf;
+            int wet=landing && s.WorldScale ? s.Marine.LandingDepth : pier.WetLength;
             var left=Face(s.At(dry,-half));
             var right=Face(s.At(dry,half));
             var port=Face(s.At(wet,-half));
@@ -199,13 +198,13 @@ namespace Crossing
                     if(RidgeStats.Marine(c.Kind) && c.Health>0 && RidgeFleet.InApproach(s,c.X,c.Y))
                         { closed=true;break; }
                 if(closed && ink!=Coral) ink=Amber;
-                var start=Face(s.At(pier.ExitDistance+RidgeCoast.HullRadius),true);
+                var start=Face(s.At(pier.ExitDistance+s.Marine.HullRadius),true);
                 const int segments=24;
                 for(int j=1;j<=segments;j++)
                 {
                     float angle=2*Mathf.PI*j/segments;
-                    var next=Face(s.At(pier.ExitDistance+Mathf.RoundToInt(RidgeCoast.HullRadius*Mathf.Cos(angle)),
-                        Mathf.RoundToInt(RidgeCoast.HullRadius*Mathf.Sin(angle))),true);
+                    var next=Face(s.At(pier.ExitDistance+Mathf.RoundToInt(s.Marine.HullRadius*Mathf.Cos(angle)),
+                        Mathf.RoundToInt(s.Marine.HullRadius*Mathf.Sin(angle))),true);
                     Stroke(start,next);
                     start=next;
                 }

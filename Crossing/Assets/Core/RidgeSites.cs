@@ -13,6 +13,7 @@ namespace Crossing
         public readonly bool WorldScale;
         private readonly RidgeScaleSnapshot? scale;
         public RidgeScaleSnapshot Scale => scale ?? RidgeScale.Default;
+        internal RidgeMarine Marine=>WorldScale ? Scale.Marine : RidgeMarine.Legacy;
         private readonly double cosine, sine;
         public readonly Hull Kind;
         public const int Access=1300, Faces=4*3, ExitCount=Faces;

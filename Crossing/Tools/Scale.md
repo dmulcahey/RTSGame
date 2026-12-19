@@ -56,6 +56,8 @@ The shared public entrance feeds district and service cars, the loft and market 
 
 Every mobile role uses the maximum swept radius across both factions for shared traffic. A changed width or depth may affect another faction’s routing, service or boarding even when its mesh is unchanged. Preserve the role-specific exceptions for leads, convoys and ships. Keep the exact physical contact test separate from a conservative sweep.
 
+For coastal maps, `RidgeScaleSnapshot.Marine` derives one turning clearance from the largest ship on either side. The original 9.5 m radius and 19.002 m spacing remain the minimum. A larger sweep moves the sailing boundary, launch positions and landing berth out by the excess radius and adds twice that excess to pair spacing. Landing and gangway checks also use the resolved beam and length. Check loaded transfers and both docks when resizing either fleet. A recording made with the former fixed clearance on an affected profile must be restaged from its inputs. Unchanged profiles retain their physical identity.
+
 For a fixture, retain the original snapshot and create a sibling from it.
 
 ```csharp

@@ -312,7 +312,7 @@ namespace Crossing
             double sy = exit.HasValue ? exit.Value.Y : u.Y;
             var boxes = new List<(int L, int T, int R, int B)>();
             bool sea=RidgeStats.Marine(u.Kind);
-            int nearby=RidgeFleet.Separation*2;
+            int nearby=layout.Marine.Separation*2;
             foreach (var v in units)
             {
                 if (v == u || v.Health <= 0 || v.Speed <= 0 || sea!=RidgeStats.Marine(v.Kind) || !Waiting(v)) continue;
@@ -419,8 +419,8 @@ namespace Crossing
             if (u.Retry <= Tick && searches > 0)
             {
                 bool sea=RidgeStats.Marine(u.Kind);
-                int look=sea?RidgeCoast.HullRadius:Math.Max(1500,Scale.Radius(u.Kind));
-                if (u.Path.Count > 1 && distance < (sea?RidgeFleet.Separation:7200) && ParkedAhead(u,p.X,p.Y)) return;
+                int look=sea?layout.Marine.HullRadius:Math.Max(1500,Scale.Radius(u.Kind));
+                if (u.Path.Count > 1 && distance < (sea?layout.Marine.Separation:7200) && ParkedAhead(u,p.X,p.Y)) return;
                 if (distance > look && (Tick + u.Id) % 6 == 0 &&
                     ParkedAhead(u,u.X+look*vx,u.Y+look*vy)) return;
             }

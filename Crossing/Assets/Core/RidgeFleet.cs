@@ -26,14 +26,14 @@ namespace Crossing
         }
 
         public static bool InApproach(ShoreSite site,double x,double y)=>
-            Obstructs(x,y,site.Berth.X,site.Berth.Y,site.Exit.X,site.Exit.Y);
+            Obstructs(x,y,site.Berth.X,site.Berth.Y,site.Exit.X,site.Exit.Y,site.Marine.Separation);
 
         // Turn *after* the surveyed mouth. Prefer a broadside stop so the
         // next ship can approach straight in. Callers check the water and
         // traffic they actually know before choosing any of these points.
         public static IEnumerable<(int X,int Y)> ExitOptions(ShoreSite site)
         {
-            const int pitch=Separation+300;
+            int pitch=site.Marine.Separation+300;
             for(int rank=1;rank<=3;rank++)
                 for(int forward=0;forward<=rank;forward++)
                 {
@@ -52,15 +52,17 @@ namespace Crossing
             _=>0
         };
 
-        internal static (int L,int T,int R,int B) Buffer(RidgeSite d)=>
-            (d.X-d.HalfX-RidgeCoast.HullRadius,d.Y-d.HalfY-RidgeCoast.HullRadius,
-             d.X+d.HalfX+RidgeCoast.HullRadius,d.Y+d.HalfY+RidgeCoast.HullRadius);
+        internal static (int L,int T,int R,int B) Buffer(RidgeSite d)
+        {
+            int r=d.Marine.HullRadius;
+            return (d.X-d.HalfX-r,d.Y-d.HalfY-r,d.X+d.HalfX+r,d.Y+d.HalfY+r);
+        }
 
         private static bool Inside((int L,int T,int R,int B) b,double x,double y)=>
             x>=b.L-.5 && y>=b.T-.5 && x<=b.R+.5 && y<=b.B+.5;
 
         private static bool Inside(RidgeSite dock,double x,double y)=>dock.WorldScale ?
-            dock.Distance(x,y)<=RidgeCoast.HullRadius : Inside(Buffer(dock),x,y);
+            dock.Distance(x,y)<=dock.Marine.HullRadius : Inside(Buffer(dock),x,y);
 
         public static bool CanLaunch(RidgeMap known,ShoreSite site,int seat)=>
             Clear(known,seat,site.Berth.X,site.Berth.Y,site.Exit.X,site.Exit.Y);
@@ -101,7 +103,7 @@ namespace Crossing
         public static bool TryRamp(RidgeMap known,int x,int y,out ShoreSite site)
         {
             site=default;
-            return known.Coast!=null && known.Coast.TryLanding(x,y,out site,RidgeCoast.FerryDistance)
+            return known.Coast!=null && known.Coast.TryLanding(x,y,out site,known.Marine.FerryDistance)
                 && site.LandingBerth==(x,y);
         }
 
@@ -122,7 +124,7 @@ namespace Crossing
                 if(Math.Min(x,tx)>box.R+.5 || Math.Max(x,tx)<box.L-.5 ||
                     Math.Min(y,ty)>box.B+.5 || Math.Max(y,ty)<box.T-.5) continue;
                 if(field.WorldScale && !dock.IntersectsPath(x,y,tx,ty,
-                   RidgeCoast.HullRadius,RidgeCoast.HullRadius,false)) continue;
+                   field.Marine.HullRadius,field.Marine.HullRadius,false)) continue;
                 if(dock.Seat!=seat || !RidgeSiting.TryShore(field,dock,out var s) ||
                    !Axial(s,x,y) || !Axial(s,tx,ty)) return false;
             }
@@ -211,8 +213,8 @@ namespace Crossing
 
         // A hull-sized separation disc sweeps the complete segment. This
         // also protects the launch lane from a boat crossing between ends.
-        private static bool HullConflict(Unit other,double x,double y,double tx,double ty)=>
-            RidgeFleet.Obstructs(other.X,other.Y,x,y,tx,ty);
+        private bool HullConflict(Unit other,double x,double y,double tx,double ty)=>
+            RidgeFleet.Obstructs(other.X,other.Y,x,y,tx,ty,layout.Marine.Separation);
 
         private bool SeaLaunch(Unit dock,ShoreSite site)
         {

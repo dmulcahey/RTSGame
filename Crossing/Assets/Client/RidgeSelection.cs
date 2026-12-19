@@ -101,7 +101,7 @@ namespace Crossing
             if (coast==null || !field.CoastPick(pixel,out int x,out int y,shore:true)) return default;
             ShoreSite site;
             bool fit=kind==Hull.Dock ? coast.TryDock(x,y,out site,RidgePier.For(v.Layout.WorldScale,v.Layout.Scale).DryLength) :
-                coast.TryLanding(x,y,out site,RidgeCoast.SlipHalf);
+                coast.TryLanding(x,y,out site,v.Layout.Marine.LandingHalf);
             if (!fit) return default;
             return new Target(kind==Hull.Dock ? Subject.Ground : Subject.Shore,-1,site.X,site.Y);
         }

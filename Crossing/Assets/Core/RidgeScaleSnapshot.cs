@@ -85,6 +85,7 @@ namespace Crossing
         public IReadOnlyList<RidgeSize> All { get; }
         public IReadOnlyList<RidgeScaleFit> Fits { get; }
         public RidgeCapacityProfile Profile { get; }
+        public RidgeMarine Marine { get; }
         public string PhysicalRevision { get; }
         public string PresentationRevision { get; }
 
@@ -93,6 +94,7 @@ namespace Crossing
             Profile = profile ?? throw new ArgumentNullException(nameof(profile));
             All = Array.AsReadOnly((RidgeSize[])designs.Clone());
             Fits = Array.AsReadOnly((RidgeScaleFit[])fits.Clone());
+            int radius=0, beam=0, length=0;
             foreach (var size in All)
             {
                 if (size.Width <= 0) throw new ArgumentException("Empty design.");
@@ -109,10 +111,17 @@ namespace Crossing
                     if (entry.Width != 0) throw new ArgumentException("Duplicate role " + size.Key);
                     entry = size;
                     sweeps[(int)hull] = Math.Max(sweeps[(int)hull],sweep);
+                    if (RidgeStats.Marine(hull))
+                    {
+                        radius = Math.Max(radius,Sweep(hull));
+                        beam = Math.Max(beam,size.HalfX);
+                        length = Math.Max(length,size.HalfY);
+                    }
                     if (hull >= Hull.Hall)
                         turning[(int)hull] = RidgeConvoy.TurningRadius(size.Width,size.Depth);
                 }
             }
+            Marine = new RidgeMarine(radius,beam,length);
             for (int k=0; k<sweeps.Length; ++k)
             {
                 if (!RidgeScaleData.Shared((Hull)k)) continue;
@@ -160,6 +169,18 @@ namespace Crossing
                 // presentation identity, including when an edit is discarded.
                 foreach (var part in Fits)
                     if (part.SocketY != 0) { writer.Write(part.Key); writer.Write(part.SocketY); }
+            }
+            // Previous maps used fixed coastal distances and one faction's
+            // ferry at docks. Invalidate only profiles whose geometry changed.
+            var ferry = Site(Hull.Ferry);
+            if (Marine.Extra != 0 || Marine.LandingHalf != RidgeCoast.SlipHalf ||
+                Marine.HalfLength != RidgeCoast.HullLength/2 || Marine.HalfLength != ferry.HalfY ||
+                Marine.HalfBeam != ferry.HalfX)
+            {
+                writer.Write("marine/1");
+                writer.Write(Marine.HullRadius);
+                writer.Write(Marine.HalfBeam);
+                writer.Write(Marine.HalfLength);
             }
             return RecordedMatch.Hex(MatchRecording.Fingerprint(bytes.ToArray()));
         }
@@ -245,6 +266,7 @@ namespace Crossing
         public int Service(Hull kind) => Wall(kind) + (RidgeSite.Access - RidgeLayout.Clearance);
         public int Gap(Hull a,Hull b)
         {
+            if (RidgeStats.Marine(a) && RidgeStats.Marine(b)) return Marine.Separation;
             bool large = RidgeConvoy.Large(a) || RidgeConvoy.Large(b);
             int minimum = large ? Radius(a)+Radius(b) : Duel.Gap(a,b);
             if (RidgeStats.Marine(a) || RidgeStats.Marine(b)) return minimum;

@@ -10,6 +10,7 @@ namespace Crossing
         internal static void ScaleSea()
         {
             ResizeHarbor();
+            MarineSpacing();
             foreach(int seat in new[]{0,1})
             {
                 var chart=RidgeMap.Generate(68231,seat==1).WithFrontier(true,true).WithWilds().WithCoast();
@@ -19,6 +20,8 @@ namespace Crossing
                 var ferry=RidgeScale.Get(ship);
                 var scaled=RidgeScale.Default.With(new RidgeScaleEdit(ship,ferry.Width*11/10,ferry.Depth*11/10));
                 ScaleTransfer(chart.WithScale(scaled),seat,Hull.Heavy,1);
+                ScaleTransfer(chart.WithScale(scaled),seat,Hull.Patrol,8);
+                ScaleDock(chart.WithScale(scaled),seat);
                 ClosedDock(chart,seat);
                 ScaleDock(chart,seat);
                 ScaleTransfer(chart,seat,Hull.Worker,1);
@@ -29,6 +32,62 @@ namespace Crossing
                 ScaleTransfer(chart,seat,Hull.Patrol,8);
                 ScaleTransfer(chart,seat,Hull.Heavy,5,mixed:true);
             }
+        }
+
+        private static void MarineSpacing()
+        {
+            var chart=RidgeMap.Generate(68231,true).WithFrontier(true,true).WithWilds().WithCoast();
+            var basis=RidgeScale.Default;
+            var ship=basis.Get("CU-Ferry");
+            var deeper=basis.With(new RidgeScaleEdit(ship.Key,depth:ship.Depth*11/10));
+            var larger=deeper.With(new RidgeScaleEdit(ship.Key,width:ship.Width*11/10));
+            var reset=larger.With(new RidgeScaleEdit(ship.Key,ship.Width,ship.Depth));
+            var smaller=basis.With(new RidgeScaleEdit(ship.Key,ship.Width*9/10,ship.Depth*9/10));
+            foreach(var scale in new[]{basis,deeper,larger,smaller,reset})
+            {
+                int radius=Math.Max(RidgeCoast.HullRadius,scale.Sweep(Hull.Ferry));
+                int gap=2*radius+2;
+                Require(scale.Gap(Hull.Ferry,Hull.Ferry)==gap,
+                    $"Marine spacing {scale.Gap(Hull.Ferry,Hull.Ferry)} mm does not cover {radius} mm turns");
+                var legacy=chart.WithScale(scale);
+                var game=PortTrial(legacy,1,4);
+                var map=game.View(1).Layout;
+                var sea=map.Coast!;
+                var beach=FleetShore(map,1);
+                var berth=beach.LandingBerth;
+                int stop=map.Marine.StandOff;
+                var edge=beach.At(stop);
+                var clear=beach.At(stop+1);
+                var inside=beach.At(beach.Pier.BerthDistance,gap-1);
+                var tangent=beach.At(beach.Pier.BerthDistance,gap);
+                Require(map.Marine.HullRadius==radius && map.Marine.Separation==gap &&
+                    scale.Gap(Hull.Cutter,Hull.Skimmer)==gap && legacy.Marine.Separation==19002 &&
+                    !sea.Navigable(edge.X,edge.Y) && sea.Navigable(clear.X,clear.Y) &&
+                    RidgeFleet.TryRamp(map,berth.X,berth.Y,out var ramp) && ramp.Landing==beach.Landing &&
+                    RidgeFleet.InApproach(beach,inside.X,inside.Y) && !RidgeFleet.InApproach(beach,tangent.X,tangent.Y),
+                    $"Marine approach, landing or legacy drift at {radius} mm");
+                // A real march can reach exact tangency, never one mm closer.
+                // Exercise the moving grid as well as the short roster scan.
+                int y=sea.BaseY-78000;
+                int moving=game.StageEstuary(1,Hull.Ferry,(OriginX+gap+1,y));
+                game.StageEstuary(0,Hull.Ferry,(OriginX,y));
+                if(scale==larger) game.StageMarchingLines(64,false);
+                March(game,1,moving,(OriginX+gap,y));
+                game.Step();
+                Require(At(Actor(game,1,moving),(OriginX+gap,y)) &&
+                    (scale!=larger || game.LastCandidateBuild==RidgePhase.Travel),"Blocked legal hull spacing");
+                March(game,1,moving,(OriginX+gap-1,y));
+                game.Step();
+                Require(At(Actor(game,1,moving),(OriginX+gap,y)),"Ferry entered an occupied sweep");
+            }
+            Require(reset.PhysicalRevision==basis.PhysicalRevision && reset.Marine.Separation==19002 &&
+                larger.Marine.Separation>deeper.Marine.Separation && deeper.Marine.Separation>19002 &&
+                smaller.Marine.Separation==19002,"Marine enlargement, safety floor or rollback drift");
+            // An untouched ferry must still work when the opposite design
+            // determines the shared anchorage and the length of the walk.
+            ScaleTransfer(chart.WithScale(larger),0,Hull.Patrol,8);
+            Console.WriteLine($"PASS S7 marine spacing {basis.Marine.Separation}/{deeper.Marine.Separation}/"+
+                $"{larger.Marine.Separation} mm, swept motion, approach, alternate boarding and reset");
         }
 
         private static void ResizeHarbor()
@@ -207,8 +266,9 @@ namespace Crossing
                 }
                 Require(other.DY==-home.DY,"Missing reverse-facing island landing");
             }
-            Require(home.Step>RidgeScale.Wall(Hull.Heavy) && RidgeFleet.Separation==19002,
-                "The heavy ramp or marine clearance regressed");
+            Require(home.Step>d.Scale.Wall(Hull.Heavy) && RidgeFleet.Separation==19002 &&
+                RidgeGangway.Point(side,0,RidgeGangway.Length(side,0,d.Scale),d.Scale)==
+                    (0,home.Marine.FerryDistance+home.Step),"The heavy ramp or marine clearance regressed");
             int ferry=d.StageEstuary(seat,Hull.Ferry,home.LandingBerth);
             int blocker=kind==Hull.Worker ? d.SpanFixture(seat,Hull.Patrol,0,
                 other.Landing.X-OriginX,other.Landing.Y-map.SpanY(0)) : 0;

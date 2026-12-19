@@ -100,7 +100,7 @@ namespace Crossing
                 if(RidgeStats.Marine(target.Kind))
                 {
                     int extent=Scale.For(sides[target.Seat],target.Kind).HalfY;
-                    if(sailing ? reach+hull+extent+2>=RidgeFleet.Separation :
+                    if(sailing ? reach+hull+extent+2>=layout.Marine.Separation :
                         ReachesSea(CombatBody(gun),reach,extent)) return true;
                 }
                 else if(sailing && ReachesSea(CombatBody(target),reach,hull,
@@ -203,7 +203,7 @@ namespace Crossing
         {
             var sea = layout.Coast;
             if (sea == null) return true;
-            const int gap = RidgeCoast.StandOff;
+            int gap = sea.Marine.StandOff;
             int search=reach+hull+(body?.Radius??0);
             int left = Math.Max(sea.Left + gap, x - halfX - search);
             int right = Math.Min(sea.Right - gap, x + halfX + search);
@@ -216,7 +216,7 @@ namespace Crossing
                 if (sy < top || sy > bottom) return false;
                 if (exclusion is { } box && sx >= box.L && sx <= box.R && sy >= box.T && sy <= box.B) return false;
                 if(body is RidgeBody shape)
-                    return (dock==null || dock.Value.Distance(sx,sy)>RidgeCoast.HullRadius) &&
+                    return (dock==null || dock.Value.Distance(sx,sy)>sea.Marine.HullRadius) &&
                         RidgeBody.Point(sx,sy,hull).To(shape).Square<=(long)reach*reach && sea.Navigable(sx,sy);
                 int tx = Math.Clamp(sx, x - halfX, x + halfX), ty = Math.Clamp(sy, y - halfY, y + halfY);
                 return RidgeSpan(sx, sy, tx, ty) <= (long)reach * reach && sea.Navigable(sx, sy);
@@ -255,7 +255,7 @@ namespace Crossing
             if(dock is RidgeSite lot)
                 for(int i=0;i<RidgeSite.Faces;i++)
                 {
-                    var stand=lot.ExitAt(i,RidgeCoast.HullRadius+1);
+                    var stand=lot.ExitAt(i,sea.Marine.HullRadius+1);
                     if(stand.X>=left && stand.X<=right && Reaches(stand.X,stand.Y)) return true;
                 }
             if (exclusion is { } pier && (Column(pier.L - 1) || Column(pier.R + 1))) return true;

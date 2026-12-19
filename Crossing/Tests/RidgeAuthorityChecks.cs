@@ -243,7 +243,8 @@ namespace Crossing
                     shore.Exit==anchor.At(edited?34100:32000),"Stale dock dimensions or sockets");
                 int length=RidgeGangway.Length(Side.Custodians,7,scale);
                 Require(RidgeGangway.Point(Side.Custodians,7,0,scale)==(edited?(1210,6490):(1100,5900)) &&
-                    RidgeGangway.Point(Side.Custodians,7,length,scale)==(0,RidgeCoast.FerryDistance+(edited?1502:1452)),
+                    map.Marine.FerryDistance==(edited?11000:RidgeCoast.FerryDistance) &&
+                    RidgeGangway.Point(Side.Custodians,7,length,scale)==(0,map.Marine.FerryDistance+(edited?1502:1452)),
                     "Stale ferry station or landing");
                 var tower=RidgeSiting.Site(map,21,1,Hull.Tower,OriginX-172000,SouthY-28500);
                 var field=map.WithSites(new[]{tower});

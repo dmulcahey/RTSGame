@@ -9,6 +9,7 @@ namespace Crossing
     {
         public const int CoastVersion=11;
         public bool Coastal=>ProfileOffset==CoastOffset;
+        public RidgeMarine Marine=>WorldScale ? Scale.Marine : RidgeMarine.Legacy;
         private RidgeCoast? coast;
         // The first terrain assembly creates this once. Physical and reported
         // maps share public contours, never a list of occupied berths.
@@ -27,6 +28,28 @@ namespace Crossing
         }
     }
 
+    // One public turning disc covers every ship and faction. Preserve
+    // surveyed clearances until a resolved sweep exceeds the original
+    // allowance. Only that excess shifts stops away from the bank.
+    public readonly struct RidgeMarine
+    {
+        internal readonly int Extra, HalfBeam, HalfLength;
+        public int HullRadius=>RidgeCoast.HullRadius+Extra;
+        public int Separation=>RidgeFleet.Separation+2*Extra;
+        public int StandOff=>RidgeCoast.StandOff+Extra;
+        public int FerryDistance=>RidgeCoast.FerryDistance+Extra;
+        public int LandingHalf=>Math.Max(RidgeCoast.SlipHalf,HalfBeam);
+        public int LandingDepth=>FerryDistance+HalfLength;
+        internal static RidgeMarine Legacy=>new(RidgeCoast.HullRadius,RidgeCoast.HullBeam/2,RidgeCoast.HullLength/2);
+
+        internal RidgeMarine(int radius,int halfBeam,int halfLength)
+        {
+            Extra=Math.Max(0,radius-RidgeCoast.HullRadius);
+            HalfBeam=halfBeam;
+            HalfLength=halfLength;
+        }
+    }
+
     // A repeated resize always starts from the native lip and service
     // sockets. Worker clearance and turning distance stay in world units.
     public readonly struct RidgePier
@@ -34,23 +57,29 @@ namespace Crossing
         public readonly int DockHalf,SlipHalf,DryLength,WetLength;
         public int Offset=>(WetLength-DryLength)/2;
         public int ServiceDistance=>DryLength+(RidgeCoast.ServiceDistance-RidgeCoast.DryLength);
-        public int BerthDistance=>WetLength/2;
-        public int ExitDistance=>WetLength+(RidgeCoast.ExitDistance-RidgeCoast.WetLength);
+        public int BerthDistance { get; }
+        public int ExitDistance { get; }
 
-        public RidgePier(RidgeSize size)
+        public RidgePier(RidgeSize size) : this(size,RidgeMarine.Legacy) { }
+        private RidgePier(RidgeSize size,RidgeMarine marine)
         {
             if(size.Kind!=Hull.Dock) throw new ArgumentException(nameof(size));
             DockHalf=size.HalfX;
             SlipHalf=(int)Math.Round((double)RidgeCoast.SlipHalf*size.Width/size.SourceWidth);
             DryLength=(int)Math.Round((double)RidgeCoast.DryLength*size.Depth/size.SourceDepth);
             WetLength=2*size.HalfY-DryLength;
+            // A long pier can already accommodate a larger turn. Keep its
+            // sockets and move only stops short of the required clearance.
+            BerthDistance=marine.Extra==0 ? WetLength/2 : Math.Max(WetLength/2,RidgeCoast.BerthDistance+marine.Extra);
+            ExitDistance=WetLength+Math.Max(RidgeCoast.ExitDistance-RidgeCoast.WetLength,marine.HullRadius+2);
         }
 
         public static RidgePier For(bool worldScale,RidgeScaleSnapshot? scale=null)
         {
-            var design=(scale??RidgeScale.Default).Site(Hull.Dock);
-            return new RidgePier(worldScale ? design :
-                design.Resized(design.SourceWidth,design.SourceDepth,design.SourceHeight));
+            scale??=RidgeScale.Default;
+            var design=scale.Site(Hull.Dock);
+            return worldScale ? new RidgePier(design,scale.Marine) :
+                new RidgePier(design.Resized(design.SourceWidth,design.SourceDepth,design.SourceHeight));
         }
     }
 
@@ -86,7 +115,8 @@ namespace Crossing
         public (int X,int Y) Service=>At(-Pier.ServiceDistance);
         public (int X,int Y) Berth=>At(Pier.BerthDistance);
         public (int X,int Y) Exit=>At(Pier.ExitDistance);
-        public (int X,int Y) LandingBerth=>At(RidgeCoast.FerryDistance);
+        public RidgeMarine Marine=>WorldScale ? Scale.Marine : RidgeMarine.Legacy;
+        public (int X,int Y) LandingBerth=>At(Marine.FerryDistance);
         public int Step=>WorldScale ? RidgeGangway.StepFor(Scale) :
             RidgeCoast.StepDistance;
         public (int X,int Y) Landing=>At(-Step);
@@ -155,6 +185,7 @@ namespace Crossing
         private readonly bool worldScale;
         private readonly RidgeScaleSnapshot scale;
         internal RidgePier Pier { get; }
+        internal RidgeMarine Marine { get; }
         public ReadOnlySpan<ShoreEdge> Shores=>shores;
         public ReadOnlySpan<(int L,int T,int R,int B)> Land=>land;
         public ReadOnlySpan<(int L,int T,int R,int B)> WaterBoxes=>wet;
@@ -170,6 +201,7 @@ namespace Crossing
             worldScale=map.WorldScale;
             scale=map.Scale;
             Pier=RidgePier.For(worldScale,scale);
+            Marine=map.Marine;
             Left=OriginX-map.Margin; Right=OriginX+map.Margin;
             Top=map.Top; ShelfTop=map.ShelfTop;
             var boxes=new List<(int L,int T,int R,int B)>();
@@ -269,7 +301,7 @@ namespace Crossing
             islands=boxes.GetRange(firstIsland,boxes.Count-firstIsland).ToArray();
             wet=WaterRects();
             sailing=new (int,int,int,int)[land.Length];
-            for(int i=0;i<land.Length;i++) sailing[i]=Inflate(land[i],StandOff);
+            for(int i=0;i<land.Length;i++) sailing[i]=Inflate(land[i],Marine.StandOff);
         }
 
         private static (int L,int T,int R,int B) Inflate((int L,int T,int R,int B) b,int d)=>
@@ -339,8 +371,8 @@ namespace Crossing
         }
         public int Bed(int x,int y)=>Wet(x,y)?Water-Depth(x,y):Grade(x,y);
 
-        private bool Bound(double x,double y)=>x>=Left+StandOff && x<=Right-StandOff &&
-            y>=Top+StandOff && y<=ShelfTop-StandOff;
+        private bool Bound(double x,double y)=>x>=Left+Marine.StandOff && x<=Right-Marine.StandOff &&
+            y>=Top+Marine.StandOff && y<=ShelfTop-Marine.StandOff;
         public bool Navigable(int x,int y)=>Bound(x,y) && Battlefield.Clear(sailing,x,y,x,y);
         public bool Clear(double x,double y,double tx,double ty)=>
             Bound(x,y) && Bound(tx,ty) && Battlefield.Clear(sailing,x,y,tx,ty);
@@ -364,7 +396,7 @@ namespace Crossing
             if(reach<0 || !InBounds(x,y) || worldScale && heading.HasValue && (uint)heading.Value>=3600)
                 return false;
             var pier=Pier;
-            int half=landing?SlipHalf:pier.DockHalf, dry=landing?3000:pier.DryLength;
+            int half=landing?Marine.LandingHalf:pier.DockHalf, dry=landing?3000:pier.DryLength;
             long best=(long)reach+1;
             foreach(var edge in shores)
             {
@@ -383,7 +415,7 @@ namespace Crossing
                     continue;
                 }
                 var apron=p.Bounds(-dry,0,half);
-                var slip=p.Bounds(1,worldScale ? FerryDistance+HullLength/2 : pier.WetLength,half);
+                var slip=p.Bounds(1,worldScale ? Marine.LandingDepth : pier.WetLength,half);
                 if(apron.L<Left || apron.R>Right || apron.T<Top || apron.B>ShelfTop) continue;
                 bool fits=true;
                 foreach(var w in wet) if(Meets(w,apron)) { fits=false;break; }
@@ -419,9 +451,9 @@ namespace Crossing
             var bearing=Strip(-pier.DryLength,-pier.DryLength/2,pier.DockHalf);
             foreach(var w in wet) if(bearing.OverlapsBox(w.L,w.T,w.R,w.B)) return false;
             foreach(var rock in rocks) if(body.OverlapsBox(rock.L,rock.T,rock.R,rock.B)) return false;
-            var hull=scale.Site(Hull.Ferry);
-            if(pier.BerthDistance<hull.HalfY || pier.SlipHalf<hull.HalfX) return false;
-            var slip=Strip(pier.BerthDistance-hull.HalfY,pier.WetLength,pier.SlipHalf);
+            // Shifting the centre cannot make a short or narrow slip fit.
+            if(pier.WetLength/2<Marine.HalfLength || pier.SlipHalf<Marine.HalfBeam) return false;
+            var slip=Strip(pier.BerthDistance-Marine.HalfLength,pier.WetLength,pier.SlipHalf);
             // Depth rises at 3:2 in the first 900 mm off the dry mesh.
             int setback=(Draft*2+2)/3;
             foreach(var coast in land)

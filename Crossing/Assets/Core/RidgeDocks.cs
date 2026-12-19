@@ -126,6 +126,7 @@ namespace Crossing
         {
             goal=default;
             int seat=owner.Seat;
+            int separation=site.Marine.Separation;
             var map=TravelFor(seat);
             var a=site.Berth;
             var b=site.Exit;
@@ -160,14 +161,14 @@ namespace Crossing
                     if(other.Seat!=seat && !RidgeVisible(seat,other)) continue;
                     if(HullConflict(other,a.X,a.Y,b.X,b.Y) || HullConflict(other,b.X,b.Y,turn.X,turn.Y)) return false;
                     if(other.Seat!=seat) continue;
-                    if(RidgeFleet.Obstructs(p.X,p.Y,other.TargetX,other.TargetY,other.TargetX,other.TargetY)) return false;
+                    if(RidgeFleet.Obstructs(p.X,p.Y,other.TargetX,other.TargetY,other.TargetX,other.TargetY,separation)) return false;
                     if(ordered || other.Kind!=Hull.Skimmer || other.NodeId<0 ||
                        other.State is not (Work.Gather or Work.Return)) continue;
                     // Do not park across a working boat's next approach,
                     // even if it is still loading while this ship launches.
                     var source=layout.Site(other.NodeId);
-                    if(RidgeFleet.Obstructs(p.X,p.Y,b.X,b.Y,source.X,source.Y) ||
-                       other.Returning && RidgeFleet.Obstructs(p.X,p.Y,b.X,b.Y,other.X,other.Y)) return false;
+                    if(RidgeFleet.Obstructs(p.X,p.Y,b.X,b.Y,source.X,source.Y,separation) ||
+                       other.Returning && RidgeFleet.Obstructs(p.X,p.Y,b.X,b.Y,other.X,other.Y,separation)) return false;
                 }
                 return true;
             }
