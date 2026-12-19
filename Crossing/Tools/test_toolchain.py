@@ -1,5 +1,6 @@
 """Focused offline discovery and owned Pipeline result controls."""
 from pathlib import Path
+import json
 import os
 import subprocess
 import sys
@@ -84,6 +85,23 @@ class Discovery(unittest.TestCase):
             self.assertEqual(result.returncode, 2, wrong)
             self.assertFalse(result.stdout)
 
+    def test_preflight_checks_unity_import_after_checkout_pin_change(self):
+        library = self.project / "Library"
+        receipt = library / "PackageManager/projectResolution.json"
+        lock = {"com.unity.pipeline": {"version": "1.2.0", "source": "registry"}}
+        with self.assertRaisesRegex(ValueError, "Reimport"):
+            toolchain.check_import(library, "new", lock)
+        receipt.parent.mkdir(parents=True)
+        record = dict(name="com.unity.pipeline", version="1.2.0", source="registry")
+        receipt.write_text(json.dumps(dict(context=dict(unityVersion="new"),
+                                           outputs={"com.unity.pipeline@1.2.0": record})))
+        toolchain.check_import(library, "new", lock)
+        with self.assertRaisesRegex(ValueError, "Stale Editor"):
+            toolchain.check_import(library, "other", lock)
+        lock["com.unity.pipeline"]["version"] = "1.3.0"
+        with self.assertRaisesRegex(ValueError, "Stale imported com.unity.pipeline"):
+            toolchain.check_import(library, "new", lock)
+
     def test_setup_refuses_foreign_destination(self):
         tools = self.project / "Tools"
         tools.mkdir()
@@ -109,6 +127,16 @@ class Discovery(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("UV_BIN", result.stderr)
         self.assertFalse((self.root / "python").exists())
+
+    @unittest.skipUnless(sys.platform == "darwin", "Git with Xcode helpers")
+    def test_source_preserves_apple_git(self):
+        with patch.dict(os.environ):
+            os.environ.pop("GIT_BIN", None)
+            os.environ.pop("GIT_EXEC_PATH", None)
+            os.environ["PATH"] = str(toolchain.tools_root() / "bin") + ":" + os.environ["PATH"]
+            result = toolchain.resolve("source")
+        self.assertEqual(result["paths"]["git"], "/usr/bin/git")
+        self.assertTrue(os.access(result["paths"]["git_helper"], os.X_OK))
 
     def test_browser_lock(self):
         module = self.root / "node_modules/playwright"

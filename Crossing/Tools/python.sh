@@ -85,7 +85,10 @@ if [[ "${1:-}" == --setup ]]; then
   export UV_NO_CONFIG=1 UV_NO_PYTHON_DOWNLOADS=1 UV_NO_MANAGED_PYTHON=1
   [[ "${2:-}" != --offline ]] || export UV_OFFLINE=1
   "$uv" venv --relocatable --no-python-downloads --python "$brew" "$stage/python"
-  "$uv" pip sync --python "$stage/python/bin/python" --require-hashes --only-binary :all: --no-python-downloads "$lock"
+  sync_args=(pip sync --python "$stage/python/bin/python" --require-hashes --only-binary :all: --no-python-downloads)
+  # Cached index metadata can otherwise outrank a supplied offline wheel.
+  if [[ "${2:-}" == --offline && -n "${UV_FIND_LINKS:-}" ]]; then sync_args+=(--no-index); fi
+  "$uv" "${sync_args[@]}" "$lock"
   verify "$stage/python"
   "$stage/python/bin/python" -I -B -c '
 import numpy, PIL, os, sys

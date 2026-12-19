@@ -93,6 +93,20 @@ def dotnet(project, paths, versions, host):
                 paths[lib] = file(prefix / package / "lib" / f"lib{lib}.a", f"Restore {package} static libraries.")
 
 
+def check_import(library, version, lock):
+    # Changing the checkout's pins does not update its previously imported DLLs.
+    # Consult the resolution Unity recorded for this Library during import.
+    remedy = f"Reimport {library.parent} with Unity {version} and the current lock or pass --assemblies from that import."
+    receipt = read(file(library / "PackageManager/projectResolution.json", remedy))
+    require(receipt["context"]["unityVersion"] == version, f"Stale Editor import. {remedy}")
+    resolved = receipt["outputs"]
+    require(len(resolved) == len(lock), f"Stale package set. {remedy}")
+    for name, package in lock.items():
+        record = resolved.get(name + "@" + package["version"], {})
+        require(record.get("name") == name and record.get("version") == package["version"]
+                and record.get("source") == package["source"], f"Stale imported {name}. {remedy}")
+
+
 def editor(project, paths, versions, operation, assemblies):
     source = (project / "ProjectSettings/ProjectVersion.txt").read_text()
     match = re.fullmatch(r"m_EditorVersion: (\d+\.\d+\.\d+f\d+)\s+m_EditorVersionWithRevision: \1 \(([a-f0-9]{12})\)\s*", source)
@@ -135,11 +149,13 @@ def editor(project, paths, versions, operation, assemblies):
             binary = file(directory / (assembly + ".dll"), "Import an isolated copy with Tools/editor.sh import or pass --assemblies from that import.")
             with binary.open("rb") as stream:
                 require(stream.read(2) == b"MZ", f"Invalid assembly {binary}. Reimport the selected revision.")
-        if directory.parent.name == "Library":
-            donor = directory.parent.parent
-            require((donor / "ProjectSettings/ProjectVersion.txt").read_text() == source and
-                    read(donor / "Packages/packages-lock.json")["dependencies"] == lock,
-                    f"Stale Unity assemblies at {directory}. Reimport with the same Editor and package lock.")
+        require(directory.name == "ScriptAssemblies" and directory.parent.name == "Library",
+                "Pass --assemblies from the matching import's Library/ScriptAssemblies.")
+        donor = directory.parent.parent
+        require((donor / "ProjectSettings/ProjectVersion.txt").read_text() == source and
+                read(donor / "Packages/packages-lock.json")["dependencies"] == lock,
+                f"Stale Unity assemblies at {directory}. Reimport with the same Editor and package lock.")
+        check_import(directory.parent, version, lock)
         paths["assemblies"] = directory
     else:
         module = contents.parents[1] / "PlaybackEngines/MacStandaloneSupport/Variations/macos_arm64_player_nondevelopment_mono"
