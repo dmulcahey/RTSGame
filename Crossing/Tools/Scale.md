@@ -88,7 +88,7 @@ The shipped profile reserves 128 mobile and 64 site slots per seat, 384 contacts
 
 The 100-actor reference is a workload. Classic presets keep their 50-unit policy and five-job queue. On the current profile a plan permits two orders per mobile, with a zero count representing 256 orders in an extended row. The one-byte pending-order count and one-byte remembered-site count have separate 255 ceilings. Battle history follows contact storage. The transport backlog and rendering batch remain independent. Main, shadow and reflection submissions split dense groups at the configured draw limit.
 
-Keep live storage and wire widths unchanged during a session. Use compatible peers and a disposable history for profile tests. Reject incompatible identities before adoption. Verify both seats at the boundary before widening any limit.
+A DL26 host compares the physical catalogue identity at admission, including the active limits. Rebuild both peers and the helper after applying a physical change. A presentation-only fit leaves this identity unchanged. Keep live storage and wire widths unchanged during a session. Use compatible peers and a disposable history for profile tests. Reject incompatible identities before adoption. Verify both seats at the boundary before widening any limit.
 
 ## What is outside the catalogue
 

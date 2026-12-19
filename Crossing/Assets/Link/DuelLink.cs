@@ -15,13 +15,13 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL25 adds capacity checks and ordered, issuer-only outcomes.
+    // DL26 adds the physical catalogue identity to the capacity handshake.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x35324C44;
+        public const uint Version = 0x36324C44;
         public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size, OrderLimit = PlanRow.Budget + 1;
         private const byte ScaledArena = 0x80;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
@@ -500,7 +500,7 @@ namespace Crossing
                 if(id<=0 || !ids.Add(id) || !Building(kind) || !RidgeDesigns.Supports(v.Rival,kind) || !SurveyPoint(v.Layout,x,y))
                     throw new InvalidDataException();
                 int heading=v.Layout.WorldScale ? ReadHeading(r) : 0;
-                var site=new RidgeSite(v.Layout.WorldScale,id,1-v.Seat,kind,x,y,heading);
+                var site=new RidgeSite(v.Layout.WorldScale,id,1-v.Seat,kind,x,y,heading,v.Layout.Scale);
                 if(v.Layout.WorldScale && (site.LocalHalfX!=r.ReadInt32() || site.LocalHalfY!=r.ReadInt32()))
                     throw new InvalidDataException("Invalid remembered footprint.");
                 if(kind==Hull.Dock)
@@ -723,7 +723,7 @@ namespace Crossing
                 if(host==null) throw new InvalidDataException();
                 bool ferry=host.Kind==Hull.Ferry;
                 if(v.Layout.WorldScale && (ferry ? z.DeckSlot==0 || z.DeckSlot>RidgeGangway.Stations ||
-                    z.Ramp>RidgeGangway.Length(v.Own,z.DeckSlot-1) : (z.DeckSlot|z.Ramp)!=0))
+                    z.Ramp>RidgeGangway.Length(v.Own,z.DeckSlot-1,v.Layout.Scale) : (z.DeckSlot|z.Ramp)!=0))
                     throw new InvalidDataException("Invalid embarkation.");
                 int places=ferry ? RidgeFleet.Weight(z.Kind) : 1;
                 if(places<=0) throw new InvalidDataException();
@@ -740,8 +740,13 @@ namespace Crossing
             }
         }
 
-        public static DuelView ReadView(BinaryReader r, DuelView? previous = null)
+        // The hello fixes physical rules for a connection. A sealed trial can
+        // supply the corresponding catalogue directly for a raw seat packet.
+        public static DuelView ReadView(BinaryReader r, DuelView? previous = null, RidgeScaleSnapshot? scale = null)
         {
+            scale ??= previous?.Layout.Scale ?? RidgeScale.Default;
+            if (previous != null && scale.PhysicalRevision != previous.Layout.Scale.PhysicalRevision)
+                throw new InvalidDataException("Physical catalogue changed during the match.");
             var v = new DuelView
             {
                 Tick = r.ReadInt32(), Seat = r.ReadInt32(), Winner = r.ReadInt32(),
@@ -778,7 +783,7 @@ namespace Crossing
             docks.Clear();
             for (int i = 0; i < count; i++)
             {
-                var c = new Contact
+                var c = new Contact(scale)
                 {
                     Id = r.ReadInt32(), Seat = r.ReadInt32(), Kind = (Hull)r.ReadByte(),
                     X = r.ReadInt32(), Y = r.ReadInt32(), Health = r.ReadInt32(), Maximum = r.ReadInt32()
@@ -806,7 +811,7 @@ namespace Crossing
                 }
                 v.Units[i] = c;
             }
-            if (ridge) ReadRidgeState(r, v, previous, scaled);
+            if (ridge) ReadRidgeState(r, v, previous, scaled, scale);
             return v;
         }
 
@@ -982,7 +987,7 @@ namespace Crossing
                 throw new InvalidDataException();
         }
 
-        private static void ReadRidgeState(BinaryReader r, DuelView v, DuelView? previous, bool scaled)
+        private static void ReadRidgeState(BinaryReader r, DuelView v, DuelView? previous, bool scaled, RidgeScaleSnapshot scale)
         {
             v.Rare = r.ReadInt32();
             v.KeepAlloy=r.ReadInt32(); v.KeepRare=r.ReadInt32();
@@ -1002,7 +1007,7 @@ namespace Crossing
                     survey[i]=r.ReadInt32();
                     if (previous!=null && previous.Layout[i]!=survey[i]) throw new InvalidDataException();
                 }
-                try { v.Layout = new RidgeMap(survey,scaled); }
+                try { v.Layout = new RidgeMap(survey,scaled).WithScale(scale); }
                 catch (ArgumentException e) { throw new InvalidDataException("Invalid survey",e); }
             }
             else v.Layout=previous?.Layout ?? throw new InvalidDataException();

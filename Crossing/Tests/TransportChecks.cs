@@ -265,8 +265,28 @@ internal static partial class NetworkChecks
         Require(peer.CheckInvite(token)==null, "partial hello committed a seat");
         send.Write(RidgeCapacity.Default.Version); send.Write(RidgeCapacity.Mobile+1);
         send.Write(RidgeCapacity.Sites); send.Write(DuelWire.OrderLimit); send.Write(DuelTransport.Report);
+        send.Write(Encoding.ASCII.GetBytes(RidgeScale.Default.PhysicalRevision));
         Wait(()=> peer.CheckInvite(token)==false,"incompatible capacity admitted");
         Require(client.GetStream().ReadByte()==DuelWire.Denied && peer.AdmittedAt==0, "incompatible peer got a view");
+
+        using var other=new TcpClient(AddressFamily.InterNetwork) { NoDelay=true,ReceiveTimeout=1500 };
+        other.Connect((IPEndPoint)listener.LocalEndpoint);
+        using var mismatch=new DuelHost.Peer(listener.AcceptTcpClient());
+        using var request=new BinaryWriter(other.GetStream());
+        request.Write(DuelWire.Version); request.Write(token); request.Write((byte)Side.Custodians);
+        using var capabilities=new MemoryStream();
+        using var buffer=new BinaryWriter(capabilities);
+        DuelTransport.WriteCapabilities(buffer,true);
+        var bytes=capabilities.ToArray();
+        var different=Encoding.ASCII.GetBytes(RidgeScale.Default.With(new RidgeScaleEdit("CU-Tower",
+            height:RidgeScale.Get("CU-Tower").Height+1)).PhysicalRevision);
+        Require(bytes.Length==DuelTransport.CapabilityBytes,"capability width");
+        different.CopyTo(bytes,bytes.Length-different.Length);
+        request.Write(bytes,0,bytes.Length-1);
+        Require(mismatch.CheckInvite(token)==null,"incomplete physical catalogue admitted");
+        request.Write(bytes[bytes.Length-1]);
+        Wait(()=>mismatch.CheckInvite(token)==false,"different physical catalogue admitted");
+        Require(other.GetStream().ReadByte()==DuelWire.Denied && mismatch.AdmittedAt==0,"physical mismatch occupied a seat");
 
         using var sender=new TcpClient(AddressFamily.InterNetwork) {NoDelay=true};
         sender.Connect((IPEndPoint)listener.LocalEndpoint);
@@ -278,7 +298,7 @@ internal static partial class NetworkChecks
         output.Write((byte)0);
         Wait(()=>!stalled.Receive(null,0,out _),"partial sender renewed heartbeat",8);
         Require(stalled.Disconnect=="idle" && stalled.ReceivedOrders==0,"partial sender counted as progress");
-        Console.WriteLine("PASS incompatible capacity rejected and idle partial sender disconnected without occupying the command queue");
+        Console.WriteLine("PASS incompatible capacity and physical dimensions rejected and idle partial sender disconnected without occupying the command queue");
     }
 
     internal static void TransportChecks()

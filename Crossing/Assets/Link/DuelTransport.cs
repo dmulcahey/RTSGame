@@ -5,13 +5,16 @@ using System.IO.Compression;
 
 namespace Crossing
 {
-    // DL25 is a bounded envelope. The body is still the independent full
+    // DL26 is a bounded envelope. The body is still the independent full
     // player codec, including its validation and owner-only filtering.
     internal static class DuelTransport
     {
         internal const byte Report = 5, OrderFailure = 6, Gzip = 7;
         internal const int CommandBytes = sizeof(int) + sizeof(long) + DuelWire.OrderBytes;
-        internal const int CapabilityBytes = 4 * sizeof(int) + 1;
+        // This fixed-width identity is public. It excludes presentation fits
+        // and is sent once at admission, never with individual frames.
+        private static readonly byte[] Physical = System.Text.Encoding.ASCII.GetBytes(RidgeScale.Default.PhysicalRevision);
+        internal static readonly int CapabilityBytes = 4 * sizeof(int) + 1 + Physical.Length;
         // The declared output and source are both bounded before allocation.
         // Reserve an envelope for rules, geography, roster and ordered events
         // in addition to every contact carrying a full legal directive queue.
@@ -25,6 +28,7 @@ namespace Crossing
             w.Write(RidgeCapacity.Sites);
             w.Write(DuelWire.OrderLimit);
             w.Write(gzip ? Gzip : Report);
+            w.Write(Physical);
         }
 
         internal static bool Compatible(BinaryReader r, out bool gzip)
@@ -32,7 +36,9 @@ namespace Crossing
             int version = r.ReadInt32(), mobile = r.ReadInt32(), sites = r.ReadInt32(), maximum = r.ReadInt32();
             byte mode = r.ReadByte();
             gzip = mode == Gzip;
-            return (gzip || mode == Report) && version == RidgeCapacity.Default.Version && mobile == RidgeCapacity.Mobile &&
+            bool physical = true;
+            foreach (byte expected in Physical) physical &= r.ReadByte() == expected;
+            return physical && (gzip || mode == Report) && version == RidgeCapacity.Default.Version && mobile == RidgeCapacity.Mobile &&
                 sites == RidgeCapacity.Sites && maximum == DuelWire.OrderLimit;
         }
 
@@ -49,6 +55,8 @@ namespace Crossing
         internal static void WriteReport(BinaryWriter w, int epoch, long revision, DuelView view,
             BattleEvent[] events, long through, (long Sequence, RidgeOrderResult Result)[] outcomes)
         {
+            if (view.Layout.WorldScale && view.Layout.Scale.PhysicalRevision != RidgeScale.Default.PhysicalRevision)
+                throw new InvalidDataException("This match does not use the negotiated physical catalogue.");
             w.Write(Report);
             w.Write(epoch);
             w.Write(revision);

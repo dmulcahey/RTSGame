@@ -1,6 +1,5 @@
 #nullable enable
 using System;
-using System.IO;
 using System.Linq;
 
 namespace Crossing
@@ -72,10 +71,8 @@ namespace Crossing
 
         private static DuelView ShelterPacket(Duel d, int seat)
         {
-            using var stream = new MemoryStream(SeatPacket(d.View(seat)));
-            using var reader = new BinaryReader(stream);
-            Require(reader.ReadByte() == DuelWire.Playing, "Shelter packet type");
-            return DuelWire.ReadView(reader);
+            SeatPacket(d.View(seat),out var decoded);
+            return decoded;
         }
 
         private static void ShelterFireChecks()

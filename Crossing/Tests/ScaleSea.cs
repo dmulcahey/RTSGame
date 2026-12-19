@@ -13,6 +13,12 @@ namespace Crossing
             foreach(int seat in new[]{0,1})
             {
                 var chart=RidgeMap.Generate(68231,seat==1).WithFrontier(true,true).WithWilds().WithCoast();
+                // The station reached on the first tick lies outside the
+                // unedited hull. Exercise the packet and a mid-ramp restore.
+                string ship=RidgeScale.For(seat==0?Side.FarShore:Side.Custodians,Hull.Ferry).Key;
+                var ferry=RidgeScale.Get(ship);
+                var scaled=RidgeScale.Default.With(new RidgeScaleEdit(ship,ferry.Width*11/10,ferry.Depth*11/10));
+                ScaleTransfer(chart.WithScale(scaled),seat,Hull.Heavy,1);
                 ClosedDock(chart,seat);
                 ScaleDock(chart,seat);
                 ScaleTransfer(chart,seat,Hull.Worker,1);
@@ -224,8 +230,11 @@ namespace Crossing
             Resident Passenger(int id)=>d.View(seat).Residents.Single(r=>r.Id==id);
             foreach(int id in people) Order(d,seat,Maneuver.Shelter,id,ferry);
             Until(d,350,()=>d.View(seat).Residents.Any(r=>r.Id==first && r.Ramp>0),"First entrance");
-            var boarding=ShelterPacket(d,seat).Residents.Single();
-            Require(boarding.DeckSlot==1 && boarding.Ramp==RidgeGangway.Length(side,0) && !boarding.Leaving &&
+            var packet=ShelterPacket(d,seat);
+            Require(packet.Layout.Scale.PhysicalRevision==chart.Scale.PhysicalRevision &&
+                packet.Units.All(c=>c.Scale.PhysicalRevision==chart.Scale.PhysicalRevision),"Seat changed the ferry dimensions");
+            var boarding=packet.Residents.Single();
+            Require(boarding.DeckSlot==1 && boarding.Ramp==RidgeGangway.Length(side,0,d.Scale) && !boarding.Leaving &&
                 !d.Apply(1-seat,new Directive(Maneuver.Stop,first)) && ShelterPacket(d,1-seat).Residents.Length==0,
                 "Ramp occupant or order authority leaked");
             if(kind==Hull.Worker)
@@ -251,7 +260,7 @@ namespace Crossing
             int last=loaded.Residents.Single(r=>r.DeckSlot==count).Id;
             if(count>2)
             {
-                var blocked=Duel.RestoreState(d.SaveState());
+                var blocked=Duel.RestoreState(d.SaveState(),d.Scale);
                 int rear=loaded.Residents.Single(r=>r.DeckSlot==1).Id;
                 Order(blocked,seat,Maneuver.Evacuate,ferry,rear);
                 Advance(blocked,90);
@@ -263,14 +272,14 @@ namespace Crossing
             Until(d,80,()=>Passenger(last).Ramp>0,"Partial departure");
             Advance(d,12);
             var checkpoint=d.SaveState();
-            var branch=Duel.RestoreState(checkpoint);
+            var branch=Duel.RestoreState(checkpoint,d.Scale);
             Require(checkpoint.SequenceEqual(branch.SaveState()),"Restored gangway state differs");
             for(int i=0;i<7;i++) { d.Step();branch.Step(); }
             Require(d.SaveState().SequenceEqual(branch.SaveState()),"Restored passenger diverged while crossing");
             int started=Passenger(last).Ramp;
             if(count==2)
             {
-                var stopped=Duel.RestoreState(branch.SaveState());
+                var stopped=Duel.RestoreState(branch.SaveState(),d.Scale);
                 Order(stopped,seat,Maneuver.Stop,ferry);
                 Advance(stopped,60);
                 Require(At(Actor(stopped,seat,ferry),home.LandingBerth) && stopped.View(seat).Evacuated==0 &&

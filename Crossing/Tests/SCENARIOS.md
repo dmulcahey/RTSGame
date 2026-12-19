@@ -47,7 +47,7 @@ For an exact paused boundary in `replay` or `fork`, supply `--at T` and either `
 
 ## Test field scale
 
-Use `Tools/scenario.sh suite SCALE` to exercise both banks, rotated foundations, deliberate obstruction, contact, transport, field bridges and the directive format used by DL25. For a size edit, follow [Resizing a Ridge design](../Tools/Scale.md) and repeat the dependent player checks. Use the native host and two peers to verify a live rematch. A staged order round trip alone cannot establish how another seat sees it.
+Use `Tools/scenario.sh suite SCALE` to exercise both banks, rotated foundations, deliberate obstruction, contact, transport, field bridges and the directive format used by DL26. For a size edit, follow [Resizing a Ridge design](../Tools/Scale.md) and repeat the dependent player checks. Use the native host and two peers to verify a live rematch. A staged order round trip alone cannot establish how another seat sees it.
 
 A new recording uses the current geometry. Keep an original archive with its own world version, then fork at the recorded tick. Inspect [extended orders and private views](SCENARIO-STEPS.md#field-orders) and [version compatibility](SCENARIO-UPGRADES.md#world-and-recording-versions) before promoting a regression.
 

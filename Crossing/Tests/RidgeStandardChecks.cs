@@ -33,18 +33,22 @@ namespace Crossing
     }
     public static partial class DuelChecks
     {
-        private static byte[] SeatPacket(DuelView v)
+        private static byte[] SeatPacket(DuelView v) => SeatPacket(v,out _);
+
+        private static byte[] SeatPacket(DuelView v,out DuelView x)
         {
             using var bytes=new MemoryStream();
             using(var writer=new BinaryWriter(bytes,System.Text.Encoding.UTF8,true)) DuelWire.WriteView(writer,v);
             bytes.Position=0;
             using var r=new BinaryReader(bytes);
             Require(r.ReadByte()==DuelWire.Playing,"survey wire type");
-            var x=DuelWire.ReadView(r);
-            Require(x.HomePad==v.HomePad && x.RivalHomePad==v.RivalHomePad && x.Research==v.Research &&
+            x=DuelWire.ReadView(r,scale:v.Layout.Scale);
+            var map=x.Layout;
+            Require(map.Scale.PhysicalRevision==v.Layout.Scale.PhysicalRevision &&
+                x.HomePad==v.HomePad && x.RivalHomePad==v.RivalHomePad && x.Research==v.Research &&
                 x.AlloyFraction==v.AlloyFraction && x.RareFraction==v.RareFraction && x.Delivered==v.Delivered && x.DeliveredRare==v.DeliveredRare && x.Siege==v.Siege &&
                 x.Doctrine==v.Doctrine && x.ResearchSite==v.ResearchSite && x.ResearchTicks==v.ResearchTicks &&
-                Enumerable.Range(0,RidgeMap.Fields).All(i=>x.Layout[i]==v.Layout[i]) && bytes.Position==bytes.Length,
+                Enumerable.Range(0,RidgeMap.Fields).All(i=>map[i]==v.Layout[i]) && bytes.Position==bytes.Length,
                 "unfaithful private seat packet");
             return bytes.ToArray();
         }
