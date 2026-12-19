@@ -73,10 +73,10 @@ namespace Crossing
     // change, including changes to the base stats from which percentages derive.
     public sealed class RidgeConfig : IEquatable<RidgeConfig>
     {
-        public const int MagazineLimit = 60, Version = 15, CoverIndex=106;
+        public const int MagazineLimit = 60, Version = 16, CoverIndex=106;
         public static int Count => settings.Length;
         private const int OuterLimitIndex = 183;
-        private const int PermitCount = OuterLimitIndex + 1, PlacementCount = 187, CoastCount = 218;
+        private const int PermitCount = OuterLimitIndex + 1, PlacementCount = 187, CoastCount = 218, SpecialistCount = 295;
         private const int MaxHeadquarters = 4, MaxDepots = 12, MaxTowers = 8;
         public const int MaxDocks = 4, MaxFerryCapacity = 8, MaxCoastAlloy = 10000;
         public const int MaxCoastSeams = RidgeCoast.SeamCount / RidgeMap.Players;
@@ -354,6 +354,7 @@ namespace Crossing
                     rows.Add(PeriodField(label, role, group));
                 }
             }
+            rows.Add(new RidgeSetting("Solo opponent", "reactionTicks", "Home patrol reaction", 0, 0, 300, 15, " t"));
             foreach (var row in rows)
                 if (!row.Accepts(row.Initial))
                     throw new InvalidOperationException($"Invalid design value for {row.Key}.");
@@ -391,6 +392,13 @@ namespace Crossing
         public int StartingWorkers => values[69];
         public int StartingGuards => values[70];
         public int ThinkTicks => values[71];
+        // Zero keeps home patrol targeting on the planning clock, including
+        // when that clock is edited during play. Both start at tick one.
+        public int ReactionTicks => values[SpecialistCount];
+        public int PatrolInterval => ReactionTicks == 0 ? ThinkTicks : ReactionTicks;
+        internal bool PlanDue(int tick) => (tick - 1) % ThinkTicks == 0;
+        internal bool PatrolDue(int tick) => (tick - 1) % PatrolInterval == 0;
+        internal bool AIDue(int tick) => PlanDue(tick) || (ReactionTicks != 0 && PatrolDue(tick));
         public int AttackStrength => values[72];
         public bool HeavyYard => values[80] == 1;
         public int Fronts(bool rare) => values[rare ? 103 : 102];
@@ -581,7 +589,7 @@ namespace Crossing
         {
             1 => LegacyCount, 2 => BalanceCount, 3 => EncounterCount, 4 => DepthCount, 5 => StudyCount, 6 => StandardCount, 7 => 124, 8 => 125, 9 => 149,
             10 => 171, 11 => OuterLimitIndex, 12 => PermitCount, 13 => PlacementCount,
-            14 => CoastCount, Version => Count, _ => 0
+            14 => CoastCount, 15 => SpecialistCount, Version => Count, _ => 0
         };
 
         // Older imports inherit new building, coastal and specialist settings from Default.
@@ -637,7 +645,8 @@ namespace Crossing
             text.AppendLine("# Workers take only what remains. Cancelling ends the cycle. Cargo in transit stays unchanged.");
             text.AppendLine("# Changing HP preserves the current health fraction. Turning fog off reveals both armies.");
             text.AppendLine("# Both sides start with a lead and HQ plus the chosen workers and guards.");
-            text.AppendLine("# Solo AI decides on tick 1 and then every thinkTicks ticks.");
+            text.AppendLine("# Solo AI plans on tick 1 and then every thinkTicks ticks.");
+            text.AppendLine("# reactionTicks sets the home patrol response interval from tick 1. Zero follows planning. Automatic fire is unchanged.");
             text.AppendLine("# Its normal attack threshold counts armed mobiles. Without a heavy it asks for two more.");
             text.AppendLine("# Counterplay applies once on firing. Only completed depots can train heavies when heavyYard is on.");
             text.AppendLine("# With progression on, study one doctrine at a depot, then unlock siege to train heavies.");

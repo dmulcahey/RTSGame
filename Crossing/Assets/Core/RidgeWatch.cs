@@ -113,7 +113,7 @@ namespace Crossing
                 Think(first);
                 Think(1-first);
             }
-            else if((Tick-1)%Config.ThinkTicks==0)
+            else if(Config.AIDue(Tick))
             {
                 // Both decision inputs describe the same committed tick.
                 // Apply keeps the ordinary costs, eligibility and fog checks.

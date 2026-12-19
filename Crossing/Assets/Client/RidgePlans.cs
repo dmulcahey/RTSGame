@@ -309,11 +309,12 @@ namespace Crossing
         {
             if (!SoloAdmin(v)) return;
             bool waiting=adminPending!=null;
+            bool split=!waiting && v.Paused && CompactCommands;
             string label=waiting ? (resumeRequested ? "Resuming…" : "Pausing…") :
-                v.Paused ? $"Resume · {plans.Count} pending" : "Pause & plan";
+                split ? "Resume" : v.Paused ? $"Resume · {plans.Count} pending" : "Pause & plan";
             var plan=new Rect(1005,HeaderY,173,HeaderHeight);
             ui.Fill(plan,Slate);
-            CommandKey(plan,label,"P",TogglePlanning,!waiting,v.Paused);
+            CommandKey(plan,label,"P",TogglePlanning,!waiting,v.Paused,detail:split ? $"{plans.Count} pending" : "");
             if (!planning || !v.Paused || resumeRequested) return;
             var box=PlanBox;
             ui.Card(box);

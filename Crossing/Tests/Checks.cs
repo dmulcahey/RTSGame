@@ -52,7 +52,7 @@ internal static class Checks
             RunProbes(DuelChecks.FieldReports, DuelChecks.SpecialistSettings, DuelChecks.TacticalIntegration,
                 DuelChecks.ConvoyChecks, DuelChecks.CustodianServices, DuelChecks.FarShoreServices,
                 DuelChecks.IndustrialHarvest, DuelChecks.SpecialistBridges, DuelChecks.LandmarkChecks,
-                DuelChecks.Endings);
+                DuelChecks.Endings, DuelChecks.DecisionOrder, DuelChecks.ReactionCadence);
             return;
         }
         if (Environment.GetEnvironmentVariable("CROSSING_RIDGE_OPENINGS") == "1")
@@ -68,6 +68,7 @@ internal static class Checks
         if (Environment.GetEnvironmentVariable("CROSSING_BOARD_LIBRARY") == "1")
         {
             DuelChecks.BoardLibraryChecks();
+            DuelChecks.ShoreAgreement();
             return;
         }
         if (Environment.GetEnvironmentVariable("CROSSING_OPPOSED_COAST") == "1")

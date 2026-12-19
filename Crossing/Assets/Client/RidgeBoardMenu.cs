@@ -222,7 +222,7 @@ namespace Crossing
             ui.Label(x,y+8,$"RIDGE   /   MAP {code}   /   RULES {adminNext.Digest}",Mint,500);
             ui.Fit(new Rect(x,y+31,504,44),board==null ? "New map each game" :
                 boardSlot>0 ? boardTitle : "New layout",28,White,true);
-            ui.Fit(new Rect(x,y+76,500,31),$"Hidden starts   ·   AI every {adminNext.ThinkTicks/(float)Duel.Rate:0.##} s   ·   force {adminNext.AttackStrength}",16,Quiet);
+            ui.Fit(new Rect(x,y+76,500,31),$"Hidden starts  ·  AI plan {adminNext.ThinkTicks/(float)Duel.Rate:0.##} s  ·  home patrol {adminNext.PatrolInterval/(float)Duel.Rate:0.##} s  ·  force {adminNext.AttackStrength}",16,Quiet);
             bool change=board?.FeederWoods==true;
             ui.Button(new Rect(x,y+112,111,39),"Coast",()=>ChangeShore(true),enabled:change,active:board?.Coastal==true);
             ui.Button(new Rect(x+119,y+112,111,39),"Inland",()=>ChangeShore(false),enabled:change,active:board?.Coastal==false);

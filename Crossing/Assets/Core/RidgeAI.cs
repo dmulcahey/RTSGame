@@ -15,7 +15,11 @@ namespace Crossing
 #if CROSSING_PROBE
             Probe.Audit?.Decision(view);
 #endif
-            opponent.Think(view, Apply);
+            // A shared tick runs one plan. An intervening patrol check cannot
+            // spend stock, update raid memory or move the planning clock.
+            if (view.Config.ReactionTicks != 0 && !view.Config.PlanDue(view.Tick))
+                RidgeOpponent.React(view, Apply);
+            else opponent.Think(view, Apply);
         }
 
         // One per solo seat. The only match inputs are the same filtered
@@ -94,6 +98,31 @@ namespace Crossing
                 return false;
             }
 
+            private static bool HomeBank(int seat, int x) =>
+                seat == 0 ? x < RidgeLayout.OriginX : x > RidgeLayout.OriginX;
+
+            private static bool HomePatrol(int seat, Contact unit) =>
+                unit.Seat == seat && unit.Kind == Hull.Patrol && HomeBank(seat, unit.X) &&
+                unit.BoardingId == 0 && unit.EscortId == 0 && unit.Duty == Duty.Off &&
+                unit.Detail.Mode == FieldOp.None && unit.Fire == FirePolicy.Free &&
+                (unit.State is Work.Idle or Work.Attack ||
+                    unit.State == Work.Move && HomeBank(seat, unit.TargetX));
+
+            internal static void React(DuelView view, Func<int, Directive, bool> apply)
+            {
+                int seat = view.Seat;
+                var intruders = Array.FindAll(view.Units, c => c.Seat != seat && HomeBank(seat, c.X) &&
+                    RidgeStats.Mobile(c.Kind) && RidgeStanding.Armed(c.Kind) && !RidgeStats.Marine(c.Kind));
+                if (intruders.Length == 0) return;
+                foreach (var unit in view.Units)
+                {
+                    if (!HomePatrol(seat, unit)) continue;
+                    var foe = Target(unit, intruders, true, view);
+                    if (foe != null && unit.AttackId != foe.Id)
+                        apply(seat, new Directive(Maneuver.Attack, unit.Id, foe.Id));
+                }
+            }
+
             internal void Think(DuelView view, Func<int, Directive, bool> apply)
             {
                 int seat = view.Seat;
@@ -111,7 +140,7 @@ namespace Crossing
                 Contact[] scouts = Array.FindAll(ours, c => c.Kind == Hull.Scout && Available(c));
                 Contact[] army = Array.FindAll(ours, c => Available(c) && RidgeStats.Mobile(c.Kind) &&
                     !RidgeStats.Marine(c.Kind) && view.Config.Damage(c.Kind) > 0);
-                bool OnBank(Contact c) => seat == 0 ? c.X < RidgeLayout.OriginX : c.X > RidgeLayout.OriginX;
+                bool OnBank(Contact c) => HomeBank(seat, c.X);
                 bool severed = view.Layout.OpenMask == 0;
                 bool Across(Contact c, int x) => severed &&
                     (c.X < RidgeLayout.OriginX) != (x < RidgeLayout.OriginX);
@@ -842,6 +871,7 @@ namespace Crossing
                 var screen = army.Where(Screen)
                     .OrderBy(u=>Distance(u,fallback.X,fallback.Y)).ThenBy(u=>u.Id)
                     .Take(localGuardCount).Select(u=>u.Id).ToArray();
+                bool waitForPatrol = view.Config.ReactionTicks != 0 && !view.Config.PatrolDue(view.Tick);
                 for (int i = 0; i < army.Length; i++)
                 {
                     var unit = army[i];
@@ -849,7 +879,11 @@ namespace Crossing
                     if (free && unit.Kind==Hull.Heavy && DenyCrossing(view,unit,ours,seen,apply)) continue;
                     bool guard = unit.Kind == Hull.Lead && army.Length >= 3 && incoming;
                     bool defend = guard || Array.IndexOf(screen,unit.Id)>=0 || (!advancing && OnBank(unit));
-                    var foe = Target(unit, seen, defend, view);
+                    // A plan between patrol checks can reposition a guard.
+                    // It cannot retarget or cancel its current engagement.
+                    bool wait = waitForPatrol && HomePatrol(seat, unit);
+                    if (wait && unit.AttackId > 0) continue;
+                    var foe = wait ? null : Target(unit, seen, defend, view);
                     if (foe != null)
                     {
                         if (unit.Kind==Hull.Eccentric && TrySweep(view,unit,foe,apply)) continue;
@@ -974,7 +1008,7 @@ namespace Crossing
                 long nearest = long.MaxValue;
                 foreach (var enemy in seen)
                 {
-                    bool local = view.Seat == 0 ? enemy.X < RidgeLayout.OriginX : enemy.X > RidgeLayout.OriginX;
+                    bool local = HomeBank(view.Seat, enemy.X);
                     if (defend && !local && (!view.Layout.FreePlacement ||
                         !view.Units.Any(c=>c.Seat==view.Seat && RidgeStanding.Producer(c.Kind) &&
                             Distance(c,enemy.X,enemy.Y)<=Squared(AlertRange)))) continue;

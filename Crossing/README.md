@@ -28,6 +28,24 @@ After deployment you can place an HQ, depot or tower anywhere your crew can reac
 
 Completed buildings, foundations and paid placements count toward the building limit. Use **Admin → Buildings** to view the limits per side. A lower limit preserves existing commitments. Select a producer and right-click land or a deposit for a rally. A dock takes a rally on open water. Use **J** to inspect a job and its quoted cost, or cancel it while eligible.
 
+### Field operations
+
+Select a worker, producer or specialist and press **L** for **Operations**. A worker shows building sites. A producer lists its crews, prices and requirements. Pick an action, then click an eligible target or choose one from the list. Right-click to back out of targeting. On older fixed-pad maps, start a fresh free-placement board to use the specialist sites.
+
+| Select | Custodians | Far Shore |
+| --- | --- | --- |
+| Empty worker | Build a transit hall, clinic or substation. | Build a satellite workshop, radiator yard or freight crane. |
+| HQ or depot | Train a Sluice at a depot to bring ore back in bulk. | Train a Thimble at either site. It can survey, haul ore and restart a disabled kiln. |
+| Transit hall or workshop | Train a Cradle for rescues, a Ward for treatment or a Bailiff to clear a blocked exit. Refit a Cradle beside a hall for bridge work. | Train a Sifter, Parasol, Shuttle or Eccentric at a workshop or depot. The Eccentric needs a workshop and a radiator yard. |
+| Service site | Choose **Staff clinic** and select an idle, empty worker. Keep the clinic powered to field a Ward. Automatic treatment respects your alloy reserve. | Use **Patch vehicle** at a workshop. Refit a folded Parasol beside a radiator yard for cover or cooling. |
+
+Order a Sifter to gather at a seam. Select the loaded Sifter and choose **Dispatch Thimble** to transfer the ore to an idle, empty hauler. Check the hauler at the receiver to see the credit. A scout can **Report from here** while stationary. Guards and heavies can deploy and pack up again.
+
+At a completed depot, **Tech** offers one permanent doctrine. Custodians choose **Mutual aid** for shared power and quicker repairs or **Local reserve** for battery backup and faster guard training. Far Shore chooses **Light frames** for quicker workers and packing or **Deep footings** for stronger defence and longer kiln runs. Siege works unlocks heavies. Choose between Optics and Tools as needs change. The Care or Watch link needs two complete depots. Rebuild a lost depot to restore the link.
+
+* **Procession**. Power a clinic, choose a doctrine and complete two substations. Order one Procession from a substation. Use **Start service** and keep the home works, power and compute available. If support fails, the Procession parks. Check passengers in **U** while recovering support.
+* **House mover**. Choose a doctrine, complete a radiator yard and build two cranes. Order the mover from a crane. Use **Lift site** on a nearby workshop or radiator yard, then **Deliver to crane** to select the other crane. The packed site stops producing. Its original plot stays reserved for **Return** if the destination is blocked. The main kiln stays in place.
+
 ### Open a route
 
 * **Woodlots** · Select an empty worker and right-click a visible woodlot. You can also use **T → Next woodlot → Clear woodlot**. Armed units can attack a blocking grove from **T**. Removing tree cover from a rocky screen leaves the underlying rock in place.
@@ -57,6 +75,7 @@ Wait for boarding to finish before moving a ferry. Check the passenger list and 
 | **K** | Crossings | Survey, build, restore or breach a route. |
 | **T** | Tactics | Check cover, clearing, heavy ammunition, facing and scout signals. |
 | **V** | Works | Inspect supply, site access and power, then operate or restore the facility. |
+| **L** | Operations | Choose specialist sites, production and field actions. Select the actor first. |
 | **P** | Pause and plan | In solo play, queue or remove orders while paused. Resume to submit the plan for validation. |
 | **F2** | Admin | Review shared settings. Solo play also allows inspection, stepping and live edits. |
 
@@ -83,7 +102,9 @@ If a route is on hold, check what the unit can see. Scout a danger, clear the ob
 
 Use **Map** in the lobby to roll a board, choose Compact or Standard, adjust the crossing position and set the number of possible starts. **Save new copy** keeps the terrain locally. Use **Load latest**, **Previous** or **Next** to reopen it. Choose **Random each game** for fresh geography. Choose **Richer** to split the ore across more sites, **Larger** to add terrain or **Combined** for both. Both players start with an eligible home area. Saving the public terrain does not fix an opponent’s location or save an ongoing battle.
 
-For a human match, both players need the same build. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players can position their HQ before committing. Choose **Review rules & ready**, review the shared settings, then choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
+For solo play, choose a strategy and a raid memory interval in **Admin → Solo opponent**. **Home patrol reaction** sets how often free patrols can respond to visible raiders on their bank. Zero follows the planning interval under **Opening**. Changing this setting leaves automatic fire and the Watch playback speed alone. Each new battle starts with fresh AI memory.
+
+For a human match, both players need the same build and native helper. This release uses DL22. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players can position their HQ before committing. Choose **Review rules & ready**, review the shared settings, then choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
 
 ### Watch a simulation
 

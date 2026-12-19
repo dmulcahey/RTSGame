@@ -38,7 +38,8 @@ namespace Crossing
         }
         public int Grade(int x,int y)
         {
-            if(Coastal && y<ShelfTop) return Coast!.Grade(x,y);
+            // The wet inlet includes the last row of the coastal survey.
+            if(Coastal && y<=ShelfTop) return Coast!.Grade(x,y);
             int ground=RidgeTactics.Ground(x);
             if(!Extended || y>=MinY) return ground;
             int n=SouthY-y;

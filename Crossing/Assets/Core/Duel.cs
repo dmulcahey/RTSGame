@@ -420,7 +420,7 @@ namespace Crossing
                 // The host admits only readiness or surrender at tick zero.
                 // The AI's first economic orders use the same live tick.
                 if (Tick == 0) Apply(seat, new Directive(Maneuver.Commit, 1));
-                else if ((Tick - 1) % Config.ThinkTicks == 0) RidgeThink(View(seat));
+                else if (Config.AIDue(Tick)) RidgeThink(View(seat));
                 return;
             }
             if (Tick % (2 * Rate) != 0 || Winner >= 0) return;

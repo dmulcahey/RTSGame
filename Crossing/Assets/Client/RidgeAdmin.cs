@@ -633,7 +633,10 @@ namespace Crossing
                 "west.rare" or "east.rare" or "west.yardRare" or "east.yardRare" => "Initial rare ore",
                 "west.home" or "east.home" or "west.reserve" or "east.reserve" => "Initial alloy",
                 "startingWorkers" or "startingGuards" => "Each side at launch",
-                "thinkTicks" => $"Solo AI   {cfg.ThinkTicks / (float)Duel.Rate:0.##} s",
+                "thinkTicks" => $"AI plans every {cfg.ThinkTicks / (float)Duel.Rate:0.##} s",
+                "reactionTicks" => cfg.ReactionTicks == 0
+                    ? $"With plans · {cfg.PatrolInterval / (float)Duel.Rate:0.##} s"
+                    : $"Check every {cfg.PatrolInterval / (float)Duel.Rate:0.##} s",
                 "attackStrength" => "Solo AI force",
                 _ => field.Live ? "Live" : "At launch"
             };
@@ -646,6 +649,8 @@ namespace Crossing
             if (!field.Live) return "Only at match start.";
             if (field.Stat == RidgeStat.BuildingLimit) return "New builds only. Paid work stays.";
             string key = field.Key;
+            if (key == "reactionTicks") return "Home patrols only. Zero follows planning. Automatic fire stays unchanged.";
+            if (key == "thinkTicks") return "Sets planning in game ticks. Watch speed stays separate.";
             if (key == "outerLimit") return "Paid jobs, footings and repairs stay.";
             if (field.Group=="Crossings") return "New work or new warning only.";
             if (field.Group == "Power" || field.Group == "Compute") return "Now. Paused work keeps its progress.";
@@ -769,6 +774,7 @@ namespace Crossing
                 outerPage && view != null && !view.Layout.Wilds ? "This map has no outer bridge sites. Middle remains independent." :
                 outerPage ? "Shared outer limit. Middle is separate. Paid jobs, footings and repairs stay." :
                 buildingPage ? "Lower limits keep paid orders, foundations and completed buildings." :
+                adminGroups[adminGroup] == "Solo opponent" ? "Home patrols check for raiders. Zero follows planning under Opening." :
                 adminGroups[adminGroup] == "Coastal ore" ? "Shore crews work on land. Skimmers collect finite shoals and unload at docks." :
                 live && adminScope == EditScope.Actor && AdminActor(soloView!,adminId) == null ?
                     "Pick a completed unit or site you own. Global rows affect both sides." :

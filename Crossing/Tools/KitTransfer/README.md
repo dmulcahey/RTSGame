@@ -8,8 +8,12 @@ Use the Unity revision in `ProjectSettings/ProjectVersion.txt`. In a disposable 
 * Open a second batch session using `-executeMethod Crossing.Editor.RidgeKitTransfer.Verify`. This is the appropriate check for the existing release. It reopens each prefab, checks materials, socket transforms, shadows, native mesh links, UV streams and bounds, and records one line per LOD.
 * Review all levels from both sides at play distance, with motion, selection and the mirror enabled. Use the same camera path and native rendering counters before changing thresholds. Keep editor copies out of runtime Assets.
 
-The CU and FS collectors at the yards are parked industrial equipment. The small moving worker remains the unit that carries a load. Court glazing has its own transparent material and layer. Articulation uses attachment transforms so a change to one instance cannot rotate another.
+Sluice and Sifter reuse the original industrial collector kits as moving field units. Their working tools, transfer and cargo are driven by the current field report. The industrial yards no longer duplicate those machines. Court glazing has its own transparent material and layer. Articulation uses attachment transforms so a change to one instance cannot rotate another.
 
+
+## Checking specialist kits
+
+The runtime loads the native prefabs. Keep the geometry masters, socket tables and editor tools in this authoring folder. Use an isolated authoring copy with the body, combat, industrial, court, civic, kiln and landmark geometry sources and the Kit and Specialist transfer editor scripts. Run `Crossing.Editor.RidgeSpecialistTransfer.Verify` to reopen 81 specialist prefabs, including nine pairs of shells and glass. Verify all three detail levels, materials, transforms and native streams. `Export` requires empty destinations. Preserve existing GUIDs when revising a design. Use the standard marine verification separately for docks, ships and their equipment.
 
 ## Checking the travelling shop and cargo finishes
 

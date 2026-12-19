@@ -4,11 +4,12 @@ A real-time strategy prototype for Apple silicon Macs. On Ridge, scout the oppos
 
 ## Play The Crossing · Revision 1
 
-Open **The Crossing.app**. In **Map**, use **Roll new map** for a coastal board. Save separate copies to compare **Base**, **Richer**, **Larger** and **Combined** on the same terrain. Older boards preserve their earlier boundaries. A saved map contains terrain. Each new match has its own starting choices.
+Open **The Crossing.app**. In **Map**, use **Roll new map** for a coastal board. Save separate copies to compare **Base**, **Richer**, **Larger** and **Combined** on the same terrain. Older boards preserve their earlier boundaries. A named map stores the terrain and optionally the ore settings. Each new match has its own starting choices.
 
 Choose a faction and **Skirmish vs AI**. **Deploy** uses the proposed HQ. To move it first, choose **Place HQ**, click a valid spot inside the starting alloy ring, then **Use site**. Right-click nearby alloy with workers selected. When the northern works are enabled, press **V**. Far Shore needs to anchor its shop to refine ore. Custodians can connect civic supply or fund independent works.
 
 * **Build and travel.** Select an empty worker. Choose a building, inspect its outline, then click clear ground with usable approaches. Right-click a woodlot to clear it. Use a nearby depot to shorten a busy return trip. Roads serve as landmarks.
+* **Develop your faction.** Press **L** to see what the selected crew or site can do. Choose a worker for specialist buildings or a producer for new crews. Research a doctrine at a depot and work toward the [Procession or House mover](Crossing/README.md#field-operations).
 * **Cross the river.** Press **K** with an unloaded worker. Choose an unused permit and **View banks**, then **Choose site**. Position your crossing where both landings fit. **Field** is independent of **Extra A** and **Extra B**. Admin sets how many extra crossings can be funded. A completed bridge retains its footing after a breach.
 * **Work the coast.** Build a dock on a free shoreline with a clear exit. Use a skimmer to recover alloy, a cutter to fight or a ferry to move troops. Board or unload at a legal landing.
 * **Watch a simulation.** Choose **Watch AI vs AI**. Press **1** for the full map, **2** for AI A or **3** for AI B. The slider runs from **1.0× to 8.0×** in tenths. Both opponents scout under fog and use the same simulation clock at every speed.
@@ -35,7 +36,7 @@ Start every mesh or material change and visual review with the [Atlas mesh workf
 
 After mesh intake, use [surfaces](.agents/skills/crossing-atlas-surfaces/SKILL.md) for materials and [effects](.agents/skills/crossing-atlas-effects/SKILL.md) for event timing, visibility and contact. The [coastal trial](Crossing/Tools/Atlas/studies/README.md) is an optional inspection fixture for a disposable project.
 
-**Paused Custodian landing and ferry.** The CU-N01 and CU-N11 study is preserved in [47a13c2](https://github.com/dmulcahey/RTSGame/commit/47a13c2a97c04cff8da8d2f80e90c587100a9f1d) and [93b9282](https://github.com/dmulcahey/RTSGame/commit/93b92826e5f95534175760d28068654642551e47). The normal player retains its existing assets. The second commit contains the complete study on its original base. When work resumes, inspect that revision in a separate checkout. To carry the study forward onto newer game code, cherry-pick both commits in order on an isolated branch. The older four-asset fixture is a separate study.
+The normal player uses the revised Custodian landing and ferry, Beachcomb and Far Shore patrol mount. The original [landing and ramp](https://github.com/dmulcahey/RTSGame/commit/47a13c2a97c04cff8da8d2f80e90c587100a9f1d) and [apron and bow lights](https://github.com/dmulcahey/RTSGame/commit/93b92826e5f95534175760d28068654642551e47) remain in history. Check shared model sources and native asset bindings in [KitTransfer](Crossing/Tools/KitTransfer/README.md).
 
 Use [simulation diagnostics](.agents/skills/crossing-simulation/SKILL.md) for Watch controls, replay and discovery. The other local workflows cover [player validation](.agents/skills/crossing-playtest/SKILL.md), [source and release verification](.agents/skills/crossing-release/SKILL.md) and [Atlas edition checks](.agents/skills/crossing-atlas-edition/SKILL.md). The private studio references and audit files stay in the original workspace.
 

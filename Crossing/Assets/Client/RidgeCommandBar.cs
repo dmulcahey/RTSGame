@@ -86,10 +86,23 @@ namespace Crossing
         private bool QuietTools=>!showFieldKeys && !ordersOpen && !rosterOpen && !utilitiesOpen &&
             !crossingsOpen && !tacticsOpen && !campusOpen && !operationsOpen && !planning && !placement.HasValue;
 
+        // Below this scale even a 12-point label reaches FieldHud's eight-pixel floor.
+        private bool CompactCommands=>Scale<2f/3f;
+
         private void CommandTab(CommandTool tool,string key,string label,Action activate,
             bool open,string detail="",bool warning=false)
         {
             var area=ToolArea(tool);
+            bool compact=tool==CommandTool.Operations && CompactCommands;
+            void CompactTitle(Rect row,Color name,Color hint)
+            {
+                // At 640 px the regular title needs 40 px and the key needs six.
+                const float keyWidth=14;
+                ui.Fit(new Rect(row.x,row.y,row.width-keyWidth,row.height),
+                    label,14,name,align:TextAnchor.MiddleCenter);
+                ui.Text(new Rect(row.xMax-keyWidth,row.y,keyWidth,row.height),key,13,
+                    hint,true,TextAnchor.MiddleCenter,true);
+            }
             if(QuietTools && !open && !warning && detail.Length==0)
             {
                 // Leave real gaps above and below. The active panel, key
@@ -98,6 +111,11 @@ namespace Crossing
                 ui.Fill(button,Slate);
                 var ink=ui.Cell(button,activate);
                 bool over=button.Contains(Pointer/Scale);
+                if(compact)
+                {
+                    CompactTitle(button,over ? ink : White,over ? White : Quiet);
+                    return;
+                }
                 ui.Fit(new Rect(button.x+3,button.y,button.width-26,button.height),
                     label,14,over ? ink : White,align:TextAnchor.MiddleCenter);
                 ui.Text(new Rect(button.xMax-25,button.y,22,button.height),key,13,
@@ -111,6 +129,13 @@ namespace Crossing
             // Keep the name present when a hazard needs the second line.
             float x=area.center.x, y=area.y+11;
             bool status=detail.Length>0;
+            if(compact && status)
+            {
+                CompactTitle(new Rect(area.x+1,y-10,area.width-2,20),title,open ? White : Mint);
+                ui.Fit(new Rect(area.x+1,area.y+20,area.width-2,19),detail,14,
+                    warning ? Amber : Quiet,align:TextAnchor.MiddleCenter,minimum:12);
+                return;
+            }
             if(!status || area.width>=135)
                 ToolMark(tool,new Vector2(x-(status?53:13),y),open || warning ? title : Quiet);
             if(status)
@@ -198,13 +223,19 @@ namespace Crossing
         private void Divider(Rect cell)=>ui.Fill(new Rect(cell.x,cell.y+7,1,cell.height-14),Rule);
 
         private void CommandKey(Rect cell,string label,string key,Action action,bool enabled=true,
-            bool active=false,bool alert=false,bool secondary=false)
+            bool active=false,bool alert=false,bool secondary=false,string detail="")
         {
             var color=ui.Cell(cell,action,enabled,active,alert);
             bool quiet=secondary && !active && !alert && !cell.Contains(Pointer/Scale);
             if(quiet) color=Quiet;
             float keyWidth=key.Length==0 ? 0 : key.Length*9+13;
             var name=new Rect(cell.x+4,cell.y,cell.width-8-keyWidth,cell.height);
+            if(detail.Length>0)
+            {
+                name.height*=.5f;
+                ui.Fit(new Rect(name.x,name.yMax,name.width,name.height),detail,14,color,
+                    align:TextAnchor.MiddleCenter);
+            }
             ui.Fit(name,label,15,color,active,TextAnchor.MiddleCenter);
             if(keyWidth>0)
                 ui.Text(new Rect(name.xMax,cell.y,keyWidth-2,cell.height),key,13,
