@@ -31,6 +31,8 @@ The `recorded` fork retains the original decisions inside a recorded interval. C
 
 ## Run a verified batch
 
+Use the exact names from `Tools/scenario.sh list --json`. To reproduce an older command, pass the listed alias to `suite`. For example, `Tools/scenario.sh suite CROSSING_SCALE_OPENING` and `Tools/scenario.sh suite SCALE_OPENING` exercise the same registered checks. Unknown selectors and incorrect case fail. Use a single spelling for each case in a batch.
+
 Set up the [project Python environment](../Tools/dependencies/README.md) before using these tools. Discover selectors with `Tools/scenario.sh list --json`. The batch launcher builds the checks once, runs each case in a separate process and writes a sealed receipt with input and output hashes. Every output must be a fresh directory. Run these examples in the same shell as the first case.
 
 ```sh

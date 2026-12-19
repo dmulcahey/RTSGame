@@ -28,6 +28,10 @@ Start with the live instruction, acceptance check, shipped rules and the last co
 
 Follow the [offscreen sequence](../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops) on a disposable build. It works without an Editor connection. Match the camera, seat, tick, exact applied operation and event cutoff. After a paused rules change compare the effective rules at that operation. Reject an earlier step or a repeated pose that still has old effects. Repeat an unchanged view and verify both saved sequences before counting a visual difference. Report an obscured subject as inconclusive. For actual pick or command feedback, pair the sequence with a real desk run and its issuer receipt.
 
+For an offline handoff, start with the [pinned local tools](../../../Crossing/Tools/dependencies/README.md#resolve-one-operation), the [scenario batch](../../../Crossing/Tests/SCENARIOS.md#run-a-verified-batch) and [recorded positions](../../../Crossing/Tools/Watch.md#capture-a-recorded-position). These commands run without an MCP connection. Hold the shared slot for the Editor or player, set a bounded wait and retain the queue time separately. Compare West and East at one operation, then return to the first perspective. Keep hidden information out of the live seat.
+
+For a [component session](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player), require the isolated subject to contribute pixels, an unaffected guard region and exact recovery before expanding the run. A submitted but obscured subject is inconclusive. Check the actual pick, an accepted order and a refused order with their acknowledgements. Inspect the saved progress, last simulation tick, event cutoff, camera and failure record on timeout. Reject a stale readback, restart from the sealed input and verify the original frame. A warm comparison provides development evidence only.
+
 ## Check a grouped capture
 
 For the existing grouped siting driver, run from the repository root with the planned case list and the driver's extracted `result.log`. One case name per line.

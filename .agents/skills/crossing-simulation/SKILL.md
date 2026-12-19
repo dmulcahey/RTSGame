@@ -23,6 +23,10 @@ Use `Tools/scenario.sh list --json` for canonical selectors and host requirement
 
 On a failed command, preserve the sealed receipt and the first affected folder. Use `batch --retry RECEIPT --first --out NEW_DIRECTORY` through the same launcher. A trusted native rerun also needs an explicit `--allow-native 1` after verifying the helper. For a missing or stale helper, run `Tools/host.sh` on the same revision. Rebuild stale managed outputs by dropping `--no-build`. Reproduce the original assertion before deciding to update data.
 
+For the interrupted paid-order exercise, use the private solo released recording from `design/review/ridge-foundry/waves/tools17/case24/README.md` as `$match`. From Crossing, run `Tools/scenario.sh replay "$match" --at 671 --applied 32`. At tick 671 the archive has operations on either side of the paused save. Resuming after every command at that tick tests a different position. Compare with `Tools/scenario.sh replay "$match" --at 698` and rerun the preserved assertions on payment, blocked exit and single release. A fingerprint alone cannot check those assertions.
+
+Use [staged inspection](../../../Crossing/Tools/Watch.md#inspect-a-resized-unit) only for a named visual subject missing from a played match. Keep the staged marker. Record again after a physical edit. For an unchanged world, replay the same history through both private perspectives and retain the original negative result.
+
 ## Decide which evidence still applies
 
 Keep a private receipt with the exercised source and dependency hashes, original archive and script hashes, effective rules, map, deployment and seed, harness version, build and environment, command position, assertions, result and prior comparison. Include camera and viewpoint for a visual stop. Reuse it only while the relevant dependencies and inputs match. Recheck movement-dependent cases after a movement change. Retain unaffected simulation results for a wording-only change and check the new label in the player. Run integrated regressions at release boundaries.

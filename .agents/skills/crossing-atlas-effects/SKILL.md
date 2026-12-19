@@ -7,6 +7,12 @@ description: Author, correct or independently verify The Crossing's event-driven
 
 Start with [mesh intake](../crossing-atlas-mesh/SKILL.md) and the [shared contract](../crossing-atlas-mesh/references/production-contract.md). The published Atlas is the minimum for every visible layer and the assembled event. Identify the action shown and distinguish a measured shape from inferred timing. Never promote a still or isolated test as complete acceptance.
 
+## Prove the event in the played view
+
+Use [single steps](../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops) through the same oblique shot from both seats. A seek clears transient effects. Begin before the shot. Follow the shared muzzle socket through aim, recoil, impact, retraction and reset, then rewind to the start and repeat. Compare socket and contact in all three axes. A visible miss at an edge keeps the contact open even when the event arrived.
+
+Use the [fit session](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player) for a changed gun or tower joint. Check that a displaced contact fails and the restored assembly agrees. Compare a hidden source with an otherwise identical private view. A hidden event must leave neither a trail nor a surviving pool entry. Check the visible control too. Review movement, lifecycle and particle cost separately.
+
 ## Load only what the task needs
 
 | Decision | Procedure |

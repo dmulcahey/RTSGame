@@ -15,6 +15,12 @@ The studio owns the private guide. The reader has its own repository and audienc
 4. Validate the selection, the conversion receipt and the staged reader together. Use a separately established base list for older plates and verify site-wide counts. Test that a held ID or altered image fails. A technical match never accepts a different drawing or grants publication authority.
 5. Publish only when already authorized and the changed content is approved. Use the established reader destination. Verify the live commit or deployment receipt, retained and new media, metadata, navigation and image loading. If the result is uncertain, inspect before retrying. Keep the last verified version available for rollback. Record the outcome privately.
 
+## Recheck field measurements
+
+Use the [compiled catalogue](../../../Crossing/Tools/Scale.md#fit-inputs-and-game-authority) and the private `studio/factions/guide-r1/scale/README.md` from the project root. Run strict generation first. A changed socket, stale caption or changed pose source holds the affected page until new evidence is available. Rebuild from the owning fit and regenerate captions instead of editing generated text. The reference comparison in that guide checks migration against previously verified poses only.
+
+Check a tower height, a local gun offset and a shared entrance width independently. Verify that a stale projection and an altered caption each fail. Restore the exact source and recheck links, illustrations, excluded figures and the offline layouts without publishing. A new package still needs [release verification](../crossing-release/SKILL.md).
+
 ## Recheck existing selections
 
 From the private project root, use the tool below for a field or coastal supplement in the current reader layout. It reads files and never executes site JavaScript or writes the reader.

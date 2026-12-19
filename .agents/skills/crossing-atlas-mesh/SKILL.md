@@ -18,6 +18,24 @@ Apply the [standing exclusion for decorative people](references/production-contr
 
 After intake use [surfaces](../crossing-atlas-surfaces/SKILL.md) for textures, materials and shader response, and [effects](../crossing-atlas-effects/SKILL.md) for event timing, particles, contact and visibility. Keep one assembled review. Test the smallest affected case first, then verify shared consumers. A proven workflow never grants automatic approval to a new resource.
 
+## Find the design and choose a change
+
+In the private project, use the [pinned uv launcher](../../../Crossing/Tools/dependencies/README.md#python) from the repository root. For example, follow the design ID to the selected plate, then look up the plate and each listed kit. The result includes the original, best recorded camera, editable owner, earlier owner digest, runtime readers and native levels.
+
+```sh
+plates=design/review/ridge-foundry/waves/atlas12/plates/check.py
+Crossing/Tools/python.sh --atlas "$plates" --show CU-Cradle
+Crossing/Tools/python.sh --atlas "$plates" --show CU-U01 CradleCU
+```
+
+The lookup authenticates the frozen map only. Check the original file and current owner against those hashes. Verify the reader selection with [edition](../crossing-atlas-edition/SKILL.md). Follow [discovery](../../../Crossing/Tools/Atlas/library/README.md#find-stale-work-without-approving-it) and [consumer tracing](../../../Crossing/Tools/KitTransfer/TRANSFER.md#find-indirect-uses) on the checkout being changed. A changed owner, stale camera, unresolved consumer or historical illustration requires direct review. Keep the original pins.
+
+- **Overall size.** Use [one catalogue](../../../Crossing/Tools/Scale.md#preview-and-apply) on a sealed disposable copy. Preview the requested axes, compare both foundations and inspect the affected readers. Apply once against the preview revision. Verify projections, compiled measurements and [a resized subject beside a control](../../../Crossing/Tools/Watch.md#inspect-a-resized-unit). Rebuild from clean source with only the verified changes listed by the operator. Preserve unchanged native files. Return to the original source and repeat the control.
+- **Component fit.** Use [the HQ gun, shared lift and tower socket examples](../../../Crossing/Tools/Scale.md#fit-inputs-and-game-authority). All three use game-owned inputs without exporting the mesh. Keep mount offsets in the original assembly frame. Use [one prepared player](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player) for alternatives. Check authoring axes, joints, recoil, service stops, natural transitions and an exact discard. Prove the selection again on a clean build.
+- **Authored defect.** Preserve the best master. Freeze the unaffected features and compare one bounded adjustment with hand fitting and the original on identical cameras. Compare the reverse and held-out views. A tie gives no improvement. The same visible defect can keep both alternatives on hold. Use [guarded transfer](../../../Crossing/Tools/KitTransfer/TRANSFER.md) for changed geometry or packed vertex attributes, including a tint with unchanged positions. An interrupted batch must retain the first completed case and reproduce the missing one. Keep tier identities, materials, sockets and metadata intact.
+
+Use the three assignment templates from the private art brief. The author names the frozen relationships and competing explanations. The reviewer seals a blind verdict, strongest contrary detail and any regression before seeing the key. The integrator checks fingerprints, restores the fixture and repeats affected consumers. Record a preference separately from clearance of the defect.
+
 ## Route by the earliest affected decision
 
 Use the [shared production contract](references/production-contract.md) before authoring. Record the [review sheet](references/review.md) privately. Name an assembly owner across geometry, finishes, effects, occupants and surroundings. Use [correction](references/correction.md) for each rejection and [verification](references/verification.md) for changed inputs, protected properties, history and selective reruns. Use the [tool guide](../../../Crossing/Tools/Atlas/README.md) and [Blender comparator](../../../Crossing/Tools/KitTransfer/Blender/Atlas.md). Read only the procedures needed at this stage.

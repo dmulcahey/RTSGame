@@ -14,6 +14,8 @@ Separate the player, the instrumented test copy, and private evidence. Keep one 
 3. For changed art use `$crossing-atlas-mesh` before export and again in the actual player. Stage only reviewed deltas. Verify in a fresh editor session. Keep generated project caches, tool state, private scripts and editor-only overlays outside shipping inputs.
 4. Freeze a commit and manifest. Run targeted controls in a disposable instrumented copy. Retain the pre-injection digest and every overlay separately. Build the normal uninstrumented player in an isolated checkout. Check the actual packaged helper and player path. A test executable alone cannot prove the delivery. A difference in production inputs requires a new comparison or a documented, reviewed equivalence.
 
+Resolve [the pinned tools for each operation](../../../Crossing/Tools/dependencies/README.md#resolve-one-operation) before importing. Use the project uv environments. Rebuild the isolated tool directory from the verified pins if resolution changes. Keep the installed game and saves separate. Diagnostic players, session overlays and the warm fit cache never belong in a candidate. Retain the rejected contaminated package, rebuild from the clean revision and repeat the helper, signature and offline reader checks. Rehearse recovery only in temporary directories. Retire the rehearsal copies after verification.
+
 ## Verify a disposable build
 
 Operate from the root of the checkout containing these tools. Keep source, stage, and QA evidence separate. Use canonical, owner-only temporary directories created with `mktemp -d` and physical paths from `pwd -P`. No command below needs an installed application, an existing profile, an interactive browser or a publication target.

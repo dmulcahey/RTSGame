@@ -143,7 +143,7 @@ Before launch, use **Admin** to browse categories, type a value or use its step 
 
 In solo play **F2** opens the inspector paused. Click a visible unit or structure. **Step 1 tick** advances one simulation step. **Run & inspect** lets you make live edits while play continues. **Close & resume** returns to orders. Global rules apply to both sides. For a supported stat, check the selected scope before applying a change. Health keeps its fraction when maximum HP changes. Paid queues keep their quoted terms. An active harvest keeps its duration and load, limited by ore left. Processing applies on delivery. **Setup only** changes require a new match. Competitive rules lock at launch. Effects detail adjusts particles and moving mist on this device. Turning it off preserves fog and scouting.
 
-For focused smoke checks use `CROSSING_RIDGE_FOCUS=1 ./Tools/check.sh` from `Crossing` after building the local helper. This runs economy, tuning, repair and transport fixtures without a full match.
+For focused smoke checks use `./Tools/scenario.sh suite RIDGE_FOCUS` from `Crossing` after building the local helper. This runs economy, tuning, repair and transport fixtures without a full match.
 
 ## Internal tactical lab
 
@@ -200,6 +200,10 @@ Walkers already across continue. The prototype retrieves those still on the brid
 **Replay collapse** starts a fresh crossing with the current exercise settings. It does not replay a recording of mouse events. Changing army size or switching between **Offline** and **Local dedicated** also starts over. The panel shows server checks, moving and held counts. You can adjust spacing, speed, maximum health and impact there. Health changes preserve the surviving members’ percentage, rounded to the nearest hit point.
 
 ## Project checks
+
+Start with [the pinned development tools](Tools/dependencies/README.md). These local commands work without an MCP connection. From the repository root use `Crossing/Tools/check.sh --help` for entry points and `Crossing/Tools/scenario.sh list --json` for current suites, aliases and host requirements. Use [a disposable workspace](Tools/workspace.py) for builds and keep evidence outside it. Verify the workspace before import. Reserve the shared slot for engine work and use [the diagnostic record](Diagnostics/README.md#investigate-a-case) when a case fails.
+
+For an art change, begin with [mesh intake](../.agents/skills/crossing-atlas-mesh/SKILL.md). Choose [component preview](Tools/Scale.md#compare-fits-in-one-offscreen-player) for game-owned fits, [guarded source transfer](Tools/KitTransfer/TRANSFER.md) for edited masters and [offscreen inspection](Tools/Watch.md#inspect-a-resized-unit) for a resized unit. The ordinary signed build is a separate verification step.
 
 For changes to dimensions, see [Resizing a Ridge design](Tools/Scale.md). Use the **SCALE** suite for both banks, intentional obstruction, vision, cargo, research, network fields, bridge endpoints and the coast.
 

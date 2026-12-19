@@ -18,8 +18,23 @@ case "${1:-}" in
   preflight) shift; exec ./Tools/python.sh -B Tools/compile.py "$@";;
   quick|targeted|integration|full) exec ./Tools/python.sh -B Tools/checks.py "$@";;
   "") ;;
+  -h|--help)
+    cat <<'EOF'
+Usage: Tools/check.sh [preflight|quick|targeted|integration|full|spelling] [options]
+Run from the project folder. Use absolute evidence paths for all profiles.
+  Tools/check.sh quick --plan               Show the selected checks
+  Tools/check.sh targeted --help            Discover selection and output flags
+  Tools/scenario.sh list --json              List suite names, aliases and providers
+  Tools/python.sh Tools/scale.py --help      Inspect the catalogue and preview a resize
+  Tools/python.sh Tools/scale.py session --help
+                                              Compare fits in an isolated player
+  Tools/python.sh --atlas Tools/KitTransfer/transfer.py --help
+                                              Inspect, export, reopen or recover
+See README.md under Project checks for the offline workflow.
+EOF
+    [[ "$#" == 1 ]] && exit 0
+    exit 2;;
   *) echo "Usage: Tools/check.sh [preflight|quick|targeted|integration|full|spelling] [options]" >&2
-     [[ "$1" == --help || "$1" == -h ]] && exit 0
      exit 2;;
 esac
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
