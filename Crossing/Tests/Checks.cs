@@ -53,7 +53,8 @@ internal static class Checks
                 DuelChecks.ConvoyChecks, DuelChecks.CustodianServices, DuelChecks.FarShoreServices,
                 DuelChecks.IndustrialHarvest, DuelChecks.SpecialistBridges, DuelChecks.LandmarkChecks,
                 DuelChecks.FabricationChecks, DuelChecks.BayTraffic,
-                DuelChecks.Endings, DuelChecks.DecisionOrder, DuelChecks.ReactionCadence);
+                DuelChecks.Endings, DuelChecks.DecisionOrder, DuelChecks.ReactionCadence,
+                DuelChecks.PowerCut, DuelChecks.ScoutOrders, DuelChecks.RaidRecovery);
             return;
         }
         if (Environment.GetEnvironmentVariable("CROSSING_RIDGE_OPENINGS") == "1")
