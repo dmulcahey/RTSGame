@@ -40,10 +40,15 @@ A design size describes the whole operating assembly. The supported component ke
 
 ```sh
 Crossing/Tools/python.sh Crossing/Tools/scale.py resize CU-Base/gun --width 1.95 --json
+Crossing/Tools/python.sh Crossing/Tools/scale.py resize CU-Tower/gun --socket-y -0.010 --json
 Crossing/Tools/python.sh Crossing/Tools/scale.py resize Lift-public/entrance --width 1.26 --json
 Crossing/Tools/python.sh Crossing/Tools/scale.py check --json
 Crossing/Tools/python.sh Crossing/Tools/scale.py atlas > "$work/measurements.json"
 ```
+
+For either tower gun, `--socket-y` moves the elevation joint relative to the normal fit. Enter signed metres in the **original tower frame**. The example lowers the joint by 10 local millimetres. The installed displacement follows the tower’s height ratio on every resize. A value of zero restores the fitted station. The same request can include a gun width, depth or height. A joint outside the tower support fails preview. Inspect the affected tower from the side, including the bearing, muzzle and recoil. The legal firing origin stays fixed.
+
+Preview reports the previous and next local offsets in millimetres. Use the returned `sourceRevision` with `--revision` when applying. An offset adds `socketY` to that component in the catalogue. The Atlas export also reports the resolved `elevationMetres` above the finished plate. That value comes from the [player’s mounting calculation](../Assets/Client/RidgeBatteryDatum.cs) and is never persisted as another input.
 
 The Atlas export contains resolved design and reference millimetres, local half extents, scale ratios, each design’s sweep and the role’s shared sweep, wall and service values in that order. A component entry describes its independent fit inputs. Verify fitted sockets, signed muzzle, actual geometry and motion with the production client.
 

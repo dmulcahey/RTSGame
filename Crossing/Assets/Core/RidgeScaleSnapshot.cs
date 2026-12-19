@@ -11,14 +11,17 @@ namespace Crossing
     {
         public readonly string Key;
         public readonly int? Width, Depth, Height;
+        public readonly int? SocketY;
 
-        public RidgeScaleEdit(string key, int? width = null, int? depth = null, int? height = null)
+        public RidgeScaleEdit(string key, int? width = null, int? depth = null, int? height = null,
+            int? socketY = null)
         {
-            if (string.IsNullOrWhiteSpace(key) || (width == null && depth == null && height == null) ||
+            if (string.IsNullOrWhiteSpace(key) || (width == null && depth == null && height == null && socketY == null) ||
                 width <= 0 || depth <= 0 || height <= 0 ||
                 width == int.MaxValue || depth == int.MaxValue || height == int.MaxValue)
                 throw new ArgumentException("A scale edit needs a key and positive millimetres.");
             Key = key; Width = width; Depth = depth; Height = height;
+            SocketY = socketY;
         }
     }
 
@@ -32,9 +35,12 @@ namespace Crossing
         public readonly string Key, Anchor, Pivot;
         public readonly RidgeFitPolicy Policy;
         public readonly int? Width, Depth, Height;
+        // Signed local millimetres from the normal mounting point, in the
+        // original parent frame. This never moves the legal firing origin.
+        public readonly int SocketY;
 
         public RidgeScaleFit(string key, string anchor, string pivot, RidgeFitPolicy policy,
-            int? width, int? depth, int? height)
+            int? width, int? depth, int? height, int socketY = 0)
         {
             if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(anchor) ||
                 string.IsNullOrWhiteSpace(pivot) || width <= 0 || depth <= 0 || height <= 0 ||
@@ -42,6 +48,7 @@ namespace Crossing
                 throw new ArgumentException("Invalid fitted attachment.");
             Key = key; Anchor = anchor; Pivot = pivot; Policy = policy;
             Width = width; Depth = depth; Height = height;
+            SocketY = socketY;
         }
 
         internal void Validate(RidgeSize design)
@@ -58,10 +65,12 @@ namespace Crossing
                 _ => false
             };
             if (!valid) throw new ArgumentException("Unsupported attachment or fit " + Key);
+            if (SocketY != 0 && (design.Kind != Hull.Tower || Math.Abs((long)SocketY) >= design.SourceHeight))
+                throw new ArgumentException("Socket offset must stay inside the native tower envelope.");
         }
 
         internal RidgeScaleFit With(RidgeScaleEdit edit) => new(Key,Anchor,Pivot,Policy,
-            edit.Width ?? Width,edit.Depth ?? Depth,edit.Height ?? Height);
+            edit.Width ?? Width,edit.Depth ?? Depth,edit.Height ?? Height,edit.SocketY ?? SocketY);
     }
 
     // No static candidate, no per-frame re-resolution, no externally mutable
@@ -147,6 +156,10 @@ namespace Crossing
                     writer.Write((byte)part.Policy);
                     writer.Write(part.Width ?? 0); writer.Write(part.Depth ?? 0); writer.Write(part.Height ?? 0);
                 }
+                // A sparse extension preserves every existing zero-offset
+                // presentation identity, including when an edit is discarded.
+                foreach (var part in Fits)
+                    if (part.SocketY != 0) { writer.Write(part.Key); writer.Write(part.SocketY); }
             }
             return RecordedMatch.Hex(MatchRecording.Fingerprint(bytes.ToArray()));
         }
@@ -172,7 +185,13 @@ namespace Crossing
             foreach (var edit in edits)
             {
                 requested.Add(edit.Key,edit);
-                if (components.ContainsKey(edit.Key)) continue;
+                if (components.TryGetValue(edit.Key,out var fit))
+                {
+                    if (edit.SocketY.HasValue && Get(fit.Key.Split('/')[0]).Kind != Hull.Tower)
+                        throw new ArgumentException("Only tower mounts accept socket offsets.");
+                    continue;
+                }
+                if (edit.SocketY.HasValue) throw new ArgumentException("A socket edit requires a tower mount.");
                 if (!names.TryGetValue(edit.Key,out var design))
                     throw new ArgumentException("Unknown design or attachment " + edit.Key);
                 if (!(design.Kind is Hull kind) || !RidgeScaleData.Shared(kind)) continue;

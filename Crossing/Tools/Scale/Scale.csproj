@@ -10,6 +10,7 @@
     <ScaleDataPath Condition="'$(ScaleDataPath)' == ''">../../Assets/Core</ScaleDataPath>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Assets/Client/RidgeBatteryDatum.cs" />
     <Compile Include="../../Assets/Core/*.cs" Exclude="../../Assets/Core/RidgeScaleData.cs;../../Assets/Core/RidgeCapacityData.cs" />
     <Compile Include="$(ScaleDataPath)/RidgeScaleData.cs;$(ScaleDataPath)/RidgeCapacityData.cs" />
   </ItemGroup>

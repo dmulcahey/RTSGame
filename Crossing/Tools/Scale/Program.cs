@@ -1,6 +1,7 @@
 // Adapter for scale.py. All fit, foundation and clearance decisions run in
 // the same pure Core resolver as a match. One invocation resolves a batch.
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -25,13 +26,40 @@ static RidgeScaleFit Fit(JsonElement row)
 {
     var mm = Axes(row,"mm");
     return new RidgeScaleFit(row.GetProperty("key").GetString()!,row.GetProperty("anchor").GetString()!,
-        row.GetProperty("pivot").GetString()!,Optional<RidgeFitPolicy>(row,"fit")!.Value,mm[0],mm[1],mm[2]);
+        row.GetProperty("pivot").GetString()!,Optional<RidgeFitPolicy>(row,"fit")!.Value,mm[0],mm[1],mm[2],
+        row.TryGetProperty("socketY",out var offset) ? offset.GetInt32() : 0);
+}
+
+static object Component(RidgeScaleSnapshot resolved, RidgeScaleFit fit, JsonElement input)
+{
+    var part = new Dictionary<string,object>
+    {
+        ["key"] = fit.Key, ["anchor"] = fit.Anchor, ["pivot"] = fit.Pivot, ["fit"] = fit.Policy.ToString(),
+        ["mm"] = new[] {fit.Width,fit.Depth,fit.Height}
+    };
+    if (fit.SocketY != 0)
+    {
+        var owner = resolved.Get(fit.Key.Split('/')[0]);
+        bool city = owner.Faction == Side.Custodians;
+        float height = 0;
+        if (fit.Height.HasValue)
+        {
+            string kit = RidgeBatteryDatum.Kit(city);
+            if (!input.TryGetProperty("gunBounds",out var bounds) || !bounds.TryGetProperty(kit,out var size))
+                throw new ArgumentException("Missing native gun reference " + kit);
+            height = size[city ? 0 : 1].GetSingle();
+        }
+        part["socketY"] = fit.SocketY;
+        part["elevationMetres"] = RidgeBatteryDatum.Elevation(owner,fit,height);
+    }
+    return part;
 }
 
 static RidgeScaleEdit Edit(JsonElement row)
 {
     var mm = Axes(row,"mm");
-    return new RidgeScaleEdit(row.GetProperty("key").GetString()!,mm[0],mm[1],mm[2]);
+    return new RidgeScaleEdit(row.GetProperty("key").GetString()!,mm[0],mm[1],mm[2],
+        row.TryGetProperty("socketY",out var offset) ? offset.GetInt32() : null);
 }
 
 static object Resolve(JsonElement input)
@@ -65,11 +93,7 @@ static object Resolve(JsonElement input)
             scale = new[] {d.ScaleX,d.ScaleZ,d.ScaleY}, sweep = RidgeScale.Sweep(d),
             shared = d.Kind is Hull kind ? new[] {resolved.Sweep(kind),resolved.Wall(kind),resolved.Service(kind)} : null
         }),
-        components = resolved.Fits.Select(c => new
-        {
-            key = c.Key, anchor = c.Anchor, pivot = c.Pivot, fit = c.Policy.ToString(),
-            mm = new[] {c.Width,c.Depth,c.Height}
-        })
+        components = resolved.Fits.Select(c => Component(resolved,c,input))
     };
 }
 

@@ -105,6 +105,17 @@ namespace Crossing
             Require(fitted.PhysicalRevision == start && fitted.PresentationRevision != mounted.PresentationRevision &&
                 mounted.Component("CU-Base/gun").Width == null && fitted.Component("CU-Base/gun").Width == 1234 &&
                 basis.PhysicalRevision == start, "Cosmetic edit invalidated physical state");
+            const string tower="CU-Tower/gun";
+            var towerFit=basis.WithFits(new RidgeScaleFit(tower,"Elevation","Muzzle",RidgeFitPolicy.Battery,null,null,null));
+            var lowered=towerFit.With(new RidgeScaleEdit(tower,socketY:-12));
+            var restored=lowered.With(new RidgeScaleEdit(tower,socketY:0));
+            Require(lowered.PhysicalRevision==start && towerFit.PresentationRevision!=lowered.PresentationRevision &&
+                restored.PresentationRevision==towerFit.PresentationRevision && towerFit.Component(tower).SocketY==0 &&
+                lowered.With(new RidgeScaleEdit(tower,width:2200)).Component(tower).SocketY==-12,
+                "Socket edit lost native offset, changed rules or failed to restore identity");
+            InvalidScale(()=>mounted.With(new RidgeScaleEdit("CU-Base/gun",socketY:1)));
+            InvalidScale(()=>towerFit.With(new RidgeScaleEdit(tower,socketY:int.MinValue)));
+            InvalidScale(()=>towerFit.With(new RidgeScaleEdit("CU-Tower",socketY:0)));
         }
 
         private static void ScaleAdmission(RidgeScaleSnapshot basis)

@@ -108,7 +108,9 @@ def decode(data):
     require(isinstance(doc["components"], list), "Expected fit inputs.")
     components = set()
     for part in doc["components"]:
-        fields(part, "key", "anchor", "pivot", "fit", "mm")
+        require(isinstance(part, dict), "Expected component object.")
+        optional = ("socketY",) if "socketY" in part else ()
+        fields(part, "key", "anchor", "pivot", "fit", "mm", *optional)
         require(all(isinstance(part[k], str) for k in ("key", "anchor", "pivot", "fit")),
                 "Invalid component identity.")
         key = part["key"]
@@ -119,6 +121,10 @@ def decode(data):
                 "Invalid, repeated or unsupported component " + key)
         components.add(key)
         axes(part["mm"], optional=True)
+        if "socketY" in part:
+            require(parent in {"CU-Tower", "FS-Tower"} and
+                    integer(part["socketY"], low=-2147483646) and part["socketY"] != 0,
+                    "Only a tower gun accepts a nonzero local socket offset.")
         require(all(IDENTIFIER.fullmatch(part[k]) for k in ("anchor", "pivot", "fit")),
                 "Invalid component anchor, pivot or fit.")
         if part["fit"] == "Battery":
@@ -183,8 +189,9 @@ def projections(doc):
                    "".join(rows) + "        };\n")
     parts = []
     for c in doc["components"]:
+        offset = f', socketY: {c["socketY"]}' if "socketY" in c else ""
         parts.append(f'            new RidgeScaleFit("{c["key"]}", "{c["anchor"]}", "{c["pivot"]}", '
-                     f'RidgeFitPolicy.{c["fit"]}, {cs(c["mm"])}),\n')
+                     f'RidgeFitPolicy.{c["fit"]}, {cs(c["mm"])}{offset}),\n')
     presentation = code("RidgeScalePresentation",
                         "        internal static RidgeScaleSnapshot Default { get; } = Attach(RidgeScale.Default);\n"
                         "        internal static RidgeScaleSnapshot Attach(RidgeScaleSnapshot scale) =>\n"
@@ -242,8 +249,23 @@ def compiler():
 
 
 def resolve_batch(cases):
+    def entry(key, edit):
+        if isinstance(edit, dict):
+            return {"key": key, "mm": list(edit["mm"]), "socketY": edit["socketY"]}
+        return {"key": key, "mm": list(edit)}
+
     requests = [{"designs": list(records(doc).values()), "components": doc["components"], "capacity": doc["capacity"],
-                 "edits": [{"key": k, "mm": list(v)} for k, v in edits.items()]} for doc, edits in cases]
+                 "edits": [entry(k, v) for k, v in edits.items()]} for doc, edits in cases]
+    bounds = None
+    for request in requests:
+        parts = request["components"] + request["edits"]
+        if any(p.get("socketY") for p in parts) and any(p["mm"][2] is not None and
+                                                        p["key"].endswith("/gun") for p in parts):
+            if bounds is None:
+                from Atlas.library.components import KITS, geometry
+                bounds = {p.stem.removesuffix("_LOD0"): geometry(p.read_text())["local_rest_metres_xyz"]
+                          for p in (ROOT / KITS).glob("*Gun_LOD0.asset")}
+            request["gunBounds"] = bounds
     proc = subprocess.run(compiler(), input=json.dumps(requests), text=True, capture_output=True)
     require(proc.returncode == 0, proc.stderr.strip() or "Scale resolver failed.")
     return json.loads(proc.stdout)
@@ -257,7 +279,7 @@ def candidate(doc, result):
     # Only Core expands shared pads and fit relationships. Project the resolved
     # operating values back, never the source dimensions or derived clearances.
     updated = json.loads(json.dumps(doc))
-    outputs = {r["key"]: r["mm"] for r in result["designs"] + result["components"]}
+    outputs = {r["key"]: r["mm"] for r in result["designs"]}
     for row in updated["designs"]:
         mm = outputs[row["key"]]
         if "field" in row:
@@ -265,8 +287,14 @@ def candidate(doc, result):
         else:
             updated["foundations"][row["hull"]] = mm[:2]
             row["height"] = mm[2]
+    fits = {p["key"]: p for p in result["components"]}
     for part in updated["components"]:
-        part["mm"] = outputs[part["key"]]
+        resolved = fits[part["key"]]
+        part["mm"] = resolved["mm"]
+        if "socketY" in resolved:
+            part["socketY"] = resolved["socketY"]
+        else:
+            part.pop("socketY", None)
     return updated
 
 
@@ -306,8 +334,17 @@ def read_sheet(path, rows):
 def resize(doc, args):
     rows = records(doc)
     values = [getattr(args, a) for a in AXES]
-    require((args.by is not None) != any(v is not None for v in values),
-            "Choose --by or supply one or more dimensions in metres.")
+    socket = getattr(args, "socket_y", None)
+    require((args.by is not None) != (socket is not None or any(v is not None for v in values)),
+            "Choose --by or supply dimensions or a tower socket offset in metres.")
+    if socket is not None:
+        try:
+            metres = Decimal(socket)
+        except InvalidOperation as exc:
+            raise ValueError("Expected a signed vertical offset in metres.") from exc
+        magnitude = metres.copy_abs()
+        require(metres.is_finite() and magnitude < 2147483, "Invalid socket offset.")
+        offset = 0 if not metres else mm(magnitude, 1000) * (-1 if metres < 0 else 1)
     require(not args.all or (not args.keys and args.by is not None),
             "Use --all only with a proportional --by operation.")
     keys = list(rows) if args.all else args.keys
@@ -319,6 +356,8 @@ def resize(doc, args):
         require(key in sizes, "Unknown design or attachment " + key)
         if args.by is None:
             changes[key] = tuple(mm(positive(n), 1000) if n is not None else None for n in values)
+            if socket is not None:
+                changes[key] = {"mm": changes[key], "socketY": offset}
         else:
             require(all(v is not None for v in sizes[key]), "Specify an explicit axis for a native fit.")
             changes[key] = tuple(mm(positive(args.by), v) for v in sizes[key])
@@ -411,12 +450,16 @@ def describe(doc, result):
     rows = records(doc)
     values = {k: v["size"] for k, v in rows.items()}
     values.update({p["key"]: p["mm"] for p in doc["components"]})
+    offsets = {p["key"]: p.get("socketY", 0) for p in doc["components"]}
     changed, bounds = {}, set()
     for row in result["designs"] + result["components"]:
         key, mm = row["key"], row["mm"]
-        if values[key] == mm:
+        before, after = offsets.get(key, 0), row.get("socketY", 0)
+        if values[key] == mm and before == after:
             continue
         changed[key] = {"before": values[key], "after": mm}
+        if before != after:
+            changed[key]["socketY"] = {"before": before, "after": after}
         if row.get("hull") and values[key][:2] != mm[:2]:
             bounds.add(row["hull"])
     return {"changed": changed, "sharedReaders": [k for k, r in rows.items() if r["hull"] in bounds],
@@ -480,6 +523,9 @@ def command(args, path):
             def fmt(values):
                 return ", ".join(str(n) if n is not None else "native" for n in values)
             print(f'{key} (width, depth, height in mm)   {fmt(change["before"])} -> {fmt(change["after"])}')
+            if "socketY" in change:
+                socket = change["socketY"]
+                print(f'  Vertical mount offset (local mm)   {socket["before"]} -> {socket["after"]}')
         other = [k for k in report["sharedReaders"] if k not in report["changed"]]
         if other:
             print("Also recheck shared clearance for " + ", ".join(other))
@@ -515,6 +561,8 @@ def main(argv=None, path=SOURCE):
     edit.add_argument("keys", nargs="*")
     edit.add_argument("--all", action="store_true")
     edit.add_argument("--by", metavar="FACTOR", action=Once)
+    edit.add_argument("--socket-y", metavar="METRES", action=Once,
+                      help="Signed vertical tower gun offset in its native frame. Zero restores the fitted station.")
     for axis in AXES:
         edit.add_argument("--" + axis, metavar="METRES", action=Once)
     sheet = cmds.add_parser("import", help="Edit from a complete or partial list CSV")

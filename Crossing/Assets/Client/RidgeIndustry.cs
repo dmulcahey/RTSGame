@@ -10,7 +10,7 @@ namespace Crossing
     // its bearing plate exist only for an authorized live building contact.
     internal sealed partial class RidgeIndustry : IDisposable
     {
-        internal const float PadHeight = .17f, SiteHeight = .60f;
+        internal const float PadHeight = RidgeBatteryDatum.PadHeight, SiteHeight = .60f;
         internal const float SiteRadius = RidgeLayout.PadHalfX * .001f;
         internal const float WetRadius = 4.25f; // MarineOre crowns around a surveyed shoal
         private const float Roof = RidgeBuildingFit.Roof;

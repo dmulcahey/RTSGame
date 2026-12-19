@@ -196,6 +196,51 @@ class ScaleEdits(unittest.TestCase):
         self.assertIn(f"Mobile = {mobile};", (self.root / scale.STORAGE).read_text())
         self.assertIn(f"RIDGE_APERTURES {mobile}\n", (self.root / scale.APERTURES).read_text())
 
+    def test_local_station_is_sparse_and_cosmetic(self):
+        original = json.loads(self.invoke("atlas"))
+        for key, value, expected in (("CU-Tower/gun", "-0.0105", -11), ("FS-Tower/gun", ".0125", 13)):
+            change = ["resize", key, "--socket-y", value]
+            preview = json.loads(self.invoke(*change, "--json"))
+            self.assertEqual(self.before, self.contents())
+            self.assertEqual(preview["changed"][key]["socketY"], {"before": 0, "after": expected})
+            self.invoke(*change, "--revision", preview["sourceRevision"], "--apply")
+            self.assertEqual({scale.PRESENTATION}, self.affected())
+            edited = json.loads(self.invoke("atlas"))
+            self.assertEqual(edited["physical"], original["physical"])
+            self.assertEqual(edited["presentation"], preview["presentation"])
+            self.assertNotEqual(edited["presentation"], original["presentation"])
+            self.assertEqual(edited["designs"], original["designs"])
+            for part, old in zip(edited["components"], original["components"]):
+                if old["key"] == key:
+                    self.assertGreater(part.pop("elevationMetres"), 0)
+                    self.assertEqual(part, dict(old, socketY=expected))
+                else:
+                    self.assertEqual(part, old)
+            self.refused(*change, "--revision", preview["sourceRevision"], "--apply")
+            self.invoke("resize", key, "--socket-y", "0", "--apply")
+            self.assertEqual(self.contents(), self.before)
+            self.assertEqual(json.loads(self.invoke("atlas")), original)
+        self.invoke("resize", "CU-Tower/gun", "--width", "1.34", "--socket-y", "-0.005", "--apply")
+        self.invoke("resize", "CU-Tower", "--height", "18", "--apply")
+        self.invoke("resize", "CU-Tower/gun", "--width", "1.36", "--apply")
+        parts = {p["key"]: p for p in json.loads(self.invoke("atlas"))["components"]}
+        self.assertEqual(parts["CU-Tower/gun"]["mm"], [1360, None, None])
+        self.assertEqual(parts["CU-Tower/gun"]["socketY"], -5)
+        self.assertNotIn("socketY", parts["FS-Tower/gun"])
+        self.invoke("resize", "CU-Tower/gun", "--height", "1.22", "--apply")
+        after = json.loads(self.invoke("atlas"))
+        gun = next(p for p in after["components"] if p["key"] == "CU-Tower/gun")
+        self.assertGreater(gun["elevationMetres"], 17)
+        self.assertNotIn(b"elevationMetres", self.path.read_bytes())
+
+    def test_socket_refusals(self):
+        for key in ("CU-Tower", "FS-Base/gun", "Lift-public/entrance", "CU-Heavy", "unknown"):
+            self.refused("resize", key, "--socket-y", "-0.01", "--apply")
+        for value in ("4", "-5", "0.4", "-1.5", "NaN", "Infinity", "-0.0001", "1e9999999", "0.5m"):
+            self.refused("resize", "CU-Tower/gun", "--socket-y", value, "--apply")
+        self.refused("resize", "CU-Tower/gun", "--socket-y", "0", "--socket-y", ".01", "--apply")
+        self.refused("resize", "CU-Tower/gun", "--socket-y", "0", "--by", "2", "--apply")
+
     def test_determinism_and_staleness(self):
         meta = [Path(str(p) + ".meta") for p in self.files[1:]]
         for p in meta:

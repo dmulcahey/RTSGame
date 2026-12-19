@@ -23,7 +23,7 @@ namespace Crossing
             Office = kind == Hull.Base;
             gun = (Watch || Office) && Scale.Fits.Count != 0 ? Scale.Component(Size.Key + "/gun") : default;
             native = default;
-            if (gun.Width.HasValue || gun.Height.HasValue || gun.Depth.HasValue)
+            if (gun.Width.HasValue || gun.Height.HasValue || gun.Depth.HasValue || gun.SocketY != 0)
             {
                 // Inputs describe the signed LOD0 envelope in mount axes.
                 // Read the untouched kit, never an already extended barrel.
@@ -34,6 +34,7 @@ namespace Crossing
                 if (!kit.transform.Find(gun.Pivot) || native.x<=0 || native.y<=0 || native.z<=0)
                     throw new InvalidOperationException("Invalid gun reference " + gun.Key);
             }
+            if (gun.SocketY != 0) _ = BatteryY;
         }
 
         internal float Width => Size.WidthM;
@@ -42,14 +43,14 @@ namespace Crossing
         internal float Radius => Mathf.Min(Width, Depth) * .5f;
         internal float Ring => Radius * (City ? 5f / 6 : 4.6f / 6);
         internal float Crown => Top * .870f;
-        internal float Bearing => Watch ? Top * (City ? .647f : .51f) : Top * (City ? .836f : .735f);
+        internal float Bearing => RidgeBatteryDatum.Bearing(Top,Watch,City);
         internal float Deck => Top * .344f;
         internal float Storey => (Bearing - Deck) * .5f;
         // Fit the whole battery in local metres. Side plates, recoil travel
         // and both bearings follow the same working width. On CU, native
         // X becomes height after rolling the twin bores into their stack.
         internal float UpperX => Width * .089f;
-        internal static string GunKit(bool city) => city ? "CutwaterGun" : "SundogGun";
+        internal static string GunKit(bool city) => RidgeBatteryDatum.Kit(city);
         private float BoreRatio => City ? .399f : .442f;
         private float ReachRatio => Watch ? .619f : .5185f;
         private float Collar => Width * (Watch ? .383f : .298f);
@@ -64,10 +65,8 @@ namespace Crossing
         private static Vector3 GunScale(bool city, float across, float high, float reach) =>
             city ? new Vector3(high,across,reach) : new Vector3(across,high,reach);
         internal Vector3 TubeScale => GunScale(City,MantleWidth * BoreRatio,
-            gun.Height is int h ? h * .001f / native.y : Size.HeightM * (Watch ? City ? .0865f : .1935f : City ? .1082f : .248f),
-            MantleDepth * ReachRatio);
-        internal float BatteryY => Watch && !City ? Top * .705f :
-            Top - (City ? .479f * TubeScale.x : .197f * TubeScale.y) - .052f;
+            RidgeBatteryDatum.TubeHeight(Size,gun,native.y),MantleDepth * ReachRatio);
+        internal float BatteryY => RidgeBatteryDatum.Elevation(Size,gun,native.y);
         internal Vector3 BatteryStation => Office && City ?
             new Vector3(UpperX,BatteryY,RoomZ + Depth * .024f) : Vector3.up * BatteryY;
         internal float Rail => Watch ? City ? Mathf.Max(Width,Depth)*.5f + MantleWidth * .223f :
