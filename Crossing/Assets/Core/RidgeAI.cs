@@ -131,6 +131,7 @@ namespace Crossing
                 var threatened=Threatened(view,ours,seen);
                 bool free = view.Layout.FreePlacement;
                 if (free) ObservePickups(ours);
+                if (free) apply = ClearBlockedBays(view,ours,apply);
                 bool Available(Contact c) => c.BoardingId == 0 && c.State != Work.Board;
                 Contact[] workers = Array.FindAll(ours, c => c.Kind == Hull.Worker && Available(c) &&
                     c.Detail.Mode==FieldOp.None &&
@@ -1026,10 +1027,11 @@ namespace Crossing
                     // firing on a closer decoy. Never chase a lost signal.
                     if(unit.Kind==Hull.Patrol && enemy.Kind==Hull.Scout &&
                         view.Units.Any(c=>c.Seat==view.Seat && c.JammerId==enemy.Id)) priority=2;
-                    if (distance <= (long)reach * reach &&
-                        view.Layout.FireLine(unit.X,unit.Y,hit.X,hit.Y)) priority -= 4;
+                    bool canFire = distance <= (long)reach * reach &&
+                        view.Layout.FireLine(unit.X,unit.Y,hit.X,hit.Y);
+                    if (canFire) priority -= 4;
                     if (priority > bestPriority || (priority == bestPriority &&
-                        (distance > nearest || (distance == nearest && best != null && enemy.Id > best.Id)))) continue;
+                        (distance > nearest || (distance == nearest && best != null && !WinsTargetTie(enemy,best,canFire))))) continue;
                     best = enemy;
                     bestPriority = priority;
                     nearest = distance;

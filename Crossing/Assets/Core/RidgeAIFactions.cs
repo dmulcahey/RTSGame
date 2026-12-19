@@ -274,6 +274,92 @@ namespace Crossing
                 }
             }
 
+            // A seat can have only one paid landmark. Protect one accepted
+            // march until it clears the launch, or a new order replaces it.
+            private (int Host,int Actor,int X,int Y) bayMarch;
+
+            private static Func<int,Directive,bool> ReserveMarch(int actor,Func<int,Directive,bool> apply) =>
+                (seat,order)=>order.Unit!=actor && apply(seat,order);
+
+            private Func<int,Directive,bool> ClearBlockedBays(DuelView view,Contact[] ours,
+                Func<int,Directive,bool> apply)
+            {
+                var previous=bayMarch;
+                bayMarch=default;
+                foreach(var host in ours)
+                {
+                    if(host.Bay==0 || host.State!=Work.Blocked || host.Detail.Offline || host.GridHeld!=0 ||
+                        RidgeDesigns.Need(view,host.Next).Length!=0) continue;
+                    var lot=RidgeFabrication.Lot(new RidgeSite(host),host.Bay);
+                    if(UnderFire(view,lot.X,lot.Y)) continue;
+                    foreach(var actor in ours)
+                    {
+                        if(!TargetOverlap(lot.Kind,lot.X,lot.Y,actor.Kind,actor.X,actor.Y) ||
+                            actor.Speed<=0 || actor.Duty!=Duty.Off || actor.Fire!=FirePolicy.Free ||
+                            actor.Detail.Mode!=FieldOp.None || actor.Detail.Deployed || actor.Detail.Load!=0 ||
+                            actor.EscortId!=0 || actor.BoardingId!=0 || actor.WorkTicks!=0 || actor.NodeId>=0 ||
+                            actor.Cargo!=0 || actor.Scrap!=0 || actor.AmmoPack!=0 || actor.RouteHeld ||
+                            actor.Detail.Partner!=0 || actor.Placement || actor.Capturing || actor.Jamming || actor.FiringAt>0 ||
+                            UnderFire(view,actor.X,actor.Y)) continue;
+                        if(actor.State==Work.Move && previous==(host.Id,actor.Id,actor.TargetX,actor.TargetY))
+                        {
+                            bayMarch=previous;
+                            return ReserveMarch(actor.Id,apply);
+                        }
+                        if(actor.State!=Work.Idle ||
+                            ours.Any(c=>c.Detail.Target==actor.Id || c.ResupplyId==actor.Id)) continue;
+                        long best=long.MaxValue;
+                        (int X,int Y) goal=default;
+                        for(int i=0;i<RidgeSite.ExitCount;i++)
+                        {
+                            var p=RidgeConvoy.Door(lot,actor.Kind,i);
+                            long cost=Distance(actor,p.X,p.Y);
+                            if(cost>=best || !BayPath(view,actor,p.X,p.Y,cost)) continue;
+                            best=cost;
+                            goal=p;
+                        }
+                        if(best==long.MaxValue ||
+                            !apply(view.Seat,new Directive(Maneuver.March,actor.Id,goal.X,goal.Y))) continue;
+                        bayMarch=(host.Id,actor.Id,goal.X,goal.Y);
+                        return ReserveMarch(actor.Id,apply);
+                    }
+                }
+                return apply;
+            }
+
+            // Stay on a clear straight leg. Only friendly destinations are
+            // disclosed. All currently visible bodies occupy real ground.
+            private static bool BayPath(DuelView view,Contact actor,int x,int y,long distance)
+            {
+                int r=RidgeConvoy.Radius(actor.Kind);
+                if(!RidgeConvoy.Fits(view.Layout,actor.Kind,x,y) ||
+                    !RidgeConvoy.Clear(view.Layout,actor.Kind,actor.X,actor.Y,x,y) ||
+                    UnderFire(view,x,y,(int)Math.Ceiling(Math.Sqrt(distance))) ||
+                    RidgeActions.PadReserved(view,new RidgeSite(actor.Id,actor.Seat,actor.Kind,x,y,r,r))) return false;
+                foreach(var c in view.Units)
+                {
+                    if(c==actor || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;
+                    if(RidgeFleet.Obstructs(c.X,c.Y,actor.X,actor.Y,x,y,Gap(actor.Kind,c.Kind))) return false;
+                    if(c.Seat!=view.Seat) continue;
+                    if(TargetOverlap(actor.Kind,x,y,c.Kind,c.TargetX,c.TargetY) ||
+                        c.Placement && c.FoundationId==0 && RidgeConvoy.Blocks(
+                            RidgeSiting.Site(view.Layout,c.Id,c.Seat,c.PlannedKind,c.PlannedX,c.PlannedY),
+                            actor.Kind,x,y)) return false;
+                }
+                return true;
+            }
+
+            // Called only after the ordinary priority, firing line and
+            // distance comparison. A lost sighting immediately restores ID order.
+            private static bool WinsTargetTie(Contact candidate,Contact current,bool canFire)
+            {
+                if(canFire && candidate.Kind==current.Kind && RidgeFabrication.Product(candidate.Kind)!=default &&
+                    candidate.BuildTicks==0 && current.BuildTicks==0 &&
+                    !candidate.Detail.Offline && !current.Detail.Offline &&
+                    (candidate.Bay!=0)!=(current.Bay!=0)) return candidate.Bay!=0;
+                return candidate.Id<current.Id;
+            }
+
             // Only posture disclosed on a current contact may change the
             // target order. Never infer an unseen landmark or its operator.
             private static int PriorityTarget(Contact gun,Contact target,int ordinary)
