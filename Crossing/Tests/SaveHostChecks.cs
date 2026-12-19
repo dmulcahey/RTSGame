@@ -29,6 +29,7 @@ internal static class SaveHostChecks
         }
         catch
         {
+            Scenario.AttachHostEvidence(Path.Combine(root, "developer"));
             Console.Error.WriteLine("Preserved failed save test at " + root);
             throw;
         }
@@ -137,14 +138,25 @@ internal static partial class NetworkChecks
             var link = session.Link!;
             Require(view.Tick == held.EndTick && RecordedPacket(view).SequenceEqual(RecordedPacket(held.Fork(held.EndTick).View(0))),
                 "Changed first paused seat packet");
-            var same = SaveNow(session, library, "Still paused");
+            var site = Headquarters(view);
+            var cancel = new Directive(Maneuver.CancelJob, site.Id, site.Jobs.Single().Id);
+            var draft = new PlanRow { Revision = view.ConfigRevision };
+            draft.Orders.Add(cancel);
+            session.Save("Still paused", new[] { draft });
+            draft.Orders.Clear();
+            SavedReport(session, v => !session.Saving, "Private plan");
+            var slot = library.List().Single(e=>e.Title=="Still paused");
+            var pending = slot.Draft.Single().Orders.Single();
+            Require(pending.Action==cancel.Action && pending.Unit==cancel.Unit && pending.X==cancel.X &&
+                Headquarters(session.Link!.Latest!).Jobs.Single().Id==site.Jobs.Single().Id,
+                "Saved plan was submitted or its pending ticket changed");
+            var same = library.Read(slot.Id);
             Require(same.FinalFingerprint == held.FinalFingerprint && same.InputCount == held.InputCount,
                 "Opening a paused game advanced its clock or duplicated a command");
-            var site = Headquarters(view);
             Require(link.Send(new Directive(Maneuver.Step)), "Resumed step");
             var step = SavedReport(session, v => v.Tick > held.EndTick, "Resumed step receipt");
             Require(step.Tick == held.EndTick + 1 && step.Paused && Headquarters(step).Jobs.Single().Id == site.Jobs.Single().Id &&
-                link.SubmitPlan(new[]{new Directive(Maneuver.CancelJob, site.Id, site.Jobs.Single().Id)}, step.Tick),
+                link.SubmitPlan(new[]{pending}, step.Tick),
                 "Resumed paid order or plan");
             var after = SaveNow(session, library, "Released");
             var result = after.Fork(after.EndTick).View(0);

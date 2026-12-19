@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -13,7 +14,7 @@ namespace Crossing
         // Startup and save requests use only the launching process's pipes.
         // A player invite grants no access to this channel.
         internal const string LibraryPipe = "CROSSING_MATCH_PIPE";
-        internal const int LibraryPipeVersion = 1;
+        internal const int LibraryPipeVersion = 2;
         private readonly bool localLibrary, restoring;
         private readonly object state = new object();
         private volatile Task? save;
@@ -98,7 +99,7 @@ namespace Crossing
         private static BinaryWriter Requests(Process child) =>
             new BinaryWriter(child.StandardInput.BaseStream, Encoding.UTF8, leaveOpen:true);
 
-        public void Save(string title)
+        public void Save(string title, IReadOnlyList<PlanRow>? plan = null)
         {
             lock (state)
             {
@@ -115,6 +116,9 @@ namespace Crossing
                 }
                 // Stdin can overtake a queued TCP directive. Wait for every
                 // frame already submitted by this seat before taking the save.
+                byte[] draft;
+                try { draft = PlanRow.Encode(plan); }
+                catch (InvalidDataException) { saveStatus = "Could not save this plan. Check the pending orders."; return; }
                 long through = Link.SubmittedOrders;
                 saveStatus = "Saving…";
                 save = Task.Run(() =>
@@ -126,6 +130,7 @@ namespace Crossing
                         {
                             writer.Write(through);
                             writer.Write(title);
+                            writer.Write(draft);
                         }
                         saveStatus = host.StandardOutput.ReadLine() switch
                         {

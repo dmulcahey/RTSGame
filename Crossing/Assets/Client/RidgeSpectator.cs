@@ -156,8 +156,9 @@ namespace Crossing
             }
             // In a seat's view there is no second ledger. Reserve enough room
             // for its visible contact count even at the minimum font size.
-            string context=secondReport==null ? seen+" contacts" : watch?.Playback==true ? "Replay" : report.Seat==0 ? "West" : "East";
-            string caption=SeatName(report.Seat)+" · "+context;
+            string caption=SeatName(report.Seat);
+            if(secondReport==null) caption+=" · "+seen+(seen==1 ? " contact" : " contacts");
+            else if(watch?.Playback!=true) caption+=report.Seat==0 ? " · West" : " · East";
             // Keep the home button still as the contact count changes.
             float extra=secondReport==null ? 108 : 0;
             var area=new Rect(x,HeaderY,474+extra,HeaderHeight);

@@ -1,9 +1,78 @@
 """Fabricated controls for the offscreen analyzer. These are not game measurements."""
+from contextlib import redirect_stderr
+import io
+import json
+import os
+import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import watch
+
+
+class ReplayTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.source = self.folder / "source.rcm"
+        self.source.write_bytes(b"synthetic archive")
+        self.base = ["--output", str(self.folder), "--replay", str(self.source)]
+        self.command = self.base + ["--stop", "bridge", "23", "--inputs", "0", "--view", "east",
+                                    "--pose", "1", "2", "3", "40", "45", "-24"]
+        self.args = watch.parse_case(self.command)
+        self.frame = self.folder / "bridge.png"
+        self.frame.write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 1440, 900) +
+                               b"synthetic frame\0\0\0\0IEND\xaeB\x60\x82")
+        self.stop = dict(name="bridge", tick=23, pov=1, camera="pose", sourceSha256=watch.digest(self.source),
+                         first=6, applied=6, last=13, rate=30, rendered=3, seconds=23/30, distance=40,
+                         centre=dict(x=1, y=2, z=3), pitch=45, yaw=336, frameSha256=watch.digest(self.frame))
+
+    def check(self, **changes):
+        (self.folder / "stop.json").write_text(json.dumps(dict(self.stop, **changes)))
+        return watch.check_stop(self.folder, self.args)
+
+    def test_before_first_input_and_default_after_all(self):
+        self.assertEqual(self.stop, self.check())
+        self.args = watch.parse_case(self.base + ["--stop", "bridge", "23"])
+        self.assertEqual(13, self.check(applied=13, camera="overview", pov=-1)["applied"])
+        with self.assertRaisesRegex(ValueError, "input position"):
+            self.check(camera="overview", pov=-1)
+
+    def test_mismatched_stop_and_frame(self):
+        for key, value in dict(tick=24, name="other", pov=-1, applied=7, first=7, rendered=0,
+                               sourceSha256="old", frameSha256="other", seconds=0, distance=41,
+                               yaw=180, pitch=43, centre=dict(x=3, y=2, z=1)).items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.check(**{key: value})
+        self.frame.write_bytes(self.frame.read_bytes()[:24])
+        with self.assertRaisesRegex(ValueError, "image"):
+            self.check(frameSha256=watch.digest(self.frame))
+
+    def test_private_player_environment_and_live_compatibility(self):
+        with patch.dict(os.environ, CROSSING_WATCH_REPLAY="old"):
+            child = watch.player_environment(self.folder, vars(self.args))
+            self.assertEqual(child["HOME"], child["CFFIXED_USER_HOME"])
+            for key in ("HOME", "TMPDIR"):
+                self.assertEqual(self.folder, Path(child[key]).parent)
+            self.assertEqual("0", child["CROSSING_WATCH_INPUTS"])
+            self.assertEqual(str(self.source.resolve()), child["CROSSING_WATCH_REPLAY"])
+            run = self.folder / "live"
+            run.mkdir()
+            args = watch.parse_case(["--output", str(run), "--view", "west", "--ticks", "60"])
+            child = watch.player_environment(run, vars(args))
+            self.assertNotIn("CROSSING_WATCH_REPLAY", child)
+            self.assertEqual("1", child["CROSSING_WATCH_RECORD"])
+            self.assertEqual("old", os.environ["CROSSING_WATCH_REPLAY"])
+
+    def test_invalid_requests(self):
+        for extra in ([], ["--stop", "../other", "1"], ["--stop", "a", "-1"],
+                      ["--stop", "a", "1", "--inputs", "-1"],
+                      ["--stop", "a", "1", "--pose", "0", "0", "0", "nan", "10", "1"]):
+            with self.subTest(extra=extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                watch.parse_case(self.base + extra)
 
 
 class WatchTests(unittest.TestCase):

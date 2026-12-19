@@ -36,6 +36,10 @@ namespace Crossing
         public int FocusId { get; private set; }
         public int Mode { get; private set; }
         public float Distance => distance;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        // An offscreen replay can pin the command lens after normal camera motion.
+        internal (Vector3 centre, float distance, float pitch, float yaw)? DiagnosticPose;
+#endif
         // Fit the complete home-to-home road at 16:10 including the near corners.
         // Keep both approaches in view on narrower windows too.
         public float MaximumDistance
@@ -491,6 +495,9 @@ namespace Crossing
                     RidgeMap.NorthShelf(view.Layout.Station,centre.x,centre.z):RidgeLayout.Level(centre.x));
                 offset.y=centre.y;
             }
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            if (DiagnosticPose.HasValue) (centre,distance,pitch,yaw) = DiagnosticPose.Value;
+#endif
             Place(centre,distance,pitch,yaw);
         }
 

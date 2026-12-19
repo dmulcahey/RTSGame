@@ -26,7 +26,8 @@ namespace Crossing
         // recorder with audience history can supply the combined view.
         public bool CanWatch => Error.Length == 0;
         public bool CanWatchAll { get; }
-        public bool CanResume => Error.Length == 0 && Solo && Winner == -1;
+        public bool CanResume => Error.Length == 0 && Solo && Winner == -1 && EndTick>0;
+        public IReadOnlyList<PlanRow> Draft { get; } = Array.Empty<PlanRow>();
 
         internal MatchEntry(string id, string error)
         {
@@ -37,7 +38,7 @@ namespace Crossing
         }
 
         internal MatchEntry(string id, string title, DateTime created, string board, Side west,
-            int start, int end, int winner, bool solo, bool audience)
+            int start, int end, int winner, bool solo, bool audience, IReadOnlyList<PlanRow>? draft)
         {
             MatchStream.Check(west is Side.Custodians or Side.FarShore && start >= 0 && end >= start &&
                 winner >= -1 && winner <= 2 && (solo || winner >= 0), "Invalid match summary.");
@@ -51,6 +52,11 @@ namespace Crossing
             Winner = winner;
             Solo = solo;
             CanWatchAll = audience;
+            if (draft != null && draft.Count>0)
+            {
+                MatchStream.Check(CanResume, "Only an unfinished solo game can include a plan.");
+                Draft = draft;
+            }
         }
     }
 
@@ -58,12 +64,12 @@ namespace Crossing
     // the independently checked header. The body is a normal RecordedMatch.
     public sealed class MatchLibrary
     {
-        public const int FormatVersion = 1;
+        public const int FormatVersion = 2;
         public const int TitleLimit = 80;
         private const string Extension = ".crossing-match";
-        private const int Magic = 0x314C4352, HeaderLimit = 512, DigestSize = 32;
+        private const int Magic = 0x314C4352, HeaderLimit = 512 + PlanRow.MaximumBytes, DigestSize = 32;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
-        private static readonly int[] Versions = { FormatVersion, RecordedMatch.GameRevision, RecordedMatch.FileVersion,
+        private static readonly int[] Versions = { RecordedMatch.GameRevision, RecordedMatch.FileVersion,
             Duel.SimulationVersion, Duel.StateFormat, RidgeConfig.Version, RidgeMap.Version, Duel.Rate };
 
         public string Folder { get; }
@@ -101,7 +107,7 @@ namespace Crossing
             catch (DirectoryNotFoundException) { return false; }
         }
 
-        private static MatchEntry Describe(string id, string title, DateTime created, RecordedMatch match)
+        private static MatchEntry Describe(string id, string title, DateTime created, RecordedMatch match, IReadOnlyList<PlanRow>? draft)
         {
             MatchStream.Check(!match.Staged, "A staged match cannot enter the player library.");
             // Fork uses the last available checkpoint and verifies its suffix,
@@ -109,8 +115,11 @@ namespace Crossing
             var end = match.Fork(match.EndTick);
             MatchStream.Check(end.Map == Arena.Ridge && end.BothReady, "Both sides must have deployed on Ridge.");
             MatchStream.Check(end.Solo || end.Winner >= 0, "A multiplayer match must finish before it can be saved.");
+            if (draft != null && draft.Count>0)
+                MatchStream.Check(end.Paused && draft.All(row=>row.Revision==end.ConfigRevision),
+                    "Save the plan on its original paused rules.");
             return new MatchEntry(id, title, created, end.BoardCode, end.West, match.StartTick, match.EndTick,
-                end.Winner, end.Solo, end.CanWatch);
+                end.Winner, end.Solo, end.CanWatch, draft);
         }
 
         private static byte[] Header(MatchEntry entry, byte[] body)
@@ -118,6 +127,7 @@ namespace Crossing
             using var buffer = new MemoryStream();
             using var writer = new BinaryWriter(buffer);
             writer.Write(Magic);
+            writer.Write(FormatVersion);
             foreach (int version in Versions) writer.Write(version);
             writer.Write(new Guid(entry.Id).ToByteArray());
             writer.Write(entry.CreatedUtc.Ticks);
@@ -130,6 +140,7 @@ namespace Crossing
             writer.Write(entry.EndTick);
             writer.Write(entry.Winner);
             writer.Write(uint.Parse(entry.Board, NumberStyles.HexNumber, CultureInfo.InvariantCulture));
+            writer.Write(PlanRow.Encode(entry.Draft));
             writer.Write(Utf8.GetBytes(entry.Title));
             MatchStream.Check(buffer.Length <= HeaderLimit, "Match summary too large.");
             return buffer.ToArray();
@@ -182,11 +193,11 @@ namespace Crossing
 #endif
         }
 
-        public MatchEntry Store(string title, RecordedMatch match)
+        public MatchEntry Store(string title, RecordedMatch match, IReadOnlyList<PlanRow>? draft = null)
         {
             if (match == null) throw new ArgumentNullException(nameof(match));
             if (!ValidTitle(title)) throw new ArgumentException("Choose a short, single-line match title.", nameof(title));
-            var entry = Describe(Guid.NewGuid().ToString("N"), title, DateTime.UtcNow, match);
+            var entry = Describe(Guid.NewGuid().ToString("N"), title, DateTime.UtcNow, match, draft);
             byte[] body = match.Encode(), header = Header(entry, body);
             var directory = new DirectoryInfo(Folder);
             if (!Exists(directory))
@@ -228,6 +239,8 @@ namespace Crossing
                 MatchRecording.Fingerprint(header).SequenceEqual(file.ReadBytes(DigestSize)), "Damaged match summary.");
             using var data = new BinaryReader(new MemoryStream(header, false));
             MatchStream.Check(data.ReadInt32() == Magic, "Unknown match library format.");
+            int format = data.ReadInt32();
+            MatchStream.Check(format is 1 or FormatVersion, "Incompatible match. Open with its original game version.");
             foreach (int version in Versions)
                 MatchStream.Check(data.ReadInt32() == version, "Incompatible match. Open with its original game version.");
             MatchStream.Check(data.ReadBytes(16).SequenceEqual(new Guid(id).ToByteArray()), "Incorrect match identifier.");
@@ -242,11 +255,14 @@ namespace Crossing
             bool solo = io.Flag(), audience = io.Flag();
             int start = io.Number(), end = io.Number(), winner = io.Number();
             string board = data.ReadUInt32().ToString("X8", CultureInfo.InvariantCulture);
+            // The first menu format had no unsent orders. They are never
+            // reconstructed from a replay or inferred from active commands.
+            var draft = format==1 ? Array.Empty<PlanRow>() : PlanRow.Read(data);
             string title;
             try { title = Utf8.GetString(data.ReadBytes((int)(size - data.BaseStream.Position))); }
             catch (DecoderFallbackException e) { throw new InvalidDataException("Invalid match title encoding.", e); }
             MatchStream.Check(ValidTitle(title), "Invalid match title.");
-            return new MatchEntry(id, title, new DateTime(ticks, DateTimeKind.Utc), board, west, start, end, winner, solo, audience);
+            return new MatchEntry(id, title, new DateTime(ticks, DateTimeKind.Utc), board, west, start, end, winner, solo, audience, draft);
         }
 
         private static BinaryReader Open(string path)
@@ -285,7 +301,7 @@ namespace Crossing
             MatchStream.Check(body.Length == length && file.BaseStream.Position == file.BaseStream.Length &&
                 MatchRecording.Fingerprint(body).SequenceEqual(digest), "Damaged saved match.");
             var match = RecordedMatch.Decode(body);
-            var actual = Describe(id, entry.Title, entry.CreatedUtc, match);
+            var actual = Describe(id, entry.Title, entry.CreatedUtc, match, entry.Draft);
             MatchStream.Check(entry.StartTick == actual.StartTick && entry.EndTick == actual.EndTick &&
                 entry.Winner == actual.Winner && entry.Solo == actual.Solo && entry.CanWatchAll == actual.CanWatchAll &&
                 entry.Board == actual.Board && entry.West == actual.West, "Match summary disagrees with its recording.");

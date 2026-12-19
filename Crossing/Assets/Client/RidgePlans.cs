@@ -55,15 +55,7 @@ namespace Crossing
                 (aboard==ids.Count ? hosts.Count==1 ? "   ·   Host selected" : "   ·   Hosts selected" : ""));
         }
 
-        // A row is one gesture, including the individually routed members of
-        // a formation. Keep the existing link's burst bounded even on resume.
-        private const int PlanRows=8, PlanBudget=2*RidgeEconomy.Capacity;
-        private sealed class Intent
-        {
-            internal readonly List<Directive> Orders=new List<Directive>();
-            internal int Revision, Foundation;
-        }
-        private readonly List<Intent> plans=new List<Intent>(PlanRows);
+        private readonly List<PlanRow> plans=new List<PlanRow>(PlanRow.Limit);
         private bool planning,addingPlan,resumeRequested;
         private int planSent,planSkipped;
         private Directive plannedResume;
@@ -152,7 +144,7 @@ namespace Crossing
             int used=0;
             foreach (var item in plans) used+=item.Orders.Count;
             bool extend=addingPlan && plans.Count>0 && plans[plans.Count-1].Orders[0].Action==order.Action;
-            if (used>=PlanBudget || (!extend && plans.Count>=PlanRows))
+            if (used>=PlanRow.Budget || (!extend && plans.Count>=PlanRow.Limit))
             {
                 // Never leave a partially staged formation on the list.
                 if (extend) plans.RemoveAt(plans.Count-1);
@@ -160,7 +152,7 @@ namespace Crossing
                 Notice("Plan full. Remove an order or resume before adding this command.");
                 return false;
             }
-            if (!extend) plans.Add(new Intent { Revision=v.ConfigRevision,
+            if (!extend) plans.Add(new PlanRow { Revision=v.ConfigRevision,
                 Foundation=order.Action==Maneuver.Build ? RidgeBuilding(v,order.X)?.Id ?? 0 : 0 });
             plans[plans.Count-1].Orders.Add(order);
             addingPlan=true;
@@ -204,7 +196,7 @@ namespace Crossing
         // Replay the original actor and target through the same checks as a
         // live click. Never substitute a donor, a new foundation or a ground
         // move for a lost target. Actual spending and conflicts stay server-side.
-        private static bool StillValid(DuelView v,Intent plan,Directive d)
+        private static bool StillValid(DuelView v,PlanRow plan,Directive d)
         {
             if (d.Action>=Maneuver.Stance && d.Action<=RidgeStanding.Last &&
                 !RidgeStanding.Valid(d.Action,d.Unit,d.X,d.Y)) return false;
@@ -266,7 +258,7 @@ namespace Crossing
             return now.Allowed && now.Action==d.Action && now.X==d.X && now.Y==d.Y;
         }
 
-        private static string IntentLabel(DuelView v,Intent item)
+        private static string IntentLabel(DuelView v,PlanRow item)
         {
             var d=item.Orders[0];
             string actor=item.Orders.Count>1 ? $"{item.Orders.Count} units" : $"#{d.Unit}";

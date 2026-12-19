@@ -28,7 +28,7 @@ namespace Crossing
                 desk.transform.SetParent(fieldOwner.transform, false);
                 desk.enabled = false;
                 desk.Open(fieldOwner, "", () => {});
-                desk.StartCoroutine(desk.RecordWatch());
+                desk.StartCoroutine(desk.CheckedWatch());
             }
             catch (Exception error) { Debug.LogException(error); Application.Quit(2); }
         }
@@ -64,20 +64,20 @@ namespace Crossing
             using var bytes = new MemoryStream();
             using (var writer = new BinaryWriter(bytes, System.Text.Encoding.UTF8, true))
                 DiagnosticPacket.Write(writer, report);
-            using var sha = System.Security.Cryptography.SHA256.Create();
-            return BitConverter.ToString(sha.ComputeHash(bytes.ToArray())).Replace("-", "");
+            return WatchDigest(bytes.ToArray()).ToUpperInvariant();
         }
 
         private IEnumerator RecordWatch()
         {
             string folder = Setting("OUTPUT");
             int cycles = int.Parse(Setting("CYCLES")), ticks = int.Parse(Setting("TICKS"));
-            var board = RidgeMap.Generate(int.Parse(Setting("SEED")), Setting("COMPACT") == "1");
+            var replay = Environment.GetEnvironmentVariable("CROSSING_WATCH_REPLAY");
+            var board = replay == null ? RidgeMap.Generate(int.Parse(Setting("SEED")), Setting("COMPACT") == "1") : RidgeMap.Reference;
             int starts = int.Parse(Setting("STARTS"));
             side = Setting("WEST") == "FarShore" ? Side.FarShore : Side.Custodians;
             var lens = ridge!.Lens;
             var texture = new RenderTexture(1440, 900, 24);
-            texture.Create();
+            if (!texture.Create()) throw new InvalidOperationException("Could not allocate the Watch frame.");
             lens.targetTexture = texture;
             lens.aspect = (float)texture.width / texture.height;
             var cameras = GetComponentsInChildren<Camera>(true).OrderBy(c => c.depth).ToArray();
@@ -99,64 +99,74 @@ namespace Crossing
                 if (camera == lens && camera.targetTexture == texture) rendered++;
             }
             RenderPipelineManager.endCameraRendering += Rendered;
-            var timing = new FrameTiming[1];
-            var samples = new FrameSample[32768];
             int pov = Setting("VIEW") switch { "west" => 0, "east" => 1, _ => RidgeWatch.All };
-            using var draws = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Draw Calls Count");
-            using var triangles = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Triangles Count");
-            File.WriteAllLines(Path.Combine(folder, "player.txt"), new[] {
-                Application.unityVersion, Application.buildGUID, SystemInfo.deviceModel,
-                SystemInfo.graphicsDeviceName, SystemInfo.graphicsDeviceVersion,
-                QualitySettings.names[QualitySettings.GetQualityLevel()],
-                $"vSync={QualitySettings.vSyncCount} target={Application.targetFrameRate} size={texture.width}x{texture.height}",
-                $"board={board.Code} pov={pov} west={side} starts={starts} rules={RidgeConfig.Default.Digest}",
-                $"cpuTimerFrequency={FrameTimingManager.GetCpuTimerFrequency()}"
-            });
-            using (var states = new StreamWriter(Path.Combine(folder, "seats.csv")))
-            using (var memory = new StreamWriter(Path.Combine(folder, "memory.csv")))
-            using (var frames = new StreamWriter(Path.Combine(folder, "frames.csv")))
+            if (replay != null)
             {
-                states.WriteLine("cycle,tick,winner,west,east");
-                memory.WriteLine("cycle,stage,tick,allocated,reserved,monoUsed,collections");
-                frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles");
-                // Cycle zero warms shaders and caches. No forced collections.
-                for (int cycle = 0; cycle <= cycles; cycle++)
+                foreach (var frame in ReplayFrames(replay, pov, texture, Render, () => rendered)) yield return frame;
+            }
+            else
+            {
+                var timing = new FrameTiming[1];
+                var samples = new FrameSample[32768];
+                using var draws = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Draw Calls Count");
+                using var triangles = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Triangles Count");
+                File.WriteAllLines(Path.Combine(folder, "player.txt"), new[] {
+                    Application.unityVersion, Application.buildGUID, SystemInfo.deviceModel,
+                    SystemInfo.graphicsDeviceName, SystemInfo.graphicsDeviceVersion,
+                    QualitySettings.names[QualitySettings.GetQualityLevel()],
+                    $"vSync={QualitySettings.vSyncCount} target={Application.targetFrameRate} size={texture.width}x{texture.height}",
+                    $"board={board.Code} pov={pov} west={side} starts={starts} rules={RidgeConfig.Default.Digest}",
+                    $"cpuTimerFrequency={FrameTimingManager.GetCpuTimerFrequency()}"
+                });
+                using (var states = new StreamWriter(Path.Combine(folder, "seats.csv")))
+                using (var memory = new StreamWriter(Path.Combine(folder, "memory.csv")))
+                using (var frames = new StreamWriter(Path.Combine(folder, "frames.csv")))
                 {
-                    int used = 0;
-                    lastFrame = 0;
-                    watch = new RidgeWatch(side, RidgeConfig.Default, board, starts);
-                    watch.Advance((1000000L + Duel.Rate - 1) / Duel.Rate);
-                    SwitchReport(pov);
-                    if (pov >= 0) WatchBase(pov);
-                    MemoryPoint(memory, cycle, "open", watch.Tick);
-                    while (watch.Tick < ticks && watch.Winner < 0)
+                    states.WriteLine("cycle,tick,winner,west,east");
+                    memory.WriteLine("cycle,stage,tick,allocated,reserved,monoUsed,collections");
+                    frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles");
+                    // Cycle zero warms shaders and caches. No forced collections.
+                    for (int cycle = 0; cycle <= cycles; cycle++)
                     {
-                        WatchUpdate();
-                        Render();
-                        FrameTimingManager.CaptureFrameTimings();
-                        bool valid = FrameTimingManager.GetLatestTimings(1, timing) == 1;
-                        samples[used++] = new FrameSample
+                        int used = 0;
+                        lastFrame = 0;
+                        watch = new RidgeWatch(side, RidgeConfig.Default, board, starts);
+                        if (Environment.GetEnvironmentVariable("CROSSING_WATCH_RECORD") == "1")
+                            liveDiagnostic = watch.StartRecording();
+                        watch.Advance((1000000L + Duel.Rate - 1) / Duel.Rate);
+                        SwitchReport(pov);
+                        if (pov >= 0) WatchBase(pov);
+                        MemoryPoint(memory, cycle, "open", watch.Tick);
+                        while (watch.Tick < ticks && watch.Winner < 0)
                         {
-                            Frame = Time.frameCount, Tick = watch.Tick, Wall = Time.realtimeSinceStartupAsDouble,
-                            Rendered = rendered, Native = valid ? timing[0] : default,
-                            Collections = GC.CollectionCount(0), Draws = ReadCounter(draws), Triangles = ReadCounter(triangles)
-                        };
-                        // Short timing runs do all string formatting outside the measured interval.
-                        if (used == samples.Length)
-                        {
-                            for (int i = 0; i < used; i++) samples[i].Write(frames, cycle);
-                            used = 0;
+                            WatchUpdate();
+                            Render();
+                            FrameTimingManager.CaptureFrameTimings();
+                            bool valid = FrameTimingManager.GetLatestTimings(1, timing) == 1;
+                            samples[used++] = new FrameSample
+                            {
+                                Frame = Time.frameCount, Tick = watch.Tick, Wall = Time.realtimeSinceStartupAsDouble,
+                                Rendered = rendered, Native = valid ? timing[0] : default,
+                                Collections = GC.CollectionCount(0), Draws = ReadCounter(draws), Triangles = ReadCounter(triangles)
+                            };
+                            // Short timing runs do all string formatting outside the measured interval.
+                            if (used == samples.Length)
+                            {
+                                for (int i = 0; i < used; i++) samples[i].Write(frames, cycle);
+                                used = 0;
+                            }
+                            yield return null;
                         }
-                        yield return null;
+                        MemoryPoint(memory, cycle, "active", watch.Tick);
+                        states.WriteLine($"{cycle},{watch.Tick},{watch.Winner},{PacketHash(watch.PrivateReport(0))},{PacketHash(watch.PrivateReport(1))}");
+                        states.Flush();
+                        PreserveWatch($"cycle-{cycle}.rcm");
+                        Leave();
+                        for (int idle = 0; idle < 30; idle++) { Render(); yield return null; }
+                        MemoryPoint(memory, cycle, "idle", 0);
+                        for (int i = 0; i < used; i++) samples[i].Write(frames, cycle);
+                        frames.Flush();
                     }
-                    MemoryPoint(memory, cycle, "active", watch.Tick);
-                    states.WriteLine($"{cycle},{watch.Tick},{watch.Winner},{PacketHash(watch.PrivateReport(0))},{PacketHash(watch.PrivateReport(1))}");
-                    states.Flush();
-                    Leave();
-                    for (int idle = 0; idle < 30; idle++) { Render(); yield return null; }
-                    MemoryPoint(memory, cycle, "idle", 0);
-                    for (int i = 0; i < used; i++) samples[i].Write(frames, cycle);
-                    frames.Flush();
                 }
             }
             RenderPipelineManager.endCameraRendering -= Rendered;

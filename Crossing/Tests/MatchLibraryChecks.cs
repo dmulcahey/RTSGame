@@ -220,6 +220,58 @@ namespace Crossing
                 Require(library.List().Length == valid.Length && File.ReadAllBytes(unrelated).SequenceEqual(initial) &&
                     File.ReadAllBytes(original).SequenceEqual(initial) && File.ReadAllBytes(original + ".partial").SequenceEqual(initial[..9]) &&
                     File.ReadAllBytes(probe).SequenceEqual(bytes), "Library removed or rewrote an existing file");
+                // A private plan is metadata. It never becomes a simulated
+                // action merely because a player saves, watches or reopens it.
+                var draft = new PlanRow { Revision = live.ConfigRevision, Foundation = 4 };
+                draft.Orders.Add(new Directive(Maneuver.March, 5, -81000, 2300));
+                draft.Orders.Add(new Directive(Maneuver.March, 8, -84000, 2100));
+                var copy = library.Store("In review", saved, new[] { draft });
+                draft.Orders.Clear();
+                var reopenedPlan = new MatchLibrary(folder).List().Single(e => e.Id == copy.Id).Draft.Single();
+                Require(reopenedPlan.Foundation == 4 && reopenedPlan.Revision == live.ConfigRevision &&
+                    reopenedPlan.Orders.Count == 2 && reopenedPlan.Orders[1].X == -84000 &&
+                    reopenedPlan.Orders[0].Unit == 5 && reopened.Read(copy.Id).FinalFingerprint == saved.FinalFingerprint,
+                    "Local plan changed recorded state or lost formation details");
+                var rows = new[] { reopenedPlan };
+                Reject<InvalidDataException>(() => library.Store("Not paused",saved.Window(31,35),rows),"unpaused draft");
+                Reject<InvalidDataException>(() => library.Store("Finished",next.Capture(),rows),"finished draft");
+                Reject<InvalidDataException>(() => PlanRow.Encode(Enumerable.Repeat(reopenedPlan,PlanRow.Limit+1).ToArray()),
+                    "too many gestures");
+                reopenedPlan.Revision++;
+                Reject<InvalidDataException>(() => library.Store("Old rules",saved,rows),"stale revision");
+                reopenedPlan.Revision--;
+                reopenedPlan.Orders.Add(new Directive(Maneuver.Stop,8));
+                Reject<InvalidDataException>(() => PlanRow.Encode(rows),"mixed actions");
+                reopenedPlan.Orders.Clear();
+                reopenedPlan.Orders.Add(new Directive(Maneuver.Concede));
+                Reject<InvalidDataException>(() => PlanRow.Encode(rows),"hidden surrender");
+                reopenedPlan.Orders.Clear();
+                for(int i=0;i<PlanRow.Budget;i++) reopenedPlan.Orders.Add(new Directive(Maneuver.Stop,5+i));
+                var encoded = PlanRow.Encode(rows);
+                Require(PlanRow.Read(new BinaryReader(new MemoryStream(encoded))).Single().Orders.Count==PlanRow.Budget,
+                    "maximum plan size");
+                // Mutate the first action byte after the two counts,
+                // revision and foundation, leaving the rest of the row intact.
+                const int actionOffset = 2 * sizeof(byte) + 2 * sizeof(int);
+                Require(encoded[actionOffset]==(byte)Maneuver.Stop,"plan action offset");
+                encoded[actionOffset]=(byte)Maneuver.Tune;
+                Reject<InvalidDataException>(() => PlanRow.Read(new BinaryReader(new MemoryStream(encoded))),"invalid plan operation");
+                reopenedPlan.Orders.Add(new Directive(Maneuver.Stop,4));
+                Reject<InvalidDataException>(() => PlanRow.Encode(rows),"command budget");
+
+                // Recreate the v1 envelope around the same body. Only the
+                // absent draft count and library version differ.
+                int slot = 4 + size - System.Text.Encoding.UTF8.GetByteCount(title) - 1;
+                Require(bytes[slot]==0, "unexpected old save layout");
+                byte[] legacy = bytes.Take(slot).Concat(bytes.Skip(slot+1)).ToArray();
+                BinaryPrimitives.WriteInt32LittleEndian(legacy, size-1);
+                BinaryPrimitives.WriteInt32LittleEndian(legacy.AsSpan(8),1);
+                SHA256.HashData(legacy.AsSpan(4,size-1),legacy.AsSpan(3+size,SHA256.HashSizeInBytes));
+                File.WriteAllBytes(probe,legacy);
+                Require(reopened.List().Single(e=>e.Id==again.Id).Draft.Count==0 &&
+                    reopened.Read(again.Id).FinalFingerprint==saved.FinalFingerprint &&
+                    File.ReadAllBytes(probe).SequenceEqual(legacy),"v1 save recovery");
+                Console.WriteLine("PASS version-one solo save, pending gestures, confirmation boundary and invalid draft rejection");
                 Console.WriteLine($"PASS library {valid.Length} full replays, seed {seed}, board {first.Board}, " +
                     "resume, finished play, eligibility, integrity, version, path and retention checks");
             }

@@ -1035,8 +1035,7 @@ namespace Crossing
                     v.Seat!=0 || v.Tick!=tick || !v.Paused || v.Winner>=0 ||
                     orders.Length>=DuelWire.OrderLimit-pending.Count) return false;
                 foreach(var d in orders)
-                    if(d.Action>RidgeStanding.Last || d.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Step or
-                        Maneuver.Pause or Maneuver.FoundHome or Maneuver.Commit or Maneuver.Concede) return false;
+                    if(!PlanRow.Allowed(d.Action)) return false;
                 submittedAt=tick;
                 submittedOrders += orders.Length + 1;
                 foreach(var d in orders) pending.Enqueue(d);

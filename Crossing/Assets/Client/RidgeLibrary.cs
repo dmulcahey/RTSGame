@@ -16,7 +16,7 @@ namespace Crossing
         private MatchEntry? continuedFrom,playingEntry;
         private int matchIndex;
         private const int PageSize=6;
-        private bool libraryOpen,matchNaming,practicing;
+        private bool libraryOpen,matchNaming,practicing,restoreDraft;
         private string matchName="",libraryNote="",lastSave="";
         private Task<MatchEntry[]>? listing;
         private Task<RidgeWatch>? opening;
@@ -42,7 +42,7 @@ namespace Crossing
         {
             if(!CanSaveMatch || view==null) return;
             string title=matchName.Trim();
-            session!.Save(title.Length==0 ? DefaultSaveName(view) : title);
+            session!.Save(title.Length==0 ? DefaultSaveName(view) : title, planning ? plans : null);
             matchName=lastSave="";
             matchNaming=false;
             painted=Sheet.None;
@@ -50,7 +50,7 @@ namespace Crossing
 
         private void CloseLibrary()
         {
-            matchNaming=libraryOpen=practicing=false;
+            matchNaming=libraryOpen=practicing=restoreDraft=false;
             continuedFrom=playingEntry=null;
             matchName=lastSave=libraryNote="";
             matches=Array.Empty<MatchEntry>();
@@ -154,7 +154,8 @@ namespace Crossing
                 solo=true;
                 side=entry.West;
                 continuedFrom=entry;
-                practicing=practice;
+                restoreDraft=!practice;
+                practicing=practice || entry.StartTick>0;
             }
             catch(Exception e)
             {
@@ -165,6 +166,13 @@ namespace Crossing
 
         private void AnnouncePosition(DuelView v)
         {
+            if(restoreDraft && continuedFrom!=null && continuedFrom.Draft.Count!=0 && planning &&
+                v.Paused && v.Tick==continuedFrom.EndTick)
+            {
+                plans.AddRange(continuedFrom.Draft);
+                Notice($"Resumed paused · {plans.Count} pending · Review before pressing P to send");
+                return;
+            }
             string action=practicing ? "Solo practice" : "Resumed";
             Notice($"{action} · {NameOf(v.Own)} · {ElapsedPlay(v.Tick)} · Original kept in Saves & replays");
         }
@@ -296,7 +304,7 @@ namespace Crossing
                     libraryNote.Length>0 ? "Library unavailable" : "Your matches will appear here",26,White,true,centre);
                 if(listing==null && libraryNote.Length==0)
                     ui.Text(new Rect(x,y+300,1110,88),
-                        "In a solo game, press F5 or open Admin with F2 to save a named copy.\n"+
+                        "In solo play, F5 makes a quick save. To name a save, press F2 and choose Name save…\n"+
                         "Finished solo games, hosted matches and AI games you watch to the end are added automatically.",
                         18,Quiet,false,centre);
             }
@@ -311,7 +319,7 @@ namespace Crossing
             ui.Text(new Rect(x,y+80,434,30),MatchTime(entry),16,Quiet);
             if(!entry.CanWatch)
             {
-                ui.Fit(new Rect(x,y+146,434,42),entry.Error,17,Amber,true);
+                ui.Fit(new Rect(x,y+134,434,62),entry.Error.Replace(". ",".\n"),17,Amber,true);
                 ui.Text(new Rect(x,y+202,434,68),"This copy is still on disk.\nChoose another match or refresh the list.",17,White);
                 return;
             }
@@ -323,7 +331,8 @@ namespace Crossing
             Row(129,"Map","Ridge "+entry.Board);
             Row(166,"West",NameOf(entry.West));
             Row(203,"Play time",ElapsedPlay(entry.EndTick)+"  ·  Tick "+entry.EndTick.ToString("N0"));
-            Row(240,"Result",entry.CanResume ? "In progress" : entry.Winner==2 ? "Draw" : entry.Winner==0 ? "West won" : "East won");
+            Row(240,"Result",entry.Draft.Count>0 ? $"Paused · {entry.Draft.Count} pending" :
+                entry.CanResume ? "In progress" : entry.Winner==2 ? "Draw" : entry.Winner==0 ? "West won" : "East won");
             ui.Text(new Rect(x,y+292,434,54),entry.CanResume ?
                 "Resume solo play or review earlier orders.\nTry a different decision from any playable tick." :
                 "Watch the match, then choose Practice to\ncommand the west side against the AI.",16,Quiet);

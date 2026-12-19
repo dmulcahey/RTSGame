@@ -14,7 +14,7 @@ namespace Crossing
         internal readonly RecordedMatch? ContinueFrom;
         internal readonly Side West;
         private readonly BinaryReader input;
-        private Task<(long Through, string Title)?>? request;
+        private Task<(long Through, string Title, PlanRow[] Draft)?>? request;
         private Task? writing;
 
         internal static HostLibrary? Open(Arena map, bool solo)
@@ -59,9 +59,9 @@ namespace Crossing
             if (solo) request = Task.Run(Next);
         }
 
-        private (long Through, string Title)? Next()
+        private (long Through, string Title, PlanRow[] Draft)? Next()
         {
-            try { return (input.ReadInt64(), input.ReadString()); }
+            try { return (input.ReadInt64(), input.ReadString(), PlanRow.Read(input)); }
             catch (IOException) { return null; }
         }
 
@@ -80,7 +80,7 @@ namespace Crossing
             if (request == null || !request.IsCompleted || writing is { IsCompleted: false }) return;
             var next = request.GetAwaiter().GetResult();
             if (next == null) { request = null; return; }
-            var (through, title) = next.Value;
+            var (through, title, draft) = next.Value;
             if (through > received) return;
             request = Task.Run(Next);
             if (!game.Solo || !game.BothReady || game.Tick == 0 || game.Winner != -1 || game.Recording == null)
@@ -95,7 +95,7 @@ namespace Crossing
             catch (Exception e) when (HostRecordings.OptionalCaptureError(e)) { Reply("ERROR"); return; }
             writing = Task.Run(() =>
             {
-                try { Library.Store(title, frozen); Reply("SAVED"); }
+                try { Library.Store(title, frozen, draft); Reply("SAVED"); }
                 catch (ArgumentException) { Reply("TITLE"); }
                 catch (Exception e) when (HostRecordings.OptionalCaptureError(e)) { Reply("ERROR"); }
             });

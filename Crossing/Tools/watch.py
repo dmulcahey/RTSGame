@@ -1,9 +1,12 @@
-"""Analyze one private, offscreen, normal-speed Watch AI vs AI session."""
+"""Run private offscreen Watch cycles or capture one named stop from an authorized recording."""
 import argparse
+import hashlib
 import json
-from math import isfinite
+from math import isclose, isfinite
 import os
 from pathlib import Path
+import re
+import struct
 import subprocess
 
 from measure import ROOT, isolation, summary, values
@@ -99,7 +102,44 @@ def analyze(folder, cycles, ticks):
         "Persistent idle growth is a lead only. Confirm retention with snapshots."])
 
 
-def main():
+def digest(path):
+    sha = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(1024 * 1024), b""):
+            sha.update(block)
+    return sha.hexdigest()
+
+
+def check_stop(folder, args):
+    stop = json.loads((folder / "stop.json").read_text())
+    if (stop["name"] != args.stop or stop["tick"] != args.tick or
+            stop["pov"] != {"all": -1, "west": 0, "east": 1}[args.view] or
+            stop["camera"] != args.camera or stop["sourceSha256"] != digest(Path(args.replay))):
+        raise ValueError("Wrong Watch recording, stop, camera or perspective")
+    first, applied, last = (stop[key] for key in ("first", "applied", "last"))
+    if not 0 <= first <= applied <= last or applied != (last if args.inputs == -1 else first + args.inputs):
+        raise ValueError("Wrong within-tick input position")
+    if (stop["rendered"] < 1 or stop["rate"] <= 0 or
+            not isclose(stop["seconds"], args.tick / stop["rate"], rel_tol=1e-6, abs_tol=1e-6)):
+        raise ValueError("Watch motion clock or render completion mismatch")
+    pose = [stop["centre"][axis] for axis in "xyz"] + [stop[k] for k in ("distance", "pitch", "yaw")]
+    if (not all(map(isfinite, pose)) or stop["distance"] <= 0 or
+            args.pose and (not all(isclose(a, b, rel_tol=1e-6, abs_tol=.0001)
+                                   for a, b in zip(pose[:5], args.pose[:5])) or
+                           abs((pose[5] - args.pose[5] + 180) % 360 - 180) > .0001)):
+        raise ValueError("Camera did not reach the requested pose")
+    image = folder / (args.stop + ".png")
+    with image.open("rb") as file:
+        header = file.read(24)
+        file.seek(max(0, image.stat().st_size - 12))
+        end = file.read()
+    if (header != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 1440, 900) or
+            end != b"\0\0\0\0IEND\xaeB\x60\x82" or stop["frameSha256"] != digest(image)):
+        raise ValueError("Wrong, incomplete or damaged Watch image")
+    return stop
+
+
+def parse_case(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--ticks", type=int, default=150)
@@ -110,22 +150,71 @@ def main():
     parser.add_argument("--view", choices=["all", "west", "east"], default="all")
     parser.add_argument("--output", required=True)
     parser.add_argument("--timeout", type=int, default=600)
-    args = parser.parse_args()
-    if not os.getenv("MERIDIAN_OWNER"):
-        parser.error("Use benchmark/run-comparison.sh --watch")
-    if not PLAYER.is_file():
-        parser.error("Run Crossing/Tools/editor.sh diagnostics first")
+    parser.add_argument("--no-record", dest="record", action="store_false",
+                        help="disable live cycle recording for historical timing comparisons")
+    parser.add_argument("--replay", metavar="FILE.rcm", help="local recording for a single offscreen stop")
+    parser.add_argument("--stop", nargs=2, metavar=("NAME", "TICK"))
+    parser.add_argument("--inputs", type=int, help="inputs to include at that tick (default all)")
+    camera = parser.add_mutually_exclusive_group()
+    camera.add_argument("--camera", choices=["overview", "home"])
+    camera.add_argument("--pose", type=float, nargs=6, metavar=("X", "Y", "Z", "RANGE", "PITCH", "YAW"))
+    args = parser.parse_args(argv)
     if not (1 <= args.cycles <= 100 and 60 <= args.ticks <= 108000 and
             0 < args.timeout <= 86400 and 0 <= args.seed <= 2147483647):
         parser.error("Invalid cycle count, tick window, timeout or seed")
+    if args.replay is None:
+        if any(v is not None for v in (args.stop, args.inputs, args.camera, args.pose)):
+            parser.error("Stop and camera options require --replay")
+        return args
+    source = Path(args.replay).resolve()
+    if source.suffix != ".rcm" or not source.is_file():
+        parser.error("Choose an existing .rcm recording")
+    if not args.stop or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", args.stop[0]):
+        parser.error("--replay requires --stop NAME TICK with a simple file name")
+    args.stop, tick = args.stop
+    if (not re.fullmatch(r"[0-9]{1,10}", tick) or int(tick) > 2147483647 or
+            args.inputs is not None and not 0 <= args.inputs <= 2147483647):
+        parser.error("Invalid tick or within-tick input count")
+    args.replay, args.tick, args.record = str(source), int(tick), False
+    args.inputs = -1 if args.inputs is None else args.inputs
+    args.camera = args.camera or ("overview" if args.view == "all" else "home")
+    if args.pose:
+        if (not all(isfinite(n) and abs(n) < 3.4e38 for n in args.pose) or
+                args.pose[3] <= 0 or not 0 < args.pose[4] < 90 or abs(args.pose[5]) > 360):
+            parser.error("Use a finite centre, positive range, pitch between 0 and 90 and yaw within ±360")
+        args.camera = "pose"
+    return args
+
+
+def player_environment(folder, config):
+    home, tmp = folder / "home", folder / "tmp"
+    home.mkdir(mode=0o700)
+    tmp.mkdir(mode=0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CROSSING_WATCH_")}
+    env.update(HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(tmp) + "/", DOTNET_CLI_HOME=str(home))
+    for key, value in config.items():
+        if value is None:
+            continue
+        if isinstance(value, list):
+            value = ",".join(map(str, value))
+        env["CROSSING_WATCH_" + key.upper()] = str(int(value) if isinstance(value, bool) else value)
+    return env
+
+
+def main():
+    args = parse_case()
+    if not os.getenv("MERIDIAN_OWNER"):
+        raise SystemExit("Use benchmark/run-comparison.sh --watch")
+    if not PLAYER.is_file():
+        raise SystemExit("Run Crossing/Tools/editor.sh diagnostics first")
     folder = Path(args.output).resolve()
-    folder.mkdir(parents=True)
+    if ROOT in folder.parents:
+        raise SystemExit("Choose a private output directory outside the checkout")
+    folder.mkdir(mode=0o700, parents=True)
     args.output = str(folder)
     config = vars(args)
     (folder / "case.json").write_text(json.dumps(config, indent=2))
-    environment = os.environ.copy()
-    environment.update({"CROSSING_WATCH_" + k.upper(): str(int(v) if isinstance(v, bool) else v)
-                        for k, v in config.items()})
+    environment = player_environment(folder, config)
     log = folder / "unity.log"
     isolation.check("watch-start")
     try:
@@ -134,10 +223,15 @@ def main():
     finally:
         isolation.check("watch-exit")
     if any(fragment in log.read_text(errors="replace") for fragment in
-           ("Exception:", "Assertion failed", "Failed to initialize graphics")):
+           ("Exception:", "Assertion failed", "Failed to initialize graphics", "Shader error")):
         raise RuntimeError(f"Unity reported a failure. Inspect {log}")
-    result = analyze(folder, args.cycles, args.ticks)
-    result["player"] = (folder / "player.txt").read_text().splitlines()
+    if args.replay:
+        result = check_stop(folder, args)
+    else:
+        result = analyze(folder, args.cycles, args.ticks)
+        result["player"] = (folder / "player.txt").read_text().splitlines()
+        if args.record:
+            result["recordings"] = [digest(folder / f"cycle-{i}.rcm") for i in range(args.cycles + 1)]
     report = folder / "summary.json"
     report.write_text(json.dumps(result, indent=2))
     print(report)

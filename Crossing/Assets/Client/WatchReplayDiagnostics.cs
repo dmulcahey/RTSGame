@@ -1,0 +1,173 @@
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+#nullable enable
+using System;
+using System.Collections;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using UnityEngine;
+
+namespace Crossing
+{
+    internal sealed partial class DuelDesk
+    {
+        private MatchRecording? liveDiagnostic;
+
+        // Preserve the bytes before verification so a divergence remains reproducible.
+        private void PreserveWatch(string file)
+        {
+            var recording = liveDiagnostic;
+            if (recording == null) return;
+            liveDiagnostic = null;
+            using (recording)
+            {
+                var path = Path.Combine(Setting("OUTPUT"), file);
+                File.WriteAllBytes(path, recording.Capture().Encode());
+                var match = RecordedMatch.Decode(File.ReadAllBytes(path));
+                match.Verify();
+                if (match.EndTick != watch?.Tick || match.InputCount != recording.InputCount)
+                    throw new InvalidDataException("Watch recording missed the final position.");
+            }
+        }
+
+        // Unity stops a throwing coroutine without necessarily exiting the batch player.
+        private IEnumerator CheckedWatch()
+        {
+            string? fault = null;
+            void OnLog(string message, string trace, LogType type)
+            {
+                if (type is LogType.Error or LogType.Exception or LogType.Assert) fault ??= message;
+            }
+            Application.logMessageReceived += OnLog;
+            var run = RecordWatch();
+            try
+            {
+                while (true)
+                {
+                    try
+                    {
+                        bool more = run.MoveNext();
+                        if (fault != null) throw new InvalidOperationException(fault);
+                        if (!more) break;
+                    }
+                    catch (Exception failure)
+                    {
+                        Debug.LogException(failure);
+                        try { PreserveWatch("failed.rcm"); }
+                        catch (Exception save) { Debug.LogException(save); }
+                        Application.Quit(2);
+                        break;
+                    }
+                    yield return run.Current;
+                }
+            }
+            finally
+            {
+                Application.logMessageReceived -= OnLog;
+                (run as IDisposable)?.Dispose();
+            }
+        }
+
+        private static string WatchDigest(byte[] bytes)
+        {
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+        }
+
+        private static byte[] WatchImage(RenderTexture texture)
+        {
+            var previous = RenderTexture.active;
+            var frame = new Texture2D(texture.width, texture.height, TextureFormat.RGB24, false);
+            try
+            {
+                RenderTexture.active = texture;
+                frame.ReadPixels(new Rect(0, 0, texture.width, texture.height), 0, 0, false);
+                frame.Apply(false);
+                var pixels = frame.GetPixels32();
+                if (pixels.All(p => p.Equals(pixels[0]))) throw new InvalidDataException("Blank Watch frame.");
+                return frame.EncodeToPNG();
+            }
+            finally { RenderTexture.active = previous; Destroy(frame); }
+        }
+
+        [Serializable]
+        private sealed class WatchStop
+        {
+            public string build = Application.buildGUID, name = "", sourceSha256 = "", finalFingerprint = "";
+            public string board = "", rules = "", camera = "", frameSha256 = "";
+            public int pov, tick, first, applied, last, rendered, rate = Duel.Rate;
+            public float seconds, distance, pitch, yaw, fov;
+            public Vector3 centre, eye;
+        }
+
+        private IEnumerable ReplayFrames(string source, int pov, RenderTexture texture, Action render, Func<int> rendered)
+        {
+            string name = Setting("STOP");
+            if (Path.GetFileName(name) != name) throw new InvalidDataException("Invalid stop name.");
+            var data = File.ReadAllBytes(source);
+            var archive = RecordedMatch.Decode(data);
+            var player = new RidgeWatch(archive);
+            if (pov == RidgeWatch.All && !player.CanWatchAll)
+                throw new InvalidDataException("No audience history. Choose west or east.");
+            int tick = int.Parse(Setting("TICK")), count = int.Parse(Setting("INPUTS"));
+            int first = archive.Position(tick, true), last = archive.Position(tick);
+            if (count < -1 || count > last - first)
+                throw new InvalidDataException($"Tick {tick} has {last-first} inputs.");
+            int applied = count < 0 ? last : first + count;
+            archive.Verify();
+
+            // One fresh process per stop. Seek through the normal desk and let its
+            // interpolation cushion drain while the archival clock stays paused.
+            Time.captureFramerate = Duel.Rate;
+            yield return null;
+            watch = player;
+            SwitchReport(pov);
+            LateUpdate();
+            ReplaySeek(tick, applied);
+            if (watch != player || view == null) throw new InvalidDataException("Watch could not seek. " + libraryNote);
+            LateUpdate();
+            var camera = ridge!.CameraPath;
+            string preset = Setting("CAMERA");
+            camera.Start(view, preset == "overview");
+            if (preset == "pose")
+            {
+                var p = Setting("POSE").Split(',').Select(s => float.Parse(s, CultureInfo.InvariantCulture)).ToArray();
+                camera.DiagnosticPose = (new Vector3(p[0], p[1], p[2]), p[3], p[4], p[5]);
+            }
+            // UnitTime has been stored as a Single. Mono can keep the division
+            // in a comparison at greater precision. Compare the stored bits of
+            // both clocks so fractional ticks settle without a time tolerance.
+            int expectedTime = BitConverter.SingleToInt32Bits(tick / (float)Duel.Rate);
+            int initial = rendered();
+            for (int frame = 0; ; frame++)
+            {
+                int prior = rendered();
+                render();
+                if (rendered() <= prior) throw new InvalidOperationException("No Watch camera completion.");
+                int actualTime = BitConverter.SingleToInt32Bits(ridge.UnitTime);
+                if (frame >= 2 && actualTime == expectedTime) break;
+                if (frame >= 120) throw new TimeoutException($"Motion at {ridge.UnitTime:R}s ({actualTime:X8}, expected {expectedTime:X8}), Watch tick {player.Tick}, input {player.Applied}.");
+                yield return null;
+            }
+            if (!player.PlaybackPaused || player.Tick != tick || player.Applied != applied ||
+                player.FirstAtTick != first || player.LastAtTick != last || view.Tick != tick ||
+                watchPov != pov || view.PublicAudience != (pov == RidgeWatch.All) || (pov >= 0 && view.Seat != pov))
+                throw new InvalidDataException("Requested Watch position or viewpoint was not displayed.");
+
+            var lens = ridge.Lens;
+            var image = WatchImage(texture);
+            var stop = new WatchStop {
+                name = name, sourceSha256 = WatchDigest(data), finalFingerprint = archive.FinalFingerprint,
+                board = view.Layout.Code, rules = view.Config.Digest, camera = preset, frameSha256 = WatchDigest(image),
+                pov = watchPov, tick = player.Tick, first = player.FirstAtTick, applied = player.Applied,
+                last = player.LastAtTick, rendered = rendered() - initial, seconds = ridge.UnitTime,
+                centre = camera.SurveyCentre, distance = camera.Distance, eye = lens.transform.position,
+                pitch = lens.transform.eulerAngles.x, yaw = lens.transform.eulerAngles.y, fov = lens.fieldOfView
+            };
+            string folder = Setting("OUTPUT");
+            File.WriteAllBytes(Path.Combine(folder, stop.name + ".png"), image);
+            File.WriteAllText(Path.Combine(folder, "stop.json"), JsonUtility.ToJson(stop, true));
+        }
+    }
+}
+#endif

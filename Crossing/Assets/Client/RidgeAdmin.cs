@@ -39,7 +39,12 @@ namespace Crossing
             adminPages.Clear();
             adminGroups.Clear();
             _ = RidgeEffects.Detail;
-            string profile = Application.persistentDataPath;
+            string profile =
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                Application.isBatchMode && Environment.GetEnvironmentVariable("CROSSING_WATCH_OUTPUT") is string output
+                    ? Path.Combine(output, "home") :
+#endif
+                Application.persistentDataPath;
             personalRules = new RidgePresets(Path.Combine(profile, "RidgeRules"));
             library = new MatchLibrary(Path.Combine(profile, "RidgeMatches"));
             if (!personalRules.TryBoot(out adminNext, out adminError)) adminNext = RidgeConfig.Default;
@@ -461,7 +466,7 @@ namespace Crossing
                 live ? "Match inspector" : "Match rules", 28, White, true);
             if (live)
             {
-                AdminButton(new Rect(x+258,y+32,163,38),session?.Saving==true ? "Saving…" : "Save game  /  F5",
+                AdminButton(new Rect(x+258,y+32,163,38),session?.Saving==true ? "Saving…" : "Name save…",
                     NameMatch,enabled:CanSaveMatch);
                 ui.Text(new Rect(x + 425, y + 16, 185, 34), $"Tick {v!.Tick:N0}", 21, White, true, TextAnchor.MiddleRight);
                 ui.Text(new Rect(x + 425, y + 49, 185, 24), $"{Duel.Rate} ticks per second", 15, Quiet, false, TextAnchor.MiddleRight);
