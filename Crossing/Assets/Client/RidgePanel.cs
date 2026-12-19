@@ -387,7 +387,7 @@ namespace Crossing
             if (!tech.Contains(p)) return null;
             if (!v.Config.Progression) return "Progression is off in these match rules.";
             if (v.Research>0) return RidgeAdvance.Name(v.Own,v.Research)+$"   ·   Depot #{id}   ·   {StudyPercent(v)}%";
-            if (v.NetworkBuilt && !v.NetworkActive) return "Restore the network with two completed depots.";
+            if (v.NetworkBuilt && !v.NetworkActive) return "Link down · "+RidgeAdvance.NetworkRequirement(v);
             if (v.Doctrine!=0) return "Tech at a free depot. Siege, a changeable fit and the two-depot network are separate studies.";
             return id>0 ? $"Select Depot #{id} for research. Its training queue must be empty." :
                 "Build a depot to research a doctrine and unlock Siege.";
@@ -407,7 +407,7 @@ namespace Crossing
                 bool here=id==site.Id;
                 var lab=RidgeSelection.Find(v,id);
                 bool partner=project==RidgeAdvance.Network && !v.NetworkReady;
-                string state=partner ? "Held until a second depot is complete" :
+                string state=partner ? "Held · "+RidgeAdvance.NetworkRequirement(v) :
                     lab!=null && lab.GridHeld!=0 ? "Held for "+UtilityHold(lab.GridHeld) : $"Training paused at Depot #{id}";
                 string paid=$"{v.StudyPaidAlloy} alloy + {v.StudyPaidRare} rare";
                 ui.Fit(new Rect(x,y,630,26),RidgeAdvance.Name(v.Own,project)+
@@ -444,7 +444,8 @@ namespace Crossing
                 bool network=project==RidgeAdvance.Network;
                 bool earned=project==3 && v.Siege || fit && v.Fit==project || network && v.NetworkBuilt;
                 string benefit=RidgeAdvance.Benefit(v.Own,project);
-                string terms=!earned ? Fee(project) : network ? v.NetworkActive ? "Linked" : "Offline · need two depots" :
+                string terms=network && !v.NetworkReady ? RidgeAdvance.NetworkRequirement(v) :
+                    !earned ? Fee(project) : network ? "Linked" :
                     fit ? "Fitted" : "Complete";
                 ui.Fill(button,Blue);
                 var tint=ui.Cell(button,()=>Study(site.Id,project),allowed,earned,network && earned && !v.NetworkActive);
@@ -455,7 +456,7 @@ namespace Crossing
                 if (!button.Contains(Pointer/Scale)) continue;
                 if (earned)
                 {
-                    hover=network && !v.NetworkActive ? "Restore two completed depots to reactivate this network without paying again." :
+                    hover=network && !v.NetworkActive ? RidgeAdvance.NetworkRequirement(v)+" · Reactivation is free." :
                         fit ? "This fit is shared. Research the other fit to switch. Each change costs the listed fee." : benefit;
                     continue;
                 }

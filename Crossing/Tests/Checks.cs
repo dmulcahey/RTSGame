@@ -37,6 +37,11 @@ internal static class Checks
 
     public static void Main()
     {
+        if (Environment.GetEnvironmentVariable("CROSSING_OUTPOST") == "1")
+        {
+            DuelChecks.OutpostChecks();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("CROSSING_BOARD_LIBRARY") == "1")
         {
             DuelChecks.BoardLibraryChecks();

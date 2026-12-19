@@ -6,7 +6,7 @@ namespace Crossing
 {
     // One local match. No sockets, permissions, command sender or game time scale.
     // Only All opens the audience report. Think always calls Duel.View.
-    public sealed class RidgeWatch
+    public sealed partial class RidgeWatch
     {
         public const int All = -1, Minimum = 10, Maximum = 80, Scale = 10;
         private const long TickCost = 1000000L * Scale;

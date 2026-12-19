@@ -40,6 +40,16 @@ namespace Crossing
             c.CanTrain(producer,kind) && (kind != Hull.Heavy || siege || !c.Progression);
         public static bool CanTrain(DuelView v,Hull producer,Hull kind) =>
             Train(v.Config, v.Siege, producer, kind);
+        // Lowering a live limit preserves paid dispatches and foundations.
+        // Their owners can still complete a second depot under the new cap.
+        public static string NetworkRequirement(DuelView v)
+        {
+            if (v.NetworkReady) return "";
+            int cap=v.Config.BuildingLimit(Hull.Depot);
+            if (v.Layout.FreePlacement && cap<2 && RidgeSiting.Count(v,Hull.Depot)<2)
+                return $"Needs 2 depots · limit {cap}";
+            return "Complete two depots";
+        }
         public static bool CanStudy(DuelView v,Contact site,int project) => Need(v,site,project).Length == 0;
         public static string Need(DuelView v,Contact site,int project)
         {
@@ -51,7 +61,7 @@ namespace Crossing
                 project==v.Fit || (project==Network && v.NetworkBuilt)) return "Already fitted";
             if (v.Research!=0) return "Study in progress";
             if (project>=3 && v.Doctrine==0) return "Choose a doctrine";
-            if (project==Network && !v.NetworkReady) return "Complete two depots";
+            if (project==Network && !v.NetworkReady) return NetworkRequirement(v);
             if (producer.HasJobs) return "Finish recruitment";
             if (v.Delivered<c.RequiredAlloy(project) || v.DeliveredRare<c.RequiredRare(project))
                 return $"Deliver {c.RequiredAlloy(project)} alloy and {c.RequiredRare(project)} rare";
