@@ -126,8 +126,54 @@ namespace Crossing
             Console.WriteLine($"PASS {total} unassisted starting worker deliveries on the default layout");
         }
 
+        // A remembered foundation remains useful for navigation. The player
+        // may still send a worker to a lot they can no longer see, whether
+        // the original occupant has gone or is waiting to be rediscovered.
+        private static void RememberedLot()
+        {
+            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var d=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
+                CapacityRules(("startAlloy",2000),("Depot.ticks",30)),false,map,worldScale:true);
+            using var recording=Scenario.Record(d,30,5,seed:68231);
+            CapacityStart(d);
+            var crew=Own(d,0,Hull.Worker);
+            var lot=ScaleLot(d,Hull.Depot,5700,137,1);
+            var order=new Directive(Maneuver.PlaceDepot,crew.Id,lot.X,lot.Y,137,OrderFlags.Direct);
+            bool Allowed(Duel game) => RidgeSiting.Probe(game.View(0),crew.Id,Hull.Depot,lot.X,lot.Y,137)=="";
+            Require(Allowed(d),"Unexplored ground refused");
+            int id=d.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y),137);
+            Require(!d.View(0).Units.Any(c=>c.Id==id) && Allowed(d),"Unseen lot blocked placement");
+            d.StageReach(crew.Id,lot.ToWorld(-lot.LocalHalfX-5700,0));
+            d.Step();
+            Require(d.View(0).Units.Any(c=>c.Id==id) && !Allowed(d) && !d.Apply(0,order),
+                "Occupied lot accepted in sight");
+            d.StageReach(crew.Id,(crew.X,crew.Y));
+            d.Step();
+            var history=recording.Capture();
+            history.Verify();
+            var empty=Scenario.Fork(history,d.Tick);
+            empty.StrikeSite(id);
+            d.Step();
+            empty.Step();
+            Require(Actor(d,1,id).Health>0 && empty.View(1).Units.All(c=>c.Id!=id) &&
+                SeatPacket(d.View(0)).SequenceEqual(SeatPacket(empty.View(0))),"Hidden destruction disclosed");
+            foreach(var branch in new[]{d,empty})
+            {
+                var view=branch.View(0);
+                Require(view.Units.All(c=>c.Id!=id) && view.Layout.Structures.Any(s=>s.Id==id) &&
+                    Allowed(branch) && branch.Apply(0,order),"Remembered footprint vetoed a remote order");
+                Require(branch.View(0).Layout.Structures.Any(s=>s.Id==id) &&
+                    branch.View(0).Stock==view.Stock-view.Config.Price(Hull.Depot),
+                    "Order erased route memory or did not reserve exactly one depot");
+            }
+            Require(SeatPacket(d.View(0)).SequenceEqual(SeatPacket(empty.View(0))),
+                "Remote order revealed the occupant");
+            Console.WriteLine("PASS live contact, stale memory and paired undisclosed construction sites");
+        }
+
         internal static void ScaleOpenings()
         {
+            RememberedLot();
             // The measured inland and coastal surveys,
             // both extents and every initial draw. The normal constructor is
             // intentional here, no fixture switch can activate the new rules.

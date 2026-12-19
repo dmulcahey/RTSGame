@@ -51,6 +51,12 @@ namespace Crossing
                 Console.WriteLine($"PASS first contact {west} both AI evaluation orders, reciprocal fire and both reports through tick {ab.Tick}");
             }
 
+            HeldVolleys(false);
+            HeldVolleys(true);
+        }
+
+        private static void HeldVolleys(bool scaled)
+        {
             // Same 70-guard simultaneous volley and paid service as the real
             // host transport check. Step without AI so neither fixture can
             // recruit or move an extra defender. Compare each viewer against
@@ -58,8 +64,9 @@ namespace Crossing
             const int delayMs = 50;
             int window = Duel.Rate * RidgeWatch.Maximum * delayMs / (1000 * RidgeWatch.Scale);
             Require(window == 12, "Update the observation window if the clock changes");
-            var frequent = Duel.RidgeVolleyFixture(repair: true);
-            var skipped = Duel.RidgeVolleyFixture(repair: true);
+            var frequent = Duel.RidgeVolleyFixture(repair: true, scaled: scaled);
+            var skipped = Duel.RidgeVolleyFixture(repair: true, scaled: scaled);
+            int frames=scaled ? 16 : 8;
             Scenario.Audience(frequent);
             Scenario.Audience(skipped);
             // Read the desk's presentation stream in addition to the raw
@@ -68,7 +75,7 @@ namespace Crossing
             int active = RidgeWatch.All;
             int cut = lens.Read(skipped, active).EventSerial;
             int[] seen = new int[3], repairs = new int[3], deaths = new int[3];
-            for (int frame = 0; frame < 8; frame++)
+            for (int frame = 0; frame < frames; frame++)
             {
                 var expected = new[] { new List<BattleEvent>(), new List<BattleEvent>(), new List<BattleEvent>() };
                 for (int i = 0; i < window; i++)
@@ -115,10 +122,11 @@ namespace Crossing
                         "Viewing the same tick reissued an event");
                 }
             }
-            Require(seen.Min() > BattleEvent.Limit && deaths.Min() >= 1, "No sustained pressure or lethal event");
+            Require(seen.Min() > BattleEvent.HistoryLimit(scaled) && deaths.Min() >= 1,
+                $"No sustained pressure or lethal event, scaled {scaled}, seen {seen.Min()}, lethal {deaths.Min()}");
             Require(repairs[0] == 7 && repairs[1] == 7 && repairs[2] == 0, "Paid service lost or leaked");
-            Console.WriteLine("PASS 32 held-tick perspective switches, no stale cues, next volleys and private histories intact");
-            Console.WriteLine($"PASS observer 8x {delayMs}ms gaps x8, Full/A/B events {string.Join("/", seen)}, repair {string.Join("/", repairs)}, lethal {string.Join("/", deaths)}");
+            Console.WriteLine($"PASS {4*frames} held-tick perspective switches, no stale cues, next volleys and private histories intact");
+            Console.WriteLine($"PASS observer 8x {delayMs}ms gaps x{frames}, Full/A/B events {string.Join("/", seen)}, repair {string.Join("/", repairs)}, lethal {string.Join("/", deaths)}");
         }
     }
 }

@@ -138,7 +138,7 @@ namespace Crossing
         {
             if((uint)heading>=3600 || !v.Layout.Contains(x,y)) return "Choose a point on the survey.";
             var lot=Proposed(v.Seat,v.Own,x,y,anchor,v.Layout.WorldScale,heading);
-            if(!Fits(v.Layout,lot,v.Own,anchor)) return v.Layout.WorldScale ?
+            if(!Fits(RidgeSiting.ForPlacement(v,lot),lot,v.Own,anchor)) return v.Layout.WorldScale ?
                 "The works footprint needs supported, unobstructed ground." : "Choose level ground with room for access.";
             // A paid construction order may wait for a body to move. A
             // folded rig tests collisions along its path, including the end.

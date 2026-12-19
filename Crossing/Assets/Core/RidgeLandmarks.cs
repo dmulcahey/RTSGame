@@ -61,7 +61,7 @@ namespace Crossing
                 !LiftReach(crane.X,crane.Y,order.X2,order.Y2))
                 return "Choose a position within the crane's reach.";
             var lot=new RidgeSite(true,d.Load,mover.Seat,d.Payload,order.X2,order.Y2,order.Heading);
-            return view.Layout.Fits(lot) ? "" : "The building needs supported, unobstructed ground.";
+            return RidgeSiting.ForPlacement(view,lot).Fits(lot) ? "" : "The building needs supported, unobstructed ground.";
         }
 
         private static bool ReadySite(DuelView v, Contact c, Hull kind) =>

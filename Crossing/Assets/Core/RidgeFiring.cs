@@ -33,6 +33,9 @@ namespace Crossing
         internal static RidgeBody Point(int x,int y,int radius=0) =>
             new RidgeBody(new RidgeSite(0,0,Hull.Worker,x,y,0,0),radius);
 
+        internal static int RoundRadius(Hull kind,int halfX,int halfY) =>
+            kind is Hull.Tower or Hull.Eccentric ? Math.Min(halfX,halfY) : 0;
+
         internal static RidgeBody From(Contact c) => From(c.Kind,c.X,c.Y,c.Heading,c.FaceX,c.FaceY,c.Faction);
 
         // Forward in this frame is local -Y. Moving hulls turn with their
@@ -49,7 +52,8 @@ namespace Crossing
             }
             var size=faction is Side side ? RidgeScale.For(side,kind) : RidgeScale.Site(kind);
             int w=size.HalfX,h=size.HalfY;
-            if(kind==Hull.Tower || kind==Hull.Eccentric) return Point(x,y,Math.Min(w,h));
+            int radius=RoundRadius(kind,w,h);
+            if(radius>0) return Point(x,y,radius);
             if(ship) return new RidgeBody(new RidgeSite(0,0,kind,x,y,0,h-w,heading,true),w);
             var box=new RidgeSite(0,0,kind,x,y,w,h,heading,true);
             return new RidgeBody(box,slip:kind==Hull.Dock);

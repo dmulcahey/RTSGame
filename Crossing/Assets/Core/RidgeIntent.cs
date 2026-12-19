@@ -102,11 +102,37 @@ namespace Crossing
             return true;
         }
 
+        // A route can disappear after dispatch, during production or between
+        // two accepted legs. Keep the active point separate from the queue.
+        // The ordinary movement pass treats an empty Move path as arrival.
+        private void HoldWaypoint(Unit u, int x, int y)
+        {
+            u.Path?.Clear();
+            u.TargetX = x;
+            u.TargetY = y;
+            u.State = Work.Blocked;
+            u.RouteHeld = true;
+            u.Standby = Standby.NoLane;
+            u.Retry = u.Stalled = u.AvoidId = u.Turn = 0;
+        }
+
         private void AdvanceIntents()
         {
             foreach (var u in units)
             {
                 var pending = u.Orders;
+                if (u.RouteHeld && u.State == Work.Blocked && RidgeStats.Mobile(u.Kind))
+                {
+                    // Revalidate the original point through normal, seat-known
+                    // routing. Stop or a replacement has already cleared this
+                    // hold. A successful replacement clears its queue, so keep
+                    // the remaining accepted legs across this internal retry.
+                    // Stagger graph searches when a cut affects a formation.
+                    if ((Tick + u.Id) % (Rate / 2) == 0 &&
+                        Execute(u.Seat, new Directive(Maneuver.March, u.Id, u.TargetX, u.TargetY, flags:u.Flags)))
+                        u.Orders = pending;
+                    continue;
+                }
                 if (pending == null && u.Flags == OrderFlags.None || !RidgeStats.Mobile(u.Kind) || !FinishedIntent(u)) continue;
                 if (u.Detail.Mode == FieldOp.None) u.Flags = OrderFlags.None;
                 if (pending == null || pending.Count == 0) continue;
@@ -114,12 +140,22 @@ namespace Crossing
                 // Never submit a second recorded input, reinterpret an ID as a
                 // location, or run a second leg in the same simulation tick.
                 u.Orders = null;
-                if (d.Unit != u.Id || !RidgeStanding.Queueable(d.Action) ||
-                    !Execute(u.Seat, new Directive(d.Action, d.Unit, d.X, d.Y, d.Heading,
-                        d.Flags & ~OrderFlags.Append, d.X2, d.Y2)))
+                if (!DirectiveCodec.Queued(d, u.Id))
                 {
                     u.Standby = Standby.NoWork;
                     continue;
+                }
+                var leg = new Directive(d.Action, d.Unit, d.X, d.Y, d.Heading,
+                    d.Flags & ~OrderFlags.Append, d.X2, d.Y2);
+                if (!Execute(u.Seat, leg))
+                {
+                    if (leg.Action != Maneuver.March)
+                    {
+                        u.Standby = Standby.NoWork;
+                        continue;
+                    }
+                    u.Flags = leg.Flags;
+                    HoldWaypoint(u, leg.X, leg.Y);
                 }
                 if (pending.Count != 0) u.Orders = pending;
             }
@@ -161,7 +197,7 @@ namespace Crossing
             if (producer.Kind == Hull.Dock && RidgeSiting.TryShore(layout, SiteOf(producer), out var shore))
                 FaceOffshore(child, shore);
             if (RidgeRoute(child, producer.RallyX, producer.RallyY)) child.State = Work.Move;
-            else child.Standby = Standby.NoLane;
+            else HoldWaypoint(child, producer.RallyX, producer.RallyY);
             return true;
         }
     }

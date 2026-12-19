@@ -121,6 +121,16 @@ namespace Crossing
             double margin=Rounding;
             if (Math.Abs(p.X)>LocalHalfX+margin || Math.Abs(p.Y)>LocalHalfY+margin) return false;
             if (Kind==Hull.Dock) return true;
+            int radius=WorldScale ? RidgeBody.RoundRadius(Kind,LocalHalfX,LocalHalfY) : 0;
+            if(radius>0)
+            {
+                // The round combat surface sits inside its square foundation.
+                // Each world coordinate was rounded by at most half a mm.
+                // Exempt only rays leaving that surface in the outward half-plane.
+                double distance=Math.Sqrt(p.X*p.X+p.Y*p.Y);
+                return Math.Abs(distance-radius)<=Math.Sqrt(.5)+Epsilon &&
+                    p.X*(other.X-p.X)+p.Y*(other.Y-p.Y)>0;
+            }
             // A ray to a visible face stops at its skin. A ray to the other
             // side of the same building must still cross solid material.
             return p.X>=LocalHalfX-margin && other.X>LocalHalfX ||

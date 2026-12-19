@@ -269,6 +269,99 @@ namespace Crossing
                 moving.View(0).Units.All(c=>c.Id!=depot),"Pursuit tracked a target after losing disclosure");
         }
 
+        // A CU tower's round gun is inset from its rotated foundation.
+        // This off-axis shot was visible from the sensor but hit its own lot.
+        private static void ScaleTowerSight()
+        {
+            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var cfg=Preset((GridField("weatherTicks"),300));
+            var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,false,map,worldScale:true);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Tower sight deployment");
+            d.StageScaleDuel();
+            d.Step();
+            int tower=d.StageScaleActor(0,Hull.Tower,(-27000,-45000),320,true);
+            int heavy=d.StageScaleActor(1,Hull.Heavy,(-13240,-35695),320,true);
+            var v=d.View(0);
+            var gun=v.Units.Single(c=>c.Id==tower);
+            var target=v.Units.Single(c=>c.Id==heavy);
+            var line=RidgeTargeting.Shot(gun,target);
+            Require(v.Layout.FireLine(gun.X,gun.Y,target.X,target.Y),"Tower sensor lost the control sighting");
+            Require(v.Layout.FireLine(line.X,line.Y,line.TX,line.TY) &&
+                RidgeTargeting.CanAttack(v,gun,target),$"Tower blocked its own shot {line} reach {gun.Reach}");
+            Require(d.View(1).Units.Any(c=>c.Id==tower) && v.Layout.FireLine(line.TX,line.TY,line.X,line.Y) &&
+                d.Apply(0,new Directive(Maneuver.Attack,tower,heavy,flags:OrderFlags.Direct)) &&
+                d.Apply(1,new Directive(Maneuver.Attack,heavy,tower,flags:OrderFlags.Direct)),
+                "Off-axis reciprocal tower attack refused");
+            d.Step();
+            var hits=d.View(0).Events;
+            Require(hits.Any(e=>e.Source==tower && e.Target==heavy) &&
+                hits.Any(e=>e.Source==heavy && e.Target==tower && (e.TX,e.TY)==(line.X,line.Y)),
+                "Both actors must hit the same segment");
+
+            // A third site is not an endpoint, even if both participating
+            // actors are already visible. Test the same ray in both directions.
+            var blocker=new RidgeSite(true,900,1,Hull.Depot,(line.X+line.TX)/2,(line.Y+line.TY)/2,3040);
+            var screened=v.Layout.WithSites(v.Layout.Structures.Append(blocker).ToArray());
+            Require(!RidgeTargeting.Within(screened,gun,target,gun.Reach) &&
+                !RidgeTargeting.Within(screened,target,gun,target.Reach),"Tower shot crossed an intervening site");
+
+            // Every tenth of a degree, including both sides of each local
+            // axis. A near face is legal. A segment through the drum is not.
+            var lot=new RidgeSite(gun);
+            for(int i=0;i<3600;i++)
+            {
+                double angle=i*(Math.PI/1800);
+                int dx=(int)Math.Round(17000*Math.Cos(angle)),dy=(int)Math.Round(17000*Math.Sin(angle));
+                var actor=ScalePiece(Hull.Heavy,gun.X+dx,gun.Y+dy,seat:1);
+                var shot=RidgeTargeting.Shot(gun,actor);
+                Require(!lot.IntersectsPath(shot.X,shot.Y,shot.TX,shot.TY,0,0,true) &&
+                    !lot.IntersectsPath(shot.TX,shot.TY,shot.X,shot.Y,0,0,true) &&
+                    lot.IntersectsPath(shot.X,shot.Y,gun.X-dx,gun.Y-dy,0,0,true) &&
+                    lot.IntersectsPath(shot.X,shot.Y,shot.TX,shot.TY,0,0,false),
+                    $"Wrong tower sight or movement exemption at bearing {i}");
+            }
+
+            // A 3-4-5 bearing gives an exact 11.5 m gap from a 6 m drum.
+            var limit=ScalePiece(Hull.Heavy,gun.X+14000,gun.Y+10500,seat:1);
+            var clean=v.Layout.WithSites(Array.Empty<RidgeSite>());
+            var ray=RidgeTargeting.Line(gun,limit);
+            Require(ray.Square==(long)gun.Reach*gun.Reach && ray.Within(clean,gun.Reach),
+                $"Off-axis terrain control d²={ray.Square}, reach={gun.Reach}");
+            Require(RidgeTargeting.CanAttack(v,gun,limit),"Off-axis tower lost its last millimetre");
+            limit.X++;
+            Require(!RidgeTargeting.CanAttack(v,gun,limit) &&
+                RidgeTargeting.Within(v.Layout,limit,gun,limit.Reach),"Off-axis tower gained reach");
+            var terrain=ScalePiece(Hull.Heavy,gun.X+10500,gun.Y+14000,seat:1);
+            var blocked=RidgeTargeting.Line(gun,terrain);
+            Require(blocked.Square==ray.Square && !clean.FireLine(blocked.X,blocked.Y,blocked.TX,blocked.TY) &&
+                !RidgeTargeting.CanAttack(v,gun,terrain),"An equal range shot bypassed the survey");
+
+            // An existing grove lies between an off-axis tower and a point
+            // across the trees. Removing just that grove restores the ray.
+            var forest=map.AtScale(true);
+            var grove=forest.Grove(0,3);
+            var watch=ScalePiece(Hull.Tower,grove.X,grove.Y-grove.Depth-7600,100);
+            var guard=ScalePiece(Hull.Heavy,grove.X,grove.Y+grove.Depth+1100,seat:1);
+            var woods=forest.WithSites(new[]{new RidgeSite(watch)});
+            var cleared=woods.WithClearings(1UL<<RidgeFeature.Grove(0,3));
+            Require(!RidgeTargeting.Within(woods,watch,guard,watch.Reach) &&
+                !RidgeTargeting.Within(woods,guard,watch,guard.Reach) &&
+                RidgeTargeting.Within(cleared,watch,guard,watch.Reach) &&
+                RidgeTargeting.Within(cleared,guard,watch,guard.Reach),"Tower ignored trees or their removal");
+
+            // At reduced sight only the Heavy can see its target. The gun
+            // surface is nine metres away, but its sensor remains at 15 m.
+            var low=ScaleBattle(Preset((GridField("sightPercent"),50)),map:map);
+            int blind=low.StageScaleActor(1,Hull.Tower,(gun.X,gun.Y),320);
+            int hidden=low.StageScaleActor(0,Hull.Heavy,(gun.X+12000,gun.Y+9000));
+            Require(low.View(0).Units.Any(c=>c.Id==blind) && low.View(1).Units.All(c=>c.Id!=hidden) &&
+                !low.Apply(1,new Directive(Maneuver.Attack,blind,hidden)),"Round surface leaked through fog");
+            low.Step();
+            var incoming=low.View(1).Events;
+            Require(incoming.Any(e=>e.Source==-1 && e.Target==blind) && incoming.All(e=>e.Source!=blind),
+                "Off-axis shot leaked a concealed source or gave the tower a free response");
+        }
+
         private static void ScaleTowerPlan()
         {
             var d=ScaleBattle(Preset((GridField("fog"),0),(GridField("rangePercent"),50)));
@@ -280,6 +373,11 @@ namespace Crossing
             watch.Reach=v.Config.Reach(Hull.Tower);
             Require(!RidgeTargeting.Within(v.Layout,watch,owner.X,owner.Y,watch.Reach) &&
                 policy.Coverage(watch)>0,"Short-range tower failed to guard an exposed approach");
+            var installed=d.View(0);
+            watch.Heading=320;
+            installed.Layout=installed.Layout.WithSites(installed.Layout.Structures.Append(new RidgeSite(watch)).ToArray());
+            Require(new RidgeDefence(installed,owner).Coverage(watch)>0,
+                "AI lost the protected approach when the tower occupied its own foundation");
             watch.X-=20000;
             Require(policy.Coverage(watch)==0,"Distant tower counted as a defence");
 
@@ -470,6 +568,7 @@ namespace Crossing
         internal static void ScaleCombat()
         {
             ScaleShotGeometry();
+            ScaleTowerSight();
             ScaleAttackBoundary();
             ScaleApproaches();
             ScaleFocus();

@@ -146,6 +146,36 @@ namespace Crossing
             finally { pool.Return(candidates,clearArray:true); }
         }
 
+        // A last sighting still guides travel, but it cannot veto a new
+        // foundation in fog. Omit only stale reports on this proposed lot.
+        // CurrentPassages checks the real occupants when the crew arrives.
+        internal static RidgeMap ForPlacement(DuelView v,RidgeSite lot)
+        {
+            var map=v.Layout;
+            if(!map.WorldScale || !v.Config.Fog) return map;
+            List<RidgeSite>? retained=null;
+            for(int i=0;i<map.Structures.Length;i++)
+            {
+                var site=map.Structures[i];
+                if(site.Seat==v.Seat || !lot.Overlaps(site) || Visible(site.Id))
+                {
+                    retained?.Add(site);
+                    continue;
+                }
+                if(retained!=null) continue;
+                retained=new List<RidgeSite>(map.Structures.Length-1);
+                for(int j=0;j<i;j++) retained.Add(map.Structures[j]);
+            }
+            return retained==null ? map : map.WithSites(retained.ToArray(),map.Supports);
+
+            bool Visible(int id)
+            {
+                foreach(var c in v.Units)
+                    if(c.Id==id && c.Health>0) return true;
+                return false;
+            }
+        }
+
         // Fit is common to the group. A reservation can be released only
         // by its own worker, and reachability depends on the worker's bank.
         private static string CheckPosition(DuelView v,Contact crew,Hull kind,int x,int y,
@@ -155,7 +185,7 @@ namespace Crossing
             if((uint)heading>=3600 || heading!=0 && !v.Layout.WorldScale || !v.Layout.Contains(x,y))
                 return "Position or heading outside this map.";
             var site=checkedSite ?? Site(v.Layout,0,v.Seat,kind,x,y,heading);
-            sharedBlock=!checkedSite.HasValue && !v.Layout.Fits(site);
+            sharedBlock=!checkedSite.HasValue && !ForPlacement(v,site).Fits(site);
             if(sharedBlock) return kind==Hull.Dock ?
                 v.Layout.WorldScale ? "The dock needs a supported shore and deep water." : "Needs a clear shore, service face and launch lane." :
                 v.Layout.WorldScale ? "The foundation needs unoccupied, supported ground." : "Needs clear, level land.";

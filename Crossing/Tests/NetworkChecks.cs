@@ -1416,18 +1416,35 @@ namespace Crossing
             return (guard.Id,rival.Id);
         }
 
-        internal static Duel RidgeVolleyFixture(bool repair = false)
+        internal static Duel RidgeVolleyFixture(bool repair = false, bool scaled = false)
         {
-            // Original 70-shooter coordinates, bridge repair range and
-            // simultaneous volley history are a legacy transport fixture.
-            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians,worldScale:false);
+            // Retain the old 70-shooter coordinates and repair reach for
+            // legacy transport. Also exercise the current physical spacing.
+            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians,worldScale:scaled);
+            int pitch = scaled ? RidgeScale.Gap(Hull.Patrol,Hull.Patrol) : 2000;
             game.units.RemoveAll(u => u.Kind != Hull.Base);
+            int startX=RidgeLayout.OriginX-13500,startY=RidgeLayout.SouthY+7000;
+            if(scaled)
+            {
+                // A formation must fit the current survey, including the
+                // widened banks. Preserve the contact order within the grid.
+                bool ClearGrid(int x,int y)
+                {
+                    for(int i=0;i<14;i++)
+                    for(int j=0;j<5;j++)
+                        if(!RidgeConvoy.Fits(game.CurrentPassages,Hull.Patrol,x-j*pitch,y-i*pitch))
+                            return false;
+                    return true;
+                }
+                while(startX-4*pitch>RidgeLayout.OriginX-game.layout.Margin && !ClearGrid(startX,startY))
+                    startX-=pitch;
+            }
             for (int row = 0; row < 14; row++)
             for (int column = 0; column < 5; column++)
             {
-                int x = RidgeLayout.OriginX - 13500 - 2000 * column;
-                int y = RidgeLayout.SouthY + 7000 - 2000 * row;
-                if (Battlefield.Blocked(Arena.Ridge, x, y))
+                int x = startX - pitch * column;
+                int y = startY - pitch * row;
+                if (scaled ? !RidgeConvoy.Fits(game.CurrentPassages,Hull.Patrol,x,y) : Battlefield.Blocked(Arena.Ridge, x, y))
                     throw new InvalidOperationException($"volley fixture intersects terrain at {x}, {y}");
                 var guard = game.RidgeAdd((row + column) % 2, Hull.Patrol, (x, y));
                 // The second guard is the first shooter's closest rival with

@@ -253,13 +253,17 @@ internal static partial class NetworkChecks
     }
 
     // Regression from an actual two-client timeout on draw 1. Patrol #19
-    // starts on the builder's preferred side of the workshop. An alternative
+    // was parked on the preferred side of the workshop. An alternative
     // face is open. Keep both the patrol and the original payment in place.
     internal static void OccupiedWorkshopApproach()
     {
         var rules=RoleRules(true);
         var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,false,RoleBoard(),1,worldScale:true);
         using var history=Scenario.Record(game,60,30);
+        // Today's recommendation keeps the central ore lanes clear. Choose
+        // the original patrol position explicitly through the deployment UI.
+        Require(game.Apply(0,new Directive(Maneuver.FoundHome,19,-204282,8800,flags:OrderFlags.Exact)),
+            "Could not restore the original occupied workshop approach");
         void Both(Maneuver action,int id,int x=0)
         {
             foreach(int seat in new[]{0,1})

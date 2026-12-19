@@ -136,6 +136,7 @@ namespace Crossing
             var known=TravelFor(seat);
             if((uint)order.Heading>=3600 || !known.Contains(x,y)) return false;
             var lot=CampusReport.Proposed(seat,sides[seat],x,y,false,layout.WorldScale,order.Heading);
+            if(known.WorldScale && Config.Fog) known=RidgeSiting.ForPlacement(RidgeView(seat),lot);
             if(!CampusReport.Fits(known,lot,sides[seat],false) || !layout.WorldScale && !WorksClear(lot,order.Unit,true)) return false;
             if(shop)
             {

@@ -344,6 +344,13 @@ namespace Crossing
         // a build site its fee is held, then consumed by exactly one foundation.
         private void HoldRoute(Unit u)
         {
+            if(layout.WorldScale && u.State==Work.Move && u.EscortId==0 &&
+                (u.Flags!=OrderFlags.None || u.Orders?.Count>0) &&
+                (u.Detail.Mode==FieldOp.None || u.Kind==Hull.Procession && u.Detail.Mode==FieldOp.Service))
+            {
+                HoldWaypoint(u,u.TargetX,u.TargetY);
+                return;
+            }
             if((layout.WorldScale && u.Kind==Hull.Worker && u.State is Work.Build or Work.Commission) ||
                (layout.FreeSpans && u.State==Work.Engineer))
             {

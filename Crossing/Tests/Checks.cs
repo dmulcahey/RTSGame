@@ -53,6 +53,7 @@ internal static partial class Checks
     private static string Host => Path.GetFullPath("Builds/Host/CrossingServer");
     internal static readonly (string Key, Action Test)[] Suites =
     {
+        ("WATCH_PRESSURE", DuelChecks.WatchPressure),
         ("SCALE_OPENING", DuelChecks.OpeningDeliveries),
         ("SCALE_HARVEST", DuelChecks.ScaleHarvest),
         ("SCALE", () => RunProbes(DuelChecks.ScaleOpenings, DuelChecks.OpeningDeliveries,
