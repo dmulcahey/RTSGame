@@ -222,6 +222,7 @@ class ScaleEdits(unittest.TestCase):
         for value in ["0", "-1", "0.0001", "NaN", "inf", "2e10", "3.4m", "2147483.647"]:
             self.refused("resize", "CU-Scout", "--height", value, "--apply")
         for args in [("Unknown", "--by", "2"), ("--all", "--height", "3"),
+                     ("FS-Heavy", "--by", "2", "--by", "3"), ("CU-Heavy", "--width", "1", "--width", "2"),
                      ("FS-Heavy", "--by", "2", "--width", "5"), ("CU-Scout", "CU-Scout", "--by", "2"),
                      ("Lift-public/entrance", "--depth", "1"), ("Lift-public/entrance", "--width", "3"),
                      ("FS-Base/unknown", "--width", "1"), ("CU-Heavy", "--width", "2147483.646")]:
@@ -234,6 +235,7 @@ class ScaleEdits(unittest.TestCase):
     def test_reject_malformed_catalogue(self):
         for change in [lambda d: d.update(version=0),
                        lambda d: d["capacity"].update(mobile=129),
+                       lambda d: d["capacity"].update(mobile=8),
                        lambda d: d["designs"].append(d["designs"][0]),
                        lambda d: d["designs"][0].update(side=None),
                        lambda d: d["designs"][0].update(height=True),
@@ -279,6 +281,18 @@ class ScaleEdits(unittest.TestCase):
             scale.replace(self.path, original, b"different")
         self.assertEqual(self.path.read_bytes(), original + b"\n")
         self.assertEqual([self.path], list(self.path.parent.iterdir()))
+        self.path.write_bytes(original)
+        resolve = scale.resolve
+        def concurrent(doc, changes):
+            result = resolve(doc, changes)
+            self.path.write_bytes(original + b"\n")
+            return result
+        with patch.object(scale, "resolve", side_effect=concurrent), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke("resize", "CU-Heavy", "--width", "1.7", "--apply")
+        self.assertEqual(self.path.read_bytes(), original + b"\n")
+        self.assertFalse(scale.journal(self.path).exists())
+        self.assertFalse(self.affected())
 
 
 if __name__ == "__main__":

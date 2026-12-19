@@ -36,6 +36,13 @@ static RidgeScaleEdit Edit(JsonElement row)
 
 static object Resolve(JsonElement input)
 {
+    // The existing preset and row codec own the permitted policy and
+    // storage bounds. Never silently wrap a command count onto the wire.
+    var profile = input.GetProperty("capacity");
+    int mobile = profile.GetProperty("mobile").GetInt32();
+    var field = Enumerable.Range(0,RidgeConfig.Count).Select(RidgeConfig.WorldSetting).Single(f => f.Key == "capacity");
+    if (mobile < field.Min || mobile * PlanRow.OrdersPerActor > PlanRow.EncodedOrders)
+        throw new ArgumentException("Mobile storage exceeds the supported settings or plan codec.");
     var designs = input.GetProperty("designs").EnumerateArray().Select(Design).ToArray();
     var fits = input.GetProperty("components").EnumerateArray().Select(Fit).ToArray();
     var scale = new RidgeScaleSnapshot(designs,fits,RidgeCapacity.Default);

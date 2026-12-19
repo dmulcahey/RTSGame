@@ -91,6 +91,22 @@ namespace Crossing
             Require(Directory.GetFiles(completed).Length == 2 && Directory.GetDirectories(Path.Combine(root, "failed")).Length == 2 &&
                 ReadHistory(Path.Combine(failed, "history.rcm")).FinalFingerprint == history.FinalFingerprint,
                 "Completed retention deleted a failure.");
+            string Broken(byte[] input)
+            {
+                try { OpenArchive(input, true); }
+                catch (InvalidDataException error) when (error.Data["ScenarioFolder"] is string path)
+                {
+                    Require(File.Exists(Path.Combine(path, "failure.json")) &&
+                        Read(Path.Combine(path, "original.rcm")).SequenceEqual(input), "Lost original archive.");
+                    return path;
+                }
+                throw new Exception("Expected a damaged history.");
+            }
+            string damaged = Broken(new byte[] { 1 });
+            Require(!File.Exists(Path.Combine(damaged, "checkpoint.rcm")), "Invented a damaged archive checkpoint.");
+            string drift = Broken(Read(Path.Combine(divergence, "attempt.rcm")));
+            Require(ReadHistory(Path.Combine(drift, "history.rcm")).EndTick == 3 &&
+                ReadHistory(Path.Combine(drift, "checkpoint.rcm")).EndTick <= 3, "Lost the last verified source prefix.");
             if (!OperatingSystem.IsWindows())
             {
                 const UnixFileMode owner = UnixFileMode.UserRead | UnixFileMode.UserWrite;

@@ -71,8 +71,8 @@ def decode(data):
     require(integer(doc["version"], 1, 1), "Unsupported catalogue version.")
     cap = doc["capacity"]
     fields(cap, "version", "mobile", "sites", "drawBatch")
-    require(integer(cap["version"], 1, 1) and integer(cap["mobile"], 9, 128)
-            and integer(cap["sites"], 1, 255) and integer(cap["drawBatch"], 1, 128),
+    require(integer(cap["version"], 1, 1) and integer(cap["mobile"], 1, 255)
+            and integer(cap["sites"], 1, 255) and integer(cap["drawBatch"], 1, 255),
             "Unsupported storage or draw profile.")
     pads = doc["foundations"]
     fields(pads, "Base", "Tower", "Depot", "Dock")
@@ -240,7 +240,7 @@ def compiler():
 
 
 def resolve_batch(cases):
-    requests = [{"designs": list(records(doc).values()), "components": doc["components"],
+    requests = [{"designs": list(records(doc).values()), "components": doc["components"], "capacity": doc["capacity"],
                  "edits": [{"key": k, "mm": list(v)} for k, v in edits.items()]} for doc, edits in cases]
     proc = subprocess.run(["dotnet", str(compiler())], input=json.dumps(requests), text=True, capture_output=True)
     require(proc.returncode == 0, proc.stderr.strip() or "Scale resolver failed.")
@@ -497,6 +497,13 @@ def command(args, path):
         print("Preview only. Add --apply to write the displayed changes.")
 
 
+class Once(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"Specify {option_string} only once.")
+        setattr(namespace, self.dest, values)
+
+
 def main(argv=None, path=SOURCE):
     parser = argparse.ArgumentParser(description=__doc__)
     cmds = parser.add_subparsers(dest="action", required=True)
@@ -505,9 +512,9 @@ def main(argv=None, path=SOURCE):
     edit = cmds.add_parser("resize", help="Edit dimensions in metres or multiply the current dimensions")
     edit.add_argument("keys", nargs="*")
     edit.add_argument("--all", action="store_true")
-    edit.add_argument("--by", metavar="FACTOR")
+    edit.add_argument("--by", metavar="FACTOR", action=Once)
     for axis in AXES:
-        edit.add_argument("--" + axis, metavar="METRES")
+        edit.add_argument("--" + axis, metavar="METRES", action=Once)
     sheet = cmds.add_parser("import", help="Edit from a complete or partial list CSV")
     sheet.add_argument("sheet", type=Path)
     verify = cmds.add_parser("check", help="Fail if a compiled projection is stale or missing")
@@ -519,7 +526,7 @@ def main(argv=None, path=SOURCE):
     for cmd in (edit, sheet, verify):
         cmd.add_argument("--json", action="store_true", help="Print machine-readable changes or dependencies")
     for cmd in (edit, sheet):
-        cmd.add_argument("--revision", help="Require the SHA-256 source revision from preview --json")
+        cmd.add_argument("--revision", action=Once, help="Require the SHA-256 source revision from preview --json")
     try:
         command(parser.parse_args(argv), path)
     except (ValueError, csv.Error, OSError) as exc:

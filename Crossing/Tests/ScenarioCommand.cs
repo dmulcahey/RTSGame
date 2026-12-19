@@ -142,11 +142,10 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             break;
                         }
                         var bytes = Read(file);
-                        var source = RecordedMatch.Read(bytes);
+                        if (command == "verify") a.End();
+                        var source = OpenArchive(bytes, command == "verify");
                         if (command == "verify")
                         {
-                            a.End();
-                            source.Verify();
                             Console.Write(Json(Summary(source)));
                             break;
                         }
@@ -177,6 +176,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             }
                             Console.Write(Json(new { cursor.Tick, cursor.Applied, cursor.RestoredTick,
                                 cursor = new { tick, first, applied, last, inputs = applied - first,
+                                    rules = cursor.Game.Config.Digest,
                                     sourceSha256 = Hash(bytes).ToLowerInvariant(), pov, actors },
                                 fingerprint = Hash(cursor.Game.SaveState()), original = Summary(source),
                                 observations = Recent(source, cursor.Game, cursor.Applied) }));
@@ -196,6 +196,8 @@ All artifacts are private. Exports require new files. Successful migrations and 
             catch (Exception e)
             {
                 Console.Error.WriteLine("Scenario failed. " + e.Message);
+                if (e.Data["ScenarioFolder"] is string folder)
+                    Console.Error.WriteLine("First failure bundle " + Quote(folder));
                 return 2;
             }
         }

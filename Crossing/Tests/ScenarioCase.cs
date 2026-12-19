@@ -78,10 +78,9 @@ namespace Crossing
                 Save(Path.Combine(folder, "case.json"), converted);
                 assertions = ScenarioScript.Assertions(candidate);
                 phase = "source";
-                var source = RecordedMatch.Read(bytes);
                 // Old recording formats must first agree with ALL original
                 // result bits, checkpoints and fingerprint assertions.
-                source.Verify();
+                var source = OpenArchive(bytes, true, folder);
                 byte[] upgraded = source.Encode();
                 Save(Path.Combine(folder, "source.rcm"), upgraded);
                 source = RecordedMatch.Read(upgraded);

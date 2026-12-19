@@ -53,6 +53,55 @@ namespace Crossing
 
         internal static string Quote(string path) => "'" + path.Replace("'", "'\\''") + "'";
 
+        // A damaged archive has no trustworthy clock. A decoded archive
+        // which diverges may still have a prefix verifiable from the start.
+        // Declarative cases already saved their original bytes in the bundle.
+        internal static RecordedMatch OpenArchive(byte[] bytes, bool verify, string? bundle = null)
+        {
+            RecordedMatch? source = null;
+            try
+            {
+                source = RecordedMatch.Read(bytes);
+                if (verify) source.Verify();
+                return source;
+            }
+            catch (Exception fault)
+            {
+                try
+                {
+                    string folder = bundle ?? NewFolder("failed");
+                    string original = Path.Combine(folder, "original.rcm");
+                    if (bundle == null) Save(original, bytes);
+                    fault.Data["ScenarioFolder"] = folder;
+                    string reproduce = "Tools/scenario.sh verify " + Quote(original);
+                    RecordedMatch? prefix = null;
+                    if (source != null)
+                    {
+                        try { prefix = source.VerifiedPrefix(); }
+                        catch (Exception error) { Write(folder, "prefix-error.json", new { error.Message }); }
+                    }
+                    var mark = prefix?.Marks.Last(m => m.State != null);
+                    if (prefix != null && mark is MatchMark at)
+                    {
+                        Save(Path.Combine(folder, "history.rcm"), prefix.Encode());
+                        Save(Path.Combine(folder, "checkpoint.rcm"),
+                            prefix.Window(at.Tick, at.Tick, at.Applied, at.Applied).Encode());
+                    }
+                    Write(folder, "failure.json", new {
+                        name = "source", recording = Hash(bytes), failingTick = (int?)null,
+                        expected = "A compatible recording with a verified history", actual = fault.Message,
+                        reason = fault.GetType().Name, reproduce, lastValidOperation = prefix?.InputCount,
+                        lastValidTick = prefix?.EndTick, checkpoint = mark?.Tick, checkpointOperation = mark?.Applied
+                    });
+                }
+                catch (Exception storage)
+                {
+                    Console.Error.WriteLine("Could not retain complete source evidence. " + storage.Message);
+                }
+                throw;
+            }
+        }
+
         internal static object Summary(RecordedMatch match)
         {
             var game = match.Fork(match.StartTick, 0);

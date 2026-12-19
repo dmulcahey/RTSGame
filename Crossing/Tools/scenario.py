@@ -158,7 +158,7 @@ def paths(args):
         file = Path(args[pos]).absolute()
         args[pos] = str(file)
         if args[0] == "regress":
-            files.extend(file / name for name in ("managed.json", "case.json", "review.json",
+            files.extend(file / name for name in ("managed.json", "case.json", "review.json", "failure.json",
                          "original.json", "original.rcm", "baseline.json", "prior.json") if (file / name).exists())
         else:
             files.append(file)
@@ -296,7 +296,7 @@ def run_case(dll, row, folder, opts, names):
     if code:
         result["error"] = (errors or tail or [f"Exited with status {code}"])[0]
         result["bundles"] = sorted({str(p.parent) for p in folder.rglob("*.json")
-                                    if p.name in ("case.json", "review.json", "rerun.json")})
+                                    if p.name in ("case.json", "review.json", "rerun.json", "failure.json")})
     elif args[0] in ("replay", "verify", "record", "fork"):
         result["outcome"] = result["log"]
     else:
@@ -384,11 +384,18 @@ def main(argv):
     os.umask(0o077)
     if argv[:1] == ["batch"]:
         return batch(argv[1:])
+    if not argv or argv[0] in ("help", "--help", "-h"):
+        # Keep a single usage string and make help work before the first SDK build.
+        text = (TESTS / "ScenarioCommand.cs").read_text()
+        usage = re.search(r'const string Usage = @"((?:""|[^"])*)";', text)
+        if not usage:
+            raise ValueError("ScenarioCommand.Usage is missing")
+        print(usage[1].replace('""', '"'))
+        print("Tools/scenario.sh batch --out NEW_FOLDER [--compare RECEIPT] SUITE... (batch --help for options)")
+        return 0
     dll, _ = prepare()
     names = discovery.suites(dll)[0] if argv[:1] == ["suite"] else {}
     code = invoke(dll, argv, host_for(argv, names))
-    if not argv or argv[0] in ("help", "--help"):
-        print("Tools/scenario.sh batch --out NEW_FOLDER [--compare RECEIPT] SUITE... (batch --help for options)")
     return code if code >= 0 else 128-code
 
 
