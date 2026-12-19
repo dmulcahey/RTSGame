@@ -37,10 +37,7 @@ namespace Crossing
                 if(actor==null || actor.Seat!=v.Seat || actor.Health<=0) return;
                 if(d.Action==Maneuver.Recover)
                 {
-                    if(!selected.Contains(d.Unit) || actor.Kind!=Hull.Worker || actor.Cargo!=0 || actor.AmmoPack>0 ||
-                        !Array.Exists(v.Wrecks,w=>w.Id==d.X && (d.Y==0?w.Amount>0:
-                            RidgeRecruitment.From(v).CheckCapture(actor,w)==Standby.Ready)) ||
-                        Array.Exists(v.Units,c=>c.Seat==v.Seat && c.WreckId==d.X)) return;
+                    if(!selected.Contains(d.Unit) || !RidgeWreckRecovery.Allows(v,d)) return;
                 }
                 else if(!IsShelter(v,RidgeSelection.Find(v,d.Action==Maneuver.Shelter ? d.X : d.Unit))) return;
                 else if(d.Action==Maneuver.Shelter && (!selected.Contains(d.Unit) || !RidgeStats.Mobile(actor.Kind) || RidgeStats.Marine(actor.Kind))) return;
@@ -141,7 +138,7 @@ namespace Crossing
         private void Utilities(DuelView v)
         {
             ObserveRecovery(v);
-            Contact? blocked=null,post=null,first=null,next=null,mover=null,worker=null;
+            Contact? blocked=null,post=null,first=null,next=null,mover=null;
             int sites=0;
             foreach(var u in v.Units)
             {
@@ -156,7 +153,6 @@ namespace Crossing
                 }
                 if(!selected.Contains(u.Id) || !RidgeStats.Mobile(u.Kind) || RidgeStats.Marine(u.Kind)) continue;
                 if(u.BoardingId==0) mover??=u;
-                if(u.Kind==Hull.Worker && u.Cargo==0 && u.AmmoPack==0 && u.WreckId==0) worker??=u;
             }
             string alert=blocked==null ? "" : blocked.BlockedExit ? "Exit blocked" :
                 blocked.Evacuating ? "Evacuating" : "Needs "+UtilityHold(blocked.GridHeld);
@@ -236,21 +232,22 @@ namespace Crossing
                 int i=Array.FindIndex(v.Wrecks,w=>w.Id==wreckId);
                 if(i<0) i=0;
                 var w=v.Wrecks[i]; int id=wreckId=w.Id, nextScrap=v.Wrecks[(i+1)%v.Wrecks.Length].Id;
-                int carrier=worker?.Id??0;
-                bool taken=Array.Exists(v.Units,c=>c.Seat==v.Seat && c.WreckId==id);
+                var recovery=RidgeWreckRecovery.Preview(v,w,selected);
                 int price=RidgeGrid.CaptureCost(v.Config.Price(w.Kind),v.Config);
                 int rare=RidgeGrid.CaptureCost(v.Config.RareCost(w.Kind),v.Config);
-                var capture=worker==null ? Standby.NoWork : RidgeRecruitment.From(v).CheckCapture(worker,w);
-                string note=taken?"Crew assigned":carrier<=0?"Select an empty worker":!w.Reusable?"Stripped":
+                var capture=recovery.Rebuild;
+                string note=recovery.Assigned?"Crew assigned":recovery.Carrier<=0?"Select an empty worker":!w.Reusable?"Stripped":
                     capture==Standby.Capacity?"Unit limit reached":capture==Standby.Research?"Needs training access":
-                    capture==Standby.Budget?"Need more stock":"Worker #"+carrier;
+                    capture==Standby.Budget?"Need more stock":
+                    recovery.CanStrip && recovery.Carrier!=recovery.Builder?$"Strip #{recovery.Carrier} · Rebuild #{recovery.Builder}":
+                    "Worker #"+recovery.Builder;
                 Line(488,$"{RidgeOrders.Name(w.Kind)} #{id}   ·   {w.Amount} scrap   ·   {note}    {i+1}/{v.Wrecks.Length}",White,15,true);
                 ui.Button(new Rect(30,522,112,37),"Next wreck",()=>wreckId=nextScrap,enabled:v.Wrecks.Length>1,size:14);
                 ui.Button(new Rect(149,522,145,37),"Strip one load",
-                    ()=>Utility(new Directive(Maneuver.Recover,carrier,id)),enabled:carrier>0 && !taken && w.Amount>0,size:14);
+                    ()=>Utility(new Directive(Maneuver.Recover,recovery.Carrier,id)),enabled:recovery.CanStrip,size:14);
                 ui.Button(new Rect(302,522,249,37),$"Rebuild   {price} alloy  {rare} rare",
-                    ()=>Utility(new Directive(Maneuver.Recover,carrier,id,1)),
-                    enabled:carrier>0 && !taken && capture==Standby.Ready,size:14);
+                    ()=>Utility(new Directive(Maneuver.Recover,recovery.Builder,id,1)),
+                    enabled:recovery.CanRebuild,size:14);
             }
         }
     }

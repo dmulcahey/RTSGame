@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Collections.Generic;
 
 namespace Crossing
 {
@@ -80,6 +81,7 @@ namespace Crossing
 
             StripRace(settings);
             RetakeLimits();
+            RecoverySelection();
             RetakePressure();
             Console.WriteLine("PASS both banks: neutral wreck, private competing claims, interrupted assembly, new crew, paid salvage basis, strip exclusion, deployment, heavy checks, bounded pool and deck loss");
         }
@@ -160,6 +162,61 @@ namespace Crossing
             Require(Preview(d, 1, unfunded.Worker) == Standby.Budget &&
                 !d.Apply(1, new Directive(Maneuver.Recover, unfunded.Worker, unfunded.HullId, 1)) &&
                 d.View(1).Stock == 0 && d.View(1).Wrecks.Single().Reusable, "Unfunded refit held the hull");
+        }
+
+        private static void RecoverySelection()
+        {
+            // A selected engineer can release its own unspent bridge payment.
+            // A separate idle crew must not borrow it or interrupt it to strip.
+            var cfg = Preset((GridField("startAlloy"), 180), (GridField("capacity"), 12),
+                (GridField("fs.newBridge"), 150), (GridField("cu.newBridge"), 150),
+                (GridField("salvagePercent"), 50), (GridField("captureTicks"), 3));
+            foreach (int seat in new[] { 0, 1 })
+            {
+                var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, cfg);
+                Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Free match readiness");
+                int home = Own(d, seat, Hull.Base).Id, resident = Own(d, seat, Hull.Worker).Id;
+                Order(d, seat, Maneuver.Shelter, resident, home);
+                Until(d, 20 * Rate, () => d.View(seat).Residents.Length == 1, "No sheltered worker");
+                int idle = Own(d, seat, Hull.Worker).Id;
+                var (id, engineer, rival) = RetakeSite(d, seat, Hull.Patrol);
+                Order(d, seat, Maneuver.Engineer, engineer, 2);
+                var selected = new HashSet<int> { idle, engineer, rival };
+                RidgeWreckRecovery Panel(DuelView v) => RidgeWreckRecovery.Preview(v, v.Wrecks.Single(), selected);
+                var v = ShelterPacket(d, seat);
+                var choice = Panel(v);
+                var rebuild = new Directive(Maneuver.Recover, engineer, id, 1);
+                var unpaid = new Directive(Maneuver.Recover, idle, id, 1);
+                var strip = new Directive(Maneuver.Recover, idle, id);
+                Require(v.Stock == 30 && choice.Carrier == idle && choice.CanStrip && choice.Builder == engineer &&
+                    RidgeWreckRecovery.Allows(v, strip) && !RidgeWreckRecovery.Allows(v, new Directive(Maneuver.Recover, rival, id)) &&
+                    choice.CanRebuild && RidgeWreckRecovery.Allows(v, rebuild) && !RidgeWreckRecovery.Allows(v, unpaid) &&
+                    !d.Apply(seat, unpaid), "Mixed selection borrowed escrow or overlooked a funded worker");
+                selected.Remove(engineer);
+                Require(Panel(v).Rebuild == Standby.Budget && !Panel(v).CanRebuild, "Unselected engineer funded a rebuild");
+                selected.Add(engineer);
+
+                Order(d, seat, Maneuver.Train, home, (int)Hull.Worker);
+                v = ShelterPacket(d, seat);
+                var roster = RidgeRecruitment.From(v);
+                Require(roster.Mobile == 10 && roster.Housed == 1 && roster.Queued == 1 && roster.Full &&
+                    Panel(v).Rebuild == Standby.Capacity && !Panel(v).CanRebuild && Panel(v).CanStrip &&
+                    !RidgeWreckRecovery.Allows(v, rebuild) && !d.Apply(seat, rebuild),
+                    "Sheltered or paid last place did not block rebuild alone");
+                Order(d, seat, Maneuver.CancelJob, home, Actor(d, seat, home).Jobs.Single().Id);
+                v = ShelterPacket(d, seat);
+                Require(Panel(v).CanRebuild && RidgeWreckRecovery.Allows(v, rebuild) && d.Apply(seat, rebuild),
+                    "Released slot did not restore the funded engineer");
+                v = ShelterPacket(d, seat);
+                Require(v.Stock == cfg.StartAlloy && Panel(v).Assigned && !Panel(v).CanStrip &&
+                    !Panel(v).CanRebuild && !RidgeWreckRecovery.Allows(v, strip) && !d.Apply(seat, strip),
+                    "Crew assignment or escrow refund diverged");
+                Advance(d, cfg.CaptureTicks);
+                v = ShelterPacket(d, seat);
+                Require(v.Stock == 145 && v.Wrecks.Length == 0 && RidgeRecruitment.From(v).Occupied == 12 &&
+                    !RidgeWreckRecovery.Allows(v, rebuild), "Wrong recovery payment, final roster or expired claim");
+            }
+            Console.WriteLine("PASS both banks: mixed recovery selection, sheltered and queued capacity, refund and rebuild");
         }
 
         private static void RetakePressure()
