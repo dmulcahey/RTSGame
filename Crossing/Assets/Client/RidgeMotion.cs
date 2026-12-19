@@ -20,7 +20,7 @@ namespace Crossing
             internal int Transfers;
             internal float Facing, TurnRate, Gait;
             internal float RampPitch;
-            internal bool BackingOff;
+            internal bool BackingOff, Aligning;
             internal Quaternion Incline;
             public Quaternion Rotation => Incline.w==0 ? Quaternion.Euler(0,Heading,0)
                 : Incline * Quaternion.Euler(0,Heading,0);
@@ -123,6 +123,30 @@ namespace Crossing
                 Mathf.Sin(angle),diagonal*(1+lift));
         }
 
+        // Follow the accepted approach only when the seat knows its destination.
+        // If the order changes, take the turn through the bank normal. A change
+        // of course (even a reversal) must not snap the hull or the riders.
+        internal static float FerryCourse(DuelView view,Contact boat,float course,float previous,float dt,ref bool aligning)
+        {
+            if(!view.Reports(boat)) { aligning=false; return course; }
+            float step=dt*RidgeGangway.DegreesPerSecond;
+            if(boat.State==Work.Land && boat.Speed>0 &&
+                RidgeFleet.TryRamp(view.Layout,boat.TargetX,boat.TargetY,out var bank))
+            {
+                float dx=boat.X-boat.TargetX, dy=boat.Y-boat.TargetY;
+                float turn=Mathf.Sqrt(dx*dx+dy*dy)/boat.Speed*RidgeGangway.DegreesPerSecond;
+                float normal=Mathf.Atan2(-bank.DX,bank.DY)*Mathf.Rad2Deg;
+                float offset=Mathf.Clamp(Mathf.DeltaAngle(normal,course),-turn,turn);
+                if(dt>0) offset=Mathf.MoveTowards(Mathf.DeltaAngle(normal,previous),offset,step);
+                aligning=true;
+                return normal+offset;
+            }
+            if(!aligning || dt<=0) return course;
+            float next=Mathf.MoveTowardsAngle(previous,course,step);
+            aligning=Mathf.Abs(Mathf.DeltaAngle(next,course))>.001f;
+            return next;
+        }
+
         // A land order ends at the physical bank. The route may reverse on
         // the very next tick. Back clear while lifting the plate, then turn
         // under the same clock as the hull, its crew and the picking volume.
@@ -130,16 +154,21 @@ namespace Crossing
         {
             const float stowed=-RidgeGangway.StowedAngle, degreesPerSecond=RidgeGangway.DegreesPerSecond;
             if(!first && (view.Paused || view.Winner>=0)) return;
-            if(first || !pose.BackingOff) pose.Heading=heading;
+            if(first || !pose.BackingOff) pose.Heading=FerryCourse(view,boat,heading,
+                pose.Heading,dt,ref pose.Aligning);
             else if(pose.RampPitch==stowed)
             {
                 pose.Heading=Mathf.MoveTowardsAngle(pose.Heading,heading,dt*degreesPerSecond);
                 pose.BackingOff=Mathf.Abs(Mathf.DeltaAngle(pose.Heading,heading))>.001f;
             }
-            bool landed=RidgeFleetView.Landed(view,boat,pose.Position,pose.Rotation);
+            // A last-instant redirect can leave less turning time than a complete
+            // approach. Lower the plate on actual berth contact while finishing
+            // that turn. An interpolated bow passing the bank cannot open it.
+            var gate=pose.Aligning ? Quaternion.Euler(0,heading,0) : pose.Rotation;
+            bool landed=RidgeFleetView.Landed(view,boat,pose.Position,gate);
             float target=landed ? 0 : stowed;
             pose.RampPitch=first ? target : Mathf.MoveTowards(pose.RampPitch,target,dt*degreesPerSecond);
-            if(landed) pose.BackingOff=true;
+            if(landed && !pose.Aligning) pose.BackingOff=true;
         }
 
         private sealed class Track
