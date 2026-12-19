@@ -49,7 +49,7 @@ namespace Crossing
 
         private readonly RidgeField field;
         private readonly Transform desk, root;
-        private readonly Material ink;
+        private readonly Material ink, contact;
         private readonly Material glints = new Material(Resources.Load<Shader>("RidgeImpulse"));
         private const int Works = RidgeSiting.MaxStructures * RidgeMap.Players;
         private readonly List<ParticleSystem> particles = new(4 + Works);
@@ -103,16 +103,19 @@ namespace Crossing
         {
             this.field = field;
             desk = parent;
-            // Two shared materials as before. The ribbon has its own profile
-            // without touching the selection, bridge or wake material.
+            // Only fresh, authorized fire can draw over the screen-space
+            // shroud. Keep service arcs, smoke, fractures and wakes separate.
             ink = new Material(glints);
             ink.SetFloat("_Ribbon", 1);
+            contact = new Material(glints);
             root = new GameObject("Ridge | observed fire") { layer = 8 }.transform;
             root.SetParent(parent, false);
             muzzle = Emitter("Discharge", arc: 14, duration: .096f, speed: 3.7f, size: .048f,
                              gravity: 0, stretch: .023f, screenLimit: .034f);
             impact = Emitter("Armour chips", arc: 51, duration: .29f, speed: 3.4f, size: .054f,
                              gravity: 1, stretch: 0, screenLimit: .037f);
+            muzzle.GetComponent<ParticleSystemRenderer>().sharedMaterial = contact;
+            impact.GetComponent<ParticleSystemRenderer>().sharedMaterial = contact;
             fracture = Emitter("Hull failure", arc: 79, duration: .61f, speed: 4.7f, size: .088f,
                                gravity: 1, stretch: 0, screenLimit: .047f);
             weld = Emitter("Service arc", arc: 41, duration: .185f, speed: 1.47f, size: .023f,
@@ -308,6 +311,12 @@ namespace Crossing
                 previous.PublicAudience!=view.PublicAudience ||
                 view.Tick == 0 && previous.Tick > 0)) Clear();
             if (previous != null && view.Tick < previous.Tick) return;
+            if (previous == null || previous.Layout.WorldScale != view.Layout.WorldScale)
+            {
+                // The impulse shader retains LEqual against actual geometry.
+                // Neither the sight texture nor the observer's history changes.
+                ink.renderQueue = contact.renderQueue = view.Layout.WorldScale ? field.Survey.ExposureQueue : -1;
+            }
             if (view.EffectsThrough > retired)
             {
                 // Clear frozen traces and audio even if we never saw the intervening
@@ -596,10 +605,27 @@ namespace Crossing
                 // A current firing pose can still be interpolating. A later
                 // report at another position must not move a historical shot.
                 var station = unit.X == shot.X && unit.Y == shot.Y ? field.Member(unit) : ground;
+                if (unit.WorldScale && unit.Kind != Hull.Cutter) aim += ground - station;
                 return field.CombatPort(view, unit, station, aim);
             }
             // Neither Lead nor the Eccentric's sweep has a modeled bore.
             return null;
+        }
+
+        // The awarded horizontal face is a direction cue. The visible deck
+        // or receiver can be recessed several metres, or have an open arch.
+        // Resolve the current LOD on receipt before turning any firing mount.
+        private Vector3 BuildingImpact(DuelView view,Contact victim,Vector3 from,Vector3 face)
+        {
+            var camera=field.CameraPath;
+            if(camera.ImpactPoint(view,victim,from,face,out var hit)) return hit;
+            var centre=field.Member(victim);
+            var side=victim.Seat==view.Seat ? view.Own : view.Rival;
+            var fit=new RidgeBuildingFit(side,victim.Kind);
+            var bearing=centre+Vector3.up*(RidgeIndustry.PadHeight+fit.Bearing);
+            if(camera.ImpactPoint(view,victim,from,bearing,out hit)) return hit;
+            var socket=RidgeIndustry.ServicePoint(victim,side,centre,from-centre);
+            return camera.ImpactPoint(view,victim,from,socket,out hit) ? hit : socket;
         }
 
         private void Emit(DuelView view, BattleEvent shot, float now)
@@ -632,19 +658,28 @@ namespace Crossing
                 if (specialist) hit = field.SpecialistHitPoint(victim!,target,origin-target);
                 Vector3 displacement = Vector3.ProjectOnPlane(hit - origin, Vector3.up);
                 Vector3 aim = displacement.normalized;
-                // A shot receipt already gives the contacted wall of a scaled
-                // building. Do not subtract its physical radius a second time.
                 bool wall = victim != null && victim.WorldScale && victim.Kind is Hull.Base or Hull.Depot or Hull.Tower;
-                if (wall) hit.y = field.Member(victim!).y + height;
+                bool mounted = wall && !shot.Lethal;
+                if (wall)
+                {
+                    hit.y = field.Member(victim!).y + height;
+                    if (mounted)
+                        hit = BuildingImpact(view,victim!,origin+Vector3.up*RidgeField.Height(view,actor),hit);
+                }
                 bool battery = actor.WorldScale && actor.Kind is Hull.Base or Hull.Tower;
-                // Each call drives a real recoil. A battery needs the final
-                // 3D endpoint, a cutter needs the full planar displacement.
-                Vector3? port = battery ? null : Port(view, actor, shot, origin,
+                bool traverse = battery || actor.WorldScale && actor.Kind is Hull.Heavy or Hull.Patrol;
+                // Each call drives a real recoil. Articulated mounts need the
+                // final 3D endpoint, cutters retain their planar displacement.
+                Vector3? port = traverse ? null : Port(view, actor, shot, origin,
                     actor.Kind == Hull.Cutter ? displacement : aim);
                 if(torn!=null) hit=torn.Tear;
                 else if (!wall && !marine && !specialist && victim != null)
                     hit -= aim * Mathf.Min(RidgeField.Radius(view, victim), .45f * Vector3.Distance(port ?? origin, hit));
-                if (battery) port = Port(view, actor, shot, origin, hit - origin);
+                if (traverse) port = Port(view, actor, shot, origin, hit - origin);
+                // A signed port can be high above or beside the bearing.
+                // Stop at the first actual surface on that final bore ray.
+                if (mounted && port.HasValue && field.CameraPath.ImpactPoint(view,victim!,port.Value,hit,out var skin))
+                    hit=skin;
                 normal = (Vector3.up - aim * .88f).normalized;
                 if (port.HasValue && (hit - port.Value).sqrMagnitude > .001f)
                 {
@@ -886,6 +921,7 @@ namespace Crossing
             Clear();
             if (root != null) Object.Destroy(root.gameObject);
             Object.Destroy(ink);
+            Object.Destroy(contact);
             Object.Destroy(glints);
             foreach (var clip in clips) Object.Destroy(clip);
         }

@@ -675,11 +675,24 @@ namespace Crossing
         internal static void LandingShift(ValleyMesh shift)
         {
             const float floor=(RidgeCoast.BankHeight-RidgeCoast.Water)*.001f+.012f;
-            Attendant(shift,P(-3.83f,floor,-1.65f),true,false,1.15f);
-            Attendant(shift,P(3.83f,floor,-1.65f),true,true,-1.32f);
-            Attendant(shift,P(-5.26f,floor,-3.76f),true,true,1.56f);
-            Attendant(shift,P(-6.75f,floor,-3.77f),true,false,-1.56f);
-            Attendant(shift,P(6.58f,floor,-3.74f),true,false,.25f);
+            shift.AddPlacement((crew,material)=>
+            {
+                // This direct child carries only the commissioned dock shift.
+                // Move its stations with the deck, but leave a rigid frame
+                // for the two-bone solve and each resident's own dimensions.
+                var deck=crew.parent.localScale;
+                crew.localScale=RidgeKit.BeforeFit(Vector3.one,deck);
+                void Clerk(float x,float z,bool reading,float yaw)
+                {
+                    var feet=P(x,floor,z);
+                    PlaceResident(crew,material,feet,true,reading,yaw,null,dockStation:Vector3.Scale(feet,deck));
+                }
+                Clerk(-3.83f,-1.65f,false,1.15f);
+                Clerk(3.83f,-1.65f,true,-1.32f);
+                Clerk(-5.26f,-3.76f,true,1.56f);
+                Clerk(-6.75f,-3.77f,false,-1.56f);
+                Clerk(6.58f,-3.74f,false,.25f);
+            });
         }
 
         internal static void Attendant(ValleyMesh m,Vector3 root,bool east,bool reading,float yaw)
@@ -704,9 +717,9 @@ namespace Crossing
         // The bind pose closes every finger around a 30 mm crossbar.
         // Uncurl a free hand around that same transverse axis before
         // turning its palm in. Keep a little more bend in the outer digits.
-        static void FreeHand(Transform wrist,Transform actor,bool left,Palm pose)
+        static Quaternion FreeHand(Transform wrist,Transform actor,bool left,Palm pose)
         {
-            if(pose==Palm.Holding) return;
+            if(pose==Palm.Holding) return Quaternion.identity;
             string suffix=left ? "_l" : "_r";
             Vector3 across=actor.right;
             void Open(Transform joint,float degrees) =>
@@ -725,7 +738,9 @@ namespace Crossing
             Finger("pinky",29,26,15);
             Finger("thumb",17,11,8);
             float inward=(left ? -1 : 1)*(pose==Palm.Raised ? 17 : 46);
-            wrist.rotation=Quaternion.AngleAxis(inward,actor.up)*wrist.rotation;
+            var turn=Quaternion.AngleAxis(inward,actor.up);
+            wrist.rotation=turn*wrist.rotation;
+            return turn;
         }
 
         // The docket turns about the line through both wrists. The forearms
@@ -807,9 +822,31 @@ namespace Crossing
                 upper.rotation=Quaternion.FromToRotation(lower.position-upper.position,elbow)*upper.rotation;
                 lower.rotation=Quaternion.FromToRotation(wrist.position-lower.position,wristPoint-lower.position)*lower.rotation;
                 wrist.rotation=orientation;
-                float error=Vector3.Distance(handle.position,goal);
-                if(error>.003f)
-                    Debug.LogWarning($"Ridge citizen {handle.name} grip error {error:F4} m at {goal:F3}");
+            }
+
+            internal Vector3 Pose(Transform actor,bool left,Palm palm)
+            {
+                // A resting palm turns about the intended wrist. Occupied
+                // hands keep the original bar, docket or parcel target.
+                var turn=FreeHand(wrist,actor,left,palm);
+                return actor.InverseTransformPoint(palm==Palm.Holding ? goal : wristPoint+turn*(goal-wristPoint));
+            }
+
+            internal void Check(Transform actor,Vector3 localGoal,Palm palm,bool working,bool reading,bool dock)
+            {
+                var expected=actor.TransformPoint(localGoal);
+                float error=Vector3.Distance(handle.position,expected);
+                bool failed=error>.003f;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                if(!failed && !dock)return;
+#else
+                if(!failed)return;
+#endif
+                string mode=working?"bar":reading?"docket":palm==Palm.Holding?"bag":palm==Palm.Raised?"raised":"hanging";
+                string detail=$"actor={actor.name} parent={actor.parent.name} mode={mode} feet={actor.position:F4} hand={handle.name} "+
+                    $"goal={expected:F5} actual={handle.position:F5} final_mm={error*1000:F5}";
+                if(failed)Debug.LogWarning($"Ridge citizen {handle.name} grip error {error:F4} m {detail}");
+                else Debug.Log("Ridge citizen dock "+detail);
             }
         }
 
@@ -817,8 +854,10 @@ namespace Crossing
         // external handles into that frame before solving, then resize the
         // completed skin, wrists, sockets and any carried prop together.
         internal static void PlaceResident(Transform parent,Material? surface,Vector3 feet,bool east,bool reading,float yaw,
-                                  Vector3? grip,bool inspector=false,bool? giver=null,bool animate=true,float gripScale=1)
+                                  Vector3? grip,bool inspector=false,bool? giver=null,bool animate=true,float gripScale=1,
+                                  Vector3? dockStation=null)
         {
+            // Keep the authored station as the key for clothing, stature and pose.
             int n=Mathf.Abs(Mathf.RoundToInt(161*feet.x+73*feet.z+195*yaw));
             // At a straight counter the feet and the bar share X. Use the
             // assigned end of that counter to choose the handing-over pose.
@@ -830,7 +869,7 @@ namespace Crossing
             var prefab=RidgeKit.RequirePrefab(key);
             var actor=Instantiate(prefab,parent,false).transform;
             actor.name=key;
-            actor.localPosition=feet;
+            actor.localPosition=dockStation??feet;
             actor.localRotation=grip.HasValue
                 ? Quaternion.LookRotation(Vector3.ProjectOnPlane(grip.Value-feet,Vector3.up))
                 : Quaternion.Euler(0,-yaw*Mathf.Rad2Deg,0);
@@ -906,8 +945,8 @@ namespace Crossing
             }
             a.Set();
             bArm.Set();
-            FreeHand(a.Wrist,actor,true,leftPalm);
-            FreeHand(bArm.Wrist,actor,false,rightPalm);
+            var leftGoal=a.Pose(actor,true,leftPalm);
+            var rightGoal=bArm.Pose(actor,false,rightPalm);
             var load=surface && (reading || cargo)
                 ? RidgeKit.Place(actor,reading ? "QuayDocket" : "QuayBag",centre,surface) : null;
 
@@ -927,6 +966,8 @@ namespace Crossing
                     head.parent.InverseTransformDirection(actor.right),phase,reading ? 2 : grip.HasValue ? 4 : 11));
             }
             actor.localScale=Vector3.Scale(actor.localScale,fit);
+            a.Check(actor,leftGoal,leftPalm,working,reading,dockStation.HasValue);
+            bArm.Check(actor,rightGoal,rightPalm,working,reading,dockStation.HasValue);
         }
 
     }

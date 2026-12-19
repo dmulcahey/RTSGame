@@ -63,7 +63,8 @@ namespace Crossing
             string brief=OpeningBrief(v.Config,v.Own,works);
             if (works) brief=OpeningChoice(v.Own)+"   "+brief;
             ui.Fit(new Rect(x+12,y+50,616,23),brief,16,White,false,TextAnchor.MiddleCenter);
-            string placement=v.Plan==0 && v.Layout.FreePlacement ? "Deploy or choose Place HQ." :
+            string placement=v.Plan==0 && v.Layout.FreePlacement ?
+                v.Layout.WorldScale ? "Deploy or choose HQ and crew." : "Deploy or choose Place HQ." :
                 "Keep a completed HQ, depot or tower.";
             ui.Fit(new Rect(x+12,y+73,616,22),OpeningBudget(v.Config,v.Stock)+" · "+placement,
                 15,Quiet,false,TextAnchor.MiddleCenter);

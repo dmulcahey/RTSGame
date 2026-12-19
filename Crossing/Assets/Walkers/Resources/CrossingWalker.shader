@@ -10,6 +10,7 @@ Shader "Crossing/RescueWalker"
         _Wear("Surface wear", 2D) = "gray" {}
         _HeavyPlant("Heavy contact frame", Vector) = (0,0,0,0)
         _HeavySwing("Heavy airborne frame", Vector) = (0,0,0,0)
+        [HideInInspector] _RidgeSupport("Per-leg deck contact", Vector) = (0,0,0,0)
         _Stride("Travel in metres", Float) = 0
         _Motion("Walking weight", Float) = 1
         _UnitSerial("Fleet index", Float) = 0

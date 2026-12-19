@@ -127,13 +127,17 @@ namespace Crossing
                 return projected=Rect.MinMaxRect(low.x,low.y,high.x,high.y);
             }
 
-            internal bool Hit(Camera lens,int frame,Ray ray,out float depth)
+            internal bool Hit(Camera lens,int frame,Ray ray,out float depth,bool solidOnly=false)
             {
                 Prepare(lens,frame);
                 depth=float.PositiveInfinity;
                 foreach(var (part,box) in shown)
                 {
                     if(!box.Contains(ray.origin) && (!box.IntersectRay(ray,out var near) || near>=depth)) continue;
+                    // A selection can use the bounds of an unreadable fitting.
+                    // A visible impact must land on an actual opaque triangle.
+                    if(solidOnly && (!part.Mesh.isReadable || !part.Body.sharedMaterial ||
+                        part.Body.sharedMaterial.renderQueue>(int)UnityEngine.Rendering.RenderQueue.GeometryLast)) continue;
                     var inverse=part.Body.worldToLocalMatrix;
                     Vector3 direction=inverse.MultiplyVector(ray.direction);
                     float length=direction.magnitude;

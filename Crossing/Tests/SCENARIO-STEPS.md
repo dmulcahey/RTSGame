@@ -53,7 +53,7 @@ branch in that order. Each step is an object with exactly one operation.
 | `perspective` | Seat 0 (default) or 1. Reads use this seat's current `Duel.View` with its normal fog, filtering and redactions. |
 | `ai` | Ordered array of distinct seats. Each uses `Duel.Think` before each subsequent `Duel.Step`. An empty array disables fresh decisions and is the default. |
 | `actors` | Map from new names to selectors. Binds visible contacts by stable ID at this step. |
-| `order` | An object containing `action` (exact `Maneuver` name), optional `seat` (defaults to perspective), and optional `unit`, `x`, `y` (default 0). `Duel.Apply` must accept the directive. |
+| `order` | An object containing `action` (exact `Maneuver` name), optional `seat` (defaults to perspective), and optional `unit`, `x`, `y`, `heading`, `flags`, `x2`, `y2` (default 0 or no flags). `Duel.Apply` must accept the directive. |
 | `advance` | Positive tick count. Use 1 to step once. A held clock fails immediately. Pausing or authorizing a single step uses the ordinary `Pause` and `Step` orders. |
 | `remember` | Map from new names to paths. Capture values from one view for later reference as `$name`. |
 | `expect` | Nonempty map from paths to predicates. All must hold in the same view. |
@@ -70,11 +70,29 @@ its ID, a saved integer or `Hull.<name>` for the numeric hull value. The
 game's normal argument meanings and units apply, including millimetres on
 Ridge. Direct fixture edits belong in explicitly staged C# tests.
 
+## Field orders
+
+For a scaled match, use a bearing of 0–3599 in tenths of a degree. The
+optional `flags` field accepts one name or an array of distinct names.
+Choose either `Direct` or `Cautious` when overriding standing behavior.
+`Append` queues a supported order. `AttackMove` applies to `March`,
+and `Reset` to `Stop`. Use `Exact` with a second point for an angled
+bridge, a landmark site, a relocation or an unload destination.
+Coordinate fields use signed millimetres for positions.
+
+This fragment uses the visible crew and values remembered in
+[the wire regression](ScaleWire.cs). It appends a direct march.
+
+```json
+{"order":{"action":"March","unit":"crew","x":"$x","y":"$y","heading":"$bearing","flags":["Append","Direct"],"x2":0,"y2":0}}
+```
+
 ## Reads and comparisons
 
 | Path | Value |
 | --- | --- |
-| `view.Stock`, `view.Tick`, `view.Paused` | A public scalar field of `DuelView`. |
+| `crew.orders`, `crew.order.Heading`, `crew.order.Flags`, `crew.lab.Id` | Named contact’s queue count, first queued order fields and facility study. Recheck the other seat separately to verify privacy. |
+| `view.WorldScale`, `view.Stock`, `view.Tick`, `view.Paused` | A public scalar field of `DuelView`. |
 | `base.State`, `base.detail.Offline` | A public scalar field of the named `Contact` or its `FieldDetail`. |
 | `base.visible` | Whether this seat currently sees the bound ID. A false value alone cannot distinguish fog from destruction. |
 | `base.jobs`, `base.job.Id` | Length of the reported jobs array, or a public scalar of the first `Job`. The queue is private to the owner. |

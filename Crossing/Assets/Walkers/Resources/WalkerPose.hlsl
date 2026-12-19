@@ -20,6 +20,7 @@ UNITY_INSTANCING_BUFFER_START(WalkerInstance)
     UNITY_DEFINE_INSTANCED_PROP(float, _RidgeLoss)
     UNITY_DEFINE_INSTANCED_PROP(float4, _HeavyPlant)
     UNITY_DEFINE_INSTANCED_PROP(float4, _HeavySwing)
+    UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeSupport)
 UNITY_INSTANCING_BUFFER_END(WalkerInstance)
 
 float _FieldTime;
@@ -104,6 +105,10 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
 
     float fore = joint.y;
     float side = joint.z;
+    // Master-space support for each leg, fore first then aft, positive
+    // side first in each pair. Zero on the field and legacy machines.
+    float4 pads = UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _RidgeSupport);
+    float support = fore > 0 ? (side > 0 ? pads.x : pads.y) : (side > 0 ? pads.z : pads.w);
     float2 hip = float2(.737, .329 * fore);
     float2 knee = float2(.425, .548 * fore);
     float2 ankle = _HeavyFoot.xy * float2(1, fore);
@@ -121,7 +126,7 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     float arc = 4.0 * swing * (1.0 - swing);
     float travel = travelCycle * (.25 - phase + swing * swing * (3.0 - 2.0 * swing));
     float lift = weight * arc * arc;
-    float2 footTravel = float2(_HeavyFoot.w * lift * (1.095 - .19 * swing), weight * travel);
+    float2 footTravel = float2(support + _HeavyFoot.w * lift * (1.095 - .19 * swing), weight * travel);
     float lateral = 0;
     float2 soleTurn = float2(1,0);
     float4 plant = UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _HeavyPlant);
@@ -141,7 +146,7 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
         float2 offset = stepPose.xy + RotatePlane(pivot * axes,soleTurn) / axes - pivot;
         lateral = offset.x;
         lift = signPair > 0 ? 0 : abs(plant.w)-1;
-        footTravel = float2(_HeavyFoot.w * lift,offset.y);
+        footTravel = float2(support + _HeavyFoot.w * lift,offset.y);
         if (joint.x > 3.5 && joint.x < 4.5)
         {
             p.xz = RotatePlane(p.xz * axes,soleTurn) / axes + stepPose.xy;

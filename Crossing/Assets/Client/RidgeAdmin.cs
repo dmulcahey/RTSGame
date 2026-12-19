@@ -901,7 +901,7 @@ namespace Crossing
                 if (v.Tick == 0 && v.Plan == 0)
                 {
                     AdminButton(new Rect(x, y + 79, 142, 48), "Leave lobby", Leave);
-                    AdminButton(new Rect(x + 150, y + 79, 162, 48), "Place HQ", BeginHomestead,
+                    AdminButton(new Rect(x + 150, y + 79, 162, 48), v.Layout.WorldScale ? "HQ and crew" : "Place HQ", BeginHomestead,
                         enabled:v.Layout.FreePlacement && !homePending);
                     AdminButton(new Rect(x + 320, y + 79, 290, 48), "Accept rules & ready", () =>
                     {

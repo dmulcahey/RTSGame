@@ -17,17 +17,18 @@ namespace Crossing
             string? dir=Environment.GetEnvironmentVariable("CROSSING_RULE_REFERENCE");
             if(string.IsNullOrWhiteSpace(dir)) return;
             Directory.CreateDirectory(dir);
-            var settings=RidgeConfig.Default;
+            var settings=RidgeConfig.Standard;
             using(var catalogue=new StreamWriter(dir+"/catalogue.tsv")){
                 catalogue.WriteLine("index\tgroup\tkey\tlabel\tvalue\tmin\tmax\tstep\tlive\tunit");
                 for(int i=0;i<RidgeConfig.Count;i++){
-                    var field=RidgeConfig.Setting(i);
+                    var field=RidgeConfig.WorldSetting(i);
                     catalogue.WriteLine($"{i}\t{field.Group}\t{field.Key}\t{field.Label}\t{settings[i]}\t{field.Min}\t{field.Max}\t{field.Step}\t{field.Live}\t{field.Suffix}");
                 }
             }
             File.WriteAllText(dir+"/rules.txt",settings.ExportText());
             Require(RidgeConfig.TryImportText(File.ReadAllText(dir+"/rules.txt"), out var read, out _) &&
-                read.Digest==settings.Digest,"Exported rule reference disagrees with gameplay");
+                read.Digest==settings.Digest && read.PresetVersion==settings.PresetVersion &&
+                read.Equals(settings),"Exported rule reference disagrees with gameplay");
         }
 
         internal static void RidgeFocus()

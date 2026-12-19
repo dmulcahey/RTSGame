@@ -145,7 +145,10 @@ namespace Crossing
         private sealed class Track
         {
             public Pose Pose;
-            private readonly (int tick, Vector3 position, int heading)[] samples = new (int, Vector3, int)[6];
+            public int Host,Slot;
+            public bool First { get; private set; }
+            internal const int History=6;
+            private readonly (int tick, Vector3 position, int heading)[] samples = new (int, Vector3, int)[History];
             private int count, head;
 
             // A lifted workshop can return in a new place with its original
@@ -162,6 +165,7 @@ namespace Crossing
 
             public void Start(DuelView view, Contact unit, ValleyScene valley)
             {
+                Host=Slot=0;
                 count = head = 0;
                 float facing = unit.Seat == 0 ? 90 : -90;
                 if (unit.WorldScale && (RidgeDesigns.Added(unit.Kind) || !RidgeStats.Mobile(unit.Kind)))
@@ -207,13 +211,73 @@ namespace Crossing
                     if (held && unit.WorldScale && count > 0 && tick == samples[head].tick)
                         Pose.Heading = Pose.Facing = unit.Heading * .1f;
                 }
+                Push(tick,RidgeField.World(unit.X,unit.Y,station),unit.Heading);
+            }
+
+            private void Push(int tick,Vector3 point,int heading)
+            {
+                First=count==0;
                 if (count == 0) count = 1;
                 else if (tick > samples[head].tick)
                 {
                     head = (head + 1) % samples.Length;
                     count = Mathf.Min(count + 1,samples.Length);
                 }
-                samples[head] = (tick,RidgeField.World(unit.X,unit.Y,station),unit.Heading);
+                samples[head] = (tick,point,heading);
+            }
+
+            // Arrival and release happen on a stationary gate. Change
+            // coordinates for the whole interpolation window, including
+            // the last dry step. Stance and swing are already body-local.
+            private void Reframe(in Pose ship,bool boarding)
+            {
+                Vector3 origin=ship.Position;
+                Quaternion rotation=boarding ? Quaternion.Inverse(ship.Rotation) : ship.Rotation;
+                float yaw=boarding ? -ship.Heading : ship.Heading;
+                Vector3 Transform(Vector3 point)=>boarding ? rotation*(point-origin) : origin+rotation*point;
+                for(int i=0;i<count;i++)
+                {
+                    int index=(head+samples.Length-i)%samples.Length;
+                    var sample=samples[index];
+                    // Ground samples store only XZ. The final steps are
+                    // on the surveyed flat bank at the current sole height.
+                    if(boarding) sample.position.y=Pose.Position.y;
+                    sample.position=Transform(sample.position);
+                    samples[index]=sample;
+                }
+                Pose.Position=Transform(Pose.Position);
+                Pose.Heading+=yaw;
+                Pose.Facing=Pose.Heading;
+                Pose.Incline=default;
+            }
+
+            public void Board(in Pose ship,in Resident rider,int tick,bool fresh)
+            {
+                var point=RidgeGangway.Point(ship.Faction,rider.DeckSlot-1,rider.Ramp);
+                var size=RidgeScale.For(ship.Faction,Hull.Ferry);
+                float heel=size.SourceDepth*.0005f-RidgeGangway.Inset*.001f;
+                float lip=heel+RidgeGangway.PlateLength*.001f;
+                float z=point.Z*.001f;
+                float tread=RidgeRampSupport.Tread(heel,lip,z/size.ScaleZ)*size.ScaleY;
+                var at=new Vector3(point.X*.001f,(RidgeCoast.BankHeight-RidgeCoast.Water)*.001f+tread,z);
+                if(fresh)
+                {
+                    count=head=0;
+                    Pose=new Pose { Position=at,Kind=rider.Kind,Faction=ship.Faction,Seat=ship.Seat };
+                }
+                else if(Host==0) Reframe(ship,true);
+                Host=rider.Host;
+                Slot=rider.DeckSlot;
+                Pose.Damage=RidgeCondition.Loss(rider.Health,rider.Maximum);
+                Push(tick,at,0);
+            }
+
+            public void Land(in Pose ship,DuelView view,Contact unit)
+            {
+                Reframe(ship,false);
+                Host=Slot=0;
+                Pose.Height=RidgeField.Height(view,unit);
+                Pose.Radius=RidgeField.Radius(view,unit);
             }
 
             public Vector3 Sample(float clock, out float heading, bool orient=false)
@@ -235,6 +299,19 @@ namespace Crossing
         // ever produced. Removed IDs are absent from the next frame's map.
         private const int Capacity = RidgeSiting.MaxContacts;
         private Dictionary<int,Track> live = new(Capacity), next = new(Capacity);
+        // An owner report can authorize a stored crew without authorizing
+        // a field actor. Never expose these tracks through Visible or picks.
+        private Dictionary<int,Track> aboard = new(), loading = new();
+        internal bool Rider(int host,int id,out Pose pose)
+        {
+            if(aboard.TryGetValue(id,out var track) && track.Host==host)
+            {
+                pose=track.Pose;
+                return true;
+            }
+            pose=default;
+            return false;
+        }
         private readonly Stack<Track> spare = new(Capacity);
         // A real shore contact can be visible while its ferry ramp is still
         // lowering. Draw and pick that ID once at its crossing pose. Never
@@ -263,6 +340,8 @@ namespace Crossing
         {
             passengers.Clear();
             foreach (var track in live.Values) spare.Push(track);
+            foreach (var track in aboard.Values) spare.Push(track);
+            aboard.Clear();
             live.Clear();
             latest = null;
             clock = 0;
@@ -272,6 +351,7 @@ namespace Crossing
         private void Observe(DuelView view, ValleyScene valley)
         {
             leads[0] = leads[1] = 0;
+            bool continuous=view.Layout.WorldScale && latest!=null && view.Tick-latest.Tick<=Track.History;
             foreach (var unit in view.Units)
             {
                 if (live.TryGetValue(unit.Id,out var track))
@@ -282,6 +362,15 @@ namespace Crossing
                     if (view.Tick == 0 && view.Layout.FreePlacement || track.Pose.Kind != unit.Kind ||
                         track.Pose.Seat != unit.Seat || track.Relocated(unit,view.Layout.Station))
                         track.Start(view,unit,valley);
+                }
+                else if(continuous && view.Reports(unit) && aboard.TryGetValue(unit.Id,out var rider) &&
+                        rider.Pose.Kind==unit.Kind && rider.Pose.Seat==unit.Seat &&
+                        (live.TryGetValue(rider.Host,out var ship) || next.TryGetValue(rider.Host,out ship)) &&
+                        ship.Pose.Kind==Hull.Ferry && ship.Pose.Seat==unit.Seat)
+                {
+                    aboard.Remove(unit.Id);
+                    track=rider;
+                    track.Land(ship.Pose,view,unit);
                 }
                 else
                 {
@@ -294,9 +383,49 @@ namespace Crossing
                 next.Add(unit.Id,track);
                 if (unit.Kind == Hull.Lead) leads[unit.Seat] = unit.Id;
             }
+            if(view.Layout.WorldScale)
+                foreach(var rider in view.Residents)
+                {
+                    if(rider.Health<=0 || (uint)(rider.DeckSlot-1)>=RidgeGangway.Stations ||
+                        !next.TryGetValue(rider.Host,out var ship) || ship.Pose.Kind!=Hull.Ferry ||
+                        !view.PublicAudience && ship.Pose.Seat!=view.Seat) continue;
+                    Track track;
+                    bool fresh=false;
+                    if(continuous && aboard.TryGetValue(rider.Id,out var stored) &&
+                        stored.Host==rider.Host && stored.Slot==rider.DeckSlot &&
+                        stored.Pose.Seat==ship.Pose.Seat && stored.Pose.Kind==rider.Kind)
+                    {
+                        aboard.Remove(rider.Id);
+                        track=stored;
+                    }
+                    else if(continuous && live.TryGetValue(rider.Id,out var walker) &&
+                        walker.Pose.Seat==ship.Pose.Seat && walker.Pose.Kind==rider.Kind)
+                    {
+                        live.Remove(rider.Id);
+                        track=walker;
+                    }
+                    else
+                    {
+                        fresh=true;
+                        track=spare.Count==0 ? new Track() : spare.Pop();
+                    }
+                    track.Board(ship.Pose,rider,view.Tick,fresh);
+                    loading.Add(rider.Id,track);
+                }
+            foreach(var missing in aboard.Values) spare.Push(missing);
+            aboard.Clear();
+            (aboard,loading)=(loading,aboard);
             foreach (var missing in live.Values) spare.Push(missing);
             live.Clear();
             (live,next) = (next,live);
+            if(view.Layout.WorldScale)
+                foreach(var unit in view.Units)
+                {
+                    if(unit.State!=Work.Board) continue;
+                    var track=live[unit.Id];
+                    if(track.First && BackingIn(view,unit,track.Pose.Position,out float heading))
+                        track.Pose.Heading=track.Pose.Facing=heading;
+                }
             latest = view;
         }
 
@@ -325,6 +454,55 @@ namespace Crossing
         {
             Vector3 normal = Grade(map,point,RidgeWalkerFit.For(side,kind,true).PlantRadius);
             return normal.x==0 && normal.z==0 ? default : Quaternion.FromToRotation(Vector3.up,normal);
+        }
+
+        private static void Turn(ref Pose pose,float dt) =>
+            pose.Heading=Mathf.SmoothDampAngle(pose.Heading,pose.Facing,ref pose.TurnRate,
+                .085f,RidgeDesigns.Landmark(pose.Kind) ? 64f : 390f,dt);
+
+        // Drive ground and deck feet with one integrator. Only movement
+        // relative to the current surface contributes to signed travel.
+        private static void AnimateWalker(ref Pose pose,int id,bool worldScale,Vector3 delta,
+            float previous,bool moving,float dt,float lintelStride)
+        {
+            if (moving)
+            {
+                // WalkerPose and Lintel both plant along local +Z. Back
+                // through the first part of a reversal, then advance as
+                // the hull turns. A stop never resets the stride.
+                float yaw = Mathf.LerpAngle(previous,pose.Heading,.5f);
+                Vector3 forward = Quaternion.Euler(0,yaw,0) * Vector3.forward;
+                pose.Travel += Vector3.Dot(delta,forward);
+            }
+            if (pose.Kind != Hull.Lead)
+            {
+                pose.Gait = Mathf.MoveTowards(pose.Gait, moving ? 1 : 0, dt * 6);
+                pose.Weight = Mathf.SmoothStep(0,1,pose.Gait);
+            }
+            else pose.Weight = Mathf.MoveTowards(pose.Weight, moving ? 1 : 0, dt * 10);
+            if (pose.Kind==Hull.Lead || !RidgeDesigns.Added(pose.Kind))
+            {
+                Rig rig=pose.Kind==Hull.Lead ? (pose.Faction==Side.FarShore ? Rig.Lintel : Rig.Carrier) :
+                    RidgeCompany.Armoured(pose.Kind,pose.Faction) ? Rig.Heavy : Rig.Light;
+                Plant(ref pose.ContactPlane,ref pose.Flight,ref pose.Transfers,delta,previous,pose.Heading,
+                    dt,id,rig,lintelStride,pose.Kind,pose.Faction,worldScale);
+            }
+        }
+
+        // Back up the last step while on dry, unobstructed ground. In a
+        // cold view on the approach adopt the observable bow alignment.
+        private bool BackingIn(DuelView view,Contact unit,Vector3 point,out float heading)
+        {
+            heading=0;
+            if(!unit.WorldScale || unit.State!=Work.Board || unit.BoardingId<=0 || !view.Reports(unit) ||
+               !live.TryGetValue(unit.BoardingId,out var host) || host.Pose.Kind!=Hull.Ferry ||
+               host.Pose.Seat!=unit.Seat) return false;
+            var target=RidgeField.World(unit.TargetX,unit.TargetY,view.Layout.Station);
+            float reach=Mathf.Max(1.2f,unit.Speed*.001f);
+            float dx=point.x-target.x,dz=point.z-target.z;
+            if(dx*dx+dz*dz>reach*reach) return false;
+            heading=host.Pose.Heading;
+            return true;
         }
 
         public float Advance(DuelView view, ValleyScene valley, float frameDelta, float lintelStride)
@@ -396,10 +574,10 @@ namespace Crossing
                         facing=new Vector3(unit.FaceX,0,-unit.FaceY);
                     else if (!moving && target > 0 && live.TryGetValue(target,out var opponent))
                         facing = opponent.Sample(clock,out _) - p;
-                    if (facing.sqrMagnitude > 1e-12f)
+                    if(BackingIn(view,unit,p,out float bow)) pose.Facing=bow;
+                    else if (facing.sqrMagnitude > 1e-12f)
                         pose.Facing = Mathf.Atan2(facing.x,facing.z) * Mathf.Rad2Deg;
-                    pose.Heading = Mathf.SmoothDampAngle(previous,pose.Facing,
-                        ref pose.TurnRate,.085f,RidgeDesigns.Landmark(unit.Kind) ? 64f : 390f,dt);
+                    Turn(ref pose,dt);
                 }
 
                 // Stopped actors retain the sampled height. Advance the feet
@@ -414,29 +592,21 @@ namespace Crossing
                         delta.y = 0;
                     }
                 }
-                if (moving)
-                {
-                    // WalkerPose and Lintel both plant along local +Z. Back
-                    // through the first part of a reversal, then advance as
-                    // the hull turns. A stop never resets the stride.
-                    float yaw = Mathf.LerpAngle(previous,pose.Heading,.5f);
-                    Vector3 forward = Quaternion.Euler(0,yaw,0) * Vector3.forward;
-                    pose.Travel += Vector3.Dot(delta,forward);
-                }
-                if (unit.Kind != Hull.Lead)
-                {
-                    pose.Gait = Mathf.MoveTowards(pose.Gait, moving ? 1 : 0, dt * 6);
-                    pose.Weight = Mathf.SmoothStep(0,1,pose.Gait);
-                }
-                else pose.Weight = Mathf.MoveTowards(pose.Weight, moving ? 1 : 0, dt * 10);
-                if (unit.Kind==Hull.Lead || !RidgeDesigns.Added(unit.Kind))
-                {
-                    Rig rig=unit.Kind==Hull.Lead ? (pose.Faction==Side.FarShore ? Rig.Lintel : Rig.Carrier) :
-                        RidgeCompany.Armoured(unit.Kind,pose.Faction) ? Rig.Heavy : Rig.Light;
-                    Plant(ref pose.ContactPlane,ref pose.Flight,ref pose.Transfers,delta,previous,pose.Heading,
-                        dt,unit.Id,rig,lintelStride,unit.Kind,pose.Faction,unit.WorldScale);
-                }
+                AnimateWalker(ref pose,unit.Id,unit.WorldScale,delta,previous,moving,dt,lintelStride);
                 pose.Position = p;
+            }
+            foreach(var pair in aboard)
+            {
+                var track=pair.Value;
+                ref Pose pose=ref track.Pose;
+                var p=track.Sample(clock,out _);
+                Vector3 delta=p-pose.Position;
+                delta.y=0;
+                float previous=pose.Heading;
+                pose.Facing=0;
+                Turn(ref pose,dt);
+                AnimateWalker(ref pose,pair.Key,true,delta,previous,delta.sqrMagnitude>1e-12f,dt,lintelStride);
+                pose.Position=p;
             }
             return dt;
         }

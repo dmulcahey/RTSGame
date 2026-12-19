@@ -19,6 +19,20 @@ namespace Crossing
         private readonly ViewRig rig;
         private readonly Transform lintel, walker;
         private readonly RidgeMotion motion;
+
+        // Resolve a reported hit only against this seat's mounted, current
+        // kit. A missing renderer must not turn into a hit on an empty pad.
+        internal bool ImpactPoint(DuelView report,Contact target,Vector3 start,Vector3 aim,out Vector3 point)
+        {
+            point=aim;
+            if(industry==null || !ReferenceEquals(report,view) || !motion.Visible(target.Id) ||
+                !industry.TryPickKit(report,target,out var kit) || (aim-start).sqrMagnitude<1e-8f) return false;
+            var ray=new Ray(start,aim-start);
+            if(!kit!.Hit(lens,presentation,ray,out var depth,solidOnly:true)) return false;
+            point=ray.GetPoint(depth);
+            return true;
+        }
+
         private Vector3 Span => view!=null ?
             RidgeField.World(RidgeLayout.OriginX,(view.Layout.Top+view.Layout.Bottom)/2,view.Layout.Station) :
             RidgeField.World(RidgeLayout.OriginX,(RidgeLayout.MinY+RidgeLayout.MaxY)/2);

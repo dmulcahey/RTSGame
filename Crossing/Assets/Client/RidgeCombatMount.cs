@@ -57,6 +57,9 @@ namespace Crossing
         }
 
         private Vector3 chassis, eventAim;
+        private readonly bool scaled;
+        private readonly Vector3 pivot;
+        private Quaternion firingTurn;
         private float shotTime = float.NegativeInfinity;
         private int load = -1;
         private bool second;
@@ -99,6 +102,8 @@ namespace Crossing
         {
             this.deck = deck;
             bool heavy = kind == Hull.Heavy;
+            scaled = fit.Scaled;
+            pivot = Hinge(kind,fit);
             // The Heavy chassis mesh now includes the fixed shoulder and bearing.
             head = RidgeKit.Place(deck, Key(kind,faction), Vector3.zero, surface);
             recoilScale = faction == Side.Custodians ? .68f : .86f;
@@ -138,16 +143,41 @@ namespace Crossing
             }
         }
 
-        private void Point(Vector3 aim, float recoil)
+        // Preserve the existing deck bearing while elevating the rigid head.
+        // Solve in its unrotated frame. A paired bore has a lateral offset
+        // and neither muzzle necessarily crosses the centre of the bearing.
+        private static Vector3 Hinge(Hull kind,RidgeWalkerFit fit) =>
+            kind==Hull.Heavy ? Vector3.up*(Bearing*fit.Head.y) : Vector3.zero;
+
+        private static Quaternion Sight(Vector3 target,Vector3 socket)
         {
-            aim.y = 0;
-            var local = deck.InverseTransformDirection(aim);
-            local.y = 0;
-            var yaw = local.sqrMagnitude < 1e-8f ? Quaternion.identity : Quaternion.LookRotation(local);
-            head.localRotation = yaw;
+            float run=Mathf.Sqrt(Mathf.Max(0,target.x*target.x+target.z*target.z-socket.x*socket.x));
+            float reach=Mathf.Sqrt(Mathf.Max(0,run*run+target.y*target.y-socket.y*socket.y));
+            float yaw=Mathf.Atan2(target.x,target.z)-Mathf.Atan2(socket.x,run);
+            float rise=Mathf.Atan2(target.y,run)-Mathf.Atan2(socket.y,reach);
+            return Quaternion.Euler(-rise*Mathf.Rad2Deg,yaw*Mathf.Rad2Deg,0);
+        }
+
+        private void Point(Vector3 aim, float recoil,bool firing=false)
+        {
+            Quaternion turn;
+            Vector3 station=seatOffset;
+            if(scaled && firing)
+            {
+                turn=firingTurn;
+                station+=pivot-turn*pivot;
+            }
+            else
+            {
+                aim.y = 0;
+                var local = deck.InverseTransformDirection(aim);
+                local.y = 0;
+                turn = local.sqrMagnitude < 1e-8f ? Quaternion.identity : Quaternion.LookRotation(local);
+            }
+            head.localRotation = turn;
             var kick = Vector3.back * (recoilScale * recoil);
             if (barrel!=null) barrel.localPosition = kick;
-            else head.localPosition = seatOffset + yaw * (kick * head.localScale.z);
+            else head.localPosition = station + turn * (kick * head.localScale.z);
         }
 
         internal void Track(Vector3 position, Vector3 aim, int rounds, float seconds)
@@ -158,7 +188,7 @@ namespace Crossing
             float t = (seconds - shotTime) / .16f;
             bool kick = t >= 0 && t < 1;
             float slide = kick ? .014f * (4*t*(1-t)) : 0;
-            Point(kick ? eventAim : aim,slide);
+            Point(kick ? eventAim : aim,slide,kick);
             if (reel == null || load == rounds) return;
             load = rounds;
             if (rounds > 0) reel.localScale = ReelSeat.Loaded(fullScale,rounds);
@@ -171,8 +201,15 @@ namespace Crossing
         {
             eventAim = aim;
             shotTime = seconds;
-            Point(aim,0);
             Transform port = second && portB != null ? portB : muzzle;
+            if(scaled)
+            {
+                // Aim is the complete displacement from the reported station.
+                // Subtract the deck's current sway and pitch exactly once.
+                Vector3 target=deck.InverseTransformPoint(chassis+aim)-seatOffset-pivot;
+                firingTurn=Sight(target,Vector3.Scale(port.localPosition,head.localScale)-pivot);
+            }
+            Point(aim,0,true);
             second = !second;
             return ground + (port.position - chassis);
         }
@@ -203,8 +240,15 @@ namespace Crossing
             string key = Key(kind,faction);
             var asset = RidgeKit.RequirePrefab(key);
             Vector3 port = Socket(asset.transform,"Muzzle").localPosition;
-            var yaw = aim.sqrMagnitude < 1e-8f ? Quaternion.identity : Quaternion.LookRotation(aim);
             var fit = RidgeWalkerFit.For(faction,kind,worldScale);
+            if(worldScale)
+            {
+                var pivot=Hinge(kind,fit);
+                var seat=Vector3.Scale(socket+SeatOffset(kind,faction),fit.Body)+pivot;
+                var offset=Vector3.Scale(port,fit.Head)-pivot;
+                return ground+seat+Sight(aim-seat,offset)*offset;
+            }
+            var yaw = aim.sqrMagnitude < 1e-8f ? Quaternion.identity : Quaternion.LookRotation(aim);
             return ground + yaw * (Vector3.Scale(socket + SeatOffset(kind,faction),fit.Body)
                 + Vector3.Scale(port,fit.Head));
         }

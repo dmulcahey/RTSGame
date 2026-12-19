@@ -42,6 +42,8 @@ namespace Crossing
         }
         private readonly Bounds swept, heavySweep;
         private readonly View main = new View(), river = new View();
+        private readonly Dictionary<Mesh,RidgeRampSupport.Pads> pads=new();
+        private readonly List<(RidgeRampSupport[] deck,Matrix4x4 inverse,bool deployed)> decks=new();
         private bool reflecting;
 
         // Main lens only. MirrorOnly and ShadowOnly are disjoint subsets of Culled.
@@ -73,6 +75,7 @@ namespace Crossing
 
         public void Begin(Camera lens, Camera mirror)
         {
+            decks.Clear();
             Close = Medium = Far = Culled = MirrorOnly = ShadowOnly = 0;
             main.Begin(lens, true);
             reflecting = mirror.enabled;
@@ -82,6 +85,7 @@ namespace Crossing
 
         public void Clear()
         {
+            decks.Clear();
             Close = Medium = Far = Culled = MirrorOnly = ShadowOnly = 0;
             reflecting = false;
             main.Clear();
@@ -146,12 +150,31 @@ namespace Crossing
             Object.Destroy(basalt);
         }
 
+        // A heel may be on the plate while the actor is still on the land
+        // roster. Resolve support after submitting both sets to each lens.
+        internal void Ground(RidgeRampSupport[] deck,Matrix4x4 inverse,bool deployed) =>
+            decks.Add((deck,inverse,deployed));
+
+        private Vector4 Contact(in Walker walker,Mesh mesh,int lod)
+        {
+            if(lod<2)
+                foreach(var item in decks)
+                {
+                    var local=item.inverse*walker.Pose;
+                    var surface=item.deck[lod];
+                    if(!surface.Near(local,item.deployed)) continue;
+                    if(!pads.TryGetValue(mesh,out var feet)) pads[mesh]=feet=new(mesh);
+                    return surface.Solve(feet,local,walker.Plane,walker.Flight,item.deployed);
+                }
+            return default;
+        }
+
         private struct Walker
         {
             internal Matrix4x4 Pose;
             internal bool Heavy;
             internal int Serial, Next;
-            internal Vector4 Plane, Flight;
+            internal Vector4 Plane, Flight, Support;
             internal float Stride, Motion, Loss;
         }
 
@@ -167,6 +190,8 @@ namespace Crossing
             private static readonly int Stride = Shader.PropertyToID("_Stride");
             private static readonly int Plant = Shader.PropertyToID("_HeavyPlant");
             private static readonly int Swing = Shader.PropertyToID("_HeavySwing");
+            private static readonly int Footing = Shader.PropertyToID("_RidgeSupport");
+            private readonly Vector4[] supports = new Vector4[Capacity];
             private readonly Vector4[] contacts = new Vector4[Capacity], flights = new Vector4[Capacity];
             private static readonly int Motion = Shader.PropertyToID("_Motion");
             private readonly Plane[] planes = new Plane[6];
@@ -283,6 +308,11 @@ namespace Crossing
             {
                 foreach (var pair in cells)
                 {
+                    var cell = pair.Key;
+                    bool shore = cell.side == Side.FarShore;
+                    Mesh[] levels = cell.heavy ? (shore ? company.heavyFS : company.heavyCU)
+                        : (shore ? company.farShore : company.custodians);
+                    var hull = levels[cell.lod];
                     int n = 0;
                     for (int i = pair.Value; i >= 0; i = instances[i].Next)
                     {
@@ -293,6 +323,8 @@ namespace Crossing
                         losses[n] = walker.Loss;
                         contacts[n]=walker.Plane;
                         flights[n]=walker.Flight;
+                        if(company.decks.Count>0) walker.Support=company.Contact(walker,hull,cell.lod);
+                        supports[n]=walker.Support;
                         motion[n++] = walker.Motion;
                     }
                     properties.SetFloatArray(Identity, serial);
@@ -301,10 +333,9 @@ namespace Crossing
                     properties.SetFloatArray(RidgeCondition.Amount,losses);
                     properties.SetVectorArray(Plant,contacts);
                     properties.SetVectorArray(Swing,flights);
-                    var cell = pair.Key;
+                    properties.SetVectorArray(Footing,supports);
                     // Unity derives a tight combined bound per occupied cell.
                     // Layer 8 also keeps the walkers out of the static deck probe.
-                    bool shore = cell.side == Side.FarShore;
                     Material paint = cell.heavy ? (shore ? company.basalt : company.ivory)
                         : (shore ? company.gold : company.cobalt);
                     var draw = new RenderParams(paint)
@@ -313,9 +344,6 @@ namespace Crossing
                         shadowCastingMode = cell.shadow ? ShadowCastingMode.ShadowsOnly : ShadowCastingMode.On,
                         receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
                     };
-                    Mesh[] levels = cell.heavy ? (shore ? company.heavyFS : company.heavyCU)
-                        : (shore ? company.farShore : company.custodians);
-                    var hull = levels[cell.lod];
                     Graphics.RenderMeshInstanced(draw, hull, 0, poses, n);
                 }
             }

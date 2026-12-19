@@ -15,6 +15,7 @@ namespace Crossing
     {
         private const int Cell = 2000; // millimetres
         private readonly Material mist = new Material(Resources.Load<Shader>("Valley/RidgeShroud"));
+        internal int ExposureQueue => mist.renderQueue + 1;
         // Each sheet receives ordinary filtered reports, even when the
         // spectator looks elsewhere. ID keys match reports within a single
         // sheet. Neither the markers nor the overlay carry selectable actors.

@@ -14,7 +14,7 @@ Open **Map**, choose a coast or inland survey, then review cover and resources. 
 
 ### Your first delivery
 
-1. **Pick a home.** Choose **Deploy** to use the proposed site. To move it first, choose **Place HQ**, click inside the starting alloy ring and select **Use site** or press Enter. Check the green starting positions and the amber pickup and delivery marks. **Show ring** brings the site back into view. The first HQ is free.
+1. **Pick a home.** Choose **Deploy** for the suggested start or **HQ and crew** to move it. Place the free HQ on supported ground, choose **Use site**, then use the left and right arrows to position individual units. Moving the HQ resets its crew to suggested positions. The ore marks are advice. If both players pick overlapping starts, both can revise their placements privately.
 2. **Put workers on alloy.** Select workers and right-click the nearby alloy deposit. A load only pays when it reaches a completed HQ or depot. Watch the carrier as it returns. If the board has northern works, press **V** and check your opening choice.
 3. **Start the works.** Far Shore can **Anchor here** for free at a suitable location. Until the foundry is anchored, workers can gather but cannot finish refining. **Move foundry** lets you choose a different location before committing. Check the displayed ore reserve and leave room for the full ring. The completed anchor is permanent. Custodians can **Connect civic** for free, with a continuing power demand, or use an empty worker and **Place plant** when they can afford independent works.
 4. **Scout and expand.** Press **B** to select your HQ. Train a scout and right-click open ground to set a rally. Press **G** for scouts. Look for rare ore, a shorter route for your carriers and a way across the river. Use a depot to receive loads closer to the source.
@@ -22,11 +22,13 @@ Open **Map**, choose a coast or inland survey, then review cover and resources. 
 
 ### Build on the ground you choose
 
-Select an empty worker and choose a building. Move the outline to the exact site, inspect the footprint and approaches, then left-click to send the worker. Roads are landmarks. Your units can cross open ground away from them. Keep exits, landing space and delivery lanes clear.
+Select an empty worker and choose a building. Move the outline to the site and left-click to send the worker. Use comma and period to turn by 15°. Hold Shift for 1° or Alt for 0.1°. **Z** copies a nearby friendly building’s heading and **R** resets it. For a precise order press **N**, enter X and Y in millimetres and optionally a clockwise angle in degrees. Enter pins the preview. Enter again confirms it. Backspace releases it.
 
-After deployment you can place an HQ, depot or tower anywhere your crew can reach and the footprint fits. Choose an eligible shoreline for a dock. A preview uses the information you have. The crew checks the site again on arrival. If another unit occupies the space, clear it. If a builder is interrupted after work begins, select an available worker and right-click the unfinished foundation.
+Build on supported ground with room for the foundation. A dock also needs a suitable shoreline. **F6** shows possible work positions, **F7** gun range and **F8** sight where available. A range circle cannot tell you whether a shot will clear a building. A site last seen in fog may have changed. The crew checks it on arrival.
 
-Completed buildings, foundations and paid placements count toward the building limit. Use **Admin → Buildings** to view the limits per side. A lower limit preserves existing commitments. Select a producer and right-click land or a deposit for a rally. A dock takes a rally on open water. Use **J** to inspect a job and its quoted cost, or cancel it while eligible.
+You can wall off a road, block a factory exit or strand a delivery. An accepted order may wait until you open access. Move blocking units, create another route or cancel the order if it is still eligible. If work has begun, an available worker can resume it by right-clicking the unfinished foundation.
+
+Standard settings allow 64 ground sites and 128 mobile units per side. Buildings, foundations and paid placements share the site allowance. Passengers and paid recruits count toward the mobile allowance. **Admin** lets you set smaller limits. Lowering a limit preserves existing commitments. Select a producer and right-click land or a deposit for a rally. A dock uses open water. Use **J** to inspect a paid job and its exit or to cancel while eligible.
 
 ### Field operations
 
@@ -41,20 +43,20 @@ Select a worker, producer or specialist and press **L** for **Operations**. A wo
 
 Order a Sifter to gather at a seam. Select the loaded Sifter and choose **Dispatch Thimble** to transfer the ore to an idle, empty hauler. Check the hauler at the receiver to see the credit. A scout can **Report from here** while stationary. Guards and heavies can deploy and pack up again.
 
-At a completed depot, **Tech** offers one permanent doctrine. Custodians choose **Mutual aid** for shared power and quicker repairs or **Local reserve** for battery backup and faster guard training. Far Shore chooses **Light frames** for quicker workers and packing or **Deep footings** for stronger defence and longer kiln runs. Siege works unlocks heavies. Choose between Optics and Tools as needs change. The Care or Watch link needs two complete depots. Rebuild a lost depot to restore the link.
+Select a completed depot and open **Tech**. Each depot can study one subject at a time. Other depots can run different studies in parallel. Your first choice of doctrine is permanent. Custodians choose **Mutual aid** for shared power and quicker repairs or **Local reserve** for battery backup and faster guard training. Far Shore chooses **Light frames** for quicker workers and packing or **Deep footings** for stronger defence and longer kiln runs. Siege works unlocks heavies. Choose between Optics and Tools as needs change. The Care or Watch link needs two complete depots. Rebuild a lost depot to restore the link.
 
 * **Procession**. Power a clinic, choose a doctrine and complete two substations. Order one Procession from a substation. Use **Start service** and keep the home works, power and compute available. If support fails, the Procession parks. Check passengers in **U** while recovering support.
-* **House mover**. Choose a doctrine, complete a radiator yard and build two cranes. Order the mover from a crane. Use **Lift site** on a nearby workshop or radiator yard, then **Deliver to crane** to select the other crane. The packed site stops producing. Its original plot stays reserved for **Return** if the destination is blocked. The main kiln stays in place.
+* **House mover**. Choose a doctrine, complete a radiator yard and build two cranes. Order the mover from a crane. Use **Lift site** on a nearby workshop or radiator yard, then **Deliver to crane** to select the receiving crane. Choose a drop within reach. The packed site stops producing. Once lifted, the old plot can be reused. Keep it clear if you want to return there.
 
-Both projects need a full-size assembly bay next to the producer. Set the rally point before ordering to favor a clear route. Once paid, the project keeps that bay even if you move the rally point. Move traffic clear of the completed machine to let it leave. Click a fitted part to select its producer.
+Both projects need room for the full machine. In **Operations**, choose a position and heading within reach of the producer or use the suggested bay. Paid work can wait for access. Once assembly begins the parts occupy the ground. Move traffic clear so the completed machine can leave. Click a fitted part to select its producer.
 
 An opponent must see both the producer and its bay to see the assembly. Scouting reveals the parts in place at each quarter of the build. The order, payment and exact countdown stay private.
 
 ### Open a route
 
 * **Woodlots** · Select an empty worker and right-click a visible woodlot. You can also use **T → Next woodlot → Clear woodlot**. Armed units can attack a blocking grove from **T**. Removing tree cover from a rocky screen leaves the underlying rock in place.
-* **Crossings** · Select an unloaded worker and press **K**. Pick an unused permit, choose **View banks** and then **Choose site**. Click between the marked banks. To adjust the centre line before dispatch, use **Preview near worker**, the north and south arrows and Enter. Use **Prev** and **Next** to see other reaches. Esc cancels a preview.
-* **Permits** · On new boards, **Field** is independent of **Extra A** and **Extra B**. Each can use any reach with room for both landings. **Admin → Crossings → Outer bridge limit** controls the two extras together. A lower limit preserves paid work and existing footings. Older boards retain their own options.
+* **Crossings** · Select an unloaded worker and press **K**. Choose a permit, **View banks** and **Choose site**. Pick one point on each bank. To enter exact positions press **N** and enter the west and east Y coordinates in millimetres. Check the deck angle and both landings, then press Enter. Esc cancels the preview.
+* **Permits** · The crossings panel lists built and planned spans and the next available site. Standard settings allow up to 27 outer permits. The actual number of usable crossings depends on the banks and occupied ground. A lower match limit preserves paid commitments and existing footings.
 * **Repairs and demolition** · Dispatch reserves the alloy. Stopping before work begins returns it. After work begins, that alloy is spent. A completed deck fixes its location, even after a breach. Use **K** to repair a broken crossing or direct armed units to breach one in sight. Move everyone off the failing section when warned. Scout the far landing before sending your carriers.
 
 ### Work the coast
@@ -83,7 +85,7 @@ Wait for boarding to finish before moving a ferry. Check the passenger list and 
 | **P** | Pause and plan | In solo play, queue or remove orders while paused. Resume to submit the plan for validation. |
 | **F2** | Admin | Review shared settings. Solo play also allows inspection, stepping and live edits. |
 
-If a route is on hold, check what the unit can see. Scout a danger, clear the obstacle or issue a new order. A standing order may wait when the same unit would accept an explicit destination.
+**Direct** lets you send a unit into known danger. Choose **Cautious** for route checks. Choose **Formation** to spread arrivals or **Same point** to give everyone the same destination. A **Pinned** rally waits for the chosen point or source. **Automatic** can select an alternative. A cut route can resume when access returns. Use **Stop** to clear the route and queue.
 
 ### Selection and camera
 
@@ -91,6 +93,9 @@ If a route is on hold, check what the unit can see. Scout a danger, clear the ob
 | --- | --- |
 | Select, add or remove, select a group | Click, Shift-click, drag a box |
 | Move, gather, attack, repair or rally | Right-click the destination or target |
+| Append an eligible order | Shift and right-click |
+| Move to an exact point, attack while moving | Alt and right-click, X and right-click |
+| Select the carriers of a saved group | Alt plus the group number |
 | Select idle workers, HQ, army, scouts or all | I, B, F, G, Command-A or Ctrl-A |
 | Save a formation and recall it | Command or Ctrl plus 1–9, then the digit |
 | Detach the selected members from a saved group | Command or Ctrl plus Shift and its digit |
@@ -108,7 +113,7 @@ Use **Map** in the lobby to roll a board, choose Compact or Standard, adjust the
 
 For solo play, choose a strategy and a raid memory interval in **Admin → Solo opponent**. **Home patrol reaction** sets how often free patrols can respond to visible raiders on their bank. Zero follows the planning interval under **Opening**. Changing this setting leaves automatic fire and the Watch playback speed alone. Each new battle starts with fresh AI memory.
 
-For a human match, both players need the same build and native helper. This release uses DL23. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players can position their HQ before committing. Choose **Review rules & ready**, review the shared settings, then choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
+For a human match, both players need the same build and native helper. This release uses DL24. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players can position their HQ before committing. Choose **Review rules & ready**, review the shared settings, then choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
 
 ### Watch a simulation
 
@@ -125,6 +130,8 @@ From the lobby, open **Saves & replays**. Select an unfinished solo game and cho
 Finished solo games, matches you host and AI games you watch through the result appear here as replays. Choose **Watch replay** to open one paused. Drag the timeline and release it to jump. **Space** plays or pauses, **,** goes back one tick and **.** steps forward. Use **‹** and **›** to inspect orders at a single tick. Press **1** for the full map when available, **2** for West and **3** for East. Each bank shows its own view.
 
 To try a different order, pause at a playable point after deployment and before the result. Choose **Practice · West**. You take the west side in a new solo game against the AI. Save it to keep your branch. The original match remains available. For a file that has moved, select **Refresh**. Incompatible entries need the game version that wrote them.
+
+Older compatible matches keep their original map, rules and placement model. New matches on a saved map use current dimensions. A replay that fails its integrity or compatibility checks stays on disk for review.
 
 ### Rules and inspection
 
@@ -189,6 +196,8 @@ Walkers already across continue. The prototype retrieves those still on the brid
 **Replay collapse** starts a fresh crossing with the current exercise settings. It does not replay a recording of mouse events. Changing army size or switching between **Offline** and **Local dedicated** also starts over. The panel shows server checks, moving and held counts. You can adjust spacing, speed, maximum health and impact there. Health changes preserve the surviving members’ percentage, rounded to the nearest hit point.
 
 ## Project checks
+
+For changes to dimensions, see [Resizing a Ridge design](Tools/Scale.md). Use the **SCALE** suite for both banks, intentional obstruction, vision, cargo, research, network fields, bridge endpoints and the coast.
 
 Use the [scenario guide](Tests/SCENARIOS.md) to record a match, replay a failure, fork at a tick or run the original expectations after a data upgrade. Use [offscreen Watch](Tools/Watch.md) to inspect a named camera stop.
 
