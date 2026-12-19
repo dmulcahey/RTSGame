@@ -241,7 +241,7 @@ namespace Crossing
             latest = view;
         }
 
-        private static float Surface(ValleyScene valley, Vector3 p, Hull kind) =>
+        internal static float Surface(ValleyScene valley, Vector3 p, Hull kind) =>
             valley.SurfaceY(p.x,p.z) + (kind != Hull.Lead && RidgeStats.Mobile(kind) ? .002f : 0);
 
         public float Advance(DuelView view, ValleyScene valley, float frameDelta)

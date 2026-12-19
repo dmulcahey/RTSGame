@@ -46,6 +46,10 @@ At a completed depot, **Tech** offers one permanent doctrine. Custodians choose 
 * **Procession**. Power a clinic, choose a doctrine and complete two substations. Order one Procession from a substation. Use **Start service** and keep the home works, power and compute available. If support fails, the Procession parks. Check passengers in **U** while recovering support.
 * **House mover**. Choose a doctrine, complete a radiator yard and build two cranes. Order the mover from a crane. Use **Lift site** on a nearby workshop or radiator yard, then **Deliver to crane** to select the other crane. The packed site stops producing. Its original plot stays reserved for **Return** if the destination is blocked. The main kiln stays in place.
 
+Both projects need a full-size assembly bay next to the producer. Set the rally point before ordering to favor a clear route. Once paid, the project keeps that bay even if you move the rally point. Move traffic clear of the completed machine to let it leave. Click a fitted part to select its producer.
+
+An opponent must see both the producer and its bay to see the assembly. Scouting reveals the parts in place at each quarter of the build. The order, payment and exact countdown stay private.
+
 ### Open a route
 
 * **Woodlots** · Select an empty worker and right-click a visible woodlot. You can also use **T → Next woodlot → Clear woodlot**. Armed units can attack a blocking grove from **T**. Removing tree cover from a rocky screen leaves the underlying rock in place.
@@ -104,7 +108,7 @@ Use **Map** in the lobby to roll a board, choose Compact or Standard, adjust the
 
 For solo play, choose a strategy and a raid memory interval in **Admin → Solo opponent**. **Home patrol reaction** sets how often free patrols can respond to visible raiders on their bank. Zero follows the planning interval under **Opening**. Changing this setting leaves automatic fire and the Watch playback speed alone. Each new battle starts with fresh AI memory.
 
-For a human match, both players need the same build and native helper. This release uses DL22. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players can position their HQ before committing. Choose **Review rules & ready**, review the shared settings, then choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
+For a human match, both players need the same build and native helper. This release uses DL23. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players can position their HQ before committing. Choose **Review rules & ready**, review the shared settings, then choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
 
 ### Watch a simulation
 

@@ -19,7 +19,7 @@ namespace Crossing
         {
             if (!works) return "Right-click Alloy with a worker to gather.";
             return team==Side.FarShore
-                ? "Choose open ground and anchor to refine alloy."
+                ? "Anchor on open ground to refine alloy."
                 : $"Civic uses {rules.WorksReserve} MW or build for {rules.WorksBuildPrice} alloy.";
         }
 
@@ -46,7 +46,10 @@ namespace Crossing
             {
                 string title=NameOf(team);
                 if (local)
-                    title+=$"\nBridge {adminNext.BridgePrice(team,true)} alloy · {adminNext.BridgeTicks(team,true)/(float)Duel.Rate:0.#} s";
+                {
+                    string alloy=CompactCommands ? "A" : " alloy";
+                    title+=$"\nBridge {adminNext.BridgePrice(team,true)}{alloy} · {adminNext.BridgeTicks(team,true)/(float)Duel.Rate:0.#} s";
+                }
                 ui.Button(new Rect(left,y+199,176,46),title,()=>side=team,
                     active:side==team,enabled:local,size:15);
             }
@@ -134,16 +137,16 @@ namespace Crossing
                 paid ? StockAmount(v.DeliveredRare,v.RareFraction)+" rare credited" : "";
             if (producer==null && pausedDepot==0) return default;
             if (!depot && pausedDepot>0)
-                return (FirstFocus.Resume,pausedDepot,"Depot needs a worker","Right-click it to resume for free.","Find depot");
+                return (FirstFocus.Resume,pausedDepot,"Depot needs a worker","Right-click to resume free.","Find depot");
             if (works.Phase==SitePhase.Disabled && !works.Committed)
-                return (FirstFocus.Works,0,"Rebuild your works","Select an empty worker, then V.","View works");
+                return (FirstFocus.Works,0,"Rebuild your works","Choose a free worker, then V.","View works");
             if (works.Phase==SitePhase.Cold && fs)
                 return (FirstFocus.Works,0,"Anchor your foundry",
-                    "V   Pick clear ground. Loads wait for anchoring.","View works");
+                    CompactCommands ? "V   Anchor to earn alloy." : "V   Pick clear ground. Loads wait for anchoring.","View works");
             int due=v.Config.WorksBuildPrice-v.Stock;
             if (works.Phase==SitePhase.Cold && (paid || due<=0))
                 return (FirstFocus.Works,0,paid?receipt:"Choose your supply",
-                    due>0?$"{due} more alloy for independent works.":"V   Civic or independent works.","View works");
+                    due>0?$"Plant needs {due} more alloy.":"V   Civic or independent.","View works");
             if (hauler!=null && !paid)
             {
                 string cargo=hauler.Cargo>0 ? $"{hauler.Cargo} raw aboard" :
@@ -154,7 +157,7 @@ namespace Crossing
                     "Ore pays only on delivery.","Follow");
             }
             if (!paid && !free && works.Busy && works.Builder>0)
-                return (FirstFocus.Follow,works.Builder,"Worker assigned to works","Gather when your worker is free.","Follow");
+                return (FirstFocus.Follow,works.Builder,"Worker assigned to works","Gather once free.","Follow");
             if (alloy && (depot || building))
             {
                 if (depot && scout?.State==Work.Move)
@@ -162,19 +165,19 @@ namespace Crossing
                 if (scout!=null)
                     return (FirstFocus.Select,scout.Id,receipt,"Right-click ground to scout.","Select scout");
                 if (producer!=null)
-                    return (FirstFocus.Select,producer.Id,receipt,training ? "Scout queued · check crews with J." :
+                    return (FirstFocus.Select,producer.Id,receipt,training ? "Scout queued · J for crews." :
                         $"Scout {v.Config.Price(Hull.Scout)} alloy · HQ or depot","Select base");
             }
             if (producer!=null && !free && hauler==null && !paid)
-                return (FirstFocus.Select,producer.Id,"No idle worker","Check crew and worker training.","Select base");
+                return (FirstFocus.Select,producer.Id,"No idle worker","Check worker training.","Select base");
             int price=v.Config.Price(Hull.Depot);
             if (alloy && !depot && !building && v.Stock>=price)
-                return (FirstFocus.Build,0,receipt,$"Depot {price} alloy · left-click open ground.","Place depot");
+                return (FirstFocus.Build,0,receipt,CompactCommands ? $"Depot {price} · Pick a site." : $"Depot {price} alloy · left-click open ground.","Place depot");
             int node=OpeningAlloy(v);
             if (node<0) return default;
             string detail=works.Phase==SitePhase.Cold ? $"V · Civic free or +{due} for plant" :
                 alloy ? $"Depot {price} · {price-v.Stock} alloy short" :
-                paid ? "Right-click Alloy with a worker." : "Use idle workers for deliveries.";
+                paid ? "Worker · Right-click Alloy." : "Send idle workers to haul.";
             return (FirstFocus.Alloy,node,paid?receipt:"Right-click Alloy to gather",detail,"Find alloy");
         }
 

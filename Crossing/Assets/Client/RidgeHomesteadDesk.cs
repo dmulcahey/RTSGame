@@ -159,7 +159,7 @@ namespace Crossing
             ui.Surface(new Rect(left,14,1080,57));
             ui.Text(new Rect(left+16,14,302,57),"Place your headquarters",21,White,true);
             ui.Fit(new Rect(left+328,15,736,27),
-                $"Keep the HQ centre within {RidgeHomestead.Radius*.001f:0.#} m of your starting alloy. Later buildings can go anywhere they fit.",16,Mint);
+                $"Keep the HQ centre within {RidgeHomestead.Radius*.001f:0.#} m of starting alloy. Later buildings can go anywhere they fit.",16,Mint);
             ui.Fit(new Rect(left+328,40,736,27),"Green dots mark the lead and workers. Amber marks one pickup and delivery pair.",15,Quiet);
             float y=ui.H-96;
             ui.Surface(new Rect(left,y,1080,80));

@@ -69,6 +69,9 @@ namespace Crossing
         public bool HasRally;
         public bool RouteHeld;
         public int EscortId, FieldStage;
+        // A visible landmark build has an assigned door and a coarse physical
+        // stage. The producer's ticket, rates and clock remain owner-only.
+        public byte Bay, Fabricated;
         public int Speed, Reach, Damage, Period;
         public RidgeConfig? ActorStats;
         public int Span=-1;

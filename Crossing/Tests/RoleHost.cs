@@ -277,7 +277,7 @@ internal static partial class NetworkChecks
                 RoleOrders(map,rules,west,View,Send,WaitFor);
                 last=Math.Max(last,d.Tick);
             }
-            Console.WriteLine($"PASS DL22 paired survey {map.Code}, {west} west, fog {fog}, every draw through tick {last}");
+            Console.WriteLine($"PASS DL23 paired survey {map.Code}, {west} west, fog {fog}, every draw through tick {last}");
         }
     }
 
@@ -298,7 +298,7 @@ internal static partial class NetworkChecks
                 (test,why)=>Wait(test,why,20));
             Require(!links[1].Send(new Directive(Maneuver.Operate,1,(int)FieldOp.Deploy)),
                 "new assignment accepted after the final result");
-            Console.WriteLine($"PASS DL22 workshop pair {map.Code}, {west} west, fog {fog}, paid Cradle and Thimble actions");
+            Console.WriteLine($"PASS DL23 workshop pair {map.Code}, {west} west, fog {fog}, paid Cradle and Thimble actions");
         }
     }
 }

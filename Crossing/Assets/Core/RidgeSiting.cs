@@ -153,7 +153,8 @@ namespace Crossing
             sharedBlock=!checkedSite.HasValue && !v.Layout.Fits(site);
             if(sharedBlock) return kind==Hull.Dock ?
                 "Needs a clear shore, service face and launch lane." : "Needs clear, level land.";
-            if(RidgeActions.PadReserved(v,site)) return "Reserved return pad.";
+            if(RidgeActions.PadReserved(v,site)) return RidgeFabrication.Reserved(v,site) ?
+                "Reserved assembly bay." : "Reserved return pad.";
             checkedSite=site;
             int worker=crew.Id;
             if(RidgeBridgePermit.ReservesGround(v,worker,site)) return "Conflicts with a bridge crew.";

@@ -366,7 +366,7 @@ namespace Crossing
             u.State = Work.Idle;
         }
 
-        private static bool TargetOverlap(Hull mover, int x, int y, Hull other, int tx, int ty)
+        internal static bool TargetOverlap(Hull mover, int x, int y, Hull other, int tx, int ty)
         {
             if (!RidgeStats.Mobile(other) || RidgeStats.Marine(other) != RidgeStats.Marine(mover)) return false;
             long gap = Gap(mover, other);
@@ -808,6 +808,7 @@ namespace Crossing
                     FieldStage=FieldStatus(u),
                     Pad = RidgeStats.Mobile(u.Kind) ? -1 : u.Pad
                 };
+                if(RidgeFabrication.Product(u.Kind)!=default) ObserveAssembly(u,c,seat,all);
                 if (all || u.Seat == seat)
                 {
                     c.AimSite=u.AimSite;

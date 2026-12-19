@@ -101,16 +101,28 @@ namespace Crossing
             RidgeForklift.Place(site, surface, ServiceLift);
             var service = Fit(site, "Bench", Arm, surface);
             var operatorGroup = Reader(site, Vector3.zero, -.97f, surface);
-            Fit(site, "FrontCot", Gurney, surface);
-            Fit(site, "RearCot", Gurney, surface).localRotation = Quaternion.Euler(0, 180, 0);
+            var front = Fit(site, "FrontCot", Gurney, surface);
+            var rear = Fit(site, "RearCot", Gurney, surface);
+            var parked = Quaternion.Euler(0, 180, 0);
+            var receiving = Quaternion.Euler(0, 90, 0);
+            const float aisle = .82f, reach = 1.91f;
+            rear.localRotation = parked;
             return (unit, clock, travel) =>
             {
                 var d = unit.Detail;
                 bool repairing = d.Mode == FieldOp.Repair;
                 bool staffed = Powered(unit) && d.Deployed && (repairing || d.Mode == FieldOp.Treat);
+                // A staffed treatment shift presents the two rolling beds
+                // broadside at the thresholds. Never signal individual patients
+                // or the private, repeating repair countdown.
+                bool treating = staffed && !repairing;
+                front.localPosition = treating ? new Vector3(aisle, 0, reach) : Vector3.zero;
+                rear.localPosition = treating ? new Vector3(aisle, 0, -reach) : Vector3.zero;
+                front.localRotation = treating ? receiving : Quaternion.identity;
+                rear.localRotation = treating ? receiving : parked;
                 Show(operatorGroup, staffed);
                 operatorGroup.localPosition = repairing ? new Vector3(3.2f, DoorFloor, 2.6f)
-                    : new Vector3(-5.35f, DoorFloor, 4.03f);
+                    : new Vector3(-5.28f, DoorFloor, -6.85f);
                 service.localRotation = Quaternion.Euler(0, staffed && repairing
                     ? -35 + 38 * Mathf.Sin(clock * 1.6f) : 46, 0);
             };

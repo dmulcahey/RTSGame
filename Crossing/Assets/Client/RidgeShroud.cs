@@ -340,7 +340,8 @@ namespace Crossing
         internal IReadOnlyList<Footprint> Reports(DuelView v) =>
             displayed==v ? surveys[v.Seat].Buildings : Array.Empty<Footprint>();
 
-        internal void Present(DuelView? state, Camera lens, bool fullMap,RidgeMotion? motion=null)
+        internal void Present(DuelView? state, Camera lens, bool fullMap,RidgeMotion? motion=null,
+            RidgeSpecialistView? specialists=null)
         {
             if(state==null) { Forget(); return; }
             if(fullMap || !state.Config.Fog) { displayed=null; return; }
@@ -382,6 +383,14 @@ namespace Crossing
                     {
                         var site=new RidgeSite(c);
                         Expose(site.X,site.Y,site.HalfX,site.HalfY,false);
+                        // The bay may straddle the edge of sight. Clear only
+                        // the fitted sections authorized in this report, never
+                        // the surrounding turn space or a remembered project.
+                        if(c.Bay!=0 && specialists!=null)
+                            foreach(var part in specialists.BayBounds(c))
+                                Expose(OriginX+Mathf.RoundToInt(part.center.x*1000),
+                                    v.Layout.MainY-Mathf.RoundToInt(part.center.z*1000),
+                                    Mathf.CeilToInt(part.extents.x*1000),Mathf.CeilToInt(part.extents.z*1000),false);
                         continue;
                     }
                     // A broadside Procession must not cut a 36 m circle

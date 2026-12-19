@@ -283,6 +283,7 @@ namespace Crossing
                 string next=RidgeTitle(u.Next,v.Own);
                 if (RidgeDesigns.Added(u.Next) && RidgeDesigns.Need(v,u.Next).Length>0)
                     return $"{next} held   ·   L for requirements";
+                if (u.Bay!=0 && u.State==Work.Blocked) return $"{next} ready   ·   Clear marked bay";
                 return u.State==Work.Blocked ? $"{next} ready   ·   Clear exit" :
                     $"{next}   ·   {RidgeProgress(u)}%   ·   {u.Queued} queued";
             }
@@ -1028,6 +1029,12 @@ namespace Crossing
                 else if (own && u.Detail.Offline) name+=" · offline";
                 else if (own && u.Detail.Returning && RidgeEconomy.Trainer(u.Kind)) name+=" · cooling";
                 else if (own && u.State==Work.Blocked) name+=" · blocked";
+                else if (u.Bay!=0 && expanded)
+                {
+                    // Only fitted sections are observable on a scouted site.
+                    var project=RidgeFabrication.Product(u.Kind);
+                    name+=$" · {RidgeTitle(project,own ? v.Own : v.Rival)} {u.Fabricated}/{RidgeFabrication.Complete}";
+                }
                 else if (own && u.Queued>0) name+=expanded ? $" · {u.Queued} queued" : $" +{u.Queued}";
                 if(inspectSite && u.Maximum>0 && name.Length<=10) name+=$"  {u.Health}/{u.Maximum}";
                 // At inspection height an axial caption sits on the roof
@@ -1092,10 +1099,16 @@ namespace Crossing
             {
                 if (u.BuildTicks==0 && u.State==Work.Blocked) DrawShorePlan(v,false,u.X,u.Y,Coral);
             }
+            else if (u.Bay!=0)
+            {
+                var bay=RidgeFabrication.Location(u);
+                if (ui.Project(scene.Lens,scene.Ground(bay.X,bay.Y),out var point))
+                    ui.Edge(Center(point,22),u.State==Work.Blocked ? Coral : Amber,2);
+            }
             else if (u.State==Work.Blocked)
                 for (int i=0;i<(v.Layout.FreePlacement ? RidgeSite.ExitCount : RidgeLayout.SlotCount);i++)
                 {
-                    var exit=v.Layout.FreePlacement ? new RidgeSite(u).Exit(i) : v.Layout.ExitAt(u.Pad,i);
+                    var exit=v.Layout.FreePlacement ? RidgeConvoy.Door(new RidgeSite(u),u.Next,i) : v.Layout.ExitAt(u.Pad,i);
                     if (ui.Project(scene.Lens,scene.Ground(exit.X,exit.Y),out var mark))
                         ui.Edge(Center(mark,17),Coral,2);
                 }

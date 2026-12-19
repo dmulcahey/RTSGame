@@ -5,6 +5,7 @@ Shader "Crossing/ValleySurface"
         [Enum(None,0,Bearing,1,Winding,2)] _BronzeFinish("Heavy bronze", Float) = 0
         [ToggleUI] _CourtFinish("Market shell and apron", Float) = 0
         [ToggleUI] _RidgeEquipment("Reflect cool sky on equipment", Float) = 0
+        [HideInInspector] _RareCargo("Rare ore", Float) = 0
         _Stone("River rock", 2D) = "gray" {}
         _Asphalt("Asphalt", 2D) = "gray" {}
         _Plate("Deck", 2D) = "gray" {}
@@ -73,7 +74,7 @@ Shader "Crossing/ValleySurface"
                 float4 _RouteExtent, _ShelfBays, _ShelfLanes, _WorksPlan;
                 float4 _HighBank, _LowBanks;
                 float4 _VergeMap, _InlandWorks, _InlandEast, _OuterWorks, _OuterEast;
-                float _CanopyMix, _BronzeFinish, _CourtFinish, _RidgeEquipment;
+                float _CanopyMix, _BronzeFinish, _CourtFinish, _RidgeEquipment, _RareCargo;
             CBUFFER_END
 
             float _ValleyQuality, _ValleySeconds, _ValleyCollapse;
@@ -921,6 +922,14 @@ Shader "Crossing/ValleySurface"
                 {
                     bool concrete = i.color.a > .002 && i.color.a < .006;
                     bool paving = _FlushDeck > .5 && i.color.a > .006 && i.color.a < .010;
+                    // Match the Thimble's warm ore while retaining the cut
+                    // faces, plate grain, edge wear and ordinary lighting.
+                    if (_RidgeEquipment > .5 && _RareCargo > .5)
+                    {
+                        float grade = saturate(1.2 * sqrt(Luminance(albedo)));
+                        albedo = lerp(float3(.40,.15,.018), float3(1,.62,.17), grade);
+                    }
+                    float coated = smoothstep(.015,.22, abs(albedo.r - albedo.b));
                     float3 tile = SAMPLE_TEXTURE2D(_Plate, sampler_Plate, uv * .49).rgb;
                     float oxidized = saturate((tile.r - tile.b - .035) * 10);
                     float sheen = saturate((tile.g + tile.r) * 3.45);
@@ -931,7 +940,6 @@ Shader "Crossing/ValleySurface"
                     float visible = smoothstep(.002, .027, min(i.edges.x + i.edges.z, i.edges.y + i.edges.w));
                     float bright = Stripe(clearance, .009, max(.002, fwidth(clearance))) * visible;
                     albedo = lerp(albedo, float3(.56, .61, .64), bright * (.32 + .47 * sheen));
-                    float coated = smoothstep(.015,.22, abs(i.color.r - i.color.b));
                     metal = lerp(.66, .056, coated) * (1 - .55 * oxidized);
                     metal = lerp(metal, .91, bright);
                     float finish = SAMPLE_TEXTURE2D(_PlateRough,sampler_Stone,uv*.49).r;

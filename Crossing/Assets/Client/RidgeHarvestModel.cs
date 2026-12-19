@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using static Crossing.RidgeCollectors;
 
@@ -11,6 +12,11 @@ namespace Crossing
     {
         private readonly Action<Contact,float,float> pose;
         private static readonly Contact Rest=new();
+        private static readonly MaterialPropertyBlock RareOre=new();
+        private readonly List<Renderer> cargo=new();
+        private bool rare;
+
+        static RidgeHarvestModel() => RareOre.SetFloat("_RareCargo",1);
 
         public RidgeHarvestModel(Transform root,Hull kind,Material surface)
         {
@@ -20,10 +26,27 @@ namespace Crossing
                 Hull.Sifter => Separator(root,surface),
                 _ => throw new ArgumentOutOfRangeException(nameof(kind))
             };
-            pose(Rest,0,0);
+            Pose(Rest,0,0);
         }
 
-        public void Pose(Contact unit,float clock,float travel) => pose(unit,clock,travel);
+        // Bind all LOD children once, including the inactive scoop and falling
+        // pieces. The same reported batch moves between them during a pour.
+        private Transform Pile(Transform root)
+        {
+            cargo.AddRange(root.GetComponentsInChildren<Renderer>(true));
+            return root;
+        }
+
+        public void Pose(Contact unit,float clock,float travel)
+        {
+            bool gold=unit.Cargo>0 && unit.CargoKind==1;
+            if(rare!=gold)
+            {
+                foreach(var part in cargo) part.SetPropertyBlock(gold ? RareOre : null);
+                rare=gold;
+            }
+            pose(unit,clock,travel);
+        }
 
         private static float Ease(float t) => Mathf.SmoothStep(0,1,t);
         private static bool Cutting(Contact u) => u.State==Work.Gather && u.WorkTicks>0 && u.Cargo==0;
@@ -33,10 +56,10 @@ namespace Crossing
 
         // The model sees only the cargo in its filtered report. Scale a
         // partial final batch about the floor, leaving even one unit visible.
-        private static float Volume(Contact u)
+        private float Volume(Contact u)
         {
             if(u.Cargo<=0) return 0;
-            int capacity=(u.ActorStats??RidgeConfig.Default).Load(u.CargoKind==1);
+            int capacity=(u.ActorStats??RidgeConfig.Default).Load(rare);
             return Mathf.Lerp(.12f,1f,u.Cargo/(float)Mathf.Max(1,capacity));
         }
 
@@ -53,7 +76,7 @@ namespace Crossing
             return scale;
         }
 
-        private static Action<Contact,float,float> Excavator(Transform root,Material surface)
+        private Action<Contact,float,float> Excavator(Transform root,Material surface)
         {
             var body=RidgeKit.Place(root,Sluice,Vector3.zero,surface);
             RidgeGlass.Place(body,Canopy);
@@ -62,8 +85,8 @@ namespace Crossing
             var rear=Mount(body,"RearAxle",Axle,surface);
             float radius=front.parent.localPosition.y;
             var bowl=Mount(body,"BowlPivot",Bowl,surface);
-            var scoop=Mount(bowl,"ScoopLoad",Bite,surface);
-            var hopper=Mount(body,"Hopper",HopperLoad,surface);
+            var scoop=Pile(Mount(bowl,"ScoopLoad",Bite,surface));
+            var hopper=Pile(Mount(body,"Hopper",HopperLoad,surface));
             return (unit,clock,travel)=>
             {
                 front.localRotation=middle.localRotation=rear.localRotation=
@@ -103,7 +126,7 @@ namespace Crossing
             beam.localRotation=Quaternion.Euler(pitch,yaw,0);
         }
 
-        private static Action<Contact,float,float> Separator(Transform root,Material surface)
+        private Action<Contact,float,float> Separator(Transform root,Material surface)
         {
             var body=RidgeKit.Place(root,Sifter,Vector3.zero,surface);
             var left=Mount(body,"LeftBeam",Step,surface);
@@ -114,11 +137,11 @@ namespace Crossing
             var screen=Mount(body,"ScreenPivot",RidgeCollectors.Screen,surface);
             var lift=Mount(body,"LiftPivot",Lift,surface);
             var bin=Mount(lift,"TipPivot",Bin,surface);
-            var load=Mount(bin,"BinLoad",BinLoad,surface);
+            var load=Pile(Mount(bin,"BinLoad",BinLoad,surface));
             var outlet=Socket(bin,"Discharge");
             var stream=new Transform[3];
             for(int i=0;i<stream.Length;i++)
-                stream[i]=RidgeKit.Place(body,BinLoad,Vector3.zero,surface);
+                stream[i]=Pile(RidgeKit.Place(body,BinLoad,Vector3.zero,surface));
             // The two actors face the same way. The reserved centre stand is
             // behind the Sifter and the receiving chute reaches forward.
             int spacing=RidgeConvoy.Door(new RidgeSite(0,0,Hull.Sifter,0,0),Hull.Thimble,0).X;

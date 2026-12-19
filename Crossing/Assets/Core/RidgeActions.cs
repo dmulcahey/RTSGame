@@ -55,8 +55,12 @@ namespace Crossing
             return support.Reason(kind,v.HomeWorks,!v.Config.Progression || v.Doctrine!=0);
         }
 
-        internal static string Prerequisite(DuelView v,Contact producer,Hull kind)
+        internal static string Prerequisite(DuelView v,Contact producer,Hull kind) =>
+            Prerequisite(v,producer,kind,out _);
+
+        internal static string Prerequisite(DuelView v,Contact producer,Hull kind,out byte bay)
         {
+            bay=0;
             if(producer.Seat!=v.Seat || producer.Health<=0 || producer.BuildTicks>0 ||
                 !v.Config.CanTrain(producer.Kind,kind)) return "Choose a compatible producer.";
             if(producer.Detail.Offline || producer.Kind==Hull.Workshop && producer.Detail.Mode==FieldOp.Service)
@@ -69,7 +73,8 @@ namespace Crossing
                 if(c.Kind==kind) return "Already in the field.";
                 foreach(var job in c.Jobs) if(job.Kind==kind) return "Already in production.";
             }
-            return "";
+            bay=RidgeFabrication.Choose(v,producer);
+            return bay==0 ? "Clear a full-size assembly bay beside the producer." : "";
         }
 
         public static string Eligible(DuelView v,Contact producer,Hull kind)

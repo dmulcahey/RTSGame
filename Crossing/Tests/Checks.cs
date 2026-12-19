@@ -52,6 +52,7 @@ internal static class Checks
             RunProbes(DuelChecks.FieldReports, DuelChecks.SpecialistSettings, DuelChecks.TacticalIntegration,
                 DuelChecks.ConvoyChecks, DuelChecks.CustodianServices, DuelChecks.FarShoreServices,
                 DuelChecks.IndustrialHarvest, DuelChecks.SpecialistBridges, DuelChecks.LandmarkChecks,
+                DuelChecks.FabricationChecks,
                 DuelChecks.Endings, DuelChecks.DecisionOrder, DuelChecks.ReactionCadence);
             return;
         }

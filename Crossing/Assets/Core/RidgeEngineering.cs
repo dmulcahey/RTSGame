@@ -170,6 +170,8 @@ namespace Crossing
                     bookings.AddLot(actor.Id,seat,actor.PlannedKind,actor.PlannedX,actor.PlannedY);
                 if(actor.Seat==seat && actor.Kind==Hull.Mover && layout.FreeBanks && RidgeBridgePermit.IsField(span))
                     bookings.AddFreight(seat,actor.Detail);
+                if(actor.Seat==seat && layout.FreeBanks && RidgeBridgePermit.IsField(span) && AssemblyLot(actor,out var area))
+                    bookings.AddLot(area);
             }
             return new RidgeBridgePermit(TravelFor(seat), span, Config, sides[seat], seat,
                 stock[seat], bookings);

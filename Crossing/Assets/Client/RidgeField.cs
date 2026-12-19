@@ -443,7 +443,6 @@ namespace Crossing
             }
             requestedMode = requestedFocus = -1;
             CameraPath.Present(match != null,own,dt,time);
-            shroud.Present(match,Lens,fullMap,motion);
             valley.FrameShops(Lens);
             if (walker.gameObject.activeSelf) april.SetLens(Lens);
             if (lintel.Root.gameObject.activeSelf) lintel.SetLens(Lens);
@@ -451,6 +450,7 @@ namespace Crossing
             if (radiance == null) CaptureDeck();
             industry.Present(match);
             specialists.Present(match,motion);
+            shroud.Present(match,Lens,fullMap,motion,specialists);
             campuses.Present(match);
             fleet.Present(match,motion);
             rig.Reflect();

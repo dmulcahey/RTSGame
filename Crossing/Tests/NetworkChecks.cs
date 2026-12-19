@@ -252,10 +252,10 @@ internal static partial class NetworkChecks
                 int ended=pair.owner.Latest!.Tick;
                 Wait(()=>pair.peer.Latest!.Tick>=ended,"order barrier");
             }
-            Console.WriteLine($"PASS DL22 v{survey.BoardVersion} native pair, two private outer coordinates and payments, independent refunds on both banks");
+            Console.WriteLine($"PASS DL23 v{survey.BoardVersion} native pair, two private outer coordinates and payments, independent refunds on both banks");
             return;
         }
-        Console.WriteLine("PASS DL22 Frontier native pair, 22 seams and both northern claims, private reports");
+        Console.WriteLine("PASS DL23 Frontier native pair, 22 seams and both northern claims, private reports");
     }
 
     private static (int X,int Y) NetworkLot(DuelView view,int worker)
@@ -391,7 +391,7 @@ internal static partial class NetworkChecks
             a.Send(new Directive(Maneuver.Reserve,0)) && b.Send(new Directive(Maneuver.Reserve,0)), "clear policies");
         Wait(()=>a.Latest!.KeepAlloy==0 && b.Latest!.KeepAlloy==0 && Actor(a.Latest!,attacker).Fire==FirePolicy.Free &&
             Actor(b.Latest!,defender).Fire==FirePolicy.Free, "clear acknowledgement");
-        Console.WriteLine("DL22 standing orders acknowledged on both clients, foreign stop refused, production reserves held.");
+        Console.WriteLine("DL23 standing orders acknowledged on both clients, foreign stop refused, production reserves held.");
 
         int westX = RidgeLayout.OriginX - 6000, eastX = RidgeLayout.OriginX + 6000;
         Require(a.Send(new Directive(Maneuver.Gather, eastIdle, RidgeLayout.HomeNode(east.HomePad))) &&
@@ -459,7 +459,7 @@ internal static partial class NetworkChecks
             a.Latest!.RivalHomePad<0 && b.Latest!.RivalHomePad<0, "patrol contact revealed private HQ");
         for(int i=0;i<RidgeMap.Fields;i++)
             Require(a.Latest!.Layout[i]==b.Latest!.Layout[i],"survey disagreement");
-        Console.WriteLine("PASS DL22 paired rules, fog, legal commands, physical delivery, training, expansion, focused fire and loss");
+        Console.WriteLine("PASS DL23 paired rules, fog, legal commands, physical delivery, training, expansion, focused fire and loss");
         if (siege)
         {
             SiegeOverTcp(a, b);
@@ -646,7 +646,7 @@ internal static partial class NetworkChecks
             first.Events[0].Source==rival && first.Events[0].Target==guard &&
             Actor(first,rival).Health==Actor(first,rival).Maximum, "unwanted first volley on resume");
         Read(fence.Action,fence.Unit,fence.X);
-        Console.WriteLine("DL22 two commands once before resume, only the opposing guard fired on the first tick.");
+        Console.WriteLine("DL23 two commands once before resume, only the opposing guard fired on the first tick.");
     }
 
     // Use exactly the same authority, sender, TCP client and consumer that play
@@ -849,8 +849,8 @@ internal static partial class NetworkChecks
         string[] invite = host.Invite.Split('/');
         // DUL4 expects a fixed roster and DUL5 cannot interpret repairs.
         // An otherwise valid invite must leave the guest seat available.
-        Require(DuelWire.Version == 0x32324C44u, "expected DL22");
-        foreach (uint version in new[] { 0x334C5544u, 0x344C5544u, 0x354C5544u, 0x364C5544u, 0x374C5544u, 0x384C5544u, 0x394C5544u, 0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u, 0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u, 0x39314C44u, 0x30324C44u })
+        Require(DuelWire.Version == 0x33324C44u, "expected DL23");
+        foreach (uint version in new[] { 0x334C5544u, 0x344C5544u, 0x354C5544u, 0x364C5544u, 0x374C5544u, 0x384C5544u, 0x394C5544u, 0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u, 0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u, 0x39314C44u, 0x30324C44u, 0x31324C44u, 0x32324C44u })
         using (var old = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = 2000 })
         {
             old.Connect(IPAddress.Loopback, int.Parse(invite[3]));
@@ -1021,7 +1021,7 @@ internal static partial class NetworkChecks
         Require(link.Send(new Directive(Maneuver.Concede)), "Ridge rematch end");
         Wait(() => link.Closed, "Ridge rematch closure");
         Require(link.Latest!.Winner == 1, "Ridge closure hid the final result");
-        Console.WriteLine("PASS startup/lobby cancel, AI rematch, live pause, edit, revision lock, step and DL22 plan before resume");
+        Console.WriteLine("PASS startup/lobby cancel, AI rematch, live pause, edit, revision lock, step and DL23 plan before resume");
     }
 
     private static DuelView RoundTrip(DuelView source, Action<BinaryWriter>? corrupt = null)
@@ -1035,7 +1035,7 @@ internal static partial class NetworkChecks
         using var input = new BinaryReader(bytes);
         Require(input.ReadByte() == DuelWire.Playing, "missing view marker");
         var result = DuelWire.ReadView(input);
-        Require(bytes.Position == bytes.Length, "trailing data in DL22 frame");
+        Require(bytes.Position == bytes.Length, "trailing data in DL23 frame");
         return result;
     }
 
@@ -1069,7 +1069,7 @@ internal static partial class NetworkChecks
             "rival saw private service details or a hidden event serial gap");
 
         // Exercise the read validator independently, after the encoder has
-        // accepted the genuine frame. A DL22 event ends in int, bool, int.
+        // accepted the genuine frame. A DL23 event ends in int, bool, int.
         var single = owner.WithEvents(new[] { patch });
         single.EventSerial = patch.Serial;
         foreach (var bad in new[] { (1, false, 7), (0, true, 7), (0, false, 0), (0, false, -1), (0, false, 101) })
@@ -1077,7 +1077,7 @@ internal static partial class NetworkChecks
             var mixed = patch;
             (mixed.Damage, mixed.Lethal, mixed.Repaired) = bad;
             Invalid(single.WithEvents(new[] { mixed }), "invalid repair accepted by codec");
-            Invalid(single, "invalid repair accepted by DL22 reader", output =>
+            Invalid(single, "invalid repair accepted by DL23 reader", output =>
             {
                 output.BaseStream.Seek(-9, SeekOrigin.End);
                 output.Write(mixed.Damage);
@@ -1089,7 +1089,7 @@ internal static partial class NetworkChecks
         single.Events[0].X = patch.TX;
         single.Events[0].Y = patch.TY;
         Invalid(single, "anonymous repair accepted");
-        Console.WriteLine("PASS DL22 owner-only service, visible recovery, exact charge and malformed repair refusals");
+        Console.WriteLine("PASS DL23 owner-only service, visible recovery, exact charge and malformed repair refusals");
     }
 
     // Exercise the production codec independently of pathfinding. The late
@@ -1132,7 +1132,7 @@ internal static partial class NetworkChecks
         view.EventSerial = 0;
         rival.Id = mine.Id;
         Invalid(view, "duplicate contact identity accepted");
-        Console.WriteLine("PASS DL22 sparse identities, private targets, retained impacts and malformed frame checks");
+        Console.WriteLine("PASS DL23 sparse identities, private targets, retained impacts and malformed frame checks");
     }
 
     private static void InvalidRidgePreset(string exe, string encoded)
@@ -1208,7 +1208,7 @@ internal static partial class NetworkChecks
             Array.FindAll(east.Units,u=>u.Id==worker.Id).Length==1 &&
             Actor(east,worker.Id).Health==worker.Health && Actor(east,worker.Id).Kind==worker.Kind,
             "evacuation leaked or changed crew identity");
-        Console.WriteLine($"DL22 private grids and hold policies, worker #{worker.Id} sheltered at tick {inside.Tick}, out at {east.Tick}.");
+        Console.WriteLine($"DL23 private grids and hold policies, worker #{worker.Id} sheltered at tick {inside.Tick}, out at {east.Tick}.");
     }
 
     private static void PresetLimits(string exe)

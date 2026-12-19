@@ -336,9 +336,13 @@ namespace Crossing
             }
             return result;
         }
+        public bool Contains(int x,int y,int clearance=0) =>
+            x>=OriginX-Margin+clearance && x<=OriginX+Margin-clearance &&
+            y>=Top+clearance && y<=Bottom-clearance;
+
         public bool Blocked(int x,int y)
         {
-            if (x < OriginX - Margin || x > OriginX + Margin || y < Top || y > Bottom) return true;
+            if (!Contains(x,y)) return true;
             foreach(var w in walls) if(x>=w.L && x<=w.R && y>=w.T && y<=w.B) return true;
             return false;
         }

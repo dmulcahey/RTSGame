@@ -2,12 +2,13 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Kit = Crossing.RidgeLandmarkKit;
 using Object = UnityEngine.Object;
 
 namespace Crossing
 {
-    // One active kit per observed contact. Navigation, the command desk and
-    // rendering all read the same plan dimensions in RidgeDesigns.
+    // A visible assembly belongs to its producer until release. Navigation,
+    // the desk and rendering all read the same plan dimensions in RidgeDesigns.
     internal sealed class RidgeSpecialistView : IDisposable
     {
         private const float PackedHeight = RidgeKilnModel.PackedHeight, EmptyMoverHeight = 2, OpenCanopy = 7.6f;
@@ -58,6 +59,7 @@ namespace Crossing
         private static readonly int Hue = Shader.PropertyToID("_Hue"), Level = Shader.PropertyToID("_Level");
         private readonly Stack<Display>[] idle = new Stack<Display>[RidgeDesigns.All.Length];
         private Dictionary<int,Display> live = new(), next = new();
+        private int station;
         private Display? preview;
         private readonly Contact plan = new() { BuildTicks = 1 };
         private DuelView? planReport;
@@ -98,7 +100,7 @@ namespace Crossing
 
         private void Retire(Display actor)
         {
-            actor.Hide();
+            actor.Hide(this);
             var pool = Pool(actor.Kind);
             if (pool.Count < 4) pool.Push(actor);
             else Object.Destroy(actor.Root.gameObject);
@@ -148,6 +150,7 @@ namespace Crossing
             bool placing = planFrame == Time.frameCount && planReport == view && plan.Seat == view.Seat;
             planReport = null;
             if (motion.NewSession) Clear();
+            station = view.Layout.Station;
             if (preview != null && (!placing || preview.Kind != plan.Kind))
             {
                 Retire(preview);
@@ -177,8 +180,19 @@ namespace Crossing
             (live,next) = (next,live);
         }
 
+        private static float InitialHeading(int seat) => seat == 0 ? 90 : -90;
         internal static float Heading(Contact u) => RidgeDesigns.Building(u.Kind) ? 0 :
-            u.FaceX == 0 && u.FaceY == 0 ? (u.Seat == 0 ? 90 : -90) : Mathf.Atan2(u.FaceX,-u.FaceY) * Mathf.Rad2Deg;
+            u.FaceX == 0 && u.FaceY == 0 ? InitialHeading(u.Seat) : Mathf.Atan2(u.FaceX,-u.FaceY) * Mathf.Rad2Deg;
+
+        private static Hull Product(Contact u) =>
+            u.Health > 0 && u.BuildTicks == 0 && u.Bay is > 0 and <= RidgeSite.ExitCount &&
+            u.Fabricated <= RidgeFabrication.Complete ? RidgeFabrication.Product(u.Kind) : default;
+
+        // The shroud and pointer share the same fitted envelopes. Never
+        // expose the reserved turning circle or parts waiting to be fitted.
+        internal ReadOnlySpan<Bounds> BayBounds(Contact c) =>
+            c.Bay != 0 && live.TryGetValue(c.Id,out var actor) && actor.Kind == c.Kind && actor.Seat == c.Seat
+                ? actor.BayBounds(station,c) : default;
 
         private static Quaternion Bearing(Contact u) => Quaternion.Euler(0,Heading(u),0);
 
@@ -193,7 +207,17 @@ namespace Crossing
             var d = RidgeDesigns.Get(u.Kind);
             float height = (u.Kind == Hull.Mover ? EmptyMoverHeight : Top(u)) + Apron(u.Kind);
             var body = new Bounds(Vector3.up * (.5f * height), new Vector3(d.Width*.001f,height,d.Depth*.001f));
-            bool hit = body.IntersectRay(local,out depth);
+            // The space below the raised boom is open. Treating the whole
+            // site as a sixteen-metre block swallows clicks on nearby loads.
+            bool hit = seen && u.Kind == Hull.Crane && u.BuildTicks == 0
+                ? actor!.HitCrane(ray,out depth) : body.IntersectRay(local,out depth);
+            if (seen && u.Bay != 0)
+                foreach (var part in actor!.BayBounds(view.Layout.Station,u))
+                    if (part.IntersectRay(ray,out var bay) && (!hit || bay < depth))
+                    {
+                        depth = bay;
+                        hit = true;
+                    }
             // A lifted canopy has open air below it. A skid has a narrower
             // footprint than the corner tracks and rides across the deck.
             Bounds upper;
@@ -238,6 +262,73 @@ namespace Crossing
             if (blueprint != null) Object.Destroy(blueprint);
         }
 
+        // The central coach carries both hinges and the deck carries the
+        // restraint sockets. Mask renderers, never their parent transforms,
+        // so a wheel or a crawler can be installed before its host shell.
+        private sealed class BayParts
+        {
+            private readonly Renderer[] parts;
+            private readonly byte[] fittedAt;
+            private readonly Bounds[] occupied;
+            private Vector3 point;
+            private int count, stage = -1;
+
+            internal BayParts(Transform root,Renderer[] parts)
+            {
+                this.parts = parts;
+                fittedAt = new byte[parts.Length];
+                occupied = new Bounds[parts.Length];
+                for (int i = 0; i < parts.Length; ++i)
+                {
+                    // RidgeKit preserves the authored key above every LOD.
+                    var kit = parts[i].transform.parent;
+                    fittedAt[i] = kit.name switch
+                    {
+                        Kit.Axle => 0,
+                        Kit.Lead or Kit.LeadGlass or Kit.Door or Kit.DoorGlass => 1,
+                        Kit.Coach => kit.parent.parent == root ? (byte)2 : (byte)3,
+                        Kit.Sleeve => kit.parent.localPosition.z > 0 ? (byte)2 : (byte)3,
+                        Kit.CoachGlass or Kit.Chock => RidgeFabrication.Complete,
+                        Kit.Truck or Kit.Drive or Kit.Upper or Kit.Return =>
+                            root.InverseTransformPoint(kit.position).z > 0 ? (byte)0 : (byte)1,
+                        Kit.Brake => 2,
+                        Kit.Deck => 3,
+                        _ => byte.MaxValue // Staff, service lights and deployed stairs.
+                    };
+                }
+            }
+
+            internal bool At(Vector3 location) => stage >= 0 && point == location;
+            internal void Place(Vector3 location) { point = location; stage = -1; }
+
+            internal void Install(byte progress)
+            {
+                if (stage == progress) return;
+                stage = progress;
+                count = 0;
+                for (int i = 0; i < parts.Length; ++i)
+                {
+                    var part = parts[i];
+                    bool present = fittedAt[i] <= stage;
+                    part.forceRenderingOff = !present;
+                    // Cache individual fitted envelopes. Open ground between
+                    // axles or inside a set of tracks must remain clickable.
+                    if (present) occupied[count++] = part.bounds;
+                }
+            }
+
+            internal ReadOnlySpan<Bounds> BoundsAt(Vector3 location,byte progress) =>
+                At(location) && stage == progress ? occupied.AsSpan(0,count) : default;
+
+            internal void Restore()
+            {
+                if (stage < 0) return;
+                foreach (var part in parts) part.forceRenderingOff = false;
+                stage = -1;
+                count = 0;
+            }
+        }
+
         private sealed class Display
         {
             internal readonly Hull Kind;
@@ -250,6 +341,8 @@ namespace Crossing
             private Transform? radiator, workshop;
             private readonly Renderer[] surfaces;
             private readonly Material[] finishes;
+            private Display? assembly;
+            private BayParts? partsInBay;
             private bool drafting;
             private float lastLevel;
             private Color lastTint;
@@ -290,9 +383,9 @@ namespace Crossing
                     default: throw new ArgumentOutOfRangeException(nameof(kind));
                 }
                 var parts = LiveParts(model);
-                surfaces = skirt != null ? parts : Array.Empty<Renderer>();
-                finishes = new Material[surfaces.Length];
-                for (int i = 0; i < surfaces.Length; i++) finishes[i] = surfaces[i].sharedMaterial;
+                surfaces = skirt != null || landmark != null ? parts : Array.Empty<Renderer>();
+                finishes = skirt != null ? new Material[surfaces.Length] : Array.Empty<Material>();
+                for (int i = 0; i < finishes.Length; i++) finishes[i] = surfaces[i].sharedMaterial;
             }
 
             private static Renderer[] LiveParts(Transform model)
@@ -304,9 +397,12 @@ namespace Crossing
                 return parts;
             }
 
-            internal void Hide()
+            internal void Hide(RidgeSpecialistView owner)
             {
                 Show(Root,false);
+                if (assembly != null) owner.Retire(assembly);
+                assembly = null;
+                partsInBay?.Restore();
                 landmark?.ResetPose();
                 heading = float.NaN;
                 lastLevel = float.NaN;
@@ -359,6 +455,58 @@ namespace Crossing
                 Show(Root,true);
             }
 
+            private static Vector3 BayPoint(int station,Contact u)
+            {
+                var p = RidgeFabrication.Location(u);
+                return RidgeField.World(p.X,p.Y,station);
+            }
+
+            // Do not infer work from the producer's queue. A scout may see
+            // the producer without seeing the job, or lose it before LateUpdate.
+            internal ReadOnlySpan<Bounds> BayBounds(int station,Contact u) =>
+                assembly != null && Product(u) == assembly.Kind && assembly.Seat == u.Seat
+                    ? assembly.partsInBay!.BoundsAt(BayPoint(station,u),u.Fabricated) : default;
+
+            internal bool HitCrane(Ray ray,out float depth)
+            {
+                depth = float.PositiveInfinity;
+                foreach (var part in surfaces)
+                    if (part.enabled && !part.forceRenderingOff && part.gameObject.activeInHierarchy &&
+                        part.bounds.IntersectRay(ray,out var at) && at < depth)
+                        depth = at;
+                return depth < float.PositiveInfinity;
+            }
+
+            private void Fabricate(RidgeSpecialistView owner,DuelView view,Contact u)
+            {
+                var product = Product(u);
+                if (assembly != null && assembly.Kind != product)
+                {
+                    owner.Retire(assembly);
+                    assembly = null;
+                }
+                if (product == default) return;
+                assembly ??= owner.Acquire(product);
+                assembly.Install(owner,BayPoint(view.Layout.Station,u),u.Seat,u.Fabricated);
+            }
+
+            private void Install(RidgeSpecialistView owner,Vector3 point,int seat,byte stage)
+            {
+                if (partsInBay == null || !partsInBay.At(point) || seat != Seat)
+                {
+                    Seat = seat;
+                    var pose = new RidgeMotion.Pose { Kind = Kind, Position = point, Heading = InitialHeading(seat) };
+                    pose.Position.y = RidgeMotion.Surface(owner.valley,point,Kind);
+                    Root.SetPositionAndRotation(pose.Position,Grade(owner.valley,pose));
+                    if (Kind == Hull.Mover) Freight(owner,default);
+                    landmark!.BayPose();
+                    partsInBay ??= new BayParts(Root,surfaces);
+                    partsInBay.Place(point);
+                    Show(Root,true);
+                }
+                partsInBay.Install(stage);
+            }
+
             // Only a bank's own crane can see its linked working interval.
             private bool LinkedLift(DuelView view,Contact u,float clock)
             {
@@ -386,6 +534,7 @@ namespace Crossing
             internal void Site(RidgeSpecialistView owner,DuelView view,Contact u,Vector3 ground,float clock,bool preview)
             {
                 Seat = u.Seat;
+                if (!preview && (u.Bay != 0 || assembly != null)) Fabricate(owner,view,u);
                 if (buildTime == 0 || previous != ground)
                 {
                     previous = ground;

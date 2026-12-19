@@ -620,7 +620,7 @@ namespace Crossing
             else if(view!=null) ui.Text(new Rect(x,y+252,364,39),$"{view.Layout.Code}  ·  {view.Layout.Width} m  ·  {view.Layout.Capacity} starts",18,Amber,true);
             if (session==null)
             {
-                ui.Button(new Rect(x,y+302,364,44),"Admin   F2     /     "+AdminSummary(),ShowAdmin);
+                ui.Button(new Rect(x,y+302,364,44),"Admin   F2   /   "+AdminSummary(),ShowAdmin);
                 ui.Button(new Rect(x,y+358,364,54),"Skirmish vs AI",()=>Begin(true),true);
                 string network=address==0 ? addresses.Count==1 ? "This Mac only" : "This Mac only   /   Switch to LAN ›" :
                     "Private LAN   "+addresses[address]+"  ›";

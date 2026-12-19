@@ -130,6 +130,53 @@ namespace Crossing
                 Rejected();
                 File.WriteAllText(Slot(5),new string('x',RidgeConfig.MaxTextLength+1));
                 Rejected();
+
+                // A valid coastal survey can still strand a starting guard.
+                // The west yard faces south and the fourth cover group reaches
+                // into the first guard's deployment point on a compact map.
+                var plan=new int[RidgeMap.Fields];
+                plan[0]=RidgeMap.CompactInset;
+                plan[12]=-3;   // west yard orientation
+                plan[20]=-100; // west cover offset
+                plan[^1]=1;    // first shelf shape
+                var blocked=new RidgeMap(plan).WithFrontier(true,true).WithCoast();
+                var exit=blocked.ExitAt(RidgeLayout.Candidate(0,0),0);
+                var guard=blocked.GuardStart(0,0);
+                bool Reachable(RidgeMap map)=>map.Route(exit.X,exit.Y,guard.X,guard.Y)!=null;
+                Require(!blocked.Blocked(exit.X,exit.Y) && blocked.Blocked(guard.X,guard.Y) &&
+                    !Reachable(blocked) && !blocked.Playable(),"Expected an inaccessible west guard");
+                Require(blocked.Resite(blocked.Station,blocked.CoverCount-1,true,out var open) &&
+                    open.GuardStart(0,0)==guard && open.ExitAt(RidgeLayout.Candidate(0,0),0)==exit && Reachable(open) &&
+                    !open.Resite(open.Station,blocked.CoverCount,true,out var unchanged) && unchanged==open,
+                    "Unreachable cover edit changed the playable survey");
+
+                // Reuse the real named record and its ore profile. Change only
+                // the slot and survey, including its public ID and file digest.
+                Require(host.TrySaveBoard(title,open,ore,out int goodSlot,out error) && goodSlot==6,
+                    "Save reachable control after failed copies "+error);
+                Require(reopened.TryOpenBoard(0,local,out _,out var active,out _) && active.Slot==goodSlot && active.HasDeposits &&
+                    active.Map.Blueprint()==open.Blueprint() && active.Setup.CoverCount==open.CoverCount,
+                    "Cannot open reachable control");
+                string good=File.ReadAllText(Slot(goodSlot));
+                Require(!host.TrySaveBoard(title,blocked,ore,out int refused,out string saveError) &&
+                    refused==0 && saveError.Contains("route",StringComparison.OrdinalIgnoreCase) && !File.Exists(Slot(7)),
+                    "Saving unreachable terrain published a slot or missed the route warning");
+                string bad=good.Substring(good.IndexOf('\n')+1)
+                    .Replace("# Local revision 00000006\n","# Local revision 00000007\n")
+                    .Replace(open.Blueprint(),blocked.Blueprint())
+                    .Replace("# Board 1 "+open.Code,"# Board 1 "+blocked.Code);
+                WriteChecked(7,bad);
+                Require(!reopened.TryOpenBoard(0,active.Setup,out int latest,out var invalidMap,out string loadError),
+                    "Unreachable named board accepted");
+                Require(latest==7 && invalidMap.Slot==0 && !string.IsNullOrWhiteSpace(loadError),
+                    "Missing slot or diagnostic for unreachable board");
+                Require(File.ReadAllText(Slot(goodSlot))==good &&
+                    reopened.TryOpenBoard(goodSlot,local,out _,out var restored,out _) && restored.Title==active.Title &&
+                    restored.Map.Blueprint()==active.Map.Blueprint() && restored.Setup.Equals(active.Setup) &&
+                    restored.Map.Agreement(restored.Setup)==active.Map.Agreement(active.Setup) && Reachable(restored.Map),
+                    "Unreachable latest slot damaged the previous map or rules");
+                Console.WriteLine($"PASS unreachable v{blocked.BoardVersion} {blocked.Code} guard {guard}, " +
+                    $"kept {open.Code} rules {active.Setup.Digest}. Save returned '{saveError}' Load returned '{loadError}'");
                 Console.WriteLine($"PASS named maps {a.Code} coast / {b.Code} inland, optional ore, A after B, " +
                     "private starts on both banks, preserved v4/v5 slots, 11 malformed latest copies rejected");
             }

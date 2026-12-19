@@ -87,8 +87,7 @@ namespace Crossing
             Hull.Cradle or Hull.Ward or Hull.Bailiff => producer == Hull.Hall,
             Hull.Thimble => producer is Hull.Base or Hull.Depot or Hull.Workshop,
             Hull.Sifter or Hull.Parasol or Hull.Shuttle or Hull.Eccentric => producer is Hull.Workshop or Hull.Depot,
-            Hull.Procession => producer == Hull.Substation,
-            Hull.Mover => producer == Hull.Crane,
+            Hull.Procession or Hull.Mover => RidgeFabrication.Product(producer) == product,
             _ => false
         };
         public static string Name(Side side, Hull k) => k switch

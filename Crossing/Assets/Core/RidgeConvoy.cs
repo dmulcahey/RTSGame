@@ -177,7 +177,7 @@ namespace Crossing
     {
         // A new order still belongs to the producer until release. Use the
         // child's envelope even when the waiting ticket has no donor actor.
-        private bool ConvoyDoor(Unit host, Unit occupant, Hull kind, bool protect, out (int X,int Y) exit)
+        private bool ConvoyDoor(Unit host, Unit occupant, Hull kind, bool protect, out (int X,int Y) exit,byte bay=0)
         {
             exit = default;
             var site = SiteOf(host);
@@ -185,6 +185,7 @@ namespace Crossing
             double best = double.PositiveInfinity;
             for (int i=0; i<RidgeSite.ExitCount; ++i)
             {
+                if (bay!=0 && i!=bay-1) continue;
                 var door = RidgeConvoy.Door(site,kind,i);
                 if (!RidgeConvoy.Fits(CurrentPassages,kind,door.X,door.Y) ||
                     protect && Threat(host.Seat,door.X,door.Y)) continue;
@@ -203,7 +204,7 @@ namespace Crossing
                 }
                 if (occupied) continue;
                 if (!free) { exit = door; free = true; }
-                if (!host.HasRally || RidgeConvoy.Large(host.Kind)) return true;
+                if (bay!=0 || !host.HasRally || RidgeConvoy.Large(host.Kind)) return true;
                 double dx = host.RallyX - door.X, dy = host.RallyY - door.Y;
                 if (dx * dx + dy * dy >= best * best) continue;
                 var map = PassagePlan(host.Seat,door.X,door.Y);

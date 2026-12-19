@@ -51,8 +51,9 @@ namespace Crossing
 
             // Only a seat's own pending placements are known. A foundation
             // that has actually arrived is already in the map's footprint set.
+            internal void AddLot(RidgeSite lot) => (lots ??= new List<RidgeSite>()).Add(lot);
             internal void AddLot(int worker,int seat,Hull kind,int x,int y) =>
-                (lots ??= new List<RidgeSite>()).Add(new RidgeSite(worker,seat,kind,x,y));
+                AddLot(new RidgeSite(worker,seat,kind,x,y));
 
             internal void AddFreight(int seat,FieldDetail load)
             {
@@ -109,6 +110,7 @@ namespace Crossing
                 foreach (var actor in view.Units)
                 {
                     if(actor.Seat!=view.Seat) continue;
+                    if(actor.Bay!=0) reservations.AddLot(RidgeFabrication.Lot(new RidgeSite(actor),actor.Bay));
                     if(actor.Kind==Hull.Mover) reservations.AddFreight(actor.Seat,actor.Detail);
                     if(actor.Placement && actor.FoundationId==0)
                         reservations.AddLot(actor.Id,actor.Seat,actor.PlannedKind,actor.PlannedX,actor.PlannedY);

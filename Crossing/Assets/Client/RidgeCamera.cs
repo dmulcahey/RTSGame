@@ -94,10 +94,10 @@ namespace Crossing
         // A long vehicle can turn while followed. Fit its swept corners
         // and the taller plant roofs between both HUD bars, accounting for
         // the nearer bottom edge of a tilted view.
-        internal static float SpecialistRange(in RidgeMotion.Pose pose,float fieldOfView,float aspect)
+        internal static float SpecialistRange(in RidgeMotion.Pose pose,float fieldOfView,float aspect,float runout=0)
         {
             var d = RidgeDesigns.Get(pose.Kind);
-            float reach = new Vector2(d.Width,d.Depth).magnitude * .0005f;
+            float reach = Mathf.Max(runout,new Vector2(d.Width,d.Depth).magnitude * .0005f);
             if (pose.Kind == Hull.Parasol) reach = Mathf.Max(reach,pose.Radius * Mathf.Sqrt(2));
             float sine = Mathf.Sin(SpecialistPitch*Mathf.Deg2Rad), cosine = Mathf.Cos(SpecialistPitch*Mathf.Deg2Rad);
             float tangent = Mathf.Tan(fieldOfView*.5f*Mathf.Deg2Rad);
@@ -105,6 +105,46 @@ namespace Crossing
                 + Mathf.Abs(cosine*reach-sine*pose.Height);
             float horizontal = reach/(.74f*tangent*aspect) + cosine*reach + sine*pose.Height;
             return Mathf.Max(vertical,horizontal);
+        }
+
+        private float BayReach(int id)
+        {
+            if (view==null) return 0;
+            var host=RidgeSelection.Find(view,id);
+            if (host==null || host.Bay==0) return 0;
+            var p=RidgeFabrication.Location(host);
+            float travel=new Vector2(host.X-p.X,host.Y-p.Y).magnitude;
+            return (travel+RidgeConvoy.Radius(RidgeFabrication.Product(host.Kind)))*.001f;
+        }
+
+        // At release a small vehicle can be almost underneath the edge of
+        // its producer. Choose a clear initial bearing from the current report.
+        // A later orbit or a moving contact never fights the player's camera.
+        private float InspectionYaw(float preferred)
+        {
+            if(view==null) return preferred;
+            Vector3 aim=Aim;
+            float tilt=Mathf.Min(SpecialistPitch,CommandPitch);
+            for(int i=0;i<8;i++)
+            {
+                float heading=preferred+(i%2==0 ? -1 : 1)*((i+1)/2)*45;
+                var ray=new Ray(aim,Quaternion.Euler(tilt,heading,0)*Vector3.back);
+                bool clear=true;
+                foreach(var c in view.Units)
+                {
+                    if (!RidgeDesigns.Building(c.Kind) || c.Kind==Hull.Dock ||
+                        c.BuildTicks>0 || !motion.Visible(c.Id)) continue;
+                    ref readonly var roof=ref motion[c.Id];
+                    var site=new RidgeSite(c);
+                    var box=new Bounds(roof.Position+Vector3.up*roof.Height,
+                        new Vector3(site.HalfX*.002f,2*roof.Height,site.HalfY*.002f));
+                    if (!box.IntersectRay(ray)) continue;
+                    clear=false;
+                    break;
+                }
+                if(clear) return heading;
+            }
+            return preferred;
         }
 
         // RidgeMotion already samples the rendered pose. Do not add a second
@@ -127,8 +167,9 @@ namespace Crossing
             followSmall = !Support && pose.Faction == Side.FarShore;
             if (RidgeDesigns.Added(pose.Kind))
             {
-                FlyTo(SpecialistRange(pose,lens.fieldOfView,lens.aspect),SpecialistPitch,
-                    Structure ? (pose.Seat == 0 ? -22 : 22) : pose.Heading+148);
+                float runout=Structure ? BayReach(id) : 0;
+                FlyTo(SpecialistRange(pose,lens.fieldOfView,lens.aspect,runout),SpecialistPitch,
+                    Structure ? (pose.Seat == 0 ? -22 : 22) : InspectionYaw(pose.Heading+148));
                 return;
             }
             if (RidgeStats.Marine(pose.Kind))
@@ -141,11 +182,11 @@ namespace Crossing
                 FlyTo((pose.Kind==Hull.Depot ? 6.7f : 4.7f) * Mathf.Max(pose.Radius,pose.Height) * AspectScale,43,pose.Seat == 0 ? -22 : 22);
                 return;
             }
-            // Look across the working side without following a sudden heading
-            // reversal. The higher elevation clears the raised folding shoes.
+            // A rolling unit can leave a building as close to its walls as a
+            // specialist. Keep the same initial line of sight when zooming out.
             if (Support)
             {
-                FlyTo(3.1f,48,pose.Heading+148);
+                FlyTo(3.1f,48,InspectionYaw(pose.Heading+148));
                 return;
             }
             // Leave room for the forward foot and tool at full extension.

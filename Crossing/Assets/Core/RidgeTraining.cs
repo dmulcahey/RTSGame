@@ -14,10 +14,11 @@ namespace Crossing
             internal readonly Hull Kind;
             internal readonly int Id, Duration, Alloy, Rare, DeployTicks;
             internal readonly Unit? Donor;
+            internal readonly byte Bay;
             internal RidgeConfig? Stats;
             internal bool Returning;
 
-            internal TrainingOrder(int id, Hull kind, int duration, int alloy, int rare, int deployTicks, Unit? donor)
+            internal TrainingOrder(int id, Hull kind, int duration, int alloy, int rare, int deployTicks, Unit? donor, byte bay=0)
             {
                 Id = id;
                 Kind = kind;
@@ -26,6 +27,7 @@ namespace Crossing
                 Rare = rare;
                 DeployTicks = deployTicks;
                 Donor = donor;
+                Bay = bay;
             }
 
             internal Job Snapshot() => new Job
@@ -60,11 +62,12 @@ namespace Crossing
             if (donorId < 0 || lastJobId[seat] == int.MaxValue) return Standby.Capacity;
             if (producer.Detail.Offline || producer.Kind==Hull.Workshop && producer.Detail.Mode==FieldOp.Service)
                 return Standby.NoReceiver;
+            byte bay=0;
             if (RidgeDesigns.Added(kind))
             {
                 var view=RidgeView(seat);
                 var source=System.Array.Find(view.Units,c=>c.Id==producer.Id);
-                if(source==null || RidgeDesigns.Prerequisite(view,source,kind).Length!=0) return Standby.Research;
+                if(source==null || RidgeDesigns.Prerequisite(view,source,kind,out bay).Length!=0) return Standby.Research;
             }
             var site = new RidgeProducer(producer.Kind, producer.Id, producer.Training.Count,
                 producer.Health > 0 && producer.BuildTicks == 0);
@@ -99,7 +102,7 @@ namespace Crossing
             int duration = Config.Duration(kind);
             if (kind == Hull.Patrol) duration = Faster(seat, Side.Custodians, 2, duration);
             producer.Training.Enqueue(new TrainingOrder(++lastJobId[seat], kind, duration,
-                cost, premium, Config.DeployTicks, donor) { Stats=QuoteStats(seat,kind) });
+                cost, premium, Config.DeployTicks, donor, bay) { Stats=QuoteStats(seat,kind) });
             if (producer.Training.Count == 1) PromoteTraining(producer);
             return Standby.Paid;
         }
@@ -200,6 +203,7 @@ namespace Crossing
             Hull kind=job.Returning ? job.Donor!.Kind : job.Kind;
             (int X,int Y) exit;
             bool clear=producer.Kind==Hull.Dock ? LaunchDoor(producer,out exit) :
+                job.Bay!=0 ? ConvoyDoor(producer,producer,kind,false,out exit,job.Bay) :
                 ReleaseDoor(producer,job.Donor ?? producer,kind,job.Returning,out exit);
             if (!clear)
             {

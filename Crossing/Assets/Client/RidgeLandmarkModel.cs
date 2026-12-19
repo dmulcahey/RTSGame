@@ -55,6 +55,14 @@ namespace Crossing
         // contact must never inherit the last actor's turn or access delay.
         public void ResetPose() => priorTime = float.NaN;
 
+        // Installed on its running gear, before it has a crew or a unit ID.
+        // Keep the exits latched and the unloaded carrier on its parking shoe.
+        internal void BayPose()
+        {
+            concourse?.Pose(null,0,0,0,false);
+            carrier?.Pose(null,0,0,0);
+        }
+
         public void Pose(Contact unit, float clock, float travel)
         {
             Vector3 forward = root.forward;
@@ -147,7 +155,7 @@ namespace Crossing
                 landing = RidgeKit.Place(exit,Stairs,Vector3.zero,surface);
             }
 
-            internal void Pose(Contact unit, float distance, float steer, float follow, bool settled)
+            internal void Pose(Contact? unit, float distance, float steer, float follow, bool settled)
             {
                 // A sleeve rides the bisector of its adjacent shells. Its
                 // tucked edges cover the entire turn even at full deflection.
@@ -161,9 +169,9 @@ namespace Crossing
                     pivot.localRotation = Quaternion.Euler(0,(ratio < -1 ? follow : steer)*ratio,0);
                     axle.localRotation = spin;
                 }
-                bool service = unit.Detail.Mode == FieldOp.Service && !unit.Detail.Offline;
+                bool service = unit != null && unit.Detail.Mode == FieldOp.Service && !unit.Detail.Offline;
                 foreach (var strip in lights) Show(strip,service);
-                bool open = settled && unit.State != Work.Move && (!service || unit.Evacuating || unit.BlockedExit);
+                bool open = settled && unit != null && unit.State != Work.Move && (!service || unit.Evacuating || unit.BlockedExit);
                 slide.localPosition = open ? Vector3.back*(DoorWidth+.07f) : Vector3.zero;
                 Show(landing,open);
             }
@@ -192,9 +200,9 @@ namespace Crossing
                 }
             }
 
-            internal void Pose(Contact unit, float distance, float steer, float follow)
+            internal void Pose(Contact? unit, float distance, float steer, float follow)
             {
-                var d = unit.Detail;
+                var d = unit?.Detail ?? default;
                 bool loaded = d.Payload is Hull.Workshop or Hull.Radiator;
                 bool handling = d.Mode is FieldOp.Pack or FieldOp.Unload;
                 float work = d.Total > 0 ? Mathf.Clamp01(1-(float)d.Left/d.Total) : 0;
@@ -213,7 +221,7 @@ namespace Crossing
                     captive = loaded ? 1-Mathf.SmoothStep(0,1,work/.46f) : 0;
                 }
                 deck.localPosition = Vector3.up*(Spring*(1-weight));
-                Show(shoe,handling || d.Offline || unit.RouteHeld);
+                Show(shoe,unit == null || handling || d.Offline || unit.RouteHeld);
 
                 float phase = Mathf.Repeat(distance/Pitch+.5f,1)-.5f;
                 var drive = Quaternion.Euler(distance*Mathf.Rad2Deg/Radius,0,0);

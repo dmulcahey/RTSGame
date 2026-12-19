@@ -15,13 +15,13 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL22 adds faction roles, private assignments and the weight class of observed bridges.
+    // DL23 adds the visible bay and coarse assembly stage to project producers.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x32324C44;
+        public const uint Version = 0x33324C44;
         public const int HelloBytes = 37, OrderBytes = 13, OrderLimit = 128;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
 
@@ -69,6 +69,11 @@ namespace Crossing
                 if (!ridge) continue;
                 w.Write(own || !RidgeStats.Mobile(c.Kind) ? c.Pad : -1);
                 w.Write(c.BuildTicks); w.Write((byte)c.FieldStage);
+                if (RidgeFabrication.Product(c.Kind)!=default)
+                {
+                    w.Write(c.Bay);
+                    w.Write(c.Fabricated);
+                }
                 if (!own) continue;
                 w.Write((byte)c.Veteran); w.Write(c.NodeId); w.Write(c.Cargo); w.Write(c.CargoKind); w.Write(c.AttackId); w.Write(c.RepairId);
                 w.Write(c.QueueTicks); w.Write(c.Queued); w.Write(c.RallyX); w.Write(c.RallyY);
@@ -198,12 +203,23 @@ namespace Crossing
             for(int i=0;i<count;i++) v.HonourRoll[i]=ReadCrew(r,true);
             foreach(var u in v.Units)
             {
+                // Check the fixed survey boundary for both seats. Temporary
+                // obstructions can legitimately appear in a paid bay.
+                if(u.Bay!=0)
+                {
+                    var (x,y)=RidgeFabrication.Location(u);
+                    int radius=RidgeConvoy.Radius(RidgeFabrication.Product(u.Kind));
+                    if(!v.Layout.Contains(x,y,radius)) throw new InvalidDataException();
+                }
                 if(u.Seat!=v.Seat) continue;
                 if(RidgeStats.Mobile(u.Kind))
                 {
                     u.Crew=ReadCrew(r);
                     if(u.Crew.Rank!=u.Veteran) throw new InvalidDataException();
                 }
+                if(RidgeFabrication.Product(u.Kind)!=default &&
+                    (u.Queued!=(u.Bay==0 ? 0 : 1) ||
+                     u.Fabricated!=RidgeFabrication.Stage(u.QueueTotal,u.QueueTicks))) throw new InvalidDataException();
                 if(u.Queued==0) continue;
                 if(!RidgeEconomy.Trainer(u.Kind)) throw new InvalidDataException();
                 u.DeployTicks=r.ReadInt32();
@@ -748,6 +764,14 @@ namespace Crossing
             c.Pad = r.ReadInt32(); c.BuildTicks = r.ReadInt32(); c.FieldStage=r.ReadByte();
             if(c.FieldStage>4 || (c.FieldStage!=0 && (c.Kind!=Hull.Depot || c.BuildTicks!=0)))
                 throw new InvalidDataException();
+            if(RidgeFabrication.Product(c.Kind)!=default)
+            {
+                c.Bay=r.ReadByte();
+                c.Fabricated=r.ReadByte();
+                if(c.Bay>RidgeSite.ExitCount || c.Fabricated>RidgeFabrication.Complete ||
+                    c.Bay==0 && c.Fabricated!=0 || c.Bay!=0 && c.BuildTicks!=0)
+                    throw new InvalidDataException();
+            }
             if (!OnMap(c.X, c.Y) || !OnMap(c.TargetX, c.TargetY) || c.Health <= 0 || c.Health > c.Maximum ||
                 c.Pad < -1 || c.Pad >= RidgeLayout.PadCount || c.BuildTicks < 0) throw new InvalidDataException();
             if (!own) return;

@@ -180,6 +180,7 @@ namespace Crossing
 
         internal static bool PadReserved(DuelView v, RidgeSite site)
         {
+            if (RidgeFabrication.Reserved(v,site)) return true;
             foreach (var c in v.Units)
                 if (c.Seat == v.Seat && c.Kind == Hull.Mover && CoversReturnPad(c.Detail, site)) return true;
             return false;
@@ -276,6 +277,8 @@ namespace Crossing
 
         private bool PadReserved(RidgeSite site, int except = 0)
         {
+            foreach (var c in units)
+                if (AssemblyLot(c,out var area) && RidgeFabrication.Intersects(area,site)) return true;
             foreach (var lift in houseLifts)
                 if (lift.Mover.Id != except && lift.Mover.Health > 0 &&
                     RidgeActions.CoversReturnPad(lift.Mover.Detail, site)) return true;
@@ -286,6 +289,8 @@ namespace Crossing
         // discover the physical conflict at the actual bank handoff.
         private bool ReservedLanding(int y)
         {
+            foreach (var c in units)
+                if (AssemblyLot(c,out var area) && RidgeMap.MeetsLanding(y,area)) return true;
             foreach (var lift in houseLifts)
                 if (lift.Mover.Health > 0 && lift.Mover.Detail.Load > 0 &&
                     RidgeMap.MeetsLanding(y, SiteOf(lift.Lot))) return true;
