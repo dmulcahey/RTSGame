@@ -216,6 +216,41 @@ namespace Crossing
             revised=candidate;
             return true;
         }
+
+        // An inland v10 and a coastal v11 layout use the same feeder survey.
+        // Only this explicit edit can exchange the two. Keep older maps intact.
+        public bool TryShore(bool coastal,out RidgeMap revised)
+        {
+            revised=this;
+            if(coastal==Coastal) return true;
+            if(!FeederWoods) return false;
+            var candidate=coastal ? WithCoast() : OriginalShelf().WithFrontier(Expanded,Rich).WithWilds();
+            if(!candidate.Playable()) return false;
+            revised=candidate;
+            return true;
+        }
+
+        // Reroll terrain and bridge locations while retaining authored scale,
+        // density, bank type, cover and available starts. A new roll from a
+        // historical survey uses the current coastal generator.
+        public static bool TryRollBoard(int seed,bool compact,int cover,RidgeMap? template,out RidgeMap revised)
+        {
+            revised=template??Reference;
+            if(!RidgeConfig.Setting(RidgeConfig.CoverIndex).Accepts(cover)) return false;
+            bool expanded=template==null || !template.Frontier || template.Expanded;
+            bool dense=template==null || !template.Frontier || template.Rich;
+            bool coastal=template==null || !template.FeederWoods || template.Coastal;
+            for(int attempt=0;attempt<12;attempt++)
+            {
+                var survey=Generate(unchecked(seed+attempt)&int.MaxValue,compact,cover)
+                    .WithCapacity(template?.Capacity??MaxStarts).WithFrontier(expanded,dense);
+                var candidate=coastal ? survey.WithCoast() : survey.WithWilds();
+                if(!candidate.Playable()) continue;
+                revised=candidate;
+                return true;
+            }
+            return false;
+        }
     }
 
     public sealed partial class Duel
@@ -229,19 +264,74 @@ namespace Crossing
         // bounded UTF-8 reader, immutable sequence and atomic file publisher.
         private RidgePresets Boards => new RidgePresets(Path.Combine(folder,"Boards"));
 
-        public bool TrySaveBoard(RidgeMap map,out int slot,out string error)
+        public readonly struct BoardCopy
+        {
+            public readonly string Title;
+            public readonly int Slot;
+            public readonly RidgeMap Map;
+            public readonly RidgeConfig Setup;
+            public readonly bool HasDeposits;
+
+            internal BoardCopy(string title,int slot,RidgeMap map,RidgeConfig setup,bool deposits)
+            { Title=title; Slot=slot; Map=map; Setup=setup; HasDeposits=deposits; }
+        }
+
+        // This local format is independent of the public survey version. Its
+        // optional deposit list uses stable rule keys, never menu labels or
+        // setting indices. No AI, costs, home choice or live stock is captured.
+        private const string BoardFile="# Board 1 ";
+        private static readonly string[] DepositKeys={
+            "west.home","west.reserve","west.rare","east.home","east.reserve","east.rare",
+            "alloyFronts","rareFronts","alloyRegion","rareRegion",
+            "coastSeams","shoalPairs","coastAlloy","coastRare","shoalAlloy"
+        };
+
+        private static int DepositIndex(string key)
+        {
+            for(int i=0;i<RidgeConfig.Count;i++) if(RidgeConfig.Setting(i).Key==key) return i;
+            throw new InvalidOperationException("Missing board setting "+key);
+        }
+
+        private static string NamedBody(int slot,string title,RidgeMap map,RidgeConfig? deposits)
+        {
+            var body=new StringBuilder(Header(slot)).Append(title).Append('\n').Append(map.Blueprint())
+                .Append('\n').Append(BoardFile).Append(map.Code).Append('\n');
+            if(deposits!=null)
+                foreach(string key in DepositKeys)
+                    body.Append(key).Append('=').Append(deposits[DepositIndex(key)].ToString(CultureInfo.InvariantCulture)).Append('\n');
+            return body.ToString();
+        }
+
+        // Retain the original five-line record for callers saving only a survey.
+        public bool TrySaveBoard(RidgeMap map,out int slot,out string error) =>
+            WriteBoard(null,map,null,out slot,out error);
+
+        public bool TrySaveBoard(string title,RidgeMap map,RidgeConfig? deposits,out int slot,out string error)
+        {
+            if(!ValidTitle(title))
+            {
+                slot=0;
+                error=$"Use a name of up to {NameLength} characters including a letter or digit.";
+                return false;
+            }
+            return WriteBoard(title,map,deposits,out slot,out error);
+        }
+
+        private bool WriteBoard(string? title,RidgeMap map,RidgeConfig? deposits,out int slot,out string error)
         {
             slot=0;
-            error="Cannot save board.";
+            error="Cannot save this map. Check its routes or roll again.";
             if(!map.Playable()) return false;
+            error="Cannot add a map. Check access to RidgeRules/Boards.";
             try
             {
                 PrepareFolder();
                 var b=Boards;
                 b.PrepareFolder();
                 int next=b.Latest()+1;
-                if(next>LastSlot) return false;
-                string body=Header(next)+"Ridge "+map.Code+"\n"+map.Blueprint()+"\n";
+                if(next>LastSlot) { error="No more local map slots."; return false; }
+                string body=title==null ? Header(next)+"Ridge "+map.Code+"\n"+map.Blueprint()+"\n" :
+                    NamedBody(next,title,map,deposits);
                 b.Publish(b.RevisionPath(next),Checksum(body)+body,false);
                 slot=next;
                 error="";
@@ -251,7 +341,14 @@ namespace Crossing
         }
         public bool TryBoard(int slot,out int last,out RidgeMap map,out string error)
         {
-            map=RidgeMap.Reference;
+            bool found=TryOpenBoard(slot,RidgeConfig.Default,out last,out var saved,out error);
+            map=found ? saved.Map : RidgeMap.Reference;
+            return found;
+        }
+
+        public bool TryOpenBoard(int slot,RidgeConfig current,out int last,out BoardCopy saved,out string error)
+        {
+            saved=default;
             last=0;
             error="Board is missing, damaged or incompatible.";
             try
@@ -265,11 +362,29 @@ namespace Crossing
                 if(slot<1 || slot>last) return false;
                 string text=Read(b.RevisionPath(slot));
                 string[] lines=text.Split('\n');
-                if(lines.Length!=5 || !RidgeMap.TryBlueprint(lines[3],out var loaded)) return false;
+                bool legacy=lines.Length==5, deposits=lines.Length==6+DepositKeys.Length;
+                if((!legacy && !deposits && lines.Length!=6) || !lines[2].StartsWith("# Name ",StringComparison.Ordinal))
+                    return false;
+                string title=lines[2].Substring("# Name ".Length);
+                if(!ValidTitle(title) || !RidgeMap.TryBlueprint(lines[3],out var loaded) ||
+                    !current.TrySet(RidgeConfig.CoverIndex,loaded.CoverCount,out var setup)) return false;
+                if(deposits)
+                {
+                    int[] draft=setup.ToArray();
+                    for(int i=0;i<DepositKeys.Length;i++)
+                    {
+                        string key=DepositKeys[i], value=lines[5+i];
+                        if(!value.StartsWith(key+"=",StringComparison.Ordinal) ||
+                            !int.TryParse(value.Substring(key.Length+1),NumberStyles.None,CultureInfo.InvariantCulture,
+                                out draft[DepositIndex(key)])) return false;
+                    }
+                    if(!RidgeConfig.TryCreate(draft,out setup)) return false;
+                }
                 string code=lines[3].StartsWith("4,",StringComparison.Ordinal) ? loaded.LegacyCode : loaded.Code;
-                string body=Header(slot)+"Ridge "+code+"\n"+lines[3]+"\n";
+                string body=legacy ? Header(slot)+"Ridge "+code+"\n"+lines[3]+"\n" :
+                    NamedBody(slot,title,loaded,deposits ? setup : null);
                 if(text!=Checksum(body)+body) return false;
-                map=loaded;
+                saved=new BoardCopy(title,slot,loaded,setup,deposits);
                 error="";
                 return true;
             }

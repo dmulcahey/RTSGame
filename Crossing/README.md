@@ -8,6 +8,10 @@ Choose a faction, then **Skirmish vs AI**. Far Shore starts with Lintel. The Cus
 
 **Win by destroying the last completed enemy HQ, depot or tower.** Protect your own last land building. A dock, ship, unfinished foundation or northern works cannot keep a faction in play on its own.
 
+### Keep a map
+
+Open **Map**, choose a coast or inland survey, then review cover and resources. Use **Save new copy**, give the map a local name and choose **Terrain only** or **Terrain + ore**. Press Enter to save. A new copy keeps older revisions, even if you reuse a title. Reopening starts a fresh match. Player positions and personal preferences stay private.
+
 ### Your first delivery
 
 1. **Pick a home.** Choose **Deploy** to use the proposed site. To move it first, choose **Place HQ**, click inside the starting alloy ring and select **Use site** or press Enter. Check the green starting positions and the amber pickup and delivery marks. **Show ring** brings the site back into view. The first HQ is free.

@@ -173,6 +173,7 @@ namespace Crossing
         {
             if (retiring?.IsCompleted == true) FinishRetiring();
             if (Input.GetKeyDown(KeyCode.F11)) toggle();
+            if (BoardTyping()) return;
             if (!(adminOpen && adminNaming) && Input.GetKeyDown(KeyCode.M)) audioBus.mute = !audioBus.mute;
             if (watch!=null) { WatchUpdate(); return; }
             if (session != null)
