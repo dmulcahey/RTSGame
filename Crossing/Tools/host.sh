@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   exec python3 ../benchmark/isolation.py ./Tools/host.sh "$@"
 fi
+python3 ../benchmark/isolation.py owned
 export DOTNET_CLI_USE_MSBUILD_SERVER=0 DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
 # Homebrew's .NET runtime expects these archives at native link time.

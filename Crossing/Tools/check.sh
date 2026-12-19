@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   exec python3 ../benchmark/isolation.py ./Tools/check.sh "$@"
 fi
+python3 ../benchmark/isolation.py owned
 export DOTNET_CLI_USE_MSBUILD_SERVER=0 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_GENERATE_ASPNET_CERTIFICATE=false
 export DOTNET_CLI_HOME="$PWD/Builds/Tools"
 dotnet run -c Release --project Tests/Checks.csproj

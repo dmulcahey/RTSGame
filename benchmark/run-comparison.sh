@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   exec python3 isolation.py ./run-comparison.sh "$@"
 fi
+python3 isolation.py owned
 if [[ "${1:-}" == --batch || "${1:-}" == --scorecard ]]; then
   tool="${1#--}"
   shift
