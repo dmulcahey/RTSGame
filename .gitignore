@@ -19,6 +19,7 @@
 !/benchmark/
 /benchmark/*
 !/benchmark/isolation.py
+!/benchmark/isolation_sensors.py
 !/benchmark/run-comparison.sh
 
 .DS_Store
