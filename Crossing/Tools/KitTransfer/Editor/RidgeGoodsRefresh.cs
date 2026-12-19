@@ -11,11 +11,15 @@ namespace Crossing.Editor
 {
     // CU-W01. Only the close stock changes. Preserve the original native cabinets,
     // trays and scale, including the two swept handles used by the handoff.
-    // Export from e971976 in an isolated copy. Verify reopens the packed bases.
+    // Export from e971976 (all four) or e3df6c5 (fruit counters only) in an
+    // isolated copy. Verify reopens the packed bases without interchange files.
     public static class RidgeGoodsRefresh
     {
         const string Kits="Assets/Valley/Resources/Valley/Kits/";
         const string Scale="EastWeighBay", Table="EastProduceStand", Shop="EastMarketBay", Dry="EastDryStand";
+        const string ScaleBefore="db4660a7b67072c7b14aeff15af59a59dcf2957361dfa3dfb2067738f5a0b7cf";
+        const string TableBefore="66a031cc63293ab9f0459d09f47c6413052fdba9ad23de454725f8a0e405b711";
+        const string ClosedScaleBase="927c7560ffb1bf2303d4a4f304bb403a88ac49304c9402f1cc5e02d6f5d84774";
         static readonly (string key,string guid,string original,string basis,int[] spans)[] Sources={
             (Scale,"93d8a67d25b7b4568b0247c11097856f","77b0e10426a0f53ec72bd6f95c9fd0cad7809dcc3a49d50b0fa3fa98a3ceedfe",
                 "db9fc036322f2c5336df3f42e1374258f5d663f3360ace566552781f4e4c504c",
@@ -73,6 +77,21 @@ namespace Crossing.Editor
                 Check(Digest(bytes.ToArray())==digest,mesh.name+" retained base changed");
             }
 
+            public void CloseBracketSeams()
+            {
+                // The two angled blocks under the handle have separate hard
+                // normals. Their side corners differ from the ends by one ULP
+                // along Z. Use the end faces' authored corners, retaining UVs.
+                foreach(int first in new[]{698,722})
+                for(int j=first+8;j<first+24;j++)
+                {
+                    int end=first;
+                    while(end<first+8 && (p[j]-p[end]).sqrMagnitude>6e-14f)end++;
+                    Check(end<first+8,"scale bracket corner");
+                    p[j]=p[end];
+                }
+            }
+
             int Point(Vector3 pos,Color32 color)
             {
                 int id=p.Count;
@@ -115,8 +134,10 @@ namespace Crossing.Editor
             static readonly Color32[] Skin={new(155,13,5,8),new(188,92,8,9),new(72,107,9,6)};
             static readonly Color32[] Blush={new(226,53,7,8),new(233,137,14,9),new(153,144,16,6)};
             static readonly Color32 Bark=new(40,17,4,1);
+            // Perimeter of a five-row blade with three points across the fold.
+            static readonly int[] LeafEdge={0,1,2,5,8,11,14,13,12,9,6,3};
 
-            void Fruit(Vector3 center,int kind,int seed,bool high,bool visible)
+            void Fruit(Vector3 center,int kind,int seed,bool high,bool visible,float twigYaw=0)
             {
                 float phase=seed*2.399963f;
                 float r=.052f+.0024f*Mathf.Cos(phase*1.65f);
@@ -159,9 +180,16 @@ namespace Crossing.Editor
                     }
                     Join(stem,5);Join(stem+5,5);
                     Cap(stem+10,5,At(x+.14f,y+.465f,0),new Color32(87,56,18,1),true);
+                    // Split the buried cap from the side shading.
+                    int root=p.Count;
+                    for(int j=0;j<5;j++)Point(p[stem+j],Bark);
+                    Vector3 socket=At(x,y-.055f,0);
+                    Cap(root,5,socket,Bark,false);
                     if(seed%3==1)
                     {
-                        // Raised midrib with tapered, rolled margins, both faces.
+                        // Keep the raised midrib and rolled margins. Give the
+                        // leaf a physical thickness of about 0.4 mm.
+                        int blade=p.Count;
                         for(int side=-1;side<=1;side+=2)
                         {
                             int leaf=p.Count;
@@ -169,7 +197,7 @@ namespace Crossing.Editor
                             for(int j=-1;j<=1;j++)
                             {
                                 float s=k*.25f, bow=Mathf.Sin(s*Mathf.PI);
-                                Point(At(x+.06f+s*1.07f,y+.36f+.21f*bow-.10f*s-.10f*Mathf.Abs(j)*bow,
+                                Point(At(x+.06f+s*1.07f,y+.36f+.21f*bow-.10f*s-.10f*Mathf.Abs(j)*bow+side*.004f,
                                     .13f*bow+j*(.013f+.26f*bow)),Tint(new Color32(24,53,6,1),j==0?1.5f:.88f));
                             }
                             for(int k=0;k<4;k++)
@@ -180,26 +208,69 @@ namespace Crossing.Editor
                                 else {Face(a,a+3,a+1);Face(a+3,a+4,a+1);}
                             }
                         }
+                        // Give the edge its own normals, preserving the two
+                        // broad faces' shading. Join from upper to lower skin.
+                        int rim=p.Count;
+                        for(int face=1;face>=0;face--)
+                        foreach(int corner in LeafEdge)
+                        {
+                            int j=blade+15*face+corner;
+                            Point(p[j],c[j]);
+                        }
+                        Join(rim,LeafEdge.Length);
+                    }
+                    if(twigYaw!=0)
+                    {
+                        var turn=Quaternion.AngleAxis(twigYaw,pose*Vector3.up);
+                        for(int i=stem;i<p.Count;i++)p[i]=socket+turn*(p[i]-socket);
                     }
                 }
                 if(!high)
                     for(int j=start;j<p.Count;j++)p[j]+=Vector3.up*(center.y-bottom);
             }
 
-            void Tray(Vector3 floor,int kind,int seed,bool weighing)
+            enum TraySite { Flank, Weighing, Display }
+
+            void Tray(Vector3 floor,int kind,int seed,TraySite site)
             {
                 for(int row=0;row<3;row++)
                 for(int col=0;col<4;col++)
+                {
+                    // On the display stand, tuck two lower sprigs into the
+                    // gaps between the fruit stacked above their sockets.
+                    float turn=site!=TraySite.Display?0:(row,col) switch
+                    {
+                        (0,0)=>20, (2,1)=>95, _=>0
+                    };
                     Fruit(floor+new Vector3((col-1.5f)*.110f,0,(row-1)*.109f),
-                        kind,seed++,false,weighing||row==0||row==2);
+                        kind,seed++,false,site==TraySite.Weighing||row==0||row==2,turn);
+                }
                 // A single layer between the two grips keeps the seller visible.
-                if(weighing)return;
+                if(site==TraySite.Weighing)return;
                 for(int row=0;row<2;row++)
                 for(int col=0;col<3;col++)
                 {
                     if((seed+kind)%7!=0)
+                    {
+                        int first=p.Count;
                         Fruit(floor+new Vector3((col-1)*.110f,(kind==2?.132f:.116f)+.004f*Mathf.Sin(seed),
                             (row-.5f)*.109f),kind,seed,true,true);
+                        if(kind==2)
+                        {
+                            // Seat the four loose pears against the lower fruit.
+                            // Slide the tallest onto its neighbour to retain the
+                            // crown height. Stems and leaves move with the body.
+                            var shift=(site,row,col) switch
+                            {
+                                (TraySite.Flank,0,0)=>new Vector3(0,-.00325f,0),
+                                (TraySite.Flank,1,1)=>new Vector3(0,-.00049f,0),
+                                (TraySite.Display,0,0)=>new Vector3(.00061f,0,.00061f),
+                                (TraySite.Display,1,1)=>new Vector3(0,-.01231f,0),
+                                _=>Vector3.zero
+                            };
+                            for(int i=first;i<p.Count;i++)p[i]+=shift;
+                        }
+                    }
                     seed++;
                 }
             }
@@ -263,14 +334,14 @@ namespace Crossing.Editor
             {
                 if(key==Scale)
                 {
-                    Tray(new Vector3(-.76f,1.0905f,2.56f),0,37,false);
-                    Tray(new Vector3(.23f,1.0905f,2.56f),1,59,true);
-                    Tray(new Vector3(.86f,1.0905f,2.56f),2,81,false);
+                    Tray(new Vector3(-.76f,1.0905f,2.56f),0,37,TraySite.Flank);
+                    Tray(new Vector3(.23f,1.0905f,2.56f),1,59,TraySite.Weighing);
+                    Tray(new Vector3(.86f,1.0905f,2.56f),2,81,TraySite.Flank);
                     for(int i=0;i<3;i++)Shelf(new Vector3(0,.714f+.623f*i,-.65f),true,i+3);
                 }
                 else if(key==Table)
                 {
-                    for(int i=0;i<3;i++)Tray(new Vector3((i-1)*.639f,1.1055f,0),(i+1)%3,13+i*21,false);
+                    for(int i=0;i<3;i++)Tray(new Vector3((i-1)*.639f,1.1055f,0),(i+1)%3,13+i*21,TraySite.Display);
                 }
                 else if(key==Shop)
                 {
@@ -280,6 +351,14 @@ namespace Crossing.Editor
                 else throw new ArgumentException(key);
 
                 Check(p.Count<65535&&t.Count%3==0,key+" topology");
+                // Test exact positions across native color, UV and normal splits.
+                // Every directed edge must occur once and have one reverse use.
+                var edges=new HashSet<(Vector3,Vector3)>();
+                for(int i=0;i<t.Count;i+=3)
+                for(int j=0;j<3;j++)
+                    Check(edges.Add((p[t[i+j]],p[t[i+(j+1)%3]])),key+" repeated edge");
+                foreach(var (a,b) in edges)
+                    Check(edges.Contains((b,a)),key+" open edge");
                 // Average only shared vertices of new lathed surfaces.
                 int start=n.Count;
                 while(n.Count<p.Count)n.Add(Vector3.zero);
@@ -325,6 +404,7 @@ namespace Crossing.Editor
         {
             Check(Application.isBatchMode&&!EditorApplication.isPlayingOrWillChangePlaymode,"batch editor only");
             var pending=new List<(Mesh mesh,Stock stock)>();
+            int originals=0;
             foreach(var s in Sources)
             {
                 var name=s.key+"_LOD0";
@@ -337,15 +417,20 @@ namespace Crossing.Editor
                 Check(levels.Length==2&&levels[0].renderers.Single().GetComponent<MeshFilter>().sharedMesh==mesh
                     &&levels[1].renderers.Single().GetComponent<MeshFilter>().sharedMesh==
                     AssetDatabase.LoadAssetAtPath<Mesh>(Kits+s.key+"_LOD1.asset"),name+" prefab links");
-                bool original=Digest(File.ReadAllBytes(path))==s.original;
-                Check(export||!original,name+" still original");
+                string digest=Digest(File.ReadAllBytes(path));
+                bool original=digest==s.original;
+                bool previous=(s.key==Scale&&digest==ScaleBefore)||(s.key==Table&&digest==TableBefore);
+                if(original)originals++;
+                bool write=original||previous;
+                Check(export||!write,name+" still awaiting transfer");
                 var stock=new Stock();
-                stock.Base(mesh,s.spans,s.basis,original);
+                stock.Base(mesh,s.spans,s.key==Scale&&!write?ClosedScaleBase:s.basis,original);
+                if(s.key==Scale&&write)stock.CloseBracketSeams();
                 stock.Dress(s.key);
-                if(original)pending.Add((mesh,stock));
+                if(write)pending.Add((mesh,stock));
                 else stock.Verify(mesh);
             }
-            Check(pending.Count==0||pending.Count==Sources.Length,"partial transfer");
+            Check(originals==Sources.Length || (originals==0&&(pending.Count==0||pending.Count==2)),"partial transfer");
             foreach(var item in pending)
             {
                 item.stock.Write(item.mesh);

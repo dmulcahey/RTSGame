@@ -48,6 +48,15 @@ namespace Crossing.Editor
             {Kits+"CourtArcadeGlass.prefab","536a4f104d8b3a74d9f29ec6bb5de594065b14b0d55784724cac18dacf897dee"},
         };
 
+        // The approved rail correction changed only the three shell meshes.
+        // Require the entire matching set before refreshing both layers.
+        private static readonly Dictionary<string,string> Reviewed = new(Intermediate)
+        {
+            [Kits+"CourtArcade_LOD0.asset"]="97f97c638d5c32c85165dcdced2c2d42017d16f219bc4d719f3d628434490287",
+            [Kits+"CourtArcade_LOD1.asset"]="9d7e399456c01fc93196fbcb73281ea91a499e0effa6cc233435e204534ce144",
+            [Kits+"CourtArcade_LOD2.asset"]="97a1a2752585a948959b0a46d946540c6b69fe17d1d8f2b340902b87bb6cbb51",
+        };
+
         public static void Export() => Process(true);
         public static void Verify() => Process(false);
 
@@ -349,6 +358,7 @@ namespace Crossing.Editor
             try
             {
                 bool staged=write && Intermediate.All(pair=>Digest(pair.Key)==pair.Value);
+                bool reviewed=write && Reviewed.All(pair=>Digest(pair.Key)==pair.Value);
                 // Finish validation for every source asset before the first edit.
                 foreach(var (key,lod,guid,sha) in Previous)
                 {
@@ -372,7 +382,7 @@ namespace Crossing.Editor
                                 old.triangles.Length-next.triangles.Length==6*caps,
                                 "unexpected V3 rail delta "+path);
                         }
-                        Writable(path,staged?Intermediate[path]:sha);
+                        Writable(path,reviewed?Reviewed[path]:staged?Intermediate[path]:sha);
                         changed.Add((old,next));
                     }
                     pending.Add((old,next,path,guid,Digest(path+".meta"),FileId(old,guid)));
@@ -385,8 +395,8 @@ namespace Crossing.Editor
                 {
                     string path=Kits+key+".prefab";
                     Lock(path,guid);
-                    if(changed.Count>0 && !staged)Writable(path,sha);
-                    references.Add(key,(Links(key,guid,changed.Count>0 && !staged),Digest(path+".meta")));
+                    if(changed.Count>0 && !staged)Writable(path,reviewed?Reviewed[path]:sha);
+                    references.Add(key,(Links(key,guid,changed.Count>0 && !staged && !reviewed),Digest(path+".meta")));
                 }
                 if(changed.Count>0)
                 {
