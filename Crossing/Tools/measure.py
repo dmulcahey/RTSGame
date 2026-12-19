@@ -499,6 +499,7 @@ def main():
     global APP, PLAYER, OUTPUT, RESULTS, SOURCE_APP
     if not os.environ.get("MERIDIAN_OWNER"):
         sys.exit("Run through benchmark/run-comparison.sh --crossing")
+    isolation.owned("measure")
     parser = argparse.ArgumentParser()
     task = parser.add_mutually_exclusive_group(required=True)
     task.add_argument("--counts", type=int, nargs="+")

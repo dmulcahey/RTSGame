@@ -14,6 +14,16 @@ import toolchain
 
 
 class ProjectLaunch(unittest.TestCase):
+    def test_owned_output_space(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            toolchain.scratch(root)
+            with self.assertRaisesRegex(ValueError, 'Insufficient working space'):
+                toolchain.scratch(root, 2 ** 65)
+            (root/'linked').symlink_to(root)
+            with self.assertRaisesRegex(ValueError, 'owned writable'):
+                toolchain.scratch(root/'linked')
+
     def test_help_precedes_build_lock_or_desktop(self):
         # A regression here must fail in an empty fixture, never touch the app.
         with tempfile.TemporaryDirectory(prefix="help only ") as folder:

@@ -5,14 +5,22 @@ python="$PWD/../Crossing/Tools/python.sh"
 case "${1:-}" in
   -h|--help)
     echo 'Usage: run-comparison.sh [--preview]'
+    echo '       run-comparison.sh --calibrate --help'
     echo '       run-comparison.sh --mesh SLOT run|measure COMMAND [ARG ...]'
+    echo '       run-comparison.sh --mesh SLOT run --resource CLASS COMMAND [ARG ...]'
     echo '       run-comparison.sh --batch|--scorecard|--verify-diagnostics|--diagnostics|--watch|--crossing [ARG ...]'
     exit 0;;
 esac
-if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
-  exec "$python" isolation.py ./run-comparison.sh "$@"
+if [[ "${1:-}" == --calibrate ]]; then
+  shift
+  exec "$python" ../Crossing/Tools/calibrate.py "$@"
 fi
-"$python" isolation.py owned
+# Watch prepares and verifies the case outside the player reservation.
+if [[ "${1:-}" == --watch ]]; then
+  shift
+  export CROSSING_WATCH_WRAPPER=1
+  exec "$python" ../Crossing/Tools/watch.py "$@"
+fi
 if [[ "${1:-}" == --mesh ]]; then
   # Match the isolated Atlas operator. A slot is a direct child of the
   # wrapper's project root, never a path or an alias to the live project.
@@ -24,7 +32,24 @@ if [[ "${1:-}" == --mesh ]]; then
     echo 'Usage: run-comparison.sh --mesh SLOT run|measure COMMAND [ARG ...]' >&2
     exit 2
   fi
+  resource=measure
+  if [[ "$mode" == run ]]; then
+    resource=blender
+    if [[ "${4:-}" == --resource ]]; then
+      resource="${5:-}"
+      case "$resource" in
+        light|managed|native|editor|player|blender|gpu) ;;
+        *) echo 'Unknown functional mesh resource' >&2; exit 2;;
+      esac
+      [[ -n "${6:-}" ]] || { echo 'Expected mesh command' >&2; exit 2; }
+    fi
+  fi
+  if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
+    exec "$python" isolation.py --resource "$resource" --wait 1800 --project "$(cd -P "../$slot" && pwd)" ./run-comparison.sh "$@"
+  fi
+  "$python" isolation.py owned "$resource" --project "$(cd -P "../$slot" && pwd)"
   shift 3
+  if [[ "$mode" == run && "${1:-}" == --resource ]]; then shift 2; fi
   isolation="$PWD/isolation.py"
   cd -P "../$slot/Crossing"
   export DOTNET_CLI_HOME="$PWD/Builds/Tools" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_GENERATE_ASPNET_CERTIFICATE=false DOTNET_NOLOGO=1
@@ -33,6 +58,33 @@ if [[ "${1:-}" == --mesh ]]; then
     "$python" -B "$isolation" check before-offscreen
   fi
   status=0
+  if [[ -n "${MERIDIAN_JOB_WORKERS:-}" && ( "$resource" == player || "$resource" == gpu ) ]]; then
+    for option in "$@"; do
+      if [[ "$option" == -batchmode ]]; then
+        set -- "$@" -job-worker-count "$MERIDIAN_JOB_WORKERS"
+        break
+      fi
+    done
+  elif [[ -n "${MERIDIAN_JOB_WORKERS:-}" && "$resource" == blender ]]; then
+    # Atlas preflight prepares its Blender argv before acquiring this slot.
+    # Only change engine options, never the Python script's arguments.
+    background=0
+    for ((i=1; i<=$#; i++)); do
+      case "${!i}" in
+        --background) background=1 ;;
+        -t|--threads)
+          if (( background )); then
+            set -- "${@:1:i}" "$MERIDIAN_JOB_WORKERS" "${@:i+2}"
+            break
+          fi ;;
+        --python)
+          if (( background )); then
+            set -- "${@:1:i-1}" -t "$MERIDIAN_JOB_WORKERS" "${@:i}"
+          fi
+          break ;;
+      esac
+    done
+  fi
   "$@" || status=$?
   post=0
   if [[ "$mode" == measure ]]; then
@@ -41,6 +93,14 @@ if [[ "${1:-}" == --mesh ]]; then
   "$python" -B "$isolation" check end-mesh-preview || post=$?
   exit "$((status ? status : post))"
 fi
+# Timing, diagnostics and benchmark scorecards get the whole measurement window.
+# Preview renders without timing still share the GPU budget.
+resource=measure
+if [[ "${1:-}" == --preview ]]; then resource=gpu; fi
+if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
+  exec "$python" isolation.py --resource "$resource" --wait 1800 ./run-comparison.sh "$@"
+fi
+"$python" isolation.py owned "$resource"
 if [[ "${1:-}" == --batch || "${1:-}" == --scorecard ]]; then
   tool="${1#--}"
   shift
@@ -53,10 +113,6 @@ fi
 if [[ "${1:-}" == --diagnostics ]]; then
   shift
   exec "$python" ../Crossing/Diagnostics/runner.py "$@"
-fi
-if [[ "${1:-}" == --watch ]]; then
-  shift
-  exec "$python" ../Crossing/Tools/watch.py "$@"
 fi
 if [[ "${1:-}" == --crossing ]]; then
   shift
@@ -73,7 +129,11 @@ cmp finish.hlsl Unity/Assets/Resources/Finish.hlsl
 for source in matched.bin art/Atlas.png finish.hlsl; do shasum -a 256 "$source"; done
 run_unity() {
   "$python" isolation.py check "Unity${1:-}"
-  MERIDIAN_ROOT="$PWD" ./build/Meridian.app/Contents/MacOS/Meridian -batchmode -screen-fullscreen 0 -screen-width 1920 -screen-height 1080 -logFile "$PWD/logs/parity-unity" >logs/parity-stdout 2>&1
+  set -- -batchmode -screen-fullscreen 0 -screen-width 1920 -screen-height 1080 -logFile "$PWD/logs/parity-unity"
+  if [[ "$resource" == gpu && -n "${MERIDIAN_JOB_WORKERS:-}" ]]; then
+    set -- "$@" -job-worker-count "$MERIDIAN_JOB_WORKERS"
+  fi
+  MERIDIAN_ROOT="$PWD" ./build/Meridian.app/Contents/MacOS/Meridian "$@" >logs/parity-stdout 2>&1
   if grep -Eq 'Exception|Shader error' logs/parity-unity; then exit 1; fi
 }
 if [[ "${1:-}" == --preview ]]; then

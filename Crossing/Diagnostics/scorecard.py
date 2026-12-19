@@ -234,6 +234,7 @@ if __name__ == "__main__":
     options = parser.parse_args()
     if not os.getenv("MERIDIAN_OWNER"):
         parser.error("Use benchmark/run-comparison.sh --scorecard")
+    isolation.owned("measure")
     isolation.check("scorecard-start")
     try:
         sys.exit(0 if exercise(options.worker, options.out) else 1)

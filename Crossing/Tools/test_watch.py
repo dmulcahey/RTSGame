@@ -30,6 +30,17 @@ class ReplayTests(unittest.TestCase):
                          first=6, applied=6, last=13, rate=30, rendered=3, seconds=23/30, distance=40,
                          centre=dict(x=1, y=2, z=3), pitch=45, yaw=336, frameSha256=watch.digest(self.frame))
 
+    def test_measurements_never_share_an_offscreen_slot(self):
+        live = ["--output", str(self.folder / "measure")]
+        self.assertEqual(watch.resource_for(watch.parse_case(live)), "measure")
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            watch.parse_case(live + ["--gpu"])
+        stop = self.base + ["--stop", "held", "1"]
+        for flags, expected in (([], "player"), (["--gpu"], "gpu"), (["--timing"], "measure")):
+            self.assertEqual(watch.resource_for(watch.parse_case(stop + flags)), expected)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            watch.parse_case(stop + ["--timing", "--gpu"])
+
     def check(self, **changes):
         (self.folder / "stop.json").write_text(json.dumps(dict(self.stop, **changes)))
         return watch.check_stop(self.folder, self.args)

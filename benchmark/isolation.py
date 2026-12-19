@@ -1,20 +1,27 @@
-"""Serialize engine, host and timing jobs per user. Never terminate other sessions."""
+"""Fair per-user scheduler for isolated builds, functional runs and exclusive timings."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from datetime import datetime
 import fcntl
+import hashlib
+import json
 import math
 import os
 from pathlib import Path
 import secrets
 import signal
 import stat
+import statistics
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
-# A child may have a disposable TMPDIR. Use the same location as the original
-# launcher, even across editor, player and verification homes.
+from isolation_sensors import hardware, sample
+
+
+# Keep the original inode and path across checkouts, disposable homes and TMPDIRs.
 def lock_path():
     if sys.platform == 'darwin':
         temp = subprocess.check_output(['/usr/bin/getconf', 'DARWIN_USER_TEMP_DIR'], text=True).strip()
@@ -27,113 +34,649 @@ LOCK = lock_path()
 BLOCKERS = {"The Crossing", "CrossingServer", "Meridian", "Unity", "UnrealEditor", "UnrealEditor-Cmd", "bee_backend", "Unity Hub", "EpicGamesLauncher",
             "Blender", "ShaderCompileWorker", "UnrealBuildTool", "UnityShaderCompiler",
             "UnityPackageManager", "zenserver", "EpicWebHelper", "Unity Hub Helper"}
-HEAVY = ('native', 'editor', 'player', 'blender', 'measure')
+
+# Each ceiling applies to that workload alone. Mixed work must also fit the
+# aggregate reservations below. Timings never share an admission.
+INITIAL = dict(light=4, managed=4, native=3, editor=2, player=2, blender=2, gpu=1)
+MAXIMUM = dict(light=24, managed=8, native=16, editor=4, player=8, blender=6, gpu=4)
+EXCLUSIVE = ('measure', 'calibration')
+WORKERS = dict(editor=3, player=1, blender=2, gpu=2)
+MIN_GAIN = 1.05
+MAX_SCATTER = .25
+# CPU equivalents, working set in MiB and fraction of the functional GPU budget.
+COST = dict(light=(.5, 256, 0), managed=(1.5, 2048, 0), native=(.875, 1536, 0),
+            editor=(3, 7680, .12), player=(1.5, 3072, .125),
+            blender=(2, 4608, 0), gpu=(2, 6144, .25))
 
 
-def _open():
-    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+def _open(path=None):
+    fd = os.open(path or LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     info = os.fstat(fd)
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
             or info.st_nlink != 1 or info.st_mode & 0o022):
         os.close(fd)
         raise SystemExit("Unsafe isolation file")
-    os.fchmod(fd, 0o600)
+    if info.st_mode & 0o077:
+        os.fchmod(fd, 0o600)
     return os.fdopen(fd, "r+")
 
 
-def owned():
-    """A stale environment or copied PID must not grant the heavy slot."""
-    owner = os.environ.get('MERIDIAN_OWNER', '')
-    ticket = os.environ.get('MERIDIAN_TICKET', '')
-    if owner.isdecimal() and len(ticket) == 48:
-        with _open() as lease:
-            try:
-                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                if lease.readline(160).strip() == owner + ' ' + ticket:
-                    # Wrappers can be nested behind a shell, python or dotnet.
-                    rows = subprocess.check_output(['/bin/ps', '-axo', 'pid=,ppid='], text=True)
-                    parents = dict(row.split() for row in rows.splitlines() if row.strip())
-                    pid = str(os.getppid())
-                    while pid in parents and pid not in ('0', '1'):
-                        if pid == owner:
-                            return
-                        pid = parents.pop(pid)
-    raise SystemExit('Invalid inherited isolation owner. Run the outer launcher again.')
+def _directory():
+    root = LOCK.with_name(LOCK.name + '.jobs')
+    root.mkdir(mode=0o700, exist_ok=True)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise SystemExit('Unsafe isolation directory')
+    return root
+
+
+def _read(path, default):
+    if not path.exists():
+        return default
+    with _open(path) as stream:
+        return json.load(stream)
+
+
+def _save(path, value):
+    # The gate serializes writers. A killed writer can leave only a disposable
+    # candidate, never a half-written queue, pressure history or profile.
+    temp = path.with_suffix('.pending')
+    with _open(temp) as stream:
+        stream.truncate(0)
+        json.dump(value, stream, allow_nan=False, separators=(',', ':'))
+    os.replace(temp, path)
 
 
 @contextmanager
-def slot(resource='native', wait=0):
-    if os.getenv('MERIDIAN_OWNER') or os.getenv('MERIDIAN_TICKET'):
-        owned()
-        yield
-        return
-    if resource == 'managed':
-        # Compilation and isolated headless jobs cannot grant a native lease.
-        yield
-        return
-    if resource not in HEAVY:
-        raise ValueError("Unknown isolation class")
-    started = time.monotonic()
-    deadline = started + wait
-    with _open() as lease:
-        while True:
-            try:
-                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    raise SystemExit(f'Another Meridian operation is running. {resource} wait expired.')
-                time.sleep(min(0.25, left))
-        owner, ticket = str(os.getpid()), secrets.token_hex(24)
-        lease.truncate(0)
-        lease.write(f'{owner} {ticket}\n')
-        lease.flush()
-        os.environ.update(MERIDIAN_OWNER=owner, MERIDIAN_TICKET=ticket)
+def _registry():
+    root = _directory()
+    with _open(root/'gate') as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        path = root/'queue.json'
+        state = _read(path, {'jobs': []})
+        before = json.dumps(state)
+        # Death, cancellation and PID reuse cannot leave zombie reservations.
+        # Probe a separate file description, never the shared compatibility lock.
+        live = set()
+        for file in root.glob('lease-*'):
+            with _open(file) as probe:
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    live.add(file.name)
+                else:
+                    file.unlink()
+        state['jobs'] = [job for job in state['jobs'] if job['lease'] in live]
         try:
-            if wait:
-                print(f'{resource} slot acquired after {time.monotonic()-started:.3f}s', file=sys.stderr)
-            yield
+            yield state
         finally:
-            os.environ.pop('MERIDIAN_OWNER', None)
-            os.environ.pop('MERIDIAN_TICKET', None)
-            lease.truncate(0)
+            if json.dumps(state) != before:
+                _save(path, state)
+
+
+def _target(resource, limit, workers):
+    if (resource not in INITIAL or type(limit) is not int or not 1 <= limit <= MAXIMUM[resource]
+            or resource not in WORKERS and workers != 1
+            or type(workers) is not int or not 1 <= workers <= hardware()['cpu_count']):
+        raise ValueError('Invalid isolation resource, concurrency or worker count')
+
+
+def calibration_stamp(name, row):
+    """Bind a reviewed result to its workload and host even after scratch retires."""
+    raw = json.dumps([hardware(), name, {k: v for k, v in row.items() if k != 'stamp'}],
+                     sort_keys=True, separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def validate_profile(profile):
+    """Accept measured, equivalent workloads on this host only."""
+    if not isinstance(profile, dict) or set(profile) != {'version', 'hardware', 'resources'} or (
+            type(profile['version']) is not int or profile['version'] != 1
+            or profile['hardware'] != hardware() or not isinstance(profile['resources'], dict)):
+        raise ValueError('Invalid isolation profile version or hardware')
+    for name, row in profile['resources'].items():
+        if not isinstance(row, dict) or set(row) != {
+                'limit', 'workers', 'serial_per_min', 'parallel_per_min', 'matched',
+                'report', 'serial', 'parallel', 'stamp'}:
+            raise ValueError('Incomplete isolation calibration')
+        _target(name, row['limit'], row['workers'])
+        serial, parallel = row['serial_per_min'], row['parallel_per_min']
+        if (row['matched'] is not True or any(type(rate) not in (int, float)
+                or not math.isfinite(rate) or rate <= 0 for rate in (serial, parallel))
+                or not isinstance(row['report'], str) or len(row['report']) != 64
+                or any(c not in '0123456789abcdef' for c in row['report'])
+                or row['stamp'] != calibration_stamp(name, row)):
+            raise ValueError('Unverified isolation calibration or no benefit')
+        for samples, median in ((row['serial'], serial), (row['parallel'], parallel)):
+            if (not isinstance(samples, list) or len(samples) < 2
+                    or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in samples)
+                    or statistics.median(samples) != median
+                    or max(samples) - min(samples) > MAX_SCATTER * median):
+                raise ValueError('Missing or unstable isolation measurements')
+        if (len(row['serial']) != len(row['parallel']) or parallel < MIN_GAIN * serial
+                or min(row['parallel']) <= max(row['serial'])):
+            raise ValueError('No repeatable isolation gain')
+    return profile
+
+
+def install_profile(profile, *, only=None):
+    with _registry():
+        if only is not None:
+            validate_profile(profile)
+            profile = dict(profile, resources=load_profile()['resources'] | {only: profile['resources'][only]})
+        _save(_directory()/'profile.json', validate_profile(profile))
+        return profile
+
+
+def load_profile():
+    try:
+        return validate_profile(_read(_directory()/'profile.json', None))
+    except (ValueError, TypeError, OverflowError):
+        return {'version': 1, 'hardware': hardware(), 'resources': {}}
+
+
+def _project(project):
+    # Device/inode keys cover case-insensitive aliases as well as symlinks.
+    # A root conflicts with a nested writer, but sibling snapshots can overlap.
+    path = Path(project or Path(__file__).resolve().parents[1]).resolve(strict=True)
+    if not path.is_dir():
+        raise ValueError('Expected a project directory')
+    return [[s.st_dev, s.st_ino] for s in (item.stat() for item in (path, *path.parents))]
+
+
+def _overlap(left, right):
+    return left[0] in right or right[0] in left
+
+
+def _descendant(pid, owner, parents):
+    seen = set()
+    while pid > 1 and pid not in seen:
+        if pid == owner:
+            return True
+        seen.add(pid)
+        pid = parents.get(pid, 0)
+    return False
+
+
+def _inherited():
+    return os.getenv('MERIDIAN_OWNER') or os.getenv('MERIDIAN_TICKET')
+
+
+def _authenticate():
+    owner = os.getenv('MERIDIAN_OWNER', '')
+    ticket = os.getenv('MERIDIAN_TICKET', '')
+    invalid = 'Invalid inherited isolation owner. Run the outer launcher again.'
+    if (not owner.isascii() or not owner.isdecimal() or len(owner) > 10 or int(owner) <= 1
+            or len(ticket) != 48 or not ticket.isascii()):
+        raise SystemExit(invalid)
+    pid = int(owner)
+    if pid not in (os.getpid(), os.getppid()):
+        try:
+            rows = subprocess.check_output(['/bin/ps', '-axo', 'pid=,ppid='], text=True)
+        except (OSError, subprocess.CalledProcessError):
+            raise SystemExit(invalid) from None
+        if not _descendant(os.getppid(), pid, dict(map(int, row.split()) for row in rows.splitlines() if row.strip())):
+            raise SystemExit(invalid)
+    with _registry() as state:
+        for job in state['jobs']:
+            if job['active'] and job['pid'] == pid and secrets.compare_digest(job['ticket'], ticket):
+                return job
+        # Pre-scheduler launchers wrote their token under EX. Stale bytes
+        # alongside a functional SH lease do not constitute an old owner.
+        with _open() as lease:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if lease.readline(160).strip() == owner + ' ' + ticket:
+                    return {'resource': 'measure', 'pid': pid}
+    raise SystemExit(invalid)
+
+
+def _compatible(job, resource, project=None):
+    held = job['resource']
+    if held == 'measure':
+        return
+    if held == 'calibration' or (resource and resource != held):
+        raise SystemExit(f'Incompatible isolation owner: {held} cannot grant {resource or "a functional job"}. '
+                         'Release the outer slot before requesting a different class.')
+    if job['project'][0] not in _project(project):
+        raise SystemExit('Incompatible inherited isolation project')
+
+
+def owned(resource=None, project=None):
+    """Authenticate an active lease and, when requested, its resource class."""
+    if resource is not None and resource not in (*INITIAL, 'measure'):
+        raise ValueError('Unknown isolation class')
+    job = _authenticate()
+    _compatible(job, resource, project)
+    return job['resource']
+
+
+def warm(data):
+    """Default user headroom shared by admission and calibration."""
+    return (data['cpu_busy_pct'] >= 80 or data['memory_free_pct'] <= 20
+            or data['compressed_growth_mib_s'] > 64 or (data['swap_growth_mib_s'] or 0) > 4
+            or (data['disk_busy_pct'] or 0) >= 80 or (data['gpu_busy_pct'] or 0) >= 85
+            or (data['pressure_level'] or 1) > 1)
+
+
+def _observe(state, full=False):
+    """One demand-driven sample per second across the queue, including waiters."""
+    now = time.monotonic()
+    if 0 <= now - state.get('sampled', -1) < 1 and not (full and state['sensor']['degraded']):
+        return state['sensor']
+    data = sample(state.get('sensor'))
+    if not data['ready'] or (data['degraded'] and data.get('swap_mib') is not None
+                             and data.get('swap_growth_mib_s') is None):
+        # A cold counter needs two points. macOS may cache the same tick
+        # reading briefly. Give the gate back to owners between later retries.
+        time.sleep(.15)
+        data = sample(data)
+    if not data['ready']:
+        state.update(sensor=data, sampled=-1)
+        if now - state.setdefault('warming', now) < 5:
+            return None
+        state.pop('warming')
+        raise OSError('No fresh CPU counter interval after 5 s')
+    state.pop('warming', None)
+    if data['pressure_level'] not in (1, 2, 4) and not data['degraded']:
+        raise OSError('Missing CPU counters')
+    for key in ('cpu_busy_pct', 'memory_free_pct', 'gpu_busy_pct', 'disk_busy_pct',
+                'compressed_growth_mib_s', 'swap_growth_mib_s'):
+        value = data.get(key)
+        if value is None and (key == 'gpu_busy_pct' or data['degraded'] and key in
+                              ('disk_busy_pct', 'swap_growth_mib_s')):
+            continue
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or (
+                key.endswith('_pct') and not 0 <= value <= 100):
+            raise OSError('Invalid pressure counters')
+    state.update(sensor=data, sampled=time.monotonic())
+    # Hysteresis avoids oscillation at a threshold. Never preempt admitted work.
+    if warm(data):
+        state.update(reduction=min(4, state.get('reduction', 0) + 1), healthy=0)
+    elif state.get('reduction'):
+        state['healthy'] += 1
+        if state['healthy'] >= 3:
+            state.update(reduction=state['reduction'] - 1, healthy=0)
+    return data
+
+
+def _pressure(data, resource, active):
+    if data['degraded'] and (active or resource not in ('light', 'managed')):
+        return 'incomplete host counters'
+    if (data['pressure_level'] or 1) > 1 or data['memory_free_pct'] <= 12:
+        return 'memory pressure'
+    if data['compressed_growth_mib_s'] > 192 or (data['swap_growth_mib_s'] or 0) > 16:
+        return 'compression or swap growth'
+    if data['cpu_busy_pct'] >= 92:
+        return 'CPU pressure'
+    if (data['disk_busy_pct'] or 0) >= 95:
+        return 'disk pressure'
+    if COST[resource][2] and ((data['gpu_busy_pct'] or 0) >= 95 or
+            data['gpu_busy_pct'] is None and any(job['cost'][2] for job in active)):
+        return 'GPU pressure or unavailable GPU counters'
+
+
+def _finish(state, job, elapsed, result):
+    """Compare completed batches only during sustained demand for this class."""
+    name = job['resource']
+    if name in EXCLUSIVE or job.get('trial'):
+        return None
+    history = state.setdefault('rates', {}).setdefault(name, {})
+    now = time.monotonic()
+    times = [stamp for stamp in history.get('recent', []) if 0 <= now - stamp < 60]
+    if result == 0:
+        times.append(now)
+    history['recent'] = times
+    # A user pause, sparse launches and a change of class are not slowdowns.
+    busy = any(other['resource'] == name and other != job for other in state['jobs'])
+    if not busy or result:
+        history.pop('batch', None)
+        history.pop('baseline', None)
+        if not result and history.get('reduction'):
+            history['reduction'] -= 1
+    else:
+        batch = history.setdefault('batch', [now - elapsed, 0])
+        batch[1] += 1
+        if batch[1] >= 4:
+            rate = 60 * batch[1] / max(.001, now - batch[0])
+            if rate < .75 * history.get('baseline', rate):
+                history['reduction'] = min(4, history.get('reduction', 0) + 1)
+            elif history.get('reduction'):
+                history['reduction'] -= 1
+            history.update(baseline=rate, batch=[now, 0])
+    return len(times)
+
+
+def _cost(resource, workers):
+    cpu, memory, gpu = COST[resource]
+    return [max(cpu, workers or 0), memory, gpu]
+
+
+def _fit(active, prior, cost, host, reduction):
+    # Reserve enough of each budget for the oldest conflicting waiter.
+    # Independent work may pass a blocked project without starving it.
+    budget = [max(1, host['cpu_count'] * .8), host['memory_mib'] * .75, 1]
+    for axis, maximum in enumerate(budget):
+        reserved = max((job['cost'][axis] for job in prior), default=0)
+        taken = sum(job['cost'][axis] for job in active)
+        allowed = max(cost[axis], maximum / (2 ** reduction))
+        if cost[axis] > maximum or taken + cost[axis] + reserved > allowed:
+            return False
+    return True
+
+
+def _admit(state, job, lease, receipt):
+    jobs = state['jobs']
+    prior = [item for item in jobs[:jobs.index(job)] if not item['active']]
+    active = [item for item in jobs if item['active']]
+    resource = job['resource']
+    trial = job.get('trial')
+    if trial:
+        if not any(item['lease'] == trial for item in active):
+            raise SystemExit('Calibration lease expired')
+        # Outside requests queued during a calibration wait for the entire batch.
+        prior = [item for item in prior if item.get('trial') == trial]
+        active = [item for item in active if item.get('trial') == trial]
+    if any(item['resource'] in EXCLUSIVE or item.get('trial') and not trial for item in active + prior):
+        return 'exclusive request ahead'
+    if resource in INITIAL:
+        full = resource not in ('light', 'managed') or bool(trial)
+        data = _observe(state, full)
+        if data is None:
+            return 'waiting for fresh CPU counters'
+        if full and data['degraded']:
+            missing = ', '.join(data.get('unavailable', [])) or 'required pressure counters'
+            receipt['reason'] = 'incomplete host counters'
+            raise SystemExit(f'{resource} requires full host counters ({missing} unavailable). '
+                             'Run the launcher where host counters are accessible.')
+    if resource in EXCLUSIVE:
+        if active or prior:
+            return 'draining earlier work'
+    else:
+        if any(_overlap(job['project'], item['project']) for item in active + prior):
+            return 'project in use'
+        if any(item['resource'] == resource for item in prior):
+            return 'earlier request for this class'
+        reduction = state.get('reduction', 0)
+        slower = 0 if trial else state.get('rates', {}).get(resource, {}).get('reduction', 0)
+        limit = max(1, job['limit'] >> max(reduction, slower))
+        if data['degraded']:
+            limit = 1
+        receipt.update(limit=limit, pressure={k: v for k, v in data.items() if not k.startswith('_')})
+        reason = _pressure(data, resource, active)
+        if reason:
+            return reason
+        if sum(item['resource'] == resource for item in active) >= limit:
+            return 'class limit'
+        if not _fit(active, prior, job['cost'], hardware(), reduction):
+            return 'aggregate CPU, memory or GPU budget'
+    # The old queue polls EX every 250 ms without registering. Bound continuous
+    # cohorts of SH traffic so even a pre-upgrade waiter gets an empty interval.
+    now = time.monotonic()
+    if not active and now - state.get('idle_since', now) >= .35:
+        state.pop('cohort', None)
+        state.pop('handover', None)
+    if not trial and now - state.get('cohort', now) >= 120:
+        if active:
+            return 'draining shared cohort'
+        if now < state.setdefault('handover', now + .35):
+            return 'legacy handover'
+        state.pop('cohort', None)
+        state.pop('handover', None)
+    # A calibration is logically exclusive in the registry. Every member also
+    # holds SH against old EX launchers in case the calibration driver dies.
+    lock = fcntl.LOCK_EX if resource == 'measure' else fcntl.LOCK_SH
+    try:
+        fcntl.flock(lease, lock | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return 'legacy or exclusive lease'
+    if resource == 'measure':
+        lease.truncate(0)
+        lease.write(f"{job['pid']} {job['ticket']}\n")
+        lease.flush()
+    elif not trial:
+        state.setdefault('cohort', now)
+    job['active'] = True
+
+
+def _request(resource, project, trial, experiment):
+    job = dict(resource=resource, pid=os.getpid(), ticket=secrets.token_hex(24),
+               active=False, limit=1, workers=None)
+    if trial and (trial['experiment']['resource'] != resource or project is None):
+        raise SystemExit('Calibration requires the selected class and an explicit isolated project')
+    if resource == 'calibration':
+        job['experiment'] = experiment
+    elif resource != 'measure':
+        if trial:
+            target = trial['experiment']
+            job['trial'] = trial['lease']
+        else:
+            target = load_profile()['resources'].get(resource, {})
+        workers = target.get('workers', WORKERS.get(resource)) if resource in WORKERS else None
+        job.update(project=_project(project), limit=target.get('limit', INITIAL[resource]),
+                   workers=workers, cost=_cost(resource, workers))
+    return job
+
+
+def preflight(resource):
+    # A sandbox may permit file locking while denying process inspection.
+    # Do not spend a long wait on an engine check that cannot verify its owner.
+    if sys.platform == 'darwin' and resource in ('editor', 'player', 'gpu', 'blender', *EXCLUSIVE):
+        try:
+            # Ask for the same view needed by the process and ownership checks.
+            result = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid=,comm='], text=True,
+                                    capture_output=True, check=True, timeout=5)
+            if not any(row.split()[:2] == [str(os.getpid()), str(os.getppid())]
+                       for row in result.stdout.splitlines()):
+                raise OSError('Missing owner in process survey')
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise SystemExit('Process inspection is unavailable. Retry with access to ps before queuing.') from exc
+
+
+@contextmanager
+def _slot(resource, wait, project, trial=None, experiment=None):
+    if not math.isfinite(wait) or wait < 0:
+        raise ValueError('Invalid wait')
+    preflight(resource)
+    job = _request(resource, project, trial, experiment)
+    receipt = dict(resource=resource, result=1, limit=job['limit'], workers=job['workers'],
+                   queue_s=0, run_s=0, started_s=None, ended_s=None, per_min=None, pressure=None, reason='waiting')
+    saved = {key: os.getenv(key) for key in ('MERIDIAN_OWNER', 'MERIDIAN_TICKET', 'MERIDIAN_JOB_WORKERS')}
+    started = time.monotonic()
+    begin = pin = None
+    with _open() as lease:
+        try:
+            while True:
+                with _registry() as state:
+                    if pin is None:
+                        pin = tempfile.NamedTemporaryFile(dir=_directory(), prefix='lease-', delete=False)
+                        fcntl.flock(pin, fcntl.LOCK_EX)
+                        job['lease'] = Path(pin.name).name
+                        state['jobs'].append(job)
+                    else:
+                        job = next(item for item in state['jobs'] if item['lease'] == job['lease'])
+                    reason = _admit(state, job, lease, receipt)
+                receipt['queue_s'] = round(time.monotonic() - started, 4)
+                if not reason:
+                    break
+                receipt['reason'] = reason
+                left = started + wait - time.monotonic()
+                if left <= 0:
+                    raise SystemExit(f'{resource} wait expired after {receipt["queue_s"]:.3f}s ({reason}).')
+                time.sleep(min(.20, left))
+            begin = time.monotonic()
+            receipt.update(reason='admitted', result=0, started_s=begin)
+            os.environ.update(MERIDIAN_OWNER=str(job['pid']), MERIDIAN_TICKET=job['ticket'])
+            if job['workers'] is not None:
+                os.environ['MERIDIAN_JOB_WORKERS'] = str(job['workers'])
+            else:
+                os.environ.pop('MERIDIAN_JOB_WORKERS', None)
+            if wait:
+                print(f'{resource} slot acquired after {receipt["queue_s"]:.3f}s', file=sys.stderr)
+            yield receipt
+        except BaseException as exc:
+            receipt['result'] = (exc.code if isinstance(exc, SystemExit) and isinstance(exc.code, int)
+                                 else 130 if isinstance(exc, KeyboardInterrupt) else 1)
+            raise
+        finally:
+            if begin is not None:
+                receipt['ended_s'] = time.monotonic()
+                receipt['run_s'] = round(receipt['ended_s'] - begin, 4)
+                for key, value in saved.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+                if resource == 'measure':
+                    lease.truncate(0)
+            else:
+                receipt['queue_s'] = round(time.monotonic() - started, 4)
+            if pin is not None:
+                try:
+                    with _registry() as state:
+                        if begin is not None:
+                            receipt['per_min'] = _finish(state, job, receipt['run_s'], receipt['result'])
+                        state['jobs'] = [item for item in state['jobs'] if item['lease'] != job['lease']]
+                        if not any(item['active'] for item in state['jobs']):
+                            state['idle_since'] = time.monotonic()
+                        Path(pin.name).unlink(missing_ok=True)
+                finally:
+                    pin.close()
+            print('MERIDIAN_JOB ' + json.dumps(receipt, separators=(',', ':')), file=sys.stderr)
+
+
+@contextmanager
+def slot(resource='native', wait=0, project=None):
+    if resource not in (*INITIAL, 'measure'):
+        raise ValueError('Unknown isolation class')
+    owner = _authenticate() if _inherited() else None
+    if owner and owner['resource'] != 'calibration':
+        _compatible(owner, resource, project)
+        yield {}
+        return
+    with _slot(resource, wait, project, owner) as receipt:
+        yield receipt
+
+
+@contextmanager
+def calibration(resource, limit, wait=0, workers=None):
+    """Drain the machine. Only explicit, distinct child projects may enter a trial."""
+    if _inherited():
+        raise SystemExit('Calibration requires a fresh, isolated launcher')
+    if workers is None:
+        workers = WORKERS.get(resource, 1)
+    _target(resource, limit, workers)
+    with _slot('calibration', wait, None, experiment=dict(
+            resource=resource, limit=limit, workers=workers)) as receipt:
+        # The registry excludes other admitted jobs. Also account for programs
+        # started outside our launchers before starting the measurement clock.
+        with redirect_stdout(sys.stderr):
+            _check("calibration-start", False)
+        try:
+            yield receipt
+        finally:
+            _check("calibration-end-preview", False)
+
+
+def _terminate(group, process=None):
+    # Address only the private session we created. A shell may have already
+    # exited while a grandchild is still working or ignoring TERM.
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(group, sig)
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                time.sleep(.04)
+                if process is not None:
+                    process.poll()
+                try:
+                    os.killpg(group, 0)
+                except PermissionError:
+                    # Darwin can report EPERM between exit and zombie reaping.
+                    continue
+        except ProcessLookupError:
+            break
+    if process is not None:
+        process.wait()
+
+
+def _watch(group):
+    """An EOF guard holds the pinned files if SIGKILL bypasses Python cleanup."""
+    reader, writer = os.pipe()
+    try:
+        child = os.fork()
+    except BaseException:
+        os.close(reader)
+        os.close(writer)
+        raise
+    if not child:
+        try:
+            os.close(writer)
+            os.setsid()
+            for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                signal.signal(sig, signal.SIG_IGN)
+            if not os.read(reader, 1):
+                _terminate(group)
+        finally:
+            os._exit(0)
+    os.close(reader)
+    return child, writer
+
+
+@contextmanager
+def process(argv, **options):
+    """Own a private group and keep its reservation until all its children exit."""
+    if not argv:
+        raise SystemExit('Expected a command')
+    previous = {}
+    def interrupted(signum, _):
+        raise SystemExit(128 + signum)
+
+    child = subprocess.Popen(argv, start_new_session=True, **options)
+    guard = None
+    try:
+        guard = _watch(child.pid)
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                previous[sig] = signal.signal(sig, interrupted)
+        yield child
+    finally:
+        try:
+            _terminate(child.pid, child)
+            if guard:
+                sentinel, writer = guard
+                try:
+                    os.write(writer, b'.')
+                finally:
+                    os.close(writer)
+                    os.waitpid(sentinel, 0)
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+            child.__exit__(None, None, None)
+
+
+def command(argv, *, timeout=None, check=False, **options):
+    """Bound the owned session, including helpers spawned by the immediate job."""
+    options.setdefault('stdin', subprocess.DEVNULL)
+    with process(argv, **options) as child:
+        stdout, stderr = child.communicate(timeout=timeout)
+        result = subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+        if check:
+            result.check_returncode()
+        return result
 
 
 def run(command, timeout=None):
-    """Reap just our process group before releasing the lease, including on interruption."""
-    if not command:
-        raise SystemExit('Expected a command')
-    process = subprocess.Popen(command, start_new_session=True)
-    def interrupt(signum, frame):
-        raise SystemExit(128 + signum)
-    old = {s: signal.signal(s, interrupt) for s in (signal.SIGTERM, signal.SIGHUP)}
+    """Reap the owned process group before releasing its capacity."""
     try:
-        try:
-            result = process.wait(timeout=timeout)
+        with process(command) as child:
+            result = child.wait(timeout=timeout)
             return result if result >= 0 else 128 - result
-        except subprocess.TimeoutExpired:
-            print(f'Owned job timed out after {timeout:g}s: {Path(command[0]).name}', file=sys.stderr)
-            return 124
-    finally:
-        for sig, handler in old.items():
-            signal.signal(sig, handler)
-        if process.returncode is None:
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(process.pid, sig)
-                except ProcessLookupError:
-                    break
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    continue
-                try:
-                    os.killpg(process.pid, 0)
-                except ProcessLookupError:
-                    break
-            process.wait()
+    except subprocess.TimeoutExpired:
+        print(f'Owned job timed out after {timeout:g}s', file=sys.stderr)
+        return 124
 
 
 def blockers(processes):
@@ -141,25 +684,60 @@ def blockers(processes):
             if Path(line.strip()).name in BLOCKERS]
 
 
+def _supports(resource, name):
+    if name == 'Blender':
+        return resource in ('blender', 'gpu')
+    if name in ('The Crossing', 'Meridian', 'CrossingServer'):
+        return resource in ('native', 'editor', 'player', 'gpu')
+    if name in ('Unity Hub', 'Unity Hub Helper', 'EpicGamesLauncher', 'EpicWebHelper'):
+        return False
+    return resource in ('editor', 'gpu')
+
+
+def _other_blockers():
+    rows = subprocess.check_output(['/bin/ps', '-axo', 'pid=,ppid=,comm='], text=True)
+    parents, tasks = {}, []
+    for line in rows.splitlines():
+        fields = line.split(None, 2)
+        if len(fields) == 3:
+            pid, ppid, command = fields
+            parents[int(pid)] = int(ppid)
+            name = Path(command.strip()).name
+            if name in BLOCKERS:
+                tasks.append((int(pid), name))
+    with _registry() as state:
+        owners = [(job['pid'], job['resource']) for job in state['jobs']
+                  if job['active'] and job['resource'] in INITIAL
+                  and job['ticket'] != os.environ['MERIDIAN_TICKET']]
+    return [name for pid, name in tasks if not any(
+        _supports(resource, name) and _descendant(pid, owner, parents) for owner, resource in owners)]
+
+
 def check(label):
-    if os.getenv("MERIDIAN_OWNER") or os.getenv("MERIDIAN_TICKET"):
-        owned()
+    # A process survey may run in the calling checkout for an external project.
+    # It grants no permission to reuse that project's lease.
+    _check(label, _inherited() and _authenticate()['resource'] in INITIAL)
+
+
+def _check(label, functional):
     idle = []
     for attempt in range(90):
-        processes = subprocess.check_output(["/bin/ps", "-axo", "comm="], text=True)
-        busy = blockers(processes)
-        # Unity can return the editor lease a few seconds before its package
-        # manager exits. Require an empty slot even after that short drain.
-        if busy and (set(busy)=={'zenserver'} or
-                     (attempt < 10 and set(busy)=={'UnityPackageManager'})):
+        if functional:
+            busy = _other_blockers()
+        else:
+            busy = blockers(subprocess.check_output(['/bin/ps', '-axo', 'comm='], text=True))
+        # A helper can outlive its editor by a few seconds. Never dismiss an
+        # unrelated editor or player, including during this drain.
+        if busy and (set(busy) == {'zenserver'} or
+                     (attempt < 10 and set(busy) == {'UnityPackageManager'})):
             time.sleep(2)
             continue
         if busy:
             sys.exit(f"{label} blocked by {', '.join(sorted(set(busy)))}")
-        if label.endswith("-preview"):
+        if functional or label.endswith("-preview"):
             return
-        sample = subprocess.check_output(["/usr/sbin/iostat", "-C", "-w", "1", "-c", "3"], text=True)
-        idle = [int(row.split()[-4]) for row in sample.splitlines()[-2:]]
+        stats = subprocess.check_output(["/usr/sbin/iostat", "-C", "-w", "1", "-c", "3"], text=True)
+        idle = [int(row.split()[-4]) for row in stats.splitlines()[-2:]]
         if min(idle) >= 85:
             print(datetime.now().isoformat(timespec="seconds"), label, "no blockers, CPU idle", idle, flush=True)
             return
@@ -169,13 +747,21 @@ def check(label):
 
 
 def main(argv):
-    if argv[:1] == ['owned'] and len(argv) == 1:
-        return owned()
+    if argv[:1] == ['preflight'] and len(argv) == 2 and argv[1] in (*INITIAL, *EXCLUSIVE):
+        preflight(argv[1])
+        return 0
+    if argv[:1] == ['owned'] and len(argv) == 4 and argv[2] == '--project':
+        owned(argv[1], argv[3])
+        return 0
+    if argv[:1] == ['owned'] and len(argv) in (1, 2):
+        owned(argv[1] if len(argv) == 2 else None)
+        return 0
     if argv[:1] == ['check'] and len(argv) == 2:
         return check(argv[1])
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--resource', choices=HEAVY+('managed',), default='native')
-    parser.add_argument('--wait', type=float, default=0, help='seconds to wait for the shared slot')
+    parser.add_argument('--resource', choices=(*INITIAL, 'measure'), default='native')
+    parser.add_argument('--project', type=Path, help='isolated project directory (default: this checkout)')
+    parser.add_argument('--wait', type=float, default=0, help='seconds to wait for admission')
     parser.add_argument('--timeout', type=float, help='maximum wall seconds for the owned process group')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     a = parser.parse_args(argv)
@@ -184,8 +770,22 @@ def main(argv):
         parser.error('Invalid wait or timeout')
     if a.command[:1] == ['--']:
         a.command.pop(0)
-    with slot(a.resource, a.wait):
-        return run(a.command, a.timeout)
+    if not a.command:
+        parser.error('Expected a command')
+
+    def interrupt(signum, frame):
+        raise SystemExit(128 + signum)
+
+    old = {s: signal.signal(s, interrupt) for s in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        with slot(a.resource, a.wait, a.project) as receipt:
+            receipt['result'] = run(a.command, a.timeout)
+            return receipt['result']
+    except (ValueError, OSError) as exc:
+        raise SystemExit(f'Isolation failed: {exc.strerror if isinstance(exc, OSError) and exc.strerror else exc}') from None
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
 
 
 if __name__ == '__main__':

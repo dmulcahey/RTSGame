@@ -1,4 +1,5 @@
-"""Offline contracts for the staged source and per-user build lease."""
+"""Offline contracts for staged sources and private per-user scheduling."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -148,15 +149,79 @@ esac
 
 
 class Isolation(unittest.TestCase):
+    host = dict(cpu_count=18, memory_mib=49152, model='fixture')
+    quiet = dict(ready=True, degraded=False, cpu_busy_pct=10, memory_free_pct=70,
+                 compressed_growth_mib_s=0, swap_growth_mib_s=0, disk_busy_pct=4,
+                 gpu_busy_pct=10, pressure_level=1)
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix='isolation-rehearsal-')
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
+        self.lock = self.root/'lock'
+        for patch in (mock.patch.object(isolation, 'LOCK', self.lock),
+                      mock.patch.object(isolation, 'hardware', return_value=self.host),
+                      mock.patch.object(isolation, 'sample', return_value=self.quiet),
+                      mock.patch.dict(os.environ)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        for key in ('MERIDIAN_OWNER', 'MERIDIAN_TICKET', 'MERIDIAN_JOB_WORKERS'):
+            os.environ.pop(key, None)
         self.start = [sys.executable, '-B', '-c',
-            'import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); import isolation as m; '
-            'm.LOCK=Path(sys.argv[2]); sys.exit(m.main(sys.argv[3:]))',
-            str(Path(isolation.__file__).parent), str(self.root/'lock')]
-        self.env = {k:v for k,v in os.environ.items() if k not in ('MERIDIAN_OWNER', 'MERIDIAN_TICKET')}
+            'import sys,json; from pathlib import Path; sys.path.insert(0,sys.argv[1]); import isolation as m; '
+            'm.LOCK=Path(sys.argv[2]); m.hardware=lambda:json.loads(sys.argv[3]); '
+            'm.sample=lambda previous:json.loads(sys.argv[4]); sys.exit(m.main(sys.argv[5:]))',
+            str(Path(isolation.__file__).parent), str(self.lock), json.dumps(self.host), json.dumps(self.quiet)]
+        self.env = os.environ.copy()
+
+    def project(self, name):
+        path = self.root/name
+        path.mkdir(exist_ok=True)
+        return str(path)
+
+    def invoke(self, *args, env=None):
+        return subprocess.run([*self.start, *args], env=self.env if env is None else env,
+                              capture_output=True, text=True, timeout=10)
+
+    def until(self, condition, seconds=6):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if condition():
+                return
+            time.sleep(.02)
+        self.fail('Timed out waiting for private fixture')
+
+    def jobs(self):
+        return isolation._read(isolation._directory()/'queue.json', {'jobs': []})['jobs']
+
+    def launch(self, name, resource, wait=8, env=None):
+        path = self.project(name)
+        marker = Path(path)/'started'
+        done = Path(path)/'done'
+        log = self.root/(name + '.log')
+        with log.open('w') as stream:
+            task = subprocess.Popen([*self.start, '--resource', resource, '--project', path,
+                '--wait', str(wait), '--timeout', '18', sys.executable, '-B', '-c',
+                'import sys,os,time,pathlib; root=pathlib.Path(sys.argv[1]); '
+                '(root/"started").write_text(str(os.getpid()))\n'
+                'while not (root/"done").exists(): time.sleep(.025)', path],
+                stderr=stream, env=self.env if env is None else env)
+
+        def finish():
+            done.touch()
+            if task.poll() is None:
+                task.terminate()
+            task.wait(timeout=8)
+
+        self.addCleanup(finish)
+        self.until(lambda: task.poll() is not None or any(j['pid'] == task.pid for j in self.jobs()))
+        self.assertIsNone(task.poll(), log.read_text())
+        return task, marker, done
+
+    def release(self, group):
+        task, _, done = group
+        done.touch()
+        self.assertEqual(task.wait(timeout=6), 0)
 
     def test_preview_waits_only_for_the_package_manager_to_exit(self):
         package='/engine/UnityPackageManager'
@@ -173,7 +238,8 @@ class Isolation(unittest.TestCase):
                 self.assertEqual(wait.call_count,waits)
 
     def test_inheritance(self):
-        result = subprocess.run(self.start + ['--resource','editor'] + self.start + self.start + ['owned'],
+        result = subprocess.run(self.start + ['--resource','editor'] + self.start + ['--resource','editor']
+                                + self.start + ['owned', 'editor'],
                                 env=self.env, capture_output=True, text=True, timeout=12)
         self.assertEqual(result.returncode, 0, result.stderr)
         invalid = subprocess.run(self.start + ['--resource','player','true'],
@@ -181,9 +247,39 @@ class Isolation(unittest.TestCase):
                                  capture_output=True, text=True, timeout=12)
         self.assertIn('Invalid inherited', invalid.stderr)
         self.assertNotEqual(invalid.returncode, 0)
-        managed = subprocess.run(self.start + ['--resource', 'managed', *self.start, 'owned'],
-                                 env=self.env, capture_output=True, timeout=12)
-        self.assertNotEqual(managed.returncode, 0)
+        managed = self.invoke('--resource', 'managed', *self.start, 'owned', 'managed')
+        self.assertEqual(managed.returncode, 0, managed.stderr)
+        for args in (['owned', 'editor'], ['--resource', 'editor', 'true'],
+                     ['owned', 'measure'], ['--resource', 'measure', 'true']):
+            denied = self.invoke('--resource', 'managed', *self.start, *args)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertIn('Incompatible', denied.stderr)
+        allowed = self.invoke('--resource', 'measure', *self.start, '--resource', 'editor',
+                              *self.start, 'owned', 'player')
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
+    def test_nested_project_and_worker_scope(self):
+        one, two = self.project('first'), self.project('second')
+        with isolation.slot('editor', project=one):
+            env = os.environ.copy()
+            for args in (('owned', 'editor'), ('--resource', 'editor', 'true'),
+                         ('owned', 'editor', '--project', str(two))):
+                denied = self.invoke(*args, env=env)
+                self.assertIn('Incompatible inherited isolation project', denied.stderr)
+                self.assertNotEqual(denied.returncode, 0)
+            accepted = self.invoke('owned', 'editor', '--project', str(one), env=env)
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            for path in (one, self.project('first/Crossing')):
+                accepted = self.invoke('--resource', 'editor', '--project', path, 'true', env=env)
+                self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            for path in (two, self.root):
+                denied = self.invoke('--resource', 'editor', '--project', path, 'true', env=env)
+                self.assertIn('Incompatible inherited isolation project', denied.stderr)
+                self.assertNotEqual(denied.returncode, 0)
+        os.environ['MERIDIAN_JOB_WORKERS'] = 'untrusted'
+        with isolation.slot('measure'):
+            self.assertNotIn('MERIDIAN_JOB_WORKERS', os.environ)
+        self.assertEqual(os.environ['MERIDIAN_JOB_WORKERS'], 'untrusted')
 
     def test_stall_excludes_competitors_then_releases(self):
         marker = self.root/'ready'
@@ -221,6 +317,311 @@ class Isolation(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(int(marker.read_text()), 0)
         subprocess.run(self.start+['true'], env=self.env, check=True, timeout=4)
+
+    def test_caps_and_cross_class_exclusion(self):
+        self.assertEqual(isolation.INITIAL, dict(light=4, managed=4, native=3,
+                         editor=2, player=2, blender=2, gpu=1))
+        for resource, count in isolation.INITIAL.items():
+            with self.subTest(resource=resource):
+                tasks = [self.launch(f'{resource}-{i}', resource) for i in range(count)]
+                self.until(lambda: all(marker.exists() for _, marker, _ in tasks))
+                self.assertEqual(len([job for job in self.jobs() if job['active']]), count)
+                denied = self.invoke('--resource', resource, '--project', self.project('extra'), 'true')
+                self.assertIn('class limit', denied.stderr)
+                self.assertNotEqual(denied.returncode, 0)
+                self.assertIn('wait expired', self.invoke('--resource', 'measure', 'true').stderr)
+                for group in tasks:
+                    self.release(group)
+        self.assertEqual(self.jobs(), [])
+
+    def test_siblings_overlap_but_aliases_and_nested_directories_conflict(self):
+        first = self.launch('primary', 'editor')
+        self.until(first[1].exists)
+        (self.root/'alias').symlink_to(self.root/'primary')
+        for path in (self.root/'alias', self.root, self.project('primary/build')):
+            denied = self.invoke('--resource', 'light', '--project', str(path), 'true')
+            self.assertIn('project in use', denied.stderr)
+        second = self.launch('sibling', 'player')
+        self.until(second[1].exists)
+        self.assertEqual(sum(job['active'] for job in self.jobs()), 2)
+        self.release(second)
+        self.release(first)
+
+    def test_mixed_budget_and_adaptive_feedback(self):
+        def fits(rows, extra, host=self.host):
+            return isolation._fit([{'cost': row} for row in rows], [], extra, host, 0)
+        self.assertTrue(fits([(3, 7680, .12)], (2, 3072, .125)))
+        for cost in ((14.1, 1, 0), (1, 36500, 0), (1, 1, .95)):
+            self.assertFalse(fits([cost], (1, 500, .1)))
+        state = {}
+        with mock.patch.object(isolation.time, 'monotonic', return_value=4):
+            isolation.sample.return_value = dict(self.quiet, cpu_busy_pct=81)
+            isolation._observe(state)
+            isolation._observe(state)
+            self.assertEqual(isolation.sample.call_count, 1)
+            self.assertEqual(state['reduction'], 1)
+            isolation.sample.return_value = self.quiet
+            for _ in range(3):
+                state.pop('sampled')
+                isolation._observe(state)
+            self.assertEqual(state['reduction'], 0)
+        task = dict(resource='native', pid=1)
+        state = {'jobs': [task, dict(task, pid=2)]}
+        with mock.patch.object(isolation.time, 'monotonic',
+                               side_effect=[1,2,3,4, 8,12,16,20, 21,22,23,24]):
+            for _ in range(8):
+                isolation._finish(state, task, 1, 0)
+            self.assertEqual(state['rates']['native']['reduction'], 1)
+            for _ in range(4):
+                isolation._finish(state, task, 1, 0)
+            self.assertEqual(state['rates']['native']['reduction'], 0)
+
+    def test_live_pressure_blocks_and_degraded_scope(self):
+        for key, bad in [('cpu_busy_pct', 98), ('memory_free_pct', 8), ('disk_busy_pct', 98),
+                         ('compressed_growth_mib_s', 400), ('swap_growth_mib_s', 64),
+                         ('pressure_level', 2), ('gpu_busy_pct', 99)]:
+            data = dict(self.quiet, **{key: bad})
+            self.assertTrue(isolation.warm(data))
+            self.assertTrue(isolation._pressure(data, 'player', []))
+        partial = dict(self.quiet, degraded=True, swap_growth_mib_s=None)
+        self.assertIsNone(isolation._pressure(partial, 'managed', []))
+        self.assertTrue(isolation._pressure(partial, 'managed', [{}]))
+        self.assertTrue(isolation._pressure(partial, 'native', []))
+        self.assertTrue(isolation._pressure(dict(self.quiet, gpu_busy_pct=None), 'player',
+                                             [{'cost': (2, 2048, .25)}]))
+        isolation.sample.return_value = dict(self.quiet, pressure_level=4)
+        with self.assertRaisesRegex(SystemExit, 'memory pressure'):
+            with isolation.slot('editor'):
+                self.fail('Admitted under critical pressure')
+        self.assertEqual(self.jobs(), [])
+
+    def test_cached_cpu_sample_waits_without_admitting_or_starving_owners(self):
+        stale = dict(self.quiet, ready=False, cpu_busy_pct=None)
+        isolation.sample.side_effect = [stale, stale, stale, self.quiet]
+        with isolation.slot('managed', wait=3) as receipt:
+            self.assertTrue(receipt['pressure']['ready'])
+            self.assertEqual(isolation.sample.call_count, 4)
+        self.assertEqual(self.jobs(), [])
+
+    def test_missing_counters_refuse_immediately_and_recheck_on_next_host(self):
+        partial = dict(self.quiet, degraded=True, pressure_level=None, unavailable=['pressure_level'])
+        isolation.sample.return_value = partial
+        with self.assertRaisesRegex(SystemExit, 'full host counters'):
+            with isolation.slot('native', wait=1):
+                self.fail('Admitted with incomplete counters')
+        self.assertEqual(self.jobs(), [])
+        isolation.sample.return_value = self.quiet
+        with isolation.slot('native'):
+            self.assertEqual(isolation.owned('native'), 'native')
+
+    def test_failed_shell_reaps_resistant_descendant_without_leaking_command(self):
+        marker = self.root/'grandchild'
+        code = ('import os,sys,signal,pathlib,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); '
+                'pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(14)')
+        result = self.invoke('--resource', 'managed', '--timeout', '5', '/bin/sh', '-c',
+                             '"$1" -B -c "$2" "$3" & while [ ! -s "$3" ]; do sleep .02; done; exit 9',
+                             'secret-argument', sys.executable, code, str(marker))
+        self.assertEqual(result.returncode, 9, result.stderr)
+        self.assertNotIn('secret-argument', result.stderr)
+        self.assertNotIn(str(self.root), result.stderr)
+        self.assertIn('"result":9', result.stderr)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(marker.read_text()), 0)
+        self.assertEqual(self.jobs(), [])
+
+    def test_timings_require_blockers_and_cpu_to_clear(self):
+        busy_cpu = '0 0 84 1 2 3\n' * 2
+        idle_cpu = '0 0 85 1 2 3\n' * 2
+        with isolation.slot('measure'), mock.patch.object(isolation.time, 'sleep'):
+            with mock.patch.object(isolation.subprocess, 'check_output', return_value='/engine/Unity'):
+                with self.assertRaisesRegex(SystemExit, 'blocked by Unity'):
+                    isolation.check('before-timing')
+            with mock.patch.object(isolation.subprocess, 'check_output',
+                                   side_effect=['', busy_cpu, '', idle_cpu]) as call:
+                isolation.check('before-timing')
+                self.assertEqual(call.call_count, 4)
+            with mock.patch.object(isolation.subprocess, 'check_output', side_effect=['', busy_cpu] * 90):
+                with self.assertRaisesRegex(SystemExit, 'CPU busy'):
+                    isolation.check('before-timing')
+
+    def test_fifo_measurement_drains_then_reopens(self):
+        first = self.launch('before', 'managed')
+        self.until(first[1].exists)
+        measure = self.launch('timings', 'measure')
+        later = self.launch('later', 'light')
+        self.assertFalse(measure[1].exists() or later[1].exists())
+        self.release(first)
+        self.until(measure[1].exists)
+        self.assertFalse(later[1].exists())
+        with isolation._open() as other, self.assertRaises(BlockingIOError):
+            fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        self.release(measure)
+        self.until(later[1].exists)
+        self.release(later)
+        events = [json.loads(line.removeprefix('MERIDIAN_JOB ')) for line in
+                  (self.root/'later.log').read_text().splitlines() if line.startswith('MERIDIAN_JOB ')]
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertGreater(event['queue_s'], 0)
+        self.assertGreater(event['run_s'], 0)
+        self.assertAlmostEqual(event['ended_s'] - event['started_s'], event['run_s'], places=3)
+        self.assertEqual((event['result'], event['per_min']), (0, 1))
+        self.assertNotIn(str(self.root), json.dumps(event))
+
+    def test_waiter_cancel_and_abrupt_owner_death(self):
+        first = self.launch('active', 'managed')
+        self.until(lambda: first[1].exists() and first[1].read_text())
+        for name, sig in [('cancel', signal.SIGTERM), ('abrupt', signal.SIGKILL)]:
+            queued = self.launch(name, 'measure')
+            queued[0].send_signal(sig)
+            result = queued[0].wait(timeout=6)
+            self.assertIn(result, (128 + sig, -sig))
+            self.assertFalse(queued[1].exists())
+            sibling = self.invoke('--resource', 'player', '--project', self.project('other'), 'true')
+            self.assertEqual(sibling.returncode, 0, sibling.stderr)
+        child = int(first[1].read_text())
+        first[0].kill()
+        first[0].wait(timeout=6)
+        recovered = self.invoke('--resource', 'measure', '--wait', '5', 'true')
+        self.assertEqual(recovered.returncode, 0, recovered.stderr)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+        self.assertEqual(self.jobs(), [])
+
+    def test_diagnostic_runner_survives_abrupt_scheduler_owner_death(self):
+        marker = self.root / 'runner-child'
+        child = ('import os,sys,time;from pathlib import Path;'
+                 'Path(sys.argv[1]).write_text(str(os.getpid()));time.sleep(15)')
+        setup = self.start[3].split('sys.exit(m.main(')[0]
+        code = setup + """
+sys.path.insert(0, sys.argv[5])
+import runner
+with m.slot('native'):
+    runner.command([sys.executable, '-B', '-c', sys.argv[6], sys.argv[7]], timeout=20)
+"""
+        diag = Path(__file__).resolve().parents[1] / 'Diagnostics'
+        with subprocess.Popen([*self.start[:3], code, *self.start[4:], diag, child, marker],
+                              env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as owner:
+            try:
+                self.until(lambda: marker.exists() and marker.read_text())
+                pid = int(marker.read_text())
+            finally:
+                owner.kill()
+                owner.wait(timeout=6)
+        recovered = self.invoke('--resource', 'measure', '--wait', '5', 'true')
+        self.assertEqual(recovered.returncode, 0, recovered.stderr)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.assertEqual(self.jobs(), [])
+
+    def test_legacy_ex_queued_waiter_and_stale_ticket(self):
+        ticket = 'a' * 48
+        old_env = dict(self.env, MERIDIAN_OWNER=str(os.getpid()), MERIDIAN_TICKET=ticket)
+        with isolation._open() as old:
+            fcntl.flock(old, fcntl.LOCK_EX)
+            old.write(f'{os.getpid()} {ticket}\n')
+            old.flush()
+            child = self.invoke('owned', 'editor', env=old_env)
+            self.assertEqual(child.returncode, 0, child.stderr)
+            self.assertIn('wait expired', self.invoke('--resource', 'managed', 'true').stderr)
+            waiting = self.launch('queued', 'player')
+            self.assertFalse(waiting[1].exists())
+            fcntl.flock(old, fcntl.LOCK_UN)
+            self.until(waiting[1].exists)
+            self.assertIn('Invalid inherited', self.invoke('owned', env=old_env).stderr)
+            self.assertEqual(self.lock.read_text(), f'{os.getpid()} {ticket}\n')
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(old, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fcntl.flock(old, fcntl.LOCK_UN)
+            self.release(waiting)
+            fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_unrelated_owner_and_blocker_drain(self):
+        editor = self.launch('editor', 'editor')
+        self.until(editor[1].exists)
+        row = next(j for j in self.jobs() if j['pid'] == editor[0].pid)
+        stolen = dict(self.env, MERIDIAN_OWNER=str(row['pid']), MERIDIAN_TICKET=row['ticket'])
+        self.assertIn('Invalid inherited', self.invoke('owned', 'editor', env=stolen).stderr)
+        with isolation.slot('native', project=self.project('native')):
+            known = f'{editor[0].pid} 1 /python\n77 {editor[0].pid} /shell\n88 77 /engine/Unity\n'
+            with mock.patch.object(isolation.subprocess, 'check_output', return_value=known):
+                isolation.check('other-active')
+            for name in ('Unity', 'Blender'):
+                with mock.patch.object(isolation.subprocess, 'check_output',
+                                       return_value=known + f'99 1 /engine/{name}\n'):
+                    with self.assertRaisesRegex(SystemExit, 'blocked by ' + name):
+                        isolation.check('unowned')
+            with mock.patch.object(isolation.subprocess, 'check_output',
+                                   return_value=known + f'99 {editor[0].pid} /engine/Blender\n'):
+                with self.assertRaisesRegex(SystemExit, 'blocked by Blender'):
+                    isolation.check('incompatible')
+        self.release(editor)
+
+    def test_no_engine_wait_without_process_visibility(self):
+        with mock.patch.object(sys, 'platform', 'darwin'), \
+             mock.patch.object(subprocess, 'run', side_effect=PermissionError()), \
+             mock.patch.object(isolation, '_open') as opened:
+            with self.assertRaisesRegex(SystemExit, 'access to ps'):
+                with isolation.slot('editor', 600):
+                    self.fail('Editor started without process inspection')
+            opened.assert_not_called()
+
+    def test_profile_and_exclusive_trial(self):
+        row = dict(limit=5, workers=1, serial_per_min=11., parallel_per_min=25., matched=True)
+        profile = dict(version=1, hardware=self.host, resources={'managed':row})
+        with self.assertRaisesRegex(ValueError, 'Incomplete'):
+            isolation.install_profile(profile)
+        row.update(report='a' * 64, serial=[11, 11], parallel=[25, 25])
+        row['stamp'] = isolation.calibration_stamp('managed', row)
+        for changed in [dict(row, serial=[11]), dict(row, parallel=[10, 40]),
+                        dict(row, parallel=[11, 11], parallel_per_min=11)]:
+            changed['stamp'] = isolation.calibration_stamp('managed', changed)
+            with self.assertRaises(ValueError):
+                isolation.install_profile(dict(profile, resources={'managed': changed}))
+        isolation._save(isolation._directory()/'profile.json', dict(profile, resources={'managed':dict(row, limit=6)}))
+        self.assertEqual(isolation.load_profile()['resources'], {})
+        for bad in [dict(row, limit=9), dict(row, workers=0), dict(row, matched=False),
+                    dict(row, parallel_per_min=10), dict(row, serial_per_min=float('nan'))]:
+            with self.assertRaises(ValueError):
+                isolation.install_profile(dict(profile, resources={'managed':bad}))
+        with self.assertRaises(ValueError):
+            isolation.validate_profile(dict(profile, hardware=dict(self.host, cpu_count=8)))
+        with mock.patch.object(isolation, '_check') as check, isolation.calibration('managed', 5):
+            self.assertIn('wait expired', self.invoke('--resource', 'managed', 'true').stderr)
+            env = os.environ.copy()
+            self.assertNotEqual(self.invoke('--resource', 'editor', 'true', env=env).returncode, 0)
+            self.assertNotEqual(self.invoke('--resource', 'measure', 'true', env=env).returncode, 0)
+            tasks = [self.launch(f'trial{i}', 'managed', env=env) for i in range(5)]
+            self.until(lambda: all(task[1].exists() for task in tasks))
+            self.assertIn('class limit', self.invoke('--resource', 'managed', '--project',
+                          self.project('extra'), 'true', env=env).stderr)
+            for task in tasks:
+                self.release(task)
+        self.assertEqual(check.call_args_list, [mock.call('calibration-start', False),
+                                                mock.call('calibration-end-preview', False)])
+        self.assertEqual(isolation.load_profile()['resources'], {})
+        isolation.install_profile(profile)
+        self.assertEqual(isolation.load_profile(), profile)
+        with isolation.slot('managed') as result:
+            self.assertEqual(result['limit'], 5)
+        with isolation.slot('player'):
+            self.assertEqual(os.getenv('MERIDIAN_JOB_WORKERS'), '1')
+        self.assertNotIn('MERIDIAN_JOB_WORKERS', os.environ)
+        with isolation.slot('measure'):
+            self.assertNotIn('MERIDIAN_JOB_WORKERS', os.environ)
+
+    def test_unsafe_lock_and_directory_rejected(self):
+        self.lock.symlink_to(self.root/'victim')
+        with self.assertRaises(OSError):
+            with isolation.slot('managed'):
+                self.fail('Unsafe lock')
+        self.lock.unlink()
+        root = isolation._directory()
+        root.chmod(0o755)
+        with self.assertRaisesRegex(SystemExit, 'Unsafe isolation directory'):
+            with isolation.slot('managed'):
+                self.fail('Unsafe directory')
 
 
 if __name__ == '__main__':

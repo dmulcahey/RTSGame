@@ -3,12 +3,92 @@ import csv
 import io
 import json
 import os
+import runpy
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import measure
+
+
+class LauncherTests(unittest.TestCase):
+    def test_direct_timing_requires_a_measurement_lease(self):
+        diagnostics = measure.ROOT / "Crossing/Diagnostics"
+        for entry in ("measure", "batch", "runner", "scorecard", "verify"):
+            path = Path(measure.__file__) if entry == "measure" else diagnostics / (entry + ".py")
+            args = ["--counts", "144"] if entry == "measure" else ["--worker", "unused", "--out", "unused"]
+            with (self.subTest(entry=entry), mock.patch.dict(os.environ, MERIDIAN_OWNER="fixture"),
+                  mock.patch.object(sys, "path", [str(diagnostics), *sys.path]),
+                  mock.patch.object(sys, "argv", [str(path), *args]),
+                  mock.patch.object(measure.isolation, "owned", side_effect=SystemExit("denied")) as owned,
+                  mock.patch.object(measure.isolation, "check", side_effect=AssertionError("ran before admission")),
+                  mock.patch.object(measure, "batch_check", side_effect=AssertionError("ran before admission"))):
+                with self.assertRaisesRegex(SystemExit, "denied"):
+                    if entry == "measure":
+                        measure.main()
+                    else:
+                        runpy.run_path(str(path), run_name="__main__")
+                owned.assert_called_once_with("measure")
+
+    def test_diagnostics_cannot_start_without_a_launcher(self):
+        runner = measure.ROOT / "Crossing/Diagnostics/runner.py"
+        with (mock.patch.dict(os.environ, MERIDIAN_OWNER=""),
+              mock.patch.object(sys, "path", sys.path[:]),
+              mock.patch.object(sys, "argv", [str(runner), "--worker", "unused", "--out", "unused"]),
+              self.assertRaisesRegex(SystemExit, "--diagnostics")):
+            runpy.run_path(str(runner), run_name="__main__")
+
+    def test_engine_worker_arguments(self):
+        # Only copies of the launchers are executable here. Every engine, npm,
+        # node and Python entry point in the temporary project is a stand-in.
+        with tempfile.TemporaryDirectory(prefix="worker arguments ") as folder:
+            root = Path(folder).resolve()
+            tools = root / "Crossing/Tools"
+            bench = root / "benchmark"
+            for path in ("Crossing/Tools/playtest.sh", "Crossing/Tools/preview.sh", "benchmark/run-comparison.sh"):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(measure.ROOT / path, root / path)
+            for path in (root / "node", root / "npm", tools / "python.sh", bench / "run-unreal.sh"):
+                path.write_text("#!/bin/bash\nexit 0\n")
+                path.chmod(0o700)
+            for path in ("package.json", "finish.hlsl", "Unity/Assets/Resources/Finish.hlsl", "matched.bin", "art/Atlas.png"):
+                (bench / path).parent.mkdir(parents=True, exist_ok=True)
+                (bench / path).touch()
+            (root / "lane/Crossing").mkdir(parents=True)
+            (root / "Crossing/Logs").mkdir()
+            player = root / "Crossing/Builds/Stage/The Crossing.app/Contents/MacOS/The Crossing"
+            for probe in (player, bench / "build/Meridian.app/Contents/MacOS/Meridian", root / "blender"):
+                probe.parent.mkdir(parents=True, exist_ok=True)
+                probe.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$HOME/arguments"\n'
+                                 'while (( $# > 1 )); do if [[ "$1" == -logFile ]]; then '
+                                 'echo "AUDIO VERIFIED" > "$2"; fi; shift; done\n')
+                probe.chmod(0o700)
+
+            def launch(*command):
+                env = dict(HOME=str(root), PATH=str(root) + ":/usr/bin:/bin", MERIDIAN_OWNER="fixture",
+                           MERIDIAN_JOB_WORKERS="3")
+                (root / "arguments").unlink(missing_ok=True)
+                result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, (command, result.stdout, result.stderr))
+                return (root / "arguments").read_text().splitlines()
+
+            wrapper = bench / "run-comparison.sh"
+            # Sandboxed shells cannot open /dev/fd for tee. Keep the fixture log local.
+            wrapper.write_text(wrapper.read_text().replace(">(tee logs/matched-run)", "logs/matched-run"))
+            for command in ((tools / "playtest.sh", "stage"), (tools / "preview.sh", "review argument"),
+                            (wrapper, "--preview")):
+                with self.subTest(command=command):
+                    args = launch(*command)
+                    self.assertEqual(args.count("-job-worker-count"), 1)
+                    self.assertEqual(args[args.index("-job-worker-count") + 1], "3")
+            tail = ["--python", "preflight.py", "--", "two words", "-t", "unchanged"]
+            for prior in ([], ["-t", "8"]):
+                args = launch(wrapper, "--mesh", "lane", "run", root / "blender", "--background", *prior, *tail)
+                self.assertEqual(args, ["--background", "-t", "3", *tail])
 
 
 class ParserTests(unittest.TestCase):

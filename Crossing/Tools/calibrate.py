@@ -1,0 +1,478 @@
+"""Run matched, private scheduler trials. No profile changes without --promote.
+
+Use Tools/python.sh Tools/calibrate.py --adapter /path/to/workload.py with
+  --resource native --levels 1,2,4 --jobs 8 --workers 1 --repeats 3
+  --wait 600 --timeout 120 --out /private/tmp/new-trial
+or with --review /private/tmp/new-trial or --promote /private/tmp/new-trial.
+
+The trusted adapter provides command(resource, index, output) returning an
+independent project Path, absolute executable argv and environment overrides.
+Prepare immutable inputs per job. index cycles through the peak number of
+roots in the same order at every level. digest(resource, index, output) must
+recheck successful output and return a repeatable semantic SHA256. Neither
+adapter call is timed. Include source, configuration and seed in the workload.
+"""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import importlib.util
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+from statistics import median
+import subprocess
+import sys
+import threading
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'benchmark'))
+import isolation
+import isolation_sensors
+
+HEARTBEAT = .02
+MAX_LAG = .1
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def finite(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def fingerprint(path):
+    with Path(path).open('rb') as source:
+        return hashlib.file_digest(source, 'sha256').hexdigest()
+
+
+def identity(path):
+    return dict(adapter=fingerprint(path), driver=fingerprint(__file__),
+                scheduler=fingerprint(isolation.__file__), sensors=fingerprint(isolation_sensors.__file__),
+                python=sys.version)
+
+
+def adapter(path):
+    require(path.is_absolute() and path.is_file() and path.suffix == '.py',
+            'Expected an absolute path to the trusted Python workload')
+    spec = importlib.util.spec_from_file_location('_calibration_workload', path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    require(callable(getattr(module, 'command', None)) and callable(getattr(module, 'digest', None)),
+            'Expected workload.command and workload.digest')
+    return module
+
+
+def controls(host, resource, levels, jobs, workers=1, repeats=3, wait=0, timeout=300):
+    require(resource in isolation.MAXIMUM and levels and all(type(n) is int for n in levels)
+            and levels == sorted(set(levels)) and levels[0] == 1
+            and levels[-1] <= isolation.MAXIMUM[resource], 'Start at 1 and increase within the class ceiling')
+    require(type(jobs) is int and jobs >= levels[-1] and type(repeats) is int and repeats >= 1,
+            'Expected at least one repeat and enough jobs for the highest level')
+    require(type(workers) is int and 1 <= workers <= host['cpu_count']
+            and finite(wait) and wait >= 0 and finite(timeout) and timeout > 0,
+            'Invalid worker budget, wait or timeout')
+    require(resource in isolation.WORKERS or workers == 1, 'This class has no engine worker setting')
+    return dict(resource=resource, levels=levels, jobs=jobs, workers=workers, repeats=repeats,
+                wait=wait, timeout=timeout)
+
+
+def output_root(path, create=False):
+    require(path.is_absolute() and path.resolve().is_relative_to(Path('/private/tmp').resolve())
+            and not path.is_symlink(), 'Use a private trial directory under /private/tmp')
+    if create:
+        path.mkdir(mode=0o700)
+    info = path.stat()
+    require(path.is_dir() and info.st_uid == os.getuid() and not info.st_mode & 0o077,
+            'Expected an owned private trial directory')
+    return path.resolve()
+
+
+def prepare(module, plan, root, level, repeat):
+    group = root / f'level-{level}' / f'repeat-{repeat}'
+    group.mkdir(parents=True)
+    projects = {}
+    for pos in range(plan['jobs']):
+        index = pos % plan['levels'][-1]
+        output = group / str(pos)
+        output.mkdir()
+        project, argv, overrides = module.command(plan['resource'], index, output)
+        require(project.is_absolute() and project.is_dir() and project.resolve() == project,
+                'Expected a canonical project directory')
+        # Also catch case-insensitive aliases, symlinks and nested writers.
+        keys = [(st.st_dev, st.st_ino) for st in (p.stat() for p in (project, *project.parents))]
+        require(all(other == index or (keys[0] not in prior and prior[0] not in keys)
+                    for other, prior in projects.items()), 'Overlapping project directories')
+        projects[index] = keys
+        require(isinstance(argv, list) and argv and all(isinstance(arg, str) for arg in argv)
+                and Path(argv[0]).is_absolute() and isinstance(overrides, dict)
+                and all(isinstance(k, str) and isinstance(v, str) and not k.startswith('MERIDIAN_')
+                        for k, v in overrides.items()), 'Invalid argv or scheduler environment override')
+        # Keep keys, secrets and workload arguments out of reports.
+        inputs = json.dumps([argv, overrides], sort_keys=True).replace(str(output), '$OUT')
+        command = hashlib.sha256(inputs.replace(str(project), '$PROJECT').encode()).hexdigest()
+        yield dict(index=index, output=str(output.relative_to(root)), project=str(project),
+                   command=command), argv, overrides
+
+
+@contextmanager
+def monitor():
+    """Measure host memory (including unified GPU memory) and wakeup delay."""
+    done = threading.Event()
+    samples = [isolation_sensors.sample(None)]
+    sampled = time.monotonic()
+    lag = []
+    errors = []
+
+    def observe():
+        nonlocal sampled
+        due = time.monotonic() + 1
+        while True:
+            start = time.monotonic()
+            if done.wait(HEARTBEAT):
+                return
+            now = time.monotonic()
+            lag.append(max(0, now - start - HEARTBEAT))
+            if now >= due:
+                try:
+                    samples.append(isolation_sensors.sample(samples[-1]))
+                    sampled = time.monotonic()
+                except Exception as exc:
+                    errors.append(str(exc))
+                    return
+                due = now + 1
+
+    thread = threading.Thread(target=observe)
+    thread.start()
+    data = {}
+    try:
+        yield data
+    finally:
+        done.set()
+        thread.join()
+        require(not errors, f'Could not sample host counters: {errors}')
+        # A final interval shorter than the host counter refresh can have zero
+        # ticks. Keep the closing memory/IO reading and wait for an actual CPU
+        # interval rather than accepting an absent observation.
+        if len(samples) == 1 or time.monotonic() - sampled >= .1:
+            samples.append(isolation_sensors.sample(samples[-1]))
+            for delay in (.2, .4, .8):
+                if samples[-1]['ready']:
+                    break
+                time.sleep(delay)
+                samples[-1] = isolation_sensors.sample(samples[-2])
+        data.update(samples=[{k: v for k, v in row.items() if not k.startswith('_')} for row in samples],
+                    wakeups=len(lag), max_lag_ms=1000 * max(lag, default=0))
+
+
+def wave(plan, root, prepared):
+    """All child wrappers are direct siblings. The scheduler owns process-tree timeouts."""
+    processes = []
+    try:
+        for job, argv, overrides in prepared:
+            out = root / job['output']
+            command = [sys.executable, '-E', '-s', '-B', isolation.__file__,
+                       '--resource', plan['resource'], '--project', job['project'],
+                       '--wait', str(plan['wait']), '--timeout', str(plan['timeout']), '--', *argv]
+            with (out / 'stdout.log').open('xb') as stdout, (out / 'stderr.log').open('xb') as stderr:
+                processes.append(subprocess.Popen(command, cwd=job['project'], env=os.environ | overrides,
+                                                  stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL))
+        for process, (job, _, _) in zip(processes, prepared, strict=True):
+            job['exit'] = process.wait()
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+        for process in processes:
+            process.wait()
+
+
+def evidence(module, plan, root, job):
+    output = root / job['output']
+    record = {}
+    if job['exit'] is None:
+        return dict(error='Skipped after failed wave')
+    try:
+        with (output / 'stderr.log').open('rb') as log:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - 65536))
+            _, marker, tail = log.read().rpartition(b'MERIDIAN_JOB ')
+        require(marker and (output / 'stdout.log').is_file(), 'Missing job logs or scheduler receipt')
+        receipt = json.loads(tail.splitlines()[0])
+        name = plan['resource']
+        require(receipt['resource'] == name and receipt['result'] == job['exit']
+                and receipt['workers'] == (plan['workers'] if name in isolation.WORKERS else None)
+                and all(finite(receipt[k]) and receipt[k] >= 0 for k in ('queue_s', 'run_s')),
+                'Unexpected scheduler receipt')
+        record['receipt'] = receipt
+        require(not job['exit'], f"Job exited {job['exit']}")
+        start, end = receipt['started_s'], receipt['ended_s']
+        require(finite(start) and finite(end) and end > start
+                and abs(end - start - receipt['run_s']) <= .001, 'Invalid scheduler clock')
+        digest = module.digest(name, job['index'], output)
+        require(isinstance(digest, str) and re.fullmatch('[0-9a-fA-F]{64}', digest),
+                'Expected semantic SHA256')
+        record['digest'] = digest.lower()
+        # The packaged adapter's manifest identifies the individual outputs.
+        # Keep it independent of semantic equality across different machines/paths.
+        manifest = output / 'outcome.json'
+        if manifest.exists():
+            require(manifest.resolve() == manifest, 'Unexpected evidence path')
+            record['manifest'] = fingerprint(manifest)
+    except Exception as exc:
+        record['error'] = f'{type(exc).__name__}: {exc}'
+    return record
+
+
+def measure(module, plan, root, level, repeat):
+    batch = list(prepare(module, plan, root, level, repeat))
+    ready = time.monotonic()
+    with isolation.calibration(plan['resource'], level, wait=plan['wait'], workers=plan['workers']):
+        queued = time.monotonic() - ready
+        with monitor() as host:
+            start = time.monotonic()
+            for pos in range(0, len(batch), level):
+                group = batch[pos:pos + level]
+                wave(plan, root, group)
+                if any(job['exit'] for job, _, _ in group):
+                    for job, _, _ in batch[pos + level:]:
+                        job['exit'] = None
+                    break
+            end = time.monotonic()
+    jobs = [job | evidence(module, plan, root, job) for job, _, _ in batch]
+    return dict(level=level, repeat=repeat, lease_queue_s=queued, start_s=start, end_s=end,
+                host=host, jobs=jobs)
+
+
+def summarize(plan, runs, serial):
+    """Recompute every decision from per-job receipts and per-repeat observations."""
+    level = runs[0]['level']
+    result = dict(level=level, repeats=len(runs), jobs=len(runs) * plan['jobs'], completed=0,
+                  errors=0, timeouts=0, skipped=0, differences=0, queue_s=0, run_s=0, lease_queue_s=0,
+                  wall_s=0, transport_s=0, repeat_per_min=[], peak_concurrency=[], max_lag_ms=0,
+                  compressed_growth_mib=0, swap_growth_mib=0)
+    pressure = False
+    samples = []
+    for run in runs:
+        jobs = run['jobs']
+        require(len(jobs) == plan['jobs'] and run['end_s'] > run['start_s'], 'Incomplete trial')
+        wall = run['end_s'] - run['start_s']
+        result['wall_s'] += wall
+        result['lease_queue_s'] += run['lease_queue_s']
+        clock = []
+        done = 0
+        critical = 0
+        for job in jobs:
+            receipt = job.get('receipt', {})
+            result['queue_s'] += receipt.get('queue_s', 0)
+            result['run_s'] += receipt.get('run_s', 0)
+            if job['exit'] is None:
+                result['skipped'] += 1
+                continue
+            if 'error' in job:
+                result['errors'] += 1
+                result['timeouts'] += int(job['exit'] == 124)
+                continue
+            start, end = receipt['started_s'], receipt['ended_s']
+            require(run['start_s'] <= start < end <= run['end_s'], 'Job outside trial clock')
+            clock.extend(((start, 1), (end, -1)))
+            pressure |= receipt['limit'] != level
+            if receipt.get('pressure'):
+                pressure |= isolation.warm(receipt['pressure'])
+            baseline = serial[job['index']]
+            if (job['command'], job['digest']) != (baseline['command'], baseline.get('digest')):
+                result['differences'] += 1
+            else:
+                done += 1
+        # Exposed launcher and registry overhead is estimated per wave, since
+        # startup and shutdown can overlap other jobs' admissions and execution.
+        for i in range(0, len(jobs), level):
+            critical += max((r['queue_s'] + r['run_s'] for j in jobs[i:i + level]
+                             if (r := j.get('receipt'))), default=0)
+        result['transport_s'] += max(0, wall - critical)
+        peak = active = 0
+        for _, change in sorted(clock):
+            active += change
+            peak = max(peak, active)
+        result['peak_concurrency'].append(peak)
+        result['completed'] += done
+        result['repeat_per_min'].append(60 * done / wall)
+        host = run['host']
+        readings = host['samples']
+        samples.extend(readings)
+        result['max_lag_ms'] = max(result['max_lag_ms'], host['max_lag_ms'])
+        pressure |= not host['wakeups'] or len(readings) < 2 or host['max_lag_ms'] > MAX_LAG * 1000
+        for row in readings[1:]:
+            pressure |= (not row['ready'] or row['degraded'] or isolation.warm(row)
+                         or (isolation.COST[plan['resource']][2] > 0 and row['gpu_busy_pct'] is None))
+        for k in ('compressed', 'swap'):
+            field = k + '_mib'
+            if readings[0][field] is not None:
+                result[k + '_growth_mib'] = max(result[k + '_growth_mib'],
+                    max((s[field] - readings[0][field] for s in readings if s[field] is not None)))
+    for field in ('cpu_busy_pct', 'gpu_busy_pct', 'disk_busy_pct', 'used_mib', 'compressed_mib', 'swap_mib'):
+        result['peak_' + field] = max((s[field] for s in samples if s[field] is not None), default=None)
+    result['min_memory_free_pct'] = min(s['memory_free_pct'] for s in samples)
+    rates = result['repeat_per_min']
+    typical = median(rates)
+    attempted = result['jobs'] - result['skipped']
+    require(attempted > 0, 'Missing attempts')
+    result.update(matched=result['completed'] == result['jobs'], pressure=pressure,
+                  completed_per_min=60 * result['completed'] / result['wall_s'], median_per_min=typical,
+                  failure_rate=(result['errors'] + result['differences']) / attempted,
+                  timeout_rate=result['timeouts'] / attempted,
+                  scatter=(max(rates) - min(rates)) / typical if typical else None)
+    return result
+
+
+def stop_reason(row, previous, complete):
+    if row['errors'] or row['skipped']:
+        return 'job, receipt or digest failure'
+    if row['differences']:
+        return 'workload or semantic output drift'
+    if row['pressure']:
+        return 'insufficient sensor coverage or headroom'
+    if any(peak != row['level'] for peak in row['peak_concurrency']):
+        return 'requested concurrency not sustained across repeats'
+    if complete:
+        if row['scatter'] > isolation.MAX_SCATTER:
+            return 'excessive repeat scatter'
+        if previous and (row['median_per_min'] < isolation.MIN_GAIN * previous['median_per_min']
+                         or min(row['repeat_per_min']) <= max(previous['repeat_per_min'])):
+            return 'decline or insufficient repeatable gain'
+
+
+def assess(plan, runs):
+    require(runs, 'No calibration results')
+    levels = []
+    qualified = None
+    reason = None
+    offset = 0
+    for level in plan['levels']:
+        selected = runs[offset:offset + plan['repeats']]
+        if not selected:
+            break
+        for i, run in enumerate(selected):
+            require(run['level'] == level and run['repeat'] == i, 'Missing or reordered repeats')
+            require(len(run['jobs']) == plan['jobs'], 'Missing or extra calibration jobs')
+            for pos, job in enumerate(run['jobs']):
+                require(job['index'] == pos % plan['levels'][-1] and
+                        job['output'] == f'level-{level}/repeat-{i}/{pos}' and
+                        re.fullmatch('[0-9a-f]{64}', job['command']),
+                        'Missing, duplicate or substituted calibration jobs')
+                if offset + i:
+                    require(job['project'] == runs[0]['jobs'][pos]['project'],
+                            'Changed calibration workspace')
+            if offset + i > 0:
+                require(run['start_s'] >= runs[offset + i - 1]['end_s'], 'Overlapping trials')
+        offset += len(selected)
+        row = summarize(plan, selected, runs[0]['jobs'])
+        complete = len(selected) == plan['repeats']
+        reason = stop_reason(row, levels[-1] if levels else None, complete)
+        levels.append(row)
+        if reason or not complete:
+            break
+        if level > 1 and plan['repeats'] >= 2:
+            qualified = dict(limit=level, workers=plan['workers'], matched=True,
+                             serial_per_min=levels[0]['median_per_min'], parallel_per_min=row['median_per_min'])
+    require(offset == len(runs), 'Unexpected trials after stop')
+    finished = bool(reason) or len(runs) == plan['repeats'] * len(plan['levels'])
+    return dict(levels=levels, stop=reason, finished=finished, candidate=qualified if finished else None)
+
+
+def trial(path, out, **options):
+    hardware = isolation.hardware()
+    plan = controls(hardware, **options)
+    module = adapter(path)
+    if hasattr(module, 'preflight'):
+        module.preflight(plan['resource'], plan['levels'][-1])
+    root = output_root(out, create=True)
+    report = dict(version=1, hardware=hardware, controls=plan, fingerprints=identity(path), runs=[])
+    started = time.monotonic()
+    for level in plan['levels']:
+        for repeat in range(plan['repeats']):
+            run = measure(module, plan, root, level, repeat)
+            report['runs'].append(run)
+            report.update(assess(plan, report['runs']), elapsed_s=time.monotonic() - started)
+            # Keep usable diagnostics after an interrupted experiment, never a
+            # promotable partial run. Full CLI launches count in measured wall.
+            temp = root / '.report.tmp'
+            temp.write_text(json.dumps(report, allow_nan=False, indent=2) + '\n')
+            temp.replace(root / 'report.json')
+            if report['finished']:
+                return report
+
+
+def profile(path, directory, *, promote=False):
+    """Recheck original controls, scheduler receipts and outputs before merging one class."""
+    root = output_root(directory)
+    content = (root / 'report.json').read_bytes()
+    report = json.loads(content)
+    host = isolation.hardware()
+    require(report['version'] == 1 and report['hardware'] == host
+            and report['fingerprints'] == identity(path), 'Different host, adapter, interpreter or harness')
+    plan = controls(host, **report['controls'])
+    decision = assess(plan, report['runs'])
+    require(all(report[k] == v for k, v in decision.items()) and decision['candidate'],
+            'No matching qualified repeated trials')
+    module = adapter(path)
+    for run in report['runs']:
+        for pos, job in enumerate(run['jobs']):
+            expected = f"level-{run['level']}/repeat-{run['repeat']}/{pos}"
+            require(job['index'] == pos % plan['levels'][-1] and job['output'] == expected
+                    and (root / expected).resolve() == root / expected, 'Unexpected job identity')
+            original = {k: job[k] for k in ('receipt', 'digest', 'error', 'manifest') if k in job}
+            require(original == evidence(module, plan, root, job), 'Changed job evidence')
+    current = isolation.load_profile()
+    name = plan['resource']
+    row = decision['candidate'].copy()
+    rates = {r['level']: r['repeat_per_min'] for r in decision['levels']}
+    row.update(report=hashlib.sha256(content).hexdigest(), serial=rates[1], parallel=rates[row['limit']])
+    row['stamp'] = isolation.calibration_stamp(name, row)
+    merged = current['resources'] | {name: row}
+    selected = isolation.validate_profile(dict(version=1, hardware=host, resources=merged))
+    return isolation.install_profile(selected, only=name) if promote else selected
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     argument_default=argparse.SUPPRESS)
+    parser.add_argument('--adapter', type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    for verb in ('out', 'review', 'promote'):
+        mode.add_argument('--' + verb, type=Path, metavar='DIR')
+    parser.add_argument('--resource', choices=sorted(isolation.MAXIMUM))
+    parser.add_argument('--levels', type=lambda text: [int(n) for n in text.split(',')])
+    for name in ('jobs', 'workers', 'repeats'):
+        parser.add_argument('--' + name, type=int)
+    for name in ('wait', 'timeout'):
+        parser.add_argument('--' + name, type=float)
+    options = vars(parser.parse_args(argv))
+    path = options.pop('adapter')
+    if 'out' in options:
+        if not {'resource', 'levels', 'jobs'} <= options.keys():
+            parser.error('Trials require --resource, --levels and --jobs')
+        report = trial(path, **options)
+        print(json.dumps({k: report[k] for k in ('levels', 'stop', 'candidate')}))
+        return int(any(not row['matched'] for row in report['levels']))
+    if len(options) != 1:
+        parser.error('Review and promotion use the original trial controls')
+    selected = profile(path, next(iter(options.values())), promote='promote' in options)
+    print(json.dumps(selected))
+    return 0
+
+
+if __name__ == '__main__':
+    def interrupt(signum, frame):
+        raise SystemExit(128 + signum)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, interrupt)
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+        sys.exit(f'Calibration failed: {error}')

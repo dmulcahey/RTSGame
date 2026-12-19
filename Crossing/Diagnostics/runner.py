@@ -1,18 +1,19 @@
 """Supervise one diagnostic worker. Replay only trusted local case directories."""
 import argparse
-from contextlib import contextmanager
 import hashlib
 import json
 import math
 import os
 import platform
 import shutil
-import signal
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmark"))
+import isolation
 
 
 def identity(worker):
@@ -158,29 +159,9 @@ def observe(process, out, timeout, limit, report):
         time.sleep(min(.05, timeout / 4))
 
 
-@contextmanager
 def owned(command, *, cwd=None, env=None, stdout=None, stderr=None):
-    """One owned session for a check and its native helper, even on interruption."""
-    def interrupted(signum, _):
-        raise SystemExit(128 + signum)
-
-    previous = {}
-    with subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                          stdout=stdout, stderr=stderr, start_new_session=True) as proc:
-        try:
-            if threading.current_thread() is threading.main_thread():
-                for sig in (signal.SIGTERM, signal.SIGHUP):
-                    previous[sig] = signal.signal(sig, interrupted)
-            yield proc
-        finally:
-            # A crashed worker can leave its child holding a pipe or socket.
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait()
-            for sig, handler in previous.items():
-                signal.signal(sig, handler)
+    """Share the scheduler's process group and abrupt-owner-death guard."""
+    return isolation.process(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr)
 
 
 def command(argv, *, timeout, **options):
@@ -272,15 +253,16 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    try:
-        if os.environ.get("MERIDIAN_OWNER"):
-            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmark"))
-            import isolation
-            isolation.check("diagnostics-start")
-            try:
-                sys.exit(main())
-            finally:
-                isolation.check("diagnostics-exit")
+    if sys.argv[1:] in (["-h"], ["--help"]):
         sys.exit(main())
+    if not os.getenv("MERIDIAN_OWNER"):
+        sys.exit("Use benchmark/run-comparison.sh --diagnostics")
+    try:
+        isolation.owned("measure")
+        isolation.check("diagnostics-start")
+        try:
+            sys.exit(main())
+        finally:
+            isolation.check("diagnostics-exit")
     except (OSError, KeyError, ValueError, TypeError) as error:
         sys.exit(str(error))

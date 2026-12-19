@@ -42,6 +42,7 @@ def harness():
     return hashes([Path(__file__), PROJECT / "Tools/scenario.sh", PROJECT / "Tools/python.sh",
                    PROJECT / "Tools/dependencies/requirements.txt", PROJECT / "Tools/toolchain.py",
                    Path(managed.__file__), Path(projections.__file__), Path(isolation.__file__),
+                   PROJECT.parent / "benchmark/isolation_sensors.py",
                    *(PROJECT / "Diagnostics" / name for name in
                      ("runner.py", "batch.py", "discovery.py", "coverage_registry.py", "registry.json"))])
 
@@ -63,7 +64,9 @@ def prepare(no_build=False):
     obj = TESTS / "obj"
     obj.mkdir(exist_ok=True)
     stamp = obj / "scenario-build.json"
-    with (obj / "scenario-build.lock").open("a+") as lock:
+    managed.toolchain.scratch(obj)
+    managed.sdk(PROJECT)
+    with isolation.slot("managed", 600), (obj / "scenario-build.lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         source = inputs()
         dll = Path(source["profile"]["TargetPath"])
@@ -101,7 +104,7 @@ def host_for(args, names):
     return args[0] == "regress" and "--allow-native" in args
 
 
-def invoke(dll, args, native, timeout=3600, wait=0, **options):
+def invoke(dll, args, native, timeout=3600, wait=600, **options):
     args = list(args)
     cwd = Path.cwd()
     if args and args[0] == "suite":
@@ -119,11 +122,12 @@ def invoke(dll, args, native, timeout=3600, wait=0, **options):
             else:
                 args[i] = str(Path(args[i]).absolute())
                 i += 1
-    with isolation.slot("native" if native else "managed", wait):
+    with isolation.slot("native", wait) as lease:
         if native:
             managed.require_host(PROJECT)
-        return runner.command(["dotnet", dll, "scenario", *args], cwd=cwd,
-                              timeout=timeout, **options).returncode
+        lease["result"] = runner.command(["dotnet", dll, "scenario", *args], cwd=cwd,
+                                         timeout=timeout, **options).returncode
+        return lease["result"]
 
 
 def paths(args):
@@ -300,7 +304,7 @@ def batch(argv):
     parser.add_argument("--allow-native", type=int, choices=(0, 1), default=0)
     parser.add_argument("--no-build", action="store_true", help="Reject a stale or absent build")
     parser.add_argument("--timeout", type=float, default=3600, help="Wall seconds per command")
-    parser.add_argument("--wait", type=float, default=0, help="Maximum native slot wait in seconds")
+    parser.add_argument("--wait", type=float, default=600, help="Maximum simulation queue wait in seconds")
     parser.add_argument("keys", nargs="*")
     opts = parser.parse_args(argv)
     if (not 0 < opts.timeout <= 86400 or not 0 <= opts.wait <= 86400 or opts.first and not opts.retry):

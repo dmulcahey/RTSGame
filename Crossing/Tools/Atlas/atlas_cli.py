@@ -76,7 +76,7 @@ def jobs(root, spec, args):
             raise ValueError('Only disposable offscreen players are supported')
         bindings={'assembly':'ATLAS_ASSEMBLY','materials':'ATLAS_INSPECTION','effects':'ATLAS_EFFECTS'}
         params=[v+'='+path(k) for k,v in bindings.items() if k in spec]
-        yield wrap('measure','env',*params,'PROOF_FILTER='+spec['groups'],'PROOF_OUT='+str(args),
+        yield wrap('run','--resource','player','env',*params,'PROOF_FILTER='+spec['groups'],'PROOF_OUT='+str(args),
                    str(player),'-batchmode','-noaudio','-force-metal','-logFile',str(args/'metal.log'))
         if 'effects' in spec:
             yield [python(),'-B',str(HERE/'effects/verify.py'),str(args),path('effects')]

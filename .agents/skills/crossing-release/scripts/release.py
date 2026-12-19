@@ -273,7 +273,7 @@ def exercise(root, helper, checks):
     require(sha(dll) == checks, "Wrong test assembly")
     dotnet = toolchain.resolve("scenario", project)["paths"]
     report = {"checks": checks, "helper": helper, "passed": []}
-    with isolation.slot("native", wait=300):
+    with isolation.slot("native", wait=300, project=project.parent):
         tools = toolchain.resolve("sign")["paths"]
         files, report["cdhash"] = inspect(app, tools)
         require(files["Contents/" + HOST][2] == helper, "Wrong signed helper")

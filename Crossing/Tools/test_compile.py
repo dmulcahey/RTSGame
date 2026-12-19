@@ -81,6 +81,17 @@ class Catalogue(unittest.TestCase):
                     preflight.main(["--project", str(self.project), *flags])
             compiler.assert_not_called()
 
+    def test_missing_dependencies_fail_before_admission_and_clear_prior_success(self):
+        output = self.project/'Builds/Preflight/Release/editor/result.json'
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text('{"result":"pass"}')
+        with patch.object(preflight.isolation, 'slot') as slot, \
+             patch.object(preflight.toolchain, 'resolve', side_effect=ValueError('missing import')):
+            with self.assertRaisesRegex(ValueError, 'missing import'):
+                preflight.main(['--project', str(self.project), '--target', 'editor'])
+            slot.assert_not_called()
+        self.assertFalse(output.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

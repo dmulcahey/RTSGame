@@ -28,6 +28,7 @@ import background
 import isolation
 import kit_editor as editor
 import workspace
+import toolchain
 from workspace import require, sha, input_path
 
 ROLES = ('geometry', 'material', 'rig', 'bounds')
@@ -162,7 +163,8 @@ def request(args, seal):
     return master, dict(version=1, family=family, revision=seal['revision'], files=digest(seal['files']),
                         inputs=pins, edits=changes(family,args.allow),
                         adapter={p.name:sha(p) for p in [Path(__file__),Path(editor.__file__),
-                            Path(workspace.__file__),Path(background.__file__),Path(isolation.__file__)]})
+                            Path(workspace.__file__),Path(background.__file__),Path(isolation.__file__),
+                            ROOT/"benchmark/isolation_sensors.py"]})
 
 
 def build(args, spec, master, attempt):
@@ -174,12 +176,14 @@ def build(args, spec, master, attempt):
     source, family = args.copy, args.family
     before = cohort(source,family)
     script = source/'Crossing/Tools/KitTransfer/Blender'/(family.lower()+'_export.py')
-    env = os.environ.copy()
-    env.pop('ATLAS_MOTION_CAPTURE',None)
     with background.command(script,exchange,source=master) as cmd, (attempt/'Blender.log').open('xb') as log:
-        subprocess.run(cmd,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+        with editor.phase('blender',attempt,args.wait):
+            require(sha(master) == spec['inputs'][family], 'Master changed while queued')
+            env = os.environ.copy()
+            env.pop('ATLAS_MOTION_CAPTURE',None)
+            isolation.command(background.scheduled(cmd),env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
     manifest = exchange_files(exchange,family)
-    evidence = editor.native(source,attempt,family,exchange)
+    evidence = editor.native(source,attempt,family,exchange,wait=args.wait)
     require(exchange_files(exchange,family)==manifest, 'Writer changed its exchange')
     after = cohort(attempt/'editor',family,exchange)
     changed = difference(before,after,spec['edits'])
@@ -222,6 +226,7 @@ def execute(args, seal):
         case.mkdir(mode=0o700)
         write(case/'request.json',spec)
     require(case.stat().st_uid==os.getuid() and case.stat().st_mode & 0o077==0, 'Unowned case')
+    toolchain.scratch(case, master.stat().st_size)
     marker = input_path(case,'request.json')
     with marker.open() as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -238,16 +243,14 @@ def execute(args, seal):
             require(not os.path.lexists(ready), 'Refusing to replace a complete transfer')
         attempt = Path(tempfile.mkdtemp(prefix=args.action+'-',dir=case))
         result['attempt'] = str(attempt)
-        with isolation.slot('native',args.wait):
-            subprocess.run([sys.executable, '-B', isolation.__file__, 'check', 'transfer-preview'],check=True)
-            if args.action=='reopen':
-                report = editor.native(source,attempt,args.family,ready/'exchange',ready/'payload')
-                levels = cohort(attempt/'editor',args.family,ready/'exchange')
-                require(levels==record['after'], 'Reopened mesh mismatch')
-                validate(ready,args.receipt,spec)
-            else:
-                receipt = build(args,spec,master,attempt)
-                validate(attempt/'pending',receipt,spec)
+        if args.action=='reopen':
+            report = editor.native(source,attempt,args.family,ready/'exchange',ready/'payload',wait=args.wait)
+            levels = cohort(attempt/'editor',args.family,ready/'exchange')
+            require(levels==record['after'], 'Reopened mesh mismatch')
+            validate(ready,args.receipt,spec)
+        else:
+            receipt = build(args,spec,master,attempt)
+            validate(attempt/'pending',receipt,spec)
         workspace.verify(source,seal)
         require(request(args,seal)[1]==spec, 'Reviewed inputs changed during transfer')
         if args.action=='reopen':
@@ -271,7 +274,7 @@ def main(argv=None):
                          help='Exact expected level change. Roles are '+', '.join(ROLES))
         if verb!='inspect':
             sub.add_argument('case',type=Path)
-            sub.add_argument('--wait',type=int,default=5400,help='Maximum wait for the engine slot in seconds')
+            sub.add_argument('--wait',type=int,default=5400,help='Maximum wait per engine phase in seconds')
         if verb in ('export','recover'):
             sub.add_argument('--expect',required=True,help='Reviewed request SHA-256')
         if verb in ('reopen','recover'):

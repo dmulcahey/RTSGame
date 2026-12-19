@@ -1,5 +1,6 @@
 """Dispatch contracts with disposable external modules and the real test loader."""
 import json
+from contextlib import nullcontext
 from pathlib import Path
 import subprocess
 import sys
@@ -66,7 +67,7 @@ class Cases(unittest.TestCase):
             paths.append(module)
         selected = [str(p.relative_to(self.root)) for p in paths]
         plan = dict(selected=selected, inventory={name: dict(provider="python") for name in selected})
-        with patch.object(checks, "PROJECT", self.root):
+        with patch.object(checks, "PROJECT", self.root), patch.object(checks, "admission", return_value=nullcontext()):
             self.assertEqual(checks.dispatch(checks.options(["integration", "--out", str(self.root / "run")]), plan), 0)
         self.assertEqual(len(list((self.root / "run").glob("check-*.log"))), 2)
 

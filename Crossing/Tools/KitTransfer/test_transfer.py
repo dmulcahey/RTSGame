@@ -1,6 +1,7 @@
 """Guard and CLI tests without engines. Real batch reproduction is documented separately."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -60,16 +61,16 @@ class Guard(unittest.TestCase):
                        *([] if action=='inspect' else [str(case or self.case)]),
                        *self.inputs,*(self.edits if edits else []),*args])
 
-    def mock_engines(self):
-        def command(script,exchange,source):
-            exchange.mkdir()
-            fbx = exchange/'Cutwater.fbx'
-            fbx.write_bytes(b'evaluated')
-            t.write(exchange/'geometry.json',dict(sha256=t.sha(fbx),metresPerUnit=1,
-                    payload=dict.fromkeys(t.editor.keys('Cutwater'),{})))
-            return nullcontext(['fake'])
+    def command(self,script,exchange,source):
+        exchange.mkdir()
+        fbx = exchange/'Cutwater.fbx'
+        fbx.write_bytes(b'evaluated')
+        t.write(exchange/'geometry.json',dict(sha256=t.sha(fbx),metresPerUnit=1,
+                payload=dict.fromkeys(t.editor.keys('Cutwater'),{})))
+        return nullcontext(['fake'])
 
-        def writer(origin,attempt,family,exchange,pending=None):
+    def mock_engines(self):
+        def writer(origin,attempt,family,exchange,pending=None,*,wait):
             kits = attempt/'editor'/t.editor.KITS
             shutil.copytree(origin/t.editor.KITS,kits)
             dest = kits/(self.key+'.asset')
@@ -82,10 +83,135 @@ class Guard(unittest.TestCase):
             return dict(engine='fixture')
 
         for mock in (patch.object(t.isolation,'slot',return_value=nullcontext()),
-                     patch.object(t.background,'command',side_effect=command),
-                     patch.object(t.editor,'native',side_effect=writer),patch.object(t.subprocess,'run')):
+                     patch.object(t.background,'command',side_effect=self.command),
+                     patch.object(t.editor,'native',side_effect=writer),patch.object(t.isolation,'command'),
+                     patch.object(t.subprocess,'run')):
             mock.start()
             self.addCleanup(mock.stop)
+
+    @contextmanager
+    def simulated_engines(self, fail=None):
+        # Run the real transfer, batch and publication guards. Simulated costs
+        # make delays in the wrong resource visible without a timer or queue.
+        spans = []
+        active = []
+        ticks = 0
+
+        @contextmanager
+        def slot(resource, wait, *, project):
+            self.assertFalse(active)
+            self.assertEqual(wait,17)
+            self.assertTrue(project.is_dir() and project.resolve()==project)
+            start = ticks
+            steps = []
+            active.append((resource,steps))
+            try:
+                with patch.dict(t.os.environ,TRANSFER_TEST_PHASE=resource):
+                    yield
+            finally:
+                active.pop()
+                spans.append((project,resource,steps,ticks-start))
+
+        def outside(func):
+            def call(*args,**kwargs):
+                nonlocal ticks
+                self.assertFalse(active)
+                ticks += 100
+                return func(*args,**kwargs)
+            return call
+
+        def stage(origin,root,*args):
+            shutil.copytree(origin/t.editor.KITS,root/t.editor.KITS)
+            (root/t.editor.FBX).parent.mkdir()
+            return {}
+
+        def run(cmd,**kwargs):
+            nonlocal ticks
+            (resource,steps), = active
+            if cmd[-2:]==['check','transfer-preview']:
+                self.assertEqual(cmd[2],t.isolation.__file__)
+                op = 'drain' if steps else 'check'
+                ticks += 1
+            else:
+                self.assertEqual(kwargs['env']['TRANSFER_TEST_PHASE'],resource)
+                self.assertEqual(resource,'blender' if cmd==['fake'] else 'editor')
+                ticks += 7
+                op = 'Blender'
+                if resource=='editor':
+                    log = cmd[cmd.index('-logFile')+1]
+                    op = log.stem
+                    root = kwargs['cwd'].parent
+                    report = ''
+                    if op!='Import':
+                        report = f'CUTWATER PASS mode={op.lower()} meshes=6\n'
+                        if op=='Export':
+                            report += 'sourceSHA256='+t.sha(root/t.editor.FBX)+'\n'
+                        for key in t.editor.keys('Cutwater'):
+                            h = t.sha(root/(t.editor.KITS+key+'.asset'))
+                            report += f'CUTWATER NATIVE {key} guid=a sha256={h}\n'
+                    log.write_text(report)
+            steps.append(op)
+            if op==fail:
+                raise t.subprocess.CalledProcessError(1,cmd)
+
+        tools = dict(paths={'editor':t.sys.executable},versions={})
+        with (patch.object(t.isolation,'slot',slot), patch.object(t.subprocess,'run',run),
+              patch.object(t.isolation,'command',run),
+              patch.object(t.background,'command',outside(self.command)),
+              patch.object(t.editor,'resolve',outside(lambda *args:tools)),
+              patch.object(t.editor,'stage',outside(stage)),
+              patch.object(t.editor,'files',outside(t.workspace.files)),
+              patch.object(t,'exchange_files',outside(t.exchange_files)),
+              patch.object(t,'cohort',outside(t.cohort)),
+              patch.object(t,'validate',outside(t.validate))):
+            yield spans
+        self.assertFalse(active)
+
+    def test_acquired_threads_apply_to_existing_and_new_commands(self):
+        for flags in ([], ["-t", "8"]):
+            args = ["blender", "--background", *flags, "--python", "export.py", "--", "-t", "input"]
+            with patch.dict(os.environ, MERIDIAN_JOB_WORKERS="3"):
+                self.assertEqual(t.background.scheduled(args),
+                    ["blender", "--background", "-t", "3", "--python", "export.py", "--", "-t", "input"])
+            self.assertEqual(args[-1], "input")
+
+    def test_transfer_leases_only_the_running_phase(self):
+        with self.simulated_engines() as spans:
+            request = self.invoke('inspect',edits=False)['request']
+            self.assertFalse(spans)
+            out = self.invoke('export','--wait','17','--expect',request,edits=False)
+            again = self.invoke('reopen','--wait','17','--receipt',out['receipt'],edits=False)
+            self.invoke('recover','--expect',request,'--receipt',out['receipt'],edits=False)
+        first,second = Path(out['attempt']),Path(again['attempt'])
+        self.assertNotEqual(first,second)
+        self.assertEqual(spans,[
+            (first,'blender',['check','Blender'],8),
+            (first,'editor',['check','Import','drain'],9),
+            (first,'editor',['check','Export','drain'],9),
+            (second,'editor',['check','Verify','drain'],9)])
+
+    def test_failure_releases_phase_without_publication(self):
+        request = self.invoke('inspect',edits=False)['request']
+        for fault in ('check','Blender','Import','Export','drain'):
+            case = self.root/fault
+            with self.subTest(fault=fault), self.simulated_engines(fault) as spans:
+                with self.assertRaises(t.subprocess.CalledProcessError):
+                    self.invoke('export','--wait','17','--expect',request,edits=False,case=case)
+                self.assertIn(fault,spans[-1][2])
+                if fault in ('Import','Export'):
+                    self.assertEqual(spans[-1][2][-1],'drain')
+                self.assertFalse((case/'ready').exists())
+                self.assertEqual(self.before,t.workspace.files(self.source))
+
+    def test_failed_reopen_drains_and_preserves_completed_case(self):
+        request = self.invoke('inspect',edits=False)['request']
+        with self.simulated_engines('Verify') as spans:
+            out = self.invoke('export','--wait','17','--expect',request,edits=False)
+            with self.assertRaises(t.subprocess.CalledProcessError):
+                self.invoke('reopen','--wait','17','--receipt',out['receipt'],edits=False)
+            self.assertEqual(spans[-1][1:],('editor',['check','Verify','drain'],9))
+            self.assertFalse(list(self.case.glob('reopen-*/reopen.json')))
+            self.assertEqual(t.sha(self.case/'ready/receipt.json'),out['receipt'])
 
     def test_readonly_inspection_and_names(self):
         result = self.invoke('inspect')

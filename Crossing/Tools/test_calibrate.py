@@ -1,0 +1,290 @@
+"""Disposable fake scheduler and counters only. No hardware trials or live registry."""
+from contextlib import contextmanager, redirect_stdout
+import copy
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import Mock, patch
+
+
+# Load independently even in a process which has already imported the live queue.
+queue = types.SimpleNamespace()
+sensors = types.SimpleNamespace()
+spec = importlib.util.spec_from_file_location('isolated_calibration', Path(__file__).with_name('calibrate.py'))
+cal = importlib.util.module_from_spec(spec)
+with patch.dict(sys.modules, isolation=queue, isolation_sensors=sensors), patch.object(sys, 'path', sys.path[:]):
+    spec.loader.exec_module(cal)
+
+WORKLOAD = """
+from pathlib import Path
+import hashlib
+def command(resource, index, output):
+    assert not list(output.iterdir())
+    project = Path(__file__).parent / str(index)
+    return project, ['/bin/echo', str(index), str(output)], {'SLOT': str(index)}
+def digest(resource, index, output):
+    result = (output / 'stdout.log').read_bytes()
+    return hashlib.sha256(result.split()[0]).hexdigest()
+"""
+CLI = """
+import json, os, subprocess, sys, time
+from pathlib import Path
+def arg(name): return sys.argv[sys.argv.index('--' + name) + 1]
+start = time.monotonic()
+assert os.environ['FAKE_TRIAL'] == 'ok' and os.environ['SLOT'] == Path.cwd().name
+assert arg('project') == str(Path.cwd()) and float(arg('timeout')) == 123
+level = int(os.environ['FAKE_LEVEL'])
+if level > 1:
+    (Path.cwd() / 'ready').touch()
+    while len(list(Path.cwd().parent.glob('*/ready'))) != level:
+        if time.monotonic() > start + 2:
+            sys.exit(88)
+        time.sleep(.01)
+time.sleep(.04)
+result = subprocess.run(sys.argv[sys.argv.index('--')+1:]).returncode
+end = time.monotonic()
+print('MERIDIAN_JOB ' + json.dumps(dict(resource=arg('resource'), result=result,
+    workers=None, limit=level, queue_s=0, run_s=end-start, started_s=start, ended_s=end)), file=sys.stderr)
+sys.exit(result)
+"""
+
+
+@contextmanager
+def lease(resource, level, wait, workers):
+    with patch.dict(os.environ, FAKE_TRIAL='ok', FAKE_LEVEL=str(level)):
+        yield
+
+
+def sample(previous):
+    return dict(ready=previous is not None, degraded=False, cpu_busy_pct=50, memory_free_pct=50,
+                used_mib=400, compressed_mib=32, swap_mib=0, gpu_busy_pct=None, disk_busy_pct=3)
+
+
+class Calibration(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(dir='/private/tmp')
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name).resolve()
+        self.out = self.base / 'trial'
+        self.path = self.base / 'work.py'
+        self.path.write_text(WORKLOAD)
+        for index in range(4):
+            (self.base / str(index)).mkdir()
+        wrapper = self.base / 'isolate.py'
+        wrapper.write_text(CLI)
+        sensors.__file__ = __file__
+        sensors.sample = sample
+        queue.__file__ = str(wrapper)
+        queue.hardware = lambda: dict(cpu_count=4, model='test')
+        queue.MAXIMUM = dict(light=4)
+        queue.MIN_GAIN, queue.MAX_SCATTER = 1.05, .25
+        queue.calibration_stamp = lambda name, row: 'fake-proof'
+        queue.WORKERS = {}
+        queue.COST = dict(light=(1, 20, 0))
+        queue.warm = lambda data: data['cpu_busy_pct'] > 80
+        queue.calibration = lease
+        queue.install_profile = Mock(side_effect=lambda profile, only: profile)
+        queue.load_profile = lambda: dict(resources={'other': {'preserved': True}})
+        queue.validate_profile = Mock(side_effect=lambda profile: profile)
+        self.args = ['--adapter', str(self.path)]
+        self.now = 10
+        self.elapsed = lambda *_: 1
+        self.modify = lambda *_: None
+
+    def cli(self, *args):
+        with redirect_stdout(io.StringIO()):
+            return cal.main([*self.args, *args])
+
+    def test_launch_fake_cli_and_no_implicit_install(self):
+        self.assertEqual(self.cli('--out', str(self.out), '--resource', 'light', '--levels', '1,2',
+                                  '--jobs', '2', '--repeats', '1', '--timeout', '123'), 0)
+        report = self.read()
+        self.assertEqual([r['peak_concurrency'] for r in report['levels']], [[1], [2]])
+        row = report['levels'][0]
+        self.assertTrue(row['matched'])
+        self.assertGreater(row['wall_s'], row['run_s'])
+        self.assertGreater(row['run_s'], 0)
+        self.assertIsNone(report['candidate'])
+        self.assertIsNone(row['peak_gpu_busy_pct'])
+        with self.assertRaises(ValueError):
+            self.cli('--promote', str(self.out))
+        queue.install_profile.assert_not_called()
+
+    def read(self):
+        return json.loads((self.out / 'report.json').read_text())
+
+    def simulate(self, plan, root, batch):
+        start = self.now
+        repeat = int(Path(batch[0][0]['output']).parent.name.split('-')[1])
+        level = len(batch)
+        self.now += self.elapsed(level, repeat)
+        for job, argv, _ in batch:
+            output = root / job['output']
+            job['exit'] = 0
+            receipt = dict(started_s=start + .05, ended_s=self.now - .05, workers=None, resource='light',
+                           result=0, limit=level, run_s=self.now - start - .1, queue_s=.04)
+            self.modify(job, receipt, output)
+            (output / 'stdout.log').write_text(argv[1])
+            (output / 'stderr.log').write_text('MERIDIAN_JOB ' + json.dumps(receipt) + '\n')
+
+    @contextmanager
+    def monitor(self):
+        yield dict(samples=[sample(None), sample(True) | dict(used_mib=440, compressed_mib=35)],
+                   wakeups=7, max_lag_ms=2)
+
+    def trial(self, levels=(1, 2), repeats=2):
+        clock = types.SimpleNamespace(monotonic=lambda: self.now)
+        with (patch.object(cal, 'wave', self.simulate), patch.object(cal, 'time', clock),
+              patch.object(cal, 'monitor', self.monitor)):
+            return cal.trial(self.path, self.out, resource='light', levels=list(levels), repeats=repeats,
+                             jobs=max(levels), workers=1)
+
+    def test_qualify_review_promote_and_preserve_other_classes(self):
+        report = self.trial()
+        self.assertIsNone(report['stop'])
+        self.assertEqual(report['candidate'], dict(matched=True, workers=1, limit=2,
+                                                  serial_per_min=60, parallel_per_min=120))
+        parallel = report['levels'][1]
+        self.assertEqual(parallel['peak_used_mib'], 440)
+        self.assertEqual(parallel['compressed_growth_mib'], 3)
+        self.assertEqual(parallel['peak_concurrency'], [2, 2])
+        self.assertAlmostEqual(parallel['transport_s'], .12)
+        self.assertEqual(self.cli('--review', str(self.out)), 0)
+        queue.install_profile.assert_not_called()
+        self.assertEqual(self.cli('--promote', str(self.out)), 0)
+        current = queue.install_profile.call_args.args[0]
+        self.assertEqual(current['resources']['other'], {'preserved': True})
+        row = current['resources']['light']
+        self.assertEqual({k: row[k] for k in report['candidate']}, report['candidate'])
+        self.assertEqual(row['serial'], [60, 60])
+        self.assertEqual(row['parallel'], [120, 120])
+        self.assertEqual(queue.install_profile.call_args.kwargs, {'only': 'light'})
+        self.assertEqual(current['hardware'], queue.hardware())
+
+    def test_review_rechecks_provenance_raw_jobs_and_summary(self):
+        report = self.trial()
+        for change in (lambda r: r['hardware'].update(cpu_count=9), lambda r: r['runs'].pop(),
+                       lambda r: r['candidate'].update(limit=4),
+                       lambda r: r['runs'][1]['jobs'][0].update(output='../victim'),
+                       lambda r: r['runs'][2]['jobs'][0].update(digest='b' * 64),
+                       lambda r: r['runs'][2]['jobs'][0]['receipt'].update(queue_s=.3)):
+            altered = copy.deepcopy(report)
+            change(altered)
+            (self.out / 'report.json').write_text(json.dumps(altered))
+            with self.assertRaises(ValueError):
+                self.cli('--promote', str(self.out))
+        (self.out / 'report.json').write_text(json.dumps(report))
+        self.path.write_text(WORKLOAD + '\n# different workload')
+        with self.assertRaisesRegex(ValueError, 'Different host'):
+            self.cli('--promote', str(self.out))
+        self.path.write_text(WORKLOAD)
+        (self.out / report['runs'][2]['jobs'][0]['output'] / 'stdout.log').write_text('changed')
+        with self.assertRaisesRegex(ValueError, 'Changed job'):
+            self.cli('--promote', str(self.out))
+        queue.install_profile.assert_not_called()
+
+    def test_review_rejects_changed_manifest_even_with_identical_semantics(self):
+        self.modify = lambda _, __, output: (output / 'outcome.json').write_text('{"files":["proof"]}')
+        report = self.trial()
+        self.cli('--review', str(self.out))
+        path = self.out / report['runs'][0]['jobs'][0]['output'] / 'outcome.json'
+        path.write_text('{"files":[]}')
+        with self.assertRaisesRegex(ValueError, 'Changed job'):
+            self.cli('--promote', str(self.out))
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, 'Changed job'):
+            self.cli('--promote', str(self.out))
+        queue.install_profile.assert_not_called()
+
+    def test_timeout_backoff(self):
+        def expire(job, receipt, _):
+            if receipt['limit'] == 2:
+                job['exit'] = receipt['result'] = 124
+        self.modify = expire
+        report = self.trial((1, 2, 4))
+        self.assertEqual(len(report['runs']), 3)
+        self.assertEqual(report['levels'][-1]['timeouts'], 2)
+        self.assertEqual(report['levels'][-1]['skipped'], 2)
+        self.assertEqual(report['levels'][-1]['timeout_rate'], 1)
+        self.assertIsNone(report['candidate'])
+
+    def test_missing_and_substituted_work_cannot_qualify(self):
+        report = self.trial()
+        with self.assertRaisesRegex(ValueError, 'No calibration'):
+            cal.assess(report['controls'], [])
+        for change in (lambda jobs: jobs.clear(), lambda jobs: jobs.pop(),
+                       lambda jobs: jobs.reverse(), lambda jobs: jobs.append(jobs[0]),
+                       lambda jobs: jobs[0].update(jobs[1]),
+                       lambda jobs: jobs[1].update(index=0),
+                       lambda jobs: jobs[1].update(project=jobs[0]['project'])):
+            altered = copy.deepcopy(report['runs'])
+            change(altered[-1]['jobs'])
+            with self.assertRaises(ValueError):
+                cal.assess(report['controls'], altered)
+
+    def test_invalid_receipts_and_worker_controls(self):
+        def unknown_worker(job, receipt, _):
+            receipt.update(workers=1)
+        self.modify = unknown_worker
+        report = self.trial()
+        self.assertEqual(report['levels'][0]['errors'], 2)
+        self.assertIn('Unexpected scheduler receipt', report['runs'][0]['jobs'][0]['error'])
+        self.out = self.base / 'missing'
+        queue.WORKERS = dict(light=1)
+        report = self.trial()
+        self.assertIsNotNone(report['candidate'])
+        (self.out / report['runs'][0]['jobs'][0]['output'] / 'stderr.log').write_text('')
+        with self.assertRaisesRegex(ValueError, 'Changed job'):
+            self.cli('--promote', str(self.out))
+        queue.install_profile.assert_not_called()
+
+    def test_output_drift_stops_increases(self):
+        self.path.write_text(WORKLOAD.replace("return hashlib", "if 'level-2' in str(output): return 'a'*64\n    return hashlib"))
+        report = self.trial((1, 2, 4))
+        self.assertIn('drift', report['stop'])
+        self.assertEqual(report['levels'][-1]['differences'], 4)
+        self.assertIsNone(report['candidate'])
+
+    def test_headroom_and_overlap(self):
+        report = self.trial()
+        plan, runs = report['controls'], report['runs']
+        for update in (dict(cpu_busy_pct=95), dict(ready=False), dict(degraded=True)):
+            altered = copy.deepcopy(runs[:3])
+            altered[-1]['host']['samples'][-1].update(update)
+            self.assertIn('headroom', cal.assess(plan, altered)['stop'])
+        midpoint = runs[2]['start_s'] + .5
+        runs[2]['jobs'][0]['receipt'].update(ended_s=midpoint, run_s=.45)
+        runs[2]['jobs'][1]['receipt'].update(started_s=midpoint, run_s=.45)
+        self.assertIn('concurrency', cal.assess(plan, runs[:3])['stop'])
+
+    def test_scatter_and_flat_throughput(self):
+        self.elapsed = lambda level, repeat: 2 if level == 4 else 1
+        report = self.trial((1, 2, 4))
+        self.assertIn('gain', report['stop'])
+        self.assertEqual(report['candidate']['limit'], 2)
+        self.out = self.base / 'scatter'
+        self.elapsed = lambda level, repeat: 1 + .8 * repeat if level == 2 else 1
+        self.assertIn('scatter', self.trial()['stop'])
+
+    def test_reject_invalid_controls_reused_output_and_aliases(self):
+        opts = dict(resource='light', levels=[1, 2], jobs=2)
+        for change in (dict(levels=[2]), dict(levels=[1, 2, 2]), dict(levels=[1, 3, 2]), dict(levels=[1, 5]),
+                       dict(jobs=1), dict(wait=-1), dict(timeout=float('nan')), dict(workers=2),
+                       dict(workers=5), dict(repeats=0)):
+            with self.assertRaises(ValueError):
+                cal.controls(queue.hardware(), **(opts | change))
+        with self.assertRaises(FileExistsError):
+            cal.output_root(self.base, create=True)
+        self.path.write_text(WORKLOAD.replace('parent / str(index)', "parent / '0'"))
+        with self.assertRaisesRegex(ValueError, 'Overlapping'):
+            self.trial()
+
+
+if __name__ == '__main__':
+    unittest.main()

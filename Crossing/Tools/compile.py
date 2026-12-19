@@ -18,6 +18,8 @@ import projections
 import toolchain
 
 PROJECT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT.parent / "benchmark"))
+import isolation
 MANAGED = {'checks':'Tests/Checks.csproj', 'diagnostics':'Diagnostics/Diagnostics.csproj',
            'server':'Server/CrossingServer.csproj'}
 UNITY = ('client', 'diagnostic-client', 'editor')
@@ -38,8 +40,8 @@ def write_json(path, record):
 def run(command, cwd, log, env):
     started = time.monotonic()
     with log.open('w') as stream:
-        result = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stream,
-                                stderr=subprocess.STDOUT, timeout=240)
+        result = isolation.command(command, cwd=cwd, env=env, stdout=stream,
+                                   stderr=subprocess.STDOUT, timeout=240)
     if result.returncode:
         rows = log.read_text(errors='replace').splitlines()
         error = next((line for line in rows if re.search(r'\berror\b|validation failed',line,re.I)),
@@ -225,6 +227,15 @@ def main(argv=None):
     if base == project or base in project.parents or (project in base.parents and project/'Builds' not in base.parents):
         cli.error('Choose a disposable directory outside source inputs')
     base.mkdir(exist_ok=True, parents=True)
+    def prerequisites():
+        toolchain.scratch(base)
+        for operation in dict.fromkeys('scenario' if t in MANAGED else 'preflight' for t in targets):
+            toolchain.resolve(operation, project, assemblies=args.assemblies)
+        for target in targets:
+            if target in MANAGED and not (project/MANAGED[target]).is_file():
+                raise ValueError(f'Missing {project/MANAGED[target]}')
+        return projections.check(project, cache=False)[0]
+
     env = dict(os.environ, DOTNET_GENERATE_ASPNET_CERTIFICATE='false', DOTNET_CLI_TELEMETRY_OPTOUT='1',
                DOTNET_CLI_HOME=str(base/'sdk'), DOTNET_CLI_USE_MSBUILD_SERVER='0', DOTNET_NOLOGO='1',
                DOTNET_CLI_UI_LANGUAGE='en-US')
@@ -232,19 +243,24 @@ def main(argv=None):
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for target in targets:
             (base/args.profile/target/'result.json').unlink(missing_ok=True)
-        proof, status = projections.check(project)
-        for target in targets:
-            output = base/args.profile/target
-            output.mkdir(exist_ok=True, parents=True)
-            receipt = output/'result.json'
-            if target in MANAGED:
-                data = managed(project, target, output, env, args.profile)
-            else:
-                data = unity(project, target, output, args.source, args.assemblies, args.define, env, args.profile)
-            if projections.check(project)[0] != proof:
-                raise ValueError('Scale inputs changed during preflight')
-            write_json(receipt, dict(result='pass', target=target, profile=args.profile,
-                                     catalogue=proof, validation=status, **data))
+        before = prerequisites()
+        with isolation.slot('managed', 600, project=project.parent):
+            toolchain.scratch(base)
+            proof, status = projections.check(project)
+            if proof != before:
+                raise ValueError('Scale inputs changed while waiting for compilation')
+            for target in targets:
+                output = base/args.profile/target
+                output.mkdir(exist_ok=True, parents=True)
+                receipt = output/'result.json'
+                if target in MANAGED:
+                    data = managed(project, target, output, env, args.profile)
+                else:
+                    data = unity(project, target, output, args.source, args.assemblies, args.define, env, args.profile)
+                if projections.check(project)[0] != proof:
+                    raise ValueError('Scale inputs changed during preflight')
+                write_json(receipt, dict(result='pass', target=target, profile=args.profile,
+                                         catalogue=proof, validation=status, **data))
 
 
 if __name__ == '__main__':

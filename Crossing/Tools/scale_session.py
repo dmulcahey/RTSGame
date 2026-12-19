@@ -53,6 +53,8 @@ def binaries():
 
 def prepare():
     require(not SEAL.exists(), 'Use a fresh disposable checkout to prepare a new session.')
+    import toolchain
+    toolchain.resolve('editor', PROJECT)
     if not INSPECTION.exists():
         launch([sys.executable, '-B', stops.INSPECTION / 'stage.py', PROJECT, '--watch'])
     overlays = read(INSPECTION / 'staged.json')
@@ -63,8 +65,7 @@ def prepare():
     # A first Unity import creates metadata and generated resources. Keep the
     # complete post-import tree and reject code or package changes across build.
     started = monotonic()
-    launch([sys.executable, '-B', ROOT / 'benchmark/isolation.py', '--resource', 'editor',
-            '--wait', '5400', '--timeout', '2700', PROJECT / 'Tools/editor.sh', 'diagnostics'])
+    launch([PROJECT / 'Tools/editor.sh', 'diagnostics'])
     after = inputs()
     require(all(after.get(k) == v for k, v in before.items()
                 if k.endswith(('.cs', '.py', '.json', '.shader', '.hlsl', '.prefab'))),
@@ -212,8 +213,7 @@ def run(args, path):
     plan.write_bytes(stops.canonical(spec))
     cmd = ['--replay', replay, '--sequence', plan]
     launch([sys.executable, '-B', PROJECT / 'Tools/watch.py', *cmd, '--dry-run', '--output', folder/'preflight'])
-    launch([sys.executable, '-B', ROOT/'benchmark/isolation.py', '--resource', 'player', '--wait', '5400',
-            '--timeout', '900', ROOT/'benchmark/run-comparison.sh', '--watch', *cmd, '--output', folder/'watch'])
+    launch([ROOT/'benchmark/run-comparison.sh', '--watch', *cmd, '--output', folder/'watch'])
     require(check_build() == build and projections.digest(replay) == source,
             'Session inputs changed. Nothing was applied.')
     summary = read(folder / 'watch/summary.json')
@@ -285,7 +285,7 @@ def capture(command, env, timeout, folder, plan):
     require(env['HOME'] == env['CFFIXED_USER_HOME'] == str(folder/'home') and
             env['TMPDIR'] == str(folder/'tmp')+'/' and Path(command[0]) == watch.PLAYER,
             'Incorrect session home or player.')
-    with subprocess.Popen(command, cwd=watch.PLAYER.parents[3], env=env) as child:
+    with watch.isolation.process(command, cwd=watch.PLAYER.parents[3], env=env) as child:
         try:
             run = dict(pid=child.pid, player=projections.digest(watch.PLAYER), home=env['HOME'])
             (folder / 'child.json').write_bytes(stops.canonical(run))

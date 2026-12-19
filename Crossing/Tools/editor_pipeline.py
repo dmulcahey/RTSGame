@@ -14,6 +14,11 @@ from toolchain import CLI_ENV, PROJECT, require, resolve
 import workspace
 
 
+def worker_args():
+    workers = os.environ.get("MERIDIAN_JOB_WORKERS")
+    return ["-job-worker-count", workers] if workers else []
+
+
 def package_manager(editor_pid):
     # UPM is a separate process. Its parent can exit before it releases the
     # build slot. Observe this Editor's child, never other users' processes.
@@ -121,7 +126,7 @@ class Editor:
         require(not (self.descriptor.exists() or self.descriptor.is_symlink() or
                      (self.project / "Temp/UnityLockfile").exists()), "Editor already active or stale lock in copy.")
         self.process = subprocess.Popen([self.engine, "-batchmode", "-nographics", "-noaudio",
-                                         "-projectPath", self.project, "-logFile", self.log],
+                                         *worker_args(), "-projectPath", self.project, "-logFile", self.log],
                                         cwd=self.project, stdin=subprocess.DEVNULL)
         # On cold import an absent descriptor is normal. Do not let CLI discovery
         # query any running instances until the child has published its identity.
@@ -188,7 +193,7 @@ def main():
     args = parser.parse_args()
     if (args.mode == "test") != bool(args.filter) or (args.filter and not re.fullmatch(r"[A-Za-z_][.A-Za-z0-9_]*", args.filter)):
         parser.error("Use check, serve or test ClassName.MethodName")
-    subprocess.run([sys.executable, "-B", PROJECT.parent / "benchmark/isolation.py", "owned"], check=True)
+    subprocess.run([sys.executable, "-B", PROJECT.parent / "benchmark/isolation.py", "owned", "editor"], check=True)
     with workspace.lease(PROJECT.parent, None) as seal:
         workspace.verify(PROJECT.parent, seal)
         editor = Editor(PROJECT)

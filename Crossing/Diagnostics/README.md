@@ -5,7 +5,7 @@ Private development tools for macOS. The ordinary player keeps its 1×–8× sli
 ## First run
 
 ```sh
-Crossing/Tools/python.sh benchmark/isolation.py dotnet build Crossing/Diagnostics -c Release
+Crossing/Tools/python.sh benchmark/isolation.py --resource managed --wait 600 dotnet build Crossing/Diagnostics -c Release
 worker="$PWD/Crossing/Diagnostics/bin/Release/net11.0/Diagnostics"
 cases="$(mktemp -d)"
 benchmark/run-comparison.sh --verify-diagnostics --worker "$worker" --out "$cases/checks"

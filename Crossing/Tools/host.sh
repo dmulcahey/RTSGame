@@ -7,9 +7,11 @@ if [[ "$#" -gt 0 ]]; then
   exit 2
 fi
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
-  exec ./Tools/python.sh ../benchmark/isolation.py ./Tools/host.sh "$@"
+  ./Tools/python.sh -B Tools/toolchain.py host >/dev/null
+  [[ -f Server/CrossingServer.csproj ]] || { echo 'Missing server project' >&2; exit 2; }
+  exec ./Tools/python.sh ../benchmark/isolation.py --resource managed --wait 600 ./Tools/host.sh "$@"
 fi
-./Tools/python.sh ../benchmark/isolation.py owned
+./Tools/python.sh ../benchmark/isolation.py owned managed
 export DOTNET_CLI_USE_MSBUILD_SERVER=0 DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
 export DOTNET_CLI_HOME="${DOTNET_CLI_HOME:-$PWD/Builds/Tools}"

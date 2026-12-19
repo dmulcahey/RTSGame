@@ -1,4 +1,5 @@
 """Native half of the private KitTransfer adapter. Use transfer.py for the guarded entry point."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
@@ -56,30 +57,52 @@ def guard(before, after, outputs, metadata=()):
     return changed
 
 
-def batch(origin, root, folder, family, exchange, mode):
-    """The lock belongs to the outer operation. No arbitrary editor methods."""
+@contextmanager
+def phase(resource, folder, wait):
+    # transfer.py loads the pinned scheduler. Atlas discovery imports just the
+    # catalogue above and needs no benchmark path or live queue.
+    import isolation
+    preview = [sys.executable, '-B', isolation.__file__, 'check', 'transfer-preview']
+    with isolation.slot(resource, wait, project=folder):
+        subprocess.run(preview, check=True)
+        try:
+            yield
+        finally:
+            if resource == 'editor':
+                # The package manager can outlive even a failed Editor.
+                subprocess.run(preview, check=True)
+
+
+def batch(origin, root, folder, family, exchange, mode, wait):
+    """Each invocation takes an Editor slot only for execution and drain."""
+    import isolation
     require(mode in ('Import', 'Export', 'Verify') and family in FAMILIES, 'Invalid native operation')
     project = root / 'Crossing'
     require(not (project/'Temp/UnityLockfile').exists(), 'Active editor')
     info = resolve('editor', origin/'Crossing')
+    engine = Path(info['paths']['editor'])
+    identity = engine.stat()
     log = folder / f'{mode}.log'
     cmd = ['/usr/bin/sandbox-exec', '-p', OFFLINE, info['paths']['editor'], '-batchmode',
            '-nographics', '-noaudio', '-quit', '-projectPath', project, '-logFile', log]
     if mode != 'Import':
         cmd += ['-executeMethod', f'Crossing.Editor.Ridge{family}Transfer.{mode}']
-    env = dict(os.environ, **CLI_ENV)
-    env.pop('HEAVY_SOURCE', None)
-    if family == 'Heavy':
-        env['HEAVY_SOURCE'] = str(exchange)
     # Batch Unity needs the installed Editor's existing local licence. Keep
     # Bee's socket path short and .NET state local. Never start a player.
     with tempfile.TemporaryDirectory(prefix='kit-', dir='/private/tmp') as short:
-        env.update(TMPDIR=short+'/', TMP=short, TEMP=short, DOTNET_CLI_HOME=short)
-        with log.with_suffix('.stdout').open('xb') as stdout:
-            subprocess.run(cmd, cwd=project, stdin=subprocess.DEVNULL, env=env, stdout=stdout,
-                           stderr=subprocess.STDOUT, check=True)
-    subprocess.run([sys.executable, '-B', origin/'benchmark/isolation.py',
-                    'check', 'transfer-preview'], check=True)
+        with log.with_suffix('.stdout').open('xb') as stdout, phase('editor', folder, wait):
+            require(not (project/'Temp/UnityLockfile').exists(), 'Active editor')
+            current = engine.stat()
+            require(os.path.samestat(identity, current) and current.st_mtime_ns == identity.st_mtime_ns
+                    and os.access(engine, os.X_OK), 'Editor changed during admission')
+            if os.getenv('MERIDIAN_JOB_WORKERS'):
+                cmd += ['-job-worker-count', os.environ['MERIDIAN_JOB_WORKERS']]
+            env = dict(os.environ, **CLI_ENV)
+            env.update(TMPDIR=short+'/', TMP=short, TEMP=short, DOTNET_CLI_HOME=short)
+            env.pop('HEAVY_SOURCE', None)
+            if family == 'Heavy':
+                env['HEAVY_SOURCE'] = str(exchange)
+            isolation.command(cmd, cwd=project, env=env, stdout=stdout, stderr=subprocess.STDOUT, check=True)
     require(not (project/'Temp/UnityLockfile').exists(), 'Editor did not close')
     require(not os.path.lexists(root/PLUGIN), 'Unexpected window bundle')
     text = log.read_text(errors='replace')
@@ -138,7 +161,7 @@ def stage(origin, root, family, pending=None):
     return staged
 
 
-def native(origin, folder, family, exchange, pending=None):
+def native(origin, folder, family, exchange, pending=None, *, wait):
     root = folder/'editor'
     root.mkdir()
     staged = stage(origin, root, family, pending)
@@ -149,12 +172,12 @@ def native(origin, folder, family, exchange, pending=None):
     writes = {KITS+k+'.asset' for k in keys(family)} if method == 'Export' else set()
     imports = {}
     if family == 'Cutwater' and method == 'Export':
-        batch(origin, root, folder, family, exchange, 'Import')
+        batch(origin, root, folder, family, exchange, 'Import', wait)
         imports = guard(before, files(root), set(), metas)
         shutil.copyfile(exchange/'Cutwater.fbx', root/FBX)
         before = files(root)
         metas = {FBX+'.meta'}
-    versions = batch(origin, root, folder, family, exchange, method)
+    versions = batch(origin, root, folder, family, exchange, method, wait)
     after = files(root)
     return dict(scripts=staged, versions=versions, imports=imports,
                 writes=guard(before, after, writes, metas))

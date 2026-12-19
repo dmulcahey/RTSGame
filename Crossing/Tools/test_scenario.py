@@ -1,5 +1,6 @@
 """Batch controls. The integration check exercises the real compiled selectors."""
 from argparse import Namespace
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import subprocess
@@ -89,7 +90,8 @@ class Batches(unittest.TestCase):
         stamp = self.root / "obj/scenario-build.json"
         stamp.parent.mkdir()
         with patch.object(scenario, "TESTS", self.root), patch.object(scenario, "PROJECT", self.root), \
-             patch.object(scenario, "inputs", return_value=source):
+             patch.object(scenario, "inputs", return_value=source), patch.object(scenario.managed, "sdk"), \
+             patch.object(scenario.isolation, "slot", return_value=nullcontext()):
             runner.save(stamp, dict(source=source, outputs=scenario.siblings(dll)))
             self.assertEqual(scenario.prepare(True)[1]["builds"], 0)
             source["profile"]["DefineConstants"] = "ALTERNATE"

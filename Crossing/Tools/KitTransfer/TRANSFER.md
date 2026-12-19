@@ -4,6 +4,8 @@ This workflow is for the pinned Mac batch Editor and Blender. It uses the [proje
 
 Check the [asset intake](../../../.agents/skills/crossing-atlas-mesh/SKILL.md) and [current source inventory](../Atlas/library/README.md). A match confirms a transfer within the recorded scope. It grants no current appearance or assembly verdict. Preserve outstanding holds, including the known geometry diagnostics. Keep static human figures excluded.
 
+The transfer keeps one writer per case and queues Blender and each Editor pass [independently](../Scheduling.md). The `--wait` bound applies per phase. Keep the request and receipt hashes for the matching reader.
+
 ## Offline walkthrough
 
 Use a clean, reviewed revision for both sealed copies. The second copy can be prepared by another operator on the same qualified tools. Supply the same revision and any reviewed overlays. The disposable Editor always imports a new project with a fresh Library. Check available disk space before repeating a trial. Cold imports and failed attempts remain in the private case for diagnosis.

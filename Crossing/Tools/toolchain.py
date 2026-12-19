@@ -211,6 +211,15 @@ def interpreter(*flags):
     return Path(run(Path(__file__).with_name("python.sh"), *flags, "--path"))
 
 
+def scratch(folder, minimum=1):
+    """Reject an unusable output root before waiting. Recheck known space on admission."""
+    folder = Path(folder)
+    require(folder.is_dir() and not folder.is_symlink() and folder.stat().st_uid == os.getuid()
+            and os.access(folder, os.W_OK | os.X_OK), f"Expected an owned writable directory: {folder}")
+    require(shutil.disk_usage(folder).free >= max(1, minimum),
+            f"Insufficient working space at {folder}. Need at least {minimum} bytes.")
+
+
 def resolve(operation, project=PROJECT, assemblies=None):
     project = Path(project).resolve()
     require(operation in OPERATIONS, f"Unknown operation {operation}")

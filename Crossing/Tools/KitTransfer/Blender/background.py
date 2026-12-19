@@ -34,9 +34,26 @@ def command(script, *args, source=None, binary=None):
         cmd.extend([f"HOME={home}", f"BLENDER_USER_RESOURCES={home}", f"TMPDIR={home}",
                     "PYTHONDONTWRITEBYTECODE=1", blender, "--background", "--factory-startup",
                     "--offline-mode", "--disable-autoexec", "--python-exit-code", "17"])
+        workers = os.environ.get("MERIDIAN_JOB_WORKERS")
+        if workers or source is not None:
+            cmd.extend(["-t", workers or "8"])
         if source is not None:
-            cmd.extend(["-t", "8", str(source)])
+            cmd.append(str(source))
         yield [*cmd, "--python", str(script), "--", *map(str, args)]
+
+
+def scheduled(command):
+    """Apply a lease granted after the command was prepared."""
+    workers = os.environ.get("MERIDIAN_JOB_WORKERS")
+    if not workers or "--background" not in command:
+        return command
+    args = list(command)
+    start, end = args.index("--background"), args.index("--python")
+    if "-t" in args[start:end]:
+        args[args.index("-t", start, end) + 1] = workers
+    else:
+        args[end:end] = ["-t", workers]
+    return args
 
 
 def export():
@@ -55,7 +72,7 @@ def export():
         parser.error("Use a fresh absolute destination outside the checkout with an existing parent")
     source = (HERE / (args.master + ".blend")).resolve(strict=True)
     script = HERE / (args.master.lower() + "_export.py")
-    subprocess.run([sys.executable, "-B", str(ROOT / "benchmark/isolation.py"), "owned"], check=True)
+    subprocess.run([sys.executable, "-B", str(ROOT / "benchmark/isolation.py"), "owned", "blender"], check=True)
     with command(script, args.out, *flags, source=source) as cmd:
         return subprocess.run(cmd).returncode
 

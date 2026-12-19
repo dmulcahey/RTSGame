@@ -8,9 +8,11 @@ if [[ "$#" -gt 0 ]]; then
 fi
 cd "$(dirname "$0")/.."
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
-  exec ./Tools/python.sh ../benchmark/isolation.py ./Tools/pointer.sh "$@"
+  ./Tools/python.sh -B Tools/toolchain.py native >/dev/null
+  [[ -f Native/WindowPointer.m ]] || { echo 'Missing native pointer source' >&2; exit 2; }
+  exec ./Tools/python.sh ../benchmark/isolation.py --resource managed --wait 600 ./Tools/pointer.sh "$@"
 fi
-./Tools/python.sh ../benchmark/isolation.py owned
+./Tools/python.sh ../benchmark/isolation.py owned managed
 mkdir -p Assets/Plugins
 compiler="$(./Tools/python.sh -B Tools/toolchain.py native --path clang)"
 # The resolved compiler runs directly, without xcrun selecting headers for it.

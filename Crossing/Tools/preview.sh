@@ -5,12 +5,17 @@ if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
   exit 0
 fi
 cd "$(dirname "$0")/.."
+app="Builds/Stage/The Crossing.app/Contents/MacOS/The Crossing"
+[[ -x "$app" ]] || { echo "Missing playable build. Build this configuration first." >&2; exit 2; }
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
-  exec ./Tools/python.sh ../benchmark/isolation.py ./Tools/preview.sh "$@"
+  exec ./Tools/python.sh ../benchmark/isolation.py --resource player --wait 600 ./Tools/preview.sh "$@"
 fi
+./Tools/python.sh ../benchmark/isolation.py owned player
 ./Tools/python.sh ../benchmark/isolation.py check crossing-preview
 trap './Tools/python.sh ../benchmark/isolation.py check crossing-exit-preview' EXIT
-app="Builds/Stage/The Crossing.app/Contents/MacOS/The Crossing"
+if [[ -n "${MERIDIAN_JOB_WORKERS:-}" ]]; then
+  set -- -job-worker-count "$MERIDIAN_JOB_WORKERS" "$@"
+fi
 "$app" -screen-fullscreen 0 -screen-width 1440 -screen-height 810 -logFile "$PWD/Logs/preview.log" -crossing-review -capture-sdr "$@"
 if grep -E 'Exception|Shader error|Error:|timed out|stripped from the build' Logs/preview.log; then exit 1; fi
 grep -E 'RESCUE VERIFIED|AUDIO VERIFIED|RIVER CAPTURE|LIGHT CHECK|ORDER PROOF acknowledged' Logs/preview.log

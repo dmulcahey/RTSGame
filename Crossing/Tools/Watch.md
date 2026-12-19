@@ -50,7 +50,7 @@ Keep this `west.json` for the [sequence example](#compare-a-sequence-of-settled-
 
 ## Compare a sequence of settled stops
 
-Use a fresh disposable copy under `/private/tmp` with the same game inputs as the recording. The optional Atlas inspection overlay makes a diagnostic build. Keep it separate from ordinary builds and timed runs. Keep the plans, both seats' reports, command histories and output private. Use the [pinned project Python](dependencies/README.md#python) for the analyzer and the offscreen launcher. It provides NumPy and Pillow.
+Use a fresh disposable copy under `/private/tmp` with the same game inputs as the recording. Every `--sequence` capture requires the Watch overlay installed by `stage.py --watch` before the diagnostic build. Channel inspection is optional. Keep it separate from ordinary builds and timed runs. Keep the plans, both seats' reports, command histories and output private. Use the [pinned project Python](dependencies/README.md#python) for the analyzer and the offscreen launcher. It provides NumPy and Pillow.
 
 ```sh
 cd "$scratch"
@@ -92,11 +92,14 @@ Pin the exact ordered `expected` labels before capture. Begin with one probe per
 * `seek` restores a position, including a rewind. `step` advances exactly one complete tick through the ordinary replay control. `switch` changes viewpoint at the same operation. `hold` preserves both. A local playback hold is independent of a native pause in the recording.
 * Use `home`, `overview`, `focus` with an actor, or `pose` with the six world values above. `subject` adds the first three values as an offset to the displayed actor. Use `privacy` groups such as `[["west","east","overview"]]` for paired stops. Include all sampled perspectives at that operation. Use `identical` groups for exact recovery and `motion` groups for additional forward transitions. A static step leaves motion unverified.
 * `isolate` accepts a distinctive renderer path fragment or `*` for a live industry, specialist or fleet assembly. Instanced crowds have no individual root. Natural levels and submitted transforms appear in `frames.jsonl`. An optional `region` and a required `guard` use integer pixel rectangles `[left,top,width,height]`. Projection uses indexed faces from recognized kit levels. Generated and deformed parts without matching native geometry stay unverified. Count changed pixels as evidence of a contribution, subject to depth, shadows and transparency. Inspect actual contact and appearance separately.
+* When comparing West and East at one operation, add a `privacy` group with one shot per perspective. Include All once if present. A second look from West can be a separate shot outside that group. For example, use `"privacy": [["west","east"]]` even if `west-return` follows.
 * For a channel control, set `inspect` on the shot and include a top-level [inspection preset](Atlas/inspection/README.md) object as `inspection`. Match each case's `view` to the shot name. Begin and end with unchanged `final` cases, change one layer between them and append the labels `SHOT-inspect-CASE` to `expected`. Keep a fixed camera. Ordinary and through-inspection images have separate baselines.
 
 The comparison requires matching versions, source, plan and player. A shifted view, obscured subject or missing geometry cannot establish a visual pass. Keep discrepancies and changed versions for review. Never replace the prior evidence automatically. Run `Crossing/Tools/python.sh Crossing/Tools/test_watch_stops.py` for fabricated controls.
 
 ## Live cycles
+
+Live cycles always reserve an exclusive [measurement window](Scheduling.md). Recorded functional captures use the player budget. Add `--gpu` for a graphics-intensive capture or `--timing` for an exclusive timed replay. A timing window preserves the standard player thread count. Preparing a plan and verifying saved captures need no player.
 
 Recording is enabled by default. It adds work to the simulation and verification runs between cycles. Use `--no-record` to reproduce the older timing workload without recordings. Compare like settings.
 

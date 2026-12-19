@@ -1,5 +1,6 @@
 """Plan and dispatch Crossing checks. Suite names and policies come from Checks.dll."""
 import argparse
+from contextlib import nullcontext
 from collections import defaultdict
 import importlib
 import json
@@ -174,7 +175,10 @@ def jobs(opts, out, plan):
         if kind in ("managed", "native"):
             continue
         if kind in ("python", "atlas"):
-            groups[(kind, (PROJECT / name).parent)].append(name)
+            if name.endswith("/test_route.py"):
+                yield [name], [sys.executable, "-B", Path(__file__).resolve(), "_unit", PROJECT / name]
+            else:
+                groups[(kind, (PROJECT / name).parent)].append(name)
         elif kind == "shell":
             yield [name], ["bash", "-n", PROJECT / name]
         elif kind == "control":
@@ -214,6 +218,22 @@ def jobs(opts, out, plan):
                             *(p.resolve(strict=True) for p in pair)]
 
 
+def admission(names, argv, plan):
+    if "--background" in argv:
+        return isolation.slot("blender", 600)
+    if any(name.endswith("/test_route.py") for name in names):
+        return isolation.slot("measure", 1800)
+    # Do not let a preparation or test wrapper donate an unrelated lease to
+    # simulation, preflight, or a scorecard that measures execution time.
+    if (names[0] in ("diagnostic-build", "scorecard") or
+            plan["inventory"].get(names[0], {}).get("provider") == "examples"):
+        return nullcontext()
+    # Unit modules may exercise the managed compiler against fixture inputs.
+    if "_unit" in argv:
+        return isolation.slot("managed", 600)
+    return isolation.slot("light", 600)
+
+
 def dispatch(opts, plan):
     if opts.out:
         out = opts.out.resolve()
@@ -248,10 +268,15 @@ def dispatch(opts, plan):
         log = out / f"check-{i:03d}.log"
         with log.open("xb") as stream:
             try:
-                with isolation.slot("blender" if "--background" in argv else "managed"):
+                with admission(names, argv, plan) as receipt:
+                    if "--background" in argv:
+                        from KitTransfer.Blender import background
+                        argv = background.scheduled(argv)
                     process = runner.command(argv, cwd=PROJECT, timeout=opts.timeout, stdout=stream,
                                              stderr=subprocess.STDOUT, env={**os.environ, "TMPDIR": str(out)})
                     code = process.returncode
+                    if receipt is not None:
+                        receipt["result"] = code
             except subprocess.TimeoutExpired:
                 stream.write(b"\nCheck exceeded its wall limit.\n")
                 code = 124

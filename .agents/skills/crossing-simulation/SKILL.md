@@ -53,7 +53,7 @@ umask 077
 cases="$(mktemp -d)"
 cases="$(cd "$cases" && pwd -P)"
 worker="$root/Crossing/Diagnostics/bin/Release/net11.0/Diagnostics"
-Crossing/Tools/python.sh benchmark/isolation.py dotnet build Crossing/Diagnostics -c Release
+Crossing/Tools/python.sh benchmark/isolation.py --resource managed --wait 600 dotnet build Crossing/Diagnostics -c Release
 ```
 
 Keep `root`, `cases` and `worker` in the same shell or substitute their absolute values in later calls. Use a new child directory for each run. The wrapper changes working directory. For an existing case, set `worker` to its original trusted binary and skip the build.

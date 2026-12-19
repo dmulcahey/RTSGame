@@ -4,7 +4,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../../../.."
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
-    exec Crossing/Tools/python.sh --atlas -B benchmark/isolation.py /bin/bash "$here/review_cutwater.sh" "$@"
+    exec Crossing/Tools/python.sh --atlas -B benchmark/isolation.py --resource blender --wait 600 /bin/bash "$here/review_cutwater.sh" "$@"
 fi
 dest=${1:?specify a fresh absolute output directory outside the checkout}
 case "$dest" in

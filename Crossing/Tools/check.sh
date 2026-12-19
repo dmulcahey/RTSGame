@@ -38,9 +38,11 @@ EOF
      exit 2;;
 esac
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
-  exec ./Tools/python.sh ../benchmark/isolation.py ./Tools/check.sh "$@"
+  ./Tools/python.sh -B Tools/toolchain.py check >/dev/null
+  ./Tools/python.sh -B Tools/managed.py verify-host
+  exec ./Tools/python.sh ../benchmark/isolation.py --resource native --wait 600 ./Tools/check.sh "$@"
 fi
-./Tools/python.sh ../benchmark/isolation.py owned
+./Tools/python.sh ../benchmark/isolation.py owned native
 sdk="$(./Tools/python.sh -B Tools/toolchain.py check --path dotnet)"
 export DOTNET_ROOT="$(dirname "$sdk")"
 export PATH="$DOTNET_ROOT:$PATH"

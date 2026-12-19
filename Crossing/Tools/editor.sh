@@ -10,8 +10,20 @@ case "${1:-}" in
     exit 2;;
 esac
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
-  exec ./Tools/python.sh -B ../benchmark/isolation.py --resource editor --wait 600 --timeout 2700 ./Tools/editor.sh "$@"
+  ./Tools/python.sh -B ../benchmark/isolation.py preflight editor
+  operation=editor
+  if [[ "$1" == pipeline ]]; then operation=pipeline; fi
+  ./Tools/python.sh -B Tools/toolchain.py "$operation" >/dev/null
+  # Reuse Roslyn receipts on an existing matching import. The first import
+  # supplies these references, so it cannot depend on a previous one.
+  if [[ "$1" != import && -d Library/ScriptAssemblies ]]; then
+    targets=(--target editor)
+    if [[ "$1" == diagnostics ]]; then targets+=(--target diagnostic-client); fi
+    ./Tools/check.sh preflight "${targets[@]}" >&2
+  fi
+  exec ./Tools/python.sh -B ../benchmark/isolation.py --resource editor --wait 5400 --timeout 2700 ./Tools/editor.sh "$@"
 fi
+./Tools/python.sh -B ../benchmark/isolation.py owned editor
 ./Tools/python.sh -B ../benchmark/isolation.py check crossing-editor-preview
 if [[ -f Directory.Build.targets || -e Rules/RidgeScale.json ]]; then ./Tools/python.sh -B Tools/projections.py; fi
 mkdir -p Logs Builds
@@ -59,5 +71,8 @@ case "${1:-}" in
   diagnostics) opts=(-quit -executeMethod Crossing.Editor.Package.BuildDiagnostics); graphics=(-force-metal);;
   build) opts=(-quit -executeMethod Crossing.Editor.Package.Build); graphics=(-force-metal);;
 esac
+if [[ -n "${MERIDIAN_JOB_WORKERS:-}" ]]; then
+  opts+=(-job-worker-count "$MERIDIAN_JOB_WORKERS")
+fi
 "$engine" -batchmode "${graphics[@]}" -projectPath "$PWD" -logFile "$PWD/Logs/$1.log" "${opts[@]}"
 ./Tools/python.sh -B ../benchmark/isolation.py check crossing-editor-exit-preview

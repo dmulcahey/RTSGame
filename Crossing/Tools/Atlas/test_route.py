@@ -17,7 +17,7 @@ class AtlasRoute(unittest.TestCase):
         bench.mkdir()
         self.wrapper = bench / "run-comparison.sh"
         self.lock = bench / "isolation.py"
-        for path in (self.wrapper, self.lock):
+        for path in (self.wrapper, self.lock, bench / "isolation_sensors.py"):
             shutil.copy2(Path(__file__).resolve().parents[3] / "benchmark" / path.name, path)
         tools = self.root / "Crossing/Tools"
         (tools / "dependencies").mkdir(parents=True)
@@ -61,6 +61,14 @@ sys.exit(17)
                     else:
                         self.assertNotIn("offscreen", output)
             self.invoke("--mesh", "test_lane-1", "run", "/usr/bin/true")
+
+    def test_typed_routes(self):
+        for name in ("gpu", "player", "blender"):
+            args = ("--mesh", "test_lane-1", "run", "--resource", name)
+            output = self.invoke(*args, sys.executable, "-c", "print('ok')")
+            self.assertEqual(output.strip(), "ok")
+        for name in ("", "measure", "unknown"):
+            self.invoke("--mesh", "test_lane-1", "run", "--resource", name, self.npm, status=2)
 
     def test_reject_before_fallback(self):
         (self.wrapper.parent / "package.json").write_text("{}")

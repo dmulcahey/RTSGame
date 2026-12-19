@@ -201,7 +201,7 @@ Walkers already across continue. The prototype retrieves those still on the brid
 
 ## Project checks
 
-Start with [the pinned development tools](Tools/dependencies/README.md). These local commands work without an MCP connection. From the repository root use `Crossing/Tools/check.sh --help` for entry points and `Crossing/Tools/scenario.sh list --json` for current suites, aliases and host requirements. Use [a disposable workspace](Tools/workspace.py) for builds and keep evidence outside it. Verify the workspace before import. Reserve the shared slot for engine work and use [the diagnostic record](Diagnostics/README.md#investigate-a-case) when a case fails.
+Start with [the pinned development tools](Tools/dependencies/README.md). These local commands work without an MCP connection. From the repository root use `Crossing/Tools/check.sh --help` for entry points and `Crossing/Tools/scenario.sh list --json` for current suites, aliases and host requirements. Use [a disposable workspace](Tools/workspace.py) for builds and keep evidence outside it. Verify the workspace before import. Use [resource scheduling and calibration](Tools/Scheduling.md) for isolated jobs and use [the diagnostic record](Diagnostics/README.md#investigate-a-case) when a case fails.
 
 For an art change, begin with [mesh intake](../.agents/skills/crossing-atlas-mesh/SKILL.md). Choose [component preview](Tools/Scale.md#compare-fits-in-one-offscreen-player) for game-owned fits, [guarded source transfer](Tools/KitTransfer/TRANSFER.md) for edited masters and [offscreen inspection](Tools/Watch.md#inspect-a-resized-unit) for a resized unit. The ordinary signed build is a separate verification step.
 

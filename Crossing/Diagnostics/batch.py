@@ -211,6 +211,7 @@ def main(argv=None):
 if __name__ == "__main__":
     if not os.environ.get("MERIDIAN_OWNER"):
         sys.exit("Use benchmark/run-comparison.sh --batch")
+    isolation.owned("measure")
     isolation.check("batch-start")
     try:
         sys.exit(main())

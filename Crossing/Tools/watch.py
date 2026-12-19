@@ -10,6 +10,7 @@ import struct
 import subprocess
 
 from measure import ROOT, isolation, summary, values
+import toolchain
 
 PLAYER = ROOT / "Crossing/Builds/Diagnostics/The Crossing.app/Contents/MacOS/The Crossing"
 
@@ -150,6 +151,9 @@ def parse_case(argv=None):
     parser.add_argument("--view", choices=["all", "west", "east"])
     parser.add_argument("--output")
     parser.add_argument("--timeout", type=int, default=600)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--gpu", action="store_true", help="Reserve extra GPU capacity for a functional replay capture")
+    mode.add_argument("--timing", action="store_true", help="Reserve exclusive timing for a replay. Live cycles always run exclusively.")
     parser.add_argument("--no-record", dest="record", action="store_false",
                         help="disable live cycle recording for historical timing comparisons")
     parser.add_argument("--replay", metavar="FILE.rcm", help="local recording for offscreen capture")
@@ -163,6 +167,8 @@ def parse_case(argv=None):
     camera.add_argument("--camera", choices=["overview", "home"])
     camera.add_argument("--pose", type=float, nargs=6, metavar=("X", "Y", "Z", "RANGE", "PITCH", "YAW"))
     args = parser.parse_args(argv)
+    if args.gpu and not args.replay:
+        parser.error("GPU sharing needs a functional replay. Live timing cycles remain exclusive.")
     if bool(args.output) == bool(args.verify_sequence):
         parser.error("Choose a fresh --output directory or --verify-sequence FOLDER")
     if not (1 <= args.cycles <= 100 and 60 <= args.ticks <= 108000 and
@@ -222,6 +228,12 @@ def player_environment(folder, config):
     return env
 
 
+def resource_for(args):
+    if not args.replay or args.timing:
+        return "measure"
+    return "gpu" if args.gpu else "player"
+
+
 def main():
     args = parse_case()
     if args.verify_sequence:
@@ -232,16 +244,18 @@ def main():
             result["comparison"] = watch_stops.compare(Path(args.compare), folder)
         print(json.dumps(result, indent=2))
         return
-    if not args.dry_run and not os.getenv("MERIDIAN_OWNER"):
+    if not args.dry_run and not (os.getenv("MERIDIAN_OWNER") or os.getenv("CROSSING_WATCH_WRAPPER")):
         raise SystemExit("Use benchmark/run-comparison.sh --watch")
-    if not PLAYER.is_file():
+    if not PLAYER.is_file() or not os.access(PLAYER, os.X_OK):
         raise SystemExit("Run Crossing/Tools/editor.sh diagnostics first")
     folder = Path(args.output).resolve()
     if ROOT in folder.parents:
         raise SystemExit("Choose a private output directory outside the checkout")
     folder.mkdir(mode=0o700, parents=True)
     args.output = str(folder)
-    config = vars(args)
+    config = dict(vars(args))
+    resource = resource_for(args)
+    del config["gpu"], config["timing"]
     (folder / "case.json").write_text(json.dumps(config, indent=2))
     if args.sequence:
         import watch_stops
@@ -257,20 +271,32 @@ def main():
             watch_stops.failure(folder, exc)
             raise
     environment = player_environment(folder, config)
+    recording = digest(Path(args.replay)) if args.replay else None
+    player = digest(PLAYER)
+    def available():
+        toolchain.scratch(folder, Path(args.replay).stat().st_size if args.replay else 1)
+        if (not os.access(PLAYER, os.X_OK) or digest(PLAYER) != player or
+                args.replay and digest(Path(args.replay)) != recording):
+            raise ValueError("Recording or player changed during preparation. Start a new case.")
+    available()
     if args.sequence and (folder / "inspection.json").exists():
         environment["ATLAS_INSPECTION"] = str(folder / "inspection.json")
     log = folder / "unity.log"
     try:
-        isolation.check("watch-start")
-        try:
-            command = [PLAYER, "-batchmode", "-force-metal", "-noaudio", "-logFile", log]
-            if args.sequence and 'generation' in plan['shots'][0]:
-                import scale_session
-                scale_session.capture(command, environment, args.timeout, folder, plan)
-            else:
-                subprocess.run(command, cwd=PLAYER.parents[3], env=environment, timeout=args.timeout, check=True)
-        finally:
-            isolation.check("watch-exit")
+        with isolation.slot(resource, 5400):
+            available()
+            isolation.check("watch-start")
+            try:
+                command = [PLAYER, "-batchmode", "-force-metal", "-noaudio", "-logFile", log]
+                if os.getenv("MERIDIAN_JOB_WORKERS"):
+                    command.extend(["-job-worker-count", os.environ["MERIDIAN_JOB_WORKERS"]])
+                if args.sequence and 'generation' in plan['shots'][0]:
+                    import scale_session
+                    scale_session.capture(command, environment, args.timeout, folder, plan)
+                else:
+                    isolation.command(command, cwd=PLAYER.parents[3], env=environment, timeout=args.timeout, check=True)
+            finally:
+                isolation.check("watch-exit")
         if any(fragment in log.read_text(errors="replace") for fragment in
                ("Exception:", "Assertion failed", "Failed to initialize graphics", "Shader error")):
             raise RuntimeError(f"Unity reported a failure. Inspect {log}")

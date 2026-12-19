@@ -94,6 +94,15 @@ class Sessions(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 session.responses(None, shots, copy_rows)
 
+    def test_prepare_rejects_missing_project_before_staging(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch.object(session, 'PROJECT', root/'Crossing'), patch.object(session, 'SEAL', root/'seal'), \
+                    patch.object(session, 'launch') as launch:
+                with self.assertRaisesRegex(ValueError, 'Expected the Crossing project'):
+                    session.prepare()
+                launch.assert_not_called()
+
     def test_publication_dependencies(self):
         with tempfile.TemporaryDirectory() as temp:
             project = Path(temp) / 'Crossing'

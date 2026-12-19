@@ -88,7 +88,7 @@ def publish(project):
     import sys
     sys.path.insert(0, str(project.parent/"benchmark"))
     import isolation
-    isolation.owned()
+    isolation.owned("managed")
     source, paths = host_inputs(project)
     if host_matches(project, source):
         print("Native host unchanged")
@@ -114,7 +114,7 @@ def publish(project):
         command = [paths["dotnet"], "publish", "Server/CrossingServer.csproj", "-c", "Release",
                    "--artifacts-path", stage/"artifacts", "--output", stage/"published",
                    "--disable-build-servers", "-p:NuGetAudit=false", "-p:UseSharedCompilation=false"]
-        subprocess.run(command, env=env, cwd=project, check=True, timeout=900)
+        isolation.command(command, env=env, cwd=project, check=True, timeout=900)
         binary = stage/"published/CrossingServer"
         toolchain.arm64(binary)
         links = toolchain.run("/usr/bin/otool", "-L", binary)

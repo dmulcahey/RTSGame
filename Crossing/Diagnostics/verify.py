@@ -160,6 +160,7 @@ if __name__ == "__main__":
     options = parser.parse_args()
     if not os.getenv("MERIDIAN_OWNER"):
         parser.error("Use benchmark/run-comparison.sh --verify-diagnostics")
+    isolation.owned("measure")
     isolation.check("verify-start")
     try:
         verify(options.worker, options.out, options.ticks)

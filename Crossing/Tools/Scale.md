@@ -123,7 +123,7 @@ cd Crossing
 
 ## Compare fits in one offscreen player
 
-Use a fresh disposable checkout under `/private/tmp`. Keep the replay, observations and output in a separate private folder. Prepare once with the pinned Editor. This installs the [Watch diagnostic overlay](Watch.md#compare-a-sequence-of-settled-stops), builds one development player and records its input and binary hashes. Never install this player. Each subsequent preview needs only the prepared copy and the project Python environment.
+Use a fresh disposable checkout under `/private/tmp`. Keep the replay, observations and output in a separate private folder. Prepare once with the pinned Editor and a complete project including `Tests/Checks.csproj`. The launcher checks the project and Editor before staging or waiting for the shared build slot. This installs the [Watch diagnostic overlay](Watch.md#compare-a-sequence-of-settled-stops), builds one development player and records its input and binary hashes. Never install this player. Each subsequent preview needs only the prepared copy and the project Python environment.
 
 Use the one-shot West HQ [fixture](Watch.md#use-a-stop-as-a-scale-fixture) for this example. The edits file is an ordered list of independent alternatives. Use unique lowercase names. Width, depth and height are local metres. Use `by` instead of axes only when all three original dimensions are defined. Physical edits need a new compatible match.
 
