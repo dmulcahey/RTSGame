@@ -158,6 +158,20 @@ class Isolation(unittest.TestCase):
             str(Path(isolation.__file__).parent), str(self.root/'lock')]
         self.env = {k:v for k,v in os.environ.items() if k not in ('MERIDIAN_OWNER', 'MERIDIAN_TICKET')}
 
+    def test_preview_waits_only_for_the_package_manager_to_exit(self):
+        package='/engine/UnityPackageManager'
+        with mock.patch.object(isolation,'owned'), mock.patch.object(isolation.time,'sleep') as wait, \
+                mock.patch.object(isolation.subprocess,'check_output',side_effect=[package,'']):
+            isolation.check('editor-preview')
+            wait.assert_called_once_with(2)
+        for processes, waits in [(package,10),(package+'\n/engine/Unity',0)]:
+            with self.subTest(processes=processes), mock.patch.object(isolation,'owned'), \
+                    mock.patch.object(isolation.time,'sleep') as wait, \
+                    mock.patch.object(isolation.subprocess,'check_output',return_value=processes):
+                with self.assertRaisesRegex(SystemExit,'blocked by .*UnityPackageManager'):
+                    isolation.check('editor-preview')
+                self.assertEqual(wait.call_count,waits)
+
     def test_inheritance(self):
         result = subprocess.run(self.start + ['--resource','editor'] + self.start + self.start + ['owned'],
                                 env=self.env, capture_output=True, text=True, timeout=12)

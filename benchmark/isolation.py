@@ -148,7 +148,10 @@ def check(label):
     for attempt in range(90):
         processes = subprocess.check_output(["/bin/ps", "-axo", "comm="], text=True)
         busy = blockers(processes)
-        if busy and set(busy)=={'zenserver'}:
+        # Unity can return the editor lease a few seconds before its package
+        # manager exits. Require an empty slot even after that short drain.
+        if busy and (set(busy)=={'zenserver'} or
+                     (attempt < 10 and set(busy)=={'UnityPackageManager'})):
             time.sleep(2)
             continue
         if busy:
