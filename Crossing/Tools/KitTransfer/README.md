@@ -2,6 +2,8 @@
 
 The shipped scene loads ordinary Unity prefabs from `Assets/Valley/Resources/Valley/Kits`. Edit an existing design there, keeping its asset IDs, material slots, sockets and LODs. These scripts preserve the initial geometry and let an isolated authoring copy check the assets. No game build or opening scene runs the transfer.
 
+For the guarded Heavy and Cutwater route, [inspect both sources, stage reviewed changes and reopen independently](TRANSFER.md). Use the same procedure to recover an interrupted private fixture or trace indirect kit and material consumers.
+
 ## In-progress designs
 
 These editable sources are for an isolated authoring copy. The current player keeps its existing models. Stage the building authors in `Assets/Valley` and the walker author in `Assets/Walkers`. Each uses the existing mesh builders in the same assembly. Keep the editor guards. Sizes are local to the authored model and the [field catalogue](../Scale.md) controls their placement in play.

@@ -1,0 +1,232 @@
+"""Guard and CLI tests without engines. Real batch reproduction is documented separately."""
+from contextlib import nullcontext
+import json
+from pathlib import Path
+import shutil
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import transfer as t
+
+
+class Guard(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.source = self.root/'sealed'
+        # A workspace is private even when the caller's shell uses umask 022.
+        self.source.mkdir(mode=0o700)
+        self.case = self.root/'case'
+        self.kits = self.source/t.editor.KITS
+        self.kits.mkdir(parents=True)
+        self.master = self.source/'Crossing/Tools/KitTransfer/Blender/Cutwater.blend'
+        self.master.parent.mkdir(parents=True)
+        self.master.write_bytes(b'master')
+        self.camera = self.root/'lens'
+        self.position = self.root/'cursor'
+        self.camera.write_bytes(b'camera')
+        self.position.write_bytes(b'position')
+        self.key = 'CutwaterGlass_LOD0'
+        for family in t.editor.FAMILIES:
+            for i,key in enumerate(t.editor.keys(family)):
+                path = self.kits/(key+'.asset')
+                size = 3*(88 if family=='Heavy' else 44)
+                path.write_text(f'''--- !u!43 &4300000
+  m_Name: {key}
+    m_VertexCount: 3
+    indexCount: 3
+  m_IndexFormat: 0
+    m_DataSize: {size}
+    _typelessdata: {'00'*size}
+  m_IndexBuffer: 000002000100y
+      m_Center: {{x: 0}}
+      m_Extent: {{x: 1}}
+    m_Center: {{x: 0}}
+    m_Extent: {{x: 1}}
+''')
+                (self.kits/(key+'.asset.meta')).write_text(f'guid: {i+1:032x}\n  mainObjectFileID: 4300000\n')
+        self.before = t.workspace.files(self.source)
+        st = self.source.stat()
+        t.write(self.source/t.workspace.SEAL,dict(path=str(self.source),version=1,device=st.st_dev,
+                inode=st.st_ino,revision='example',files=self.before,executables=[]))
+        self.inputs = ['--camera',str(self.camera),'--position',str(self.position)]
+        self.edits = ['--allow',self.key+'=material']
+
+    def invoke(self,action,*args,edits=True,case=None):
+        return t.main([action,str(self.source),'Cutwater',
+                       *([] if action=='inspect' else [str(case or self.case)]),
+                       *self.inputs,*(self.edits if edits else []),*args])
+
+    def mock_engines(self):
+        def command(script,exchange,source):
+            exchange.mkdir()
+            fbx = exchange/'Cutwater.fbx'
+            fbx.write_bytes(b'evaluated')
+            t.write(exchange/'geometry.json',dict(sha256=t.sha(fbx),metresPerUnit=1,
+                    payload=dict.fromkeys(t.editor.keys('Cutwater'),{})))
+            return nullcontext(['fake'])
+
+        def writer(origin,attempt,family,exchange,pending=None):
+            kits = attempt/'editor'/t.editor.KITS
+            shutil.copytree(origin/t.editor.KITS,kits)
+            dest = kits/(self.key+'.asset')
+            if pending:
+                shutil.copyfile(pending/dest.name,dest)
+            else:
+                text = dest.read_text()
+                start = text.index('_typelessdata: ')+len('_typelessdata: ')+48
+                dest.write_text(text[:start]+'ff'+text[start+2:])
+            return dict(engine='fixture')
+
+        for mock in (patch.object(t.isolation,'slot',return_value=nullcontext()),
+                     patch.object(t.background,'command',side_effect=command),
+                     patch.object(t.editor,'native',side_effect=writer),patch.object(t.subprocess,'run')):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def test_readonly_inspection_and_names(self):
+        result = self.invoke('inspect')
+        self.assertEqual(len(result['levels']),6)
+        self.assertEqual(t.workspace.files(self.source),self.before)
+        self.assertFalse(self.case.exists())
+        for item in ('../Bad=material','HeavyCU_LOD2=material','Cutwater_LOD2=unknown'):
+            with self.assertRaises(ValueError):
+                self.invoke('inspect','--allow',item)
+        with self.assertRaises(ValueError):
+            self.invoke('inspect','--master',str(self.position))
+        with self.assertRaises(ValueError):
+            self.invoke('export','--expect','wrong')
+        self.assertFalse(self.case.exists())
+
+    def test_bad_paths_and_stale_context(self):
+        expected = self.invoke('inspect')['request']
+        for path in (self.camera,self.position):
+            old = path.read_bytes()
+            path.write_bytes(b'stale')
+            with self.assertRaisesRegex(ValueError,'digest'):
+                self.invoke('export','--expect',expected)
+            path.write_bytes(old)
+        link = self.root/'alias'
+        link.symlink_to(self.source)
+        for path in (link/'new',self.source/'new',self.root/'..'/'escape'):
+            with self.assertRaises(ValueError):
+                self.invoke('export','--expect',expected,case=path)
+        self.assertFalse((self.source/'new').exists())
+
+    def test_missing_and_duplicate_tiers(self):
+        first = self.kits/'Cutwater_LOD0.asset.meta'
+        first.write_bytes((self.kits/'Cutwater_LOD1.asset.meta').read_bytes())
+        with self.assertRaisesRegex(ValueError,'Duplicate'):
+            t.cohort(self.source,'Cutwater')
+        first.unlink()
+        with self.assertRaises(OSError):
+            t.cohort(self.source,'Cutwater')
+
+    def test_heavy_reversed_triangle(self):
+        key = 'HeavyCU_LOD0'
+        binary = self.root/(key+'.bin')
+        prefix = struct.pack('<ii',3,3)+bytes(3*88)
+        binary.write_bytes(prefix+struct.pack('<HHH',0,1,2))
+        t.native_mesh(self.source,key,'Heavy',self.root)
+        binary.write_bytes(prefix+struct.pack('<HHH',0,2,1))
+        with self.assertRaisesRegex(ValueError,'winding'):
+            t.native_mesh(self.source,key,'Heavy',self.root)
+
+    def test_reject_unexpected_writes(self):
+        for before,after in (({}, {'unlisted':1}),({'protected':1},{}),({'protected':1},{'protected':2})):
+            with self.assertRaisesRegex(ValueError,'Unexpected'):
+                t.editor.guard(before,after,{'declared'})
+
+    def test_required_non_shape_change_and_reopen(self):
+        self.mock_engines()
+        expected = self.invoke('inspect',edits=False)['request']
+        with self.assertRaisesRegex(ValueError,'observed'):
+            self.invoke('export','--expect',expected,edits=False,case=self.root/'held')
+        request = self.invoke('inspect')['request']
+        result = self.invoke('export','--expect',request)
+        ready = self.case/'ready'
+        self.assertEqual(list(t.archive_files(ready/'payload')),[self.key+'.asset'])
+        ok = self.invoke('reopen','--receipt',result['receipt'])
+        self.assertEqual(ok['status'],'reopened')
+        path = ready/'receipt.json'
+        record = t.read(path)
+        record['verdict'] = 'Pass'
+        path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError,'receipt digest'):
+            self.invoke('reopen','--receipt',result['receipt'])
+        with self.assertRaisesRegex(ValueError,'verdict'):
+            self.invoke('reopen','--receipt',t.sha(path))
+        self.assertEqual(self.before,t.workspace.files(self.source))
+
+    def test_required_edit_cannot_be_skipped(self):
+        levels = t.cohort(self.source,'Cutwater')
+        with self.assertRaisesRegex(ValueError,'Expected edits'):
+            t.difference(levels,levels,{self.key:['material']})
+
+    def test_window_plugin_meta_is_preserved_only_on_the_source(self):
+        for folder in ('Crossing/Assets/Plugins','Crossing/Packages','Crossing/ProjectSettings'):
+            (self.source/folder).mkdir(parents=True)
+        meta = self.source/(t.editor.PLUGIN+'.meta')
+        meta.write_bytes(b'original metadata')
+        neighbor = meta.parent/'other.meta'
+        neighbor.write_bytes(b'protected')
+        copy = self.root/'clean'
+        t.editor.copy_project(self.source,copy)
+        self.assertFalse((copy/(t.editor.PLUGIN+'.meta')).exists())
+        self.assertEqual((copy/neighbor.relative_to(self.source)).read_bytes(),b'protected')
+        self.assertEqual(meta.read_bytes(),b'original metadata')
+        (self.source/t.editor.PLUGIN).write_bytes(b'local binary')
+        with self.assertRaisesRegex(ValueError,'unbuilt'):
+            t.editor.copy_project(self.source,self.root/'refused')
+
+    def test_optional_layout_writer_and_collision(self):
+        for folder in ('Crossing/Assets/Editor','Crossing/Packages','Crossing/ProjectSettings',
+                       'Crossing/Tools/KitTransfer/Editor'):
+            (self.source/folder).mkdir(parents=True)
+        for script in ('RidgeHeavyTransfer.cs','RidgeVertexLayout.cs'):
+            (self.source/'Crossing/Tools/KitTransfer/Editor'/script).write_text('editor only')
+        scripts = t.editor.stage(self.source,self.root/'authorized','Heavy')
+        self.assertIn('Crossing/Assets/Editor/RidgeVertexLayout.cs',scripts)
+        (self.source/'Crossing/Assets/Editor/RidgeVertexLayout.cs').write_text('existing')
+        with self.assertRaisesRegex(ValueError,'Occupied'):
+            t.editor.stage(self.source,self.root/'conflict','Heavy')
+
+    def test_contaminated_or_missing_payload(self):
+        self.mock_engines()
+        request = self.invoke('inspect')['request']
+        result = self.invoke('export','--expect',request)
+        ready = self.case/'ready'
+        extra = ready/'payload/other.asset'
+        extra.write_bytes(b'foreign')
+        with self.assertRaisesRegex(ValueError,'payload'):
+            self.invoke('reopen','--receipt',result['receipt'])
+        extra.unlink()
+        (ready/'payload'/(self.key+'.asset')).unlink()
+        with self.assertRaisesRegex(ValueError,'payload'):
+            self.invoke('reopen','--receipt',result['receipt'])
+
+    def test_interrupted_second_batch_recovery_is_idempotent(self):
+        self.mock_engines()
+        request = self.invoke('inspect')['request']
+        self.invoke('export','--expect',request,case=self.root/'first')
+        first = self.root/'first'/'ready'/'receipt.json'
+        previous = t.sha(first)
+        with patch.object(Path,'rename',side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.invoke('export','--expect',request)
+        self.assertFalse((self.case/'ready').exists())
+        self.assertEqual(self.before,t.workspace.files(self.source))
+        retry = self.invoke('recover','--expect',request)
+        repeated = self.invoke('recover','--expect',request,'--receipt',retry['receipt'])
+        self.assertEqual(repeated['status'],'already complete')
+        self.assertEqual(retry['receipt'],repeated['receipt'])
+        self.assertEqual(previous,t.sha(first))
+        self.assertEqual(self.before,t.workspace.files(self.source))
+        self.assertEqual(len(list(self.case.glob('export-*/pending/receipt.json'))),1)
+
+
+if __name__=='__main__':
+    unittest.main()
