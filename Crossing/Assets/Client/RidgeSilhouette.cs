@@ -40,6 +40,9 @@ namespace Crossing
                 internal Part(MeshRenderer body,Mesh mesh,LODGroup? group,float low,float high)
                 { Body=body; Mesh=mesh; Group=group; Low=low; High=high; }
 
+                internal bool Solid => Mesh.isReadable && Body.sharedMaterial &&
+                    Body.sharedMaterial.renderQueue <= (int)UnityEngine.Rendering.RenderQueue.GeometryLast;
+
                 internal bool Visible(Vector3 eye,float focal)
                 {
                     if(!Body || !Body.enabled || Body.forceRenderingOff || !Body.gameObject.activeInHierarchy) return false;
@@ -127,6 +130,22 @@ namespace Crossing
                 return projected=Rect.MinMaxRect(low.x,low.y,high.x,high.y);
             }
 
+            // The upper works can be offset from the axis of a tower, and turn
+            // with it. Use the current fitting to propose a ray. Only a real
+            // triangle hit can supply the final point.
+            internal Vector3 UpperAim(Camera lens,int frame,Vector3 fallback)
+            {
+                Prepare(lens,frame);
+                var aim=fallback;
+                foreach(var (part,box) in shown)
+                {
+                    var p=box.center;
+                    p.y+=box.extents.y*.5f;
+                    if(p.y>aim.y && part.Solid) aim=p;
+                }
+                return aim;
+            }
+
             internal bool Hit(Camera lens,int frame,Ray ray,out float depth,bool solidOnly=false)
             {
                 Prepare(lens,frame);
@@ -136,8 +155,7 @@ namespace Crossing
                     if(!box.Contains(ray.origin) && (!box.IntersectRay(ray,out var near) || near>=depth)) continue;
                     // A selection can use the bounds of an unreadable fitting.
                     // A visible impact must land on an actual opaque triangle.
-                    if(solidOnly && (!part.Mesh.isReadable || !part.Body.sharedMaterial ||
-                        part.Body.sharedMaterial.renderQueue>(int)UnityEngine.Rendering.RenderQueue.GeometryLast)) continue;
+                    if(solidOnly && !part.Solid) continue;
                     var inverse=part.Body.worldToLocalMatrix;
                     Vector3 direction=inverse.MultiplyVector(ray.direction);
                     float length=direction.magnitude;

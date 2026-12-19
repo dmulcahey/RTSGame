@@ -615,9 +615,19 @@ namespace Crossing
         // The awarded horizontal face is a direction cue. The visible deck
         // or receiver can be recessed several metres, or have an open arch.
         // Resolve the current LOD on receipt before turning any firing mount.
-        private Vector3 BuildingImpact(DuelView view,Contact victim,Vector3 from,Vector3 face)
+        private Vector3 BuildingImpact(DuelView view,Contact actor,Contact victim,Vector3 from,Vector3 face)
         {
             var camera=field.CameraPath;
+            // Mid-height tower hits aim down through an HQ's own roof.
+            // Try its exposed upper works from the actual raised bearing.
+            // The battery still checks clearance and selects a single bore.
+            if(actor.WorldScale && actor.Kind==Hull.Base && victim.Kind==Hull.Tower && victim.BuildTicks==0)
+            {
+                var source=new RidgeBuildingFit(actor.Seat==view.Seat ? view.Own : view.Rival,actor.Kind);
+                var pivot=field.Member(actor)+Vector3.up*RidgeIndustry.PadHeight+
+                    Quaternion.Euler(0,camera.Bearing(actor),0)*source.BatteryStation;
+                if(camera.ImpactPoint(view,victim,pivot,face,out var upper,upperWorks:true)) return upper;
+            }
             if(camera.ImpactPoint(view,victim,from,face,out var hit)) return hit;
             var centre=field.Member(victim);
             var side=victim.Seat==view.Seat ? view.Own : view.Rival;
@@ -664,7 +674,7 @@ namespace Crossing
                 {
                     hit.y = field.Member(victim!).y + height;
                     if (mounted)
-                        hit = BuildingImpact(view,victim!,origin+Vector3.up*RidgeField.Height(view,actor),hit);
+                        hit = BuildingImpact(view,actor,victim!,origin+Vector3.up*RidgeField.Height(view,actor),hit);
                 }
                 bool battery = actor.WorldScale && actor.Kind is Hull.Base or Hull.Tower;
                 bool traverse = battery || actor.WorldScale && actor.Kind is Hull.Heavy or Hull.Patrol;
