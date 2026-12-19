@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -12,6 +13,50 @@ namespace Crossing
 {
     internal static class Loopback
     {
+        private const int Seed = 68231;
+        private static string Recordings => ScenarioFiles.DirectoryFor(Path.Combine(ProbeHistory.Root, "loopback"));
+
+        // Scope the environment to the one server started by this isolated
+        // worker. Seat reports cannot reconstruct the hidden authority state.
+        private static DuelSession Start(string exe, RidgeConfig config, RidgeMap board, string target)
+        {
+            const string key = "CROSSING_RECORD_DIR";
+            string? original = Environment.GetEnvironmentVariable(key);
+            try
+            {
+                Environment.SetEnvironmentVariable(key, target);
+                return new DuelSession(exe, Side.FarShore, Arena.Ridge, false, "127.0.0.1", config, board);
+            }
+            finally { Environment.SetEnvironmentVariable(key, original); }
+        }
+
+        private static void Finish(string folder, int cycle, int endTick, int[] pads, RidgeConfig config, RidgeMap board)
+        {
+            string file = Directory.EnumerateFiles(folder, "host-*.rcm", SearchOption.AllDirectories).Single();
+            var source = RecordedMatch.Read(ScenarioFiles.Read(file));
+            source.Verify();
+            var game = source.Fork(source.StartTick, 0);
+            if (source.Staged || source.StartTick != 0 || source.EndTick < endTick ||
+                game.Config.Encode() != config.Encode() || game.View(0).Layout.Blueprint() != board.Blueprint() ||
+                game.View(0).HomePad != pads[0] || game.View(1).HomePad != pads[1])
+                throw new InvalidDataException("Loopback authority does not match the observed session.");
+            var orders = source.Inputs.Where(i => i.Accepted && i.Order.Action == Maneuver.Reserve).ToArray();
+            if (orders.Length != Duel.Rate || orders.Where((i, n) => i.Seat != n % 2 ||
+                i.Order.X != (n + 1) * RidgeStanding.ReserveStep).Any())
+                throw new InvalidDataException("Loopback authority is missing acknowledged orders.");
+            // The board protocol deliberately omits the generator seed. Add
+            // it only to the local copy after matching the complete geometry.
+            var match = new RecordedMatch(source.Inputs, source.Marks, source.SnapshotEvery,
+                source.FingerprintEvery, Seed);
+            string archive = HostRecordings.Store(Recordings, match, false);
+            Probe.Write("recording-" + cycle + ".json", new { cycle, archive, recording = ScenarioFiles.Summary(match) });
+            File.Delete(file);
+            File.Delete(Path.ChangeExtension(file, ".txt"));
+            Directory.Delete(Path.GetDirectoryName(file)!);
+            File.Delete(Path.Combine(folder, "invocation.json"));
+            Directory.Delete(folder);
+        }
+
         private static void Wait(Func<bool> complete, string phase)
         {
             var timer = Stopwatch.StartNew();
@@ -35,27 +80,31 @@ namespace Crossing
 
         // Exercise the real native listener, client queues and private reports.
         // One fresh server per cycle, both clients in the same long-lived process.
-        internal static void Run(string exe, string outputDirectory, int cycles)
+        internal static void Run(string exe, string outputDirectory, int cycles, string reproduce)
         {
             if (cycles < 1) throw new ArgumentOutOfRangeException(nameof(cycles));
             Directory.CreateDirectory(outputDirectory);
             string target = Path.Combine(outputDirectory, "host.json");
             using var client = Process.GetCurrentProcess();
             var config = RidgeConfig.Default;
-            var board = RidgeMap.Generate(68231, false, config.CoverCount);
+            var board = RidgeMap.Generate(Seed, false, config.CoverCount);
             var runs = new List<object>();
             string binaryHash;
             using (var file = File.OpenRead(exe)) binaryHash = Convert.ToHexString(SHA256.HashData(file));
 
             for (int cycle = 1; cycle <= cycles; cycle++)
             {
+                string folder = ScenarioFiles.NewFolder("failed", Recordings);
+                ScenarioFiles.Write(folder, "invocation.json", new { cycle, cycles, seed = Seed, binaryHash,
+                    board = board.Blueprint(), rules = config.Encode(), reproduce });
+                Probe.Write("recording-" + cycle + ".json", new { cycle, folder, reproduce });
                 long clientBefore = Resident(client);
                 var samples = new List<object>();
                 int[] pads;
                 long hostBefore, hostAfter;
                 int pid, startTick, endTick;
                 double elapsedMs;
-                using (var owner = new DuelSession(exe, Side.FarShore, Arena.Ridge, false, "127.0.0.1", config, board))
+                using (var owner = Start(exe, config, board, folder))
                 {
                     // Read only the process owned by this session. Avoid process
                     // scans and keep the production session API unchanged.
@@ -105,6 +154,7 @@ namespace Crossing
                     hostBeforeBytes = hostBefore, hostAfterBytes = hostAfter,
                     clientBeforeBytes = clientBefore, clientAfterBytes = Resident(client),
                     clientManagedBytes = GC.GetTotalMemory(false) });
+                Finish(folder, cycle, endTick, pads, config, board);
             }
             File.WriteAllText(target, JsonSerializer.Serialize(new
             {

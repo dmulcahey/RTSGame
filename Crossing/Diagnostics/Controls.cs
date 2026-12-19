@@ -16,15 +16,18 @@ namespace Crossing
             foreach(int gap in new[]{59,60,61,75})
             {
                 var game=Duel.RidgeVolleyFixture(repair:true);
-                game.OpenAudience();
-                Probe.CaptureEvents=true;
+                Scenario.Audience(game);
                 var expected=new List<BattleEvent>();
-                for(int i=0;i<gap;i++)
+                Probe.CaptureEvents=true;
+                try
                 {
-                    game.Step();
-                    expected.AddRange(game.WatchReport(-1).Events.Where(e=>e.Tick==game.Tick));
+                    for(int i=0;i<gap;i++)
+                    {
+                        game.Step();
+                        expected.AddRange(game.WatchReport(-1).Events.Where(e=>e.Tick==game.Tick));
+                    }
                 }
-                Probe.CaptureEvents=false;
+                finally { Probe.CaptureEvents=false; }
                 Require(expected.Count>0 && expected.SequenceEqual(Probe.Collected),"Source event loss");
                 var delayed=game.WatchReport(-1).Events;
                 Require(delayed.SequenceEqual(expected.Where(e=>game.Tick-e.Tick<BattleEvent.Lifetime)

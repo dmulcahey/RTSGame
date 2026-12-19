@@ -161,16 +161,18 @@ namespace Crossing
             {
                 if(unit.Seat!=0 || unit.Health<=0 || unit.State!=Work.Gather ||
                    unit.GatherLoad<=0 || unit.WorkTicks!=1) continue;
+                if (!changed) Recording?.BeforeFixture();
                 unit.WorkTicks++;
                 changed=true;
             }
+            if (changed) Recording?.Staged();
             return changed;
         }
 
         internal object InjectHealth()
         {
             var unit=units[0];
-            unit.Health=unit.Maximum+1;
+            using (new Scenario.Edit(this)) unit.Health=unit.Maximum+1;
             return new {actor=unit.Id,health=unit.Health,maximum=unit.Maximum};
         }
 
@@ -178,7 +180,7 @@ namespace Crossing
         {
             if(study[0].Delivered==0 && study[0].Rare==0 && alloyFraction[0]==0 && rareFraction[0]==0)
                 return false;
-            study[0].Delivered++;
+            using (new Scenario.Edit(this)) study[0].Delivered++;
             return true;
         }
 
@@ -190,7 +192,7 @@ namespace Crossing
                 return null;
             if(u.QueueTicks<=0 || !GridRuns(u)) return null;
             object? target=first ? new {actor=u.Id,job=u.Training.Peek().Id,seat=u.Seat} : null;
-            if(!hold) u.QueueTicks++;
+            if(!hold) using (new Scenario.Edit(this)) u.QueueTicks++;
             return target;
         }
     }

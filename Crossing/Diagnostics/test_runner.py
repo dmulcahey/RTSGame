@@ -62,17 +62,19 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(runner.main(["--worker", str(self.exe), "--out", str(out), *args]), code)
         return runner.read(out / "report.json")
 
-    def observe_samples(self, counters, heartbeats):
+    def observe_samples(self, counters, heartbeats, verification=None):
         # 25 ms polls, no real sleeps. The worker can complete multiple ticks
         # before the next heartbeat, or be caught creating the shared file.
-        samples = iter(zip(counters, heartbeats, strict=True))
+        samples = iter(zip(counters, heartbeats, verification or [None] * len(counters), strict=True))
         def poll():
-            value, beat = next(samples)
+            value, beat, replay = next(samples)
             counter = self.root / "progress.bin"
             if value is not None:
                 counter.write_bytes(value if isinstance(value, bytes) else value.to_bytes(4, sys.byteorder))
             if beat is not None:
                 runner.save(self.root / "heartbeat.json", dict(tick=beat, phase="step"))
+            if replay is not None:
+                runner.save(self.root / "verification.json", replay)
             return 23 if value == 30 else None
 
         report = {}
@@ -88,6 +90,22 @@ class WatchdogTests(unittest.TestCase):
     def test_lagging_heartbeat_does_not_extend_stall(self):
         result = self.observe_samples([12] * 5, [0, 1, 2, 3, 4])
         self.assertEqual((result["kind"], result["tick"]), ("no-progress", 12))
+
+    def test_replay_must_keep_advancing(self):
+        # Six advancing polls outlast the original 100 ms deadline. Rewriting
+        # the same replay position afterward must still produce a timeout.
+        samples = [dict(tick=min(i, 6), end=12) for i in range(12)]
+        result = self.observe_samples([12] * 12, [12] * 12, samples)
+        self.assertEqual((result["kind"], result["tick"]), ("no-progress", 12))
+        self.assertGreaterEqual(result["seconds"], .25)
+        self.assertEqual(result["lastAdvanceSeconds"], 0)
+
+    def test_replay_cannot_regress_or_outlive_sealed_match(self):
+        for through, end in [(4, 12), (13, 12), (6, 13), (6, 11)]:
+            with self.assertRaisesRegex(ValueError, "replay progress"):
+                self.observe_samples([12, 12], [12, 12], [dict(tick=5, end=12), dict(tick=through, end=end)])
+        with self.assertRaisesRegex(ValueError, "replay progress"):
+            self.observe_samples([12, 13], [12, 13], [dict(tick=5, end=12), dict(tick=6, end=13)])
 
     def test_damaged_counter(self):
         with self.assertRaisesRegex(ValueError, "Damaged"):

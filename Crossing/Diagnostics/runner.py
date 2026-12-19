@@ -68,6 +68,8 @@ def observe(process, out, timeout, limit, report):
     previous = last_beat = last_counter = -1
     heartbeat = out / "heartbeat.json"
     counter = out / "progress.bin"
+    verification = out / "verification.json"
+    verified, sealed = 0, None
     while True:
         code = process.poll()
         now = time.monotonic()
@@ -90,6 +92,19 @@ def observe(process, out, timeout, limit, report):
         if latest > previous:
             previous, advanced = latest, now
             report.update(tick=latest, lastAdvanceSeconds=advanced - started)
+        # The measured match has stopped. A second clock can extend the
+        # no-progress deadline only while replay actually consumes its prefix.
+        # Never count those steps in the gameplay tick or detector signature.
+        if verification.exists():
+            record = read(verification)
+            through, end = tick(record), record.get("end")
+            # The worker may have finished its last step since the poll above.
+            if (type(end) is not int or end != progress_tick(counter) or
+                    (sealed is not None and end != sealed) or not verified <= through <= end):
+                raise ValueError("Invalid replay progress")
+            sealed = end
+            if through > verified:
+                verified, advanced = through, now
         if code is not None:
             if code not in (0, 2):
                 if code == 3:

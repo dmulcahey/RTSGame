@@ -25,7 +25,9 @@ namespace Crossing
         private static bool active, lite, fields;
         internal static object? Signal;
         internal static readonly List<object> Denied=new();
-        internal static MatchAudit? Audit { get; private set; }
+        private static MatchAudit? monitor;
+        internal static MatchAudit? Audit => active ? monitor : null;
+        private static ProbeHistory? recording;
         private static readonly Queue<string> recent = new();
         private static readonly IncrementalHash history = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         private static readonly List<double> costs = new();
@@ -37,11 +39,12 @@ namespace Crossing
         private static int damageEvents, postWarmupPeakTick, overBudget, firstOverBudgetTick;
         private static string? problem;
         private static MemoryMappedViewAccessor? progress;
+        internal static int Completed { get; private set; }
         internal static bool Failed => problem != null;
         private static readonly Stopwatch clock = new();
         private static long lastBeat;
         private static string PathOf(string file) => Path.Combine(folder,file);
-        private static void Write(string name, object data)
+        internal static void Write(string name, object data)
         {
             File.WriteAllText(PathOf(name+".tmp"),JsonSerializer.Serialize(data));
             File.Move(PathOf(name+".tmp"),PathOf(name),true);
@@ -83,6 +86,7 @@ namespace Crossing
             if(!active) return;
             if(game.Tick==2 && scenario!="live") game.StageProbe(scenario);
             injector.Before(game);
+            if (Hold) game.Recording?.BeforeFixture();
             started=Stopwatch.GetTimestamp();
         }
         // Catch only the gameplay step. Configuration, snapshots, recording and
@@ -111,10 +115,19 @@ namespace Crossing
 
         private static int Run(string[] args)
         {
-            try { return Execute(args); }
+            try
+            {
+                int status = Execute(args);
+                active = false;
+                if (problem == null) recording?.Complete();
+                else recording?.Failed(new InvalidDataException(problem));
+                return status;
+            }
             catch(StepFailure failure)
             {
+                active = false;
                 var error=failure.InnerException!;
+                recording?.Failed(error);
                 var method=error.TargetSite;
                 string site=method?.DeclaringType?.FullName+"."+method?.Name;
                 string exceptionType=error.GetType().FullName!;
@@ -128,6 +141,13 @@ namespace Crossing
                     stateHash=Convert.ToHexString(history.GetCurrentHash())});
                 return 2;
             }
+            catch (Exception error)
+            {
+                active = false;
+                recording?.Failed(error);
+                throw;
+            }
+            finally { recording?.Dispose(); }
         }
 
         internal static void After(Duel game)
@@ -135,6 +155,7 @@ namespace Crossing
             if(!active) return;
             double cost=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             progress!.Write(0,game.Tick);
+            Completed = game.Tick;
             costs.Add(cost);
             if(cost>peak) { peak=cost; peakTick=game.Tick; }
             if(game.Tick>WarmupTicks)
@@ -147,10 +168,17 @@ namespace Crossing
                 }
             }
             if(clock.ElapsedMilliseconds-lastBeat>=250) Beat(game.Tick,"step");
+            if (Hold) game.Recording?.StagedGridHold();
             injector.After(game);
             Coverage.Step(game);
             problem??=game.CheckActors();
             problem??=Audit?.Check(game,game.Tick==1 ? injector.Opening(game) : null);
+            if (recording!.NeedsCheckpoint)
+            {
+                active = false;
+                try { recording.Checkpoint(); }
+                finally { active = true; }
+            }
         }
 
         private static byte[] Snapshot(DuelView view)
@@ -204,7 +232,7 @@ namespace Crossing
                 if(flags.Count!=0 || route is not ("blocked" or "detour"))
                     throw new ArgumentException("Expected --route blocked|detour [--seat 0|1]");
                 Beat(0,"route");
-                var trial=RouteTrial.Run(seat,route=="blocked",tick=>Beat(tick,"route"));
+                var trial=RouteTrial.Run(seat,route=="blocked",tick=>Beat(tick,"route"),ProbeHistory.Reproduce(args, folder));
                 Write("route.json",trial.evidence);
                 Beat(trial.tick,"complete");
                 Write("result.json",new {status=trial.incident?"incident":"passed",kind="route",trial.tick,
@@ -216,18 +244,18 @@ namespace Crossing
                 int cycles=Number("cycles",3,1,100);
                 if(flags.Count!=0) throw new ArgumentException("Unknown host options");
                 Beat(0,"host-start");
-                Loopback.Run(host,folder,cycles);
+                Loopback.Run(host,folder,cycles,ProbeHistory.Reproduce(args, folder));
                 Beat(cycles*Duel.Rate,"host-complete");
                 Write("result.json",new {status="passed",kind="host",tick=cycles*Duel.Rate,winner=-1,stateHash=Hash(File.ReadAllBytes(host)),detail="loopback"});
                 return 0;
             }
             if(flags.Remove("--controls",out var controls) && controls=="1")
             {
+                string reproduce = ProbeHistory.Reproduce(args, folder);
                 DuelChecks.CarrierWindows();
-                DuelChecks.WatchParity();
-                DuelChecks.WatchPressure();
-                DuelChecks.EventWindows();
-                DuelChecks.TerminalVolley();
+                foreach (Action control in new Action[] { DuelChecks.WatchParity, DuelChecks.WatchPressure,
+                    DuelChecks.EventWindows, DuelChecks.TerminalVolley })
+                    Scenario.Run(control.Method.Name, control, reproduce, silent:true);
                 Write("result.json",new {status="passed",kind="controls",tick=0,winner=-1,stateHash="controls",detail="controls"});
                 return 0;
             }
@@ -242,11 +270,18 @@ namespace Crossing
             scenario=Read("scenario","live");
             string fault=Read("fault","none");
             int trigger=Number("trigger",Injection.DefaultTrigger(fault),1,216000);
-            injector=new Injection(fault,trigger,Write,()=>Write("recent.json",recent));
+            injector=new Injection(fault,trigger,Write,() =>
+            {
+                Write("recent.json",recent);
+                // No remaining step. Save the exact prefix before the controlled
+                // process exit or infinite wait can bypass exception handlers.
+                active = false;
+                recording!.Failed(new InvalidOperationException("Controlled " + fault));
+            });
             bool audit=Number("audit",lite || scenario!="live"?0:1,0,1)==1;
             if(audit && (lite || scenario!="live")) throw new ArgumentException("Audit requires full live tracing");
             if(!audit && (fault is "credit" or "loop" or "map" || Injection.MeasurementFixture(fault))) throw new ArgumentException("Fault requires audit");
-            if(audit) Audit=new MatchAudit();
+            if(audit) monitor=new MatchAudit();
             if(flags.Count>0 || scenario is not ("live" or "strike" or "draw") ||
                 !Injection.MeasurementFixture(fault) && fault is not ("none" or "freeze" or "crash" or "exception" or "diverge" or "blocked" or "hold" or "map" or "credit" or "loop"))
                 throw new ArgumentException("Unknown option or fixture");
@@ -255,6 +290,7 @@ namespace Crossing
             var rules=scenario=="live"?RidgeConfig.Default:DuelChecks.StrikeRules();
             var watch=new RidgeWatch(west,rules,map,starts);
             var game=watch.Match;
+            recording = new ProbeHistory(game, scenario + "/" + fault, args, folder);
             Write("case.json",new {seed,compact,starts,west=west.ToString(),board=map.Blueprint(),code=map.Code,
                 rules=game.Config.Encode(),rulesDigest=game.Config.Digest,scenario,fault,trigger,ticks,speed,pace,interval,fields,lite,audit,rate=Duel.Rate,thinkTicks=game.Config.ThinkTicks,
                 runtime=Environment.Version.ToString(),freePlacement=true,measurementVersion=1});

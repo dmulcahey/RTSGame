@@ -8,11 +8,32 @@ namespace Crossing
 {
     internal static class RouteTrial
     {
+        private sealed class Incident : Exception
+        {
+            internal Incident(string detail) : base(detail) { }
+        }
+
         internal static (int tick, bool incident, string detail, object evidence)
-            Run(int seat, bool blocked, Action<int> beat)
+            Run(int seat, bool blocked, Action<int> beat, string reproduce)
         {
             if ((uint)seat >= RidgeMap.Players) throw new ArgumentOutOfRangeException(nameof(seat));
-            return DuelChecks.HaulTrial().ObserveReturn(seat, blocked, beat);
+            (int tick, bool incident, string detail, object evidence) result = default;
+            string name = "route/" + (blocked ? "blocked" : "detour") + "/" + seat;
+            try
+            {
+                Scenario.Run(name, () =>
+                {
+                    result = DuelChecks.HaulTrial().ObserveReturn(seat, blocked, beat);
+                    if (result.incident) throw new Incident(result.detail);
+                }, reproduce, silent:true);
+            }
+            catch (Incident incident)
+            {
+                // A controlled blocked return is still an incident under the
+                // supervisor's contract. Keep the complete staged history.
+                Probe.Write("recording.json", new { name, folder = incident.Data["ScenarioFolder"], reproduce });
+            }
+            return result;
         }
     }
 
@@ -31,6 +52,7 @@ namespace Crossing
             // PassageHaul stages this load directly. Here we must also capture
             // the transition and issue a public order after a deliberate cut.
             int pad = seat * 3 + 1;
+            Recording?.BeforeFixture();
             var depot = RidgeAdd(seat, Hull.Depot, layout.Pad(pad));
             depot.Pad = pad;
             var worker = units.First(u => u.Seat == seat && u.Kind == Hull.Worker);
@@ -47,6 +69,7 @@ namespace Crossing
             worker.Duty = Duty.Alloy;
             int before = stock[seat];
             RidgeReturn(worker);
+            Recording?.Staged();
             if (worker.Receiver != depot.Id || !(worker.Path?.Count > 0) || worker.Speed <= 0)
                 throw new InvalidOperationException("Missing initial loaded depot route");
 
@@ -69,10 +92,13 @@ namespace Crossing
             }
 
             Mark("ready");
-            if (!blocked) ChangeSpan(2, true);
-            ChangeSpan(0, false);
-            ChangeSpan(1, false);
-            ObservePassages();
+            using (new Scenario.Edit(this))
+            {
+                if (!blocked) ChangeSpan(2, true);
+                ChangeSpan(0, false);
+                ChangeSpan(1, false);
+                ObservePassages();
+            }
             Mark("cut");
             AuditCarriers(monitor);
             if (worker.Cargo != load || stock[seat] != before)
@@ -93,8 +119,11 @@ namespace Crossing
                 }
                 Mark("safe-hold");
                 beat(Tick);
-                ChangeSpan(2, true);
-                ObservePassages();
+                using (new Scenario.Edit(this))
+                {
+                    ChangeSpan(2, true);
+                    ObservePassages();
+                }
                 // A closure cancels the previous task. Do not infer AI recovery.
                 if (!Apply(seat, new Directive(Maneuver.Gather, worker.Id, node)))
                     return Finish("refused", true, "Explicit gather refused after reopening");
