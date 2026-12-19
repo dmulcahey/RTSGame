@@ -14,55 +14,90 @@ namespace Crossing
         internal const int StateLimit = 64 * 1024 * 1024;
         internal bool ScaledMatch => layout.WorldScale;
 
-        // The format selects the immutable survey scale for every layer. A
-        // legacy save must never inherit the current new-game default.
-        private static bool Header(MatchStream io, bool scaled)
+        // V1 and V2 predate explicit physical identity. Pin their actual
+        // catalogue, including the installed capacity envelope. Comparing to
+        // today's default alone would silently reinterpret them after an edit.
+        internal const int ProfileStateFormat = 3;
+        private const string OriginalPhysical = "DC30BCF18D593523C526B3344B3FAEF69A5B0CD8337DB624F122379C7B8F2259";
+        internal static int StateFor(bool scaled, RidgeScaleSnapshot scale)
         {
-            MatchStream.Check(io.Number(0x31545352) == 0x31545352, "Unknown simulation checkpoint.");
-            int version = io.Number(scaled ? StateFormat : LegacyStateFormat);
-            MatchStream.Check(version is LegacyStateFormat or StateFormat &&
-                io.Number(SimulationVersion) == SimulationVersion && io.Number(RidgeConfig.Version) == RidgeConfig.Version &&
-                io.Number(RidgeMap.Version) == RidgeMap.Version, "Incompatible simulation checkpoint.");
-            return version == StateFormat;
+            if (scale.PhysicalRevision == OriginalPhysical) return scaled ? StateFormat : LegacyStateFormat;
+            MatchStream.Check(scaled, "Legacy geometry requires its original physical profile.");
+            return ProfileStateFormat;
         }
 
-        internal static bool CheckpointScale(byte[] checkpoint)
+        private static int Header(MatchStream io, bool scaled, RidgeScaleSnapshot scale)
+        {
+            MatchStream.Check(io.Number(0x31545352) == 0x31545352, "Unknown simulation checkpoint.");
+            int version = io.Number(io.Reading ? 0 : StateFor(scaled, scale));
+            MatchStream.Check(version is LegacyStateFormat or StateFormat or ProfileStateFormat &&
+                io.Number(SimulationVersion) == SimulationVersion && io.Number(RidgeConfig.Version) == RidgeConfig.Version &&
+                io.Number(RidgeMap.Version) == RidgeMap.Version, "Incompatible simulation checkpoint.");
+            io.WorldRules = version != LegacyStateFormat;
+            io.Scale = scale;
+            MatchStream.Check(version == StateFor(io.WorldRules, scale), "Incompatible checkpoint physical profile.");
+            if (version == ProfileStateFormat) io.Physical(scale);
+            return version;
+        }
+
+        // Check the envelope and opening rules before constructing a game.
+        // Other marks can legally have different rules after a paused edit.
+        internal static int CheckpointFormat(byte[] checkpoint, RidgeScaleSnapshot scale, RidgeConfig? expectedRules = null)
         {
             using var input = new BinaryReader(new MemoryStream(checkpoint, false));
-            return Header(new MatchStream(input), false);
+            var io = new MatchStream(input);
+            int version = Header(io, false, scale);
+            if (version == ProfileStateFormat || expectedRules != null)
+            {
+                var rules = Setup(io, null, version, out _, out _, out _, out _);
+                MatchStream.Check(expectedRules == null || rules.Equals(expectedRules), "Incompatible opening rule digest.");
+            }
+            return version;
         }
 
         internal byte[] SaveState()
         {
             using var buffer = new MemoryStream();
             using var writer = new BinaryWriter(buffer);
-            Transfer(new MatchStream(writer), this);
+            Transfer(new MatchStream(writer), this, Scale);
             MatchStream.Check(buffer.Length <= StateLimit, "Checkpoint too large.");
             return buffer.ToArray();
         }
 
-        internal static Duel RestoreState(byte[] checkpoint)
+        internal static Duel RestoreState(byte[] checkpoint) => RestoreState(checkpoint, RidgeScale.Default);
+
+        internal static Duel RestoreState(byte[] checkpoint, RidgeScaleSnapshot scale)
         {
             MatchStream.Check(checkpoint.Length <= StateLimit, "Checkpoint too large.");
             using var input = new BinaryReader(new MemoryStream(checkpoint, false));
-            var game = Transfer(new MatchStream(input), null);
+            var game = Transfer(new MatchStream(input), null, scale);
             MatchStream.Check(input.BaseStream.Position == checkpoint.Length, "Unexpected data after checkpoint.");
             return game;
         }
 
-        private static Duel Transfer(MatchStream io, Duel? source)
+        private static RidgeConfig Setup(MatchStream io, Duel? source, int version, out Arena arena,
+            out Side west, out Side east, out bool solo)
         {
-            bool scaled = Header(io, source?.ScaledMatch ?? false);
-            io.WorldRules = scaled;
-            Arena arena = source?.map ?? default;
-            Side west = source?.sides[0] ?? default, east = source?.sides[1] ?? default;
+            arena = source?.map ?? default;
+            west = source?.sides[0] ?? default;
+            east = source?.sides[1] ?? default;
             io.Field(ref arena);
             io.Field(ref west);
             io.Field(ref east);
-            bool solo = io.Flag(source?.Solo ?? false);
+            solo = io.Flag(source?.Solo ?? false);
             var rules = io.Rules(source?.Config) ?? throw new InvalidDataException("Missing match rules.");
-            MatchStream.Check(!scaled || arena == Arena.Ridge, "Invalid scale for arena.");
-            var layers = new RidgeMap.Layers(io, source?.layout, scaled);
+            if (version == ProfileStateFormat)
+                MatchStream.Check(io.Number(rules.Hash) == rules.Hash, "Incompatible checkpoint rule digest.");
+            MatchStream.Check(!io.WorldRules || arena == Arena.Ridge, "Invalid scale for arena.");
+            return rules;
+        }
+
+        private static Duel Transfer(MatchStream io, Duel? source, RidgeScaleSnapshot scale)
+        {
+            int version = Header(io, source?.ScaledMatch ?? false, scale);
+            var rules = Setup(io, source, version, out var arena, out var west, out var east, out bool solo);
+            bool scaled = io.WorldRules;
+            var layers = new RidgeMap.Layers(io, source?.layout, scaled, scale);
             var board = layers.Transfer(source?.layout) ?? throw new InvalidDataException("Missing match layout.");
             var game = source ?? new Duel(arena, west, east, rules, solo, board, freePlacement:false, worldScale:scaled);
             MatchStream.Check(game.sides[1] == east && game.Solo == solo, "Invalid match setup.");
@@ -164,7 +199,7 @@ namespace Crossing
                 io.Field(ref yard.Heading); io.Field(ref yard.TargetHeading);
                 MatchStream.Check(DirectiveCodec.Bearing(yard.Heading) && DirectiveCodec.Bearing(yard.TargetHeading),
                     "Invalid support orientation.");
-                if (io.Reading) yard.WorldScale = yard.Phase != SitePhase.None;
+                if (io.Reading) { yard.WorldScale = yard.Phase != SitePhase.None; yard.Scale = Scale; }
             }
             var trip = shopTrips[seat];
             if (io.Flag(trip != null))

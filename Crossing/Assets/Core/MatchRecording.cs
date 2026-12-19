@@ -129,6 +129,30 @@ namespace Crossing
         public int LastCheckpoint { get; private set; }
         public int CheckpointCount { get; private set; }
         public int CapturedBytes => size;
+        public int LastSealedTick => marks[marks.Count - 1].Tick;
+        public int LastSealedInput => marks[marks.Count - 1].Applied;
+        public int RemainingBytes => Math.Max(0, RecordedMatch.MaximumBytes - RecordedMatch.BodyBytes(seed)
+            - RecordedMatch.MarkBytes - size);
+        public int RemainingEntries => Math.Max(0, RecordedMatch.MaximumEntries - 1 - inputs.Count - marks.Count);
+
+        // Exclude the opening checkpoint. Divide measured consumption by
+        // elapsed simulation ticks, never wall time spent in a pause. With
+        // a held clock there may only be an operation budget to report.
+        public long? ProjectedTicks
+        {
+            get
+            {
+                if (Error != null || RemainingBytes == 0 || RemainingEntries == 0) return 0;
+                long ticks = game.Tick - StartTick;
+                int growth = size - RecordedMatch.MarkBytes - marks[0].State!.Length;
+                int entries = inputs.Count + marks.Count - 1;
+                if (ticks <= 0 || growth <= 0 || entries <= 0) return null;
+                return Math.Min(ticks * RemainingBytes / growth, ticks * RemainingEntries / entries);
+            }
+        }
+
+        internal bool NearLimit => RemainingEntries <= PlanRow.Budget || RemainingBytes < RecordedMatch.MarkBytes +
+            marks[0].State!.Length || ProjectedTicks <= 2L * interval;
 
         internal MatchRecording(Duel match, int snapshotEvery, int fingerprintEvery, int? sourceSeed)
         {
@@ -147,10 +171,10 @@ namespace Crossing
             frequency = prior.FingerprintEvery;
             seed = prior.Seed;
             stagedAtStart = prior.StagedAtStart;
-            foreach (var item in prior.Inputs) Append(item);
+            foreach (var item in prior.Inputs) Append(item, true);
             foreach (var mark in prior.Marks)
             {
-                if (!Reserve(48 + (mark.State?.Length ?? 0))) break;
+                if (!Reserve(RecordedMatch.MarkBytes + (mark.State?.Length ?? 0), true)) break;
                 marks.Add(mark);
                 if (mark.State != null) { ++CheckpointCount; LastCheckpoint = mark.Tick; }
             }
@@ -163,16 +187,18 @@ namespace Crossing
             return hash.ComputeHash(state);
         }
 
-        private bool Reserve(int bytes)
+        private bool Reserve(int bytes, bool prior = false)
         {
-            // Keep room for the fixed body fields and the final fingerprint
-            // even when the last input is at an already-checkpointed tick.
-            const int finalBytes = 32 + 48;
-            if (bytes > RecordedMatch.MaximumBytes - finalBytes - size ||
-                inputs.Count + marks.Count >= RecordedMatch.MaximumEntries - 1)
+            if (closed) return false;
+            // Already sealed histories may use the last entry. Playing
+            // through a full save must not invalidate its original boundary.
+            int spare = prior ? 0 : 1;
+            bool payload = bytes > RecordedMatch.MaximumBytes - RecordedMatch.BodyBytes(seed)
+                - spare * RecordedMatch.MarkBytes - size;
+            if (payload || inputs.Count + marks.Count >= RecordedMatch.MaximumEntries - spare)
             {
-                // Never stall or stop play because an optional local recording filled up.
-                Error = "Recording reached the archive limit.";
+                string label = payload ? "byte" : "entry";
+                Error = $"Recording reached the archive {label} limit. Last sealed tick {LastSealedTick}, input {LastSealedInput}.";
                 Dispose();
                 return false;
             }
@@ -180,10 +206,10 @@ namespace Crossing
             return true;
         }
 
-        private void Append(MatchInput item)
+        private void Append(MatchInput item, bool prior = false)
         {
-            int width = game.ScaledMatch ? DirectiveCodec.Size - DirectiveCodec.LegacySize : 0;
-            if (Reserve(32 + width + (item.Data?.Length ?? 0))) inputs.Add(item);
+            int width = game.ScaledMatch ? DirectiveCodec.Size : DirectiveCodec.LegacySize;
+            if (Reserve(RecordedMatch.InputBytes + width + (item.Data?.Length ?? 0), prior)) inputs.Add(item);
         }
 
         internal void Order(int tick, int seat, Directive order, InputOrigin origin, bool accepted) =>
@@ -225,7 +251,7 @@ namespace Crossing
         private void Mark(bool checkpoint)
         {
             byte[] state = game.SaveState();
-            if (!Reserve(48 + (checkpoint ? state.Length : 0))) return;
+            if (!Reserve(RecordedMatch.MarkBytes + (checkpoint ? state.Length : 0))) return;
             marks.Add(new MatchMark(game.Tick, inputs.Count, Fingerprint(state), checkpoint ? state : null));
             if (checkpoint) { CheckpointCount++; LastCheckpoint = game.Tick; }
         }
@@ -235,8 +261,10 @@ namespace Crossing
         internal RecordedMatch LastValid()
         {
             var last = marks[marks.Count - 1];
-            return new RecordedMatch(inputs.GetRange(0, last.Applied).ToArray(), marks.ToArray(),
-                interval, frequency, seed, stagedAtStart);
+            var sealedInputs = new MatchInput[last.Applied];
+            inputs.CopyTo(0, sealedInputs, 0, last.Applied);
+            return new RecordedMatch(sealedInputs, marks.ToArray(),
+                interval, frequency, seed, stagedAtStart, scale:game.Scale);
         }
 
         public RecordedMatch Capture()
@@ -253,7 +281,7 @@ namespace Crossing
             }
             else if (!System.Linq.Enumerable.SequenceEqual(last.Hash, current))
                 throw new InvalidDataException($"Unrecorded edit at tick {game.Tick}, operation {inputs.Count}.");
-            return new RecordedMatch(inputs.ToArray(), saved, interval, frequency, seed, stagedAtStart);
+            return new RecordedMatch(inputs.ToArray(), saved, interval, frequency, seed, stagedAtStart, scale:game.Scale);
         }
 
         // Implemented only by the checks assembly for explicitly scoped runs.

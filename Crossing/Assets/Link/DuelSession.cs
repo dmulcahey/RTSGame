@@ -15,6 +15,8 @@ namespace Crossing
         // A player invite grants no access to this channel.
         internal const string LibraryPipe = "CROSSING_MATCH_PIPE";
         internal const int LibraryPipeVersion = 2;
+        internal const string RecordingLow = "RECORDING_LOW", RecordingStopped = "RECORDING_STOPPED",
+            ReplayUnavailable = "REPLAY_UNAVAILABLE";
         private readonly bool localLibrary, restoring;
         private readonly object state = new object();
         private volatile Task? save;
@@ -66,12 +68,24 @@ namespace Crossing
             var info = new ProcessStartInfo
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-                RedirectStandardInput = localLibrary,
+                RedirectStandardInput = localLibrary, RedirectStandardError = localLibrary,
                 FileName = Path.GetFullPath(path), Arguments = $"{mode} {this.address} 0 {token} {(int)map}{rules}"
             };
             if (localLibrary) info.EnvironmentVariables[LibraryPipe] = "1";
             else info.EnvironmentVariables.Remove(LibraryPipe);
             host = Process.Start(info) ?? throw new IOException("Server unavailable.");
+            if (localLibrary)
+            {
+                host.ErrorDataReceived += (_, line) =>
+                {
+                    if (line.Data == RecordingLow)
+                        saveStatus = solo ? "Replay space is running low. Save your game soon." : "Replay space is running low.";
+                    else if (line.Data == RecordingStopped)
+                        saveStatus = solo ? "Recording stopped. You can still save this position." : "Replay recording stopped.";
+                    else if (line.Data == ReplayUnavailable) saveStatus = "Could not save the completed replay.";
+                };
+                host.BeginErrorReadLine();
+            }
             ready = Task.Run(() =>
             {
                 try
@@ -136,6 +150,8 @@ namespace Crossing
                         {
                             "SAVED" => "Saved to your library.",
                             "TITLE" => "Choose a short, single-line title.",
+                            "SPACE" => "Not enough space to save. Free storage and try again.",
+                            "POSITION" => "Position saved. Replay starts here.",
                             _ => failure
                         };
                     }

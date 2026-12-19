@@ -32,7 +32,7 @@ namespace Crossing
             var end = marks[marks.Count - 1];
             if (end.Tick != through || end.Applied != events.Length)
                 marks.Add(new MatchMark(through, events.Length, MatchRecording.Fingerprint(cursor.Game.SaveState()), null));
-            return new RecordedMatch(events, marks.ToArray(), SnapshotEvery, FingerprintEvery, Seed, Staged);
+            return new RecordedMatch(events, marks.ToArray(), SnapshotEvery, FingerprintEvery, Seed, Staged, scale:Scale);
         }
 
         // A local practice game has a human on the west bank and a fresh

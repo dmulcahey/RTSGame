@@ -57,7 +57,7 @@ namespace Crossing
                         else ++buildings;
                         occupied+=u.Training.Count;
                     }
-                    MatchStream.Check(occupied<=RidgeCapacity.Mobile && buildings<=RidgeCapacity.Sites,
+                    MatchStream.Check(occupied<=Scale.Profile.Mobile && buildings<=Scale.Profile.Sites,
                         "Roster exceeds the match storage limit.");
                 }
             }
@@ -233,7 +233,7 @@ namespace Crossing
                     if (scaled && host.Kind == Hull.Ferry)
                     {
                         MatchStream.Check((uint)crew.Slot<RidgeGangway.Stations && (slots & (1<<crew.Slot))==0 &&
-                            (uint)crew.WorkTicks<=RidgeGangway.Length(banks[host.Seat],crew.Slot) &&
+                            (uint)crew.WorkTicks<=RidgeGangway.Length(banks[host.Seat],crew.Slot,s.Scale) &&
                             (!moving || crew.WorkTicks==0), "Invalid ferry crew position.");
                         slots|=1<<crew.Slot;
                         moving|=crew.WorkTicks>0;

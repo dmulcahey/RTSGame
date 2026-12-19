@@ -24,23 +24,31 @@ namespace Crossing
         public int FingerprintCount => Marks.Length;
         public bool Staged { get; }
         public int SourceVersion { get; }
-        public bool WorldScale => SourceVersion == FileVersion;
-        internal int StateVersion => WorldScale ? Duel.StateFormat : Duel.LegacyStateFormat;
+        public RidgeScaleSnapshot Scale { get; }
+        public bool WorldScale => StateVersion != Duel.LegacyStateFormat;
+        internal int StateVersion => ArchiveState(SourceVersion);
         internal bool StagedAtStart { get; }
         public string FinalFingerprint => Hex(Marks[Marks.Length - 1].Hash);
         internal static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "");
 
         internal RecordedMatch(MatchInput[] inputs, MatchMark[] marks, int interval, int frequency, int? seed,
-            bool stagedAtStart = false, int sourceVersion = 0)
+            bool stagedAtStart = false, int sourceVersion = 0, RidgeScaleSnapshot? scale = null)
         {
             Inputs = inputs;
             Marks = marks;
             SnapshotEvery = interval;
             FingerprintEvery = frequency;
             Seed = seed;
-            bool scaled = Duel.CheckpointScale(marks[0].State ?? throw new InvalidDataException("Missing opening state."));
-            SourceVersion = sourceVersion == 0 ? (scaled ? FileVersion : LegacyFileVersion) : sourceVersion;
-            MatchStream.Check(WorldScale == scaled, "Archive disagrees with the opening survey scale.");
+            Scale = scale ?? RidgeScale.Default;
+            int format = Duel.CheckpointFormat(marks[0].State ?? throw new InvalidDataException("Missing opening state."), Scale);
+            SourceVersion = sourceVersion != 0 ? sourceVersion : format switch
+            {
+                Duel.LegacyStateFormat => LegacyFileVersion,
+                Duel.StateFormat => FileVersion,
+                Duel.ProfileStateFormat => ProfileFileVersion,
+                _ => throw new InvalidDataException("Unsupported checkpoint format.")
+            };
+            MatchStream.Check(StateVersion == format, "Archive disagrees with the opening survey scale.");
             StagedAtStart = stagedAtStart;
             Staged = stagedAtStart || inputs.Any(i => i.Origin == InputOrigin.Fixture);
         }
@@ -114,7 +122,7 @@ namespace Crossing
         private void Restore(int at)
         {
             var mark = match.Marks[at];
-            game = Duel.RestoreState(mark.State ?? throw new InvalidDataException("Missing checkpoint."));
+            game = Duel.RestoreState(mark.State ?? throw new InvalidDataException("Missing checkpoint."), match.Scale);
             MatchStream.Check(game.Tick == mark.Tick, "Checkpoint clock disagrees with its index.");
             game.Inherit(match.Staged, match.Seed);
             RestoredTick = mark.Tick;
@@ -162,7 +170,7 @@ namespace Crossing
                             if (Tick != item.Tick) throw Diverged("A held step advanced.");
                             break;
                         case InputOrigin.Fixture:
-                            game = Duel.RestoreState(item.Data!);
+                            game = Duel.RestoreState(item.Data!, match.Scale);
                             game.Inherit(true, match.Seed);
                             if (Tick != item.Tick) throw Diverged("A fixture changed the simulation clock.");
                             break;

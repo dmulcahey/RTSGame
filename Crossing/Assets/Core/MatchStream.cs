@@ -14,6 +14,15 @@ namespace Crossing
         private int remaining = 8_000_000;
         internal bool Reading => input != null;
         internal bool WorldRules { get; set; } = true;
+        internal RidgeScaleSnapshot Scale { get; set; } = RidgeScale.Default;
+
+        // The resolver supplies a fixed uppercase SHA-256 hex string, never
+        // a file-controlled length, object graph or presentation revision.
+        internal void Physical(RidgeScaleSnapshot scale)
+        {
+            foreach (char c in scale.PhysicalRevision)
+                Check(Byte((byte)c) == c, "Incompatible physical dimensions or capacity profile.");
+        }
         internal MatchStream(BinaryReader reader) => input = reader;
         internal MatchStream(BinaryWriter writer) => output = writer;
 
@@ -190,6 +199,8 @@ namespace Crossing
             if (Reading)
             {
                 Check(RidgeConfig.TryCreate(values, WorldRules, out var imported), "Invalid match rules.");
+                if (WorldRules && Scale.Profile != RidgeCapacity.Default)
+                    Check(Scale.Profile.Settings(imported).Equals(imported), "Match rules exceed the capacity profile.");
                 rules = imported;
             }
             profiles.Add(rules!);

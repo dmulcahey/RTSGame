@@ -13,12 +13,12 @@ namespace Crossing
             private readonly MatchStream io;
             private readonly List<RidgeMap> maps = new();
 
-            internal Layers(MatchStream stream, RidgeMap? source, bool scaled)
+            internal Layers(MatchStream stream, RidgeMap? source, bool scaled, RidgeScaleSnapshot scale)
             {
                 io = stream;
                 int[] values = source?.plan ?? new int[Fields];
                 io.Fixed(values);
-                maps.Add(source?.Survey ?? new RidgeMap(values, scaled));
+                maps.Add(source?.Survey ?? new RidgeMap(values, scaled, scale));
             }
 
             internal RidgeMap? Transfer(RidgeMap? layer)
@@ -27,7 +27,8 @@ namespace Crossing
                 // to the number of buildings and supports in the saved layer.
                 if (io.Reading) layer = null;
                 if (!io.Flag(layer != null)) return null;
-                MatchStream.Check(io.Reading || layer!.WorldScale == maps[0].WorldScale, "Mixed terrain scales.");
+                MatchStream.Check(io.Reading || layer!.WorldScale == maps[0].WorldScale &&
+                    layer.Scale.PhysicalRevision == maps[0].Scale.PhysicalRevision, "Mixed terrain scales.");
                 int id = io.Reading ? 0 : maps.IndexOf(layer!);
                 id = io.Number(id < 0 ? maps.Count : id);
                 MatchStream.Check(id >= 0 && id <= maps.Count, "Invalid terrain reference.");
@@ -102,7 +103,7 @@ namespace Crossing
                             halfX > 0 && halfY > 0 && halfX <= maps[0].Margin && halfY <= maps[0].Margin &&
                             DirectiveCodec.Bearing(heading), "Invalid oriented footprint.");
                     }
-                    if (io.Reading) items[i] = new RidgeSite(id, seat, kind, x, y, halfX, halfY, heading, scaled);
+                    if (io.Reading) items[i] = new RidgeSite(id, seat, kind, x, y, halfX, halfY, heading, scaled, maps[0].Scale);
                 }
                 return items;
             }

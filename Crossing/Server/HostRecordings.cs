@@ -12,7 +12,7 @@ namespace Crossing
     internal sealed class HostRecordings : IDisposable
     {
         private readonly string? directory;
-        private readonly MatchLibrary? library;
+        private readonly HostLibrary? owner;
         private readonly Duel game;
         private readonly MatchRecording recording;
         private bool closed;
@@ -26,13 +26,14 @@ namespace Crossing
         internal static int FingerprintEvery => Read("FINGERPRINT", MatchRecording.DefaultFingerprintEvery);
         internal static int Keep => Read("KEEP", 16, 1000);
 
-        private HostRecordings(string? target, Duel source, HostLibrary? owner)
+        internal HostRecordings(string? target, Duel source, HostLibrary? owner)
         {
             directory = target;
             game = source;
-            library = owner?.Library;
+            this.owner = owner;
             recording = owner?.ContinueFrom != null ? game.Continue(owner.ContinueFrom) :
                 game.Record(SnapshotEvery, FingerprintEvery, watch:game.Map == Arena.Ridge);
+            owner?.Observe(recording);
         }
 
         internal static HostRecordings? Start(Duel game, HostLibrary? owner = null)
@@ -51,6 +52,7 @@ namespace Crossing
             try { return new HostRecordings(directory, game, owner); }
             catch (Exception e) when (OptionalCaptureError(e) && owner?.Restored == null)
             {
+                owner?.Warn(DuelSession.RecordingStopped);
                 Console.Error.WriteLine("Private match capture unavailable. Continuing without recording.");
                 return null;
             }
@@ -58,7 +60,7 @@ namespace Crossing
 
         internal static bool OptionalCaptureError(Exception e) =>
             e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException
-                or InvalidOperationException or OverflowException or NotSupportedException;
+                or InvalidOperationException or OverflowException or NotSupportedException or System.Security.SecurityException;
 
         private const UnixFileMode Owner = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
@@ -76,27 +78,9 @@ namespace Crossing
 
         // Write once, adjacent to the destination. A reader must never
         // mistake a short write for a complete recording.
-        internal static void WriteNew(string path, byte[] content)
-        {
-            string pending = path + ".partial";
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = Owner;
-            var stream = new FileStream(pending, options);
-            try
-            {
-                using (stream)
-                {
-                    stream.Write(content);
-                    stream.Flush(true);
-                }
-                File.Move(pending, path);
-            }
-            catch
-            {
-                File.Delete(pending);
-                throw;
-            }
-        }
+        internal static void WriteNew(string path, byte[] content) =>
+            MatchLibrary.WriteNew(path, content.Length, MatchLibrary.Available(Path.GetDirectoryName(path)!),
+                writer => writer.Write(content));
 
         internal static string Store(string directory, RecordedMatch match, bool failed)
         {
@@ -127,15 +111,11 @@ namespace Crossing
                 catch (Exception e) when (OptionalCaptureError(e)) { match = null; }
                 if (match != null)
                 {
-                    if (library != null && game.BothReady && game.Tick > 0 && !AbandonedSolo(match))
+                    if (owner != null && game.BothReady && game.Tick > 0 && !AbandonedSolo(match))
                     {
                         string mode = !game.Solo ? "Two players" : match.StartTick > 0 ? "Practice" : "Solo";
                         string result = game.Winner == 2 ? "Draw" : game.Winner == 0 ? "West won" : "East won";
-                        try { library.Store($"{mode} · Ridge {game.BoardCode} · {result}", match); }
-                        catch (Exception e) when (OptionalCaptureError(e))
-                        {
-                            Console.Error.WriteLine("Could not store the completed match in your library.");
-                        }
+                        owner.AfterResult($"{mode} · Ridge {game.BoardCode} · {result}", match);
                     }
                     if (directory != null) Store(directory, match, false);
                     return;
@@ -143,6 +123,7 @@ namespace Crossing
             }
             // A step may have interrupted a mutation. Preserve the replayable
             // prefix through the last complete mark, never an untrusted tail.
+            if (game.Winner != -1) owner?.Warn(DuelSession.ReplayUnavailable);
             if (directory == null) return;
             var prefix = recording.LastValid();
             string path = Store(directory, prefix, true);

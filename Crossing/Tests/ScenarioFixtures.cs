@@ -45,7 +45,7 @@ namespace Crossing
         {
             failure = null;
             RecordedMatch Through(int index) => new RecordedMatch(Inputs.Take(Marks[index].Applied).ToArray(),
-                Marks.Take(index + 1).ToArray(), SnapshotEvery, FingerprintEvery, Seed, StagedAtStart);
+                Marks.Take(index + 1).ToArray(), SnapshotEvery, FingerprintEvery, Seed, StagedAtStart, scale:Scale);
             int low = 0, high = Marks.Length;
             var valid = Through(0);
             valid.Verify();

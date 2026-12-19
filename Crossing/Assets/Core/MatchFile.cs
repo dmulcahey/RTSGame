@@ -13,10 +13,26 @@ namespace Crossing
         // V3 uses oriented commands and v2 state. Keep the original bytes
         // for existing recordings, including v1 histories without provenance.
         internal const int LegacyFileVersion = 2;
-        public const int FileVersion = 3;
+        public const int FileVersion = 3; // Stable writer for the original scaled profile.
+        public const int ProfileFileVersion = 4;
+
+        // Archive IDs describe the command layout and state codec. Never
+        // infer geometry from equality with the newest supported version.
+        internal static int ArchiveState(int archive) => archive switch
+        {
+            1 or LegacyFileVersion => Duel.LegacyStateFormat,
+            FileVersion => Duel.StateFormat,
+            ProfileFileVersion => Duel.ProfileStateFormat,
+            _ => throw new InvalidDataException("Incompatible match. Open it with its original version of The Crossing.")
+        };
         public const int GameRevision = 1;
         private const int Magic = 0x314D4352;
         private const int HashLength = 32;
+        // Uncompressed sizes under WriteBody, shared by admission and the
+        // reader. Include the block length even for absent data.
+        internal const int InputBytes = 3 * sizeof(int) + 2;
+        internal const int MarkBytes = 3 * sizeof(int) + HashLength;
+        internal static int BodyBytes(int? seed) => 5 * sizeof(int) + 2 + (seed.HasValue ? sizeof(int) : 0);
         private const int Header = 8 * sizeof(int);
         internal const int FileLimit = MaximumBytes + 1024 * 1024;
 
@@ -97,23 +113,30 @@ namespace Crossing
             return output.ToArray();
         }
 
-        public static RecordedMatch Decode(byte[] file)
+        public static RecordedMatch Decode(byte[] file) => Decode(file, RidgeScale.Default);
+
+        public static RecordedMatch Decode(byte[] file, RidgeScaleSnapshot scale, RidgeConfig? expectedRules = null)
         {
-            var recording = Read(file);
+            var recording = Read(file, scale, expectedRules);
             MatchStream.Check(!recording.Staged, "Development fixtures cannot be loaded as player matches.");
             return recording;
         }
 
-        internal static RecordedMatch Read(byte[] file)
+        internal static RecordedMatch Read(byte[] file) => Read(file, RidgeScale.Default);
+
+        internal static RecordedMatch Read(byte[] file, RidgeScaleSnapshot scale, RidgeConfig? expectedRules = null)
         {
+            if (scale == null) throw new ArgumentNullException(nameof(scale));
             MatchStream.Check(file.Length > Header + HashLength && file.Length <= FileLimit, "Invalid match length.");
             int end = file.Length - HashLength;
             using var reader = new BinaryReader(new MemoryStream(file, 0, end, false));
             MatchStream.Check(reader.ReadInt32() == Magic, "Unknown match format.");
             int version = reader.ReadInt32();
-            bool scaled = version == FileVersion;
-            MatchStream.Check(version is 1 or LegacyFileVersion or FileVersion && reader.ReadInt32() == Duel.SimulationVersion &&
-                reader.ReadInt32() == (scaled ? Duel.StateFormat : Duel.LegacyStateFormat) && reader.ReadInt32() == RidgeConfig.Version &&
+            int stateVersion = ArchiveState(version);
+            bool scaled = stateVersion != Duel.LegacyStateFormat;
+            MatchStream.Check(stateVersion == Duel.StateFor(scaled, scale), "Incompatible match physical profile.");
+            MatchStream.Check(reader.ReadInt32() == Duel.SimulationVersion &&
+                reader.ReadInt32() == stateVersion && reader.ReadInt32() == RidgeConfig.Version &&
                 reader.ReadInt32() == RidgeMap.Version && reader.ReadInt32() == Duel.Rate,
                 "Incompatible match. Open it with its original version of The Crossing.");
             using (var hasher = System.Security.Cryptography.SHA256.Create())
@@ -140,7 +163,7 @@ namespace Crossing
             MatchStream.Check(snapshot > 0 && frequency > 0, "Invalid recording intervals.");
             int? seed = io.Flag() ? io.Number() : null;
             int orderSize = scaled ? DirectiveCodec.Size : DirectiveCodec.LegacySize;
-            int count = io.Count(0, Math.Min(MaximumEntries, length / (14 + orderSize)));
+            int count = io.Count(0, Math.Min(MaximumEntries, length / (InputBytes + orderSize)));
             var events = new MatchInput[count];
             int prior = 0;
             for (int i = 0; i < events.Length; ++i)
@@ -155,10 +178,10 @@ namespace Crossing
                 events[i] = new MatchInput(tick, seat, action, kind, ok, payload);
                 events[i].Validate(i);
                 if (kind == InputOrigin.Fixture)
-                    MatchStream.Check(Duel.CheckpointScale(payload!) == scaled, "Fixture scale changed during replay.");
+                    MatchStream.Check(Duel.CheckpointFormat(payload!, scale) == stateVersion, "Fixture scale changed during replay.");
                 prior = tick;
             }
-            count = io.Count(0, Math.Min(MaximumEntries - count, length / 44));
+            count = io.Count(0, Math.Min(MaximumEntries - count, length / MarkBytes));
             MatchStream.Check(count > 0, "No opening checkpoint.");
             var marks = new MatchMark[count];
             int lastTick = 0, lastPosition = 0;
@@ -171,14 +194,14 @@ namespace Crossing
                 var hash = Exact(input, HashLength);
                 var state = Block(input);
                 if (state != null) MatchStream.Check(MatchRecording.Fingerprint(state).SequenceEqual(hash) &&
-                    Duel.CheckpointScale(state) == scaled, "Damaged or incompatible checkpoint.");
+                    Duel.CheckpointFormat(state, scale, i == 0 ? expectedRules : null) == stateVersion, "Damaged or incompatible checkpoint.");
                 marks[i] = new MatchMark(tick, applied, hash, state);
                 lastTick = tick;
                 lastPosition = applied;
             }
             MatchStream.Check(marks[0].Applied == 0 && marks[0].State != null && lastPosition == events.Length &&
                 input.BaseStream.Position == input.BaseStream.Length, "Incomplete match history.");
-            return new RecordedMatch(events, marks, snapshot, frequency, seed, staged, version);
+            return new RecordedMatch(events, marks, snapshot, frequency, seed, staged, version, scale);
         }
     }
 }

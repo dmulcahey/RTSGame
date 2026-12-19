@@ -72,8 +72,17 @@ namespace Crossing
 
         public string Folder { get; }
 
-        public MatchLibrary(string folder)
+        private readonly RidgeScaleSnapshot scale;
+        private readonly Func<string,long?> freeSpace;
+
+        public MatchLibrary(string folder) : this(folder, RidgeScale.Default) { }
+
+        public MatchLibrary(string folder, RidgeScaleSnapshot scale) : this(folder, scale, Available) { }
+
+        internal MatchLibrary(string folder, RidgeScaleSnapshot scale, Func<string,long?> freeSpace)
         {
+            this.freeSpace = freeSpace;
+            this.scale = scale ?? throw new ArgumentNullException(nameof(scale));
             if (string.IsNullOrWhiteSpace(folder) || !Path.IsPathFullyQualified(folder))
                 throw new ArgumentException("Choose an absolute local match folder.", nameof(folder));
             Folder = new DirectoryInfo(folder).FullName;
@@ -115,6 +124,7 @@ namespace Crossing
             MatchStream.Check(end.Solo || end.Winner >= 0, "A multiplayer match must finish before it can be saved.");
             if (draft != null && draft.Count>0)
                 MatchStream.Check(end.Paused && (match.WorldScale || draft.Sum(row=>row.Orders.Count)<=PlanRow.LegacyBudget) &&
+                    draft.Sum(row=>row.Orders.Count) <= match.Scale.Profile.PlanBudget &&
                     draft.All(row=>row.Revision==end.ConfigRevision &&
                     row.Orders.All(d => DirectiveCodec.ValidExtension(d,match.WorldScale))),
                     "Save the plan on its original paused rules.");
@@ -135,6 +145,7 @@ namespace Crossing
             writer.Write(RidgeConfig.Version);
             writer.Write(RidgeMap.Version);
             writer.Write(Duel.Rate);
+            if (match.StateVersion == Duel.ProfileStateFormat) new MatchStream(writer).Physical(match.Scale);
             writer.Write(new Guid(entry.Id).ToByteArray());
             writer.Write(entry.CreatedUtc.Ticks);
             writer.Write(body.Length);
@@ -199,9 +210,55 @@ namespace Crossing
 #endif
         }
 
+        internal sealed class InsufficientSpace : IOException
+        {
+            internal InsufficientSpace() : base("Not enough space to save this match.") { }
+        }
+
+        internal static long? Available(string folder)
+        {
+            // Some filesystems cannot report free space. The checked write
+            // remains authoritative even when a preflight succeeds.
+            try { return new DriveInfo(folder).AvailableFreeSpace; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException
+                or ArgumentException or System.Security.SecurityException) { return null; }
+        }
+
+        // Save slots and developer recordings use one append-only commit.
+        // A crash can leave a .partial. A caught failure is quarantined
+        // beside it, outside menu and rotation patterns. Never replace an
+        // existing path or clean up another writer's interrupted attempt.
+        internal static void WriteNew(string path, long expected, long? available, Action<BinaryWriter> write)
+        {
+            if (available < expected) throw new InsufficientSpace();
+            if (File.Exists(path)) throw new IOException("This recording already exists.");
+            string pending = path + ".partial";
+            var stream = CreateFile(pending);
+            try
+            {
+                using (stream)
+                using (var writer = new BinaryWriter(stream))
+                {
+                    write(writer);
+                    writer.Flush();
+                    if (stream.Length != expected) throw new IOException("Incomplete match write.");
+                    stream.Flush(true);
+                }
+                File.Move(pending, path);
+            }
+            catch
+            {
+                try { File.Move(pending, path + ".failed-" + Guid.NewGuid().ToString("N")); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                { } // An unmovable partial still cannot be opened as a match.
+                throw;
+            }
+        }
+
         public MatchEntry Store(string title, RecordedMatch match, IReadOnlyList<PlanRow>? draft = null)
         {
             if (match == null) throw new ArgumentNullException(nameof(match));
+            MatchStream.Check(match.Scale.PhysicalRevision == scale.PhysicalRevision, "Incompatible library physical profile.");
             if (!ValidTitle(title)) throw new ArgumentException("Choose a short, single-line match title.", nameof(title));
             var entry = Describe(Guid.NewGuid().ToString("N"), title, DateTime.UtcNow, match, draft);
             byte[] body = match.Encode(), header = Header(entry, body, match);
@@ -212,31 +269,17 @@ namespace Crossing
                 if (!Exists(directory)) throw new DirectoryNotFoundException();
             }
             string path = Path.Combine(Folder, entry.Id + Extension);
-            string pending = path + ".partial";
-            var stream = CreateFile(pending);
-            try
+            WriteNew(path, sizeof(int) + header.Length + DigestSize + body.Length, freeSpace(Folder), writer =>
             {
-                using (stream)
-                using (var writer = new BinaryWriter(stream))
-                {
-                    writer.Write(header.Length);
-                    writer.Write(header);
-                    writer.Write(MatchRecording.Fingerprint(header));
-                    writer.Write(body);
-                    writer.Flush();
-                    stream.Flush(true);
-                }
-                File.Move(pending, path);
-            }
-            catch
-            {
-                File.Delete(pending);
-                throw;
-            }
+                writer.Write(header.Length);
+                writer.Write(header);
+                writer.Write(MatchRecording.Fingerprint(header));
+                writer.Write(body);
+            });
             return entry;
         }
 
-        private static MatchEntry ReadHeader(BinaryReader file, string id, out int length, out byte[] digest, out int archive)
+        private MatchEntry ReadHeader(BinaryReader file, string id, out int length, out byte[] digest, out int archive)
         {
             int size = file.ReadInt32();
             MatchStream.Check(size > 0 && size <= HeaderLimit, "Invalid library header length.");
@@ -249,13 +292,14 @@ namespace Crossing
             MatchStream.Check(format is 1 or FormatVersion, "Incompatible match. Open with its original game version.");
             int revision = data.ReadInt32();
             archive = data.ReadInt32();
-            bool scaled = archive == RecordedMatch.FileVersion;
+            int state = RecordedMatch.ArchiveState(archive);
+            bool scaled = state != Duel.LegacyStateFormat;
+            MatchStream.Check(state == Duel.StateFor(scaled, scale), "Incompatible library physical profile.");
             MatchStream.Check(revision == RecordedMatch.GameRevision &&
-                archive is 1 or RecordedMatch.LegacyFileVersion or RecordedMatch.FileVersion &&
-                data.ReadInt32() == Duel.SimulationVersion &&
-                data.ReadInt32() == (scaled ? Duel.StateFormat : Duel.LegacyStateFormat) &&
+                data.ReadInt32() == Duel.SimulationVersion && data.ReadInt32() == state &&
                 data.ReadInt32() == RidgeConfig.Version && data.ReadInt32() == RidgeMap.Version &&
                 data.ReadInt32() == Duel.Rate, "Incompatible match. Open with its original game version.");
+            if (state == Duel.ProfileStateFormat) new MatchStream(data).Physical(scale);
             MatchStream.Check(data.ReadBytes(16).SequenceEqual(new Guid(id).ToByteArray()), "Incorrect match identifier.");
             long ticks = data.ReadInt64();
             MatchStream.Check(ticks > 0 && ticks <= DateTime.MaxValue.Ticks, "Invalid match date.");
@@ -313,7 +357,7 @@ namespace Crossing
             byte[] body = file.ReadBytes(length);
             MatchStream.Check(body.Length == length && file.BaseStream.Position == file.BaseStream.Length &&
                 MatchRecording.Fingerprint(body).SequenceEqual(digest), "Damaged saved match.");
-            var match = RecordedMatch.Decode(body);
+            var match = RecordedMatch.Decode(body, scale);
             MatchStream.Check(match.SourceVersion == archive, "Match summary disagrees with its recording format.");
             var actual = Describe(id, entry.Title, entry.CreatedUtc, match, entry.Draft);
             MatchStream.Check(entry.StartTick == actual.StartTick && entry.EndTick == actual.EndTick &&
