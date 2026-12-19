@@ -6,6 +6,28 @@ from pathlib import Path
 REGISTRY = json.loads(Path(__file__).with_name("registry.json").read_text())
 
 
+def selectors(suites):
+    """Join the compiled catalogue to the diagnostic vocabulary, never to hit counts."""
+    names, capabilities = {}, {key: [] for key in REGISTRY}
+    if not isinstance(suites, list) or not suites:
+        raise ValueError("Empty compiled suite catalogue")
+    for row in suites:
+        key = row["key"]
+        if (not key or type(row["host"]) is not bool or
+                row["execution"] != ("native" if row["host"] else "managed") or
+                not row["recording"] or not row["capabilities"]):
+            raise ValueError(f"Invalid execution policy for {key}")
+        for name in [key, *row["aliases"]]:
+            if name in names:
+                raise ValueError(f"Conflicting suite selector {name}")
+            names[name] = row
+        for tag in row["capabilities"]:
+            if tag not in REGISTRY or key in capabilities[tag]:
+                raise ValueError(f"Unknown or duplicate diagnostic key {tag} on {key}")
+            capabilities[tag].append(key)
+    return names, capabilities
+
+
 def _counts(case):
     try:
         data = json.loads((case / "coverage.json").read_text())

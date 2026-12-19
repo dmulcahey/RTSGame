@@ -8,6 +8,16 @@ import trends
 import runner
 
 
+def suites(assembly):
+    """Read live aliases and recording policies from the checked executable."""
+    import json
+    import subprocess
+    result = runner.command(["dotnet", assembly, "scenario", "list", "--json"],
+                            timeout=30, stdout=subprocess.PIPE)
+    result.check_returncode()
+    return coverage_registry.selectors(json.loads(result.stdout))
+
+
 def observations(report, audit):
     leads = audit.get("leads", [])
     if report["status"] != "incident":

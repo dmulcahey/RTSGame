@@ -69,7 +69,7 @@ namespace Crossing
         internal static void Closing(Duel game, MatchRecording recording)
         {
             var active = current.Value;
-            if (active?.suite is not ("SCENARIOS" or "SCENARIO_LIMITS") ||
+            if (active?.suite == null || Checks.Resolve(active.suite).Recording != Checks.Policy.ExplicitRecorder ||
                 active.matches.Any(t => t.Capture == recording)) return;
             var trace = new Trace(game, recording, "explicit recorder");
             trace.Seal();
@@ -80,7 +80,8 @@ namespace Crossing
         // before the failure reaches Run. Never search a player library.
         internal static void AttachHostEvidence(string directory)
         {
-            if (current.Value is Scenario active && active.suite is "RECORDED_PAIR" or "SAVE_HOST")
+            if (current.Value is Scenario active && active.suite != null &&
+                Checks.Resolve(active.suite).Recording == Checks.Policy.PrivateHost)
                 active.privateHosts.Add(directory);
         }
 
@@ -97,7 +98,7 @@ namespace Crossing
             var outer = current.Value;
             // Only the actual registered delegate can establish a rerun target.
             // Nested probes inherit it. Text supplied for diagnostics has no authority.
-            string? key = Array.Find(Checks.Suites, item => item.Key == title && item.Test == test).Key;
+            string? key = Array.Find(Checks.Suites, item => item.Key == title && item.Test == test)?.Key;
             var scope = new Scenario(title, replay, destination ?? outer?.output ?? outer?.native?.Original, silent || outer?.quiet == true,
                 key ?? outer?.suite)
             {
@@ -112,7 +113,7 @@ namespace Crossing
                 if (key == null) scope.native = outer?.native;
                 // Drill stores a separate format. The save-host checks own
                 // their isolated player and developer directories themselves.
-                else if (key is not ("DRILL" or "SAVE_HOST" or "RECORDED_PAIR") && ScenarioCommand.Native(key))
+                else if (Checks.Resolve(key).Recording == Checks.Policy.Host)
                     scope.native = new NativeCapture();
                 test();
                 scope.Finish();

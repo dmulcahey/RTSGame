@@ -1,5 +1,6 @@
 """Supervise one diagnostic worker. Replay only trusted local case directories."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -157,6 +158,40 @@ def observe(process, out, timeout, limit, report):
         time.sleep(min(.05, timeout / 4))
 
 
+@contextmanager
+def owned(command, *, cwd=None, env=None, stdout=None, stderr=None):
+    """One owned session for a check and its native helper, even on interruption."""
+    def interrupted(signum, _):
+        raise SystemExit(128 + signum)
+
+    previous = {}
+    with subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                          stdout=stdout, stderr=stderr, start_new_session=True) as proc:
+        try:
+            if threading.current_thread() is threading.main_thread():
+                for sig in (signal.SIGTERM, signal.SIGHUP):
+                    previous[sig] = signal.signal(sig, interrupted)
+            yield proc
+        finally:
+            # A crashed worker can leave its child holding a pipe or socket.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+
+
+def command(argv, *, timeout, **options):
+    """Checks have a wall bound only. A slow assertion is not a frozen match."""
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("Expected a finite positive command limit")
+    with owned(argv, **options) as proc:
+        stdout, stderr = proc.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
 def supervise(worker, out, manifest):
     report = dict(status="invalid", kind="recorder-error", tick=None, phase="startup", exitCode=None)
     log = bytearray()
@@ -165,28 +200,19 @@ def supervise(worker, out, manifest):
         dotnet = shutil.which("dotnet")
         if dotnet and worker.with_suffix(".runtimeconfig.json").exists():
             launch = [dotnet, str(worker.with_suffix(".dll"))]
-        with subprocess.Popen([*launch, "--out", str(out), *manifest["args"]],
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL, start_new_session=True) as proc:
+        with owned([*launch, "--out", str(out), *manifest["args"]],
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
             reader = threading.Thread(target=log_tail, args=(proc.stdout, log), daemon=True)
-            try:
-                reader.start()
-                observe(proc, out, manifest["timeout"], manifest["limit"], report)
-            finally:
-                # Include the owned loopback host if the worker could not dispose it.
-                if proc.poll() != 0:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                report["exitCode"] = proc.wait()
-                reader.join(timeout=1)
-                if report["status"] == "incident":
-                    final = progress_tick(out / "progress.bin")
-                    if final >= 0:
-                        if report["tick"] is not None and final < report["tick"]:
-                            raise ValueError("Final progress counter regression")
-                        report["tick"] = final
+            reader.start()
+            observe(proc, out, manifest["timeout"], manifest["limit"], report)
+        report["exitCode"] = proc.returncode
+        reader.join(timeout=1)
+        if report["status"] == "incident":
+            final = progress_tick(out / "progress.bin")
+            if final >= 0:
+                if report["tick"] is not None and final < report["tick"]:
+                    raise ValueError("Final progress counter regression")
+                report["tick"] = final
     except (OSError, ValueError, KeyError) as exc:
         report.update(status="invalid", kind="recorder-error", error=str(exc))
     (out / "worker.log").write_bytes(log)

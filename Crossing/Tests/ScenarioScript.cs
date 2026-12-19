@@ -15,6 +15,20 @@ namespace Crossing
         internal const int Version = 1;
         internal static int Assertions(string json) => Parse(json).Assertions;
 
+        // Inspection binds only the opening selectors. Do not apply any
+        // orders or claim the assertions passed until the case actually runs.
+        internal static (int Tick, int Applied, Func<Duel, (int Seat, Dictionary<string, int> Actors)> Select)
+            Opening(string json)
+        {
+            var script = Parse(json);
+            return (script.Tick, script.Applied, game =>
+            {
+                var branch = new Branch(game);
+                script.Steps[0](branch);
+                return (branch.Perspective, branch.Actors);
+            });
+        }
+
         internal static RecordedMatch Run(string json, RecordedMatch source, Action<Duel>? observe = null)
         {
             var script = Parse(json);

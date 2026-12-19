@@ -201,6 +201,17 @@ namespace Crossing
             Require(game.Apply(0, new Directive(Maneuver.Concede)), "Terminal recording");
             var archive = RecordedMatch.Decode(recorder.Capture().Encode());
             archive.Verify();
+            int left = archive.Position(1, true), right = archive.Position(1);
+            for (int n = left; n <= right; n++)
+                Require(ScenarioCommand.Position(archive, 1, n, -1) == (left, n, right) &&
+                    ScenarioCommand.Position(archive, 1, -1, n - left) == (left, n, right),
+                    "Watch and replay disagree on a paused operation");
+            foreach (var (absolute, relative) in new[] { (left, 0), (right+1, -1), (left-1, -1), (-1, right-left+1) })
+            {
+                try { ScenarioCommand.Position(archive, 1, absolute, relative); }
+                catch (ArgumentException) { continue; }
+                throw new InvalidOperationException("Invalid cursor conversion accepted.");
+            }
             var first = archive.Fork(1, held);
             Require(first.Paused && first.ConfigRevision == 0 && first.Config.Fog == fog, "Same-tick rewind");
             first.Step();

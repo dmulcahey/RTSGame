@@ -12,15 +12,16 @@ namespace Crossing
     internal static class ScenarioCommand
     {
         private const string Usage = @"Tools/scenario.sh verify MATCH
-                  replay MATCH [--at T] [--applied N]
-                  fork MATCH --at T --output FILE [--applied N] [--ticks N] [--ai recorded|none|west|east|both]
+                  replay MATCH [--at T] [--applied N | --inputs N] [--case CASE]
+                  fork MATCH --at T --output FILE [--applied N | --inputs N] [--ticks N] [--ai recorded|none|west|east|both]
                   run CASE MATCH [--output ROOT]
                   migrate CASE MATCH [--baseline PRIOR] [--output ROOT]
                   regress BUNDLE [--output ROOT] [--allow-native 1]
-                  list
+                  list [--json]
                   suite NAME
                   record --output FILE [--seed N] [--ticks N] [--starts N]
-An operation position is the absolute number of inputs already applied. Omit it to include the entire tick.
+--applied counts inputs since the archive began. Watch --inputs counts inputs within this tick.
+Omit both for the end of the tick. --case resolves the script's opening seat and actors without running steps.
 All artifacts are private. Exports require new files. Successful migrations and failures get separate folders.";
 
         private sealed class Arguments
@@ -49,15 +50,38 @@ All artifacts are private. Exports require new files. Successful migrations and 
             }
             internal void End()
             {
-                if (flags.Count != 0 || words.Count != 0) throw new ArgumentException("Unexpected options.\n" + Usage);
+                if (flags.Count != 0 || words.Count != 0)
+                    throw new ArgumentException("Unexpected option " + (flags.Keys.FirstOrDefault() ?? words.Peek()) + ".\n" + Usage);
             }
+        }
+
+        internal static (int First, int Applied, int Last) Position(RecordedMatch source, int tick, int applied, int inputs)
+        {
+            int first = source.Position(tick, true), last = source.Position(tick);
+            if (inputs < -1 || inputs > last - first || applied < -1 || (inputs != -1 && applied != -1))
+                throw new ArgumentException("Select either --inputs within the tick or --applied from the archive.");
+            if (applied == -1) applied = inputs == -1 ? last : first + inputs;
+            if (applied < first || applied > last)
+                throw new ArgumentException($"--applied at tick {tick} must be in [{first}, {last}].");
+            return (first, applied, last);
         }
 
         internal static int Run(string[] args)
         {
             try
             {
-                if (args.Length == 0 || args[0] is "help" or "--help") { Console.WriteLine(Usage); return 0; }
+                if (args.Length == 0 || args[0] is "help" or "--help")
+                {
+                    Console.WriteLine(Usage);
+                    foreach (var item in Checks.Suites)
+                        Console.WriteLine($"  {item.Key} ({item.Flag}) {item.Execution} {item.Recording} [{item.Tags}]");
+                    return 0;
+                }
+                if (args.SequenceEqual(new[] { "list", "--json" }))
+                {
+                    Console.Write(Json(Checks.Suites.Select(suite => suite.Description)));
+                    return 0;
+                }
                 var a = new Arguments(args);
                 string command = a.Word();
                 switch (command)
@@ -117,7 +141,8 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             DrillScenarios.Verify(file);
                             break;
                         }
-                        var source = RecordedMatch.Read(Read(file));
+                        var bytes = Read(file);
+                        var source = RecordedMatch.Read(bytes);
                         if (command == "verify")
                         {
                             a.End();
@@ -125,14 +150,34 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             Console.Write(Json(Summary(source)));
                             break;
                         }
-                        int tick = a.Number("at", command == "fork" ? -1 : source.EndTick);
-                        int applied = a.Number("applied", -1);
+                        string? script = command == "replay" ? a.Flag("case") : null;
+                        var scene = script == null ? default : ScenarioScript.Opening(ScenarioUpgrade.Convert(Text(Read(script, Limit))));
+                        int tick = a.Number("at", script != null ? scene.Tick : command == "fork" ? -1 : source.EndTick);
                         if (tick < 0) throw new ArgumentException("Select a fork tick with --at.");
+                        int inputs = a.Number("inputs", -1);
+                        var (first, applied, last) = Position(source, tick,
+                            a.Number("applied", script != null && inputs == -1 ? scene.Applied : -1), inputs);
                         if (command == "replay")
                         {
                             a.End();
+                            if (script != null && (scene.Tick != tick || applied != (scene.Applied == -1 ? last : scene.Applied)))
+                                throw new ArgumentException("Replay position conflicts with the case opening.");
                             var cursor = source.Open(tick, applied);
+                            var (pov, ids) = script == null ? (-1, new Dictionary<string, int>()) : scene.Select!(cursor.Game);
+                            var actors = new Dictionary<string, object>();
+                            if (ids.Count > 0)
+                            {
+                                var view = cursor.Game.View(pov);
+                                foreach (var (alias, id) in ids)
+                                {
+                                    var unit = view.Units.Single(u => u.Id == id);
+                                    actors.Add(alias, new { id, kind = unit.Kind.ToString(), seat = unit.Seat,
+                                        x = unit.X, y = unit.Y, heading = unit.Heading });
+                                }
+                            }
                             Console.Write(Json(new { cursor.Tick, cursor.Applied, cursor.RestoredTick,
+                                cursor = new { tick, first, applied, last, inputs = applied - first,
+                                    sourceSha256 = Hash(bytes).ToLowerInvariant(), pov, actors },
                                 fingerprint = Hash(cursor.Game.SaveState()), original = Summary(source),
                                 observations = Recent(source, cursor.Game, cursor.Applied) }));
                             break;
@@ -155,13 +200,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
             }
         }
 
-        // A future suite is never implicitly approved for unattended native
-        // launch. Only keys from the compiled registry are dispatchable.
-        internal static bool Native(string key) => key is not (
-            "SCENARIOS" or "SCENARIO_LIMITS" or "RIDGE_ROLES" or "RIDGE_OPENINGS" or "OUTPOST" or "BOARD_LIBRARY" or "OPPOSED_COAST" or
-            "COAST_EXPEDITION" or "COAST_OPENING" or "ESTUARY" or "SITING" or "TRAIL" or "REACH" or
-            "TACTICS" or "STANDARD" or "RIDGE_SCENARIOS" or "RIDGE_MANAGED" or "DUEL_MANAGED" or
-            "LAYOUT" or "ROLE_SURVEY" or "DRILL_MANAGED");
+        internal static bool Native(string key) => Checks.Resolve(key).NeedsHost;
 
         private static readonly string[] Switches = { "CROSSING_FULL_RIDGE", "CROSSING_FULL_DUEL",
             "CROSSING_RIDGE_FOCUS", "CROSSING_COAST_SWEEP", "CROSSING_WILD_SWEEP" };

@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.IO;
+using System.Linq;
 using Crossing;
 
 internal static partial class Checks
@@ -42,7 +43,7 @@ internal static partial class Checks
         }
         // Keep all pre-existing environment entry points and their priority.
         foreach (var group in Suites)
-            if (Environment.GetEnvironmentVariable("CROSSING_" + group.Key) == "1")
+            if (Environment.GetEnvironmentVariable(group.Flag) == "1")
             {
                 Suite(group.Key);
                 return;
@@ -51,64 +52,91 @@ internal static partial class Checks
     }
 
     private static string Host => Path.GetFullPath("Builds/Host/CrossingServer");
-    internal static readonly (string Key, Action Test)[] Suites =
+    // Every entry declares how it records and which process it needs.
+    // Keep table order: the first enabled environment selector wins.
+    internal enum Policy { Managed, ExplicitRecorder, Host, PrivateHost, ManagedDrill, NativeDrill }
+    internal sealed record Entry(string Key, Policy Recording, string Tags, Action Test)
     {
-        ("WATCH_PRESSURE", DuelChecks.WatchPressure),
-        ("SCALE_OPENING", DuelChecks.OpeningDeliveries),
-        ("SCALE_HARVEST", DuelChecks.ScaleHarvest),
-        ("SCALE", () => RunProbes(DuelChecks.ScaleOpenings, DuelChecks.OpeningDeliveries,
+        internal string Flag => "CROSSING_" + Key;
+        internal bool NeedsHost => Recording switch
+        {
+            Policy.Managed or Policy.ExplicitRecorder or Policy.ManagedDrill => false,
+            Policy.Host or Policy.PrivateHost or Policy.NativeDrill => true,
+            _ => throw new InvalidOperationException("Unknown capture policy")
+        };
+        internal string Execution => NeedsHost ? "native" : "managed";
+        internal object Description => new
+        {
+            key = Key, aliases = new[] { Flag }, execution = Execution, host = NeedsHost,
+            recording = Recording.ToString(), capabilities = Tags.Split(' ')
+        };
+    }
+
+    internal static readonly Entry[] Suites =
+    {
+        new("WATCH_PRESSURE", Policy.Managed, "movement combat", DuelChecks.WatchPressure),
+        new("SCALE_OPENING", Policy.Managed, "movement harvest", DuelChecks.OpeningDeliveries),
+        new("SCALE_HARVEST", Policy.Managed, "harvest alloy rare", DuelChecks.ScaleHarvest),
+        new("SCALE", Policy.Managed, "movement harvest combat production bridges landing network interface", () => RunProbes(DuelChecks.ScaleOpenings, DuelChecks.OpeningDeliveries,
             DuelChecks.ScaleHarvest, DuelChecks.ScaleGeometryChecks, DuelChecks.ScaleCollisionChecks,
             DuelChecks.ScaleCombat, DuelChecks.IntentChecks, DuelChecks.ScaleIndustrialChecks,
             DuelChecks.RidgeScaledBridgeChecks, DuelChecks.ScaledCapacityChecks, DuelChecks.ScaleWire,
             DuelChecks.ScaleScenery, DuelChecks.ScaleSea, DuelChecks.ScaleLens)),
-        ("SCENARIOS", () => RunProbes(MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.OpponentStateChecks,
+        new("SCENARIOS", Policy.ExplicitRecorder, "movement production bridges grid research combat", () => RunProbes(MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.OpponentStateChecks,
                 DuelChecks.MatchStateChecks, DuelChecks.RecordingChecks,
                 DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,
                 DuelChecks.ScenarioScriptChecks, DuelChecks.ScenarioUpgradeChecks, DuelChecks.ScenarioCaseChecks, ScenarioHarnessChecks.Run,
                 DuelChecks.ReplayWatchChecks, DuelChecks.MatchLibraryChecks)),
-        ("SCENARIO_LIMITS", DuelChecks.ScenarioLimits),
-        ("RECORDED_PAIR", () => RecordedPair.Run(Host)),
-        ("SAVE_HOST", () => SaveHostChecks.Run(Host)),
-        ("DRILL", DrillScenarios.Run),
-        ("DRILL_MANAGED", DrillScenarios.Managed),
-        ("ROLE_HOST", () => NetworkChecks.RoleHost(Host)),
-        ("RIDGE_ROLES", () => RunProbes(DuelChecks.FieldReports, DuelChecks.SpecialistSettings, DuelChecks.TacticalIntegration,
+        new("SCENARIO_LIMITS", Policy.ExplicitRecorder, "memory", DuelChecks.ScenarioLimits),
+        new("RECORDED_PAIR", Policy.PrivateHost, "network", () => RecordedPair.Run(Host)),
+        new("SAVE_HOST", Policy.PrivateHost, "network", () => SaveHostChecks.Run(Host)),
+        new("DRILL", Policy.NativeDrill, "movement network", DrillScenarios.Run),
+        new("DRILL_MANAGED", Policy.ManagedDrill, "movement", DrillScenarios.Managed),
+        new("ROLE_HOST", Policy.Host, "network", () => NetworkChecks.RoleHost(Host)),
+        new("RIDGE_ROLES", Policy.Managed, "harvest production construction bridges research grid", () => RunProbes(DuelChecks.FieldReports, DuelChecks.SpecialistSettings, DuelChecks.TacticalIntegration,
                 DuelChecks.ConvoyChecks, DuelChecks.CustodianServices, DuelChecks.FarShoreServices,
                 DuelChecks.IndustrialHarvest, DuelChecks.SpecialistBridges, DuelChecks.LandmarkChecks,
                 DuelChecks.FabricationChecks, DuelChecks.BayTraffic,
                 DuelChecks.Endings, DuelChecks.DecisionOrder, DuelChecks.ReactionCadence,
                 DuelChecks.PowerCut, DuelChecks.ScoutOrders, DuelChecks.RaidRecovery)),
-        ("RIDGE_OPENINGS", () => RunProbes(DuelChecks.FactionOpponent, DuelChecks.CoastExpedition)),
-        ("OUTPOST", DuelChecks.OutpostChecks),
-        ("BOARD_LIBRARY", () => RunProbes(DuelChecks.BoardLibraryChecks, DuelChecks.ShoreAgreement)),
-        ("OPPOSED_COAST", DuelChecks.OpposedCoast),
-        ("COAST_EXPEDITION", DuelChecks.CoastExpedition),
-        ("COAST_OPENING", DuelChecks.CoastOpening),
-        ("ESTUARY", () => RunProbes(Estuary, DuelChecks.RidgeAdminV2)),
-        ("ESTUARY_HOST", () => NetworkChecks.CoastHost(Host)),
-        ("SITING_HOST", NetworkChecks.FreeHost),
-        ("SITING", () => RunProbes(DuelChecks.RidgeAdminV2, DuelChecks.SiteTrial, DuelChecks.WatchParity)),
-        ("TRAIL", () => RunProbes(DuelChecks.RidgeAdminV2, DuelChecks.TrailChecks)),
-        ("TRAIL_HOST", () => NetworkChecks.LiveCrossings(Host)),
-        ("FRONTIER", () => { NetworkChecks.Frontier(Host); DuelChecks.FrontierArea(); DuelChecks.FrontierRoutes(); DuelChecks.WatchPressure(); DuelChecks.WatchParity(); }),
-        ("REACH", DuelChecks.ReachChecks),
-        ("TACTICS", () => RunProbes(DuelChecks.DetectorService, DuelChecks.Woodland, DuelChecks.BrokenSupply)),
-        ("STANDARD", DuelChecks.StandardChecks),
-        ("RIDGE_SCENARIOS", () => RunProbes(NetworkChecks.DeadPosition, DuelChecks.RidgeFocus)),
-        ("RIDGE_FOCUS", () => RunProbes(Estuary, DuelChecks.SiteTrial, DuelChecks.ReachChecks, DuelChecks.RidgeFocus, NetworkChecks.Run)),
-        ("ROLE_SURVEY", NetworkChecks.RoleSurvey),
-        ("RIDGE_MANAGED", () => RunProbes(DuelChecks.RidgeFocus, DuelChecks.SiteTrial, DuelChecks.ReachChecks, DuelChecks.FrontierArea, DuelChecks.FrontierRoutes, DuelChecks.WatchPressure, DuelChecks.WatchParity)),
-        ("DUEL_MANAGED", DuelChecks.Run),
-        ("LAYOUT", LayoutChecks.Run),
-        ("NETWORK", NetworkChecks.Run),
+        new("RIDGE_OPENINGS", Policy.Managed, "movement coast", () => RunProbes(DuelChecks.FactionOpponent, DuelChecks.CoastExpedition)),
+        new("OUTPOST", Policy.Managed, "construction", DuelChecks.OutpostChecks),
+        new("BOARD_LIBRARY", Policy.Managed, "coast", () => RunProbes(DuelChecks.BoardLibraryChecks, DuelChecks.ShoreAgreement)),
+        new("OPPOSED_COAST", Policy.Managed, "coast combat", DuelChecks.OpposedCoast),
+        new("COAST_EXPEDITION", Policy.Managed, "coast", DuelChecks.CoastExpedition),
+        new("COAST_OPENING", Policy.Managed, "coast", DuelChecks.CoastOpening),
+        new("ESTUARY", Policy.Managed, "coast harvest landing movement", () => RunProbes(Estuary, DuelChecks.RidgeAdminV2)),
+        new("ESTUARY_HOST", Policy.Host, "coast network", () => NetworkChecks.CoastHost(Host)),
+        new("SITING_HOST", Policy.Host, "construction network", NetworkChecks.FreeHost),
+        new("SITING", Policy.Managed, "construction", () => RunProbes(DuelChecks.RidgeAdminV2, DuelChecks.SiteTrial, DuelChecks.WatchParity)),
+        new("TRAIL", Policy.Managed, "movement", () => RunProbes(DuelChecks.RidgeAdminV2, DuelChecks.TrailChecks)),
+        new("TRAIL_HOST", Policy.Host, "movement network", () => NetworkChecks.LiveCrossings(Host)),
+        new("FRONTIER", Policy.Host, "movement network combat", () => { NetworkChecks.Frontier(Host); DuelChecks.FrontierArea(); DuelChecks.FrontierRoutes(); DuelChecks.WatchPressure(); DuelChecks.WatchParity(); }),
+        new("REACH", Policy.Managed, "movement", DuelChecks.ReachChecks),
+        new("TACTICS", Policy.Managed, "supply jamming", () => RunProbes(DuelChecks.DetectorService, DuelChecks.Woodland, DuelChecks.BrokenSupply)),
+        new("STANDARD", Policy.Managed, "movement", DuelChecks.StandardChecks),
+        new("RIDGE_SCENARIOS", Policy.Managed, "combat research supply", () => RunProbes(NetworkChecks.DeadPosition, DuelChecks.RidgeFocus)),
+        new("RIDGE_FOCUS", Policy.Host, "movement coast landing supply network", () => RunProbes(Estuary, DuelChecks.SiteTrial, DuelChecks.ReachChecks, DuelChecks.RidgeFocus, NetworkChecks.Run)),
+        new("ROLE_SURVEY", Policy.Managed, "construction", NetworkChecks.RoleSurvey),
+        new("RIDGE_MANAGED", Policy.Managed, "construction production combat death repair capture jamming supply salvage engineering bridges shelter grid research movement", () => RunProbes(DuelChecks.RidgeFocus, DuelChecks.SiteTrial, DuelChecks.ReachChecks, DuelChecks.FrontierArea, DuelChecks.FrontierRoutes, DuelChecks.WatchPressure, DuelChecks.WatchParity)),
+        new("DUEL_MANAGED", Policy.Managed, "movement harvest alloy rare construction production research combat death repair capture jamming supply salvage engineering bridges shelter grid", DuelChecks.Run),
+        new("LAYOUT", Policy.Managed, "interface", LayoutChecks.Run),
+        new("NETWORK", Policy.Host, "network", NetworkChecks.Run),
     };
 
-    internal static void Suite(string key)
+    // A newly introduced alias cannot silently take another suite's name.
+    private static readonly System.Collections.Generic.Dictionary<string, Entry> Selectors =
+        Suites.SelectMany(s => new[] { (s.Key, s), (s.Flag, s) }).ToDictionary(pair => pair.Item1, pair => pair.s);
+
+    internal static Entry Resolve(string name) => Selectors.TryGetValue(name, out var item)
+        ? item : throw new ArgumentException("Unknown scenario suite " + name);
+
+    internal static void Suite(string name)
     {
-        var group = Array.Find(Suites, g => g.Key == key);
-        if (group.Test == null) throw new ArgumentException("Unknown scenario suite " + key);
+        var group = Resolve(name);
+        string key = group.Key;
         string? previous = Environment.GetEnvironmentVariable("CROSSING_RECORD_DIR");
-        string flag = "CROSSING_" + key;
+        string flag = group.Flag;
         string? priorFlag = Environment.GetEnvironmentVariable(flag);
         try
         {
@@ -128,7 +156,7 @@ internal static partial class Checks
         Suite("SCALE");
         Suite("DUEL_MANAGED");
         Suite("NETWORK");
-        LayoutChecks.Run();
+        Suite("LAYOUT");
         FilmChecks.Run();
         Suite("DRILL");
     }
