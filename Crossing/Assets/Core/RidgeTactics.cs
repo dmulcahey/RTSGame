@@ -343,16 +343,21 @@ namespace Crossing
                     if(witnessed[s,i]!=siteHits[i] && SeesFeature(s,i)) witnessed[s,i]=siteHits[i];
             }
         }
+        private RidgeFeature ReportedFeature(int seat,bool all,int id)
+        {
+            bool seen=all || SeesFeature(seat,id);
+            return new RidgeFeature
+            {
+                Seen=seen,
+                Health=seen ? FeatureHealth(id) : Math.Max(0,RidgeFeature.Strength(Config,id)-witnessed[seat,id])
+            };
+        }
+
         private RidgeFeature[] SurveyFeatures(int seat,bool all)
         {
             var state=new RidgeFeature[RidgeFeature.Limit];
             for(int id=0;id<state.Length;id++)
-            {
-                if(!RidgeFeature.Exists(layout,id)) continue;
-                bool seen=all || SeesFeature(seat,id);
-                state[id].Seen=seen;
-                state[id].Health=seen?FeatureHealth(id):Math.Max(0,RidgeFeature.Strength(Config,id)-witnessed[seat,id]);
-            }
+                if(RidgeFeature.Exists(layout,id)) state[id]=ReportedFeature(seat,all,id);
             return state;
         }
     }

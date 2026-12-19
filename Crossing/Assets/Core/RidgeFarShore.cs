@@ -293,15 +293,15 @@ namespace Crossing
             foreach(var u in units) if(u.Seat==seat && u.Kind==Hull.Base) u.Detail.Deployed=true;
         }
 
-        private bool FarOrder(Unit u,FieldOp op,int target)
+        private bool FarOrder(Unit u,FieldOp op,int target,ref OrderDecision decision)
         {
             int seat=u.Seat;
             if(u.Kind==Hull.Base)
             {
                 if(reserveSurveyorSpent[seat] || lastJobId[seat]==int.MaxValue) return false;
-                u.Training.Enqueue(new TrainingOrder(++lastJobId[seat],Hull.Thimble,Config.Duration(Hull.Thimble),
+                decision.Job = ReserveTraining(u, new TrainingOrder(++lastJobId[seat],Hull.Thimble,Config.Duration(Hull.Thimble),
                     0,0,Config.DeployTicks,null){Stats=QuoteStats(seat,Hull.Thimble)});
-                if(u.Training.Count==1) PromoteTraining(u);
+                decision.Pending = u.Training.Count;
                 return true;
             }
             if(op==FieldOp.StandDown)

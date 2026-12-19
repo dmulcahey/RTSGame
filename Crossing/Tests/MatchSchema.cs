@@ -17,7 +17,7 @@ namespace Crossing
         {
             // Per-instance query epochs and observers have no archived identity.
             if (owner == typeof(Duel) && field is "<Phase>k__BackingField" or "<Operation>k__BackingField" or
-                "<Revision>k__BackingField" or "PhaseChanged") return true;
+                "<Revision>k__BackingField" or "PhaseChanged" or "OrderChanged") return true;
             // V1/2 rebuild the installed design at load. Site and works
             // references mirror that same immutable match definition.
             if (owner == typeof(RidgeMap) && field == "<Scale>k__BackingField") return true;

@@ -110,10 +110,12 @@ namespace Crossing
         private static readonly FieldOp[] plant={ FieldOp.Deploy }, pack={ FieldOp.Pack },
             watch={ FieldOp.Service }, leave={ FieldOp.StandDown };
 
+        private static bool CanOperate(int seat,Side own,Contact actor) =>
+            actor.Seat==seat && actor.Health>0 && actor.BuildTicks==0 && RidgeDesigns.Supports(own,actor.Kind);
+
         public static FieldOp[] Options(DuelView v,Contact actor)
         {
-            if(actor.Seat!=v.Seat || actor.Health<=0 || actor.BuildTicks!=0 ||
-               !RidgeDesigns.Supports(v.Own,actor.Kind)) return Array.Empty<FieldOp>();
+            if(!CanOperate(v.Seat,v.Own,actor)) return Array.Empty<FieldOp>();
             switch(actor.Kind)
             {
                 case Hull.Patrol: case Hull.Heavy: return actor.Detail.Deployed ? pack : plant;
@@ -123,7 +125,7 @@ namespace Crossing
                 case Hull.Sluice: case Hull.Sifter: return HarvestOptions(v,actor);
                 case Hull.Thimble:
                     var ops=FarOptions(v,actor);
-                    if(actor.Detail.Mode==FieldOp.None && actor.Cargo>0)
+                    if(LoadedThimble(actor))
                     {
                         Array.Resize(ref ops,ops.Length+1);
                         ops[ops.Length-1]=FieldOp.Unload;
@@ -161,14 +163,20 @@ namespace Crossing
             return "";
         }
 
-        private static bool Handling(Hull kind,FieldOp op) =>
+        internal static bool Handling(Hull kind,FieldOp op) =>
             kind is Hull.Sluice or Hull.Sifter || kind==Hull.Thimble && op==FieldOp.Unload;
+
+        private static string OperationShape(bool offered,Hull kind,FieldOp op,int target)
+        {
+            if(!offered) return "Choose an available action.";
+            return (Targeted(op,kind) ? target<=0 : target!=0) ? "Choose a valid target." : "";
+        }
 
         public static string Need(DuelView v,Contact actor,FieldOp op,int target)
         {
-            if(Array.IndexOf(Options(v,actor),op)<0) return "Choose an available action.";
-            if(Targeted(op,actor.Kind) ? target<=0 : target!=0) return "Choose a valid target.";
-            if(Handling(actor.Kind,op)) return HarvestNeed(v,actor,op,target);
+            if(Handling(actor.Kind,op)) return CargoOperation(new RidgeHarvestFacts(v),actor,op,target,out _);
+            string shape=OperationShape(Array.IndexOf(Options(v,actor),op)>=0,actor.Kind,op,target);
+            if(shape.Length!=0) return shape;
             return actor.Kind switch
             {
                 Hull.Clinic or Hull.Ward or Hull.Cradle or Hull.Bailiff => CivicNeed(v,actor,op,target),
@@ -234,11 +242,12 @@ namespace Crossing
             return support.Reason(kind,works[seat],!Config.Progression || study[seat].Branch!=0)=="";
         }
 
-        private bool Operate(Unit u,Directive order)
+        private bool Operate(Unit u,Directive order,ref OrderDecision decision)
         {
             if(!RidgeStanding.Valid(order.Action,u.Id,order.X,order.Y)) return false;
             FieldOp op=(FieldOp)order.X;
             int target=order.Y;
+            if(RidgeActions.Handling(u.Kind,op)) return HarvestOrder(u,order);
             var view=RidgeView(u.Seat);
             var actor=Array.Find(view.Units,c=>c.Id==u.Id);
             if(actor==null || RidgeActions.Need(view,actor,order)!="") return false;
@@ -252,14 +261,19 @@ namespace Crossing
                         ReleaseTask(u);
                         u.Duty=Duty.Off;
                         u.Detail=new FieldDetail { Mode=op, Deployed=true };
+                        // A field report extends sight before the next order,
+                        // even when the simulation clock is paused.
+                        if(u.Kind==Hull.Scout && layout.WorldScale && Config.Fog)
+                        {
+                            ObservePassages();
+                            ObserveBuildings();
+                        }
                     }
                     return true;
                 case Hull.Clinic: case Hull.Ward: case Hull.Cradle: case Hull.Bailiff:
                     return CivicOrder(u,op,target);
                 case Hull.Mover: case Hull.Procession: return LandmarkOrder(u,op,target,order);
-                case Hull.Sluice: case Hull.Sifter: case Hull.Thimble when op==FieldOp.Unload:
-                    return HarvestOrder(u,op,target);
-                default: return FarOrder(u,op,target);
+                default: return FarOrder(u,op,target,ref decision);
             }
         }
     }

@@ -112,7 +112,7 @@ namespace Crossing
             if(u.RouteHeld)
                 return ("Route held · K for crossings","Check spans with K. Choose\na new move on clear ground.");
             if(u.Standby==Standby.NoWork && u.WorldScale)
-                return ("Order ended · target unavailable","Select a new target or route.");
+                return RidgeOrderResult.Describe(u.Orders.Length==0 ? RidgeReason.QueueEnded : RidgeReason.Target);
             if(u.Standby==Standby.NoWork)
                 return ("Escort ended · ally unavailable","Select a guard and one ally.\nChoose Escort to reassign.");
             if(u.EscortId<=0) return (Reason(u.Standby),"");
@@ -219,7 +219,7 @@ namespace Crossing
             var roster=Recruitment(p.Seat);
             if(roster.Strength(p.Product)>=p.Maintain) return Standby.Enough;
             if(p.Training.Count>0) return p.State==Work.Blocked ? Standby.Stalled : Standby.Paid;
-            return RidgeEnqueue(p,p.Product,0,roster,keepAlloy[p.Seat],keepRare[p.Seat]);
+            return RidgeEnqueue(p,p.Product,0,roster,out _,keepAlloy[p.Seat],keepRare[p.Seat]);
         }
 
         private bool SupplyKnown(int seat,int id)

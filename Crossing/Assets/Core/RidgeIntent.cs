@@ -24,7 +24,7 @@ namespace Crossing
         private bool CanAppend(Unit u, Directive d)
         {
             if (!BothReady || !RidgeStats.Mobile(u.Kind) || u.Speed <= 0 || u.BuildTicks > 0 ||
-                u.Orders?.Count >= DirectiveCodec.QueueLimit || !DirectiveCodec.Queued(d, u.Id)) return false;
+                !DirectiveCodec.Queued(d, u.Id)) return false;
             switch (d.Action)
             {
                 case Maneuver.March:
@@ -55,11 +55,10 @@ namespace Crossing
             Stationary(u) && !u.RouteHeld && u.EscortId == 0 && u.AttackId <= 0 &&
             u.AimSite < 0 && !u.AimWorks && u.NodeId < 0 && u.RepairId < 0 && u.ResupplyId == 0;
 
-        private bool RidgeIntent(int seat, Directive order, out bool queued)
+        private bool RidgeIntent(int seat, Directive order, ref OrderDecision decision)
         {
-            queued = false;
-            if (!DirectiveCodec.ValidExtension(order, layout.WorldScale)) return false;
-            if (!layout.WorldScale) return RidgeOrder(seat, order);
+            if (!DirectiveCodec.ValidExtension(order, layout.WorldScale)) return decision.Refuse(RidgeReason.InvalidOrder);
+            if (!layout.WorldScale) return RidgeOrder(seat, order, ref decision);
             var flags = order.Flags;
             var action = order.Action;
 
@@ -68,17 +67,20 @@ namespace Crossing
             var u = order.Unit > 0 ? Find(order.Unit) : null;
             if ((flags & OrderFlags.Append) != 0)
             {
-                if (u == null || u.Seat != seat || u.Health <= 0 || !CanAppend(u, order)) return false;
+                if (u == null || u.Seat != seat || u.Health <= 0) return decision.Refuse(RidgeReason.Unavailable);
+                if (u.Orders?.Count >= DirectiveCodec.QueueLimit) return decision.Refuse(RidgeReason.QueueFull);
+                if (!CanAppend(u, order)) return false;
                 if (!FinishedIntent(u) || u.Orders?.Count > 0)
                 {
                     (u.Orders ??= new Queue<Directive>()).Enqueue(order);
-                    queued = true;
+                    decision.Queued = true;
+                    decision.Pending = u.Orders.Count;
                     return true;
                 }
             }
             if (u == null || u.Seat != seat || !ChangesIntent(u, action) ||
                 action == Maneuver.Duty && (u.Kind == Hull.Scout || u.Duty == Duty.Off && order.X == (int)Duty.Off))
-                return RidgeOrder(seat, order);
+                return RidgeOrder(seat, order, ref decision);
 
             // Routing and return-leg selection need the new policy during
             // validation. Rejected replacements keep the previous assignment.
@@ -92,7 +94,7 @@ namespace Crossing
             // before clearing the hold, including an unpaid pickup.
             bool resume = action == Maneuver.Gather && u.Kind == Hull.Worker && u.NodeId == order.X &&
                 u.RouteHeld && Committed(u) && !(u.Path?.Count > 0);
-            if (!RidgeOrder(seat, order) || resume && !RidgeRoute(u, u.TargetX, u.TargetY))
+            if (!RidgeOrder(seat, order, ref decision) || resume && !RidgeRoute(u, u.TargetX, u.TargetY))
             {
                 u.Flags = prior;
                 u.Duty = duty;
@@ -151,7 +153,11 @@ namespace Crossing
                 {
                     if (leg.Action != Maneuver.March)
                     {
+                        // The failed ID leg ends the whole route, including a
+                        // valid later return. Do not disclose why the ID failed.
                         u.Standby = Standby.NoWork;
+                        OrderChanged?.Invoke(new RidgeOrderResult(Tick, u.Seat, u.Id,
+                            RidgeOrderStage.Refused, RidgeReason.QueueEnded));
                         continue;
                     }
                     u.Flags = leg.Flags;

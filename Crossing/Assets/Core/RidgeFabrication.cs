@@ -143,12 +143,12 @@ namespace Crossing
         // Cranes and substations produce one unique landmark each. The paid
         // ticket already persists its nonzero Bay marker, and its producer's
         // planned footprint persists independently of rally and stop orders.
-        private bool RidgeTrain(Unit producer,Directive order)
+        private bool RidgeTrain(Unit producer,Directive order,ref OrderDecision decision)
         {
             var kind=(Hull)order.X;
             bool exact=(order.Flags&OrderFlags.Exact)!=0;
             if(!layout.WorldScale || !RidgeDesigns.Landmark(kind))
-                return (!layout.WorldScale || !exact) && RidgeEnqueue(producer,kind,order.Y);
+                return (!layout.WorldScale || !exact) && RidgeEnqueue(producer,kind,order.Y,ref decision);
             if(order.Y!=0 || RidgeFabrication.Product(producer.Kind)!=kind) return false;
             var v=RidgeView(producer.Seat);
             var host=Array.Find(v.Units,c=>c.Id==producer.Id);
@@ -156,16 +156,16 @@ namespace Crossing
             RidgeSite lot;
             if(exact)
             {
-                if(RidgeFabrication.AssemblyNeed(v,host,kind,order)!="") return false;
+                if(RidgeFabrication.AssemblyNeed(v,host,kind,order)!="") return decision.Refuse(RidgeReason.Position);
                 lot=new RidgeSite(true,host.Id,host.Seat,kind,order.X2,order.Y2,order.Heading,Scale);
             }
             else
             {
                 var bay=RidgeFabrication.Choose(v,host);
-                if(bay==0) return false;
+                if(bay==0) return decision.Refuse(RidgeReason.Position);
                 lot=RidgeFabrication.Lot(new RidgeSite(host),bay);
             }
-            if(!RidgeEnqueue(producer,kind,order.Y)) return false;
+            if(!RidgeEnqueue(producer,kind,order.Y,ref decision)) return false;
             producer.PlannedX=lot.X;producer.PlannedY=lot.Y;producer.PlannedHeading=lot.Heading;
             return true;
         }

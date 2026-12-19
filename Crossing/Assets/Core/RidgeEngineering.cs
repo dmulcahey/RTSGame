@@ -429,30 +429,48 @@ namespace Crossing
             ObservePassages();
         }
 
-        private void EngineeringView(DuelView v,bool all)
+        // A route and a full report use the same last-seen spans and
+        // clearings. Builder overlays below never move the route map.
+        private RidgeMap ReportedPassages(int seat,bool all,RidgePassage[]? passages,
+            RidgeFeature[]? features,out int warnings)
         {
-            v.Layout = all ? CurrentPassages : TravelFor(v.Seat);
-            v.Passages = new RidgePassage[layout.SpanCount];
+            var map=all ? CurrentPassages : TravelFor(seat);
             int mask=0,built=0,cables=0;
+            warnings=0;
             Span<int> sites=stackalloc int[layout.SpanCount];
             Span<int> farSites=stackalloc int[layout.FreeSpans ? layout.SpanCount : 0];
-            for (int i = 0; i < v.Passages.Length; i++)
+            for (int i = 0; i < layout.SpanCount; i++)
             {
-                bool seen = all || SeeSpan(v.Seat, i);
-                var info = seen ? SurveySpan(i, true) : lastSpan[v.Seat, i] ?? SurveySpan(i, false);
+                bool seen = all || SeeSpan(seat, i);
+                var info = seen ? SurveySpan(i, true) : lastSpan[seat, i] ?? SurveySpan(i, false);
                 info.Seen = seen;
-                v.Passages[i] = info;
+                if(passages!=null) passages[i] = info;
+                if(info.Warning>0) warnings|=1<<i;
                 if (info.Open) mask|=1<<i;
                 if (info.Built) built|=1<<i;
                 if (info.Cable) cables|=1<<i;
                 sites[i]=info.Y;
                 if(layout.FreeSpans) farSites[i]=info.FarY;
             }
-            ulong cleared=v.Layout.ClearedMask;
+            ulong cleared=map.ClearedMask;
             if(layout.Wilds)
-                for(int id=RidgeFeature.Fixed;id<v.Features.Length;id++)
-                    if(v.Features[id].Health==0 && RidgeFeature.Exists(layout,id))cleared|=1UL<<id;
-            v.Layout=v.Layout.WithReportedWorks(mask,sites,built,cleared,cables,farSites);
+                for(int id=RidgeFeature.Fixed;id<RidgeFeature.Limit;id++)
+                {
+                    if((cleared&(1UL<<id))!=0 || !RidgeFeature.Exists(layout,id)) continue;
+                    // If both possible readings show a standing grove, a
+                    // route has no need to query sight at the grove.
+                    if(features==null && Math.Max(siteHits[id],witnessed[seat,id])<RidgeFeature.Strength(Config,id))
+                        continue;
+                    if((features!=null ? features[id] : ReportedFeature(seat,all,id)).Health==0)
+                        cleared|=1UL<<id;
+                }
+            return map.WithReportedWorks(mask,sites,built,cleared,cables,farSites);
+        }
+
+        private void EngineeringView(DuelView v,bool all)
+        {
+            v.Passages = new RidgePassage[layout.SpanCount];
+            v.Layout=ReportedPassages(v.Seat,all,v.Passages,v.Features,out _);
             foreach (var c in v.Units)
             {
                 if (!RidgeBridgePermit.Builder(c.Kind) && c.State != Work.Breach) continue;

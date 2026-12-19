@@ -43,7 +43,7 @@ namespace Crossing
                 if (!Lobby(listener, Encoding.ASCII.GetBytes(args[3]), bot ? 1 : 2, players)) return 3;
                 listener.Stop();
                 Side first = players[0].Side;
-                Side other = bot ? (first == Side.Custodians ? Side.FarShore : Side.Custodians) : players[1].Side;
+                Side other = bot ? RidgeSeats.OtherFaction(first) : players[1].Side;
                 if (bot && owner != null && first != owner.West) return 3;
                 Duel game;
                 if (owner?.Restored != null)
@@ -140,8 +140,11 @@ namespace Crossing
                         {
                             duel.Submit(seat, new Directive(Maneuver.Concede), InputOrigin.Host);
                             recording?.Dispose();
-                            if (players.Count == 2)
-                                players[1 - seat].Send(duel.View(1 - seat));
+                            if (players.Count == RidgeMap.Players)
+                            {
+                                int rival = RidgeSeats.Rival(seat);
+                                players[rival].Send(duel.View(rival));
+                            }
                             return;
                         }
                     heartbeat = clock.ElapsedTicks + Stopwatch.Frequency;

@@ -43,22 +43,26 @@ namespace Crossing
         internal static bool Applies(RidgeMap map,int seat,double x,double y,int tx,int ty) =>
             map.Frontier && Math.Min(y,ty)<MinY && (x<OriginX)==(seat==0) && (tx<OriginX)==(seat==0);
 
-        internal static bool Safe(DuelView view,int speed,double x,double y,Stack<(int X,int Y)> path)
+        internal static bool Safe(DuelView view,int speed,double x,double y,Stack<(int X,int Y)> path) =>
+            Safe(view.Layout,view.Config,view.Seat,view.Units,speed,x,y,path);
+
+        internal static bool Safe(RidgeMap layout,RidgeConfig config,int seat,Contact[] contacts,
+            int speed,double x,double y,Stack<(int X,int Y)> path)
         {
             foreach(var p in path)
             {
                 double dx=p.X-x,dy=p.Y-y;
-                foreach(var enemy in view.Units)
+                foreach(var enemy in contacts)
                 {
-                    if(enemy.Seat==view.Seat || enemy.BuildTicks!=0 || enemy.Health<=0 ||
-                        view.Config.Damage(enemy.Kind)<=0) continue;
+                    if(enemy.Seat==seat || enemy.BuildTicks!=0 || enemy.Health<=0 ||
+                        config.Damage(enemy.Kind)<=0) continue;
                     double a=enemy.X-x,b=enemy.Y-y;
-                    int radius=view.Config.Range(enemy.Kind)+speed*ReactionSeconds;
+                    int radius=config.Range(enemy.Kind)+speed*ReactionSeconds;
                     double fraction=Math.Clamp((a*dx+b*dy)/Math.Max(1,dx*dx+dy*dy),0,1);
-                    if(view.Layout.WorldScale)
+                    if(layout.WorldScale)
                     {
                         int px=(int)Math.Round(x+fraction*dx),py=(int)Math.Round(y+fraction*dy);
-                        if(RidgeTargeting.Within(view.Layout,enemy,px,py,radius)) return false;
+                        if(RidgeTargeting.Within(layout,enemy,px,py,radius)) return false;
                         continue;
                     }
                     a-=fraction*dx; b-=fraction*dy;

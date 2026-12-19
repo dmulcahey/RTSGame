@@ -1,0 +1,342 @@
+#nullable enable
+using System;
+using System.Linq;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        internal (int X,int Y)[] KnowledgePath(int actor) =>
+            Find(actor)!.Path?.ToArray() ?? Array.Empty<(int,int)>();
+
+        // Simulate a lift between the two surveys without staging sight,
+        // navigation, decisions or removal of the previous report.
+        internal void StageKnowledgeSite(int id,RidgeSite destination)
+        {
+            using var edit=new Scenario.Edit(this);
+            var map=CurrentPassages;
+            var vacant=map.WithSites(map.Structures.Where(site=>site.Id!=id).ToArray(),map.Supports);
+            if(!vacant.Fits(destination)) throw new InvalidOperationException("Occupied relocation lot");
+            var u=Find(id)!;
+            u.X=destination.X;
+            u.Y=destination.Y;
+            u.Heading=destination.Heading;
+            RidgeStop(u);
+            RefreshBuildings();
+        }
+    }
+
+    public static partial class DuelChecks
+    {
+        // The recipient's report stays identical while the other player
+        // legally completes a depot in only one of two Watch recordings.
+        internal static (RecordedMatch empty,RecordedMatch built) PlayedTwins(int seat)
+        {
+            const int seed=68231;
+            int rival=1-seat;
+            var map=RidgeMap.Generate(seed,false).WithFrontier(true,true).WithWilds();
+            var cfg=CapacityRules(("startAlloy",2000),("Depot.ticks",30));
+            Duel Start()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,false,map,7);
+            var empty=Start();
+            var built=Start();
+            using var a=Scenario.Record(empty,60,15,watch:true,seed:seed);
+            using var b=Scenario.Record(built,60,15,watch:true,seed:seed);
+            CapacityStart(empty);
+            CapacityStart(built);
+            var worker=Own(built,rival,Hull.Worker);
+            var lot=LotPoint(built,rival,worker.Id,Hull.Depot,rival==0?1:-1);
+            Require(built.Apply(rival,new Directive(Maneuver.PlaceDepot,worker.Id,lot.X,lot.Y)),
+                "Hidden depot dispatch");
+            int completed=-1;
+            while(built.Tick<=1800)
+            {
+                Require(SeatPacket(empty.View(seat)).SequenceEqual(SeatPacket(built.View(seat))),
+                    $"Seat {seat} learned of hidden order at {built.Tick}");
+                if(completed<0 && built.View(rival).Units.Any(c=>c.Seat==rival && c.Kind==Hull.Depot && c.BuildTicks==0))
+                    completed=built.Tick;
+                if(completed>=0 && built.Tick>=completed+10) break;
+                empty.Step();
+                built.Step();
+            }
+            var crew=Actor(built,rival,worker.Id);
+            Require(completed>0,$"No hidden depot by {built.Tick}, crew {worker.Id} {crew.State} at {crew.X},{crew.Y}, goal {crew.TargetX},{crew.TargetY}, lot {lot}");
+            var one=a.Capture();
+            var two=b.Capture();
+            one.Verify();
+            two.Verify();
+            var absent=new RidgeWatch(one);
+            var present=new RidgeWatch(two);
+            foreach(int tick in new[]{completed,0,built.Tick})
+            {
+                absent.Seek(tick);
+                present.Seek(tick);
+                Require(SeatPacket(absent.Observe(seat)).SequenceEqual(SeatPacket(present.Observe(seat))),
+                    $"Watch seat {seat} leaked a hidden change at {tick}");
+                if(tick<completed) continue;
+                foreach(int pov in new[]{rival,RidgeWatch.All})
+                    Require(!absent.Observe(pov).Units.Any(c=>c.Kind==Hull.Depot) &&
+                        present.Observe(pov).Units.Any(c=>c.Kind==Hull.Depot && c.Seat==rival),
+                        "Missing positive control for hidden change");
+                Require(!present.Display(seat).PublicAudience && present.Display(RidgeWatch.All).PublicAudience &&
+                    present.Display(rival).Seat==rival && !present.Display(seat).Units.Any(c=>c.Kind==Hull.Depot),
+                    "Switching through All exposed private units");
+            }
+            Console.WriteLine($"PASS unstaged twins for seat {seat} depot at {lot}, complete tick {completed}, end {built.Tick}");
+            return (one,two);
+        }
+
+        // A new field report can extend sight while the match is paused.
+        // The actor report, route planner and paid placement must agree at
+        // every operation boundary, including when the pilot stands down.
+        private static void KnowledgeScout(int seat)
+        {
+            const int gap=13000;
+            int rival=1-seat;
+            var cfg=CapacityRules(("Scout.sightMm",10000),("opticsPercent",60),("highSight",0),
+                ("weatherTicks",300),("rainSight",50),("startAlloy",2000));
+            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,true,
+                RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds());
+            using var record=Scenario.Record(d,60,15,watch:true);
+            CapacityStart(d);
+            var lot=ScaleLot(d,Hull.Depot,gap,137,rival);
+            int depot=d.StageScaleActor(rival,Hull.Depot,(lot.X,lot.Y),lot.Heading);
+            int scout=d.StageScaleActor(seat,Hull.Scout,lot.ToWorld(-lot.LocalHalfX-gap,0),hold:true);
+            int builder=Own(d,seat,Hull.Worker).Id;
+            var spot=new Directive(Maneuver.Operate,scout,(int)FieldOp.Service);
+            var leave=new Directive(Maneuver.Operate,scout,(int)FieldOp.StandDown);
+            var move=new Directive(Maneuver.March,builder,lot.X,lot.Y);
+            void Sight(Duel match,bool live,bool known)
+            {
+                var v=match.View(seat);
+                bool found=v.Units.Any(c=>c.Id==depot);
+                bool memory=v.Layout.Structures.Any(s=>s.Id==depot);
+                Require(found==live && memory==known && v.Layout.Blocked(lot.X,lot.Y)==known &&
+                    (RidgeSiting.Probe(v,builder,Hull.Depot,lot.X,lot.Y,lot.Heading).Length>0)==live &&
+                    match.WatchReport(seat).Units.Any(c=>c.Id==depot)==live,
+                    $"Seat {seat} tick {v.Tick} rev {v.ConfigRevision} expected live {live} known {known}, got {found}/{memory}");
+            }
+            Require(d.Apply(0,new Directive(Maneuver.Pause,1)),"Cannot pause sensor fixture");
+            int paused=d.Tick;
+            Sight(d,false,false);
+            Require(!d.Apply(rival,spot) && d.Apply(seat,move),"Rejected authority or unseen route");
+            int before=record.InputCount;
+            Require(d.Apply(seat,spot),"Scout failed to report");
+            int seen=record.InputCount;
+            Sight(d,true,true);
+            Require(!d.Apply(seat,move),"Planner accepted a disclosed occupied target");
+            Require(d.Apply(seat,leave),"Scout failed to stand down");
+            int lost=record.InputCount;
+            Sight(d,false,true);
+            Require(d.Tick==paused && !d.Apply(seat,move),"Unobserved memory was lost during pause");
+            void Tune(string name,int value)
+            {
+                Require(d.Apply(0,new Directive(Maneuver.Tune,GridField(name),value,d.ConfigRevision)),
+                    "Rejected live sight edit "+name);
+            }
+            Tune("Scout.sightMm",20000);
+            Sight(d,true,true);
+            Tune("Scout.sightMm",10000);
+            Sight(d,false,true);
+            Require(d.Apply(seat,spot) && d.Apply(0,new Directive(Maneuver.Pause,0)),"Cannot restart scout");
+            while(d.Tick<cfg.WeatherTicks && d.Winner<0) d.Step();
+            Require(d.Tick==cfg.WeatherTicks && RidgeTactics.Light(d.Config,d.Tick)==50,"Missing rain");
+            Sight(d,false,true);
+            var history=record.Capture();
+            history.Verify();
+            var cursor=history.Open(paused,before);
+            Sight(cursor.Game,false,false);
+            cursor.Seek(paused,seen);
+            Sight(cursor.Game,true,true);
+            cursor.Seek(paused,lost);
+            Sight(cursor.Game,false,true);
+            cursor.Seek(paused,before);
+            Sight(cursor.Game,false,false);
+            Console.WriteLine($"PASS seat {seat} paused scout contact, stand-down, sight changes, rain and rewind");
+        }
+
+        private static void HiddenBranches(int seat)
+        {
+            int rival=1-seat;
+            Side west=seat==0?Side.Custodians:Side.FarShore;
+            var cfg=CapacityRules(("startAlloy",2000),("weatherTicks",0));
+            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var d=new Duel(Arena.Ridge,west,west,cfg,false,map,7);
+            using var record=Scenario.Record(d,2,1,watch:true);
+            CapacityStart(d);
+            int builder=Own(d,seat,Hull.Worker).Id;
+            var eye=d.View(seat).Units.First(c=>c.Kind==Hull.Worker && c.Id!=builder);
+            var lot=ScaleLot(d,Hull.Workshop,5700,137,rival);
+            var near=lot.ToWorld(-lot.LocalHalfX-5700,0);
+            var before=record.Capture();
+            var empty=before.Fork(1);
+            using var control=Scenario.Record(empty,2,1,watch:true);
+            int id=d.StageScaleActor(rival,Hull.Workshop,(lot.X,lot.Y),lot.Heading);
+            bool Same(Duel x,Duel y) => SeatPacket(x.View(seat)).SequenceEqual(SeatPacket(y.View(seat))) &&
+                SeatPacket(x.WatchReport(seat)).SequenceEqual(SeatPacket(y.WatchReport(seat)));
+            Require(Same(d,empty) && d.View(rival).Units.Any(c=>c.Id==id) &&
+                d.View(seat).Own==Side.Custodians && d.View(seat).Rival==Side.FarShore,
+                "An undiscovered occupant or faction changed a seat's initial report");
+
+            // Compare fresh AI on isolated branches, including every attempted
+            // order, acceptance and the controller's recorded memory.
+            MatchInput[] Decision(RecordedMatch match)
+            {
+                var branch=match.Fork(1);
+                using var trace=Scenario.Record(branch,2,1,watch:true);
+                branch.Think(seat);
+                var inputs=trace.Capture();
+                inputs.Verify();
+                return inputs.Inputs.ToArray();
+            }
+            var first=Decision(before);
+            var second=Decision(record.Capture());
+            Require(first.Length==second.Length && first.Any(i=>i.Origin==InputOrigin.Controller) &&
+                first.Any(i=>i.Origin==InputOrigin.Decision) && first.Zip(second,(a,b)=>
+                    a.Origin==b.Origin && a.Seat==b.Seat && a.Accepted==b.Accepted && a.Order.Equals(b.Order) &&
+                    (a.Data??Array.Empty<byte>()).SequenceEqual(b.Data??Array.Empty<byte>())).All(ok=>ok),
+                "An unseen structure changed the controller's decisions");
+
+            var move=new Directive(Maneuver.March,builder,lot.X,lot.Y);
+            bool Allowed(Duel game)=>RidgeSiting.Probe(game.View(seat),builder,Hull.Depot,lot.X,lot.Y)=="";
+            Require(Allowed(d) && Allowed(empty) && d.Apply(seat,move) && empty.Apply(seat,move) &&
+                d.KnowledgePath(builder).Length>0 && d.KnowledgePath(builder).SequenceEqual(empty.KnowledgePath(builder)) &&
+                Same(d,empty),"Unknown obstruction changed a placement cue, command or actual planned path");
+            d.StageReach(eye.Id,near);
+            d.Step();
+            var sight=d.View(seat);
+            Require(sight.Units.Any(c=>c.Id==id) && !Allowed(d) && !d.Apply(seat,move) &&
+                d.KnowledgePath(builder).Length==0 && sight.Layout.Blocked(lot.X,lot.Y),
+                "Discovered workshop did not stop a route into its occupied lot");
+            d.StageReach(eye.Id,(eye.X,eye.Y));
+            d.Step();
+            var lost=record.Capture();
+            lost.Verify();
+            var memory=d.View(seat);
+            Require(memory.Units.All(c=>c.Id!=id) && memory.Layout.Structures.Count(s=>s.Id==id)==1 &&
+                memory.Layout.Blocked(lot.X,lot.Y) && Allowed(d),"Live data survived loss or stale memory vetoed a probe");
+            var destroyed=lost.Fork(lost.EndTick);
+            var moved=lost.Fork(lost.EndTick);
+            using var killed=Scenario.Record(destroyed,2,1,watch:true);
+            using var shifted=Scenario.Record(moved,2,1,watch:true);
+            destroyed.StrikeSite(id);
+            var away=new RidgeSite(true,id,rival,Hull.Workshop,2*RidgeLayout.OriginX-lot.X,lot.Y,3463);
+            var at=away.ToWorld(away.LocalHalfX+5700,0);
+            moved.StageKnowledgeSite(id,away);
+            d.Step();
+            moved.Step();
+            destroyed.Step();
+            Require(Same(d,destroyed) && Same(d,moved) && !destroyed.View(rival).Units.Any(c=>c.Id==id) &&
+                moved.View(rival).Layout.Blocked(away.X,away.Y) && !moved.View(rival).Layout.Blocked(lot.X,lot.Y),
+                "Hidden destruction or relocation leaked a removal, or physical occupancy was stale");
+            foreach(var branch in new[]{d,destroyed,moved})
+            {
+                Require(!branch.Apply(seat,move) && Allowed(branch),"Last-known topology diverged under fog");
+                var place=new Directive(Maneuver.PlaceDepot,builder,lot.X,lot.Y);
+                Require(branch.Apply(seat,place),"A remembered site vetoed dispatch");
+            }
+            Require(Same(d,destroyed) && Same(d,moved) &&
+                d.KnowledgePath(builder).SequenceEqual(moved.KnowledgePath(builder)) &&
+                d.KnowledgePath(builder).SequenceEqual(destroyed.KnowledgePath(builder)),
+                "Builder routing, escrow or refusal cues disclosed unseen occupancy");
+            destroyed.StageReach(eye.Id,near);
+            moved.StageReach(eye.Id,at);
+            destroyed.Step();
+            moved.Step();
+            var open=destroyed.View(seat);
+            var seen=ShelterPacket(moved,seat);
+            Require(!open.Layout.Blocked(lot.X,lot.Y) && open.Layout.Structures.All(s=>s.Id!=id) &&
+                seen.Units.Any(u=>u.Id==id && u.X==away.X && u.Heading==away.Heading) &&
+                seen.Layout.Structures.Count(s=>s.Id==id)==1 && seen.Layout.Blocked(away.X,away.Y) &&
+                !seen.Layout.Blocked(lot.X,lot.Y) && memory.Layout.Blocked(lot.X,lot.Y) &&
+                !memory.Layout.Blocked(away.X,away.Y),"An observed change left two locations or rewrote an old snapshot");
+            // A mirrored heading has identical broad bounds. Old corners
+            // still have to clear and the new ones must obstruct immediately.
+            var rotated=new RidgeSite(true,id,rival,Hull.Workshop,away.X,away.Y,137);
+            var oldCorner=away.ToWorld(away.LocalHalfX-500,-away.LocalHalfY+500);
+            var newCorner=rotated.ToWorld(rotated.LocalHalfX-500,rotated.LocalHalfY-500);
+            moved.StageKnowledgeSite(id,rotated);
+            var changed=moved.View(seat);
+            Require(seen.Layout.Blocked(oldCorner.X,oldCorner.Y) && !seen.Layout.Blocked(newCorner.X,newCorner.Y) &&
+                !changed.Layout.Blocked(oldCorner.X,oldCorner.Y) && changed.Layout.Blocked(newCorner.X,newCorner.Y) &&
+                changed.Layout.Structures.Single(s=>s.Id==id).Heading==rotated.Heading,
+                "A heading change reused an old occupied corner");
+            foreach(var capture in new[]{shifted,killed})
+            {
+                var history=capture.Capture();
+                history.Verify();
+                var replay=history.Open(lost.EndTick);
+                Require(SeatPacket(replay.Game.View(seat)).SequenceEqual(SeatPacket(memory)),"Branch did not restore seat memory");
+            }
+            Console.WriteLine($"PASS bank {seat} hidden workshop, full paths, AI, discovery, loss, unseen destruction, relocation and replay");
+        }
+
+        private static void DeliberateObstruction(int seat)
+        {
+            var game=CapacityGame(CapacityRules(("startAlloy",2000),("Depot.ticks",30)));
+            using var record=Scenario.Record(game,30,5);
+            CapacityStart(game);
+            int worker=Own(game,seat,Hull.Worker).Id;
+            var lot=ScaleLot(game,Hull.Depot,5700,seat:seat);
+            int first=game.StageScaleActor(seat,Hull.Depot,(lot.X,lot.Y));
+            var view=game.View(seat);
+            var producer=view.Layout.Structures.Single(s=>s.Id==first);
+            bool Place(int x,int y)=>game.Apply(seat,new Directive(Maneuver.PlaceDepot,worker,x,y));
+            Require(!Place(lot.X,lot.Y) && game.View(seat).Stock==view.Stock,
+                "Solid overlap was accepted or charged");
+            // Put solid material over an otherwise usable exit. The two
+            // buildings do not touch and a different service face is free.
+            foreach(int direction in new[]{1,-1})
+            {
+                int x=lot.X+direction*(2*lot.LocalHalfX+300);
+                var next=new RidgeSite(true,0,seat,Hull.Depot,x,lot.Y);
+                var exit=Enumerable.Range(0,4).Select(producer.Exit)
+                    .FirstOrDefault(p=>next.Contains(p.X,p.Y) && !view.Layout.Blocked(p.X,p.Y));
+                if(exit==default || RidgeSiting.Probe(view,worker,Hull.Depot,x,lot.Y)!="") continue;
+                var stand=next.WorkFrontage(view.Layout).First();
+                game.StageReach(worker,stand);
+                Require(Place(x,lot.Y),"A free foundation was vetoed to protect a door");
+                for(int i=0;i<120 && Actor(game,seat,worker).Placement;i++) game.Step();
+                var result=game.View(seat);
+                Require(result.Layout.Blocked(exit.X,exit.Y) && result.Stock==view.Stock-view.Config.Price(Hull.Depot) &&
+                    result.Units.Any(c=>c.Kind==Hull.Depot && c.X==x && c.BuildTicks==0),
+                    $"Blocked exit not respected at tick {game.Tick}, worker {worker} {Actor(game,seat,worker).State}");
+                Console.WriteLine($"PASS seat {seat} solid overlap refused, player legally blocked an exit at {exit}");
+                return;
+            }
+            throw new InvalidOperationException("Missing free lot alongside an unoccupied exit");
+        }
+
+        private static void KnowledgeIsolation()
+        {
+            var d=CapacityGame();
+            using var proof=Scenario.Record(d,watch:true);
+            CapacityStart(d);
+            var before=d.SaveState();
+            foreach(int pov in new[]{0,1,RidgeWatch.All})
+            {
+                var preview=d.WatchReport(pov);
+                var replacement=new RidgeSite(true,123,0,Hull.Depot,RidgeLayout.OriginX,0);
+                preview.Layout.Structures[0]=replacement;
+                if(preview.Layout.Supports.Length!=0) preview.Layout.Supports[0]=replacement;
+                Require(before.SequenceEqual(d.SaveState()),"Reader changed authoritative sites for perspective "+pov);
+            }
+            Require(!d.Apply(RidgeWatch.All,Ready) && !d.Apply(2,Ready),"Watch or out-of-range seat submitted an order");
+            bool rejected=false;
+            try { _=d.View(RidgeWatch.All); }
+            catch(ArgumentOutOfRangeException) { rejected=true; }
+            Require(rejected,"Live client requested audience");
+            Console.WriteLine("PASS isolated site arrays and Watch authority");
+        }
+        internal static void RidgeKnowledgeChecks()
+        {
+            for(int seat=0;seat<2;seat++)
+            {
+                DeliberateObstruction(seat);
+                HiddenBranches(seat);
+                KnowledgeScout(seat);
+                PlayedTwins(seat);
+            }
+            KnowledgeIsolation();
+        }
+    }
+}

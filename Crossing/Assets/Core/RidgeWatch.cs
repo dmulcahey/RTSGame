@@ -59,7 +59,7 @@ namespace Crossing
         {
             if (!config.TrySet(RidgeConfig.FogIndex, 1, out var rules))
                 throw new InvalidOperationException("AI scouting requires fog.");
-            live = new Duel(Arena.Ridge, west, west == Side.FarShore ? Side.Custodians : Side.FarShore,
+            live = new Duel(Arena.Ridge, west, RidgeSeats.OtherFaction(west),
                 rules, false, map, starts, freePlacement, worldScale);
             live.OpenAudience();
         }
@@ -149,7 +149,7 @@ namespace Crossing
 
         private static DuelView Report(Duel match, int pov)
         {
-            if (pov < All || pov > 1) throw new ArgumentOutOfRangeException(nameof(pov));
+            RidgeSeats.CheckPerspective(pov);
             // Older seat-only recordings have no audience event streams.
             // Opening one now would change the authoritative fingerprint.
             if (match.CanWatch) return match.WatchReport(pov);
@@ -219,14 +219,14 @@ namespace Crossing
             if(Tick==0)
             {
                 Think(first);
-                Think(1-first);
+                Think(RidgeSeats.Rival(first));
             }
             else if(Config.AIDue(Tick))
             {
                 // Both decision inputs describe the same committed tick.
                 // Apply keeps the ordinary costs, eligibility and fog checks.
                 var a=View(first);
-                var b=View(1-first);
+                var b=View(RidgeSeats.Rival(first));
                 RidgeThink(a);
                 RidgeThink(b);
             }
@@ -264,10 +264,10 @@ namespace Crossing
         internal DuelView WatchReport(int pov)
         {
             if(audience==null)throw new InvalidOperationException();
-            if(pov < -1 || pov>1)throw new ArgumentOutOfRangeException(nameof(pov));
+            RidgeSeats.CheckPerspective(pov);
             var log=audience[pov+1];
             while(log.Count!=0 && Tick-log.Peek().Tick>=BattleEvent.Lifetime)log.Dequeue();
-            var v=pov<0 ? RidgeView(0,true) : View(pov);
+            var v=pov==RidgeWatch.All ? PublishedRidgeView(0,true) : View(pov);
             v.Events=log.ToArray();
             if(pov<0)
             {

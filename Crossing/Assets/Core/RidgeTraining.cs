@@ -52,12 +52,42 @@ namespace Crossing
             producer.State = Work.Train;
         }
 
-        private bool RidgeEnqueue(Unit producer, Hull kind, int donorId) =>
-            RidgeEnqueue(producer, kind, donorId, Recruitment(producer.Seat)) == Standby.Paid;
+        // Observe existing transitions without a second ledger, gameplay ID
+        // or serialized state. This server-side stream includes both seats and
+        // must never be forwarded to an opponent.
+        internal event System.Action<RidgeOrderResult>? OrderChanged;
+
+        private void TicketChange(Unit producer, TrainingOrder job, RidgeOrderStage stage,
+            int actor = 0, RidgeReason reason = RidgeReason.None) =>
+            OrderChanged?.Invoke(new RidgeOrderResult(Tick, producer.Seat, producer.Id,
+                stage, reason, job.Snapshot(), actor, stage == RidgeOrderStage.Destroyed ? 0 : producer.Training.Count));
+
+        private void DestroyOrders(Unit producer)
+        {
+            if (OrderChanged == null) return;
+            foreach (var job in producer.Training) TicketChange(producer, job, RidgeOrderStage.Destroyed);
+        }
+
+        private Job ReserveTraining(Unit producer, TrainingOrder job)
+        {
+            producer.Training.Enqueue(job);
+            if (producer.Training.Count == 1) PromoteTraining(producer);
+            TicketChange(producer, job, RidgeOrderStage.Reserved);
+            return job.Snapshot();
+        }
+
+        private bool RidgeEnqueue(Unit producer, Hull kind, int donorId, ref OrderDecision decision)
+        {
+            var status = RidgeEnqueue(producer, kind, donorId, Recruitment(producer.Seat), out decision.Job);
+            if (status != Standby.Paid) return decision.Refuse(RidgeOrderResult.From(status));
+            decision.Pending = producer.Training.Count;
+            return true;
+        }
 
         private Standby RidgeEnqueue(Unit producer, Hull kind, int donorId, RidgeRecruitment roster,
-            int keepStock = 0, int keepPremium = 0)
+            out Job reservation, int keepStock = 0, int keepPremium = 0)
         {
+            reservation = default;
             int seat = producer.Seat;
             if (donorId < 0 || lastJobId[seat] == int.MaxValue) return Standby.Capacity;
             if (producer.Detail.Offline || producer.Kind==Hull.Workshop && producer.Detail.Mode==FieldOp.Service)
@@ -101,9 +131,8 @@ namespace Crossing
 
             int duration = Config.Duration(kind);
             if (kind == Hull.Patrol) duration = Faster(seat, Side.Custodians, 2, duration);
-            producer.Training.Enqueue(new TrainingOrder(++lastJobId[seat], kind, duration,
+            reservation = ReserveTraining(producer, new TrainingOrder(++lastJobId[seat], kind, duration,
                 cost, premium, Config.DeployTicks, donor, bay) { Stats=QuoteStats(seat,kind) });
-            if (producer.Training.Count == 1) PromoteTraining(producer);
             return Standby.Paid;
         }
 
@@ -123,6 +152,7 @@ namespace Crossing
                 target.Returning = true;
                 if (head) producer.QueueTicks = producer.DeployTicks = 0;
                 cancelledJobs[producer.Seat] = target.Snapshot();
+                TicketChange(producer, target, RidgeOrderStage.Blocked, reason:RidgeReason.Returning);
                 return true;
             }
 
@@ -138,6 +168,7 @@ namespace Crossing
             rare[producer.Seat] += target.Rare;
             if (head) PromoteTraining(producer);
             cancelledJobs[producer.Seat] = target.Snapshot();
+            TicketChange(producer, target, RidgeOrderStage.Cancelled);
             return true;
         }
 
@@ -255,6 +286,7 @@ namespace Crossing
             producer.Training.Dequeue();
             PromoteTraining(producer);
             RidgeDispatch(producer, child);
+            TicketChange(producer, job, job.Returning ? RidgeOrderStage.Cancelled : RidgeOrderStage.Completed, child.Id);
         }
 
         // Called only while projecting an owned actor. Copy the queue so a

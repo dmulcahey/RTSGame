@@ -43,12 +43,19 @@ namespace Crossing
         public static RidgeSite[] Equipment(RidgeMap map,int seat,Side side,CampusReport own,CampusReport away)
         {
             if(own.Phase==SitePhase.None && away.Phase==SitePhase.None) return Array.Empty<RidgeSite>();
-            var result=new List<RidgeSite>(3);
+            var result=new List<RidgeSite>(4);
+            AddEquipment(result,map,seat,side,own,away);
+            return result.ToArray();
+        }
+
+        internal static void AddEquipment(List<RidgeSite> result,RidgeMap map,int seat,Side side,
+            CampusReport own,CampusReport away)
+        {
             for(int i=0;i<RidgeMap.Players;i++)
             {
                 var report=i==seat ? own : away;
                 if(report.Phase==SitePhase.None) continue;
-                Side faction=i==seat ? side : side==Side.FarShore ? Side.Custodians : Side.FarShore;
+                Side faction=i==seat ? side : RidgeSeats.OtherFaction(side);
                 result.Add(report.Footprint(i,faction));
                 if(faction==Side.Custodians)
                 {
@@ -57,7 +64,6 @@ namespace Crossing
                     if(!report.Independent || canCancel) result.Add(CampusReport.Service(i,map));
                 }
             }
-            return result.ToArray();
         }
 
         private static Contact? Worker(DuelView v,int id)
@@ -76,8 +82,11 @@ namespace Crossing
             return used;
         }
 
-        public static string Ready(DuelView v,int worker,Hull kind)
+        public static string Ready(DuelView v,int worker,Hull kind) => Ready(v,worker,kind,out _);
+
+        private static string Ready(DuelView v,int worker,Hull kind,out RidgeReason code)
         {
+            code=RidgeReason.Prerequisite;
             if(kind==Hull.Dock && !v.Layout.Coastal) return "This chart has no coast.";
             if(RidgeDesigns.Added(kind))
             {
@@ -86,23 +95,32 @@ namespace Crossing
             }
             int cap=v.Config.BuildingLimit(kind);
             if(!v.Layout.FreePlacement || cap==0) return "Choose a building.";
+            code=RidgeReason.Unavailable;
             var crew=Worker(v,worker);
             if(crew==null) return "Select a worker.";
+            code=RidgeReason.Capacity;
             if(v.Layout.WorldScale && RidgeCapacity.SiteCount(v,worker)>=v.Layout.Scale.Profile.Sites)
                 return $"Site capacity {v.Layout.Scale.Profile.Sites} reached.";
             if(Count(v,kind,worker)>=cap) return $"Building limit {cap} reached.";
+            code=RidgeReason.Budget;
             int cost=v.Config.Price(kind), rare=v.Config.RareCost(kind);
             if(v.Stock+crew.PaidAlloy<cost) return $"Need {cost} alloy.";
             if(v.Rare+crew.PaidRare<rare) return $"Need {rare} rare.";
+            code=RidgeReason.None;
             return "";
         }
 
-        public static string Probe(DuelView v,int worker,Hull kind,int x,int y,int heading=0)
+        public static string Probe(DuelView v,int worker,Hull kind,int x,int y,int heading=0) =>
+            Probe(v,worker,kind,x,y,heading,out _);
+
+        internal static string Probe(DuelView v,int worker,Hull kind,int x,int y,int heading,out RidgeReason code)
         {
-            string error=Ready(v,worker,kind);
+            string error=Ready(v,worker,kind,out code);
             if(error.Length!=0) return error;
             RidgeSite? site=null;
-            return CheckPosition(v,Worker(v,worker)!,kind,x,y,ref site,out _,heading);
+            error=CheckPosition(v,Worker(v,worker)!,kind,x,y,ref site,out _,heading);
+            if(error.Length!=0) code=RidgeReason.Position;
+            return error;
         }
 
         // One pointer position, one seat report. A nearer worker may be on
@@ -280,10 +298,27 @@ namespace Crossing
         {
             if(!layout.FreePlacement) return;
             siteBuffer.Clear();
+            var physical=CurrentPassages;
             foreach(var u in units)
-                if(u.Health>0 && !RidgeStats.Mobile(u.Kind)) siteBuffer.Add(SiteOf(u));
-            physicalSpans=CurrentPassages.WithSites(siteBuffer.ToArray(),
-                RidgeSiting.Equipment(layout,0,sides[0],works[0],works[1]));
+            {
+                if(u.Health<=0 || RidgeStats.Mobile(u.Kind)) continue;
+                // Docks translate a shoreline anchor into a different centre.
+                // Always resolve those through the survey's pier definition.
+                int i=siteBuffer.Count;
+                if(i<physical.Structures.Length && u.Kind!=Hull.Dock)
+                {
+                    ref readonly var previous=ref physical.Structures[i];
+                    if(previous.Id==u.Id && previous.Seat==u.Seat && previous.Kind==u.Kind &&
+                        previous.X==Round(u.X) && previous.Y==Round(u.Y) &&
+                        previous.Heading==u.Heading && previous.Scale==Scale)
+                    {
+                        siteBuffer.Add(previous);
+                        continue;
+                    }
+                }
+                siteBuffer.Add(SiteOf(u));
+            }
+            physicalSpans=physical.WithObservedSites(siteBuffer,0,sides[0],works[0],works[1]);
             ObserveBuildings();
         }
 
@@ -307,33 +342,45 @@ namespace Crossing
                     foreach(var prior in known.Structures)
                     {
                         if(siteBuffer.Count==(layout.WorldScale ? RidgeSiting.MaxRemembered : 4*RidgeConfig.MaxBuildingsPerSide)) break;
-                        if(prior.Seat==seat || SiteVisible(seat,prior)) continue;
+                        if(prior.Seat==seat) continue;
                         // A transported shop keeps its ID. Seeing it at a new
                         // address supersedes even an unseen memory of its pad.
-                        if(prior.Kind is Hull.Workshop or Hull.Radiator &&
-                            siteBuffer.Exists(site=>site.Id==prior.Id)) continue;
+                        bool replaced=false;
+                        foreach(var current in siteBuffer)
+                            if(current.Id==prior.Id) { replaced=true; break; }
+                        if(replaced || SiteVisible(seat,prior)) continue;
                         siteBuffer.Add(prior);
                     }
-                var rival=BothReady ? ReportWorks(seat,1-seat) : default;
-                var next=known.WithSites(siteBuffer.ToArray(),
-                    RidgeSiting.Equipment(layout,seat,sides[seat],works[seat],rival));
+                var rival=BothReady ? ReportWorks(seat,RidgeSeats.Rival(seat)) : default;
+                var next=known.WithObservedSites(siteBuffer,seat,sides[seat],works[seat],rival);
                 reports[seat]=next;
-                if(next!=known && BothReady && Tick>0) ReplanSites(seat,next);
+                if(next!=known && BothReady && Tick>0) ReplanSites(seat,known,next);
             }
         }
 
         // A newly observed foundation can cut across a previous order. Give
         // manual travel a local detour. Standing jobs also require a safe
         // route. A failed resurvey leaves cargo on the worker.
-        private void ReplanSites(int seat,RidgeMap known)
+        private void ReplanSites(int seat,RidgeMap previous,RidgeMap known)
         {
+            // Geometry comes from the newly published seat layer only. The
+            // new map has dropped the old footprint, including on rotation.
+            // A removal by itself cannot obstruct an existing path.
+            if(known.WorldScale)
+            {
+                siteBuffer.Clear();
+                ChangedSites(previous.Structures,known.Structures,siteBuffer);
+                ChangedSites(previous.Supports,known.Supports,siteBuffer);
+                if(siteBuffer.Count==0) return;
+            }
             foreach(var u in units)
             {
                 if(u.Seat!=seat || u.Health<=0 || u.Speed<=0 || RidgeStats.Marine(u.Kind) || !(u.Path?.Count>0)) continue;
                 double x=u.X,y=u.Y;
                 foreach(var p in u.Path)
                 {
-                    if(RidgeConvoy.Clear(known,u.Kind,x,y,p.X,p.Y)) { x=p.X; y=p.Y; continue; }
+                    if(known.WorldScale && !AffectedSite(siteBuffer,known.Scale.Wall(u.Kind),x,y,p.X,p.Y) ||
+                        RidgeConvoy.Clear(known,u.Kind,x,y,p.X,p.Y)) { x=p.X; y=p.Y; continue; }
                     var route=FieldRoute(u,u.TargetX,u.TargetY);
                     if(route!=null && (u.Duty==Duty.Off || SafeTrip(u,route)))
                     {
@@ -349,7 +396,29 @@ namespace Crossing
             }
         }
 
-        private bool PlaceBuilding(Unit worker,Directive order)
+        private static void ChangedSites(RidgeSite[] prior,RidgeSite[] next,List<RidgeSite> changed)
+        {
+            if(ReferenceEquals(prior,next)) return;
+            for(int i=0;i<next.Length;i++)
+            {
+                ref readonly var site=ref next[i];
+                if(i<prior.Length && site.SameOccupancy(prior[i])) continue;
+                // Live reports precede stale memory. A change in reporting
+                // order alone is not a change in the pathfinding surface.
+                int j=0;
+                while(j<prior.Length && !site.SameOccupancy(prior[j])) j++;
+                if(j==prior.Length) changed.Add(site);
+            }
+        }
+
+        private static bool AffectedSite(List<RidgeSite> changes,int wall,double x,double y,double tx,double ty)
+        {
+            foreach(var site in changes)
+                if(site.IntersectsPath(x,y,tx,ty,wall,wall,false)) return true;
+            return false;
+        }
+
+        private bool PlaceBuilding(Unit worker,Directive order,ref OrderDecision decision)
         {
             if(!layout.FreePlacement || worker.Kind!=Hull.Worker ||
                 !RidgeStanding.Valid(order.Action,worker.Id,order.X,order.Y)) return false;
@@ -370,7 +439,7 @@ namespace Crossing
             else
             {
                 var kind=RidgeSiting.Kind(order.Action);
-                if(RidgeSiting.Probe(view,worker.Id,kind,order.X,order.Y,order.Heading).Length!=0) return false;
+                if(RidgeSiting.Probe(view,worker.Id,kind,order.X,order.Y,order.Heading,out decision.Reason).Length!=0) return false;
                 site=RidgeSiting.Site(view.Layout,0,worker.Seat,kind,order.X,order.Y,order.Heading);
             }
             bool routed=RouteBuilder(worker,site);
@@ -380,6 +449,8 @@ namespace Crossing
             worker.RareEscrow=resume ? 0 : Config.RareCost(site.Kind);
             stock[worker.Seat]-=worker.Escrow;
             rare[worker.Seat]-=worker.RareEscrow;
+            decision.Job.Alloy=worker.Escrow;
+            decision.Job.Rare=worker.RareEscrow;
             worker.SiteTerms=resume ? null : QuoteStats(worker.Seat,site.Kind);
             worker.ConstructionTicks=foundation?.ConstructionTicks ?? Config.Duration(site.Kind);
             worker.State=Work.Build;

@@ -131,7 +131,7 @@ namespace Crossing
             if ((uint)deployments >= RidgeMap.StartsPerBank*RidgeMap.StartsPerBank) throw new ArgumentOutOfRangeException(nameof(deployments));
             homePads[0] = RidgeLayout.Candidate(0, deployments % RidgeMap.StartsPerBank);
             homePads[1] = RidgeLayout.Candidate(1, deployments / RidgeMap.StartsPerBank);
-            if (map == Arena.Ridge) second = first == Side.Custodians ? Side.FarShore : Side.Custodians;
+            if (map == Arena.Ridge) second = RidgeSeats.OtherFaction(first);
             remaining=new int[layout.SiteTotal];
             mined=new int[layout.SiteTotal];
             sides = new[] { first, second };
@@ -165,14 +165,22 @@ namespace Crossing
 
         public bool Apply(int seat, Directive order) => Submit(seat, order, InputOrigin.Player);
 
+        public bool Apply(int seat, Directive order, out RidgeOrderResult result) =>
+            Submit(seat, order, InputOrigin.Player, out result);
+
         private bool BotOrder(int seat, Directive order) => Submit(seat, order, InputOrigin.Controller);
 
-        internal bool Submit(int seat, Directive order, InputOrigin origin)
+        internal bool Submit(int seat, Directive order, InputOrigin origin) =>
+            Submit(seat, order, origin, out _);
+
+        private bool Submit(int seat, Directive order, InputOrigin origin, out RidgeOrderResult result)
         {
             if (map == Arena.Ridge) EnterPhase(RidgePhase.Command);
             try
             {
-                bool accepted = Execute(seat, order);
+                var decision = new OrderDecision();
+                bool accepted = Execute(seat, order, ref decision);
+                result = decision.Result(Tick, seat, order, accepted);
                 if (accepted) Operation++;
                 recording?.Order(Tick, seat, order, origin, accepted);
                 return accepted;
@@ -185,13 +193,19 @@ namespace Crossing
 
         private bool Execute(int seat, Directive order)
         {
-            if (Winner >= 0 || (uint)seat > 1) return false;
+            var decision = new OrderDecision();
+            return Execute(seat, order, ref decision);
+        }
+
+        private bool Execute(int seat, Directive order, ref OrderDecision decision)
+        {
+            if (Winner >= 0 || !RidgeSeats.Player(seat)) return decision.Refuse(RidgeReason.Unavailable);
             if (map == Arena.Ridge)
             {
                 if (order.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Pause or Maneuver.Step)
                     return RidgeAdmin(seat, order);
-                bool accepted=RidgeIntent(seat,order,out bool queued);
-                if(accepted && !queued && (RidgeSiting.IsPlacement(order.Action) || order.Action is Maneuver.Gather or Maneuver.Build or Maneuver.ResumeSite or Maneuver.SiteWorks or Maneuver.Repair or Maneuver.March or Maneuver.Land or Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Breach or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite))
+                bool accepted=RidgeIntent(seat,order,ref decision);
+                if(accepted && !decision.Queued && (RidgeSiting.IsPlacement(order.Action) || order.Action is Maneuver.Gather or Maneuver.Build or Maneuver.ResumeSite or Maneuver.SiteWorks or Maneuver.Repair or Maneuver.March or Maneuver.Land or Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Breach or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite))
                 {
                     var u=Find(order.Unit);
                     if(u!=null)
@@ -423,10 +437,17 @@ namespace Crossing
             }
         }
 
+        private DuelView PublishedRidgeView(int seat,bool all=false)
+        {
+            var report=RidgeView(seat,all);
+            report.Layout=report.Layout.DetachedSites();
+            return report;
+        }
+
         public DuelView View(int seat)
         {
-            if ((uint)seat > 1) throw new ArgumentOutOfRangeException(nameof(seat));
-            if (map == Arena.Ridge) return RidgeView(seat);
+            if (!RidgeSeats.Player(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
+            if (map == Arena.Ridge) return PublishedRidgeView(seat);
             var visible = new List<Contact>(units.Count);
             foreach (var u in units)
             {

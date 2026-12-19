@@ -8,7 +8,8 @@ namespace Crossing
     public static partial class RidgeActions
     {
         private static readonly FieldOp[] transferLoad={FieldOp.Transfer}, unloadOre={FieldOp.Unload};
-        public static FieldOp[] HarvestOptions(DuelView v,Contact actor) => actor.Kind switch
+        public static FieldOp[] HarvestOptions(DuelView v,Contact actor) => HarvestOptions(actor);
+        private static FieldOp[] HarvestOptions(Contact actor) => actor.Kind switch
         {
             Hull.Sifter => transferLoad,
             Hull.Sluice or Hull.Thimble => unloadOre,
@@ -19,9 +20,9 @@ namespace Crossing
             HarvestReason(v,actor,node).Length==0;
 
         public static string HarvestReason(DuelView v,Contact actor,int node) =>
-            HarvestQuote(v,actor,node,out _);
+            HarvestQuote(new RidgeHarvestFacts(v,node),actor,node,out _);
 
-        internal static string HarvestQuote(DuelView v,Contact actor,int node,out HarvestLeg leg)
+        internal static string HarvestQuote(RidgeHarvestFacts v,Contact actor,int node,out HarvestLeg leg)
         {
             leg=default;
             if(actor.Seat!=v.Seat || actor.Health<=0 || !RidgeDesigns.Industrial(actor.Kind) ||
@@ -33,9 +34,9 @@ namespace Crossing
             if(actor.Detail.Mode!=FieldOp.None) return "Stop the current assignment first.";
             if(actor.Cargo>0) return actor.Kind==Hull.Sifter ? "Transfer the load first." : "Unload first.";
             var seam=v.Layout.Site(node);
-            if((seam.Seat!=v.Seat || v.Layout.CoastNode(node)) && (!v.Layout.FreePlacement || !v.Observed(node)))
+            if((seam.Seat!=v.Seat || v.Layout.CoastNode(node)) && (!v.Layout.FreePlacement || !v.Observed))
                 return "Bring this deposit into sight.";
-            if((uint)node>=v.Remaining.Length || v.Remaining[node]<=0 ||
+            if(v.Amount<=0 ||
                 seam.Type==0 && seam.Seat==v.Seat && node!=HomeNode(v.HomePad))
                 return "No material available.";
             leg=HarvestRoute(v,actor,node);
@@ -43,9 +44,22 @@ namespace Crossing
         }
 
         public static string HarvestNeed(DuelView v,Contact actor,FieldOp op,int target) =>
-            CargoQuote(v,actor,op,target,out _);
+            CargoQuote(new RidgeHarvestFacts(v),actor,op,target,out _);
 
-        internal static string CargoQuote(DuelView v,Contact actor,FieldOp op,int target,out HarvestLeg leg)
+        private static bool LoadedThimble(Contact actor) =>
+            actor.Kind==Hull.Thimble && actor.Detail.Mode==FieldOp.None && actor.Cargo>0;
+
+        internal static string CargoOperation(RidgeHarvestFacts v,Contact actor,FieldOp op,int target,
+            out HarvestLeg leg)
+        {
+            leg=default;
+            bool offered=CanOperate(v.Seat,v.Own,actor) && Array.IndexOf(HarvestOptions(actor),op)>=0 &&
+                (actor.Kind!=Hull.Thimble || LoadedThimble(actor));
+            string shape=OperationShape(offered,actor.Kind,op,target);
+            return shape.Length!=0 ? shape : CargoQuote(v,actor,op,target,out leg);
+        }
+
+        internal static string CargoQuote(RidgeHarvestFacts v,Contact actor,FieldOp op,int target,out HarvestLeg leg)
         {
             leg=default;
             if(actor.Seat!=v.Seat || actor.Health<=0 || !RidgeDesigns.Industrial(actor.Kind) ||
@@ -56,13 +70,13 @@ namespace Crossing
             if(op==FieldOp.Unload && target==0 && actor.Kind is Hull.Thimble or Hull.Sluice)
             {
                 if(actor.State==Work.Return) return "Already returning this load.";
-                if(actor.Kind==Hull.Thimble && KilnClosed(v.HomeWorks)) return "Open the kiln or keep this load for recovery.";
+                if(actor.Kind==Hull.Thimble && v.Closed) return "Open the kiln or keep this load for recovery.";
                 leg=HarvestRoute(v,actor,-1);
                 return leg.Path==null ? "Open a route to a working HQ or depot." : "";
             }
             if(op!=FieldOp.Transfer || actor.Kind!=Hull.Sifter) return "Choose a valid cargo order.";
             if(actor.State is not (Work.Idle or Work.Gather)) return "Stop the Sifter first.";
-            var carrier=Array.Find(v.Units,c=>c.Id==target && c.Seat==v.Seat && c.Kind==Hull.Thimble && c.Health>0);
+            var carrier=v.Carrier(target);
             if(carrier==null || carrier.State!=Work.Idle || carrier.Detail.Mode!=FieldOp.None || carrier.Cargo>0)
                 return "Choose an idle, empty Thimble of your own.";
             leg=HarvestRoute(v,carrier,-1,actor);
@@ -81,33 +95,21 @@ namespace Crossing
 
         // Quote the same working face for a player preview, a bot and an
         // accepted assignment. Only allied destinations reserve a stand.
-        internal static HarvestLeg HarvestRoute(DuelView v,Contact mover,int node,
+        internal static HarvestLeg HarvestRoute(RidgeHarvestFacts v,Contact mover,int node,
             Contact? source=null,(int X,int Y)? avoid=null)
         {
             bool risk=v.Layout.WorldScale && ((source??mover).Flags&OrderFlags.Direct)!=0;
             int mask=v.Layout.OpenMask;
-            for(int i=0;!risk && i<v.Passages.Length;i++)
-                if(v.Passages[i].Warning>0 && (Math.Abs(mover.X-OriginX)>RidgeMap.GapHalf(i) ||
+            for(int i=0;!risk && i<v.Layout.SpanCount;i++)
+                if((v.Warnings&(1<<i))!=0 && (Math.Abs(mover.X-OriginX)>RidgeMap.GapHalf(i) ||
                     Math.Abs(mover.Y-v.Layout.SpanYAt(i,mover.X))>v.Layout.LaneClearance(i))) mask&=~(1<<i);
             var board=v.Layout.WithPassages(mask);
             var options=new List<(long Cost,int Host,int Face,int X,int Y)>();
             List<(int L,int T,int R,int B)>? traffic=null;
-            bool Taken(int x,int y)
-            {
-                foreach(var c in v.Units)
-                {
-                    if(c.Id==mover.Id || c.Seat!=v.Seat || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;
-                    if(board.WorldScale && c.Id==source?.Id) continue;
-                    long gap=board.WorldScale ? board.Scale.Gap(mover.Kind,c.Kind) : Duel.Gap(mover.Kind,c.Kind,board.Scale);
-                    long dx=c.TargetX-x,dy=c.TargetY-y;
-                    if(dx*dx+dy*dy<gap*gap) return true;
-                }
-                return false;
-            }
             void Offer(RidgeSite site,int i)
             {
                 var p=RidgeConvoy.Door(site,mover.Kind,i);
-                if(avoid.HasValue && p==avoid.Value || Taken(p.X,p.Y) ||
+                if(avoid.HasValue && p==avoid.Value || v.Taken(mover,source,p.X,p.Y) ||
                     !RidgeConvoy.Fits(board,mover.Kind,p.X,p.Y) || !board.Visible(p.X,p.Y,site.X,site.Y)) return;
                 long dx=mover.X-p.X,dy=mover.Y-p.Y;
                 long cost=dx*dx+dy*dy;
@@ -155,9 +157,9 @@ namespace Crossing
                     : new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,PadHalfX,NodeHalfZ);
                 for(int i=0;i<(mover.Kind==Hull.Sifter ? 4 : RidgeSite.Faces);i++) Offer(box,i);
             }
-            else foreach(var c in v.Units)
-                if(c.Seat==v.Seat && RidgeStanding.Producer(c.Kind) && c.BuildTicks==0 && c.Health>0)
-                    for(int i=0;i<RidgeSite.Faces;i++) Offer(new RidgeSite(c),i);
+            else for(int n=0;n<v.Count;n++)
+                if(v.Receiver(n,out var receiver))
+                    for(int i=0;i<RidgeSite.Faces;i++) Offer(receiver,i);
 
             options.Sort();
             foreach(var p in options)
@@ -168,7 +170,7 @@ namespace Crossing
                 else path=RidgeConvoy.Plan(board,mover.Kind,mover.X,mover.Y,p.X,p.Y,traffic,
                     board.WorldScale ? mover.Heading : -1);
                 if(path==null || !risk && FrontierCampus.Applies(board,v.Seat,mover.X,mover.Y,p.X,p.Y) &&
-                    !FrontierCampus.Safe(v,mover.Speed,mover.X,mover.Y,path)) continue;
+                    !v.Safe(mover.Speed,mover.X,mover.Y,path)) continue;
                 return new HarvestLeg(p.Host,p.Face,p.X,p.Y,path);
             }
             return default;
@@ -200,8 +202,6 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private static Contact HarvestContact(DuelView view,Unit u) => Array.Find(view.Units,c=>c.Id==u.Id)!;
-
         private void HarvestTravel(Unit u,RidgeActions.HarvestLeg leg)
         {
             u.TargetX=u.DeliveryX=leg.X;
@@ -213,8 +213,8 @@ namespace Crossing
 
         private bool HarvestStart(Unit u,int node)
         {
-            var view=RidgeView(u.Seat);
-            if(RidgeActions.HarvestQuote(view,HarvestContact(view,u),node,out var leg).Length!=0) return false;
+            var facts=HarvestFacts(u.Seat,node);
+            if(RidgeActions.HarvestQuote(facts,HarvestContact(u),node,out var leg).Length!=0) return false;
             if(leg.Path==null) return true; // Same assignment, including a quoted scoop.
             ReleaseTask(u);
             u.NodeId=node;
@@ -223,10 +223,13 @@ namespace Crossing
             return true;
         }
 
-        private bool HarvestOrder(Unit u,FieldOp op,int target)
+        private bool HarvestOrder(Unit u,Directive order)
         {
-            var view=RidgeView(u.Seat);
-            if(RidgeActions.CargoQuote(view,HarvestContact(view,u),op,target,out var leg).Length!=0) return false;
+            var op=(FieldOp)order.X;
+            int target=order.Y;
+            var facts=HarvestFacts(u.Seat,carrier:target);
+            if(RidgeActions.CargoOperation(facts,HarvestContact(u),op,target,out var leg).Length!=0 ||
+                layout.WorldScale && (order.Flags&OrderFlags.Exact)!=0) return false;
             if(op==FieldOp.Unload)
             {
                 ReleaseTask(u);
@@ -248,8 +251,7 @@ namespace Crossing
 
         private bool DispatchThimble(Unit u,Unit carrier)
         {
-            var v=RidgeView(u.Seat);
-            var leg=RidgeActions.HarvestRoute(v,HarvestContact(v,carrier),-1,HarvestContact(v,u));
+            var leg=RidgeActions.HarvestRoute(HarvestFacts(u.Seat),HarvestContact(carrier),-1,HarvestContact(u));
             if(leg.Path==null) return false;
             carrier.State=Work.Move;
             HarvestTravel(carrier,leg);
@@ -302,14 +304,15 @@ namespace Crossing
                 u.Standby=Standby.Carrying;
                 return;
             }
-            var v=RidgeView(u.Seat);
-            var leg=RidgeActions.HarvestRoute(v,HarvestContact(v,u),-1,null,
+            var facts=HarvestFacts(u.Seat);
+            var leg=RidgeActions.HarvestRoute(facts,HarvestContact(u),-1,null,
                 alternate ? (u.DeliveryX,u.DeliveryY) : null);
             if(leg.Path==null)
             {
                 RidgeStop(u);
-                u.Standby=Array.Exists(v.Units,c=>c.Seat==u.Seat && RidgeStanding.Producer(c.Kind) &&
-                    c.BuildTicks==0 && c.Health>0) ? Standby.NoLane : Standby.NoReceiver;
+                u.Standby=Standby.NoReceiver;
+                for(int i=0;i<facts.Count;i++)
+                    if(facts.Receiver(i,out _)) { u.Standby=Standby.NoLane; break; }
                 return;
             }
             u.Receiver=leg.Host;
@@ -358,8 +361,7 @@ namespace Crossing
             if(u.Slot<0 || u.Path?.Count>0)
             {
                 if(Tick<u.ServiceAt || u.Slot>=0 && u.Stalled<2*Rate) return;
-                var v=RidgeView(u.Seat);
-                var leg=RidgeActions.HarvestRoute(v,HarvestContact(v,u),u.NodeId,null,
+                var leg=RidgeActions.HarvestRoute(HarvestFacts(u.Seat),HarvestContact(u),u.NodeId,null,
                     u.Slot<0 ? null : (u.DeliveryX,u.DeliveryY));
                 if(leg.Path!=null) HarvestTravel(u,leg);
                 else

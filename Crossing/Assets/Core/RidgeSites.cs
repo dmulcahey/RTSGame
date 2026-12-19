@@ -55,6 +55,13 @@ namespace Crossing
             HalfY=(int)Math.Ceiling(Math.Abs(sine)*halfX+Math.Abs(cosine)*halfY);
         }
 
+        // Identity alone misses a relocated site. Its enclosing box alone
+        // misses a rotated site or a change to one local axis.
+        internal bool SameOccupancy(in RidgeSite other) =>
+            Id==other.Id && Seat==other.Seat && Kind==other.Kind && X==other.X && Y==other.Y &&
+            LocalHalfX==other.LocalHalfX && LocalHalfY==other.LocalHalfY &&
+            Heading==other.Heading && WorldScale==other.WorldScale && Scale==other.Scale;
+
         public (int X,int Y) ToWorld(int x,int y) => ToWorld((double)x,y);
         private (int X,int Y) ToWorld(double x,double y) =>
             (X+(int)Math.Round(cosine*x-sine*y),Y+(int)Math.Round(sine*x+cosine*y));
@@ -347,40 +354,62 @@ namespace Crossing
     public sealed partial class RidgeMap
     {
         public bool FreePlacement { get; }
-        // Published arrays follow the same read-only convention as DuelView.
-        public RidgeSite[] Structures { get; }=Array.Empty<RidgeSite>();
-        public RidgeSite[] Supports { get; }=Array.Empty<RidgeSite>();
+        public RidgeSite[] Structures { get; private set; }=Array.Empty<RidgeSite>();
+        public RidgeSite[] Supports { get; private set; }=Array.Empty<RidgeSite>();
+
+        // The public report contract exposes ordinary arrays. Give its reader
+        // detached copies, retaining only the immutable terrain and geometry.
+        internal RidgeMap DetachedSites()
+        {
+            if(Structures.Length==0 && Supports.Length==0) return this;
+            var copy=(RidgeMap)MemberwiseClone();
+            if(Structures.Length!=0) copy.Structures=(RidgeSite[])Structures.Clone();
+            if(Supports.Length!=0) copy.Supports=(RidgeSite[])Supports.Clone();
+            copy.shores=null;
+            return copy;
+        }
 
         // An order, a seat report and a physical collision check can each
         // have different knowledge. Never attach occupants to Survey itself.
         public RidgeMap WithSites(RidgeSite[] structures,RidgeSite[]? supports=null)
         {
             if (structures==null) throw new ArgumentNullException(nameof(structures));
-            var buildings=Snapshot(Structures,structures);
-            var equipment=Snapshot(Supports,supports??Array.Empty<RidgeSite>());
+            return PublishSites(Snapshot(Structures,structures),
+                Snapshot(Supports,supports??Array.Empty<RidgeSite>()));
+        }
+
+        // Consume the duel's scratch list before reusing it for equipment.
+        // No list, temporary array or mutable observer is retained by a map.
+        internal RidgeMap WithObservedSites(List<RidgeSite> buffer,int seat,Side side,
+            CampusReport own,CampusReport away)
+        {
+            var buildings=Snapshot(Structures,buffer);
+            buffer.Clear();
+            RidgeSiting.AddEquipment(buffer,this,seat,side,own,away);
+            return PublishSites(buildings,Snapshot(Supports,buffer));
+        }
+
+        private RidgeMap PublishSites(RidgeSite[] buildings,RidgeSite[] equipment)
+        {
             if (FreePlacement && ReferenceEquals(Structures,buildings) && ReferenceEquals(Supports,equipment))
                 return this;
             return new RidgeMap(this,OpenMask,deckSites,BuiltMask,ClearedMask,buildings,equipment);
         }
 
-        private static RidgeSite[] Snapshot(RidgeSite[] prior,RidgeSite[] next)
+        private static RidgeSite[] Snapshot(RidgeSite[] prior,IReadOnlyList<RidgeSite> next)
         {
             if (ReferenceEquals(prior,next)) return prior;
-            if (next.Length==0) return Array.Empty<RidgeSite>();
-            if (prior.Length==next.Length)
+            int count=next.Count;
+            if (count==0) return Array.Empty<RidgeSite>();
+            if (prior.Length==count)
             {
                 int i=0;
-                for (;i<next.Length;i++)
-                {
-                    ref readonly var a=ref prior[i];
-                    ref readonly var b=ref next[i];
-                    if (a.Id!=b.Id || a.Seat!=b.Seat || a.Kind!=b.Kind || a.X!=b.X || a.Y!=b.Y ||
-                        a.LocalHalfX!=b.LocalHalfX || a.LocalHalfY!=b.LocalHalfY ||
-                        a.Heading!=b.Heading || a.WorldScale!=b.WorldScale) break;
-                }
-                if (i==next.Length) return prior;
+                while(i<count && prior[i].SameOccupancy(next[i])) i++;
+                if(i==count) return prior;
             }
-            return (RidgeSite[])next.Clone();
+            var result=new RidgeSite[count];
+            for(int i=0;i<count;i++) result[i]=next[i];
+            return result;
         }
 
         // Cut the stand line at the actual movement walls. A graph corner

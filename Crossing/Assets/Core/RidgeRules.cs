@@ -106,7 +106,7 @@ namespace Crossing
             RefreshBuildings();
         }
 
-        private bool RidgeOrder(int seat, Directive order)
+        private bool RidgeOrder(int seat, Directive order, ref OrderDecision decision)
         {
             if (order.Action == Maneuver.Concede)
             {
@@ -154,8 +154,10 @@ namespace Crossing
                 return true;
             }
             Unit? u = Find(order.Unit);
-            if(u==null && layout.WorldScale) return RampOrder(seat,order);
-            if (u == null || u.Seat != seat || u.Health <= 0 || u.BuildTicks > 0) return false;
+            if(u==null && layout.WorldScale)
+                return RampOrder(seat,order) || decision.Refuse(RidgeReason.Unavailable);
+            if (u == null || u.Seat != seat || u.Health <= 0 || u.BuildTicks > 0)
+                return decision.Refuse(RidgeReason.Unavailable);
 
             switch (order.Action)
             {
@@ -172,7 +174,10 @@ namespace Crossing
                 case Maneuver.Breach:
                     return EngineeringOrder(u,order);
                 case Maneuver.CancelJob:
-                    return RidgeStanding.Valid(order.Action,u.Id,order.X,order.Y) && CancelJob(u,order.X);
+                    if (!RidgeStanding.Valid(order.Action,u.Id,order.X,order.Y) || !CancelJob(u,order.X)) return false;
+                    decision.Job = cancelledJobs[seat];
+                    decision.Pending = u.Training.Count;
+                    return true;
                 case Maneuver.Recover:
                     return u.Kind==Hull.Worker && u.AmmoPack==0 && (uint)order.Y<=1 && order.X>0 && RecoverOrder(u,order.X,order.Y==1);
                 case Maneuver.Shelter:
@@ -192,7 +197,7 @@ namespace Crossing
                     return order.Y == 0 && order.X == 0 && CancelStudy(u);
                 case Maneuver.Train:
                     return order.Y >= 0 && (uint)order.X <= byte.MaxValue &&
-                        RidgeTrain(u,order);
+                        RidgeTrain(u,order,ref decision);
                 case Maneuver.Rally:
                     if (!RidgeEconomy.Trainer(u.Kind)) return false;
                     if (u.Kind==Hull.Dock ? !RidgeFleet.Navigable(TravelFor(seat),order.X,order.Y,seat)
@@ -209,14 +214,14 @@ namespace Crossing
                     if(u.Kind==Hull.Skimmer) return order.Y==0 && Skim(u,order.X);
                     return u.Kind == Hull.Worker && order.Y == 0 && RidgeGather(u, order.X);
                 case Maneuver.Operate:
-                    return Operate(u,order);
+                    return Operate(u,order,ref decision);
                 case >= Maneuver.PlaceHall and <= Maneuver.PlaceCrane:
                 case Maneuver.PlaceBase:
                 case Maneuver.PlaceDepot:
                 case Maneuver.PlaceTower:
                 case Maneuver.PlaceDock:
                 case Maneuver.ResumeSite:
-                    return PlaceBuilding(u,order);
+                    return PlaceBuilding(u,order,ref decision);
                 case Maneuver.Build:
                     return !layout.FreePlacement && u.Kind == Hull.Worker && RidgeBuild(u, order.X, order.Y);
                 case Maneuver.Repair:
@@ -284,6 +289,7 @@ namespace Crossing
             {
                 if (u.Health <= 0)
                 {
+                    DestroyOrders(u);
                     CrewLost(u);
                     if (u.Kind == Hull.Worker) ReleaseTask(u);
                     else if (u.Kind==Hull.Clinic) CivicRelease(u);
@@ -859,6 +865,21 @@ namespace Crossing
             return true;
         }
 
+        // A hidden home-bank claim quotes the public survey budget. A
+        // remote or coastal deposit discloses no quantity until observed.
+        private int ReportedSeam(int seat,int node,bool opening,bool all,out bool observed)
+        {
+            var site=layout.Site(node);
+            observed=false;
+            if(all && site.Type==0 && node!=RidgeLayout.HomeNode(homePads[site.Seat]) ||
+                opening && site.Seat!=seat) return -1;
+            observed=all || RidgeVisible(seat,site.X,site.Y);
+            if(observed) return remaining[node];
+            if(site.Seat!=seat || layout.CoastNode(node)) return -1;
+            return layout.Active(Config,node) && (site.Type!=0 ||
+                node==RidgeLayout.HomeNode(homePads[seat])) ? layout.Deposit(Config,node) : 0;
+        }
+
         private DuelView RidgeView(int seat, bool all=false)
         {
             bool opening=layout.FreePlacement && !BothReady && !all;
@@ -950,23 +971,8 @@ namespace Crossing
             var amounts = new int[remaining.Length];
             for (int i = 0; i < amounts.Length; i++)
             {
-                var site = layout.Site(i);
-                // A spare starting berth never held ore. Do not draw an
-                // exhausted tray on the observer map for an unused opening.
-                if(all && site.Type==0 && i!=RidgeLayout.HomeNode(homePads[site.Seat]))
-                {
-                    amounts[i]=-1;
-                    continue;
-                }
-                if(opening && site.Seat!=seat) { amounts[i]=-1; continue; }
-                if(all || RidgeVisible(seat,site.X,site.Y))
-                {
-                    observed|=1UL<<i;
-                    amounts[i]=remaining[i];
-                }
-                else if(site.Seat!=seat || layout.CoastNode(i)) amounts[i]=-1;
-                else amounts[i]=layout.Active(Config,i) && (site.Type!=0 ||
-                    i==RidgeLayout.HomeNode(homePads[seat])) ? layout.Deposit(Config,i) : 0;
+                amounts[i]=ReportedSeam(seat,i,opening,all,out bool seen);
+                if(seen) observed|=1UL<<i;
             }
             var result = new DuelView
             {
