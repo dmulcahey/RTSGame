@@ -161,6 +161,21 @@ class Guard(unittest.TestCase):
             self.invoke('reopen','--receipt',t.sha(path))
         self.assertEqual(self.before,t.workspace.files(self.source))
 
+    def test_tight_bounds_are_separate_from_swept_bounds(self):
+        key = 'HeavyCU_LOD0'
+        before = t.cohort(self.source,'Heavy')
+        asset = self.kits/(key+'.asset')
+        text = asset.read_text()
+        y = text.index('_typelessdata: ')+len('_typelessdata: ')+8
+        text = text[:y]+struct.pack('<f',.0008).hex()+text[y+8:]
+        asset.write_text(text.replace('m_Extent: {x: 1}', 'm_Extent: {x: 1, y: 0.0004}', 1))
+        after = t.cohort(self.source,'Heavy')
+        self.assertEqual(before[key]['bounds'][2:],after[key]['bounds'][2:])
+        with self.assertRaisesRegex(ValueError,'observed'):
+            t.difference(before,after,{key:['geometry']})
+        roles = t.changes('Heavy',[key+'=geometry',key+'=bounds'])
+        self.assertEqual(t.difference(before,after,roles),{key:['bounds','geometry']})
+
     def test_required_edit_cannot_be_skipped(self):
         levels = t.cohort(self.source,'Cutwater')
         with self.assertRaisesRegex(ValueError,'Expected edits'):
