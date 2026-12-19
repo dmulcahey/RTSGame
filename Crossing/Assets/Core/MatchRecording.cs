@@ -160,7 +160,11 @@ namespace Crossing
 
         private bool Reserve(int bytes)
         {
-            if (bytes > RecordedMatch.MaximumBytes - size || inputs.Count + marks.Count >= RecordedMatch.MaximumEntries)
+            // Keep room for the fixed body fields and the final fingerprint
+            // even when the last input is at an already-checkpointed tick.
+            const int finalBytes = 32 + 48;
+            if (bytes > RecordedMatch.MaximumBytes - finalBytes - size ||
+                inputs.Count + marks.Count >= RecordedMatch.MaximumEntries - 1)
             {
                 // Never stall or stop play because an optional local recording filled up.
                 Error = "Recording reached the archive limit.";

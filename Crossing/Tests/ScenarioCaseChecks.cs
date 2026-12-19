@@ -1,0 +1,112 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using static Crossing.ScenarioFiles;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        internal static void ScenarioLimits()
+        {
+            // No tick advances, so every item needs its own ordinal. The
+            // final digest still counts against the entry and payload limits.
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore);
+            using var recording = game.Record();
+            for (int i = 0; i < RecordedMatch.MaximumEntries - 2; i++) game.Step();
+            Require(game.Tick == 0 && recording.Error == null, "Unexpected early limit");
+            var last = RecordedMatch.Read(recording.Capture().Encode());
+            last.Verify();
+            Require(last.InputCount + last.FingerprintCount == RecordedMatch.MaximumEntries, "Wrong boundary");
+            game.Step();
+            Require(recording.Error != null && game.Recording == null, "Unserializable terminal mark");
+            recording.LastValid().Verify();
+            Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Recording failure stopped play");
+            game.Step();
+            Require(game.Tick == 1, "A full archive stopped the simulation");
+            Console.WriteLine("PASS archive entry boundary, sealed prefix and gameplay continuation");
+        }
+
+        internal static void ScenarioCaseChecks()
+        {
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:RidgeMap.Generate(890));
+            using var recording = game.Record(75, 31, true);
+            for (int t = 0; t < 341; t++) game.WatchTick();
+            var match = recording.Capture();
+            var recorded = ScenarioCommand.Branch(match, 89, -1, 189, "recorded");
+            var fresh = ScenarioCommand.Branch(match, 89, -1, 189, "both");
+            var held = ScenarioCommand.Branch(match, 89, -1, 189, "none");
+            foreach (var branch in new[] {recorded, fresh, held}) branch.Verify();
+            Require(recorded.EndTick == 278 && recorded.FinalFingerprint == fresh.FinalFingerprint &&
+                recorded.FinalFingerprint != held.FinalFingerprint && match.Seed == fresh.Seed,
+                "Recorded and fresh controllers or inactive alternative");
+            var area = Directory.CreateTempSubdirectory("crossing-convert-");
+            string root = area.FullName;
+            string source = Path.Combine(root, "source.rcm");
+            string original = Path.Combine(root, "original.json");
+            const string script = @"{""version"":0,""restoreTick"":89,""steps"":[
+                {""expect"":{""view.Tick"":89}}, {""remember"":{""first"":""view.Tick""}},
+                {""advance"":1}, {""waitUntil"":{""expect"":{""view.Tick"":91},""timeoutSeconds"":1}},
+                {""expect"":{""view.Tick"":{""delta"":""$first"",""eq"":2}}}]}";
+            var bytes = match.Encode();
+            try
+            {
+                Save(source, bytes);
+                Save(original, Encoding.UTF8.GetBytes(script));
+                try { Save(source, Array.Empty<byte>()); throw new Exception("Overwrote original"); }
+                catch (IOException) { }
+                string success = ScenarioCase.Run(original, source, root);
+                string baseline = Path.Combine(success, "baseline.json");
+                string repeat = ScenarioCase.Recheck(success, root);
+                Require(Read(Path.Combine(success,"history.rcm")).SequenceEqual(Read(Path.Combine(repeat,"history.rcm"))) &&
+                    Read(source).SequenceEqual(bytes) && File.ReadAllText(original) == script, "Upgraded source changed");
+
+                string Failure(Action run, string expected)
+                {
+                    try { run(); throw new Exception("Unexpected migration success"); }
+                    catch (Exception e) when (e.Data["ScenarioFolder"] is string)
+                    {
+                        string dir = (string)e.Data["ScenarioFolder"]!;
+                        Require(e.Message.Contains(expected) && File.Exists(Path.Combine(dir,"review.json")) &&
+                            !File.Exists(Path.Combine(dir,"baseline.json")) &&
+                            Read(Path.Combine(dir,"original.rcm")).SequenceEqual(bytes), "Divergence passed or lost source " + e.Message);
+                        return dir;
+                    }
+                }
+                string bad = Path.Combine(root, "wrong.json");
+                Save(bad, Encoding.UTF8.GetBytes(script.Replace(@"""eq"":2", @"""eq"":3")));
+                string failed = Failure(() => ScenarioCase.Run(bad, source, root), "actual 2");
+                string second = Failure(() => ScenarioCase.Recheck(failed, root), "actual 2");
+                foreach (string d in new[] {failed,second})
+                {
+                    foreach (string name in new[]{"original.json","case.json","failure.json","review.json","recent.json"})
+                        Require(File.Exists(Path.Combine(d,name)), "Missing " + name);
+                    foreach (string name in new[]{"checkpoint.rcm","history.rcm","source.rcm"})
+                        RecordedMatch.Read(Read(Path.Combine(d,name))).Verify();
+                }
+                using var doc = JsonDocument.Parse(Read(baseline));
+                string expected = doc.RootElement.GetProperty("final").GetString()!;
+                string altered = Path.Combine(root, "prior.json");
+                Save(altered, Encoding.UTF8.GetBytes(File.ReadAllText(baseline).Replace(expected, new string('A',64))));
+                string stale = Failure(() => ScenarioCase.Run(original, source, root, altered), "Expected AAA");
+                Failure(() => ScenarioCase.Recheck(stale, root), "Expected AAA");
+                Failure(() => ScenarioCase.Run(bad, source, root, baseline), "baseline changed");
+                string blocked = Path.Combine(root, "removed.json");
+                Save(blocked, Encoding.UTF8.GetBytes(script.Replace("advance","removed")));
+                Failure(() => ScenarioCase.Run(blocked, source, root), "removed");
+                Require(File.ReadAllText(baseline).Contains(expected) && File.ReadAllText(original) == script,
+                    "Rewrote an accepted baseline or input");
+            }
+            catch
+            {
+                Console.Error.WriteLine("Kept migration test in " + root);
+                throw;
+            }
+            area.Delete(true);
+            Console.WriteLine("PASS unchanged assertions, failed recheck, pinned fingerprints, source preservation and controller branches");
+        }
+    }
+}

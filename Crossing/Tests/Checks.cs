@@ -40,14 +40,25 @@ internal static class Checks
         if (failures.Count != 0) throw new AggregateException(failures);
     }
 
-    public static void Main()
+    public static void Main(string[] args)
     {
+        if (args.Length > 0)
+        {
+            if (args[0] != "scenario") throw new ArgumentException("Expected scenario command.");
+            Environment.ExitCode = ScenarioCommand.Run(args[1..]);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("CROSSING_SCENARIOS") == "1")
         {
             RunProbes(MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.OpponentStateChecks,
                 DuelChecks.MatchStateChecks, DuelChecks.RecordingChecks,
                 DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,
-                DuelChecks.ScenarioScriptChecks);
+                DuelChecks.ScenarioScriptChecks, DuelChecks.ScenarioUpgradeChecks, DuelChecks.ScenarioCaseChecks);
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("CROSSING_SCENARIO_LIMITS") == "1")
+        {
+            DuelChecks.ScenarioLimits();
             return;
         }
         if (Environment.GetEnvironmentVariable("CROSSING_RECORDED_PAIR") == "1")
