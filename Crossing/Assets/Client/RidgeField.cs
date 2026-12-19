@@ -116,6 +116,7 @@ namespace Crossing
             RenderSettings.ambientGroundColor = new Color(.41f,.378f,.328f);
             Company = new RidgeCompany(valley);
             industry = new RidgeIndustry(root,this,valley.CampusFoliage);
+            CameraPath.BindIndustry(industry);
             specialists = new RidgeSpecialistView(root,industry,valley);
             fleet = new RidgeFleetView(root);
             campuses=new RidgeCampusScene(root,valley.CampusMaterial);
@@ -314,16 +315,35 @@ namespace Crossing
 
         // One physical centre and selection radius for picking, indicators,
         // camera inspection and hit effects. Screen-space assistance is separate.
-        public static float Height(DuelView view, Contact unit) => unit.Kind == Hull.Lead
-            ? (Small(view,unit) ? RidgeFilm.LintelGameHeight : .77f)
-            : RidgeFleetView.Afloat(unit.Kind) ? RidgeFleetView.Height(unit.Kind)
-            : RidgeDesigns.Added(unit.Kind) ? RidgeSpecialistView.Height(unit)
-            : RidgeStats.Mobile(unit.Kind) ? .56f : RidgeIndustry.Height(unit.Kind);
-        public static float Radius(DuelView view, Contact unit) => unit.Kind == Hull.Lead
-            ? (Small(view,unit) ? RidgeFilm.LintelGameRadius : .82f)
-            : RidgeFleetView.Afloat(unit.Kind) ? RidgeFleetView.HalfLength(unit.Kind,Small(view,unit))
-            : RidgeDesigns.Added(unit.Kind) ? RidgeSpecialistView.Radius(unit)
-            : RidgeStats.Mobile(unit.Kind) ? .51f : RidgeIndustry.Radius(unit.Kind);
+        public static float Height(DuelView view, Contact unit)
+        {
+            if (RidgeDesigns.Added(unit.Kind)) return RidgeSpecialistView.Height(unit);
+            var side=Small(view,unit) ? Side.FarShore : Side.Custodians;
+            if (unit.Kind==Hull.Lead || RidgeFleetView.Afloat(unit.Kind))
+            {
+                // Keep the authored point of aim below raised instruments.
+                float datum=unit.Kind!=Hull.Lead ? RidgeFleetView.Height(unit.Kind) :
+                    side==Side.FarShore ? RidgeFilm.LintelGameHeight : .77f;
+                return unit.WorldScale ? datum*RidgeScale.For(side,unit.Kind).ScaleY : datum;
+            }
+            if (RidgeStats.Mobile(unit.Kind))
+                return unit.WorldScale ? .5f*RidgeWalkerFit.Top(side,unit) : .56f;
+            return RidgeIndustry.Height(view,unit);
+        }
+        public static float Radius(DuelView view, Contact unit)
+        {
+            if (RidgeDesigns.Added(unit.Kind)) return RidgeSpecialistView.Radius(unit);
+            bool far=Small(view,unit);
+            if (RidgeFleetView.Afloat(unit.Kind)) return RidgeFleetView.HalfLength(unit.Kind,far,unit.WorldScale);
+            if (!RidgeStats.Mobile(unit.Kind)) return RidgeIndustry.Radius(view,unit);
+            if (unit.WorldScale)
+            {
+                var size=RidgeScale.For(far ? Side.FarShore : Side.Custodians,unit.Kind);
+                if (unit.Kind!=Hull.Lead) return .5f * Mathf.Max(size.WidthM,size.DepthM);
+                return (far ? RidgeFilm.LintelGameRadius : .82f)*Mathf.Max(size.ScaleX,size.ScaleZ);
+            }
+            return unit.Kind!=Hull.Lead ? .51f : far ? RidgeFilm.LintelGameRadius : .82f;
+        }
         internal static Vector3 SpanPoint(RidgeMap map,int x,int y)
         {
             Vector3 p=World(x,y,map.Station);
@@ -448,7 +468,9 @@ namespace Crossing
             Vector4 carrierPlant=default, carrierSwing=default;
             Vector4 lintelPlant=default, lintelSwing=default;
             float aprilDamage = 0, lintelDamage = 0;
-            lintel.SetLintelGameplay(match != null);
+            bool scaledLeads = match?.Layout.WorldScale==true;
+            var carrierFit = RidgeWalkerFit.For(Side.Custodians,Hull.Lead,scaledLeads);
+            lintel.SetLintelGameplay(match != null,scaledLeads);
             if (match == null)
             {
                 motion.Clear();
@@ -472,16 +494,16 @@ namespace Crossing
                     fold = .075f;
                 }
                 int farSeat = match.Own == Side.FarShore ? match.Seat : 1 - match.Seat;
-                int small = motion.Lead(farSeat), carrierId = motion.Lead(1 - farSeat);
+                bool small=fleet.LeadPose(match,motion,farSeat,poseDelta,lintel.Stride,out var far);
+                bool carrier=fleet.LeadPose(match,motion,1-farSeat,poseDelta,lintel.Stride,out var custodian);
                 // Disable the entire rig, including its shadow, light and
                 // reflected geometry. No substitute for a missing lead.
-                if (small == 0 && lintel.Root.gameObject.activeSelf) lintel.Pose(0,.075f,0);
-                if (carrierId == 0 && walker.gameObject.activeSelf) april.Pose(0,0,0);
-                Show(lintel.Root,small != 0);
-                Show(walker,carrierId != 0);
-                if (small != 0)
+                if (!small && lintel.Root.gameObject.activeSelf) lintel.Pose(0,.075f,0);
+                if (!carrier && walker.gameObject.activeSelf) april.Pose(0,0,0);
+                Show(lintel.Root,small);
+                Show(walker,carrier);
+                if (small)
                 {
-                    ref readonly var far = ref motion[small];
                     lintel.Root.SetPositionAndRotation(far.Position,far.Rotation);
                     active = far.Weight;
                     lintelDamage = far.Damage;
@@ -490,14 +512,14 @@ namespace Crossing
                     lintelSwing = far.Flight;
                 }
                 else fold = .075f;
-                if (carrierId != 0)
+                if (carrier)
                 {
-                    ref readonly var custodian = ref motion[carrierId];
                     walker.SetPositionAndRotation(custodian.Position,custodian.Rotation);
-                    walking = custodian.Travel;
+                    walking = custodian.Travel / carrierFit.Stride;
                     weight = custodian.Weight;
                     carrierPlant = custodian.ContactPlane;
                     carrierSwing = custodian.Flight;
+                    if (scaledLeads) carrierSwing.w = -carrierFit.Body.x/carrierFit.Body.z;
                     aprilDamage = custodian.Damage;
                 }
             }
@@ -512,8 +534,7 @@ namespace Crossing
                 paint.SetFloat("_Stride",walking);
                 paint.SetVector("_HeavyPlant",carrierPlant);
                 paint.SetVector("_HeavySwing",carrierSwing);
-                april.Root.localPosition = WalkerFactory.AprilMount(walking,weight,UnitTime);
-                april.Root.localRotation = WalkerFactory.AprilRotation(walking,weight,UnitTime);
+                april.SeatCarrier(walker,carrierFit,walking,weight,UnitTime);
                 april.Pose(walking,weight,aprilDamage);
             }
             if (lintel.Root.gameObject.activeSelf)
@@ -553,7 +574,8 @@ namespace Crossing
                     ref readonly var pose = ref motion[c.Id];
                     Quaternion rotation = pose.Rotation;
                     Company.Add(c.Id,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,
-                        RidgeCompany.Armoured(c.Kind,pose.Faction),pose.ContactPlane,pose.Flight,RidgeCondition.Loss(c));
+                        RidgeCompany.Armoured(c.Kind,pose.Faction),pose.ContactPlane,pose.Flight,RidgeCondition.Loss(c),
+                        kind:c.Kind,worldScale:c.WorldScale);
                     // The head may traverse independently of a Heavy's armoured
                     // front. Only use a visible contact, never order coordinates.
                     int focus = c.FiringAt > 0 ? c.FiringAt : c.AttackId;

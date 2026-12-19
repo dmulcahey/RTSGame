@@ -205,9 +205,7 @@ namespace Crossing
         internal static string SweepNeed(RidgeMap map,Contact actor,Contact other)
         {
             if(actor.Detail.Charge>0) return "Wait for the cooling vanes.";
-            var hit=RidgeTargeting.Point(actor,other);
-            if(other.Seat==actor.Seat || !FarNear(actor.X,actor.Y,hit.X,hit.Y,actor.Reach) ||
-                !map.FireLine(actor.X,actor.Y,hit.X,hit.Y))
+            if(other.Seat==actor.Seat || !RidgeTargeting.Within(map,actor,other,actor.Reach))
                 return "Choose a visible enemy in reach.";
             return SweepPoint(map,actor.X,actor.Y,other.X,other.Y,actor.Speed,actor.Period,1,out _) ||
                 SweepPoint(map,actor.X,actor.Y,other.X,other.Y,actor.Speed,actor.Period,-1,out _) ?
@@ -233,9 +231,9 @@ namespace Crossing
         private readonly int[] freeCooling=new int[RidgeMap.Players];
         private readonly bool[] reserveSurveyorSpent=new bool[RidgeMap.Players];
 
-        private bool ShopSight(int seat,int x,int y)
+        private bool ShopSight(int seat,int x,int y,bool fullDay=false)
         {
-            int radius=RidgeActions.ShopVision(sides[seat],works[seat],Config,Tick);
+            int radius=RidgeActions.ShopVision(sides[seat],works[seat],Config,fullDay?0:Tick);
             if(radius==0) return false;
             var p=works[seat].Point(layout,seat);
             return RidgeActions.FarNear(x,y,p.X,p.Y,radius) && CurrentPassages.FireLine(p.X,p.Y,x,y);
@@ -386,9 +384,9 @@ namespace Crossing
                 bool focus=other.Id==d.Target;
                 if(!focus && (u.Fire==FirePolicy.Hold ||
                     u.Fire==FirePolicy.ArmedOnly && (other.Damage==0 || other.BuildTicks!=0))) continue;
-                var p=AimCentre(u,other);
-                if(!RidgeSees(u,p.X,p.Y,LiveReach(u)) || !RidgeVisible(u.Seat,other)) continue;
-                long range=RidgeSpan(Round(u.X),Round(u.Y),p.X,p.Y);
+                var shot=FiringLine(u,other);
+                if(!shot.Within(CurrentPassages,LiveReach(u)) || !RidgeVisible(u.Seat,other)) continue;
+                long range=shot.Square;
                 if(focus && d.Partner==0) { best=other; break; }
                 if(range>distance || range==distance && best!=null && best.Id<other.Id) continue;
                 distance=range;

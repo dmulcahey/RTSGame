@@ -17,13 +17,20 @@ namespace Crossing
         {
             internal readonly Target Target;
             internal readonly Maneuver Action;
-            internal readonly int X, Y, Eligible, WorkerId, Revision;
+            internal readonly int X, Y, Eligible, WorkerId, Revision, Heading;
+            internal readonly OrderFlags Flags;
             internal readonly string Hint;
             internal bool Allowed => Eligible>0;
             internal Order(string reason)
-            { Target=default; Action=default; X=Y=Eligible=WorkerId=Revision=0; Hint=reason; }
-            internal Order(Target target,Maneuver action,int x,int y,int count,string hint,int worker=0,int revision=0)
-            { Target=target; Action=action; X=x; Y=y; Eligible=count; Hint=hint; WorkerId=worker; Revision=revision; }
+            { Target=default; Action=default; X=Y=Eligible=WorkerId=Revision=Heading=0; Flags=OrderFlags.None; Hint=reason; }
+            internal Order(Target target,Maneuver action,int x,int y,int count,string hint,int worker=0,int revision=0,
+                int heading=0,OrderFlags flags=OrderFlags.None)
+            {
+                Target=target; Action=action; X=x; Y=y; Eligible=count; Hint=hint;
+                WorkerId=worker; Revision=revision; Heading=heading; Flags=flags;
+            }
+            internal Order WithIntent(OrderFlags flags) =>
+                new Order(Target,Action,X,Y,Eligible,Hint,WorkerId,Revision,Heading,flags);
         }
 
         private static bool Active(DuelView v) => v.Map==Arena.Ridge && v.Tick>0 && v.Winner<0;
@@ -129,7 +136,7 @@ namespace Crossing
         {
             var site=RidgeSelection.Find(v,siteId);
             if (!Active(v) || site==null || !Selected(v,ids,site) || site.Kind!=Hull.Depot ||
-                v.Research==0 || v.ResearchSite!=siteId) return false;
+                RidgeAdvance.StudyAt(v,site).Id==0) return false;
             return send(new Directive(Maneuver.CancelResearch,site.Id));
         }
 
@@ -283,13 +290,15 @@ namespace Crossing
         // Prefer an idle worker, then the nearest available member. Keep
         // the selected ID, centre and rule revision for final validation.
         private static Order SiteOrder(DuelView v,IReadOnlyCollection<int> ids,Target target,
-            Hull kind,Contact? foundation=null)
+            Hull kind,Contact? foundation=null,int heading=0)
         {
             if (foundation==null && target.What!=Subject.Ground)
                 return new Order(kind==Hull.Dock ? "Point at a clear shoreline with open water for a launch." :
                     "Point at terrain to preview the footprint.");
             int x=foundation?.X ?? target.X,y=foundation?.Y ?? target.Y;
-            var best=RidgeSiting.SelectBuilder(v,ids,kind,x,y,out string reason,foundation?.Id ?? 0);
+            if (!DirectiveCodec.Bearing(heading) || !v.Layout.WorldScale && heading!=0)
+                return new Order("Choose a valid heading.");
+            var best=RidgeSiting.SelectBuilder(v,ids,kind,x,y,out string reason,foundation?.Id ?? 0,heading);
             if (best==null) return new Order(reason);
             string name=Name(kind);
             if (foundation!=null)
@@ -298,16 +307,16 @@ namespace Crossing
             int rare=v.Config.RareCost(kind);
             string costText=v.Config.Price(kind)+" alloy"+(rare>0 ? $" + {rare} rare" : "");
             return new Order(target,RidgeSiting.Action(kind),x,y,1,
-                $"Worker #{best.Id}   ·   Place {name}   ·   {costText}   ·   Esc cancels",best.Id,v.ConfigRevision);
+                $"Worker #{best.Id}   ·   Place {name}   ·   {costText}   ·   Esc cancels",best.Id,v.ConfigRevision,heading);
         }
 
         internal static bool ValidSiteOrder(DuelView v,Directive d)
         {
-            if (!Active(v) || !v.Layout.FreePlacement) return false;
+            if (!Active(v) || !v.Layout.FreePlacement || !DirectiveCodec.ValidExtension(d,v.Layout.WorldScale)) return false;
             if (d.Action==Maneuver.ResumeSite)
                 return d.Y==0 && RidgeSiting.ResumeProbe(v,d.Unit,d.X).Length==0;
             return RidgeSiting.IsPlacement(d.Action) &&
-                RidgeSiting.Probe(v,d.Unit,RidgeSiting.Kind(d.Action),d.X,d.Y).Length==0;
+                RidgeSiting.Probe(v,d.Unit,RidgeSiting.Kind(d.Action),d.X,d.Y,d.Heading).Length==0;
         }
 
         internal static Order Resolve(RidgeField field,DuelView v,IReadOnlyCollection<int> ids,
@@ -315,11 +324,11 @@ namespace Crossing
             Resolve(v,ids,v.Layout.FreePlacement && placement.HasValue ?
                 RidgeSelection.SiteAt(field,v,pixel,placement.Value) : RidgeSelection.TargetAt(field,v,pixel),placement);
 
-        internal static Order Resolve(DuelView v,IReadOnlyCollection<int> ids,Target target,Hull? placement=null)
+        internal static Order Resolve(DuelView v,IReadOnlyCollection<int> ids,Target target,Hull? placement=null,int heading=0)
         {
             if (!Active(v)) return new Order("Match inactive.");
             if (placement==Hull.Ferry) return Land(v,ids,target);
-            if (v.Layout.FreePlacement && placement.HasValue) return SiteOrder(v,ids,target,placement.Value);
+            if (v.Layout.FreePlacement && placement.HasValue) return SiteOrder(v,ids,target,placement.Value,heading:heading);
             if (target.What==Subject.Water) return Water(v,ids,target);
             if (target.What==Subject.Grove) return Fell(v,ids,target);
             var picked=target.What==Subject.Unit ? RidgeSelection.Find(v,target.Id) : null;
@@ -422,8 +431,7 @@ namespace Crossing
                 }
                 if (LandRally(u.Kind)) producers++;
             }
-            if (mobile==1 && mover!=null && RidgeConvoy.Large(mover.Kind) &&
-                !RidgeConvoy.Fits(v.Layout,mover.Kind,target.X,target.Y))
+            if (mobile==1 && mover!=null && !PointFits(v.Layout,mover.Kind,target.X,target.Y))
                 return new Order($"Choose wider ground for {Name(mover.Kind)}.");
             if (mobile>0) return new Order(target,Maneuver.March,target.X,target.Y,mobile,
                 mobile==1 ? "Move" : $"Move formation   ·   {mobile} units");
@@ -437,18 +445,26 @@ namespace Crossing
             return new Order("Select units to move, or a producer to set a rally point.");
         }
 
+        // A modern large chassis approaches in its actual orientation. A
+        // turning-disc check would reject narrow approaches it can use.
+        private static bool PointFits(RidgeMap map,Hull kind,int x,int y) =>
+            map.WorldScale==RidgeConvoy.Large(kind) || RidgeConvoy.Fits(map,kind,x,y);
+
         // Recheck both actor and target against the latest authorized state.
         // A stale enemy ID cannot become a march at its last known position.
         internal static int Issue(DuelView v,IReadOnlyCollection<int> ids,Order order,Func<Directive,bool> send)
         {
             if (!order.Allowed) return 0;
+            if (!v.Layout.WorldScale && (order.Heading!=0 || order.Flags!=0) ||
+                !DirectiveCodec.KnownFlags(order.Flags) || !DirectiveCodec.Bearing(order.Heading)) return 0;
+            bool Emit(Directive d) => send(new Directive(d.Action,d.Unit,d.X,d.Y,order.Heading,order.Flags,d.X2,d.Y2));
             if (RidgeSiting.IsPlacement(order.Action) || order.Action==Maneuver.ResumeSite)
             {
                 if (order.Revision!=v.ConfigRevision || !Includes(ids,order.WorkerId)) return 0;
                 bool resume=order.Action==Maneuver.ResumeSite;
                 if (resume ? order.Target.What!=Subject.Unit || order.Target.Id!=order.X || order.Y!=0 :
                     order.Target.What!=Subject.Ground || order.Target.X!=order.X || order.Target.Y!=order.Y) return 0;
-                var command=new Directive(order.Action,order.WorkerId,order.X,order.Y);
+                var command=new Directive(order.Action,order.WorkerId,order.X,order.Y,order.Heading,order.Flags);
                 return ValidSiteOrder(v,command) && send(command) ? 1 : 0;
             }
             if (order.Action==Maneuver.Land)
@@ -456,29 +472,29 @@ namespace Crossing
                 var check=Land(v,ids,order.Target);
                 if (!check.Allowed || check.WorkerId!=order.WorkerId || check.Revision!=order.Revision ||
                     check.X!=order.X || check.Y!=order.Y) return 0;
-                return send(new Directive(Maneuver.Land,check.WorkerId,check.X,check.Y)) ? 1 : 0;
+                return Emit(new Directive(Maneuver.Land,check.WorkerId,check.X,check.Y)) ? 1 : 0;
             }
             var current=Resolve(v,ids,order.Target);
             if (!current.Allowed || current.Action!=order.Action || current.X!=order.X || current.Y!=order.Y) return 0;
             if (current.Action==Maneuver.Shelter)
             {
                 var host=RidgeSelection.Find(v,current.X);
-                if (host?.Kind==Hull.Procession) return BoardProcession(v,ids,host,send);
-                return host!=null && AtRamp(v,host) ? Board(v,ids,host,send) : 0;
+                if (host?.Kind==Hull.Procession) return BoardProcession(v,ids,host,Emit);
+                return host!=null && AtRamp(v,host) ? Board(v,ids,host,Emit) : 0;
             }
             if (current.Action==Maneuver.March)
             {
                 if (order.Target.What==Subject.Unit)
                     return order.WorkerId==current.WorkerId &&
-                        send(new Directive(Maneuver.March,order.WorkerId,current.X,current.Y)) ? 1 : 0;
-                return Write(v,ids,current.X,current.Y,send,order.Target.What==Subject.Water);
+                        Emit(new Directive(Maneuver.March,order.WorkerId,current.X,current.Y)) ? 1 : 0;
+                return Write(v,ids,current.X,current.Y,Emit,order.Target.What==Subject.Water,(order.Flags&OrderFlags.Exact)!=0);
             }
             if (current.Action==Maneuver.ClearSite && order.Revision!=v.ConfigRevision) return 0;
             if (current.Action is Maneuver.Build or Maneuver.Repair or Maneuver.ClearSite)
             {
                 if (current.WorkerId!=order.WorkerId || current.Target.What!=order.Target.What ||
                     current.Target.Id!=order.Target.Id) return 0;
-                return send(new Directive(current.Action,current.WorkerId,current.X,current.Y)) ? 1 : 0;
+                return Emit(new Directive(current.Action,current.WorkerId,current.X,current.Y)) ? 1 : 0;
             }
             var target=current.Action==Maneuver.Attack ? RidgeSelection.Find(v,current.X) : null;
             int count=0;
@@ -495,8 +511,8 @@ namespace Crossing
                     Maneuver.Rally=>order.Target.What==Subject.Water ? u.Kind==Hull.Dock : LandRally(u.Kind),
                     _=>false
                 };
-                if (!eligible) continue;
-                if (!send(new Directive(current.Action,u.Id,current.X,current.Y))) break;
+                if (!eligible || (order.Flags&OrderFlags.Append)!=0 && !RidgeStats.Mobile(u.Kind)) continue;
+                if (!Emit(new Directive(current.Action,u.Id,current.X,current.Y))) break;
                 count++;
             }
             return count;
@@ -507,13 +523,14 @@ namespace Crossing
         public static int Write(DuelView view,IReadOnlyCollection<int> ids,int x,int y,Func<Directive,bool> send) =>
             Write(view,ids,x,y,send,false);
 
-        private static int Write(DuelView view,IReadOnlyCollection<int> ids,int x,int y,Func<Directive,bool> send,bool water)
+        private static int Write(DuelView view,IReadOnlyCollection<int> ids,int x,int y,Func<Directive,bool> send,bool water,
+            bool exact=false)
         {
             bool Blocked(int tx,int ty) => water ? !RidgeFleet.Navigable(view.Layout,tx,ty,view.Seat) :
                 view.Layout.Blocked(tx,ty);
             if (!Active(view) || ids.Count==0 || Blocked(x,y)) return 0;
             int pitch=water ? RidgeFleet.Separation : Pitch;
-            var pending=new List<Contact>(Math.Min(ids.Count,RidgeEconomy.Capacity));
+            var pending=new List<Contact>(Math.Min(ids.Count,view.Layout.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity));
             var reserved=new List<(int x,int y,Hull kind)>();
             long sx=0,sy=0;
             foreach (var unit in view.Units)
@@ -527,22 +544,55 @@ namespace Crossing
                     sx+=unit.X;
                     sy+=unit.Y;
                 }
-                else reserved.Add((unit.TargetX,unit.TargetY,unit.Kind));
+                else if (!view.Layout.WorldScale) reserved.Add((unit.TargetX,unit.TargetY,unit.Kind));
             }
             if (pending.Count==0) return 0;
+            // Reordered snapshots never change which actor gets a scarce slot.
+            // An exact group move asks everyone to approach the same point.
+            // Actual bodies can still hold one another up on arrival.
+            if (view.Layout.WorldScale)
+            {
+                pending.Sort((a,b)=>a.Id.CompareTo(b.Id));
+                if (exact)
+                {
+                    int sent=0;
+                    foreach (var u in pending)
+                    {
+                        if (!water && !PointFits(view.Layout,u.Kind,x,y)) continue;
+                        if (!send(new Directive(Maneuver.March,u.Id,x,y))) break;
+                        sent++;
+                    }
+                    return sent;
+                }
+            }
             if (pending.Count==1)
             {
                 var actor=pending[0];
-                if (RidgeConvoy.Large(actor.Kind) && RidgeConvoy.Plan(view.Layout,actor.Kind,actor.X,actor.Y,x,y)==null)
+                if (view.Layout.WorldScale && !water && !PointFits(view.Layout,actor.Kind,x,y)) return 0;
+                if (!view.Layout.WorldScale && RidgeConvoy.Large(actor.Kind) && RidgeConvoy.Plan(view.Layout,actor.Kind,actor.X,actor.Y,x,y)==null)
                     return 0;
                 return send(new Directive(Maneuver.March,actor.Id,x,y)) ? 1 : 0;
             }
+            // The shared point probe is only worker-sized. Use the host's
+            // body clearance once per kind and candidate formation point.
+            var fit=new sbyte[(int)RidgeDesigns.Last+1];
+            if (view.Layout.WorldScale && !water)
+            {
+                int total=0;
+                foreach (var u in pending) total+=RidgeScale.Gap(u.Kind,u.Kind);
+                pitch=Math.Max(pitch,total/pending.Count);
+            }
             bool ClearSlot(Hull kind,int tx,int ty)
             {
-                if (RidgeConvoy.Large(kind) && !RidgeConvoy.Fits(view.Layout,kind,tx,ty)) return false;
+                if (!water && (view.Layout.WorldScale || RidgeConvoy.Large(kind)))
+                {
+                    ref var available=ref fit[(int)kind];
+                    if (available==0) available=RidgeConvoy.Fits(view.Layout,kind,tx,ty) ? (sbyte)1 : (sbyte)-1;
+                    if (available<0) return false;
+                }
                 foreach (var slot in reserved)
                 {
-                    int gap=Math.Max(pitch,Duel.Gap(kind,slot.kind));
+                    int gap=Math.Max(pitch,view.Layout.WorldScale ? RidgeScale.Gap(kind,slot.kind) : Duel.Gap(kind,slot.kind));
                     if (Distance2(tx-slot.x,ty-slot.y)<(long)gap*gap) return false;
                 }
                 return true;
@@ -559,6 +609,7 @@ namespace Crossing
                 };
                 int tx=x+(view.Seat==0 ? -dx : dx)*pitch,ty=y+dy*pitch;
                 if (Blocked(tx,ty)) continue;
+                Array.Clear(fit,0,fit.Length);
                 int best=-1;
                 long cost=long.MaxValue;
                 for (int j=0;j<pending.Count;j++)

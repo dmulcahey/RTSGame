@@ -23,7 +23,7 @@ namespace Crossing
 
         private readonly List<Object> owned = new List<Object>();
         private readonly Transform basin;
-        private readonly Material fieldStone, fieldWorks, fieldTrees;
+        private readonly Material fieldStone, fieldWorks, fieldTrees, fieldApron;
         private Material? courtFinish;
         private readonly Material riverMaterial;
         private readonly Transform distantGround, channelBed;
@@ -62,13 +62,21 @@ namespace Crossing
         private int? freeBankStation;
         private readonly Transform[] spans = new Transform[ValleyCollapse.Sections];
         private readonly Transform[][]? crossings;
-        private readonly ValleyMesh? bypassWorks;
-        private readonly Transform? bypassSeat;
-        private readonly RiverBanks? fixedBanks;
+        private readonly Transform?[] sills = new Transform?[RidgeMap.MaxPassages];
+        private Transform? sillSource;
+        private readonly Material?[] fieldPlates = new Material?[ValleyCollapse.Sections];
+        private bool paintedSpans;
+        private readonly Transform? primarySeat, bypassSeat;
+        private readonly RiverBanks? unseatedBanks;
+        private readonly (Mesh primary, Mesh bypass, RiverBanks fixedBanks, ValleyMesh works)?[] bearings =
+            new (Mesh, Mesh, RiverBanks, ValleyMesh)?[2];
+        private readonly List<(Transform lamp, float z, bool tower)> bearingLights = new();
         private readonly Texture2D flow;
         private readonly Transform?[,] service = new Transform?[RidgeMap.MaxPassages, 2]; // Float and reel kits
         private readonly Transform[,] spools = new Transform[RidgeMap.MaxPassages, 2];
-        private readonly (bool, int, Side, float, float, float, bool, int)?[] shown = new (bool, int, Side, float, float, float, bool, int)?[RidgeMap.MaxPassages];
+        private readonly (bool open, int bank, Side faction, float progress, float z, float y,
+                          bool ends, int lane, float yaw, bool shoes, float service)?[] shown =
+            new (bool, int, Side, float, float, float, bool, int, float, bool, float)?[RidgeMap.MaxPassages];
         private readonly List<Transform> inspection = new();
         private readonly Transform gate;
         private readonly Transform antenna;
@@ -134,13 +142,18 @@ namespace Crossing
                 if (flushDeck)
                     inspection.Add(Lamp("Inspection strip", new Vector3(side * .85f, .139f, 4.69f * side),
                         new Color(1, .775f, .536f), 17.5f, 8.7f, new Vector3(-.12f * side, .08f, -side)).transform);
-                Lamp("Span work light", new Vector3(7.65f * side, 3.58f, -5.13f), new Color(1, .75f, .45f), 24, 11,
+                var tower = Lamp("Span work light", new Vector3(7.65f * side, 3.58f, -5.13f), new Color(1, .75f, .45f), 24, 11,
                     new Vector3(-.55f * side, -1, .94f));
-                Lamp("Abutment lamp", new Vector3(7.64f * side, -2.48f, -5.34f),
+                var pier = Lamp("Abutment lamp", new Vector3(7.64f * side, -2.48f, -5.34f),
                     new Color(1, .47f, .152f), 8.2f, 6.8f, new Vector3(-.55f * side, -.85f, .16f));
+                if (flushDeck)
+                {
+                    bearingLights.Add((tower.transform, tower.transform.localPosition.z, true));
+                    bearingLights.Add((pier.transform, pier.transform.localPosition.z, false));
+                }
             }
 
-            Material apron = Surface("Apron", 0);
+            Material apron = fieldApron = Surface("Apron", 0);
             Material stone = fieldStone = Surface("Basalt", 1);
             Material alloy = fieldWorks = Surface("Field works", 2);
             if (flushDeck)
@@ -233,18 +246,21 @@ namespace Crossing
                         new Color(.39f,.67f,1),7,4,market);
                 }
             }
-            if (flushDeck) bypassWorks = new ValleyMesh();
+            var bypassWorks = flushDeck ? new ValleyMesh() : null;
             ValleyMesh foundations = ValleyWorks.Foundations(flushDeck, bypassWorks);
-            foundations.Waterline(banks);
-            Draw("Abutments", foundations, alloy);
+            primarySeat = Draw("Abutments", foundations, alloy);
             if (bypassWorks != null)
             {
-                fixedBanks = banks;
+                unseatedBanks = banks;
+                var fixedBanks = banks.WithFootings(foundations, 0);
                 bypassSeat = Draw("Bypass | abutments and stays", bypassWorks, alloy);
                 bypassSeat.gameObject.layer = 8;
                 bypassSeat.localPosition = Vector3.forward * RidgeMap.Reference.BypassZ;
+                bearings[0] = (primarySeat.GetComponent<MeshFilter>().sharedMesh,
+                    bypassSeat.GetComponent<MeshFilter>().sharedMesh, fixedBanks, bypassWorks);
                 banks = fixedBanks.WithFootings(bypassWorks, RidgeMap.Reference.BypassZ);
             }
+            else foundations.Waterline(banks);
             flow = banks.Bake(flushDeck);
             owned.Add(flow);
             channelBed=Draw("Channel bed", RiverBanks.Bottom(flushDeck), stone, false);
@@ -265,7 +281,8 @@ namespace Crossing
             {
                 crossings=new Transform[RidgeMap.MaxPassages][];
                 crossings[0]=spans;
-                for(int site=1;site<crossings.Length;site++)crossings[site]=new Transform[spans.Length];
+                crossings[1]=new Transform[spans.Length];
+                for(int site=2;site<crossings.Length;site++)crossings[site]=Array.Empty<Transform>();
             }
             for (int i = 0; i < spans.Length; i++)
             {
@@ -278,12 +295,6 @@ namespace Crossing
                 // meshes and material. Only the originals own mesh lifetime.
                 spans[i].gameObject.layer = bypass.gameObject.layer = 8;
                 crossings[1][i] = bypass;
-                for(int site=2;site<crossings.Length;site++)
-                {
-                    var section=crossings[site][i]=Object.Instantiate(spans[i],basin,false);
-                    section.name="Field span "+site+" / "+i;
-                    Active(section,false);
-                }
             }
             gate = Draw("North interlock", ValleyWorks.Barricades(), alloy);
             stubs = Draw("Broken connections", ValleyCollapse.Stubs(), alloy);
@@ -344,11 +355,9 @@ namespace Crossing
         // Only the seat's known map may change a physical deck. A concealed
         // worksite cannot keep an active crew, shadow or reflection. Movement
         // and picking already use this map, so no new colliders are involved.
-        private readonly (float y,float z,float halfWidth)[] elevatedDecks = new (float,float,float)[RidgeMap.MaxPassages];
+        private readonly (ValleyFall.Deck deck,float halfWidth)[] elevatedDecks =
+            new (ValleyFall.Deck,float)[RidgeMap.MaxPassages];
         private int elevatedCount;
-        private static bool OnElevatedDeck(Vector3 point, (float y,float z,float halfWidth) deck) =>
-            Mathf.Abs(point.x)<=RidgeMap.ThirdHalf*.001f+.001f &&
-            Mathf.Abs(point.z-deck.z)<=deck.halfWidth+.001f;
         private readonly List<(MeshFilter filter,Mesh original,ValleyMesh batch)> dockBanks=new();
         private readonly List<Rect> occupied=new(), observed=new();
 
@@ -383,9 +392,92 @@ namespace Crossing
             }
         }
 
+        // A free accounting slot has no physical presence. Allocate its
+        // sections only on first use and share the native panel meshes.
+        // One material per rest station keeps the paint attached even when
+        // Loose borrows a panel, without a per-span material or property block.
+        private Transform[] PassageParts(int span)
+        {
+            var parts = crossings![span];
+            if (parts.Length != 0) return parts;
+            parts = crossings[span] = new Transform[spans.Length];
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (fieldPlates[i] == null)
+                {
+                    var finish = fieldPlates[i] = new Material(fieldWorks) { name = "Field plate " + i };
+                    owned.Add(finish);
+                    MarkPlate(finish, i);
+                }
+                var section = parts[i] = Object.Instantiate(spans[i], basin, false);
+                section.name = "Field span " + span + " / " + i;
+                section.GetComponent<MeshRenderer>().sharedMaterial = fieldPlates[i];
+                Active(section, false);
+            }
+            return parts;
+        }
+
+        private void MarkPlate(Material finish, int section) =>
+            finish.SetVector("_SpanBay", new Vector4(ValleyCollapse.Center(section).x, paintedSpans ? 1 : 0, 0, 0));
+
+        // The same scene can load a historical replay after a free survey.
+        // Swap only the two fixed batches, their light mounts and waterline.
+        // No proposal, collapse or undisclosed installation changes them.
+        private void BindBearings(RidgeMap map)
+        {
+            if (primarySeat == null || bypassSeat == null || unseatedBanks == null) return;
+            bool change = paintedSpans != map.FreeSpans;
+            if (!change && bypassSeat.localPosition.z == map.BypassZ) return;
+            int index = map.FreeSpans ? 1 : 0;
+            if (bearings[index] is not { } pair)
+            {
+                var north = new ValleyMesh();
+                var main = ValleyWorks.Foundations(true, north, free: true);
+                pair = (main.Bake("Fitted abutments"), north.Bake("Fitted stays"),
+                    unseatedBanks.WithFootings(main, 0), north);
+                owned.Add(pair.primary);
+                owned.Add(pair.bypass);
+                bearings[index] = pair;
+            }
+            if (change)
+            {
+                primarySeat.GetComponent<MeshFilter>().sharedMesh = pair.primary;
+                bypassSeat.GetComponent<MeshFilter>().sharedMesh = pair.bypass;
+                foreach (var (lamp, z, tower) in bearingLights)
+                {
+                    Vector3 p = lamp.localPosition;
+                    p.z = !map.FreeSpans ? z : tower ? ValleyWorks.WorkLightZ(z) : z * ValleyWorks.PierScale;
+                    lamp.localPosition = p;
+                }
+            }
+            bypassSeat.localPosition = Vector3.forward * map.BypassZ;
+            pair.fixedBanks.WithFootings(pair.works, map.BypassZ).Bake(true, flow);
+        }
+
+        private void SeatSills(int span, in ValleyFall.Deck deck, bool visible)
+        {
+            var pair = sills[span];
+            if (!visible)
+            {
+                if (pair != null) Active(pair, false);
+                return;
+            }
+            if (pair == null)
+            {
+                pair = sills[span] = sillSource == null
+                    ? sillSource = Draw("Field bearings", ValleyWorks.FieldSills(), fieldWorks)
+                    : Object.Instantiate(sillSource, basin, false);
+                pair.name = "Field bearings " + span;
+                pair.gameObject.layer = 8;
+            }
+            pair.localScale = new Vector3(deck.Along(1), 1, 1);
+            pair.SetLocalPositionAndRotation(deck.Origin, deck.Rotation);
+            Active(pair, true);
+        }
+
         // Read the same physical fittings used by the seated report. Loose
         // parts borrow their meshes only. Picking and lane ownership stay here.
-        internal Transform? PassagePart(int span, int section) => crossings?[span][section];
+        internal Transform? PassagePart(int span, int section) => crossings == null ? null : PassageParts(span)[section];
         internal Transform? SignalPost(int bank) => features[RidgeFeature.Service(bank)];
         internal Transform LooseFitting(ValleyFall.Part kind) => debris.Source(kind);
         internal Transform BrokenEnds => stubs;
@@ -396,28 +488,35 @@ namespace Crossing
             if (crossings == null) return;
             var map = v?.Layout ?? RidgeMap.Reference;
             if(waterfront!=null)waterfront.BindBanks(map,v);
+            BindBearings(map);
+            if (paintedSpans != map.FreeSpans)
+            {
+                paintedSpans = map.FreeSpans;
+                for (int j = 0; j < fieldPlates.Length; j++)
+                    if (fieldPlates[j] is { } plate) MarkPlate(plate, j);
+            }
             elevatedCount=0;
             foreach (var lamp in inspection) Active(lamp, map.Open(0));
             for (int i = 0; i < crossings.Length; i++)
             {
-                if(i>=map.SpanCount)
+                var site = v != null && i < v.Passages.Length ? v.Passages[i] : default;
+                bool open = map.Open(i);
+                if(i>=map.SpanCount || i>=2 && !open && !site.Built && site.Builder<=0)
                 {
                     if(shown[i].HasValue)
                     {
                         foreach(var part in crossings[i])Active(part,false);
+                        if(sills[i] is { } sill) Active(sill,false);
                         for(int k=0;k<2;k++)if(service[i,k]!=null)Active(service[i,k]!,false);
                         shown[i]=null;
                     }
                     continue;
                 }
-                bool open = map.Open(i);
-                var site = v != null && i < v.Passages.Length ? v.Passages[i] : default;
-                int y=site.Builder>0 && !open ? site.Y : map.SpanY(i);
-                float z=(map.MainY-y)*.001f, height=map.DeckHeight(y)*.001f;
                 // Rebuild the pick list before the pose cache. Any number of
                 // the known open decks can share the upper level.
-                int lane = v==null ? map.LaneClearance(i) : site.ReportedClearance(v);
-                if (open && height>0) elevatedDecks[elevatedCount++]=(height,z,lane*.001f);
+                int lane = ValleyFall.Deck.Lane(map, i, site, v);
+                var deck = ValleyFall.Deck.Survey(map, i, site, lane);
+                if (open && deck.Origin.y>0) elevatedDecks[elevatedCount++]=(deck,lane*.001f);
                 int bank = 0;
                 Side faction = default;
                 float progress = 0;
@@ -426,7 +525,7 @@ namespace Crossing
                     // En route, the order is only a refundable reservation.
                     // Rival work is visible at contact without its job clock.
                     bool own = site.Side == v.Seat;
-                    bool working = own ? site.Left > 0 && site.Left < site.Total : site.Seen;
+                    bool working = RidgeEffects.SiteVisible(site, v) && (!own || site.Left > 0 && site.Left < site.Total);
                     if (working)
                     {
                         foreach (var actor in v.Units)
@@ -440,20 +539,23 @@ namespace Crossing
                     }
                 }
                 bool ends = !map.Wilds || site.Built || bank!=0;
-                var pose = (open, bank, faction, progress, z, height, ends, lane);
-                if (shown[i] is { } old && old == pose) continue;
-                shown[i] = pose;
                 // A new deck can touch either civil alignment's outer steel.
                 // Keep the trolley within its own service strip on that map.
-                float serviceOffset=map.FreeBanks || (map.Wilds && i>=2)
-                    ? (lane+RidgeLayout.Clearance)*.001f : map.MiddleZ*.5f;
-                StageService(i, z, bank, faction, progress, serviceOffset, height);
-                float gap = RidgeMap.GapHalf(i) * .001f;
-                var parts = crossings[i];
-                var scale = new Vector3(1,1,lane/(float)RidgeLayout.LaneHalfWidth);
+                float serviceOffset = deck.ServiceOffset(map, i, lane);
+                // Unity's approximate Quaternion equality misses small
+                // endpoint edits that leave the midpoint unchanged.
+                var pose = (open, bank, faction, progress, deck.Origin.z, deck.Origin.y, ends,
+                    lane, deck.Rotation.y, deck.FieldShoes, serviceOffset);
+                if (shown[i] is { } old && old == pose) continue;
+                shown[i] = pose;
+                StageService(i, deck, bank, faction, progress, serviceOffset);
+                SeatSills(i, deck, deck.FieldShoes && ends);
+                if (!open && !ends && crossings[i].Length == 0) continue;
+                float gap = i>=2 ? ValleyCollapse.HalfSteel : RidgeMap.GapHalf(i) * .001f;
+                var parts = PassageParts(i);
                 for (int j = 0; j < parts.Length; j++)
                 {
-                    Vector3 p = ValleyCollapse.Center(j) + new Vector3(0,height,z);
+                    Vector3 p = ValleyCollapse.Center(j);
                     bool show = open || ends && Mathf.Abs(p.x)>=gap;
                     Quaternion rotation = Quaternion.identity;
                     if (!show && bank != 0)
@@ -467,25 +569,29 @@ namespace Crossing
                             p += hinge - rotation * hinge;
                             show = true;
                         }
-                        else
-                        {
-                            // Stage the two ends first, then their inner bays.
-                            // Leave the central gap until final contact.
-                            int depth = Mathf.Min(j, parts.Length - 1 - j);
-                            int rank = 2 * depth + (bank * p.x > 0 ? 0 : 1);
-                            show = j != parts.Length / 2 && rank <= progress * (parts.Length - 1);
-                        }
+                        else show = ValleyCollapse.Laid(j, bank, progress);
                     }
                     var part = parts[j];
-                    if (show && i>=2 && part.localScale!=scale) part.localScale=scale;
-                    if (show && (part.localPosition != p || part.localRotation != rotation))
-                        part.SetLocalPositionAndRotation(p, rotation);
+                    if (show)
+                    {
+                        var seated = deck.Place(new Pose(p, rotation));
+                        if (i>=2 && !part.localScale.Equals(deck.Scale)) part.localScale=deck.Scale;
+                        if (!part.localPosition.Equals(seated.position) || !part.localRotation.Equals(seated.rotation))
+                            part.SetLocalPositionAndRotation(seated.position, seated.rotation);
+                    }
                     Active(part, show);
                 }
             }
         }
 
-        private void StageService(int i, float z, int bank, Side faction, float progress, float offset,float height)
+        internal Transform? ActiveSpool(int span,int end)
+        {
+            if ((uint)span >= RidgeMap.MaxPassages || (uint)end >= 2) return null;
+            var reel = spools[span,end];
+            return reel != null && reel.gameObject.activeInHierarchy ? reel : null;
+        }
+
+        private void StageService(int i, in ValleyFall.Deck deck, int bank, Side faction, float progress, float offset)
         {
             for (int k = 0; k < service.GetLength(1); k++)
             {
@@ -501,29 +607,12 @@ namespace Crossing
                     // shell cassettes. These are fittings, not new units.
                     cart = service[i,k] = Child(reel ? "Shuttle | reel tender" : "Cradle | float tender", basin);
                     cart.gameObject.layer = 8;
-                    RidgeKit.Place(cart, reel ? "CollectorTruck" : "NurseryTruck", Vector3.zero, fieldWorks);
-                    for (int end = -1; end <= 1; end += 2)
-                    {
-                        RidgeKit.Place(cart, "QuayAxle", new Vector3(end * .548f, .166f, 0), fieldWorks);
-                        if (reel)
-                        {
-                            var spool = RidgeKit.Place(cart, "QuayReel", new Vector3(end * .383f, .971f, 0), fieldWorks);
-                            spool.localScale = Vector3.one * .68f;
-                            spools[i,end < 0 ? 0 : 1] = spool;
-                        }
-                        else
-                        {
-                            var shell = RidgeKit.Place(cart, "QuayTrough", new Vector3(0, .913f, end * .232f), fieldWorks);
-                            shell.localScale = new Vector3(1, 1, .77f);
-                            shell.localRotation = Quaternion.Euler(180, 0, 0);
-                        }
-                    }
+                    RidgeCart.Tender(cart,fieldWorks,reel,spools,i);
                 }
                 // Between the road shoulders, inside the surveyed barrier.
                 // Both banks keep the centreline free for the actual worker.
-                float x = (RidgeMap.ThirdHalf + RidgeLayout.Bank - RidgeLayout.Clearance) * .0005f;
-                cart.SetLocalPositionAndRotation(new Vector3(bank * x, height, z + (i == 0 ? -offset : offset)),
-                    Quaternion.Euler(0, 90 * bank, 0));
+                cart.SetLocalPositionAndRotation(deck.ServicePoint(bank, i == 0 ? -offset : offset),
+                    deck.Rotation * Quaternion.Euler(0, 90 * bank, 0));
                 if (reel)
                 {
                     Quaternion payOut = Quaternion.AngleAxis(-720 * progress, Vector3.forward);
@@ -697,6 +786,19 @@ namespace Crossing
             }
         }
 
+        // Only this observer's terrain materials receive the current cuts.
+        internal void BindFootingCuts(Texture2D? cuts, Vector4 grid, Vector4 shape)
+        {
+            void Bind(Material ground)
+            {
+                ground.SetTexture("_FootingCuts",cuts);
+                ground.SetVector("_FootingGrid",grid);
+                ground.SetVector("_FootingShape",shape);
+            }
+            Bind(fieldStone);
+            Bind(fieldApron);
+        }
+
         // The simulation owns XZ movement. Use the same static rock triangles for
         // placement and picking, excluding foliage and the other bank furniture.
         public float SurfaceY(float x, float z)
@@ -711,7 +813,10 @@ namespace Crossing
                     return coast.Grade(sx,sy)*.001f;
             }
             for(int i=0;i<elevatedCount;i++)
-                if(OnElevatedDeck(new Vector3(x,0,z),elevatedDecks[i]))return elevatedDecks[i].y;
+            {
+                ref readonly var surface = ref elevatedDecks[i];
+                if(surface.deck.Supports(x,z,surface.halfWidth))return surface.deck.Origin.y;
+            }
             if (!landscape.Contains(new Vector3(x, 0, z))) return 0;
             float y = 0;
             foreach (var ridge in ridges)
@@ -746,9 +851,11 @@ namespace Crossing
                 if (ridge.surface.Raycast(ray, out RaycastHit hit, distance)) distance = hit.distance;
             for(int i=0;ray.direction.y<-.001f && i<elevatedCount;i++)
             {
-                var deck=elevatedDecks[i];
-                float at=(deck.y-ray.origin.y)/ray.direction.y;
-                if(at>=0 && at<distance && OnElevatedDeck(ray.GetPoint(at),deck))distance=at;
+                ref readonly var surface = ref elevatedDecks[i];
+                float at=(surface.deck.Origin.y-ray.origin.y)/ray.direction.y;
+                if(at<0 || at>=distance)continue;
+                Vector3 point=ray.GetPoint(at);
+                if(surface.deck.Supports(point.x,point.z,surface.halfWidth))distance=at;
             }
             return ray.GetPoint(distance);
         }
@@ -916,14 +1023,6 @@ namespace Crossing
                     if(key.shadows==LightShadows.Soft && key.name==RidgeMarketLighting.Centre)
                         shopLights.Add((key,basin.InverseTransformPoint(key.transform.position)));
             }
-            // The standing scene outlives the match. Update the existing
-            // solver and water material together only on a new alignment.
-            if (bypassSeat != null && bypassWorks != null && fixedBanks != null &&
-                bypassSeat.localPosition.z != layout.BypassZ)
-            {
-                bypassSeat.localPosition = Vector3.forward * layout.BypassZ;
-                fixedBanks.WithFootings(bypassWorks, layout.BypassZ).Bake(true, flow);
-            }
             fieldStone.SetFloat("_BypassZ", layout.BypassZ);
             RoadMask(layout);
             // All potential loading aprons are physical neutral surfaces.
@@ -1058,8 +1157,13 @@ namespace Crossing
                     post.localRotation=Quaternion.Euler(0,90*orientation,0);
                     post.gameObject.layer=8;
                     var faction=side==state.Seat?state.Own:state.Rival;
-                    RidgeKit.Place(post,faction==Side.FarShore?"WatchTowerFS":"WatchTowerCU",Vector3.zero,fieldWorks);
-                    RidgeKit.Place(post,"QuayReel",new Vector3(1.23f,.51f,0),fieldWorks);
+                    if (chart.WorldScale)
+                        RidgeBuildingFit.Signal(post,faction,fieldWorks);
+                    else
+                    {
+                        RidgeKit.Place(post,faction==Side.FarShore?"WatchTowerFS":"WatchTowerCU",Vector3.zero,fieldWorks);
+                        RidgeKit.Place(post,"QuayReel",new Vector3(1.23f,.51f,0),fieldWorks);
+                    }
                     features[RidgeFeature.Service(side)]=post;
                 }
             }

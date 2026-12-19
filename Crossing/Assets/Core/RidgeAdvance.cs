@@ -46,6 +46,42 @@ namespace Crossing
             c.CanTrain(producer,kind) && (kind != Hull.Heavy || siege || !c.Progression);
         public static bool CanTrain(DuelView v,Hull producer,Hull kind) =>
             Train(v.Config, v.Siege, producer, kind);
+
+        // Report exclusions before starting. A live match can still have
+        // grandfathered orders, so the actual order uses its current sites.
+        public static string SetupExclusions(RidgeConfig config)
+        {
+            string text = "";
+            void Add(string name) => text += (text.Length == 0 ? "" : " · ") + name;
+            if (!config.Progression) Add("Research");
+            else if (config.BuildingLimit(Hull.Depot) < 2) Add("Depot links");
+            var support = new RidgeDesigns.Support();
+            foreach (var design in RidgeDesigns.All)
+                for (int i = 0; i < config.BuildingLimit(design.Kind); i++)
+                    support.Add(design.Kind, true);
+            foreach (var design in RidgeDesigns.All)
+                if (RidgeDesigns.Landmark(design.Kind) && support.Reason(design.Kind, default, true) != "")
+                    Add(design.Name);
+            return text;
+        }
+
+        public static RidgeStudy StudyAt(DuelView v, Contact site)
+        {
+            if (site.Seat != v.Seat || site.Kind != Hull.Depot) return default;
+            if (v.Layout.WorldScale) return site.Lab;
+            return v.ResearchSite != site.Id ? default : new RidgeStudy
+            {
+                Id = v.Research, Left = v.ResearchTicks, Total = v.ResearchTotal,
+                Paid = v.StudyPaidAlloy, PaidRare = v.StudyPaidRare
+            };
+        }
+
+        // Doctrine and equipment each make a single choice. Different
+        // facilities can work on unrelated subjects after doctrine.
+        public static bool SameSubject(int left, int right) => left == right ||
+            left is 1 or 2 && right is 1 or 2 ||
+            left is Optics or Tools && right is Optics or Tools;
+
         // Lowering a live limit preserves paid dispatches and foundations.
         // Their owners can still complete a second depot under the new cap.
         public static string NetworkRequirement(DuelView v)
@@ -65,7 +101,14 @@ namespace Crossing
             if (!producer.CanStudy) return "Complete a depot";
             if ((project==3 && v.Siege) || (project<=2 && v.Doctrine!=0) ||
                 project==v.Fit || (project==Network && v.NetworkBuilt)) return "Already fitted";
-            if (v.Research!=0) return "Study in progress";
+            if (!v.Layout.WorldScale && v.Research!=0) return "Study in progress";
+            if (v.Layout.WorldScale)
+            {
+                if (site.Lab.Id != 0) return "Depot already studying";
+                foreach (var other in v.Units)
+                    if (other.Seat == v.Seat && other.Lab.Id != 0 && SameSubject(other.Lab.Id, project))
+                        return "Subject already in progress";
+            }
             if (project>=3 && v.Doctrine==0) return "Choose a doctrine";
             if (project==Network && !v.NetworkReady) return NetworkRequirement(v);
             if (producer.HasJobs) return "Finish recruitment";
@@ -110,6 +153,13 @@ namespace Crossing
             if(site.Kind!=Hull.Depot || site.BuildTicks!=0) return 0;
             var s=study[site.Seat];
             if(s.Linked) return NetworkOn(site.Seat) ? 3 : 4;
+            if(layout.WorldScale && s.Id!=0)
+            {
+                foreach(var other in units)
+                    if(other.Seat==site.Seat && other.Lab.Id==RidgeAdvance.Network)
+                        return LinkedSites(site.Seat) && GridRuns(other) ? 1 : 2;
+                return 0;
+            }
             if(s.Id!=RidgeAdvance.Network) return 0;
             var lab=Find(s.Site);
             return lab!=null && LinkedSites(site.Seat) && GridRuns(lab) ? 1 : 2;
@@ -130,18 +180,54 @@ namespace Crossing
             var v=RidgeView(seat);
             var owner=Array.Find(v.Units, c => c.Id==site.Id);
             if (owner==null || !RidgeAdvance.CanStudy(v,owner,project)) return false;
-            var current=study[seat];
-            current.Paid=Config.ProjectAlloy(project);
-            current.PaidRare=Config.ProjectRare(project);
-            stock[seat]-=current.Paid;
-            rare[seat]-=current.PaidRare;
-            current.Id=project;
-            current.Site=site.Id;
-            current.Total=current.Left=Config.ProjectTicks(project);
+            int duration=Config.ProjectTicks(project);
+            var ticket = new RidgeStudy { Id = project, Left = duration, Total = duration,
+                Paid = Config.ProjectAlloy(project), PaidRare = Config.ProjectRare(project) };
+            stock[seat]-=ticket.Paid;
+            rare[seat]-=ticket.PaidRare;
+            if (layout.WorldScale)
+            {
+                site.Lab = ticket;
+                RefreshStudy(seat);
+            }
+            else DescribeStudy(study[seat], site.Id, ticket);
             return true;
         }
+
+        private static void DescribeStudy(Study summary, int site, RidgeStudy ticket)
+        {
+            summary.Id=ticket.Id;
+            summary.Site=site;
+            summary.Left=ticket.Left;
+            summary.Total=ticket.Total;
+            summary.Paid=ticket.Paid;
+            summary.PaidRare=ticket.PaidRare;
+        }
+
+        // Older UI and AI read the first active project. New matches always
+        // progress and refund the original ticket on the individual depot.
+        private void RefreshStudy(int seat)
+        {
+            foreach (var u in units)
+                if (u.Seat == seat && u.Health > 0 && u.Lab.Id != 0)
+                {
+                    DescribeStudy(study[seat], u.Id, u.Lab);
+                    return;
+                }
+            study[seat].Clear();
+        }
+
         private bool CancelStudy(Unit site)
         {
+            if (layout.WorldScale)
+            {
+                if (site.Lab.Id == 0) return false;
+                stock[site.Seat] += site.Lab.Paid;
+                rare[site.Seat] += site.Lab.PaidRare;
+                site.Lab = default;
+                RefreshStudy(site.Seat);
+                return true;
+            }
             var current=study[site.Seat];
             if (current.Site!=site.Id || current.Id==0) return false;
             // Refund exactly the original fee even after live tuning.
@@ -154,20 +240,38 @@ namespace Crossing
         {
             var current=study[seat];
             if (current.Id==0) return;
+            if (layout.WorldScale)
+            {
+                foreach (var lab in units)
+                {
+                    if (lab.Seat != seat || lab.Lab.Id == 0 || lab.Health <= 0 || !GridRuns(lab) ||
+                        lab.Lab.Id == RidgeAdvance.Network && !LinkedSites(seat)) continue;
+                    if (--lab.Lab.Left > 0) continue;
+                    CompleteStudy(seat, lab.Lab.Id);
+                    lab.Lab = default;
+                }
+                RefreshStudy(seat);
+                return;
+            }
             var site=Find(current.Site);
             if (site==null) { current.Clear(); return; }
             if (!GridRuns(site) || (current.Id==RidgeAdvance.Network && !LinkedSites(seat))) return;
             if (--current.Left>0) return;
-            if (current.Id==3) current.Siege=true;
-            else if (current.Id==RidgeAdvance.Network) current.Linked=true;
-            else if (current.Id==RidgeAdvance.Optics || current.Id==RidgeAdvance.Tools) current.Fit=current.Id;
+            CompleteStudy(seat, current.Id);
+            current.Clear();
+        }
+        private void CompleteStudy(int seat, int project)
+        {
+            var current = study[seat];
+            if (project==3) current.Siege=true;
+            else if (project==RidgeAdvance.Network) current.Linked=true;
+            else if (project==RidgeAdvance.Optics || project==RidgeAdvance.Tools) current.Fit=project;
             else
             {
-                current.Branch=current.Id;
+                current.Branch=project;
                 foreach (var u in units) if (u.Seat==seat) RidgeApplyStats(u);
                 ShelterRetune();
             }
-            current.Clear();
         }
         private static int Boost(int value,int percent) => (value*(100+percent)+50)/100;
         private int Faster(int seat,Side side,int branch,int ticks) =>

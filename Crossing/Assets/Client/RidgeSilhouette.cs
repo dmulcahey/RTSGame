@@ -1,0 +1,262 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using UnityEngine;
+
+namespace Crossing
+{
+    // Native kits have readable, shared meshes. Intersect those triangles in
+    // their own coordinates so an empty arch stays empty as it turns. Keep
+    // these queries out of physics, which also supplies the ground pointer.
+    internal sealed partial class RidgeIndustry
+    {
+        private readonly ConditionalWeakTable<Building,PickKit> pickKits = new();
+        private readonly Dictionary<Mesh,PickMesh> pickMeshes = new();
+
+        internal bool TryPickKit(DuelView report,Contact contact,out PickKit? kit)
+        {
+            kit=null;
+            if (!contact.WorldScale || contact.Health<=0 || report.Seat!=seat || report.Tick<tick || report.Config.Fog!=fog ||
+                survey!=report.Layout.Survey || !buildings.TryGetValue(contact.Id,out var building) ||
+                !building.WorldScale || building.Kind!=contact.Kind || building.Seat!=contact.Seat ||
+                building.Faction!=(contact.Seat==report.Seat ? report.Own : report.Rival)) return false;
+            if (!pickKits.TryGetValue(building,out kit))
+            {
+                kit=new PickKit(building.PickRoot,pickMeshes);
+                pickKits.Add(building,kit);
+            }
+            return true;
+        }
+
+        internal sealed class PickKit
+        {
+            private readonly struct Part
+            {
+                internal readonly MeshRenderer Body;
+                internal readonly Mesh Mesh;
+                internal readonly LODGroup? Group;
+                internal readonly float Low,High;
+                internal Part(MeshRenderer body,Mesh mesh,LODGroup? group,float low,float high)
+                { Body=body; Mesh=mesh; Group=group; Low=low; High=high; }
+
+                internal bool Visible(Vector3 eye,float focal)
+                {
+                    if(!Body || !Body.enabled || Body.forceRenderingOff || !Body.gameObject.activeInHierarchy) return false;
+                    if(Group==null || !Group.enabled) return true;
+                    var local=Group.transform;
+                    Vector3 scale=local.lossyScale;
+                    float extent=Mathf.Max(Mathf.Abs(scale.x),Mathf.Max(Mathf.Abs(scale.y),Mathf.Abs(scale.z)));
+                    float distance=Vector3.Distance(local.TransformPoint(Group.localReferencePoint),eye);
+                    float h=Group.size*extent*focal/Mathf.Max(.001f,distance);
+                    return h>=Low && h<High;
+                }
+            }
+
+            private readonly Part[] parts;
+            private readonly Dictionary<Mesh,PickMesh> meshes;
+            private readonly List<(Part part,Bounds box)> shown=new();
+            private int displayed=-1;
+            private Rect? projected;
+
+            internal PickKit(Transform plate,Dictionary<Mesh,PickMesh> meshes)
+            {
+                this.meshes=meshes;
+                var levels=new Dictionary<Renderer,(LODGroup group,float low,float high)>();
+                foreach(var group in plate.GetComponentsInChildren<LODGroup>(true))
+                {
+                    var lods=group.GetLODs();
+                    float upper=float.PositiveInfinity;
+                    for(int i=0;i<lods.Length;i++)
+                    {
+                        float lower=lods[i].screenRelativeTransitionHeight;
+                        foreach(var renderer in lods[i].renderers)
+                            if(renderer) levels[renderer]=(group,lower,upper);
+                        upper=lower;
+                    }
+                }
+                var all=new List<Part>();
+                foreach(var body in plate.GetComponentsInChildren<MeshRenderer>(true))
+                {
+                    if(!body.TryGetComponent<MeshFilter>(out var filter) || !filter.sharedMesh) continue;
+                    levels.TryGetValue(body,out var level);
+                    all.Add(new Part(body,filter.sharedMesh,level.group,level.low,level.high));
+                }
+                parts=all.ToArray();
+            }
+
+            // The HUD, the selected group and the mouse can all query the
+            // same site in a frame. Read the mounted LOD and bounds once.
+            private void Prepare(Camera lens,int frame)
+            {
+                if(frame==displayed) return;
+                displayed=frame;
+                projected=null;
+                shown.Clear();
+                float focal=QualitySettings.lodBias*.5f*Mathf.Abs(lens.projectionMatrix.m11);
+                var eye=lens.transform.position;
+                foreach(var part in parts)
+                    if(part.Visible(eye,focal)) shown.Add((part,part.Body.bounds));
+            }
+
+            internal Rect? Project(Camera lens,int frame)
+            {
+                Prepare(lens,frame);
+                if(projected.HasValue || shown.Count==0) return projected;
+                var clip=lens.projectionMatrix*lens.worldToCameraMatrix;
+                Vector2 low=Vector2.positiveInfinity,high=Vector2.negativeInfinity;
+                foreach(var (part,_) in shown)
+                {
+                    var matrix=clip*part.Body.localToWorldMatrix;
+                    var local=part.Mesh.bounds;
+                    var min=local.min;
+                    var max=local.max;
+                    for(int i=0;i<8;i++)
+                    {
+                        var point=matrix*new Vector4((i&1)==0?min.x:max.x,(i&2)==0?min.y:max.y,
+                            (i&4)==0?min.z:max.z,1);
+                        if(point.w<=lens.nearClipPlane) return null;
+                        var pixel=new Vector2(point.x,point.y)/point.w;
+                        low=Vector2.Min(low,pixel);
+                        high=Vector2.Max(high,pixel);
+                    }
+                }
+                var viewport=lens.pixelRect;
+                low=viewport.center+Vector2.Scale(low,viewport.size*.5f);
+                high=viewport.center+Vector2.Scale(high,viewport.size*.5f);
+                return projected=Rect.MinMaxRect(low.x,low.y,high.x,high.y);
+            }
+
+            internal bool Hit(Camera lens,int frame,Ray ray,out float depth)
+            {
+                Prepare(lens,frame);
+                depth=float.PositiveInfinity;
+                foreach(var (part,box) in shown)
+                {
+                    if(!box.Contains(ray.origin) && (!box.IntersectRay(ray,out var near) || near>=depth)) continue;
+                    var inverse=part.Body.worldToLocalMatrix;
+                    Vector3 direction=inverse.MultiplyVector(ray.direction);
+                    float length=direction.magnitude;
+                    if(length<.000001f) continue;
+                    var local=new Ray(inverse.MultiplyPoint3x4(ray.origin),direction/length);
+                    if(!part.Mesh.isReadable)
+                    {
+                        // Only the local bounds of a single non-readable fitting.
+                        if(part.Mesh.bounds.IntersectRay(local,out var at)) depth=Mathf.Min(depth,at/length);
+                        continue;
+                    }
+                    if(!meshes.TryGetValue(part.Mesh,out var surface))
+                    {
+                        surface=new PickMesh(part.Mesh.vertices,part.Mesh.triangles);
+                        meshes.Add(part.Mesh,surface);
+                    }
+                    float limit=depth*length;
+                    if(surface.Hit(local,ref limit)) depth=limit/length;
+                }
+                return depth<float.PositiveInfinity;
+            }
+        }
+
+        // Static, median-like spatial partitions belong to a mesh, not an
+        // instance or an LOD group. Moving the gun changes only the inverse ray.
+        internal sealed class PickMesh
+        {
+            private readonly Vector3[] points;
+            private readonly int[] indices;
+            private readonly Node tree;
+
+            internal PickMesh(Vector3[] vertices,int[] triangles)
+            {
+                points=vertices;
+                indices=triangles;
+                tree=new Node(this,0,indices.Length,0);
+            }
+
+            // Reuse the three reciprocals down the tree. This avoids a
+            // managed/native transition per child and handles a ray starting
+            // inside a part without treating that as a hit on the part.
+            internal bool Hit(Ray ray,ref float nearest)
+            {
+                var d=ray.direction;
+                var inverse=new Vector3(d.x==0 ? 0 : 1/d.x,d.y==0 ? 0 : 1/d.y,d.z==0 ? 0 : 1/d.z);
+                return tree.Hit(this,ray,inverse,ref nearest);
+            }
+
+            private sealed class Node
+            {
+                private readonly Bounds box;
+                private readonly int first,end;
+                private readonly Node? left,right;
+                internal Node(PickMesh mesh,int first,int end,int depth)
+                {
+                    this.first=first;
+                    this.end=end;
+                    var faces=mesh.indices;
+                    var points=mesh.points;
+                    if(end==first) return;
+                    var bounds=new Bounds(points[faces[first]],Vector3.zero);
+                    for(int i=first+1;i<end;i++) bounds.Encapsulate(points[faces[i]]);
+                    bounds.Expand(.0001f);
+                    box=bounds;
+                    if(end-first<=36 || depth>=20) return;
+                    var extent=box.size;
+                    int axis=extent.x>extent.y ? 0 : 1;
+                    if(extent.z>extent[axis]) axis=2;
+                    float split=3*box.center[axis];
+                    int mid=first;
+                    for(int i=first;i<end;i+=3)
+                    {
+                        if(points[faces[i]][axis]+points[faces[i+1]][axis]+points[faces[i+2]][axis]>=split) continue;
+                        for(int j=0;j<3;j++) (faces[i+j],faces[mid+j])=(faces[mid+j],faces[i+j]);
+                        mid+=3;
+                    }
+                    if(mid==first || mid==end) return;
+                    left=new Node(mesh,first,mid,depth+1);
+                    right=new Node(mesh,mid,end,depth+1);
+                }
+
+                private static bool Interval(float offset,float extent,float inverse,ref float near,ref float far)
+                {
+                    if(inverse==0) return Mathf.Abs(offset)<=extent;
+                    float reach=inverse<0 ? -extent : extent;
+                    near=Mathf.Max(near,(offset-reach)*inverse);
+                    far=Mathf.Min(far,(offset+reach)*inverse);
+                    return near<=far;
+                }
+
+                internal bool Hit(PickMesh mesh,Ray ray,Vector3 inverse,ref float nearest)
+                {
+                    Vector3 deltaBox=box.center-ray.origin,half=box.extents;
+                    float near=0,far=nearest;
+                    if(!Interval(deltaBox.x,half.x,inverse.x,ref near,ref far) ||
+                       !Interval(deltaBox.y,half.y,inverse.y,ref near,ref far) ||
+                       !Interval(deltaBox.z,half.z,inverse.z,ref near,ref far)) return false;
+                    if(left!=null) return left.Hit(mesh,ray,inverse,ref nearest) | right!.Hit(mesh,ray,inverse,ref nearest);
+                    bool hit=false;
+                    var points=mesh.points;
+                    var indices=mesh.indices;
+                    for(int i=first;i<end;i+=3)
+                    {
+                        var a=points[indices[i]];
+                        var b=points[indices[i+1]]-a;
+                        var c=points[indices[i+2]]-a;
+                        Vector3 cross=Vector3.Cross(ray.direction,c);
+                        float det=Vector3.Dot(b,cross);
+                        if(Mathf.Abs(det)<1e-10f) continue;
+                        Vector3 delta=ray.origin-a;
+                        float u=Vector3.Dot(delta,cross)/det;
+                        if(u<0 || u>1) continue;
+                        var edge=Vector3.Cross(delta,b);
+                        float v=Vector3.Dot(ray.direction,edge)/det;
+                        if(v<0 || u+v>1) continue;
+                        float t=Vector3.Dot(c,edge)/det;
+                        if(t<0 || t>=nearest) continue;
+                        hit=true;
+                        nearest=t;
+                    }
+                    return hit;
+                }
+            }
+        }
+    }
+}

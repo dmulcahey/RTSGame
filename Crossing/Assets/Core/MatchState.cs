@@ -9,9 +9,28 @@ namespace Crossing
     {
         // Changing the field contract and changing the simulation have separate
         // compatibility gates. Network reports are never a source of checkpoints.
-        internal const int StateFormat = 1;
+        internal const int LegacyStateFormat = 1, StateFormat = 2;
         internal const int SimulationVersion = 1;
         internal const int StateLimit = 64 * 1024 * 1024;
+        internal bool ScaledMatch => layout.WorldScale;
+
+        // The format selects the immutable survey scale for every layer. A
+        // legacy save must never inherit the current new-game default.
+        private static bool Header(MatchStream io, bool scaled)
+        {
+            MatchStream.Check(io.Number(0x31545352) == 0x31545352, "Unknown simulation checkpoint.");
+            int version = io.Number(scaled ? StateFormat : LegacyStateFormat);
+            MatchStream.Check(version is LegacyStateFormat or StateFormat &&
+                io.Number(SimulationVersion) == SimulationVersion && io.Number(RidgeConfig.Version) == RidgeConfig.Version &&
+                io.Number(RidgeMap.Version) == RidgeMap.Version, "Incompatible simulation checkpoint.");
+            return version == StateFormat;
+        }
+
+        internal static bool CheckpointScale(byte[] checkpoint)
+        {
+            using var input = new BinaryReader(new MemoryStream(checkpoint, false));
+            return Header(new MatchStream(input), false);
+        }
 
         internal byte[] SaveState()
         {
@@ -33,9 +52,8 @@ namespace Crossing
 
         private static Duel Transfer(MatchStream io, Duel? source)
         {
-            MatchStream.Check(io.Number(0x31545352) == 0x31545352 && io.Number(StateFormat) == StateFormat &&
-                io.Number(SimulationVersion) == SimulationVersion && io.Number(RidgeConfig.Version) == RidgeConfig.Version &&
-                io.Number(RidgeMap.Version) == RidgeMap.Version, "Incompatible simulation checkpoint.");
+            bool scaled = Header(io, source?.ScaledMatch ?? false);
+            io.WorldRules = scaled;
             Arena arena = source?.map ?? default;
             Side west = source?.sides[0] ?? default, east = source?.sides[1] ?? default;
             io.Field(ref arena);
@@ -43,9 +61,10 @@ namespace Crossing
             io.Field(ref east);
             bool solo = io.Flag(source?.Solo ?? false);
             var rules = io.Rules(source?.Config) ?? throw new InvalidDataException("Missing match rules.");
-            var layers = new RidgeMap.Layers(io, source?.layout);
+            MatchStream.Check(!scaled || arena == Arena.Ridge, "Invalid scale for arena.");
+            var layers = new RidgeMap.Layers(io, source?.layout, scaled);
             var board = layers.Transfer(source?.layout) ?? throw new InvalidDataException("Missing match layout.");
-            var game = source ?? new Duel(arena, west, east, rules, solo, board, freePlacement:false);
+            var game = source ?? new Duel(arena, west, east, rules, solo, board, freePlacement:false, worldScale:scaled);
             MatchStream.Check(game.sides[1] == east && game.Solo == solo, "Invalid match setup.");
             game.MatchState(io, layers);
             return game;
@@ -69,6 +88,11 @@ namespace Crossing
             io.Field(ref RidgeWillStep);
             io.Field(ref searches);
             io.Fixed(plans); io.Fixed(homePads); io.Fixed(owners); io.Fixed(nextId); io.Fixed(lastJobId);
+            if (ScaledMatch)
+            {
+                io.Field(ref deploymentConflict);
+                MatchStream.Check(!deploymentConflict || Tick==0 && !BothReady, "Invalid deployment conflict.");
+            }
             io.Fixed(stock); io.Fixed(rare); io.Fixed(remaining); io.Fixed(mined); io.Fixed(renewal);
             io.Fixed(alloyFraction); io.Fixed(rareFraction); io.Fixed(keepAlloy); io.Fixed(keepRare);
             io.Fixed(salvaged); io.Fixed(driveCarry); io.Fixed(reserveSpent); io.Fixed(reserveSurveyorSpent);
@@ -90,7 +114,7 @@ namespace Crossing
             {
                 var view = layers.Transfer(reports[seat]);
                 if (io.Reading) reports[seat] = view;
-                for (int span = 0; span < RidgeMap.MaxPassages; span++)
+                for (int span = 0; span < lastSpan.GetLength(1); span++)
                 {
                     var observed = lastSpan[seat, span];
                     if (io.Flag(observed.HasValue))
@@ -98,6 +122,7 @@ namespace Crossing
                         var entry = observed.GetValueOrDefault();
                         io.Field(ref entry.Seen); io.Field(ref entry.Open); io.Field(ref entry.Built); io.Field(ref entry.Cable);
                         io.Field(ref entry.Y); io.Field(ref entry.Health); io.Field(ref entry.Maximum); io.Field(ref entry.Warning);
+                        if (ScaledMatch) io.Field(ref entry.FarY);
                         io.Field(ref entry.Left); io.Field(ref entry.Total); io.Field(ref entry.Builder);
                         io.Field(ref entry.Side); io.Field(ref entry.LastSeen);
                         if (io.Reading) lastSpan[seat, span] = entry;
@@ -106,7 +131,7 @@ namespace Crossing
                 }
                 IndustryState(io, seat);
                 OpponentState(io, seat);
-                EventState(io, recentShots[seat], BattleEvent.Limit);
+                EventState(io, recentShots[seat], BattleEvent.HistoryLimit(ScaledMatch));
             }
             io.Field(ref audienceSerial);
             if (io.Flag(audience != null))
@@ -134,6 +159,13 @@ namespace Crossing
             io.Field(ref yard.Pending); io.Field(ref yard.Phase); io.Field(ref yard.Quote); io.Field(ref yard.Rack);
             io.Field(ref yard.Radial); io.Field(ref yard.Target); io.Field(ref yard.TargetX); io.Field(ref yard.TargetY);
             io.Field(ref yard.Total); io.Field(ref yard.X); io.Field(ref yard.Y);
+            if (ScaledMatch)
+            {
+                io.Field(ref yard.Heading); io.Field(ref yard.TargetHeading);
+                MatchStream.Check(DirectiveCodec.Bearing(yard.Heading) && DirectiveCodec.Bearing(yard.TargetHeading),
+                    "Invalid support orientation.");
+                if (io.Reading) yard.WorldScale = yard.Phase != SitePhase.None;
+            }
             var trip = shopTrips[seat];
             if (io.Flag(trip != null))
             {

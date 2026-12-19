@@ -31,6 +31,12 @@ namespace Crossing
         {
             if(!utilitiesOpen || !CanCommand || view==null || !RidgeStanding.Valid(d.Action,d.Unit,d.X,d.Y)) return;
             var v=view;
+            if (d.Action==Maneuver.Grid && d.Unit!=0)
+            {
+                var site=RidgeSelection.Find(v,d.Unit);
+                if (!v.Layout.WorldScale || site==null || site.Seat!=v.Seat || !selected.Contains(d.Unit) ||
+                    site.BuildTicks!=0 || !RidgeGrid.CanPrioritize(site.Kind)) return;
+            }
             if(d.Action!=Maneuver.Grid)
             {
                 var actor=RidgeSelection.Find(v,d.Unit);
@@ -49,7 +55,7 @@ namespace Crossing
                 }
                 else if(d.Action==Maneuver.Evacuate && !Array.Exists(v.Residents,r=>r.Host==d.Unit && (d.X==0 || r.Id==d.X))) return;
             }
-            if(!Send(d)) return;
+            if(!SendField(d)) return;
             if(planning) { PlannedNotice(); return; }
             recoveryNotice=null;
             if(d.Action!=Maneuver.Recover)
@@ -141,6 +147,30 @@ namespace Crossing
         private static string UtilityHold(byte reason) => reason==RidgeGrid.Compute ? "compute" :
             reason==RidgeGrid.Power ? "power" : "power and compute";
 
+        private static string GridModeName(int mode)=>mode==RidgeGrid.First ? "First" :
+            mode==RidgeGrid.Suspended ? "Suspended" : "Normal";
+
+        private void SiteGrid(DuelView v)
+        {
+            var site=selected.Count==1 ? Array.Find(v.Units,c=>c.Seat==v.Seat && selected.Contains(c.Id) &&
+                c.Health>0 && c.BuildTicks==0 && RidgeGrid.CanPrioritize(c.Kind)) : null;
+            ui.Surface(new Rect(578,119,313,site==null ? 65 : 115));
+            if (site==null)
+            {
+                ui.Fit(new Rect(590,125,289,23),"SITE PRIORITY",15,Mint,true);
+                ui.Fit(new Rect(590,150,289,26),"Select one working producer or tower.",14,Quiet);
+                return;
+            }
+            int id=site.Id;
+            ui.Fit(new Rect(590,125,289,24),$"{RidgeTitle(site.Kind,v.Own)} #{id}   /   Grid priority",16,Mint,true);
+            void Mode(int index,int value) => ui.Button(new Rect(590+index*97,155,93,33),GridModeName(value),
+                ()=>Utility(new Directive(Maneuver.Grid,id,value)),active:site.GridMode==value,size:14);
+            Mode(0,RidgeGrid.Normal);
+            Mode(1,RidgeGrid.First);
+            Mode(2,RidgeGrid.Suspended);
+            ui.Fit(new Rect(590,194,289,30),"Suspension holds paid work at this site.",14,Quiet);
+        }
+
         private void Utilities(DuelView v)
         {
             ObserveRecovery(v);
@@ -159,12 +189,14 @@ namespace Crossing
                 }
             }
             string alert=blocked==null ? "" : blocked.BlockedExit ? "Exit blocked" :
-                blocked.Evacuating ? "Evacuating" : "Needs "+UtilityHold(blocked.GridHeld);
-            string status=blocked==null || blocked.BlockedExit || blocked.Evacuating ? alert :
+                blocked.Evacuating ? "Evacuating" : blocked.GridMode==RidgeGrid.Suspended ?
+                    "Suspended by order" : "Needs "+UtilityHold(blocked.GridHeld);
+            string status=blocked==null || blocked.BlockedExit || blocked.Evacuating || blocked.GridMode==RidgeGrid.Suspended ? alert :
                 blocked.GridHeld==RidgeGrid.Power ? "Low power" :
                 blocked.GridHeld==RidgeGrid.Compute ? "Low compute" : "Power + compute";
             CommandTab(CommandTool.Services,"U","Services",ToggleUtilities,utilitiesOpen,status,blocked!=null);
             if(!utilitiesOpen) return;
+            if (v.Layout.WorldScale) SiteGrid(v);
             ui.Card(new Rect(16,119,554,461));
             void Line(int y,string text,Color tint,int size=16,bool bold=false) =>
                 ui.Text(new Rect(30,y,526,24),text,size,tint,bold);

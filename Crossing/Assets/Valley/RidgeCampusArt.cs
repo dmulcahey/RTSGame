@@ -29,10 +29,14 @@ namespace Crossing
             private readonly Transform[] mounts=new Transform[Count], bearings=new Transform[Count];
             private int bound;
             private Vector3 lastCourse;
+            private Vector3 lastScale=Vector3.one;
+            private float lastTurn;
+            private int lastHeading;
             private (int X,int Y)? observed;
             private float lastFraction=-1;
             private int brakeTick=-1,observer=-2,lastTick=-1;
-            private bool rolling;
+            private bool rolling,scaled;
+            internal const float TrackRetreat=.125f;
             internal void Bind(int i,Transform mount)
             {
                 var pivot=mount.Find("Steering");
@@ -46,23 +50,43 @@ namespace Crossing
             // a second visible position before steering. Owners and rivals
             // use the same evidence, including on Stop and anchor orders.
             internal void Observe(int tick,int pov,SitePhase phase,(int X,int Y) point)
+                =>Observe(tick,pov,phase,point,0,Vector3.one,false);
+
+            internal void Observe(int tick,int pov,SitePhase phase,(int X,int Y) point,int heading,Vector3 scale,bool worldScale)
             {
                 var course=Vector3.zero;
-                if(observed is { } prior && pov==observer && tick>=lastTick)
+                float turn=0;
+                if(observed is { } prior && pov==observer && tick>=lastTick && scaled==worldScale)
                 {
                     course=lastCourse;
-                    if(tick>lastTick && phase==SitePhase.Moving && prior!=point)
+                    turn=lastTurn;
+                    if(tick>lastTick && phase==SitePhase.Moving && (prior!=point || lastHeading!=heading))
                     {
                         var step=new Vector3(point.X-prior.X,0,prior.Y-point.Y);
-                        if(Vector3.Dot(step,course)<0)step=-step;
-                        course=step.normalized;
+                        // Centre travel in the deck's frame, in metres. Keep
+                        // the magnitude so it can combine with a corner arc.
+                        course=Quaternion.Euler(0,-heading*.1f,0)*(step*.001f);
+                        turn=Mathf.DeltaAngle(lastHeading*.1f,heading*.1f)*Mathf.Deg2Rad;
+                        if(!worldScale)
+                        {
+                            if(Vector3.Dot(step,lastCourse)<0)step=-step;
+                            course=step.normalized;
+                        }
                     }
                 }
-                Report(tick,pov,phase,course);
+                scaled=worldScale;
+                Report(tick,pov,phase,course,turn,scale);
+                lastHeading=heading;
                 if(phase!=SitePhase.None)observed=point;
             }
 
             internal void Report(int tick,int pov,SitePhase phase,Vector3 course)
+            {
+                scaled=false;
+                Report(tick,pov,phase,course,0,Vector3.one);
+            }
+
+            private void Report(int tick,int pov,SitePhase phase,Vector3 course,float turn,Vector3 scale)
             {
                 // Align at the first moving report. While stopped, let the
                 // unloaded bearing settle over six simulation ticks. Never
@@ -75,41 +99,57 @@ namespace Crossing
                 }
                 observer=pov;
                 lastTick=tick;
-                bool moving=phase==SitePhase.Moving && course!=Vector3.zero;
+                bool moving=phase==SitePhase.Moving && (course!=Vector3.zero || turn!=0);
                 if(!moving && rolling)brakeTick=tick;
                 if(moving || phase==SitePhase.Disabled)brakeTick=-1;
                 rolling=moving;
                 float amount=moving?1f:brakeTick<0?0f:1f-(tick-brakeTick)/6f;
-                Pose(course,amount);
+                Pose(course,amount,turn,scale);
             }
 
             internal void Pose(Vector3 course,float fraction)
+                =>Pose(course,fraction,0,Vector3.one);
+
+            private void Pose(Vector3 course,float fraction,float turn,Vector3 scale)
             {
                 if(bound!=Count)return;
                 fraction=Mathf.Clamp01(fraction);
-                if(lastFraction==fraction && (fraction==0 || course==lastCourse))return;
+                if(lastFraction==fraction && (fraction==0 || course==lastCourse && turn==lastTurn && scale==lastScale))return;
                 lastFraction=fraction;
                 lastCourse=fraction>0?course:Vector3.zero;
+                lastScale=scale;
+                lastTurn=fraction>0?turn:0;
                 for(int i=0;i<Count;i++)
                 {
                     var mount=mounts[i];
-                    var local=Quaternion.Inverse(mount.localRotation)*course;
-                    // Forward and reverse use the same undirected axle.
-                    // At a right angle the millimetre rounding of successive
-                    // steps can alternate signs. Stay on the nearer bearing
-                    // through that narrow band instead of flipping 180°.
-                    var reference=Mathf.Abs(local.x)<.1f*Mathf.Abs(local.z)
-                        ?bearings[i].localRotation*Vector3.right:Vector3.right;
-                    float along=Vector3.Dot(reference,local);
-                    if(along<0 || along==0 && local.z<0)local=-local;
-                    float angle=fraction*Mathf.Atan2(-local.z,local.x);
-                    // The outside cleat reaches r=13.0852 m around 16°.
-                    // Slide the rigid support into its socket before that
-                    // corner sweeps out. No scaling or change to the pivot.
-                    float retreat=Mathf.Min(.10f,.81f*Mathf.Abs(Mathf.Sin(angle)));
-                    mount.localPosition=(mount.localRotation*Vector3.right)*(Radius-retreat);
+                    var radial=mount.localRotation*Vector3.right;
+                    var prior=bearings[i].localRotation*Vector3.right;
+                    var (angle,retreat)=Steering(radial,prior,course,turn,scale,fraction,scaled);
+                    mount.localPosition=radial*(Radius-retreat);
                     bearings[i].localRotation=Quaternion.Euler(0,angle*Mathf.Rad2Deg,0);
                 }
+            }
+
+            internal static (float Angle,float Retreat) Steering(Vector3 radial,Vector3 prior,
+                Vector3 course,float turn,Vector3 scale,float fraction,bool scaled)
+            {
+                // Turning in place has zero centre velocity. Each bogie
+                // must still steer tangent to its own orbit. Undo the
+                // parent's nonuniform scale before rotating the bearing.
+                var radius=Vector3.Scale(scale,radial*Radius);
+                var travel=course+turn*Vector3.Cross(Vector3.up,radius);
+                float dx=travel.x/scale.x, dz=travel.z/scale.z;
+                var local=new Vector3(radial.x*dx+radial.z*dz,0,radial.x*dz-radial.z*dx);
+                // Forward and reverse use the same undirected axle. Stay on
+                // the nearer bearing through the millimetre rounding band.
+                var reference=Mathf.Abs(local.x)<.1f*Mathf.Abs(local.z)?prior:Vector3.right;
+                float along=Vector3.Dot(reference,local);
+                if(along<0 || along==0 && local.z<0)local=-local;
+                float angle=fraction*Mathf.Atan2(-local.z,local.x);
+                // The old 100 mm stop allows the outer cleat 23.4 mm beyond
+                // the standing width at 17.9 degrees. Slide it farther in.
+                float retreat=Mathf.Min(scaled?TrackRetreat:.10f,.81f*Mathf.Abs(Mathf.Sin(angle)));
+                return (angle,retreat);
             }
         }
 
@@ -160,14 +200,14 @@ namespace Crossing
             var sill=Child(root,"Public lift sill",V(x,Kerb,z));
             RidgeKit.Place(sill,"CampusShaft",Vector3.zero,works);
             RidgeGlass.Place(sill,"CampusGlazing");
-            var car=RidgeKit.Place(sill,"PublicLift",Vector3.zero,works);
-            RidgeGlass.Place(car,RidgeGlass.PublicCar);
+            RidgeKit.Lift(sill,works,fitShaft:true);
         }
 
         private static Transform Kit(Transform t,string key,Material works,float x,float y,float z,float yaw=0)
         {
             var p=RidgeKit.Place(t,key,V(x,y,z),works);
             p.localRotation=Quaternion.Euler(0,yaw,0);
+            if(key=="QuayDolly")p.localScale=RidgeKit.Factor("Handcart");
             return p;
         }
 

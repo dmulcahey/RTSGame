@@ -9,10 +9,21 @@ namespace Crossing
     internal static class ValleyCollapse
     {
         public const int Sections = 5;
+        // Rest dimensions of the five W12 panels, before siting.
+        internal const float HalfSteel = 10f;
         private static ValleyFall? fall;
         internal static ValleyFall Motion => fall ??= new ValleyFall();
 
-        public static Vector3 Center(int index) => Vector3.right * ((index - 2) * 4);
+        public static Vector3 Center(int index) => Vector3.right * ((index - Sections / 2) * (2 * HalfSteel / Sections));
+
+        // Stage the working end, its opposite and then each inner bay.
+        // Never bridge the central gap until the report says it is open.
+        internal static bool Laid(int index, int bank, float progress)
+        {
+            int depth = Mathf.Min(index, Sections - 1 - index);
+            int rank = 2 * depth + (bank * Center(index).x > 0 ? 0 : 1);
+            return bank != 0 && index != Sections / 2 && rank <= progress * (Sections - 1);
+        }
 
         // Share only the render data. A new collider, picker or script on a
         // future source must never come along with a falling piece of steel.
@@ -45,7 +56,7 @@ namespace Crossing
 
             internal Break(ValleyScene scene, Transform parent, int span)
             {
-                float gap = RidgeMap.GapHalf(span) * .001f;
+                float gap = span >= 2 ? HalfSteel : RidgeMap.GapHalf(span) * .001f;
                 first = 0;
                 while (first < Sections && Mathf.Abs(Center(first).x) >= gap) first++;
                 last = Sections - first;
@@ -117,14 +128,14 @@ namespace Crossing
             }
 
             // Consume each corner once, only during fresh report advancement.
-            internal void Spray(float seconds, int span, System.Action<int, ValleyFall.Entry, int> burst)
+            internal void Spray(float seconds, int span, System.Action<int, ValleyFall.Entry, int, Quaternion> burst)
             {
                 float age = seconds - start;
                 for (int i = first * 4; i < last * 4; i++)
                 {
                     var contact = contacts[i];
                     if (contact.Speed > 0 && contact.Time > covered && contact.Time <= age)
-                        burst(span, contact, i % 4 < 2 ? -1 : 1);
+                        burst(span, contact, i % 4 < 2 ? -1 : 1, deck.Rotation);
                 }
                 covered = age;
             }
@@ -132,7 +143,8 @@ namespace Crossing
             internal void Present(in ValleyFall.Deck site, float seconds, bool repairing,
                 Vector4[] hits, ref int count, float lifetime)
             {
-                if (running && (deck.Origin != site.Origin || deck.Width != site.Width)) Clear();
+                if (running && (deck.Origin != site.Origin || deck.Width != site.Width ||
+                    deck.Length != site.Length || !deck.Rotation.Equals(site.Rotation))) Clear();
                 float age = seconds - start;
                 if (running && age >= deck.Duration)
                 {
@@ -143,8 +155,8 @@ namespace Crossing
                 bool showEnds = !repairing && (!running || age >= .35f);
                 if (showEnds)
                 {
-                    ends.position = site.Origin;
-                    ends.localScale = new Vector3(1, 1, site.Width);
+                    ends.SetPositionAndRotation(site.Origin, site.Rotation);
+                    ends.localScale = site.Scale;
                 }
                 if (ends.gameObject.activeSelf != showEnds) ends.gameObject.SetActive(showEnds);
                 if (!running) return;
@@ -153,7 +165,7 @@ namespace Crossing
                 {
                     var pose = deck.At(track, age);
                     bool bay = track.Kind == ValleyFall.Part.Deck;
-                    var scale = bay ? new Vector3(1, 1, deck.Width) : Vector3.one;
+                    var scale = bay ? deck.Scale : Vector3.one;
                     // Project the *actual* scaled bounds, including tilted
                     // narrow rails and panel covers, onto world vertical.
                     var up = Vector3.Scale(Quaternion.Inverse(pose.rotation) * Vector3.up, scale);

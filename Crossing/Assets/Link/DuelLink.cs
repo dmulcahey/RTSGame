@@ -15,14 +15,15 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL23 adds the visible bay and coarse assembly stage to project producers.
+    // DL24 carries the survey scale, bearings and bounded owner command queues.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x33324C44;
-        public const int HelloBytes = 37, OrderBytes = 13, OrderLimit = 128;
+        public const uint Version = 0x34324C44;
+        public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size, OrderLimit = PlanRow.Budget + 1;
+        private const byte ScaledArena = 0x80;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
 
         public static bool ValidToken(string token)
@@ -53,7 +54,8 @@ namespace Crossing
             bool ridge = v.Map == Arena.Ridge;
             w.Write(Playing);
             w.Write(v.Tick); w.Write(v.Seat); w.Write(v.Winner); w.Write(v.Stock); w.Write(v.Plan);
-            w.Write((byte)v.Own); w.Write((byte)v.Rival); w.Write((byte)v.Map);
+            w.Write((byte)v.Own); w.Write((byte)v.Rival);
+            w.Write((byte)((byte)v.Map | (ridge && v.Layout.WorldScale ? ScaledArena : 0)));
             w.Write(v.Owners.Length);
             foreach (int owner in v.Owners) w.Write(owner);
             w.Write(v.Units.Length);
@@ -69,11 +71,17 @@ namespace Crossing
                 if (!ridge) continue;
                 w.Write(own || !RidgeStats.Mobile(c.Kind) ? c.Pad : -1);
                 w.Write(c.BuildTicks); w.Write((byte)c.FieldStage);
+                bool assembly=false;
                 if (RidgeFabrication.Product(c.Kind)!=default)
                 {
-                    w.Write(c.Bay);
-                    w.Write(c.Fabricated);
+                    // A Watch contact can still carry the paid reservation.
+                    // Only the actual structure being assembled is public.
+                    assembly=c.Bay!=0 && (own || !v.Layout.WorldScale ||
+                        c.QueueTotal==0 || c.QueueTicks<c.QueueTotal);
+                    w.Write(assembly ? c.Bay : (byte)0);
+                    w.Write(assembly ? c.Fabricated : (byte)0);
                 }
+                if (v.Layout.WorldScale) WritePose(w,c,own,assembly);
                 if (!own) continue;
                 w.Write((byte)c.Veteran); w.Write(c.NodeId); w.Write(c.Cargo); w.Write(c.CargoKind); w.Write(c.AttackId); w.Write(c.RepairId);
                 w.Write(c.QueueTicks); w.Write(c.Queued); w.Write(c.RallyX); w.Write(c.RallyY);
@@ -98,6 +106,7 @@ namespace Crossing
             // A new or resynchronizing peer receives the fixed-size public survey.
             // Subsequent states are independent of skipped snapshots.
             w.Write(v.Layout.FreePlacement);
+            if(v.Layout.WorldScale) w.Write(v.DeploymentConflict);
             w.Write(sentRevision < 0);
             if (sentRevision < 0)
                 for(int i=0;i<RidgeMap.Fields;i++) w.Write(v.Layout[i]);
@@ -125,7 +134,7 @@ namespace Crossing
             var events = batch ?? v.Events;
             int through = v.EventSerial;
             if (batch == null && through == 0 && events.Length > 0) through = events[events.Length - 1].Serial;
-            if (events.Length > (batch == null ? BattleEvent.Limit : BattleEvent.Backlog))
+            if (events.Length > (batch == null ? BattleEvent.HistoryLimit(v.Layout.WorldScale) : BattleEvent.Backlog))
                 throw new InvalidDataException();
             w.Write(through); w.Write(v.EffectsThrough);
             w.Write(events.Length);
@@ -137,6 +146,73 @@ namespace Crossing
                 w.Write(e.X); w.Write(e.Y); w.Write(e.TX); w.Write(e.TY);
                 w.Write(e.Damage); w.Write(e.Lethal); w.Write(e.Repaired);
             }
+        }
+
+        private static void WriteHeading(BinaryWriter w,int heading)
+        {
+            if(!DirectiveCodec.Bearing(heading)) throw new InvalidDataException("Invalid bearing.");
+            w.Write((ushort)heading);
+        }
+
+        private static int ReadHeading(BinaryReader r)
+        {
+            int heading=r.ReadUInt16();
+            return DirectiveCodec.Bearing(heading) ? heading : throw new InvalidDataException("Invalid bearing.");
+        }
+
+        // Only actual visible machinery is public. A reported assembly is
+        // already materialized. Intent, queued destinations and the lab are
+        // filtered again here even when supplied a richer local contact.
+        private static void WritePose(BinaryWriter w,Contact c,bool own,bool assembly)
+        {
+            WriteHeading(w,c.Heading);
+            if (own || assembly) WriteHeading(w,c.PlannedHeading);
+            if (assembly) { w.Write(c.PlannedX); w.Write(c.PlannedY); }
+            if (!own) return;
+            if (c.Orders.Length>DirectiveCodec.QueueLimit) throw new InvalidDataException("Order queue too long.");
+            w.Write((byte)c.Flags);
+            w.Write((byte)c.Orders.Length);
+            foreach (var d in c.Orders) DirectiveCodec.Write(w,d);
+            w.Write(c.GridMode);
+            w.Write(c.Lab.Id);
+            if(c.Lab.Id!=0)
+            {
+                w.Write(c.Lab.Left); w.Write(c.Lab.Total);
+                w.Write(c.Lab.Paid); w.Write(c.Lab.PaidRare);
+            }
+        }
+
+        private static void ReadPose(BinaryReader r,Contact c,bool own)
+        {
+            c.Heading=ReadHeading(r);
+            if (own || c.Bay!=0) c.PlannedHeading=ReadHeading(r);
+            if (c.Bay!=0)
+            {
+                c.PlannedX=r.ReadInt32();
+                c.PlannedY=r.ReadInt32();
+                if(!OnMap(c.PlannedX,c.PlannedY)) throw new InvalidDataException("Invalid assembly centre.");
+            }
+            if (!own) return;
+            c.Flags=(OrderFlags)r.ReadByte();
+            int count=r.ReadByte();
+            if(!DirectiveCodec.KnownFlags(c.Flags) || count>DirectiveCodec.QueueLimit ||
+                count!=0 && !RidgeStats.Mobile(c.Kind)) throw new InvalidDataException("Invalid command state.");
+            if(count!=0) c.Orders=new Directive[count];
+            for (int i=0;i<count;i++)
+            {
+                var d=DirectiveCodec.Read(r);
+                if(!DirectiveCodec.Queued(d,c.Id)) throw new InvalidDataException("Invalid pending order.");
+                c.Orders[i]=d;
+            }
+            c.GridMode=r.ReadByte();
+            c.Lab.Id=r.ReadInt32();
+            if(c.Lab.Id!=0)
+            {
+                c.Lab.Left=r.ReadInt32(); c.Lab.Total=r.ReadInt32();
+                c.Lab.Paid=r.ReadInt32(); c.Lab.PaidRare=r.ReadInt32();
+            }
+            if(!DirectiveCodec.ValidStudy(c.Kind,c.BuildTicks,c.GridMode,c.Lab))
+                throw new InvalidDataException("Invalid facility report.");
         }
 
         private static void WriteCrew(BinaryWriter w,CrewInfo c)
@@ -205,7 +281,14 @@ namespace Crossing
             {
                 // Check the fixed survey boundary for both seats. Temporary
                 // obstructions can legitimately appear in a paid bay.
-                if(u.Bay!=0)
+                if (u.Bay!=0 && v.Layout.WorldScale)
+                {
+                    var lot=RidgeFabrication.Lot(u);
+                    if (!v.Layout.Contains(lot.X-lot.HalfX,lot.Y-lot.HalfY) ||
+                        !v.Layout.Contains(lot.X+lot.HalfX,lot.Y+lot.HalfY))
+                        throw new InvalidDataException("Assembly outside survey.");
+                }
+                else if(u.Bay!=0)
                 {
                     var (x,y)=RidgeFabrication.Location(u);
                     int radius=RidgeConvoy.Radius(RidgeFabrication.Product(u.Kind));
@@ -248,11 +331,17 @@ namespace Crossing
             for(int i=0;i<v.Passages.Length;i++)
             {
                 var p=v.Passages[i];
-                w.Write(v.Layout.SpanY(i));
+                w.Write(v.Layout.SpanNearY(i));
+                if(v.Layout.FreeSpans) w.Write(v.Layout.SpanFarY(i));
                 w.Write(p.Built); w.Write(p.Cable);
                 w.Write(p.Seen); w.Write(p.Open); w.Write(p.Health); w.Write(p.Warning); w.Write(p.LastSeen);
                 w.Write(p.Builder);
-                if(p.Builder>0) { w.Write(p.Y); w.Write((byte)p.Side); w.Write(p.Left); w.Write(p.Total); }
+                if(p.Builder>0)
+                {
+                    w.Write(p.Y);
+                    if(v.Layout.FreeSpans) w.Write(p.FarY);
+                    w.Write((byte)p.Side); w.Write(p.Left); w.Write(p.Total);
+                }
             }
         }
 
@@ -261,13 +350,18 @@ namespace Crossing
             v.Passages=new RidgePassage[v.Layout.SpanCount];
             int mask=0,built=0,cables=0;
             Span<int> sites=stackalloc int[v.Passages.Length];
+            Span<int> farSites=stackalloc int[v.Passages.Length];
+            bool paired=v.Layout.FreeSpans;
             for(int i=0;i<v.Passages.Length;i++)
             {
-                bool Valid(int y)=>i<2 || !v.Layout.Wilds ? y==v.Layout.Survey.SpanY(i) :
+                bool Valid(int y,int far)=>i<2 || !v.Layout.Wilds ? y==v.Layout.Survey.SpanY(i) && far==y :
+                    paired ? v.Layout.BridgeCoordinate(i,y,far) :
                     v.Layout.FreePlacement ? v.Layout.BridgeCoordinate(i,y) : v.Layout.CanBridge(i,y);
                 int value=r.ReadInt32();
                 sites[i]=value;
-                var p=new RidgePassage { Y=value,Built=Flag(r),Cable=Flag(r),Seen=Flag(r),Open=Flag(r),Maximum=v.Config.SpanHP,Health=r.ReadInt32(),
+                int opposite=paired ? r.ReadInt32() : value;
+                farSites[i]=opposite;
+                var p=new RidgePassage { Y=value,FarY=opposite,Built=Flag(r),Cable=Flag(r),Seen=Flag(r),Open=Flag(r),Maximum=v.Config.SpanHP,Health=r.ReadInt32(),
                     Warning=r.ReadInt32(),LastSeen=r.ReadInt32(),Builder=r.ReadInt32(),Side=-1 };
                 if(p.Cable)
                 {
@@ -276,10 +370,11 @@ namespace Crossing
                 }
                 if(p.Built)
                 {
-                    if(!Valid(value)) throw new InvalidDataException();
+                    if(!Valid(value,opposite)) throw new InvalidDataException();
                     built|=1<<i;
                 }
-                if(!p.Built && (p.Open || i<2 || value!=v.Layout.Survey.SpanY(i)))throw new InvalidDataException();
+                if(!p.Built && (p.Open || i<2 || value!=v.Layout.Survey.SpanY(i) || opposite!=value))
+                    throw new InvalidDataException();
                 if(p.LastSeen < -1 || p.LastSeen>v.Tick || p.Seen && p.LastSeen!=v.Tick ||
                     p.Warning<0 || p.Health<0 || p.Health>p.Maximum || p.Builder<0 ||
                     p.Open!=(p.Health>0 || p.Warning>0) || p.Warning>0 && p.Health>0)
@@ -287,7 +382,8 @@ namespace Crossing
                 if(p.Builder>0)
                 {
                     p.Y=r.ReadInt32();
-                    if(!Valid(p.Y) || p.Built && p.Y!=value) throw new InvalidDataException();
+                    p.FarY=paired ? r.ReadInt32() : p.Y;
+                    if(!Valid(p.Y,p.FarY) || p.Built && (p.Y!=value || p.FarY!=opposite)) throw new InvalidDataException();
                     p.Side=r.ReadByte(); p.Left=r.ReadInt32(); p.Total=r.ReadInt32();
                     if(p.Side>=RidgeMap.Players || p.Left<0 || p.Total<p.Left ||
                         p.Side!=v.Seat && (!p.Seen && (!v.Layout.Wilds || i<2 || p.Built) || p.Left!=0 || p.Total!=0) ||
@@ -302,7 +398,7 @@ namespace Crossing
             // packet's authorized sites and remembered obstacles.
             if(v.Layout.FreeBanks && built!=v.Layout.BuiltMask)
                 v.Layout=v.Layout.WithSites(Array.Empty<RidgeSite>());
-            try { v.Layout=v.Layout.WithWorks(mask,sites,built,0,cables); }
+            try { v.Layout=v.Layout.WithWorks(mask,sites,built,0,cables,paired ? farSites : default); }
             catch(ArgumentException error) { throw new InvalidDataException("Invalid crossing geometry",error); }
         }
 
@@ -327,7 +423,7 @@ namespace Crossing
                 int key=RidgeScope.Index(pair),value=RidgeScope.Value(pair);
                 if(key<=previous || !RidgeScope.Supported(key) || (u==null && !RidgeScope.Renewable(key)) ||
                     (u!=null && !RidgeScope.Matches(key,u.Kind,v.Own)) || value==v.Config[key] ||
-                    !(line??v.Config).TrySet(key,value,out var updated)) throw new InvalidDataException();
+                    !(line??v.Config).TrySet(key,value,v.Layout.WorldScale,out var updated)) throw new InvalidDataException();
                 previous=key;
                 line=updated;
             }
@@ -341,9 +437,12 @@ namespace Crossing
         private static bool Building(Hull kind) =>
             RidgeDesigns.Building(kind);
 
-        private static bool SitePoint(RidgeMap map,Hull kind,int x,int y) =>
+        private static bool SitePoint(RidgeMap map,Hull kind,int x,int y,int heading) =>
             SurveyPoint(map,x,y) && (kind!=Hull.Dock ||
-                map.Coast is RidgeCoast coast && coast.TryDock(x,y,out _));
+                map.Coast is RidgeCoast coast && coast.TryDock(x,y,out _,heading:map.WorldScale ? heading : null));
+
+        private static int RememberedLimit(RidgeMap map) =>
+            map.WorldScale ? RidgeCapacity.Remembered : 4*RidgeConfig.MaxBuildingsPerSide;
 
         // Reconstruct current buildings from contacts. Only stale enemy
         // silhouettes need extra data. No hidden health, production or order
@@ -356,18 +455,23 @@ namespace Crossing
                 if(site.Seat==v.Seat || Array.Exists(v.Units,u=>u.Id==site.Id)) continue;
                 stale.Add(site);
             }
-            if(stale.Count>RidgeSiting.MaxRemembered) throw new InvalidDataException();
+            if(stale.Count>RememberedLimit(v.Layout)) throw new InvalidDataException();
             w.Write((byte)stale.Count);
             foreach(var site in stale)
             {
                 w.Write(site.Id); w.Write((byte)site.Kind); w.Write(site.X); w.Write(site.Y);
+                if(v.Layout.WorldScale)
+                {
+                    WriteHeading(w,site.Heading);
+                    w.Write(site.LocalHalfX); w.Write(site.LocalHalfY);
+                }
             }
         }
 
         private static void ReadRemembered(BinaryReader r,DuelView v)
         {
             int count=r.ReadByte();
-            if(count>RidgeSiting.MaxRemembered || count>0 && !v.Config.Fog)
+            if(count>RememberedLimit(v.Layout) || count>0 && !v.Config.Fog)
                 throw new InvalidDataException("Too many building reports");
             var sites=new List<RidgeSite>(count+RidgeSiting.MaxStructures);
             var ids=new HashSet<int>();
@@ -377,29 +481,34 @@ namespace Crossing
                 if(u.Pad!=-1) throw new InvalidDataException("Fixed lot in a free match");
                 if(!RidgeStats.Mobile(u.Kind))
                 {
-                    if(!SitePoint(v.Layout,u.Kind,u.X,u.Y)) throw new InvalidDataException();
-                    sites.Add(RidgeSiting.Site(v.Layout,u.Id,u.Seat,u.Kind,u.X,u.Y));
+                    if(!SitePoint(v.Layout,u.Kind,u.X,u.Y,u.Heading)) throw new InvalidDataException();
+                    sites.Add(RidgeSiting.Site(v.Layout,u.Id,u.Seat,u.Kind,u.X,u.Y,u.Heading));
                 }
                 if(u.Seat!=v.Seat || u.Kind!=Hull.Worker || u.State!=Work.Build) continue;
-                if(!u.Placement || !RidgeDesigns.Supports(v.Own,u.PlannedKind) || !SitePoint(v.Layout,u.PlannedKind,u.PlannedX,u.PlannedY) ||
+                if(!u.Placement || !RidgeDesigns.Supports(v.Own,u.PlannedKind) ||
+                   !SitePoint(v.Layout,u.PlannedKind,u.PlannedX,u.PlannedY,u.PlannedHeading) ||
                    u.FoundationId!=0 && !Array.Exists(v.Units,c=>c.Id==u.FoundationId && c.Seat==u.Seat &&
-                        c.X==u.PlannedX && c.Y==u.PlannedY && c.Kind==u.PlannedKind && c.BuildTicks>0))
+                        c.X==u.PlannedX && c.Y==u.PlannedY && c.Heading==u.PlannedHeading &&
+                        c.Kind==u.PlannedKind && c.BuildTicks>0))
                     throw new InvalidDataException("Invalid owner work site");
             }
-            if(sites.Count+count>RidgeSiting.MaxRemembered) throw new InvalidDataException();
+            if(sites.Count+count>RememberedLimit(v.Layout)) throw new InvalidDataException();
             for(int i=0;i<count;i++)
             {
                 int id=r.ReadInt32(); Hull kind=(Hull)r.ReadByte();
                 int x=r.ReadInt32(),y=r.ReadInt32();
                 if(id<=0 || !ids.Add(id) || !Building(kind) || !RidgeDesigns.Supports(v.Rival,kind) || !SurveyPoint(v.Layout,x,y))
                     throw new InvalidDataException();
-                var site=new RidgeSite(id,1-v.Seat,kind,x,y);
+                int heading=v.Layout.WorldScale ? ReadHeading(r) : 0;
+                var site=new RidgeSite(v.Layout.WorldScale,id,1-v.Seat,kind,x,y,heading);
+                if(v.Layout.WorldScale && (site.LocalHalfX!=r.ReadInt32() || site.LocalHalfY!=r.ReadInt32()))
+                    throw new InvalidDataException("Invalid remembered footprint.");
                 if(kind==Hull.Dock)
                 {
                     if(!v.Layout.Coastal || !RidgeSiting.TryShore(v.Layout,site,out var shore))
                         throw new InvalidDataException("Invalid remembered dock");
-                    site=RidgeSiting.Site(v.Layout,id,site.Seat,kind,shore.X,shore.Y);
-                    if(site.X!=x || site.Y!=y) throw new InvalidDataException("Dock moved");
+                    site=RidgeSiting.Site(v.Layout,id,site.Seat,kind,shore.X,shore.Y,heading);
+                    if(site.X!=x || site.Y!=y || site.Heading!=heading) throw new InvalidDataException("Dock moved");
                 }
                 sites.Add(site);
             }
@@ -418,12 +527,14 @@ namespace Crossing
                 if(b.Phase==SitePhase.None) return;
                 w.Write(b.Radial);w.Write(b.Health);w.Write(b.Committed);w.Write(b.Independent);
                 w.Write(b.X);w.Write(b.Y);
+                if(v.Layout.WorldScale) WriteHeading(w,b.Heading);
                 if(!own) return;
                 w.Write(b.Builder);w.Write(b.Quote);w.Write(b.Left);w.Write(b.Total);w.Write(b.Rack);w.Write(b.Arrears);w.Write(b.Target);
                 w.Write(b.Pending);
                 if(b.Pending || b.Phase==SitePhase.Moving)
                 {
                     w.Write(b.TargetX); w.Write(b.TargetY);
+                    if(v.Layout.WorldScale) WriteHeading(w,b.TargetHeading);
                 }
             }
             Campus(v.HomeWorks,true);Campus(v.AwayWorks,false);
@@ -454,6 +565,7 @@ namespace Crossing
             {
                 w.Write(u.Id); w.Write(u.Host); w.Write((byte)u.Kind);
                 w.Write(u.Health); w.Write(u.Maximum); w.Write((byte)u.Veteran); w.Write(u.Leaving); WriteCrew(w,u.Crew);
+                if(v.Layout.WorldScale) { w.Write(u.DeckSlot); w.Write(u.Ramp); }
             }
         }
 
@@ -479,6 +591,7 @@ namespace Crossing
                 if(!enabled || phase>SitePhase.Rebuilding) throw new InvalidDataException();
                 var b=new CampusReport{Phase=phase,Radial=Amount(r),Health=Amount(r),Max=v.Config.WorksHP,
                     Committed=Flag(r),Independent=Flag(r),X=r.ReadInt32(),Y=r.ReadInt32()};
+                if(v.Layout.WorldScale) { b.WorldScale=true; b.Heading=ReadHeading(r); }
                 if(own)
                 {
                     b.Builder=Amount(r); b.Quote=Amount(r); b.Left=Amount(r); b.Total=Amount(r);
@@ -486,6 +599,7 @@ namespace Crossing
                     if(b.Pending || b.Phase==SitePhase.Moving)
                     {
                         b.TargetX=r.ReadInt32(); b.TargetY=r.ReadInt32();
+                        if(v.Layout.WorldScale) b.TargetHeading=ReadHeading(r);
                     }
                 }
                 if(v.Layout.FreePlacement)
@@ -578,6 +692,7 @@ namespace Crossing
                 }
                 if(u.Span>=v.Layout.SpanCount || (u.Span>=0)!=(u.State==Work.Engineer || u.State==Work.Breach)) throw new InvalidDataException();
                 if(RidgeStats.Mobile(u.Kind)) onField++;
+                if(v.Layout.WorldScale) onField+=u.Queued;
                 if((u.GridHeld & ~(RidgeGrid.Power|RidgeGrid.Compute))!=0 ||
                    u.GridHeld!=0 && RidgeStats.Mobile(u.Kind) && u.Kind!=Hull.Procession ||
                    (u.Scrap>0 && (u.Scrap!=u.Cargo || u.Kind!=Hull.Worker || u.CargoKind!=0)) ||
@@ -587,13 +702,15 @@ namespace Crossing
                     throw new InvalidDataException();
             }
             int count=r.ReadByte();
-            if(onField+count>RidgeEconomy.Capacity) throw new InvalidDataException();
+            if(onField+count>(v.Layout.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity))
+                throw new InvalidDataException();
             if(count==0) return;
             v.Residents=new Resident[count];
             for(int i=0;i<count;i++)
             {
                 var z=new Resident { Id=Amount(r), Host=Amount(r), Kind=(Hull)r.ReadByte(),
                     Health=Amount(r), Maximum=Amount(r), Veteran=r.ReadByte(), Leaving=Flag(r), Crew=ReadCrew(r) };
+                if(v.Layout.WorldScale) { z.DeckSlot=Amount(r); z.Ramp=Amount(r); }
                 if(z.Id==0 || !RidgeDesigns.Supports(v.Own,z.Kind) || !RidgeStats.Mobile(z.Kind) || z.Health==0 ||
                     z.Maximum<z.Health || z.Veteran>2) throw new InvalidDataException();
                 Contact? host=null;
@@ -605,12 +722,18 @@ namespace Crossing
                 }
                 if(host==null) throw new InvalidDataException();
                 bool ferry=host.Kind==Hull.Ferry;
+                if(v.Layout.WorldScale && (ferry ? z.DeckSlot==0 || z.DeckSlot>RidgeGangway.Stations ||
+                    z.Ramp>RidgeGangway.Length(v.Own,z.DeckSlot-1) : (z.DeckSlot|z.Ramp)!=0))
+                    throw new InvalidDataException("Invalid embarkation.");
                 int places=ferry ? RidgeFleet.Weight(z.Kind) : 1;
                 if(places<=0) throw new InvalidDataException();
                 for(int j=0;j<i;j++)
                 {
                     if(v.Residents[j].Id==z.Id) throw new InvalidDataException();
-                    if(v.Residents[j].Host==z.Host) places+=ferry ? RidgeFleet.Weight(v.Residents[j].Kind) : 1;
+                    if(v.Residents[j].Host!=z.Host) continue;
+                    if(ferry && v.Layout.WorldScale && (v.Residents[j].DeckSlot==z.DeckSlot ||
+                        z.Ramp>0 && v.Residents[j].Ramp>0)) throw new InvalidDataException("Occupied ferry station.");
+                    places+=ferry ? RidgeFleet.Weight(v.Residents[j].Kind) : 1;
                 }
                 if(places>(ferry ? v.Config.FerryCapacity : v.Config.Bunks)) throw new InvalidDataException();
                 v.Residents[i]=z;
@@ -625,10 +748,13 @@ namespace Crossing
                 Stock = r.ReadInt32(), Plan = r.ReadInt32(),
                 Own = (Side)r.ReadByte(), Rival = (Side)r.ReadByte(), Map = (Arena)r.ReadByte()
             };
-            if (v.Tick < 0 || (uint)v.Seat > 1 || v.Winner < -1 || v.Winner > 2 ||
+            bool scaled = ((byte)v.Map & ScaledArena) != 0;
+            v.Map = (Arena)((byte)v.Map & ~ScaledArena);
+            if (scaled && v.Map != Arena.Ridge || v.Tick < 0 || (uint)v.Seat > 1 || v.Winner < -1 || v.Winner > 2 ||
                 v.Own > Side.FarShore || v.Rival > Side.FarShore || v.Map > Arena.Ridge)
                 throw new InvalidDataException();
-            if (previous != null && (v.Map != previous.Map || v.Seat != previous.Seat || v.Tick < previous.Tick ||
+            if (previous != null && (v.Map != previous.Map || scaled != previous.Layout.WorldScale ||
+                v.Seat != previous.Seat || v.Tick < previous.Tick ||
                 v.Own != previous.Own || v.Rival != previous.Rival)) throw new InvalidDataException();
             int sites = r.ReadInt32();
             if (sites != Battlefield.Sites(v.Map).Length) throw new InvalidDataException();
@@ -641,7 +767,8 @@ namespace Crossing
             }
             int count = r.ReadInt32();
             bool ridge = v.Map == Arena.Ridge;
-            int limit = ridge ? RidgeSiting.MaxContacts : 2 * (Duel.Cap + 1);
+            int limit = scaled ? RidgeCapacity.Contacts : ridge ?
+                RidgeMap.Players*(RidgeConfig.MaxBuildingsPerSide + RidgeEconomy.Capacity) : 2 * (Duel.Cap + 1);
             if ((uint)count > limit) throw new InvalidDataException();
             v.Units = new Contact[count];
             var ids = new HashSet<int>();
@@ -660,6 +787,7 @@ namespace Crossing
                     ridge && !RidgeDesigns.Supports(c.Seat==v.Seat ? v.Own : v.Rival,c.Kind) ||
                     c.Id <= 0 || !ids.Add(c.Id)) throw new InvalidDataException();
                 bool own = c.Seat == v.Seat;
+                c.Faction = own ? v.Own : v.Rival;
                 c.TargetX = ridge && !own ? c.X : r.ReadInt32();
                 c.TargetY = ridge && !own ? c.Y : r.ReadInt32();
                 c.FiringAt = r.ReadInt32();
@@ -667,7 +795,10 @@ namespace Crossing
                 {
                     // Lower live quotas do not invalidate existing structures.
                     // Keep the dry roster bounded even on the expanded chart.
-                    bool over = c.Kind == Hull.Dock ? ++docks[c.Seat] > RidgeConfig.MaxDocks :
+                    c.WorldScale=scaled;
+                    bool over = scaled ? RidgeStats.Mobile(c.Kind) ? ++mobile[c.Seat] > RidgeCapacity.Mobile :
+                        ++buildings[c.Seat] > RidgeCapacity.Sites :
+                        c.Kind == Hull.Dock ? ++docks[c.Seat] > RidgeConfig.MaxDocks :
                         RidgeStats.Mobile(c.Kind) ? ++mobile[c.Seat] > RidgeEconomy.Capacity :
                         ++buildings[c.Seat] > RidgeConfig.MaxLandBuildingsPerSide;
                     if (over) throw new InvalidDataException();
@@ -675,7 +806,7 @@ namespace Crossing
                 }
                 v.Units[i] = c;
             }
-            if (ridge) ReadRidgeState(r, v, previous);
+            if (ridge) ReadRidgeState(r, v, previous, scaled);
             return v;
         }
 
@@ -774,6 +905,7 @@ namespace Crossing
             }
             if (!OnMap(c.X, c.Y) || !OnMap(c.TargetX, c.TargetY) || c.Health <= 0 || c.Health > c.Maximum ||
                 c.Pad < -1 || c.Pad >= RidgeLayout.PadCount || c.BuildTicks < 0) throw new InvalidDataException();
+            if (c.WorldScale) ReadPose(r,c,own);
             if (!own) return;
             c.Veteran = r.ReadByte();
             if (c.Veteran>2) throw new InvalidDataException();
@@ -794,13 +926,14 @@ namespace Crossing
             }
             if(c.Fire>FirePolicy.Hold || c.Fire!=FirePolicy.Free && !RidgeStanding.Armed(c.Kind) ||
                 !RidgeStanding.ValidDuty(c.Kind,c.Duty) || c.Standby>Standby.Stalled ||
-                c.Maintain>RidgeEconomy.Capacity || c.Maintain==0 && c.Product!=default ||
+                c.Maintain>(c.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity) || c.Maintain==0 && c.Product!=default ||
                 c.Maintain!=0 && !RidgeEconomy.CanTrain(c.Kind,c.Product) ||
                 (c.Maintain!=0 || c.RallyNode>=0) && !RidgeStanding.Producer(c.Kind) ||
                 c.HasRally && !RidgeEconomy.Trainer(c.Kind) ||
                 c.RallyNode>=RidgeLayout.MaxSites || c.HasRally && c.RallyNode>=0) throw new InvalidDataException();
             if (c.NodeId < -1 || c.NodeId >= RidgeLayout.MaxSites || c.Cargo < 0 || (uint)c.CargoKind > 1 ||
-                c.AttackId < -1 || c.RepairId < -1 || c.QueueTicks < 0 || (uint)c.Queued > RidgeEconomy.QueueLimit ||
+                c.AttackId < -1 || c.RepairId < -1 || c.QueueTicks < 0 ||
+                (uint)c.Queued > (c.WorldScale ? RidgeCapacity.Queue : RidgeEconomy.QueueLimit) ||
                 c.QueueTotal < 0 || c.BuildTotal < 0 || c.PaidAlloy < 0 || c.PaidRare < 0 ||
                 !OnMap(c.RallyX, c.RallyY) || c.WorkTicks < 0 || c.Next > RidgeDesigns.Last ||
                 c.Queued==0 && c.Next!=default || c.State > Work.Land ||
@@ -845,17 +978,22 @@ namespace Crossing
                     (previous.ConfigRevision == v.ConfigRevision || !RidgeConfig.Setting(i).Live))
                     throw new InvalidDataException();
             }
-            if (!RidgeConfig.TryCreate(values, out v.Config) || v.Config.Hash != hash)
+            if (!RidgeConfig.TryCreate(values, v.Layout.WorldScale, out v.Config) || v.Config.Hash != hash)
                 throw new InvalidDataException();
         }
 
-        private static void ReadRidgeState(BinaryReader r, DuelView v, DuelView? previous)
+        private static void ReadRidgeState(BinaryReader r, DuelView v, DuelView? previous, bool scaled)
         {
             v.Rare = r.ReadInt32();
             v.KeepAlloy=r.ReadInt32(); v.KeepRare=r.ReadInt32();
             if(!RidgeStanding.Valid(Maneuver.Reserve,0,v.KeepAlloy,v.KeepRare)) throw new InvalidDataException();
             bool free=Flag(r);
-            if(previous!=null && previous.Layout.FreePlacement!=free) throw new InvalidDataException();
+            if(scaled && !free || previous!=null && previous.Layout.FreePlacement!=free) throw new InvalidDataException();
+            if(scaled)
+            {
+                v.DeploymentConflict=Flag(r);
+                if(v.DeploymentConflict && v.Tick!=0) throw new InvalidDataException("Late deployment conflict.");
+            }
             if (Flag(r))
             {
                 var survey = new int[RidgeMap.Fields];
@@ -864,7 +1002,7 @@ namespace Crossing
                     survey[i]=r.ReadInt32();
                     if (previous!=null && previous.Layout[i]!=survey[i]) throw new InvalidDataException();
                 }
-                try { v.Layout = new RidgeMap(survey); }
+                try { v.Layout = new RidgeMap(survey,scaled); }
                 catch (ArgumentException e) { throw new InvalidDataException("Invalid survey",e); }
             }
             else v.Layout=previous?.Layout ?? throw new InvalidDataException();
@@ -922,6 +1060,8 @@ namespace Crossing
 
             if (v.Layout.CoverCount!=v.Config.CoverCount) throw new InvalidDataException();
             ReadOperations(r,v);
+            if (scaled && RidgeCapacity.SiteCount(v)>RidgeCapacity.Sites)
+                throw new InvalidDataException("Too many occupied or reserved sites.");
             v.EventSerial = r.ReadInt32();
             v.EffectsThrough = r.ReadInt32();
             if (v.EffectsThrough < 0 || v.EffectsThrough > v.EventSerial ||
@@ -1035,7 +1175,7 @@ namespace Crossing
                     v.Seat!=0 || v.Tick!=tick || !v.Paused || v.Winner>=0 ||
                     orders.Length>=DuelWire.OrderLimit-pending.Count) return false;
                 foreach(var d in orders)
-                    if(!PlanRow.Allowed(d.Action)) return false;
+                    if(!PlanRow.Allowed(d.Action) || !DirectiveCodec.ValidExtension(d,v.Layout.WorldScale)) return false;
                 submittedAt=tick;
                 submittedOrders += orders.Length + 1;
                 foreach(var d in orders) pending.Enqueue(d);
@@ -1053,7 +1193,8 @@ namespace Crossing
                 bool admin = order.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Pause or Maneuver.Step;
                 if (closed || view == null || view.Winner != -1 || pending.Count >= DuelWire.OrderLimit ||
                     order.Action > (view.Map == Arena.Ridge ? RidgeStanding.Last : Maneuver.Concede) ||
-                    (admin && (!localBot || !view.Solo || view.Seat != 0)))
+                    (admin && (!localBot || !view.Solo || view.Seat != 0)) ||
+                    !DirectiveCodec.ValidExtension(order,view.Map==Arena.Ridge && view.Layout.WorldScale))
                     return false;
                 if (order.Action == Maneuver.Commit && view.Map == Arena.Ridge)
                 {
@@ -1142,13 +1283,12 @@ namespace Crossing
                         if (closed || latest?.Winner >= 0) return;
                         while (pending.Count > 0)
                         {
-                            Directive d = pending.Dequeue();
-                            w.Write((byte)d.Action); w.Write(d.Unit); w.Write(d.X); w.Write(d.Y);
+                            DirectiveCodec.Write(w,pending.Dequeue());
                         }
                     }
                     if (output.Length == 0)
                     {
-                        w.Write(DuelWire.Pulse); w.Write(0); w.Write(0); w.Write(0);
+                        DirectiveCodec.Write(w,new Directive((Maneuver)DuelWire.Pulse));
                     }
                     output.WriteTo(stream);
                 }

@@ -18,6 +18,12 @@ namespace Crossing
         private Transform edge=null!;
         private Transform? other;
         private bool lowered;
+        private Action<Vector3?>? discharge;
+        private float flow, batch;
+
+        // Resolve after the recipient has been posed, even when the Sifter
+        // occurs first in the report. Concealment leaves no ghost stream.
+        internal void Pour(Vector3? intake) => discharge?.Invoke(intake);
 
         // Sample after Pose. The contact follows both the graded chassis and
         // the articulated tool. A lifted edge cannot throw grit.
@@ -158,10 +164,30 @@ namespace Crossing
             var stream=new Transform[3];
             for(int i=0;i<stream.Length;i++)
                 stream[i]=Pile(RidgeKit.Place(body,BinLoad,Vector3.zero,surface));
-            // The two actors face the same way. The reserved centre stand is
-            // behind the Sifter and the receiving chute reaches forward.
+            // Preserve the fixed centre stand for historical recordings.
             int spacing=RidgeConvoy.Door(new RidgeSite(0,0,Hull.Sifter,0,0),Hull.Thimble,0).X;
             var intake=RidgeKilnModel.Intake-Vector3.forward*(spacing*.001f);
+            bool world=false;
+            discharge=receiver=>
+            {
+                Vector3 start=world ? outlet.position : body.InverseTransformPoint(outlet.position);
+                Vector3 end=receiver.GetValueOrDefault();
+                for(int i=0;i<stream.Length;i++)
+                {
+                    float t=flow*2-i*.5f;
+                    var chunk=stream[i];
+                    bool falling=receiver.HasValue && t>0 && t<1;
+                    Ore(chunk,falling ? batch*.012f : 0);
+                    if(!falling) continue;
+                    // Gravity remains vertical on a grade. The two endpoints
+                    // already include their own heading, grade and scale.
+                    var point=Vector3.Lerp(start,end,t);
+                    point.y=Mathf.Lerp(start.y,end.y,t*t);
+                    var offset=Vector3.right*((i-1)*.06f);
+                    if(world) chunk.position=point+body.TransformVector(offset);
+                    else chunk.localPosition=point+offset;
+                }
+            };
             return (unit,clock,travel)=>
             {
                 var d=unit.Detail;
@@ -192,22 +218,12 @@ namespace Crossing
                 lift.localRotation=Quaternion.Euler(-raise,0,0);
                 bin.localRotation=Quaternion.Euler(raise-tip,0,0);
 
-                float pour=tipping ? Mathf.Clamp01(1-d.Left/Mathf.Min(.30f*d.Total,.60f*Duel.Rate)) : 0;
-                Ore(load,volume*(1-Ease(pour)),.014f);
-                var lip=pour>0 ? body.InverseTransformPoint(outlet.position) : Vector3.zero;
-                for(int i=0;i<stream.Length;i++)
-                {
-                    float t=pour*2-i*.5f;
-                    var chunk=stream[i];
-                    bool falling=t>0 && t<1;
-                    Ore(chunk,falling ? volume*.012f : 0);
-                    if(!falling) continue;
-                    // Constant horizontal speed, free fall to the open chute.
-                    var point=Vector3.Lerp(lip,intake,t);
-                    point.y=Mathf.Lerp(lip.y,intake.y,t*t);
-                    point.x+=(i-1)*.06f;
-                    chunk.localPosition=point;
-                }
+                batch=volume;
+                flow=tipping ? Mathf.Clamp01(1-d.Left/Mathf.Min(.30f*d.Total,.60f*Duel.Rate)) : 0;
+                Ore(load,volume*(1-Ease(flow)),.014f);
+                world=unit.WorldScale;
+                if(!world) Pour(intake);
+                else if(!tipping) Pour(null);
             };
         }
     }

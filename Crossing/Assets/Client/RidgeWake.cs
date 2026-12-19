@@ -21,14 +21,14 @@ namespace Crossing
             private uint random;
             private float distance,drip,fetch;
 
-            internal Wake(Transform hull,Material material,Hull kind,bool fs)
+            internal Wake(Transform hull,Material material,Hull kind,bool fs,bool worldScale)
             {
                 bow=Socket(hull,"Bow");
                 port=Socket(hull,"WakeL");
                 starboard=Socket(hull,"WakeR");
                 // Measure from the existing waterline sockets. The tips are dry,
                 // and Beachcomb's long projection belongs to the rake alone.
-                halfBeam=Beam(kind,fs)*.5f;
+                halfBeam=Beam(kind,fs,worldScale)*.5f;
                 cutter=kind==Hull.Cutter;
                 ferry=kind==Hull.Ferry;
                 beachcomb=fs && kind==Hull.Skimmer;

@@ -1,0 +1,168 @@
+#nullable enable
+using System.Collections.Generic;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        private bool Committed(Unit u) => layout.WorldScale && (u.Flags & OrderFlags.Direct) != 0;
+        private RidgeMap PassagePlan(Unit u, double x, double y) =>
+            Committed(u) ? TravelFor(u.Seat) : PassagePlan(u.Seat, x, y);
+
+        // Stance, facing, training, research and other independent settings
+        // must not erase an in-flight route or a producer's exact rally.
+        private static bool ChangesIntent(Unit u, Maneuver action) =>
+            action is Maneuver.Stop or Maneuver.Rally or Maneuver.RallyNode or Maneuver.Duty ||
+            RidgeStats.Mobile(u.Kind) && (RidgeStanding.Queueable(action) || RidgeSiting.IsPlacement(action) ||
+                action is Maneuver.Build or Maneuver.ResumeSite or Maneuver.SiteWorks or Maneuver.Land or
+                Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.SiteBridge or
+                Maneuver.Breach or Maneuver.ClearSite or Maneuver.Found or Maneuver.Operate);
+
+        // Queue only the player's original point or ID. This check is read-only.
+        // Terrain can change, repairs can finish and a spotted unit can disappear
+        // before activation. The real order handler makes the final decision.
+        private bool CanAppend(Unit u, Directive d)
+        {
+            if (!BothReady || !RidgeStats.Mobile(u.Kind) || u.Speed <= 0 || u.BuildTicks > 0 ||
+                u.Orders?.Count >= DirectiveCodec.QueueLimit || !DirectiveCodec.Queued(d, u.Id)) return false;
+            switch (d.Action)
+            {
+                case Maneuver.March:
+                    var known = TravelFor(u.Seat);
+                    return RidgeStats.Marine(u.Kind) ? RidgeFleet.Navigable(known, d.X, d.Y, u.Seat) :
+                        known.Contains(d.X, d.Y) && (RidgeConvoy.Large(u.Kind) || RidgeConvoy.Fits(known, u.Kind, d.X, d.Y));
+                case Maneuver.Attack:
+                    return u.Damage > 0 && Find(d.X) is Unit enemy && enemy.Seat != u.Seat && RidgeVisible(u.Seat, enemy);
+                case Maneuver.Repair:
+                    return u.Kind == Hull.Worker && Find(d.X) is Unit damaged && Repairable(u, damaged);
+                case Maneuver.Resupply:
+                    return u.Kind == Hull.Worker && Find(d.X) is Unit gun &&
+                        (NeedsRounds(u, gun) || u.AmmoPack > 0 && SupplyPoint(u, gun));
+                case Maneuver.Escort:
+                    return u.Kind == Hull.Patrol && Escortable(Find(d.X), u.Seat);
+                case Maneuver.Gather:
+                    if ((uint)d.X >= remaining.Length || !layout.Active(Config, d.X)) return false;
+                    if (u.Kind == Hull.Worker)
+                        return !layout.WetNode(d.X) && SupplyKnown(u.Seat, d.X);
+                    if (!(RidgeDesigns.Industrial(u.Kind) || u.Kind == Hull.Skimmer && layout.WetNode(d.X))) return false;
+                    var site = layout.Site(d.X);
+                    return RidgeVisible(u.Seat, site.X, site.Y) && remaining[d.X] > 0;
+                default: return false;
+            }
+        }
+
+        private static bool FinishedIntent(Unit u) =>
+            Stationary(u) && !u.RouteHeld && u.EscortId == 0 && u.AttackId <= 0 &&
+            u.AimSite < 0 && !u.AimWorks && u.NodeId < 0 && u.RepairId < 0 && u.ResupplyId == 0;
+
+        private bool RidgeIntent(int seat, Directive order, out bool queued)
+        {
+            queued = false;
+            if (!DirectiveCodec.ValidExtension(order, layout.WorldScale)) return false;
+            if (!layout.WorldScale) return RidgeOrder(seat, order);
+            var flags = order.Flags;
+            var action = order.Action;
+
+            // A commit's Unit field is a plan number. Authority and input
+            // shapes for non-actor orders always belong to RidgeOrder.
+            var u = order.Unit > 0 ? Find(order.Unit) : null;
+            if ((flags & OrderFlags.Append) != 0)
+            {
+                if (u == null || u.Seat != seat || u.Health <= 0 || !CanAppend(u, order)) return false;
+                if (!FinishedIntent(u) || u.Orders?.Count > 0)
+                {
+                    (u.Orders ??= new Queue<Directive>()).Enqueue(order);
+                    queued = true;
+                    return true;
+                }
+            }
+            if (u == null || u.Seat != seat || !ChangesIntent(u, action) ||
+                action == Maneuver.Duty && (u.Kind == Hull.Scout || u.Duty == Duty.Off && order.X == (int)Duty.Off))
+                return RidgeOrder(seat, order);
+
+            // Routing and return-leg selection need the new policy during
+            // validation. Rejected replacements keep the previous assignment.
+            var prior = u.Flags;
+            var duty = u.Duty;
+            u.Flags = action is Maneuver.Stop or Maneuver.Duty ? OrderFlags.None : flags & ~OrderFlags.Append;
+            if (action == Maneuver.Gather) u.Duty = Duty.Off;
+            // A northern safety hold parks an empty path but keeps both
+            // endpoints reserved. RidgeGather quite deliberately accepts a
+            // repeated source without restarting it. Reopen this same leg
+            // before clearing the hold, including an unpaid pickup.
+            bool resume = action == Maneuver.Gather && u.Kind == Hull.Worker && u.NodeId == order.X &&
+                u.RouteHeld && Committed(u) && !(u.Path?.Count > 0);
+            if (!RidgeOrder(seat, order) || resume && !RidgeRoute(u, u.TargetX, u.TargetY))
+            {
+                u.Flags = prior;
+                u.Duty = duty;
+                return false;
+            }
+            u.Orders = null;
+            return true;
+        }
+
+        private void AdvanceIntents()
+        {
+            foreach (var u in units)
+            {
+                var pending = u.Orders;
+                if (pending == null && u.Flags == OrderFlags.None || !RidgeStats.Mobile(u.Kind) || !FinishedIntent(u)) continue;
+                if (u.Detail.Mode == FieldOp.None) u.Flags = OrderFlags.None;
+                if (pending == null || pending.Count == 0) continue;
+                var d = pending.Dequeue();
+                // Never submit a second recorded input, reinterpret an ID as a
+                // location, or run a second leg in the same simulation tick.
+                u.Orders = null;
+                if (d.Unit != u.Id || !RidgeStanding.Queueable(d.Action) ||
+                    !Execute(u.Seat, new Directive(d.Action, d.Unit, d.X, d.Y, d.Heading,
+                        d.Flags & ~OrderFlags.Append, d.X2, d.Y2)))
+                {
+                    u.Standby = Standby.NoWork;
+                    continue;
+                }
+                if (pending.Count != 0) u.Orders = pending;
+            }
+        }
+
+        // A cautious route waits with its actual path and cargo intact. An
+        // attack-move pauses for legal local fire, without acquiring a pursuit
+        // or losing its endpoint. Only RidgeCombat may spend rounds or hit.
+        private bool IntentHold(Unit u)
+        {
+            if (!layout.WorldScale || !(u.Path?.Count > 0)) return false;
+            if ((u.Flags & OrderFlags.Cautious) != 0)
+            {
+                if (!SafeTrip(u, u.Path))
+                {
+                    u.Standby = Standby.Unsafe;
+                    return true;
+                }
+                if (u.Standby == Standby.Unsafe) u.Standby = Standby.Ready;
+            }
+            return (u.Flags & OrderFlags.AttackMove) != 0 && u.State == Work.Move &&
+                u.Damage > 0 && HasRound(u) && u.Fire != FirePolicy.Hold && RidgeAim(u) != null;
+        }
+
+        // An exact rally is a single destination. The ordinary production
+        // exit, turn and collision checks still apply. No replacement node,
+        // nearby muster or alternative berth is selected on failure.
+        private bool DispatchIntent(Unit producer, Unit child)
+        {
+            if ((producer.Flags & OrderFlags.Exact) == 0 ||
+                !producer.HasRally && (producer.RallyNode < 0 || child.Kind != Hull.Worker)) return false;
+            child.Flags = producer.Flags;
+            if ((child.Flags & OrderFlags.Cautious) == 0) child.Flags |= OrderFlags.Direct;
+            if (producer.RallyNode >= 0)
+            {
+                if (!RidgeGather(child, producer.RallyNode)) child.Standby = Standby.NoWork;
+                return true;
+            }
+            if (producer.Kind == Hull.Dock && RidgeSiting.TryShore(layout, SiteOf(producer), out var shore))
+                FaceOffshore(child, shore);
+            if (RidgeRoute(child, producer.RallyX, producer.RallyY)) child.State = Work.Move;
+            else child.Standby = Standby.NoLane;
+            return true;
+        }
+    }
+}

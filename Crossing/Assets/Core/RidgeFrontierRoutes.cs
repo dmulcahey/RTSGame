@@ -53,10 +53,16 @@ namespace Crossing
                     if(enemy.Seat==view.Seat || enemy.BuildTicks!=0 || enemy.Health<=0 ||
                         view.Config.Damage(enemy.Kind)<=0) continue;
                     double a=enemy.X-x,b=enemy.Y-y;
-                    double radius=view.Config.Range(enemy.Kind)+speed*ReactionSeconds;
+                    int radius=view.Config.Range(enemy.Kind)+speed*ReactionSeconds;
                     double fraction=Math.Clamp((a*dx+b*dy)/Math.Max(1,dx*dx+dy*dy),0,1);
+                    if(view.Layout.WorldScale)
+                    {
+                        int px=(int)Math.Round(x+fraction*dx),py=(int)Math.Round(y+fraction*dy);
+                        if(RidgeTargeting.Within(view.Layout,enemy,px,py,radius)) return false;
+                        continue;
+                    }
                     a-=fraction*dx; b-=fraction*dy;
-                    if(a*a+b*b<=radius*radius) return false;
+                    if(a*a+b*b<=(long)radius*radius) return false;
                 }
                 x=p.X; y=p.Y;
             }
@@ -127,21 +133,23 @@ namespace Crossing
             foreach(var u in units)
                 if(u.Seat!=worker.Seat && u.Health>0 && u.BuildTicks==0 && Config.Damage(u.Kind)>0 &&
                    RidgeVisible(worker.Seat,u))
-                    guns.Add(new Contact { Seat=u.Seat,Kind=u.Kind,Health=u.Health,X=Round(u.X),Y=Round(u.Y) });
+                    guns.Add(new Contact { Seat=u.Seat,Kind=u.Kind,Health=u.Health,X=Round(u.X),Y=Round(u.Y),
+                        WorldScale=layout.WorldScale,Heading=u.Heading,FaceX=u.FaceX,FaceY=u.FaceY });
             return new DuelView { Seat=worker.Seat,Config=Config,Layout=TravelFor(worker.Seat),Units=guns.ToArray() };
         }
 
-        private bool NorthernJob(Unit u) => u.Kind==Hull.Worker && u.Duty==Duty.Off &&
+        private bool NorthernJob(Unit u) => u.Kind==Hull.Worker && u.Duty==Duty.Off && !Committed(u) &&
             (u.State==Work.Commission || u.State==Work.Gather || u.State==Work.Return) &&
             FrontierCampus.Applies(layout,u.Seat,u.X,u.Y,u.TargetX,u.TargetY);
 
-        // Found and Gather are delegated round trips. March still uses the
-        // ordinary direct route and supersedes any suspended work.
+        // Committed work takes the ordinary route on both legs. The safety
+        // margin remains available to a delegated trip.
         private bool NorthRoute(Unit worker,int tx,int ty)
         {
             // A standing worker has already checked every sample on its fully
             // observed FieldRoute. Never substitute an unexplored alternative.
-            if(worker.Duty!=Duty.Off || !FrontierCampus.Applies(layout,worker.Seat,worker.X,worker.Y,tx,ty))
+            if(Committed(worker) || worker.Duty!=Duty.Off ||
+                !FrontierCampus.Applies(layout,worker.Seat,worker.X,worker.Y,tx,ty))
                 return RidgeRoute(worker,tx,ty);
             if(worker.Speed<=0) return false;
             var path=FrontierCampus.Plan(NorthReport(worker),worker.Speed,worker.X,worker.Y,tx,ty);

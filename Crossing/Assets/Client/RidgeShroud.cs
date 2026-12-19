@@ -192,7 +192,7 @@ namespace Crossing
             for(int i=x0;i<=x1;i++)
             {
                 long dx=left+i*Cell+Cell/2-x, dy=bottom-j*Cell-Cell/2-y;
-                if(!round || dx*dx+dy*dy<=(long)rx*rx) image[j*width+i]=255;
+                if(!round || (double)(dx*dx)/((long)rx*rx)+(double)(dy*dy)/((long)ry*ry)<=1) image[j*width+i]=255;
             }
         }
 
@@ -203,23 +203,26 @@ namespace Crossing
             bool fs=(c.Seat==v.Seat ? v.Own : v.Rival)==Side.FarShore;
             float heading=motion!=null && motion.Visible(c.Id) ? motion[c.Id].Heading :
                 RidgeFleetView.Heading(v.Layout,c,0);
-            ExposeOriented(c,RidgeFleetView.Beam(c.Kind,fs)*500,
-                RidgeFleetView.HalfLength(c.Kind,fs)*1000,heading);
+            ExposeOriented(c,RidgeFleetView.Beam(c.Kind,fs,c.WorldScale)*500,
+                RidgeFleetView.HalfLength(c.Kind,fs,c.WorldScale)*1000,heading);
         }
 
-        private void ExposeOriented(Contact c,float half,float length,float heading)
+        private void ExposeOriented(Contact c,float half,float length,float heading) =>
+            ExposeOriented(c.X,c.Y,half,length,heading);
+
+        private void ExposeOriented(int cx,int cy,float half,float length,float heading)
         {
             half+=Cell;
             length+=Cell;
             float yaw=heading*Mathf.Deg2Rad;
             float x=Mathf.Sin(yaw), y=-Mathf.Cos(yaw);
             int range=Mathf.CeilToInt(Mathf.Sqrt(half*half+length*length));
-            int x0=Math.Max(0,(c.X-left-range)/Cell), x1=Math.Min(width-1,(c.X-left+range)/Cell);
-            int z0=Math.Max(0,(bottom-c.Y-range)/Cell), z1=Math.Min(height-1,(bottom-c.Y+range)/Cell);
+            int x0=Math.Max(0,(cx-left-range)/Cell), x1=Math.Min(width-1,(cx-left+range)/Cell);
+            int z0=Math.Max(0,(bottom-cy-range)/Cell), z1=Math.Min(height-1,(bottom-cy+range)/Cell);
             for(int j=z0;j<=z1;j++)
             for(int i=x0;i<=x1;i++)
             {
-                int dx=left+i*Cell+Cell/2-c.X, dy=bottom-j*Cell-Cell/2-c.Y;
+                int dx=left+i*Cell+Cell/2-cx, dy=bottom-j*Cell-Cell/2-cy;
                 if(Mathf.Abs(x*dx+y*dy)<=length && Mathf.Abs(x*dy-y*dx)<=half) image[j*width+i]=255;
             }
         }
@@ -228,7 +231,9 @@ namespace Crossing
         {
             if(report.Phase==SitePhase.None) return;
             var p=report.Point(v.Layout,bank);
-            Expose(p.X,p.Y,report.Width(faction)/2,report.Depth(faction)/2,faction==Side.FarShore);
+            if(report.WorldScale)
+                ExposeOriented(p.X,p.Y,report.Width(faction)*.5f,report.Depth(faction)*.5f,report.Heading*.1f);
+            else Expose(p.X,p.Y,report.Width(faction)/2,report.Depth(faction)/2,faction==Side.FarShore);
             if(faction==Side.Custodians && !report.Independent)
             {
                 var wing=CampusReport.Service(bank,v.Layout);
@@ -362,18 +367,20 @@ namespace Crossing
                     {
                         // Cut the visible quay and its two fingers into this
                         // frame only. The open slip grants no sight or memory.
-                        if(v.Layout.Coast is RidgeCoast coast && coast.TryDock(c.X,c.Y,out var shore))
+                        if(v.Layout.Coast is RidgeCoast coast && coast.TryDock(c.X,c.Y,out var shore,heading:c.WorldScale ? c.Heading : null))
                         {
                             void Strip(int start,int end,int half,int lateral)
                             {
                                 var p=shore.At((start+end)/2,lateral);
                                 int length=(end-start)/2;
-                                Expose(p.X,p.Y,shore.DX==0?half:length,shore.DX==0?length:half,false);
+                                if(c.WorldScale) ExposeOriented(p.X,p.Y,half,length,shore.Heading*.1f);
+                                else Expose(p.X,p.Y,shore.DX==0?half:length,shore.DX==0?length:half,false);
                             }
-                            Strip(-RidgeCoast.DryLength,0,RidgeCoast.DockHalf,0);
-                            const int finger=(RidgeCoast.DockHalf-RidgeCoast.SlipHalf)/2;
-                            Strip(0,RidgeCoast.WetLength,finger,RidgeCoast.SlipHalf+finger);
-                            Strip(0,RidgeCoast.WetLength,finger,-RidgeCoast.SlipHalf-finger);
+                            var pier=shore.Pier;
+                            Strip(-pier.DryLength,0,pier.DockHalf,0);
+                            int finger=(pier.DockHalf-pier.SlipHalf)/2;
+                            Strip(0,pier.WetLength,finger,pier.SlipHalf+finger);
+                            Strip(0,pier.WetLength,finger,-pier.SlipHalf-finger);
                         }
                         continue;
                     }
@@ -385,7 +392,8 @@ namespace Crossing
                     if(!RidgeStats.Mobile(c.Kind))
                     {
                         var site=new RidgeSite(c);
-                        Expose(site.X,site.Y,site.HalfX,site.HalfY,false);
+                        if(site.WorldScale) ExposeOriented(site.X,site.Y,site.LocalHalfX,site.LocalHalfY,site.Heading*.1f);
+                        else Expose(site.X,site.Y,site.HalfX,site.HalfY,false);
                         // The bay may straddle the edge of sight. Clear only
                         // the fitted sections authorized in this report, never
                         // the surrounding turn space or a remembered project.
@@ -424,7 +432,15 @@ namespace Crossing
                         if(v.Layout.WetNode(i))
                         {
                             int r=Mathf.CeilToInt(RidgeIndustry.WetRadius*1000);
-                            Expose(tray.X,tray.Y,r,r,true);
+                            if(v.Layout.WorldScale)
+                                Expose(tray.X,tray.Y,Mathf.CeilToInt(r*RidgeScale.WetOre.ScaleX),
+                                    Mathf.CeilToInt(r*RidgeScale.WetOre.ScaleZ),true);
+                            else Expose(tray.X,tray.Y,r,r,true);
+                        }
+                        else if(v.Layout.WorldScale)
+                        {
+                            var size=RidgeScale.DryOre(tray.Type);
+                            Expose(tray.X,tray.Y,size.HalfX,size.HalfY,false);
                         }
                         else Expose(tray.X,tray.Y,PadHalfX,NodeHalfZ,false);
                     }

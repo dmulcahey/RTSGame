@@ -18,7 +18,17 @@ namespace Crossing
         private Color campusTint;
         private bool PlacingCampus=>campusOpen && campusActor.HasValue;
         private const string CampusSiteHint="Click the ground or press Enter to confirm. Right-click or Esc cancels.";
-        private static string PlantSize=>$"{RidgeMap.PlantWidth*.001f:g} × {RidgeMap.PlantDepth*.001f:g} m";
+        private static CampusReport WorksGhost(DuelView v,int x,int y,int heading)=>new CampusReport
+        {
+            X=x,Y=y,Phase=SitePhase.Cold,Independent=v.Own!=Side.FarShore,WorldScale=v.Layout.WorldScale,Heading=heading
+        };
+        private static string WorksSize(DuelView v,bool anchor=false)
+        {
+            var ghost=WorksGhost(v,0,0,0);
+            ghost.Committed=anchor;
+            if (!v.Layout.WorldScale && v.Own==Side.FarShore) return $"{ghost.Width(v.Own)*.001f:g} m";
+            return $"{ghost.Width(v.Own)*.001f:g} × {ghost.Depth(v.Own)*.001f:g} m";
+        }
 
         private static string CampusLocation(RidgeMap map,int x,int y) =>
             $"{Math.Abs((long)x-RidgeLayout.OriginX)*.001:0.###} m {(x<RidgeLayout.OriginX?"W":"E")}   "+
@@ -37,8 +47,9 @@ namespace Crossing
 
         private void BeginCampusSite(DuelView v,int actor)
         {
-            if(!CanCommand || !campusOpen || planning || view!=v || !v.Layout.FreePlacement) return;
+            if(!CanCommand || !campusOpen || planning && !v.Layout.WorldScale || view!=v || !v.Layout.FreePlacement) return;
             CancelBuild();
+            if (v.Layout.WorldScale) aimHeading=v.HomeWorks.Heading;
             campusActor=actor;
             campusSeat=v.Seat;
             campusSurvey=v.Layout.Fingerprint;
@@ -52,7 +63,7 @@ namespace Crossing
         private bool CheckCampusSite(DuelView v)
         {
             if(!PlacingCampus) return false;
-            if(CanCommand && !clean && !planning && v.Layout.FreePlacement && v.Seat==campusSeat &&
+            if(CanCommand && !clean && (!planning || v.Layout.WorldScale) && v.Layout.FreePlacement && v.Seat==campusSeat &&
                 v.Layout.Fingerprint==campusSurvey && v.ConfigRevision==campusRevision &&
                 v.HomeWorks.Health>0 && v.HomeWorks.Builder==0)
             {
@@ -76,8 +87,7 @@ namespace Crossing
             campusPixel=pixel;
             campusOverHud=blocked;
             if(Input.GetMouseButtonDown(1)) CancelBuild();
-            else if(!blocked && (Input.GetMouseButtonDown(0) || Input.GetKeyDown(KeyCode.Return) ||
-                Input.GetKeyDown(KeyCode.KeypadEnter))) ConfirmCampusSite(v,pixel);
+            else if(ConfirmPinned || !blocked && (Input.GetMouseButtonDown(0) || ConfirmPoint)) ConfirmCampusSite(v,pixel);
             return true;
         }
 
@@ -86,15 +96,18 @@ namespace Crossing
         private bool ConfirmCampusSite(DuelView v,Vector2 pixel)
         {
             if(view!=v || ridge==null || !CheckCampusSite(v) ||
-                ui.Hit(new Vector2(pixel.x,Screen.height-pixel.y),false)) return false;
-            if(!ridge.TryGround(pixel,out int x,out int y))
+                !ConfirmPinned && ui.Hit(new Vector2(pixel.x,Screen.height-pixel.y),false)) return false;
+            if(!TrySiteGround(v,pixel,out int x,out int y))
             { Notice("Aim at the ground to choose a works site."); return false; }
-            var d=new Directive(Maneuver.SiteWorks,campusActor.GetValueOrDefault(),x,y);
-            string reason=CampusReport.Preview(v,d.Unit,x,y);
+            var d=new Directive(Maneuver.SiteWorks,campusActor.GetValueOrDefault(),x,y,
+                v.Layout.WorldScale ? aimHeading??0 : 0,v.Layout.WorldScale ? Travel : OrderFlags.None);
+            string reason=CampusReport.Preview(v,d.Unit,x,y,d.Heading);
             if(reason.Length!=0) { Notice(reason); return false; }
             if(!Send(d)) return false;
             ClearCampusSite();
+            ResetAim();
             painted=Sheet.None;
+            if (planning) { PlannedNotice(); return true; }
             campusRequest=d;
             Acknowledge(d.Unit==0?"Foundry move requested.":$"Plant requested for worker #{d.Unit}.");
             campusNotice=message;
@@ -105,8 +118,8 @@ namespace Crossing
         {
             var k=v.HomeWorks;
             var goal=(d.X,d.Y);
-            bool travelling=(k.Pending || k.Phase==SitePhase.Moving) && (k.TargetX,k.TargetY)==goal;
-            bool arrived=k.Point(v.Layout,v.Seat)==goal;
+            bool travelling=(k.Pending || k.Phase==SitePhase.Moving) && (k.TargetX,k.TargetY)==goal && k.TargetHeading==d.Heading;
+            bool arrived=k.Point(v.Layout,v.Seat)==goal && k.Heading==d.Heading;
             if(d.Unit==0 && (travelling || arrived))
                 Notice(travelling?"Foundry moving. Anchor separately after it stops.":"Foundry at destination. Check anchor clearance.");
             else if(d.Unit!=0 && k.Builder==d.Unit && (travelling || k.Independent && arrived))
@@ -135,7 +148,7 @@ namespace Crossing
         private void DrawCampusGhost(DuelView v)
         {
             var scene=ridge;
-            if(!campusOpen || !v.Layout.FreePlacement || !CanCommand || planning || clean || scene==null) return;
+            if(!campusOpen || !v.Layout.FreePlacement || !CanCommand || planning && !v.Layout.WorldScale || clean || scene==null) return;
             var k=v.HomeWorks;
             void Mark((int X,int Y) point,string label)
             {
@@ -146,6 +159,7 @@ namespace Crossing
             }
             bool fs=v.Own==Side.FarShore;
             bool choosing=PlacingCampus;
+            int heading=v.Layout.WorldScale ? choosing ? aimHeading??0 : k.TargetHeading : 0;
             if(!choosing && k.Online)
             {
                 if(fs || k.Independent) Mark(k.Door(v.Layout,v.Seat),"Access");
@@ -164,10 +178,10 @@ namespace Crossing
                 campusAddress="Point to ground. The host checks the travel route.";
                 campusAdvice=CampusSiteHint;
                 campusTint=White;
-                if(campusOverHud || !scene.TryGround(campusPixel,out x,out y)) return;
-                string reason=CampusReport.Preview(v,campusActor.GetValueOrDefault(),x,y);
+                if(campusOverHud && !fixedPoint.HasValue || !TrySiteGround(v,campusPixel,out x,out y)) return;
+                string reason=CampusReport.Preview(v,campusActor.GetValueOrDefault(),x,y,heading);
                 blocked=reason.Length!=0;
-                string anchor=fs && !blocked?CampusReport.AnchorPreview(v,x,y):"";
+                string anchor=fs && !blocked?CampusReport.AnchorPreview(v,x,y,heading):"";
                 room=anchor.Length==0;
                 campusTint=blocked?Coral:room?Mint:Amber;
                 campusAddress=CampusLocation(v.Layout,x,y);
@@ -180,9 +194,9 @@ namespace Crossing
                 if(!k.Pending && k.Phase!=SitePhase.Moving) return;
                 x=k.TargetX;
                 y=k.TargetY;
-                room=!fs || CampusReport.AnchorPreview(v,x,y).Length==0;
+                room=!fs || CampusReport.AnchorPreview(v,x,y,heading).Length==0;
             }
-            var site=new CampusReport { X=x,Y=y,Phase=SitePhase.Cold,Independent=!fs };
+            var site=WorksGhost(v,x,y,heading);
             DrawSiteFootprint(site.Footprint(v.Seat,v.Own),choosing?(blocked?Coral:Mint):Amber,blocked);
             if(blocked) return;
             if(fs)
@@ -191,10 +205,11 @@ namespace Crossing
                 DrawSiteFootprint(site.Footprint(v.Seat,v.Own),room?White:Amber);
                 if(!room) return;
             }
-            Mark(CampusReport.DoorAt(v.Layout,v.Own,x,y),"Access");
+            if (v.Layout.WorldScale && !trafficHints) return;
+            Mark(CampusReport.DoorAt(v.Layout,v.Own,x,y,false,heading),"Access");
             if(!fs) return;
-            Mark(CampusReport.DoorAt(v.Layout,v.Own,x,y,true),"Unload");
-            Mark(CampusReport.OreAt(v.Layout,x,y),"Ore");
+            Mark(CampusReport.DoorAt(v.Layout,v.Own,x,y,true,heading),"Unload");
+            Mark(CampusReport.OreAt(v.Layout,x,y,heading),"Ore");
         }
 
         private void DrawCampusSite(DuelView v)
@@ -204,8 +219,8 @@ namespace Crossing
             string title=fs?"MOVE FOUNDRY":$"PLACE PLANT   /   Worker #{campusActor}";
             ui.Fit(new Rect(30,129,336,26),title,16,Mint,true);
             ui.Button(new Rect(370,130,110,30),"Cancel   Esc",CancelBuild,size:15);
-            string terms=fs?$"Travel footprint {RidgeMap.FoldedDiameter*.001f:g} m   ·   Anchor footprint {RidgeMap.RingDiameter*.001f:g} m":
-                $"{PlantSize}   ·   {v.Config.WorksBuildPrice} of {v.Stock} alloy   ·   {JobTime(v.Config.WorksBuild)} on site";
+            string terms=fs?$"Travel {WorksSize(v)}   ·   Anchored {WorksSize(v,true)}":
+                $"{WorksSize(v)}   ·   {v.Config.WorksBuildPrice} of {v.Stock} alloy   ·   {JobTime(v.Config.WorksBuild)} on site";
             ui.Fit(new Rect(30,158,450,24),terms,15,White);
             ui.Fit(new Rect(30,182,450,24),campusAddress,15,Quiet);
             ui.Fit(new Rect(30,206,450,24),campusAdvice,16,campusTint,true);

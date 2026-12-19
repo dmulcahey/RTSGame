@@ -39,6 +39,7 @@ namespace Crossing
 
         public bool BridgeOverlap(int x,int y,int halfX,int halfY)
         {
+            if(FreeSpans) return BridgeOverlap(new RidgeSite(-1,0,Hull.Depot,x,y,halfX,halfY));
             for (int i=0;i<SpanCount;i++)
                 if ((BuiltMask & (1<<i))!=0 && MeetsLanding(SpanY(i),x,y,halfX,halfY))
                     return true;
@@ -51,6 +52,7 @@ namespace Crossing
         public bool BridgeCoordinate(int span,int y)
         {
             if ((uint)span>=SpanCount) return false;
+            if (FreeSpans) return BridgeCoordinate(span,y,y);
             if (!Wilds || span<2) return y==SpanY(span);
             if (!FreePlacement) return CanBridge(span,y);
             if (DecksOverlap(MainY,y) || DecksOverlap(BypassY,y)) return false;
@@ -64,7 +66,8 @@ namespace Crossing
         private (int Min,int Max)[] FreeRuns => bridgeRuns ??= ClearBridgeRuns();
         public (int Min,int Max)[] BridgeRanges(int span)
         {
-            if (!Wilds || span<2 || span>=SpanCount) return Array.Empty<(int,int)>();
+            if (!Wilds || span<2 || span>=SpanCount || !FreePlacement && span>=LegacyMaxPassages)
+                return Array.Empty<(int,int)>();
             if (!FreePlacement) return new[] { BridgeBand(span) };
             if ((BuiltMask & (1<<span))!=0) return new[] { (SpanY(span),SpanY(span)) };
             return FreeRuns.AsSpan().ToArray();
@@ -93,8 +96,55 @@ namespace Crossing
             for (int i=0;i<SpanCount;i++)
             {
                 if ((BuiltMask & (1<<i))==0) continue;
+                if (FreeSpans)
+                {
+                    var other=new BridgeBody(SpanNearY(i),SpanFarY(i));
+                    int low=(int)Math.Floor(other.Centre-other.ExtentY-BridgeHalfWidth+.00001)+1;
+                    int high=(int)Math.Ceiling(other.Centre+other.ExtentY+BridgeHalfWidth-.00001)-1;
+                    Exclude(low,high);
+                    continue;
+                }
                 int y=SpanY(i);
                 Exclude(y-BridgeHalfWidth*2+1,y+BridgeHalfWidth*2-1);
+            }
+            if (FreeSpans)
+            {
+                // Suggestions for straight spans only. Trim actual solids
+                // in the shore strip and keep the exact flush boundaries.
+                void Wall((int L,int T,int R,int B) box)
+                {
+                    if(box.L<OriginX+Bank && box.R>OriginX-Bank)
+                        Exclude(box.T-BridgeHalfWidth+1,box.B+BridgeHalfWidth-1);
+                }
+                void Lot(RidgeSite site)
+                {
+                    int left=OriginX-Bank,right=OriginX+Bank;
+                    int top=site.Y-site.HalfY,bottom=site.Y+site.HalfY;
+                    if(!site.OverlapsBox(left,top,right,bottom)) return;
+                    // The clipped portion of an oriented lot is convex. Find
+                    // its actual first and last occupied millimetres on shore.
+                    int a=top,b=bottom;
+                    while(b-a>1)
+                    {
+                        int m=a+(b-a)/2;
+                        if(site.OverlapsBox(left,top,right,m)) b=m;
+                        else a=m;
+                    }
+                    int start=b-BridgeHalfWidth;
+                    a=top; b=bottom;
+                    while(b-a>1)
+                    {
+                        int m=a+(b-a)/2;
+                        if(site.OverlapsBox(left,m,right,bottom)) a=m;
+                        else b=m;
+                    }
+                    Exclude(start,a+BridgeHalfWidth);
+                }
+                foreach(var box in terrain) Wall(box);
+                for(int i=Structures.Length;i<footprints.Length;i++) Wall(footprints[i]);
+                foreach(var site in Structures) Lot(site);
+                foreach(var site in Supports) Lot(site);
+                return runs.ToArray();
             }
             // Test the swept land on both sides, including narrow obstructions
             // between the centreline and the edges. Movement walls include
@@ -122,7 +172,7 @@ namespace Crossing
         public bool TryBridgeSite(int span,int preferY,out int y)
         {
             y=0;
-            if (!Wilds || span<2 || span>=SpanCount) return false;
+            if (!Wilds || span<2 || span>=SpanCount || !FreePlacement && span>=LegacyMaxPassages) return false;
             if ((BuiltMask & (1<<span))!=0)
             {
                 y=SpanY(span);

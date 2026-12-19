@@ -71,7 +71,7 @@ namespace Crossing
             else
             {
                 if (!u.Placement || u.PlannedKind!=RidgeSiting.Kind(request.Action) ||
-                    u.PlannedX!=request.X || u.PlannedY!=request.Y) return;
+                    u.PlannedX!=request.X || u.PlannedY!=request.Y || u.PlannedHeading!=request.Heading) return;
                 Notice($"Worker #{u.Id} assigned   ·   {RidgeTitle(u.PlannedKind,v.Own)}   ·   "+
                     (u.FoundationId>0 ? "Under construction" : "Site checked again on arrival"));
             }
@@ -84,8 +84,11 @@ namespace Crossing
         {
             var scene=ridge!;
             var lens=scene.Lens;
-            Vector3 Corner(int sx,int sy) => lens.WorldToScreenPoint(
-                scene.Ground(site.X+sx*site.HalfX,site.Y+sy*site.HalfY));
+            Vector3 Corner(float sx,float sy)
+            {
+                var p=site.ToWorld(Mathf.RoundToInt(sx*site.LocalHalfX),Mathf.RoundToInt(sy*site.LocalHalfY));
+                return lens.WorldToScreenPoint(scene.Ground(p.X,p.Y));
+            }
             void Stroke(Vector3 a,Vector3 b)
             {
                 if (a.z<=lens.nearClipPlane || b.z<=lens.nearClipPlane) return;
@@ -103,6 +106,12 @@ namespace Crossing
             Stroke(se,sw);
             Stroke(sw,nw);
             if (invalid) { Stroke(nw,se); Stroke(ne,sw); }
+            if (site.WorldScale)
+            {
+                var tip=Corner(0,-1);
+                Stroke(Corner(-.22f,-.66f),tip);
+                Stroke(tip,Corner(.22f,-.66f));
+            }
         }
 
         // Submit the model before the camera draws. Only the same clearances
@@ -111,31 +120,39 @@ namespace Crossing
         {
             var order=ResolveRidge(v,pixel);
             if (!order.Allowed || !RidgeSiting.IsPlacement(order.Action)) return;
-            var site=RidgeSiting.Site(v.Layout,0,v.Seat,kind,order.X,order.Y);
+            var site=RidgeSiting.Site(v.Layout,0,v.Seat,kind,order.X,order.Y,order.Heading);
             ridge!.SpecialistPreview(v,site,RidgeSiting.InUse(v,site,order.WorkerId) ? Amber : Mint);
         }
 
         private string DrawSitePreview(DuelView v,Hull kind,Vector2 pixel,out Color ink)
         {
             var scene=ridge!;
-            var target=RidgeSelection.SiteAt(scene,v,pixel,kind);
-            var order=RidgeOrders.Resolve(v,selected,target,kind);
+            var target=PlacementTarget(v,pixel,kind);
+            int heading=PlacementHeading(v,kind,target);
+            var order=RidgeOrders.Resolve(v,selected,target,kind,heading);
             ink=order.Allowed ? Mint : Coral;
             if (target.What==RidgeSelection.Subject.None) return order.Hint;
             bool landing=kind==Hull.Ferry;
-            var site=landing ? default : RidgeSiting.Site(v.Layout,0,v.Seat,kind,target.X,target.Y);
+            var site=landing ? default : RidgeSiting.Site(v.Layout,0,v.Seat,kind,target.X,target.Y,heading);
             bool obstructed=!landing && order.Allowed && RidgeSiting.InUse(v,site,order.WorkerId);
             if (obstructed) ink=Amber;
             if (landing || kind==Hull.Dock)
             {
-                if (!DrawShorePlan(v,landing,target.X,target.Y,ink))
+                bool held=!landing && v.Layout.WorldScale && v.Layout.Coast is RidgeCoast coast &&
+                    coast.TryDock(target.X,target.Y,out var shore,heading:heading) &&
+                    !RidgeFleet.CanLaunch(v.Layout,shore,v.Seat);
+                if (held && order.Allowed) ink=Amber;
+                if (!DrawShorePlan(v,landing,target.X,target.Y,ink,heading))
                 {
                     ink=Coral;
-                    return "Choose a shoreline with clear space on both sides.";
+                    return v.Layout.WorldScale && !landing ? "Adjust the bearing or choose a supported shoreline." :
+                        "Choose a shoreline with clear space on both sides.";
                 }
+                if (held && order.Allowed) return "Launch path obstructed. Click to build here anyway.";
             }
             else DrawLandSite(v,site,order.Allowed,obstructed,ink);
-            if (obstructed) return $"Clear the footprint before arrival. Left-click to send worker #{order.WorkerId}.";
+            if (obstructed) return v.Layout.WorldScale ? $"Occupied. Click to send worker #{order.WorkerId} and wait." :
+                $"Clear the footprint before arrival. Left-click to send worker #{order.WorkerId}.";
             return order.Allowed ? "Left-click   ·   "+order.Hint : order.Hint;
         }
 
@@ -145,7 +162,8 @@ namespace Crossing
             var kind=site.Kind;
             DrawSiteFootprint(site,ink,!allowed);
             int reach=0;
-            if (allowed)
+            if (allowed && site.WorldScale) reach=DrawPlacementHints(v,site);
+            else if (allowed)
             {
                 // Mark possible work positions, never an inferred route or a
                 // claim on one of these locations. The host picks the face.
@@ -175,22 +193,54 @@ namespace Crossing
             }
         }
 
-        // Maximum reach in the current light. A point on the ring never
-        // implies an unobstructed shot or that the site has power.
-        private void DrawSiteReach(DuelView v,RidgeSite site,int radius)
+        private int DrawPlacementHints(DuelView v,RidgeSite site)
         {
             var scene=ridge!;
-            int segments=48;
+            if (trafficHints)
+                for (int i=0;i<RidgeSite.Faces;i++)
+                {
+                    // A sample of static access for a worker, never a promise
+                    // that a route is clear or a larger machine can deploy.
+                    var p=RidgeStanding.Producer(site.Kind) ? RidgeConvoy.Door(site,Hull.Worker,i) : site.Approach(i);
+                    if (!v.Layout.Contains(p.X,p.Y) || !ui.Project(scene.Lens,scene.Ground(p.X,p.Y),out var pixel)) continue;
+                    ui.Fill(Center(pixel,6),Ink);
+                    ui.Fill(Center(pixel,4),v.Layout.Blocked(p.X,p.Y) ? Amber : Mint);
+                }
+            int reach=gunHints ? v.FutureStats.Range(site.Kind) : 0;
+            if (reach>0) DrawSiteReach(v,site,reach,Mint);
+            if (sightHints) DrawSiteReach(v,site,RidgeAdvance.Sight(v,site.Kind),Amber,fromSensor:true);
+            return reach;
+        }
+
+        // Base range only. A gun measures from its body, a sight sensor
+        // from its origin. Neither sample tests sight lines, height or power.
+        private void DrawSiteReach(DuelView v,RidgeSite site,int radius,Color? ink=null,bool fromSensor=false)
+        {
+            if (radius<=0) return;
+            var scene=ridge!;
+            bool body=site.WorldScale && !fromSensor;
+            void Mark(int x,int y)
+            {
+                if (body) (x,y)=site.ToWorld(x,y);
+                else { x+=site.X; y+=site.Y; }
+                if (!v.Layout.Contains(x,y)) return;
+                var p=RidgeField.World(x,y,v.Layout.Station);
+                p.y=v.Layout.Grade(x,y)*.001f;
+                if (ui.Project(scene.Lens,p,out var point)) ui.Fill(Center(point,3),ink??Mint);
+            }
+            const int segments=48;
+            int hx=body ? site.LocalHalfX : 0,hy=body ? site.LocalHalfY : 0;
             for (int i=0;i<segments;i++)
             {
                 float angle=i*(2*Mathf.PI/segments);
-                int x=site.X+Mathf.RoundToInt(Mathf.Cos(angle)*radius);
-                int y=site.Y+Mathf.RoundToInt(Mathf.Sin(angle)*radius);
-                if (Mathf.Abs(x-RidgeLayout.OriginX)>v.Layout.Margin || y<v.Layout.Top || y>v.Layout.Bottom) continue;
-                var p=RidgeField.World(x,y,v.Layout.Station);
-                p.y=v.Layout.Grade(x,y)*.001f;
-                if (ui.Project(scene.Lens,p,out var point)) ui.Fill(Center(point,3),Mint);
+                int x=i<segments/4 || i>=3*segments/4 ? hx : -hx;
+                int y=i<segments/2 ? hy : -hy;
+                Mark(x+Mathf.RoundToInt(Mathf.Cos(angle)*radius),y+Mathf.RoundToInt(Mathf.Sin(angle)*radius));
             }
+            if (!body) return;
+            int pitch=Mathf.Max(Mathf.Max(hx,hy)/12+1,Mathf.RoundToInt(radius*(2*Mathf.PI/segments)));
+            for (int x=-hx;x<hx;x+=pitch) { Mark(x,hy+radius); Mark(-x,-hy-radius); }
+            for (int y=-hy;y<hy;y+=pitch) { Mark(hx+radius,y); Mark(-hx-radius,-y); }
         }
 
         private void DrawPlannedSites(DuelView v)
@@ -198,12 +248,22 @@ namespace Crossing
             for (int i=0;i<plans.Count;i++)
             {
                 var d=plans[i].Orders[0];
+                int x=d.X,y=d.Y;
                 if (d.Action is Maneuver.PlaceDock or Maneuver.Land)
-                    DrawShorePlan(v,d.Action==Maneuver.Land,d.X,d.Y);
+                    DrawShorePlan(v,d.Action==Maneuver.Land,d.X,d.Y,heading:d.Heading);
                 else if (RidgeSiting.IsPlacement(d.Action))
-                    DrawSiteFootprint(new RidgeSite(0,v.Seat,RidgeSiting.Kind(d.Action),d.X,d.Y),Amber);
+                    DrawSiteFootprint(RidgeSiting.Site(v.Layout,0,v.Seat,RidgeSiting.Kind(d.Action),d.X,d.Y,d.Heading),Amber);
+                else if (v.Layout.WorldScale && d.Action==Maneuver.SiteWorks)
+                    DrawSiteFootprint(WorksGhost(v,x,y,d.Heading).Footprint(v.Seat,v.Own),Amber);
+                else if (v.Layout.WorldScale && (d.Flags&OrderFlags.Exact)!=0 &&
+                    d.Action is Maneuver.Train or Maneuver.Operate && RidgeSelection.Find(v,d.Unit) is Contact owner &&
+                    owner.Seat==v.Seat && OperationSiteKind(owner,d) is Hull payload)
+                {
+                    (x,y)=(d.X2,d.Y2);
+                    DrawSiteFootprint(new RidgeSite(true,0,v.Seat,payload,x,y,d.Heading),Amber);
+                }
                 else continue;
-                if (ui.Project(ridge!.Lens,ridge.Ground(d.X,d.Y),out var p))
+                if (ui.Project(ridge!.Lens,ridge.Ground(x,y),out var p))
                 {
                     ui.Fill(Center(p,20),Ink);
                     ui.Text(Center(p,20),(i+1).ToString(),14,Amber,true,TextAnchor.MiddleCenter);

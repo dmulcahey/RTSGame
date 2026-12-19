@@ -41,10 +41,26 @@ namespace Crossing
     {
         private void ActorState(MatchStream stream)
         {
-            var actors = new ActorTable(stream);
-            stream.List(units, actors.RosterEntry);
-            stream.List(quarters, actors.Room);
+            var actors = new ActorTable(stream, ScaledMatch, sides);
+            stream.List(units, actors.RosterEntry, ScaledMatch ? RidgeCapacity.Contacts : 200_000);
+            stream.List(quarters, actors.Room, ScaledMatch ? RidgeCapacity.Contacts : 200_000);
             stream.List(houseLifts, actors.Lift);
+            if (stream.Reading && ScaledMatch)
+            {
+                for (int seat=0;seat<RidgeMap.Players;++seat)
+                {
+                    int occupied=HousedCount(seat), buildings=0;
+                    foreach (var u in units)
+                    {
+                        if (u.Seat!=seat || u.Health<=0) continue;
+                        if (RidgeStats.Mobile(u.Kind)) ++occupied;
+                        else ++buildings;
+                        occupied+=u.Training.Count;
+                    }
+                    MatchStream.Check(occupied<=RidgeCapacity.Mobile && buildings<=RidgeCapacity.Sites,
+                        "Roster exceeds the match storage limit.");
+                }
+            }
             foreach (var feeds in clinicFeeds) stream.List(feeds, actors.Feed);
             for (int i = 0; i < cancelledJobs.Length; i++)
             {
@@ -63,12 +79,16 @@ namespace Crossing
         private sealed class ActorTable
         {
             private readonly MatchStream s;
+            private readonly bool scaled;
+            private readonly Side[] banks;
             private readonly Dictionary<int, Unit> seen = new();
             private readonly Func<TrainingOrder, TrainingOrder> ticket;
 
-            internal ActorTable(MatchStream stream)
+            internal ActorTable(MatchStream stream, bool worldScale, Side[] sides)
             {
                 s = stream;
+                scaled = worldScale;
+                banks = sides;
                 ticket = Ticket;
             }
 
@@ -100,7 +120,7 @@ namespace Crossing
                 Fields(u!);
                 // The only nested unit edge is a ticket's donor. A donor
                 // cannot itself hold a queue, bounding the call depth at two.
-                s.Queue(u!.Training, ticket, donor ? 0 : RidgeEconomy.QueueLimit);
+                s.Queue(u!.Training, ticket, donor ? 0 : scaled ? RidgeCapacity.Queue : RidgeEconomy.QueueLimit);
                 foreach (var order in u.Training)
                     MatchStream.Check(order.Donor == null || order.Donor.Seat == seat, "Foreign refit donor.");
                 return u;
@@ -108,6 +128,29 @@ namespace Crossing
 
             private void Fields(Unit u)
             {
+                if (scaled)
+                {
+                    s.Field(ref u.Heading);
+                    s.Field(ref u.PlannedHeading);
+                    s.Field(ref u.SpanFarY);
+                    s.Field(ref u.GridMode);
+                    s.Field(ref u.Lab.Id); s.Field(ref u.Lab.Left); s.Field(ref u.Lab.Total);
+                    s.Field(ref u.Lab.Paid); s.Field(ref u.Lab.PaidRare);
+                    var flags = (OrderFlags)s.Byte((byte)u.Flags);
+                    MatchStream.Check(DirectiveCodec.Bearing(u.Heading) && DirectiveCodec.Bearing(u.PlannedHeading) &&
+                        DirectiveCodec.Point(0,u.SpanFarY) && DirectiveCodec.KnownFlags(flags), "Invalid actor orientation or flags.");
+                    if (s.Reading) u.Flags = flags;
+                    if (s.Flag(u.Orders != null))
+                    {
+                        if (s.Reading) u.Orders = new Queue<Directive>();
+                        s.Queue(u.Orders!, order => {
+                            var d = s.Order(order);
+                            MatchStream.Check(DirectiveCodec.Queued(d, u.Id), "Invalid pending actor order.");
+                            return d;
+                        }, RidgeStats.Mobile(u.Kind) ? DirectiveCodec.QueueLimit : 0);
+                    }
+                    else if (s.Reading) u.Orders = null;
+                }
                 s.Field(ref u.Service); s.Field(ref u.Veteran);
                 Detail(ref u.Detail);
                 s.Field(ref u.Maximum); s.Field(ref u.Damage); s.Field(ref u.Speed); s.Field(ref u.Range); s.Field(ref u.Period);
@@ -121,6 +164,8 @@ namespace Crossing
                 s.Field(ref u.AttackId); s.Field(ref u.PursueAt); s.Field(ref u.State);
                 s.Field(ref u.Pad); s.Field(ref u.NodeId); s.Field(ref u.Cargo); s.Field(ref u.CargoKind);
                 s.Field(ref u.BuildTicks); s.Field(ref u.QueueTicks); s.Field(ref u.WorkTicks);
+                if (scaled) MatchStream.Check(DirectiveCodec.ValidStudy(u.Kind,u.BuildTicks,u.GridMode,u.Lab),
+                    "Invalid actor power or research state.");
                 s.Field(ref u.SalvageBasis); s.Field(ref u.WreckId); s.Field(ref u.Scrap);
                 s.Field(ref u.Rounds); s.Field(ref u.AmmoPack); s.Field(ref u.ResupplyId); s.Field(ref u.FaceX); s.Field(ref u.FaceY);
                 s.Field(ref u.AimSite); s.Field(ref u.AimWorks); s.Field(ref u.Capturing); s.Field(ref u.Jamming);
@@ -134,6 +179,7 @@ namespace Crossing
                 s.Field(ref u.Returning); s.Field(ref u.HasRally); s.Field(ref u.DropOnly);
                 s.Field(ref u.Fire); s.Field(ref u.Duty); s.Field(ref u.Standby); s.Field(ref u.Product);
                 s.Field(ref u.Maintain); s.Field(ref u.RallyNode); s.Field(ref u.CheckAt);
+                if (scaled) MatchStream.Check((uint)u.Maintain<=RidgeCapacity.Mobile,"Invalid training target.");
                 s.Field(ref u.PostX); s.Field(ref u.PostY); s.Field(ref u.EscortId);
                 var stats = s.Rules(u.Stats);
                 var terms = s.Rules(u.SiteTerms);
@@ -178,14 +224,24 @@ namespace Crossing
             {
                 var host = Actor(room?.Host);
                 if (s.Reading) room = new Quarters(host);
+                int slots = 0;
+                bool moving = false;
                 s.List(room!.Guests, guest =>
                 {
                     var crew = Actor(guest?.Crew, owned: true);
                     MatchStream.Check(crew.Seat == host.Seat, "Foreign shelter guest.");
+                    if (scaled && host.Kind == Hull.Ferry)
+                    {
+                        MatchStream.Check((uint)crew.Slot<RidgeGangway.Stations && (slots & (1<<crew.Slot))==0 &&
+                            (uint)crew.WorkTicks<=RidgeGangway.Length(banks[host.Seat],crew.Slot) &&
+                            (!moving || crew.WorkTicks==0), "Invalid ferry crew position.");
+                        slots|=1<<crew.Slot;
+                        moving|=crew.WorkTicks>0;
+                    }
                     if (s.Reading) guest = new Guest(crew);
                     s.Field(ref guest!.Manual); s.Field(ref guest.Automatic); s.Field(ref guest.Blocked);
                     return guest;
-                });
+                },scaled ? RidgeCapacity.Mobile : 200_000);
                 s.Field(ref room.Hold); s.Field(ref room.NoticeUntil);
                 return room;
             }

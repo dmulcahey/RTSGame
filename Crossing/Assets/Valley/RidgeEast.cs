@@ -17,6 +17,7 @@ namespace Crossing
         readonly List<Mesh> owned = new();
         Material glazing = null!;
         Transform cabin = null!;
+        float cabinDatum;
 
         static Vector3 V(float x, float y, float z) => new(x,y,z);
         static Vector3 Up(float height) => Vector3.up * height;
@@ -72,15 +73,24 @@ namespace Crossing
             var sill=new GameObject("Passenger lift sill") {layer = district.layer};
             sill.transform.SetParent(district.transform,false);
             sill.transform.localPosition=basePoint;
-            owner.cabin=RidgeKit.Place(sill.transform,"EastLift",Vector3.zero,alloy);
-            RidgeGlass.Place(owner.cabin,RidgeGlass.EastCar);
+            owner.cabin=RidgeKit.Lift(sill.transform,alloy,east:true);
+            owner.cabinDatum=owner.cabin.localPosition.y;
             // The resident's identity, stance and coat use the original
             // world-space anchor. Parent only the rider to the moving car.
             var rider=new ValleyMesh();
-            Shaft(square,frit,windows,basePoint,4,rider);
+            var seat=Shaft(square,frit,windows,basePoint,4);
+            RidgeWaterfront.Passenger(rider,basePoint+seat,1.17f);
             Transform passenger=Draw("Lift passenger",rider,alloy);
             passenger.SetParent(owner.cabin,false);
             passenger.localPosition=-basePoint;
+            var fit=owner.cabin.localScale;
+            if(!fit.Equals(Vector3.one))
+            {
+                // Cancel the car ratio only on the person. The seat still
+                // follows the cabin floor and lateral clearance at each stop.
+                passenger.localScale=RidgeKit.BeforeFit(Vector3.one,fit);
+                passenger.localPosition=seat-RidgeKit.BeforeFit(basePoint+seat,fit);
+            }
             owner.Update();
             Market(square,fittings,green,district.transform,alloy);
             Garden(square,fittings,green);
@@ -101,15 +111,13 @@ namespace Crossing
             var canopy = new ValleyMesh();
             Terrace(slope,canopy,V(23.9f,Floor,-89.8f),5.9f,3,1,staff:fittings,glass:windows);
             Shaft(slope,frit,windows,V(16.1f,Floor,-87),3);
-            var gardenCar=RidgeKit.Place(district.transform,"EastLift",V(16.1f,Floor+2*Storey,-87),alloy);
-            RidgeGlass.Place(gardenCar,RidgeGlass.EastCar);
+            RidgeKit.Lift(district.transform,alloy,true,V(16.1f,Floor+2*Storey,-87));
             Terrace(slope,canopy,V(30.4f,Floor,-103.6f),4.55f,4,2);
             Terrace(slope,canopy,V(49.8f,6.8f,-71),5.52f,3,3);
             Terrace(slope,canopy,V(48.6f,6.8f,-92),5.98f,2,4);
             Terrace(slope,canopy,V(50.2f,6.8f,-107.6f),5.3f,3,5);
             Shaft(slope,frit,windows,V(40.7f,6.8f,-92.4f),2);
-            var upperCar=RidgeKit.Place(district.transform,"EastLift",V(40.7f,6.8f+Storey,-92.4f),alloy);
-            RidgeGlass.Place(upperCar,RidgeGlass.EastCar);
+            RidgeKit.Lift(district.transform,alloy,true,V(40.7f,6.8f+Storey,-92.4f));
             Gallery(slope,canopy);
             Draw("Glazed lifts",frit,owner.glazing);
             RidgeGlass.Finish(Draw("Shop windows and lift heads",windows,RidgeGlass.Clear));
@@ -153,7 +161,7 @@ namespace Crossing
             float stop=Mathf.PingPong(Time.time*.224f+1.12f,3);
             float landing=Mathf.Floor(stop);
             float fraction=Mathf.InverseLerp(.14f,.87f,stop-landing);
-            cabin.localPosition=Up((landing+Mathf.SmoothStep(0,1,fraction))*Storey);
+            cabin.localPosition=Up(cabinDatum+(landing+Mathf.SmoothStep(0,1,fraction))*Storey);
         }
 
         // Battered stone foot, recessed strip of drainage and a raised walk.
@@ -864,12 +872,12 @@ namespace Crossing
             m.Beam(At(-3.36f,4.03f,9.66f),At(3.36f,4.03f,9.66f),.23f,.57f,Enamel);
             // Linked shells, counters and panes are an artist-editable unit.
             // The row centre is at the threshold. Its +Z faces the quay.
-            RidgeKit.PlaceMarketRow(district,At(0,0,8),Quaternion.LookRotation(front,Vector3.up),useLiveLayer:false);
+            var row=RidgeKit.PlaceMarketRow(district,At(0,0,8),Quaternion.LookRotation(front,Vector3.up),useLiveLayer:false);
             for(int sign=-1;sign<=1;sign+=2)
             {
-                var grip=At(.23f,1.168f,5.44f+sign*.233f);
-                RidgeWaterfront.Resident(detail,At(.23f,0,5.44f+sign*.757f),true,false,
-                                          sign==1 ? .326f : -2.816f,grip);
+                var (feet,grip)=RidgeCourtPlan.Counter(row.localScale,-sign,.23f,0);
+                RidgeWaterfront.Resident(detail,row.localPosition+row.localRotation*feet,true,false,
+                    sign==1 ? .326f : -2.816f,row.localPosition+row.localRotation*grip,gripScale:row.localScale.x);
             }
             // Suspended pools of light under the dark blue roof.
             for(int i=-1;i<=2;i++)
@@ -1285,18 +1293,21 @@ namespace Crossing
             }
         }
 
-        static void Shaft(ValleyMesh m, ValleyMesh frit, ValleyMesh windows, Vector3 p, int floors,
-                          ValleyMesh? rider=null)
+        static Vector3 Shaft(ValleyMesh m, ValleyMesh frit, ValleyMesh windows, Vector3 p, int floors)
         {
-            float height=floors*Storey+.65f;
+            var design=RidgeScale.Get("Lift-east");
+            var fit=RidgeKit.Factor(design);
+            float span=Mathf.Max(fit.x,fit.z);
+            float height=Mathf.Max(floors*Storey+.65f,
+                (floors-1)*Storey+design.HeightM+RidgeKit.LiftDatum(true,fit.y)+.18f);
             Vector3 front=R(Mathf.PI*.65f), across=Vector3.Cross(Vector3.up,front);
             // The upper lift projects past the garden bench onto the slope.
             if(p.y>Floor)
-                m.Drum(p-Up((p.y+.13f)*.5f),1.71f,1.54f,p.y+.17f,Mortar,20);
+                m.Drum(p-Up((p.y+.13f)*.5f),1.71f*span,1.54f*span,p.y+.17f,Mortar,20);
             float pitch=Mathf.PI*.1f;
             for(int k=0;k<20;k++)
             {
-                Vector3 a=p+R(k*pitch)*1.48f,b=p+R((k+1)*pitch)*1.48f;
+                Vector3 a=p+R(k*pitch)*(1.48f*span),b=p+R((k+1)*pitch)*(1.48f*span);
                 if(k<4 || k>=9)
                 {
                     // Polished outer panes, cobalt laminated backing. The
@@ -1311,7 +1322,7 @@ namespace Crossing
                     // Transoms bridge the blind strip between successive doors.
                     for(int level=0;level<floors;level++)
                     {
-                        Vector3 head=Up(level*Storey+2.83f);
+                        Vector3 head=Up(level*Storey+Mathf.Min(Storey,2.83f*fit.y+RidgeKit.LiftDatum(true,fit.y)));
                         Vector3 ring=Up((level+1)*Storey+.23f);
                         windows.Quad(a+head,a+ring,b+ring,b+head,Glass);
                         m.Beam(a+head,b+head,.045f,.05f,Metal);
@@ -1323,14 +1334,14 @@ namespace Crossing
             for(int j=0;j<=floors;j++)
             {
                 Vector3 q=p+Up(j*Storey+.23f);
-                m.Arc(q,1.39f,1.56f,.116f,Metal,0,2*Mathf.PI,20);
-                m.Beam(q-front*1.21f-across*.72f,q-front*1.21f+across*.72f,.105f,.054f,Glow);
+                m.Arc(q,1.39f*span,1.56f*span,.116f,Metal,0,2*Mathf.PI,20);
+                m.Beam(q-front*(1.21f*span)-across*.72f,q-front*(1.21f*span)+across*.72f,.105f,.054f,Glow);
             }
-            m.Drum(p+Up(height),1.68f,1.55f,.32f,Ivory,20);
-            m.Drum(p+Up(height+.27f),1.25f,1.17f,.24f,Metal,16);
+            m.Drum(p+Up(height),1.68f*span,1.55f*span,.32f,Ivory,20);
+            m.Drum(p+Up(height+.27f),1.25f*span,1.17f*span,.24f,Metal,16);
             for(int sign=-1;sign<=1;sign+=2)
             {
-                Vector3 guide=p+across*(sign*1.29f);
+                Vector3 guide=p+Vector3.Scale(across*(sign*1.29f),fit);
                 m.Pipe(guide,guide+Up(height),.056f,Metal,6);
                 Vector3 winch=guide-front*.36f+Up(height-.5f);
                 m.Pipe(winch-across*.065f,winch+across*.065f,.302f,Bronze,10);
@@ -1340,8 +1351,7 @@ namespace Crossing
                     m.Pipe(cable,cable-Up(height-.47f),.027f,Metal,5);
                 }
             }
-            if(rider!=null)
-                RidgeWaterfront.Passenger(rider,p+Up(.422f)+across*.16f+front*.15f,1.17f);
+            return Up(RidgeKit.EastDeck+.0005f)+across*.16f+front*.15f;
         }
 
         static void Trail(ValleyMesh leaves, Vector3 p, Vector3 outward,int seed)

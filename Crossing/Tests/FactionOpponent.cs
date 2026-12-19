@@ -136,7 +136,8 @@ namespace Crossing
 
         private static byte[] DenialWatch(RidgeMap map,RidgeConfig cfg,int seat,bool friend,int speed,out byte[] staged)
         {
-            var watch=new RidgeWatch(Side.FarShore,cfg,map,0){SpeedTenths=speed};
+            // The original denial fixture parks guards at measured v2 abutments.
+            var watch=new RidgeWatch(Side.FarShore,cfg,map,0,worldScale:false){SpeedTenths=speed};
             var d=watch.WatchFixture;
             using var recording=Scenario.Record(d,snapshotEvery:cfg.ThinkTicks,fingerprintEvery:1);
             var v=d.View(seat);

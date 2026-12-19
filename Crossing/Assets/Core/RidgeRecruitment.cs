@@ -30,6 +30,7 @@ namespace Crossing
         private readonly int seat;
         private readonly bool siege;
         private int researchSite, alloy, rare;
+        private HashSet<int>? studies;
         private int guards, heavies, scouts, workers, queuedWorkers, skimmers, cutters, ferries;
         private int lightDonor, heavyDonor;
         private bool hasBase, hasDepot, hasDock;
@@ -60,6 +61,7 @@ namespace Crossing
             {
                 if (c.Seat != view.Seat || c.Health <= 0) continue;
                 roster.AddActor(c.Id, c.Kind, c.BuildTicks);
+                if (c.Lab.Id != 0) roster.AddStudy(c.Id);
                 foreach (var job in c.Jobs) roster.AddJob(job.Kind);
             }
             foreach (var guest in view.Residents) roster.AddResident(guest.Kind);
@@ -85,6 +87,11 @@ namespace Crossing
         }
 
         internal void AddResident(Hull kind) { Housed++; CountRole(kind); }
+
+        internal void AddStudy(int id)
+        {
+            if (id != researchSite) (studies ??= new HashSet<int>()).Add(id);
+        }
 
         internal void AddJob(Hull kind)
         {
@@ -147,7 +154,7 @@ namespace Crossing
         {
             if (!site.Ready || !RidgeEconomy.Trainer(site.Kind)) return Standby.NoReceiver;
             if (requireSlot && (site.Queued >= config.QueueLimit || !convert && Full)) return Standby.Capacity;
-            return site.Id == researchSite ? Standby.Study : Standby.Ready;
+            return site.Id == researchSite || studies?.Contains(site.Id) == true ? Standby.Study : Standby.Ready;
         }
 
         public static bool Prefer(Contact site, Contact? current) => current == null ||
@@ -263,6 +270,7 @@ namespace Crossing
             {
                 if (u.Seat != seat || u.Health <= 0) continue;
                 roster.AddActor(u.Id, u.Kind, u.BuildTicks);
+                if (u.Lab.Id != 0) roster.AddStudy(u.Id);
                 foreach (var ticket in u.Training) roster.AddJob(ticket.Kind);
             }
             foreach (var q in quarters)

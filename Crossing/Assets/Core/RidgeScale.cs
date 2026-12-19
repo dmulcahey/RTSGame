@@ -150,6 +150,8 @@ namespace Crossing
         }
 
         public static RidgeSize Get(string key) => Names[key];
+        public static RidgeSize DryOre(int type) => Get(RidgeLayout.IsRare(type) ? "Dry-Rare" : "Dry-Alloy");
+        public static RidgeSize WetOre => Get("Wet-Ore");
 
         // Joint excursion beyond the measured travel box. Round the swept
         // diameter outwards in 100 mm steps so each edit also updates traffic.

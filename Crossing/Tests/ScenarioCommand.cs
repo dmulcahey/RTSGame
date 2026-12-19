@@ -80,7 +80,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         int starts = a.Number("starts", 0, RidgeMap.StartsPerBank * RidgeMap.StartsPerBank - 1);
                         int ticks = a.Number("ticks", 300, 1_000_000);
                         a.End();
-                        var watch = new RidgeWatch(Side.Custodians, RidgeConfig.Default, RidgeMap.Generate(seed), starts);
+                        var watch = new RidgeWatch(Side.Custodians, RidgeConfig.Standard, RidgeMap.Generate(seed), starts);
                         var game = watch.WatchFixture;
                         using var recording = game.Record(HostRecordings.SnapshotEvery, HostRecordings.FingerprintEvery);
                         for (int i = 0; i < ticks && game.Winner < 0; ++i) game.WatchTick();

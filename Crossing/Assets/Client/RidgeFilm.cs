@@ -34,7 +34,10 @@ namespace Crossing
         private readonly float stride;
         internal float Stride => stride;
         private readonly Foot[] feet;
-        private float presentationScale = 1f;
+        private float presentationScale = 1f, strideScale = 1f;
+        private bool gameplay;
+        private Vector3 frame = Vector3.one;
+        private Transform? unscaledSeat, shoes;
 
         private static Vector3 V(BinaryReader r) => new(r.ReadSingle(),r.ReadSingle(),r.ReadSingle());
         private static string Label(BinaryReader r) => Encoding.UTF8.GetString(r.ReadBytes(r.ReadInt32()));
@@ -341,14 +344,60 @@ namespace Crossing
             return skin;
         }
 
-        // Scale the whole planted rig once per transition. The root carries
-        // both skins, their bones and the shadows into the mirrored view too.
-        internal void SetLintelGameplay(bool playing)
+        private static Vector3 InverseScale(Vector3 v) => new(1/v.x,1/v.y,1/v.z);
+
+        // The carrier and its small terminal share an animated socket. With
+        // unequal dimensions remove the parent's stretch before pitching
+        // the round terminal, or the neck will shear as the carrier walks.
+        internal void SeatCarrier(Transform walker,in RidgeWalkerFit fit,float travel,float weight,float time)
         {
-            float scale=playing ? LintelGameScale : 1f;
-            if (presentationScale==scale) return;
-            presentationScale=scale;
-            Root.localScale=Vector3.one*scale;
+            if (frame!=fit.Body)
+            {
+                frame = fit.Body;
+                walker.localScale = frame;
+                presentationScale = Mathf.Max(fit.Head.x,fit.Head.y);
+                if (unscaledSeat==null && (frame.x!=frame.y || frame.y!=frame.z))
+                {
+                    unscaledSeat = RidgeRigParts.Link(walker,"Terminal bearing");
+                    Root.SetParent(unscaledSeat,false);
+                }
+                if (unscaledSeat!=null)
+                {
+                    unscaledSeat.localScale = InverseScale(frame);
+                    Root.localScale = fit.Head;
+                }
+            }
+            var point = WalkerFactory.AprilMount(travel,weight,time);
+            var tilt = WalkerFactory.AprilRotation(travel,weight,time);
+            if (unscaledSeat!=null)
+            {
+                // Pin the brass sole, whose centre is aft of the terminal
+                // origin. It must follow the moving seal on the carrier.
+                var sole = Vector3.Scale(point + tilt*WalkerFactory.AprilSole,frame);
+                tilt = fit.DeckTilt(2*Mathf.Atan2(tilt.x,tilt.w));
+                point = sole - tilt*Vector3.Scale(WalkerFactory.AprilSole,fit.Head);
+            }
+            Root.SetLocalPositionAndRotation(point,tilt);
+        }
+
+        internal void SetLintelGameplay(bool playing,bool worldScale=false)
+        {
+            var fit = RidgeWalkerFit.For(Side.FarShore,Hull.Lead,worldScale);
+            gameplay = playing;
+            strideScale = playing ? fit.Stride : 1;
+            Vector3 size = playing ? fit.Body : Vector3.one;
+            if (frame==size) return;
+            frame = size;
+            presentationScale = Mathf.Max(size.y,Mathf.Max(size.x,size.z));
+            Root.localScale = size;
+            if (size.x!=size.z && shoes==null)
+            {
+                shoes = RidgeRigParts.Link(Root,"Planted pads");
+                foreach (var foot in feet) foot.Anchor(shoes);
+            }
+            // Keep the soles round at every yaw. Only their origins use the
+            // altered stance. Returning to the lobby restores source metres.
+            if (shoes!=null) shoes.localScale = new Vector3(strideScale/size.x,1,strideScale/size.z);
         }
 
         // At the two double-support keys in ridge_film.py, the hub, probes
@@ -386,6 +435,10 @@ namespace Crossing
                 {
                     track ??= keys;
                     parts.Add((bone,keys[0].position-origin,keys[0].rotation));
+                }
+                public void Anchor(Transform parent)
+                {
+                    foreach (var part in parts) part.Bone.SetParent(parent,false);
                 }
                 public void Place(Vector3 p,Quaternion q)
                 {
@@ -434,13 +487,17 @@ namespace Crossing
                 }
             }
 
-            public void Plant(Vector4 support,Vector4 swing,int a,int b,float t)
+            public void Anchor(Transform parent) => pad.Anchor(parent);
+
+            public void Plant(Vector4 support,Vector4 swing,int a,int b,float t,Vector3 size,float scale)
             {
                 bool airborne=sign*support.w<0;
                 var plane=airborne ? swing : support;
                 var yaw=Quaternion.AngleAxis(-Mathf.Asin(plane.z)*Mathf.Rad2Deg,Vector3.up);
                 float rise=airborne ? lift*(Mathf.Abs(support.w)-1) : 0;
-                var bottom=yaw*centre+new Vector3(plane.x,rise,plane.y);
+                var planted = size.x==size.z ? yaw*centre :
+                    Vector3.Scale(yaw*Vector3.Scale(centre,size),InverseScale(size));
+                var bottom=planted+new Vector3(plane.x,rise,plane.y);
                 var top=Vector3.Lerp(hip[a].position,hip[b].position,t);
                 Vector3 span=bottom-top;
                 // Same outward bisector and equal-radius links as the master.
@@ -450,6 +507,8 @@ namespace Crossing
                 thigh.Aim(top,elbow,a,b,t);
                 knee.Place(elbow,bend*inverseBend);
                 shin.Aim(elbow,bottom,a,b,t);
+                if (size.x!=size.z)
+                    bottom = new Vector3(bottom.x*size.x/scale,bottom.y,bottom.z*size.z/scale);
                 pad.Place(bottom,yaw);
             }
         }
@@ -498,10 +557,10 @@ namespace Crossing
         public void Pose(float distanceMetres,float activity,float damage=0f,
             Vector4 contact=default,Vector4 flight=default)
         {
-            float cycle=poses>1 ? Mathf.Repeat(distanceMetres/(stride*presentationScale),1)*poses : 0;
+            float cycle=poses>1 ? Mathf.Repeat(distanceMetres/(stride*strideScale),1)*poses : 0;
             int a=(int)cycle%poses,b=(a+1)%poses;
             float t=cycle-Mathf.Floor(cycle);
-            bool planted=feet.Length>0 && presentationScale==LintelGameScale;
+            bool planted=feet.Length>0 && gameplay;
             activity=Mathf.Clamp01(activity);
             damage=Mathf.Clamp01(damage);
             // April draws in the tray and steadies the complete swivel
@@ -527,7 +586,7 @@ namespace Crossing
                 bone.SetLocalPositionAndRotation(p,q);
             }
             if (planted)
-                foreach (var foot in feet) foot.Plant(contact,flight,a,b,t);
+                foreach (var foot in feet) foot.Plant(contact,flight,a,b,t,frame,strideScale);
             // Lintel holds more of the existing travel fold at rest.
             // Keep the same export-checked gather limit on both levels.
             float gather=Mathf.Lerp(activity,.18f,damage);

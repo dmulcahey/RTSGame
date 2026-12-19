@@ -15,7 +15,7 @@ namespace Crossing
         private readonly Vector4[] crests = new Vector4[2 * RidgeMap.MaxPassages];
         private int wet;
         private float siteClock = -1;
-        private Action<int, ValleyFall.Entry, int>? throwSpray;
+        private Action<int, ValleyFall.Entry, int, Quaternion>? throwSpray;
 
         // Existing shared chips retain their count and material. Tag only
         // site particles so losing this lot cannot erase an adjacent volley.
@@ -61,9 +61,15 @@ namespace Crossing
         // EngineeringView can keep sending our repair clock after the span
         // goes dark. It must never keep a witnessed breach or spray visible.
         // Only a new crossing can have paid work before a span exists to see.
-        private static bool SiteVisible(in RidgePassage site, DuelView view) =>
+        internal static bool SiteVisible(in RidgePassage site, DuelView view) =>
             site.Seen || !site.Built && !site.Open && site.Builder > 0 && site.Side == view.Seat &&
             site.Total > site.Left && site.Left > 0;
+
+        // A cancelled proposal can free its slot for another location. A
+        // shared slot or west bank is insufficient to inherit a tool trace.
+        private static bool SameSite(DuelView before, DuelView view, int i) =>
+            i < before.Passages.Length && before.Passages[i].Y == view.Passages[i].Y &&
+            (!view.Layout.FreeSpans || before.Passages[i].FarY == view.Passages[i].FarY);
 
         private void CullSites(DuelView view, bool reset)
         {
@@ -85,7 +91,8 @@ namespace Crossing
                 int lost = spansInFlight;
                 if (!reset)
                     for (int i = 0; i < view.Passages.Length; i++)
-                        if (SiteVisible(view.Passages[i], view)) lost &= ~(1 << i);
+                        if (SiteVisible(view.Passages[i], view) && (previous == null || SameSite(previous, view, i)))
+                            lost &= ~(1 << i);
                 if (lost != 0)
                 {
                     CullSiteChips(sitePool, (uint)lost, true);
@@ -128,7 +135,7 @@ namespace Crossing
             {
                 var old = before.Passages[i];
                 var next = view.Passages[i];
-                if (!SiteVisible(next, view) || old.Y != next.Y) continue;
+                if (!SiteVisible(next, view) || !SameSite(before, view, i)) continue;
                 if (next.Seen && old.Seen && next.Built)
                 {
                     if (old.Open && !next.Open)
@@ -175,11 +182,11 @@ namespace Crossing
 
         private ValleyFall.Deck RegisteredDeck(DuelView view, int span)
         {
-            var origin = RidgeField.SpanPoint(view.Layout, RidgeLayout.OriginX, view.Passages[span].Y);
             // A seek can land on an already missing middle bay. Use the
             // same disclosed clearance that PresentPassages applies on show.
-            float width = view.Passages[span].ReportedClearance(view) / (float)RidgeLayout.LaneHalfWidth;
-            return new ValleyFall.Deck(origin, width);
+            var site = view.Passages[span];
+            int lane = ValleyFall.Deck.Lane(view.Layout, span, site, view);
+            return ValleyFall.Deck.Survey(view.Layout, span, site, lane);
         }
 
         partial void InfrastructureView(DuelView view)
@@ -325,21 +332,25 @@ namespace Crossing
             if (bay == null || !bay.gameObject.activeSelf) return;
             int n = Mathf.Min(Quantity(strong ? 16 : 8), SiteCapacity - SitePool.particleCount);
             spansInFlight |= 1 << span;
+            // The raised leaf pitches around its transverse axis. Keep the
+            // upward component vertical as the horizontal spray turns.
+            var across = bay.rotation * Vector3.forward;
+            var along = Vector3.Cross(Vector3.up, across);
             for (int i = 0; i < n; i++)
             {
                 int side = (i & 1) == 0 ? 1 : -1;
                 float f = i * .618034f % 1;
                 var point = bay.TransformPoint(ValleyWorks.RailContact(side, end, (i & 2) == 0 ? 1 : -1));
                 bool core = i < (end == 0 ? 4 : 2);
-                var velocity = core ? new Vector3(0, .58f, side * .11f) :
-                    new Vector3((f - .5f) * 3, .85f + f * 2.6f, side * (f + .52f));
+                var velocity = core ? Vector3.up * .58f + across * (side * .11f) :
+                    along * ((f - .5f) * 3) + Vector3.up * (.85f + f * 2.6f) + across * (side * (f + .52f));
                 float diameter = core ? (danger ? .39f : .32f) : (danger ? .17f : .11f);
                 Element(SitePool, point, velocity, danger ? Ember : Arc,
                     Apparent(point, diameter), core ? .13f : .15f + .19f * f, 0, FeatureTag | (uint)span);
             }
         }
 
-        private void ThrowSpray(int span, ValleyFall.Entry contact, int side)
+        private void ThrowSpray(int span, ValleyFall.Entry contact, int side, Quaternion heading)
         {
             int n = Mathf.Min(Quantity(16), SiteCapacity - SitePool.particleCount);
             spansInFlight |= 1 << span;
@@ -347,7 +358,8 @@ namespace Crossing
             {
                 float f = i * .618034f % 1;
                 float rise = Mathf.Clamp(contact.Speed * (.33f + f * .39f), 1.6f, 6.12f);
-                var jet = new Vector3(Mathf.Sin(2.4f * i) * 2.23f, rise, side * (.28f + 2.26f * f) - .36f);
+                var jet = heading * new Vector3(Mathf.Sin(2.4f * i) * 2.23f, rise, side * (.28f + 2.26f * f));
+                jet.z -= .36f; // downstream is fixed to the river
                 var colour = Color.Lerp(new Color(.43f,.68f,.72f,.85f), new Color(.86f,.97f,.96f), f);
                 Element(SitePool, contact.Point, jet, colour, Apparent(contact.Point, .12f + .22f * (1 - f)),
                     2 * rise / 9.81f, 0, FeatureTag | (uint)span);

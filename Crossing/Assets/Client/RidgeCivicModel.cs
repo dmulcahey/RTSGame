@@ -19,6 +19,14 @@ namespace Crossing
             Boot = "BailiffLegCU", Pincer = "BailiffJawCU";
         internal const float WheelRadius = .654f, CradleAxle = .59f, WardRadius = .438f, WardHinge = .83f,
             WardTop = 2.78f, DoorFloor = .22f;
+        // Authored cot sockets start 530 mm from the spine. Stop the casters
+        // inboard of the lane instead of parking at the outer wing edge.
+        internal const float CotTravel = .20f, AttendantOffset = 1.87f;
+        internal const string CotPassenger = "Cot passenger";
+        internal const float PatientHeight = .936f, PatientToe = .76f, PatientPitch = -88, BackAngle = 22.4f;
+        // The brass shoe stays on the existing rail at both stops. At zero
+        // roll the padded face extends 324 mm inward from its carriage.
+        internal const float JawOpen = .27f, JawInset = .324f, JawClearance = .025f;
         internal static readonly Vector3 ServiceLift = new Vector3(4.64f, 1.02f, -3.54f);
         private readonly Action<Contact,float,float> pose;
 
@@ -212,6 +220,17 @@ namespace Crossing
             var partition = Fit(vehicle, "Shutter", WardScreen, surface);
             var beds = new[] { Fit(vehicle, "PortCot", Gurney, surface),
                                Fit(vehicle, "StarboardCot", Gurney, surface) };
+            var attendants = new Transform[2];
+            var patients = new Transform[2];
+            for (int i = 0; i < beds.Length; i++)
+            {
+                int side = i == 0 ? -1 : 1;
+                attendants[i] = Reader(vehicle,Vector3.zero,side * Mathf.PI * .5f,surface);
+                attendants[i].localPosition = new Vector3(side * AttendantOffset,0,beds[i].parent.localPosition.z);
+                patients[i] = Patient(beds[i]);
+                Show(patients[i],false);
+                Show(attendants[i],false);
+            }
             return (unit, clock, travel) =>
             {
                 Roll(wheels, travel, WardRadius);
@@ -224,9 +243,36 @@ namespace Crossing
                 starboard.localRotation = Quaternion.Euler(0, 0, angle);
                 float reach = Phase(p, .68f, 1);
                 partition.localScale = new Vector3(.47f + .53f * reach, 1, 1);
-                beds[0].localPosition = Vector3.left * (.94f * reach);
-                beds[1].localPosition = Vector3.right * (.94f * reach);
+                float roll = (unit.WorldScale ? CotTravel : .94f) * reach;
+                beds[0].localPosition = Vector3.left * roll;
+                beds[1].localPosition = Vector3.right * roll;
+                for (int i = 0; i < beds.Length; i++)
+                {
+                    // A deployed ward has a public shift. Patient activity
+                    // follows the filtered report, never a nearby unit count.
+                    bool open = unit.WorldScale && d.Deployed && !d.Offline;
+                    bool occupied = open && (i == 0 ? d.Target : d.Partner) > 0;
+                    Show(attendants[i],open && (i == 0 || d.Fitted));
+                    Show(patients[i],occupied);
+                }
             };
+        }
+
+        private static Transform Patient(Transform bed)
+        {
+            // The unladen rig already leans at the waist. Fit its pelvis,
+            // heels and head against the seat and inclined pillow together.
+            var frame = new GameObject(CotPassenger).transform;
+            frame.SetParent(bed,false);
+            RidgeWaterfront.PlaceResident(frame,null,Vector3.zero,true,false,0,null,inspector:true,animate:false);
+            foreach (var bone in frame.GetComponentsInChildren<Transform>(true))
+                if (bone.name == "spine_01")
+                {
+                    bone.rotation = Quaternion.AngleAxis(BackAngle,frame.right) * bone.rotation;
+                    break;
+                }
+            frame.SetLocalPositionAndRotation(new Vector3(0,PatientHeight,PatientToe),Quaternion.Euler(PatientPitch,0,0));
+            return frame;
         }
 
         private static Action<Contact,float,float> Restraint(Transform root, Material surface)
@@ -244,7 +290,7 @@ namespace Crossing
                 // by exactly the chassis travel, then lift the diagonal pair
                 // with a velocity-matched toe arc.
                 const float reach = .31f;
-                float step = Mathf.Max(travel, 0) / (2*reach) % 1;
+                float step = unit.WorldScale ? Mathf.Repeat(travel / (2*reach),1) : Mathf.Max(travel, 0) / (2*reach) % 1;
                 for (int i = 0; i < legs.Length; i++)
                 {
                     float phase = (step + ((i == 0 || i == 3) ? 0 : .5f)) % 1;
@@ -257,13 +303,33 @@ namespace Crossing
                 // Opposed carriages first run along the crown rails. Their
                 // padded tips roll in during the last part of the stroke.
                 float p = holding ? Progress(d) : 0;
-                float shift = Mathf.Lerp(.21f, -.18f, Phase(p, 0, .48f));
+                var (shift,angle) = JawPose(unit.WorldScale,p,root.localScale.x,starboard.parent.localPosition.x);
                 port.localPosition = Vector3.left * shift;
                 starboard.localPosition = Vector3.right * shift;
-                float angle = Mathf.Lerp(4, -4, Phase(p, .32f, .76f));
                 port.localRotation = Quaternion.Euler(0, 180, angle);
                 starboard.localRotation = Quaternion.Euler(0, 0, angle);
             };
+        }
+
+        internal static (float Shift,float Angle) JawPose(bool scaled,float progress,float scale,float carriage)
+        {
+            // An unobserved target must not change the aperture. Keep even
+            // the widest eligible light chassis clear throughout the stroke.
+            // The crown rails and boots never move out.
+            float stop = scaled ? (LightHalfWidth + JawClearance) / scale + JawInset - carriage : -.18f;
+            float start = scaled ? Mathf.Max(JawOpen,stop) : .21f;
+            return (Mathf.Lerp(start,stop,Phase(progress,0,.48f)),
+                Mathf.Lerp(4,scaled ? 0 : -4,Phase(progress,.32f,.76f)));
+        }
+
+        private static readonly float LightHalfWidth = LightEnvelope();
+        private static float LightEnvelope()
+        {
+            int width = 0;
+            foreach (var design in RidgeScale.All)
+                if (design.Kind is Hull.Worker or Hull.Scout or Hull.Patrol)
+                    width = Math.Max(width,design.Width);
+            return width * .0005f;
         }
     }
 }

@@ -33,7 +33,6 @@ Shader "Crossing/RescueWalker"
             #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
             #pragma fragment WalkerFragment
             #pragma multi_compile_instancing
-            #pragma instancing_options assumeuniformscaling
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #include "WalkerPose.hlsl"
@@ -54,7 +53,6 @@ Shader "Crossing/RescueWalker"
             #pragma vertex WalkerShadow
             #pragma fragment EmptyFragment
             #pragma multi_compile_instancing
-            #pragma instancing_options assumeuniformscaling
             #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
             #include "WalkerPose.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
@@ -89,7 +87,6 @@ Shader "Crossing/RescueWalker"
             #pragma vertex DepthVertex
             #pragma fragment EmptyFragment
             #pragma multi_compile_instancing
-            #pragma instancing_options assumeuniformscaling
             #include "WalkerPose.hlsl"
             ENDHLSL
         }
@@ -104,7 +101,6 @@ Shader "Crossing/RescueWalker"
             #pragma vertex DepthVertex
             #pragma fragment WalkerNormals
             #pragma multi_compile_instancing
-            #pragma instancing_options assumeuniformscaling
             #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
             #include "WalkerPose.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/PackNormalsTexture.hlsl"

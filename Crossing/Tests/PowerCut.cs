@@ -25,7 +25,7 @@ namespace Crossing
                     var defender = far ? Side.FarShore : Side.Custodians;
                     var rival = far ? Side.Custodians : Side.FarShore;
                     return new Duel(Arena.Ridge, seat == 0 ? defender : rival, seat == 1 ? defender : rival,
-                        cfg, false, far ? board.WithWilds() : board);
+                        cfg, false, far ? board.WithWilds() : board, worldScale:false); // Original v2 depot and gun positions.
                 }
 
                 // Branch immediately before buying research, after the same

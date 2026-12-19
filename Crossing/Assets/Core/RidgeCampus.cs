@@ -22,6 +22,8 @@ namespace Crossing
         // Free surveys carry the physical centre separately from an owner's
         // requested destination. Pending crews have not occupied their lot.
         public int X,Y,TargetX,TargetY;
+        public int Heading,TargetHeading;
+        public bool WorldScale;
         public bool Pending;
         public bool Independent, Committed;
         public bool Online => Phase==SitePhase.Active || Phase==SitePhase.Isolated;
@@ -33,14 +35,25 @@ namespace Crossing
         public static bool EmptyWorker(Hull kind,int cargo,int scrap,int ammoPack)=>
             kind==Hull.Worker && cargo==0 && scrap==0 && ammoPack==0;
         private bool HasCentre=>X!=0 || Y!=0;
-        public int Width(Side side)=>side==Side.FarShore ? Committed || (Phase==SitePhase.Seating && HasCentre)
+        private RidgeSize Size(Side side)=>RidgeScale.Get(side==Side.FarShore ?
+            Committed || Phase==SitePhase.Seating ? "FS-Anchored" : "FS-Travelling" :
+            Independent ? "CU-Plant" : "CU-District");
+        public int Width(Side side)=>WorldScale ? Size(side).Width :
+            side==Side.FarShore ? Committed || (Phase==SitePhase.Seating && HasCentre)
             ? RidgeMap.RingDiameter : RidgeMap.FoldedDiameter :
             Independent ? RidgeMap.PlantWidth : RidgeMap.CivicWidth;
-        public int Depth(Side side)=>side==Side.FarShore ? Width(side) :
+        public int Depth(Side side)=>WorldScale ? Size(side).Depth : side==Side.FarShore ? Width(side) :
             Independent ? RidgeMap.PlantDepth : RidgeMap.CivicDepth;
         public (int X,int Y) Point(RidgeMap m,int seat)=>HasCentre?(X,Y):m.SurveyPoint(seat,Radial,m.Spine);
         public (int X,int Y) Face(RidgeMap m,int seat,Side side,int x,int y)
         {
+            if(m.WorldScale && HasCentre)
+            {
+                var body=Footprint(seat,side);
+                if(side==Side.FarShore || Independent) return body.Nearest(x,y);
+                var annex=Service(seat,m);
+                return (annex.Distance(x,y)<body.Distance(x,y)?annex:body).Nearest(x,y);
+            }
             var p=Point(m,seat);
             int dx=x-p.X,dy=y-p.Y;
             if(side==Side.FarShore)
@@ -62,11 +75,11 @@ namespace Crossing
         {
             if(!HasCentre)
                 return m.SurveyPoint(seat,Radial,m.Spine+(north?1:-1)*(RidgeMap.RingDiameter/2+RidgeLayout.Clearance+900));
-            if(Pending) return DoorAt(m,Side.Custodians,TargetX,TargetY);
-            if(Independent) return DoorAt(m,Side.Custodians,X,Y);
-            return DoorAt(m,Side.FarShore,X,Y,north);
+            if(Pending) return DoorAt(m,Side.Custodians,TargetX,TargetY,heading:TargetHeading);
+            if(Independent) return DoorAt(m,Side.Custodians,X,Y,heading:Heading);
+            return DoorAt(m,Side.FarShore,X,Y,north,Heading);
         }
-        public (int X,int Y) Ore(RidgeMap m,int seat)=>HasCentre?OreAt(m,X,Y):m.SurveyPoint(seat,Radial,RidgeMap.ShelfEnd-7000);
+        public (int X,int Y) Ore(RidgeMap m,int seat)=>HasCentre?OreAt(m,X,Y,Heading):m.SurveyPoint(seat,Radial,RidgeMap.ShelfEnd-7000);
         internal (int X,int Y) CrewGoal(RidgeMap m,int seat,WorksAction action)
         {
             if(action==WorksAction.Harvest) return Ore(m,seat);
@@ -89,7 +102,8 @@ namespace Crossing
             if(!layout.Extended || !Config.WorksEnabled) return;
             for(int s=0;s<2;s++)
             {
-                works[s]=new CampusReport {Phase=SitePhase.Cold,Radial=OpeningR(s),Max=Config.WorksHP,Health=Config.WorksHP};
+                works[s]=new CampusReport {Phase=SitePhase.Cold,Radial=OpeningR(s),Max=Config.WorksHP,Health=Config.WorksHP,
+                    WorldScale=layout.WorldScale};
                 if(layout.FreePlacement) (works[s].X,works[s].Y)=layout.Campus(s,sides[s]==Side.FarShore?0:2);
             }
         }
@@ -143,6 +157,7 @@ namespace Crossing
         }
         private bool SeesWorks(Unit u,int s,bool gun)
         {
+            if(layout.WorldScale && gun) return InWorksRange(u,s);
             var p=works[s].Face(layout,s,sides[s],Round(u.X),Round(u.Y));
             return RidgeSees(u,p.X,p.Y,gun?LiveReach(u):ObserverSight(u,p.X,p.Y));
         }
@@ -152,7 +167,7 @@ namespace Crossing
             if(observer==s || k.Phase==SitePhase.None) return k;
             if(Config.Fog && !units.Exists(u=>u.Seat==observer && u.Health>0 && u.BuildTicks==0 && SeesWorks(u,s,false))) return default;
             return new CampusReport {Phase=k.Pending?SitePhase.Cold:k.Phase,Radial=k.Radial,Max=k.Max,Health=k.Health,X=k.X,Y=k.Y,
-                Committed=k.Committed,Independent=k.Independent};
+                Committed=k.Committed,Independent=k.Independent,Heading=k.Heading,WorldScale=k.WorldScale};
         }
         private bool FireOnWorks(Unit u)
         {
@@ -199,7 +214,7 @@ namespace Crossing
             {
                 if(action==WorksAction.Reverse) return shop && a==null && ReverseShop(seat);
                 if(!CampusReport.TryDestination(RidgeView(seat),d.Unit,shop,out int x,out int y)) return false;
-                return SiteWorks(seat,new Directive(Maneuver.SiteWorks,d.Unit,x,y));
+                return SiteWorks(seat,new Directive(Maneuver.SiteWorks,d.Unit,x,y,d.Heading,d.Flags));
             }
             if((action==WorksAction.TravelOrBuild && shop) || action==WorksAction.Reverse)
             {
@@ -225,10 +240,17 @@ namespace Crossing
             {
                 if(a==null || !CampusReport.EmptyWorker(a.Kind,a.Cargo,a.Scrap,a.AmmoPack) || stock[seat]<cost) return false;
                 var goal=k.CrewGoal(layout,seat,action);
-                if(!NorthRoute(a,goal.X,goal.Y) &&
+                if(!layout.WorldScale && !NorthRoute(a,goal.X,goal.Y) &&
                     !(layout.FreePlacement && action==WorksAction.Rebuild && RouteRecovery(a))) return false;
                 ReleaseTask(a);a.Duty=Duty.Off;a.State=Work.Commission;a.Escrow=cost;
                 stock[seat]-=cost;k.Builder=a.Id;
+                if(layout.WorldScale)
+                {
+                    a.Flags=d.Flags;
+                    RidgeStop(a);
+                    if(action==WorksAction.Harvest) NextHaul(a,goal);
+                    else AssignWorksFace(a,k.Footprint(seat,sides[seat]),goal);
+                }
                 if(action==WorksAction.Harvest) return true;
             }
             previousWorks[seat]=k.Phase;
@@ -246,10 +268,10 @@ namespace Crossing
             if(k.Busy) k.Phase=previousWorks[seat];
             if(k.Phase==SitePhase.Cold && k.Independent)
             {
-                k.Independent=false;k.Radial=OpeningR(seat);
+                k.Independent=false;k.Radial=OpeningR(seat);k.Heading=0;
                 if(layout.FreePlacement) (k.X,k.Y)=layout.Campus(seat,2);
             }
-            k.Pending=false;k.TargetX=k.TargetY=0;
+            k.Pending=false;k.TargetX=k.TargetY=k.TargetHeading=0;
             k.Left=k.Total=k.Quote=k.Builder=worksSponsor[seat]=0;
         }
         private void LeaveWorks(Unit u)
@@ -262,7 +284,11 @@ namespace Crossing
             ref var k=ref works[seat];
             bool full=u.Cargo!=0;
             var p=full?k.Door(layout,seat,true):k.Ore(layout,seat);
-            if(Distance2(u,p.X,p.Y)>1) return;
+            if(Distance2(u,p.X,p.Y)>1)
+            {
+                if(layout.WorldScale && !(u.Path?.Count>0) && (Tick+u.Id)%(Rate/2)==0) NextHaul(u,p);
+                return;
+            }
             if(full)
             {
 #if CROSSING_PROBE
@@ -285,7 +311,8 @@ namespace Crossing
         }
         private void NextHaul(Unit u,(int X,int Y) p)
         {
-            if(NorthRoute(u,p.X,p.Y)) return;
+            if(WorksRoute(u,p.X,p.Y)) return;
+            if(layout.WorldScale) { HoldWorks(u,p);return; }
             if(!layout.Frontier) { ReleaseTask(u); return; }
             WaitNorth(u,p.X,p.Y);
         }
@@ -321,6 +348,12 @@ namespace Crossing
                     continue;
                 }
                 if(!k.Busy) continue;
+                if(layout.WorldScale && Find(worksSponsor[seat])==null)
+                {
+                    var replacement=Sponsor(seat);
+                    if(replacement==null) continue;
+                    worksSponsor[seat]=replacement.Id;
+                }
                 if(Find(worksSponsor[seat])==null || k.Builder!=0 && (a==null || a.State!=Work.Commission))
                 {
                     if(a!=null){RidgeStop(a);ReleaseTask(a);}else CancelWorks(seat);
@@ -328,20 +361,23 @@ namespace Crossing
                 }
                 if(a!=null)
                 {
-                    var p=layout.FreePlacement && k.Phase==SitePhase.Rebuilding
+                    if(layout.WorldScale && !WorksFaceReady(a)) continue;
+                    var p=layout.WorldScale || layout.FreePlacement && k.Phase==SitePhase.Rebuilding
                         ? (X:a.TargetX,Y:a.TargetY) : k.Door(layout,seat);
                     if(Distance2(a,p.X,p.Y)>1) continue;
                     if(k.Pending && !PlacePlant(seat))
                     {
+                        if(layout.WorldScale) { HoldWorks(a,p);continue; }
                         RidgeStop(a);ReleaseTask(a);
                         continue;
                     }
                 }
-                if(--k.Left>0) continue;
+                if(k.Left>0 && --k.Left>0) continue;
                 // Seating holds the folding kit. Only the last physical
                 // clearance check consumes it and establishes the cold shop.
                 if(k.Phase==SitePhase.Seating && layout.FreePlacement && sides[seat]==Side.FarShore && !ShopCanSeat(seat))
                 {
+                    if(layout.WorldScale) continue;
                     CancelWorks(seat);
                     RefreshBuildings();
                     continue;

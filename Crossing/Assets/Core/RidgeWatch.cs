@@ -55,12 +55,12 @@ namespace Crossing
             set => speed = Math.Clamp(value, Minimum, Maximum);
         }
 
-        public RidgeWatch(Side west, RidgeConfig config, RidgeMap map, int starts, bool freePlacement = true)
+        public RidgeWatch(Side west, RidgeConfig config, RidgeMap map, int starts, bool freePlacement = true, bool worldScale = true)
         {
             if (!config.TrySet(RidgeConfig.FogIndex, 1, out var rules))
                 throw new InvalidOperationException("AI scouting requires fog.");
             live = new Duel(Arena.Ridge, west, west == Side.FarShore ? Side.Custodians : Side.FarShore,
-                rules, false, map, starts, freePlacement);
+                rules, false, map, starts, freePlacement, worldScale);
             live.OpenAudience();
         }
 

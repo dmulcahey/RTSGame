@@ -60,7 +60,7 @@ namespace Crossing
                     foreach(var enemy in seen)
                     {
                         if(enemy.Health<=0 || !RidgeStanding.Armed(enemy.Kind) || !RidgeStats.Mobile(enemy.Kind) ||
-                           Distance(enemy,baseUnit.X,baseUnit.Y)>Squared(AlertRange)) continue;
+                           CombatGap(enemy,baseUnit)>Squared(AlertRange)) continue;
                         if(!present && view.Tick-watch.Last>view.Config.AIMemory) watch=default;
                         present=true;
                         watch.Last=view.Tick;
@@ -91,12 +91,18 @@ namespace Crossing
                 return dx * dx + dy * dy;
             }
 
+            private static long CombatGap(Contact a,Contact b) =>
+                a.WorldScale ? RidgeTargeting.Line(a,b).Square : Distance(a,b.X,b.Y);
+
             private static bool UnderFire(DuelView v,int x,int y,int buffer=0)
             {
                 foreach(var c in v.Units)
-                    if(c.Seat!=v.Seat && c.BuildTicks==0 && v.Config.Damage(c.Kind)>0 &&
-                        Distance(c,x,y)<=Squared(v.Config.Reach(c.Kind)+buffer) &&
-                        (buffer>0 || v.Layout.FireLine(c.X,c.Y,x,y))) return true;
+                {
+                    if(c.Seat==v.Seat || c.BuildTicks!=0 || v.Config.Damage(c.Kind)<=0) continue;
+                    var shot=RidgeTargeting.PointLine(c,x,y);
+                    if(shot.Square<=Squared(v.Config.Reach(c.Kind)+buffer) &&
+                        (buffer>0 || v.Layout.FireLine(shot.X,shot.Y,x,y))) return true;
+                }
                 return false;
             }
 
@@ -149,7 +155,7 @@ namespace Crossing
                     (c.X < RidgeLayout.OriginX) != (x < RidgeLayout.OriginX);
                 bool Fighting(Contact c) => view.Config.Damage(c.Kind) > 0 && c.BuildTicks == 0;
                 bool raid = seen.Any(c => Fighting(c) && (OnBank(c) && !RidgeStats.Marine(c.Kind) || free &&
-                    ours.Any(u => RidgeStanding.Producer(u.Kind) && Distance(c,u.X,u.Y)<=Squared(AlertRange))));
+                    ours.Any(u => RidgeStanding.Producer(u.Kind) && CombatGap(c,u)<=Squared(AlertRange))));
                 bool Exposed(int x,int y,int buffer=0)=>UnderFire(view,x,y,buffer);
                 bool ReadyWorks(Contact c) => c.BuildTicks == 0 && RidgeStanding.Producer(c.Kind);
                 void Prioritise(int category)
@@ -214,7 +220,8 @@ namespace Crossing
                 }
                 bool OverrunAt(int x, int y)
                 {
-                    int attackers = seen.Count(c => Fighting(c) && Distance(c,x,y) <= Squared(view.Config.Reach(c.Kind) + view.Config.Speed(c.Kind,view.Rival)*ChaseSeconds));
+                    int attackers = seen.Count(c => Fighting(c) && RidgeTargeting.PointLine(c,x,y).Square <=
+                        Squared(view.Config.Reach(c.Kind) + view.Config.Speed(c.Kind,view.Rival)*ChaseSeconds));
                     return attackers > 0 && attackers >= army.Count(c => Distance(c,x,y) <= Squared(RidgeAdvance.Sight(view,c.Kind)));
                 }
                 bool Overrun(int pad)
@@ -823,8 +830,8 @@ namespace Crossing
                 // Switch a paid job's allocation without stopping its queue.
                 // Defence is useful only with a live target in a tower's arc.
                 bool towerContact = canPowerTower && ours.Any(t => t.Kind == Hull.Tower && t.BuildTicks == 0 &&
-                    seen.Any(e => Distance(t, e.X, e.Y) <= Squared(t.Reach) &&
-                        view.Layout.FireLine(t.X, t.Y, e.X, e.Y)));
+                    seen.Any(e => free && view.Layout.WorldScale ? RidgeTargeting.Within(view.Layout,t,e,t.Reach) :
+                        Distance(t, e.X, e.Y) <= Squared(t.Reach) && view.Layout.FireLine(t.X, t.Y, e.X, e.Y)));
                 Prioritise(workforce == 0 && working > 0 ? RidgeGrid.Production :
                     towerContact ? RidgeGrid.Defence :
                     studying > 0 && canPowerStudy ? RidgeGrid.Research : RidgeGrid.Production);
@@ -903,9 +910,7 @@ namespace Crossing
                         unit.Duty==Duty.Off && unit.EscortId==0 && !OnBank(unit) &&
                         (unit.Kind!=Hull.Heavy || unit.Rounds>0) && !Exposed(unit.X,unit.Y))
                     {
-                        var face=rival.Face(view.Layout,1-seat,view.Rival,unit.X,unit.Y);
-                        if(Distance(unit,face.X,face.Y)<=Squared(unit.Reach) &&
-                            view.Layout.FireLine(unit.X,unit.Y,face.X,face.Y) &&
+                        if(RidgeTargeting.WithinWorks(view,unit) &&
                             apply(seat,new Directive(Maneuver.Found,unit.Id,(int)WorksAction.Attack))) continue;
                     }
 
@@ -1014,12 +1019,14 @@ namespace Crossing
                     bool local = HomeBank(view.Seat, enemy.X);
                     if (defend && !local && (!view.Layout.FreePlacement ||
                         !view.Units.Any(c=>c.Seat==view.Seat && RidgeStanding.Producer(c.Kind) &&
-                            Distance(c,enemy.X,enemy.Y)<=Squared(AlertRange)))) continue;
+                            CombatGap(c,enemy)<=Squared(AlertRange)))) continue;
                     bool building = !RidgeStats.Mobile(enemy.Kind);
-                    var hit=RidgeTargeting.Point(unit,enemy);
-                    long distance = Distance(unit,hit.X,hit.Y);
+                    var shot=RidgeTargeting.Line(unit,enemy);
+                    long distance = shot.Square;
                     if ((RidgeStats.Marine(enemy.Kind) || enemy.Kind==Hull.Dock) &&
-                        (distance>Squared(reach) || !view.Layout.FireLine(unit.X,unit.Y,enemy.X,enemy.Y))) continue;
+                        (distance>Squared(reach) || !(view.Layout.WorldScale
+                            ? view.Layout.FireLine(shot.X,shot.Y,shot.TX,shot.TY)
+                            : view.Layout.FireLine(unit.X,unit.Y,enemy.X,enemy.Y)))) continue;
                     if (enemy.Kind == Hull.Scout && distance > (long)reach * reach) continue;
                     if (defend && distance > Squared(RidgeAdvance.Sight(view,unit.Kind)+ChaseSeconds*unit.Speed)) continue;
                     int priority = building && unit.Kind == Hull.Heavy || unit.Kind == Hull.Patrol && enemy.Kind == Hull.Heavy ? 0 :
@@ -1029,8 +1036,7 @@ namespace Crossing
                     // firing on a closer decoy. Never chase a lost signal.
                     if(unit.Kind==Hull.Patrol && enemy.Kind==Hull.Scout &&
                         view.Units.Any(c=>c.Seat==view.Seat && c.JammerId==enemy.Id)) priority=2;
-                    bool canFire = distance <= (long)reach * reach &&
-                        view.Layout.FireLine(unit.X,unit.Y,hit.X,hit.Y);
+                    bool canFire = shot.Within(view.Layout,reach);
                     if (canFire) priority -= 4;
                     if (priority > bestPriority || (priority == bestPriority &&
                         (distance > nearest || (distance == nearest && best != null && !WinsTargetTie(enemy,best,canFire))))) continue;

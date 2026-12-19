@@ -8,7 +8,10 @@ namespace Crossing
     {
         public const int Production = 0, Research = 1, Defence = 2;
         public const byte Power = 1, Compute = 2;
+        public const byte Normal = 0, First = 1, Suspended = 2;
         public static bool Valid(int priority) => (uint)priority <= Defence;
+        public static bool ValidMode(int mode) => (uint)mode <= Suspended;
+        public static bool CanPrioritize(Hull kind) => kind == Hull.Tower || RidgeEconomy.Trainer(kind);
         public static int CaptureCost(int price, RidgeConfig config) =>
             checked((int)(((long)price * config.CapturePercent + 99) / 100));
     }
@@ -60,6 +63,15 @@ namespace Crossing
         {
             if (order.Action != Maneuver.Grid ||
                 !RidgeStanding.Valid(order.Action, order.Unit, order.X, order.Y)) return false;
+            if (order.Unit != 0)
+            {
+                if (!layout.WorldScale || !RidgeGrid.ValidMode(order.X)) return false;
+                var site = Find(order.Unit);
+                if (site == null || site.Seat != seat || site.Health <= 0 || site.BuildTicks != 0 ||
+                    !RidgeGrid.CanPrioritize(site.Kind)) return false;
+                site.GridMode = (byte)order.X;
+                return true;
+            }
             gridPriority[seat] = order.X;
             return true;
         }
@@ -107,9 +119,11 @@ namespace Crossing
         private void GridBudgetFor(int seat, GridBudget budget)
         {
             budget.Reset();
+            bool preferred = false;
             foreach (var u in units)
             {
                 if (u.Seat != seat || u.Health <= 0 || u.BuildTicks != 0) continue;
+                preferred |= u.GridMode == RidgeGrid.First;
                 if (u.Kind == Hull.Base)
                 {
                     budget.PowerSupply += Config.BasePower;
@@ -127,34 +141,49 @@ namespace Crossing
             // Stable construction order breaks ties. Passive guns at HQ,
             // manual labour, field repairs and completed jobs awaiting an
             // open exit all remain available during a shortage.
-            void Allocate(int category)
+            void Allocate(int category, bool first)
             {
                 foreach (var u in units)
                 {
-                    if (u.Seat != seat || u.Health <= 0 || u.BuildTicks != 0) continue;
+                    if (u.Seat != seat || u.Health <= 0 || u.BuildTicks != 0 ||
+                        (u.GridMode == RidgeGrid.First) != first) continue;
+                    int power, compute;
                     switch (category)
                     {
                         case RidgeGrid.Production:
-                            if ((u.QueueTicks > 0 || u.DeployTicks > 0) && u.Training.Count != 0)
-                                budget.Request(u.Id, Config.TrainPower, Config.TrainCompute);
+                            if (u.QueueTicks <= 0 && u.DeployTicks <= 0 || u.Training.Count == 0) continue;
+                            power = Config.TrainPower;
+                            compute = Config.TrainCompute;
                             break;
                         case RidgeGrid.Research:
-                            if (study[seat].Id != 0 && study[seat].Site == u.Id)
-                                budget.Request(u.Id, Config.StudyPower, Config.StudyCompute);
+                            if (layout.WorldScale ? u.Lab.Id == 0 :
+                                study[seat].Id == 0 || study[seat].Site != u.Id) continue;
+                            power = Config.StudyPower;
+                            compute = Config.StudyCompute;
                             break;
-                        case RidgeGrid.Defence:
-                            if (u.Kind == Hull.Tower)
-                                budget.Request(u.Id, Config.TowerPower, 0);
+                        default:
+                            if (u.Kind != Hull.Tower) continue;
+                            power = Config.TowerPower;
+                            compute = 0;
                             break;
                     }
+                    // A disconnected load claims neither power nor compute.
+                    // Its ticket and the original paid terms stay intact.
+                    if (u.GridMode == RidgeGrid.Suspended) budget.Held.Add(u.Id, RidgeGrid.Power);
+                    else budget.Request(u.Id, power, compute);
                 }
             }
 
-            int first = gridPriority[seat];
-            Allocate(first);
-            if (first != RidgeGrid.Production) Allocate(RidgeGrid.Production);
-            if (first != RidgeGrid.Defence) Allocate(RidgeGrid.Defence);
-            if (first != RidgeGrid.Research) Allocate(RidgeGrid.Research);
+            void Categories(bool first)
+            {
+                int priority = gridPriority[seat];
+                Allocate(priority, first);
+                if (priority != RidgeGrid.Production) Allocate(RidgeGrid.Production, first);
+                if (priority != RidgeGrid.Defence) Allocate(RidgeGrid.Defence, first);
+                if (priority != RidgeGrid.Research) Allocate(RidgeGrid.Research, first);
+            }
+            if (preferred) Categories(true);
+            Categories(false);
             CivicBudget(seat,budget);
         }
 

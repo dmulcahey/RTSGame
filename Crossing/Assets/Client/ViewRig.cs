@@ -33,6 +33,36 @@ namespace Crossing
         private readonly ScreenSpaceAmbientOcclusionVolumeOverride? occlusion;
 
         private readonly ValleyScene valley;
+        // One slot per controllable mobile. RidgeAperture.hlsl uses the same
+        // vector layout and upper bound as the network's field capacity.
+        private readonly Vector4[] apertures = new Vector4[RidgeCapacity.Mobile];
+        private static readonly int ApertureCount = Shader.PropertyToID("_RidgeApertureCount");
+        private static readonly int ApertureData = Shader.PropertyToID("_RidgeApertures");
+        internal int Apertures { get; set; }
+        internal void OpenAperture(float x,float y,float near,float radius)
+        {
+            if(Apertures<apertures.Length)
+                apertures[Apertures++]=new Vector4(x,y,near,radius*radius);
+        }
+
+        internal bool ThroughAperture(Vector3 hit)
+        {
+            for(int i=0;i<Apertures;i++)
+                if(RidgeSelection.InAperture(hit,apertures[i])) return true;
+            return false;
+        }
+
+        private void BeginApertures(ScriptableRenderContext context,Camera camera)
+        {
+            if(camera!=Tactical || Apertures==0) return;
+            Shader.SetGlobalVectorArray(ApertureData,apertures);
+            Shader.SetGlobalInteger(ApertureCount,Apertures);
+        }
+
+        private void EndApertures(ScriptableRenderContext context,Camera camera)
+        {
+            if(camera==Tactical && Apertures>0) Shader.SetGlobalInteger(ApertureCount,0);
+        }
 
         public ViewRig(Transform root, ValleyScene landscape, int renderer = -1)
         {
@@ -73,6 +103,8 @@ namespace Crossing
             Close.GetUniversalAdditionalCameraData().volumeLayerMask = 1 | (1 << 24);
             commandMirror = new RiverMirror(Tactical, "A",renderer,landscape.WideRiver);
             closeMirror = new RiverMirror(Close, "B",renderer,landscape.WideRiver);
+            RenderPipelineManager.beginCameraRendering += BeginApertures;
+            RenderPipelineManager.endCameraRendering += EndApertures;
             if (landscape.WideRiver && GraphicsSettings.TryGetRenderPipelineSettings<UniversalRendererResources>(
                 out var resources) && resources.copyDepthPS)
             {
@@ -162,6 +194,9 @@ namespace Crossing
 
         public void Dispose()
         {
+            RenderPipelineManager.beginCameraRendering -= BeginApertures;
+            RenderPipelineManager.endCameraRendering -= EndApertures;
+            if(Apertures>0) Shader.SetGlobalInteger(ApertureCount,0);
             RenderPipelineManager.beginCameraRendering -= RefreshWaterDepth;
             waterDepth?.Dispose();
             commandMirror.Dispose();

@@ -1,0 +1,484 @@
+#nullable enable
+using System;
+using System.Linq;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        // Only positions, ammunition, initial stance and the empty economy
+        // are staged. Movement, visibility, orders and damage run normally.
+        internal int StageScaleActor(int seat,Hull kind,(int X,int Y) position,int heading=0,bool hold=false)
+        {
+            using var edit=new Scenario.Edit(this);
+            var actor=RidgeAdd(seat,kind,position,heading:heading);
+            if(hold) actor.Fire=FirePolicy.Hold;
+            RefreshBuildings();
+            GridAllocate();
+            return actor.Id;
+        }
+
+        internal void StageScaleDuel()
+        {
+            using var edit=new Scenario.Edit(this);
+            units.RemoveAll(u=>u.Kind!=Hull.Base);
+            stock[0]=stock[1]=rare[0]=rare[1]=0;
+            RefreshBuildings();
+            GridAllocate();
+        }
+    }
+
+    public static partial class DuelChecks
+    {
+        private static Contact ScalePiece(Hull kind,int x,int y,int heading=0,int seat=0) =>
+            new Contact{Kind=kind,X=x,Y=y,Heading=heading,WorldScale=true,Seat=seat,Health=RidgeStats.Hits(kind),
+                Damage=RidgeStats.Damage(kind),Speed=RidgeStats.Speed(kind),Reach=RidgeStats.Range(kind),FaceX=1000};
+
+        private static Duel ScaleBattle(RidgeConfig cfg,bool solo=false,RidgeMap? map=null)
+        {
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,solo,map,worldScale:true);
+            Require(d.Apply(0,Ready) && (d.BothReady || d.Apply(1,Ready)) && d.BothReady,"Scale combat admission");
+            d.StageScaleDuel();
+            return d;
+        }
+
+        // The survey owns terrain and cover. Search its flat inner shelf for
+        // a legal test lot and an open approach along the negative local X axis.
+        private static RidgeSite ScaleLot(Duel d,Hull kind,int gap,int heading=0,int seat=1)
+        {
+            var m=d.View(seat).Layout;
+            for(int x=OriginX+30000;x<=OriginX+64000;x+=2000)
+            for(int y=MinY+12000;y<=MaxY-12000;y+=2000)
+            {
+                var lot=new RidgeSite(true,0,seat,kind,x,y,heading);
+                if(!m.Fits(lot)) continue;
+                var p=lot.ToWorld(-lot.LocalHalfX-gap,0);
+                var edge=lot.ToWorld(-lot.LocalHalfX,0);
+                var lane=lot.ToWorld(-lot.LocalHalfX-2000,0);
+                if(!RidgeConvoy.Fits(m,Hull.Heavy,p.X,p.Y) || !m.Clear(p.X,p.Y,lane.X,lane.Y) ||
+                    !m.FireLine(p.X,p.Y,edge.X,edge.Y)) continue;
+                return lot;
+            }
+            throw new InvalidOperationException($"No clear scale combat lot {kind} {gap} {heading}");
+        }
+
+        private static void ScaleShotGeometry()
+        {
+            var gun=ScalePiece(Hull.Heavy,0,0);
+            var tower=ScalePiece(Hull.Tower,17500,0,0,1);
+            Require(RidgeTargeting.Shot(tower,gun)==(11500,0,0,0) &&
+                RidgeTargeting.Shot(gun,tower)==(0,0,11500,0),"Tower and Heavy used different faces");
+            var depot=ScalePiece(Hull.Depot,0,0,450,1);
+            var site=new RidgeSite(depot);
+            gun.X=site.HalfX; gun.Y=site.HalfY;
+            Require(!site.Contains(gun.X,gun.Y) && RidgeTargeting.Line(gun,depot).Square>3000L*3000,
+                "Empty corner of the broad phase accepted as depot");
+            gun.X=tower.X+6000; gun.Y=tower.Y+6000;
+            Require(RidgeTargeting.Line(gun,tower).Square>2400L*2400,"Empty square corner counted as tower");
+            var dock=ScalePiece(Hull.Dock,0,0,900,1);
+            var pier=RidgePier.For(true);
+            gun.X=pier.WetLength+3000; gun.Y=0;
+            var hit=RidgeTargeting.Shot(gun,dock);
+            Require(hit.TX==pier.WetLength && Math.Abs(hit.TY)==pier.SlipHalf,
+                "A shot down the channel hit open water");
+            var ship=ScalePiece(Hull.Cutter,0,0);
+            gun.X=12000;
+            Require(RidgeTargeting.Shot(ship,gun).X==RidgeScale.Site(Hull.Cutter).HalfY,"Cutter bow");
+            ship.FaceX=0; ship.FaceY=1000;
+            Require(RidgeTargeting.Shot(ship,gun).X==RidgeScale.Site(Hull.Cutter).HalfX,"Cutter beam");
+            var berthed=ScalePiece(Hull.Cutter,pier.BerthDistance,0);
+            int room=pier.SlipHalf-RidgeScale.Site(Hull.Cutter).HalfX;
+            Require(room>0 && RidgeTargeting.Line(berthed,dock).Square==(long)room*room,
+                "Pier shoulder reached across open water");
+            berthed.Y=room;
+            Require(RidgeTargeting.Line(berthed,dock).Square==0 &&
+                RidgeTargeting.Line(dock,berthed).Square==0,"Pier shoulder missed the hull at contact");
+            foreach(Side side in new[]{Side.FarShore,Side.Custodians})
+            {
+                var ferry=ScalePiece(Hull.Ferry,0,0);
+                ferry.Faction=side;
+                Require(RidgeTargeting.Shot(ferry,gun).X==RidgeScale.For(side,Hull.Ferry).HalfY,
+                    $"Wrong {side} hull length");
+                var shop=new CampusReport{X=30000,Y=4000,Heading=1110,WorldScale=true,Independent=true,
+                    Phase=SitePhase.Active,Health=100};
+                var lot=shop.Footprint(1,side);
+                var p=lot.ToWorld(-lot.LocalHalfX-6000,0);
+                var hitShop=RidgeTargeting.WorksLine(RidgeMap.Reference.AtScale(true),
+                    RidgeBody.Point(p.X,p.Y),shop,1,side);
+                Require(lot.Contains(hitShop.TX,hitShop.TY) && Math.Abs(Math.Sqrt(hitShop.Square)-6000)<=1,
+                    $"Rotated {side} work face was replaced by a broad phase or a radius");
+            }
+            var hall=ScalePiece(Hull.Hall,31000,3000,0,1);
+            var armed=ScalePiece(Hull.Base,0,0);
+            for(int i=0;i<3600;i+=73)
+            {
+                armed.Heading=i; hall.Heading=(3*i)%3600;
+                var a=RidgeTargeting.Shot(armed,hall);
+                var b=RidgeTargeting.Shot(hall,armed);
+                Require(a==(b.TX,b.TY,b.X,b.Y) && new RidgeSite(armed).Contains(a.X,a.Y) &&
+                    new RidgeSite(hall).Contains(a.TX,a.TY),$"Reciprocal rotated shot {i}");
+            }
+            gun.WorldScale=tower.WorldScale=false;
+            Require(RidgeTargeting.Point(gun,tower)==(tower.X,tower.Y),"Historical centre targeting changed");
+        }
+
+        private static void ScaleAttackBoundary()
+        {
+            foreach(int delta in new[]{0,1,1000,1001})
+            {
+                var d=ScaleBattle(Preset((GridField("fog"),0)));
+                int gap=11500+delta;
+                var lot=ScaleLot(d,Hull.Tower,gap);
+                int tower=d.StageScaleActor(1,Hull.Tower,(lot.X,lot.Y));
+                int gun=d.StageScaleActor(0,Hull.Heavy,lot.ToWorld(-lot.LocalHalfX-gap,0));
+                var view=d.View(1);
+                bool preview=RidgeTargeting.CanAttack(view,view.Units.Single(c=>c.Id==tower),view.Units.Single(c=>c.Id==gun));
+                bool accepted=d.Apply(1,new Directive(Maneuver.Attack,tower,gun));
+                Require(accepted==(delta==0) && accepted==preview,$"Tower preview and order at {gap}");
+                d.Step();
+                var report=d.View(0);
+                Require(report.Events.Any(e=>e.Source==gun && e.Target==tower &&
+                        e.TX==lot.X-lot.LocalHalfX && e.TY==lot.Y)==(delta<=1000) &&
+                    report.Events.Any(e=>e.Source==tower && e.Target==gun)==(delta==0),
+                    $"Unshared range boundary at {gap}");
+            }
+            foreach(int gap in new[]{25000,25001})
+            {
+                var d=ScaleBattle(Preset((GridField("fog"),0),(GridField("rangePercent"),200),
+                    (GridField("Heavy.rangeMm"),12500)));
+                var lot=ScaleLot(d,Hull.Depot,gap);
+                int target=d.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y));
+                int gun=d.StageScaleActor(0,Hull.Heavy,lot.ToWorld(-lot.LocalHalfX-gap,0));
+                d.Step();
+                Require(d.View(0).Events.Any(e=>e.Source==gun && e.Target==target)==(gap==25000),
+                    $"Maximum personal base range and 200% modifier at {gap}");
+            }
+            // At 50% the stock Guard has exactly 4.5 m. A 3-4-5 diagonal
+            // touches a real corner, while a further millimetre must miss.
+            foreach(int delta in new[]{0,1})
+            {
+                var d=ScaleBattle(Preset((GridField("fog"),0),(GridField("rangePercent"),50)));
+                var lot=ScaleLot(d,Hull.Depot,4500,900);
+                var edge=lot.ToWorld(-lot.LocalHalfX,-lot.LocalHalfY);
+                var p=lot.ToWorld(-lot.LocalHalfX-2700,-lot.LocalHalfY-3600-delta);
+                var map=d.View(0).Layout;
+                Require(RidgeConvoy.Fits(map,Hull.Patrol,p.X,p.Y) && map.FireLine(p.X,p.Y,edge.X,edge.Y),
+                    "Diagonal Guard control position");
+                int target=d.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y),lot.Heading);
+                int gun=d.StageScaleActor(0,Hull.Patrol,p);
+                var view=d.View(0);
+                var guard=view.Units.Single(c=>c.Id==gun);
+                var depot=view.Units.Single(c=>c.Id==target);
+                Require(guard.Reach==4500 && RidgeTargeting.Point(guard,depot)==edge &&
+                    RidgeTargeting.Within(view.Layout,guard,depot,guard.Reach)==(delta==0),
+                    $"Diagonal Guard preview at {delta}");
+                d.Step();
+                var shot=d.View(0).Events.Where(e=>e.Source==gun && e.Target==target).ToArray();
+                Require(delta==0 ? shot.Length==1 && (shot[0].TX,shot[0].TY)==edge : shot.Length==0,
+                    $"Diagonal Guard contact at {delta}");
+            }
+        }
+
+        private static void ScaleApproaches()
+        {
+            var cfg=Preset((GridField("fog"),0),(GridField("Patrol.rangeMm"),8000),(GridField("rangePercent"),50));
+            foreach(Hull kind in new[]{Hull.Base,Hull.Depot,Hull.Tower,Hull.Hall})
+            {
+                var d=ScaleBattle(cfg);
+                const int gap=10500;
+                int heading=kind==Hull.Tower ? 0 : 370;
+                var lot=ScaleLot(d,kind,gap,heading);
+                int target=d.StageScaleActor(1,kind,(lot.X,lot.Y),heading,true);
+                int gun=d.StageScaleActor(0,Hull.Patrol,lot.ToWorld(-lot.LocalHalfX-gap,0));
+                Require(d.Apply(0,new Directive(Maneuver.Attack,gun,target,flags:OrderFlags.Direct)),
+                    $"Approach order on {kind}");
+                Until(d,450,()=>d.View(0).Events.Any(e=>e.Source==gun && e.Target==target),
+                    $"4 m Guard could not fire at rotated {kind}");
+                var hit=d.View(0).Events.First(e=>e.Source==gun && e.Target==target);
+                long dx=hit.X-hit.TX,dy=hit.Y-hit.TY;
+                Require(dx*dx+dy*dy<=4000L*4000 && lot.Contains(hit.TX,hit.TY) &&
+                    !lot.Blocks(hit.X,hit.Y),$"Guard fired from an invalid approach to {kind}");
+            }
+        }
+
+        private static void ScaleFocus()
+        {
+            foreach(var mode in new[]{OrderFlags.Direct,OrderFlags.Cautious,OrderFlags.None})
+            {
+                var d=ScaleBattle(Preset((GridField("magazine"),1),(GridField("fog"),0)));
+                var lot=ScaleLot(d,Hull.Depot,15500);
+                int target=d.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y));
+                var origin=lot.ToWorld(-lot.LocalHalfX-15500,0);
+                int gun=d.StageScaleActor(0,Hull.Heavy,origin);
+                // The approach segment is clear by construction. Stop the
+                // decoy beyond the first firing position on that segment.
+                int decoy=d.StageScaleActor(1,Hull.Worker,(origin.X+7300,origin.Y));
+                if(mode!=OrderFlags.None) Require(d.Apply(0,new Directive(Maneuver.Attack,gun,target,flags:mode)),
+                    "Explicit Heavy focus");
+                d.Step();
+                if(mode!=OrderFlags.Direct)
+                {
+                    Require(Actor(d,0,gun).Rounds==0 && d.View(0).Events.Any(e=>e.Source==gun && e.Target==decoy),
+                        "Free fire ignored an available target");
+                    continue;
+                }
+                Require(Actor(d,0,gun).Rounds==1 && Actor(d,0,gun).FiringAt<0,"Heavy wasted the final round");
+                Until(d,240,()=>Actor(d,0,gun).Rounds==0,"Heavy never spent the reserved round");
+                Require(d.View(0).Events.Any(e=>e.Source==gun && e.Target==target) &&
+                    Actor(d,1,decoy).Health==RidgeStats.Hits(Hull.Worker),"Strict focus hit the wrong target");
+            }
+        }
+
+        private static void ScaleVisibility()
+        {
+            var cfg=Preset((GridField("sightPercent"),50));
+            foreach(int gap in new[]{9500,9501})
+            {
+                var d=ScaleBattle(cfg);
+                var lot=ScaleLot(d,Hull.Base,gap);
+                int hq=d.StageScaleActor(1,Hull.Base,(lot.X,lot.Y),hold:true);
+                int gun=d.StageScaleActor(0,Hull.Heavy,lot.ToWorld(-lot.LocalHalfX-gap,0));
+                d.Step();
+                bool seen=gap==9500;
+                var view=d.View(0);
+                Require(view.Units.Any(c=>c.Id==hq)==seen && view.Events.Any(e=>e.Target==hq)==seen &&
+                    d.Apply(0,new Directive(Maneuver.Attack,gun,hq))==seen,$"Low sight and attack disagree, gap {gap}");
+                // A 9.5 m wall gap does not put the attacker within the HQ's
+                // independent 9.5 m sensor, even though its gun can reach.
+                var defender=d.View(1);
+                Require(!defender.Units.Any(c=>c.Id==gun) && !d.Apply(1,new Directive(Maneuver.Attack,hq,gun)),
+                    "A wall gave an observer unearned vision");
+                if(seen)
+                    Require(defender.Events.Any(e=>e.Target==hq && e.Source==-1 &&
+                        (e.X,e.Y,e.TX,e.TY)==(lot.X,lot.Y,lot.X,lot.Y)),"Hidden impact disclosed the firing bearing");
+            }
+            var moving=ScaleBattle(RidgeConfig.Default,true);
+            var destination=ScaleLot(moving,Hull.Depot,15000);
+            int depot=moving.StageScaleActor(1,Hull.Depot,(destination.X,destination.Y));
+            int heavy=moving.StageScaleActor(0,Hull.Heavy,destination.ToWorld(-destination.LocalHalfX-15000,0));
+            Require(moving.Apply(0,new Directive(Maneuver.Attack,heavy,depot,flags:OrderFlags.Direct)),
+                "Visible target not admitted for pursuit");
+            moving.Step();
+            var before=Actor(moving,0,heavy);
+            Require(before.AttackId==depot && before.State==Work.Attack,"Direct pursuit dropped before sight loss");
+            Order(moving,0,Maneuver.Tune,GridField("sightPercent"),50,moving.ConfigRevision);
+            moving.Step();
+            var after=Actor(moving,0,heavy);
+            Require(after.AttackId<0 && after.State==Work.Idle && At(after,(before.X,before.Y)) &&
+                moving.View(0).Units.All(c=>c.Id!=depot),"Pursuit tracked a target after losing disclosure");
+        }
+
+        private static void ScaleTowerPlan()
+        {
+            var d=ScaleBattle(Preset((GridField("fog"),0),(GridField("rangePercent"),50)));
+            var v=d.View(0);
+            var lot=ScaleLot(d,Hull.Base,23000,0,0);
+            var owner=ScalePiece(lot.Kind,lot.X,lot.Y);
+            var policy=new RidgeDefence(v,owner);
+            var watch=ScalePiece(Hull.Tower,lot.X-19000,lot.Y);
+            watch.Reach=v.Config.Reach(Hull.Tower);
+            Require(!RidgeTargeting.Within(v.Layout,watch,owner.X,owner.Y,watch.Reach) &&
+                policy.Coverage(watch)>0,"Short-range tower failed to guard an exposed approach");
+            watch.X-=20000;
+            Require(policy.Coverage(watch)==0,"Distant tower counted as a defence");
+
+            // Give the controller a reported raider out of engagement range.
+            // Only the opening threat is staged. The controller chooses the
+            // building and its coordinates through normal order validation.
+            for(int seat=0;seat<2;seat++)
+            {
+                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,d.Config,worldScale:true);
+                Require(game.Apply(0,Ready) && game.Apply(1,Ready),"AI deployment");
+                var home=Own(game,seat,Hull.Base);
+                int sign=seat==0 ? 1 : -1;
+                var map=game.View(seat).Layout;
+                int raid=Enumerable.Range(24,24).Select(n=>home.X+sign*n*1000)
+                    .First(x=>RidgeConvoy.Fits(map,Hull.Patrol,x,home.Y));
+                game.StageScaleActor(1-seat,Hull.Patrol,(raid,home.Y),hold:true);
+                var before=game.View(seat);
+                Directive chosen=default;
+                Duel.TrialOpponent()(before,(bank,order)=>
+                {
+                    if(!game.Apply(bank,order)) return false;
+                    if(order.Action==Maneuver.PlaceTower) chosen=order;
+                    return true;
+                });
+                Require(chosen.Action==Maneuver.PlaceTower,$"Controller {seat} did not protect its opening");
+                var proposed=ScalePiece(Hull.Tower,chosen.X,chosen.Y,chosen.Heading,seat);
+                proposed.Reach=before.Config.Reach(Hull.Tower);
+                Require(new RidgeDefence(before,home).Coverage(proposed)>0 &&
+                    !RidgeTargeting.Within(before.Layout,proposed,home.X,home.Y,proposed.Reach),
+                    $"Controller {seat} protected the pivot instead of a working approach");
+            }
+        }
+
+        private static void ScalePersonalRange()
+        {
+            int key=GridField("Patrol.rangeMm");
+            var cfg=Preset((key,8000),(GridField("rangePercent"),50),(GridField("fog"),0));
+            var d=ScaleBattle(cfg,true);
+            var lot=ScaleLot(d,Hull.Depot,6000);
+            int target=d.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y));
+            int gun=d.StageScaleActor(0,Hull.Patrol,lot.ToWorld(-lot.LocalHalfX-6000,0));
+            d.Step();
+            Require(Actor(d,0,gun).Reach==4000 && d.View(0).EventSerial==0,"Short control reached 6 m");
+            Order(d,0,Maneuver.TuneActor,gun,RidgeScope.Pack(key,12500),d.ConfigRevision);
+            d.Step();
+            Require(Actor(d,0,gun).Reach==6250 && d.Config.Reach(Hull.Patrol)==4000 &&
+                d.View(0).Events.Any(e=>e.Source==gun && e.Target==target),"Personal range missed the depot wall");
+        }
+
+        private static void ScaleLastGuns()
+        {
+            foreach(var test in new (int Gap,bool Fog,bool Dead)[]{(12000,false,false),(12001,false,true),(9000,true,true)})
+            {
+                var d=ScaleBattle(Preset((GridField("fog"),test.Fog?1:0),(GridField("sightPercent"),50)));
+                var board=d.View(0).Layout;
+                int half=RidgeScale.Site(Hull.Base).HalfX;
+                bool staged=false;
+                for(int x=OriginX+22000;!staged && x<=OriginX+OuterToe;x+=1000)
+                for(int y=MinY+7000;!staged && y<=MaxY-7000;y+=1000)
+                {
+                    var a=new RidgeSite(true,0,0,Hull.Base,x,y);
+                    var b=new RidgeSite(true,0,1,Hull.Base,x+2*half+test.Gap,y);
+                    if(!board.Fits(a) || !board.Fits(b) || !board.FireLine(x+half,y,b.X-half,y)) continue;
+                    d.StageScaleActor(0,Hull.Base,(a.X,a.Y),hold:true);
+                    d.StageScaleActor(1,Hull.Base,(b.X,b.Y),hold:true);
+                    staged=true;
+                }
+                Require(staged,"Last-gun free sites");
+                d.Step();
+                Require(d.View(0).DeadPosition==test.Dead && d.View(1).DeadPosition==test.Dead &&
+                    d.Winner==(test.Dead?2:-1),$"Last guns disagreed with range or sight at {test.Gap}");
+            }
+        }
+
+        private static void ScaleCoastalFire()
+        {
+            var chart=RidgeMap.Generate(615,false).WithFrontier(true,true).WithCoast();
+            var cfg=Preset((GridField("fog"),0),(GridField("worksEnabled"),0),(GridField("Cutter.rangeMm"),20000));
+            var sea=chart.AtScale(true).Coast!;
+            var board=chart.AtScale(true).WithSites(Array.Empty<RidgeSite>());
+            const int stop=RidgeCoast.StandOff+1;
+            int bow=RidgeScale.Site(Hull.Cutter).HalfY,reach=cfg.Range(Hull.Cutter);
+            // Two public views of the same firing segment must reconstruct
+            // the fleet's own heading and the opposing faction's true length.
+            foreach(int owner in new[]{0,1})
+            {
+                var game=ScaleBattle(cfg,map:chart);
+                var faction=game.View(owner).Own;
+                int span=bow+reach+RidgeScale.For(faction,Hull.Ferry).HalfY;
+                var start=sea.WaterBoxes.ToArray().Select(p=>(X:p.L+RidgeCoast.StandOff+1,Y:(p.T+p.B)/2))
+                    .First(p=>sea.Clear(p.X,p.Y,p.X+span,p.Y));
+                int gun=game.StageScaleActor(1-owner,Hull.Cutter,start);
+                int ferry=game.StageScaleActor(owner,Hull.Ferry,(start.X+span,start.Y));
+                game.Step();
+                foreach(int seat in new[]{0,1})
+                {
+                    var view=ShelterPacket(game,seat);
+                    var a=view.Units.Single(c=>c.Id==gun);
+                    var b=view.Units.Single(c=>c.Id==ferry);
+                    var hit=RidgeTargeting.Shot(a,b);
+                    Require(b.Faction==faction && hit.X==start.X+bow && hit.TX-hit.X==reach &&
+                        view.Events.Any(e=>e.Source==gun && e.Target==ferry && e.TX==hit.TX),
+                        $"Wire and authority disagree on {faction} ship extent for seat {seat}");
+                }
+            }
+            int inset=reach+bow-stop;
+            var size=RidgeScale.Site(Hull.Depot);
+            int margin=size.HalfX+inset+2;
+            bool docked=false,coastal=false,screened=false;
+            foreach(var edge in sea.Shores)
+            {
+                if(edge.Region!=1 || edge.DY!=-1) continue;
+                for(int along=margin;along<=edge.Length-margin;along+=1000)
+                {
+                    var q=edge.At(along);
+                    // At this inclination the sensor ray clears the bank but
+                    // the muzzle ray from the bow touches the crest. A live
+                    // sighting cannot turn that contact into a valid shot.
+                    if(!screened)
+                    {
+                        var control=Preset((GridField("fog"),0),(GridField("worksEnabled"),0));
+                        var landing=q.At(stop);
+                        var target=q.At(-control.Range(Hull.Cutter)-bow+stop-size.HalfY);
+                        int face=target.Y-size.HalfY;
+                        if(sea.Clear(q.Exit.X,q.Exit.Y,landing.X,landing.Y) &&
+                            board.Fits(new RidgeSite(true,0,1,Hull.Depot,target.X,target.Y)) &&
+                            board.FireLine(landing.X,landing.Y,target.X,face) &&
+                            !board.FireLine(landing.X,landing.Y+bow,target.X,face))
+                        {
+                            var game=ScaleBattle(control,map:chart);
+                            int site=game.StageScaleActor(1,Hull.Depot,target);
+                            int cutter=game.StageScaleActor(0,Hull.Cutter,q.Exit);
+                            March(game,0,cutter,landing);
+                            Until(game,15*Rate,()=>At(Actor(game,0,cutter),landing),"Screened coastal approach");
+                            var report=game.View(0);
+                            var ray=RidgeTargeting.Line(report.Units.Single(c=>c.Id==cutter),
+                                report.Units.Single(c=>c.Id==site));
+                            int limit=control.Range(Hull.Cutter);
+                            Require(ray.Square==(long)limit*limit && !ray.Within(report.Layout,limit) &&
+                                report.EventSerial==0,"A sighting allowed a shot through the bank");
+                            screened=true;
+                        }
+                    }
+                    if(!docked && sea.TryDock(q.X,q.Y,out var shore,heading:0))
+                    {
+                        var pier=RidgeSiting.Site(board,0,1,Hull.Dock,q.X,q.Y);
+                        if(board.Fits(pier) && sea.Navigable(shore.Exit.X,shore.Exit.Y))
+                        {
+                            var game=ScaleBattle(cfg,map:chart);
+                            int target=game.StageScaleActor(1,Hull.Dock,(q.X,q.Y));
+                            int gun=game.StageScaleActor(0,Hull.Cutter,shore.Exit);
+                            game.Step();
+                            Require(game.View(0).Events.Any(e=>e.Source==gun && e.Target==target &&
+                                Math.Abs(e.TX-q.X)>=shore.Pier.SlipHalf && e.TY==q.Y-shore.Pier.WetLength),
+                                "Cutter shot missed both pier arms");
+                            docked=true;
+                        }
+                    }
+                    if(!coastal)
+                    {
+                        var p=q.At(-inset-size.HalfY);
+                        var shot=q.At(stop);
+                        if(!sea.Clear(q.Exit.X,q.Exit.Y,shot.X,shot.Y) ||
+                            !board.FireLine(shot.X,shot.Y+bow,p.X,p.Y-size.HalfY) ||
+                            !board.Fits(new RidgeSite(true,0,1,Hull.Depot,p.X,p.Y)) ||
+                            !board.Fits(new RidgeSite(true,0,1,Hull.Depot,p.X,p.Y+1))) continue;
+                        for(int offset=1;offset>=0;offset--)
+                        {
+                            var game=ScaleBattle(cfg,map:chart);
+                            int site=game.StageScaleActor(1,Hull.Depot,(p.X,p.Y+offset));
+                            int cutter=game.StageScaleActor(0,Hull.Cutter,q.Exit);
+                            game.Step();
+                            Require(game.View(0).DeadPosition==(offset==1),$"Last coastal shot plus {offset} mm");
+                            if(offset!=0) continue;
+                            Require(game.Apply(0,new Directive(Maneuver.Attack,cutter,site,flags:OrderFlags.Direct)),
+                                "Last coastal attack rejected");
+                            Until(game,15*Rate,()=>game.View(0).Events.Any(e=>e.Source==cutter && e.Target==site &&
+                                e.TY==p.Y-size.HalfY),"Last legal bow shot never struck the dry face");
+                        }
+                        coastal=true;
+                    }
+                    if(coastal && docked && screened) return;
+                }
+            }
+            throw new InvalidOperationException($"Missing coastal test geometry. Dock {docked}, shore {coastal}, crest {screened}");
+        }
+
+        internal static void ScaleCombat()
+        {
+            ScaleShotGeometry();
+            ScaleAttackBoundary();
+            ScaleApproaches();
+            ScaleFocus();
+            ScaleVisibility();
+            ScalePersonalRange();
+            ScaleLastGuns();
+            ScaleCoastalFire();
+            ScaleTowerPlan();
+            Console.WriteLine("PASS scale combat geometry, exact reach, rotated pursuit, focus, disclosure and approach coverage");
+        }
+    }
+}

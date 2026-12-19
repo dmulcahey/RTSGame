@@ -41,6 +41,9 @@ namespace Crossing
 
         private void ResetRidge()
         {
+            ResetAim();
+            fieldGesture=FieldGesture.Context;
+            cautiousTravel=autoRally=exactGroup=false;
             CloseOperations();
             ClearBridgeSite();
             ClearCampusSite();
@@ -132,6 +135,7 @@ namespace Crossing
 
         private void ShowAdmin()
         {
+            if (!planning && view?.Layout.WorldScale==true) CancelBuild();
             ClearBridgeSite();
             ClearCampusSite();
             if (planning) { Notice("Resume your plan with P before opening Admin."); return; }
@@ -144,6 +148,7 @@ namespace Crossing
 
         private void ConfirmConcede()
         {
+            if (view?.Layout.WorldScale==true) CancelBuild();
             ClearBridgeSite();
             ClearCampusSite();
             if (view==null || view.Winner>=0 || adminOpen) return;
@@ -155,6 +160,8 @@ namespace Crossing
 
         private void CancelBuild()
         {
+            ResetAim();
+            fieldGesture=FieldGesture.Context;
             ClearOperationTarget();
             ClearBridgeSite();
             ClearCampusSite();
@@ -253,6 +260,11 @@ namespace Crossing
             if (!CanCommand) return;
             var v=view!;
             if (!CanTrainSelection(v,kind)) { Notice("Check cost, queue space and unit capacity."); return; }
+            if (v.Layout.WorldScale && RidgeDesigns.Landmark(kind))
+            {
+                RidgeOrders.Train(v,selected,kind,d=>BeginOperationSite(v,d));
+                return;
+            }
             if (RidgeOrders.Train(v,selected,kind,Send)>0)
                 Acknowledge($"Requested {RidgeOrders.Name(kind)} production.");
         }
@@ -282,7 +294,8 @@ namespace Crossing
             if (studyRequest==null) return;
             if (message!=studyRequest || Time.unscaledTime>=until) { studyRequest=null; return; }
             // Coalescing can skip the whole in-progress view of a short study.
-            bool received=v.Research==requestedProject && v.ResearchSite==requestedSite;
+            bool received=RidgeSelection.Find(v,requestedSite) is Contact lab &&
+                RidgeAdvance.StudyAt(v,lab).Id==requestedProject;
             if (!received && v.Doctrine!=requestedProject && v.Fit!=requestedProject &&
                 !(requestedProject==3 && v.Siege) &&
                 !(requestedProject==RidgeAdvance.Network && v.NetworkBuilt)) return;
@@ -295,13 +308,17 @@ namespace Crossing
         {
             if (!CanCommand) return;
             var v=view!;
-            if (v.Research!=paintedProject || siteId!=paintedSite) return;
+            if (RidgeSelection.Find(v,siteId) is not Contact site ||
+                !v.Layout.WorldScale && (v.Research!=paintedProject || siteId!=paintedSite)) return;
+            int project=RidgeAdvance.StudyAt(v,site).Id;
             if (RidgeOrders.CancelStudy(v,selected,siteId,Send))
-                Acknowledge($"Cancellation requested   ·   {RidgeAdvance.Name(v.Own,v.Research)}");
+                Acknowledge($"Cancellation requested   ·   {RidgeAdvance.Name(v.Own,project)}");
         }
 
         private void BeginFreePreview(Hull kind,int revision)
         {
+            ResetAim();
+            fieldGesture=FieldGesture.Context;
             CloseOperations();
             campusOpen=tacticsOpen=crossingsOpen=rosterOpen=utilitiesOpen=ordersOpen=false;
             dragging=clean=false;
@@ -333,12 +350,16 @@ namespace Crossing
             message="";
         }
 
-        private void StopSelection()
+        private void StopSelection()=>StopSelection(false);
+
+        private void StopSelection(bool reset)
         {
             if (!CanCommand) return;
             CancelBuild();
-            int count=RidgeOrders.Stop(view!,selected,Send);
-            if (count>0) Acknowledge($"Stop requested   ·   {count} selected");
+            var v=view!;
+            int count=RidgeOrders.Stop(v,selected,d=>Send(reset && v.Layout.WorldScale ?
+                new Directive(d.Action,d.Unit,flags:OrderFlags.Reset) : d));
+            if (count>0) Acknowledge((reset ? "Stop and reset" : "Stop")+$" requested   ·   {count} of {selected.Count}");
         }
 
         // UI labels are extensions of world targets. Their live IDs are
@@ -360,25 +381,42 @@ namespace Crossing
             return RidgeSelection.TargetAt(ridge!,v,pixel);
         }
 
-        private RidgeOrders.Order ResolveRidge(DuelView v,Vector2 pixel) =>
-            RidgeOrders.Resolve(v,selected,placement.HasValue && v.Layout.FreePlacement ?
-                RidgeSelection.SiteAt(ridge!,v,pixel,placement.Value) : RidgeTarget(v,pixel),placement);
+        private RidgeOrders.Order ResolveRidge(DuelView v,Vector2 pixel)
+        {
+            var gesture=v.Layout.WorldScale && !placement.HasValue ? Gesture : FieldGesture.Context;
+            var target=placement.HasValue && v.Layout.FreePlacement ? PlacementTarget(v,pixel,placement.Value) :
+                gesture==FieldGesture.Context ? RidgeTarget(v,pixel) : BareGround(pixel);
+            int heading=placement.HasValue ? PlacementHeading(v,placement.Value,target) : 0;
+            var order=RidgeOrders.Resolve(v,selected,target,placement,heading);
+            if (!v.Layout.WorldScale || !order.Allowed) return order;
+            if (gesture==FieldGesture.AttackMove && order.Action!=Maneuver.March)
+                return new RidgeOrders.Order("Choose mobile crews to attack-move.");
+            return order.WithIntent(IntentFlags(order.Action,gesture));
+        }
 
         private string RidgeHint(DuelView v)
         {
             if (PlacingCampus) return CampusSiteHint;
-            if (PlacingBridge) return BridgeSiteHint;
+            if (PlacingBridge) return v.Layout.FreeSpans ? FreeBridgeHint : BridgeSiteHint;
             const string help="Shift-click toggles    1–9 recall    Ctrl/Cmd + number saves    Add Shift to detach selected";
             var pixel=(Vector2)Input.mousePosition;
-            if (dragging || !ridge!.Lens.pixelRect.Contains(pixel) || ui.Hit(Pointer,false)) return help;
+            if (dragging || !ridge!.Lens.pixelRect.Contains(pixel) || ui.Hit(Pointer,false))
+                return v.Layout.WorldScale ? "Shift + right-click queues    Alt moves    X attack-moves    O order options" : help;
             var order=ResolveRidge(v,pixel);
             if (!order.Allowed) return order.Hint;
+            if (v.Layout.WorldScale && !placement.HasValue)
+            {
+                string label=CommandLabel(order);
+                string how=(order.Flags&OrderFlags.Append)!=0 ? "Queue" : "Right-click";
+                return how+"   ·   "+(label.Length==0 ? order.Hint : label+"   ·   "+order.Hint)+
+                    (RidgeStanding.Queueable(order.Action) ? "   ·   Shift queues   ·   O options" : "");
+            }
             return (placement.HasValue ? "Left-click   ·   " : "Right-click   ·   ")+order.Hint;
         }
 
         private void DispatchRidge(DuelView v,Vector2 pixel)
         {
-            if (!CanCommand || view!=v || ui.Hit(new Vector2(pixel.x,Screen.height-pixel.y),false)) return;
+            if (!CanCommand || view!=v || !ConfirmPinned && ui.Hit(new Vector2(pixel.x,Screen.height-pixel.y),false)) return;
             if (placement.HasValue && v.Layout.FreePlacement && placementRevision!=v.ConfigRevision)
             { CancelBuild(); Notice("Rules changed. Choose the action again."); return; }
             if (placement==Hull.Ferry && !SelectedFerry(v,landingFerry))
@@ -392,7 +430,8 @@ namespace Crossing
                 return;
             }
             var priorNotice=(message,until);
-            int n=RidgeOrders.Issue(v,selected,order,Send);
+            int n=RidgeOrders.Issue(v,selected,order,SendIntent);
+            if (n<order.Eligible && planning && !addingPlan && (message,until)!=priorNotice) return;
             if (n==0)
             {
                 // A full private plan or failed send supplies a specific reason.
@@ -404,6 +443,8 @@ namespace Crossing
                 return;
             }
             placement=null;
+            ResetAim();
+            fieldGesture=FieldGesture.Context;
             if (RidgeSiting.IsPlacement(order.Action) || order.Action==Maneuver.ResumeSite)
             {
                 RequestSiteOrder(v,order);
@@ -417,6 +458,14 @@ namespace Crossing
                 Maneuver.March=>"Move", Maneuver.ClearSite=>"Clearing", Maneuver.Land=>"Landing",
                 Maneuver.Shelter=>"Boarding", _=>order.Action.ToString()
             };
+            string label=CommandLabel(order);
+            if (v.Layout.WorldScale && label.Length>0) action=label;
+            if ((order.Flags&OrderFlags.Append)!=0) action="Queue "+action;
+            if (v.Layout.WorldScale && (n<order.Eligible || order.Eligible<selected.Count))
+            {
+                Acknowledge($"{action}   ·   {n} sent   ·   {order.Eligible-n} unsent   ·   {selected.Count-order.Eligible} ineligible");
+                return;
+            }
             Acknowledge(n==order.Eligible ? $"{action} requested   ·   {n} ordered" :
                 $"{action} requested   ·   {n} of {order.Eligible} ordered");
         }
@@ -425,6 +474,7 @@ namespace Crossing
         {
             addingPlan=false;
             var v=view;
+            if (ReadCoordinates(v)) return;
             if (LibraryInput(pointer)) return;
             if (Input.GetKeyDown(KeyCode.Escape))
             {
@@ -432,7 +482,8 @@ namespace Crossing
                 else if (ExitHomestead()) return;
                 else if (ChoosingOperationTarget) ClearOperationTarget();
                 else if (operationsOpen) ToggleOperations();
-                else if (placement.HasValue || PlacingBridge || PlacingCampus) CancelBuild();
+                else if (placement.HasValue || PlacingBridge || PlacingCampus || positioningOperation ||
+                    fieldGesture!=FieldGesture.Context) CancelBuild();
                 else if (ordersOpen) ToggleOrders();
                 else if (campusOpen) ToggleCampus();
                 else if (utilitiesOpen) ToggleUtilities();
@@ -484,6 +535,7 @@ namespace Crossing
             var pixel=(Vector2)Input.mousePosition;
             bool blocked=ui.Hit(pointer,false) || !fieldView.Lens.pixelRect.Contains(pixel);
             siteOverHud=blocked;
+            if (!chord && v.Layout.WorldScale && AdjustAim(v,pixel)) return;
             if (!chord) fieldView.Navigate(blocked);
             if (!chord && Input.GetKeyDown(KeyCode.L)) { ToggleOperations(); return; }
             if (!chord && Input.GetKeyDown(KeyCode.P) && SoloAdmin(v)) { TogglePlanning(); return; }
@@ -503,13 +555,13 @@ namespace Crossing
             if (!chord && Input.GetKeyDown(KeyCode.I)) { SelectIdle(); return; }
             if (!chord && Input.GetKeyDown(KeyCode.B)) { SelectHQ(); return; }
 
-            if (CampusSiteInput(v,pixel,blocked) || BridgeSiteInput(v,pixel,blocked)) return;
+            if (OperationSiteInput(v,pixel,blocked) || CampusSiteInput(v,pixel,blocked) || BridgeSiteInput(v,pixel,blocked)) return;
             if (operationsOpen && OperationInput(v,pixel,blocked,chord)) return;
-            if (!blocked && placement is Hull kind && RidgeDesigns.Added(kind))
+            if ((!blocked || ConfirmPinned) && placement is Hull kind && (RidgeDesigns.Added(kind) || v.Layout.WorldScale))
             {
-                if (!chord && (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)))
+                if (!chord && ConfirmPoint)
                 { DispatchRidge(v,pixel); return; }
-                if (!Input.GetMouseButtonDown(0) && !Input.GetMouseButtonDown(1))
+                if (RidgeDesigns.Added(kind) && !Input.GetMouseButtonDown(0) && !Input.GetMouseButtonDown(1))
                     PreviewOperationSite(v,kind,pixel);
             }
             if (Input.GetMouseButtonDown(1))
@@ -548,8 +600,8 @@ namespace Crossing
             if (watch!=null && v!=null) { DrawWatch(v); return; }
             if (adminOpen) { DrawAdmin(v); return; }
             if (painted==Sheet.Clean) return;
-            if (v!=null && painted==Sheet.Command) { RidgePanel(v); return; }
-            if (v!=null && painted==Sheet.Ready && DrawHomestead(v)) return;
+            if (v!=null && painted==Sheet.Command) { RidgePanel(v); DrawAimControls(v); return; }
+            if (v!=null && painted==Sheet.Ready && DrawHomestead(v)) { DrawAimControls(v); return; }
             if (v==null) RidgeLobby(ui.W,ui.H);
             else RidgePrompt(v);
 
@@ -577,6 +629,9 @@ namespace Crossing
                     done ? "Match complete" : "Your opponent wins if you surrender.";
                 ui.Text(new Rect(x+12,y+53,616,34),line,17,Quiet,false,TextAnchor.MiddleCenter);
             }
+            else if (v.DeploymentConflict)
+                ui.Fit(new Rect(x+12,y+53,616,34),"Starting positions overlap. Move your HQ or crew and ready again.",
+                    17,Amber,true,TextAnchor.MiddleCenter);
             else OpeningPrompt(v,x,y);
             if (done)
                 ui.Button(new Rect(x+170,y+101,300,49),"Return to lobby",Leave,true,
@@ -594,7 +649,7 @@ namespace Crossing
                 bool ready=v.Plan==0;
                 ui.Button(ready ? new Rect(x+18,y+101,142,49) : new Rect(x+32,y+101,202,49),"Leave lobby",Leave);
                 if (ready)
-                    ui.Button(new Rect(x+168,y+101,162,49),"Place HQ",BeginHomestead,
+                    ui.Button(new Rect(x+168,y+101,162,49),v.Layout.WorldScale ? "HQ and crew" : "Place HQ",BeginHomestead,
                         enabled:v.Layout.FreePlacement && !homePending);
                 var accept=ready ? new Rect(x+338,y+101,284,49) : new Rect(x+250,y+101,358,49);
                 if (v.Plan==0 && v.Solo)

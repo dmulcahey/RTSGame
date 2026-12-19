@@ -129,19 +129,23 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     if (planted)
     {
         float signPair = side * fore * sign(plant.w);
-        float4 stepPose = signPair > 0 ? plant : UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _HeavySwing);
+        float4 flight = UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _HeavySwing);
+        float4 stepPose = signPair > 0 ? plant : flight;
+        // Rotate the planted plane in physical metres before returning
+        // to authored link coordinates. Legacy carriers supply no ratio.
+        float2 axes = float2(flight.w < 0 ? -flight.w : 1.0, 1.0);
         float angle = stepPose.z;
         soleTurn = float2(sqrt(saturate(1-angle*angle)),angle);
-        float ankleX = heavy ? _HeavySplay.x + (fore > 0 ? _HeavySplay.y : _HeavySplay.z) : .395;
+        float ankleX = _HeavySplay.x + (fore > 0 ? _HeavySplay.y : _HeavySplay.z);
         float2 pivot = float2(side * ankleX, ankle.y);
-        float2 offset = stepPose.xy + RotatePlane(pivot,soleTurn)-pivot;
+        float2 offset = stepPose.xy + RotatePlane(pivot * axes,soleTurn) / axes - pivot;
         lateral = offset.x;
         lift = signPair > 0 ? 0 : abs(plant.w)-1;
         footTravel = float2(_HeavyFoot.w * lift,offset.y);
         if (joint.x > 3.5 && joint.x < 4.5)
         {
-            p.xz = RotatePlane(p.xz,soleTurn) + stepPose.xy;
-            n.xz = RotatePlane(n.xz,soleTurn);
+            p.xz = RotatePlane(p.xz * axes,soleTurn) / axes + stepPose.xy;
+            n.xz = RotatePlane(n.xz / axes,soleTurn) * axes;
             p.y += footTravel.x;
             return;
         }
@@ -160,7 +164,7 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     float2 movedOrigin = 0;
     float2 fromPlane = float2(1, 0);
     float2 lean = float2(1, 0);
-    float2 axle = float2(.395 * side, newHip.x);
+    float2 axle = float2(_HeavySplay.x * side, newHip.x);
     if (heavy)
     {
         // The feet plant on straight tracks. The leg rotates in the vertical

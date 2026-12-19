@@ -59,7 +59,11 @@ namespace Crossing
             Visit(typeof(Directive));
             string fields = string.Join("\n",schema.Select(k => $"{k.Key}:{k.Value}"));
             string actual = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fields)));
-            const string expected = "7D776C40EED4950CB734AAE356D565B3A58430FBF02E99F21C7E404A75D23DD3";
+            // V2 state carries local extents, bearings, bridge endpoints,
+            // queued commands, labs and the private deployment outcome. Site
+            // trigonometry and preset version derive from those inputs. The
+            // legacy byte sequence is checked independently in ScaleWire.
+            const string expected = "78DC8D84FB8405B02DB48CEE731D83E072DD0A807A00A3D5FFEE5CC73A9CD143";
             if (actual != expected)
                 throw new InvalidOperationException($"Match schema {actual} has {schema.Count} entries. Review new fields, compatibility and state coverage.");
             Console.WriteLine($"PASS match schema {schema.Count} entries, state v{Duel.StateFormat}, simulation v{Duel.SimulationVersion}");

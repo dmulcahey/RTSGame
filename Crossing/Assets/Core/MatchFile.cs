@@ -10,7 +10,10 @@ namespace Crossing
     {
         // Version 2 identifies the game revision and carries fixture origin
         // through a second recording of a fork. V1 had no inherited origin.
-        public const int FileVersion = 2;
+        // V3 uses oriented commands and v2 state. Keep the original bytes
+        // for existing recordings, including v1 histories without provenance.
+        internal const int LegacyFileVersion = 2;
+        public const int FileVersion = 3;
         public const int GameRevision = 1;
         private const int Magic = 0x314D4352;
         private const int HashLength = 32;
@@ -40,8 +43,11 @@ namespace Crossing
 
         private void WriteBody(BinaryWriter writer)
         {
-            writer.Write(GameRevision);
-            writer.Write(StagedAtStart);
+            if (SourceVersion >= 2)
+            {
+                writer.Write(GameRevision);
+                writer.Write(StagedAtStart);
+            }
             writer.Write(SnapshotEvery);
             writer.Write(FingerprintEvery);
             writer.Write(Seed.HasValue);
@@ -52,10 +58,7 @@ namespace Crossing
                 writer.Write(i.Tick);
                 writer.Write((byte)i.Origin);
                 writer.Write(i.Seat);
-                writer.Write((byte)i.Order.Action);
-                writer.Write(i.Order.Unit);
-                writer.Write(i.Order.X);
-                writer.Write(i.Order.Y);
+                DirectiveCodec.Write(writer, i.Order, WorldScale);
                 writer.Write(i.Accepted);
                 Block(writer, i.Data);
             }
@@ -74,9 +77,9 @@ namespace Crossing
             using var output = new MemoryStream();
             using var writer = new BinaryWriter(output);
             writer.Write(Magic);
-            writer.Write(FileVersion);
+            writer.Write(SourceVersion);
             writer.Write(Duel.SimulationVersion);
-            writer.Write(Duel.StateFormat);
+            writer.Write(StateVersion);
             writer.Write(RidgeConfig.Version);
             writer.Write(RidgeMap.Version);
             writer.Write(Duel.Rate);
@@ -108,8 +111,9 @@ namespace Crossing
             using var reader = new BinaryReader(new MemoryStream(file, 0, end, false));
             MatchStream.Check(reader.ReadInt32() == Magic, "Unknown match format.");
             int version = reader.ReadInt32();
-            MatchStream.Check(version is 1 or FileVersion && reader.ReadInt32() == Duel.SimulationVersion &&
-                reader.ReadInt32() == Duel.StateFormat && reader.ReadInt32() == RidgeConfig.Version &&
+            bool scaled = version == FileVersion;
+            MatchStream.Check(version is 1 or LegacyFileVersion or FileVersion && reader.ReadInt32() == Duel.SimulationVersion &&
+                reader.ReadInt32() == (scaled ? Duel.StateFormat : Duel.LegacyStateFormat) && reader.ReadInt32() == RidgeConfig.Version &&
                 reader.ReadInt32() == RidgeMap.Version && reader.ReadInt32() == Duel.Rate,
                 "Incompatible match. Open it with its original version of The Crossing.");
             using (var hasher = System.Security.Cryptography.SHA256.Create())
@@ -135,7 +139,8 @@ namespace Crossing
             int snapshot = io.Number(), frequency = io.Number();
             MatchStream.Check(snapshot > 0 && frequency > 0, "Invalid recording intervals.");
             int? seed = io.Flag() ? io.Number() : null;
-            int count = io.Count(0, Math.Min(MaximumEntries, length / 27));
+            int orderSize = scaled ? DirectiveCodec.Size : DirectiveCodec.LegacySize;
+            int count = io.Count(0, Math.Min(MaximumEntries, length / (14 + orderSize)));
             var events = new MatchInput[count];
             int prior = 0;
             for (int i = 0; i < events.Length; ++i)
@@ -143,12 +148,14 @@ namespace Crossing
                 int tick = io.Number();
                 var kind = (InputOrigin)io.Byte();
                 int seat = io.Number();
-                var action = new Directive((Maneuver)io.Byte(), io.Number(), io.Number(), io.Number());
+                var action = DirectiveCodec.Read(input, scaled);
                 bool ok = io.Flag();
                 var payload = Block(input);
                 MatchStream.Check(tick >= prior, "Unordered input history.");
                 events[i] = new MatchInput(tick, seat, action, kind, ok, payload);
                 events[i].Validate(i);
+                if (kind == InputOrigin.Fixture)
+                    MatchStream.Check(Duel.CheckpointScale(payload!) == scaled, "Fixture scale changed during replay.");
                 prior = tick;
             }
             count = io.Count(0, Math.Min(MaximumEntries - count, length / 44));
@@ -163,7 +170,8 @@ namespace Crossing
                     (applied == events.Length || events[applied].Tick >= tick), "Invalid checkpoint index.");
                 var hash = Exact(input, HashLength);
                 var state = Block(input);
-                if (state != null) MatchStream.Check(MatchRecording.Fingerprint(state).SequenceEqual(hash), "Damaged checkpoint.");
+                if (state != null) MatchStream.Check(MatchRecording.Fingerprint(state).SequenceEqual(hash) &&
+                    Duel.CheckpointScale(state) == scaled, "Damaged or incompatible checkpoint.");
                 marks[i] = new MatchMark(tick, applied, hash, state);
                 lastTick = tick;
                 lastPosition = applied;

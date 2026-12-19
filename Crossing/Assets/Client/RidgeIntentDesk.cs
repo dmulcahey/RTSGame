@@ -1,0 +1,146 @@
+#nullable enable
+using System;
+using UnityEngine;
+using static Crossing.FieldHud;
+using Subject = Crossing.RidgeSelection.Subject;
+using Target = Crossing.RidgeSelection.Target;
+
+namespace Crossing
+{
+    internal sealed partial class DuelDesk
+    {
+        private enum FieldGesture { Context, Move, AttackMove }
+        private FieldGesture fieldGesture;
+        private bool cautiousTravel,autoRally,exactGroup;
+        private static bool RidgeAlt => Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
+        private FieldGesture Gesture => Input.GetKey(KeyCode.X) ? FieldGesture.AttackMove :
+            RidgeAlt ? FieldGesture.Move : fieldGesture;
+        private OrderFlags Travel => cautiousTravel ? OrderFlags.Cautious : OrderFlags.Direct;
+
+        // These choices apply only when the player issues an order. Selection,
+        // camera movement and stance changes never rewrite a pending route.
+        private void ArmGesture(FieldGesture gesture)
+        {
+            if (!CanCommand || view?.Layout.WorldScale!=true) return;
+            CancelBuild();
+            ordersOpen=false;
+            fieldGesture=gesture;
+            painted=Sheet.None;
+            Notice(gesture==FieldGesture.AttackMove ? "Right-click to attack-move. Esc cancels." :
+                "Right-click to move to the exact point. Esc cancels.");
+        }
+
+        private Target BareGround(Vector2 pixel)
+        {
+            var scene=ridge!;
+            return scene.CoastPick(pixel,out int x,out int y) ? new Target(Subject.Water,-1,x,y) :
+                RidgeSelection.SiteAt(scene,pixel);
+        }
+
+        private OrderFlags IntentFlags(Maneuver action,FieldGesture gesture) =>
+            HumanFlags(action,gesture,Travel,autoRally,exactGroup,RidgeShift);
+
+        private static OrderFlags HumanFlags(Maneuver action,FieldGesture gesture,OrderFlags travel,bool autoRally,
+            bool exactGroup,bool append)
+        {
+            if (action is Maneuver.Rally or Maneuver.RallyNode)
+                return autoRally && gesture==FieldGesture.Context ? OrderFlags.None : OrderFlags.Exact;
+            bool queueable=RidgeStanding.Queueable(action);
+            var flags=queueable || RidgeSiting.IsPlacement(action) ||
+                action is Maneuver.SiteWorks or Maneuver.ResumeSite or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Breach or
+                    Maneuver.Recover or Maneuver.Land or Maneuver.Shelter or Maneuver.ClearSite or Maneuver.Operate or
+                    Maneuver.Found ? travel : OrderFlags.None;
+            if (queueable && append) flags|=OrderFlags.Append;
+            if (action==Maneuver.March)
+            {
+                if (gesture==FieldGesture.AttackMove) flags|=OrderFlags.AttackMove;
+                if (gesture==FieldGesture.Move || exactGroup) flags|=OrderFlags.Exact;
+            }
+            return flags;
+        }
+
+        private bool SendField(Directive d)
+        {
+            if (view?.Layout.WorldScale!=true) return Send(d);
+            var flags=d.Flags|IntentFlags(d.Action,FieldGesture.Context);
+            return SendIntent(new Directive(d.Action,d.Unit,d.X,d.Y,d.Heading,flags,d.X2,d.Y2));
+        }
+
+        private bool SendIntent(Directive order)
+        {
+            if ((order.Flags&OrderFlags.Append)!=0)
+            {
+                var v=view;
+                if (v==null || !v.Layout.WorldScale) return false;
+                var actor=RidgeSelection.Find(v,order.Unit);
+                if (actor==null || actor.Seat!=v.Seat || !RidgeStats.Mobile(actor.Kind) ||
+                    !RidgeStanding.Queueable(order.Action))
+                { Notice("Only mobile crews can queue this order."); return false; }
+                int pending=actor.Orders.Length;
+                if (planning)
+                    foreach (var row in plans)
+                        foreach (var d in row.Orders)
+                            if (d.Unit==order.Unit && (PlannedRoute(d) || d.Action==Maneuver.Stop))
+                                pending=(d.Flags&OrderFlags.Append)!=0 ? pending+1 : 0;
+                if (pending>=DirectiveCodec.QueueLimit)
+                {
+                    if (addingPlan) { plans.RemoveAt(plans.Count-1); addingPlan=false; }
+                    Notice($"Queue full for #{order.Unit}. Replace its route or stop it first.");
+                    return false;
+                }
+            }
+            return Send(order);
+        }
+
+        private static string CommandLabel(RidgeOrders.Order order)
+        {
+            if (order.Action==Maneuver.March && (order.Flags&OrderFlags.AttackMove)!=0) return "Attack-move";
+            if (order.Action==Maneuver.March && (order.Flags&OrderFlags.Exact)!=0) return "Exact move";
+            if (order.Action is Maneuver.Rally or Maneuver.RallyNode)
+                return (order.Flags&OrderFlags.Exact)!=0 ? "Pinned rally" : "Automatic rally";
+            return order.Action==Maneuver.Attack && (order.Flags&OrderFlags.Direct)!=0 ? "Focus fire" : "";
+        }
+
+        private void DrawIntentChoices(DuelView v,RidgeTotals t)
+        {
+            const float x=524;
+            ui.Card(new Rect(x,119,362,451));
+            void Say(int y,string text,Color colour,bool bold=false) =>
+                ui.Fit(new Rect(x+13,y,336,25),text,15,colour,bold);
+            void Pair(int y,string left,string right,bool second,Action<bool> choose)
+            {
+                ui.Button(new Rect(x+13,y,165,33),left,()=>choose(false),active:!second,size:15);
+                ui.Button(new Rect(x+184,y,165,33),right,()=>choose(true),active:second,size:15);
+            }
+            Say(129,"FIELD ORDERS",Mint,true);
+            Say(155,"Travel, hauling and escort",Quiet);
+            Pair(182,"Direct","Cautious",cautiousTravel,b=>cautiousTravel=b);
+            Say(219,"Group destination",Quiet);
+            Pair(245,"Formation","Same point",exactGroup,b=>exactGroup=b);
+            Say(282,"Rally point or source",Quiet);
+            Pair(308,"Pinned","Automatic",autoRally,b=>autoRally=b);
+            ui.Button(new Rect(x+13,351,165,36),"Exact move   Alt",()=>ArmGesture(FieldGesture.Move),
+                enabled:t.Movers>0,size:15);
+            ui.Button(new Rect(x+184,351,165,36),"Attack-move   X",()=>ArmGesture(FieldGesture.AttackMove),
+                enabled:t.Movers>0,size:15);
+            Say(391,"Hold Alt or X and right-click through targets.",White);
+            Say(416,"Shift + right-click queues. Stop clears the route.",White);
+            Say(441,"Alt + group number selects the carriers.",Quiet);
+            string queue="Select one crew to inspect its queue.";
+            if (t.Count==1 && t.First is Contact u)
+            {
+                var q=u.Orders;
+                queue=q.Length==0 ? $"#{u.Id}   ·   No queued orders" :
+                    $"#{u.Id}   ·   {q.Length} queued   ·   Next   {LegName(q[0])}";
+            }
+            Say(466,queue,Mint,true);
+            ui.Button(new Rect(x+13,495,165,35),"Stop",StopSelection,enabled:t.Count>0,size:15);
+            ui.Button(new Rect(x+184,495,165,35),"Stop + reset",()=>StopSelection(true),enabled:t.Count>0,size:15);
+            Say(533,"Reset also restores free fire.",Quiet);
+        }
+
+        private static string LegName(Directive d) => d.Action==Maneuver.March ?
+            ((d.Flags&OrderFlags.AttackMove)!=0 ? "Attack-move" : "Move")+$" {d.X}, {d.Y}" :
+            d.Action==Maneuver.Gather ? $"Gather from {d.X}" : $"{d.Action} #{d.X}";
+    }
+}

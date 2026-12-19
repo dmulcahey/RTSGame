@@ -23,7 +23,7 @@ namespace Crossing
                 !int.TryParse(args[2], out int port) || (uint)port > 65535 ||
                 !DuelWire.ValidToken(args[3]) || (args[4] != "0" && args[4] != "1" && args[4] != "2")) return 2;
             var map = (Arena)(args[4][0] - '0');
-            var config = RidgeConfig.Default;
+            var config = map == Arena.Ridge ? RidgeConfig.Standard : RidgeConfig.Default;
             if (args.Length >= 6 && (map != Arena.Ridge || !RidgeConfig.TryParse(args[5], out config))) return 2;
 
             RidgeMap? board=null;
@@ -58,7 +58,7 @@ namespace Crossing
                     var survey = map == Arena.Ridge ? board ?? RidgeMap.Generate(RandomNumberGenerator.GetInt32(int.MaxValue),false,config?.CoverCount ?? RidgeMap.Breaks) : null;
                     int Draw(int bank) => survey!.StartBasin(bank,RandomNumberGenerator.GetInt32(survey.Slots(bank)),RandomNumberGenerator.GetInt32(RidgeMap.StartsPerBank*2));
                     int starts = survey == null ? 0 : Draw(0) + RidgeMap.StartsPerBank*Draw(1);
-                    game = new Duel(map, first, other, config, bot, survey, starts);
+                    game = new Duel(map, first, other, config, bot, survey, starts, worldScale:map==Arena.Ridge);
                 }
                 using var recording = HostRecordings.Start(game, owner);
                 Play(game, players, recording, owner);
@@ -227,15 +227,21 @@ namespace Crossing
                 try
                 {
                     int orders = Available() / DuelWire.OrderBytes;
-                    if (orders > 256 || idle.ElapsedMilliseconds >= 6000) return false;
+                    if (orders > 2*DuelWire.OrderLimit || idle.ElapsedMilliseconds >= 6000) return false;
                     if (orders != 0) idle.Restart();
                     for (int i = 0; i < orders; i++)
                     {
-                        byte action = input.ReadByte();
-                        int unit = input.ReadInt32(), x = input.ReadInt32(), y = input.ReadInt32();
-                        if (action == DuelWire.Pulse) continue;
+                        var order = DirectiveCodec.Read(input);
+                        byte action = (byte)order.Action;
+                        int unit = order.Unit, x = order.X, y = order.Y;
+                        if (action == DuelWire.Pulse)
+                        {
+                            if ((unit | x | y) != 0 || DirectiveCodec.Extended(order)) return false;
+                            continue;
+                        }
                         ReceivedOrders++;
                         if (duel == null || action > (byte)RidgeStanding.Last) return false;
+                        if (!DirectiveCodec.ValidExtension(order, duel.ScaledMatch)) continue;
                         // Both clients must have been sent the first live tick before
                         // orders can count, even for a batch containing the last commit.
                         if (duel.Tick == 0 && action != (byte)Maneuver.Commit &&
@@ -249,45 +255,15 @@ namespace Crossing
                         // Follow each directive’s typed frame. Do not
                         // interpret IDs, costs or rule values as destinations.
                         if (duel.Map == Arena.Ridge
-                            ? !RidgeFrame((Maneuver)action, unit, x, y, duel.Solo && seat == 0)
+                            ? !DirectiveCodec.RidgeFrame(order, duel.Solo && seat == 0, duel.ScaledMatch)
                             : action > (byte)Maneuver.Concede || (uint)x > 1000 || (uint)y > 600) continue;
-                        changed |= duel.Apply(seat, new Directive((Maneuver)action, unit, x, y));
+                        changed |= duel.Apply(seat, order);
                         if (duel.Winner != -1) break;
                     }
                     return true;
                 }
                 catch (Exception e) when (DuelWire.NetworkError(e)) { return false; }
             }
-
-            // The host determines solo mode from its launch, never from a
-            // client field. Duel still checks ownership, visibility and cost.
-            private static bool RidgeFrame(Maneuver action, int unit, int x, int y, bool solo) => action switch
-            {
-                Maneuver.Concede => true,
-                Maneuver.March or Maneuver.Rally => unit > 0 && x >= RidgeLayout.MinX && x <= RidgeLayout.MaxX && y >= RidgeMap.LowestY && y <= RidgeLayout.MaxY,
-                Maneuver.Stance or Maneuver.Duty or Maneuver.Maintain or Maneuver.RallyNode or Maneuver.Reserve
-                    or Maneuver.Grid or Maneuver.Shelter or Maneuver.HoldPost or Maneuver.Evacuate or Maneuver.Recover or Maneuver.CancelJob or Maneuver.Breach or Maneuver.Engineer or Maneuver.Escort
-                    or Maneuver.Face or Maneuver.Signal or Maneuver.Resupply or Maneuver.ClearSite or Maneuver.Found or Maneuver.SiteBridge
-                    or Maneuver.PlaceBase or Maneuver.PlaceDepot or Maneuver.PlaceTower or Maneuver.ResumeSite
-                    or Maneuver.SiteWorks or Maneuver.FoundHome or Maneuver.PlaceDock or Maneuver.Land
-                    or >= Maneuver.PlaceHall and <= Maneuver.PlaceCrane or Maneuver.Operate
-                    => RidgeStanding.Valid(action,unit,x,y),
-                Maneuver.Gather => unit > 0 && (uint)x < RidgeLayout.MaxSites && y == 0,
-                Maneuver.Attack or Maneuver.Repair => unit > 0 && x > 0 && y == 0,
-                Maneuver.Research => unit > 0 && x>=1 && x<=RidgeAdvance.LastProject && y==0,
-                Maneuver.CancelResearch => unit>0 && x==0 && y==0,
-                Maneuver.Train => unit > 0 && (uint)x <= (int)RidgeDesigns.Last &&
-                    RidgeStanding.Recruit((Hull)x) &&
-                    (y == 0 || (x == (int)Hull.Worker && y > 0)),
-                Maneuver.Build => false, // the public host accepts world-space orders only
-                Maneuver.Stop => unit > 0 && x == 0 && y == 0,
-                Maneuver.TuneActor => solo && unit>0 && RidgeScope.Supported(RidgeScope.Index(x)) && y>=0,
-                Maneuver.TuneFuture => solo && RidgeScope.Renewable(unit) && y>=0,
-                Maneuver.Tune => solo && (uint)unit < RidgeConfig.Count && y >= 0,
-                Maneuver.Pause => solo && (uint)unit <= 1 && x == 0 && y == 0,
-                Maneuver.Step => solo && unit == 0 && x == 0 && y == 0,
-                _ => false
-            };
 
             public bool Send(DuelView? view) => views.Send(view);
 

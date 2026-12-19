@@ -61,9 +61,14 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        public static void IndustrialHarvest()
+        public static void IndustrialHarvest()=>ExerciseCollectors(false);
+
+        internal static void ScaleHarvest()=>ExerciseCollectors(true);
+
+        private static void ExerciseCollectors(bool scaled)
         {
             var map=RidgeMap.Generate(615,false).WithFrontier(true,true).WithWilds(RidgeMap.FeederVersion).WithCoast();
+            if(scaled) map=map.AtScale();
             var cfg=Preset((GridField("startAlloy"),1600),(GridField("startingWorkers"),1),
                 (GridField("startingGuards"),0),(GridField("weatherTicks"),0),(GridField("worksEnabled"),0),
                 (GridField("gatherTicks"),15),(GridField("alloyRecovery"),125),(GridField("rareRecovery"),125));
@@ -80,7 +85,7 @@ namespace Crossing
         {
             var side=far ? Side.FarShore : Side.Custodians;
             var d=Scenario.Open(Arena.Ridge,seat==0 ? side : far ? Side.Custodians : Side.FarShore,
-                side,cfg,false,map,freePlacement:true);
+                side,cfg,false,map,freePlacement:true,worldScale:map.WorldScale);
             int node=seat*3+(far ? 2 : 1),raw=cfg.Load(far)+(far ? 2 : -1);
             var ore=map.Site(node);
             int sign=seat==0 ? -1 : 1;
@@ -123,6 +128,19 @@ namespace Crossing
                 {
                     var p=(X:ore.X+sign*(across+dx),Y:ore.Y+dy);
                     if(RidgeSiting.Probe(v,worker,Hull.Depot,p.X,p.Y)=="") return p;
+                }
+                // On the coast the larger foundation can bridge the beach
+                // between both old stands. Try the neighbouring full bays.
+                if(map.WorldScale)
+                {
+                    var size=RidgeScale.Site(Hull.Depot);
+                    for(int row=0;row<=4;row++)
+                    foreach(int offset in new[]{0,1,-1,2,-2})
+                    {
+                        var p=(X:ore.X+sign*(across+offset*(size.Width+2*Clearance)),
+                            Y:ore.Y+22500+row*(size.Depth+2*Clearance));
+                        if(RidgeSiting.Probe(v,worker,Hull.Depot,p.X,p.Y)=="") return p;
+                    }
                 }
                 throw new InvalidOperationException($"No collector yard at {across}");
             }
@@ -183,6 +201,12 @@ namespace Crossing
                 Until(d,1800,()=>d.HarvestSample(rig).Left==1,"Waiting Thimble never reached bin");
                 var rear=RidgeConvoy.Door(new RidgeSite(A(rig)),Hull.Thimble,d.HarvestSample(rider).Face);
                 var receiving=Packet(rider);
+                if(map.WorldScale)
+                {
+                    int delta=Math.Abs(A(rig).Heading-receiving.Heading);
+                    Require(d.HarvestSample(rider).Face==3 && Math.Min(delta,3600-delta)<=1,
+                        $"Bay alignment {A(rig).Heading} / {receiving.Heading} face {d.HarvestSample(rider).Face}");
+                }
                 Require(At(receiving,rear) && receiving.Detail.Left==1 && receiving.Detail.Partner==rig &&
                     receiving.Detail.Mode==FieldOp.Transfer && receiving.Cargo==0 && Packet(rig).Cargo==first,
                     "Thimble received material before physical handoff");

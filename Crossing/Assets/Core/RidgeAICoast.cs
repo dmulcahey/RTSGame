@@ -44,7 +44,7 @@ namespace Crossing
                     RidgeFleet.InApproach(p,c.X,c.Y));
 
             private static bool OpenPort(DuelView v,Contact c) =>
-                c.Kind==Hull.Dock && c.BuildTicks==0 && v.Layout.Coast!.TryDock(c.X,c.Y,out var p) &&
+                c.Kind==Hull.Dock && c.BuildTicks==0 && v.Layout.Coast!.TryDock(c.X,c.Y,out var p,heading:c.WorldScale ? c.Heading : null) &&
                 !Blockaded(v,p);
 
             private static Contact? BeachWork(DuelView v,RidgeCoast sea,Contact[] workers,bool dock,
@@ -102,9 +102,11 @@ namespace Crossing
                 }
                 foreach(var p in Beaches(sea,v.Seat,crew.X,crew.Y,true).OrderBy(Cost))
                 {
+                    int heading=v.Layout.WorldScale ? p.Heading : 0;
                     if(Blockaded(v,p) || UnderFire(v,p.Service.X,p.Service.Y) || UnderFire(v,p.Berth.X,p.Berth.Y) ||
-                        RidgeSiting.Probe(v,crew.Id,Hull.Dock,p.X,p.Y).Length!=0) continue;
-                    if(!apply(v.Seat,new Directive(Maneuver.PlaceDock,crew.Id,p.X,p.Y))) continue;
+                        v.Layout.WorldScale && !RidgeFleet.CanLaunch(v.Layout,p,v.Seat) ||
+                        RidgeSiting.Probe(v,crew.Id,Hull.Dock,p.X,p.Y,heading).Length!=0) continue;
+                    if(!apply(v.Seat,new Directive(Maneuver.PlaceDock,crew.Id,p.X,p.Y,heading))) continue;
                     paid=true;
                     return crew;
                 }

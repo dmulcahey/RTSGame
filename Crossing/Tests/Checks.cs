@@ -53,6 +53,13 @@ internal static partial class Checks
     private static string Host => Path.GetFullPath("Builds/Host/CrossingServer");
     internal static readonly (string Key, Action Test)[] Suites =
     {
+        ("SCALE_OPENING", DuelChecks.OpeningDeliveries),
+        ("SCALE_HARVEST", DuelChecks.ScaleHarvest),
+        ("SCALE", () => RunProbes(DuelChecks.ScaleOpenings, DuelChecks.OpeningDeliveries,
+            DuelChecks.ScaleHarvest, DuelChecks.ScaleGeometryChecks, DuelChecks.ScaleCollisionChecks,
+            DuelChecks.ScaleCombat, DuelChecks.IntentChecks, DuelChecks.ScaleIndustrialChecks,
+            DuelChecks.RidgeScaledBridgeChecks, DuelChecks.ScaledCapacityChecks, DuelChecks.ScaleWire,
+            DuelChecks.ScaleScenery, DuelChecks.ScaleSea, DuelChecks.ScaleLens)),
         ("SCENARIOS", () => RunProbes(MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.OpponentStateChecks,
                 DuelChecks.MatchStateChecks, DuelChecks.RecordingChecks,
                 DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,
@@ -117,6 +124,7 @@ internal static partial class Checks
 
     private static void DefaultChecks()
     {
+        Suite("SCALE");
         Suite("DUEL_MANAGED");
         Suite("NETWORK");
         LayoutChecks.Run();

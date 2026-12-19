@@ -13,12 +13,12 @@ namespace Crossing
             private readonly MatchStream io;
             private readonly List<RidgeMap> maps = new();
 
-            internal Layers(MatchStream stream, RidgeMap? source)
+            internal Layers(MatchStream stream, RidgeMap? source, bool scaled)
             {
                 io = stream;
                 int[] values = source?.plan ?? new int[Fields];
                 io.Fixed(values);
-                maps.Add(source?.Survey ?? new RidgeMap(values));
+                maps.Add(source?.Survey ?? new RidgeMap(values, scaled));
             }
 
             internal RidgeMap? Transfer(RidgeMap? layer)
@@ -27,6 +27,7 @@ namespace Crossing
                 // to the number of buildings and supports in the saved layer.
                 if (io.Reading) layer = null;
                 if (!io.Flag(layer != null)) return null;
+                MatchStream.Check(io.Reading || layer!.WorldScale == maps[0].WorldScale, "Mixed terrain scales.");
                 int id = io.Reading ? 0 : maps.IndexOf(layer!);
                 id = io.Number(id < 0 ? maps.Count : id);
                 MatchStream.Check(id >= 0 && id <= maps.Count, "Invalid terrain reference.");
@@ -39,8 +40,8 @@ namespace Crossing
                 int[]? deck = layer?.deckSites;
                 if (io.Flag(deck != null))
                 {
-                    deck ??= new int[survey.SpanCount];
-                    MatchStream.Check(deck.Length == survey.SpanCount, "Invalid deck count.");
+                    deck ??= new int[survey.DeckSiteCount];
+                    MatchStream.Check(deck.Length == survey.DeckSiteCount, "Invalid deck count.");
                     io.Fixed(deck);
                 }
                 bool free = io.Flag(layer?.FreePlacement ?? false);
@@ -52,6 +53,24 @@ namespace Crossing
                     MatchStream.Check((built & ~valid) == 0 && (open & ~built) == 0 &&
                         (built & OriginalPassages) == OriginalPassages && (cable & (~built | OriginalPassages)) == 0,
                         "Invalid bridge masks.");
+                    if (survey.WorldScale && (deck != null || built != survey.BuiltMask || cleared != 0))
+                    {
+                        // Replay the map's own footing checks without adding
+                        // stale seat obstacles or replacing stored arrays.
+                        var ground = free ? survey.WithSites(Array.Empty<RidgeSite>()) : survey;
+                        int n = survey.SpanCount;
+                        Span<int> sites = stackalloc int[n];
+                        for (int i=0; i<n; ++i) sites[i] = deck == null ? survey.SpanY(i) : deck[i];
+                        try
+                        {
+                            ground.WithWorks(open,sites,built,cleared,cable,
+                                deck != null && deck.Length > n ? deck.AsSpan(n) : default);
+                        }
+                        catch (ArgumentException e)
+                        {
+                            throw new System.IO.InvalidDataException("Invalid saved bridge geometry.",e);
+                        }
+                    }
                     layer = new RidgeMap(survey, open, deck, built, cleared, structures, supports, cable);
                 }
                 maps.Add(layer!);
@@ -60,7 +79,7 @@ namespace Crossing
 
             private RidgeSite[] Sites(RidgeSite[]? source)
             {
-                int n = io.Count(source?.Length ?? 0, RidgeSiting.MaxRemembered);
+                int n = io.Count(source?.Length ?? 0, maps[0].WorldScale ? RidgeCapacity.Remembered : 4*RidgeConfig.MaxBuildingsPerSide);
                 // Snapshot uses identity to avoid publishing a change and
                 // replanning paths when the reported sites are still empty.
                 if (n == 0) return Array.Empty<RidgeSite>();
@@ -72,8 +91,18 @@ namespace Crossing
                     Hull kind = site.Kind;
                     io.Field(ref kind);
                     int x = io.Number(site.X), y = io.Number(site.Y);
-                    int halfX = io.Number(site.HalfX), halfY = io.Number(site.HalfY);
-                    if (io.Reading) items[i] = new RidgeSite(id, seat, kind, x, y, halfX, halfY);
+                    // HalfX/Y are the enclosing world axes. Rotating those
+                    // again after restoring a diagonal building expands it.
+                    int halfX = io.Number(site.LocalHalfX), halfY = io.Number(site.LocalHalfY);
+                    bool scaled = maps[0].WorldScale;
+                    int heading = scaled ? io.Number(site.Heading) : 0;
+                    if (scaled)
+                    {
+                        MatchStream.Check((uint)seat < Players && DirectiveCodec.Point(x,y) &&
+                            halfX > 0 && halfY > 0 && halfX <= maps[0].Margin && halfY <= maps[0].Margin &&
+                            DirectiveCodec.Bearing(heading), "Invalid oriented footprint.");
+                    }
+                    if (io.Reading) items[i] = new RidgeSite(id, seat, kind, x, y, halfX, halfY, heading, scaled);
                 }
                 return items;
             }

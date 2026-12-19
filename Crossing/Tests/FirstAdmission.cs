@@ -59,7 +59,7 @@ internal static class FirstAdmission
             void Send(int seat,Maneuver op,int unit=0,int x=0,int y=0)
             {
                 var writer=seat==0?first:second;
-                writer.Write((byte)op);writer.Write(unit);writer.Write(x);writer.Write(y);
+                DirectiveCodec.Write(writer,new Directive(op,unit,x,y));
             }
             for(int seat=0;seat<2;seat++)
             {

@@ -174,7 +174,7 @@ namespace Crossing
             { End(Standby.NoReceiver); return; }
             if (worker.Path?.Count > 0)
             {
-                if (worker.Stalled >= 3 * Rate) End(Standby.Stalled);
+                if (!Committed(worker) && worker.Stalled >= 3 * Rate) End(Standby.Stalled);
                 return;
             }
             var stop = site ?? target;
@@ -224,10 +224,10 @@ namespace Crossing
             var coast=layout.Coast;
             if(coast==null) return false;
             int x=Round(target.X),y=Round(target.Y);
-            if(target.Kind==Hull.Dock) return coast.TryDock(x,y,out site);
+            if(target.Kind==Hull.Dock) return coast.TryDock(x,y,out site,heading:layout.WorldScale ? target.Heading : null);
             foreach(var dock in units)
                 if(dock.Kind==Hull.Dock && dock.Seat==target.Seat && dock.Health>0 && dock.BuildTicks==0 &&
-                    coast.TryDock(Round(dock.X),Round(dock.Y),out site) && site.Berth==(x,y)) return true;
+                    coast.TryDock(Round(dock.X),Round(dock.Y),out site,heading:layout.WorldScale ? dock.Heading : null) && site.Berth==(x,y)) return true;
             return false;
         }
 
@@ -332,7 +332,7 @@ namespace Crossing
             {
                 if (worker.Path?.Count > 0)
                 {
-                    if (worker.Stalled < 3 * Rate) return;
+                    if (Committed(worker) || worker.Stalled < 3 * Rate) return;
                 }
                 else if (RepairReach(worker, target))
                 {

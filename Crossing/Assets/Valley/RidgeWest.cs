@@ -160,16 +160,23 @@ namespace Crossing
             m.Housing(P(0,1.97f,.88f),P(18,4.04f,6.24f),.27f,.08f,Shade);
             // Each opening uses the same complete office bay. The lights in
             // ValleyScene stay at their original positions below the hoods.
+            var fit=RidgeKit.Factor("Booth-west");
+            Vector3 Bay(float x,float u,float h,float v) => P(x,0,-4)+Vector3.Scale(P(u,h,v),fit);
             for(int i=-1;i<=1;i++)
             {
                 float x=i*5.53f;
                 var bay=RidgeKit.Place(root,BoardingBay,P(x,0,-4),works);
+                bay.localScale=fit;
                 RidgeGlass.Place(bay,RidgeGlass.Counter);
                 // The sliding leaves stop at different jambs. Mineral
                 // deposits belong to the roof at this particular opening.
                 for(int side=-1;side<=1;side+=2)
-                    if(side==i || i==0) fine.Box(x+side*.96f,1.22f,-3.85f,.35f,1.93f,.12f,Shade);
-                Runoff(fine,P(x,3.431f,-4.04f),P(x,2.997f,-5.89f),3.06f,84+i);
+                    if(side==i || i==0)
+                    {
+                        var leaf=Bay(x,side*.96f,1.22f,.15f);
+                        fine.Box(leaf.x,leaf.y,leaf.z,.35f*fit.x,1.93f*fit.y,.12f*fit.z,Shade);
+                    }
+                Runoff(fine,Bay(x,0,3.431f,-.04f),Bay(x,0,2.997f,-1.89f),3.06f*fit.x,84+i);
             }
             foreach(int s in new[]{-1,1})
             {
@@ -237,10 +244,16 @@ namespace Crossing
             RidgeWaterfront.Attendant(fine,P(-1.53f,0,-7.91f),false,false,.91f);
             RidgeWaterfront.Attendant(fine,P(.16f,.24f,-3.61f),false,true,3.68f);
             RidgeWaterfront.Attendant(fine,P(1.09f,0,-5.3f),false,false,.21f);
-            RidgeWaterfront.Resident(fine,P(5.44f,.24f,-3.67f),false,false,0,P(5.44f,1.36f,-3.075f));
-            fine.Pipe(P(5.09f,1.36f,-3.075f),P(5.79f,1.36f,-3.075f),.024f,Brass);
-            foreach(float x in new[]{5.11f,5.77f})
-                fine.Pipe(P(x,1.15f,-3.075f),P(x,1.36f,-3.075f),.026f,Iron);
+            var bar=Bay(5.53f,-.09f,1.36f,.925f);
+            var clerk=P(bar.x,.24f*fit.y,bar.z-.595f);
+            RidgeWaterfront.Resident(fine,clerk,false,false,0,bar,gripScale:fit.x);
+            var reach=Vector3.right*(.35f*fit.x);
+            fine.Pipe(bar-reach,bar+reach,.024f,Brass);
+            foreach(int side in new[]{-1,1})
+            {
+                var post=bar+Vector3.right*(side*.33f*fit.x);
+                fine.Pipe(post-Vector3.up*(.21f*fit.y),post,.026f,Iron);
+            }
             RidgeWaterfront.Attendant(fine,P(4.827f,0,-5.38f),false,false,2.04f);
             RidgeWaterfront.Attendant(fine,P(6.12f,0,-6.16f),false,true,-1.206f);
             RidgeWaterfront.Attendant(fine,P(2.51f,0,-9.97f),false,false,-2.17f);

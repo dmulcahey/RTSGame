@@ -57,10 +57,11 @@ namespace Crossing
         {
             var game = match.Fork(match.StartTick, 0);
             return new {
-                revision = RecordedMatch.GameRevision, simulation = Duel.SimulationVersion, state = Duel.StateFormat,
+                revision = RecordedMatch.GameRevision, simulation = Duel.SimulationVersion, state = match.StateVersion,
                 archive = match.SourceVersion, rate = Duel.Rate, arena = game.Map.ToString(), game.BoardCode,
-                game.FreeSites, game.StartDraw, match.Seed, rulesVersion = RidgeConfig.Version,
-                layoutVersion = RidgeMap.Version, rules = game.Config.Digest, west = game.West.ToString(),
+                game.FreeSites, match.WorldScale, game.StartDraw, match.Seed, rulesVersion = RidgeConfig.Version,
+                presetVersion = game.Config.PresetVersion, layoutVersion = RidgeMap.Version,
+                rules = game.Config.Digest, west = game.West.ToString(),
                 east = game.East.ToString(), game.Solo, game.CanWatch, match.Staged, match.StartTick, match.EndTick,
                 match.InputCount, match.CheckpointCount, match.FingerprintCount,
                 match.SnapshotEvery, match.FingerprintEvery, match.FinalFingerprint
@@ -71,7 +72,7 @@ namespace Crossing
         {
             var inputs = history.Inputs.Take(applied ?? history.InputCount).TakeLast(24).Select(i => new {
                 i.Tick, i.Seat, origin = i.Origin.ToString(), action = i.Order.Action.ToString(),
-                i.Order.Unit, i.Order.X, i.Order.Y, i.Accepted
+                i.Order.Unit, i.Order.X, i.Order.Y, i.Order.Heading, i.Order.Flags, i.Order.X2, i.Order.Y2, i.Accepted
             }).ToArray();
             var seats = new[] {0, 1}.Select(seat =>
             {

@@ -6,19 +6,23 @@ namespace Crossing
 {
     public partial struct CampusReport
     {
-        private const int StandOff=Clearance+900;
+        internal const int StandOff=Clearance+900;
         private const int OreDistance=30000, TrayClearance=3000;
         private const int FoldedHalf=RidgeMap.FoldedDiameter/2, RingHalf=RidgeMap.RingDiameter/2;
         // The rigid apron on both industrial kits has a 180 mm kerb.
         public const int MaxRelief=180;
         private static int WorksId(int seat)=>-1-seat;
 
-        public RidgeSite Footprint(int seat,Side side)=>
+        private static RidgeSite Part(int id,int seat,int x,int y,RidgeSize size,int heading=0)=>
+            new RidgeSite(id,seat,Hull.Depot,x,y,size.HalfX,size.HalfY,heading,true);
+        public RidgeSite Footprint(int seat,Side side)=>WorldScale ?
+            Part(WorksId(seat),seat,X,Y,Size(side),Heading) :
             new RidgeSite(WorksId(seat),seat,Hull.Depot,X,Y,Width(side)/2,Depth(side)/2);
 
         public static RidgeSite Service(int seat,RidgeMap m)
         {
             var p=m.Campus(seat,3);
+            if(m.WorldScale) return Part(-3-seat,seat,p.X,p.Y,RidgeScale.Get("CU-Service"));
             return new RidgeSite(-3-seat,seat,Hull.Depot,p.X,p.Y,RidgeMap.DepotWidth/2,RidgeMap.DepotDepth/2);
         }
 
@@ -27,6 +31,7 @@ namespace Crossing
         public static RidgeSite Landed(int seat,RidgeMap m)
         {
             var p=m.Campus(seat,2);
+            if(m.WorldScale) return Part(-5-seat,seat,p.X,p.Y,RidgeScale.Get("CU-District"));
             return new RidgeSite(-5-seat,seat,Hull.Depot,p.X,p.Y,RidgeMap.CivicWidth/2,RidgeMap.CivicDepth/2);
         }
 
@@ -73,22 +78,32 @@ namespace Crossing
             return (0,-1);
         }
 
-        public static (int X,int Y) DoorAt(RidgeMap m,Side side,int x,int y,bool north=false)
+        public static (int X,int Y) DoorAt(RidgeMap m,Side side,int x,int y,bool north=false,int heading=0)
         {
+            if(m.WorldScale)
+            {
+                var site=Proposed(0,side,x,y,true,true,heading);
+                return site.ToWorld(0,(north?-1:1)*(site.LocalHalfY+StandOff));
+            }
             var d=Axis(m,side,x,y);
             int half=side==Side.FarShore?RingHalf:d.X==0?RidgeMap.PlantDepth/2:RidgeMap.PlantWidth/2;
             int step=(north?1:-1)*(half+StandOff);
             return (x+d.X*step,y+d.Y*step);
         }
 
-        public static (int X,int Y) OreAt(RidgeMap m,int x,int y)
+        public static (int X,int Y) OreAt(RidgeMap m,int x,int y,int heading=0)
         {
+            if(m.WorldScale)
+                return Proposed(0,Side.FarShore,x,y,true,true,heading).ToWorld(0,-OreDistance);
             var d=Axis(m,Side.FarShore,x,y);
             return (x+d.X*OreDistance,y+d.Y*OreDistance);
         }
 
-        internal static RidgeSite Proposed(int seat,Side side,int x,int y,bool anchor)
+        internal static RidgeSite Proposed(int seat,Side side,int x,int y,bool anchor,bool worldScale=false,int heading=0)
         {
+            if(worldScale)
+                return Part(side==Side.Custodians?-7-seat:WorksId(seat),seat,x,y,
+                    RidgeScale.Get(side==Side.Custodians?"CU-Plant":anchor?"FS-Anchored":"FS-Travelling"),heading);
             if(side==Side.Custodians)
                 return new RidgeSite(-7-seat,seat,Hull.Depot,x,y,RidgeMap.PlantWidth/2,RidgeMap.PlantDepth/2);
             int r=anchor?RingHalf:FoldedHalf;
@@ -98,6 +113,7 @@ namespace Crossing
         internal static bool GroundFits(RidgeMap m,RidgeSite lot)
         {
             if(!m.Fits(lot)) return false;
+            if(m.WorldScale) return true;
             var grade=lot.Grade(m);
             return grade.High-grade.Low<=MaxRelief;
         }
@@ -106,6 +122,7 @@ namespace Crossing
         {
             int x=lot.X,y=lot.Y;
             if(!GroundFits(m,lot)) return false;
+            if(m.WorldScale) return true;
             if(side==Side.FarShore && !anchor) return true;
             var door=DoorAt(m,side,x,y);
             if(m.Blocked(door.X,door.Y)) return false;
@@ -117,30 +134,36 @@ namespace Crossing
                 m.Clear(receiver.X,receiver.Y,x+axis.X*gap,y+axis.Y*gap);
         }
 
-        private static string Space(DuelView v,int x,int y,bool anchor,int crew=0)
+        private static string Space(DuelView v,int x,int y,bool anchor,int crew=0,int heading=0)
         {
-            var lot=Proposed(v.Seat,v.Own,x,y,anchor);
-            if(!Fits(v.Layout,lot,v.Own,anchor)) return "Choose level ground with room for access.";
+            if((uint)heading>=3600 || !v.Layout.Contains(x,y)) return "Choose a point on the survey.";
+            var lot=Proposed(v.Seat,v.Own,x,y,anchor,v.Layout.WorldScale,heading);
+            if(!Fits(v.Layout,lot,v.Own,anchor)) return v.Layout.WorldScale ?
+                "The works footprint needs supported, unobstructed ground." : "Choose level ground with room for access.";
+            // A paid construction order may wait for a body to move. A
+            // folded rig tests collisions along its path, including the end.
+            if(v.Layout.WorldScale && !anchor) return "";
             foreach(var u in v.Units)
-                if(u.Id!=crew && u.Health>0 && RidgeStats.Mobile(u.Kind) && RidgeConvoy.Blocks(lot,u.Kind,u.X,u.Y))
+                if(u.Id!=crew && u.Health>0 && RidgeStats.Mobile(u.Kind) &&
+                    (lot.WorldScale ? Duel.IndustryOverlap(lot,v,u) : RidgeConvoy.Blocks(lot,u.Kind,u.X,u.Y)))
                     return "Clear the footprint first.";
             foreach(var w in v.Wrecks)
                 if(lot.Contains(w.X,w.Y)) return "Clear the wreck first.";
             return string.Empty;
         }
 
-        public static string AnchorPreview(DuelView v,int x,int y)=>Space(v,x,y,true);
+        public static string AnchorPreview(DuelView v,int x,int y,int heading=0)=>Space(v,x,y,true,heading:heading);
         public static string AnchorPreview(DuelView v)
         {
             var k=v.HomeWorks;
             if(!v.Layout.FreePlacement || v.Own!=Side.FarShore || k.Phase!=SitePhase.Cold)
                 return "Stop the folded shop first.";
-            return AnchorPreview(v,k.X,k.Y);
+            return AnchorPreview(v,k.X,k.Y,k.Heading);
         }
 
         // Local advice consults only this seat's report. The worker rechecks
         // the actual site on arrival and the rig sweeps every travelled step.
-        public static string Preview(DuelView v,int unit,int x,int y)
+        public static string Preview(DuelView v,int unit,int x,int y,int heading=0)
         {
             var k=v.HomeWorks;
             if(!v.Layout.FreePlacement || k.Health<=0 || k.Builder!=0) return "Works unavailable.";
@@ -148,9 +171,10 @@ namespace Crossing
             {
                 if(unit!=0 || k.Phase!=SitePhase.Cold && k.Phase!=SitePhase.Moving)
                     return "A folded shop is required.";
-                if(k.X==x && k.Y==y) return "The shop is already here.";
-                if(k.Phase==SitePhase.Moving && k.TargetX==x && k.TargetY==y) return "Already travelling here.";
-                if((x<OriginX)!=(k.X<OriginX)) return "The shop is wider than the crossings.";
+                if(k.X==x && k.Y==y && (!v.Layout.WorldScale || heading==k.Heading)) return "The shop is already here.";
+                if(k.Phase==SitePhase.Moving && k.TargetX==x && k.TargetY==y &&
+                    (!v.Layout.WorldScale || heading==k.TargetHeading)) return "Already travelling here.";
+                if((x<OriginX)!=(k.X<OriginX) && !CanCross(v.Layout,heading)) return "The shop is wider than the crossings.";
             }
             else
             {
@@ -166,7 +190,16 @@ namespace Crossing
                 if(!crew) return "Choose an empty worker.";
                 if(!sponsor) return "A completed base or depot is required.";
             }
-            return Space(v,x,y,false,unit);
+            return Space(v,x,y,false,unit,heading);
+        }
+
+        internal static bool CanCross(RidgeMap map,int heading)
+        {
+            if(!map.WorldScale || (uint)heading>=3600) return false;
+            var body=Proposed(0,Side.FarShore,0,0,false,true,heading);
+            for(int i=0;i<map.SpanCount;i++)
+                if(map.Open(i) && map.LaneClearance(i)>=body.HalfY) return true;
+            return false;
         }
 
         // A short candidate list for keyboard help and the opponent only.

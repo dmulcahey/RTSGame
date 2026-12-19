@@ -27,7 +27,8 @@ namespace Crossing
             Require(RidgeConfig.TryCreate(settings,out var cfg),"Crossing settings");
             const int seed=68231;
             var map=RidgeMap.Generate(seed).WithFrontier(true,true).WithWilds(RidgeMap.FeederVersion);
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map,freePlacement:true);
+            // Original v2 bridge IDs, widths and weather ticks are part of this recording.
+            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map,freePlacement:true,worldScale:false);
             // The rain checkpoint precedes the rejected attack and the detour.
             using var recording=Scenario.Record(d,snapshotEvery:cfg.WeatherTicks);
             const int link=2, goods=7;

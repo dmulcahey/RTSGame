@@ -31,7 +31,29 @@ namespace Crossing
         private static Vector3 V(float x, float y, float z) => new Vector3(x, y, z);
         private static Vector3 Y(float y) => new Vector3(0, y, 0);
 
-        public static ValleyMesh Foundations(bool ridge, ValleyMesh? bypass = null)
+        // A flush neighbour can put a rail 6.41 m off the original centre.
+        // The old headwalls reach 6.735 m and the outboard stays 8.85 m.
+        // On a free survey both stays use the existing inboard sockets.
+        // Fit the complete tower, brackets and lamps between the traffic
+        // edge and kick plate. Keep all four positions on the older boards.
+        internal const float PierScale = (RidgeMap.BridgeHalfWidth * .001f - .02f) / 6.735f;
+        private static (float scale, float offset) TowerSeat(bool primary, int rail)
+        {
+            // Bounds of the two original inboard kits, in metres.
+            float near = primary ? 5.32f : 5.16f, far = primary ? 7.39f : 6.76f;
+            const float road = RidgeLayout.LaneHalfWidth * .001f + .04f;
+            const float guard = 4.745f - .04f;
+            float scale = (guard - road) / (far - near);
+            return (scale, rail * (road - near * scale));
+        }
+
+        internal static float WorkLightZ(float original)
+        {
+            var fit = TowerSeat(true, -1);
+            return original * fit.scale + fit.offset;
+        }
+
+        public static ValleyMesh Foundations(bool ridge, ValleyMesh? bypass = null, bool free = false)
         {
             var work = new ValleyMesh();
             // Build the bypass in its own local frame on Ridge. Its entire
@@ -44,23 +66,35 @@ namespace Crossing
                 {
                     int route = lane * station;
                     var body = lane == 0 ? work : north;
+                    int start = body.BridgeStart;
                     Headwall(body, bank, route, lane == 0);
+                    if (free) body.SeatBridgePart(start, PierScale, 0);
                     foreach (int rail in new[] { -1, 1 })
                     {
-                        if (lane == 0) JackTower(body, bank, rail, ridge && rail > 0);
-                        else CableTower(body, bank, rail, station, ridge && rail < 0);
+                        start = body.BridgeStart;
+                        if (lane == 0) JackTower(body, bank, rail, free || ridge && rail > 0);
+                        else CableTower(body, bank, rail, station, free || ridge && rail < 0);
+                        if (free)
+                        {
+                            var fit = TowerSeat(lane == 0, rail);
+                            body.SeatBridgePart(start, fit.scale, fit.offset);
+                        }
                         // The Ridge streets narrow after the first kerbstone.
                         // Rescue keeps its full-width concrete approaches.
                         Margin(body, bank, route, rail, ridge ? 1 : 27);
                     }
                 }
+                int drain = work.BridgeStart;
                 Inlet(work, bank);
+                // Pass under a neighbouring keel, including its rolling lip.
+                if (free) work.SeatBridgePart(drain, 1, 0, 1.35f);
             }
 
             // The north bypass is a permanent utility crossing, with a pair
             // of catenaries and hanger rods outside the guardrails.
             foreach (int rail in new[] { -1, 1 })
             {
+                int startIndex = north.BridgeStart;
                 float height = rail > 0 ? 5.76f : 3.88f;
                 float z = station + rail * 5.83f;
                 var start = V(-8.74f, height, z);
@@ -76,6 +110,11 @@ namespace Crossing
                     north.Pipe(shoe, seat + Y(.2f), .034f, Iron, 5, 1, false);
                     north.Pipe(shoe, Vector3.Lerp(shoe, seat, .21f), .067f, Carbon, 6);
                     north.Box(seat.x, seat.y + .076f, seat.z, .16f, .32f, .198f, Steel);
+                }
+                if (free)
+                {
+                    var fit = TowerSeat(false, rail);
+                    north.SeatBridgePart(startIndex, fit.scale, fit.offset);
                 }
             }
             return work;
@@ -105,13 +144,50 @@ namespace Crossing
                         work.Box(bank * 7.90f, -2.35f, bay + dz, .041f, .19f, .027f, Carbon);
                 }
             }
+            ExpansionJoint(work, bank, z, ValleyCollapse.HalfSteel);
+        }
+
+        private static void ExpansionJoint(ValleyMesh work, int bank, float z, float edge)
+        {
             for (int i = 0; i < 21; i++)
             {
                 // Interleaving expansion teeth recede into the road sill.
                 float row = z + (i - 10) * .438f;
-                work.Box(bank * 10.123f, .003f, row, .24f, .01f, .404f, Carbon);
-                work.Box(bank * 10.104f, .011f, row, .21f, .013f, .167f, Iron);
+                work.Box(bank * (edge + .123f), .003f, row, .24f, .01f, .404f, Carbon);
+                work.Box(bank * (edge + .104f), .011f, row, .21f, .013f, .167f, Iron);
             }
+        }
+
+        // Rest lane of the original flush plates. The surveyed road and
+        // cable widths scale this kit, never the service equipment.
+        internal const float SourceLane = 3.6f;
+        internal const float SillRise = .005f; // above the neutral pavement
+        internal const float SillCentre = (RidgeMap.ThirdHalf + RidgeLayout.Bank) * .0005f;
+
+        // At an angle the inner corner of the last bay can still be above
+        // water. Carry both service sides to the actual square shore seats.
+        // One shared pair survives a breach. It adds no bridge collider.
+        internal static ValleyMesh FieldSills()
+        {
+            const float reach = (RidgeLayout.Bank - RidgeMap.ThirdHalf) * .001f;
+            const float half = RidgeMap.BridgeHalfWidth * .001f;
+            var work = new ValleyMesh();
+            for (int bank = -1; bank <= 1; bank += 2)
+            {
+                float x = bank * SillCentre;
+                work.Box(x, -.085f, 0, reach, .17f, 2 * half, Iron);
+                work.Housing(V(x, -.32f, 0), V(reach, .34f, 2 * half - .14f), .09f, .06f, Carbon);
+                ExpansionJoint(work, bank, 0, RidgeMap.ThirdHalf * .001f);
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    float z = side * (half - .12f);
+                    work.Box(x, -.125f, z, reach, .26f, .21f, Primer);
+                    work.Box(x, .007f, z, reach * .65f, .012f, .082f, Ochre);
+                    for (int end = -1; end <= 1; end += 2)
+                        work.Drum(V(x + end * reach * .42f, .01f, z), .056f, .046f, .023f, Alloy, 8);
+                }
+            }
+            return work;
         }
 
         private static void JackTower(ValleyMesh work, int bank, int rail, bool inside)

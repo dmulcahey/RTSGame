@@ -23,6 +23,14 @@ namespace Crossing
         internal static readonly Vector3 ProducePosition = new(-6.89f,Floor,2.60f);
         internal const float ProduceYaw = 79, ProduceScale = .82f;
 
+        // The bar is part of the scale bay. The two people stand beside it,
+        // retaining their arm reach even when the counter depth changes.
+        internal static (Vector3 feet,Vector3 grip) Counter(Vector3 fit,int end,float x,float floor)
+        {
+            var grip=Vector3.Scale(fit,new Vector3(x,1.168f,2.56f+end*.233f));
+            return (new Vector3(grip.x,floor*fit.y,grip.z+end*(.757f-.233f)),grip);
+        }
+
         // Also used on an isolated instance by the authoring clearance check.
         // All coordinates are relative to MarketRow and its Counter socket.
         internal static Transform Dress(Transform row,float _)
@@ -82,6 +90,7 @@ namespace Crossing
         {
             var truck=RidgeKit.Place(parent,Body,feet,material);
             truck.localRotation=Quaternion.Euler(0,yaw,0);
+            truck.localScale=RidgeKit.Factor("Forklift");
             RidgeGlass.Place(truck,Glass);
         }
     }
@@ -127,11 +136,13 @@ namespace Crossing
                     centre,entrance.Y<lot.Y?0:180);
                 int seed=unchecked(map.Dress(bank)*3571+bank*101+i*701);
                 var draw=new System.Random(seed);
-                var yard=new Court(court,works,foliage,draw);
+                var fit=market ? RidgeKit.Factor("Market-with-lift") : Vector3.one;
+                var yard=new Court(court,works,foliage,draw,fit);
                 // The apron top is the zero for wheels, feet, doorways and wells.
                 // The leading edge slopes down within the existing public lot.
                 var paving=RidgeKit.Place(court,RidgeCourtPlan.Apron,Vector3.zero,market?courtFinish:works);
-                court.localPosition-=Vector3.up*Mount(paving,"Road").y;
+                paving.localScale=fit;
+                court.localPosition-=Vector3.up*(Mount(paving,"Road").y*fit.y);
                 float wing=lot.Width*.001f-2.98f;
                 int hand=draw.Next(2)==0?-1:1;
                 if(market) yard.Market(courtFinish);
@@ -148,18 +159,34 @@ namespace Crossing
             private readonly Material works,leaves;
             private readonly System.Random draw;
             private readonly ValleyMesh visitors=new();
+            private readonly Vector3 lot;
 
-            internal Court(Transform court,Material works,Material leaves,System.Random draw)
+            internal Court(Transform court,Material works,Material leaves,System.Random draw,Vector3 fit)
             {
                 this.court=court;
                 this.works=works;
                 this.leaves=leaves;
                 this.draw=draw;
+                lot=fit;
             }
+
+            // Structural frames take the site ratio. Independent trees,
+            // people and vehicles only take a position on that site.
+            private Vector3 Site(Vector3 point) => Vector3.Scale(lot,point);
+
+            private Transform Room(string asset,string design,float x,Material? material=null)
+            {
+                var room=RidgeKit.Place(court,asset,Site(At(x,Rear)),material ?? works);
+                room.localScale=Site(RidgeKit.Factor(design));
+                return room;
+            }
+
+            private static Vector3 Position(Transform room,Vector3 point) =>
+                room.localPosition+Vector3.Scale(room.localScale,point);
 
             private Transform Kit(string key,float x,float z,float y=0,float yaw=0)
             {
-                var t=RidgeKit.Place(court,key,At(x,z,y),works);
+                var t=RidgeKit.Place(court,key,Site(At(x,z,y)),works);
                 t.localRotation=Turn(yaw);
                 return t;
             }
@@ -175,15 +202,19 @@ namespace Crossing
                 lamp.type=LightType.Spot;
                 lamp.innerSpotAngle=56;
                 lamp.spotAngle=93;
-                lamp.range=point.y-floor+.73f;
+                lamp.range=(point.y-floor)*room.localScale.y+.73f;
                 lamp.intensity=6.3f;
                 lamp.color=new Color(1,.71f,.43f);
                 lamp.shadows=LightShadows.None;
             }
 
             private void Planter(float x,float z,float yaw=0,float floor=0)
+                => Planter(Site(At(x,z,floor)),yaw);
+
+            private void Planter(Vector3 position,float yaw)
             {
-                var tray=Kit("QuayTrough",x,z,floor,yaw);
+                var tray=RidgeKit.Place(court,"QuayTrough",position,works);
+                tray.localRotation=Turn(yaw);
                 var plants=RidgeKit.Place(tray,"NurseryTrough",Vector3.up*.432f,leaves);
                 if(draw.Next(2)==0)plants.localRotation=Turn(180);
             }
@@ -193,7 +224,7 @@ namespace Crossing
                 var rim=Kit("GardenWell",x,z,.005f);
                 var soil=Vector3.up*.439f;
                 var plant=RidgeKit.Place(rim,draw.Next(2)==0?"GardenBedGold":"GardenBedViolet",soil,leaves);
-                plant.localScale=new Vector3(1,draw.Next(85,109)*.01f,1);
+                plant.localScale=Vector3.Scale(plant.localScale,new Vector3(1,draw.Next(85,109)*.01f,1));
                 plant.localRotation=Turn(draw.Next(4)*90);
                 if(!tree)return;
                 // Limit inward spread to the space left by the widest portal.
@@ -207,14 +238,14 @@ namespace Crossing
                 float height=draw.Next(81,103)*.01f;
                 if(besideArcade) (form,spread,height)=(1,.77f,1.28f);
                 var design=RidgeEast.TreeDesign(form);
-                anchor.localScale=new Vector3(spread,height,spread);
+                anchor.localScale=Vector3.Scale(RidgeKit.Factor(design.name),new Vector3(spread,height,spread));
                 RidgeKit.Place(anchor,design.name+"Wood",Vector3.zero,works);
                 RidgeKit.Place(anchor,design.name+"Leaf",Vector3.zero,leaves);
             }
 
             private void Counter(float x)
             {
-                var hall=Kit(RidgeCourtPlan.Workshop,x,Rear);
+                var hall=Room(RidgeCourtPlan.Workshop,"Canteen",x);
                 var shop=RidgeKit.Place(hall,"EastWeighBay",Mount(hall,"Counter"),works);
                 RidgeGlass.Place(shop,"EastShopGlass");
                 Practical(hall);
@@ -224,58 +255,38 @@ namespace Crossing
             {
                 // The lower passage is open for unloading. The shaft's
                 // original upper door and landing meet at the street sill.
-                var room=Kit(RidgeCourtPlan.Loft,x,Rear);
+                var room=Room(RidgeCourtPlan.Loft,"Loft",x);
                 RidgeGlass.Place(room,RidgeCourtPlan.Windows);
                 var landing=Mount(room,"Landing");
-                var sill=Kit("CampusShaft",x,Rear+landing.z+1.53f,0,180);
+                var sill=RidgeKit.Place(court,"CampusShaft",Position(room,At(0,landing.z+1.53f)),works);
+                sill.localRotation=Turn(180);
+                sill.localScale=room.localScale;
                 RidgeGlass.Place(sill,"CampusGlazing");
-                var car=RidgeKit.Place(sill,"PublicLift",Vector3.zero,works);
-                RidgeGlass.Place(car,RidgeGlass.PublicCar);
-                Kit("FreightRack",x,Rear+.35f,-.015f);
+                RidgeKit.Lift(sill,works,fitShaft:true);
+                var rack=RidgeKit.Place(court,"FreightRack",Position(room,At(0,.35f,-.015f)),works);
+                rack.localScale=room.localScale;
                 // Turn the stock to one side. The rear window now looks into
                 // the checking aisle instead of the solid back of the shelf.
                 var desk=RidgeKit.Place(room,"EastMarketBay",Mount(room,"Stock"),works);
                 desk.localRotation=Turn(-90);
                 RidgeGlass.Place(desk,"EastShopGlass");
-                RidgeWaterfront.Attendant(visitors,room.localPosition+Mount(room,"Clerk"),true,true,-1.43f);
-                Planter(x-1.73f,Rear+.11f,90,landing.y);
-                Planter(x+.64f,Rear-1.565f,0,landing.y);
+                RidgeWaterfront.Attendant(visitors,Position(room,Mount(room,"Clerk")),true,true,-1.43f);
+                Planter(Position(room,At(-1.73f,.11f,landing.y)),90);
+                Planter(Position(room,At(.64f,-1.565f,landing.y)),0);
                 Practical(room,landing.y);
             }
 
             private void Truck(float x,float z,bool nursery)
-            {
-                var cart=Kit(nursery?"NurseryTruck":"CollectorTruck",x,z,0,draw.Next(-14,15));
-                for(int s=-1;s<=1;s+=2)
-                {
-                    RidgeKit.Place(cart,"QuayAxle",At(.548f*s,0,.166f),works);
-                    if(!nursery)
-                        RidgeKit.Place(cart,"QuayReel",At(.383f*s,0,.971f),works).localScale=Vector3.one*.68f;
-                }
-                if(!nursery)return;
-                var tray=RidgeKit.Place(cart,"QuayTrough",Vector3.up*.478f,works);
-                RidgeKit.Place(tray,"NurseryTrough",Vector3.up*.432f,leaves);
-            }
-
-            // The loaded fork, both grips and the operator turn on the same
-            // bearing, including on the far bank. Keep targets in court space.
-            private void DeliverCoil(float x,float z,float yaw,float level=0)
-            {
-                var dolly=Kit("QuayDolly",x,z,level,yaw);
-                RidgeKit.Place(dolly,"QuayReel",At(1.291f,0,.989f),works).localScale=Vector3.one*.91f;
-                Vector3 Point(float offset,float height=0)
-                    => dolly.localPosition+dolly.localRotation*At(offset,0,height);
-                RidgeWaterfront.Resident(visitors,Point(-.108f),false,false,0,Point(.504f,1.162f));
-            }
+                => RidgeCart.Park(court,works,nursery ? leaves : null,Site(At(x,z)),draw.Next(-14,15));
 
             internal void Market(Material courtFinish)
             {
                 // Preserve all fourteen nested slots and the five transparent
                 // material bindings. RidgeKit.Place is for single finishes.
-                var arcade=RidgeKit.Place(court,RidgeCourtPlan.Arcade,At(0,Rear),courtFinish);
-                RidgeKit.PlaceMarketRow(arcade,Mount(arcade,"Counter"),Quaternion.identity,useLiveLayer:true);
+                var arcade=Room(RidgeCourtPlan.Arcade,"Market",0,courtFinish);
+                var row=RidgeKit.PlaceMarketRow(arcade,Mount(arcade,"Counter"),Quaternion.identity,useLiveLayer:true);
                 RidgeGlass.Place(arcade,RidgeCourtPlan.Skylight);
-                var produce=RidgeCourtPlan.Dress(arcade.Find("MarketRow(Clone)"),RidgeCourtPlan.TowerX);
+                var produce=RidgeCourtPlan.Dress(row,RidgeCourtPlan.TowerX);
                 const float floor=RidgeCourtPlan.Floor;
                 // Receiving staff pick directly from open shelves on either
                 // side of the 1.53 m aisle. The taller bay fits into the pier
@@ -288,19 +299,24 @@ namespace Crossing
                 }
                 OpenStock("EastMarketBay",At(.845f,-.55f),90,.87f);
                 OpenStock("EastDryStand",At(3.196f,-.59f,floor),-90,.95f);
-                RidgeMarketLighting.Install(arcade);
+                RidgeMarketLighting.Install(arcade,row);
                 // The shopkeeper hands the tray across the scale. Both pairs
                 // of grips stay centred on the transverse bars in the scale bay.
+                var counter=Position(arcade,row.localPosition);
+                var scale=Vector3.Scale(arcade.localScale,row.localScale);
                 for(int end=-1;end<=1;end+=2)
-                    RidgeWaterfront.Resident(visitors,At(RidgeCourtPlan.ScaleGripX,Rear+2.56f+end*.757f,floor),true,false,0,
-                        At(RidgeCourtPlan.ScaleGripX,Rear+2.56f+end*.233f,1.168f),giver:end<0);
+                {
+                    var (feet,grip)=RidgeCourtPlan.Counter(scale,end,RidgeCourtPlan.ScaleGripX,floor);
+                    RidgeWaterfront.Resident(visitors,counter+feet,true,false,0,counter+grip,
+                        giver:end<0,gripScale:scale.x);
+                }
                 var reader=produce.localRotation*At(0,1.30f);
-                var position=arcade.localPosition+produce.localPosition+reader;
+                var position=counter+Vector3.Scale(scale,produce.localPosition)+reader;
                 RidgeWaterfront.Attendant(visitors,position,false,true,Mathf.Atan2(reader.x,-reader.z));
                 // Park with bare tines inside the service arch. The carrier
                 // passes the nose of the pier, clear of the public aisle.
-                RidgeForklift.Place(court,works,RidgeForklift.Bay,RidgeForklift.BayYaw);
-                RidgeWaterfront.Attendant(visitors,At(.63f,2.35f),false,false,-1.20f);
+                RidgeForklift.Place(court,works,Position(arcade,RidgeForklift.Bay-At(0,Rear)),RidgeForklift.BayYaw);
+                RidgeWaterfront.Attendant(visitors,Site(At(.63f,2.35f)),false,false,-1.20f);
                 Lift(RidgeCourtPlan.TowerX);
                 Bed(-10.51f,-.44f,true,besideArcade:true);
                 Bed(-10.51f,-3.48f);
@@ -316,17 +332,17 @@ namespace Crossing
                 float hand=Mathf.Sign(wing);
                 Lift(0);
                 float dock=4.79f*hand;
-                var gantry=Kit(RidgeCourtPlan.Gantry,dock,Rear);
+                var gantry=Room(RidgeCourtPlan.Gantry,"Cable-gantry",dock);
                 RidgeKit.Place(gantry,"FreightRack",Mount(gantry,"Lower rack"),works);
                 RidgeKit.Place(gantry,"FreightRack",Mount(gantry,"Upper rack"),works);
-                Planter(dock,Rear+1.52f,0,Mount(gantry,"Landing").y);
+                Planter(Position(gantry,At(0,1.52f,Mount(gantry,"Landing").y)),0);
                 Counter(-dock);
                 Bed(-wing-hand*.58f,-.36f,true);
                 Bed(-wing,2.48f);
                 Truck(wing,-2.72f,false);
                 Kit("QuayReel",wing-.53f*hand,.38f,.51f,90);
                 Kit("QuayReel",wing+.84f*hand,.48f,.51f,90);
-                DeliverCoil(dock-hand*1.26f,1.99f,hand>0?0:180);
+                RidgeCart.Handcart(court,works,visitors,At(dock-hand*1.26f,1.99f),hand>0?0:180);
                 RidgeWaterfront.Attendant(visitors,At(-dock,1.23f),false,true,Mathf.PI);
                 Planter(-dock,3.94f);
                 visitors.PlaceChildren(court,works);
@@ -339,7 +355,7 @@ namespace Crossing
                 Bed(-wing-hand*.58f,.08f,true);
                 Counter(0);
                 float stall=4.84f*hand;
-                var shade=Kit(RidgeCourtPlan.Nursery,stall,Rear);
+                var shade=Room(RidgeCourtPlan.Nursery,"Glasshouse",stall);
                 RidgeGlass.Place(shade,RidgeCourtPlan.GreenhouseGlass);
                 Practical(shade);
                 RidgeKit.Place(shade,"EastProduceStand",Mount(shade,"Propagation"),works);

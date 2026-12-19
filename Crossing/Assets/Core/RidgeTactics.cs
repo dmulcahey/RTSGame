@@ -83,6 +83,12 @@ namespace Crossing
                 bool Visible(int id)=>id<v.Features.Length && v.Features[id].Seen && v.Features[id].Health>0;
                 int Edge(Contact u)=>Fringe(v.Layout,v.Config.EdgeDepth,u.Kind,u.X,u.Y,Visible);
                 int x=target.X,y=target.Y,dx=source.X-x,dy=source.Y-y;
+                if(v.Layout.WorldScale)
+                {
+                    var shot=RidgeTargeting.Shot(source,target);
+                    dx=shot.X-shot.TX;
+                    dy=shot.Y-shot.TY;
+                }
                 int sector=target.Kind==Hull.Heavy?Sector(target.FaceX,target.FaceY,dx,dy):0;
                 int edge=Edge(target);
                 bool covered=CrossesEdge(v.Layout,edge,x,y,dx,dy) && Edge(source)!=edge ||
@@ -230,6 +236,8 @@ namespace Crossing
         {
             int x=Round(u.X),y=Round(u.Y);
             if(!Config.Fog) return true;
+            if(layout.WorldScale && (!RidgeStats.Mobile(u.Kind) || RidgeDesigns.Added(u.Kind) || RidgeStats.Marine(u.Kind)))
+                return BodyVisible(seat,CombatBody(u));
             if(RidgeDesigns.Added(u.Kind)) return BodyVisible(seat,u.Kind,x,y,u.FaceX,u.FaceY);
             if(!Concealed(u)) return RidgeVisible(seat,x,y);
             foreach(var o in units)
@@ -248,6 +256,12 @@ namespace Crossing
         private int Protection(Unit source,Unit target,int raw)
         {
             int x=Round(target.X),y=Round(target.Y),dx=Round(source.X)-x,dy=Round(source.Y)-y;
+            if(layout.WorldScale)
+            {
+                var shot=FiringLine(source,target);
+                dx=shot.X-shot.TX;
+                dy=shot.Y-shot.TY;
+            }
             int sector=target.Kind==Hull.Heavy?RidgeTactics.Sector(target.FaceX,target.FaceY,dx,dy):0;
             int id=Fringe(target);
             bool covered=RidgeTactics.CrossesEdge(layout,id,x,y,dx,dy) && Fringe(source)!=id || DeployedCover(target);
@@ -257,6 +271,7 @@ namespace Crossing
         private bool SiteReach(Unit u,int id,int range)
         {
             var p=RidgeFeature.Point(layout,id,Round(u.X),Round(u.Y));
+            if(layout.WorldScale) return CombatBody(u).To(RidgeBody.Point(p.X,p.Y)).Within(CurrentPassages,range);
             return RidgeSees(u,p.X,p.Y,range);
         }
         private bool FireOnFeature(Unit u)
@@ -273,11 +288,11 @@ namespace Crossing
             }
             return true;
         }
-        private bool ServiceSight(int seat,int x,int y)
+        private bool ServiceSight(int seat,int x,int y,bool fullDay=false)
         {
             if(FeatureHealth(RidgeFeature.Service(seat))<=0) return false;
             var p=layout.ServicePoint(seat);
-            int reach=RidgeTactics.Ambient(Config,Tick,Config.RelaySight);
+            int reach=RidgeTactics.Ambient(Config,fullDay?0:Tick,Config.RelaySight);
             return RidgeSpan(p.X,p.Y,x,y)<=(long)reach*reach &&
                 CurrentPassages.FireLine(p.X,p.Y,x,y);
         }

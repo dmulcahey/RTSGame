@@ -1,0 +1,248 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        // Real deployment, paused practice history and two independent seat
+        // reports. Mutation cases below edit only disposable report copies.
+        internal static void ScaleWire()
+        {
+            static void Reject(Action read,string why)
+            {
+                try { read(); }
+                catch (InvalidDataException) { return; }
+                throw new InvalidOperationException("Accepted " + why);
+            }
+            static DuelView Decode(byte[] packet,DuelView? previous=null)
+            {
+                using var bytes=new MemoryStream(packet);
+                using var reader=new BinaryReader(bytes);
+                Require(reader.ReadByte()==DuelWire.Playing,"Missing seat marker");
+                var decoded=DuelWire.ReadView(reader,previous);
+                Require(bytes.Position==bytes.Length,"Trailing seat data");
+                return decoded;
+            }
+            static byte[] Frame(Directive command)
+            {
+                using var bytes=new MemoryStream();
+                using var writer=new BinaryWriter(bytes);
+                DirectiveCodec.Write(writer,command);
+                return bytes.ToArray();
+            }
+            static bool Same(RidgeSite a,RidgeSite b) =>
+                a.Id==b.Id && a.Kind==b.Kind && a.Seat==b.Seat && a.WorldScale==b.WorldScale &&
+                a.X==b.X && a.Y==b.Y && a.Heading==b.Heading && a.HalfX==b.HalfX && a.HalfY==b.HalfY &&
+                a.LocalHalfX==b.LocalHalfX && a.LocalHalfY==b.LocalHalfY;
+
+            const int seed=68231;
+            var legacy=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Default,false,
+                RidgeMap.Generate(seed),7,worldScale:false);
+            legacy.OpenAudience();
+            using(var old=legacy.Record(900,120))
+            {
+                for(int tick=0;tick<300;tick++) legacy.WatchTick();
+                var bytes=old.Capture().Encode();
+                var history=RecordedMatch.Decode(bytes);
+                history.Verify();
+                Require(history.SourceVersion==2 && history.StateVersion==1 && !history.WorldScale &&
+                    !history.Fork(300).ScaledMatch && bytes.SequenceEqual(history.Encode()),"Legacy archive changed");
+                // Pinned 0a9a8f9 checked before the migration, no source archive in Git.
+                Require(history.FinalFingerprint=="2F6597544C95DFBB38B9DABD52090D7742309B0602AFD1FD342355F792114B65",
+                    "Legacy Watch fingerprint drift");
+            }
+
+            // Both seats may legally choose the same vacant point while
+            // deployments remain hidden. Neither report can reveal who was
+            // there. The only common information is the failed ready check.
+            var conflict=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,worldScale:true);
+            using(var attempts=Scenario.Record(conflict,1,1))
+            {
+                var west=conflict.View(0);
+                var east=conflict.View(1);
+                var mover=east.Units.First(c=>c.Kind==Hull.Worker);
+                var point=west.Units.First(c=>c.Kind==Hull.Worker &&
+                    RidgeHomestead.CanPlaceCrew(east,mover.Id,c.X,c.Y));
+                Require(conflict.Apply(1,new Directive(Maneuver.FoundHome,mover.Id,point.X,point.Y,flags:OrderFlags.Exact)) &&
+                    conflict.Apply(0,Ready) && conflict.Apply(1,Ready) && !conflict.BothReady,"Overlap must reopen deployment");
+                var retry=RecordedMatch.Decode(attempts.Capture().Encode()).Fork(0);
+                foreach(int seat in new[]{0,1})
+                {
+                    var report=Decode(SeatPacket(retry.View(seat)));
+                    Require(report.DeploymentConflict && report.Plan==0 && report.Units.All(c=>c.Seat==seat) &&
+                        report.Layout.Structures.All(s=>s.Seat==seat),"Disclosed private deployment conflict");
+                }
+                Require(Duel.RestoreState(conflict.SaveState()).View(0).DeploymentConflict,"Conflict lost in snapshot");
+            }
+
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,Preset((RidgeConfig.FogIndex,0)),false,
+                RidgeMap.Generate(seed).WithFrontier(true,true).WithWilds(),7,worldScale:true);
+            using var recording=Scenario.Record(game,1,1,watch:true);
+            var start=game.View(0);
+            var opening=RidgeHomestead.FoundingHQ(start,0)!;
+            var undisclosed=SeatPacket(game.View(1));
+            int heading=new[]{137,31,3599,1800}.First(h=>RidgeHomestead.Survey(start,opening.X,opening.Y,h).Allowed);
+            var rotate=new Directive(Maneuver.FoundHome,0,opening.X,opening.Y,heading);
+            Require(game.Apply(0,rotate) && undisclosed.SequenceEqual(SeatPacket(game.View(1))),"Opening angle leaked");
+            var choices=game.View(0);
+            var crew=choices.Units.First(c=>c.Kind==Hull.Worker &&
+                RidgeHomestead.CanPlaceCrew(choices,c.Id,c.X+1,c.Y));
+            var place=new Directive(Maneuver.FoundHome,crew.Id,crew.X+1,crew.Y,flags:OrderFlags.Exact);
+            Require(DirectiveCodec.RidgeFrame(place,false,true) && !DirectiveCodec.RidgeFrame(place,false,false) &&
+                game.Apply(0,place) && Actor(game,0,crew.Id).X==place.X &&
+                undisclosed.SequenceEqual(SeatPacket(game.View(1))),"Private exact crew placement failed");
+            var span=new Directive(Maneuver.SiteBridge,crew.Id,2,-19831,0,OrderFlags.Exact,
+                RidgeLayout.OriginX+RidgeLayout.Bank,-18392);
+            Require(!game.Apply(0,span),"Crossing constructed before deployment");
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Scaled deployment");
+            game.Step();
+            var worker=game.View(0).Units.First(c=>c.Seat==0 && c.Kind==Hull.Worker);
+            var march=new Directive(Maneuver.March,worker.Id,worker.X+2100,worker.Y,183,OrderFlags.Direct|OrderFlags.Exact);
+            var tail=new Directive(Maneuver.March,worker.Id,worker.X,worker.Y,3599,OrderFlags.Cautious|OrderFlags.Append);
+            Require(game.Apply(0,march) && game.Apply(0,tail),"Could not queue a second destination");
+            var refused=new Directive(Maneuver.March,worker.Id,worker.X,worker.Y,flags:OrderFlags.Direct|OrderFlags.Cautious);
+            Require(!game.Apply(0,refused),"Incompatible policies executed");
+
+            var local=game.View(0);
+            var packet=SeatPacket(local);
+            var owner=Decode(packet);
+            Reject(()=>Decode(SeatPacket(legacy.View(0)),owner),"historical view in a scaled session");
+            var current=owner.Units.Single(c=>c.Id==worker.Id);
+            Require(owner.Layout.WorldScale && owner.Units.All(c=>c.WorldScale &&
+                c.Faction==(c.Seat==owner.Seat ? owner.Own : owner.Rival)) &&
+                current.Flags==march.Flags && current.Orders.Single().Equals(tail),"Lost owner intent");
+            foreach(var site in local.Layout.Structures)
+                Require(Same(site,owner.Layout.Structures.Single(s=>s.Id==site.Id)),"Incorrect reconstructed footprint");
+            Require(owner.Layout.Structures.Single(s=>s.Id==opening.Id).Heading==heading,"Wrong oriented base");
+            var remote=game.View(1);
+            var guest=SeatPacket(remote);
+            var visible=remote.Units.Single(c=>c.Id==worker.Id);
+            Require(visible.Orders.Length==0 && visible.Flags==0 && visible.PlannedHeading==0,"Intent escaped projection");
+            visible.Flags=march.Flags;
+            visible.Orders=new[]{tail};
+            visible.PlannedHeading=2719;
+            visible.GridMode=1;
+            visible.Lab=new RidgeStudy { Id=1,Left=3,Total=5,Paid=12,PaidRare=8 };
+            Require(SeatPacket(remote).SequenceEqual(guest),"Writer exposed hidden commands, lab or reservations");
+            var spectator=Decode(guest);
+            Require(spectator.Units.Single(c=>c.Id==opening.Id).Heading==heading &&
+                spectator.Units.Single(c=>c.Id==worker.Id).Orders.Length==0,"Public orientation or private queue missing filter");
+            // Feed the writer a richer observer contact. A reserved bay is
+            // private until actual assembly begins, even on a visible host.
+            var observer=game.View(1);
+            var producer=observer.Units.Single(c=>c.Id==opening.Id);
+            producer.Kind=Hull.Substation;
+            var empty=SeatPacket(observer);
+            producer.Bay=1;
+            producer.PlannedX=producer.X+7654;
+            producer.PlannedY=producer.Y;
+            producer.PlannedHeading=1564;
+            producer.QueueTotal=producer.QueueTicks=20;
+            Require(SeatPacket(observer).SequenceEqual(empty),"Exposed paid reservation");
+            --producer.QueueTicks;
+            Require(!SeatPacket(observer).SequenceEqual(empty),"Concealed started assembly");
+            using(var stream=new MemoryStream())
+            {
+                using var writer=new BinaryWriter(stream);
+                DuelWire.WriteView(writer,local,local.ConfigRevision);
+                var delta=Decode(stream.ToArray(),owner);
+                Require(delta.Layout.WorldScale && delta.Layout.Structures.All(a=>owner.Layout.Structures.Any(b=>Same(a,b))),
+                    "A skipped report lost scaled sites");
+            }
+
+            var bytesTail=Frame(tail);
+            int at=packet.AsSpan().IndexOf(bytesTail);
+            Require(at>=0 && bytesTail.Length==DuelWire.OrderBytes,"Expected one fixed-size queue frame");
+            foreach(var invalid in new[] {
+                new Directive(tail.Action,worker.Id+1,tail.X,tail.Y,tail.Heading,tail.Flags),
+                new Directive(tail.Action,worker.Id,tail.X,tail.Y,3600,tail.Flags),
+                new Directive(tail.Action,worker.Id,tail.X,tail.Y,0,(OrderFlags)128),
+                new Directive(tail.Action,worker.Id,int.MinValue,tail.Y,0,tail.Flags),
+                new Directive(Maneuver.Step,worker.Id,flags:OrderFlags.Append) })
+            {
+                var changed=packet.ToArray();
+                Frame(invalid).CopyTo(changed,at);
+                Reject(()=>Decode(changed),"invalid queued directive");
+            }
+
+            var plan=new PlanRow {Revision=local.ConfigRevision};
+            plan.Orders.Add(span);
+            var draft=PlanRow.Encode(new[]{plan});
+            Require(PlanRow.Read(new BinaryReader(new MemoryStream(draft))).Single().Orders.Single().Equals(span),
+                "Private plan lost a bank");
+            Reject(()=>PlanRow.Read(new BinaryReader(new MemoryStream(draft)),false),"extended plan on a legacy save");
+            var invalidDraft=(byte[])draft.Clone();
+            Frame(new Directive(Maneuver.March,worker.Id,int.MinValue,0,heading:1)).CopyTo(invalidDraft,
+                invalidDraft.Length-DirectiveCodec.Size);
+            Reject(()=>PlanRow.Read(new BinaryReader(new MemoryStream(invalidDraft))),"invalid extended plan coordinates");
+            Require(DirectiveCodec.RidgeFrame(span,false,true) && !DirectiveCodec.RidgeFrame(span,false,false) &&
+                !DirectiveCodec.RidgeFrame(new Directive(Maneuver.SiteBridge,worker.Id,2,-19831,0,OrderFlags.Exact,
+                    RidgeLayout.OriginX+RidgeLayout.Bank,int.MinValue),false,true) &&
+                !DirectiveCodec.ValidExtension(new Directive(Maneuver.Commit,1,heading:5),true) &&
+                !DirectiveCodec.ValidExtension(new Directive(Maneuver.Train,worker.Id,(int)Hull.Worker,
+                    flags:OrderFlags.Exact,x2:10,y2:20),true) &&
+                !DirectiveCodec.ValidExtension(new Directive(Maneuver.March,worker.Id,flags:OrderFlags.Direct|OrderFlags.Cautious),true),
+                "Extension bounds or authority");
+
+            var saved=recording.Capture();
+            var historyBytes=saved.Encode();
+            var reopened=RecordedMatch.Decode(historyBytes);
+            reopened.Verify();
+            var restored=reopened.Fork(game.Tick);
+            Require(reopened.WorldScale && reopened.SourceVersion==3 && reopened.StateVersion==2 &&
+                reopened.Input(0).Order.Equals(rotate) && reopened.Inputs.Any(input=>input.Order.Equals(tail)) &&
+                reopened.Inputs.Any(input=>input.Order.Equals(refused) && !input.Accepted) &&
+                reopened.Inputs.Any(input=>input.Order.Equals(span) && !input.Accepted) &&
+                restored.SaveState().SequenceEqual(game.SaveState()) &&
+                SeatPacket(restored.View(0)).SequenceEqual(packet) && SeatPacket(restored.View(1)).SequenceEqual(guest),
+                "Scaled replay, order boundary, snapshot or observer drift");
+            reopened.Window(0,game.Tick).Verify();
+            const string script=@"{""version"":1,""tick"":1,
+                ""actors"":{""crew"":{""kind"":""Worker"",""seat"":0,""index"":0}},
+                ""steps"":[
+                    {""expect"":{""view.WorldScale"":true,""crew.orders"":1,""crew.order.Heading"":3599,
+                        ""crew.order.Flags"":[""Append"",""Cautious""],""crew.lab.Id"":0}},
+                    {""remember"":{""x"":""crew.X"",""y"":""crew.Y"",""bearing"":""crew.order.Heading""}},
+                    {""order"":{""action"":""March"",""unit"":""crew"",""x"":""$x"",""y"":""$y"",
+                        ""heading"":""$bearing"",""flags"":[""Append"",""Direct""],""x2"":0,""y2"":0}},
+                    {""expect"":{""crew.orders"":2}},{""perspective"":1},{""expect"":{""crew.orders"":0}}
+                ]}";
+            var scriptBranch=ScenarioScript.Run(ScenarioUpgrade.Convert(script),reopened);
+            Require(scriptBranch.Input(0).Order.Heading==3599 &&
+                scriptBranch.Input(0).Order.Flags==(OrderFlags.Append|OrderFlags.Direct),"Script lost order extension");
+            RecordedMatch.Decode(scriptBranch.Encode()).Verify();
+            Reject(()=>ScenarioScript.Assertions(script.Replace(@"""$bearing""","3600")),"script bearing overflow");
+            Reject(()=>ScenarioScript.Assertions(script.Replace(@"""Append"",""Direct""",@"""Direct"",""Cautious""")),
+                "conflicting script policies");
+            // The rival of a solo game has no network seat. Start solo practice
+            // only after both reports of the actual pair have been verified.
+            var practice=reopened.Practice(game.Tick);
+            using var paused=Scenario.Record(practice,1,1);
+            Require(practice.Apply(0,new Directive(Maneuver.Pause,1)) && practice.Paused,"Pause at order boundary");
+            var solo=paused.Capture();
+            solo.Verify();
+            var folder=Directory.CreateTempSubdirectory("Crossing-ScaleWire-");
+            try
+            {
+                static string Physical(DirectoryInfo d) => d.LinkTarget!=null ? d.ResolveLinkTarget(true)!.FullName :
+                    d.Parent==null ? d.FullName : Path.Combine(Physical(d.Parent),d.Name);
+                var library=new MatchLibrary(Path.Combine(Physical(folder),"matches"));
+                var row=library.Store("Pause before crossing",solo,new[]{plan});
+                var listed=library.List().Single();
+                Require(listed.CanResume && listed.Draft.Single().Orders.Single().Equals(span),"Lost paused draft");
+                var fromDisk=library.Read(row.Id);
+                var resumed=fromDisk.Fork(fromDisk.EndTick);
+                using var continuation=resumed.Continue(fromDisk);
+                Require(resumed.Apply(0,new Directive(Maneuver.Pause)) && practice.Paused,"Resume changed the origin");
+                resumed.Step();
+                continuation.Capture().Verify();
+                Require(library.Read(row.Id).Encode().SequenceEqual(solo.Encode()),"Resume rewrote the original");
+            }
+            finally { folder.Delete(true); }
+            Console.WriteLine("PASS DL24 owner intent and public orientation, v3 history, private draft, isolated resume and v2 stability");
+        }
+    }
+}

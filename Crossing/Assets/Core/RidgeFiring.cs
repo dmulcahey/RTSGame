@@ -1,0 +1,282 @@
+#nullable enable
+using System;
+
+namespace Crossing
+{
+    // Shooting uses millimetres between occupied surfaces. A round body is
+    // a point with radius, a ship is a keel with radius, a building is a box.
+    // Only the latter's actual rotated sides participate, never its broad phase.
+    internal readonly struct RidgeBody
+    {
+        internal readonly RidgeSite Core;
+        internal readonly int Radius;
+        private readonly bool slip;
+        internal int Parts => slip ? 3 : 1;
+        internal int X => Core.X;
+        internal int Y => Core.Y;
+
+        // Cheap rejection only. A turning circle must never grant a shot.
+        internal static int Bound(Hull kind)
+        {
+            if(kind!=Hull.Dock) return RidgeScale.Sweep(kind)+1;
+            var pier=RidgePier.For(true);
+            return Math.Max(pier.WetLength,pier.DryLength)+pier.DockHalf;
+        }
+
+        internal RidgeBody(RidgeSite core,int radius=0,bool slip=false)
+        {
+            Core=core;
+            Radius=radius;
+            this.slip=slip;
+        }
+
+        internal static RidgeBody Point(int x,int y,int radius=0) =>
+            new RidgeBody(new RidgeSite(0,0,Hull.Worker,x,y,0,0),radius);
+
+        internal static RidgeBody From(Contact c) => From(c.Kind,c.X,c.Y,c.Heading,c.FaceX,c.FaceY,c.Faction);
+
+        // Forward in this frame is local -Y. Moving hulls turn with their
+        // travelling axes. A stationary building keeps its placed heading.
+        internal static RidgeBody From(Hull kind,int x,int y,int heading,int fx,int fy,Side? faction)
+        {
+            bool ship=RidgeStats.Marine(kind);
+            bool mobile=RidgeStats.Mobile(kind);
+            if(mobile && !ship && !RidgeDesigns.Added(kind)) return Point(x,y);
+            if(mobile)
+            {
+                if(fx==0 && fy==0) fx=1;
+                heading=RidgeConvoy.Bearing(fx,fy);
+            }
+            var size=faction is Side side ? RidgeScale.For(side,kind) : RidgeScale.Site(kind);
+            int w=size.HalfX,h=size.HalfY;
+            if(kind==Hull.Tower || kind==Hull.Eccentric) return Point(x,y,Math.Min(w,h));
+            if(ship) return new RidgeBody(new RidgeSite(0,0,kind,x,y,0,h-w,heading,true),w);
+            var box=new RidgeSite(0,0,kind,x,y,w,h,heading,true);
+            return new RidgeBody(box,slip:kind==Hull.Dock);
+        }
+
+        // Construction and network contacts give the shore anchor. The
+        // water between the arms is a working slip, never a valid impact.
+        internal RidgeBody Part(int index)
+        {
+            if(!slip) return this;
+            var pier=RidgePier.For(Core.WorldScale);
+            int dry=pier.DryLength/2, wet=pier.WetLength/2;
+            int arm=(pier.DockHalf-pier.SlipHalf)/2;
+            int side=index==0 ? 0 : (index==1 ? -1 : 1)*(pier.SlipHalf+arm);
+            var p=Core.ToWorld(side,index==0 ? pier.DryLength-dry : wet-pier.WetLength);
+            return new RidgeBody(new RidgeSite(0,0,Hull.Dock,p.X,p.Y,
+                index==0?pier.DockHalf:arm,index==0?dry:wet,Core.Heading,true));
+        }
+
+        private bool Pivot => Core.LocalHalfX==0 && Core.LocalHalfY==0;
+
+        internal (int X,int Y) Nearest(int x,int y)
+        {
+            if(slip)
+            {
+                var shot=Point(x,y).To(this);
+                return (shot.TX,shot.TY);
+            }
+            var p=Pivot ? (X,Y) : Core.Nearest(x,y);
+            return RidgeShotLine.Offset(p.X,p.Y,x,y,Radius);
+        }
+
+        internal RidgeShotLine To(RidgeBody other)
+        {
+            if(slip || other.slip)
+            {
+                var best=Part(0).To(other.Part(0));
+                for(int i=0;i<Parts;i++)
+                for(int j=0;j<other.Parts;j++)
+                {
+                    if(i==0 && j==0) continue;
+                    var q=Part(i).To(other.Part(j));
+                    if(q.Closer(best)) best=q;
+                }
+                return best;
+            }
+            // Point to body is the common path for ordinary field weapons.
+            if(Pivot && Radius==0)
+            {
+                var p=other.Nearest(X,Y);
+                return new RidgeShotLine(X,Y,p.X,p.Y);
+            }
+            if(other.Pivot && other.Radius==0)
+            {
+                var p=Nearest(other.X,other.Y);
+                return new RidgeShotLine(p.X,p.Y,other.X,other.Y);
+            }
+
+            var line=NearestCores(other);
+            if(Radius+other.Radius==0) return line;
+            var a=RidgeShotLine.Offset(line.X,line.Y,line.TX,line.TY,Radius);
+            var b=RidgeShotLine.Offset(line.TX,line.TY,line.X,line.Y,other.Radius);
+            if(line.Square<=(long)(Radius+other.Radius)*(Radius+other.Radius))
+            {
+                var p=Radius==other.Radius ? (X:(a.X+b.X)/2,Y:(a.Y+b.Y)/2) : Radius>other.Radius ? b : a;
+                return new RidgeShotLine(p.X,p.Y,p.X,p.Y);
+            }
+            return new RidgeShotLine(a.X,a.Y,b.X,b.Y);
+        }
+
+        // For two disjoint rectangles (or segments) a closest pair contains
+        // a corner or an endpoint. Check both projections and both face
+        // middles. The latter avoid arbitrary edge hits on parallel walls.
+        private RidgeShotLine NearestCores(RidgeBody other)
+        {
+            if(Pivot)
+            {
+                var p=other.Pivot ? (other.X,other.Y) : other.Core.Nearest(X,Y);
+                return new RidgeShotLine(X,Y,p.X,p.Y);
+            }
+            if(other.Pivot)
+            {
+                var p=Core.Nearest(other.X,other.Y);
+                return new RidgeShotLine(p.X,p.Y,other.X,other.Y);
+            }
+            var best=Project(Core,other.Core,false,-1);
+            var reverse=Project(other.Core,Core,true,-1);
+            if(reverse.Closer(best)) best=reverse;
+            var middle=best;
+            for(int i=0;i<4;i++)
+            {
+                var a=Project(Core,other.Core,false,i);
+                if(a.Closer(best)) best=a;
+                var b=Project(other.Core,Core,true,i);
+                if(b.Closer(best)) best=b;
+            }
+            return middle.Square==best.Square ? middle : best;
+        }
+
+        private static RidgeShotLine Project(RidgeSite a,RidgeSite b,bool reverse,int corner)
+        {
+            var p=corner<0 ? a.Nearest(b.X,b.Y) :
+                a.ToWorld((corner&1)==0?-a.LocalHalfX:a.LocalHalfX,(corner&2)==0?-a.LocalHalfY:a.LocalHalfY);
+            var q=b.Nearest(p.X,p.Y);
+            return reverse ? new RidgeShotLine(q.X,q.Y,p.X,p.Y) : new RidgeShotLine(p.X,p.Y,q.X,q.Y);
+        }
+    }
+
+    internal readonly struct RidgeShotLine
+    {
+        internal readonly int X,Y,TX,TY;
+        internal long Square => (long)(X-TX)*(X-TX)+(long)(Y-TY)*(Y-TY);
+        internal RidgeShotLine(int x,int y,int tx,int ty) { X=x; Y=y; TX=tx; TY=ty; }
+        internal bool Within(RidgeMap map,int reach) =>
+            reach>0 && Square<=(long)reach*reach && map.FireLine(X,Y,TX,TY);
+
+        // A tie must resolve to the same segment whichever end is firing.
+        internal bool Closer(RidgeShotLine b) => Square<b.Square || Square==b.Square &&
+            (X+TX<b.X+b.TX || X+TX==b.X+b.TX && Y+TY<b.Y+b.TY);
+
+        internal static (int X,int Y) Offset(int x,int y,int tx,int ty,int distance)
+        {
+            if(distance==0) return (x,y);
+            double dx=tx-x,dy=ty-y;
+            double length=Math.Sqrt(dx*dx+dy*dy);
+            if(length<=distance) return (tx,ty);
+            return (x+(int)Math.Round(dx*distance/length),y+(int)Math.Round(dy*distance/length));
+        }
+    }
+
+    public static partial class RidgeTargeting
+    {
+        internal static RidgeShotLine Line(Contact source,Contact target)
+        {
+            if(source.WorldScale || target.WorldScale) return RidgeBody.From(source).To(RidgeBody.From(target));
+            var p=Point(target.Kind,target.X,target.Y,target.FaceX,target.FaceY,source.X,source.Y);
+            return new RidgeShotLine(source.X,source.Y,p.X,p.Y);
+        }
+
+        public static (int X,int Y,int TX,int TY) Shot(Contact source,Contact target)
+        {
+            var p=Line(source,target);
+            return (p.X,p.Y,p.TX,p.TY);
+        }
+
+        public static bool Within(RidgeMap map,Contact source,Contact target,int reach) =>
+            Line(source,target).Within(map,reach);
+
+        public static bool Within(RidgeMap map,Contact source,int x,int y,int reach) =>
+            PointLine(source,x,y).Within(map,reach);
+
+        internal static RidgeShotLine PointLine(Contact source,int x,int y) =>
+            source.WorldScale ? RidgeBody.From(source).To(RidgeBody.Point(x,y)) :
+                new RidgeShotLine(source.X,source.Y,x,y);
+
+        internal static RidgeShotLine WorksLine(RidgeMap map,RidgeBody gun,CampusReport works,int seat,Side side)
+        {
+            var shot=gun.To(new RidgeBody(works.Footprint(seat,side)));
+            if(side==Side.FarShore || works.Independent) return shot;
+            var wing=gun.To(new RidgeBody(CampusReport.Service(seat,map)));
+            return wing.Closer(shot) ? wing : shot;
+        }
+
+        public static bool WithinWorks(DuelView view,Contact gun)
+        {
+            if(view.AwayWorks.Health<=0) return false;
+            if(view.Layout.WorldScale)
+                return WorksLine(view.Layout,RidgeBody.From(gun),view.AwayWorks,1-view.Seat,view.Rival)
+                    .Within(view.Layout,gun.Reach);
+            var p=view.AwayWorks.Face(view.Layout,1-view.Seat,view.Rival,gun.X,gun.Y);
+            return Within(view.Layout,gun,p.X,p.Y,gun.Reach);
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        private RidgeBody CombatBody(Unit u) =>
+            RidgeBody.From(u.Kind,Round(u.X),Round(u.Y),u.Heading,u.FaceX,u.FaceY,sides[u.Seat]);
+
+        private bool InWorksRange(Unit u,int seat) =>
+            RidgeTargeting.WorksLine(layout,CombatBody(u),works[seat],seat,sides[seat])
+                .Within(CurrentPassages,LiveReach(u));
+
+        private bool CoversFrom(Unit u,Unit target,int x,int y,int reach,RidgeMap known)
+        {
+            int dx=u.FaceX,dy=u.FaceY;
+            if(RidgeStats.Marine(u.Kind) && (x!=Round(u.X) || y!=Round(u.Y)))
+                (dx,dy)=(x-Round(u.X),y-Round(u.Y));
+            var origin=RidgeBody.From(u.Kind,x,y,u.Heading,dx,dy,sides[u.Seat]);
+            return origin.To(CombatBody(target)).Within(known,reach);
+        }
+
+        // Search from the near wall itself, then sample each side. A long
+        // Hall can expose a clear wall even though its pivot is behind cover.
+        // Project back onto both real bodies before committing a route.
+        private void ApproachSurface(Unit u,Unit target,int reach)
+        {
+            var known=TravelFor(u.Seat);
+            var body=CombatBody(target);
+            int sx=Round(u.X),sy=Round(u.Y);
+            var near=body.Nearest(sx,sy);
+            double bearing=Math.Atan2(sy-near.Y,sx-near.X);
+            bool ship=RidgeStats.Marine(u.Kind);
+            int room=ship ? RidgeCoast.HullRadius : RidgeScale.Wall(u.Kind);
+            int edge=ship ? RidgeScale.For(sides[u.Seat],u.Kind).HalfY : CombatBody(u).Radius;
+            int outer=reach+edge;
+            int inset=Math.Min(500,Math.Max(0,(outer-room)/2));
+            int pitch=Math.Max(2200,reach/4);
+            int clearance=Gap(u,target);
+            for(int ring=outer;ring>0;ring-=inset>0 && ring==outer ? inset : pitch)
+            {
+                // The last navigable position can be exactly tangent.
+                for(int slot=0;slot<16;slot++)
+                {
+                    int step=(slot&1)==0 ? slot/2 : -(slot+1)/2;
+                    double angle=bearing+step*Math.PI/8;
+                    double dx=Math.Cos(angle),dy=Math.Sin(angle);
+                    int extent=RidgeBody.Bound(target.Kind)+outer;
+                    var p=slot==0 ? near : body.Nearest(body.X+Round(extent*dx),body.Y+Round(extent*dy));
+                    int x=p.X+Round(ring*dx),y=p.Y+Round(ring*dy);
+                    if(target.Speed>0 && !ship && !RidgeStats.Marine(target.Kind) &&
+                        RidgeSpan(body.X,body.Y,x,y)<=(long)clearance*clearance) continue;
+                    if(ship ? !RidgeFleet.Navigable(known,x,y,u.Seat) : !RidgeConvoy.Fits(known,u.Kind,x,y)) continue;
+                    if(!CoversFrom(u,target,x,y,reach,known) || Assigned(u,x,y)) continue;
+                    if(RidgeRoute(u,x,y)) return;
+                }
+            }
+        }
+    }
+}

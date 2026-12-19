@@ -6,6 +6,83 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    // One decision from the ordering seat's reports. Sample the actual
+    // doors and the exposed routes to them. A sealed lane has no value as
+    // an approach, even when it lies inside the nominal range circle.
+    internal sealed class RidgeDefence
+    {
+        private readonly DuelView view;
+        private readonly List<(int X,int Y,int Weight)> lanes=new();
+        internal readonly RidgeSite Producer;
+        internal bool Exposed => lanes.Count!=0;
+
+        internal RidgeDefence(DuelView report,Contact producer)
+        {
+            view=report;
+            Producer=new RidgeSite(producer);
+            // A reported attacker takes precedence over the normal route
+            // from the nearest open span. Never query the other seat.
+            Contact? enemy=null;
+            long best=long.MaxValue;
+            foreach(var c in view.Units)
+            {
+                if(c.Seat==view.Seat || c.Health<=0 || c.BuildTicks!=0 || view.Config.Damage(c.Kind)==0) continue;
+                long d=RidgeTargeting.Line(c,producer).Square;
+                if(d>best || d==best && enemy!=null && enemy.Id<c.Id) continue;
+                best=d;
+                enemy=c;
+            }
+            int x=enemy?.X??OriginX,y=enemy?.Y??producer.Y;
+            if(enemy==null)
+            {
+                int distance=int.MaxValue;
+                for(int i=0;i<view.Layout.SpanCount;i++)
+                {
+                    if(!view.Layout.Open(i)) continue;
+                    int gap=Math.Abs(producer.Y-view.Layout.SpanY(i));
+                    if(gap>=distance) continue;
+                    distance=gap;
+                    y=view.Layout.SpanY(i);
+                }
+            }
+            int frontX=x-producer.X,frontY=y-producer.Y;
+            foreach(var p in Producer.WorkFrontage(view.Layout))
+            {
+                var edge=Producer.Nearest(p.X,p.Y);
+                int dx=p.X-edge.X,dy=p.Y-edge.Y;
+                int qx=p.X+dx,qy=p.Y+dy;
+                if(view.Layout.Blocked(p.X,p.Y) || view.Layout.Blocked(qx,qy) ||
+                    !view.Layout.Clear(p.X,p.Y,qx,qy)) continue;
+                // Cover an open frontage first, then working freight lanes.
+                bool front=(long)frontX*dx+(long)frontY*dy>0;
+                bool freight=Math.Abs(Producer.ToLocal(p.X,p.Y).Y)>Producer.LocalHalfY;
+                int weight=(front?3:1)+(freight?1:0);
+                lanes.Add((p.X,p.Y,weight));
+                lanes.Add((qx,qy,weight));
+            }
+        }
+
+        internal int Coverage(Contact tower)
+        {
+            int total=0;
+            var lot=new RidgeSite(tower);
+            var gun=RidgeBody.From(tower);
+            int sight=RidgeAdvance.Sight(view,tower);
+            foreach(var p in lanes)
+            {
+                if(lot.Blocks(p.X,p.Y) || !gun.To(RidgeBody.Point(p.X,p.Y)).Within(view.Layout,tower.Reach)) continue;
+                if(view.Config.Fog)
+                {
+                    int radius=RidgeTactics.Elevated(view.Config,view.Layout,tower.X,tower.Y,p.X,p.Y,sight);
+                    long x=tower.X-p.X,y=tower.Y-p.Y;
+                    if(x*x+y*y>(long)radius*radius || !view.Layout.FireLine(tower.X,tower.Y,p.X,p.Y)) continue;
+                }
+                total+=p.Weight;
+            }
+            return total;
+        }
+    }
+
     public sealed partial class Duel
     {
         private sealed partial class RidgeOpponent
@@ -148,7 +225,8 @@ namespace Crossing
                     for (int face=0;face<2;++face)
                     {
                         bool north=face==0;
-                        if (north ? pickup.Y>receiver.Y : pickup.Y<receiver.Y) continue;
+                        double across=receiver.WorldScale ? receiver.ToLocal(pickup.X,pickup.Y).Y : pickup.Y-receiver.Y;
+                        if (north ? across>0 : across<0) continue;
                         var p=receiver.Delivery(SlotCount/2,north);
                         if (receiver.Blocks(pickup.X,pickup.Y) ||
                             !view.Layout.Clear(pickup.X,pickup.Y,p.X,p.Y)) continue;
@@ -290,7 +368,13 @@ namespace Crossing
                     if (power && CanAdd(Hull.Tower) && (raid || threatened!=null || workers.Length>=7))
                     {
                         int reach=view.Config.Reach(Hull.Tower);
-                        var defend=safe.Where(c=>!ours.Any(t=>t.Kind==Hull.Tower && Distance(t,c.X,c.Y)<=Squared(reach)))
+                        bool Guarded(Contact c)
+                        {
+                            if(!view.Layout.WorldScale) return ours.Any(t=>t.Kind==Hull.Tower && Distance(t,c.X,c.Y)<=Squared(reach));
+                            var defence=new RidgeDefence(view,c);
+                            return !defence.Exposed || ours.Any(t=>t.Kind==Hull.Tower && defence.Coverage(t)>0);
+                        }
+                        var defend=safe.Where(c=>!Guarded(c))
                             .OrderBy(c=>c!=threatened).ThenBy(Priority).ThenBy(c=>c.Id).FirstOrDefault();
                         if (defend!=null && (raid || threatened!=null || Mills>0))
                         {
@@ -376,7 +460,10 @@ namespace Crossing
 
                     var map=view.Layout;
                     int near=focus.Node>=0 ? Partner(focus.Node) : -1;
-                    var shape=new RidgeSite(0,view.Seat,kind,0,0);
+                    var shape=new RidgeSite(map.WorldScale,0,view.Seat,kind,0,0);
+                    var producer=kind==Hull.Tower && map.WorldScale ?
+                        Array.Find(safe,c=>c.X==focus.X && c.Y==focus.Y) : null;
+                    var defence=producer==null ? null : new RidgeDefence(view,producer);
                     int step=2*Clearance;
                     int cx=focus.X,cy=focus.Y;
                     if (focus.Node>=0)
@@ -389,7 +476,8 @@ namespace Crossing
                     else
                     {
                         int facing=focus.X<OriginX ? 1 : -1;
-                        int spacing=kind==Hull.Tower ? view.Config.Reach(kind)*3/4 : shape.HalfX+2*step;
+                        int spacing=defence!=null ? defence.Producer.HalfX+shape.HalfX+2*step :
+                            kind==Hull.Tower ? view.Config.Reach(kind)*3/4 : shape.HalfX+2*step;
                         cx+=facing*spacing;
                     }
 
@@ -398,7 +486,7 @@ namespace Crossing
                     var choices=new List<(double Score,int X,int Y)>();
                     void Consider(int x,int y)
                     {
-                        var site=new RidgeSite(0,view.Seat,kind,x,y);
+                        var site=new RidgeSite(map.WorldScale,0,view.Seat,kind,x,y);
                         if (!map.Fits(site) || overrun(x,y)) return;
                         foreach (var c in view.Units)
                             if (RidgeStats.Mobile(c.Kind) && RidgeConvoy.Blocks(site,c.Kind,c.X,c.Y)) return;
@@ -425,11 +513,34 @@ namespace Crossing
                             score+=2*leg;
                             if (near>=0) score+=Math.Min(local,DeliveryLeg(near,site));
                         }
-                        if (kind==Hull.Tower && (Squared(x-focus.X)+Squared(y-focus.Y)>Squared(view.Config.Reach(kind)) ||
+                        if(defence!=null)
+                        {
+                            int reach=view.Config.Reach(kind);
+                            if(view.Config.Fog) reach=Math.Min(reach,RidgeAdvance.Sight(view,kind));
+                            var tower=new Contact{WorldScale=true,Seat=view.Seat,Kind=kind,X=x,Y=y,Reach=reach};
+                            int coverage=defence.Coverage(tower);
+                            if(coverage==0) return;
+                            score-=coverage*step;
+                        }
+                        else if (kind==Hull.Tower && (Squared(x-focus.X)+Squared(y-focus.Y)>Squared(view.Config.Reach(kind)) ||
                             !map.FireLine(x,y,focus.X,focus.Y))) return;
                         choices.Add((score,x,y));
                     }
-                    for (int ring=0;ring<=4;++ring)
+                    if(defence!=null)
+                    {
+                        // Search all four fronts. The centre of the producer
+                        // can be far outside reach even for a good watch.
+                        int dx=defence.Producer.HalfX+shape.HalfX;
+                        int dy=defence.Producer.HalfY+shape.HalfY;
+                        for(int i=-4;i<=4;i++)
+                        for(int direction=-1;direction<=1;direction+=2)
+                        for(int rank=1;rank<=3;rank++)
+                        {
+                            Consider(focus.X+direction*(dx+step*rank),focus.Y+i*step);
+                            Consider(focus.X+i*step,focus.Y+direction*(dy+step*rank));
+                        }
+                    }
+                    else for (int ring=0;ring<=4;++ring)
                     {
                         for (int i=-ring;i<=ring;++i)
                         {
@@ -447,6 +558,12 @@ namespace Crossing
                     foreach (var crew in hands.Take(2))
                     {
                         if (RidgeSiting.Probe(view,crew.Id,kind,point.X,point.Y).Length!=0) continue;
+                        if(map.WorldScale)
+                        {
+                            var proposed=new RidgeSite(true,0,view.Seat,kind,point.X,point.Y);
+                            if(!proposed.WorkFrontage(map).Any(p=>map.Clear(crew.X,crew.Y,p.X,p.Y) ||
+                                FieldRoute(crew.X,crew.Y,p.X,p.Y,map)!=null)) continue;
+                        }
                         if (apply(view.Seat,new Directive(RidgeSiting.Action(kind),crew.Id,point.X,point.Y))) return crew;
                     }
                     return null;

@@ -12,7 +12,7 @@ namespace Crossing
     internal sealed class RidgeCompany : IDisposable
     {
         // Either lead may be lost and its population slot filled by a walker.
-        private const int Capacity = RidgeEconomy.Capacity * 2;
+        private const int Capacity = RidgeCapacity.Mobile * 2;
         // Stock swept XZ extents (.57, .97) give a .844 m turning radius
         // at this scale, leaving .112 m between envelopes at 1.8 m pitch.
         // Scale travel with the legs.
@@ -89,9 +89,16 @@ namespace Crossing
         }
 
         public void Add(int id, Side faction, Vector3 position, Quaternion heading, float distance, float weight,
-                        bool heavy, Vector4 plane=default, Vector4 flight=default, float loss=0)
+                        bool heavy, Vector4 plane=default, Vector4 flight=default, float loss=0,
+                        Hull kind=Hull.Worker, bool worldScale=false)
         {
-            var pose = Matrix4x4.TRS(position, heading, Vector3.one * Scale);
+            var fit = RidgeWalkerFit.For(faction,kind,worldScale);
+            if (worldScale) heavy = Armoured(kind,faction);
+            var pose = Matrix4x4.TRS(position,heading,fit.Body);
+            // The fourth swing value tracks elapsed time on the CPU only.
+            // Negative identifies a supplied tread ratio. Callers that
+            // send the elapsed value retain a square tread.
+            flight.w = -fit.Body.x / fit.Body.z;
             // Project the actual animated mesh bounds onto world axes, including
             // toe travel through a turn. One test per actor precedes batching.
             Bounds envelope = heavy ? heavySweep : swept;
@@ -101,11 +108,11 @@ namespace Crossing
                 Mathf.Abs(pose.m10) * size.x + Mathf.Abs(pose.m11) * size.y + Mathf.Abs(pose.m12) * size.z,
                 Mathf.Abs(pose.m20) * size.x + Mathf.Abs(pose.m21) * size.y + Mathf.Abs(pose.m22) * size.z));
             var walker = new Walker { Heavy = heavy, Plane = plane, Flight = flight, Pose = pose,
-                Serial = id - 1, Stride = distance / Scale, Motion = weight, Loss = loss };
+                Serial = id - 1, Stride = distance / fit.Stride, Motion = weight, Loss = loss };
             // Low armoured decks can fill more of the command view than a
             // taller walker. Use the short side of the swept footprint for
             // the limited detail slots, before yaw inflates the world AABB.
-            float breadth = Mathf.Min(size.x, size.z) * Scale;
+            float breadth = Mathf.Min(size.x * fit.Body.x, size.z * fit.Body.z);
             int direct = main.Submit(faction, bounds, walker, breadth);
             int reflected = reflecting ? river.Submit(faction, bounds, walker) : Hidden;
             switch (direct)

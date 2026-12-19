@@ -167,7 +167,13 @@ namespace Crossing
 
         private void LateUpdate()
         {
-            if (ridge != null) { ridge.Present(view,side,watch!=null && watchPov==RidgeWatch.All,watch?.SpeedTenths??RidgeWatch.Minimum); RefreshMonitor(); return; }
+            if (ridge != null)
+            {
+                ridge.Present(view,side,watch!=null && watchPov==RidgeWatch.All,watch?.SpeedTenths??RidgeWatch.Minimum);
+                ridge.CameraPath.Cutaway(view,CanCommand && !clean ? selected : null);
+                RefreshMonitor();
+                return;
+            }
             if (!terrain || drawn != map) MakeChart();
             float width=1000*Scale, height=600*Scale;
             stage.SetViewport(new Rect((Screen.width-1350*Scale)/2,(Screen.height-height)/2,width,height));

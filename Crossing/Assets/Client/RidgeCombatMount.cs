@@ -10,7 +10,7 @@ namespace Crossing
     {
         private readonly Transform deck, head, muzzle;
         internal Transform? Magazine => reel;
-        private readonly Transform? portB, reel;
+        private readonly Transform? portB, reel, barrel;
         private readonly Vector3 fullScale;
 
         // Both seats use the native centred QuayReel. Its local Z axle is
@@ -60,7 +60,7 @@ namespace Crossing
         private float shotTime = float.NegativeInfinity;
         private int load = -1;
         private bool second;
-        private const float Scale = RidgeCompany.Scale;
+
 
         // Fixed rig anchor. The native kits and their socket transforms are
         // already fitted to each deck in author metres, including the well.
@@ -73,6 +73,8 @@ namespace Crossing
             ((flat ? .908f : .850f) - SeatHeight(flat)) / ((flat ? .460f : .457f) - Bearing);
         private static Vector3 SeatOffset(Hull kind, Side faction) => kind == Hull.Heavy
             ? Vector3.up * (SeatHeight(faction == Side.Custodians) - Anchor) : Vector3.zero;
+        // Keep head travel independent of the undercarriage. The race
+        // stays round at every yaw and the bore recoils on its own axis.
         private readonly Vector3 seatOffset;
         private readonly float recoilScale;
 
@@ -92,7 +94,8 @@ namespace Crossing
             return socket;
         }
 
-        internal RidgeCombatMount(Transform deck, Hull kind, Side faction, Material surface, Material drum)
+        internal RidgeCombatMount(Transform deck, Hull kind, Side faction, Material surface, Material drum,
+            RidgeWalkerFit fit,RidgeRigParts parts)
         {
             this.deck = deck;
             bool heavy = kind == Hull.Heavy;
@@ -100,12 +103,18 @@ namespace Crossing
             head = RidgeKit.Place(deck, Key(kind,faction), Vector3.zero, surface);
             recoilScale = faction == Side.Custodians ? .68f : .86f;
             // The light rail uses a shorter stroke on the armored shoulder.
-            // The unarmored Custodian patrol keeps its fixed coupling.
-            if (!heavy) recoilScale *= RidgeCompany.Armoured(kind,faction) ? .5f : 0;
-            seatOffset = SeatOffset(kind,faction);
-            head.localPosition = seatOffset * Scale;
-            head.localScale = Vector3.one * Scale;
+            // The legacy CU kit has a single rigid head fixed to its clips.
+            if (!heavy) recoilScale *= RidgeCompany.Armoured(kind,faction) ? .5f : fit.Scaled ? 1 : 0;
+            seatOffset = Vector3.Scale(SeatOffset(kind,faction),fit.Body);
+            head.localPosition = seatOffset;
+            head.localScale = fit.Head;
             muzzle = Socket(head, "Muzzle");
+            if (fit.Scaled && !heavy && faction==Side.Custodians)
+            {
+                barrel = RidgeRigParts.Link(head,"Sliding tube");
+                parts.Bind(head,barrel);
+                muzzle.SetParent(barrel,false);
+            }
             if (heavy)
             {
                 if (faction == Side.Custodians) portB = Socket(head, "PortB");
@@ -114,7 +123,17 @@ namespace Crossing
                 var seat = new ReelSeat(faction == Side.Custodians);
                 reel = RidgeKit.Place(spindle,"QuayReel",seat.Offset,drum);
                 reel.localRotation = seat.Turn;
-                fullScale = seat.FullScale(reel.GetComponentInChildren<MeshFilter>(true).sharedMesh.bounds);
+                var spindleScale = seat.FullScale(reel.GetComponentInChildren<MeshFilter>(true).sharedMesh.bounds);
+                // The horizontal FS spindle has radial axes X and Y. Fit
+                // the short section without shortening the axle. The CU
+                // winding lies flat and both radial axes already match.
+                if (faction == Side.FarShore)
+                {
+                    float clearance = Mathf.Min(fit.Head.x,fit.Head.y);
+                    spindleScale.x *= clearance / fit.Head.x;
+                    spindleScale.y *= clearance / fit.Head.y;
+                }
+                fullScale = spindleScale;
                 reel.gameObject.SetActive(false);
             }
         }
@@ -126,7 +145,9 @@ namespace Crossing
             local.y = 0;
             var yaw = local.sqrMagnitude < 1e-8f ? Quaternion.identity : Quaternion.LookRotation(local);
             head.localRotation = yaw;
-            head.localPosition = (seatOffset + yaw * (Vector3.back * (recoilScale * recoil))) * Scale;
+            var kick = Vector3.back * (recoilScale * recoil);
+            if (barrel!=null) barrel.localPosition = kick;
+            else head.localPosition = seatOffset + yaw * (kick * head.localScale.z);
         }
 
         internal void Track(Vector3 position, Vector3 aim, int rounds, float seconds)
@@ -165,7 +186,7 @@ namespace Crossing
             }
         }
         internal Vector3 Tear => head.TransformPoint(Break);
-        internal Vector3 Outward => head.TransformDirection(new Vector3(Break.x,0,Break.z).normalized);
+        internal Vector3 Outward => head.TransformVector(new Vector3(Break.x,0,Break.z)).normalized;
         internal void Reset()
         {
             shotTime = float.NegativeInfinity;
@@ -177,13 +198,15 @@ namespace Crossing
         // transform survives a visibility break. Resolve only the neutral
         // offset from that source's own authored socket and event bearing.
         internal static Vector3 LastPort(Hull kind, Side faction, Vector3 socket,
-                                         Vector3 ground, Vector3 aim)
+                                         Vector3 ground, Vector3 aim, bool worldScale=false)
         {
             string key = Key(kind,faction);
             var asset = RidgeKit.RequirePrefab(key);
             Vector3 port = Socket(asset.transform,"Muzzle").localPosition;
             var yaw = aim.sqrMagnitude < 1e-8f ? Quaternion.identity : Quaternion.LookRotation(aim);
-            return ground + yaw * ((socket + SeatOffset(kind,faction) + port) * Scale);
+            var fit = RidgeWalkerFit.For(faction,kind,worldScale);
+            return ground + yaw * (Vector3.Scale(socket + SeatOffset(kind,faction),fit.Body)
+                + Vector3.Scale(port,fit.Head));
         }
     }
 }

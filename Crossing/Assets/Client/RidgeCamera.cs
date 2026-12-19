@@ -5,7 +5,7 @@ namespace Crossing
 {
     // The view has no reference to the command link. Following a rival never
     // changes the player's machine or the order already in progress.
-    internal sealed class RidgeCamera
+    internal sealed partial class RidgeCamera
     {
         // Depression from horizontal. Keep inspection and river looks independent
         // while using the same projection for command, overview fitting and dolly.
@@ -26,7 +26,7 @@ namespace Crossing
         private float distance, pitch, yaw, startDistance, startPitch, startYaw;
         private float targetDistance, targetPitch, targetYaw, progress = 1, duration;
         private float lift;
-        private bool active, followSmall;
+        private bool active, followSmall, panorama;
         private Hull focusedKind;
         private Vector2 cursor, pan, panVelocity;
         private float wheel;
@@ -46,6 +46,16 @@ namespace Crossing
         {
             get
             {
+                if(view?.Layout.WorldScale==true)
+                {
+                    var map=view.Layout;
+                    // The long diagonal is the limiting axis after an orbit.
+                    // Use public terrain and catalogue heights only. A hidden
+                    // tower appearing at a corner must never move the lens.
+                    float diagonal=new Vector2(.001f*map.Margin,.0005f*(map.Bottom-map.Top)).magnitude;
+                    float larger=Mathf.Max(diagonal/lens.aspect,diagonal+BoardHeight);
+                    return diagonal+BoardHeight+1.18f*larger/Mathf.Tan(.5f*Mathf.Deg2Rad*lens.fieldOfView);
+                }
                 if (view?.Layout.Coastal==true)
                 {
                     // The long axis is north/south. Fit even the steepest tilt
@@ -76,12 +86,30 @@ namespace Crossing
             {
                 float x = .001f * (view?.Layout.Margin??RidgeLayout.FieldHalfWidth);
                 float z = .0005f * ((view?.Layout.Bottom??RidgeLayout.MaxY) - (view?.Layout.Top??RidgeLayout.MinY));
+                if(view?.Layout.WorldScale==true) return BoardFit(x,z,CommandPitch,lens.fieldOfView,lens.aspect);
                 float angle = CommandPitch * Mathf.Deg2Rad;
                 float half = Mathf.Max(x / lens.aspect,z * Mathf.Sin(angle));
                 return Mathf.Min(MaximumDistance,z * Mathf.Cos(angle) +
                     1.18f * half / Mathf.Tan(.5f * Mathf.Deg2Rad * lens.fieldOfView));
             }
         }
+
+        private float RotatedOverview
+        {
+            get
+            {
+                if(view==null || !view.Layout.WorldScale) return Overview;
+                float x=view.Layout.Margin*.001f,z=.0005f*(view.Layout.Bottom-view.Layout.Top);
+                return BoardFit(x,z,CommandPitch,lens.fieldOfView,lens.aspect,yaw);
+            }
+        }
+
+        private bool FitBoard => commandAim==Span && offset.sqrMagnitude<.001f &&
+            Mathf.Abs(distance-RotatedOverview)<.1f;
+        private static readonly float BoardHeight=RidgeLensFit.PublicHeight(RidgeIndustry.PadHeight);
+
+        internal static float BoardFit(float x,float z,float tilt,float fov,float aspect,float bearing=0) =>
+            RidgeLensFit.Board(x,z,BoardHeight,tilt,fov,aspect,bearing);
         private bool Support => FocusId != 0 && focusedKind != Hull.Lead;
         private bool Structure => Support && !RidgeStats.Mobile(focusedKind);
         private Vector3 Aim => FocusId == 0 ? commandAim :
@@ -124,11 +152,11 @@ namespace Crossing
         // At release a small vehicle can be almost underneath the edge of
         // its producer. Choose a clear initial bearing from the current report.
         // A later orbit or a moving contact never fights the player's camera.
-        private float InspectionYaw(float preferred)
+        private float InspectionYaw(float preferred,float angle=SpecialistPitch,float range=float.PositiveInfinity)
         {
             if(view==null) return preferred;
             Vector3 aim=Aim;
-            float tilt=Mathf.Min(SpecialistPitch,CommandPitch);
+            float tilt=view.Layout.WorldScale ? angle : Mathf.Min(SpecialistPitch,CommandPitch);
             for(int i=0;i<8;i++)
             {
                 float heading=preferred+(i%2==0 ? -1 : 1)*((i+1)/2)*45;
@@ -136,13 +164,25 @@ namespace Crossing
                 bool clear=true;
                 foreach(var c in view.Units)
                 {
-                    if (!RidgeDesigns.Building(c.Kind) || c.Kind==Hull.Dock ||
+                    if (!RidgeDesigns.Building(c.Kind) || c.Kind==Hull.Dock || c.Id==FocusId ||
                         c.BuildTicks>0 || !motion.Visible(c.Id)) continue;
                     ref readonly var roof=ref motion[c.Id];
+                    if(c.WorldScale && RidgeDesigns.Qualifies(c.Kind))
+                    {
+                        if(!StructureHit(view,c,roof.Position,ray,out var obstruction) || obstruction>=range) continue;
+                        clear=false;
+                        break;
+                    }
                     var site=new RidgeSite(c);
+                    var test=ray;
+                    if(c.WorldScale)
+                    {
+                        var inverse=Quaternion.Euler(0,-c.Heading*.1f,0);
+                        test=new Ray(roof.Position+inverse*(ray.origin-roof.Position),inverse*ray.direction);
+                    }
                     var box=new Bounds(roof.Position+Vector3.up*roof.Height,
-                        new Vector3(site.HalfX*.002f,2*roof.Height,site.HalfY*.002f));
-                    if (!box.IntersectRay(ray)) continue;
+                        new Vector3(site.LocalHalfX*.002f,2*roof.Height,site.LocalHalfY*.002f));
+                    if (!box.IntersectRay(test,out float distance) || distance>=range) continue;
                     clear=false;
                     break;
                 }
@@ -169,16 +209,29 @@ namespace Crossing
             focusedKind = pose.Kind;
             Mode = pose.Seat == Seat ? 1 : 2;
             followSmall = !Support && pose.Faction == Side.FarShore;
+            bool scaled=view?.Layout.WorldScale==true;
+            float bearing=scaled && Structure && pose.Kind!=Hull.Dock && view!=null
+                ? (RidgeSelection.Find(view,id)?.Heading??0)*.1f : 0;
             if (RidgeDesigns.Added(pose.Kind))
             {
                 float runout=Structure ? BayReach(id) : 0;
-                FlyTo(SpecialistRange(pose,lens.fieldOfView,lens.aspect,runout),SpecialistPitch,
-                    Structure ? (pose.Seat == 0 ? -22 : 22) : InspectionYaw(pose.Heading+148));
+                float extent=SpecialistRange(pose,lens.fieldOfView,lens.aspect,runout);
+                FlyTo(extent,SpecialistPitch,Structure ? bearing+(pose.Seat == 0 ? -22 : 22)
+                    : InspectionYaw(pose.Heading+148,SpecialistPitch,scaled ? extent : float.PositiveInfinity));
                 return;
             }
             if (RidgeStats.Marine(pose.Kind))
             {
                 FlyTo(4.7f*pose.Radius*AspectScale,43,pose.Heading+148);
+                return;
+            }
+            if (scaled && Support && pose.Kind!=Hull.Dock)
+            {
+                var size=RidgeScale.For(pose.Faction,pose.Kind);
+                float angle=Structure ? SpecialistPitch : 48;
+                float framing=RidgeLensFit.Body(size,pose.Height,angle,lens.fieldOfView,lens.aspect);
+                float preferred=Structure ? bearing+(pose.Seat==0 ? -22 : 22) : pose.Heading+148;
+                FlyTo(framing,angle,InspectionYaw(preferred,angle,framing));
                 return;
             }
             if (Structure)
@@ -197,7 +250,9 @@ namespace Crossing
             // Translate the shot in the lens plane so the aim follows the
             // moving chassis without mirroring the gait or changing FOV.
             float range = followSmall ? .37f * RidgeFilm.LintelGameScale : 3.84f;
-            FlyTo(range,followSmall ? 52 : 14,pose.Heading + (followSmall ? 139 : 148));
+            float depression=followSmall ? 52 : 14;
+            float leadYaw=pose.Heading+(followSmall ? 139 : 148);
+            FlyTo(range,depression,scaled ? InspectionYaw(leadYaw,depression,range) : leadYaw);
             var frame = lens.pixelRect;
             float scale = FieldHud.LayoutScale(frame.width, frame.height);
             float height = 2 * range * Mathf.Tan(.5f * Mathf.Deg2Rad * lens.fieldOfView);
@@ -207,17 +262,37 @@ namespace Crossing
         }
 
         // K uses only this seat's survey and its reported work alignment.
-        public void InspectSpan(int slot,int? proposal=null)
+        public void InspectSpan(int slot,int? proposal=null,int? farY=null)
         {
             if (!active || view == null || (uint)slot >= view.Layout.SpanCount) return;
             Mode = FocusId = 0;
             followSmall = false;
             int y = view.Layout.SpanY(slot);
+            int slope=0;
             bool custom = RidgeBridgePermit.IsField(slot);
             if (custom && view.Layout.Wilds && slot < view.Passages.Length)
             {
                 var work = view.Passages[slot];
-                if (!work.Built && proposal.HasValue && view.Layout.CanBridge(slot,proposal.Value)) y = proposal.Value;
+                if(view.Layout.FreeSpans)
+                {
+                    // A legal skew may have an impassable straight midpoint.
+                    // Centre a draft supplied by this seat even when invalid.
+                    bool InBounds(int n)=>n>=view.Layout.ShelfTop && n<=view.Layout.Bottom;
+                    if(!work.Built && work.Builder>0 && (work.Side==view.Seat || work.Seen) &&
+                        !farY.HasValue && (!proposal.HasValue || proposal.Value==work.Y+(work.FarY-work.Y)/2))
+                    {
+                        slope=work.FarY-work.Y;
+                        y=work.Y+slope/2;
+                    }
+                    else if(!work.Built && proposal.HasValue && InBounds(proposal.Value) &&
+                        (!farY.HasValue || InBounds(farY.Value)))
+                    {
+                        slope=farY.GetValueOrDefault(proposal.Value)-proposal.Value;
+                        y=proposal.Value+slope/2;
+                    }
+                    else if(work.Built) slope=view.Layout.SpanFarY(slot)-view.Layout.SpanNearY(slot);
+                }
+                else if (!work.Built && proposal.HasValue && view.Layout.CanBridge(slot,proposal.Value)) y = proposal.Value;
                 else if (work.Builder > 0 && (work.Side == view.Seat || work.Seen)) y = work.Y;
             }
             commandAim = RidgeField.SpanPoint(view.Layout,RidgeLayout.OriginX,y);
@@ -227,6 +302,14 @@ namespace Crossing
                 // Centre them at 60%, between the orders and planning cards.
                 float width = 2 * RidgeMap.ApproachOffset * .001f / .34f;
                 float aspect = Mathf.Min(16f / 9, lens.aspect);
+                if(slope!=0)
+                {
+                    float height=Mathf.Abs(slope)*.0005f+RidgeMap.ApproachOffset*.001f;
+                    float tilt=54*Mathf.Deg2Rad;
+                    float reach=height*Mathf.Cos(tilt)+height*Mathf.Sin(tilt)/
+                        (.58f*Mathf.Tan(.5f*Mathf.Deg2Rad*lens.fieldOfView));
+                    width=Mathf.Max(width,2*reach*aspect*Mathf.Tan(.5f*Mathf.Deg2Rad*lens.fieldOfView));
+                }
                 commandAim.x -= .10f * width;
                 FlyTo(width / (2 * aspect * Mathf.Tan(.5f * Mathf.Deg2Rad * lens.fieldOfView)), 54, 0);
                 return;
@@ -252,6 +335,16 @@ namespace Crossing
                 return;
             }
             float sign=east ? 1 : -1;
+            if(view.Layout.WorldScale)
+            {
+                var size=RidgeScale.For(home.Seat==view.Seat ? view.Own : view.Rival,home.Kind);
+                commandAim=RidgeField.World(home.X,home.Y,view.Layout.Station);
+                commandAim.y=view.Layout.Grade(home.X,home.Y)*.001f+.5f*size.HeightM;
+                sign=home.X==RidgeLayout.OriginX ? sign : Mathf.Sign(home.X-RidgeLayout.OriginX);
+                FlyTo(RidgeLensFit.Body(size,.5f*size.HeightM,12,lens.fieldOfView,lens.aspect),12,sign*77);
+                panorama=true;
+                return;
+            }
             commandAim = new Vector3(sign*(view.Layout.Margin*.001f + 5), RidgeLayout.Level(view.Layout.Margin*.001f)+3.6f, (view.Layout.MainY-home.Y)*.001f);
             FlyTo(39,12,sign*77);
         }
@@ -264,6 +357,26 @@ namespace Crossing
             var ore=view.Layout.Site(RidgeLayout.HomeNode(view.HomePad));
             Mode=FocusId=0;
             followSmall=false;
+            if(view.Layout.WorldScale)
+            {
+                var bounds=new Bounds(RidgeField.World(ore.X,ore.Y,view.Layout.Station),Vector3.zero);
+                bounds.center+=Vector3.up*(view.Layout.Grade(ore.X,ore.Y)*.001f);
+                foreach(var unit in view.Units)
+                {
+                    if(unit.Seat!=Seat || unit.Health<=0) continue;
+                    var size=RidgeScale.For(view.Own,unit.Kind);
+                    var body=new RidgeSite(unit);
+                    var ground=RidgeField.World(unit.X,unit.Y,view.Layout.Station);
+                    ground.y=view.Layout.Grade(unit.X,unit.Y)*.001f;
+                    bounds.Encapsulate(new Bounds(ground+Vector3.up*(.5f*size.HeightM),
+                        new Vector3(body.HalfX*.002f,size.HeightM,body.HalfY*.002f)));
+                }
+                commandAim=bounds.center;
+                var halfSize=bounds.extents;
+                float framing=RidgeLensFit.Volume(halfSize.x,halfSize.z,halfSize.y,55,lens.fieldOfView,lens.aspect);
+                FlyTo(Mathf.Min(MaximumDistance,Mathf.Max(38*AspectScale,framing)),55,0);
+                return;
+            }
             commandAim=RidgeField.World(ore.X,ore.Y,view.Layout.Station);
             commandAim.y=view.Layout.Grade(ore.X,ore.Y)*.001f;
             const float tilt=55f;
@@ -303,6 +416,7 @@ namespace Crossing
             offset = Vector3.zero;
             pan = panVelocity = Vector2.zero;
             wheel = 0;
+            panorama=false;
             progress = 0;
         }
 
@@ -363,19 +477,20 @@ namespace Crossing
         public void Tilt(float degrees)
         {
             if(!active || degrees==0 || FocusId!=0 || distance<4) return;
-            bool overview=commandAim==Span && offset.sqrMagnitude<.001f && Mathf.Abs(distance-Overview)<.1f;
+            bool overview=FitBoard;
             if(progress<1) Detach();
             CommandPitch=Mathf.Clamp(pitch+degrees,28,65);
             pitch=targetPitch=CommandPitch;
-            if(overview) distance=targetDistance=Overview;
+            if(overview) distance=targetDistance=RotatedOverview;
         }
 
         public void Orbit(float degrees)
         {
             if (degrees == 0) return;
+            bool overview=active && progress>=1 && view?.Layout.WorldScale==true && FocusId==0 && FitBoard;
             // The channel narrows under the lift and the train shed. Pan the
             // panorama from the lookout instead of pushing the eye into a roof.
-            if (commandAim != Span)
+            if (commandAim != Span && (panorama || view?.Layout.WorldScale!=true))
             {
                 Vector3 oldRay = Quaternion.Euler(targetPitch,targetYaw,0) * Vector3.forward;
                 Vector3 newRay = Quaternion.Euler(targetPitch,targetYaw + degrees,0) * Vector3.forward;
@@ -388,6 +503,7 @@ namespace Crossing
             startYaw += degrees;
             targetYaw += degrees;
             yaw += degrees;
+            if(overview) distance=targetDistance=RotatedOverview;
         }
 
         internal void SwitchObserver(DuelView entry)
@@ -400,6 +516,7 @@ namespace Crossing
         public void Start(DuelView entry,bool whole=false)
         {
             active = true;
+            panorama=false;
             CommandPitch=DefaultPitch;
             Seat = entry.Seat;
             Observe(entry);
@@ -414,12 +531,15 @@ namespace Crossing
             int x=home?.X??seam.X, y=home?.Y??seam.Y;
             int lead=motion.Lead(Seat);
             centre=RidgeField.World(x,y,entry.Layout.Station);
-            if(lead!=0) centre=Vector3.Lerp(centre,motion[lead].Position,.35f);
+            float opening=38f*AspectScale;
+            float window=opening*Mathf.Tan(.5f*lens.fieldOfView*Mathf.Deg2Rad)*lens.aspect;
+            if(lead!=0 && (!entry.Layout.WorldScale || (motion[lead].Position-centre).sqrMagnitude<window*window))
+                centre=Vector3.Lerp(centre,motion[lead].Position,.35f);
             centre.y=entry.Layout.Grade(RidgeLayout.OriginX+Mathf.RoundToInt(centre.x*1000),
                 entry.Layout.MainY-Mathf.RoundToInt(centre.z*1000))*.001f;
             offset = centre - Span;
             if (whole) { centre=Span; offset=Vector3.zero; }
-            targetDistance = distance = whole ? Overview : 38f * AspectScale;
+            targetDistance = distance = whole ? Overview : opening;
             targetYaw = yaw = 0;
             targetPitch = pitch = CommandPitch;
             progress = 1;
@@ -428,6 +548,7 @@ namespace Crossing
 
         public void Present(bool playing, Side own, float dt, float time)
         {
+            presentation++;
             if (!playing)
             {
                 active = false;
@@ -463,7 +584,8 @@ namespace Crossing
                 if ((targetDistance - distance) * wheel > 0) targetDistance = distance;
                 targetDistance = Mathf.Clamp(targetDistance * Mathf.Exp(-wheel * .115f),
                     Mode == 0 ? .19f : (Structure || RidgeStats.Marine(focusedKind) || RidgeConvoy.Large(focusedKind))
-                    ? 2.4f * motion[FocusId].Radius :
+                    ? (view?.Layout.WorldScale==true && RidgeDesigns.Qualifies(focusedKind) ?
+                        .19f : 2.4f * motion[FocusId].Radius) :
                     Support ? 1.04f : followSmall ? .136f * RidgeFilm.LintelGameScale : .64f, MaximumDistance);
                 wheel = 0;
             }
@@ -504,12 +626,12 @@ namespace Crossing
         private float LocalGrade(Vector3 point,float fallback)
         {
             var map=view?.Layout;
-            if (map==null || map.Coast==null) return fallback;
+            if (map==null || (!map.WorldScale && map.Coast==null)) return fallback;
             int y=map.MainY-Mathf.RoundToInt(point.z*1000);
-            if (y>map.ShelfTop) return fallback;
+            if (!map.WorldScale && y>map.ShelfTop) return fallback;
             int x=RidgeLayout.OriginX+Mathf.RoundToInt(point.x*1000);
             return map.Grade(Mathf.Clamp(x,RidgeLayout.OriginX-map.Margin,RidgeLayout.OriginX+map.Margin),
-                             Mathf.Max(map.Top,y))*.001f;
+                             Mathf.Clamp(y,map.Top,map.Bottom))*.001f;
         }
 
         private void Dolly(float dt)
@@ -533,7 +655,7 @@ namespace Crossing
             // pixel ray preserves even a raised grille through the dolly.
             // During tilt the deck supplies a fixed horizontal reference.
             // Supports keep this plane above the toes throughout the orbit.
-            Vector3 shift = Mode != 0 && !Support && angle == pitch
+            Vector3 shift = Mode != 0 && (!Support || Structure && view?.Layout.WorldScale==true) && angle == pitch
                 ? before * (ray / ray.z - Vector3.forward) * (distance - next)
                 : PointerOffset(before, ray, distance) - PointerOffset(after, ray, next);
             Vector3 eye = centre - before * Vector3.forward * distance;
@@ -570,6 +692,19 @@ namespace Crossing
             // Instanced walkers have no Transform. Use the same local-space
             // sweep as the leads around the 0.75-scale WalkerGeometry bounds.
             ref readonly var pose = ref motion[FocusId];
+            if(view?.Layout.WorldScale==true && RidgeDesigns.Qualifies(pose.Kind))
+            {
+                var current=RidgeSelection.Find(view,FocusId);
+                return current!=null && StructureHit(view,current,pose.Position,new Ray(eye,step),out var depth)
+                    && depth<=step.magnitude+.04f;
+            }
+            if(view?.Layout.WorldScale==true && !RidgeDesigns.Added(pose.Kind) && !RidgeFleetView.Afloat(pose.Kind))
+            {
+                var size=RidgeScale.For(pose.Faction,pose.Kind);
+                var local=Quaternion.Inverse(pose.Rotation);
+                return Intersects(local*(eye-pose.Position),local*step,
+                    new Vector3(size.WidthM,Mathf.Max(size.HeightM,2*pose.Height),size.DepthM)*.5f+Vector3.one*.06f);
+            }
             if (Structure || RidgeStats.Marine(pose.Kind) || RidgeConvoy.Large(pose.Kind))
                 return Intersects(eye - pose.Position, step, new Vector3(
                     pose.Radius + .22f, pose.Height * 1.15f, pose.Radius + .22f));

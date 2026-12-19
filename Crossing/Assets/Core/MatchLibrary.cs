@@ -69,8 +69,6 @@ namespace Crossing
         private const string Extension = ".crossing-match";
         private const int Magic = 0x314C4352, HeaderLimit = 512 + PlanRow.MaximumBytes, DigestSize = 32;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
-        private static readonly int[] Versions = { RecordedMatch.GameRevision, RecordedMatch.FileVersion,
-            Duel.SimulationVersion, Duel.StateFormat, RidgeConfig.Version, RidgeMap.Version, Duel.Rate };
 
         public string Folder { get; }
 
@@ -116,19 +114,27 @@ namespace Crossing
             MatchStream.Check(end.Map == Arena.Ridge && end.BothReady, "Both sides must have deployed on Ridge.");
             MatchStream.Check(end.Solo || end.Winner >= 0, "A multiplayer match must finish before it can be saved.");
             if (draft != null && draft.Count>0)
-                MatchStream.Check(end.Paused && draft.All(row=>row.Revision==end.ConfigRevision),
+                MatchStream.Check(end.Paused && (match.WorldScale || draft.Sum(row=>row.Orders.Count)<=PlanRow.LegacyBudget) &&
+                    draft.All(row=>row.Revision==end.ConfigRevision &&
+                    row.Orders.All(d => DirectiveCodec.ValidExtension(d,match.WorldScale))),
                     "Save the plan on its original paused rules.");
             return new MatchEntry(id, title, created, end.BoardCode, end.West, match.StartTick, match.EndTick,
                 end.Winner, end.Solo, end.CanWatch, draft);
         }
 
-        private static byte[] Header(MatchEntry entry, byte[] body)
+        private static byte[] Header(MatchEntry entry, byte[] body, RecordedMatch match)
         {
             using var buffer = new MemoryStream();
             using var writer = new BinaryWriter(buffer);
             writer.Write(Magic);
             writer.Write(FormatVersion);
-            foreach (int version in Versions) writer.Write(version);
+            writer.Write(RecordedMatch.GameRevision);
+            writer.Write(match.SourceVersion);
+            writer.Write(Duel.SimulationVersion);
+            writer.Write(match.StateVersion);
+            writer.Write(RidgeConfig.Version);
+            writer.Write(RidgeMap.Version);
+            writer.Write(Duel.Rate);
             writer.Write(new Guid(entry.Id).ToByteArray());
             writer.Write(entry.CreatedUtc.Ticks);
             writer.Write(body.Length);
@@ -198,7 +204,7 @@ namespace Crossing
             if (match == null) throw new ArgumentNullException(nameof(match));
             if (!ValidTitle(title)) throw new ArgumentException("Choose a short, single-line match title.", nameof(title));
             var entry = Describe(Guid.NewGuid().ToString("N"), title, DateTime.UtcNow, match, draft);
-            byte[] body = match.Encode(), header = Header(entry, body);
+            byte[] body = match.Encode(), header = Header(entry, body, match);
             var directory = new DirectoryInfo(Folder);
             if (!Exists(directory))
             {
@@ -230,7 +236,7 @@ namespace Crossing
             return entry;
         }
 
-        private static MatchEntry ReadHeader(BinaryReader file, string id, out int length, out byte[] digest)
+        private static MatchEntry ReadHeader(BinaryReader file, string id, out int length, out byte[] digest, out int archive)
         {
             int size = file.ReadInt32();
             MatchStream.Check(size > 0 && size <= HeaderLimit, "Invalid library header length.");
@@ -241,8 +247,15 @@ namespace Crossing
             MatchStream.Check(data.ReadInt32() == Magic, "Unknown match library format.");
             int format = data.ReadInt32();
             MatchStream.Check(format is 1 or FormatVersion, "Incompatible match. Open with its original game version.");
-            foreach (int version in Versions)
-                MatchStream.Check(data.ReadInt32() == version, "Incompatible match. Open with its original game version.");
+            int revision = data.ReadInt32();
+            archive = data.ReadInt32();
+            bool scaled = archive == RecordedMatch.FileVersion;
+            MatchStream.Check(revision == RecordedMatch.GameRevision &&
+                archive is 1 or RecordedMatch.LegacyFileVersion or RecordedMatch.FileVersion &&
+                data.ReadInt32() == Duel.SimulationVersion &&
+                data.ReadInt32() == (scaled ? Duel.StateFormat : Duel.LegacyStateFormat) &&
+                data.ReadInt32() == RidgeConfig.Version && data.ReadInt32() == RidgeMap.Version &&
+                data.ReadInt32() == Duel.Rate, "Incompatible match. Open with its original game version.");
             MatchStream.Check(data.ReadBytes(16).SequenceEqual(new Guid(id).ToByteArray()), "Incorrect match identifier.");
             long ticks = data.ReadInt64();
             MatchStream.Check(ticks > 0 && ticks <= DateTime.MaxValue.Ticks, "Invalid match date.");
@@ -257,7 +270,7 @@ namespace Crossing
             string board = data.ReadUInt32().ToString("X8", CultureInfo.InvariantCulture);
             // The first menu format had no unsent orders. They are never
             // reconstructed from a replay or inferred from active commands.
-            var draft = format==1 ? Array.Empty<PlanRow>() : PlanRow.Read(data);
+            var draft = format==1 ? Array.Empty<PlanRow>() : PlanRow.Read(data,scaled);
             string title;
             try { title = Utf8.GetString(data.ReadBytes((int)(size - data.BaseStream.Position))); }
             catch (DecoderFallbackException e) { throw new InvalidDataException("Invalid match title encoding.", e); }
@@ -282,7 +295,7 @@ namespace Crossing
                 try
                 {
                     using var reader = Open(path);
-                    entries.Add(ReadHeader(reader, id, out _, out _));
+                    entries.Add(ReadHeader(reader, id, out _, out _, out _));
                 }
                 catch (InvalidDataException e) { entries.Add(new MatchEntry(id, e.Message)); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -296,11 +309,12 @@ namespace Crossing
             if (!ValidId(id)) throw new ArgumentException("Invalid match identifier.", nameof(id));
             if (!Exists(new DirectoryInfo(Folder))) throw new DirectoryNotFoundException();
             using var file = Open(Path.Combine(Folder, id + Extension));
-            var entry = ReadHeader(file, id, out int length, out byte[] digest);
+            var entry = ReadHeader(file, id, out int length, out byte[] digest, out int archive);
             byte[] body = file.ReadBytes(length);
             MatchStream.Check(body.Length == length && file.BaseStream.Position == file.BaseStream.Length &&
                 MatchRecording.Fingerprint(body).SequenceEqual(digest), "Damaged saved match.");
             var match = RecordedMatch.Decode(body);
+            MatchStream.Check(match.SourceVersion == archive, "Match summary disagrees with its recording format.");
             var actual = Describe(id, entry.Title, entry.CreatedUtc, match, entry.Draft);
             MatchStream.Check(entry.StartTick == actual.StartTick && entry.EndTick == actual.EndTick &&
                 entry.Winner == actual.Winner && entry.Solo == actual.Solo && entry.CanWatchAll == actual.CanWatchAll &&

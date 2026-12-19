@@ -40,6 +40,7 @@ namespace Crossing
                 !RidgeStats.Mobile(u.Kind) || u.State!=Work.Idle || u.Damage<=0 ||
                 u.Kind==Hull.Heavy && u.Rounds==0 || id==RidgeFeature.Service(v.Seat)) return false;
             var p=RidgeFeature.Point(v.Layout,id,u.X,u.Y);
+            if (v.Layout.WorldScale) return RidgeTargeting.Within(v.Layout,u,p.X,p.Y,u.Reach);
             long x=u.X-p.X,y=u.Y-p.Y;
             return x*x+y*y<=(long)u.Reach*u.Reach && v.Layout.FireLine(u.X,u.Y,p.X,p.Y);
         }
@@ -63,7 +64,7 @@ namespace Crossing
             if(!CanCommand || !tacticsOpen || view==null || !selected.Contains(d.Unit)) return;
             var actor=RidgeSelection.Find(view,d.Unit);
             if(actor==null || !TacticalValid(view,actor,d)) { Acknowledge("Order unavailable. Check position and supplies.");return; }
-            if(Send(d)) Acknowledge(d.Action==Maneuver.ClearSite && actor.Kind==Hull.Worker ?
+            if(SendField(d)) Acknowledge(d.Action==Maneuver.ClearSite && actor.Kind==Hull.Worker ?
                 $"Clearing requested   ·   Worker #{d.Unit}   ·   Woodlot #{d.X+1}" :
                 planning?"Tactical order added.":"Order sent. Check the crew response.");
         }

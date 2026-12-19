@@ -25,7 +25,8 @@ namespace Crossing
 
         internal void Validate(int index)
         {
-            bool blank = Order.Action == default && Order.Unit == 0 && Order.X == 0 && Order.Y == 0;
+            bool blank = Order.Action == default && Order.Unit == 0 && Order.X == 0 && Order.Y == 0 &&
+                !DirectiveCodec.Extended(Order);
             bool ok = Origin switch
             {
                 InputOrigin.Player or InputOrigin.Controller or InputOrigin.Host => Data == null,
@@ -34,7 +35,11 @@ namespace Crossing
                 InputOrigin.Fixture => Accepted && blank && Seat == -1 && Data != null,
                 _ => false
             };
-            if (!ok) throw new InvalidDataException($"Invalid {Origin} at tick {Tick}, operation {index}.");
+            // A local negative test can submit a malformed order. Keep its
+            // full bytes and require the authority to reject it again during
+            // playback. Accepted inputs and non-order records stay strict.
+            if (!ok || Accepted && !DirectiveCodec.ValidExtension(Order, true))
+                throw new InvalidDataException($"Invalid {Origin} at tick {Tick}, operation {index}.");
         }
     }
 
@@ -177,7 +182,8 @@ namespace Crossing
 
         private void Append(MatchInput item)
         {
-            if (Reserve(32 + (item.Data?.Length ?? 0))) inputs.Add(item);
+            int width = game.ScaledMatch ? DirectiveCodec.Size - DirectiveCodec.LegacySize : 0;
+            if (Reserve(32 + width + (item.Data?.Length ?? 0))) inputs.Add(item);
         }
 
         internal void Order(int tick, int seat, Directive order, InputOrigin origin, bool accepted) =>

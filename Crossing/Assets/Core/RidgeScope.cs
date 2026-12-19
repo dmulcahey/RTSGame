@@ -81,7 +81,7 @@ namespace Crossing
             void Set(ref RidgeConfig? profile)
             {
                 if(profile==null || profile[key]==value) return;
-                if(!profile.TrySet(key,value,out var next)) throw new InvalidOperationException();
+                if(!profile.TrySet(key,value,layout.WorldScale,out var next)) throw new InvalidOperationException();
                 profile=next; changed=true;
             }
             Set(ref futureStats);

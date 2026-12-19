@@ -88,7 +88,7 @@ namespace Crossing
 
         private bool EscortRegroup(Unit worker)
         {
-            if (!ConvoyLeg(worker)) return false;
+            if (Committed(worker) || !ConvoyLeg(worker)) return false;
             foreach (var guard in units)
             {
                 if (guard.EscortId != worker.Id || guard.Health <= 0 || guard.Standby != Standby.Ready ||
@@ -114,9 +114,10 @@ namespace Crossing
         {
             int x = Round(target.X), y = Round(target.Y);
             int sight = FieldSight(guard);
-            // Allied roster knowledge is broader than the guard's own
-            // sight. Losing contact stops movement even when fog is off.
-            if (!RidgeSees(guard, x, y, sight))
+            // A committed guard can use the friendly roster to catch up.
+            // The delegated screen stays within its own sight.
+            bool direct = Committed(guard);
+            if (!direct && !RidgeSees(guard, x, y, sight))
             {
                 EscortHold(guard, Standby.Unsafe);
                 return;
@@ -124,7 +125,7 @@ namespace Crossing
             if (guard.CheckAt > Tick) return;
             int interval = EscortInterval;
             guard.CheckAt = Tick + interval;
-            if (Threat(guard.Seat, Round(guard.X), Round(guard.Y)) || Threat(guard.Seat, x, y))
+            if (!direct && (Threat(guard.Seat, Round(guard.X), Round(guard.Y)) || Threat(guard.Seat, x, y)))
             {
                 EscortHold(guard, Standby.Unsafe);
                 return;
@@ -158,7 +159,7 @@ namespace Crossing
                     bearing = heading + (guard.Seat == 0 ? 1 : -1) * Math.PI / 2;
                 }
             }
-            var plan = PassagePlan(guard.Seat, guard.X, guard.Y);
+            var plan = PassagePlan(guard, guard.X, guard.Y);
             var preview = convoy ? EscortPreview(target, interval) : (X:x, Y:y);
             bool blind = convoy && !plan.FireLine(Round(guard.X), Round(guard.Y), preview.X, preview.Y);
             if (!ahead && !blind && Distance2(guard, x, y) <= (long)leash * leash &&
@@ -193,10 +194,10 @@ namespace Crossing
                     if (!plan.FireLine(px,py,preview.X,preview.Y)) continue;
                 }
                 if (plan.Blocked(px, py) || Assigned(guard, px, py) || !plan.Clear(px, py, x, y) ||
-                    !RidgeSees(guard, px, py, sight)) continue;
+                    !direct && !RidgeSees(guard, px, py, sight)) continue;
                 var route = FieldRoute(guard, px, py, plan);
                 if (route == null) continue;
-                if (!SafeTrip(guard, route))
+                if (!direct && !SafeTrip(guard, route))
                 {
                     unsafeTrip = true;
                     continue;

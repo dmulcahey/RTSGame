@@ -63,7 +63,7 @@ namespace Crossing
                 { Notice("Escort selection changed. Check the guards and target."); return; }
             }
             foreach(int id in guards)
-                if(!Send(new Directive(Maneuver.Escort,id,target))) return;
+                if(!SendField(new Directive(Maneuver.Escort,id,target))) return;
             Acknowledge($"Escort #{target} requested");
             if(planning) return;
             escortRequest=message;
@@ -287,6 +287,7 @@ namespace Crossing
                 }
             }
             if(!ordersOpen) return;
+            if (v.Layout.WorldScale) DrawIntentChoices(v,t);
             ui.Card(new Rect(16,119,500,451));
             void Note(int y,string text,Color colour,int size=16,bool strong=false,string compact="") =>
                 CommandLine(new Rect(32,y,468,25),text,size,colour,strong,compact);

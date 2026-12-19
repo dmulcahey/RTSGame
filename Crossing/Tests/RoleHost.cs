@@ -45,7 +45,7 @@ internal static partial class NetworkChecks
         for(int r=17391;r<=50000;r+=3181)
         foreach(var (dx,dy) in new[]{(1,0),(-1,0),(0,-1),(0,1),(1,1),(1,-1),(-1,1),(-1,-1)})
         {
-            var site=new RidgeSite(0,v.Seat,kind,home.X+r*dx,home.Y+r*dy);
+            var site=RidgeSiting.Site(v.Layout,0,v.Seat,kind,home.X+r*dx,home.Y+r*dy);
             if(RidgeSiting.InUse(v,site,worker) || site.Blocks(Actor(v,worker).X,Actor(v,worker).Y) ||
                RidgeSiting.Probe(v,worker,kind,site.X,site.Y)!="") continue;
             int doors=0;
@@ -72,7 +72,23 @@ internal static partial class NetworkChecks
         FieldOp Assignment(int seat) => seat==cu ? FieldOp.BridgeKit : FieldOp.Survey;
         int Target(int seat) => seat==cu ? producers[cu] : 0;
         Contact? Find(int seat,Hull kind) => Array.Find(view(seat).Units,c=>c.Seat==seat && c.Kind==kind);
-        void Both(Func<int,bool> test,string label) => wait(()=>test(0) && test(1),label);
+        void Both(Func<int,bool> test,string label)
+        {
+            try { wait(()=>test(0) && test(1),label); }
+            catch(Exception error) when(error is InvalidOperationException or TimeoutException)
+            {
+                string State(int seat)
+                {
+                    var v=view(seat);
+                    var worker=Array.Find(v.Units,c=>c.Id==workers[seat]);
+                    var producer=Find(seat,Site(seat));
+                    return $"seat {seat} tick {v.Tick} worker {worker?.Id} {worker?.State} at {worker?.X}/{worker?.Y}" +
+                        $" toward {worker?.TargetX}/{worker?.TargetY} held {worker?.RouteHeld}" +
+                        $" foundation {worker?.FoundationId} build {producer?.BuildTicks} queue {producer?.QueueTicks}";
+                }
+                throw new InvalidOperationException($"{error.Message} · {State(0)} · {State(1)}",error);
+            }
+        }
         void Operate(int seat,int actor,FieldOp op,int target=0) =>
             send(seat,new Directive(Maneuver.Operate,actor,(int)op,target));
 
@@ -236,11 +252,58 @@ internal static partial class NetworkChecks
         }
     }
 
+    // Regression from an actual two-client timeout on draw 1. Patrol #19
+    // starts on the builder's preferred side of the workshop. An alternative
+    // face is open. Keep both the patrol and the original payment in place.
+    internal static void OccupiedWorkshopApproach()
+    {
+        var rules=RoleRules(true);
+        var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,false,RoleBoard(),1,worldScale:true);
+        using var history=Scenario.Record(game,60,30);
+        void Both(Maneuver action,int id,int x=0)
+        {
+            foreach(int seat in new[]{0,1})
+                Require(game.Apply(seat,new Directive(action,id,x)),$"draw 1 {action} seat {seat}");
+        }
+        Both(Maneuver.Commit,1);
+        game.Step();
+        Both(Maneuver.Found,0,(int)WorksAction.Commission);
+        Scenario.Advance(game,30);
+        Both(Maneuver.Reserve,0,RidgeStanding.ReserveStep);
+        game.Step();
+        var before=RoundTrip(game.View(0));
+        var guard=Actor(before,19);
+        var build=new Directive(Maneuver.PlaceWorkshop,5,-204282,3309);
+        int gap=RidgeScale.Gap(Hull.Worker,guard.Kind);
+        Require(game.Tick==32 && guard.Kind==Hull.Patrol && guard.Seat==0 &&
+            RidgeFleet.Obstructs(guard.X,guard.Y,-202482,8609,-202482,8609,gap) &&
+            game.Apply(0,build) && game.Apply(1,new Directive(Maneuver.PlaceHall,6,199331,-31191)),
+            "The original parked workshop approach was not reproduced");
+        var paid=RoundTrip(game.View(0));
+        Require(Actor(paid,5).Placement && paid.Stock==before.Stock-rules.Price(Hull.Workshop),
+            "Missing workshop payment");
+        Scenario.Until(game,600,()=>Array.Exists(game.View(0).Units,
+            u=>u.Seat==0 && u.Kind==Hull.Workshop && u.BuildTicks==0),"Workshop with an occupied approach");
+        var after=RoundTrip(game.View(0));
+        var site=Array.Find(after.Units,u=>u.Seat==0 && u.Kind==Hull.Workshop)!;
+        var parked=Actor(after,guard.Id);
+        Require(site.X==build.X && site.Y==build.Y && after.Stock==paid.Stock &&
+            (parked.X,parked.Y)==(guard.X,guard.Y),"Moved the site or parked patrol, or charged twice");
+        var recorded=RecordedMatch.Decode(history.Capture().Encode());
+        recorded.Verify();
+        var resume=recorded.Fork(32);
+        Scenario.Advance(resume,game.Tick-32);
+        Require(game.SaveState().AsSpan().SequenceEqual(resume.SaveState()),"Workshop restore drift");
+        Console.WriteLine($"PASS DL24 occupied workshop approach, original patrol and payment, tick {game.Tick}");
+    }
+
     // Every private start pair must support the same script before handing
     // the draw to a real helper. No injected actors or unfiltered reports.
     internal static void RoleSurvey()
     {
+        OccupiedWorkshopApproach();
         var map=RoleBoard();
+        foreach(bool scaled in new[]{false,true})
         foreach(bool fog in new[]{false,true})
         {
             Side west=fog ? Side.FarShore : Side.Custodians;
@@ -248,7 +311,8 @@ internal static partial class NetworkChecks
             int last=0;
             for(int start=0;start<RidgeMap.StartsPerBank*RidgeMap.StartsPerBank;start++)
             {
-                var d=Scenario.Open(Arena.Ridge,west,fog ? Side.Custodians : Side.FarShore,rules,false,map,start,freePlacement:true);
+                var d=Scenario.Open(Arena.Ridge,west,fog ? Side.Custodians : Side.FarShore,rules,false,map,start,
+                    freePlacement:true,worldScale:scaled);
                 var orders=new[]{new Queue<Directive>(),new Queue<Directive>()};
                 // Deliver one stream a few steps late. A negative control
                 // cannot pass just because we read the pre-order frame.
@@ -277,7 +341,7 @@ internal static partial class NetworkChecks
                 RoleOrders(map,rules,west,View,Send,WaitFor);
                 last=Math.Max(last,d.Tick);
             }
-            Console.WriteLine($"PASS DL23 paired survey {map.Code}, {west} west, fog {fog}, every draw through tick {last}");
+            Console.WriteLine($"PASS DL24 paired survey {map.Code}, scaled {scaled}, {west} west, fog {fog}, every draw through tick {last}");
         }
     }
 
@@ -298,7 +362,7 @@ internal static partial class NetworkChecks
                 (test,why)=>Wait(test,why,20));
             Require(!links[1].Send(new Directive(Maneuver.Operate,1,(int)FieldOp.Deploy)),
                 "new assignment accepted after the final result");
-            Console.WriteLine($"PASS DL23 workshop pair {map.Code}, {west} west, fog {fog}, paid Cradle and Thimble actions");
+            Console.WriteLine($"PASS DL24 workshop pair {map.Code}, {west} west, fog {fog}, paid Cradle and Thimble actions");
         }
     }
 }

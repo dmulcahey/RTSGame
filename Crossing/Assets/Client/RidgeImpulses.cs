@@ -449,8 +449,12 @@ namespace Crossing
             if (receiver.Kind == Hull.Base || receiver.Kind == Hull.Depot)
             {
                 Vector3 center = field.Member(receiver);
-                Vector3 post = ServicePost(receiver.Kind, center, field.Member(worker) - center);
-                socket = new UnityEngine.Pose(post, Quaternion.identity);
+                Vector3 from = field.Member(worker) - center;
+                var facing = Quaternion.identity;
+                Vector3 post = receiver.WorldScale ? RidgeIndustry.ServicePoint(receiver,
+                    receiver.Seat == view.Seat ? view.Own : view.Rival,center,from,out facing) :
+                    ServicePost(receiver.Kind,center,from);
+                socket = new UnityEngine.Pose(post,facing);
             }
             else
             {

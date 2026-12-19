@@ -40,6 +40,8 @@ namespace Crossing
         public Transform LoadSeat => carrier?.Seat ??
             throw new InvalidOperationException("Only the house mover has a load seat.");
 
+        internal void FitLocks(Vector3 relative) => carrier?.FitLocks(relative);
+
         public RidgeLandmarkModel(Transform root, Hull kind, Material surface)
         {
             this.root = root;
@@ -182,6 +184,7 @@ namespace Crossing
             private readonly Transform deck, shoe;
             private readonly Transform[] locks = new Transform[4];
             private readonly Crawler[] trucks = new Crawler[4];
+            private Vector3 lockScale = Vector3.one;
             internal readonly Transform Seat;
 
             internal Carrier(Transform parent, Material surface)
@@ -200,6 +203,22 @@ namespace Crossing
                 }
             }
 
+            internal void FitLocks(Vector3 relative)
+            {
+                // The skid turns a quarter turn on its deck. Keep the brass
+                // roller tangent to its pin and the pin centred on its belt
+                // when the mover and the carried kit are resized separately.
+                var factor = new Vector3(relative.z,relative.y,relative.x);
+                if (factor == lockScale) return;
+                lockScale = factor;
+                foreach (var clasp in locks)
+                {
+                    var at = clasp.parent.localPosition;
+                    clasp.localPosition = new Vector3(at.x*(factor.x-1),0,at.z*(factor.z-1));
+                    clasp.localScale = factor;
+                }
+            }
+
             internal void Pose(Contact? unit, float distance, float steer, float follow)
             {
                 var d = unit?.Detail ?? default;
@@ -208,7 +227,16 @@ namespace Crossing
                 float work = d.Total > 0 ? Mathf.Clamp01(1-(float)d.Left/d.Total) : 0;
                 float weight = loaded ? 1 : 0;
                 float captive = weight;
-                if (d.Mode == FieldOp.Pack)
+                if (unit != null && unit.WorldScale && handling)
+                {
+                    if (d.Total > 0 && !unit.RouteHeld && !d.Offline)
+                    {
+                        var pose = new RidgeLiftPose(d);
+                        weight = pose.Weight;
+                        captive = pose.Grip;
+                    }
+                }
+                else if (d.Mode == FieldOp.Pack)
                 {
                     weight = Mathf.SmoothStep(0,1,(work-.68f)/.29f);
                     captive = Mathf.SmoothStep(0,1,(work-.79f)/.21f);

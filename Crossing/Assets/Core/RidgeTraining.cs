@@ -142,7 +142,8 @@ namespace Crossing
         }
 
         private int SiteExitCount => layout.FreePlacement ? RidgeSite.ExitCount : RidgeLayout.SlotCount;
-        private (int X,int Y) SiteExit(Unit site,int index) =>
+        private (int X,int Y) SiteExit(Unit site,int index,Hull kind=Hull.Worker) =>
+            layout.WorldScale ? RidgeConvoy.Door(SiteOf(site),kind,index) :
             site.Kind==Hull.Procession ? RidgeConvoy.Door(SiteOf(site),Hull.Worker,index) :
             layout.FreePlacement ? SiteOf(site).Exit(index) : layout.ExitAt(site.Pad,index);
 
@@ -166,15 +167,19 @@ namespace Crossing
             double best=double.PositiveInfinity;
             for(int i=0;i<SiteExitCount;i++)
             {
-                var door=SiteExit(host,i);
-                if(!RidgeOpen(occupant,door.X,door.Y) ||
-                    layout.FreePlacement && Assigned(occupant,door.X,door.Y) ||
-                    protect && Threat(host.Seat,door.X,door.Y)) continue;
+                var door=SiteExit(host,i,kind);
+                if (layout.WorldScale)
+                {
+                    if (!GroundDoorOpen(host,occupant,kind,door,protect)) continue;
+                }
+                else if (!RidgeOpen(occupant,door.X,door.Y) ||
+                         layout.FreePlacement && Assigned(occupant,door.X,door.Y) ||
+                         protect && Threat(host.Seat,door.X,door.Y)) continue;
                 if(!clear) { exit=door; clear=true; }
                 if(!directs) return true;
                 double dx=door.X-x,dy=door.Y-y;
                 if(dx*dx+dy*dy>=best*best) continue;
-                var route=FieldRoute(door.X,door.Y,x,y,PassagePlan(host.Seat,door.X,door.Y));
+                var route=FieldRoute(door.X,door.Y,x,y,PassagePlan(host.Seat,door.X,door.Y),kind);
                 if(route==null) continue;
                 double length=RidgeStanding.RouteLength(door.X,door.Y,route);
                 if(length<best) { best=length; exit=door; }
@@ -190,6 +195,17 @@ namespace Crossing
             var job = producer.Training.Peek();
             if (producer.Detail.Offline || producer.Kind==Hull.Workshop && producer.Detail.Mode==FieldOp.Service ||
                 RidgeDesigns.Added(job.Kind) && !ProjectReady(producer.Seat,job.Kind) || !FarProduction(producer)) return;
+            bool assembly = layout.WorldScale && job.Bay!=0;
+            RidgeSite area=default;
+            if (assembly)
+            {
+                if (!AssemblyLot(producer,out area) || !AssemblyClear(producer))
+                {
+                    producer.State=Work.Blocked;
+                    return;
+                }
+                producer.State=Work.Train;
+            }
             if (producer.QueueTicks > 0)
             {
                 if (--producer.QueueTicks > 0) return;
@@ -201,10 +217,11 @@ namespace Crossing
             // Paid orders keep their reservation while an exit is obstructed.
             // A returning donor has the additional hostile-fire check.
             Hull kind=job.Returning ? job.Donor!.Kind : job.Kind;
-            (int X,int Y) exit;
-            bool clear=producer.Kind==Hull.Dock ? LaunchDoor(producer,out exit) :
+            (int X,int Y) exit=(area.X,area.Y);
+            // AssemblyClear tested the actual oriented body at this tick.
+            bool clear=assembly || (producer.Kind==Hull.Dock ? LaunchDoor(producer,out exit) :
                 job.Bay!=0 ? ConvoyDoor(producer,producer,kind,false,out exit,job.Bay) :
-                ReleaseDoor(producer,job.Donor ?? producer,kind,job.Returning,out exit);
+                ReleaseDoor(producer,job.Donor ?? producer,kind,job.Returning,out exit));
             if (!clear)
             {
                 producer.State = Work.Blocked;
@@ -223,6 +240,14 @@ namespace Crossing
             else
             {
                 child = RidgeAdd(producer.Seat, job.Kind, exit,job.Stats);
+                if (assembly)
+                {
+                    child.Heading=area.Heading;
+                    var forward=area.ToWorld(0,-1000000);
+                    SetHull(child,forward.X-area.X,forward.Y-area.Y);
+                }
+                else if (layout.WorldScale && RidgeConvoy.Large(child.Kind))
+                    child.Heading=TravelHeading(child);
                 child.SalvageBasis = job.Alloy;
                 if(job.Kind==Hull.Thimble && job.Alloy==0) SpendSurveyor(producer.Seat);
                 if (job.Donor != null) CrewTransfer(job.Donor, child);

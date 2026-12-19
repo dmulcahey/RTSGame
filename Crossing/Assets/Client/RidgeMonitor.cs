@@ -114,12 +114,14 @@ namespace Crossing
             var details=$"{title}      {100f*c.Health/c.Maximum:0.#}%\n\n{InspectedTask(v,c)}\n"+
                 $"Movement  {c.Speed*.001f:0.###} m/s      Shot  {c.Damage}      Reach  {c.Reach*.001f:0.##} m      Cycle  {c.Period} ticks\n"+
                 $"Stats  {(c.ActorStats??v.Config).Digest}      Fire  {c.Fire}      Assignment  {c.Duty}      Cargo  {c.Cargo}\n";
-            string state=c.GridHeld!=0 ? "Needs "+UtilityHold(c.GridHeld) : c.RouteHeld ? "Route blocked" :
+            string power=InspectorPower(c);
+            string state=power.Length!=0 ? power : c.RouteHeld ? "Route blocked" :
                 c.BlockedExit ? "Exit blocked" : c.Evacuating ? "Evacuating" : RidgeStanding.Reason(c.Standby);
             details+="\n"+state+"\n";
             if(c.EscortId>0) details+=$"Escorting #{c.EscortId}\n";
             if(c.Queued>0) details+=$"Paid jobs  {c.Queued}     First quote  {c.PaidAlloy} alloy / {c.PaidRare} rare\n";
-            if(c.Id==v.ResearchSite) details+=$"{RidgeAdvance.Name(v.Own,v.Research)}     {v.ResearchTicks} ticks left\n";
+            var study=RidgeAdvance.StudyAt(v,c);
+            if(study.Id!=0) details+=$"Research paid  {study.Paid} alloy / {study.PaidRare} rare\n";
             foreach(var resident in v.Residents)
                 if(resident.Host==c.Id) details+=$"#{resident.Id}   {resident.Kind}   {resident.Health} / {resident.Maximum} HP    {(resident.Leaving?"leaving":"sheltered")}\n";
             monitorBody!.text=details+$"\nPower  {v.PowerUsed}/{v.PowerSupply}      Compute  {v.ComputeUsed}/{v.ComputeSupply}      Alloy  {v.Stock}      Rare  {v.Rare}";

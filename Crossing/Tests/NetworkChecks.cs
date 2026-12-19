@@ -92,7 +92,9 @@ internal static partial class NetworkChecks
                 c.QueueTicks == 0 && c.NodeId == -1 && c.AttackId == -1 && c.RepairId == -1 &&
                 c.BoardingId == 0 && !c.HoldPost && !c.BlockedExit && !c.Evacuating &&
                 c.GridHeld == 0 && c.Scrap == 0 && c.WreckId == 0 &&
-                !c.Placement && c.PlannedX==0 && c.PlannedY==0 && c.FoundationId==0 && c.BuildTotal==0 &&
+                !c.Placement && (c.WorldScale && c.Bay!=0 ||
+                    c.PlannedX==0 && c.PlannedY==0 && c.PlannedHeading==0) && c.FoundationId==0 && c.BuildTotal==0 &&
+                c.Flags==OrderFlags.None && c.Orders.Length==0 && c.GridMode==0 && c.Lab.Equals(default(RidgeStudy)) &&
                 c.QueueTotal == 0 && c.PaidAlloy == 0 && c.PaidRare == 0 &&
                 c.State == Work.Idle && c.RallyX == 0 && c.RallyY == 0 && c.WorkTicks == 0,
                 $"opponent orders or economy leaked for {c.Id}");
@@ -259,21 +261,24 @@ internal static partial class NetworkChecks
             foreach(var pair in new[]{(owner:a,peer:b),(owner:b,peer:a)})
             {
                 var own=pair.owner.Latest!;
-                int seat=own.Seat, y=survey.MainY-213347, lower=survey.MainY+14821;
+                int seat=own.Seat, lower=RidgeLayout.SouthY-156347, y=lower-36000, opposite=lower+10501;
                 var crew=Array.FindAll(own.Units,c=>c.Seat==seat && c.Kind==Hull.Worker && c.NodeId<0 && c.Cargo==0);
                 int id=crew[0].Id, other=crew[1].Id;
                 Require(own.Config.Equals(config) && own.Config.OuterLimit==2 && own.Stock==500 &&
-                    own.Passages.Length==5,"Funded match settings and independently selectable strips");
+                    own.Layout.FreeSpans && own.Passages.Length==RidgeMap.MaxPassages,
+                    "Funded match settings and independently selectable strips");
                 int price=own.Config.BridgePrice(own.Own,true);
                 Require(pair.owner.Send(new Directive(Maneuver.SiteBridge,id,RidgeMap.NorthSite,y)),"upper send");
                 Wait(()=>pair.owner.Latest!.Passages[RidgeMap.NorthSite].Builder==id,"upper acknowledgement");
                 var request=pair.owner.Latest!;
                 Require(request.Stock==own.Stock-price && request.Passages[RidgeMap.NorthSite].Y==y && request.Passages[RidgeMap.NorthSite].Total>0 &&
                     !request.Layout.Open(RidgeMap.NorthSite),"upper terms");
-                Require(pair.owner.Send(new Directive(Maneuver.SiteBridge,other,RidgeMap.SouthSite,lower)),"lower send");
+                var angled=RidgeBridgePermit.Place(other,RidgeMap.SouthSite,lower,opposite);
+                Require(RidgeBridgePermit.Allows(request,angled) && pair.owner.Send(angled),"angled lower send");
                 Wait(()=>pair.owner.Latest!.Passages[RidgeMap.SouthSite].Builder==other,"lower acknowledgement");
                 request=pair.owner.Latest!;
                 Require(request.Stock==own.Stock-2*price && request.Passages[RidgeMap.SouthSite].Y==lower &&
+                    request.Passages[RidgeMap.SouthSite].FarY==opposite &&
                     request.Passages[RidgeMap.NorthSite].Builder==id && request.Layout.OpenMask==3,
                     "Second reservation overwrote the first or opened early");
                 Wait(()=>pair.peer.Latest!.Tick>=request.Tick,"hidden landing");
@@ -281,7 +286,8 @@ internal static partial class NetworkChecks
                 Require(remote.Passages[RidgeMap.NorthSite].Builder==0 && remote.Passages[RidgeMap.NorthSite].Total==0 &&
                     remote.Layout.SpanY(RidgeMap.NorthSite)==survey.SpanY(RidgeMap.NorthSite) &&
                     remote.Passages[RidgeMap.SouthSite].Builder==0 && remote.Passages[RidgeMap.SouthSite].Total==0 &&
-                    remote.Layout.SpanY(RidgeMap.SouthSite)==survey.SpanY(RidgeMap.SouthSite),"undisclosed positions");
+                    remote.Layout.SpanY(RidgeMap.SouthSite)==survey.SpanY(RidgeMap.SouthSite) &&
+                    remote.Passages[RidgeMap.SouthSite].FarY==survey.SpanY(RidgeMap.SouthSite),"undisclosed positions");
                 Require(pair.owner.Send(new Directive(Maneuver.Stop,other)),"cancel lower");
                 Wait(()=>pair.owner.Latest!.Passages[RidgeMap.SouthSite].Builder==0 &&
                     pair.owner.Latest!.Passages[RidgeMap.NorthSite].Builder==id &&
@@ -291,10 +297,10 @@ internal static partial class NetworkChecks
                 int ended=pair.owner.Latest!.Tick;
                 Wait(()=>pair.peer.Latest!.Tick>=ended,"order barrier");
             }
-            Console.WriteLine($"PASS DL23 v{survey.BoardVersion} native pair, two private outer coordinates and payments, independent refunds on both banks");
+            Console.WriteLine($"PASS DL24 v{survey.BoardVersion} native pair, two private outer coordinates and payments, independent refunds on both banks");
             return;
         }
-        Console.WriteLine("PASS DL23 Frontier native pair, 22 seams and both northern claims, private reports");
+        Console.WriteLine("PASS DL24 Frontier native pair, 22 seams and both northern claims, private reports");
     }
 
     private static (int X,int Y) NetworkLot(DuelView view,int worker)
@@ -303,7 +309,7 @@ internal static partial class NetworkChecks
         for(int distance=12197;distance<=38000;distance+=3047)
         foreach(var offset in new[]{(1,0),(-1,0),(0,-1),(0,1),(1,-1),(-1,-1)})
         {
-            var lot=new RidgeSite(0,view.Seat,Hull.Depot,baseSite.X+offset.Item1*distance,baseSite.Y+offset.Item2*distance);
+            var lot=RidgeSiting.Site(view.Layout,0,view.Seat,Hull.Depot,baseSite.X+offset.Item1*distance,baseSite.Y+offset.Item2*distance);
             if(RidgeSiting.Probe(view,worker,Hull.Depot,lot.X,lot.Y).Length==0 &&
                !Array.Exists(view.Units,c=>lot.Blocks(c.X,c.Y) || lot.Blocks(c.TargetX,c.TargetY)))
                 return (lot.X,lot.Y);
@@ -420,17 +426,18 @@ internal static partial class NetworkChecks
             Headquarters(b.Latest).Maintain==6 && Headquarters(a.Latest).Standby==Standby.Budget &&
             Headquarters(b.Latest).Standby==Standby.Budget && Actor(a.Latest,attacker).Fire==FirePolicy.Hold &&
             Actor(b.Latest,defender).Fire==FirePolicy.ArmedOnly,"standing order acknowledgements");
-        Require(b.Send(new Directive(Maneuver.Stop,attacker)) &&
+        Require(b.Send(new Directive(Maneuver.Stop,attacker,flags:OrderFlags.Reset)) &&
             b.Send(new Directive(Maneuver.Stop,eastHQ)) && a.Send(new Directive(Maneuver.Stop,westHQ)),
             "order stop send");
         Wait(()=>Headquarters(b.Latest!).Maintain==0 && Headquarters(a.Latest!).Maintain==0,"stop acknowledgement");
         Require(Actor(a.Latest!,attacker).Fire==FirePolicy.Hold && Headquarters(a.Latest!).Queued==0 &&
             Headquarters(b.Latest!).Queued==0 && Headquarters(a.Latest!).RallyNode<0,"foreign stop or paid despite reserve");
-        Require(a.Send(new Directive(Maneuver.Stop,attacker)) && b.Send(new Directive(Maneuver.Stop,defender)) &&
+        Require(a.Send(new Directive(Maneuver.Stop,attacker,flags:OrderFlags.Reset)) &&
+            b.Send(new Directive(Maneuver.Stop,defender,flags:OrderFlags.Reset)) &&
             a.Send(new Directive(Maneuver.Reserve,0)) && b.Send(new Directive(Maneuver.Reserve,0)), "clear policies");
         Wait(()=>a.Latest!.KeepAlloy==0 && b.Latest!.KeepAlloy==0 && Actor(a.Latest!,attacker).Fire==FirePolicy.Free &&
             Actor(b.Latest!,defender).Fire==FirePolicy.Free, "clear acknowledgement");
-        Console.WriteLine("DL23 standing orders acknowledged on both clients, foreign stop refused, production reserves held.");
+        Console.WriteLine("DL24 standing orders acknowledged on both clients, foreign stop refused, production reserves held.");
 
         int westX = RidgeLayout.OriginX - 6000, eastX = RidgeLayout.OriginX + 6000;
         Require(a.Send(new Directive(Maneuver.Gather, eastIdle, RidgeLayout.HomeNode(east.HomePad))) &&
@@ -498,7 +505,7 @@ internal static partial class NetworkChecks
             a.Latest!.RivalHomePad<0 && b.Latest!.RivalHomePad<0, "patrol contact revealed private HQ");
         for(int i=0;i<RidgeMap.Fields;i++)
             Require(a.Latest!.Layout[i]==b.Latest!.Layout[i],"survey disagreement");
-        Console.WriteLine("PASS DL23 paired rules, fog, legal commands, physical delivery, training, expansion, focused fire and loss");
+        Console.WriteLine("PASS DL24 paired rules, fog, legal commands, physical delivery, training, expansion, focused fire and loss");
         if (siege)
         {
             SiegeOverTcp(a, b);
@@ -571,7 +578,7 @@ internal static partial class NetworkChecks
         using var output = new BinaryWriter(stream);
         Require(input.ReadUInt32() == DuelWire.Version && Encoding.ASCII.GetString(input.ReadBytes(32)) == token &&
             input.ReadByte() == (byte)Side.FarShore, "order probe hello");
-        var duel = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians);
+        var duel = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, worldScale:true);
         DuelWire.WriteView(output, duel.View(0));
         output.Write(DuelWire.Playing);
         Wait(() => link.Latest != null, "order probe first view");
@@ -582,19 +589,26 @@ internal static partial class NetworkChecks
             while (true)
             {
                 Wait(() => peer.Available >= DuelWire.OrderBytes, "order waited for next view", 2);
-                byte code = input.ReadByte();
-                int id = input.ReadInt32(), px = input.ReadInt32(), py = input.ReadInt32();
+                var received = DirectiveCodec.Read(input);
+                byte code = (byte)received.Action;
                 Require(clock.ElapsedMilliseconds < 750, "order waited for heartbeat");
                 if (code == DuelWire.Pulse) continue;
                 int expectedX = order.Action == Maneuver.Commit ? duel.BoardAgreement : order.X;
                 int expectedY = order.Action == Maneuver.Commit ? duel.ConfigRevision : order.Y;
-                Require(code == (byte)order.Action && id == order.Unit && px == expectedX && py == expectedY,
+                Require(code == (byte)order.Action && received.Unit == order.Unit && received.X == expectedX &&
+                    received.Y == expectedY && received.Heading == order.Heading && received.Flags == order.Flags &&
+                    received.X2 == order.X2 && received.Y2 == order.Y2,
                     "wrong order on quiet link");
                 return;
             }
         }
         Expect(new Directive(Maneuver.Commit, 1));
         Expect(new Directive(Maneuver.March, 1, 6000, 4000));
+        Expect(new Directive(Maneuver.SiteBridge, 5, 2, -18491, 0, OrderFlags.Exact,
+            RidgeLayout.OriginX + RidgeLayout.Bank, -19491));
+        Expect(new Directive(Maneuver.PlaceDepot, 5, -122317, -8721, 3599, OrderFlags.Direct));
+        Require(!link.Send(new Directive(Maneuver.March, 1, 6000, 4000, 3600)),
+            "invalid heading entered the send queue");
         Console.WriteLine("PASS independent orders during incomplete inbound view");
     }
 
@@ -663,14 +677,12 @@ internal static partial class NetworkChecks
         Require(link.Send(fence),"plan fence");
         void Read(Maneuver action,int unit,int x=0,int y=0)
         {
-            byte code;
-            int actor,a,b,pulses=0;
-            do
-            {
-                code=input.ReadByte(); actor=input.ReadInt32(); a=input.ReadInt32(); b=input.ReadInt32();
-            } while (code==DuelWire.Pulse && ++pulses<3);
-            Require(code==(byte)action && actor==unit && a==x && b==y &&
-                duel.Apply(0,new Directive((Maneuver)code,actor,a,b)), $"plan wire order at {action}");
+            int pulses=0;
+            Directive received;
+            do { received=DirectiveCodec.Read(input); }
+            while ((byte)received.Action==DuelWire.Pulse && ++pulses<3);
+            Require(received.Action==action && received.Unit==unit && received.X==x && received.Y==y &&
+                !DirectiveCodec.Extended(received) && duel.Apply(0,received), $"plan wire order at {action}");
         }
         Read(Maneuver.Stance,guard,(int)FirePolicy.Hold);
         duel.Step();
@@ -685,7 +697,7 @@ internal static partial class NetworkChecks
             first.Events[0].Source==rival && first.Events[0].Target==guard &&
             Actor(first,rival).Health==Actor(first,rival).Maximum, "unwanted first volley on resume");
         Read(fence.Action,fence.Unit,fence.X);
-        Console.WriteLine("DL23 two commands once before resume, only the opposing guard fired on the first tick.");
+        Console.WriteLine("DL24 two commands once before resume, only the opposing guard fired on the first tick.");
     }
 
     // Use exactly the same authority, sender, TCP client and consumer that play
@@ -734,7 +746,7 @@ internal static partial class NetworkChecks
             RepairFrame(before, duel.View(0), duel.View(1), rivalSerial);
             Advance(62);
             int firstBatch = expected.Count;
-            Require(firstBatch > BattleEvent.Limit && link.Latest == null &&
+            Require(firstBatch > BattleEvent.HistoryLimit(duel.ScaledMatch) && link.Latest == null &&
                 !Array.Exists(duel.View(0).Events, e => e.Serial == 1), "stall failed to outlast local history");
             gate.Release.TrySetResult();
             Wait(() => link.Latest?.Tick == 62, "reader did not reach replacement snapshot");
@@ -888,8 +900,8 @@ internal static partial class NetworkChecks
         string[] invite = host.Invite.Split('/');
         // DUL4 expects a fixed roster and DUL5 cannot interpret repairs.
         // An otherwise valid invite must leave the guest seat available.
-        Require(DuelWire.Version == 0x33324C44u, "expected DL23");
-        foreach (uint version in new[] { 0x334C5544u, 0x344C5544u, 0x354C5544u, 0x364C5544u, 0x374C5544u, 0x384C5544u, 0x394C5544u, 0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u, 0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u, 0x39314C44u, 0x30324C44u, 0x31324C44u, 0x32324C44u })
+        Require(DuelWire.Version == 0x34324C44u, "expected DL24");
+        foreach (uint version in new[] { 0x334C5544u, 0x344C5544u, 0x354C5544u, 0x364C5544u, 0x374C5544u, 0x384C5544u, 0x394C5544u, 0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u, 0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u, 0x39314C44u, 0x30324C44u, 0x31324C44u, 0x32324C44u, 0x33324C44u })
         using (var old = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = 2000 })
         {
             old.Connect(IPAddress.Loopback, int.Parse(invite[3]));
@@ -921,12 +933,11 @@ internal static partial class NetworkChecks
         }
         void Order(Directive d)
         {
-            output.Write((byte)d.Action);
-            output.Write(d.Unit); output.Write(d.X); output.Write(d.Y);
+            DirectiveCodec.Write(output,d);
         }
         var opening = ReadGuest();
-        Require(opening.Tick == 0 && opening.Config.Equals(RidgeConfig.Default) &&
-            opening.Stock == RidgeConfig.Default.StartAlloy, "default Ridge match inherited another session");
+        Require(opening.Tick == 0 && opening.Layout.WorldScale && opening.Config.Equals(RidgeConfig.Standard) &&
+            opening.Stock == RidgeConfig.Standard.StartAlloy, "default Ridge match inherited another session");
         Wait(() => active.Latest != null, "stall host opening");
         var mover = Opening(active.Latest!, 6);
         Require(active.Send(new Directive(Maneuver.Commit, 1)), "stall host ready");
@@ -969,7 +980,7 @@ internal static partial class NetworkChecks
             previous = last.Tick;
         } while (last.Winner < 0);
         RidgePair(result, last);
-        Require(last.Config.Equals(RidgeConfig.Default) &&
+        Require(last.Config.Equals(RidgeConfig.Standard) &&
             (Headquarters(last).RallyX, Headquarters(last).RallyY) == rally,
             "server accepted guest admin or dropped the following rally");
         Console.WriteLine($"PASS legacy, stale readiness and guest admin denied, stalled reader, shared result at {last.Tick}");
@@ -994,7 +1005,7 @@ internal static partial class NetworkChecks
         var link = next.Link!;
         var initial = link.Latest!;
         Require(waiting.Link!.Closed && next.Invite.Length == 0 && initial.Solo && !initial.Paused &&
-            initial.Config.Equals(RidgeConfig.Default) && initial.ConfigRevision == 0 &&
+            initial.Layout.WorldScale && initial.Config.Equals(RidgeConfig.Standard) && initial.ConfigRevision == 0 &&
             link.Send(new Directive(Maneuver.Commit, 1)), "Ridge rematch ownership or defaults");
         Wait(() => link.Latest!.Tick > 0, "Ridge AI did not commit");
         Require(link.Send(new Directive(Maneuver.Tune, 102, 1)), "live site edit");
@@ -1060,7 +1071,7 @@ internal static partial class NetworkChecks
         Require(link.Send(new Directive(Maneuver.Concede)), "Ridge rematch end");
         Wait(() => link.Closed, "Ridge rematch closure");
         Require(link.Latest!.Winner == 1, "Ridge closure hid the final result");
-        Console.WriteLine("PASS startup/lobby cancel, AI rematch, live pause, edit, revision lock, step and DL23 plan before resume");
+        Console.WriteLine("PASS startup/lobby cancel, AI rematch, live pause, edit, revision lock, step and DL24 plan before resume");
     }
 
     private static DuelView RoundTrip(DuelView source, Action<BinaryWriter>? corrupt = null)
@@ -1074,7 +1085,7 @@ internal static partial class NetworkChecks
         using var input = new BinaryReader(bytes);
         Require(input.ReadByte() == DuelWire.Playing, "missing view marker");
         var result = DuelWire.ReadView(input);
-        Require(bytes.Position == bytes.Length, "trailing data in DL23 frame");
+        Require(bytes.Position == bytes.Length, "trailing data in DL24 frame");
         return result;
     }
 
@@ -1108,7 +1119,7 @@ internal static partial class NetworkChecks
             "rival saw private service details or a hidden event serial gap");
 
         // Exercise the read validator independently, after the encoder has
-        // accepted the genuine frame. A DL23 event ends in int, bool, int.
+        // accepted the genuine frame. A DL24 event ends in int, bool, int.
         var single = owner.WithEvents(new[] { patch });
         single.EventSerial = patch.Serial;
         foreach (var bad in new[] { (1, false, 7), (0, true, 7), (0, false, 0), (0, false, -1), (0, false, 101) })
@@ -1116,7 +1127,7 @@ internal static partial class NetworkChecks
             var mixed = patch;
             (mixed.Damage, mixed.Lethal, mixed.Repaired) = bad;
             Invalid(single.WithEvents(new[] { mixed }), "invalid repair accepted by codec");
-            Invalid(single, "invalid repair accepted by DL23 reader", output =>
+            Invalid(single, "invalid repair accepted by DL24 reader", output =>
             {
                 output.BaseStream.Seek(-9, SeekOrigin.End);
                 output.Write(mixed.Damage);
@@ -1128,7 +1139,7 @@ internal static partial class NetworkChecks
         single.Events[0].X = patch.TX;
         single.Events[0].Y = patch.TY;
         Invalid(single, "anonymous repair accepted");
-        Console.WriteLine("PASS DL23 owner-only service, visible recovery, exact charge and malformed repair refusals");
+        Console.WriteLine("PASS DL24 owner-only service, visible recovery, exact charge and malformed repair refusals");
     }
 
     // Exercise the production codec independently of pathfinding. The late
@@ -1171,7 +1182,7 @@ internal static partial class NetworkChecks
         view.EventSerial = 0;
         rival.Id = mine.Id;
         Invalid(view, "duplicate contact identity accepted");
-        Console.WriteLine("PASS DL23 sparse identities, private targets, retained impacts and malformed frame checks");
+        Console.WriteLine("PASS DL24 sparse identities, private targets, retained impacts and malformed frame checks");
     }
 
     private static void InvalidRidgePreset(string exe, string encoded)
@@ -1247,7 +1258,7 @@ internal static partial class NetworkChecks
             Array.FindAll(east.Units,u=>u.Id==worker.Id).Length==1 &&
             Actor(east,worker.Id).Health==worker.Health && Actor(east,worker.Id).Kind==worker.Kind,
             "evacuation leaked or changed crew identity");
-        Console.WriteLine($"DL23 private grids and hold policies, worker #{worker.Id} sheltered at tick {inside.Tick}, out at {east.Tick}.");
+        Console.WriteLine($"DL24 private grids and hold policies, worker #{worker.Id} sheltered at tick {inside.Tick}, out at {east.Tick}.");
     }
 
     private static void PresetLimits(string exe)
@@ -1407,7 +1418,9 @@ namespace Crossing
 
         internal static Duel RidgeVolleyFixture(bool repair = false)
         {
-            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians);
+            // Original 70-shooter coordinates, bridge repair range and
+            // simultaneous volley history are a legacy transport fixture.
+            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians,worldScale:false);
             game.units.RemoveAll(u => u.Kind != Hull.Base);
             for (int row = 0; row < 14; row++)
             for (int column = 0; column < 5; column++)

@@ -68,7 +68,7 @@ namespace Crossing
                 }
                 if (craft==null) return null;
                 var coast=v.Layout.Coast;
-                if (coast==null || !coast.TryDock(host.X,host.Y,out var dock) ||
+                if (coast==null || !coast.TryDock(host.X,host.Y,out var dock,heading:v.Layout.WorldScale ? host.Heading : (int?)null) ||
                     !RidgeFleet.Navigable(v.Layout,dock.Berth.X,dock.Berth.Y,v.Seat))
                     return new Order("Choose a working dock with a clear berth.");
                 return new Order(target,Maneuver.March,dock.Berth.X,dock.Berth.Y,1,

@@ -27,9 +27,18 @@ namespace Crossing
         internal const float ReelRadius=.705f,TrackRadius=.278f,TrackHalf=1.38f,TreadPitch=2*TrackHalf/TreadLinks;
         internal const float PackedWidth=8f,PackedLength=12f,PackedHeight=3.5f;
         internal const float PackedRail=2.841f,PackedTie=3.431f,PackedClipY=.561f,PackedClipZ=3.668f,PackedClipRadius=.129f;
+        // Both upper belt faces are 67 mm below the shipping envelope.
+        internal const float BeltTop=PackedHeight-.067f;
         internal static readonly Vector3 Intake=new Vector3(0,1.3f,1.1f);
+        private Transform? receiver;
+        private Transform? feed,portFeed,starboardFeed;
+        internal Transform? SkidFrame { get; private set; }
+        internal Vector3? IntakePoint => receiver != null && receiver.gameObject.activeInHierarchy
+            ? receiver.TransformPoint(Intake-receiver.parent.localPosition) : null;
         private readonly Action<Contact,float,float,float>? pose;
         private Action<FieldDetail,float>? lift;
+        private Action<Vector3>? aim;
+        private Action<Transform>? sling;
         private static readonly Contact Rest=new();
 
         public RidgeKilnModel(Transform root,Hull kind,Material surface,bool packed=false)
@@ -68,6 +77,8 @@ namespace Crossing
             pose?.Invoke(unit,clock,travel,Mathf.Clamp01(weight));
 
         public void PoseLift(FieldDetail mover,float clock) => lift?.Invoke(mover,clock);
+        internal void AimHook(Vector3 target) => aim?.Invoke(target);
+        internal void Carry(Transform skid) => sling?.Invoke(skid);
 
         private static void Show(Transform t,bool value)
         {
@@ -88,6 +99,16 @@ namespace Crossing
         private static Transform Mount(Transform body,string socket,string key,Material material) =>
             Place(Socket(body,socket),key,material);
 
+        // The paired rope master runs one metre down. Both endpoints are
+        // measured in the same mounting frame, including any deck tilt.
+        private static void Tension(Transform rope,Vector3 from,Vector3 to,float gauge)
+        {
+            var run=to-from;
+            rope.SetLocalPositionAndRotation(from,Quaternion.FromToRotation(Vector3.down,run));
+            rope.localScale=new Vector3(gauge,run.magnitude,gauge);
+            Show(rope,true);
+        }
+
         private static float Done(FieldDetail d) => d.Total>0 ? Mathf.Clamp01(1f-(float)d.Left/d.Total) : 0;
 
         private static Transform CloseCase(Transform skid,Hull kind,Material surface)
@@ -97,9 +118,10 @@ namespace Crossing
             return shell;
         }
 
-        private static Action<Contact,float,float,float> Factory(Transform root,Hull kind,Material surface)
+        private Action<Contact,float,float,float> Factory(Transform root,Hull kind,Material surface)
         {
             var skid=Place(root,Skid,surface);
+            SkidFrame=skid;
             var shell=CloseCase(skid,kind,surface);
             var works=Mount(skid,"Deck",kind==Hull.Workshop ? Bay : Yard,surface);
             var shop=kind==Hull.Workshop;
@@ -113,6 +135,10 @@ namespace Crossing
                 bool reverse=d.Mode==FieldOp.Unload && d.Load==0;
                 bool packing=d.Mode==FieldOp.Pack || reverse;
                 float fold=reverse ? 1-Done(d) : packing ? (d.Total>0 ? Done(d) : 1) : 0;
+                if(unit.WorldScale && packing && d.Total>0) fold=new RidgeLiftPose(d).Fold;
+                // Reset the original skid on a reversal, concealment change
+                // or pooled reuse. Only a paired report may lift it again.
+                skid.SetLocalPositionAndRotation(Vector3.zero,Quaternion.identity);
                 Show(shell,fold>=.86f);
                 Show(works,fold<.86f);
                 if(shop)
@@ -141,19 +167,59 @@ namespace Crossing
             var boom=Mount(turn,"Elbow",Arm,surface);
             var cable=Mount(boom,"Sheave",Lines,surface);
             var hook=Mount(boom,"Sheave",Hook,surface);
+            var sheave=hook.parent;
+            var port=Place(turn,Lines,surface);
+            var starboard=Place(turn,Lines,surface);
+            // Keep the tackle rigid and plumb while the existing lattice
+            // reaches a new radius. The sheave stays on the moving boom.
+            cable.SetParent(turn,false);
+            hook.SetParent(turn,false);
+            void Plumb(float drop)
+            {
+                var point=turn.InverseTransformPoint(sheave.position);
+                cable.localPosition=point;
+                cable.localScale=new Vector3(1,drop,1);
+                hook.localPosition=point+Vector3.down*drop;
+            }
             void Set(float progress)
             {
+                Show(port,false);
+                Show(starboard,false);
                 float raise=Mathf.Sin(progress*Mathf.PI);
                 float pitch=15+12*raise;
                 turn.localRotation=Quaternion.Euler(0,16*Mathf.Sin(progress*2*Mathf.PI),0);
                 boom.localRotation=Quaternion.Euler(0,0,pitch);
-                var plumb=Quaternion.Inverse(boom.localRotation);
-                cable.localRotation=hook.localRotation=plumb;
-                float drop=4.89f-1.25f*raise;
-                cable.localScale=new Vector3(1,drop,1);
-                hook.localPosition=plumb*(Vector3.down*drop);
+                boom.localScale=Vector3.one;
+                Plumb(4.89f-1.25f*raise);
             }
             lift=(d,clock)=>Set(Done(d));
+            aim=world=>
+            {
+                // Convert once through the placed (and possibly rotated)
+                // foundation. All offsets below are in the stand frame.
+                var end=turn.parent.InverseTransformPoint(world);
+                var elbow=boom.parent.localPosition;
+                var line=RidgeLiftPose.Reach(end,elbow,sheave.localPosition.x);
+                turn.localRotation=Quaternion.Euler(0,line.Yaw,0);
+                boom.localRotation=Quaternion.Euler(0,0,line.Pitch);
+                boom.localScale=new Vector3(line.Extension,1,1);
+                Plumb(line.Drop);
+            };
+            // Hang the two actual restraint belts from the hook. Reuse the
+            // reeving master at lighter gauge. Its local run is one metre
+            // straight down. Solve after both endpoints have been posed.
+            sling=skid=>
+            {
+                AimHook(skid.TransformPoint(Vector3.up*(BeltTop+2.1f)));
+                var eye=hook.localPosition+new Vector3(RidgeLiftPose.HookX,-1,0);
+                void Stay(Transform rope,int side)
+                {
+                    var pin=skid.TransformPoint(new Vector3(side*PackedTie,BeltTop,0));
+                    Tension(rope,eye,turn.InverseTransformPoint(pin),.38f);
+                }
+                Stay(port,-1);
+                Stay(starboard,1);
+            };
             return (unit,clock,travel,weight)=>
             {
                 float progress=unit.QueueTotal>0 ? Mathf.Clamp01(1f-(float)unit.QueueTicks/unit.QueueTotal) : 0;
@@ -200,11 +266,12 @@ namespace Crossing
             }
         }
 
-        private static Action<Contact,float,float,float> Surveyor(Transform root,Material surface)
+        private Action<Contact,float,float,float> Surveyor(Transform root,Material surface)
         {
             var body=Place(root,Cup,surface);
             var sight=Mount(body,"Sight",Fan,surface);
             var chute=Mount(body,"Lip",Chute,surface);
+            receiver=chute;
             var raw=Mount(body,"Bowl",Ore,surface);
             var rare=Mount(body,"Bowl",Rare,surface);
             var legs=new Leg[3];
@@ -260,12 +327,64 @@ namespace Crossing
             };
         }
 
-        private static Action<Contact,float,float,float> Engineer(Transform root,Material surface)
+        private static bool Feeding(Contact u) =>
+            u.State==Work.Engineer && u.WorkTicks>0 && u.WorkTicks<u.BuildTotal;
+
+        internal static bool VisibleFeed(DuelView view,Contact u)
+        {
+            if(!u.WorldScale || u.Kind!=Hull.Shuttle || !view.Reports(u) || !Feeding(u) ||
+               (uint)u.Span>=view.Passages.Length) return false;
+            var site=view.Passages[u.Span];
+            return !site.Open && site.Builder==u.Id && site.Side==u.Seat && site.Left>0 &&
+                site.Left<site.Total && RidgeEffects.SiteVisible(site,view) && (!site.Built || site.Cable);
+        }
+
+        // Attach to the upper tangent of the live QuayReel winding, not
+        // the flange or a fixed point orbiting with the payout animation.
+        internal static Vector3 Winding(Vector3 from,float radius)
+        {
+            float sq=from.x*from.x+from.y*from.y;
+            if(sq<=radius*radius) return Vector3.up*radius;
+            float a=radius*radius/sq;
+            float b=Mathf.Sign(from.x)*radius*Mathf.Sqrt(sq-radius*radius)/sq;
+            return new Vector3(from.x*a-from.y*b,from.y*a+from.x*b,0);
+        }
+
+        internal void Feed(DuelView view,Contact u,ValleyScene valley,Material works)
+        {
+            var tongue=feed!;
+            bool active=VisibleFeed(view,u);
+            var a=active ? valley.ActiveSpool(u.Span,0) : null;
+            var b=active ? valley.ActiveSpool(u.Span,1) : null;
+            if(a==null || b==null)
+            {
+                if(portFeed!=null) Show(portFeed,false);
+                if(starboardFeed!=null) Show(starboardFeed,false);
+                return;
+            }
+            // The tender faces inwards on either bank. Match its two reels
+            // to the nearer rollers in the moving magazine.
+            if(tongue.InverseTransformPoint(a.position).x>tongue.InverseTransformPoint(b.position).x)
+                (a,b)=(b,a);
+            void Pay(Transform rope,Transform reel,int side)
+            {
+                // Top leading edge of the first magazine slat above each roller.
+                var start=new Vector3(side*.235f,.087f,.6325f);
+                var from=reel.parent.InverseTransformPoint(tongue.TransformPoint(start))-reel.localPosition;
+                var pin=reel.parent.TransformPoint(reel.localPosition+Winding(from,.405f*reel.localScale.x));
+                Tension(rope,start,tongue.InverseTransformPoint(pin),.16f);
+            }
+            Pay(portFeed??=Place(tongue,Lines,works),a,-1);
+            Pay(starboardFeed??=Place(tongue,Lines,works),b,1);
+        }
+
+        private Action<Contact,float,float,float> Engineer(Transform root,Material surface)
         {
             var bed=Place(root,Bed,surface);
             var left=Mount(bed,"Left",Reel,surface);
             var right=Mount(bed,"Right",Reel,surface);
             var tongue=Mount(bed,"Feed",Tongue,surface);
+            feed=tongue;
             var feet=Mount(bed,"Jacks",Brace,surface);
             var front=Mount(bed,"Front",Drive,surface);
             var rear=Mount(bed,"Rear",Drive,surface);
@@ -276,7 +395,7 @@ namespace Crossing
             {
                 // A reserved job may still be travelling. A decrement of paid
                 // work is the same physical start used by the crossing.
-                bool feeding=unit.State==Work.Engineer && unit.WorkTicks>0 && unit.WorkTicks<unit.BuildTotal;
+                bool feeding=Feeding(unit);
                 float paid=feeding ? (unit.BuildTotal-unit.WorkTicks)*.14f : 0;
                 left.localRotation=right.localRotation=Quaternion.Euler(-Mathf.Rad2Deg*paid/ReelRadius,0,0);
                 tongue.localPosition=Vector3.forward*(feeding ? .28f+.07f*Mathf.Sin(paid*6) : 0);

@@ -10,8 +10,10 @@ namespace Crossing
     // stores them, and only explicit Resume may validate and submit them.
     public sealed class PlanRow
     {
-        public const int Limit=8, Budget=2*RidgeEconomy.Capacity;
-        internal const int MaximumBytes=1+Limit*9+Budget*13;
+        public const int Limit=8, Budget=2*RidgeCapacity.Mobile;
+        internal const int LegacyBudget=2*RidgeEconomy.Capacity;
+        private const int Extended=0x80;
+        internal const int MaximumBytes=1+Limit*9+Budget*DirectiveCodec.Size;
         public readonly List<Directive> Orders=new List<Directive>();
         public int Revision, Foundation;
 
@@ -24,6 +26,11 @@ namespace Crossing
             if(!ok) throw new InvalidDataException("Invalid private plan.");
         }
 
+        // Validate the frame before preserving an extended gesture. Its
+        // target, ownership and costs can only be checked on Resume.
+        private static bool Valid(Directive order,bool extended) => Allowed(order.Action) &&
+            (extended ? DirectiveCodec.RidgeFrame(order,false,true) : !DirectiveCodec.Extended(order));
+
         // Copy synchronously while the desk owns the editable lists. The
         // helper's file writer must never enumerate a changing UI collection.
         public static byte[] Encode(IReadOnlyList<PlanRow>? rows)
@@ -32,7 +39,17 @@ namespace Crossing
             Check(rows.Count<=Limit);
             using var buffer=new MemoryStream();
             using var writer=new BinaryWriter(buffer);
-            writer.Write((byte)rows.Count);
+            // A high bit cannot collide with a historical row count (0..8).
+            // The same encoding is used on the private save pipe and on disk.
+            bool extended=false;
+            int size=0;
+            foreach(var row in rows)
+            {
+                Check(row.Orders.Count<=Budget-size);
+                size+=row.Orders.Count;
+                if(size>LegacyBudget || row.Orders.Exists(DirectiveCodec.Extended)) extended=true;
+            }
+            writer.Write((byte)(rows.Count | (extended ? Extended : 0)));
             int remaining=Budget;
             foreach(var row in rows)
             {
@@ -40,35 +57,38 @@ namespace Crossing
                 remaining-=row.Orders.Count;
                 writer.Write(row.Revision);
                 writer.Write(row.Foundation);
-                writer.Write((byte)row.Orders.Count);
+                // Zero was invalid. In the extended format it denotes a
+                // full 256-command gesture, keeping short row headers intact.
+                writer.Write((byte)(row.Orders.Count & byte.MaxValue));
                 foreach(var order in row.Orders)
                 {
-                    Check(Allowed(order.Action) && order.Action==row.Orders[0].Action);
-                    writer.Write((byte)order.Action);
-                    writer.Write(order.Unit);
-                    writer.Write(order.X);
-                    writer.Write(order.Y);
+                    Check(Valid(order,extended) && order.Action==row.Orders[0].Action);
+                    DirectiveCodec.Write(writer,order,extended);
                 }
             }
             return buffer.ToArray();
         }
 
-        public static PlanRow[] Read(BinaryReader file)
+        public static PlanRow[] Read(BinaryReader file, bool allowExtended=true)
         {
-            int count=file.ReadByte(),remaining=Budget;
-            Check(count<=Limit);
+            int count=file.ReadByte();
+            bool extended=(count & Extended)!=0;
+            int remaining=extended ? Budget : LegacyBudget;
+            count &= ~Extended;
+            Check(count<=Limit && (!extended || allowExtended && count>0));
             var rows=new PlanRow[count];
             for(int i=0;i<count;i++)
             {
                 var row=new PlanRow{ Revision=file.ReadInt32(),Foundation=file.ReadInt32() };
                 int n=file.ReadByte();
+                if(extended && n==0) n=byte.MaxValue+1;
                 Check(row.Revision>=0 && row.Foundation>=0 && n>0 && n<=remaining);
                 remaining-=n;
                 for(int j=0;j<n;j++)
                 {
-                    var action=(Maneuver)file.ReadByte();
-                    Check(Allowed(action) && (j==0 || action==row.Orders[0].Action));
-                    row.Orders.Add(new Directive(action,file.ReadInt32(),file.ReadInt32(),file.ReadInt32()));
+                    var order=DirectiveCodec.Read(file,extended);
+                    Check(Valid(order,extended) && (j==0 || order.Action==row.Orders[0].Action));
+                    row.Orders.Add(order);
                 }
                 rows[i]=row;
             }

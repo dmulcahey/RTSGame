@@ -689,29 +689,34 @@ namespace Crossing
                         Vector3 basePt,Vector3 hall,int levels,float step,float phase)
         {
             // Glazed vertical tram with a clear opening on the quay face.
-            float h = levels*step+.71f;
+            var design=RidgeScale.Get("Lift-public");
+            var fit=RidgeKit.Factor(design);
+            float span=Mathf.Max(fit.x,fit.z);
+            float datum=RidgeKit.LiftDatum(false,fit.y);
+            float h = Mathf.Max(levels*step+.71f,(levels-1)*step+design.HeightM+datum+.2f);
             Vector3 toHall = (hall-basePt).normalized;
+            float edge=1.16f*span;
             for (int level=1;level<levels;level++)
             {
                 Vector3 stop = basePt+Y(step*level);
-                body.Beam(stop+toHall*1.16f,stop+toHall*3.65f,1.65f,.156f,Ivory);
+                body.Beam(stop+toHall*edge,stop+toHall*3.65f,1.65f,.156f,Ivory);
                 Vector3 side=Vector3.Cross(toHall,Vector3.up)*.768f;
                 for(int j=-1;j<=1;j+=2)
                 {
-                    Vector3 near=stop+toHall*1.16f+side*j;
+                    Vector3 near=stop+toHall*edge+side*j;
                     trim.Pipe(near,near+Y(1),.04f,Steel,6);
-                    trim.Pipe(near+Y(1),near+Y(1)+toHall*2.49f,.037f,Brass,6);
+                    trim.Pipe(near+Y(1),near+Y(1)+toHall*(3.65f-edge),.037f,Brass,6);
                 }
             }
-            body.Drum(basePt+Y(h),1.49f,1.23f,.37f,Ivory);
+            body.Drum(basePt+Y(h),1.49f*span,1.23f*span,.37f,Ivory);
             // Radial bays run counter-clockwise. A pair of adjacent open
             // bays share a doorway, so their common edge has no upright.
             bool Door(int i) => (i>=9 && i<=11) ||
                                 Vector3.Dot(R((i+.5f)*Mathf.PI/7),toHall)>.79f;
             for(int i=0;i<14;i++)
             {
-                Vector3 u = basePt+R(i*Mathf.PI/7)*1.29f;
-                Vector3 v = basePt+R((i+1)*Mathf.PI/7)*1.29f;
+                Vector3 u = basePt+R(i*Mathf.PI/7)*(1.29f*span);
+                Vector3 v = basePt+R((i+1)*Mathf.PI/7)*(1.29f*span);
                 bool door=Door(i);
                 if(!door || !Door((i+13)%14)) body.Pipe(u,u+Y(h),.07f,Blue);
                 if(!door)
@@ -722,7 +727,7 @@ namespace Crossing
                     // head above the entry spans the gap to the next ring.
                     for(int floor=0;floor<levels;floor++)
                     {
-                        Vector3 head=Y(floor*step+2.53f);
+                        Vector3 head=Y(floor*step+Mathf.Min(step,2.53f*fit.y+datum));
                         Vector3 ring=Y((floor+1)*step+.18f);
                         trim.Beam(u+head,v+head,.05f,.05f,Steel);
                         glass.Quad(u+head,u+ring,v+ring,v+head,Glass);
@@ -730,20 +735,19 @@ namespace Crossing
                 }
             }
             for(int j=0;j<=levels;j++)
-                body.Arc(basePt+Y(.18f+step*j),1.24f,1.37f,.14f,Steel,0,Mathf.PI*2,24);
+                body.Arc(basePt+Y(.18f+step*j),1.24f*span,1.37f*span,.14f,Steel,0,Mathf.PI*2,24);
             // The guides stay at the shaft. Update writes the moving car's
             // full local position, so each station needs its own fixed sill.
             for (int j=-1;j<=1;j+=2)
             {
-                Vector3 foot = basePt + V(.98f*j,0,-.85f);
+                Vector3 foot = basePt + Vector3.Scale(V(.98f*j,0,-.85f),fit);
                 body.Pipe(foot,foot+Y(h),.044f,Brass,6);
             }
             var sill = Child(root,"Public lift sill");
             sill.localPosition = basePt;
-            Transform car = RidgeKit.Place(sill,"PublicLift",Vector3.zero,works);
-            RidgeGlass.Place(car,RidgeGlass.PublicCar);
+            Transform car = RidgeKit.Lift(sill,works);
             car.name = "Market lift";
-            lifts.Add((car,0,(levels-1)*step,phase));
+            lifts.Add((car,car.localPosition.y,(levels-1)*step,phase));
         }
 
         static void Vine(ValleyMesh leaves,Vector3 p,Vector3 outwards,int seed)

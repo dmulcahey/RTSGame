@@ -42,7 +42,9 @@ Shader "Crossing/ValleyRiver"
             float4 _RiverEyeA, _RiverEyeB;
             float _ValleySeconds, _ValleyWakeOn;
             // Reported span entries only. XZ metres, age in seconds, strength.
-            float4 _RidgeWaterHits[10];
+            // Two first wet edges per RidgeMap.MaxPassages slot.
+            #define RIDGE_WATER_CAPACITY 60
+            float4 _RidgeWaterHits[RIDGE_WATER_CAPACITY];
             float _RidgeWaterCount, _RidgeWaterLifetime;
             CBUFFER_START(UnityPerMaterial)
                 float _Still;
@@ -192,7 +194,7 @@ Shader "Crossing/ValleyRiver"
             {
                 float3 response = 0;
                 float lifetime = max(.001,_RidgeWaterLifetime);
-                [loop] for (int k = 0; k < min(10,(int)_RidgeWaterCount); k++)
+                [loop] for (int k = 0; k < min(RIDGE_WATER_CAPACITY,(int)_RidgeWaterCount); k++)
                 {
                     float4 hit = _RidgeWaterHits[k];
                     float age = hit.z;

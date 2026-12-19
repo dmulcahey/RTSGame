@@ -39,7 +39,7 @@ namespace Crossing
 
         // Clip a segment against both axes of each closed wall. One predicate for
         // movement, line of fire and vision, including shots parallel to a wall.
-        private static bool Clip(double a, double d, int low, int high, ref double enter, ref double leave)
+        internal static bool Clip(double a, double d, double low, double high, ref double enter, ref double leave)
         {
             // Margin also keeps rounded integer snapshots out of blocked cells.
             if (d == 0) return a >= low - 0.5 && a <= high + 0.5;
@@ -59,11 +59,29 @@ namespace Crossing
                 RidgeMap.Reference.Visible(x,y,tx,ty);
 
         internal static bool Clear((int L, int T, int R, int B)[] walls, double x, double y, double tx, double ty,
-            bool siteSight = false, RidgeSite[]? structures = null)
+            bool siteSight = false, RidgeSite[]? structures = null, RidgeMap? survey=null,
+            int halfX=RidgeLayout.Clearance,int halfY=RidgeLayout.Clearance)
         {
+            bool oriented=survey?.WorldScale==true;
+            if (oriented && !survey!.RiverClear(x,y,tx,ty,halfX,halfY)) return false;
             for (int i=0;i<walls.Length;i++)
             {
                 var w=walls[i];
+                if (oriented || siteSight && structures!=null && i<structures.Length && structures[i].WorldScale)
+                {
+                    if (x<w.L-.5 && tx<w.L-.5 || x>w.R+.5 && tx>w.R+.5 ||
+                        y<w.T-.5 && ty<w.T-.5 || y>w.B+.5 && ty>w.B+.5) continue;
+                    if (siteSight && structures!=null && i<structures.Length)
+                    {
+                        if (structures[i].IntersectsPath(x,y,tx,ty,0,0,true)) return false;
+                        continue;
+                    }
+                    if (oriented && survey!.SiteWall(i,out var site))
+                    {
+                        if (site.IntersectsPath(x,y,tx,ty,halfX,halfY,false)) return false;
+                        continue;
+                    }
+                }
                 if (siteSight && ((x * 2 == w.L + w.R && y * 2 == w.T + w.B) ||
                                   (tx * 2 == w.L + w.R && ty * 2 == w.T + w.B))) continue;
                 // Dock anchors and ships in the slip are off centre. Only
@@ -87,11 +105,13 @@ namespace Crossing
         // independent obstacles. Search just their corners when a new order arrives.
         internal static Stack<(int X, int Y)>? Route(Arena map, double x, double y, int tx, int ty,
             List<(int L, int T, int R, int B)>? parked = null, RidgeMap? survey = null,
-            (int L,int T,int R,int B)[]? geometry = null, RidgeCoast? sea = null)
+            (int L,int T,int R,int B)[]? geometry = null, RidgeCoast? sea = null,
+            int halfX=-1,int halfY=-1,RidgeSite[]? piers=null)
         {
             if (map == Arena.Ridge && survey == null && sea == null) return RidgeMap.Reference.Route(x,y,tx,ty,parked);
+            var oriented=halfX>=0 && halfY>=0 && survey?.WorldScale==true && sea==null ? survey : null;
             bool Forbidden(int px,int py)=>sea!=null ? !sea.Navigable(px,py) :
-                survey?.Blocked(px,py) ?? Blocked(map,px,py);
+                oriented!=null ? !oriented.Contains(px,py) : survey?.Blocked(px,py) ?? Blocked(map,px,py);
             if ((sea!=null || survey!=null) && Forbidden(tx,ty)) return null;
             var walls = geometry ?? Walls[(int)map];
             if (parked != null && parked.Count > 0)
@@ -103,20 +123,43 @@ namespace Crossing
             }
             var route = new Stack<(int, int)>();
             route.Push((tx, ty));
-            if (Clear(walls, x, y, tx, ty)) return route;
+            bool Free(double ax,double ay,double bx,double by)
+            {
+                if (!Clear(walls,ax,ay,bx,by,survey:oriented,halfX:halfX,halfY:halfY)) return false;
+                if (piers!=null)
+                    foreach (var pier in piers)
+                        if (pier.IntersectsPath(ax,ay,bx,by,RidgeCoast.HullRadius,RidgeCoast.HullRadius,false))
+                            return false;
+                return true;
+            }
+            if (Free(x,y,tx,ty)) return route;
+            if ((oriented!=null || piers!=null) && !Free(tx,ty,tx,ty)) return null;
 
             var points = new List<(int X, int Y)> { (tx,ty) };
-            void Add(int px, int py)
+            bool Add(int px, int py)
             {
-                if (!Forbidden(px,py) && Clear(walls, px, py, px, py)) points.Add((px, py));
+                if (Forbidden(px,py) || !Free(px,py,px,py)) return false;
+                points.Add((px,py));
+                return true;
             }
-            foreach (var w in walls)
+            for (int i=0;i<walls.Length;i++)
             {
+                if (oriented!=null && oriented.SiteWall(i,out var site))
+                {
+                    site.RouteCorners(halfX,halfY,Add);
+                    continue;
+                }
+                var w=walls[i];
                 Add(w.L - 8, w.T - 8);
                 Add(w.R + 8, w.T - 8);
                 Add(w.L - 8, w.B + 8);
                 Add(w.R + 8, w.B + 8);
             }
+            if (piers!=null)
+                foreach (var pier in piers)
+                    pier.RouteCorners(RidgeCoast.HullRadius,RidgeCoast.HullRadius,Add);
+            if (oriented!=null)
+                foreach (var p in oriented.RiverCorners(halfX,halfY)) Add(p.X,p.Y);
             var distance = new double[points.Count];
             var done = new bool[points.Count];
             var via = new int[points.Count];
@@ -132,7 +175,7 @@ namespace Crossing
                     var p = points[i];
                     double dx = p.X - x, dy = p.Y - y;
                     double total = cost + Math.Sqrt(dx * dx + dy * dy);
-                    if (total < distance[i] && Clear(walls, x, y, p.X, p.Y))
+                    if (total < distance[i] && Free(x,y,p.X,p.Y))
                     {
                         distance[i] = total;
                         via[i] = from;

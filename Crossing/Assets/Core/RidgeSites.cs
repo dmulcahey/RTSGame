@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -13,6 +14,7 @@ namespace Crossing
         private readonly double cosine, sine;
         public readonly Hull Kind;
         public const int Access=1300, Faces=4*3, ExitCount=Faces;
+        internal const int StandPitch=1800;
         // The bearing plate can step down this far across the footprint.
         public const int MaxRelief=600;
 
@@ -40,43 +42,269 @@ namespace Crossing
             HalfY=(int)Math.Ceiling(Math.Abs(sine)*halfX+Math.Abs(cosine)*halfY);
         }
 
-        public (int X,int Y) ToWorld(int x,int y) =>
+        public (int X,int Y) ToWorld(int x,int y) => ToWorld((double)x,y);
+        private (int X,int Y) ToWorld(double x,double y) =>
             (X+(int)Math.Round(cosine*x-sine*y),Y+(int)Math.Round(sine*x+cosine*y));
         public (double X,double Y) ToLocal(double x,double y) =>
             (cosine*(x-X)+sine*(y-Y),cosine*(y-Y)-sine*(x-X));
 
-        public bool Contains(int x,int y) =>
-            Math.Abs((long)x-X)<=HalfX && Math.Abs((long)y-Y)<=HalfY;
-        public bool Blocks(int x,int y) =>
-            Math.Abs((long)x-X)<=(long)HalfX+Clearance && Math.Abs((long)y-Y)<=(long)HalfY+Clearance;
+        // Integer positions are rounded after the rotation. Project the half
+        // millimetre quantization on each local axis for point and ray tests.
+        internal double Rounding => (Math.Abs(cosine)+Math.Abs(sine))*.5;
+        public bool Contains(int x,int y)
+        {
+            if (Math.Abs((long)x-X)>HalfX || Math.Abs((long)y-Y)>HalfY) return false;
+            if (Heading%900==0) return true;
+            var p=ToLocal(x,y);
+            return Math.Abs(p.X)<=LocalHalfX+Rounding && Math.Abs(p.Y)<=LocalHalfY+Rounding;
+        }
+
+        public (int X,int Y) Nearest(int x,int y)
+        {
+            var p=ToLocal(x,y);
+            return ToWorld(Math.Clamp(p.X,-LocalHalfX,LocalHalfX),Math.Clamp(p.Y,-LocalHalfY,LocalHalfY));
+        }
+
+        private double GapSquared(double x,double y)
+        {
+            var p=ToLocal(x,y);
+            double dx=Math.Max(0,Math.Abs(p.X)-LocalHalfX);
+            double dy=Math.Max(0,Math.Abs(p.Y)-LocalHalfY);
+            return dx*dx+dy*dy;
+        }
+        public double Distance(double x,double y) => Math.Sqrt(GapSquared(x,y));
+        public bool Blocks(int x,int y) => Blocks(x,y,Clearance);
+        public bool Blocks(int x,int y,int clearance)
+        {
+            if (clearance<0) throw new ArgumentOutOfRangeException(nameof(clearance));
+            if (Math.Abs((long)x-X)>(long)HalfX+clearance || Math.Abs((long)y-Y)>(long)HalfY+clearance)
+                return false;
+            if (!WorldScale && Heading==0) return true;
+            if (clearance==0) return Contains(x,y);
+            return GapSquared(x,y)<=(clearance+.5)*(clearance+.5);
+        }
+
+        // Bodies may meet on an edge. Keep the tolerance below the coordinate
+        // resolution. The trigonometric coefficients are rounded to 10 places.
+        private const double Epsilon=.00001;
+        public bool Overlaps(RidgeSite other)
+        {
+            if (Math.Abs((long)other.X-X)>=(long)HalfX+other.HalfX ||
+                Math.Abs((long)other.Y-Y)>=(long)HalfY+other.HalfY) return false;
+            if (Heading%900==0 && other.Heading%900==0) return true;
+            double c=Math.Abs(cosine*other.cosine+sine*other.sine);
+            double s=Math.Abs(sine*other.cosine-cosine*other.sine);
+            return IntersectsAxes(other,c,s) && other.IntersectsAxes(this,c,s);
+        }
+        private bool IntersectsAxes(in RidgeSite other,double c,double s)
+        {
+            var p=ToLocal(other.X,other.Y);
+            return Math.Abs(p.X)+Epsilon<LocalHalfX+c*other.LocalHalfX+s*other.LocalHalfY &&
+                   Math.Abs(p.Y)+Epsilon<LocalHalfY+s*other.LocalHalfX+c*other.LocalHalfY;
+        }
+
+        // Preserve half-millimetre centres of odd-width public terrain boxes.
+        public bool OverlapsBox(int left,int top,int right,int bottom)
+        {
+            if ((long)X+HalfX<=left || (long)X-HalfX>=right ||
+                (long)Y+HalfY<=top || (long)Y-HalfY>=bottom) return false;
+            if (Heading%900==0) return true;
+            double hx=((double)right-left)*.5, hy=((double)bottom-top)*.5;
+            var p=ToLocal(left+hx,top+hy);
+            return Math.Abs(p.X)+Epsilon<LocalHalfX+Math.Abs(cosine)*hx+Math.Abs(sine)*hy &&
+                   Math.Abs(p.Y)+Epsilon<LocalHalfY+Math.Abs(sine)*hx+Math.Abs(cosine)*hy;
+        }
+
+        private bool SightEndpoint((double X,double Y) p,(double X,double Y) other)
+        {
+            if (p.X==0 && p.Y==0) return true;
+            double margin=Rounding;
+            if (Math.Abs(p.X)>LocalHalfX+margin || Math.Abs(p.Y)>LocalHalfY+margin) return false;
+            if (Kind==Hull.Dock) return true;
+            // A ray to a visible face stops at its skin. A ray to the other
+            // side of the same building must still cross solid material.
+            return p.X>=LocalHalfX-margin && other.X>LocalHalfX ||
+                   p.X<=-LocalHalfX+margin && other.X< -LocalHalfX ||
+                   p.Y>=LocalHalfY-margin && other.Y>LocalHalfY ||
+                   p.Y<=-LocalHalfY+margin && other.Y< -LocalHalfY;
+        }
+
+        // The pathfinder clips a moving centre against the sum of its
+        // movement envelope and the physical site. In both cases the line
+        // parameter is shared across all separating axes.
+        internal bool IntersectsPath(double x,double y,double tx,double ty,int hx,int hy,bool sight)
+        {
+            var a=ToLocal(x,y);
+            var b=ToLocal(tx,ty);
+            if (sight && (SightEndpoint(a,b) || SightEndpoint(b,a))) return false;
+            double dx=b.X-a.X,dy=b.Y-a.Y;
+            double enter=0,leave=1;
+            if (hx!=hy)
+            {
+                // An aligned vehicle has two world axes. A rotated site
+                // contributes two more. Their joint boundary is an octagon.
+                double c=Math.Abs(cosine),s=Math.Abs(sine);
+                double wx=c*LocalHalfX+s*LocalHalfY+hx,wy=s*LocalHalfX+c*LocalHalfY+hy;
+                double lx=LocalHalfX+c*hx+s*hy,ly=LocalHalfY+s*hx+c*hy;
+                return Battlefield.Clip(x-X,tx-x,-wx,wx,ref enter,ref leave) &&
+                       Battlefield.Clip(y-Y,ty-y,-wy,wy,ref enter,ref leave) &&
+                       Battlefield.Clip(a.X,dx,-lx,lx,ref enter,ref leave) &&
+                       Battlefield.Clip(a.Y,dy,-ly,ly,ref enter,ref leave);
+            }
+
+            // A turning unit sweeps a disc. Keep its true round corners,
+            // including for a zero-length segment (an occupancy query).
+            int w=LocalHalfX,h=LocalHalfY;
+            if (!Battlefield.Clip(a.X,dx,-w-hx,w+hx,ref enter,ref leave) ||
+                !Battlefield.Clip(a.Y,dy,-h-hy,h+hy,ref enter,ref leave)) return false;
+            if (hx==0) return true;
+            double at=enter,start=enter,end=leave;
+            if (Battlefield.Clip(a.X,dx,-w,w,ref start,ref end) ||
+                Battlefield.Clip(a.Y,dy,-h,h,ref enter,ref leave)) return true;
+            double length=dx*dx+dy*dy;
+            // Outside both centre strips, the clipped interval lies in one
+            // corner quadrant. Project its corner onto the segment.
+            double ox=a.X-(a.X+dx*at<0 ? -w : w);
+            double oy=a.Y-(a.Y+dy*at<0 ? -h : h);
+            double t=length==0 ? 0 : Math.Clamp(-(ox*dx+oy*dy)/length,0,1);
+            ox+=t*dx; oy+=t*dy;
+            return ox*ox+oy*oy<=(hx+.5)*(hx+.5);
+        }
+
+        internal void RouteCorners(int hx,int hy,Func<int,int,bool> add)
+        {
+            const int pad=8;
+            for (int sx=-1;sx<=1;sx+=2)
+            for (int sy=-1;sy<=1;sy+=2)
+            {
+                if (hx==hy)
+                {
+                    int dx=LocalHalfX+hx+pad,dy=LocalHalfY+hy+pad;
+                    var p=ToWorld(sx*dx,sy*dy);
+                    if (add(p.X,p.Y)) continue;
+                    // An adjacent wall can block the square corner while
+                    // leaving room to pass the actual curved corner. Add
+                    // the intersections of the two 45-degree tangents.
+                    int turn=(int)Math.Ceiling(hx*(Math.Sqrt(2)-1))+pad;
+                    var q=ToWorld(sx*dx,sy*(LocalHalfY+turn));
+                    var r=ToWorld(sx*(LocalHalfX+turn),sy*dy);
+                    add(q.X,q.Y); add(r.X,r.Y);
+                }
+                else if (Heading%900==0)
+                    add(X+sx*(HalfX+hx+pad),Y+sy*(HalfY+hy+pad));
+                else
+                {
+                    var p=ToWorld(sx*LocalHalfX,sy*LocalHalfY);
+                    // Each incident outward normal selects one support
+                    // corner of the aligned vehicle.
+                    add(p.X+sx*Math.Sign(cosine)*(hx+pad),p.Y+sx*Math.Sign(sine)*(hy+pad));
+                    add(p.X-sy*Math.Sign(sine)*(hx+pad),p.Y+sy*Math.Sign(cosine)*(hy+pad));
+                }
+            }
+        }
 
         // On a single bank Grade is monotone in radius. At any radius the
         // terrace blend is monotone in Y, so the four corners bound the lot.
         public (int Low,int High) Grade(RidgeMap map)
         {
+            if (Heading%900!=0)
+            {
+                var sw=ToWorld(-LocalHalfX,LocalHalfY);
+                var se=ToWorld(LocalHalfX,LocalHalfY);
+                var ne=ToWorld(LocalHalfX,-LocalHalfY);
+                var nw=ToWorld(-LocalHalfX,-LocalHalfY);
+                int low=map.Grade(sw.X,sw.Y),high=low;
+                void Include((int X,int Y) p)
+                {
+                    int value=map.Grade(p.X,p.Y);
+                    low=Math.Min(low,value); high=Math.Max(high,value);
+                }
+                Include(se); Include(ne); Include(nw);
+                // On the feeder transition the height is bilinear. The
+                // extrema can be inside a rotated edge. Bound each interval
+                // by the opposite corners of its monotone terrain patch.
+                if (map.Extended && Y-HalfY<MinY && Y+HalfY>SouthY-RidgeMap.ShelfEntry)
+                {
+                    var site=this;
+                    void Edge((int X,int Y) p,(int X,int Y) q,bool alongX,int at,int first,int last)
+                    {
+                        if (last-first<=1 || p.X==q.X || p.Y==q.Y) return;
+                        int u=map.Grade(p.X,q.Y),v=map.Grade(q.X,p.Y);
+                        if (Math.Min(u,v)>=low && Math.Max(u,v)<=high) return;
+                        // Bisect local coordinates. Reusing rounded world
+                        // points drifts off the original edge on deep cuts.
+                        int t=first+(last-first)/2;
+                        var mid=alongX ? site.ToWorld(t,at) : site.ToWorld(at,t);
+                        Include(mid);
+                        Edge(p,mid,alongX,at,first,t); Edge(mid,q,alongX,at,t,last);
+                    }
+                    Edge(sw,se,true,LocalHalfY,-LocalHalfX,LocalHalfX);
+                    Edge(nw,ne,true,-LocalHalfY,-LocalHalfX,LocalHalfX);
+                    Edge(nw,sw,false,-LocalHalfX,-LocalHalfY,LocalHalfY);
+                    Edge(ne,se,false,LocalHalfX,-LocalHalfY,LocalHalfY);
+                }
+                return (low,high);
+            }
             int a=map.Grade(X-HalfX,Y-HalfY), b=map.Grade(X+HalfX,Y-HalfY);
             int c=map.Grade(X-HalfX,Y+HalfY), d=map.Grade(X+HalfX,Y+HalfY);
             return (Math.Min(Math.Min(a,b),Math.Min(c,d)),Math.Max(Math.Max(a,b),Math.Max(c,d)));
         }
 
+        // Level the plate at the natural centre without changing a neighbour's
+        // terrain. Above the ordinary relief allowance, size the retaining
+        // skirt for the surveyed 1:10 outer slope, up to one terrace step.
+        public (int Low,int High,int Floor,int Cut,int Fill,bool Supported) Foundation(RidgeMap map)
+        {
+            var grade=Grade(map);
+            int floor=map.Grade(X,Y),cut=Math.Max(0,grade.High-floor),fill=Math.Max(0,floor-grade.Low);
+            bool supported=grade.High-grade.Low<=MaxRelief;
+            if (!supported && map.WorldScale)
+            {
+                double reach=Math.Sqrt((double)LocalHalfX*LocalHalfX+(double)LocalHalfY*LocalHalfY);
+                int capacity=Math.Min(FirstRise,(int)Math.Ceiling(reach*FinalRise/(OuterCrest-OuterToe)));
+                supported=cut<=capacity && fill<=capacity;
+            }
+            return (grade.Low,grade.High,floor,cut,fill,supported);
+        }
+
         // Four centre stands, then two further stands on each face. Keep
         // every one within repair distance, even on a narrow watch post.
         private int Forward => Seat==0 ? 1 : -1;
-        private (int X,int Y) Stand(int index,bool build)
+        private (int X,int Y) Stand(int index,bool build,int clearance)
         {
             if ((uint)index>=Faces) throw new ArgumentOutOfRangeException(nameof(index));
             int side=index%4;
             int shift=index<4 ? 0 : index<8 ? 1 : -1;
             int direction=(side&1)==0 ? 1 : -1;
             if ((side<2)!=build)
-                return (X+Forward*direction*(HalfX+Access),Y+shift*Math.Min(1800,HalfY));
+                return ToWorld(Forward*direction*(LocalHalfX+clearance),shift*Math.Min(StandPitch,LocalHalfY));
             int south=build && Kind==Hull.Depot ? 1 : -1;
-            return (X+shift*Math.Min(1800,HalfX),Y+south*direction*(HalfY+Access));
+            return ToWorld(shift*Math.Min(StandPitch,LocalHalfX),south*direction*(LocalHalfY+clearance));
         }
-        public (int X,int Y) Approach(int index) => Stand(index,true);
-        public (int X,int Y) Exit(int index) => Stand(index,false);
+        internal int ServiceOffset => WorldScale ? RidgeScale.Service(Hull.Worker) : Access;
+        public (int X,int Y) Approach(int index) => Stand(index,true,ServiceOffset);
+        public (int X,int Y) Exit(int index) => Stand(index,false,ServiceOffset);
+        public (int X,int Y) ExitAt(int index,int clearance) => Stand(index,false,clearance);
         public (int X,int Y) Delivery(int slot,bool north) =>
-            (X+RidgeMap.Lane(Seat,slot,north),Y+(north ? -1 : 1)*(HalfY+Access));
+            ToWorld(RidgeMap.Lane(Seat,slot,north),(north ? -1 : 1)*(LocalHalfY+ServiceOffset));
+
+        // Keep the original choices first. A partially obstructed frontage
+        // can also have a usable interval between or beyond those samples.
+        public IEnumerable<(int X,int Y)> WorkFrontage(RidgeMap map)
+        {
+            for (int i=0;i<Faces;i++)
+            {
+                var p=Approach(i);
+                if (!map.Blocked(p.X,p.Y) && map.Visible(p.X,p.Y,X,Y)) yield return p;
+            }
+            if (!map.WorldScale) yield break;
+            foreach (var p in map.ExposedFrontage(this))
+            {
+                if (map.Blocked(p.X,p.Y)) continue;
+                var contact=Nearest(p.X,p.Y);
+                if (map.Visible(p.X,p.Y,contact.X,contact.Y)) yield return p;
+            }
+        }
 
         // Local reserve in ranks around all sides. The caller chooses an
         // unclaimed, reachable point on the actual known terrain.
@@ -86,10 +314,10 @@ namespace Crossing
             const int pitch=2300;
             int rank=index/(4*SlotCount), slot=index/4%SlotCount;
             int shift=((slot+1)/2)*(slot%2==0 ? -pitch : pitch);
-            int distance=Access+2*pitch+rank*pitch;
+            int distance=ServiceOffset+2*pitch+rank*pitch;
             int direction=index%2==0 ? 1 : -1;
-            return index%4<2 ? (X+Forward*direction*(HalfX+distance),Y+shift)
-                : (X+Forward*shift,Y+direction*(HalfY+distance));
+            return index%4<2 ? ToWorld(Forward*direction*(LocalHalfX+distance),shift)
+                : ToWorld(Forward*shift,direction*(LocalHalfY+distance));
         }
     }
 
@@ -124,11 +352,80 @@ namespace Crossing
                     ref readonly var a=ref prior[i];
                     ref readonly var b=ref next[i];
                     if (a.Id!=b.Id || a.Seat!=b.Seat || a.Kind!=b.Kind || a.X!=b.X || a.Y!=b.Y ||
-                        a.HalfX!=b.HalfX || a.HalfY!=b.HalfY) break;
+                        a.LocalHalfX!=b.LocalHalfX || a.LocalHalfY!=b.LocalHalfY ||
+                        a.Heading!=b.Heading || a.WorldScale!=b.WorldScale) break;
                 }
                 if (i==next.Length) return prior;
             }
             return (RidgeSite[])next.Clone();
+        }
+
+        // Cut the stand line at the actual movement walls. A graph corner
+        // or a fixed grid of nominal doors can miss a narrow working gap.
+        internal IEnumerable<(int X,int Y)> ExposedFrontage(RidgeSite site)
+        {
+            var cuts=new List<double>();
+            for (int side=0;side<4;side++)
+            {
+                bool across=side<2;
+                int half=across ? site.LocalHalfX : site.LocalHalfY;
+                int offset=((across ? site.LocalHalfY : site.LocalHalfX)+site.ServiceOffset)*(side%2==0 ? -1 : 1);
+                (int X,int Y) At(int t)=>across ? site.ToWorld(t,offset) : site.ToWorld(offset,t);
+                var a=At(-half); var b=At(half);
+                double dx=b.X-a.X,dy=b.Y-a.Y;
+                cuts.Clear();
+                double begin=0,end=1;
+                if (!Battlefield.Clip(a.X,dx,OriginX-Margin,OriginX+Margin,ref begin,ref end) ||
+                    !Battlefield.Clip(a.Y,dy,Top,Bottom,ref begin,ref end)) continue;
+                cuts.Add(begin); cuts.Add(end);
+                for (int i=0;i<walls.Length;i++)
+                {
+                    var w=walls[i];
+                    double first=begin,last=end;
+                    if (!Battlefield.Clip(a.X,dx,w.L,w.R,ref first,ref last) ||
+                        !Battlefield.Clip(a.Y,dy,w.T,w.B,ref first,ref last)) continue;
+                    if (SiteWall(i,out var wall))
+                    {
+                        bool Hit(double lo,double hi)=>wall.IntersectsPath(a.X+dx*lo,a.Y+dy*lo,
+                            a.X+dx*hi,a.Y+dy*hi,Clearance,Clearance,false);
+                        if (!Hit(first,last)) continue;
+                        // A convex occupied interval has exactly one entry
+                        // and one exit. Refine each to sub-millimetre accuracy.
+                        double Boundary(double from,double to)
+                        {
+                            if (Hit(from,from)) return from;
+                            double lo=from,hi=to;
+                            while (Math.Abs(hi-lo)*half>.125)
+                            {
+                                double mid=(lo+hi)*.5;
+                                if (Hit(from,mid)) hi=mid; else lo=mid;
+                            }
+                            return hi;
+                        }
+                        (first,last)=(Boundary(first,last),Boundary(last,first));
+                    }
+                    cuts.Add(first); cuts.Add(last);
+                }
+                // At the water line a real deck can leave a single service
+                // position. Include its centre and both lane limits.
+                if (!RiverClear(a.X,a.Y,b.X,b.Y,Clearance,Clearance))
+                    foreach (var p in RiverCorners(Clearance,Clearance))
+                    {
+                        double t=((p.X-a.X)*dx+(p.Y-a.Y)*dy)/(dx*dx+dy*dy);
+                        if (t>begin && t<end) cuts.Add(t);
+                    }
+                cuts.Sort();
+                int previous=int.MinValue;
+                for (int j=0;j<cuts.Count*2-1;j++)
+                {
+                    int k=j/2;
+                    double f=j%2==0 ? cuts[k] : (cuts[k]+cuts[k+1])*.5;
+                    int t=(int)Math.Round((2*f-1)*half);
+                    if (previous==t || t==0 || Math.Abs(t)==Math.Min(RidgeSite.StandPitch,half)) continue;
+                    previous=t;
+                    yield return At(t);
+                }
+            }
         }
 
         // Test physical rectangles, not a movement-clearance sample at the
@@ -139,14 +436,21 @@ namespace Crossing
             int x=candidate.X,y=candidate.Y,hx=candidate.HalfX,hy=candidate.HalfY;
             if ((uint)candidate.Seat>=Players ||
                 (candidate.Id>=0 && !RidgeDesigns.Building(candidate.Kind)) ||
+                candidate.LocalHalfX<=0 || candidate.LocalHalfY<=0 ||
                 hx<=0 || hy<=0 || hx>Margin || hy>(Bottom-Top)/2 ||
-                x<OriginX-Margin+hx || x>OriginX+Margin-hx || y<Top+hy || y>Bottom-hy ||
-                y+hy>=ShelfTop && Math.Abs(x-OriginX)<Bank+hx) return false;
-            if (Coast is RidgeCoast sea && !sea.Dry(x,y,hx,hy)) return false;
-            if (FreePlacement && BridgeOverlap(x,y,hx,hy)) return false;
+                x<OriginX-Margin+hx || x>OriginX+Margin-hx || y<Top+hy || y>Bottom-hy) return false;
+            if (WorldScale)
+            {
+                if (candidate.OverlapsBox(OriginX-Bank,ShelfTop,OriginX+Bank,Bottom)) return false;
+                if (y-hy<=ShelfTop && Coast is RidgeCoast coast)
+                    foreach (var water in coast.WaterBoxes)
+                        if (candidate.OverlapsBox(water.L,water.T,water.R,water.B)) return false;
+            }
+            else if (y+hy>=ShelfTop && Math.Abs(x-OriginX)<Bank+hx ||
+                     Coast is RidgeCoast sea && !sea.Dry(x,y,hx,hy)) return false;
+            if (FreePlacement && BridgeOverlap(candidate)) return false;
             if (!SiteObstaclesClear(candidate)) return false;
-            var grade=candidate.Grade(this);
-            return grade.High-grade.Low<=RidgeSite.MaxRelief;
+            return candidate.Foundation(this).Supported;
         }
 
         // Dry lots and shoreline slips share the same observed or physical
@@ -156,18 +460,23 @@ namespace Crossing
             int x=candidate.X,y=candidate.Y,hx=candidate.HalfX,hy=candidate.HalfY;
             int l=x-hx,r=x+hx,t=y-hy,b=y+hy;
             bool Touches((int L,int T,int R,int B) box) =>
-                l<=box.R && r>=box.L && t<=box.B && b>=box.T;
+                WorldScale ? candidate.OverlapsBox(box.L,box.T,box.R,box.B) :
+                    l<=box.R && r>=box.L && t<=box.B && b>=box.T;
             foreach (var box in terrain) if (Touches(box)) return false;
             // The public survey retains its historical pad boxes only for
             // certification. Empty pad locations carry no siting restrictions.
-            for (int i=FreePlacement ? 0 : PadCount;i<footprints.Length;i++)
+            if (WorldScale)
+                foreach (var site in Structures)
+                    if (candidate.Overlaps(site)) return false;
+            for (int i=FreePlacement ? WorldScale ? Structures.Length : 0 : PadCount;i<footprints.Length;i++)
                 if (Touches(footprints[i])) return false;
             foreach (var site in Supports)
             {
                 // A moving workshop replaces its own prior bounds. Other
                 // equipment, including its separate service wing, still counts.
                 if (candidate.Id<0 && candidate.Id==site.Id && candidate.Seat==site.Seat) continue;
-                if (Touches((site.X-site.HalfX,site.Y-site.HalfY,site.X+site.HalfX,site.Y+site.HalfY))) return false;
+                if (WorldScale ? candidate.Overlaps(site) :
+                    Touches((site.X-site.HalfX,site.Y-site.HalfY,site.X+site.HalfX,site.Y+site.HalfY))) return false;
             }
             return true;
         }

@@ -183,7 +183,7 @@ namespace Crossing
         {
             if (host.Kind==Hull.Dock)
                 return RidgeStats.Marine(kind) && map.Coast!=null &&
-                    map.Coast.TryDock(host.X,host.Y,out var dock) && dock.Berth==at;
+                    map.Coast.TryDock(host.X,host.Y,out var dock,heading:host.WorldScale ? host.Heading : null) && dock.Berth==at;
             if (RidgeStats.Marine(kind)) return false;
             var site=new RidgeSite(host);
             if (receipt && kind==Hull.Worker)
@@ -256,11 +256,11 @@ namespace Crossing
             return field.WorkPoint(u,network);
         }
 
-        private static bool StudyEarned(DuelView old,DuelView view) => old.Research switch
+        private static bool StudyEarned(DuelView old,DuelView view,int subject) => subject switch
         {
-            1 or 2 => view.Doctrine==old.Research && old.Doctrine!=view.Doctrine,
+            1 or 2 => view.Doctrine==subject && old.Doctrine!=view.Doctrine,
             3 => view.Siege && !old.Siege,
-            RidgeAdvance.Optics or RidgeAdvance.Tools => view.Fit==old.Research && old.Fit!=view.Fit,
+            RidgeAdvance.Optics or RidgeAdvance.Tools => view.Fit==subject && old.Fit!=view.Fit,
             RidgeAdvance.Network => view.NetworkBuilt && !old.NetworkBuilt && view.NetworkActive,
             _ => false
         };
@@ -283,15 +283,19 @@ namespace Crossing
                 return;
             }
             bool own=view.Seat==u.Seat;
-            bool lab=own && u.Id==before.ResearchSite && before.Research>0;
-            bool study=lab && view.ResearchSite==u.Id && view.Research==before.Research;
+            var earlier=RidgeAdvance.StudyAt(before,old);
+            var current=RidgeAdvance.StudyAt(view,u);
+            bool lab=own && earlier.Id>0;
+            bool study=lab && current.Id==earlier.Id;
             bool queued=old.Jobs.Length>0 && !old.Jobs[0].Returning;
             bool same=queued && u.Jobs.Length>0 && !u.Jobs[0].Returning && u.Jobs[0].Id==old.Jobs[0].Id;
             bool online=!u.Detail.Offline && u.GridHeld==0;
             bool grid=own && (same || study || u.Kind is Hull.Tower or Hull.Clinic);
-            bool switched=grid && (u.GridHeld!=old.GridHeld || u.Detail.Offline!=old.Detail.Offline);
-            bool priority=grid && before.GridPriority!=view.GridPriority && view.GridPriority==
-                (study ? RidgeGrid.Research : same ? RidgeGrid.Production : RidgeGrid.Defence);
+            bool switched=grid && (u.GridHeld!=old.GridHeld || u.Detail.Offline!=old.Detail.Offline ||
+                u.GridMode!=old.GridMode);
+            bool priority=grid && (u.GridMode==1 && old.GridMode!=1 ||
+                before.GridPriority!=view.GridPriority && view.GridPriority==
+                    (study ? RidgeGrid.Research : same ? RidgeGrid.Production : RidgeGrid.Defence));
             bool link=u.Kind==Hull.Depot && u.FieldStage!=old.FieldStage && u.FieldStage!=0;
             if (switched || link || priority)
             {
@@ -302,8 +306,8 @@ namespace Crossing
                 return;
             }
             if (!online) return;
-            bool earned=lab && StudyEarned(before,view);
-            if (earned || study && progress && view.ResearchTicks>0 && view.ResearchTicks<before.ResearchTicks)
+            bool earned=lab && StudyEarned(before,view,earlier.Id);
+            if (earned || study && progress && current.Left>0 && current.Left<earlier.Left)
             {
                 var fitting=Station(view,u,u.FieldStage==1,front);
                 if (fitting.HasValue) Catch(fitting.Value,tone,earned ? 10 : 4,earned);

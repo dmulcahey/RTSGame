@@ -96,7 +96,7 @@ namespace Crossing
         public int SpanY(int i)
         {
             if ((uint)i>=SpanCount) throw new ArgumentOutOfRangeException(nameof(i));
-            if (deckSites!=null) return deckSites[i];
+            if (deckSites!=null) return SpanCentre(i);
             return i switch
             {
                 0 => MainY, 1 => BypassY, 2 => MiddleY,
@@ -107,12 +107,12 @@ namespace Crossing
         }
         public static int GapHalf(int i) => i switch
         {
-            0 or 1 => BreakHalf, 2 or SouthSite or NorthSite => ThirdHalf,
+            0 or 1 => BreakHalf, >=2 and <MaxPassages => ThirdHalf,
             _ => throw new ArgumentOutOfRangeException(nameof(i))
         };
         public bool Open(int i) => (uint)i<SpanCount && (OpenMask & (1<<i))!=0;
         public (int X,int Y) Approach(int i,int bank) =>
-            (OriginX+BankSign(bank)*ApproachOffset, SpanY(i));
+            (OriginX+BankSign(bank)*ApproachOffset, WorldScale ? bank==0 ? SpanNearY(i) : SpanFarY(i) : SpanY(i));
         public RidgeMap WithPassages(int mask)
         {
             if ((uint)mask >= (1<<SpanCount)) throw new ArgumentOutOfRangeException(nameof(mask));
@@ -353,21 +353,40 @@ namespace Crossing
             return result;
         }
         public bool Contains(int x,int y,int clearance=0) =>
-            x>=OriginX-Margin+clearance && x<=OriginX+Margin-clearance &&
-            y>=Top+clearance && y<=Bottom-clearance;
+            x>=OriginX-Margin+(long)clearance && x<=OriginX+Margin-(long)clearance &&
+            y>=Top+(long)clearance && y<=Bottom-(long)clearance;
+
+        // MovementWalls and the convoy variants have the same ordered
+        // terrain, structure, deposit, workyard and support sections.
+        internal bool SiteWall(int index,out RidgeSite site)
+        {
+            int offset=index-terrain.Length;
+            if ((uint)offset<Structures.Length) { site=Structures[offset]; return true; }
+            offset-=footprints.Length;
+            if ((uint)offset<Supports.Length) { site=Supports[offset]; return true; }
+            site=default;
+            return false;
+        }
 
         public bool Blocked(int x,int y)
         {
             if (!Contains(x,y)) return true;
-            foreach(var w in walls) if(x>=w.L && x<=w.R && y>=w.T && y<=w.B) return true;
+            if (WorldScale && !RiverClear(x,y,x,y,Clearance,Clearance)) return true;
+            for (int i=0;i<walls.Length;i++)
+            {
+                var w=walls[i];
+                if (x<w.L || x>w.R || y<w.T || y>w.B) continue;
+                if (!WorldScale || !SiteWall(i,out var site) || site.Blocks(x,y)) return true;
+            }
             return false;
         }
         public bool Visible(int x,int y,int tx,int ty) => Battlefield.Clear(terrain,x,y,tx,ty) &&
             Battlefield.Clear(footprints,x,y,tx,ty,true,Structures);
-        internal bool Clear(double x,double y,double tx,double ty) => Battlefield.Clear(walls,x,y,tx,ty);
+        internal bool Clear(double x,double y,double tx,double ty) =>
+            Battlefield.Clear(walls,x,y,tx,ty,survey:WorldScale ? this : null);
         internal Stack<(int X,int Y)>? Route(double x,double y,int tx,int ty,
             List<(int L,int T,int R,int B)>? parked = null) =>
-            Battlefield.Route(Arena.Ridge,x,y,tx,ty,parked,this,walls);
+            Battlefield.Route(Arena.Ridge,x,y,tx,ty,parked,this,walls,halfX:Clearance,halfY:Clearance);
 
         private static int BankSign(int seat) => seat switch
         {
@@ -457,7 +476,16 @@ namespace Crossing
             var p=Site(node);
             if(WetNode(node)) return (p.X,p.Y);
             int seat=p.Seat,type=p.Type;
-            return (p.X + Lane(seat, slot, type != 0), p.Y + (type == 0 ? -1 : 1) * (NodeHalfZ + RidgeSite.Access));
+            int lateral=Lane(seat,slot,type!=0);
+            int depth=NodeHalfZ+RidgeSite.Access;
+            if(WorldScale)
+            {
+                var size=RidgeScale.DryOre(type);
+                depth=size.HalfY+RidgeScale.Service(Hull.Worker);
+                // Smaller trays still require a full carrier between lanes.
+                lateral=(int)Math.Round(lateral*Math.Max(1.0,(double)size.Width/size.SourceWidth));
+            }
+            return (p.X+lateral,p.Y+(type==0 ? -depth : depth));
         }
 
         public (int X, int Y) Delivery(int seat, bool expansion, int slot, bool north = false)
@@ -624,7 +652,12 @@ namespace Crossing
             for (int i = 0; i < DrySites; i++)
             {
                 var site = Site(i);
-                walls[buildings + i] = Box(site.X, site.Y, PadHalfX, NodeHalfZ);
+                if (WorldScale)
+                {
+                    var deposit=RidgeScale.DryOre(site.Type);
+                    walls[buildings+i]=Box(site.X,site.Y,deposit.HalfX,deposit.HalfY);
+                }
+                else walls[buildings + i] = Box(site.X, site.Y, PadHalfX, NodeHalfZ);
             }
             // Preserve the continuous reservation for historical surveys.
             if(Extended && clearance>0)

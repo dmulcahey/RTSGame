@@ -108,12 +108,12 @@ namespace Crossing
                 if (unit.Health<=0 || unit.Y>coast.ShelfTop) continue;
                 if (unit.Kind==Hull.Dock)
                 {
-                    if (coast.TryDock(unit.X,unit.Y,out var dock)) Reserve(dock.DockBounds);
+                    if (coast.TryDock(unit.X,unit.Y,out var dock,heading:unit.WorldScale ? unit.Heading : null)) Reserve(dock.DockBounds);
                 }
                 else if (unit.Kind==Hull.Ferry)
                 {
                     if (RidgeFleet.TryRamp(map,unit.X,unit.Y,out var beach))
-                        Reserve(beach.Bounds(-2*RidgeCoast.StepDistance,0,RidgeCoast.SlipHalf));
+                        Reserve(beach.Bounds(-2*beach.Step,0,beach.Pier.SlipHalf));
                 }
                 else if (!RidgeStats.Mobile(unit.Kind))
                 {
@@ -223,7 +223,8 @@ namespace Crossing
                 Vector3 travel=(run.to-run.from)*progress;
                 run.carrier.localPosition=run.from+travel;
                 foreach(var axle in axles)
-                    axle.localRotation=Quaternion.AngleAxis(-travel.x*Mathf.Rad2Deg/.166f,Vector3.forward);
+                    if(axle.parent==run.carrier)
+                        axle.localRotation=Quaternion.AngleAxis(RidgeCart.Roll(travel.x,run.carrier.localScale),Vector3.forward);
             }
         }
 
@@ -597,25 +598,12 @@ namespace Crossing
                 walk.Box(stop,Street+.58f,lane,.15f,.033f,.75f,key);
                 walk.Box(stop,Street+.46f,lane-.516f,.142f,.085f,.02f,Lamp);
             }
-            RidgeKit.Place(service,east ? "NurseryTruck" : "CollectorTruck",Vector3.zero,works);
-            for(int d=-1;d<=1;d+=2)
-                axles.Add(RidgeKit.Place(service,"QuayAxle",P(.548f*d,.166f,0),works));
+            RidgeCart.Service(service,works,east ? leaves : null,axles,!north);
             if(east)
             {
-                var cartBox=RidgeKit.Place(service,"QuayTrough",Up(.478f),works);
-                var stock=RidgeKit.Place(cartBox,"NurseryTrough",Up(.432f),leaves);
-                if(!north) stock.localRotation=Quaternion.Euler(0,180,0);
                 var herbs=new ValleyMesh();
                 PlanterBox(walk,herbs,P(s*(rest-3.24f),Street,1.17f),north ? 4 : 8);
                 Batch(transform,"Garden gate | herbs",herbs,leaves,true);
-            }
-            else
-            {
-                foreach(float x in new[]{-.383f,.383f})
-                {
-                    var reel=RidgeKit.Place(service,"QuayReel",P(x,.971f,0),works);
-                    reel.localScale=Vector3.one*.68f;
-                }
             }
             Run(service,P(s*left,Street+.0095f,lane),P(s*right,Street+.0095f,lane),
                 (north ? .16f : 2.71f)+(east ? 0 : 1.3f),east ? .134f : .157f);
@@ -670,19 +658,12 @@ namespace Crossing
         static void LoadingBay(ValleyMesh m,float bay,int s,bool north)
         {
             Vector3 V(float x,float y,float z)=>P(s*(bay+x),Street+y,1.748f+z);
-            Vector3 bar=V(.504f,1.162f,0);
-            Resident(m,V(-.108f,0,0),false,false,-s*Mathf.PI*.5f,bar);
+            m.AddPlacement((parent,material)=>RidgeCart.Handcart(parent,material,null,V(0,0,0),
+                s<0 ? 180 : 0,-s*Mathf.PI*.5f));
             // The checker stands beyond the fork tips with a clear line
             // to the brakes. Both feet stay on the broad paving strip.
             Vector3 check=V(north ? 2.87f : 2.993f,0,.287f);
             m.AddPlacement((parent,material)=>PlaceResident(parent,material,check,false,true,s*1.792f,null,true));
-            m.AddPlacement((parent,material)=>
-            {
-                var dolly=RidgeKit.Place(parent,"QuayDolly",V(0,0,0),material);
-                if(s<0) dolly.localRotation=Quaternion.AngleAxis(180,Vector3.up);
-                var reel=RidgeKit.Place(dolly,"QuayReel",P(1.291f,.989f,0),material);
-                reel.localScale=Vector3.one*.91f;
-            });
         }
 
         // CU-W01 tending a planter, FS-W01 drum handling and CW-W01 parcel
@@ -705,8 +686,9 @@ namespace Crossing
             => Resident(m,root,east,reading,yaw,null);
 
         internal static void Resident(ValleyMesh m,Vector3 root,bool east,bool reading,float yaw,Vector3? grip,
-                                      bool? giver=null)
-            => m.AddPlacement((parent,material)=>PlaceResident(parent,material,root,east,reading,yaw,grip,giver:giver));
+                                      bool? giver=null,float gripScale=1)
+            => m.AddPlacement((parent,material)=>PlaceResident(parent,material,root,east,reading,yaw,grip,
+                giver:giver,gripScale:gripScale));
 
         internal static void Passenger(ValleyMesh m,Vector3 root,float yaw)
             => m.AddPlacement((parent,material)=>PlaceResident(parent,null,root,true,false,yaw,null));
@@ -831,8 +813,11 @@ namespace Crossing
             }
         }
 
+        // The two-bone solver rotates joints in an unwarped frame. Bring
+        // external handles into that frame before solving, then resize the
+        // completed skin, wrists, sockets and any carried prop together.
         internal static void PlaceResident(Transform parent,Material? surface,Vector3 feet,bool east,bool reading,float yaw,
-                                  Vector3? grip,bool inspector=false,bool? giver=null,bool animate=true)
+                                  Vector3? grip,bool inspector=false,bool? giver=null,bool animate=true,float gripScale=1)
         {
             int n=Mathf.Abs(Mathf.RoundToInt(161*feet.x+73*feet.z+195*yaw));
             // At a straight counter the feet and the bar share X. Use the
@@ -841,6 +826,7 @@ namespace Crossing
             bool harbor=grip.HasValue ? giving || (!east && grip.Value.y-feet.y<1.08f)
                 : inspector || (reading ? (east || (n/5)%3!=0) : (n/7)%3==0);
             string key=(harbor ? "Harbor" : "Freight")+(east ? "East" : "West");
+            var fit=RidgeKit.Factor(key);
             var prefab=RidgeKit.RequirePrefab(key);
             var actor=Instantiate(prefab,parent,false).transform;
             actor.name=key;
@@ -857,7 +843,7 @@ namespace Crossing
             bool showing=reading && !inspector && (n/9)%3==1;
             bool working=grip.HasValue;
             int hand=(n&1)==0 ? -1 : 1;
-            Vector3 centre=grip.HasValue ? actor.InverseTransformPoint(parent.TransformPoint(grip.Value))
+            Vector3 centre=grip.HasValue ? RidgeKit.BeforeFit(actor.InverseTransformPoint(parent.TransformPoint(grip.Value)),fit)
                 : inspector ? P(-.049f,1.207f,.384f)
                 : showing ? P(hand*.057f,1.19f,.472f)
                 : reading ? P(hand*.033f,1.059f+.022f*(n%5),.313f+.024f*((n/5)%4))
@@ -881,7 +867,7 @@ namespace Crossing
                 float pitch;
                 if(grip.HasValue || reading)
                 {
-                    float half=reading ? .154f : east ? .102f : .203f;
+                    float half=reading ? .154f : (east ? .102f : .203f)*gripScale/fit.x;
                     point=centre+Vector3.right*(side*half);
                     // Roll around the real transverse bar, never about the
                     // wrist alone. The carrier and recipient brace differently.
@@ -930,14 +916,17 @@ namespace Crossing
             float glance=reading ? (inspector ? -8 : hand*6) : working ? 0 : hand*(9+n%12);
             head.rotation=Quaternion.AngleAxis(nod-Mathf.Max(0,lean)*.73f,actor.right)
                 *Quaternion.AngleAxis(glance-turn,actor.up)*head.rotation;
-            if (!animate) return;
-            var site=parent.GetComponentInParent<RidgeWaterfront>();
-            if(!site) site=parent.gameObject.AddComponent<RidgeWaterfront>();
-            float phase=.29f*(n%79);
-            if(reading && load!=null)
-                site.readers.Add(new Reader(load,a.Wrist,bArm.Wrist,phase));
-            site.looks.Add((head,head.localRotation,head.parent.InverseTransformDirection(actor.up),
-                head.parent.InverseTransformDirection(actor.right),phase,reading ? 2 : grip.HasValue ? 4 : 11));
+            if(animate)
+            {
+                var site=parent.GetComponentInParent<RidgeWaterfront>();
+                if(!site) site=parent.gameObject.AddComponent<RidgeWaterfront>();
+                float phase=.29f*(n%79);
+                if(reading && load!=null)
+                    site.readers.Add(new Reader(load,a.Wrist,bArm.Wrist,phase));
+                site.looks.Add((head,head.localRotation,head.parent.InverseTransformDirection(actor.up),
+                    head.parent.InverseTransformDirection(actor.right),phase,reading ? 2 : grip.HasValue ? 4 : 11));
+            }
+            actor.localScale=Vector3.Scale(actor.localScale,fit);
         }
 
     }

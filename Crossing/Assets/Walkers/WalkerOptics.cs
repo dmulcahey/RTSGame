@@ -11,7 +11,7 @@ namespace Crossing
             // CU-P01 film sole centre is 12 mm aft of the terminal origin.
             // A fixed adapter replaces the scanning joint. Outboard retainers
             // flank the brass foot, leaving the booking tray free to extend.
-            Vector3 centre = WalkerFactory.AprilSeat - Vector3.forward * .012f;
+            Vector3 centre = WalkerFactory.AprilSeat + WalkerFactory.AprilSole;
             Drum(centre - .055f * Vector3.up, .136f, .021f, Fastener, Upright, 28, .003f);
             Panel(centre - .035f * Vector3.up, new Vector3(.373f, .223f, .023f), Carbon, .029f, Upright);
             Panel(centre - .016f * Vector3.up, new Vector3(.416f, .248f, .019f), Shell, .026f, Upright);

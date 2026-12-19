@@ -15,6 +15,10 @@ namespace Crossing
     {
         public const int ReserveMax = 10000, ReserveStep = 10;
         public const Maneuver Last = Maneuver.Operate;
+        // These legs have a stable actor and either a fixed point or a
+        // persistent ID. Never queue a contextual click for later resolution.
+        public static bool Queueable(Maneuver action) => action is Maneuver.March or Maneuver.Attack or
+            Maneuver.Gather or Maneuver.Repair or Maneuver.Escort or Maneuver.Resupply;
         public static bool Producer(Hull h) => RidgeEconomy.CanTrain(h,Hull.Worker);
         public static bool Armed(Hull h) => h==Hull.Base || h==Hull.Tower || h==Hull.Patrol ||
             h==Hull.Heavy || h==Hull.Lead || h==Hull.Cutter || RidgeDesigns.Added(h) && RidgeDesigns.Get(h).Damage>0;
@@ -42,14 +46,14 @@ namespace Crossing
             }),
             Maneuver.Recover => id>0 && x>0 && (uint)y<=1,
             Maneuver.CancelJob or Maneuver.Resupply => id>0 && x>0 && y==0,
-            Maneuver.Grid => id==0 && RidgeGrid.Valid(x) && y==0,
+            Maneuver.Grid => y==0 && (id==0 ? RidgeGrid.Valid(x) : id>0 && RidgeGrid.ValidMode(x)),
             Maneuver.Shelter => id>0 && x>0 && id!=x && y==0,
             Maneuver.HoldPost => id>0 && (uint)x<=1 && y==0,
             Maneuver.Evacuate => id>0 && x>=0 && y==0,
             Maneuver.Reserve => id==0 && (uint)x<=ReserveMax && (uint)y<=ReserveMax,
             Maneuver.Stance => id>0 && (uint)x<=(int)FirePolicy.Hold && y==0,
             Maneuver.Duty => id>0 && (uint)x<=(int)Duty.ReturnOnContact && y==0,
-            Maneuver.Maintain => id>0 && (uint)x<=(int)Hull.Scout && Recruit((Hull)x) && (uint)y<=RidgeEconomy.Capacity,
+            Maneuver.Maintain => id>0 && (uint)x<=(int)Hull.Scout && Recruit((Hull)x) && (uint)y<=RidgeCapacity.Mobile,
             Maneuver.RallyNode => id>0 && (uint)x<RidgeLayout.MaxSites && y==0,
             _=> false
         };
@@ -107,6 +111,8 @@ namespace Crossing
             }
             if(u.RouteHeld)
                 return ("Route held · K for crossings","Check spans with K. Choose\na new move on clear ground.");
+            if(u.Standby==Standby.NoWork && u.WorldScale)
+                return ("Order ended · target unavailable","Select a new target or route.");
             if(u.Standby==Standby.NoWork)
                 return ("Escort ended · ally unavailable","Select a guard and one ally.\nChoose Escort to reassign.");
             if(u.EscortId<=0) return (Reason(u.Standby),"");
@@ -156,8 +162,9 @@ namespace Crossing
             {
                 case Maneuver.Stance:
                     if(!RidgeStanding.Armed(u.Kind)) return false;
-                    if(u.State==Work.Breach) AbortEngineering(u);
+                    if(!layout.WorldScale && u.State==Work.Breach) AbortEngineering(u);
                     u.Fire=(FirePolicy)o.X;
+                    if(layout.WorldScale) return true;
                     u.AttackId=-1;
                     if(u.Speed>0 && u.State==Work.Attack)
                     {
@@ -167,6 +174,7 @@ namespace Crossing
                     return true;
                 case Maneuver.Maintain:
                     if(!RidgeStanding.Producer(u.Kind) || o.Y>0 && (o.Y>Config.Capacity ||
+                        !layout.WorldScale && o.Y>RidgeEconomy.Capacity ||
                         !RidgeAdvance.Train(Config,study[u.Seat].Siege,u.Kind,(Hull)o.X))) return false;
                     u.Maintain=o.Y;
                     u.Product=o.Y>0 ? (Hull)o.X : default;
@@ -227,8 +235,22 @@ namespace Crossing
         private bool Threat(int seat,int x,int y)
         {
             foreach(var enemy in units)
-                if(enemy.Seat!=seat && enemy.Damage>0 && enemy.BuildTicks==0 && enemy.Health>0 &&
-                   RidgeSees(enemy,x,y,LiveReach(enemy)) && RidgeVisible(seat,enemy)) return true;
+            {
+                if(enemy.Seat==seat || enemy.BuildTicks!=0 || enemy.Health<=0) continue;
+                if(!layout.WorldScale)
+                {
+                    if(enemy.Damage>0 && RidgeSees(enemy,x,y,LiveReach(enemy)) && RidgeVisible(seat,enemy)) return true;
+                    continue;
+                }
+                // A route warning must not disclose an enemy's private
+                // weapon tuning or a wall missing from this seat's survey.
+                if(Config.Damage(enemy.Kind)<=0) continue;
+                int reach=Config.Reach(enemy.Kind);
+                int bound=reach+RidgeBody.Bound(enemy.Kind);
+                if(Math.Abs(Round(enemy.X)-x)>bound || Math.Abs(Round(enemy.Y)-y)>bound ||
+                    !RidgeVisible(seat,enemy)) continue;
+                if(CombatBody(enemy).To(RidgeBody.Point(x,y)).Within(TravelFor(seat),reach)) return true;
+            }
             return false;
         }
 
@@ -242,7 +264,9 @@ namespace Crossing
             var map=PassagePlan(u.Seat,x,y);
             foreach(var point in path)
             {
-                if(!map.Clear(x,y,point.X,point.Y)) return false;
+                if(layout.WorldScale && RidgeStats.Marine(u.Kind)
+                    ? !RidgeFleet.Clear(map,u.Seat,x,y,point.X,point.Y)
+                    : !map.Clear(x,y,point.X,point.Y)) return false;
                 long dx=point.X-x,dy=point.Y-y;
                 int n=1+(int)(Math.Max(Math.Abs(dx),Math.Abs(dy))/WalkerGap);
                 for(int k=1;k<=n;k++)

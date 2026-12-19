@@ -16,7 +16,7 @@ namespace Crossing
                 (GridField("basePower"),8),(GridField("baseCompute"),8),(GridField("fog"),1),
                 (GridField("weatherTicks"),0),(GridField("deployTicks"),15));
             var d=new Duel(Arena.Ridge,seat==0 ? own : other,seat==1 ? own : other,
-                cfg,false,board,freePlacement:true);
+                cfg,false,board,freePlacement:true,worldScale:false); // Recorded v2 bay coordinates and release tick.
             using var recording=RecordProject(d);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Bay readiness");
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);

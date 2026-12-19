@@ -341,6 +341,25 @@ namespace Crossing
 
         public void Waterline(RiverBanks map, float station = 0) => map.Take(positions, indices, station);
 
+        // A fixed assembly is already batched by the time the survey seats
+        // it. Fit only the just-authored hardware, before tracing water and
+        // baking. Preserve rest-space wear and use inverse-scale normals.
+        internal int BridgeStart => positions.Count;
+        internal void SeatBridgePart(int start, float scale, float offset, float lower = 0)
+        {
+            for (int i = start; i < positions.Count; i++)
+            {
+                var p = positions[i];
+                p.y -= lower;
+                p.z = p.z * scale + offset;
+                positions[i] = p;
+                if (scale == 1) continue;
+                var n = normals[i];
+                n.z /= scale;
+                normals[i] = n.normalized;
+            }
+        }
+
         // Only when a visible loading apron replaces bank and strata.
         // Start from the immutable terrain batch. Keep the collider mesh intact.
         internal Mesh WithoutAprons(string label,List<Rect> sites)

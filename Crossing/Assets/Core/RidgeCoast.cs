@@ -27,30 +27,79 @@ namespace Crossing
         }
     }
 
+    // A repeated resize always starts from the native lip and service
+    // sockets. Worker clearance and turning distance stay in world units.
+    public readonly struct RidgePier
+    {
+        public readonly int DockHalf,SlipHalf,DryLength,WetLength;
+        public int Offset=>(WetLength-DryLength)/2;
+        public int ServiceDistance=>DryLength+(RidgeCoast.ServiceDistance-RidgeCoast.DryLength);
+        public int BerthDistance=>WetLength/2;
+        public int ExitDistance=>WetLength+(RidgeCoast.ExitDistance-RidgeCoast.WetLength);
+
+        public RidgePier(RidgeSize size)
+        {
+            if(size.Kind!=Hull.Dock) throw new ArgumentException(nameof(size));
+            DockHalf=size.HalfX;
+            SlipHalf=(int)Math.Round((double)RidgeCoast.SlipHalf*size.Width/size.SourceWidth);
+            DryLength=(int)Math.Round((double)RidgeCoast.DryLength*size.Depth/size.SourceDepth);
+            WetLength=2*size.HalfY-DryLength;
+        }
+
+        private static readonly RidgeSize Design=RidgeScale.Site(Hull.Dock);
+        private static readonly RidgePier Installed=new RidgePier(Design);
+        private static readonly RidgePier Historical=new RidgePier(
+            Design.Resized(Design.SourceWidth,Design.SourceDepth,Design.SourceHeight));
+        public static RidgePier For(bool worldScale)=>worldScale ? Installed : Historical;
+    }
+
     // Absolute millimetres. The outward unit normal is the local +Z of a
     // dock. Starboard becomes world (+X,0,0) when facing due north.
     public readonly struct ShoreSite
     {
-        public readonly int X,Y,DX,DY,Region;
-        internal ShoreSite(int x,int y,int dx,int dy,int region)
+        // DX/DY stay the bank normal. The installed axis is independent of
+        // the survey and also locates the berth, service stand and launch.
+        public readonly int X,Y,DX,DY,Region,Heading;
+        public readonly bool WorldScale;
+        private readonly double east,south;
+        internal ShoreSite(int x,int y,int dx,int dy,int region,bool worldScale=false,int? heading=null)
         {
             X=x; Y=y; DX=dx; DY=dy; Region=region;
+            WorldScale=worldScale;
+            Heading=heading ?? (dx>0 ? 900 : dx<0 ? 2700 : dy>0 ? 1800 : 0);
+            double angle=Heading*(Math.PI/1800);
+            east=heading.HasValue ? Math.Round(Math.Sin(angle),10) : dx;
+            south=heading.HasValue ? -Math.Round(Math.Cos(angle),10) : dy;
         }
         public (int X,int Y) At(int forward,int lateral=0)=>
-            (X+DX*forward-DY*lateral,Y+DY*forward+DX*lateral);
-        public (int X,int Y) Service=>At(-RidgeCoast.ServiceDistance);
-        public (int X,int Y) Berth=>At(RidgeCoast.BerthDistance);
-        public (int X,int Y) Exit=>At(RidgeCoast.ExitDistance);
+            WorldScale ? (X+(int)Math.Round(east*forward-south*lateral),
+                          Y+(int)Math.Round(south*forward+east*lateral)) :
+                         (X+DX*forward-DY*lateral,Y+DY*forward+DX*lateral);
+        public double Along(double x,double y)=>(x-X)*east+(y-Y)*south;
+        public double Across(double x,double y)=>(y-Y)*east-(x-X)*south;
+        public RidgePier Pier=>RidgePier.For(WorldScale);
+        public (int X,int Y) Service=>At(-Pier.ServiceDistance);
+        public (int X,int Y) Berth=>At(Pier.BerthDistance);
+        public (int X,int Y) Exit=>At(Pier.ExitDistance);
         public (int X,int Y) LandingBerth=>At(RidgeCoast.FerryDistance);
-        public (int X,int Y) Landing=>At(-RidgeCoast.StepDistance);
+        public int Step=>WorldScale ? RidgeGangway.Step :
+            RidgeCoast.StepDistance;
+        public (int X,int Y) Landing=>At(-Step);
         public (int L,int T,int R,int B) Bounds(int from,int to,int half)
         {
             var a=At(from,-half);
             var b=At(to,half);
+            if(WorldScale && Heading%900!=0)
+            {
+                var c=At(from,half);
+                var d=At(to,-half);
+                return (Math.Min(Math.Min(a.X,b.X),Math.Min(c.X,d.X)),Math.Min(Math.Min(a.Y,b.Y),Math.Min(c.Y,d.Y)),
+                    Math.Max(Math.Max(a.X,b.X),Math.Max(c.X,d.X)),Math.Max(Math.Max(a.Y,b.Y),Math.Max(c.Y,d.Y)));
+            }
             return (Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Max(a.X,b.X),Math.Max(a.Y,b.Y));
         }
         public (int L,int T,int R,int B) DockBounds=>
-            Bounds(-RidgeCoast.DryLength,RidgeCoast.WetLength,RidgeCoast.DockHalf);
+            Bounds(-Pier.DryLength,Pier.WetLength,Pier.DockHalf);
     }
 
     // Complete intervals, including the ends. Cut them by the proposed
@@ -93,8 +142,10 @@ namespace Crossing
         private readonly (int L,int T,int R,int B)[] land,wet,rocks,islands,sailing;
         private readonly (int X,int Y)[] seams=new (int,int)[SeamCount],shoals=new (int,int)[ShoalCount];
         private readonly ShoreEdge[] shores;
+        private readonly bool worldScale;
         public ReadOnlySpan<ShoreEdge> Shores=>shores;
         public ReadOnlySpan<(int L,int T,int R,int B)> Land=>land;
+        public ReadOnlySpan<(int L,int T,int R,int B)> WaterBoxes=>wet;
         public ReadOnlySpan<(int L,int T,int R,int B)> Islands=>islands;
         public ReadOnlySpan<(int L,int T,int R,int B)> Rocks=>rocks;
         // Public geology only. Stocks, knowledge and reservations belong to
@@ -104,6 +155,7 @@ namespace Crossing
 
         internal RidgeCoast(RidgeMap map,Func<int,int,int,int> draw)
         {
+            worldScale=map.WorldScale;
             Left=OriginX-map.Margin; Right=OriginX+map.Margin;
             Top=map.Top; ShelfTop=map.ShelfTop;
             var boxes=new List<(int L,int T,int R,int B)>();
@@ -282,32 +334,45 @@ namespace Crossing
         // owned by the caller. Pass the seat's known traffic or physical
         // obstacles according to the stage of validation.
         public Stack<(int X,int Y)>? Route(double x,double y,int tx,int ty,
-            List<(int L,int T,int R,int B)>? parked=null)=>
-            Clear(x,y,x,y) ? Battlefield.Route(Arena.Ridge,x,y,tx,ty,parked,null,sailing,this) : null;
+            List<(int L,int T,int R,int B)>? parked=null,RidgeSite[]? piers=null)=>
+            Clear(x,y,x,y) ? Battlefield.Route(Arena.Ridge,x,y,tx,ty,parked,null,sailing,this,piers:piers) : null;
 
-        public bool TryDock(int x,int y,out ShoreSite site,int reach=0)=>
-            Contact(x,y,false,reach,out site);
+        public bool TryDock(int x,int y,out ShoreSite site,int reach=0,int? heading=null)=>
+            Contact(x,y,false,reach,out site,heading);
         public bool TryLanding(int x,int y,out ShoreSite site,int reach=0)=>
             Contact(x,y,true,reach,out site);
 
         // For a pointer preview only, reach allows projection perpendicular
         // to the bank. The committed order uses reach zero at the exact lip.
-        private bool Contact(int x,int y,bool landing,int reach,out ShoreSite site)
+        private bool Contact(int x,int y,bool landing,int reach,out ShoreSite site,int? heading=null)
         {
             site=default;
-            if(reach<0 || !InBounds(x,y)) return false;
-            int half=landing?SlipHalf:DockHalf, dry=landing?3000:DryLength;
+            if(reach<0 || !InBounds(x,y) || worldScale && heading.HasValue && (uint)heading.Value>=3600)
+                return false;
+            var pier=RidgePier.For(worldScale);
+            int half=landing?SlipHalf:pier.DockHalf, dry=landing?3000:pier.DryLength;
             long best=(long)reach+1;
             foreach(var edge in shores)
             {
                 int dx=x-edge.X,dy=y-edge.Y;
                 int along=dy*edge.DX-dx*edge.DY;
-                if(along<half || along>edge.Length-half) continue;
+                if(worldScale && !landing ? (uint)along>edge.Length : along<half || along>edge.Length-half) continue;
                 int distance=Math.Abs(dx*edge.DX+dy*edge.DY);
                 if(distance>=best) continue;
                 var p=edge.At(along);
+                if(worldScale)
+                {
+                    p=new ShoreSite(p.X,p.Y,p.DX,p.DY,p.Region,true,heading);
+                    if(!landing)
+                    {
+                        if(!DockBearing(p)) continue;
+                        site=p;
+                        best=distance;
+                        continue;
+                    }
+                }
                 var apron=p.Bounds(-dry,0,half);
-                var slip=p.Bounds(1,WetLength,half);
+                var slip=p.Bounds(1,worldScale ? FerryDistance+HullLength/2 : pier.WetLength,half);
                 if(apron.L<Left || apron.R>Right || apron.T<Top || apron.B>ShelfTop) continue;
                 bool fits=true;
                 foreach(var w in wet) if(Meets(w,apron)) { fits=false;break; }
@@ -317,11 +382,40 @@ namespace Crossing
                     Meets(Inflate(rock,Clearance),(door.X,door.Y,door.X,door.Y))) { fits=false;break; }
                 var start=landing?p.LandingBerth:p.Berth; var end=p.Exit;
                 if(!fits || !Dry(door.X,door.Y,Clearance,Clearance) ||
-                   !Clear(start.X,start.Y,end.X,end.Y)) continue;
+                   !(worldScale ? Navigable(start.X,start.Y) : Clear(start.X,start.Y,end.X,end.Y))) continue;
                 site=p;
                 best=distance;
             }
             return best<=reach;
+        }
+
+        // A shore anchor carries a solid bearing on the rear half of the
+        // apron. The transfer edge can cantilever over the bank. Require
+        // continuous water and draft beneath the actual hull at the slip,
+        // never beneath the travel corridor beyond the end of the piers.
+        private bool DockBearing(ShoreSite s)
+        {
+            if(s.Along(s.X+s.DX,s.Y+s.DY)<=0) return false;
+            var pier=s.Pier;
+            RidgeSite Strip(int from,int to,int half)
+            {
+                var p=s.At((from+to)/2);
+                return new RidgeSite(0,0,Hull.Dock,p.X,p.Y,half,(to-from+1)/2,s.Heading,true);
+            }
+            var body=Strip(-pier.DryLength,pier.WetLength,pier.DockHalf);
+            if(!InBounds(body.X-body.HalfX,body.Y-body.HalfY) ||
+               !InBounds(body.X+body.HalfX,body.Y+body.HalfY)) return false;
+            var bearing=Strip(-pier.DryLength,-pier.DryLength/2,pier.DockHalf);
+            foreach(var w in wet) if(bearing.OverlapsBox(w.L,w.T,w.R,w.B)) return false;
+            foreach(var rock in rocks) if(body.OverlapsBox(rock.L,rock.T,rock.R,rock.B)) return false;
+            var hull=RidgeScale.Site(Hull.Ferry);
+            if(pier.BerthDistance<hull.HalfY || pier.SlipHalf<hull.HalfX) return false;
+            var slip=Strip(pier.BerthDistance-hull.HalfY,pier.WetLength,pier.SlipHalf);
+            // Depth rises at 3:2 in the first 900 mm off the dry mesh.
+            int setback=(Draft*2+2)/3;
+            foreach(var coast in land)
+                if(slip.OverlapsBox(coast.L-setback,coast.T-setback,coast.R+setback,coast.B+setback)) return false;
+            return true;
         }
     }
 }

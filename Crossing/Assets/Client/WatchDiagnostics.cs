@@ -115,7 +115,7 @@ namespace Crossing
                     SystemInfo.graphicsDeviceName, SystemInfo.graphicsDeviceVersion,
                     QualitySettings.names[QualitySettings.GetQualityLevel()],
                     $"vSync={QualitySettings.vSyncCount} target={Application.targetFrameRate} size={texture.width}x{texture.height}",
-                    $"board={board.Code} pov={pov} west={side} starts={starts} rules={RidgeConfig.Default.Digest}",
+                    $"board={board.Code} pov={pov} west={side} starts={starts} rules={RidgeConfig.Standard.Digest}",
                     $"cpuTimerFrequency={FrameTimingManager.GetCpuTimerFrequency()}"
                 });
                 using (var states = new StreamWriter(Path.Combine(folder, "seats.csv")))
@@ -130,7 +130,7 @@ namespace Crossing
                     {
                         int used = 0;
                         lastFrame = 0;
-                        watch = new RidgeWatch(side, RidgeConfig.Default, board, starts);
+                        watch = new RidgeWatch(side, RidgeConfig.Standard, board, starts);
                         if (Environment.GetEnvironmentVariable("CROSSING_WATCH_RECORD") == "1")
                             liveDiagnostic = watch.StartRecording();
                         watch.Advance((1000000L + Duel.Rate - 1) / Duel.Rate);

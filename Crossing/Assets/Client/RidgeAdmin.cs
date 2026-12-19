@@ -12,7 +12,10 @@ namespace Crossing
         // Only an immutable config goes to the host. Local names, defaults,
         // draft values and presentation preferences never come from a guest.
         private RidgePresets personalRules = null!;
-        private RidgeConfig adminNext = RidgeConfig.Default;
+        private RidgeConfig adminNext = RidgeConfig.Standard;
+        private bool WorldLimits => view == null || view.Layout.WorldScale;
+        private RidgeSetting AdminField(int index) =>
+            WorldLimits ? RidgeConfig.WorldSetting(index) : RidgeConfig.Setting(index);
         private RidgeConfig? adminSaved, adminPreview;
         private readonly List<string> adminGroups = new List<string>();
         private readonly List<List<int>> adminPages = new List<List<int>>();
@@ -45,9 +48,9 @@ namespace Crossing
                     ? Path.Combine(output, "home") :
 #endif
                 Application.persistentDataPath;
-            personalRules = new RidgePresets(Path.Combine(profile, "RidgeRules"));
+            personalRules = new RidgePresets(Path.Combine(profile, "RidgeRules"), worldScale: true);
             library = new MatchLibrary(Path.Combine(profile, "RidgeMatches"));
-            if (!personalRules.TryBoot(out adminNext, out adminError)) adminNext = RidgeConfig.Default;
+            if (!personalRules.TryBoot(out adminNext, out adminError)) adminNext = RidgeConfig.Standard;
             for (int i = 0; i < RidgeConfig.Count; i++)
             {
                 var field = RidgeConfig.Setting(i);
@@ -102,7 +105,7 @@ namespace Crossing
             bool saved = reset ? personalRules.TryResetDefault(out error) :
                 personalRules.TrySetDefault(rules, out error);
             if (!saved) { adminNote = error; return; }
-            UseDraft(reset ? RidgeConfig.Default : rules, reset ?
+            UseDraft(reset ? RidgeConfig.Standard : rules, reset ?
                 "Standard restored for future solo and hosted games." :
                 $"Default {rules.Digest} saved for future solo and hosted games.");
         }
@@ -173,7 +176,7 @@ namespace Crossing
             }
             else
             {
-                if (!int.TryParse(text, out int value) || !cfg.TrySet(adminEdit, value, out _))
+                if (!int.TryParse(text, out int value) || !cfg.TrySet(adminEdit, value, WorldLimits, out _))
                 {
                     adminNote = "Choose a value within the range and use the indicated step.";
                     return;
@@ -210,7 +213,7 @@ namespace Crossing
             {
                 adminNote = "";
                 adminPreview = int.TryParse(adminTitle, out int value) &&
-                    adminSaved!.TrySet(adminEdit, value, out var proposal) ? proposal : null;
+                    adminSaved!.TrySet(adminEdit, value, WorldLimits, out var proposal) ? proposal : null;
             }
             return input.Length != 0;
         }
@@ -333,7 +336,7 @@ namespace Crossing
 
         private void ChangeRule(RidgeConfig shown, int revision, int index, int value, EditScope scope, int actor)
         {
-            if (!shown.TrySet(index, value, out var next)) return;
+            if (!shown.TrySet(index, value, WorldLimits, out var next)) return;
             var current = view;
             if (session == null && current == null && scope == EditScope.Type && actor == 0 &&
                 shown.Equals(adminNext) && adminError.Length == 0)
@@ -365,7 +368,7 @@ namespace Crossing
 
         private void AdjustAdmin(RidgeConfig shown, int revision, int index, int direction, EditScope scope, int actor)
         {
-            var field = RidgeConfig.Setting(index);
+            var field = AdminField(index);
             int stride = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift) ? 5 : 1;
             int value = Mathf.Clamp(shown[index] + direction * stride * field.Step, field.Min, field.Max);
             ChangeRule(shown, revision, index, value, scope, actor);
@@ -474,16 +477,19 @@ namespace Crossing
             else AdminButton(new Rect(x + 446, y + 20, 164, 42), "Close    F2", () => SetAdmin(false));
             if (live)
             {
-                ui.Label(x, y + 75, $"TYPE {cfg.Digest}   /   V{RidgeConfig.Version}   /   REV {revision}", Mint, 338);
+                ui.Label(x, y + 75, $"TYPE {cfg.Digest}   /   V{cfg.PresetVersion}   /   REV {revision}", Mint, 338);
                 ui.Text(new Rect(x+340,y+75,270,22), $"{v!.Stock:N0} alloy   ·   {v.Rare:N0} rare",
                     15,White,false,TextAnchor.MiddleRight);
                 DrawEditScope(v!,x,y+102);
             }
             else
             {
-                ui.Label(x, y + 82, $"{cfg.Name.ToUpperInvariant()}    /    V{RidgeConfig.Version}    /    REV {revision}    /    {cfg.Digest}", Mint, 600);
-                ui.Text(new Rect(x,y+106,610,30),
-                    "Untimed   •   Destroy every completed enemy structure or force surrender.",16,White);
+                ui.Label(x, y + 80, $"{cfg.Name.ToUpperInvariant()}    /    V{cfg.PresetVersion}    /    REV {revision}    /    {cfg.Digest}", Mint, 600);
+                ui.Text(new Rect(x,y+101,610,20),
+                    "Untimed   •   Keep at least one completed HQ, depot or tower to survive.",16,White);
+                string disabled = v == null || v.Tick == 0 ? RidgeAdvance.SetupExclusions(cfg) : "";
+                if (disabled.Length != 0)
+                    ui.Text(new Rect(x,y+121,610,20), "Disabled by these rules    ·    " + disabled, 15, Amber);
             }
             ui.Fill(new Rect(x, y + 143, 610, 1), Hair);
             DrawAdminRows(x, y + 156, cfg, revision, live ? v : null, canEdit);
@@ -515,7 +521,7 @@ namespace Crossing
             {
                 int page = g, differences = 0;
                 foreach (int k in adminPages[g])
-                    if (cfg[k] != RidgeConfig.Setting(k).Initial) ++differences;
+                    if (cfg[k] != AdminField(k).Initial) ++differences;
                 changed += differences;
                 int slot = g-first;
                 if ((uint)slot>=IndexSize) continue;
@@ -533,7 +539,7 @@ namespace Crossing
                 AdminButton(new Rect(x, y + 513, 297, 40), "Set as my default",
                     () => SetPersonalRules(cfg, false), enabled: free && adminError.Length == 0);
                 AdminButton(new Rect(x + 305, y + 513, 297, 40), "Reset my default",
-                    () => SetPersonalRules(RidgeConfig.Default, true), enabled: free);
+                    () => SetPersonalRules(RidgeConfig.Standard, true), enabled: free);
                 ui.Text(new Rect(x, y + 565, 600, 30), "Edit this file, then load to review. Your own defaults stay separate.", 16, Quiet);
                 string path = personalRules.EditablePath;
                 const int chars = 62;
@@ -563,8 +569,11 @@ namespace Crossing
             {
                 return field.Stat switch
                 {
+                    RidgeStat.BuildingLimit when cfg.BuildingLimit(hull) == RidgeCapacity.Sites => "Shared site pool",
                     RidgeStat.BuildingLimit when hull == Hull.Base => "Includes starting HQ",
                     RidgeStat.BuildingLimit when hull == Hull.Depot && cfg.Progression && cfg.BuildingLimit(hull) == 1 => "Links need 2 depots",
+                    RidgeStat.BuildingLimit when hull == Hull.Substation && cfg.BuildingLimit(hull) == 1 => "Procession needs 2",
+                    RidgeStat.BuildingLimit when hull == Hull.Crane && cfg.BuildingLimit(hull) == 1 => "House mover needs 2",
                     RidgeStat.BuildingLimit => "Paid orders count",
                     RidgeStat.Health => cfg.Hits(hull).ToString() + " HP",
                     RidgeStat.Damage => cfg.Damage(hull).ToString() + " per hit",
@@ -615,8 +624,8 @@ namespace Crossing
                 "sightPercent" => cfg.Fog ? $"Guard   {cfg.Sight(Hull.Patrol) * .001f:0.##} m" : "Fog disabled",
                 "fireRatePercent" => $"Guard   {cfg.Period(Hull.Patrol) / (float)Duel.Rate:0.##} s per shot",
                 "rangePercent" => $"Guard   {cfg.Reach(Hull.Patrol) * .001f:0.##} m",
-                "capacity" => "Mobile units per side",
-                "queueLimit" => "Per production site",
+                "capacity" => cfg.Capacity == RidgeCapacity.Mobile ? "Technical limit" : "Mobile slots per side",
+                "queueLimit" => cfg.QueueLimit >= cfg.Capacity ? "Uses mobile slots" : "Per production site",
                 "clinicPower" => $"{cfg.ClinicPower} MW idle · {2*cfg.ClinicPower} staffed",
                 "kilnDuty" => $"{cfg.KilnDuty/(float)Duel.Rate:0.##} s base hot batch",
                 "canopyRadius" => $"{cfg.CanopyRadius*.001f:0.##} m radius",
@@ -625,7 +634,7 @@ namespace Crossing
                 "recovery" => "Emergency worker",
                 "heavyYard" => cfg.HeavyYard ? "Depot only" : "HQ and depot",
                 "spanHP" => $"{cfg.SpanHP} HP",
-                "outerLimit" => cfg.OuterLimit == 1 ? "North or South" : "North and South",
+                "outerLimit" => cfg.OuterLimit == RidgeCapacity.Outer ? "Technical limit" : "Shared across map",
                 "collapseTicks" => $"{cfg.CollapseTicks/(float)Duel.Rate:0.#} s to clear",
                 "deployTicks" => $"{cfg.DeployTicks/(float)Duel.Rate:0.0} s before exit",
                 "salvagePercent" => cfg.SalvagePercent==0 ? "Off" : $"{cfg.SalvagePercent}% of paid alloy",
@@ -724,7 +733,7 @@ namespace Crossing
             for (int row = 0; row < page.Count; row++)
             {
                 int k = page[row];
-                var field = RidgeConfig.Setting(k);
+                var field = AdminField(k);
                 hasLive |= field.Live;
                 outerPage |= field.Key == "outerLimit";
                 buildingPage |= field.Stat == RidgeStat.BuildingLimit;
@@ -782,7 +791,10 @@ namespace Crossing
                 live && !canEdit ? "Setup values stay locked for this match." :
                 outerPage && view != null && !view.Layout.Wilds ? "This map has no outer bridge sites. Middle remains independent." :
                 outerPage ? "Shared outer limit. Middle is separate. Paid jobs, footings and repairs stay." :
+                buildingPage && WorldLimits ? $"{RidgeCapacity.Sites} total sites per side. Lower limits keep paid work and existing sites." :
                 buildingPage ? "Lower limits keep paid orders, foundations and completed buildings." :
+                adminGroups[adminGroup] == "Forces" && WorldLimits ?
+                    $"{RidgeCapacity.Mobile} mobile slots per side include field units, passengers and paid jobs." :
                 adminGroups[adminGroup] == "Solo opponent" ? "Home patrols check for raiders. Zero follows planning under Opening." :
                 adminGroups[adminGroup] == "Coastal ore" ? "Shore crews work on land. Skimmers collect finite shoals and unload at docks." :
                 live && adminScope == EditScope.Actor && AdminActor(soloView!,adminId) == null ?
@@ -806,7 +818,7 @@ namespace Crossing
                 string confirm = "Apply value";
                 if (adminEdit >= 0)
                 {
-                    var field = RidgeConfig.Setting(adminEdit);
+                    var field = AdminField(adminEdit);
                     var quoted = adminSaved!;
                     string target = !live ? "Draft" : !RidgeScope.Supported(adminEdit) ? "Global" :
                         entryScope == EditScope.Actor ? $"#{entryActor}" : entryScope == EditScope.Future ? "Future" : "Type";
@@ -855,7 +867,7 @@ namespace Crossing
                 if (v == null)
                 {
                     AdminButton(new Rect(x, y + 8, 290, 43), "Use Standard",
-                        () => UseDraft(RidgeConfig.Default, "Standard selected for this session."));
+                        () => UseDraft(RidgeConfig.Standard, "Standard selected for this session."));
                     AdminButton(new Rect(x + 300, y + 8, 310, 43), "Browse saved copies", () => ReadPersonalCopy(0));
                 }
                 else
@@ -954,9 +966,13 @@ namespace Crossing
                 var point = RidgeField.World(c.TargetX, c.TargetY, v.Layout.Station);
                 return $"March   ·   {point.x:0.0}, {point.z:0.0} m";
             }
-            if (v.ResearchSite == c.Id) return $"Research   ·   {v.ResearchTicks} ticks left";
+            var study = RidgeAdvance.StudyAt(v, c);
+            if (study.Id != 0) return $"{RidgeAdvance.Name(v.Own,study.Id)}   ·   {study.Left} ticks left";
             return c.State.ToString();
         }
+
+        private static string InspectorPower(Contact c) => c.GridMode == RidgeGrid.Suspended ?
+            "Power suspended   ·   Resume in Services" : c.GridHeld != 0 ? "Needs " + UtilityHold(c.GridHeld) : "";
 
         private void DrawAdminInspector(DuelView v, Rect full)
         {
@@ -1006,17 +1022,21 @@ namespace Crossing
             Line(93,$"Base   {movement}   ·   {weapon}",Quiet);
             ui.Fill(new Rect(43,y+124,478,1),Hair);
             Line(130,InspectedTask(v,c),White,17);
-            Line(157,c.Queued > 0 || c.BuildTicks > 0 ? $"Paid   {c.PaidAlloy} alloy   ·   {c.PaidRare} rare" :
+            var study = RidgeAdvance.StudyAt(v, c);
+            Line(157,study.Id != 0 ? $"Paid   {study.Paid} alloy   ·   {study.PaidRare} rare" :
+                c.Queued > 0 || c.BuildTicks > 0 ? $"Paid   {c.PaidAlloy} alloy   ·   {c.PaidRare} rare" :
                 c.Kind == Hull.Worker ? $"Cargo   {c.Cargo} {(c.Scrap > 0 ? "scrap" : c.CargoKind == 1 ? "rare" : "alloy")}   ·   Duty   {c.Duty}" :
                 c.Damage > 0 ? $"Fire   {c.Fire}" + (c.FiringAt > 0 ? $"   ·   Firing at #{c.FiringAt}" : "") :
                 c.Duty != Duty.Off ? $"Duty   {c.Duty}" : "No active weapon", Quiet);
-            bool issue = c.GridHeld != 0 || c.RouteHeld || c.Standby != Standby.Ready;
-            string decision = c.GridHeld != 0 ? "Needs " + UtilityHold(c.GridHeld) :
+            string power = InspectorPower(c);
+            bool issue = power.Length != 0 || c.RouteHeld || c.Standby != Standby.Ready;
+            string decision = power.Length != 0 ? power :
                 c.RouteHeld ? "Route held   ·   No safe route in sight" :
                 c.Standby != Standby.Ready ? RidgeStanding.Reason(c.Standby) :
                 c.Maintain > 0 ? $"Maintaining {c.Maintain}   ·   {RidgeTitle(c.Product,v.Own)}" :
                 c.BuildTicks > 0 ? "Single-site edits unlock at completion." :
-                c.State == Work.Blocked ? "Paid job held until a legal exit opens." : "Orders available";
+                c.State == Work.Blocked ? "Paid job held until a legal exit opens." :
+                c.GridMode == RidgeGrid.First ? "Priority power" : "Orders available";
             Line(184,decision,issue || c.State == Work.Blocked ? Amber : Quiet);
             if (RidgeStanding.Producer(c.Kind) && c.BuildTicks == 0)
             {

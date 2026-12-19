@@ -53,14 +53,14 @@ namespace Crossing
             return null;
         }
 
-        private Unit RidgeAdd(int seat, Hull kind, (int X, int Y) point, RidgeConfig? stats=null)
+        private Unit RidgeAdd(int seat, Hull kind, (int X, int Y) point, RidgeConfig? stats=null,int heading=0)
         {
-            var u = new Unit(nextId[seat], seat, kind, point.X, point.Y, sides[seat]) { Stats=stats };
+            var u = new Unit(nextId[seat], seat, kind, point.X, point.Y, sides[seat]) { Stats=stats, Heading=heading };
             RidgeApplyStats(u);
             u.FaceX=seat==0?1000:-1000;
             if(kind==Hull.Dock)
             {
-                if(layout.Coast==null || !layout.Coast.TryDock(point.X,point.Y,out var shore))
+                if(layout.Coast==null || !layout.Coast.TryDock(point.X,point.Y,out var shore,heading:layout.WorldScale ? heading : null))
                     throw new InvalidOperationException("A dock needs a surveyed shore.");
                 FaceOffshore(u,shore);
             }
@@ -118,13 +118,26 @@ namespace Crossing
             {
                 if (plans[seat] != 0 || order.Unit != 1 || order.X != 0 || order.Y != 0) return false;
                 plans[seat] = 1;
-                if(BothReady) ObserveBuildings();
+                if(BothReady)
+                {
+                    // Resolve simultaneous private choices as a pair. Neither
+                    // a speculative command nor command order can claim land.
+                    deploymentConflict=layout.WorldScale && DeploymentConflict();
+                    if(deploymentConflict)
+                    {
+                        plans[0]=plans[1]=0;
+                        return true;
+                    }
+                    ObserveBuildings();
+                }
                 return true;
             }
             if(order.Action==Maneuver.FoundHome)
             {
+                if(layout.WorldScale && order.Unit>0)
+                    return order.Flags==OrderFlags.Exact && ChooseCrew(seat,order.Unit,order.X,order.Y);
                 if(!RidgeStanding.Valid(order.Action,order.Unit,order.X,order.Y) ||
-                   !ChooseHome(seat,order.X,order.Y)) return false;
+                   !ChooseHome(seat,order.X,order.Y,order.Heading)) return false;
                 RefreshBuildings();
                 return true;
             }
@@ -141,6 +154,7 @@ namespace Crossing
                 return true;
             }
             Unit? u = Find(order.Unit);
+            if(u==null && layout.WorldScale) return RampOrder(seat,order);
             if (u == null || u.Seat != seat || u.Health <= 0 || u.BuildTicks > 0) return false;
 
             switch (order.Action)
@@ -178,7 +192,7 @@ namespace Crossing
                     return order.Y == 0 && order.X == 0 && CancelStudy(u);
                 case Maneuver.Train:
                     return order.Y >= 0 && (uint)order.X <= byte.MaxValue &&
-                        RidgeEnqueue(u, (Hull)order.X, order.Y);
+                        RidgeTrain(u,order);
                 case Maneuver.Rally:
                     if (!RidgeEconomy.Trainer(u.Kind)) return false;
                     if (u.Kind==Hull.Dock ? !RidgeFleet.Navigable(TravelFor(seat),order.X,order.Y,seat)
@@ -217,7 +231,8 @@ namespace Crossing
                 case Maneuver.Stop:
                     if (order.X != 0 || order.Y != 0) return false;
                     u.AttackId = -1;
-                    u.Fire=FirePolicy.Free;
+                    if(!layout.WorldScale || (order.Flags & OrderFlags.Reset)!=0) u.Fire=FirePolicy.Free;
+                    if(layout.WorldScale && u.Kind==Hull.Ferry) CancelRamp(u);
                     u.Duty=Duty.Off;
                     u.Maintain=0;
                     u.Product=default;
@@ -317,6 +332,7 @@ namespace Crossing
             }
             ObserveBuildings();
             StandingStep();
+            if(layout.WorldScale) AdvanceIntents();
             if (RidgeDeadPosition())
             {
                 deadPosition = true;
@@ -328,6 +344,16 @@ namespace Crossing
         // a build site its fee is held, then consumed by exactly one foundation.
         private void HoldRoute(Unit u)
         {
+            if((layout.WorldScale && u.Kind==Hull.Worker && u.State is Work.Build or Work.Commission) ||
+               (layout.FreeSpans && u.State==Work.Engineer))
+            {
+                // A worker can wait for a door without surrendering the paid
+                // project. Stop and replacement use normal cancellation.
+                u.Path?.Clear();
+                u.RouteHeld=true;
+                u.Standby=Standby.NoLane;
+                return;
+            }
             RidgeStop(u);
             ReleaseTask(u);
             u.RouteHeld=true;
@@ -343,7 +369,7 @@ namespace Crossing
             if (u.Kind is Hull.Patrol or Hull.Heavy or Hull.Scout) u.Detail=default;
             LeaveEngineering(u);
             u.SiteTerms=null;
-            u.PlannedX=u.PlannedY=u.DeliveryX=u.DeliveryY=0;
+            u.PlannedHeading=u.PlannedX=u.PlannedY=u.DeliveryX=u.DeliveryY=0;
             u.PlannedKind=default;
             u.DropOnly=false;
             LeaveEscort(u);
@@ -373,19 +399,23 @@ namespace Crossing
             return RidgeSpan(x, y, tx, ty) < gap * gap;
         }
 
-        private bool Assigned(Unit mover, int x, int y)
+        private bool Assigned(Unit mover, int x, int y, Unit? except = null)
         {
             foreach (var u in units)
             {
-                if (u != mover && u.Seat == mover.Seat &&
-                    TargetOverlap(mover.Kind, x, y, u.Kind, u.TargetX, u.TargetY)) return true;
+                if (u == mover || u == except || u.Seat != mover.Seat || !RidgeStats.Mobile(u.Kind) ||
+                    RidgeStats.Marine(mover.Kind) != RidgeStats.Marine(u.Kind)) continue;
+                long gap = Gap(mover, u);
+                if (RidgeSpan(x, y, u.TargetX, u.TargetY) < gap * gap) return true;
             }
             return false;
         }
 
         private void RidgeDispatch(Unit producer, Unit child)
         {
-            if (child.Kind==Hull.Procession) return;
+            if (child.Kind==Hull.Procession ||
+                layout.WorldScale && child.Kind==Hull.Mover && !producer.HasRally) return;
+            if (layout.WorldScale && DispatchIntent(producer,child)) return;
             if (producer.Kind==Hull.Dock)
             {
                 Launch(producer,child);
@@ -496,7 +526,7 @@ namespace Crossing
                 }
                 Hull kind = layout.FreePlacement ? worker.PlannedKind : StructureKind(worker.Pad);
                 var lot=layout.FreePlacement ? (worker.PlannedX,worker.PlannedY) : layout.Pad(worker.Pad);
-                building = RidgeAdd(worker.Seat,kind,lot,worker.SiteTerms);
+                building = RidgeAdd(worker.Seat,kind,lot,worker.SiteTerms,worker.PlannedHeading);
                 worker.SiteTerms=null;
                 building.Pad = worker.Pad;
                 building.ConstructionTicks = building.BuildTicks = worker.ConstructionTicks;
@@ -673,7 +703,7 @@ namespace Crossing
                 worker.Standby=Standby.Ready;
                 return;
             }
-            if(worker.Receiver>=0 && worker.Duty==Duty.Off && FrontierCampus.Applies(layout,worker.Seat,worker.X,worker.Y,target.X,target.Y))
+            if(worker.Receiver>=0 && worker.Duty==Duty.Off && !Committed(worker) && FrontierCampus.Applies(layout,worker.Seat,worker.X,worker.Y,target.X,target.Y))
             {
                 WaitNorth(worker,target.X,target.Y);
                 return;
@@ -701,6 +731,14 @@ namespace Crossing
                     RidgeStop(worker);
                     ReleaseTask(worker);
                 }
+                else if(layout.WorldScale && worker.RouteHeld) RetryBuilding(worker);
+                else if(layout.WorldScale && worker.Stalled>=Rate && worker.Path?.Count>0 &&
+                        OccupiedFace(worker,worker.TargetX,worker.TargetY))
+                {
+                    RidgeStop(worker);
+                    HoldRoute(worker);
+                    RetryBuilding(worker);
+                }
                 else if (!(worker.Path?.Count > 0))
                 {
                     if(layout.FreePlacement && (Distance2(worker,worker.TargetX,worker.TargetY)>1 ||
@@ -722,7 +760,11 @@ namespace Crossing
             {
                 if (worker.Stalled < 2 * Rate || Tick < worker.ServiceAt) return;
                 worker.ServiceAt = Tick + Rate;
-                if(layout.FreePlacement && worker.Returning) { RidgeReturn(worker,true); return; }
+                if(layout.FreePlacement && worker.Returning)
+                {
+                    if(!Committed(worker)) RidgeReturn(worker,true);
+                    return;
+                }
                 int alternate = RidgeLane(worker, worker.NodeId);
                 if (alternate < 0) return;
                 if (worker.Returning)
@@ -801,6 +843,7 @@ namespace Crossing
                 var c = new Contact
                 {
                     Id = u.Id, Seat = u.Seat, Kind = u.Kind, X = x, Y = y,
+                    WorldScale=layout.WorldScale, Faction=sides[u.Seat], Heading=u.Heading,
                     Detail = all || u.Seat == seat ? u.Detail : u.Detail.Observed(u.Kind),
                     FaceX=u.FaceX, FaceY=u.FaceY,
                     Health = u.Health, Maximum = u.Maximum, TargetX = x, TargetY = y,
@@ -811,6 +854,14 @@ namespace Crossing
                 if(RidgeFabrication.Product(u.Kind)!=default) ObserveAssembly(u,c,seat,all);
                 if (all || u.Seat == seat)
                 {
+                    if(layout.WorldScale)
+                    {
+                        c.Flags=u.Flags;
+                        c.Orders=u.Orders?.ToArray() ?? Array.Empty<Directive>();
+                        c.GridMode=u.GridMode;
+                        c.Lab=u.Lab;
+                        c.PlannedHeading=u.PlannedHeading;
+                    }
                     c.AimSite=u.AimSite;
                     c.Concealed=Concealed(u); c.Jamming=u.Jamming; c.JammerId=KnownJammer(u);
                     c.Rounds=u.Rounds; c.AmmoPack=u.AmmoPack; c.ResupplyId=u.ResupplyId;
@@ -893,6 +944,7 @@ namespace Crossing
             var result = new DuelView
             {
                 PublicAudience=all, Map = map, Tick = Tick, Seat = seat, Winner = Winner, Plan = plans[seat],
+                DeploymentConflict=deploymentConflict,
                 KeepAlloy=keepAlloy[seat], KeepRare=keepRare[seat],
                 Layout = layout, HomePad = homePads[seat], RivalHomePad = opening ? -1 : !all && Config.Fog ? discovered[seat] : homePads[1-seat],
                 Doctrine = study[seat].Branch, Siege = study[seat].Siege, Fit=study[seat].Fit,

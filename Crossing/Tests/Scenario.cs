@@ -245,9 +245,13 @@ namespace Crossing
             return recording;
         }
 
+        // Existing scripted fixtures encode v2 clearances, deployment sites
+        // and costs. Reproduce those first. Use worldScale for current play,
+        // including paired runs of the same assertions under both versions.
         internal static Duel Open(Arena map, Side first, Side second, RidgeConfig? config = null, bool solo = false,
-            RidgeMap? survey = null, int deployments = 0, bool freePlacement = true, [CallerMemberName] string origin = "") =>
-            Track(new Duel(map, first, second, config, solo, survey, deployments, freePlacement), origin);
+            RidgeMap? survey = null, int deployments = 0, bool freePlacement = true, bool worldScale = false,
+            [CallerMemberName] string origin = "") =>
+            Track(new Duel(map, first, second, config, solo, survey, deployments, freePlacement, worldScale), origin);
 
         internal static Duel Staged(Duel game, [CallerMemberName] string origin = "")
         {
@@ -262,9 +266,10 @@ namespace Crossing
         }
 
         internal static RidgeWatch Watch(Side west, RidgeConfig config, RidgeMap map, int starts,
-            bool freePlacement = true, int speed = RidgeWatch.Minimum, [CallerMemberName] string origin = "")
+            bool freePlacement = true, int speed = RidgeWatch.Minimum, bool worldScale = false,
+            [CallerMemberName] string origin = "")
         {
-            var watch = new RidgeWatch(west, config, map, starts, freePlacement) { SpeedTenths = speed };
+            var watch = new RidgeWatch(west, config, map, starts, freePlacement, worldScale) { SpeedTenths = speed };
             Track(watch.WatchFixture, origin);
             return watch;
         }

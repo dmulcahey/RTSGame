@@ -13,6 +13,7 @@ namespace Crossing
         private readonly BinaryWriter? output;
         private int remaining = 8_000_000;
         internal bool Reading => input != null;
+        internal bool WorldRules { get; set; } = true;
         internal MatchStream(BinaryReader reader) => input = reader;
         internal MatchStream(BinaryWriter writer) => output = writer;
 
@@ -66,6 +67,13 @@ namespace Crossing
         }
 
         internal (int X, int Y) Point((int X, int Y) p) => (Number(p.X), Number(p.Y));
+
+        internal Directive Order(Directive order)
+        {
+            if (input != null) return DirectiveCodec.Read(input);
+            DirectiveCodec.Write(output!, order);
+            return order;
+        }
 
         internal void Field(ref int value)
         {
@@ -181,7 +189,7 @@ namespace Crossing
             Fixed(values);
             if (Reading)
             {
-                Check(RidgeConfig.TryCreate(values, out var imported), "Invalid match rules.");
+                Check(RidgeConfig.TryCreate(values, WorldRules, out var imported), "Invalid match rules.");
                 rules = imported;
             }
             profiles.Add(rules!);

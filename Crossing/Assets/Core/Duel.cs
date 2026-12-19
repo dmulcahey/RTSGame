@@ -116,9 +116,10 @@ namespace Crossing
         }
 
         private readonly RidgeMap layout;
+        private bool deploymentConflict;
         private readonly int[] homePads = new int[2], discovered = { -1, -1 };
         public Duel(Arena map, Side first, Side second, RidgeConfig? config = null, bool solo = false,
-            RidgeMap? survey = null, int deployments = 0, bool freePlacement = true, bool worldScale = false)
+            RidgeMap? survey = null, int deployments = 0, bool freePlacement = true, bool worldScale = true)
         {
             if ((byte)first > 1) throw new ArgumentOutOfRangeException(nameof(first));
             if ((byte)second > 1) throw new ArgumentOutOfRangeException(nameof(second));
@@ -179,16 +180,17 @@ namespace Crossing
             {
                 if (order.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Pause or Maneuver.Step)
                     return RidgeAdmin(seat, order);
-                bool accepted=RidgeOrder(seat,order);
-                if(accepted && (RidgeSiting.IsPlacement(order.Action) || order.Action is Maneuver.Gather or Maneuver.Build or Maneuver.ResumeSite or Maneuver.SiteWorks or Maneuver.Repair or Maneuver.March or Maneuver.Land or Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Breach or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite))
+                bool accepted=RidgeIntent(seat,order,out bool queued);
+                if(accepted && !queued && (RidgeSiting.IsPlacement(order.Action) || order.Action is Maneuver.Gather or Maneuver.Build or Maneuver.ResumeSite or Maneuver.SiteWorks or Maneuver.Repair or Maneuver.March or Maneuver.Land or Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Breach or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite))
                 {
                     var u=Find(order.Unit);
                     if(u!=null)
                     {
-                        // Gather can accept a loaded carrier and reserve a receiver
-                        // while both approaches are under observed fire. Keep the
-                        // hold produced by that order until travel can resume.
-                        bool suspended=order.Action==Maneuver.Gather && u.RouteHeld && (u.Kind==Hull.Skimmer || NorthernJob(u));
+                        // A valid destination can lack a route. Preserve the new
+                        // order's paid work and the reason it is waiting.
+                        bool suspended=u.RouteHeld && (
+                            layout.WorldScale && u.State is Work.Build or Work.Commission or Work.Engineer ||
+                            order.Action==Maneuver.Gather && (u.Kind==Hull.Skimmer || NorthernJob(u)));
                         if(!suspended) u.RouteHeld=false;
                         if(u.Duty==Duty.ReturnOnContact && order.Action==Maneuver.March)
                         {

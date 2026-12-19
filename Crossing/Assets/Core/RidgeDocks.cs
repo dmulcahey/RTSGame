@@ -7,15 +7,21 @@ namespace Crossing
     {
         // Orders and contacts use the waterline. Navigation and collision
         // use the centre of the complete structure, including its dry apron.
-        private const int PierOffset=(RidgeCoast.WetLength-RidgeCoast.DryLength)/2;
-
-        public static RidgeSite Site(RidgeMap map,int id,int seat,Hull kind,int x,int y)
+        public static RidgeSite Site(RidgeMap map,int id,int seat,Hull kind,int x,int y,int heading=0)
         {
+            if(map.WorldScale)
+            {
+                if(kind!=Hull.Dock) return new RidgeSite(true,id,seat,kind,x,y,heading);
+                if((uint)heading>=3600 || map.Coast==null || !map.Coast.TryDock(x,y,out var pier,heading:heading))
+                    return new RidgeSite(id,seat,kind,x,y,0,0,worldScale:true);
+                var center=pier.At(pier.Pier.Offset);
+                return new RidgeSite(true,id,seat,kind,center.X,center.Y,heading);
+            }
             if(kind!=Hull.Dock) return new RidgeSite(id,seat,kind,x,y);
             if(map.Coast==null || !map.Coast.TryDock(x,y,out var shore))
                 return new RidgeSite(id,seat,kind,x,y,0,0);
             var box=shore.DockBounds;
-            var centre=shore.At(PierOffset);
+            var centre=shore.At(shore.Pier.Offset);
             return new RidgeSite(id,seat,kind,centre.X,centre.Y,(box.R-box.L)/2,(box.B-box.T)/2);
         }
 
@@ -24,15 +30,29 @@ namespace Crossing
         public static bool TryShore(RidgeMap map,RidgeSite site,out ShoreSite shore)
         {
             shore=default;
+            int offset=RidgePier.For(map.WorldScale).Offset;
+            if(map.WorldScale)
+            {
+                if(site.Kind!=Hull.Dock || !site.WorldScale || map.Coast==null) return false;
+                var p=site.ToWorld(0,offset);
+                return map.Coast.TryDock(p.X,p.Y,out shore,heading:site.Heading) &&
+                    shore.At(offset)==(site.X,site.Y);
+            }
             return site.Kind==Hull.Dock && map.Coast!=null &&
-                map.Coast.TryDock(site.X,site.Y,out shore,PierOffset) &&
-                shore.At(PierOffset)==(site.X,site.Y);
+                map.Coast.TryDock(site.X,site.Y,out shore,offset) &&
+                shore.At(offset)==(site.X,site.Y);
         }
 
         public static bool FitsDock(RidgeMap map,RidgeSite site)
         {
             if(!map.FreePlacement || (uint)site.Seat>=RidgeMap.Players ||
                 !TryShore(map,site,out var shore)) return false;
+            if(map.WorldScale)
+            {
+                var size=RidgeScale.Site(Hull.Dock);
+                return site.LocalHalfX==size.HalfX && site.LocalHalfY==size.HalfY &&
+                    map.SiteObstaclesClear(site);
+            }
             var b=shore.DockBounds;
             if(site.HalfX!=(b.R-b.L)/2 || site.HalfY!=(b.B-b.T)/2 ||
                 !map.SiteObstaclesClear(site) || map.Blocked(shore.Service.X,shore.Service.Y)) return false;
@@ -59,14 +79,18 @@ namespace Crossing
                 {
                     var p=shore.Service;
                     if(!map.Blocked(p.X,p.Y) && map.Visible(p.X,p.Y,shore.X,shore.Y)) yield return p;
+                    if(map.WorldScale)
+                        for(int rank=1;rank<=3;rank++)
+                            for(int sign=-1;sign<=1;sign+=2)
+                            {
+                                var side=shore.At(-shore.Pier.ServiceDistance,sign*rank*site.LocalHalfX/4);
+                                if(!map.Blocked(side.X,side.Y) && map.Visible(side.X,side.Y,shore.X,shore.Y))
+                                    yield return side;
+                            }
                 }
                 yield break;
             }
-            for(int i=0;i<RidgeSite.Faces;i++)
-            {
-                var p=site.Approach(i);
-                if(!map.Blocked(p.X,p.Y) && map.Visible(p.X,p.Y,site.X,site.Y)) yield return p;
-            }
+            foreach(var p in site.WorkFrontage(map)) yield return p;
         }
     }
 
@@ -74,6 +98,13 @@ namespace Crossing
     {
         private static void FaceOffshore(Unit actor,ShoreSite shore)
         {
+            if(shore.WorldScale)
+            {
+                var axis=shore.At(1000000);
+                SetHull(actor,axis.X-shore.X,axis.Y-shore.Y);
+                if(actor.Kind==Hull.Dock) actor.Heading=shore.Heading;
+                return;
+            }
             actor.FaceX=shore.DX*1000;
             actor.FaceY=shore.DY*1000;
         }
@@ -81,8 +112,8 @@ namespace Crossing
         private bool LaunchDoor(Unit dock,out (int X,int Y) exit)
         {
             exit=default;
-            if(layout.Coast==null || !layout.Coast.TryDock(Round(dock.X),Round(dock.Y),out var shore) ||
-                SkimmerInbound(dock,shore) || !SeaLaunch(dock,shore) ||
+            if(layout.Coast==null || !layout.Coast.TryDock(Round(dock.X),Round(dock.Y),out var shore,heading:dock.Heading) ||
+                (!layout.WorldScale && SkimmerInbound(dock,shore)) || !SeaLaunch(dock,shore) ||
                 !Departure(dock,shore,out _)) return false;
             exit=shore.Berth;
             return true;
@@ -98,7 +129,15 @@ namespace Crossing
             var map=TravelFor(seat);
             var a=site.Berth;
             var b=site.Exit;
-            if(!RidgeFleet.Clear(map,seat,a.X,a.Y,b.X,b.Y)) return false;
+            if(!RidgeFleet.CanLaunch(map,site,seat)) return false;
+            // A manual launch rally is exact. Hold the paid order if the
+            // requested route cannot be reached. Another boat's future
+            // intention is never a physical obstruction in this decision.
+            if(layout.WorldScale && owner.Kind==Hull.Dock && owner.HasRally)
+            {
+                goal=(owner.RallyX,owner.RallyY);
+                return RidgeFleet.Plan(map,b.X,b.Y,goal.X,goal.Y,seat)!=null;
+            }
             bool Free((int X,int Y) p,bool ordered)
             {
                 var turn=p;
@@ -139,6 +178,13 @@ namespace Crossing
             }
             foreach(var p in RidgeFleet.ExitOptions(site))
                 if(Free(p,false)) { goal=p; return true; }
+            if(layout.WorldScale && owner.Kind==Hull.Dock)
+            {
+                // Lack of an automatic parking spot cannot prevent a paid
+                // launch along a physically empty slip. Stop at its mouth.
+                goal=b;
+                return true;
+            }
             return false;
         }
 
@@ -146,7 +192,7 @@ namespace Crossing
         {
             // LaunchDoor checked this departure immediately before RidgeAdd.
             // The ship leaves via the mouth before turning toward the goal.
-            if(layout.Coast==null || !layout.Coast.TryDock(Round(dock.X),Round(dock.Y),out var shore)) return;
+            if(layout.Coast==null || !layout.Coast.TryDock(Round(dock.X),Round(dock.Y),out var shore,heading:dock.Heading)) return;
             FaceOffshore(ship,shore);
             if(Departure(dock,shore,out var p,ship) && SeaRoute(ship,p.X,p.Y)) ship.State=Work.Move;
         }

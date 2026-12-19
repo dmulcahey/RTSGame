@@ -13,11 +13,13 @@ namespace Crossing
         internal const float PadHeight = .17f, SiteHeight = .60f;
         internal const float SiteRadius = RidgeLayout.PadHalfX * .001f;
         internal const float WetRadius = 4.25f; // MarineOre crowns around a surveyed shoal
-        private const float Roof = 3.455f;
+        private const float Roof = RidgeBuildingFit.Roof;
         private const int Batches = 3;
         private readonly Transform root;
         private readonly Material works, foliage;
         private readonly Mesh slab;
+        private readonly RidgeFootingCuts cuts;
+        private readonly RidgeBuildingCabin lifts = new();
         private readonly RidgeField ground;
         private RidgeMap? survey;
         private const int DryLimit = RidgeLayout.MaxSites - RidgeCoast.ShoalCount;
@@ -31,13 +33,29 @@ namespace Crossing
 
         internal static float Height(Hull kind) => kind == Hull.Base ? 2.35f : 1.82f;
         internal static float Radius(Hull kind) => kind == Hull.Tower ? RidgeLayout.TowerHalf * .001f : SiteRadius;
+        internal static float Height(DuelView view, Contact u) => u.WorldScale
+            ? .5f * RidgeScale.For(u.Seat == view.Seat ? view.Own : view.Rival,u.Kind).HeightM
+            : Height(u.Kind);
+        internal static float Radius(DuelView view, Contact u)
+        {
+            if (!u.WorldScale) return Radius(u.Kind);
+            var size = RidgeScale.For(u.Seat == view.Seat ? view.Own : view.Rival,u.Kind);
+            return .5f * Mathf.Max(size.WidthM,size.DepthM);
+        }
 
         // Reference ground for the kit, picking, effects and labels. Keep
-        // the loading sill at its usual height on level soil. On a slope,
-        // lift it clear of the uphill lip and extend only the skirt below.
+        // the sill over the actual centre grade and extend the skirt downhill.
+        // Historical lots instead raised the whole site over their high lip.
         internal static Vector3 Bearing(RidgeMap map, Contact u, Vector3 surface, out float depth)
         {
             depth = PlateDepth;
+            if (u.WorldScale && !RidgeStats.Mobile(u.Kind))
+            {
+                var footing = new RidgeSite(u).Foundation(map);
+                surface.y = footing.Floor * .001f;
+                depth = Mathf.Max(depth, PadHeight + footing.Fill * .001f + .025f);
+                return surface;
+            }
             if (!map.FreePlacement || RidgeStats.Mobile(u.Kind)) return surface;
             var grade = new RidgeSite(u).Grade(map);
             float top = Mathf.Max(surface.y + PadHeight, grade.High * .001f + .02f);
@@ -48,8 +66,7 @@ namespace Crossing
 
         internal const float PlateDepth = .30f;
 
-        // Headquarters and towers share the linked WatchTower head. Never
-        // substitute a foundation height or a remembered building for its bore.
+        // Only a disclosed, commissioned weapon may supply a firing socket.
         internal Vector3? Muzzle(Contact unit, int serial, Vector3 aim) =>
             buildings.TryGetValue(unit.Id, out var site) && site.Seat == unit.Seat && site.Kind == unit.Kind
                 ? site.Muzzle(serial, aim) : null;
@@ -128,13 +145,14 @@ namespace Crossing
             Show(root, false);
             works = Resources.Load<Material>("Valley/RidgeWorks")
                 ?? throw new InvalidOperationException("Missing RidgeWorks material");
+            cuts = new RidgeFootingCuts(root,field.Valley,works);
 
             // One site join. Valley's wet paving needs its paint byte and edge UVs.
             // Size instances to the navigation footprints without scaling any kit.
             var plate = new ValleyMesh();
             plate.Housing(Vector3.down * (PlateDepth * .5f),
                 new Vector3(SiteRadius * 2, PlateDepth, RidgeLayout.PadHalfZ * .002f),
-                .15f, .022f, 0x027a7f80);
+                RidgeFootingCuts.Corner, RidgeFootingCuts.Bevel, 0x027a7f80);
             slab = plate.Bake("Ridge | shared loading slab");
             // Wet seams use the shipping view. Across every survey shape
             // only the preceding dry slots can ever require a loading pad.
@@ -191,14 +209,15 @@ namespace Crossing
             for (int i = idle.Count - 1; i >= 0; i--)
             {
                 var candidate = idle[i];
-                if (candidate.Seat != contact.Seat || candidate.Faction != faction || candidate.Kind != contact.Kind)
+                if (candidate.Seat != contact.Seat || candidate.Faction != faction || candidate.Kind != contact.Kind ||
+                    candidate.WorldScale != contact.WorldScale)
                     continue;
                 idle.RemoveAt(i);
                 return candidate;
             }
             var shape = new RidgeSite(contact);
-            var plate = Pad(Vector3.zero, "Foundation", shape.HalfX, shape.HalfY, out var skirt);
-            return new Building(plate, skirt, faction, contact, works, foliage);
+            var plate = Pad(Vector3.zero, "Foundation", shape.LocalHalfX, shape.LocalHalfY, out var skirt);
+            return new Building(plate, skirt, faction, contact, works, foliage, lifts);
         }
 
         private void RetireMissing()
@@ -214,6 +233,7 @@ namespace Crossing
 
         internal void Present(DuelView? view)
         {
+            cuts.Present(view);
             // A new match may reuse every numerical id from the previous one.
             if (seat >= 0 && (view == null || view.Map != Arena.Ridge || view.Seat != seat || view.Tick < tick ||
                 view.Config.Fog != fog || survey != view.Layout.Survey))
@@ -235,7 +255,11 @@ namespace Crossing
                     Show(trays[i].parent,supported);
                     if(!supported) continue;
                     var p = survey.Site(i);
-                    trays[i].parent.localPosition = ground.Ground(p.X,p.Y) + Vector3.up * PadHeight;
+                    // The three ore trays, their working sockets and slab share
+                    // this frame. Reset it when switching to an older replay.
+                    var fit = survey.WorldScale ? RidgeKit.Factor(RidgeScale.DryOre(p.Type)) : Vector3.one;
+                    trays[i].parent.localScale = fit;
+                    trays[i].parent.localPosition = ground.Ground(p.X,p.Y) + Vector3.up * (PadHeight * fit.y);
                 }
             }
             seat = view.Seat;
@@ -276,15 +300,17 @@ namespace Crossing
             buildings.TryGetValue(target.Id,out var site) && site.Kind == target.Kind && site.Seat == target.Seat
                 ? site.DamagePoint : null;
 
-        private sealed class Building
+        private sealed partial class Building
         {
             // FreightRack's authored origin is below the feet. These same
             // mounts serve the ground rack and the commissioned roof rig.
-            private const float RackFeet = .015f, RackTop = 1.38f;
+            private const float RackFeet = RidgeBuildingFit.RackFeet, RackTop = RidgeBuildingFit.RackTop;
             internal readonly Side Faction;
             internal readonly Hull Kind;
             internal readonly int Seat;
+            internal readonly bool WorldScale;
             private readonly Transform plate, skirt, site, delivery, frame, fittings;
+            internal Transform PickRoot => plate;
             private readonly RidgeCondition condition;
             internal Vector3 DamagePoint => condition.Point;
             private readonly Transform? head, muzzle;
@@ -294,13 +320,14 @@ namespace Crossing
             private readonly SkinnedMeshRenderer[] bodies = Array.Empty<SkinnedMeshRenderer>();
             private readonly Light? loadingLight;
             private readonly Quaternion rest;
-            private int id = -1, x, y, buildTime, lastShot;
+            private int id = -1, x, y, heading, buildTime, lastShot;
 
-            internal Building(Transform pad, Transform skirt, Side side, Contact u, Material works, Material foliage)
+            internal Building(Transform pad, Transform skirt, Side side, Contact u, Material works, Material foliage, RidgeBuildingCabin lifts)
             {
                 Faction = side;
                 Kind = u.Kind;
                 Seat = u.Seat;
+                WorldScale = u.WorldScale;
                 plate = pad;
                 this.skirt = skirt;
                 bool custodian = side == Side.Custodians;
@@ -313,7 +340,7 @@ namespace Crossing
                 fittings = Child(site, "Commissioned fittings");
                 rest = Quaternion.Euler(0, u.Seat == 0 ? 90 : -90, 0);
                 string tower = custodian ? "WatchTowerCU" : "WatchTowerFS";
-                if (watch)
+                if (watch && !WorldScale)
                 {
                     RidgeKit.Place(delivery, "QuayReel", Vector3.up * .51f, works);
                     var support = RidgeKit.Place(frame, tower, Vector3.zero, works);
@@ -324,28 +351,42 @@ namespace Crossing
                     return;
                 }
 
-                // Both command shells fit inside the service pad. The depot's four fixed feet
-                // lie inside 3.854 x 2.474 m. Its existing eave overhangs by 205 mm above 3.125 m.
-                RidgeKit.Place(delivery, "FreightRack", Vector3.down * RackFeet, works);
-                string cover = office ? (custodian ? "CommandArchCU" : "CommandDrumFS") :
-                    (custodian ? "DockCanopyCU" : "DockCanopyFS");
-                condition = new RidgeCondition(RidgeKit.Place(frame, cover, Vector3.zero, works),side);
-                if (!office) site.localRotation = Quaternion.Euler(0, 180, 0);
                 // Only occupied sites get a service team. The waterfront batch
                 // places the existing skinned prefabs and hand poses. It does
                 // not bake a mesh or add simulation contacts or picking targets.
                 var shift = new ValleyMesh();
-                if (custodian) Custodian(fittings, works, foliage, office, u.Seat, shift);
-                else FarShore(fittings, works, office, shift);
+                if (watch)
+                    RidgeKit.Place(delivery, "QuayReel", Vector3.up * .51f, works);
+                else
+                    RidgeKit.Place(delivery, "FreightRack", Vector3.down * RackFeet, works);
+                string cover = office ? (custodian ? "CommandArchCU" : "CommandDrumFS") :
+                    (custodian ? "DockCanopyCU" : "DockCanopyFS");
+                var shell = watch && custodian ? RidgeBuildingFit.Support(frame, side, works)
+                    : RidgeKit.Place(frame, watch ? "CommandDrumFS" : cover, Vector3.zero, works);
+                condition = new RidgeCondition(shell,side);
+                if (WorldScale)
+                {
+                    fit = new RidgeBuildingFit(side, Kind);
+                    Assemble(shell, works, foliage, shift, lifts);
+                }
+                else
+                {
+                    if (!office) site.localRotation = Quaternion.Euler(0, 180, 0);
+                    if (custodian) Custodian(fittings, works, foliage, office, u.Seat, shift);
+                    else FarShore(fittings, works, office, shift);
+                }
                 var people = Child(fittings, "Receiving crew");
                 shift.PlaceChildren(people, works);
                 staff = people.GetComponent<RidgeWaterfront>();
-                bodies = people.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+                bodies = fittings.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+                if (WorldScale && (office || watch))
+                    battery = new Battery(fittings, works, fit, rest);
+                if (watch) return;
                 if (office)
                 {
                     // One inspection tray on the CU sill or the FS rear rack.
                     // These are samples of available stock at the command desk.
-                    sampleTray = RidgeKit.Place(fittings, "AssayTray", custodian
+                    sampleTray = RidgeKit.Place(fittings, "AssayTray", WorldScale ? fit.Sample : custodian
                         ? new Vector3(.92f, 0, -1.19f) : new Vector3(0, RackTop - RackFeet, .93f), works);
                     sampleTray.localScale = Vector3.one * .58f;
                     var shelf = AssayFloor(sampleTray);
@@ -356,7 +397,7 @@ namespace Crossing
                 // The authored amber strip lies at (0,3.12,-1.81). Use the
                 // waterfront task-light settings below it, after probe capture.
                 var lamp = Child(fittings, "Loading light");
-                lamp.localPosition = !office ? new Vector3(0, 3.07f, -1.81f) :
+                lamp.localPosition = WorldScale ? fit.Lamp : !office ? new Vector3(0, 3.07f, -1.81f) :
                     new Vector3(0, custodian ? 2.79f : 2.15f, -1.59f);
                 // Cast the light past the attendant onto the receiving sill.
                 lamp.localRotation = Quaternion.Euler(office && custodian ? 107 : 90, 0, 0);
@@ -370,9 +411,16 @@ namespace Crossing
                 if (!office)
                 {
                     // All fittings share the hidden/destroyed site's lifetime.
-                    fieldRack = RidgeKit.Place(fittings, "FreightRack", Vector3.up * (Roof - RackFeet), works);
+                    fieldRack = RidgeKit.Place(fittings, "FreightRack", WorldScale ? fit.Receiver : Vector3.up * (Roof - RackFeet), works);
                     var mount = Child(fieldRack, "Service bearing");
                     mount.localPosition = Vector3.up * RackTop;
+                    if (WorldScale)
+                    {
+                        // Keep a low skid under a full-size paid fitting.
+                        // Child parts use the rigid deck datum, never the flattened rack scale.
+                        fieldRack.localScale = fit.SkidScale;
+                        mount.localScale = new Vector3(1, 1 / fit.SkidScale.y, 1);
+                    }
                     payOut = RidgeKit.Place(mount, "QuayReel", Vector3.zero, works);
                     if (custodian)
                     {
@@ -387,13 +435,14 @@ namespace Crossing
                         // FS-U02 survey bearing, using the same thin bronze
                         // rim as the scout. No turret or firing socket.
                         receiver = RidgeKit.Place(mount, "QuayReel", Vector3.zero, works);
-                        receiver.localScale = new Vector3(2, 2, .16f);
+                        receiver.localScale = WorldScale ? fit.ReelScale : new Vector3(2, 2, .16f);
                     }
                     Show(fieldRack, false);
                     return;
                 }
 
-                // The same linked, rotating head also defends the command bay.
+                if (WorldScale) return;
+                // Historical recordings use the original fixed-elevation bearing.
                 var prefab = RidgeKit.RequirePrefab(tower);
                 head = Object.Instantiate(Turret(prefab.transform), fittings, false);
                 head.localPosition = Vector3.up * Roof;
@@ -407,6 +456,7 @@ namespace Crossing
 
             internal Vector3? Muzzle(int serial, Vector3 aim)
             {
+                if (battery != null) return battery.Fire(serial, aim);
                 if (head == null || muzzle == null || !muzzle.gameObject.activeInHierarchy) return null;
                 if (serial == lastShot) return muzzle.position;
                 // Watch can drain several receipts together. Sample the same
@@ -431,7 +481,7 @@ namespace Crossing
                 if (receiver != null)
                 {
                     Show(receiver, !installing);
-                    receiver.SetLocalPositionAndRotation(Vector3.up * (active ? 1.02f : .58f * .16f),
+                    receiver.SetLocalPositionAndRotation(Vector3.up * (active ? .51f * receiver.localScale.y : .58f * receiver.localScale.z),
                         active ? Quaternion.Euler(0, 56 * Mathf.Sin(seconds), 0) : Quaternion.Euler(-90, 0, 0));
                 }
                 if (cases != null && lid != null)
@@ -454,6 +504,7 @@ namespace Crossing
                         return Crown(fitting,fitting==payOut || fitting==receiver);
                 }
                 if (loadingLight!=null) return loadingLight.transform.position;
+                if (battery!=null) return battery.BearingPoint;
                 return head!=null ? head.position : null;
             }
 
@@ -578,11 +629,13 @@ namespace Crossing
             internal void Present(Contact u, DuelView view, RidgeField field)
             {
                 // The founding HQ may move in place while choosing a start.
-                if (id != u.Id || x != u.X || y != u.Y)
+                if (id != u.Id || x != u.X || y != u.Y || heading != u.Heading)
                 {
                     id = u.Id;
                     x = u.X;
                     y = u.Y;
+                    heading = u.Heading;
+                    plate.localRotation = Quaternion.Euler(0, heading * .1f, 0);
                     var point = Bearing(view.Layout, u, field.Ground(x,y), out float depth);
                     plate.localPosition = point + Vector3.up * PadHeight;
                     var scale = skirt.localScale;
@@ -590,6 +643,8 @@ namespace Crossing
                     skirt.localScale = scale;
                     buildTime = u.BuildTotal > 0 ? u.BuildTotal : Math.Max(u.BuildTicks, view.Config.Duration(u.Kind));
                     lastShot = view.EffectsThrough;
+                    carKnown = false;
+                    battery?.Reset(lastShot);
                     if (head != null) head.localRotation = rest;
                 }
                 bool complete = u.BuildTicks == 0;
@@ -614,6 +669,7 @@ namespace Crossing
                 if (Kind == Hull.Depot) FieldService(complete ? u.FieldStage : 0, view.Tick);
                 Show(site, true);
                 Show(plate, true);
+                if (WorldScale && complete) Operate(u, view, field.UnitTime);
                 if (complete && loadingLight != null)
                 {
                     // Reuse the existing threshold practical. Only the owner
@@ -663,6 +719,8 @@ namespace Crossing
         public void Dispose()
         {
             Show(root, false);
+            cuts.Dispose();
+            lifts.Dispose();
             Object.Destroy(root.gameObject);
             Object.Destroy(slab);
         }

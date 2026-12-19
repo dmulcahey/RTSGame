@@ -64,6 +64,8 @@ namespace Crossing
         public FieldDetail Detail;
         public int Id, Seat, X, Y, Health, Maximum, TargetX, TargetY, FiringAt;
         public bool WorldScale;
+        // Derived from the public seat assignment, never a separate wire value.
+        public Side? Faction;
         public int Heading, PlannedHeading;
         public byte GridMode;
         public RidgeStudy Lab;
@@ -114,6 +116,8 @@ namespace Crossing
         // Reserve for a simultaneous volley from every mobile and structure.
         // Local previews retain a short history. Transport uses a separate bound.
         public const int Limit = RidgeSiting.MaxContacts, Lifetime = 60, Backlog = 1024;
+        public static int HistoryLimit(bool worldScale) => worldScale ? Limit :
+            RidgeMap.Players*(RidgeEconomy.Capacity + RidgeConfig.MaxBuildingsPerSide);
         public int Serial, Tick, Source, Target, X, Y, TX, TY, Damage, Repaired;
         public bool Lethal;
     }
@@ -122,7 +126,7 @@ namespace Crossing
     {
         public int Tick, Seat, Winner = -1, Stock, Plan, Rare, KeepAlloy, KeepRare;
         public RidgeConfig Config = RidgeConfig.Default, FutureStats = RidgeConfig.Default;
-        public bool Solo, Paused, DeadPosition;
+        public bool Solo, Paused, DeadPosition, DeploymentConflict;
         // Only the local all-seats Watch report has this privilege. A paired
         // client cannot request or receive it over the wire.
         public bool PublicAudience { get; internal set; }

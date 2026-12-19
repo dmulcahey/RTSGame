@@ -27,6 +27,9 @@ Shader "Crossing/ValleySurface"
         _ShelfLanes("Spine half width and service street", Vector) = (0,0,0,0)
         _WorksPlan("Bank wear, ring radius and outer tread", Vector) = (0,0,0,0)
         _FieldCuts("West and east field skew and offset", Vector) = (0,0,0,0)
+        [HideInInspector] _FootingCuts("Visible foundation sections", 2D) = "black" {}
+        [HideInInspector] _FootingGrid("Foundation grid origin, scale and count", Vector) = (0,0,0,0)
+        [HideInInspector] _FootingShape("Foundation half axes, inset and trim", Vector) = (0,0,0,0)
         [HideInInspector] _WardDriveWest("Observed west entrances", Vector) = (0,0,0,0)
         [HideInInspector] _WardDriveEast("Observed east entrances", Vector) = (0,0,0,0)
         [HideInInspector] _WardDriveSize("Entrance half width and minimum reach", Vector) = (0,0,0,0)
@@ -51,6 +54,7 @@ Shader "Crossing/ValleySurface"
         _PlateRough("Plate roughness", 2D) = "grey" {}
         _Surface("Surface", Float) = 0
         _FlushDeck("Inspection deck", Float) = 0
+        [HideInInspector] _SpanBay("Rest station and local deck mask", Vector) = (0,0,0,0)
     }
     SubShader
     {
@@ -84,12 +88,16 @@ Shader "Crossing/ValleySurface"
                 float4 _RouteExtent, _ShelfBays, _ShelfLanes, _WorksPlan;
                 float4 _HighBank, _LowBanks;
                 float4 _FieldCuts;
+                float4 _FootingGrid, _FootingShape;
                 float4 _WardDriveWest, _WardDriveEast, _WardDriveSize, _WardDriveEnds, _WardDriveBends;
                 float4 _VergeMap, _InlandWorks, _InlandEast, _OuterWorks, _OuterEast;
                 float _CanopyMix, _BronzeFinish, _CourtFinish, _RidgeEquipment, _RareCargo, _ParcelDepth;
                 float4 _RidgeScar;
+                float4 _SpanBay;
                 float _RidgeLoss;
             CBUFFER_END
+            #include "RidgeAperture.hlsl"
+            #include "RidgeFootingCuts.hlsl"
 
             float _ValleyQuality, _ValleySeconds, _ValleyCollapse;
             TEXTURE2D(_BranchMap); SAMPLER(sampler_BranchMap);
@@ -851,6 +859,8 @@ Shader "Crossing/ValleySurface"
 
             half4 Fragment(Varying i) : SV_Target
             {
+                RidgeCutGround(i.world);
+                RidgeAperture(i.world);
                 float3 n = normalize(i.normal);
                 float3 v = GetWorldSpaceNormalizeViewDir(i.world);
                 float3 albedo = i.color.rgb;
@@ -1173,12 +1183,16 @@ Shader "Crossing/ValleySurface"
                         metal = 0;
                         emission = 0;
                     }
-                    if (_FlushDeck > .5 && abs(i.world.y)<.002 && abs(i.world.z)<4.1 && abs(i.world.x)<10)
+                    // Field panels carry their sockets, gasket and paint
+                    // through siting, cable scaling and the whole release.
+                    // Keep the historical inspection mask in world space.
+                    float3 plate = _SpanBay.y > .5 ? i.local + float3(_SpanBay.x,0,0) : i.world;
+                    if (_FlushDeck > .5 && abs(plate.y)<.002 && abs(plate.z)<4.1 && abs(plate.x)<10)
                     {
                         // CW-W01 wet hardstand. Traffic polishes the oxide along
                         // two wheel paths. Water collects at the shoulders and
                         // in the seams of the actual two-metre access panels.
-                        float2 deck = i.world.xz;
+                        float2 deck = plate.xz;
                         float2 q = abs(deck);
                         float2 pixel = max(fwidth(deck), .0001);
                         float aa = max(pixel.x, pixel.y);
@@ -1378,6 +1392,7 @@ Shader "Crossing/ValleySurface"
             }
             half4 ShadowFragment(Varying i) : SV_Target
             {
+                RidgeCutGround(i.world);
                 if (HasSpray(i.edges)) SprayColor(i.edges);
                 return 0;
             }
@@ -1396,6 +1411,8 @@ Shader "Crossing/ValleySurface"
 
             half DepthFragment(Varying i) : SV_Target
             {
+                RidgeCutGround(i.world);
+                RidgeAperture(i.world);
                 if (HasSpray(i.edges)) SprayColor(i.edges);
                 return i.clip.z;
             }
@@ -1421,6 +1438,8 @@ Shader "Crossing/ValleySurface"
                 #endif
             )
             {
+                RidgeCutGround(i.world);
+                RidgeAperture(i.world);
                 float3 n = normalize(i.normal);
                 if (HasSpray(i.edges))
                 {

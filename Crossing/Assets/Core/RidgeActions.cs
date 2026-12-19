@@ -73,7 +73,9 @@ namespace Crossing
                 if(c.Kind==kind) return "Already in the field.";
                 foreach(var job in c.Jobs) if(job.Kind==kind) return "Already in production.";
             }
-            bay=RidgeFabrication.Choose(v,producer);
+            // A scaled producer pays against the caller's precise position.
+            // Eligibility is independent of the optional automatic search.
+            bay=v.Layout.WorldScale ? (byte)1 : RidgeFabrication.Choose(v,producer);
             return bay==0 ? "Clear a full-size assembly bay beside the producer." : "";
         }
 
@@ -90,6 +92,14 @@ namespace Crossing
                 Standby.Research => "Complete the required research.",
                 _ => "Choose an available producer."
             };
+        }
+
+        public static string Eligible(DuelView v,Contact producer,Hull kind,Directive order)
+        {
+            string reason=Eligible(v,producer,kind);
+            if(reason!="" || !v.Layout.WorldScale || !Landmark(kind)) return reason;
+            if((order.Flags&OrderFlags.Exact)!=0) return RidgeFabrication.AssemblyNeed(v,producer,kind,order);
+            return RidgeFabrication.Choose(v,producer)!=0 ? "" : "Choose an assembly position.";
         }
     }
 
@@ -169,6 +179,30 @@ namespace Crossing
             };
         }
 
+        public static string Need(DuelView v,Contact actor,Directive order)
+        {
+            if(order.Action!=Maneuver.Operate || order.Unit!=actor.Id ||
+                !RidgeStanding.Valid(order.Action,order.Unit,order.X,order.Y)) return "Choose a valid operation.";
+            var op=(FieldOp)order.X;
+            string reason=Need(v,actor,op,order.Y);
+            if(reason!="" || !v.Layout.WorldScale) return reason;
+            if(actor.Kind==Hull.Mover && (order.Flags&OrderFlags.Cautious)!=0)
+            {
+                int crane=op switch
+                {
+                    FieldOp.MoveShop => PickupCrane(v,order.Y),
+                    FieldOp.Return => CranePair(v,actor.Detail.OriginX,actor.Detail.OriginY).Origin,
+                    FieldOp.Relocate => order.Y,
+                    _ => actor.Detail.Destination
+                };
+                if(crane>0 && !FreeCrane(v,crane,true)) return "The selected crane is exposed.";
+            }
+            if((order.Flags&OrderFlags.Exact)==0) return "";
+            if(actor.Kind!=Hull.Mover || op is not (FieldOp.Relocate or FieldOp.Unload))
+                return "Choose a freight operation.";
+            return DropNeed(v,actor,order);
+        }
+
         public static Contact[] Targets(DuelView v,Contact actor,FieldOp op)
         {
             if(!Targeted(op,actor.Kind)) return Array.Empty<Contact>();
@@ -207,7 +241,7 @@ namespace Crossing
             int target=order.Y;
             var view=RidgeView(u.Seat);
             var actor=Array.Find(view.Units,c=>c.Id==u.Id);
-            if(actor==null || RidgeActions.Need(view,actor,op,target)!="") return false;
+            if(actor==null || RidgeActions.Need(view,actor,order)!="") return false;
             switch(u.Kind)
             {
                 case Hull.Patrol: case Hull.Heavy: case Hull.Scout:
@@ -222,7 +256,7 @@ namespace Crossing
                     return true;
                 case Hull.Clinic: case Hull.Ward: case Hull.Cradle: case Hull.Bailiff:
                     return CivicOrder(u,op,target);
-                case Hull.Mover: case Hull.Procession: return LandmarkOrder(u,op,target);
+                case Hull.Mover: case Hull.Procession: return LandmarkOrder(u,op,target,order);
                 case Hull.Sluice: case Hull.Sifter: case Hull.Thimble when op==FieldOp.Unload:
                     return HarvestOrder(u,op,target);
                 default: return FarOrder(u,op,target);

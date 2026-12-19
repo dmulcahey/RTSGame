@@ -45,6 +45,11 @@ namespace Crossing
                 if (RidgeAim(u, true) != null) return false;
                 if (fleets == 0) continue;
                 int reach = Config.Fog ? Math.Min(u.Range, FieldSight(u, true)) : u.Range;
+                if(layout.WorldScale)
+                {
+                    if(CoastalShotPossible(u,reach)) return false;
+                    continue;
+                }
                 if (!RidgeStats.Marine(u.Kind))
                 {
                     // Even an unarmed boat could still enter a shore gun's arc.
@@ -80,6 +85,52 @@ namespace Crossing
                         SeaWithinReach(site.X, site.Y, reach, site.HalfX, site.HalfY)) return false;
             }
             return true;
+        }
+
+        // A ship may turn to expose either end of the keel. Its maximum
+        // projection is half its length, never the larger navigation disc.
+        // Treat interference and movable blockers as temporary, as before.
+        private bool CoastalShotPossible(Unit gun,int reach)
+        {
+            bool sailing=RidgeStats.Marine(gun.Kind);
+            int hull=sailing ? RidgeScale.For(sides[gun.Seat],gun.Kind).HalfY : 0;
+            foreach(var target in units)
+            {
+                if(target.Seat==gun.Seat || target.Health<=0) continue;
+                if(RidgeStats.Marine(target.Kind))
+                {
+                    int extent=RidgeScale.For(sides[target.Seat],target.Kind).HalfY;
+                    if(sailing ? reach+hull+extent+2>=RidgeFleet.Separation :
+                        ReachesSea(CombatBody(gun),reach,extent)) return true;
+                }
+                else if(sailing && ReachesSea(CombatBody(target),reach,hull,
+                    target.Kind==Hull.Dock ? SiteOf(target) : (RidgeSite?)null)) return true;
+            }
+            if(sailing)
+            {
+                int rival=1-gun.Seat;
+                var shop=works[rival];
+                if(shop.Health>0 && shop.Phase!=SitePhase.None)
+                {
+                    var primary=shop.Footprint(rival,sides[rival]);
+                    if(ReachesSea(new RidgeBody(primary),reach,hull) ||
+                        !shop.Independent && sides[rival]==Side.Custodians &&
+                        ReachesSea(new RidgeBody(CampusReport.Service(rival,layout)),reach,hull)) return true;
+                }
+            }
+            return false;
+        }
+
+        private bool ReachesSea(RidgeBody target,int reach,int hull,RidgeSite? dock=null)
+        {
+            for(int i=0;i<target.Parts;i++)
+            {
+                var piece=target.Part(i);
+                var core=piece.Core;
+                if(SeaWithinReach(core.X,core.Y,reach,core.HalfX,core.HalfY,
+                    body:piece,hull:hull,dock:dock)) return true;
+            }
+            return false;
         }
 
         // Test the same products, slots and prices as a purchase. A cold shop
@@ -148,21 +199,25 @@ namespace Crossing
         // target. Check the survey's actual navigable millimetres, including
         // the inlet walls omitted from the list of landing beaches.
         private bool SeaWithinReach(int x, int y, int reach, int halfX = 0, int halfY = 0,
-            (int L, int T, int R, int B)? exclusion = null)
+            (int L, int T, int R, int B)? exclusion = null,RidgeBody? body=null,int hull=0,RidgeSite? dock=null)
         {
             var sea = layout.Coast;
             if (sea == null) return true;
             const int gap = RidgeCoast.StandOff;
-            int left = Math.Max(sea.Left + gap, x - halfX - reach);
-            int right = Math.Min(sea.Right - gap, x + halfX + reach);
-            int top = Math.Max(sea.Top + gap, y - halfY - reach);
-            int bottom = Math.Min(sea.ShelfTop - gap, y + halfY + reach);
+            int search=reach+hull+(body?.Radius??0);
+            int left = Math.Max(sea.Left + gap, x - halfX - search);
+            int right = Math.Min(sea.Right - gap, x + halfX + search);
+            int top = Math.Max(sea.Top + gap, y - halfY - search);
+            int bottom = Math.Min(sea.ShelfTop - gap, y + halfY + search);
             if (left > right || top > bottom) return false;
 
             bool Reaches(int sx, int sy)
             {
                 if (sy < top || sy > bottom) return false;
                 if (exclusion is { } box && sx >= box.L && sx <= box.R && sy >= box.T && sy <= box.B) return false;
+                if(body is RidgeBody shape)
+                    return (dock==null || dock.Value.Distance(sx,sy)>RidgeCoast.HullRadius) &&
+                        RidgeBody.Point(sx,sy,hull).To(shape).Square<=(long)reach*reach && sea.Navigable(sx,sy);
                 int tx = Math.Clamp(sx, x - halfX, x + halfX), ty = Math.Clamp(sy, y - halfY, y + halfY);
                 return RidgeSpan(sx, sy, tx, ty) <= (long)reach * reach && sea.Navigable(sx, sy);
             }
@@ -171,10 +226,21 @@ namespace Crossing
             // towards the target along X, then Y, without increasing range.
             // Each slide stops at the target, the map bound, or the first
             // millimetre outside one of the expanded land rectangles.
+            // With a rotated face, the minimum on an open water edge is
+            // opposite a real vertex or at an endpoint of the edge.
+            (int X,int Y) Corner(int i)
+            {
+                var site=body.GetValueOrDefault().Core;
+                return site.ToWorld((i&1)==0 ? -site.LocalHalfX : site.LocalHalfX,
+                    (i&2)==0 ? -site.LocalHalfY : site.LocalHalfY);
+            }
             bool Column(int sx)
             {
                 if (sx < left || sx > right) return false;
                 if (Reaches(sx, Math.Clamp(y, top, bottom))) return true;
+                if(body.HasValue)
+                    for(int i=0;i<4;i++)
+                        if(Reaches(sx,Math.Clamp(Corner(i).Y,top,bottom))) return true;
                 if (exclusion is { } box && (Reaches(sx, box.T - 1) || Reaches(sx, box.B + 1))) return true;
                 foreach (var land in sea.Land)
                     if (sx >= land.L - gap && sx <= land.R + gap &&
@@ -183,6 +249,15 @@ namespace Crossing
             }
 
             if (Column(Math.Clamp(x, left, right))) return true;
+            if(body.HasValue)
+                for(int i=0;i<4;i++)
+                    if(Column(Math.Clamp(Corner(i).X,left,right))) return true;
+            if(dock is RidgeSite lot)
+                for(int i=0;i<RidgeSite.Faces;i++)
+                {
+                    var stand=lot.ExitAt(i,RidgeCoast.HullRadius+1);
+                    if(stand.X>=left && stand.X<=right && Reaches(stand.X,stand.Y)) return true;
+                }
             if (exclusion is { } pier && (Column(pier.L - 1) || Column(pier.R + 1))) return true;
             foreach (var land in sea.Land)
                 if (Column(land.L - gap - 1) || Column(land.R + gap + 1)) return true;

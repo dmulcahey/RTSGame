@@ -84,10 +84,11 @@ namespace Crossing
         internal static HarvestLeg HarvestRoute(DuelView v,Contact mover,int node,
             Contact? source=null,(int X,int Y)? avoid=null)
         {
+            bool risk=v.Layout.WorldScale && ((source??mover).Flags&OrderFlags.Direct)!=0;
             int mask=v.Layout.OpenMask;
-            for(int i=0;i<v.Passages.Length;i++)
+            for(int i=0;!risk && i<v.Passages.Length;i++)
                 if(v.Passages[i].Warning>0 && (Math.Abs(mover.X-OriginX)>RidgeMap.GapHalf(i) ||
-                    Math.Abs(mover.Y-v.Layout.SpanY(i))>v.Layout.LaneClearance(i))) mask&=~(1<<i);
+                    Math.Abs(mover.Y-v.Layout.SpanYAt(i,mover.X))>v.Layout.LaneClearance(i))) mask&=~(1<<i);
             var board=v.Layout.WithPassages(mask);
             var options=new List<(long Cost,int Host,int Face,int X,int Y)>();
             List<(int L,int T,int R,int B)>? traffic=null;
@@ -96,7 +97,8 @@ namespace Crossing
                 foreach(var c in v.Units)
                 {
                     if(c.Id==mover.Id || c.Seat!=v.Seat || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;
-                    long gap=Duel.Gap(mover.Kind,c.Kind);
+                    if(board.WorldScale && c.Id==source?.Id) continue;
+                    long gap=board.WorldScale ? RidgeScale.Gap(mover.Kind,c.Kind) : Duel.Gap(mover.Kind,c.Kind);
                     long dx=c.TargetX-x,dy=c.TargetY-y;
                     if(dx*dx+dy*dy<gap*gap) return true;
                 }
@@ -107,22 +109,32 @@ namespace Crossing
                 var p=RidgeConvoy.Door(site,mover.Kind,i);
                 if(avoid.HasValue && p==avoid.Value || Taken(p.X,p.Y) ||
                     !RidgeConvoy.Fits(board,mover.Kind,p.X,p.Y) || !board.Visible(p.X,p.Y,site.X,site.Y)) return;
-                // A working Sifter needs both its scoop against the seam and
-                // the opposite stand clear for the Thimble it will call in.
+                long dx=mover.X-p.X,dy=mover.Y-p.Y;
+                long cost=dx*dx+dy*dy;
+                // Prefer room for a later collection, without reserving that
+                // space or refusing the current extraction on a scaled map.
                 if(mover.Kind==Hull.Sifter)
                 {
-                    var rear=RidgeConvoy.Door(new RidgeSite(mover.Id,v.Seat,mover.Kind,p.X,p.Y),Hull.Thimble,i);
-                    if(!RidgeConvoy.Fits(board,Hull.Thimble,rear.X,rear.Y) || !board.Visible(p.X,p.Y,rear.X,rear.Y)) return;
+                    var rig=new RidgeSite(board.WorldScale,mover.Id,v.Seat,mover.Kind,p.X,p.Y,
+                        board.WorldScale ? RidgeConvoy.Bearing(site.X-p.X,site.Y-p.Y) : 0);
+                    var rear=RidgeConvoy.Door(rig,Hull.Thimble,board.WorldScale ? 3 : i);
+                    if(!RidgeConvoy.Fits(board,Hull.Thimble,rear.X,rear.Y) || !board.Visible(p.X,p.Y,rear.X,rear.Y))
+                    {
+                        if(!board.WorldScale) return;
+                        cost+=1L<<48;
+                    }
                 }
-                long dx=mover.X-p.X,dy=mover.Y-p.Y;
-                options.Add((dx*dx+dy*dy,site.Id,i,p.X,p.Y));
+                options.Add((cost,site.Id,i,p.X,p.Y));
             }
             if(source!=null)
             {
                 int r=Duel.Gap(source.Kind,mover.Kind);
-                if(Math.Abs(mover.X-source.X)>r || Math.Abs(mover.Y-source.Y)>r)
+                if(!board.WorldScale && (Math.Abs(mover.X-source.X)>r || Math.Abs(mover.Y-source.Y)>r))
                     traffic=new List<(int,int,int,int)>{ (source.X-r,source.Y-r,source.X+r,source.Y+r) };
-                for(int i=0;i<4;i++)
+                // The rear is a local socket. Rotating the Sifter rotates
+                // its only receiving bay, even for an idle loaded machine.
+                if(board.WorldScale) Offer(new RidgeSite(source),3);
+                else for(int i=0;i<4;i++)
                 {
                     var p=RidgeConvoy.Door(new RidgeSite(source),mover.Kind,i);
                     if(source.NodeId>=0)
@@ -137,7 +149,10 @@ namespace Crossing
             else if(node>=0)
             {
                 var seam=board.Site(node);
-                var box=new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,PadHalfX,NodeHalfZ);
+                var size=RidgeScale.DryOre(seam.Type);
+                var box=board.WorldScale
+                    ? new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,size.HalfX,size.HalfY,worldScale:true)
+                    : new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,PadHalfX,NodeHalfZ);
                 for(int i=0;i<(mover.Kind==Hull.Sifter ? 4 : RidgeSite.Faces);i++) Offer(box,i);
             }
             else foreach(var c in v.Units)
@@ -147,12 +162,39 @@ namespace Crossing
             options.Sort();
             foreach(var p in options)
             {
-                var path=RidgeConvoy.Plan(board,mover.Kind,mover.X,mover.Y,p.X,p.Y,traffic);
-                if(path==null || FrontierCampus.Applies(board,v.Seat,mover.X,mover.Y,p.X,p.Y) &&
+                Stack<(int X,int Y)>? path;
+                if(board.WorldScale && source!=null && (mover.X,mover.Y)!=(p.X,p.Y))
+                    path=ToChute(board,new RidgeSite(source),mover.Kind,mover.X,mover.Y,p.X,p.Y,mover.Heading,null);
+                else path=RidgeConvoy.Plan(board,mover.Kind,mover.X,mover.Y,p.X,p.Y,traffic,
+                    board.WorldScale ? mover.Heading : -1);
+                if(path==null || !risk && FrontierCampus.Applies(board,v.Seat,mover.X,mover.Y,p.X,p.Y) &&
                     !FrontierCampus.Safe(v,mover.Speed,mover.X,mover.Y,path)) continue;
                 return new HarvestLeg(p.Host,p.Face,p.X,p.Y,path);
             }
             return default;
+        }
+
+        // A parked rig occupies less than its turning circle. A hauler has
+        // to enter the last leg straight, even after diverting around traffic.
+        internal static Stack<(int X,int Y)>? ToChute(RidgeMap board,RidgeSite rig,Hull kind,
+            double x,double y,int tx,int ty,int heading,List<(int L,int T,int R,int B)>? traffic)
+        {
+            int r=RidgeScale.Gap(rig.Kind,kind);
+            var lead=rig.ToWorld(0,(int)Math.Ceiling(Math.Sqrt(2)*r)+2);
+            int aim=RidgeConvoy.Bearing(tx-lead.X,ty-lead.Y);
+            if(!RidgeConvoy.Clear(board,kind,lead.X,lead.Y,tx,ty,aim)) return null;
+            if(Math.Abs(x-rig.X)>r || Math.Abs(y-rig.Y)>r)
+            {
+                traffic??=new List<(int,int,int,int)>();
+                traffic.Add((rig.X-r,rig.Y-r,rig.X+r,rig.Y+r));
+            }
+            var path=RidgeConvoy.Plan(board,kind,x,y,lead.X,lead.Y,traffic,heading);
+            if(path==null) return null;
+            var steps=path.ToArray();
+            path.Clear();
+            path.Push((tx,ty));
+            for(int i=steps.Length-1;i>=0;--i) path.Push(steps[i]);
+            return path;
         }
     }
 
@@ -292,7 +334,7 @@ namespace Crossing
             var door=RidgeConvoy.Door(SiteOf(host),u.Kind,u.Slot);
             if(Distance2(u,door.X,door.Y)>1 || !CurrentPassages.Visible(door.X,door.Y,Round(host.X),Round(host.Y)))
             { HarvestReturn(u,true); return; }
-            SetHull(u,host.X-u.X,host.Y-u.Y);
+            if(!AlignCollector(u,host.X-u.X,host.Y-u.Y)) return;
             DeliverSeam(u);
             if(u.Kind==Hull.Sluice) u.Detail.Charge=0;
             u.Standby=Standby.Ready;
@@ -333,7 +375,7 @@ namespace Crossing
             if(Distance2(u,u.DeliveryX,u.DeliveryY)>1 || remaining[u.NodeId]<=0 ||
                 !CurrentPassages.Visible(u.DeliveryX,u.DeliveryY,seam.X,seam.Y))
             { ReleaseTask(u); return; }
-            SetHull(u,seam.X-u.X,seam.Y-u.Y);
+            if(!AlignCollector(u,seam.X-u.X,seam.Y-u.Y)) return;
             bool starting=u.WorkTicks==0;
             if(!ExtractSeam(u))
             {
@@ -352,6 +394,26 @@ namespace Crossing
             if(u.Kind==Hull.Sluice) u.Detail.Charge=Tick;
             u.DropOnly=remaining[u.NodeId]==0;
             HarvestReturn(u);
+        }
+
+        private bool AlignCollector(Unit u,double dx,double dy)
+        {
+            if(layout.WorldScale)
+            {
+                int angle=Math.Abs(TravelHeading(u)-RidgeConvoy.Bearing(dx,dy));
+                // Rounding a socket to the nearest millimetre may change its
+                // bearing by one step. A real pivot needs the whole sweep.
+                if(Math.Min(angle,3600-angle)>1 && (!CurrentPassages.TurnClear(u.Kind,u.X,u.Y,u.X,u.Y) ||
+                    Conflict(u,u.X,u.Y,false)!=null))
+                {
+                    u.Standby=Standby.NoLane;
+                    return false;
+                }
+                if(u.Standby==Standby.NoLane) u.Standby=Standby.Ready;
+            }
+            SetHull(u,dx,dy);
+            if(layout.WorldScale) u.Heading=TravelHeading(u);
+            return true;
         }
 
         private void HarvestTransfer(Unit u,Unit carrier)
@@ -373,8 +435,8 @@ namespace Crossing
             if(carrier.Cargo!=0 || Distance2(carrier,rear.X,rear.Y)>1 ||
                 !CurrentPassages.Visible(rear.X,rear.Y,Round(u.X),Round(u.Y)))
             { BreakTransfer(u); return; }
-            SetHull(u,u.X-carrier.X,u.Y-carrier.Y);
-            SetHull(carrier,u.X-carrier.X,u.Y-carrier.Y);
+            if(!layout.WorldScale) SetHull(u,u.X-carrier.X,u.Y-carrier.Y);
+            if(!AlignCollector(carrier,u.X-carrier.X,u.Y-carrier.Y)) return;
             if(u.Detail.Left==0)
             {
                 u.Detail.Total=carrier.Detail.Total=u.Detail.Left=Config.GatherTicks;

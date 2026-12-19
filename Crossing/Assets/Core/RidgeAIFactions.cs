@@ -290,7 +290,7 @@ namespace Crossing
                 {
                     if(host.Bay==0 || host.State!=Work.Blocked || host.Detail.Offline || host.GridHeld!=0 ||
                         RidgeDesigns.Need(view,host.Next).Length!=0) continue;
-                    var lot=RidgeFabrication.Lot(new RidgeSite(host),host.Bay);
+                    var lot=RidgeFabrication.Lot(host);
                     if(UnderFire(view,lot.X,lot.Y)) continue;
                     foreach(var actor in ours)
                     {

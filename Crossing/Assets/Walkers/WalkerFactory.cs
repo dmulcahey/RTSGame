@@ -41,6 +41,7 @@ namespace Crossing
         // The terminal is a separate film mesh. Match the carrier's _FieldTime,
         // including during single-step inspection of a paused simulation.
         internal static readonly Vector3 AprilSeat = new Vector3(0, 1.09f, .319f);
+        internal static readonly Vector3 AprilSole = new Vector3(0,0,-.012f);
 
         public const float LightCycle = .96f;
         private static float Phase(float travel) => Mathf.Repeat(travel / LightCycle, 1) * (2 * Mathf.PI);
@@ -73,6 +74,22 @@ namespace Crossing
         // The longer rescue cycle would exceed the telescopic sleeve overlap.
         public const float HeavyCycle = .40f;
 
+        // Shared with the per-material link solver. The wider rear bearing
+        // bounds the entire diagonal, including a simultaneous planted turn.
+        private static Vector2 HeavyAnkle(bool shore) =>
+            shore ? new Vector2(.110f,.714f) : new Vector2(.089f,.737f);
+        private static Vector4 HeavySplay(bool shore) => shore
+            ? new Vector4(.424f,.076f,.076f,.32f) : new Vector4(.385f,0f,.047f,.32f);
+        private const float LightTrack = .395f, LightAnkle = .382f;
+
+        internal static float PlantRadius(bool armoured,bool shore,Vector3 size)
+        {
+            var splay = HeavySplay(shore);
+            float x = armoured ? splay.x + Mathf.Max(splay.y,splay.z) : LightTrack;
+            float z = armoured ? HeavyAnkle(shore).y : LightAnkle;
+            return new Vector2(size.x*x,size.z*z).magnitude;
+        }
+
         // Only the two Heavy chassis use these finishes. Keep the legacy
         // carrier, formation and shared light hulls on their authored paint.
         public static Material HeavyPaint(bool farShore)
@@ -84,12 +101,10 @@ namespace Crossing
             // opens 47 mm at the ankle. Both Far Shore pairs open 76 mm.
             Vector2 hip = farShore ? new Vector2(.570f, .334f) : new Vector2(.588f, .320f);
             Vector2 knee = farShore ? new Vector2(.383f, .589f) : new Vector2(.350f, .600f);
-            Vector2 ankle = farShore ? new Vector2(.110f, .714f) : new Vector2(.089f, .737f);
+            Vector2 ankle = HeavyAnkle(farShore);
             paint.SetVector("_HeavyLink", new Vector4(hip.x, hip.y, knee.x, knee.y));
             paint.SetVector("_HeavyFoot", new Vector4(ankle.x, ankle.y, HeavyCycle, .050f));
-            paint.SetVector("_HeavySplay", farShore
-                ? new Vector4(.424f, .076f, .076f, .32f)
-                : new Vector4(.385f, 0f, .047f, .32f));
+            paint.SetVector("_HeavySplay", HeavySplay(farShore));
             return paint;
         }
 
@@ -105,7 +120,8 @@ namespace Crossing
                 enableInstancing = true
             };
             // The contact solver, body sway and carrier mount share this stride.
-            paint.SetVector("_HeavyFoot", new Vector4(.089f, .382f, LightCycle, .083f));
+            paint.SetVector("_HeavyFoot", new Vector4(.089f, LightAnkle, LightCycle, .083f));
+            paint.SetVector("_HeavySplay", new Vector4(LightTrack,0,0,0));
             // Alpha flags the veteran’s ochre overhaul on the large removable skins.
             paint.SetVector("_StripeTint", veteran
                 ? new Vector4(.83f, .343f, .028f, 1)

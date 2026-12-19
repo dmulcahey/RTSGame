@@ -451,8 +451,17 @@ namespace Crossing
 
         // Fixed tower bearing or the weathered corner of the canopy. This
         // exposed fitting has no dependence on an attacker's position.
-        private static Vector3 Vent(Hull kind) => RidgeDesigns.Added(kind) ? RidgeSpecialistView.Vent(kind) : kind == Hull.Tower
-            ? new Vector3(.34f, 2.53f, 0) : new Vector3(1.58f, 3.625f, -1.27f);
+        private static Vector3 Vent(DuelView view,Contact target)
+        {
+            if (RidgeDesigns.Added(target.Kind)) return RidgeSpecialistView.Vent(target);
+            bool tower=target.Kind==Hull.Tower;
+            if(!target.WorldScale)
+                return tower ? new Vector3(.34f,2.53f,0) : new Vector3(1.58f,3.625f,-1.27f);
+            var fit=new RidgeBuildingFit(target.Seat==view.Seat ? view.Own : view.Rival,target.Kind);
+            var corner=tower ? new Vector3(fit.Ring*.2f,fit.Bearing,0) :
+                new Vector3(fit.Width*.30f,fit.Top,-fit.Depth*.30f);
+            return Quaternion.Euler(0,target.Heading*.1f,0)*corner+Vector3.up*RidgeIndustry.PadHeight;
+        }
 
         private static bool Smoking(Contact unit) => !RidgeStats.Mobile(unit.Kind) &&
             unit.BuildTicks == 0 && unit.Health > 0 && unit.Maximum > 0 && unit.Health <= .65f * unit.Maximum;
@@ -483,7 +492,7 @@ namespace Crossing
                 Vector3 vent = field.DamagePoint(view, u) ?? (u.Kind == Hull.Dock
                     ? field.FleetHitPoint(view, u, field.Member(u),
                         Quaternion.Euler(0, RidgeFleetView.Heading(view.Layout, u, 0), 0) * Vector3.right)
-                    : field.Member(u) + Vent(u.Kind));
+                    : field.Member(u) + Vent(view,u));
                 bool critical = u.Health <= .3f * u.Maximum;
                 VentSmoke(view, u, emitter, vent, critical);
                 smoke[u.Id] = (emitter,view.Tick + (critical ? 3 : 5));
@@ -553,6 +562,8 @@ namespace Crossing
             if (target == null) point = center + Vector3.up * .5f;
             else if (current && field.DamagePoint(view, target) is Vector3 scar) point = scar;
             else if (marine) point = field.FleetHitPoint(view, target, center, from);
+            else if (target.WorldScale && target.Kind is Hull.Base or Hull.Depot or Hull.Tower)
+                point = RidgeIndustry.ServicePoint(target,faction,center,from);
             else if (target.Kind == Hull.Base || target.Kind == Hull.Depot)
                 point = ServicePost(target.Kind, center, from);
             else if (target.Kind == Hull.Tower)
@@ -621,14 +632,19 @@ namespace Crossing
                 if (specialist) hit = field.SpecialistHitPoint(victim!,target,origin-target);
                 Vector3 displacement = Vector3.ProjectOnPlane(hit - origin, Vector3.up);
                 Vector3 aim = displacement.normalized;
-                // Only the Cutter needs the full horizontal distance to aim
-                // from the turret bearing ahead of its hull centre. This call
-                // owns recoil and alternating ports. Never sample it twice.
-                Vector3? port = Port(view, actor, shot, origin, actor.Kind == Hull.Cutter ? displacement : aim);
-                // The last hit lands on the same receiving face as a surviving hit.
+                // A shot receipt already gives the contacted wall of a scaled
+                // building. Do not subtract its physical radius a second time.
+                bool wall = victim != null && victim.WorldScale && victim.Kind is Hull.Base or Hull.Depot or Hull.Tower;
+                if (wall) hit.y = field.Member(victim!).y + height;
+                bool battery = actor.WorldScale && actor.Kind is Hull.Base or Hull.Tower;
+                // Each call drives a real recoil. A battery needs the final
+                // 3D endpoint, a cutter needs the full planar displacement.
+                Vector3? port = battery ? null : Port(view, actor, shot, origin,
+                    actor.Kind == Hull.Cutter ? displacement : aim);
                 if(torn!=null) hit=torn.Tear;
-                else if (!marine && !specialist && victim != null)
+                else if (!wall && !marine && !specialist && victim != null)
                     hit -= aim * Mathf.Min(RidgeField.Radius(view, victim), .45f * Vector3.Distance(port ?? origin, hit));
+                if (battery) port = Port(view, actor, shot, origin, hit - origin);
                 normal = (Vector3.up - aim * .88f).normalized;
                 if (port.HasValue && (hit - port.Value).sqrMagnitude > .001f)
                 {
@@ -651,7 +667,7 @@ namespace Crossing
             {
                 var scar = victim.X == shot.TX && victim.Y == shot.TY &&
                     RidgeSelection.Find(view, victim.Id) == victim ? field.DamagePoint(view, victim) : null;
-                surface = scar ?? target + Vent(victim.Kind);
+                surface = scar ?? target + Vent(view,victim);
             }
             if (level > 0)
             {

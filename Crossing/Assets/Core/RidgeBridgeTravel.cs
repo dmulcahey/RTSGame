@@ -1,0 +1,91 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    public sealed partial class RidgeMap
+    {
+        // Clip the swept centre line to the water interval, then test it
+        // against one continuous corridor. Two neighbouring or crossing
+        // projections must never combine to form a wider road.
+        private static bool WaterClip(double p,double d,double low,double high,ref double a,ref double b)
+        {
+            if (d==0) return p>=low && p<=high;
+            double t=(low-p)/d,u=(high-p)/d;
+            a=Math.Max(a,Math.Min(t,u)); b=Math.Min(b,Math.Max(t,u));
+            return a<=b;
+        }
+
+        public bool RiverClear(double x,double y,double tx,double ty,int halfX=0,int halfY=0,int heading=-1)
+        {
+            if(!FreeSpans) return true;
+            if(halfX<0 || halfY<0 || heading< -1 || heading>=3600) return false;
+            bool turning=heading<0 && halfX==halfY;
+            double angle=heading>0 ? heading*(Math.PI/1800) : 0;
+            double c=angle==0 ? 1 : Math.Cos(angle),s=angle==0 ? 0 : Math.Sin(angle);
+            double ex=Math.Abs(c)*halfX+Math.Abs(s)*halfY;
+            double ey=Math.Abs(c)*halfY+Math.Abs(s)*halfX;
+            if(x<OriginX-ThirdHalf-ex && tx<OriginX-ThirdHalf-ex ||
+                x>OriginX+ThirdHalf+ex && tx>OriginX+ThirdHalf+ex) return true;
+            double a=0,b=1,dx=tx-x,dy=ty-y;
+            if(!WaterClip(x-OriginX,dx,-ThirdHalf-ex,ThirdHalf+ex,ref a,ref b) ||
+                !WaterClip(y,dy,ShelfTop-ey,Bottom+ey,ref a,ref b)) return true;
+            double x0=x-OriginX+dx*a,x1=x-OriginX+dx*b;
+            double y0=y+dy*a,y1=y+dy*b;
+            for(int i=0;i<SpanCount;i++)
+            {
+                if((BuiltMask&(1<<i))==0) continue;
+                if(!Open(i))
+                {
+                    // The fixed bridges keep their bank-side leaves. Field
+                    // crossings lose the complete traffic surface on collapse.
+                    if(i>=2 || Math.Min(x0,x1)<=BreakHalf+ex && Math.Max(x0,x1)>=-BreakHalf-ex)
+                        continue;
+                }
+                var deck=new BridgeBody(SpanNearY(i),SpanFarY(i));
+                double allowance=LaneClearance(i)-(turning ? halfX :
+                    Math.Abs(s*deck.Cos-c*deck.Sin)*halfX+Math.Abs(c*deck.Cos+s*deck.Sin)*halfY);
+                if(allowance>=0 &&
+                    Math.Abs((y0-deck.Centre)*deck.Cos-x0*deck.Sin)<=allowance+.00001 &&
+                    Math.Abs((y1-deck.Centre)*deck.Cos-x1*deck.Sin)<=allowance+.00001) return true;
+            }
+            return false;
+        }
+
+        public IEnumerable<(int X,int Y)> RiverCorners(int halfX=0,int halfY=0)
+        {
+            if(!FreeSpans) yield break;
+            const int margin=8; // same offset as Battlefield's other graph corners
+            for(int i=0;i<SpanCount;i++)
+            {
+                if((BuiltMask&(1<<i))==0 || i>=2 && !Open(i)) continue;
+                var deck=new BridgeBody(SpanNearY(i),SpanFarY(i));
+                double allowance=LaneClearance(i)-(halfX==halfY ? halfX :
+                    Math.Abs(deck.Sin)*halfX+deck.Cos*halfY);
+                if(allowance<0) continue;
+                int shift=(int)Math.Floor(allowance/deck.Cos)-margin;
+                for(int sign=-1;sign<=1;sign+=2)
+                {
+                    int x=OriginX+sign*(ThirdHalf+halfX+margin);
+                    int centre=(int)Math.Round(SpanYAt(i,x));
+                    yield return (x,centre);
+                    if(shift<=0) continue;
+                    yield return (x,centre-shift);
+                    yield return (x,centre+shift);
+                }
+            }
+        }
+
+        // Resolve a collapse against the same rounded centre and oblique
+        // lane boundaries used for travel. The abutments remain on dry land.
+        internal bool OnFailedSection(int i,int x,int y)
+        {
+            if(Math.Abs((long)x-OriginX)>GapHalf(i)) return false;
+            if(!FreeSpans) return Math.Abs((long)y-SpanY(i))<=LaneClearance(i);
+            var deck=new BridgeBody(SpanNearY(i),SpanFarY(i));
+            return Math.Abs((y-deck.Centre)*deck.Cos-(x-OriginX)*deck.Sin)<=LaneClearance(i)+.00001;
+        }
+    }
+}

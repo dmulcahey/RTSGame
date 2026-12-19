@@ -23,8 +23,8 @@ namespace Crossing
             dest=default;
             path=null;
             length=double.PositiveInfinity;
-            bool north=layout.Site(node).Type!=0,automatic=worker.Duty!=Duty.Off;
-            var map=PassagePlan(worker.Seat,x,y);
+            bool north=layout.Site(node).Type!=0,automatic=worker.Duty!=Duty.Off, direct=Committed(worker);
+            var map=PassagePlan(worker,x,y);
             DuelView? report=null;
             // Only search the graph for producers which can beat the best
             // route so far, including the full span of their receiving lanes.
@@ -78,7 +78,7 @@ namespace Crossing
                     {
                         if(usable && p.Bound>length*length) break;
                         Stack<(int X,int Y)>? route;
-                        if(!automatic && FrontierCampus.Applies(map,worker.Seat,x,y,p.X,p.Y))
+                        if(!direct && !automatic && FrontierCampus.Applies(map,worker.Seat,x,y,p.X,p.Y))
                         {
                             if(report==null)
                             {

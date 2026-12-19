@@ -196,12 +196,31 @@ namespace Crossing
             captured = true;
         }
 
+        // A grove pairs its wood and leaf draws after planting. Resolve one
+        // authored design for both, including the same ratio at every LOD.
+        // Smaller shrubs and beds have no separate survey entry. Their prefab
+        // root is their editable frame, just as for the loose court instances.
+        internal static Vector3 PlantFactor(string name,Vector3 authored) => name switch
+        {
+            "QuayTierWood" or "QuayTierLeaf" => RidgeKit.Factor("QuayTier"),
+            "QuayParasolWood" or "QuayParasolLeaf" => RidgeKit.Factor("QuayParasol"),
+            "QuayUprightWood" or "QuayUprightLeaf" => RidgeKit.Factor("QuayUpright"),
+            "Fir" or "FirSlim" or "FirWide" or "Larch" or "LarchSlim" or "LarchWide"
+                => RidgeKit.Factor(name),
+            _ => authored
+        };
+
+        // Postmultiply so grade, site offsets, slope and yaw survive.
+        internal static Matrix4x4 PlantPose(Matrix4x4 matrix,Vector3 factor) =>
+            factor.Equals(Vector3.one) ? matrix : matrix*Matrix4x4.Scale(factor);
+
         private sealed class Stand
         {
             private readonly List<(Matrix4x4 matrix, Vector3 center, float extent)> sites = new();
             private readonly Level[] levels;
             private readonly float size;
             private readonly Vector3 focus;
+            private readonly Vector3 factor;
             private bool[]? covered;
             internal readonly bool Trunk;
             internal float Shed;
@@ -214,6 +233,7 @@ namespace Crossing
                     receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
                 };
                 var prefab = RidgeKit.RequirePrefab(name);
+                factor=PlantFactor(name,prefab.transform.localScale);
                 Trunk=name.EndsWith("Wood",System.StringComparison.Ordinal);
                 var group = prefab.GetComponent<LODGroup>();
                 size = group.size;
@@ -233,6 +253,8 @@ namespace Crossing
 
             internal void Add(Matrix4x4 matrix)
             {
+                // Settle the final frame before computing LOD and culling.
+                matrix=PlantPose(matrix,factor);
                 Vector3 s = matrix.lossyScale;
                 float extent = size*Mathf.Max(s.x,Mathf.Max(s.y,s.z));
                 sites.Add((matrix,matrix.MultiplyPoint3x4(focus),extent));
@@ -365,12 +387,14 @@ namespace Crossing
         internal static float PlantRadius(string key)
         {
             if (crownRadii.TryGetValue(key,out float radius)) return radius;
-            var group = RidgeKit.RequirePrefab(key).GetComponent<LODGroup>();
+            var prefab = RidgeKit.RequirePrefab(key);
+            var factor = RidgePlanting.PlantFactor(key,prefab.transform.localScale);
+            var group = prefab.GetComponent<LODGroup>();
             foreach (var lod in group.GetLODs())
             {
                 var b = lod.renderers[0].GetComponent<MeshFilter>().sharedMesh.bounds;
-                var corner = new Vector2(Mathf.Abs(b.center.x)+b.extents.x,
-                                         Mathf.Abs(b.center.z)+b.extents.z);
+                var corner = new Vector2((Mathf.Abs(b.center.x)+b.extents.x)*factor.x,
+                                         (Mathf.Abs(b.center.z)+b.extents.z)*factor.z);
                 radius = Mathf.Max(radius,corner.magnitude);
             }
             return crownRadii[key] = radius;

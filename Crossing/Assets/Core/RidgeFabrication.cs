@@ -14,10 +14,11 @@ namespace Crossing
             _ => default
         };
 
-        // Door zero in a report denotes no visible work. All other reports
-        // use the same one-based slot as the producer's paid assembly.
+        // Door zero denotes no visible work. Historical jobs use the slot
+        // itself. A scaled job has a precise, immutable working position.
         public static (int X, int Y) Location(Contact producer) =>
-            Location(new RidgeSite(producer),producer.Bay);
+            producer.WorldScale && producer.Bay!=0 ? (producer.PlannedX,producer.PlannedY) :
+                Location(new RidgeSite(producer),producer.Bay);
 
         internal static (int X, int Y) Location(RidgeSite site,byte bay) =>
             RidgeConvoy.Door(site,Product(site.Kind),bay-1);
@@ -25,24 +26,74 @@ namespace Crossing
         public static byte Stage(int total,int remaining) =>
             total<=0 ? (byte)0 : (byte)(Complete*(long)(total-Math.Clamp(remaining,0,total))/total);
 
-        // Keep the entire turning circle free of permanent works, even at a
-        // diagonal. Temporary traffic can obstruct the launch and move away.
+        public static RidgeSite Lot(Contact producer)=>producer.WorldScale && producer.Bay!=0 ?
+            new RidgeSite(true,producer.Id,producer.Seat,Product(producer.Kind),
+                producer.PlannedX,producer.PlannedY,producer.PlannedHeading) :
+            Lot(new RidgeSite(producer),producer.Bay);
+
+        // Historical tickets reserved the entire turning circle. Modern
+        // assembly occupies the body in its chosen orientation only.
         internal static RidgeSite Lot(RidgeSite producer,byte bay)
         {
             var p=Location(producer,bay);
             var product=Product(producer.Kind);
+            if(producer.WorldScale)
+                return new RidgeSite(true,producer.Id,producer.Seat,product,p.X,p.Y,producer.Heading);
             int r=RidgeConvoy.Radius(product);
             return new RidgeSite(producer.Id,producer.Seat,product,p.X,p.Y,r,r);
         }
 
         internal static bool Intersects(RidgeSite a,RidgeSite b) =>
-            Math.Abs((long)a.X-b.X)<=a.HalfX+b.HalfX && Math.Abs((long)a.Y-b.Y)<=a.HalfY+b.HalfY;
+            a.WorldScale || b.WorldScale ? a.Overlaps(b) :
+                Math.Abs((long)a.X-b.X)<=a.HalfX+b.HalfX && Math.Abs((long)a.Y-b.Y)<=a.HalfY+b.HalfY;
+
+        public static bool Started(Contact c)=>c.Bay!=0 &&
+            (!c.WorldScale || c.QueueTotal==0 || c.QueueTicks<c.QueueTotal);
 
         internal static bool Reserved(DuelView view,RidgeSite site)
         {
             foreach(var c in view.Units)
-                if(c.Bay!=0 && Intersects(Lot(new RidgeSite(c),c.Bay),site)) return true;
+                if(Started(c) && Intersects(Lot(c),site)) return true;
             return false;
+        }
+
+        private static bool Reaches(RidgeSite producer,RidgeSite body)=>
+            producer.Kind==Hull.Crane ?
+                RidgeActions.LiftReach(producer.X,producer.Y,body.X,body.Y) :
+                producer.Distance(body.X,body.Y)<=RidgeScale.Service(body.Kind)+1;
+
+        internal static string AssemblyNeed(DuelView view,Contact producer,Hull kind,Directive order)
+        {
+            if(!view.Layout.WorldScale || !RidgeDesigns.Landmark(kind) || order.Action!=Maneuver.Train ||
+                order.X!=(int)kind || order.Y!=0 || order.Unit!=producer.Id || Product(producer.Kind)!=kind ||
+                (uint)order.Heading>=3600 || !view.Layout.Contains(order.X2,order.Y2))
+                return "Choose an assembly point on the survey.";
+            var body=new RidgeSite(true,producer.Id,producer.Seat,kind,order.X2,order.Y2,order.Heading);
+            if(!Reaches(new RidgeSite(producer),body)) return "Choose a point within reach of this producer.";
+            return RidgeConvoy.Fits(view.Layout,kind,body.X,body.Y,body.Heading) ? "" :
+                "The assembled body needs unobstructed ground.";
+        }
+
+        private static byte Suggest(DuelView view,Contact host,RidgeSite producer)
+        {
+            byte result=0;
+            double score=double.PositiveInfinity;
+            bool occupied=true;
+            for(byte i=1;i<=RidgeSite.ExitCount;i++)
+            {
+                var area=Lot(producer,i);
+                if(!Reaches(producer,area) || !RidgeConvoy.Fits(view.Layout,area.Kind,area.X,area.Y,area.Heading)) continue;
+                bool busy=Reserved(view,area);
+                foreach(var c in view.Units)
+                    if(c.Health>0 && Duel.IndustryOverlap(area,view,c)) { busy=true;break; }
+                if(busy && !occupied) continue;
+                long dx=(long)host.RallyX-area.X,dy=(long)host.RallyY-area.Y;
+                double cost=host.HasRally ? dx*dx+dy*dy : i;
+                if(occupied==busy && cost>=score) continue;
+                score=cost;result=i;occupied=busy;
+                if(!occupied && !host.HasRally) break;
+            }
+            return result;
         }
 
         // Placement, the AI and payment see precisely the same surveyed map,
@@ -52,6 +103,7 @@ namespace Crossing
         {
             Hull kind=Product(host.Kind);
             var site=new RidgeSite(host);
+            if(view.Layout.WorldScale) return Suggest(view,host,site);
             byte choice=0;
             double best=double.PositiveInfinity;
             for(byte i=1;i<=RidgeSite.ExitCount;i++)
@@ -88,15 +140,61 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        // Cranes and substations produce one unique landmark each. The paid
+        // ticket already persists its nonzero Bay marker, and its producer's
+        // planned footprint persists independently of rally and stop orders.
+        private bool RidgeTrain(Unit producer,Directive order)
+        {
+            var kind=(Hull)order.X;
+            bool exact=(order.Flags&OrderFlags.Exact)!=0;
+            if(!layout.WorldScale || !RidgeDesigns.Landmark(kind))
+                return (!layout.WorldScale || !exact) && RidgeEnqueue(producer,kind,order.Y);
+            if(order.Y!=0 || RidgeFabrication.Product(producer.Kind)!=kind) return false;
+            var v=RidgeView(producer.Seat);
+            var host=Array.Find(v.Units,c=>c.Id==producer.Id);
+            if(host==null) return false;
+            RidgeSite lot;
+            if(exact)
+            {
+                if(RidgeFabrication.AssemblyNeed(v,host,kind,order)!="") return false;
+                lot=new RidgeSite(true,host.Id,host.Seat,kind,order.X2,order.Y2,order.Heading);
+            }
+            else
+            {
+                var bay=RidgeFabrication.Choose(v,host);
+                if(bay==0) return false;
+                lot=RidgeFabrication.Lot(new RidgeSite(host),bay);
+            }
+            if(!RidgeEnqueue(producer,kind,order.Y)) return false;
+            producer.PlannedX=lot.X;producer.PlannedY=lot.Y;producer.PlannedHeading=lot.Heading;
+            return true;
+        }
+
         private bool AssemblyLot(Unit producer,out RidgeSite area)
         {
             if(producer.Health>0 && producer.Training.Count!=0 && producer.Training.Peek().Bay!=0)
             {
-                area=RidgeFabrication.Lot(SiteOf(producer),producer.Training.Peek().Bay);
+                var job=producer.Training.Peek();
+                area=layout.WorldScale ?
+                    new RidgeSite(true,producer.Id,producer.Seat,job.Kind,producer.PlannedX,producer.PlannedY,producer.PlannedHeading) :
+                    RidgeFabrication.Lot(SiteOf(producer),job.Bay);
                 return true;
             }
             area=default;
             return false;
+        }
+
+        private bool AssemblyStarted(Unit producer,out RidgeSite area)=>
+            AssemblyLot(producer,out area) && (!layout.WorldScale || producer.QueueTicks<producer.Training.Peek().Duration);
+
+        private bool AssemblyClear(Unit producer)
+        {
+            if(!AssemblyLot(producer,out var area)) return false;
+            if(!RidgeConvoy.Fits(CurrentPassages,area.Kind,area.X,area.Y,area.Heading) ||
+                !WorksClear(area) || MeetsActiveBridge(area)) return false;
+            foreach(var other in units)
+                if(other!=producer && AssemblyStarted(other,out var lot) && area.Overlaps(lot)) return false;
+            return true;
         }
 
         private void ObserveAssembly(Unit producer,Contact c,int seat,bool all)
@@ -104,6 +202,11 @@ namespace Crossing
             if(!AssemblyLot(producer,out var area) ||
                 !all && producer.Seat!=seat && !RidgeVisible(seat,area.X,area.Y)) return;
             var job=producer.Training.Peek();
+            if(layout.WorldScale)
+            {
+                if(!all && producer.Seat!=seat && producer.QueueTicks>=job.Duration) return;
+                c.PlannedX=area.X;c.PlannedY=area.Y;c.PlannedHeading=area.Heading;
+            }
             c.Bay=job.Bay;
             c.Fabricated=RidgeFabrication.Stage(job.Duration,producer.QueueTicks);
         }

@@ -11,7 +11,8 @@ namespace Crossing
         private const int LeadGap = 1322, WalkerGap = 1702, MixedGap = 2102;
         private int searches;
 
-        private static int Gap(Unit a, Unit b) => Gap(a.Kind, b.Kind);
+        private int Gap(Unit a, Unit b) => layout.WorldScale
+            ? RidgeScale.Gap(a.Kind, b.Kind) : Gap(a.Kind, b.Kind);
         public static int Gap(Hull a, Hull b) =>
             RidgeStats.Marine(a) && RidgeStats.Marine(b) ? RidgeFleet.Separation :
             RidgeConvoy.Large(a) || RidgeConvoy.Large(b) ? RidgeConvoy.Radius(a) + RidgeConvoy.Radius(b) :
@@ -31,7 +32,9 @@ namespace Crossing
         private bool RidgeRoute(Unit u, int x, int y)
         {
             if (RidgeStats.Marine(u.Kind)) return SeaRoute(u,x,y);
-            if (u.Speed <= 0 || !RidgeConvoy.Fits(TravelFor(u.Seat),u.Kind,x,y)) return false;
+            var known = TravelFor(u.Seat);
+            if (u.Speed <= 0 || !known.Contains(x,y) ||
+                !(known.WorldScale && RidgeConvoy.Large(u.Kind)) && !RidgeConvoy.Fits(known,u.Kind,x,y)) return false;
             if (u.TargetX == x && u.TargetY == y && (u.Path?.Count > 0 || Distance2(u, x, y) < .000001))
                 return true;
             var route = FieldRoute(u, x, y);
@@ -52,8 +55,7 @@ namespace Crossing
             for (int i = 0; i < known.SpanCount; i++)
             {
                 if (!known.Open(i) || !PassageHazard(seat, i)) continue;
-                if (Math.Abs(Round(x) - RidgeLayout.OriginX) <= RidgeMap.GapHalf(i) &&
-                    Math.Abs(Round(y) - known.SpanY(i)) <= known.LaneClearance(i)) continue;
+                if (known.OnFailedSection(i,Round(x),Round(y))) continue;
                 mask &= ~(1 << i);
             }
             return known.WithPassages(mask);
@@ -62,22 +64,24 @@ namespace Crossing
         // Keep the directional lanes from Ridge Field. Approach and arrival
         // use the existing corner graph, as do local moves and clicks on a span.
         private Stack<(int X, int Y)>? FieldRoute(Unit u, int x, int y) =>
-            FieldRoute(u, x, y, PassagePlan(u.Seat, u.X, u.Y));
+            FieldRoute(u, x, y, PassagePlan(u, u.X, u.Y));
 
         private static Stack<(int X, int Y)>? FieldRoute(Unit u, int x, int y, RidgeMap map) =>
             RidgeStats.Marine(u.Kind) ? RidgeFleet.Plan(map,u.X,u.Y,x,y,u.Seat) :
-            RidgeConvoy.Large(u.Kind) ? RidgeConvoy.Plan(map,u.Kind,u.X,u.Y,x,y) :
-                FieldRoute(u.X, u.Y, x, y, map);
+            RidgeConvoy.Large(u.Kind) ? RidgeConvoy.Plan(map,u.Kind,u.X,u.Y,x,y,heading:TravelHeading(u)) :
+                FieldRoute(u.X, u.Y, x, y, map, u.Kind);
 
         // Price the same directional lanes from an intended pickup or a
         // producer door without moving the actor or replacing its orders.
-        internal static Stack<(int X, int Y)>? FieldRoute(double sx, double sy, int x, int y, RidgeMap map)
+        internal static Stack<(int X, int Y)>? FieldRoute(double sx, double sy, int x, int y, RidgeMap map,
+            Hull kind=Hull.Worker)
         {
             const int centre = RidgeLayout.OriginX, bank = RidgeLayout.Bank;
             const int laneEnd = bank - 3000;
             int dir = sx <= centre - bank && x >= centre + bank ? 1 :
                 sx >= centre + bank && x <= centre - bank ? -1 : 0;
-            if (dir == 0 || map.Wilds && map.Clear(sx,sy,x,y)) return map.Route(sx, sy, x, y);
+            if (dir == 0 || map.FreeSpans || map.Wilds && RidgeConvoy.Clear(map,kind,sx,sy,x,y))
+                return RidgeConvoy.Plan(map,kind,sx,sy,x,y);
             if (map.OpenMask == 0) return null;
             int entry = centre - dir * laneEnd, exit = centre + dir * laneEnd;
             double Cost(int lane)
@@ -91,17 +95,18 @@ namespace Crossing
             for (int i = 0; i < map.SpanCount; i++)
             {
                 if (!map.Open(i)) continue;
-                int shift = Math.Min(i == 0 ? 2400 : 1800, map.LaneClearance(i) - RidgeLayout.Clearance);
+                int wall = map.WorldScale ? RidgeScale.Wall(kind) : RidgeLayout.Clearance;
+                int shift = Math.Min(i == 0 ? 2400 : 1800, map.LaneClearance(i) - wall);
                 int candidate = map.SpanY(i) + dir * Math.Max(0,shift);
                 double cost = Cost(candidate);
                 if (cost >= best) continue;
                 best = cost;
                 lane = candidate;
             }
-            var approach = map.Route(sx, sy, entry, lane);
-            var path = map.Route(exit, lane, x, y);
-            if (path == null || approach == null || !map.Clear(entry, lane, exit, lane))
-                return map.Route(sx, sy, x, y);
+            var approach = RidgeConvoy.Plan(map,kind,sx,sy,entry,lane);
+            var path = RidgeConvoy.Plan(map,kind,exit,lane,x,y);
+            if (path == null || approach == null || !RidgeConvoy.Clear(map,kind,entry,lane,exit,lane))
+                return RidgeConvoy.Plan(map,kind,sx,sy,x,y);
             path.Push((exit, lane));
             var inOrder = approach.ToArray();
             for (int i = inOrder.Length - 1; i >= 0; i--) path.Push(inOrder[i]);
@@ -115,7 +120,7 @@ namespace Crossing
             foreach (var u in units)
             {
                 if (u.Seat != seat || u.Health <= 0 || u.Speed <= 0 || RidgeStats.Marine(u.Kind) || !(u.Path?.Count > 0)) continue;
-                var map = PassagePlan(seat, u.X, u.Y);
+                var map = PassagePlan(u, u.X, u.Y);
                 double x = u.X, y = u.Y;
                 bool broken = false;
                 foreach (var point in u.Path)
@@ -126,7 +131,7 @@ namespace Crossing
                 }
                 if (!broken) continue;
                 var path = FieldRoute(u, u.TargetX, u.TargetY, map);
-                if (!SafeTrip(u, path))
+                if (!Committed(u) && !SafeTrip(u, path))
                 {
                     path = null;
                     // The cheapest route may be threatened while the other
@@ -152,11 +157,13 @@ namespace Crossing
             (RidgeStats.Marine(u.Kind) ? RidgeFleet.Navigable(CurrentPassages,x,y,u.Seat) : RidgeConvoy.Fits(CurrentPassages,u.Kind,x,y)) &&
             Conflict(u,x,y,false)==null;
 
-        private Unit? Conflict(Unit u, double x, double y,bool sweep=true)
+        private Unit? Conflict(Unit u, double x, double y,bool sweep=true,
+            ReadOnlySpan<(double X,double Y)> before=default)
         {
             bool sea=RidgeStats.Marine(u.Kind);
-            foreach (var v in units)
+            for (int i=0;i<units.Count;i++)
             {
+                var v=units[i];
                 if (v == u || v.Health <= 0 || v.Speed <= 0 || sea!=RidgeStats.Marine(v.Kind)) continue;
                 if(sea)
                 {
@@ -164,6 +171,21 @@ namespace Crossing
                     continue;
                 }
                 int r = Gap(u, v);
+                if (sweep && layout.WorldScale)
+                {
+                    // Earlier actors have already moved. Check the relative
+                    // segment across the same tick, including independently
+                    // rounded endpoints used for player interpolation.
+                    var from=before.IsEmpty ? (v.X,v.Y) : before[i];
+                    double ax=u.X-from.X,ay=u.Y-from.Y,bx=x-v.X,by=y-v.Y;
+                    if (ax>r+1 && bx>r+1 || ax< -r-1 && bx< -r-1 ||
+                        ay>r+1 && by>r+1 || ay< -r-1 && by< -r-1) continue;
+                    if ((RidgeFleet.Obstructs(0,0,ax,ay,bx,by,r) ||
+                        RidgeFleet.Obstructs(0,0,Round(u.X)-Round(from.X),Round(u.Y)-Round(from.Y),
+                            Round(x)-Round(v.X),Round(y)-Round(v.Y),r)) &&
+                        !AlignedTrafficClear(u,x,y,v,from)) return v;
+                    continue;
+                }
                 if (sweep && (RidgeConvoy.Large(u.Kind) || RidgeConvoy.Large(v.Kind)))
                 {
                     if (RidgeFleet.Obstructs(v.X,v.Y,u.X,u.Y,x,y,r)) return v;
@@ -172,7 +194,7 @@ namespace Crossing
                 if(Math.Abs(v.X - x) > r || Math.Abs(v.Y - y) > r) continue;
                 if (Distance2(v, x, y) < (long)r * r) return v;
             }
-            return null;
+            return layout.WorldScale && !sea ? RampObstruction(u,x,y,sweep) : null;
         }
 
         private static bool Waiting(Unit u) => !(u.Path?.Count > 0) || u.Stalled >= Rate / 2;
@@ -187,6 +209,27 @@ namespace Crossing
             double dx = u.X - v.X, dy = u.Y - v.Y;
             if (Math.Max(Math.Abs(dx), Math.Abs(dy)) > gap + 4 ||
                 Math.Max(Math.Abs(u.TargetX - v.X), Math.Abs(u.TargetY - v.Y)) <= gap + 3) return null;
+            if(layout.WorldScale && RidgeConvoy.Large(u.Kind) && dx*dx+dy*dy<(double)gap*gap)
+            {
+                // A long chassis may be beside a parked rig, inside turning
+                // clearance. Back along the current axis until a turn fits.
+                // A diagonal approach cannot escape with a sideways step.
+                int heading=TravelHeading(u);
+                double a=heading*(Math.PI/1800),fx=Math.Sin(a),fy=-Math.Cos(a);
+                if(fx*dx+fy*dy<0) { fx=-fx; fy=-fy; }
+                double Reach(double offset,double component) => Math.Abs(component)<1e-8 ? double.PositiveInfinity :
+                    (Math.Sign(component)*(gap+12)-offset)/component;
+                double run=Math.Min(Reach(dx,fx),Reach(dy,fy));
+                // Integer endpoints must preserve the original quantized
+                // bearing. Allow a few millimetres for rounding at short runs.
+                for(int i=0;i<=32;i++,run+=1)
+                {
+                    int x=Round(u.X+fx*run),y=Round(u.Y+fy*run);
+                    if(RidgeConvoy.Bearing(x-u.X,y-u.Y)%1800!=heading%1800) continue;
+                    if(Walkable(u,x,y) && Conflict(u,x,y)==null) return (x,y);
+                }
+                return null;
+            }
             for (int i = 0; i < 2; i++)
             {
                 bool across = (Math.Abs(dx) >= Math.Abs(dy)) == (i == 0);
@@ -226,10 +269,13 @@ namespace Crossing
                 boxes.Add((x - r, y - r, x + r, y + r));
             }
             var path = sea ? RidgeFleet.Plan(TravelFor(u.Seat),sx,sy,u.TargetX,u.TargetY,u.Seat,boxes) :
-                RidgeConvoy.Large(u.Kind) ? RidgeConvoy.Plan(PassagePlan(u.Seat,sx,sy),u.Kind,sx,sy,u.TargetX,u.TargetY,boxes) :
+                layout.WorldScale && u.Kind==Hull.Thimble && u.Detail.Mode==FieldOp.Transfer && !u.Returning &&
+                    Find(u.Detail.Partner) is { Kind: Hull.Sifter } rig ?
+                    RidgeActions.ToChute(PassagePlan(u,sx,sy),SiteOf(rig),u.Kind,sx,sy,u.TargetX,u.TargetY,TravelHeading(u),boxes) :
+                RidgeConvoy.Large(u.Kind) ? RidgeConvoy.Plan(PassagePlan(u,sx,sy),u.Kind,sx,sy,u.TargetX,u.TargetY,boxes,TravelHeading(u)) :
                 NorthernJob(u)
                 ? FrontierCampus.Plan(NorthReport(u),u.Speed,sx,sy,u.TargetX,u.TargetY,boxes)
-                : PassagePlan(u.Seat, sx, sy).Route(sx, sy, u.TargetX, u.TargetY, boxes);
+                : RidgeConvoy.Plan(PassagePlan(u,sx,sy),u.Kind,sx,sy,u.TargetX,u.TargetY,boxes);
             if (path == null) return false;
             if (exit.HasValue) path.Push(exit.Value);
             u.Path = path;
@@ -239,7 +285,8 @@ namespace Crossing
 
         private bool Walkable(Unit u, double x, double y) =>
             RidgeStats.Marine(u.Kind) ? RidgeFleet.Clear(CurrentPassages,u.Seat,u.X,u.Y,x,y) :
-                !CurrentPassages.Blocked(Round(x), Round(y)) && RidgeConvoy.Clear(CurrentPassages,u.Kind,u.X,u.Y,x,y);
+                (CurrentPassages.WorldScale || !CurrentPassages.Blocked(Round(x), Round(y))) &&
+                RidgeConvoy.Clear(CurrentPassages,u.Kind,u.X,u.Y,x,y,TravelHeading(u));
 
         // Look one body radius ahead while there is still room to use the
         // corner graph. A square obstacle cannot enclose either graph endpoint.
@@ -255,7 +302,8 @@ namespace Crossing
 
         // A waiting unit holds its footprint. Keep the same passing side through
         // contact. Opposite directions naturally take opposite sides head-on.
-        private bool Pass(Unit u, Unit other, double vx, double vy, double step)
+        private bool Pass(Unit u, Unit other, double vx, double vy, double step,
+            ReadOnlySpan<(double X,double Y)> before)
         {
             double nx = u.X - other.X, ny = u.Y - other.Y;
             double length = Math.Sqrt(nx * nx + ny * ny);
@@ -270,11 +318,13 @@ namespace Crossing
                     // A parked vehicle next to a rail can only be passed on
                     // its open side. Decide before turning into the pinch.
                     var known = TravelFor(u.Seat);
+                    double Centre(int index) => known.FreeSpans ? known.SpanYAt(index,other.X) : known.SpanY(index);
                     int span = 0;
                     for (int i = 1; i < layout.SpanCount; i++)
-                        if (Math.Abs(other.Y - known.SpanY(i)) < Math.Abs(other.Y - known.SpanY(span)))
+                        if ((!known.FreeSpans || known.Open(i)) &&
+                            Math.Abs(other.Y - Centre(i)) < Math.Abs(other.Y - Centre(span)))
                             span = i;
-                    int lane = known.SpanY(span);
+                    double lane = Centre(span);
                     int room = known.LaneClearance(span) - Gap(u, other);
                     if (other.Y - lane < -room) u.Turn = Math.Sign(nx);
                     else if (other.Y - lane > room) u.Turn = -Math.Sign(nx);
@@ -285,7 +335,7 @@ namespace Crossing
                 int turn = side == 0 ? u.Turn : -u.Turn;
                 double x = u.X - turn * ny * step / length;
                 double y = u.Y + turn * nx * step / length;
-                if (!Walkable(u, x, y) || Conflict(u, x, y) != null)
+                if (!Walkable(u, x, y) || Conflict(u,x,y,before:before) != null)
                 {
                     // At a rail, let the oncoming mover take the open side.
                     if (!Waiting(other) && u.Stalled < Rate / 2) return false;
@@ -299,7 +349,7 @@ namespace Crossing
             return false;
         }
 
-        private void RidgeMove(Unit u)
+        private void RidgeMove(Unit u,ReadOnlySpan<(double X,double Y)> before)
         {
             if (u.Health <= 0 || u.Speed <= 0 || u.Path == null || u.Path.Count == 0) return;
             var p = u.Path.Peek();
@@ -326,7 +376,7 @@ namespace Crossing
                 // on stale information. Never inspect a hidden future step.
                 var known = TravelFor(u.Seat);
                 if (known!=CurrentPassages && (RidgeStats.Marine(u.Kind)
-                    ? RidgeFleet.Clear(known,u.Seat,u.X,u.Y,x,y) : RidgeConvoy.Clear(known,u.Kind,u.X,u.Y,x,y)))
+                    ? RidgeFleet.Clear(known,u.Seat,u.X,u.Y,x,y) : RidgeConvoy.Clear(known,u.Kind,u.X,u.Y,x,y,TravelHeading(u))))
                 {
                     HoldRoute(u);
                     return;
@@ -338,7 +388,7 @@ namespace Crossing
                 else if (y != u.Y && Walkable(u, u.X, y)) x = u.X;
                 else return;
             }
-            var blocker = Conflict(u, x, y);
+            var blocker = Conflict(u,x,y,before:before);
             if (blocker != null)
             {
                 u.Stalled++;
@@ -353,7 +403,7 @@ namespace Crossing
                 // queue forever behind a slow or stationary convoy.
                 if (!Waiting(blocker) && u.Stalled < Rate / 2 &&
                     vx * (blocker.TargetX - blocker.X) + vy * (blocker.TargetY - blocker.Y) > 0) return;
-                if (!Pass(u, blocker, vx, vy, speed) || u.Stalled >= Rate) Detour(u, blocker);
+                if (!Pass(u,blocker,vx,vy,speed,before) || u.Stalled >= Rate) Detour(u, blocker);
                 return;
             }
             u.X = x;
@@ -365,6 +415,12 @@ namespace Crossing
         private void RidgeTravel()
         {
             searches = 2;
+            // This scratch span exists only during movement. Boarding,
+            // deployment and casualty removal occur outside the loop.
+            int count=layout.WorldScale ? units.Count : 0;
+            Span<(double X,double Y)> before=count<=RidgeCapacity.Contacts ?
+                stackalloc (double,double)[count] : new (double,double)[count];
+            for (int i=0;i<count;i++) before[i]=(units[i].X,units[i].Y);
             // Rotate the first mover across the current live roster. Avoidance
             // belongs to the unit, so a casualty never changes another retry.
             for (int i = 0; i < units.Count; i++)
@@ -372,7 +428,7 @@ namespace Crossing
                 var u = units[(Tick + i) % units.Count];
                 double x=u.X, y=u.Y;
                 if(layout.Frontier) ReviewNorth(u);
-                if (!EscortRegroup(u)) RidgeMove(u);
+                if (!FerryCrossing(u) && !IntentHold(u) && !EscortRegroup(u)) RidgeMove(u,before);
                 bool sea=RidgeStats.Marine(u.Kind);
                 if(u.X!=x || u.Y!=y)
                 {
@@ -381,6 +437,16 @@ namespace Crossing
                         bool forward=(u.X-x)*slip.DX+(u.Y-y)*slip.DY>0 && u.FaceX*slip.DX+u.FaceY*slip.DY>0;
                         int sign=forward?1:-1;
                         SetHull(u,sign*slip.DX,sign*slip.DY);
+                    }
+                    else if (layout.WorldScale && RidgeConvoy.Large(u.Kind))
+                    {
+                        int line=RidgeConvoy.Bearing(u.X-x,u.Y-y);
+                        // Back out without flipping a long chassis in a
+                        // passage that only has room for straight travel.
+                        if ((line+1800)%3600!=TravelHeading(u) ||
+                            CurrentPassages.TurnClear(u.Kind,x,y,x,y) && Conflict(u,x,y,false)==null)
+                            SetHull(u,u.X-x,u.Y-y);
+                        u.Heading=TravelHeading(u);
                     }
                     else SetHull(u,u.X-x,u.Y-y);
                 }

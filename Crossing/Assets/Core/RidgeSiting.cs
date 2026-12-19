@@ -10,9 +10,9 @@ namespace Crossing
     // input. Occupation of a hidden lot is resolved by the crew on arrival.
     public static partial class RidgeSiting
     {
-        public const int MaxStructures=RidgeConfig.MaxBuildingsPerSide;
-        public const int MaxContacts=RidgeMap.Players*(RidgeEconomy.Capacity+MaxStructures);
-        public const int MaxRemembered=4*MaxStructures;
+        public const int MaxStructures=RidgeCapacity.Sites;
+        public const int MaxContacts=RidgeCapacity.Contacts;
+        public const int MaxRemembered=RidgeCapacity.Remembered;
 
         public static bool IsPlacement(Maneuver action) =>
             action is Maneuver.PlaceBase or Maneuver.PlaceDepot or Maneuver.PlaceTower or Maneuver.PlaceDock
@@ -88,6 +88,8 @@ namespace Crossing
             if(!v.Layout.FreePlacement || cap==0) return "Choose a building.";
             var crew=Worker(v,worker);
             if(crew==null) return "Select a worker.";
+            if(v.Layout.WorldScale && RidgeCapacity.SiteCount(v,worker)>=RidgeCapacity.Sites)
+                return $"Site capacity {RidgeCapacity.Sites} reached.";
             if(Count(v,kind,worker)>=cap) return $"Building limit {cap} reached.";
             int cost=v.Config.Price(kind), rare=v.Config.RareCost(kind);
             if(v.Stock+crew.PaidAlloy<cost) return $"Need {cost} alloy.";
@@ -95,19 +97,19 @@ namespace Crossing
             return "";
         }
 
-        public static string Probe(DuelView v,int worker,Hull kind,int x,int y)
+        public static string Probe(DuelView v,int worker,Hull kind,int x,int y,int heading=0)
         {
             string error=Ready(v,worker,kind);
             if(error.Length!=0) return error;
             RidgeSite? site=null;
-            return CheckPosition(v,Worker(v,worker)!,kind,x,y,ref site,out _);
+            return CheckPosition(v,Worker(v,worker)!,kind,x,y,ref site,out _,heading);
         }
 
         // One pointer position, one seat report. A nearer worker may be on
         // an island or across a closed span. Check routes in preference order
         // and stop at the first reachable crew, including on paid resumes.
         public static Contact? SelectBuilder(DuelView v,IReadOnlyCollection<int> selected,
-            Hull kind,int x,int y,out string reason,int foundation=0)
+            Hull kind,int x,int y,out string reason,int foundation=0,int heading=0)
         {
             var pool=ArrayPool<(int Rank,long Distance,int Id,int Index)>.Shared;
             var candidates=pool.Rent(v.Units.Length);
@@ -133,7 +135,7 @@ namespace Crossing
                     reason=foundation==0 ? Ready(v,crew.Id,kind) : ResumeProbe(v,crew.Id,foundation);
                     if(reason.Length>0) { unavailable??=reason; continue; }
                     if(foundation!=0) return crew;
-                    reason=CheckPosition(v,crew,kind,x,y,ref site,out bool sharedBlock);
+                    reason=CheckPosition(v,crew,kind,x,y,ref site,out bool sharedBlock,heading);
                     if(reason.Length==0) return crew;
                     if(sharedBlock) return null;
                     blocked??=reason;
@@ -147,12 +149,16 @@ namespace Crossing
         // Fit is common to the group. A reservation can be released only
         // by its own worker, and reachability depends on the worker's bank.
         private static string CheckPosition(DuelView v,Contact crew,Hull kind,int x,int y,
-            ref RidgeSite? checkedSite,out bool sharedBlock)
+            ref RidgeSite? checkedSite,out bool sharedBlock,int heading=0)
         {
-            var site=checkedSite ?? Site(v.Layout,0,v.Seat,kind,x,y);
+            sharedBlock=true;
+            if((uint)heading>=3600 || heading!=0 && !v.Layout.WorldScale || !v.Layout.Contains(x,y))
+                return "Position or heading outside this map.";
+            var site=checkedSite ?? Site(v.Layout,0,v.Seat,kind,x,y,heading);
             sharedBlock=!checkedSite.HasValue && !v.Layout.Fits(site);
             if(sharedBlock) return kind==Hull.Dock ?
-                "Needs a clear shore, service face and launch lane." : "Needs clear, level land.";
+                v.Layout.WorldScale ? "The dock needs a supported shore and deep water." : "Needs a clear shore, service face and launch lane." :
+                v.Layout.WorldScale ? "The foundation needs unoccupied, supported ground." : "Needs clear, level land.";
             if(RidgeActions.PadReserved(v,site)) return RidgeFabrication.Reserved(v,site) ?
                 "Reserved assembly bay." : "Reserved return pad.";
             checkedSite=site;
@@ -161,11 +167,11 @@ namespace Crossing
             foreach(var c in v.Units)
             {
                 if(c.Seat!=v.Seat || c.Id==worker || !c.Placement || c.FoundationId!=0) continue;
-                var other=Site(v.Layout,0,v.Seat,c.PlannedKind,c.PlannedX,c.PlannedY);
-                if(Math.Abs(other.X-site.X)<=site.HalfX+other.HalfX && Math.Abs(other.Y-site.Y)<=site.HalfY+other.HalfY)
+                var other=Site(v.Layout,0,v.Seat,c.PlannedKind,c.PlannedX,c.PlannedY,c.PlannedHeading);
+                if(v.Layout.WorldScale ? site.Overlaps(other) : Math.Abs(other.X-site.X)<=site.HalfX+other.HalfX && Math.Abs(other.Y-site.Y)<=site.HalfY+other.HalfY)
                     return "Another worker has reserved this site.";
             }
-            return Access(v,crew,site,out sharedBlock);
+            return v.Layout.WorldScale ? "" : Access(v,crew,site,out sharedBlock);
         }
 
         public static string ResumeProbe(DuelView v,int worker,int id)
@@ -179,8 +185,8 @@ namespace Crossing
                 if(c.Id==id && c.BuildTicks>0 && !RidgeStats.Mobile(c.Kind)) foundation=c;
                 if(c.Id!=worker && c.Placement && c.FoundationId==id) return "A worker is already building here.";
             }
-            return foundation==null ? "Choose an unfinished building." :
-                Access(v,crew,Site(v.Layout,id,v.Seat,foundation.Kind,foundation.X,foundation.Y),out _);
+            return foundation==null ? "Choose an unfinished building." : v.Layout.WorldScale ? "" :
+                Access(v,crew,Site(v.Layout,id,v.Seat,foundation.Kind,foundation.X,foundation.Y,foundation.Heading),out _);
         }
 
         private static string Access(DuelView v,Contact crew,RidgeSite site,out bool noFace)
@@ -215,7 +221,9 @@ namespace Crossing
         public static bool InUse(DuelView v,RidgeSite site,int builder)
         {
             foreach(var u in v.Units)
-                if(u.Id!=builder && u.Health>0 && Duel.OccupiesSite(site,u.Kind,u.X,u.Y)) return true;
+                if(u.Id!=builder && u.Health>0 && (site.WorldScale ?
+                    Duel.OnFootprint(v.Layout,site,u.Seat==v.Seat ? v.Own : v.Rival,u.Kind,u.X,u.Y,u.Heading,u.FaceX,u.FaceY) :
+                    Duel.OccupiesSite(site,u.Kind,u.X,u.Y))) return true;
             foreach(var wreck in v.Wrecks)
                 if(site.Contains(wreck.X,wreck.Y)) return true;
             return false;
@@ -224,10 +232,11 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private RidgeSite SiteOf(Unit u) => RidgeSiting.Site(layout,u.Id,u.Seat,u.Kind,Round(u.X),Round(u.Y));
+        private RidgeSite SiteOf(Unit u) => RidgeSiting.Site(layout,u.Id,u.Seat,u.Kind,Round(u.X),Round(u.Y),u.Heading);
 
         private bool SiteVisible(int seat,RidgeSite site)
         {
+            if(layout.WorldScale) return BodyVisible(seat,site);
             if(RidgeSiting.TryShore(layout,site,out var shore))
                 return RidgeVisible(seat,shore.X,shore.Y);
             if(RidgeDesigns.Added(site.Kind)) return BodyVisible(seat,site.Kind,site.X,site.Y);
@@ -267,7 +276,7 @@ namespace Crossing
                 if(BothReady && Config.Fog)
                     foreach(var prior in known.Structures)
                     {
-                        if(siteBuffer.Count==RidgeSiting.MaxRemembered) break;
+                        if(siteBuffer.Count==(layout.WorldScale ? RidgeSiting.MaxRemembered : 4*RidgeConfig.MaxBuildingsPerSide)) break;
                         if(prior.Seat==seat || SiteVisible(seat,prior)) continue;
                         // A transported shop keeps its ID. Seeing it at a new
                         // address supersedes even an unseen memory of its pad.
@@ -316,7 +325,7 @@ namespace Crossing
                 !RidgeStanding.Valid(order.Action,worker.Id,order.X,order.Y)) return false;
             bool resume=order.Action==Maneuver.ResumeSite;
             if(worker.State==Work.Build && (resume ? worker.Foundation==order.X :
-                worker.PlannedKind==RidgeSiting.Kind(order.Action) && worker.PlannedX==order.X && worker.PlannedY==order.Y))
+                worker.PlannedKind==RidgeSiting.Kind(order.Action) && worker.PlannedX==order.X && worker.PlannedY==order.Y && worker.PlannedHeading==order.Heading))
                 return true;
             var view=RidgeView(worker.Seat);
             Unit? foundation=null;
@@ -331,35 +340,72 @@ namespace Crossing
             else
             {
                 var kind=RidgeSiting.Kind(order.Action);
-                if(RidgeSiting.Probe(view,worker.Id,kind,order.X,order.Y).Length!=0) return false;
-                site=RidgeSiting.Site(view.Layout,0,worker.Seat,kind,order.X,order.Y);
+                if(RidgeSiting.Probe(view,worker.Id,kind,order.X,order.Y,order.Heading).Length!=0) return false;
+                site=RidgeSiting.Site(view.Layout,0,worker.Seat,kind,order.X,order.Y,order.Heading);
             }
-            var map=PassagePlan(worker.Seat,worker.X,worker.Y);
+            bool routed=RouteBuilder(worker,site);
+            if(!routed && !layout.WorldScale) return false;
+            ReleaseTask(worker);
+            worker.Escrow=resume ? 0 : Config.Price(site.Kind);
+            worker.RareEscrow=resume ? 0 : Config.RareCost(site.Kind);
+            stock[worker.Seat]-=worker.Escrow;
+            rare[worker.Seat]-=worker.RareEscrow;
+            worker.SiteTerms=resume ? null : QuoteStats(worker.Seat,site.Kind);
+            worker.ConstructionTicks=foundation?.ConstructionTicks ?? Config.Duration(site.Kind);
+            worker.State=Work.Build;
+            worker.PlannedKind=site.Kind;
+            worker.PlannedX=foundation==null ? order.X : Round(foundation.X);
+            worker.PlannedY=foundation==null ? order.Y : Round(foundation.Y);
+            worker.PlannedHeading=site.Heading;
+            worker.Foundation=foundation?.Id ?? -1;
+            if(!routed)
+            {
+                RidgeStop(worker);
+                HoldRoute(worker);
+            }
+            return true;
+        }
+
+        // Alternate work positions change only the worker's approach. A
+        // moving unit never reserves its future destination against the crew.
+        private bool OccupiedFace(Unit worker,int x,int y)
+        {
+            foreach(var other in units)
+            {
+                if(other==worker || other.Health<=0 || other.Speed<=0 ||
+                   RidgeStats.Marine(other.Kind) || !Waiting(other)) continue;
+                int gap=Gap(worker,other);
+                if(Distance2(other,x,y)<(long)gap*gap &&
+                   (other.Seat==worker.Seat || RidgeVisible(worker.Seat,other))) return true;
+            }
+            return false;
+        }
+
+        private bool RouteBuilder(Unit worker,RidgeSite site)
+        {
+            var map=PassagePlan(worker,worker.X,worker.Y);
             var faces=new List<(int X,int Y,double D)>(RidgeSite.Faces);
             foreach(var p in RidgeSiting.WorkFaces(map,site))
             {
-                if(!Assigned(worker,p.X,p.Y))
+                if(layout.WorldScale ? !OccupiedFace(worker,p.X,p.Y) : !Assigned(worker,p.X,p.Y))
                     faces.Add((p.X,p.Y,Distance2(worker,p.X,p.Y)));
             }
             faces.Sort((a,b)=>a.D!=b.D?a.D.CompareTo(b.D):a.X!=b.X?a.X.CompareTo(b.X):a.Y.CompareTo(b.Y));
             foreach(var p in faces)
-            {
-                if(!RidgeRoute(worker,p.X,p.Y)) continue;
-                ReleaseTask(worker);
-                worker.Escrow=resume ? 0 : Config.Price(site.Kind);
-                worker.RareEscrow=resume ? 0 : Config.RareCost(site.Kind);
-                stock[worker.Seat]-=worker.Escrow;
-                rare[worker.Seat]-=worker.RareEscrow;
-                worker.SiteTerms=resume ? null : QuoteStats(worker.Seat,site.Kind);
-                worker.ConstructionTicks=foundation?.ConstructionTicks ?? Config.Duration(site.Kind);
-                worker.State=Work.Build;
-                worker.PlannedKind=site.Kind;
-                worker.PlannedX=foundation==null ? order.X : Round(foundation.X);
-                worker.PlannedY=foundation==null ? order.Y : Round(foundation.Y);
-                worker.Foundation=foundation?.Id ?? -1;
-                return true;
-            }
+                if(RidgeRoute(worker,p.X,p.Y)) return true;
             return false;
+        }
+
+        private void RetryBuilding(Unit worker)
+        {
+            // Round-robin retries keep an intentionally sealed site cheap.
+            // The original escrow, coordinates and quote stay on the worker.
+            if((Tick+worker.Id)%Rate!=0) return;
+            var site=RidgeSiting.Site(layout,0,worker.Seat,worker.PlannedKind,worker.PlannedX,
+                worker.PlannedY,worker.PlannedHeading);
+            if(!RouteBuilder(worker,site)) return;
+            worker.RouteHeld=false;
+            worker.Standby=Standby.Ready;
         }
 
         internal static bool OccupiesSite(RidgeSite site,Hull kind,double x,double y)
@@ -371,12 +417,27 @@ namespace Crossing
                 RidgeConvoy.Blocks(site,kind,x,y);
         }
 
+        // The preview and the builder check the same parked body. A crane
+        // can build beside a stopped convoy even if the convoy cannot turn.
+        internal static bool OnFootprint(RidgeMap map,RidgeSite site,Side side,Hull kind,
+            int x,int y,int heading,int fx,int fy)
+        {
+            if(!RidgeStats.Marine(kind)) return IndustryOverlap(site,side,kind,x,y,heading);
+            var ship=RidgeBody.From(kind,x,y,heading,fx,fy,side);
+            var structure=RidgeSiting.TryShore(map,site,out var pier)
+                ? RidgeBody.From(Hull.Dock,pier.X,pier.Y,site.Heading,pier.DX,pier.DY,null)
+                : new RidgeBody(site);
+            return ship.To(structure).Square==0;
+        }
+
         private bool CanCommitSite(Unit worker)
         {
-            var site=RidgeSiting.Site(layout,0,worker.Seat,worker.PlannedKind,worker.PlannedX,worker.PlannedY);
+            var site=RidgeSiting.Site(layout,0,worker.Seat,worker.PlannedKind,worker.PlannedX,worker.PlannedY,worker.PlannedHeading);
             if(!CurrentPassages.Fits(site) || MeetsActiveBridge(site) || PadReserved(site)) return false;
             foreach(var actor in units)
-                if(actor.Health>0 && OccupiesSite(site,actor.Kind,actor.X,actor.Y)) return false;
+                if(actor.Health>0 && (layout.WorldScale ?
+                    OnFootprint(layout,site,sides[actor.Seat],actor.Kind,Round(actor.X),Round(actor.Y),
+                        actor.Heading,actor.FaceX,actor.FaceY) : OccupiesSite(site,actor.Kind,actor.X,actor.Y))) return false;
             foreach(var wreck in wrecks) if(site.Contains(wreck.X,wreck.Y)) return false;
             return true;
         }

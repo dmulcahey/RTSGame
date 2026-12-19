@@ -24,19 +24,23 @@ namespace Crossing
         public int FingerprintCount => Marks.Length;
         public bool Staged { get; }
         public int SourceVersion { get; }
+        public bool WorldScale => SourceVersion == FileVersion;
+        internal int StateVersion => WorldScale ? Duel.StateFormat : Duel.LegacyStateFormat;
         internal bool StagedAtStart { get; }
         public string FinalFingerprint => Hex(Marks[Marks.Length - 1].Hash);
         internal static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "");
 
         internal RecordedMatch(MatchInput[] inputs, MatchMark[] marks, int interval, int frequency, int? seed,
-            bool stagedAtStart = false, int sourceVersion = FileVersion)
+            bool stagedAtStart = false, int sourceVersion = 0)
         {
             Inputs = inputs;
             Marks = marks;
             SnapshotEvery = interval;
             FingerprintEvery = frequency;
             Seed = seed;
-            SourceVersion = sourceVersion;
+            bool scaled = Duel.CheckpointScale(marks[0].State ?? throw new InvalidDataException("Missing opening state."));
+            SourceVersion = sourceVersion == 0 ? (scaled ? FileVersion : LegacyFileVersion) : sourceVersion;
+            MatchStream.Check(WorldScale == scaled, "Archive disagrees with the opening survey scale.");
             StagedAtStart = stagedAtStart;
             Staged = stagedAtStart || inputs.Any(i => i.Origin == InputOrigin.Fixture);
         }

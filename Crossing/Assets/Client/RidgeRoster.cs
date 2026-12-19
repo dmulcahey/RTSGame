@@ -10,6 +10,8 @@ namespace Crossing
     {
         private bool rosterOpen,rosterCrew;
         private int rosterTicket,rosterLineage,crewSelection,requestSite,requestedTicket;
+        private int rosterSite,rosterFirst;
+        private const int JobRows = 5;
 
         private void ToggleRoster()
         {
@@ -21,7 +23,7 @@ namespace Crossing
             rosterOpen=!rosterOpen;
             utilitiesOpen=ordersOpen=clean=false;
             painted=Sheet.None;
-            rosterTicket=rosterLineage=crewSelection=requestSite=requestedTicket=0;
+            rosterSite=rosterFirst=rosterTicket=rosterLineage=crewSelection=requestSite=requestedTicket=0;
             rosterCrew=selected.Count==1 && Array.Exists(v.Units,c=>c.Seat==v.Seat &&
                 selected.Contains(c.Id) && c.Crew.Lineage>0);
         }
@@ -30,7 +32,7 @@ namespace Crossing
         {
             if (!rosterOpen || !CanCommand) return;
             rosterCrew=crew;
-            rosterTicket=0;
+            rosterSite=rosterFirst=rosterTicket=0;
             painted=Sheet.None;
         }
 
@@ -82,6 +84,7 @@ namespace Crossing
         {
             if (slot!=0) return job.Returning ? "Return queued" : "Waiting";
             if (site.State==Work.Blocked) return job.Returning ? "Return blocked" : "Exit blocked";
+            if (site.GridMode==RidgeGrid.Suspended && site.GridHeld!=0) return "Power paused";
             if (site.GridHeld!=0) return "Needs "+UtilityHold(site.GridHeld);
             if (site.Detail.Offline) return "Offline";
             if (site.Detail.Returning && Crossing.RidgeActions.FarHot(job.Kind)) return "Cooling";
@@ -89,6 +92,46 @@ namespace Crossing
             if (job.Returning) return $"Returning #{job.DonorId}";
             if (site.DeployTicks>0) return "Deploying   "+JobTime(site.DeployTicks);
             return "Training   "+JobTime(site.QueueTicks);
+        }
+
+        // Keep the selected ticket on screen as earlier jobs leave. With
+        // longer queues the last row becomes navigation instead of drawing
+        // over the refund controls. A page change clears any old selection.
+        private int VisibleJobs(int host,Job[] jobs)
+        {
+            if (rosterSite!=host)
+            {
+                rosterSite=host;
+                rosterTicket=rosterFirst=0;
+            }
+            if (jobs.Length<=JobRows)
+            {
+                rosterFirst=0;
+                return jobs.Length;
+            }
+            const int page = JobRows-1;
+            int last=(jobs.Length-1)/page*page;
+            int focus=rosterTicket>0 ? Array.FindIndex(jobs,j=>j.Id==rosterTicket) : -1;
+            rosterFirst=focus>=0 ? focus/page*page : Math.Min(rosterFirst,last);
+            int start=rosterFirst, end=Math.Min(start+page,jobs.Length);
+            void Page(float x,string label,int target)
+            {
+                ui.Button(new Rect(x,248+36*page,84,32),label,()=>
+                {
+                    if (!rosterOpen || rosterCrew || !CanCommand || selected.Count!=1 ||
+                        !selected.Contains(host) || rosterSite!=host || rosterFirst!=start) return;
+                    rosterFirst=target;
+                    rosterTicket=0;
+                    painted=Sheet.None;
+                },enabled:target>=0 && target<=last && target!=start,size:14);
+            }
+            Page(30,"First",0);
+            Page(120,"Previous",start-page);
+            ui.Text(new Rect(210,248+36*page,164,32),$"{start+1}–{end} of {jobs.Length}",
+                15,White,true,TextAnchor.MiddleCenter);
+            Page(380,"Next",start+page);
+            Page(470,"Last",last);
+            return end;
         }
 
         private void ProductionPage(DuelView v)
@@ -112,15 +155,18 @@ namespace Crossing
             },enabled:id>0 && id!=site?.Id,size:15);
             if (site==null)
             {
-                rosterTicket=0;
+                rosterSite=rosterFirst=rosterTicket=0;
                 RosterLine(212,first==null ? "No completed production site." : "Choose one completed production site.",White);
                 return;
             }
             int host=site.Id;
             var jobs=site.Jobs;
-            RosterLine(212,$"{RidgeTitle(site.Kind,v.Own)} #{host}    ·    {jobs.Length}/{v.Config.QueueLimit} jobs",White,16,true);
+            string count=$"{jobs.Length}/{v.Config.QueueLimit} jobs";
+            CommandLine(new Rect(30,212,390,26),$"{RidgeTitle(site.Kind,v.Own)} #{host}    ·    {count}",
+                16,White,true,compact:$"#{host}    ·    {count}");
             Job picked=default;
-            for (int i=0;i<jobs.Length;i++)
+            int end=VisibleJobs(host,jobs);
+            for (int i=rosterFirst;i<end;i++)
             {
                 Job job=jobs[i];
                 bool focus=job.Id==rosterTicket;
@@ -128,11 +174,11 @@ namespace Crossing
                 string stage=CancellationPlanned(host,job.Id) ? "Cancel planned" : JobStage(v,site,job,i);
                 string role=job.DonorId>0 ? $"Refit #{job.DonorId}" : RidgeTitle(job.Kind,v.Own);
                 string paid=job.DonorId>0 ? "No charge" : $"{job.Alloy} A   {job.Rare} R";
-                ui.Button(new Rect(30,248+36*i,524,32),$"#{job.Id}   {role}     ·     {stage}     ·     {paid}",
+                ui.Button(new Rect(30,248+36*(i-rosterFirst),524,32),$"#{job.Id}   {role}     ·     {stage}     ·     {paid}",
                     ()=>PickTicket(host,job,false),active:focus,size:15);
             }
             if (jobs.Length==0)
-                RosterLine(252,host==v.ResearchSite ? "Research in progress." : RidgeDesigns.Added(site.Kind) ?
+                RosterLine(252,RidgeAdvance.StudyAt(v,site).Id!=0 ? "Research in progress." : RidgeDesigns.Added(site.Kind) ?
                     "Queue empty. Open Operations   L   to train here." : "Queue empty. Train a unit in the action bar.",Quiet);
             if (picked.Id==0)
             {

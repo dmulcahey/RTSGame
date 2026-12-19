@@ -75,7 +75,9 @@ namespace Crossing
         // first restored tick, resetting the stalled worker's avoidance path.
         private static void BlockedTurn()
         {
-            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, deployments:7);
+            // This fixed route and tick 618 describe the original survey.
+            // Keep its recorded footprint and collision rules intact.
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, deployments:7, worldScale:false);
             using var record = game.Record(618, 100);
             Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Traffic deployment");
             game.Step();

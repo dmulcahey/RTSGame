@@ -46,10 +46,13 @@ namespace Crossing
     // wider than a weapon's reach, so fire at the actual near face instead
     // of the clearance circle or an inaccessible pivot. All dimensions
     // come from the same catalogue as siting, movement and the shroud.
-    public static class RidgeTargeting
+    public static partial class RidgeTargeting
     {
-        public static (int X,int Y) Point(Contact source,Contact target) =>
-            Point(target.Kind,target.X,target.Y,target.FaceX,target.FaceY,source.X,source.Y);
+        public static (int X,int Y) Point(Contact source,Contact target)
+        {
+            var p=Line(source,target);
+            return (p.TX,p.TY);
+        }
 
         internal static (int X,int Y) Point(Hull kind,int x,int y,int fx,int fy,int sx,int sy)
         {
@@ -73,9 +76,7 @@ namespace Crossing
             if(source.Seat!=view.Seat || source.Seat==target.Seat || source.Health<=0 ||
                 source.BuildTicks>0 || source.Reach<=0 || source.Damage<=0 || target.Health<=0) return false;
             if(source.Speed>0) return true;
-            var p=Point(source,target);
-            long x=source.X-p.X,y=source.Y-p.Y;
-            return x*x+y*y<=(long)source.Reach*source.Reach && view.Layout.FireLine(source.X,source.Y,p.X,p.Y);
+            return Within(view.Layout,source,target,source.Reach);
         }
     }
 
@@ -116,6 +117,34 @@ namespace Crossing
         private bool RidgeVisible(int seat, Unit u) =>
             u.Health > 0 && (u.Seat == seat || Detect(seat,u));
 
+        // The sensor remains at its own origin. Seeing from a wall instead
+        // would leak a unit beyond the sensor or behind another building.
+        private bool BodyVisible(int seat,RidgeSite site)
+        {
+            if(site.Kind==Hull.Dock && RidgeSiting.TryShore(layout,site,out var shore))
+                return BodyVisible(seat,RidgeBody.From(site.Kind,shore.X,shore.Y,site.Heading,shore.DX,shore.DY,sides[site.Seat]));
+            return BodyVisible(seat,RidgeBody.From(site.Kind,site.X,site.Y,site.Heading,0,0,sides[site.Seat]));
+        }
+
+        private bool BodyVisible(int seat,RidgeBody body,bool fullDay=false)
+        {
+            if(!Config.Fog) return true;
+            foreach(var o in units)
+            {
+                if(o.Seat!=seat || o.Health<=0 || o.BuildTicks!=0) continue;
+                var p=body.Nearest(Round(o.X),Round(o.Y));
+                int vision=RidgeTactics.Elevated(Config,layout,Round(o.X),Round(o.Y),p.X,p.Y,FieldSight(o,fullDay));
+                if(RidgeSees(o,p.X,p.Y,vision)) return true;
+            }
+            var relay=layout.ServicePoint(seat);
+            var edge=body.Nearest(relay.X,relay.Y);
+            if(ServiceSight(seat,edge.X,edge.Y,fullDay)) return true;
+            if(RidgeActions.ShopVision(sides[seat],works[seat],Config,fullDay?0:Tick)==0) return false;
+            var shop=works[seat].Point(layout,seat);
+            edge=body.Nearest(shop.X,shop.Y);
+            return ShopSight(seat,edge.X,edge.Y,fullDay);
+        }
+
         // Keep the same endpoint for acquiring a new site and remembering
         // its footprint. Workshops and relays also need an open sight line.
         private bool BodyVisible(int seat,Hull kind,int x,int y,int fx=0,int fy=0)
@@ -136,21 +165,30 @@ namespace Crossing
             return ShopSight(seat,edge.X,edge.Y);
         }
 
-        // Dock orders refer to the waterline. A boat shoots the real pier
-        // centre, which is reachable broadside outside the launch clearance.
         private (int X,int Y) AimCentre(Unit source,Unit other)
         {
+            var shot=FiringLine(source,other);
+            return (shot.TX,shot.TY);
+        }
+
+        private RidgeShotLine FiringLine(Unit source,Unit other)
+        {
+            if(layout.WorldScale) return CombatBody(source).To(CombatBody(other));
+            int x=Round(source.X),y=Round(source.Y);
+            // Old recordings use the pier centre for boats and the shore
+            // anchor for field weapons.
             if(other.Kind==Hull.Dock && RidgeStats.Marine(source.Kind))
             {
                 var pier=SiteOf(other);
-                return (pier.X,pier.Y);
+                return new RidgeShotLine(x,y,pier.X,pier.Y);
             }
-            return RidgeTargeting.Point(other.Kind,Round(other.X),Round(other.Y),other.FaceX,other.FaceY,
-                Round(source.X),Round(source.Y));
+            var p=RidgeTargeting.Point(other.Kind,Round(other.X),Round(other.Y),other.FaceX,other.FaceY,x,y);
+            return new RidgeShotLine(x,y,p.X,p.Y);
         }
 
         private bool InFireRange(Unit source,Unit target)
         {
+            if(layout.WorldScale) return FiringLine(source,target).Within(CurrentPassages,LiveReach(source));
             var p=AimCentre(source,target);
             return RidgeSees(source,p.X,p.Y,LiveReach(source));
         }
@@ -196,9 +234,8 @@ namespace Crossing
                     RidgeEndAttack(u);
                     continue;
                 }
-                var (tx,ty)=AimCentre(u,target);
                 int reach = LiveReach(u);
-                if (RidgeSees(u, tx, ty, reach))
+                if (InFireRange(u,target))
                 {
                     if (u.Path?.Count > 0) RidgeStop(u);
                     continue;
@@ -206,8 +243,15 @@ namespace Crossing
                 if (u.Speed == 0 || Tick < u.PursueAt) continue;
                 u.PursueAt = Tick + Rate / 2;
                 // Keep a valid route while its endpoint still covers the target.
+                if(layout.WorldScale)
+                {
+                    if(u.Path?.Count>0 && CoversFrom(u,target,u.TargetX,u.TargetY,reach,TravelFor(u.Seat))) continue;
+                    ApproachSurface(u,target,reach);
+                    continue;
+                }
                 if (u.Path?.Count > 0)
                 {
+                    var (tx,ty)=AimCentre(u,target);
                     if(RidgeDesigns.Added(target.Kind))
                         (tx,ty)=RidgeTargeting.Point(target.Kind,Round(target.X),Round(target.Y),
                             target.FaceX,target.FaceY,u.TargetX,u.TargetY);
@@ -269,24 +313,40 @@ namespace Crossing
             bool danger = false;
             int x = Round(u.X), y = Round(u.Y), reach = potential && Config.WeatherTicks>0 && Config.Fog
                 ? Math.Min(u.Range,FieldSight(u,true)) : LiveReach(u);
+            var gun=layout.WorldScale ? CombatBody(u) : default;
+            int search=layout.WorldScale ? reach+RidgeBody.Bound(u.Kind) : reach;
+            bool strict=layout.WorldScale && !potential && u.AttackId>0 &&
+                (u.Speed==0 || (u.Flags&OrderFlags.Direct)!=0);
             foreach (var other in units)
             {
                 if (other.Seat == u.Seat || other.Health <= 0) continue;
                 bool focus = other.Id == u.AttackId;
+                if(strict && !focus) continue;
                 bool armed = other.Damage > 0 && other.BuildTicks == 0;
                 if(!potential && !focus && (u.Fire==FirePolicy.Hold ||
                     u.Fire==FirePolicy.ArmedOnly && !armed)) continue;
                 if (!focus && danger && !armed) continue;
-                var (tx,ty)=AimCentre(u,other);
-                long d = RidgeSpan(x, y, tx, ty);
+                if(layout.WorldScale)
+                {
+                    int limit=search+RidgeBody.Bound(other.Kind);
+                    if(Math.Abs(x-Round(other.X))>limit || Math.Abs(y-Round(other.Y))>limit) continue;
+                }
+                var shot=layout.WorldScale ? gun.To(CombatBody(other)) : FiringLine(u,other);
+                long d = shot.Square;
                 if (d > (long)reach * reach) continue;
                 if (!focus && armed == danger && best != null &&
                     (d > nearest || (d == nearest && other.Id > best.Id))) continue;
                 // Reach includes the gun's own sight under fog. Even with
                 // full disclosure no projectile can travel through terrain.
-                if (!CurrentPassages.FireLine(x, y, tx, ty) ||
-                    !potential && (Concealed(other) || other.Kind==Hull.Dock && RidgeStats.Marine(u.Kind)) &&
+                // A pivot shot already passed this actor's own sensor ray
+                // and ambient sight cap. An offset gun may see less than its
+                // reach, so confirm a current friendly sighting separately.
+                if (!CurrentPassages.FireLine(shot.X,shot.Y,shot.TX,shot.TY) ||
+                    !potential && (layout.WorldScale && (shot.X!=x || shot.Y!=y) || Concealed(other) ||
+                        other.Kind==Hull.Dock && RidgeStats.Marine(u.Kind)) &&
                     !Detect(u.Seat,other)) continue;
+                if(potential && layout.WorldScale && Config.Fog &&
+                    !BodyVisible(u.Seat,CombatBody(other),true)) continue;
                 if (focus) return other;
                 danger = armed;
                 nearest = d;
@@ -349,11 +409,7 @@ namespace Crossing
                     var aimed = Find(u.FiringAt);
                     if (aimed == null || !Detect(u.Seat,aimed) || aimed.Health <= 0)
                         u.FiringAt = -1;
-                    else
-                    {
-                        var p=AimCentre(u,aimed);
-                        if(!RidgeSees(u,p.X,p.Y,LiveReach(u))) u.FiringAt=-1;
-                    }
+                    else if(!InFireRange(u,aimed)) u.FiringAt=-1;
                 }
                 if (u.AttackId <= 0) continue;
                 var target = Find(u.AttackId);
@@ -384,7 +440,7 @@ namespace Crossing
         private void RidgeRecord(int seat, BattleEvent item)
         {
             var events = recentShots[seat];
-            if (events.Count == BattleEvent.Limit) events.Dequeue();
+            if (events.Count == BattleEvent.HistoryLimit(layout.WorldScale)) events.Dequeue();
             item.Serial = ++shotSerial[seat];
             item.Tick = Tick;
             events.Enqueue(item);
@@ -403,7 +459,8 @@ namespace Crossing
                 var (tx,ty)=AimCentre(source,target);
                 // A nearest-face hit encodes the attacker's bearing. A
                 // redacted impact must remain neutral even on a long hull.
-                if(!seen && RidgeDesigns.Added(target.Kind)) (tx,ty)=(Round(target.X),Round(target.Y));
+                if(!seen && (layout.WorldScale || RidgeDesigns.Added(target.Kind)))
+                    (tx,ty)=(Round(target.X),Round(target.Y));
                 RidgeRecord(seat, new BattleEvent
                 {
                     Source = seen ? source.Id : -1, Target = target.Id,

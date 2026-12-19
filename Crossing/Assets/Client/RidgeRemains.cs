@@ -125,7 +125,7 @@ namespace Crossing
             }
 
             private static Vector3 Socket(Transform hull, string key) =>
-                hull.Find(key) is { } point ? point.localPosition :
+                hull.Find(key) is { } point ? Vector3.Scale(point.localPosition,hull.localScale) :
                     throw new InvalidOperationException("Missing recovery socket " + key);
 
             internal Loss Place(Wreck w, Loss loss, RidgeField ground, RidgeMap map)
@@ -159,6 +159,10 @@ namespace Crossing
                         // Apply a terminal crease once to the witnessed skin only.
                         if (loss.Paint is Side side) RidgeCondition.Broken(nextFrame,side);
                     }
+                    nextFrame.localScale=map.WorldScale ? RidgeKit.Factor(style switch
+                    {
+                        1 => "Wreck-CU", 2 => "Wreck-FS", _ => "Wreck-Bare"
+                    }) : Vector3.one;
                 }
                 if (frame != nextFrame)
                 {
@@ -170,7 +174,8 @@ namespace Crossing
                 if (bearing)
                 {
                     race ??= RidgeKit.Place(site, "WreckRace", Vector3.zero, works);
-                    race.localPosition = Socket(frame!, "Bearing");
+                    race.localScale = frame!.localScale;
+                    race.localPosition = Socket(frame, "Bearing");
                 }
                 if (race != null) Show(race, bearing);
 
@@ -181,6 +186,9 @@ namespace Crossing
                 if (w.Amount > 0)
                 {
                     cable ??= RidgeKit.Place(site, "WreckCable", Vector3.zero, works);
+                    // The detachable coil keeps its own scale after stripping.
+                    // Only its attachment follows the deformed chassis.
+                    cable.localScale = map.WorldScale ? RidgeKit.Factor("Wreck-cable") : Vector3.one;
                     cable.localPosition = frame != null ? Socket(frame, "Cable") : loss.Coil ?? Vector3.zero;
                     coil = cable.localPosition;
                 }

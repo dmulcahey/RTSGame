@@ -10,9 +10,14 @@ namespace Crossing
         private float homeSent;
         private RidgeHomestead? homePreview;
         private Contact? openingHQ;
+        private int homeCrew;
+        private (int X,int Y)? crewAim;
 
         private void ResetHomestead()
         {
+            if (choosingHome) ResetAim();
+            homeCrew=0;
+            crewAim=null;
             choosingHome=homePending=homePinned=false;
             homePreview=null;
             openingHQ=null;
@@ -27,6 +32,9 @@ namespace Crossing
             if(!HomeReady(v) || watch!=null || homePending || ridge==null) return;
             if(adminOpen) SetAdmin(false);
             if(adminOpen) return;
+            ResetAim();
+            homeCrew=0;
+            crewAim=null;
             choosingHome=true;
             homePreview=null;
             homePinned=false;
@@ -39,6 +47,9 @@ namespace Crossing
         {
             if(!choosingHome) return false;
             if(homePending) return true;
+            ResetAim();
+            homeCrew=0;
+            crewAim=null;
             choosingHome=homePinned=false;
             homePreview=null;
             painted=Sheet.None;
@@ -51,7 +62,7 @@ namespace Crossing
             if(!HomeReady(v)) { ResetHomestead(); return; }
             var hq=RidgeHomestead.FoundingHQ(v,v.Seat);
             if(hq==null) return;
-            bool moved=openingHQ!=null && (openingHQ.X!=hq.X || openingHQ.Y!=hq.Y);
+            bool moved=openingHQ!=null && (openingHQ.X!=hq.X || openingHQ.Y!=hq.Y || openingHQ.Heading!=hq.Heading);
             openingHQ=hq;
             if(moved)
             {
@@ -61,9 +72,29 @@ namespace Crossing
                 scene.Survey.Forget();
                 scene.CutView(v.EventSerial);
             }
-            if(!homePending || homePreview==null) return;
-            if(hq.X==homePreview.Site.X && hq.Y==homePreview.Site.Y)
+            if (homeCrew!=0)
             {
+                var crew=RidgeSelection.Find(v,homeCrew);
+                if (crew==null || crew.Seat!=v.Seat || !RidgeStats.Mobile(crew.Kind))
+                { homePending=false; ExitHomestead(); Notice("Opening crew changed. Check the current deployment."); return; }
+                if (!homePending) return;
+                if (crewAim.HasValue && (crew.X,crew.Y)==crewAim.Value)
+                {
+                    ridge!.Survey.Forget();
+                    ridge.CutView(v.EventSerial);
+                    homePending=homePinned=false;
+                    fixedPoint=crewAim=null;
+                    painted=Sheet.None;
+                    Notice($"Crew #{homeCrew} position confirmed.");
+                }
+                else if (Time.unscaledTime-homeSent>=4)
+                { homePending=homePinned=false; Notice($"Position unconfirmed. Review crew #{homeCrew}."); }
+                return;
+            }
+            if(!homePending || homePreview==null) return;
+            if(hq.X==homePreview.Site.X && hq.Y==homePreview.Site.Y && hq.Heading==homePreview.Site.Heading)
+            {
+                ResetAim();
                 homePending=homePinned=choosingHome=false;
                 homePreview=null;
                 painted=Sheet.None;
@@ -79,8 +110,38 @@ namespace Crossing
 
         private void SampleHome(DuelView v,int x,int y)
         {
-            if(homePreview==null || homePreview.Site.X!=x || homePreview.Site.Y!=y)
-                homePreview=RidgeHomestead.Survey(v,x,y);
+            if (homeCrew!=0) { crewAim=(x,y); return; }
+            int heading=v.Layout.WorldScale ? aimHeading??0 : 0;
+            if(homePreview==null || homePreview.Site.X!=x || homePreview.Site.Y!=y || homePreview.Site.Heading!=heading)
+                homePreview=RidgeHomestead.Survey(v,x,y,heading);
+        }
+
+        private bool HomeAllowed(DuelView v) => homeCrew==0 ? homePreview?.Allowed==true :
+            crewAim.HasValue && RidgeHomestead.CanPlaceCrew(v,homeCrew,crewAim.Value.X,crewAim.Value.Y);
+
+        private void PinHome(DuelView v,int x,int y)
+        {
+            SampleHome(v,x,y);
+            homePinned=v.Layout.WorldScale ? v.Layout.Contains(x,y) : HomeAllowed(v);
+        }
+
+        private void CycleHomeCrew(int direction)
+        {
+            var v=view;
+            if (!choosingHome || homePending || !HomeReady(v) || v==null || !v.Layout.WorldScale) return;
+            var ids=new System.Collections.Generic.List<int>{0};
+            foreach (var c in v.Units)
+                if (c.Seat==v.Seat && c.Health>0 && RidgeStats.Mobile(c.Kind) && !RidgeStats.Marine(c.Kind)) ids.Add(c.Id);
+            ids.Sort();
+            int i=ids.IndexOf(homeCrew);
+            homeCrew=ids[(i+direction+ids.Count)%ids.Count];
+            homePinned=false;
+            homePreview=null;
+            crewAim=null;
+            ResetAim();
+            painted=Sheet.None;
+            var actor=homeCrew==0 ? openingHQ : RidgeSelection.Find(v,homeCrew);
+            if (actor!=null) ridge!.CameraPath.SurveyFocus(actor.X,actor.Y);
         }
 
         // Pin exactly what was clicked. Moving the pointer to a button
@@ -88,25 +149,35 @@ namespace Crossing
         private void AimHomestead(DuelView v,Vector2 pixel,bool pin)
         {
             if(!choosingHome || homePending || !HomeReady(v) || ridge==null || homePinned && !pin) return;
-            if(!ridge.TryGround(pixel,out int x,out int y))
+            if(!TrySiteGround(v,pixel,out int x,out int y))
             {
-                if(!homePinned) homePreview=null;
+                if(!homePinned) { homePreview=null; crewAim=null; }
                 return;
             }
             SampleHome(v,x,y);
-            homePinned=pin && homePreview!.Allowed;
+            homePinned=pin && (v.Layout.WorldScale ? v.Layout.Contains(x,y) : HomeAllowed(v));
         }
 
         private void AcceptHomestead()
         {
             var v=view;
             if(v==null || !HomeReady(v) || !choosingHome || !homePinned || homePending ||
-                homePreview==null || !homePreview.Allowed || watch!=null) return;
+                !HomeAllowed(v) || watch!=null) return;
+            if (homeCrew!=0 && crewAim.HasValue)
+            {
+                var p=crewAim.Value;
+                if (!Send(new Directive(Maneuver.FoundHome,homeCrew,p.X,p.Y,flags:OrderFlags.Exact))) return;
+                homePending=true;
+                homeSent=Time.unscaledTime;
+                painted=Sheet.None;
+                return;
+            }
+            if (homePreview==null) return;
             var site=homePreview.Site;
-            if(openingHQ!=null && openingHQ.X==site.X && openingHQ.Y==site.Y)
+            if(openingHQ!=null && openingHQ.X==site.X && openingHQ.Y==site.Y && openingHQ.Heading==site.Heading)
             { ExitHomestead(); return; }
-            if(!RidgeHomestead.Survey(v,site.X,site.Y).Allowed) { homePinned=false; return; }
-            if(!Send(new Directive(Maneuver.FoundHome,0,site.X,site.Y)))
+            if(!RidgeHomestead.Survey(v,site.X,site.Y,site.Heading).Allowed) { homePinned=false; return; }
+            if(!Send(new Directive(Maneuver.FoundHome,0,site.X,site.Y,site.Heading)))
             { ExitHomestead(); return; }
             homePending=true;
             homeSent=Time.unscaledTime;
@@ -118,6 +189,12 @@ namespace Crossing
             if(!choosingHome || !HomeReady(v)) return false;
             if(homePending) return true;
             if(Input.GetMouseButtonDown(1)) return ExitHomestead();
+            if (v.Layout.WorldScale)
+            {
+                if (Input.GetKeyDown(KeyCode.LeftArrow)) { CycleHomeCrew(-1); return true; }
+                if (Input.GetKeyDown(KeyCode.RightArrow)) { CycleHomeCrew(1); return true; }
+                if (AdjustAim(v,Input.mousePosition)) return true;
+            }
             if(Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
             { AcceptHomestead(); return true; }
             bool blocked=ui.Hit(pointer,false);
@@ -131,9 +208,10 @@ namespace Crossing
             if(!choosingHome || !HomeReady(v)) return false;
             var scene=ridge!;
             var ore=v.Layout.Site(RidgeLayout.HomeNode(v.HomePad));
-            DrawSiteReach(v,new RidgeSite(0,v.Seat,Hull.Base,ore.X,ore.Y),RidgeHomestead.Radius);
+            bool scaled=v.Layout.WorldScale;
+            if (!scaled) DrawSiteReach(v,new RidgeSite(0,v.Seat,Hull.Base,ore.X,ore.Y),RidgeHomestead.Radius);
             var plan=homePreview;
-            if(plan!=null)
+            if(plan!=null && (!scaled || plan.Site.WorldScale))
             {
                 DrawSiteFootprint(plan.Site,plan.Allowed ? Mint : Coral,!plan.Allowed);
                 if(plan.Allowed)
@@ -144,10 +222,25 @@ namespace Crossing
                         ui.Fill(Center(s,size+3),Ink);
                         ui.Fill(Center(s,size),ink);
                     }
-                    Dot(plan.Pickup,Amber,8);
-                    Dot(plan.Receiver,Amber,8);
+                    if (!scaled || trafficHints)
+                    {
+                        Dot(plan.Pickup,Amber,8);
+                        Dot(plan.Receiver,Amber,8);
+                    }
                     for(int i=0;i<=v.Config.StartingWorkers;i++) Dot(plan.Crew[i],Mint,5);
+                    if (scaled)
+                    {
+                        for (int i=1;i<=v.Config.StartingGuards;i++) Dot(plan.Crew[RidgeLayout.SlotCount+i],Mint,5);
+                        DrawPlacementHints(v,plan.Site);
+                    }
                 }
+            }
+            var crew=RidgeSelection.Find(v,homeCrew);
+            if (crew!=null && crew.Seat==v.Seat)
+            {
+                if (ui.Project(scene.Lens,scene.Ground(crew.X,crew.Y),out var source)) ui.Edge(Center(source,22),White,2);
+                if (crewAim.HasValue && ui.Project(scene.Lens,scene.Ground(crewAim.Value.X,crewAim.Value.Y),out var aim))
+                    ui.Edge(Center(aim,18),HomeAllowed(v) ? Mint : Coral,3);
             }
             if(ui.Project(scene.Lens,scene.Ground(ore.X,ore.Y),out var at))
             {
@@ -157,20 +250,32 @@ namespace Crossing
             }
             float left=ui.W*.5f-540;
             ui.Surface(new Rect(left,14,1080,57));
-            ui.Text(new Rect(left+16,14,302,57),"Place your headquarters",21,White,true);
+            ui.Fit(new Rect(left+16,14,302,57),crew==null ? "Place your headquarters" :
+                $"Position {RidgeTitle(crew.Kind,v.Own)} #{crew.Id}",21,White,true);
             ui.Fit(new Rect(left+328,15,736,27),
-                $"Keep the HQ centre within {RidgeHomestead.Radius*.001f:0.#} m of starting alloy. Later buildings can go anywhere they fit.",16,Mint);
-            ui.Fit(new Rect(left+328,40,736,27),"Green dots mark the lead and workers. Amber marks one pickup and delivery pair.",15,Quiet);
+                scaled ? "Choose any supported site. Moving or rotating the HQ repositions the starting crew." :
+                    $"Keep the HQ centre within {RidgeHomestead.Radius*.001f:0.#} m of starting alloy. Later buildings can go anywhere they fit.",16,Mint);
+            ui.Fit(new Rect(left+328,40,736,27),scaled ?
+                "← / →   Select HQ or an individual crew. Confirm each change before moving another crew." :
+                "Green dots mark the lead and workers. Amber marks one pickup and delivery pair.",15,Quiet);
+            if (scaled)
+            {
+                ui.Button(new Rect(left+778,77,141,34),"←   Previous",()=>CycleHomeCrew(-1),enabled:!homePending,size:15);
+                ui.Button(new Rect(left+926,77,154,34),"Next crew   →",()=>CycleHomeCrew(1),enabled:!homePending,size:15);
+            }
             float y=ui.H-96;
             ui.Surface(new Rect(left,y,1080,80));
-            string detail=homePending ? "Waiting for the host to confirm this HQ." :
-                plan==null ? "Aim inside the ring." : !plan.Allowed ? plan.Reason :
-                homePinned ? "Site selected. Click another spot to move it." : "Ground and access clear. Click to select.";
-            ui.Fit(new Rect(left+16,y+8,513,32),detail,18,plan!=null && !plan.Allowed ? Coral : White,true);
+            string detail=homePending ? "Waiting for the host to confirm your position." :
+                crew!=null ? crewAim.HasValue && !HomeAllowed(v) ? "Blocked. Choose space for this crew." :
+                    homePinned ? "Position selected. Confirm with Enter." : "Click open ground to position this crew." :
+                plan==null ? scaled ? "Aim at the ground." : "Aim inside the ring." : !plan.Allowed ? plan.Reason :
+                homePinned ? fixedPoint.HasValue ? "Position pinned. Confirm with Enter." : "Site selected. Click another spot to move it." :
+                scaled ? "Click to select this site." : "Ground and access clear. Click to select.";
+            ui.Fit(new Rect(left+16,y+8,513,32),detail,18,(plan!=null || crewAim.HasValue) && !HomeAllowed(v) ? Coral : White,true);
             ui.Fit(new Rect(left+16,y+39,513,29),"WASD to pan   ·   Wheel to zoom   ·   Your first HQ is free.",15,Quiet);
-            ui.Button(new Rect(left+543,y+16,156,48),"Show ring",scene.CameraPath.InspectHome,enabled:!homePending);
+            ui.Button(new Rect(left+543,y+16,156,48),scaled ? "Show home" : "Show ring",scene.CameraPath.InspectHome,enabled:!homePending);
             ui.Button(new Rect(left+707,y+16,154,48),"Back   Esc",()=>ExitHomestead(),enabled:!homePending);
-            ui.Button(new Rect(left+869,y+16,195,48),"Use site   Enter",AcceptHomestead,true,homePinned && !homePending);
+            ui.Button(new Rect(left+869,y+16,195,48),"Use site   Enter",AcceptHomestead,true,homePinned && !homePending && HomeAllowed(v));
             return true;
         }
     }

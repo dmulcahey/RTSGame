@@ -22,37 +22,94 @@ namespace Crossing
 
         internal enum Part { Deck, Clevis, Panel, Tie }
 
-        // The rescue bridge was sampled at y=0. Ridge can stand higher,
-        // move upstream, or carry a narrow cable. Stretch vertical travel by
-        // the drop ratio and time by its square root to preserve gravity.
-        // Apply exactly the same mapping to the rendered bay and wet edge.
+        // The rescue bridge was sampled at y=0 along +X. Keep the same
+        // surveyed frame for the seated steel, service shoes, picks, loose
+        // bay and wetted corners. Length is the stretch along the truss,
+        // Width is measured normal to it. Neither changes a mounted cart.
         internal readonly struct Deck
         {
             internal readonly Vector3 Origin;
-            internal readonly float Width, Duration;
-            private readonly float drop, time;
+            internal readonly Quaternion Rotation;
+            internal readonly float Width, Length, Duration;
+            internal readonly bool FieldShoes;
+            private readonly float drop, time, cosine, sine;
+            internal Vector3 Scale => new(Length, 1, Width);
 
-            internal Deck(Vector3 origin, float width)
+            private Deck(Vector3 origin, float width, bool fieldShoes, int delta)
             {
                 Origin = origin;
                 Width = width;
+                FieldShoes = fieldShoes;
+                float slope = delta / (2f * RidgeLayout.Bank);
+                float stretch = Mathf.Sqrt(1 + slope * slope);
+                cosine = 1 / stretch;
+                sine = slope * cosine;
+                Length = fieldShoes ? stretch * (RidgeMap.ThirdHalf * .001f / ValleyCollapse.HalfSteel) : 1;
+                // Ground Y increases southward. A positive yaw carries
+                // local +X towards Unity -Z, the same direction.
+                float half = .5f * Mathf.Atan(slope);
+                Rotation = new Quaternion(0, Mathf.Sin(half), 0, Mathf.Cos(half));
+                // Stretch time by the square root of the drop ratio so
+                // an upper shelf does not increase apparent gravity.
                 drop = (origin.y - Water) / -Water;
                 time = Mathf.Sqrt(drop);
                 Duration = (float)Steps / Hz * time;
+            }
+
+            internal static int Lane(RidgeMap map, int span, in RidgePassage site, DuelView? view) =>
+                // A builder can carry a different kit on repair. It must
+                // not resize the existing bed or the loose steel in flight.
+                view == null || map.FreeSpans && site.Built ? map.LaneClearance(span) : site.ReportedClearance(view);
+
+            internal static Deck Survey(RidgeMap map, int span, in RidgePassage site, int lane)
+            {
+                bool proposal = site.Builder > 0 && !map.Open(span) && !site.Built;
+                bool field = map.FreeSpans && span >= 2;
+                int west = proposal ? site.Y : map.SpanNearY(span);
+                int east = !field ? west : proposal ? site.FarY : map.SpanFarY(span);
+                Vector3 origin = RidgeField.SpanPoint(map, RidgeLayout.OriginX, west);
+                // Odd-millimetre end pairs have a half-millimetre midpoint.
+                origin.z -= (east - west) * .0005f;
+                if (field) origin.y += ValleyWorks.SillRise;
+                float width = field ? lane * .001f / ValleyWorks.SourceLane : lane / (float)RidgeLayout.LaneHalfWidth;
+                return new Deck(origin, width, field, east - west);
+            }
+
+            internal static Deck Straight => new(Vector3.zero, 1, false, 0);
+            internal float Along(float projected) => projected / cosine;
+            internal float ServiceOffset(RidgeMap map, int span, int lane) =>
+                FieldShoes ? (lane + RidgeMap.BridgeHalfWidth) * .0005f :
+                map.FreeBanks || map.Wilds && span >= 2 ? (lane + RidgeLayout.Clearance) * .001f : map.MiddleZ * .5f;
+
+            internal Vector3 ServicePoint(int bank, float lateral)
+            {
+                float x = FieldShoes ? ValleyWorks.SillCentre :
+                    (RidgeMap.ThirdHalf + RidgeLayout.Bank - RidgeLayout.Clearance) * .0005f;
+                return Origin + Rotation * new Vector3(bank * Along(x), 0, lateral);
+            }
+
+            internal bool Supports(float x, float z, float halfWidth)
+            {
+                float dz = z - Origin.z;
+                float half = FieldShoes ? RidgeLayout.Bank * .001f : RidgeMap.ThirdHalf * .001f;
+                return Mathf.Abs(x * cosine - dz * sine) <= Along(half) + .001f &&
+                    Mathf.Abs(x * sine + dz * cosine) <= halfWidth + .001f;
             }
 
             internal float Seconds(float age) => age * time;
             internal Pose At(Track track, float age) => Place(track.At(age / time));
             internal Pose Place(Pose pose)
             {
+                pose.position.x *= Length;
                 pose.position.y *= drop;
                 pose.position.z *= Width;
-                pose.position += Origin;
+                pose.position = Origin + Rotation * pose.position;
+                pose.rotation = Rotation * pose.rotation;
                 return pose;
             }
         }
 
-        private static readonly Deck Reference = new(Vector3.zero, 1);
+        private static readonly Deck Reference = Deck.Straight;
 
         internal readonly struct Entry
         {
@@ -99,14 +156,14 @@ namespace Crossing
 
             internal bool TryKeel(in Deck deck, int corner, out Entry entry)
             {
-                var local = Keel[corner];
-                local.z *= deck.Width;
+                var local = Vector3.Scale(Keel[corner], deck.Scale);
                 return TryEntry(deck, local, out entry);
             }
 
             private bool TryEntry(in Deck deck, Vector3 local, out Entry entry)
             {
-                Vector3 a = deck.Place(Keys[0]).position + local;
+                var first = deck.Place(Keys[0]);
+                Vector3 a = first.position + first.rotation * local;
                 for (int i = Start + 1; i <= Steps; i++)
                 {
                     var pose = deck.Place(Keys[i]);

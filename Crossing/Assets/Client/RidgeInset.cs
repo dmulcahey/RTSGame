@@ -13,7 +13,7 @@ namespace Crossing
         private Texture2D? insetLand;
         private int insetCode;
         private ulong insetCleared;
-        private bool insetLarge, insetFree;
+        private bool insetLarge, insetFree, insetScaled;
         private readonly Vector2[] insetCorners = new Vector2[4];
         private static readonly Color SurveyWater = new Color(.085f,.325f,.403f);
         private static readonly Color SurveyRidge = new Color(.085f,.16f,.195f);
@@ -90,7 +90,8 @@ namespace Crossing
         private void CacheSurvey(RidgeMap source)
         {
             if (insetLand && insetCode == source.Fingerprint && insetCleared==source.ClearedMask &&
-                insetFree == source.FreePlacement) return;
+                insetFree == source.FreePlacement && insetScaled==source.WorldScale) return;
+            insetScaled=source.WorldScale;
             if (insetLand) Destroy(insetLand);
             // Use the original neutral survey even when the first frame we
             // paint happens to be after demolition. Paths below are public.
@@ -186,6 +187,36 @@ namespace Crossing
             {
                 ui.Fill(new Rect(point.x-size*.5f,point.y-1,size,2),Coral);
                 ui.Fill(new Rect(point.x-1,point.y-size*.5f,2,size),Coral);
+            }
+        }
+
+        private void InsetBearing(RidgeMap map,Rect box,Contact actor,Vector2 at,bool own,bool chosen)
+        {
+            bool mobile=RidgeStats.Mobile(actor.Kind);
+            if(mobile && !chosen) return;
+            var tint=chosen ? White : own ? Mint : Coral;
+            float angle=ridge!.CameraPath.Bearing(actor)*Mathf.Deg2Rad;
+            Vector2 forward=new Vector2(Mathf.Sin(angle),-Mathf.Cos(angle));
+            Vector2 right=new Vector2(-forward.y,forward.x);
+            if(!mobile)
+            {
+                var size=RidgeScale.Site(actor.Kind);
+                Vector2 side=right*(size.Width*box.width/(4f*map.Margin));
+                Vector2 front=forward*(size.Depth*box.height/(2f*(map.Bottom-map.Top)));
+                if(side.sqrMagnitude+front.sqrMagnitude<15 && !chosen) return;
+                var a=at-side-front;
+                var b=at-side+front;
+                var c=at+side+front;
+                var d=at+side-front;
+                Stroke(a,b); Stroke(b,c); Stroke(c,d); Stroke(d,a);
+                if(!chosen) return;
+                at+=front;
+            }
+            Stroke(at+forward*4-right*3,at+forward*8);
+            Stroke(at+forward*8,at+forward*4+right*3);
+            void Stroke(Vector2 a,Vector2 b)
+            {
+                if(ClipInset(box,ref a,ref b)) Line(a,b,tint,1.3f);
             }
         }
 
@@ -313,6 +344,23 @@ namespace Crossing
             {
                 var span = v.Passages[i];
                 int y = ReportedBridgeY(v,i);
+                if(map.FreeSpans)
+                {
+                    bool pending=span.Builder>0 && (span.Side==v.Seat || span.Seen);
+                    if(!span.Built && !pending && (!planning || PlannedEngineer(i)==0)) continue;
+                    var (west,east)=ReportedSpan(v,i);
+                    var from=InsetPoint(map,box,OriginX-Bank,west);
+                    var to=InsetPoint(map,box,OriginX+Bank,east);
+                    float thickness=Mathf.Max(2,box.height*2*span.ReportedClearance(v)/(map.Bottom-map.Top));
+                    var ink=span.Warning>0 ? Amber : span.Seen ? White : Quiet;
+                    if(span.Open) Line(from,to,ink,thickness);
+                    else
+                    {
+                        Line(from,Vector2.Lerp(from,to,.23f),ink,thickness);
+                        Line(to,Vector2.Lerp(to,from,.23f),ink,thickness);
+                    }
+                    continue;
+                }
                 Vector2 a = InsetPoint(map,box,OriginX-Bank,y);
                 Vector2 b = InsetPoint(map,box,OriginX+Bank,y);
                 Color tint = span.Warning>0 ? Amber : span.Seen ? White : Quiet;
@@ -365,9 +413,12 @@ namespace Crossing
             {
                 bool own = actor.Seat==v.Seat;
                 if (own!=(layer==0) || actor.Health<=0) continue;
-                var at = InsetPoint(map,box,actor.X,actor.Y);
+                var position=map.WorldScale && actor.Kind==Hull.Dock ?
+                    RidgeFleetView.FootprintCentre(map,actor) : (actor.X,actor.Y);
+                var at = InsetPoint(map,box,position.X,position.Y);
                 float size = RidgeStats.Mobile(actor.Kind) ? (large ? 4 : 3) : (large ? 8 : 6);
                 if (!own) size+=3;
+                if(map.WorldScale) InsetBearing(map,box,actor,at,own,own && selected.Contains(actor.Id));
                 if (own && selected.Contains(actor.Id)) ui.Edge(Center(at,size+4),White);
                 ui.Fill(Center(at,size+1),Ink);
                 InsetTeam(at,own,size);

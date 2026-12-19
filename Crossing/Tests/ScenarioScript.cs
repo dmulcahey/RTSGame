@@ -82,6 +82,21 @@ namespace Crossing
         private static object Member(Type type, string name) =>
             Enum.IsDefined(type, name) ? Enum.Parse(type, name) : throw Invalid($"unknown {type.Name} '{name}'.");
 
+        private static OrderFlags Flags(JsonElement e)
+        {
+            if (e.ValueKind == JsonValueKind.String) return (OrderFlags)Member(typeof(OrderFlags), Text(e));
+            if (e.ValueKind != JsonValueKind.Array) throw Invalid("expected an order flag or array of names.");
+            OrderFlags flags = OrderFlags.None;
+            foreach (var name in e.EnumerateArray())
+            {
+                var flag = (OrderFlags)Member(typeof(OrderFlags), Text(name));
+                if (flag == OrderFlags.None || (flags & flag) != 0) throw Invalid("invalid or duplicate order flag.");
+                flags |= flag;
+            }
+            if (!DirectiveCodec.KnownFlags(flags)) throw Invalid("conflicting order flags.");
+            return flags;
+        }
+
         // All reads, including actor resolution and timeouts, use a fresh seat
         // view. Store IDs, never a Contact from a previous tick or perspective.
         private sealed class Branch
@@ -237,10 +252,10 @@ namespace Crossing
                 return reference[1..];
             }
 
-            private Func<Branch, int> Argument(JsonElement order, string key)
+            private Func<Branch, int> Argument(JsonElement order, string key, int min=int.MinValue, int max=int.MaxValue)
             {
                 if (!order.TryGetProperty(key, out var e)) return _ => 0;
-                if (e.ValueKind == JsonValueKind.Number) { int n = Number(e); return _ => n; }
+                if (e.ValueKind == JsonValueKind.Number) { int n = Number(e,min,max); return _ => n; }
                 string value = Text(e);
                 if (actors.Contains(value)) return b => b.Actors[value];
                 if (value.StartsWith("Hull.", StringComparison.Ordinal))
@@ -254,16 +269,22 @@ namespace Crossing
 
             private Action<Branch> Order(JsonElement e)
             {
-                Fields(e, "action", "seat", "unit", "x", "y");
+                Fields(e, "action", "seat", "unit", "x", "y", "heading", "flags", "x2", "y2");
                 var action = (Maneuver)Member(typeof(Maneuver), Text(Need(e, "action")));
                 int? seat = e.TryGetProperty("seat", out var p) ? Number(p, 0, 1) : null;
                 var unit = Argument(e, "unit");
                 var x = Argument(e, "x");
                 var y = Argument(e, "y");
+                var heading = Argument(e,"heading",0,3599);
+                var flags = e.TryGetProperty("flags",out var selected) ? Flags(selected) : OrderFlags.None;
+                var anchorX = Argument(e,"x2",RidgeLayout.MinX,RidgeLayout.MaxX);
+                var anchorY = Argument(e,"y2",RidgeMap.LowestY,RidgeLayout.MaxY);
                 return b =>
                 {
                     int issuer = seat ?? b.Perspective;
-                    var order = new Directive(action, unit(b), x(b), y(b));
+                    var order = new Directive(action, unit(b), x(b), y(b), heading(b), flags, anchorX(b), anchorY(b));
+                    if (!DirectiveCodec.ValidExtension(order,b.Game.ScaledMatch))
+                        throw b.Failure($"invalid {action} heading, flags or secondary point for this recording");
                     if (!b.Game.Apply(issuer, order))
                         throw b.Failure($"seat {issuer} {action} {order.Unit} ({order.X},{order.Y}) expected accepted, actual rejected");
                 };
@@ -287,6 +308,7 @@ namespace Crossing
                 Read row;
                 if (key == "view" && parts.Length == 2)
                 {
+                    if (parts[1] == "WorldScale") return (typeof(bool), (_,v) => v.Layout.WorldScale);
                     owner = typeof(DuelView);
                     row = (_, v) => v;
                 }
@@ -296,8 +318,19 @@ namespace Crossing
                     {
                         if (parts[1] == "visible") return (typeof(bool), (b, v) => Actor(b, v) != null);
                         if (parts[1] == "jobs") return (typeof(int), (b, v) => Actor(b, v)?.Jobs.Length);
+                        if (parts[1] == "orders") return (typeof(int), (b, v) => Actor(b, v)?.Orders.Length);
                         owner = typeof(Contact);
                         row = Actor;
+                    }
+                    else if (parts[1] == "order")
+                    {
+                        owner = typeof(Directive);
+                        row = (b, v) => Actor(b, v)?.Orders is { Length: > 0 } orders ? orders[0] : null;
+                    }
+                    else if (parts[1] == "lab")
+                    {
+                        owner = typeof(RidgeStudy);
+                        row = (b, v) => Actor(b, v)?.Lab;
                     }
                     else if (parts[1] == "job")
                     {
@@ -327,7 +360,7 @@ namespace Crossing
                     string key = Memory(Text(e), type);
                     return b => b.Saved[key];
                 }
-                object value = type.IsEnum ? Member(type, Text(e)) :
+                object value = type == typeof(OrderFlags) ? Flags(e) : type.IsEnum ? Member(type, Text(e)) :
                     type == typeof(int) ? Number(e) :
                     e.ValueKind is JsonValueKind.True or JsonValueKind.False ? e.GetBoolean() :
                     throw Invalid("expected a boolean.");
