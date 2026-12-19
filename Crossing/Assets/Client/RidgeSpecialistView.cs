@@ -9,7 +9,7 @@ namespace Crossing
 {
     // A visible assembly belongs to its producer until release. Navigation,
     // the desk and rendering all read the same plan dimensions in RidgeDesigns.
-    internal sealed class RidgeSpecialistView : IDisposable
+    internal sealed partial class RidgeSpecialistView : IDisposable
     {
         private const float PackedHeight = RidgeKilnModel.PackedHeight, EmptyMoverHeight = 2, OpenCanopy = 7.6f;
         private static bool Packed(Hull kind) => kind is Hull.Workshop or Hull.Radiator;

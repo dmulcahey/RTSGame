@@ -19,7 +19,8 @@ namespace Crossing
                   regress BUNDLE [--output ROOT] [--allow-native 1]
                   list [--json]
                   suite NAME
-                  record --output FILE [--seed N] [--ticks N] [--starts N]
+                  record --output FILE [--seed N] [--ticks N] [--starts N] [--stage-unit KEY[,NEIGHBOUR]]
+--stage-unit records a labelled physical inspection fixture for one or two same-faction ground units.
 --applied counts inputs since the archive began. Watch --inputs counts inputs within this tick.
 Omit both for the end of the tick. --case resolves the script's opening seat and actors without running steps.
 All artifacts are private. Exports require new files. Successful migrations and failures get separate folders.";
@@ -103,7 +104,13 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         int seed = a.Number("seed", 68231);
                         int starts = a.Number("starts", 0, RidgeMap.StartsPerBank * RidgeMap.StartsPerBank - 1);
                         int ticks = a.Number("ticks", 300, 1_000_000);
+                        string? units = a.Flag("stage-unit");
                         a.End();
+                        if (units != null)
+                        {
+                            Export(destination, DuelChecks.StageUnits(units, seed, starts, ticks));
+                            break;
+                        }
                         var watch = new RidgeWatch(Side.Custodians, RidgeConfig.Standard, RidgeMap.Generate(seed), starts);
                         var game = watch.WatchFixture;
                         using var recording = game.Record(HostRecordings.SnapshotEvery, HostRecordings.FingerprintEvery);

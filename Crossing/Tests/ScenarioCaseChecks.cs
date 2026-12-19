@@ -30,8 +30,51 @@ namespace Crossing
             Console.WriteLine("PASS archive entry boundary, sealed prefix and gameplay continuation");
         }
 
+        // Use the same deployment, clear ground and fixture operations as the
+        // service tests. The archive retains the edit, even after a fork.
+        internal static RecordedMatch StageUnits(string keys, int seed, int starts, int ticks)
+        {
+            var names = keys.Split(',');
+            if (ticks < 1 || names.Length > 2 || names.Distinct().Count() != names.Length)
+                throw new ArgumentException("Choose a positive duration and one or two distinct ground units.");
+            var units = names.Select(RidgeScale.Get).ToArray();
+            if (units[0].Faction is not Side side || units.Any(u =>
+                u.Faction != side || u.Kind is not Hull kind || !RidgeStats.Mobile(kind) ||
+                RidgeStats.Marine(kind) || kind == Hull.Lead))
+                throw new ArgumentException("Use mobile ground units from the same faction. Leads already deploy.");
+            var game = new Duel(Arena.Ridge,side,RidgeSeats.OtherFaction(side),RidgeConfig.Standard,
+                survey:RidgeMap.Generate(seed).WithFrontier(true,true),deployments:starts,worldScale:true);
+            using var recording = game.Record(HostRecordings.SnapshotEvery,HostRecordings.FingerprintEvery,
+                watch:true,seed:seed);
+            CapacityStart(game);
+            var field = game.View(0);
+            var origin = CivicGround(field);
+            int x = origin.X;
+            foreach (var unit in units)
+            {
+                var kind = unit.Kind!.Value;
+                game.CivicFixture(0,kind,x,origin.Y);
+                x += game.Scale.Gap(kind,units[^1].Kind!.Value) + RidgeLayout.Clearance;
+            }
+            while (game.Tick < ticks && game.Winner < 0) game.Step();
+            var result = recording.Capture();
+            Require(result.Staged && result.EndTick == ticks,"Incomplete staged unit recording");
+            return result;
+        }
+
         internal static void ScenarioCaseChecks()
         {
+            foreach (string keys in new[]{"CU-Cradle,CU-Ward","FS-Thimble","CU-Heavy"})
+            {
+                var staged=StageUnits(keys,68231,0,15);
+                var reloaded=RecordedMatch.Read(staged.Encode());
+                reloaded.Verify();
+                var restored=reloaded.Fork(15);
+                var view=restored.View(0);
+                Require(reloaded.Staged && restored.CanWatch && view.Layout.WorldScale &&
+                    keys.Split(',').All(key=>view.Units.Any(u=>u.Seat==0 &&
+                        u.Kind==RidgeScale.Get(key).Kind && u.Health>0)),"Missing staged subject");
+            }
             var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:RidgeMap.Generate(890));
             using var recording = game.Record(75, 31, true);
             for (int t = 0; t < 341; t++) game.WatchTick();

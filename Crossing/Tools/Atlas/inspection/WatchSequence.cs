@@ -18,6 +18,20 @@ namespace Crossing
                 ? b.PickRoot : null;
     }
 
+    internal sealed partial class RidgeSpecialistView
+    {
+        internal Transform? StopRoot(Contact unit) =>
+            live.TryGetValue(unit.Id, out var item) && item.Kind == unit.Kind && item.Seat == unit.Seat
+                ? item.Root : null;
+    }
+
+    internal sealed partial class RidgeFleetView
+    {
+        internal Transform? StopRoot(Contact unit) =>
+            live.TryGetValue(unit.Id, out var item) && item.Kind == unit.Kind && item.Owner == unit.Seat
+                ? item.Root : null;
+    }
+
     internal sealed partial class RidgeEffects
     {
         internal int[] StopCues() => new[] { serial, particles.Sum(p => p.particleCount),
@@ -210,7 +224,10 @@ namespace Crossing
                 else if (shot.camera == "focus") camera.Focus(shot.actor);
                 else if (shot.camera != "home" && shot.camera != "overview")
                     throw new InvalidDataException("Unknown camera.");
-                var root = actor == null ? null : industry.StopRoot(actor);
+                var root = actor == null ? null :
+                    RidgeFleetView.Afloat(actor.Kind) ? StopReader<RidgeFleetView>(field, "fleet").StopRoot(actor) :
+                    RidgeDesigns.Added(actor.Kind) ? StopReader<RidgeSpecialistView>(field, "specialists").StopRoot(actor) :
+                    industry.StopRoot(actor);
                 var assembly = root == null ? null : new StopAssembly(root, lens);
                 if (shot.isolate.Length > 0 && assembly == null)
                     throw new InvalidDataException("No live assembly for isolation " + shot.name);

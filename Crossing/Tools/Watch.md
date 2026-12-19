@@ -27,6 +27,25 @@ The default camera is `overview` for All and `home` for a seat. Home follows the
 
 Use `summary.json` only after a successful exit. The launcher checks the recording and image digests, position, motion clock, perspective, camera selection and custom pose against the player's `stop.json`. It also checks for a 1440 × 900 PNG. Compare the build, board, rules, source digest and camera values before judging the images. The receipt reports absolute input positions as `first`, `applied` and `last`. The capture is a settled seek through Watch. Earlier transient cues are intentionally cleared. Matching stops do not guarantee pixel identity or continuous-motion fidelity.
 
+## Inspect a resized unit
+
+Start with a played recording when the subject is present. Recreate an inspection after a physical change with the new compiled dimensions. In a disposable checkout, the [scenario command](../Tests/SCENARIOS.md) can place a mobile ground unit and an optional same-faction neighbour on clear terrain. Both belong to West. Supply keys from [the catalogue](Scale.md). Leads deploy with the headquarters. Use a coastal scenario for boats.
+
+```sh
+private="$(mktemp -d /private/tmp/crossing-inspect.XXXXXXXX)"
+match="$private/units.rcm"
+Crossing/Tools/scenario.sh record --stage-unit CU-Cradle,CU-Ward --ticks 30 --output "$match"
+Crossing/Tools/scenario.sh verify "$match"
+cat > "$private/position.json" <<'JSON'
+{"version":1,"tick":30,"perspective":0,"actors":{"subject0":{"kind":"Cradle","seat":0,"index":0},"subject1":{"kind":"Ward","seat":0,"index":0}},"steps":[{"expect":{"view.Tick":30}}]}
+JSON
+Crossing/Tools/scenario.sh replay "$match" --case "$private/position.json" > "$private/west.json"
+```
+
+Expect `WorldScale`, `CanWatch` and `Staged` to be true. Check the resolved IDs and positions, especially when the starting force contains the same role. Use short actor names without hyphens and the hull name after the faction prefix as the kind. The staged recording provides evidence for presentation and restoration. Check costs, production and deployment through legal play.
+
+Keep this `west.json` for the [sequence example](#compare-a-sequence-of-settled-stops). In the Python section select `subject0` in place of `hq`. Adjust the camera to the assembly. Compare a reverse view and an ordinary command view with fixed seed, deployment, tick, neighbour, pose and quality settings. Build the applied change in a separate clean checkout. Repeat from the original inputs after discarding the change. Compare the submitted meshes, attachment and unchanged neighbour. Preserve all original recordings and outputs separately.
+
 ## Compare a sequence of settled stops
 
 Use a fresh disposable copy under `/private/tmp` with the same game inputs as the recording. The optional Atlas inspection overlay makes a diagnostic build. Keep it separate from ordinary builds and timed runs. Keep the plans, both seats' reports, command histories and output private. Use the [pinned project Python](dependencies/README.md#python) for the analyzer and the offscreen launcher. It provides NumPy and Pillow.
@@ -70,7 +89,7 @@ Pin the exact ordered `expected` labels before capture. Begin with one probe per
 
 * `seek` restores a position, including a rewind. `step` advances exactly one complete tick through the ordinary replay control. `switch` changes viewpoint at the same operation. `hold` preserves both. A local playback hold is independent of a native pause in the recording.
 * Use `home`, `overview`, `focus` with an actor, or `pose` with the six world values above. `subject` adds the first three values as an offset to the displayed actor. Use `privacy` groups such as `[["west","east","overview"]]` for paired stops. Include all sampled perspectives at that operation. Use `identical` groups for exact recovery and `motion` groups for additional forward transitions. A static step leaves motion unverified.
-* `isolate` accepts a distinctive renderer path fragment or `*` for the building. Natural levels and submitted transforms appear in `frames.jsonl`. An optional `region` and a required `guard` use integer pixel rectangles `[left,top,width,height]`. Projection uses indexed faces from recognized kit levels. Generated and deformed parts without matching native geometry stay unverified. Count changed pixels as evidence of a contribution, subject to depth, shadows and transparency. Inspect actual contact and appearance separately.
+* `isolate` accepts a distinctive renderer path fragment or `*` for a live industry, specialist or fleet assembly. Instanced crowds have no individual root. Natural levels and submitted transforms appear in `frames.jsonl`. An optional `region` and a required `guard` use integer pixel rectangles `[left,top,width,height]`. Projection uses indexed faces from recognized kit levels. Generated and deformed parts without matching native geometry stay unverified. Count changed pixels as evidence of a contribution, subject to depth, shadows and transparency. Inspect actual contact and appearance separately.
 * For a channel control, set `inspect` on the shot and include a top-level [inspection preset](Atlas/inspection/README.md) object as `inspection`. Match each case's `view` to the shot name. Begin and end with unchanged `final` cases, change one layer between them and append the labels `SHOT-inspect-CASE` to `expected`. Keep a fixed camera. Ordinary and through-inspection images have separate baselines.
 
 The comparison requires matching versions, source, plan and player. A shifted view, obscured subject or missing geometry cannot establish a visual pass. Keep discrepancies and changed versions for review. Never replace the prior evidence automatically. Run `Crossing/Tools/python.sh Crossing/Tools/test_watch_stops.py` for fabricated controls.
