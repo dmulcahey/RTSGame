@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <NuGetAudit>false</NuGetAudit>
+    <ScaleDataPath Condition="'$(ScaleDataPath)' == ''">../../Assets/Core</ScaleDataPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Assets/Core/*.cs" Exclude="../../Assets/Core/RidgeScaleData.cs;../../Assets/Core/RidgeCapacityData.cs" />
+    <Compile Include="$(ScaleDataPath)/RidgeScaleData.cs;$(ScaleDataPath)/RidgeCapacityData.cs" />
+  </ItemGroup>
+</Project>

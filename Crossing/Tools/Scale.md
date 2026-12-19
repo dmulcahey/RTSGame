@@ -1,12 +1,12 @@
 # Resizing a Ridge design
 
-[Return to the player guide](../README.md) · [Physical catalogue](../Assets/Core/RidgeScale.cs) · [Resize command](scale.py)
+[Return to the player guide](../README.md) · [Editable catalogue](../Rules/RidgeScale.json) · [Core resolver](../Assets/Core/RidgeScaleSnapshot.cs) · [Resize command](scale.py)
 
 The game and the Atlas measurement generator read one catalogue. Each key has an immutable reference size and an editable field size in millimetres. The order is **width, depth, height** in the model's own frame. Unity Y is vertical. A clockwise bearing rotates the footprint in tenths of a degree. Field dimensions can include an operating envelope such as a folding ramp. They describe a design in use, so a roof or grip may sit inside the stated limits.
 
 ## Preview and apply
 
-Run from the project root. List one or more keys, or omit them to see all 80 active designs (41 faction roles and 39 world assemblies). Resize takes metres and rounds once to the nearest millimetre. A factor multiplies the current field size. Add `--apply` to commit an edit to the catalogue.
+Run from the project root in an isolated checkout with Python 3.10+ and the project .NET SDK. List one or more keys, or omit them to see all active designs. Revision 1 migrated 41 faction roles and 39 supporting assemblies. Resize takes metres and rounds once to the nearest millimetre. A factor multiplies the current field size. Add `--apply` to write the reviewed changes. Numeric previews and imports use the same [compiled adapter](Scale/Program.cs) and Core resolver. The adapter builds incrementally under `Crossing/Builds/Tools/Scale`.
 
 ```sh
 python3 -B Crossing/Tools/scale.py list CU-Tower FS-Tower
@@ -14,6 +14,8 @@ python3 -B Crossing/Tools/scale.py resize CU-Tower --height 16.25
 python3 -B Crossing/Tools/scale.py resize CU-Scout FS-Scout --by 1.03
 python3 -B Crossing/Tools/scale.py resize CU-Tower --height 16.25 --apply
 ```
+
+Add `--json` to an edit to inspect the proposed physical and presentation revisions, changed keys and shared readers. Reuse its `sourceRevision` with `--revision HASH --apply` to reject an edit if another change landed after the preview.
 
 A tower, HQ, depot or dock uses the same foundation on both sides. Changing one width or depth updates the paired foundation in the same edit. Each side keeps its own height unless requested. The preview prints every changed key. A whole-library proportional test uses `resize --all --by 1.01`.
 
@@ -30,6 +32,57 @@ python3 -B Crossing/Tools/scale.py import "$work/edited.csv" --apply
 python3 -B Crossing/Tools/scale.py import "$work/original.csv" --apply
 ```
 
+## Fit inputs and game authority
+
+A design size describes the whole operating assembly. The supported component keys are `CU-Base/gun`, `FS-Base/gun`, `CU-Tower/gun`, `FS-Tower/gun` and `Lift-public/entrance`. Use an explicit axis when the source value is null. Null delegates that axis to the existing fit. Equipment width is across the bore, depth follows it and height is vertical before the CU roll. The entrance has width and clear height only.
+
+```sh
+python3 -B Crossing/Tools/scale.py resize CU-Base/gun --width 1.95 --json
+python3 -B Crossing/Tools/scale.py resize Lift-public/entrance --width 1.26 --json
+python3 -B Crossing/Tools/scale.py check --json
+python3 -B Crossing/Tools/scale.py atlas > "$work/measurements.json"
+```
+
+The Atlas export contains resolved design and reference millimetres, local half extents, scale ratios, each design’s sweep and the role’s shared sweep, wall and service values in that order. A component entry describes its independent fit inputs. Verify fitted sockets, signed muzzle, actual geometry and motion with the production client.
+
+The shared public entrance feeds district and service cars, the loft and market lifts and the field installation in a tower or HQ. Public cars keep their outer envelope. The field fit also uses the shaft stop. Cabin dimensions, the entry opening and the stop are independent inputs. East cars use their own datum. Direct placements of the PublicLift mesh as an observation room or booth bypass the entrance fit. Check those controls separately when changing the underlying mesh.
+
+Every mobile role uses the maximum swept radius across both factions for shared traffic. A changed width or depth may affect another faction’s routing, service or boarding even when its mesh is unchanged. Preserve the role-specific exceptions for leads, convoys and ships. Keep the exact physical contact test separate from a conservative sweep.
+
+For a fixture, retain the original snapshot and create a sibling from it.
+
+```csharp
+var original = RidgeScale.Default;
+var candidate = original.With(new RidgeScaleEdit("CU-Heavy", width: 1700));
+var reduced = candidate.WithProfile(RidgeCapacity.Resolve(mobile: 101));
+var rules = reduced.Profile.Settings();
+```
+
+Install the snapshot on an isolated survey before deployment. Recreate a physical candidate from compatible starting inputs at a stopped boundary. Keep the parent match unchanged and discard the sibling to roll back. Client fits attach through `RidgeScalePresentation.Attach(snapshot)`. A component edit changes the presentation revision. Use the physical path for geometry affecting legal fire, clearance, docking or selection authority.
+
+## Generated files and recovery
+
+Only [RidgeScale.json](../Rules/RidgeScale.json) is editable. The version 1 migration protects native dimensions, catalogue order, key and faction mapping. Keep artist pivots and native meshes in their existing owners. The generator in [scale.py](scale.py) validates the schema and writes these projections.
+
+| Source inputs | Generated reader | Recheck |
+|---|---|---|
+| Design frames, field dimensions and shared foundations | [RidgeScaleData.cs](../Assets/Core/RidgeScaleData.cs) | Server, AI, client, tests, persistence, shared bounds and measurements |
+| Sparse component inputs | [RidgeScalePresentation.cs](../Assets/Client/RidgeScalePresentation.cs) | Client fit readers and measurements |
+| Installed profile | [RidgeCapacityData.cs](../Assets/Core/RidgeCapacityData.cs) | Rules, storage, plans, commands, histories, both clients and saves |
+| Installed mobile slots | [RidgeCapacity.hlsl](../Assets/Valley/Resources/Valley/RidgeCapacity.hlsl) | Selection and shader arrays |
+
+`check --json` reports the build dependencies and content digests. After a direct catalogue edit, run `generate` to preview changed projections and `generate --apply` to write them. Identical files and Unity metadata stay untouched. Keep an external copy of the JSON for experiments with nullable components or a storage profile. A CSV restores operating triples only.
+
+For ordinary write errors the command restores its prior bytes. If a process was interrupted during replacement, run `python3 -B Crossing/Tools/scale.py recover` before building. The recovery file lives beside the JSON. Preserve any intervening edits separately before recovering. For a completed edit, restore the prior JSON and regenerate matching outputs together, then run `check`. When returning to pre-migration sources, restore the matching reader and catalogue as a unit.
+
+## Limits
+
+The shipped profile reserves 128 mobile and 64 site slots per seat, 384 contacts across two seats and one selection aperture per controllable mobile. Embarked actors and outstanding paid jobs each occupy one mobile slot. Admission preserves payment on refusal. A lower policy never discards existing actors or jobs.
+
+The 100-actor reference is a workload. Classic presets keep their 50-unit policy and five-job queue. On the current profile a plan permits two orders per mobile, with a zero count representing 256 orders in an extended row. The one-byte pending-order count and one-byte remembered-site count have separate 255 ceilings. Battle history follows contact storage. The transport backlog and rendering batch remain independent. Main, shadow and reflection submissions split dense groups at the configured draw limit.
+
+Keep live storage and wire widths unchanged during a session. Use compatible peers and a disposable history for profile tests. Reject incompatible identities before adoption. Verify both seats at the boundary before widening any limit.
+
 ## What is outside the catalogue
 
 The original survey also measured four decorative people. Their [source files](../SourceAssets/DeferredFigures/README.md) are preserved outside Unity. Ignore any figures shown in an Atlas scene when fitting, building or verifying an assembly. Keep doors, lift cars, controls, cargo, ramps and access clearances functional. Human units will require independent assets and orders in a future pass.
@@ -39,7 +92,7 @@ The original survey also measured four decorative people. Their [source files](.
 * Buildings use their local foundation, surveyed grade, entrances, weapons, roof and picking surfaces. The main gun, gallery, lift and door fittings have separate joints. A cylinder's firing surface can lie inside its foundation.
 * The mobile designs drive stance, travel clearance, selection, tools and cargo. The chassis, feet and weapons have separate motion. The Far Shore lead keeps the approved gameplay scale. Cinematic source artwork is untouched.
 * The dock derives dry and submerged lengths from the same frame. Ferry stations, ramps and transfer paths must still accommodate the intended passengers. Construction sites do not reserve a future launch lane.
-* The other catalogue entries include modular market rooms, people, vegetation, ore, wrecks, signals and support equipment. Preserve the distinction between a local socket, its parent's transform and a separately sized actor. Apply each ratio exactly once.
+* The other catalogue entries include modular market rooms, vegetation, ore, wrecks, signals and support equipment. Preserve the distinction between a local socket, its parent's transform and a separately sized actor. Apply each ratio exactly once.
 
 Keep the original imported meshes, materials and reference dimensions. Prefer a transform and a fitted socket for a change of size. If geometry cannot support the new fit, isolate that part and verify it across every detail level. A successful edit means the values were written. It does not prove that a larger machine can clear the same doorway, turn on the same deck or fit an existing map.
 
@@ -54,7 +107,7 @@ cd Crossing
 ./Tools/check.sh
 ```
 
-1. Check the diff. Only the operating triple should change for each selected row. Recompile the clients and helper together. Use the same build at each seat.
+1. Check the source and affected projections. A shared pad can change two keys in one edit. Recompile the clients and helper together. Use the same build at each seat.
 2. Check upright and rotated placement, contacts, ingress, paid release, firing range and visible impact, carrying, occlusion and selection. Run the workstation checks offscreen in isolation. Compare the same cameras and replay conditions at each size. Keep a deliberate obstruction as a control.
 3. Run the original scenario assertions. Retain a replay that diverges and create an independent candidate recording from the same inputs when the starting world changes. See [scenario upgrades](../Tests/SCENARIO-UPGRADES.md). Never replace an original recording, a player's save or a failing expectation.
 4. Regenerate the Atlas measurements and affected notes from the compiled catalogue. Verify both banks, fitted dimensions, service clearances and controls against the reviewed schedule. Keep the source artwork and any private review material separate from the game repository. Refresh the player guide if a control or a physical rule changed.

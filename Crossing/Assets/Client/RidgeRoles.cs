@@ -12,7 +12,7 @@ namespace Crossing
     // Native kit LODGroups handle both the main camera and the river mirror.
     internal sealed class RidgeRoles : IDisposable
     {
-        private const int Limit = RidgeCapacity.Mobile * 2;
+        private const int Limit = RidgeCapacity.Walkers;
         private const int MovingLayer = 8;
         private const float Scale = RidgeCompany.Scale;
         private static readonly int FieldTime = Shader.PropertyToID("_FieldTime");

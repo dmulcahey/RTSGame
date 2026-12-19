@@ -1,22 +1,52 @@
-"""Exercise resizing against an isolated copy of the real C# catalogue."""
+"""Exercise the real scale command against isolated source and generated files."""
 import contextlib
+import csv
 import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import scale
+
+
+# One independent native witness for each non-roster assembly. A witness is
+# not a claim that the complete design is visible in every live scenario.
+VALLEY = scale.ROOT / "Crossing/Assets/Valley/Resources/Valley"
+KITS = {
+    "CU-Signal": "WatchTowerCU", "FS-Signal": "WatchTowerFS",
+    "CU-District": "CampusTerrace", "CU-Service": "CampusService", "CU-Plant": "CampusPlant",
+    "FS-Travelling": "CampusTower", "FS-Anchored": "CampusRing",
+    "Dry-Alloy": "AssayAlloy", "Dry-Rare": "AssayRare", "Wet-Ore": "MarineOre", "Campus-Ore": "AssayTray",
+    "Wreck-CU": "WreckCU", "Wreck-FS": "WreckFS", "Wreck-Bare": "WreckBare", "Wreck-cable": "WreckCable",
+    "Handcart": "QuayDolly", "Cart-drums": "QuayDolly", "Cart-flowers": "QuayDolly",
+    "Cart-floats": "QuayDolly", "Forklift": "CourtForklift", "Lift-public": "PublicLift",
+    "Lift-east": "EastLift", "Booth-west": "WestBoardingBay", "MarketRow": "MarketRow",
+    "Canteen": "CourtWorkshop", "Glasshouse": "CourtNursery", "Cable-gantry": "CourtGantry",
+    "Loft": "CourtLoft", "Market": "CourtArcade", "Market-with-lift": "CourtApron",
+    "QuayParasol": "QuayParasolWood", "QuayTier": "QuayTierWood", "QuayUpright": "QuayUprightWood",
+    **{p.stem: p.stem for tree in ("Fir", "Larch") for p in (VALLEY / "Kits").glob(tree + "*.prefab")},
+}
 
 
 class ScaleEdits(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
-        self.path = Path(work.name) / scale.SOURCE.name
-        self.start = scale.SOURCE.read_bytes()
-        self.path.write_bytes(self.start)
-        self.sheet = self.path.with_suffix(".csv")
+        self.root = Path(work.name)
+        self.path = self.root / scale.SOURCE.relative_to(scale.ROOT)
+        self.sheet = self.root / "original.csv"
+        self.files = [self.path] + [self.root / name for name in scale.CONSUMERS]
+        for path in self.files:
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes((scale.ROOT / path.relative_to(self.root)).read_bytes())
+        self.before = self.contents()
+        self.doc = scale.decode(self.path.read_bytes())
+        self.rows = scale.records(self.doc)
+
+    def contents(self):
+        return {p: p.read_bytes() if p.exists() else None for p in self.files}
 
     def invoke(self, *args):
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -24,72 +54,230 @@ class ScaleEdits(unittest.TestCase):
             return out.getvalue()
 
     def refused(self, *args):
-        before = self.path.read_bytes()
+        before = self.contents()
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
-            self.invoke(*args, "--apply")
+            self.invoke(*args)
         self.assertEqual(2, stopped.exception.code)
-        self.assertEqual(before, self.path.read_bytes())
+        self.assertEqual(before, self.contents())
+
+    def affected(self):
+        return {str(p.relative_to(self.root)) for p, v in self.contents().items()
+                if p != self.path and v != self.before[p]}
+
+    def kit_coverage(self, designs):
+        self.assertEqual(set(KITS), {r["key"] for r in designs if r["hull"] is None})
+        for key, kit in KITS.items():
+            path = VALLEY / ("Assemblies" if key == "MarketRow" else "Kits") / (kit + ".prefab")
+            self.assertTrue(path.is_file(), f"{key} missing native witness {kit}")
+            self.assertTrue(Path(str(path)+".meta").is_file(), key)
+
+    def test_catalogue_matches_roster_and_kits(self):
+        # The adapter checks every (Side,Hull) against RidgeDesigns.Supports,
+        # including unavailable roles. A fixed row count cannot find swaps.
+        measurements = json.loads(self.invoke("atlas"))
+        self.kit_coverage(measurements["designs"])
+        self.assertEqual(list(self.rows), [r["key"] for r in measurements["designs"]])
+        for r in measurements["designs"]:
+            source = self.rows[r["key"]]
+            self.assertEqual((source["side"], source["hull"], source["native"], source["size"]),
+                             (r["side"], r["hull"], r["native"], r["mm"]))
+        for name in ("CutwaterGun", "SundogGun"):
+            body = (VALLEY / "Kits" / (name + ".prefab")).read_text()
+            self.assertIn("  m_Name: Muzzle\n", body)
+        archived = json.loads((scale.GENERATOR.parent / "Atlas/retired-figures.json").read_bytes())
+        for key in archived["kits"]:
+            self.assertNotIn(key, self.rows)
+            self.refused("resize", key, "--by", "1.2", "--apply")
+        for extra in (True, False):
+            doc = scale.decode(self.path.read_bytes())
+            if extra:
+                doc["designs"].append(dict(self.rows["Fir"], key="NewFir"))
+            else:
+                doc["designs"] = [d for d in doc["designs"] if d["key"] != "Fir"]
+            with self.assertRaises(AssertionError):
+                self.kit_coverage(doc["designs"])
+        for extra in (True, False):
+            doc = scale.decode(self.path.read_bytes())
+            if extra:
+                row = next(d for d in doc["designs"] if d["key"] == "FS-Thimble")
+                doc["designs"].append(dict(row, key="CU-Thimble", side="Custodians"))
+            else:
+                doc["designs"] = [d for d in doc["designs"] if d["key"] != "CU-Worker"]
+            with self.assertRaisesRegex(ValueError, "roster disagree"):
+                scale.resolve(doc, {})
+
+    def test_one_batch_all_axes_and_derived_reads(self):
+        changes = [{key: tuple(n + 17 if i == axis else None for i, n in enumerate(scale.dimensions(row)))
+                    for key, row in self.rows.items()} for axis in range(3)]
+        before, *cases = scale.resolve_batch([(self.doc, edits) for edits in [{}, *changes]])
+        for axis, case in enumerate(cases):
+            self.assertNotEqual(before["physical"], case["physical"])
+            for original, actual in zip(before["designs"], case["designs"], strict=True):
+                expected = original["mm"].copy()
+                expected[axis] += 17
+                self.assertEqual(original["key"], actual["key"])
+                self.assertEqual(original["native"], actual["native"])
+                self.assertEqual(expected, actual["mm"])
+                self.assertEqual([(v + 1) // 2 for v in expected[:2]], actual["half"])
+                self.assertGreater(actual["sweep"], 0)
+                if axis == 2:
+                    self.assertEqual(original["shared"], actual["shared"])
+                for n, native, factor in zip(expected, actual["native"], actual["scale"]):
+                    self.assertAlmostEqual(n/native, factor, places=5)
+            self.assertEqual(before["components"], case["components"])
 
     def test_round_trip(self):
         listing = self.invoke("list")
         self.sheet.write_text(listing)
-        self.assertEqual(80, len(listing.splitlines()) - 1)
+        self.assertEqual(list(self.rows), [r["key"] for r in csv.DictReader(io.StringIO(listing))])
         self.invoke("resize", "--all", "--by", "1.07")
-        self.assertEqual(self.start, self.path.read_bytes())
-        first = scale.catalogue(self.path.read_text())
-        self.invoke("resize", "--all", "--by", "1.07", "--apply")
-        second = scale.catalogue(self.path.read_text())
-        self.assertEqual(set(first), set(second))
-        for key, row in first.items():
-            self.assertEqual(row["source"], second[key]["source"])
-            self.assertTrue(all(b > a for a, b in zip(scale.dimensions(row), scale.dimensions(second[key]))))
+        self.assertEqual(self.before, self.contents())
+        for factor, compare in (("1.07", self.assertGreater), ("0.90", self.assertLess)):
+            self.invoke("resize", "--all", "--by", factor, "--apply")
+            self.assertEqual({scale.CORE}, self.affected())
+            rows = scale.catalogue(self.path.read_bytes())
+            for key, row in self.rows.items():
+                self.assertEqual(row["native"], rows[key]["native"])
+                for a, b in zip(scale.dimensions(rows[key]), scale.dimensions(row)):
+                    compare(a, b)
         self.invoke("import", str(self.sheet), "--apply")
-        self.assertEqual(self.start, self.path.read_bytes())
+        self.assertEqual(self.before, self.contents())
 
-    def test_decorative_figures_are_archived(self):
-        retired = json.loads(Path(__file__).with_name("Atlas").joinpath("retired-figures.json").read_bytes())
-        active = scale.catalogue(self.path.read_text())
-        for name in retired["kits"]:
-            self.assertNotIn(name, active)
-            self.refused("resize", name, "--by", "1.2")
+    def test_pad_and_candidate_revision(self):
+        for role in self.doc["foundations"]:
+            key = "CU-" + role
+            pair = "FS-" + role
+            self.sheet.write_text(self.invoke("list"))
+            args = ("resize", key, "--width", "12.3455", "--height", "17", "--json")
+            preview = json.loads(self.invoke(*args))
+            self.assertEqual(set(preview["changed"]), {key, pair})
+            receipt = json.loads(self.invoke(*args, "--revision", preview["sourceRevision"], "--apply"))
+            self.assertEqual(preview, receipt)
+            rows = scale.catalogue(self.path.read_bytes())
+            self.assertEqual(12346, rows[pair]["size"][0])
+            self.assertEqual(17000, rows[key]["size"][2])
+            self.assertEqual(self.rows[pair]["size"][2], rows[pair]["size"][2])
+            self.refused(*args, "--revision", receipt["sourceRevision"], "--apply")
+            self.invoke("import", str(self.sheet), "--apply")
+            self.assertEqual(self.before, self.contents())
 
-    def test_pad_and_separate_heights(self):
-        source = scale.catalogue(self.path.read_text())
-        self.invoke("resize", "CU-Tower", "--width", "12.3455", "--height", "17", "--apply")
-        final = scale.catalogue(self.path.read_text())
-        for key, row in source.items():
-            w, d, h = scale.dimensions(row)
-            if key in ("CU-Tower", "FS-Tower"):
-                w = 12346
-            if key == "CU-Tower":
-                h = 17000
-            self.assertEqual(scale.dimensions(final[key]), (w, d, h))
-        self.assertIn("Already at", self.invoke("resize", "CU-Tower", "--height", "17", "--apply"))
+    def test_partial_import_and_aggregate(self):
+        self.sheet.write_text(",".join(scale.FIELDS) + "\nCU-Heavy,1600,1860,1000\n")
+        report = json.loads(self.invoke("import", str(self.sheet), "--apply", "--json"))
+        self.assertEqual({"CU-Heavy"}, set(report["changed"]))
+        self.assertEqual({"CU-Heavy", "FS-Heavy"}, set(report["sharedReaders"]))
+        for width, expected in ((1600, 1350), (1700, 1400), (1450, 1350)):
+            self.invoke("resize", "CU-Heavy", "--width", str(width/1000), "--apply")
+            rows = json.loads(self.invoke("atlas"))["designs"]
+            for row in rows:
+                if row["hull"] == "Heavy":
+                    self.assertEqual(row["shared"][0], expected)
+                if row["key"] == "FS-Heavy":
+                    self.assertEqual(row["mm"], self.rows["FS-Heavy"]["size"])
 
-    def test_independent_roles(self):
-        old = scale.catalogue(self.path.read_text())
-        self.invoke("resize", "CU-Scout", "FS-Heavy", "Larch", "--by", "1.03", "--apply")
-        new = scale.catalogue(self.path.read_text())
-        self.assertEqual({"CU-Scout", "FS-Heavy", "Larch"},
-                         {k for k in old if old[k]["size"] != new[k]["size"]})
+    def test_cosmetic_and_profile_projections(self):
+        first = json.loads(self.invoke("atlas"))
+        for key in ("CU-Base/gun", "FS-Tower/gun", "Lift-public/entrance"):
+            self.invoke("resize", key, "--width", "1.32", "--apply")
+            self.assertEqual({scale.PRESENTATION}, self.affected())
+            edited = json.loads(self.invoke("atlas"))
+            self.assertEqual(first["physical"], edited["physical"])
+            self.assertNotEqual(first["presentation"], edited["presentation"])
+            self.assertEqual(first["designs"], edited["designs"])
+            self.assertEqual([key], [a["key"] for a,b in zip(first["components"], edited["components"]) if a != b])
+            self.path.write_bytes(self.before[self.path])
+            self.invoke("generate", "--apply")
+            self.assertEqual(self.before, self.contents())
+        self.doc["capacity"]["mobile"] -= 1
+        self.path.write_bytes(scale.encode(self.doc))
+        self.invoke("generate", "--apply")
+        self.assertEqual({scale.STORAGE, scale.APERTURES}, self.affected())
+        mobile = self.doc["capacity"]["mobile"]
+        self.assertIn(f"Mobile = {mobile};", (self.root / scale.STORAGE).read_text())
+        self.assertIn(f"RIDGE_APERTURES {mobile}\n", (self.root / scale.APERTURES).read_text())
+
+    def test_determinism_and_staleness(self):
+        meta = [Path(str(p) + ".meta") for p in self.files[1:]]
+        for p in meta:
+            p.write_text("guid: unchanged\n")
+        before = {p: p.stat().st_mtime_ns for p in self.files + meta}
+        a = self.invoke("check", "--json")
+        self.invoke("generate", "--apply")
+        self.invoke("generate", "--apply")
+        self.assertEqual(a, self.invoke("check", "--json"))
+        self.assertIn("Already at", self.invoke("resize", "--all", "--by", "1", "--apply"))
+        self.assertEqual(before, {p: p.stat().st_mtime_ns for p in self.files + meta})
+        for name in scale.CONSUMERS:
+            projection = self.root / name
+            projection.write_bytes(projection.read_bytes() + b" ")
+            self.refused("check")
+            self.refused("resize", "CU-Heavy", "--width", "1.7", "--apply")
+            projection.unlink()
+            self.refused("check")
+            self.invoke("generate", "--apply")
+            self.assertEqual(self.before, self.contents())
+        self.assertTrue(all(p.read_text() == "guid: unchanged\n" and p.stat().st_mtime_ns == before[p] for p in meta))
 
     def test_reject_bad_edits(self):
-        for value in ["0", "-1", "0.0001", "NaN", "inf", "2e10", "3.4m"]:
-            self.refused("resize", "CU-Scout", "--height", value)
-        self.refused("resize", "Unknown", "--by", "2")
-        self.refused("resize", "--all", "--height", "3")
-        self.refused("resize", "FS-Heavy", "--by", "2", "--width", "5")
-        self.refused("resize", "CU-Scout", "CU-Scout", "--by", "2")
+        for value in ["0", "-1", "0.0001", "NaN", "inf", "2e10", "3.4m", "2147483.647"]:
+            self.refused("resize", "CU-Scout", "--height", value, "--apply")
+        for args in [("Unknown", "--by", "2"), ("--all", "--height", "3"),
+                     ("FS-Heavy", "--by", "2", "--width", "5"), ("CU-Scout", "CU-Scout", "--by", "2"),
+                     ("Lift-public/entrance", "--depth", "1"), ("Lift-public/entrance", "--width", "3"),
+                     ("FS-Base/unknown", "--width", "1"), ("CU-Heavy", "--width", "2147483.646")]:
+            self.refused("resize", *args, "--apply")
         for values in ["CU-Base,100,200,300\nFS-Base,200,200,300",
-                       "FS-Dock,1,2,3\nFS-Dock,1,2,3", "unknown,1,2,3", "Fir,1,2,3,4"]:
+                       "FS-Dock,1,2,3\nFS-Dock,1,2,3", "unknown,1,2,3", "Fir,1,2,3,4", "Fir,1,,2", ""]:
             self.sheet.write_text(",".join(scale.FIELDS) + "\n" + values + "\n")
-            self.refused("import", str(self.sheet))
+            self.refused("import", str(self.sheet), "--apply")
+
+    def test_reject_malformed_catalogue(self):
+        for change in [lambda d: d.update(version=0),
+                       lambda d: d["capacity"].update(mobile=129),
+                       lambda d: d["designs"].append(d["designs"][0]),
+                       lambda d: d["designs"][0].update(side=None),
+                       lambda d: d["designs"][0].update(height=True),
+                       lambda d: d["designs"][0].update(field=[12, 13, 14]),
+                       lambda d: d["designs"][0].update(native=[1, 2, 0]),
+                       lambda d: d["designs"][0].update(native=[1, 2, 3]),
+                       lambda d: d["designs"].reverse(),
+                       lambda d: d["components"][-1].update(mm=[3000, None, 2220]),
+                       lambda d: d["designs"].pop(0),
+                       lambda d: d["components"][0].update(pivot=""),
+                       lambda d: d["components"][0].update(key="CU-Base/gun/gun"),
+                       lambda d: d["components"][0].update(fit="Stretch"),
+                       lambda d: d["components"].pop()]:
+            doc = scale.decode(self.before[self.path])
+            change(doc)
+            self.path.write_bytes(scale.encode(doc))
+            self.refused("generate", "--apply")
+        self.path.write_text('{"version": 1, "version": 2}')
+        self.refused("generate", "--apply")
+
+    def test_rollback_and_interrupted_recovery(self):
+        replace = scale.replace
+        def fail_output(path, original, output):
+            if path == self.root / scale.CORE:
+                raise OSError("injected publication failure")
+            replace(path, original, output)
+        args = ("resize", "CU-Heavy", "--width", "1.7", "--apply")
+        with patch.object(scale, "replace", side_effect=fail_output):
+            self.refused(*args)
+        self.assertFalse(scale.journal(self.path).exists())
+        with patch.object(scale, "replace", side_effect=fail_output), \
+                patch.object(scale, "recover", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.invoke(*args)
+        self.assertNotEqual(self.before, self.contents())
+        self.refused("check")
+        self.invoke("recover")
+        self.assertEqual(self.before, self.contents())
 
     def test_preserve_concurrent_edit(self):
-        self.path.write_bytes(self.start + b"\n")
+        original = self.before[self.path]
+        self.path.write_bytes(original + b"\n")
         with self.assertRaises(ValueError):
-            scale.replace(self.path, self.start, b"different")
-        self.assertEqual(self.path.read_bytes(), self.start + b"\n")
+            scale.replace(self.path, original, b"different")
+        self.assertEqual(self.path.read_bytes(), original + b"\n")
         self.assertEqual([self.path], list(self.path.parent.iterdir()))
 
 

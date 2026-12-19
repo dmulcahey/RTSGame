@@ -35,14 +35,15 @@ namespace Crossing
         private readonly ValleyScene valley;
         // One slot per controllable mobile. RidgeAperture.hlsl uses the same
         // vector layout and upper bound as the network's field capacity.
-        private readonly Vector4[] apertures = new Vector4[RidgeCapacity.Mobile];
+        private readonly Vector4[] apertures = new Vector4[RidgeCapacity.Apertures];
         private static readonly int ApertureCount = Shader.PropertyToID("_RidgeApertureCount");
         private static readonly int ApertureData = Shader.PropertyToID("_RidgeApertures");
         internal int Apertures { get; set; }
         internal void OpenAperture(float x,float y,float near,float radius)
         {
-            if(Apertures<apertures.Length)
-                apertures[Apertures++]=new Vector4(x,y,near,radius*radius);
+            if(Apertures>=apertures.Length)
+                throw new System.InvalidOperationException("Selection exceeds the installed aperture profile.");
+            apertures[Apertures++]=new Vector4(x,y,near,radius*radius);
         }
 
         internal bool ThroughAperture(Vector3 hit)

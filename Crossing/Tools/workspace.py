@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -166,8 +167,16 @@ def export(folder, revision):
         require(head.split()[0] in ('100644', '100755'), f'Unsupported git entry {key}')
     with subprocess.Popen(['git', '-C', ROOT, 'archive', revision, '--', *ROOTS],
                           stdout=subprocess.PIPE) as proc:
-        subprocess.run(['tar', '-xf', '-', '-C', folder], stdin=proc.stdout, check=True)
-        require(proc.wait() == 0, 'Unable to export revision')
+        try:
+            subprocess.run(['tar', '-xf', '-', '-C', folder], stdin=proc.stdout, check=True)
+            require(proc.wait() == 0, 'Unable to export revision')
+        except BaseException:
+            # subprocess.run already reaped tar. Don't wait for an archive
+            # producer blocked on a full pipe when the owner is interrupted.
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            raise
     initial = files(folder)
     require(len(initial) == len(listing) - 1 and 'Crossing/ProjectSettings/ProjectVersion.txt' in initial,
             'Incomplete Git archive')
@@ -196,6 +205,9 @@ def create(dest, revision, overlays=(), take=()):
                 if before is None:
                     p.chmod(0o700 if source.stat().st_mode & 0o111 else 0o600)
         require(files(stage) == expected, 'Incomplete capture')
+        if 'Crossing/Directory.Build.targets' in expected:
+            from projections import check
+            check(stage/'Crossing', cache=False)
         unchanged(observed)
         # Baseline for a precise reset. Mutable caches are never copied back.
         owner = uuid.uuid4().hex
@@ -282,7 +294,15 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    def interrupt(signum, frame):
+        # Unwind through create's finally and let cleanup finish even when
+        # both the launcher and its process group receive a stop request.
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
     try:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, interrupt)
         os.umask(0o077)
         print(json.dumps(main()))
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:

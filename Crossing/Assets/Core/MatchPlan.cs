@@ -10,8 +10,9 @@ namespace Crossing
     // stores them, and only explicit Resume may validate and submit them.
     public sealed class PlanRow
     {
-        public const int Limit=8, Budget=2*RidgeCapacity.Mobile;
-        internal const int LegacyBudget=2*RidgeEconomy.Capacity;
+        public const int Limit=8, OrdersPerActor=2, Budget=OrdersPerActor*RidgeCapacity.Mobile;
+        internal const int EncodedOrders = byte.MaxValue+1;
+        internal const int LegacyBudget=OrdersPerActor*RidgeEconomy.Capacity;
         private const int Extended=0x80;
         internal const int MaximumBytes=1+Limit*9+Budget*DirectiveCodec.Size;
         public readonly List<Directive> Orders=new List<Directive>();
@@ -45,7 +46,7 @@ namespace Crossing
             int size=0;
             foreach(var row in rows)
             {
-                Check(row.Orders.Count<=Budget-size);
+                Check(row.Orders.Count<=EncodedOrders && row.Orders.Count<=Budget-size);
                 size+=row.Orders.Count;
                 if(size>LegacyBudget || row.Orders.Exists(DirectiveCodec.Extended)) extended=true;
             }
@@ -81,7 +82,7 @@ namespace Crossing
             {
                 var row=new PlanRow{ Revision=file.ReadInt32(),Foundation=file.ReadInt32() };
                 int n=file.ReadByte();
-                if(extended && n==0) n=byte.MaxValue+1;
+                if(extended && n==0) n=EncodedOrders;
                 Check(row.Revision>=0 && row.Foundation>=0 && n>0 && n<=remaining);
                 remaining-=n;
                 for(int j=0;j<n;j++)

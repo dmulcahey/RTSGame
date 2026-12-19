@@ -12,7 +12,7 @@ namespace Crossing
     internal sealed class RidgeCompany : IDisposable
     {
         // Either lead may be lost and its population slot filled by a walker.
-        private const int Capacity = RidgeCapacity.Mobile * 2;
+        private const int Capacity = RidgeCapacity.Walkers;
         // Stock swept XZ extents (.57, .97) give a .844 m turning radius
         // at this scale, leaving .112 m between envelopes at 1.8 m pitch.
         // Scale travel with the legs.
@@ -191,8 +191,8 @@ namespace Crossing
             private static readonly int Plant = Shader.PropertyToID("_HeavyPlant");
             private static readonly int Swing = Shader.PropertyToID("_HeavySwing");
             private static readonly int Footing = Shader.PropertyToID("_RidgeSupport");
-            private readonly Vector4[] supports = new Vector4[Capacity];
-            private readonly Vector4[] contacts = new Vector4[Capacity], flights = new Vector4[Capacity];
+            private readonly Vector4[] supports = new Vector4[RidgeCapacity.DrawBatch];
+            private readonly Vector4[] contacts = new Vector4[RidgeCapacity.DrawBatch], flights = new Vector4[RidgeCapacity.DrawBatch];
             private static readonly int Motion = Shader.PropertyToID("_Motion");
             private readonly Plane[] planes = new Plane[6];
             private Dictionary<int,byte> previous = new(Capacity), current = new(Capacity);
@@ -200,9 +200,9 @@ namespace Crossing
             private readonly Dictionary<(int x, int z, Side side, int lod, bool shadow, bool heavy), int> cells =
                 new Dictionary<(int, int, Side, int, bool, bool), int>(Capacity);
             private readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
-            private readonly Matrix4x4[] poses = new Matrix4x4[Capacity];
-            private readonly float[] serial = new float[Capacity], stride = new float[Capacity], motion = new float[Capacity];
-            private readonly float[] losses = new float[Capacity];
+            private readonly Matrix4x4[] poses = new Matrix4x4[RidgeCapacity.DrawBatch];
+            private readonly float[] serial = new float[RidgeCapacity.DrawBatch], stride = new float[RidgeCapacity.DrawBatch], motion = new float[RidgeCapacity.DrawBatch];
+            private readonly float[] losses = new float[RidgeCapacity.DrawBatch];
             private Camera lens = null!;
             private Vector3 eye, forward;
             private float focalPixels, detailedHeight, articulatedHeight;
@@ -313,6 +313,16 @@ namespace Crossing
                     Mesh[] levels = cell.heavy ? (shore ? company.heavyFS : company.heavyCU)
                         : (shore ? company.farShore : company.custodians);
                     var hull = levels[cell.lod];
+                    // Unity derives a tight combined bound per occupied cell.
+                    // Layer 8 also keeps the walkers out of the static deck probe.
+                    Material paint = cell.heavy ? (shore ? company.basalt : company.ivory)
+                        : (shore ? company.gold : company.cobalt);
+                    var draw = new RenderParams(paint)
+                    {
+                        camera = lens, layer = 8, matProps = properties,
+                        shadowCastingMode = cell.shadow ? ShadowCastingMode.ShadowsOnly : ShadowCastingMode.On,
+                        receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
+                    };
                     int n = 0;
                     for (int i = pair.Value; i >= 0; i = instances[i].Next)
                     {
@@ -326,26 +336,28 @@ namespace Crossing
                         if(company.decks.Count>0) walker.Support=company.Contact(walker,hull,cell.lod);
                         supports[n]=walker.Support;
                         motion[n++] = walker.Motion;
+                        if (n == poses.Length)
+                        {
+                            Submit(draw,hull,n);
+                            n = 0;
+                        }
                     }
-                    properties.SetFloatArray(Identity, serial);
-                    properties.SetFloatArray(Stride, stride);
-                    properties.SetFloatArray(Motion, motion);
-                    properties.SetFloatArray(RidgeCondition.Amount,losses);
-                    properties.SetVectorArray(Plant,contacts);
-                    properties.SetVectorArray(Swing,flights);
-                    properties.SetVectorArray(Footing,supports);
-                    // Unity derives a tight combined bound per occupied cell.
-                    // Layer 8 also keeps the walkers out of the static deck probe.
-                    Material paint = cell.heavy ? (shore ? company.basalt : company.ivory)
-                        : (shore ? company.gold : company.cobalt);
-                    var draw = new RenderParams(paint)
-                    {
-                        camera = lens, layer = 8, matProps = properties,
-                        shadowCastingMode = cell.shadow ? ShadowCastingMode.ShadowsOnly : ShadowCastingMode.On,
-                        receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
-                    };
-                    Graphics.RenderMeshInstanced(draw, hull, 0, poses, n);
+                    if (n != 0) Submit(draw,hull,n);
                 }
+            }
+
+            // A draw limit is independent of the authoritative roster.
+            // The same path submits main, shadow and reflected cells.
+            private void Submit(RenderParams draw, Mesh hull, int n)
+            {
+                properties.SetFloatArray(Identity, serial);
+                properties.SetFloatArray(Stride, stride);
+                properties.SetFloatArray(Motion, motion);
+                properties.SetFloatArray(RidgeCondition.Amount,losses);
+                properties.SetVectorArray(Plant,contacts);
+                properties.SetVectorArray(Swing,flights);
+                properties.SetVectorArray(Footing,supports);
+                Graphics.RenderMeshInstanced(draw, hull, 0, poses, n);
             }
         }
     }

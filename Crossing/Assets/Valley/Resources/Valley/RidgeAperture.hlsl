@@ -3,7 +3,8 @@
 
 // Unit-depth view plane. Only the direct command lens receives these
 // already-disclosed selections. Water, terrain and shadows keep their depth.
-float4 _RidgeApertures[128];
+#include "RidgeCapacity.hlsl"
+float4 _RidgeApertures[RIDGE_APERTURES];
 int _RidgeApertureCount;
 void RidgeAperture(float3 world)
 {

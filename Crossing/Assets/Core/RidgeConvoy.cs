@@ -12,21 +12,11 @@ namespace Crossing
     {
         // Two millimetres allow independently rounded centres in reports.
         private const int Rounding = 2;
-        private static readonly int[] radii = TurningCircles();
-        private static int[] TurningCircles()
-        {
-            var sizes = new int[(int)RidgeDesigns.Last + 1];
-            foreach (var design in RidgeDesigns.All)
-            {
-                if (design.Speed == 0) continue;
-                long square = (long)design.Width * design.Width + (long)design.Depth * design.Depth;
-                sizes[(int)design.Kind] = (int)Math.Ceiling(Math.Sqrt(square) / 2) + Rounding;
-            }
-            return sizes;
-        }
+        internal static int TurningRadius(int width,int depth) =>
+            (int)Math.Ceiling(Math.Sqrt((long)width * width + (long)depth * depth) / 2) + Rounding;
 
-        public static bool Large(Hull kind) => RidgeDesigns.Added(kind) && radii[(int)kind] > 0;
-        public static int Radius(Hull kind) => Large(kind) ? radii[(int)kind] : Clearance;
+        public static bool Large(Hull kind) => RidgeDesigns.Added(kind) && RidgeDesigns.Get(kind).Speed > 0;
+        public static int Radius(Hull kind) => RidgeScale.Default.Radius(kind);
 
         // Keep the usual site allowance on the worker, and test the exposed
         // corners of a large machine before a foundation or a plant can seat.

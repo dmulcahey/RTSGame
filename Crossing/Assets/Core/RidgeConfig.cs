@@ -71,12 +71,12 @@ namespace Crossing
             Initial = Max = maximum;
         }
 
-        internal RidgeSetting AtScale() => Stat == RidgeStat.BuildingLimit
-            ? new RidgeSetting(this, RidgeCapacity.Sites)
+        internal RidgeSetting AtScale(RidgeCapacityProfile profile) => Stat == RidgeStat.BuildingLimit
+            ? new RidgeSetting(this, profile.Sites)
             : Key switch
             {
-                "capacity" => new RidgeSetting(this, RidgeCapacity.Mobile),
-                "queueLimit" => new RidgeSetting(this, RidgeCapacity.Queue),
+                "capacity" => new RidgeSetting(this, profile.Mobile),
+                "queueLimit" => new RidgeSetting(this, profile.Queue),
                 "outerLimit" => new RidgeSetting(this, RidgeCapacity.Outer),
                 _ => this
             };
@@ -379,7 +379,7 @@ namespace Crossing
         }
 
         private static readonly RidgeSetting[] settings = Catalogue();
-        private static readonly RidgeSetting[] worldSettings = Array.ConvertAll(settings, s => s.AtScale());
+        private static readonly RidgeSetting[] worldSettings = Array.ConvertAll(settings, s => s.AtScale(RidgeCapacity.Default));
         // v17 widens the ranges for text presets and startup arguments.
         // The fixed field layout and the hash of existing rules stay at v16.
         public const int WorldVersion = 17;

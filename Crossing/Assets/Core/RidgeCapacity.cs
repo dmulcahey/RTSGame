@@ -1,4 +1,5 @@
 #nullable enable
+using System;
 
 namespace Crossing
 {
@@ -6,10 +7,23 @@ namespace Crossing
     // rule. A paid ticket occupies its crew slot until exit or cancellation.
     public static class RidgeCapacity
     {
-        public const int Mobile = 128, Queue = Mobile, Sites = 64;
+        public const int Mobile = RidgeCapacityData.Mobile, Queue = Mobile, Sites = RidgeCapacityData.Sites;
         public const int Contacts = RidgeMap.Players * (Mobile + Sites);
+        public const int Walkers = RidgeMap.Players * Mobile;
+        public const int Apertures = Mobile;
+        public const int DrawBatch = RidgeCapacityData.DrawBatch;
         public const int Remembered = byte.MaxValue; // one byte on the wire
         public const int Outer = RidgeMap.MaxPassages - RidgeMap.PassageCount;
+
+        // Isolated rules may reserve fewer slots. Never raise the storage or
+        // protocol envelope of a running match to admit a fixture.
+        public static RidgeCapacityProfile Default { get; } = new(Mobile, Sites);
+        public static RidgeCapacityProfile Resolve(int? mobile = null, int? sites = null)
+        {
+            var profile = new RidgeCapacityProfile(mobile ?? Mobile, sites ?? Sites);
+            _ = profile.Settings();
+            return profile;
+        }
 
         // A foundation replaces its dispatch. A carried building still needs
         // its original place on the roster until unloaded or lost.
@@ -22,5 +36,52 @@ namespace Crossing
                     c.Placement && c.FoundationId == 0 && c.Id != exceptWorker)) used++;
             return used;
         }
+    }
+
+    // The match policy is separate from the compiled storage, queue and wire
+    // widths. An explicit fixture chooses a smaller policy before play starts.
+    public sealed class RidgeCapacityProfile
+    {
+        public int Version => RidgeCapacityData.Version;
+        public int Mobile { get; }
+        public int Sites { get; }
+        public int Queue => Mobile;
+        public int Contacts => RidgeMap.Players * (Mobile + Sites);
+        public int Walkers => RidgeMap.Players * Mobile;
+        public int PlanBudget => PlanRow.OrdersPerActor * Mobile;
+        public string Identity { get; }
+
+        internal RidgeCapacityProfile(int mobile, int sites)
+        {
+            if (mobile <= 0 || mobile > RidgeCapacity.Mobile || sites <= 0 || sites > RidgeCapacity.Sites)
+                throw new ArgumentOutOfRangeException(nameof(mobile), "Outside the installed storage profile.");
+            Mobile = mobile;
+            Sites = sites;
+            Identity = FormattableString.Invariant(
+                $"capacity/{Version}/{RidgeCapacity.Mobile}/{RidgeCapacity.Sites}/{Mobile}/{Sites}");
+        }
+
+        // The settings own the legal minimums and steps. Preserve any
+        // deliberately lower host rules and reject an unsupported fixture.
+        public RidgeConfig Settings(RidgeConfig? basis = null)
+        {
+            var values = (basis ?? RidgeConfig.Standard).ToArray();
+            for (int i=0; i<values.Length; ++i)
+            {
+                var field = RidgeConfig.WorldSetting(i);
+                var limit = field.AtScale(this);
+                values[i] = Math.Min(values[i],limit.Max);
+            }
+            if (!RidgeConfig.TryCreate(values,true,out var resolved))
+                throw new ArgumentException("Capacity profile conflicts with match minimums.");
+            return resolved;
+        }
+
+        // Use the same paid jobs, embarked crews and field roster as the
+        // production admission reader. A lower policy never deletes an actor.
+        public bool Fits(DuelView view) =>
+            RidgeRecruitment.From(view).Occupied <= Mobile && RidgeCapacity.SiteCount(view) <= Sites;
+
+        public bool Compatible(string identity) => StringComparer.Ordinal.Equals(Identity,identity);
     }
 }

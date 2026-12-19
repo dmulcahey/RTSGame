@@ -20,6 +20,7 @@ sys.path.insert(0, str(PROJECT.parent / "benchmark"))
 import discovery
 import isolation
 import runner
+import projections
 from batch import atomic, digest
 
 
@@ -58,9 +59,12 @@ def inputs():
     for folder in (TESTS, PROJECT, PROJECT.parent):
         for pattern in ("*.props", "*.targets", "global.json", ".editorconfig"):
             files.update(folder.glob(pattern))
-    catalogue = PROJECT / "Rules/RidgeScale.json"
-    if catalogue.exists():
-        files.update([catalogue, PROJECT / "Tools/scale.py"])
+    # Validate the catalogue as a whole, but compile Checks only against its
+    # actual generated inputs. A gun trim cannot change a headless assembly.
+    proof, _ = projections.check(PROJECT)
+    for output, row in proof['outputs'].items():
+        if "tests" in row['consumers'] and PROJECT.parent / output not in files:
+            raise ValueError(f"Checks is missing its projected dependency {output}")
     return dict(profile=data["Properties"], files=hashes(files))
 
 
@@ -90,11 +94,7 @@ def prepare(no_build=False):
                 reusable = old["source"] == source and old["outputs"] == siblings(dll)
             except (KeyError, OSError, ValueError):
                 pass
-        if reusable:
-            if (PROJECT / "Rules/RidgeScale.json").exists():
-                runner.command([sys.executable, "-B", "Crossing/Tools/scale.py", "check", "--json"],
-                               cwd=PROJECT.parent, timeout=60, stdout=sys.stderr).check_returncode()
-        else:
+        if not reusable:
             if no_build:
                 raise ValueError("Missing or stale dependency, profile or Checks output. Remove --no-build to rebuild.")
             runner.command(["dotnet", "build", CHECKS, "-c", "Release", "--disable-build-servers",
@@ -326,6 +326,7 @@ def batch(argv):
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     dll, build = prepare(opts.no_build)
     build["harness"] = harness()
+    build["catalogue"] = projections.check(PROJECT)[0]
     atomic(out / "build.json", build)
     names, _ = discovery.suites(dll)
     target = str(dll.relative_to(PROJECT))
@@ -367,6 +368,7 @@ def batch(argv):
         atomic(receipt, status)
         print(row["key"], result["status"], result["pass_lines"], flush=True)
     if (inputs() != build["source"] or siblings(dll) != build["outputs"] or harness() != build["harness"]
+            or projections.check(PROJECT)[0] != build["catalogue"]
             or source and parent != digest(source)
             or "host" in status and digest(HOST) != status["host"]):
         raise ValueError("Source, profile or binary changed during batch. Results remain unsealed.")

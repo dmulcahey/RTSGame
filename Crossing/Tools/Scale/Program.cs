@@ -1,0 +1,80 @@
+// Adapter for scale.py. All fit, foundation and clearance decisions run in
+// the same pure Core resolver as a match. One invocation resolves a batch.
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using Crossing;
+
+static int?[] Axes(JsonElement row, string key) =>
+    row.GetProperty(key).EnumerateArray().Select(v => v.ValueKind == JsonValueKind.Null ? (int?)null : v.GetInt32()).ToArray();
+
+static T? Optional<T>(JsonElement row,string key) where T : struct =>
+    row.GetProperty(key).GetString() is string name ? Enum.Parse<T>(name) : null;
+
+static RidgeSize Design(JsonElement row)
+{
+    var native = row.GetProperty("native");
+    var size = row.GetProperty("size");
+    return new RidgeSize(row.GetProperty("key").GetString()!,Optional<Side>(row,"side"),Optional<Hull>(row,"hull"),
+        native[0].GetInt32(),native[1].GetInt32(),native[2].GetInt32(),
+        size[0].GetInt32(),size[1].GetInt32(),size[2].GetInt32());
+}
+
+static RidgeScaleFit Fit(JsonElement row)
+{
+    var mm = Axes(row,"mm");
+    return new RidgeScaleFit(row.GetProperty("key").GetString()!,row.GetProperty("anchor").GetString()!,
+        row.GetProperty("pivot").GetString()!,Optional<RidgeFitPolicy>(row,"fit")!.Value,mm[0],mm[1],mm[2]);
+}
+
+static RidgeScaleEdit Edit(JsonElement row)
+{
+    var mm = Axes(row,"mm");
+    return new RidgeScaleEdit(row.GetProperty("key").GetString()!,mm[0],mm[1],mm[2]);
+}
+
+static object Resolve(JsonElement input)
+{
+    var designs = input.GetProperty("designs").EnumerateArray().Select(Design).ToArray();
+    var fits = input.GetProperty("components").EnumerateArray().Select(Fit).ToArray();
+    var scale = new RidgeScaleSnapshot(designs,fits,RidgeCapacity.Default);
+    foreach (var kind in Enum.GetValues<Hull>())
+    foreach (var side in Enum.GetValues<Side>())
+    {
+        bool found = scale.All.Any(s => s.Kind == kind && s.Faction == side);
+        if (found != RidgeDesigns.Supports(side,kind))
+            throw new ArgumentException($"Catalogue and roster disagree for {side} {kind}.");
+    }
+    var resolved = scale.With(input.GetProperty("edits").EnumerateArray().Select(Edit).ToArray());
+    return new
+    {
+        physical = resolved.PhysicalRevision, presentation = resolved.PresentationRevision,
+        designs = resolved.All.Select(d => new
+        {
+            key = d.Key, side = d.Faction?.ToString(), hull = d.Kind?.ToString(),
+            native = new[] {d.SourceWidth,d.SourceDepth,d.SourceHeight},
+            mm = new[] {d.Width,d.Depth,d.Height}, half = new[] {d.HalfX,d.HalfY},
+            scale = new[] {d.ScaleX,d.ScaleZ,d.ScaleY}, sweep = RidgeScale.Sweep(d),
+            shared = d.Kind is Hull kind ? new[] {resolved.Sweep(kind),resolved.Wall(kind),resolved.Service(kind)} : null
+        }),
+        components = resolved.Fits.Select(c => new
+        {
+            key = c.Key, anchor = c.Anchor, pivot = c.Pivot, fit = c.Policy.ToString(),
+            mm = new[] {c.Width,c.Depth,c.Height}
+        })
+    };
+}
+
+try
+{
+    using var request = JsonDocument.Parse(Console.OpenStandardInput());
+    var results = request.RootElement.EnumerateArray().Select(Resolve).ToArray();
+    Console.WriteLine(JsonSerializer.Serialize(results));
+    return 0;
+}
+catch (Exception error) when (error is ArgumentException or InvalidDataException or OverflowException or JsonException)
+{
+    Console.Error.WriteLine(error.Message);
+    return 2;
+}
