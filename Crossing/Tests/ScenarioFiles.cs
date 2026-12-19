@@ -99,12 +99,13 @@ namespace Crossing
             Write(folder, "failure.json", new {
                 name, failingTick = related ? (int?)null : live?.Tick ?? history.EndTick, related, operation = attempted?.InputCount ?? history.InputCount, lastValidOperation = history.InputCount,
                 checkpoint = mark.Tick, checkpointOperation = mark.Applied, expected,
-                actual = error.Message, reason = error.GetType().Name, reproduce, replay,
+                actual = error.Data["Actual"] ?? error.Message, message = error.Message, reason = error.GetType().Name, reproduce, replay,
                 recording = Summary(history)
             });
             try { Write(folder, "recent.json", Recent(attempted ?? history, live ?? history.Fork(history.EndTick))); }
             catch (Exception e) { Write(folder, "observation-error.json", new { e.Message }); }
-            if (announce) Console.Error.WriteLine($"Retained {name} at tick {live?.Tick ?? history.EndTick}\n{reproduce}");
+            if (announce) Console.Error.WriteLine(related ? $"Retained related history for {name}\n{reproduce}" :
+                $"Retained {name} at tick {live?.Tick ?? history.EndTick}\n{reproduce}");
         }
     }
 }

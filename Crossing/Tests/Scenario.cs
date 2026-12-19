@@ -22,6 +22,13 @@ namespace Crossing
             internal Exception? Error;
             internal Trace(Duel game, MatchRecording capture, string origin)
             { Game = game; Capture = capture; Origin = origin; }
+
+            internal void Seal()
+            {
+                if (Sealed != null) return;
+                try { Sealed = Capture.Capture(); }
+                catch (Exception e) { Error = e; }
+            }
         }
 
         private static readonly AsyncLocal<Scenario?> current = new();
@@ -29,7 +36,10 @@ namespace Crossing
         private readonly string? suite;
         private static readonly AsyncLocal<Action<string, string>?> completed = new();
         private NativeCapture? native;
+        private bool manualSources;
         private readonly List<Trace> matches = new();
+        private readonly List<Trace> explicitRecordings = new();
+        private readonly List<string> privateHosts = new();
         private readonly string? output;
         private readonly bool quiet;
         private static string DefaultReproduction => current.Value?.reproduce ?? "Tools/scenario.sh suite RIDGE_FOCUS";
@@ -41,6 +51,37 @@ namespace Crossing
             reproduce = replay;
             output = destination;
             quiet = silent;
+        }
+
+        // Negative controls own their capture roots, failures and selectors.
+        // An unexpected exception still reaches the enclosing suite.
+        internal static void Isolated(Action test)
+        {
+            var outer = current.Value;
+            current.Value = null;
+            try { test(); }
+            finally { current.Value = outer; }
+        }
+
+        // Codec and boundary checks deliberately operate raw recorders and
+        // sometimes exhaust them. Keep their streams for failure evidence
+        // only. They still own disposal and their original success conditions.
+        internal static void Closing(Duel game, MatchRecording recording)
+        {
+            var active = current.Value;
+            if (active?.suite is not ("SCENARIOS" or "SCENARIO_LIMITS") ||
+                active.matches.Any(t => t.Capture == recording)) return;
+            var trace = new Trace(game, recording, "explicit recorder");
+            trace.Seal();
+            active.explicitRecordings.Add(trace);
+        }
+
+        // These suites own isolated directories and restore their environment
+        // before the failure reaches Run. Never search a player library.
+        internal static void AttachHostEvidence(string directory)
+        {
+            if (current.Value is Scenario active && active.suite is "RECORDED_PAIR" or "SAVE_HOST")
+                active.privateHosts.Add(directory);
         }
 
         internal static void Probe(Action test)
@@ -58,14 +99,20 @@ namespace Crossing
             // Nested probes inherit it. Text supplied for diagnostics has no authority.
             string? key = Array.Find(Checks.Suites, item => item.Key == title && item.Test == test).Key;
             var scope = new Scenario(title, replay, destination ?? outer?.output ?? outer?.native?.Original, silent || outer?.quiet == true,
-                key ?? outer?.suite);
+                key ?? outer?.suite)
+            {
+                // These probes take ownership of the recorder immediately
+                // after shared deployment. Observe the original streams.
+                manualSources = test == DuelChecks.ScenarioScriptChecks || test == DuelChecks.ReplayWatchChecks ||
+                    test == DuelChecks.MatchLibraryChecks
+            };
             current.Value = scope;
             try
             {
                 if (key == null) scope.native = outer?.native;
                 // Drill stores a separate format. The save-host checks own
                 // their isolated player and developer directories themselves.
-                else if (key is not ("DRILL" or "SAVE_HOST") && ScenarioCommand.Native(key))
+                else if (key is not ("DRILL" or "SAVE_HOST" or "RECORDED_PAIR") && ScenarioCommand.Native(key))
                     scope.native = new NativeCapture();
                 test();
                 scope.Finish();
@@ -73,6 +120,11 @@ namespace Crossing
             }
             catch (Exception error)
             {
+                // RunProbes reports every failing child. Do not hide its exact
+                // tick behind a second, empty parent failure.
+                if (error is AggregateException group && group.InnerExceptions.Count > 0 &&
+                    group.InnerExceptions.All(e => e.Data.Contains("ScenarioFolder")))
+                    error.Data["ScenarioFolder"] = group.InnerExceptions[0].Data["ScenarioFolder"];
                 if (!error.Data.Contains("ScenarioFolder")) scope.Failed(error);
                 throw;
             }
@@ -123,7 +175,8 @@ namespace Crossing
                 finally { Environment.SetEnvironmentVariable(Keep, "1000"); }
             }
 
-            internal string[] Histories() => new[] { "completed", "failed" }
+            internal string[] Histories() => Histories(folder);
+            internal static string[] Histories(string folder) => new[] { "completed", "failed" }
                 .Select(part => new DirectoryInfo(Path.Combine(folder, part)))
                 .Where(d => d.Exists && d.LinkTarget == null)
                 .SelectMany(d => d.GetFiles("host-*.rcm"))
@@ -167,7 +220,7 @@ namespace Crossing
 
         private static Duel Track(Duel game, string origin)
         {
-            if (current.Value is Scenario active)
+            if (current.Value is Scenario active && !active.manualSources)
             {
                 var capture = game.Record(HostRecordings.SnapshotEvery, HostRecordings.FingerprintEvery);
                 active.matches.Add(new Trace(game, capture, origin));
@@ -177,21 +230,17 @@ namespace Crossing
 
         // A case can own its recorder when it needs a specific cadence or a
         // midpoint fork. Keep that same stream for automatic failure evidence.
-        internal static MatchRecording Record(Duel game, int snapshotEvery = MatchRecording.DefaultSnapshotEvery,
-            int fingerprintEvery = MatchRecording.DefaultFingerprintEvery, bool watch = false, int? seed = null,
+        internal static MatchRecording Record(Duel game, int? snapshotEvery = null,
+            int? fingerprintEvery = null, bool watch = false, int? seed = null,
             [CallerMemberName] string origin = "")
         {
-            var recording = game.Record(snapshotEvery, fingerprintEvery, watch, seed);
+            var recording = game.Record(snapshotEvery ?? HostRecordings.SnapshotEvery,
+                fingerprintEvery ?? HostRecordings.FingerprintEvery, watch, seed);
             if (current.Value is Scenario active)
             {
                 var trace = new Trace(game, recording, origin);
                 active.matches.Add(trace);
-                recording.OnClose = () =>
-                {
-                    if (trace.Sealed != null) return;
-                    try { trace.Sealed = recording.Capture(); }
-                    catch (Exception e) { trace.Error = e; }
-                };
+                recording.OnClose = trace.Seal;
             }
             return recording;
         }
@@ -275,6 +324,14 @@ namespace Crossing
             }
         }
 
+        internal static Exception Assertion(string message, string? predicate)
+        {
+            var error = new InvalidOperationException(message);
+            error.Data["Expected"] = predicate ?? message;
+            error.Data["Actual"] = false;
+            return error;
+        }
+
         internal static Exception Timeout(Duel game, string expected)
         {
             var states = new[] {0,1}.Select(seat =>
@@ -316,20 +373,20 @@ namespace Crossing
         {
             if (matches.Count == 0 && suite == null) return;
             var focused = error.Data["Match"] as Duel;
-            var ordered = matches.AsEnumerable().Reverse().OrderByDescending(t => t.Game == focused).ToArray();
+            var ordered = matches.Concat(explicitRecordings).Reverse().OrderByDescending(t => t.Game == focused).ToArray();
             try
             {
                 string folder = NewFolder("failed", output ?? native?.Original);
                 error.Data["ScenarioFolder"] = folder;
-                string[] hosts = native?.Histories() ?? Array.Empty<string>();
+                string[] hosts = native?.Histories() ?? privateHosts.SelectMany(NativeCapture.Histories).ToArray();
                 int count = ordered.Length + hosts.Length;
                 string replay = suite == null ? reproduce : "Tools/scenario.sh regress " + Quote(folder);
                 if (suite == null) Write(folder, "case.json", new { name, reproduce, matches = count });
                 else Write(folder, "case.json", new { name, reproduce, suite, matches = count, hosts = hosts.Length,
                     format = 1, build = typeof(Checks).Module.ModuleVersionId, controls = ScenarioCommand.Controls(),
-                    expected = error.Data["Expected"] as string, actual = error.Message, replay });
+                    expected = error.Data["Expected"] as string, actual = error.Data["Actual"] ?? error.Message, message = error.Message, replay });
                 if (count == 0) Write(folder, "failure.json", new { name, failingTick = (int?)null,
-                    expected = error.Data["Expected"] as string, actual = error.Message, reason = error.GetType().Name, reproduce = replay });
+                    expected = error.Data["Expected"] as string, actual = error.Data["Actual"] ?? error.Message, message = error.Message, reason = error.GetType().Name, reproduce = replay });
                 string At(int index) => index == 0 ? folder : DirectoryFor(Path.Combine(folder, "related-" + index));
                 for (int i = 0; i < hosts.Length; i++)
                 {
@@ -340,7 +397,8 @@ namespace Crossing
                     if (File.Exists(note)) Save(Path.Combine(dir, "history.txt"), Read(note, 1 << 20));
                     var history = RecordedMatch.Read(bytes);
                     history.Verify();
-                    Diagnose(dir, history, null, name + " · host history", error, replay, announce:false, related:true);
+                    Diagnose(dir, history, null, name + " · host history", error, replay,
+                        error.Data["Expected"] as string, announce:false, related:true);
                 }
                 for (int i=0; i<ordered.Length; ++i)
                 {
@@ -348,7 +406,8 @@ namespace Crossing
                     var trace = ordered[i];
                     Preserve(dir, trace.Game, trace.Capture, name + " · " + trace.Origin,
                         error, replay, suite == null && i == 0 && !quiet, trace.Sealed,
-                        related:(native != null || focused != null) && trace.Game != focused);
+                        related:focused != null ? trace.Game != focused :
+                            count != 1 || native != null || privateHosts.Count != 0);
                 }
                 if (suite != null)
                 {

@@ -30,6 +30,8 @@ internal static class RecordedPair
         }
         catch
         {
+            Scenario.AttachHostEvidence(root.FullName);
+            Scenario.AttachHostEvidence(Path.Combine(root.FullName, "controls"));
             Console.Error.WriteLine("Preserved failed pair at " + root.FullName);
             throw;
         }

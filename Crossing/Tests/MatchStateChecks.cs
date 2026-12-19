@@ -18,12 +18,14 @@ namespace Crossing
                 }
 
                 if (watch) d.OpenAudience();
+                using var source = Scenario.Record(d);
                 int size = 0, checks = 0;
                 foreach (int target in new[] {0, 1, 31, 301, 911, ticks})
                 {
                     while (d.Tick < target && d.Winner < 0) Move(d);
                     byte[] state = d.SaveState();
                     var other = Duel.RestoreState(state);
+                    using var restored = Scenario.Record(other);
                     Require(other.SaveState().SequenceEqual(state), $"Restore {label} tick {d.Tick}");
                     size = Math.Max(size, state.Length);
                     for (int n = 0; n < 63 && other.Winner < 0; n++)

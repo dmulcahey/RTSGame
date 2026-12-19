@@ -99,7 +99,6 @@ internal static class Checks
     {
         var group = Array.Find(Suites, g => g.Key == key);
         if (group.Test == null) throw new ArgumentException("Unknown scenario suite " + key);
-        if (key is "SCENARIOS" or "SCENARIO_LIMITS" or "RECORDED_PAIR") { group.Test(); return; }
         string? previous = Environment.GetEnvironmentVariable("CROSSING_RECORD_DIR");
         string flag = "CROSSING_" + key;
         string? priorFlag = Environment.GetEnvironmentVariable(flag);

@@ -6,9 +6,10 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
-        private static void Require(bool pass, string message)
+        private static void Require(bool pass, string message,
+            [System.Runtime.CompilerServices.CallerArgumentExpression("pass")] string? predicate = null)
         {
-            if (!pass) throw new InvalidOperationException(message);
+            if (!pass) throw Scenario.Assertion(message, predicate);
         }
 
         private static void Advance(Duel duel, int ticks) => Scenario.Advance(duel, ticks);

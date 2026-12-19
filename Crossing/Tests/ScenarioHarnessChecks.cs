@@ -9,9 +9,10 @@ namespace Crossing
 {
     internal static class ScenarioHarnessChecks
     {
-        private static void Require(bool passed, string message)
+        private static void Require(bool passed, string message,
+            [System.Runtime.CompilerServices.CallerArgumentExpression("passed")] string? predicate = null)
         {
-            if (!passed) throw new InvalidOperationException(message);
+            if (!passed) throw Scenario.Assertion(message, predicate);
         }
 
         private static RecordedMatch ReadHistory(string file)
@@ -96,6 +97,21 @@ namespace Crossing
                 Require((File.GetUnixFileMode(failed) & ~(owner | UnixFileMode.UserExecute)) == 0, "Public folder.");
                 foreach (string file in Directory.GetFiles(failed))
                     Require((File.GetUnixFileMode(file) & ~owner) == 0, "Public evidence.");
+            }
+            string ambiguous = Failed(() =>
+            {
+                var primary = Ready(Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore));
+                Scenario.Advance(primary, 3);
+                Scenario.Advance(Ready(Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore)), 7);
+                Require(primary.Tick == 4, "Primary clock");
+            }, root);
+            foreach (string dir in new[] { ambiguous, Path.Combine(ambiguous, "related-1") })
+            {
+                using var report = JsonDocument.Parse(Read(Path.Combine(dir, "failure.json")));
+                var item = report.RootElement;
+                Require(item.GetProperty("failingTick").ValueKind == JsonValueKind.Null && item.GetProperty("related").GetBoolean() &&
+                    item.GetProperty("expected").GetString() == "primary.Tick == 4" && !item.GetProperty("actual").GetBoolean() &&
+                    item.GetProperty("message").GetString() == "Primary clock", "Attributed an unfocused failure to a sibling.");
             }
             HostIsolation(original);
         }
@@ -195,6 +211,20 @@ namespace Crossing
         }
 
         internal static void Run()
+        {
+            // This probe itself must participate in the focused suite. The
+            // nested failures below are controls with separate destinations.
+            using var source = Scenario.Record(new Duel(Arena.Ridge, Side.Custodians, Side.FarShore));
+            var cadence = source.Capture();
+            Require(cadence.SnapshotEvery == HostRecordings.SnapshotEvery &&
+                cadence.FingerprintEvery == HostRecordings.FingerprintEvery, "Ignored configured recorder intervals.");
+            Require(source.OnClose != null && !ScenarioCommand.Native("SCENARIOS") &&
+                !ScenarioCommand.Native("SCENARIO_LIMITS") && ScenarioCommand.Native("RECORDED_PAIR") &&
+                ScenarioCommand.Native("SAVE_HOST"), "Focused recording or native gate bypassed.");
+            Scenario.Isolated(Exercise);
+        }
+
+        private static void Exercise()
         {
             var temp = Directory.CreateTempSubdirectory("crossing-harness-");
             var values = new[] { "CROSSING_RECORD_DIR", "CROSSING_RECORD_KEEP", "CROSSING_RECORD_SNAPSHOT",

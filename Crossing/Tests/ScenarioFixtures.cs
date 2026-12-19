@@ -11,7 +11,11 @@ namespace Crossing
     {
         internal int EditDepth;
         internal Action? OnClose;
-        partial void Closing() => OnClose?.Invoke();
+        partial void Closing()
+        {
+            if (OnClose != null) OnClose();
+            else Scenario.Closing(game, this);
+        }
         internal void BeforeFixture()
         {
             var previous = marks[marks.Count-1];

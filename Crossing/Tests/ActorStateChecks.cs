@@ -73,7 +73,10 @@ namespace Crossing
     {
         internal static void ActorStateChecks()
         {
-            Require(Match().ActorMemoryFixture(), "Lost casualty ring, clinic, path, terms or sub-millimetre position");
+            // Artificial codec-only graphs and rejected payloads never enter
+            // a live simulation or become a recorded gameplay condition.
+            Scenario.Isolated(() => Require(Match().ActorMemoryFixture(),
+                "Lost casualty ring, clinic, path, terms or sub-millimetre position"));
             var d = Match();
             int home = Own(d, 0, Hull.Base).Id, worker = Own(d, 0, Hull.Worker).Id;
             d.StageDoor(home, worker, loaded: true);
@@ -117,6 +120,12 @@ namespace Crossing
             Until(road, 1800, () => Actor(road, 0, mover).Detail.Load == 0, "Actor snapshot freight release");
             Require(Actor(road, 0, lot).Detail.Equals(before), "Packing overwrote the original shop detail");
 
+            Scenario.Isolated(RejectActorHeaders);
+            Console.WriteLine("PASS actor state: private crew, clinic, paths, guests, refit, packing, release and corrupt references");
+        }
+
+        private static void RejectActorHeaders()
+        {
             // The roster begins with its size, then a positive identity, a
             // seat and a hull. A reference has no legal target at this point.
             foreach (var (word, invalid) in new[] { (0, int.MaxValue), (1, 0), (1, -1), (1, int.MinValue),
@@ -131,7 +140,6 @@ namespace Crossing
                 catch (InvalidDataException) { continue; }
                 throw new InvalidOperationException($"Accepted invalid actor header word {word} = {invalid}");
             }
-            Console.WriteLine("PASS actor state: private crew, clinic, paths, guests, refit, packing, release and corrupt references");
         }
     }
 }

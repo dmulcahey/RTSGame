@@ -158,7 +158,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
         // A future suite is never implicitly approved for unattended native
         // launch. Only keys from the compiled registry are dispatchable.
         internal static bool Native(string key) => key is not (
-            "RIDGE_ROLES" or "RIDGE_OPENINGS" or "OUTPOST" or "BOARD_LIBRARY" or "OPPOSED_COAST" or
+            "SCENARIOS" or "SCENARIO_LIMITS" or "RIDGE_ROLES" or "RIDGE_OPENINGS" or "OUTPOST" or "BOARD_LIBRARY" or "OPPOSED_COAST" or
             "COAST_EXPEDITION" or "COAST_OPENING" or "ESTUARY" or "SITING" or "TRAIL" or "REACH" or
             "TACTICS" or "STANDARD" or "RIDGE_SCENARIOS" or "RIDGE_MANAGED" or "DUEL_MANAGED" or
             "LAYOUT" or "ROLE_SURVEY" or "DRILL_MANAGED");
@@ -224,6 +224,10 @@ All artifacts are private. Exports require new files. Successful migrations and 
         private static void Regress(string folder, string? output, bool native)
         {
             folder = Path.GetFullPath(folder);
+            string target = Path.GetFullPath(output ?? Home);
+            string relative = Path.GetRelativePath(Physical(new DirectoryInfo(folder)), Physical(new DirectoryInfo(target)));
+            if (!Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new InvalidDataException("Write regression results outside the original bundle.");
             string pin = Path.Combine(folder, PinFile);
             if (!File.Exists(pin))
             {
@@ -246,17 +250,13 @@ All artifacts are private. Exports require new files. Successful migrations and 
             string? name = row.GetProperty("name").GetString();
             if (row.GetProperty("format").GetInt32() != 1 || manifest.RootElement.GetProperty("format").GetInt32() != 1 ||
                 count < 0 || string.IsNullOrEmpty(key) || string.IsNullOrEmpty(name) ||
-                !Checks.Suites.Any(item => item.Key == key) || key is "SCENARIOS" or "SCENARIO_LIMITS" or "RECORDED_PAIR" ||
+                !Checks.Suites.Any(item => item.Key == key) ||
                 row.GetProperty("reproduce").GetString() != "Tools/scenario.sh suite " + key)
                 throw new InvalidDataException("Unrecognized automatic suite or evidence format.");
             if (Native(key) && !native)
                 throw new InvalidDataException($"Suite {key} uses a native helper. Supply --allow-native 1 explicitly to rerun it.");
             if (manifest.RootElement.GetProperty("evidence").GetString() != Evidence(folder, count, input, true))
                 throw new InvalidDataException("The recorded case or its failure evidence changed.");
-            string target = Path.GetFullPath(output ?? Home);
-            string relative = Path.GetRelativePath(Physical(new DirectoryInfo(folder)), Physical(new DirectoryInfo(target)));
-            if (relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-                throw new InvalidDataException("Write regression results outside the original bundle.");
             var controls = row.GetProperty("controls");
             var flags = controls.GetProperty("flags").EnumerateArray().Select(f => f.GetString()).ToArray();
             if (flags.Any(f => !Switches.Contains(f))) throw new InvalidDataException("Unknown regression switch.");

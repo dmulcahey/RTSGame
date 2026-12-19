@@ -91,6 +91,8 @@ namespace Crossing
             branch.LoadOpponent(0, absent);
             Require(branch.OpponentBytes(0).SequenceEqual(absent), "Null controller did not replace live memory");
 
+            using var live = Scenario.Record(uninterrupted);
+            using var restored = Scenario.Record(branch);
             // Both worlds use only ordinary AI decisions and legal host input.
             // Replace both controllers on the branch before each new plan.
             for (int tick = 0; tick <= 361; tick++)
@@ -99,6 +101,7 @@ namespace Crossing
                 {
                     if (tick > 1 && rules.PlanDue(tick))
                     {
+                        using var edit = new Scenario.Edit(branch);
                         branch.LoadOpponent(seat, absent);
                         branch.LoadOpponent(seat, uninterrupted.OpponentBytes(seat));
                     }
