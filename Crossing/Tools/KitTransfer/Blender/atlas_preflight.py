@@ -162,7 +162,12 @@ def inspect_mesh(obj, graph, report, issue, detail):
         shells = []
         if closed:
             for faces in islands:
-                volume = sum(points[a].dot(points[b].cross(points[c])) for a,b,c in faces)/6
+                # A closed shell's signed volume is translation invariant.
+                # Work near this shell so float32 cross products retain the
+                # small edges of details far from the world origin.
+                origin = points[faces[0][0]]
+                volume = math.fsum((points[a]-origin).dot(
+                    (points[b]-origin).cross(points[c]-origin)) for a,b,c in faces)/6
                 if volume <= 0:
                     issue(name, 'orientation', f'shell volume {volume}')
                 subset = [points[q] for q in {i for t in faces for i in t}]

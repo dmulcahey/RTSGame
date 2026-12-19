@@ -1,5 +1,6 @@
 """Run with background Blender. No file input, no scene save."""
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -77,6 +78,35 @@ def exercise(out):
     plane.location.x=0
     plan['preflight']['exceptions'][0]['count']=3
     check('stale-count','contract',(plane,),plan)
+
+    # Exercise real evaluated faces with the dimensions and offset of small
+    # stock details. Reversing all faces preserves edge pairing and must
+    # fail solely on the signed volume, even when the normals follow them.
+    points=[(0,0,0),(.004,0,0),(0,.004,0),(0,0,.026)]
+    faces=[(0,2,1),(0,1,3),(0,3,2),(1,2,3)]
+    shell=dict(preflight=dict(stage='G4',rules=[dict(prefix='Sprig',count=1)]))
+    for inverted in (False,True):
+        mesh=bpy.data.meshes.new('Sprig')
+        mesh.from_pydata(points,[],[tri[::-1] if inverted else tri for tri in faces])
+        mesh.update()
+        mesh.materials.append(material)
+        obj=bpy.data.objects.new('Sprig',mesh)
+        bpy.context.scene.collection.objects.link(obj)
+        for scale in (.25,1,4):
+            obj.scale=(scale,)*3
+            for pose,location in [('origin',(0,0,0)),('offset',(6.82,-2.51,1.2))]:
+                obj.location=location
+                label=f'shell-{pose}-{scale}-{"in" if inverted else "out"}'
+                result=check(label,'orientation' if inverted else None,(obj,),shell)
+                actual=result['actual'][obj.name]
+                assert actual['closed'] and actual['islands']==1
+                if inverted:
+                    fault,=result['findings']
+                    sample,=fault['samples']
+                    assert fault['count']==1 and sample.startswith('shell volume ')
+                    lo,hi=actual['bounds']
+                    expected=-math.prod(b-a for a,b in zip(lo,hi))/6
+                    assert math.isclose(float(sample.split()[-1]),expected,rel_tol=1e-6)
     print('PREFLIGHT CONTROLS PASS')
 
 
