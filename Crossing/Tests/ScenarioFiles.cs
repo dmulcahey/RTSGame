@@ -91,13 +91,13 @@ namespace Crossing
         // A failed step can leave the live object graph half-mutated. Keep
         // its diagnostics separate from the last verified replay position.
         internal static void Diagnose(string folder, RecordedMatch history, Duel? live, string name,
-            Exception error, string reproduce, string? expected = null, bool announce = true, RecordedMatch? attempted = null)
+            Exception error, string reproduce, string? expected = null, bool announce = true, RecordedMatch? attempted = null, bool related = false)
         {
             var mark = history.Marks.Last(m => m.State != null);
             Save(Path.Combine(folder, "checkpoint.rcm"), history.Window(mark.Tick, mark.Tick, mark.Applied, mark.Applied).Encode());
             string replay = "Tools/scenario.sh replay " + Quote(Path.Combine(folder, "history.rcm")) + " --at " + history.EndTick;
             Write(folder, "failure.json", new {
-                name, failingTick = live?.Tick ?? history.EndTick, operation = attempted?.InputCount ?? history.InputCount, lastValidOperation = history.InputCount,
+                name, failingTick = related ? (int?)null : live?.Tick ?? history.EndTick, related, operation = attempted?.InputCount ?? history.InputCount, lastValidOperation = history.InputCount,
                 checkpoint = mark.Tick, checkpointOperation = mark.Applied, expected,
                 actual = error.Message, reason = error.GetType().Name, reproduce, replay,
                 recording = Summary(history)

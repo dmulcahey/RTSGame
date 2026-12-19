@@ -56,7 +56,7 @@ internal static class Checks
         ("SCENARIOS", () => RunProbes(MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.OpponentStateChecks,
                 DuelChecks.MatchStateChecks, DuelChecks.RecordingChecks,
                 DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,
-                DuelChecks.ScenarioScriptChecks, DuelChecks.ScenarioUpgradeChecks, DuelChecks.ScenarioCaseChecks,
+                DuelChecks.ScenarioScriptChecks, DuelChecks.ScenarioUpgradeChecks, DuelChecks.ScenarioCaseChecks, ScenarioHarnessChecks.Run,
                 DuelChecks.ReplayWatchChecks, DuelChecks.MatchLibraryChecks)),
         ("SCENARIO_LIMITS", DuelChecks.ScenarioLimits),
         ("RECORDED_PAIR", () => RecordedPair.Run(Host)),

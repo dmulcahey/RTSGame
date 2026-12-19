@@ -3,6 +3,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Text;
 using static Crossing.ScenarioFiles;
 
 namespace Crossing
@@ -14,7 +16,7 @@ namespace Crossing
                   fork MATCH --at T --output FILE [--applied N] [--ticks N] [--ai recorded|none|west|east|both]
                   run CASE MATCH [--output ROOT]
                   migrate CASE MATCH [--baseline PRIOR] [--output ROOT]
-                  regress BUNDLE [--output ROOT]
+                  regress BUNDLE [--output ROOT] [--allow-native 1]
                   list
                   suite NAME
                   record --output FILE [--seed N] [--ticks N] [--starts N]
@@ -89,8 +91,9 @@ All artifacts are private. Exports require new files. Successful migrations and 
                     {
                         string folder = a.Word();
                         string? root = a.Flag("output");
+                        bool native = a.Number("allow-native", 0, 1) == 1;
                         a.End();
-                        ScenarioCase.Recheck(folder, root);
+                        Regress(folder, root, native);
                         break;
                     }
                     case "run":
@@ -150,6 +153,147 @@ All artifacts are private. Exports require new files. Successful migrations and 
                 Console.Error.WriteLine("Scenario failed. " + e.Message);
                 return 2;
             }
+        }
+
+        // A future suite is never implicitly approved for unattended native
+        // launch. Only keys from the compiled registry are dispatchable.
+        internal static bool Native(string key) => key is not (
+            "RIDGE_ROLES" or "RIDGE_OPENINGS" or "OUTPOST" or "BOARD_LIBRARY" or "OPPOSED_COAST" or
+            "COAST_EXPEDITION" or "COAST_OPENING" or "ESTUARY" or "SITING" or "TRAIL" or "REACH" or
+            "TACTICS" or "STANDARD" or "RIDGE_SCENARIOS" or "RIDGE_MANAGED" or "DUEL_MANAGED" or
+            "LAYOUT" or "ROLE_SURVEY" or "DRILL_MANAGED");
+
+        private static readonly string[] Switches = { "CROSSING_FULL_RIDGE", "CROSSING_FULL_DUEL",
+            "CROSSING_RIDGE_FOCUS", "CROSSING_COAST_SWEEP", "CROSSING_WILD_SWEEP" };
+
+        internal static object Controls() => new {
+            flags = Switches.Where(key => Environment.GetEnvironmentVariable(key) == "1"),
+            snapshot = HostRecordings.SnapshotEvery, fingerprint = HostRecordings.FingerprintEvery,
+            seeds = int.TryParse(Environment.GetEnvironmentVariable("RIDGE_SEEDS"), out int seeds) ? seeds : 512
+        };
+
+        private const string PinFile = "managed.json";
+        private const int Limit = 1 << 20;
+
+        // Never follow a bundle-supplied filename. Hash related evidence as
+        // well as the primary history, including any unverified attempt.
+        private static string Evidence(string folder, int count, byte[] original, bool verify)
+        {
+            var files = new List<string>();
+            void Check(string directory, string name, bool required)
+            {
+                string path = Path.Combine(directory, name);
+                if (!required && !File.Exists(path)) return;
+                Private(path);
+                byte[] data = Read(path, name.EndsWith(".rcm", StringComparison.Ordinal) ? RecordedMatch.FileLimit : Limit);
+                files.Add(name + " " + Hash(data));
+                if (verify && name is "history.rcm" or "checkpoint.rcm") RecordedMatch.Read(data).Verify();
+            }
+            files.Add("case.json " + Hash(original));
+            if (count == 0) Check(folder, "failure.json", true);
+            for (int i = 0; i < count; i++)
+            {
+                string dir = i == 0 ? folder : Path.Combine(folder, "related-" + i);
+                Private(dir);
+                foreach (string file in new[] { "history.rcm", "checkpoint.rcm", "failure.json" }) Check(dir, file, true);
+                foreach (string file in new[] { "divergence.json", "attempt.rcm", "history.txt", "recent.json", "observation-error.json" })
+                    Check(dir, file, false);
+            }
+            return Hash(Encoding.UTF8.GetBytes(string.Join("\n", files)));
+        }
+
+        private static void Private(string path)
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
+                (!OperatingSystem.IsWindows() && (File.GetUnixFileMode(path) &
+                    ~(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)) != 0))
+                throw new InvalidDataException("Use a private scenario bundle without linked entries.");
+        }
+
+        internal static void Pin(string folder, int count) =>
+            Write(folder, PinFile, new { format = 1, evidence = Evidence(folder, count, Read(Path.Combine(folder, "case.json"), Limit), false) });
+
+        // Resolve every existing component, including aliases in ancestors
+        // of a not-yet-created output directory.
+        private static string Physical(DirectoryInfo dir)
+        {
+            if (dir.LinkTarget != null) return Physical(new DirectoryInfo(dir.ResolveLinkTarget(true)!.FullName));
+            return dir.Parent == null ? dir.FullName : Path.Combine(Physical(dir.Parent), dir.Name);
+        }
+
+        private static void Regress(string folder, string? output, bool native)
+        {
+            folder = Path.GetFullPath(folder);
+            string pin = Path.Combine(folder, PinFile);
+            if (!File.Exists(pin))
+            {
+                if (native) throw new InvalidDataException("Native opt-in requires a recorded built-in suite.");
+                ScenarioCase.Recheck(folder, output);
+                return;
+            }
+            Private(folder);
+            Private(pin);
+            string source = Path.Combine(folder, "case.json");
+            Private(source);
+            if (new[] { "original.json", "original.rcm", "review.json", "baseline.json" }.Any(f => File.Exists(Path.Combine(folder, f))))
+                throw new InvalidDataException("Mixed declarative and automatic regression evidence.");
+            byte[] stamp = Read(pin, Limit), input = Read(source, Limit);
+            using var manifest = ScenarioScript.Document(Text(stamp));
+            using var original = ScenarioScript.Document(Text(input));
+            var row = original.RootElement;
+            int count = row.GetProperty("matches").GetInt32();
+            string? key = row.GetProperty("suite").GetString();
+            string? name = row.GetProperty("name").GetString();
+            if (row.GetProperty("format").GetInt32() != 1 || manifest.RootElement.GetProperty("format").GetInt32() != 1 ||
+                count < 0 || string.IsNullOrEmpty(key) || string.IsNullOrEmpty(name) ||
+                !Checks.Suites.Any(item => item.Key == key) || key is "SCENARIOS" or "SCENARIO_LIMITS" or "RECORDED_PAIR" ||
+                row.GetProperty("reproduce").GetString() != "Tools/scenario.sh suite " + key)
+                throw new InvalidDataException("Unrecognized automatic suite or evidence format.");
+            if (Native(key) && !native)
+                throw new InvalidDataException($"Suite {key} uses a native helper. Supply --allow-native 1 explicitly to rerun it.");
+            if (manifest.RootElement.GetProperty("evidence").GetString() != Evidence(folder, count, input, true))
+                throw new InvalidDataException("The recorded case or its failure evidence changed.");
+            string target = Path.GetFullPath(output ?? Home);
+            string relative = Path.GetRelativePath(Physical(new DirectoryInfo(folder)), Physical(new DirectoryInfo(target)));
+            if (relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new InvalidDataException("Write regression results outside the original bundle.");
+            var controls = row.GetProperty("controls");
+            var flags = controls.GetProperty("flags").EnumerateArray().Select(f => f.GetString()).ToArray();
+            if (flags.Any(f => !Switches.Contains(f))) throw new InvalidDataException("Unknown regression switch.");
+            var settings = Switches.ToDictionary(k => k, k => flags.Contains(k) ? "1" : (string?)null);
+            string Positive(string field, int max = int.MaxValue)
+            {
+                int value = controls.GetProperty(field).GetInt32();
+                if (value <= 0 || value > max) throw new InvalidDataException("Unsupported regression control.");
+                return value.ToString(CultureInfo.InvariantCulture);
+            }
+            settings["CROSSING_RECORD_SNAPSHOT"] = Positive("snapshot");
+            settings["CROSSING_RECORD_FINGERPRINT"] = Positive("fingerprint");
+            if (key == "STANDARD") settings["RIDGE_SEEDS"] = Positive("seeds", 100_000);
+            settings["CROSSING_RULE_REFERENCE"] = null;
+            string result = NewFolder("regressions", target);
+            settings["CROSSING_RECORD_DIR"] = result;
+            var previous = settings.Keys.ToDictionary(k => k, Environment.GetEnvironmentVariable);
+            Guid build = row.GetProperty("build").GetGuid();
+            void Report(string status, string? error) => Write(result, "rerun.json",
+                new { suite = key, name, histories = count, assertions = status, error, source = Hash(stamp),
+                    originalBuild = build, currentBuild = typeof(Checks).Module.ModuleVersionId });
+            try
+            {
+                foreach (var pair in settings) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
+                Console.WriteLine($"Verified {count} histories. Rerunning the {key} assertions for {name}.\n{result}");
+                try { Scenario.Rerun(key, name); }
+                catch (Exception error) { Report("failed", error.Message); throw; }
+                if (build != typeof(Checks).Module.ModuleVersionId)
+                {
+                    const string review = "The current suite passed but the checks build changed. Review the original assertions.";
+                    Report("review", review);
+                    throw new InvalidDataException(review);
+                }
+                Report("passed", null);
+                Console.WriteLine($"PASS {key} assertions including {name}. Original expectations retained.");
+            }
+            finally { foreach (var pair in previous) Environment.SetEnvironmentVariable(pair.Key, pair.Value); }
         }
 
         private static string Output(Arguments args) => args.Flag("output") ?? throw new ArgumentException("Supply a new --output file.");

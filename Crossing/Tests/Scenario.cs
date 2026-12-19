@@ -26,14 +26,18 @@ namespace Crossing
 
         private static readonly AsyncLocal<Scenario?> current = new();
         private readonly string name, reproduce;
+        private readonly string? suite;
+        private static readonly AsyncLocal<Action<string, string>?> completed = new();
+        private NativeCapture? native;
         private readonly List<Trace> matches = new();
         private readonly string? output;
         private readonly bool quiet;
         private static string DefaultReproduction => current.Value?.reproduce ?? "Tools/scenario.sh suite RIDGE_FOCUS";
 
-        private Scenario(string title, string replay, string? destination, bool silent)
+        private Scenario(string title, string replay, string? destination, bool silent, string? key)
         {
             name = title;
+            suite = key;
             reproduce = replay;
             output = destination;
             quiet = silent;
@@ -50,12 +54,22 @@ namespace Crossing
         internal static void Run(string title, Action test, string replay, string? destination = null, bool silent = false)
         {
             var outer = current.Value;
-            var scope = new Scenario(title, replay, destination ?? outer?.output, silent || outer?.quiet == true);
+            // Only the actual registered delegate can establish a rerun target.
+            // Nested probes inherit it. Text supplied for diagnostics has no authority.
+            string? key = Array.Find(Checks.Suites, item => item.Key == title && item.Test == test).Key;
+            var scope = new Scenario(title, replay, destination ?? outer?.output ?? outer?.native?.Original, silent || outer?.quiet == true,
+                key ?? outer?.suite);
             current.Value = scope;
             try
             {
+                if (key == null) scope.native = outer?.native;
+                // Drill stores a separate format. The save-host checks own
+                // their isolated player and developer directories themselves.
+                else if (key is not ("DRILL" or "SAVE_HOST") && ScenarioCommand.Native(key))
+                    scope.native = new NativeCapture();
                 test();
                 scope.Finish();
+                if (scope.suite != null) completed.Value?.Invoke(scope.suite, title);
             }
             catch (Exception error)
             {
@@ -66,6 +80,88 @@ namespace Crossing
             {
                 foreach (var trace in scope.matches) trace.Capture.Dispose();
                 current.Value = outer;
+                if (key != null) scope.native?.Dispose();
+            }
+        }
+
+        internal static void Rerun(string key, string title)
+        {
+            var prior = completed.Value;
+            bool reached = false;
+            completed.Value = (suite, name) => reached |= key == suite && title == name;
+            try
+            {
+                Checks.Suite(key);
+                if (!reached) throw new InvalidDataException("The suite no longer exercises the failed case.");
+            }
+            finally { completed.Value = prior; }
+        }
+
+        // Only native suites redirect their own child processes. An existing
+        // recording directory may contain other runs, even simultaneous ones.
+        internal sealed class NativeCapture : IDisposable
+        {
+            internal readonly string Original = Home;
+            private readonly string folder;
+            private const string Root = "CROSSING_RECORD_DIR", Keep = "CROSSING_RECORD_KEEP";
+            private readonly string? previous = Environment.GetEnvironmentVariable(Root);
+            private readonly string? retention = Environment.GetEnvironmentVariable(Keep);
+
+            internal NativeCapture()
+            {
+                folder = DirectoryFor(Path.Combine(DirectoryFor(Original), "hosts-" + Guid.NewGuid().ToString("N")));
+                Environment.SetEnvironmentVariable(Root, folder);
+                Environment.SetEnvironmentVariable(Keep, "1000"); // rotate after preserving failure evidence
+            }
+
+            internal void StoreManaged(string directory, RecordedMatch history)
+            {
+                // Only the child host needs deferred rotation. Other traces
+                // in a mixed suite respect the caller's original budget.
+                Environment.SetEnvironmentVariable(Keep, retention);
+                try { HostRecordings.Store(directory, history, false); }
+                finally { Environment.SetEnvironmentVariable(Keep, "1000"); }
+            }
+
+            internal string[] Histories() => new[] { "completed", "failed" }
+                .Select(part => new DirectoryInfo(Path.Combine(folder, part)))
+                .Where(d => d.Exists && d.LinkTarget == null)
+                .SelectMany(d => d.GetFiles("host-*.rcm"))
+                .Where(f => f.LinkTarget == null && Guid.TryParseExact(Path.GetFileNameWithoutExtension(f.Name)[5..], "N", out _))
+                .OrderByDescending(f => f.LastWriteTimeUtc).ThenBy(f => f.Name, StringComparer.Ordinal)
+                .Select(f => f.FullName).ToArray();
+
+            public void Dispose()
+            {
+                Environment.SetEnvironmentVariable(Root, previous);
+                Environment.SetEnvironmentVariable(Keep, retention);
+                try
+                {
+                    // Move the unmodified originals. Store only the newest
+                    // completion through the shared bounded rotation policy.
+                    string? newest = null;
+                    foreach (string source in Histories())
+                    {
+                        string part = Path.GetFileName(Path.GetDirectoryName(source))!;
+                        if (part == "completed" && newest == null) { newest = source; continue; }
+                        string target = Path.Combine(DirectoryFor(Path.Combine(Original, part)), Path.GetFileName(source));
+                        File.Move(source, target);
+                        string note = Path.ChangeExtension(source, ".txt");
+                        if (File.Exists(note)) File.Move(note, Path.ChangeExtension(target, ".txt"));
+                    }
+                    if (newest != null)
+                    {
+                        HostRecordings.Store(Original, RecordedMatch.Read(Read(newest)), false);
+                        File.Delete(newest);
+                    }
+                    foreach (string part in new[] { "completed", "failed" })
+                    {
+                        string directory = Path.Combine(folder, part);
+                        if (Directory.Exists(directory)) Directory.Delete(directory);
+                    }
+                    Directory.Delete(folder);
+                }
+                catch (Exception e) { Console.Error.WriteLine($"Unfiled host evidence in {folder}. {e.Message}"); }
             }
         }
 
@@ -198,7 +294,7 @@ namespace Crossing
         private void Finish()
         {
             if (matches.Count == 0) return;
-            string directory = Path.Combine(output ?? Home, "simulator");
+            string directory = Path.Combine(output ?? native?.Original ?? Home, "simulator");
             int staged = 0;
             foreach (var trace in matches)
             {
@@ -208,7 +304,8 @@ namespace Crossing
                     var history = trace.Sealed ?? trace.Capture.Capture();
                     history.Verify();
                     if (history.Staged) staged++;
-                    HostRecordings.Store(directory, history, false);
+                    if (native == null) HostRecordings.Store(directory, history, false);
+                    else native.StoreManaged(directory, history);
                 }
                 catch (Exception error) { error.Data["Match"] = trace.Game; throw; }
             }
@@ -217,20 +314,47 @@ namespace Crossing
 
         private void Failed(Exception error)
         {
-            if (matches.Count == 0) return;
+            if (matches.Count == 0 && suite == null) return;
             var focused = error.Data["Match"] as Duel;
             var ordered = matches.AsEnumerable().Reverse().OrderByDescending(t => t.Game == focused).ToArray();
             try
             {
-                string folder = NewFolder("failed", output);
+                string folder = NewFolder("failed", output ?? native?.Original);
                 error.Data["ScenarioFolder"] = folder;
-                Write(folder, "case.json", new { name, reproduce, matches = ordered.Length });
+                string[] hosts = native?.Histories() ?? Array.Empty<string>();
+                int count = ordered.Length + hosts.Length;
+                string replay = suite == null ? reproduce : "Tools/scenario.sh regress " + Quote(folder);
+                if (suite == null) Write(folder, "case.json", new { name, reproduce, matches = count });
+                else Write(folder, "case.json", new { name, reproduce, suite, matches = count, hosts = hosts.Length,
+                    format = 1, build = typeof(Checks).Module.ModuleVersionId, controls = ScenarioCommand.Controls(),
+                    expected = error.Data["Expected"] as string, actual = error.Message, replay });
+                if (count == 0) Write(folder, "failure.json", new { name, failingTick = (int?)null,
+                    expected = error.Data["Expected"] as string, actual = error.Message, reason = error.GetType().Name, reproduce = replay });
+                string At(int index) => index == 0 ? folder : DirectoryFor(Path.Combine(folder, "related-" + index));
+                for (int i = 0; i < hosts.Length; i++)
+                {
+                    string dir = At(focused == null ? i : ordered.Length + i);
+                    byte[] bytes = Read(hosts[i]);
+                    Save(Path.Combine(dir, "history.rcm"), bytes);
+                    string note = Path.ChangeExtension(hosts[i], ".txt");
+                    if (File.Exists(note)) Save(Path.Combine(dir, "history.txt"), Read(note, 1 << 20));
+                    var history = RecordedMatch.Read(bytes);
+                    history.Verify();
+                    Diagnose(dir, history, null, name + " · host history", error, replay, announce:false, related:true);
+                }
                 for (int i=0; i<ordered.Length; ++i)
                 {
-                    string dir = i == 0 ? folder : DirectoryFor(Path.Combine(folder, "related-" + i));
+                    string dir = At(focused == null ? hosts.Length + i : i);
                     var trace = ordered[i];
                     Preserve(dir, trace.Game, trace.Capture, name + " · " + trace.Origin,
-                        error, reproduce, i == 0 && !quiet, trace.Sealed);
+                        error, replay, suite == null && i == 0 && !quiet, trace.Sealed,
+                        related:(native != null || focused != null) && trace.Game != focused);
+                }
+                if (suite != null)
+                {
+                    ScenarioCommand.Pin(folder, count);
+                    if (!quiet) Console.Error.WriteLine($"Retained {name}, {hosts.Length} host and {ordered.Length} managed histories\n{replay}" +
+                        (ScenarioCommand.Native(suite) ? " --allow-native 1" : ""));
                 }
             }
             catch (Exception storage)
@@ -241,7 +365,7 @@ namespace Crossing
         }
 
         internal static void Preserve(string folder, Duel game, MatchRecording capture, string title,
-            Exception error, string reproduce, bool announce = true, RecordedMatch? recorded = null, Action<RecordedMatch>? verify = null)
+            Exception error, string reproduce, bool announce = true, RecordedMatch? recorded = null, Action<RecordedMatch>? verify = null, bool related = false)
         {
             RecordedMatch? attempt = null;
             RecordedMatch history;
@@ -261,7 +385,7 @@ namespace Crossing
                 history = history.VerifiedPrefix();
             }
             Save(Path.Combine(folder, "history.rcm"), history.Encode());
-            Diagnose(folder, history, game, title, error, reproduce, error.Data["Expected"] as string, announce, attempt);
+            Diagnose(folder, history, game, title, error, reproduce, error.Data["Expected"] as string, announce, attempt, related);
         }
     }
 }

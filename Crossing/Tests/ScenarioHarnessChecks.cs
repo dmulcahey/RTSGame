@@ -1,0 +1,216 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using static Crossing.ScenarioFiles;
+
+namespace Crossing
+{
+    internal static class ScenarioHarnessChecks
+    {
+        private static void Require(bool passed, string message)
+        {
+            if (!passed) throw new InvalidOperationException(message);
+        }
+
+        private static RecordedMatch ReadHistory(string file)
+        {
+            var history = RecordedMatch.Read(Read(file));
+            history.Verify();
+            return history;
+        }
+
+        private static Duel Ready(Duel game)
+        {
+            foreach (int seat in new[] { 0, 1 }) Scenario.Order(game, seat, new Directive(Maneuver.Commit, 1));
+            return game;
+        }
+
+        private static string Failed(Action test, string root)
+        {
+            try { Scenario.Run("isolated", test, "Tools/scenario.sh suite NETWORK", root, silent:true); }
+            catch (Exception e) when (e.Data["ScenarioFolder"] is string folder) { return folder; }
+            throw new Exception("The negative control passed.");
+        }
+
+        private static void Histories(string root)
+        {
+            string completed = Path.Combine(root, "simulator", "completed");
+            var manual = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:RidgeMap.Generate(68231));
+            Scenario.Run("manual", () =>
+            {
+                using (var capture = Scenario.Record(manual, 3, 2))
+                    Scenario.Advance(Ready(manual), 6);
+                manual.Step(); // the manually closed stream must not grow
+            }, "manual", root, true);
+            var original = ReadHistory(Directory.GetFiles(completed).Single());
+            Require(original.EndTick == 6 && manual.Tick == 7 && original.Seed == 68231 &&
+                original.SnapshotEvery == 3 && original.FingerprintEvery == 2 && !original.Staged, "Manual recording was not sealed.");
+
+            const string expected = "the missing deployment";
+            string failed = Failed(() =>
+            {
+                var game = Ready(Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore));
+                var staged = original.Fork(3);
+                staged.StageOpponent();
+                Scenario.Staged(staged);
+                var alternative = Scenario.Fork(original, 4);
+                using (new Scenario.Edit(alternative)) alternative.StageOpponent();
+                Scenario.Until(game, 5, () => game.Tick >= 6, expected);
+            }, root);
+            var history = ReadHistory(Path.Combine(failed, "history.rcm"));
+            using var failure = JsonDocument.Parse(Read(Path.Combine(failed, "failure.json")));
+            var row = failure.RootElement;
+            Require(history.EndTick == 5 && !history.Staged && history.InputCount == 2 &&
+                row.GetProperty("failingTick").GetInt32() == 5 && row.GetProperty("expected").GetString() == expected &&
+                row.GetProperty("actual").GetString()!.Contains("Actual Ridge tick 5") &&
+                ReadHistory(Path.Combine(failed, "checkpoint.rcm")).EndTick == 4 &&
+                !File.Exists(Path.Combine(failed, "managed.json")), "Timeout, focus or untrusted reproduction text.");
+            var fork = ReadHistory(Path.Combine(failed, "related-1", "history.rcm"));
+            var staged = ReadHistory(Path.Combine(failed, "related-2", "history.rcm"));
+            Require(fork.Staged && fork.StartTick == 4 && fork.Input(0).Origin == InputOrigin.Fixture &&
+                staged.Staged && staged.StartTick == 3 && staged.InputCount == 0 && !original.Staged, "Branch provenance.");
+
+            string divergence = Failed(() =>
+            {
+                var game = Ready(Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore));
+                Scenario.Advance(game, 3);
+                game.StageOpponent(); // deliberately omit Scenario.Edit
+                game.Step();
+            }, root);
+            Require(ReadHistory(Path.Combine(divergence, "history.rcm")).EndTick == 3 &&
+                File.Exists(Path.Combine(divergence, "divergence.json")), "Last verified prefix lost.");
+            try { ReadHistory(Path.Combine(divergence, "attempt.rcm")); throw new Exception("Unrecorded edit certified."); }
+            catch (InvalidDataException) { }
+
+            for (int i = 0; i < 4; i++)
+                Scenario.Run("legal", () => Ready(Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore)).Step(),
+                    "legal", root, true);
+            Require(Directory.GetFiles(completed).Length == 2 && Directory.GetDirectories(Path.Combine(root, "failed")).Length == 2 &&
+                ReadHistory(Path.Combine(failed, "history.rcm")).FinalFingerprint == history.FinalFingerprint,
+                "Completed retention deleted a failure.");
+            if (!OperatingSystem.IsWindows())
+            {
+                const UnixFileMode owner = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                Require((File.GetUnixFileMode(failed) & ~(owner | UnixFileMode.UserExecute)) == 0, "Public folder.");
+                foreach (string file in Directory.GetFiles(failed))
+                    Require((File.GetUnixFileMode(file) & ~owner) == 0, "Public evidence.");
+            }
+            HostIsolation(original);
+        }
+
+        private static void HostIsolation(RecordedMatch source)
+        {
+            string root = Home;
+            string unrelated = HostRecordings.Store(root, source, true);
+            using (var capture = new Scenario.NativeCapture())
+            {
+                for (int i = 0; i < 3; i++) HostRecordings.Store(Home, source, false);
+                var partial = HostRecordings.Store(Home, source, true);
+                Save(Path.ChangeExtension(partial, ".txt"), new byte[] { 1 });
+                Require(Home != root && capture.Histories().Length == 4 && !capture.Histories().Contains(unrelated),
+                    "Grouped native recording leaked across runs or rotated prematurely.");
+            }
+            Require(Home == root && HostRecordings.Keep == 2 && Directory.GetFiles(Path.Combine(root, "completed")).Length == 2 &&
+                File.Exists(unrelated) && Directory.GetFiles(Path.Combine(root, "failed"), "*.txt").Length == 1,
+                "Native recording controls, failures or interruption note lost.");
+        }
+
+        private static void Regress(string root)
+        {
+            // Exercise actual nested Checks.Suite assertions. Deliberately
+            // obstruct only successful retention, leaving failure evidence writable.
+            string blocked = DirectoryFor(Path.Combine(root, "blocked"));
+            Save(Path.Combine(blocked, "simulator"), Array.Empty<byte>());
+            Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", blocked);
+            string bundle;
+            var stderr = Console.Error;
+            using var errors = new StringWriter();
+            try
+            {
+                Console.SetError(errors);
+                try { Checks.Suite("BOARD_LIBRARY"); throw new Exception("Expected blocked recording."); }
+                catch (AggregateException e) when (e.InnerExceptions[0].Data["ScenarioFolder"] is string folder)
+                { bundle = folder; }
+            }
+            finally { Console.SetError(stderr); }
+            string original = Path.Combine(bundle, "case.json");
+            string hash = Hash(Read(original));
+            using var doc = JsonDocument.Parse(Read(original));
+            Require(doc.RootElement.GetProperty("suite").GetString() == "BOARD_LIBRARY" &&
+                doc.RootElement.GetProperty("name").GetString() == "BoardLibraryChecks" &&
+                doc.RootElement.GetProperty("controls").GetProperty("flags").EnumerateArray().Select(flag => flag.GetString())
+                    .Take(2).SequenceEqual(new[] { "CROSSING_FULL_RIDGE", "CROSSING_FULL_DUEL" }), "Lost suite or launch flags.");
+            Environment.SetEnvironmentVariable("CROSSING_RECORD_SNAPSHOT", "7");
+            Environment.SetEnvironmentVariable("CROSSING_FULL_DUEL", null);
+            Environment.SetEnvironmentVariable("CROSSING_FULL_RIDGE", null);
+            int Run(string input, string destination) =>
+                ScenarioCommand.Run(new[] { "regress", input, "--output", destination });
+            Require(Run(bundle, root) == 0, "The original assertion group did not rerun.");
+            string results = Path.Combine(root, "regressions");
+            string result = Directory.GetDirectories(results).Single();
+            Require(File.Exists(Path.Combine(result, "rerun.json")) && !File.Exists(Path.Combine(result, "baseline.json")) &&
+                Directory.GetFiles(Path.Combine(result, "simulator", "completed")).Select(p => ReadHistory(p).SnapshotEvery)
+                    .SequenceEqual(new[] { 2, 2 }) &&
+                Hash(Read(original)) == hash && Home == blocked && HostRecordings.SnapshotEvery == 7 &&
+                Environment.GetEnvironmentVariable("CROSSING_FULL_RIDGE") == null, "Changed controls, original or baseline.");
+
+            string copy = DirectoryFor(Path.Combine(root, "tamper"));
+            foreach (string dir in Directory.GetDirectories(bundle, "*", SearchOption.AllDirectories))
+                DirectoryFor(Path.Combine(copy, Path.GetRelativePath(bundle, dir)));
+            foreach (string file in Directory.GetFiles(bundle, "*", SearchOption.AllDirectories))
+                Save(Path.Combine(copy, Path.GetRelativePath(bundle, file)), Read(file));
+            void Reject(string file, byte[] changed)
+            {
+                string path = Path.Combine(copy, file);
+                byte[] before = Read(path);
+                File.WriteAllBytes(path, changed);
+                Require(Run(copy, root) == 2 && Directory.GetDirectories(results).Length == 1, "Accepted edited " + file);
+                File.WriteAllBytes(path, before);
+            }
+            try
+            {
+                Console.SetError(errors);
+                Reject("case.json", System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(original).Replace("BOARD_LIBRARY", "NETWORK")));
+                Reject("case.json", System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(original).Replace("BOARD_LIBRARY", "BOARD_LIBRARY;false")));
+                Reject("case.json", System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(original).Replace("BOARD_LIBRARY", "TACTICS")));
+                Reject("failure.json", new byte[] { 123, 125 });
+                Reject(Path.Combine("related-1", "history.rcm"), Read(Path.Combine(copy, "history.rcm")));
+                Require(Run(bundle, bundle) == 2 && !Directory.Exists(Path.Combine(bundle, "regressions")), "Wrote into original bundle.");
+                if (!OperatingSystem.IsWindows())
+                {
+                    string alias = Path.Combine(root, "alias");
+                    Directory.CreateSymbolicLink(alias, bundle);
+                    Require(Run(bundle, Path.Combine(alias, "output")) == 2 && !Directory.Exists(Path.Combine(bundle, "output")),
+                        "Linked output changed original evidence.");
+                    Directory.Delete(alias);
+                    string failure = Path.Combine(copy, "failure.json");
+                    File.Delete(failure);
+                    File.CreateSymbolicLink(failure, Path.Combine(bundle, "failure.json"));
+                    Require(Run(copy, root) == 2 && Directory.GetDirectories(results).Length == 1, "Followed a linked file.");
+                }
+            }
+            finally { Console.SetError(stderr); }
+        }
+
+        internal static void Run()
+        {
+            var temp = Directory.CreateTempSubdirectory("crossing-harness-");
+            var values = new[] { "CROSSING_RECORD_DIR", "CROSSING_RECORD_KEEP", "CROSSING_RECORD_SNAPSHOT",
+                "CROSSING_RECORD_FINGERPRINT", "CROSSING_FULL_RIDGE", "CROSSING_FULL_DUEL" };
+            var prior = values.Select(Environment.GetEnvironmentVariable).ToArray();
+            try
+            {
+                string[] controls = { temp.FullName, "2", "2", "1", "1", "1" };
+                for (int i = 0; i < values.Length; i++) Environment.SetEnvironmentVariable(values[i], controls[i]);
+                Histories(temp.FullName);
+                Regress(temp.FullName);
+            }
+            catch { Console.Error.WriteLine("Preserved harness checks in " + temp.FullName); throw; }
+            finally { for (int i = 0; i < values.Length; i++) Environment.SetEnvironmentVariable(values[i], prior[i]); }
+            temp.Delete(true);
+            Console.WriteLine("PASS sealed, staged, forked and legal histories, timeout, verified prefix, private retention and suite rerun");
+        }
+    }
+}
