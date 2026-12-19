@@ -112,6 +112,27 @@ namespace Crossing.Editor
                 }
             }
 
+            // Bound the complete rotating underside, including intersections
+            // of long facets with the bearing plane. For a positive local z,
+            // raising the ramp can only lift a point above the bank or leave
+            // it within this radius about the pin. Include the small axle at
+            // negative z, which rotates below the walking surface.
+            internal float HeelRadius()
+            {
+                float radius=0;
+                void Check(Vector3 p) => radius=Mathf.Max(radius,p.y*p.y+p.z*p.z);
+                for(int i=0;i<Faces.Length;i+=3)
+                for(int j=0;j<3;j++)
+                {
+                    var a=Points[Faces[i+j]];
+                    var b=Points[Faces[i+(j+1)%3]];
+                    if(a.y<0 || a.z<0)Check(a);
+                    if((a.y<0)!=(b.y<0))Check(Vector3.Lerp(a,b,-a.y/(b.y-a.y)));
+                    if((a.z<0)!=(b.z<0))Check(Vector3.Lerp(a,b,-a.z/(b.z-a.z)));
+                }
+                return Mathf.Sqrt(radius);
+            }
+
             // Exact vertical line through the stored triangles. Return the
             // nearest hit in the requested direction, ignoring parallel faces.
             internal float Hit(float x,float z,float from,bool up)
@@ -482,6 +503,22 @@ namespace Crossing.Editor
                 Bounds swept=Pitch(ramp,hinge,-84,0,10.5f);
                 Require(swept.min.x>=-2.151f && swept.max.x<=2.151f && swept.min.y>.62f &&
                     swept.max.y<=4.82f,ramp.Label+" sweep "+swept.ToString("F5"));
+
+                // A real board order uses the open bank. The service berth
+                // below is 250 mm farther out and misses an early touchdown.
+                float station=RidgeCoast.FerryDistance*.001f-hinge.z;
+                float radius=ramp.HeelRadius();
+                Require(radius<=station-.10f+Tolerance,ramp.Label+" bank sweep "+radius);
+                foreach(float x in new[]{-1.93f,0,1.93f})
+                foreach(float z in new[]{station,(station+lip.z)*.5f,lip.z-.013f})
+                {
+                    float lower=ramp.Hit(x,z,-.21f,true)+hinge.y;
+                    float upper=ramp.Hit(x,z,.21f,false)+hinge.y;
+                    float bankY=(RidgeCoast.BankHeight-RidgeCoast.Water)*.001f;
+                    Require(Mathf.Abs(lower-bankY)<Tolerance && upper>bankY && upper<=bankY+.05f,
+                        ramp.Label+" landing bearing "+x+"/"+z+" = "+lower+"/"+upper);
+                }
+                Debug.Log($"MARINE LANDING {ramp.Label} station={station:F4} sweptHeel={radius:F4} reserve={station-radius:F4}");
 
                 // Bow faces the shore when boarding. Check both dock designs
                 // independently at every level. The shell, ramp and actual
