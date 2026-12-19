@@ -36,7 +36,7 @@ namespace Crossing
         public bool CanWatchAll => game.CanWatch;
         public int FirstAtTick => archive?.Position(Tick,true) ?? Applied;
         public int LastAtTick => archive?.Position(Tick) ?? Applied;
-        public bool CanPractice => Playback && game.BothReady && game.Tick>0 && game.Winner<0;
+        public bool CanPractice => archive?.Staged == false && game.BothReady && game.Tick>0 && game.Winner<0;
         public bool Finished => archive == null ? Winner >= 0 :
             Tick == archive.EndTick && Applied == archive.InputCount;
         // This local clock is independent of the recorded player's pause orders.
@@ -70,11 +70,16 @@ namespace Crossing
             return game.Record(watch:true);
         }
 
-        public RidgeWatch(RecordedMatch match)
+        public RidgeWatch(RecordedMatch match) : this(match, false) { }
+
+        // Only the disposable inspection partial can request a staged cursor.
+        private RidgeWatch(RecordedMatch match, bool inspection)
         {
             archive = match ?? throw new ArgumentNullException(nameof(match));
-            if (match.Staged) throw new InvalidDataException("Watch requires a played match.");
+            if (match.Staged != inspection)
+                throw new InvalidDataException(inspection ? "Expected a staged inspection." : "Watch requires a played match.");
             cursor = match.Open(match.StartTick);
+            if (inspection && !game.CanWatch) throw new InvalidDataException("Missing inspection audience.");
             if (game.Map != Arena.Ridge) throw new InvalidDataException("Watch requires Ridge.");
             paused = true;
             lens.Reset(game);

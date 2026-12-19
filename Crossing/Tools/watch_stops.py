@@ -78,6 +78,7 @@ def prepare(request, source):
                 and sum(map(bool, (binding, c.get('sun'), c.get('environment')))) <= 1, 'Mixed inspection changes')
         presets.setdefault(c['view'], []).append(c)
     prev = None
+    staged = None
     for item in request['shots']:
         require(not set(item)-{'name','action','cursor','actor','camera','pose','isolate','region','guard','inspect','fit'},
                 'Unknown capture option')
@@ -85,6 +86,10 @@ def prepare(request, source):
         require(re.fullmatch('[a-z0-9][a-z0-9_-]{0,63}', name) and '-inspect-' not in name,
                 'Invalid or reserved stop label')
         cursor = result.get('cursor', result)
+        marker = result.get('original', {}).get('Staged', False)
+        require(type(marker) is bool and (not marker or 'cursor' in result)
+                and (staged is None or marker == staged), f'{name} inconsistent fixture provenance')
+        staged = marker
         require(integers(cursor, ('tick','first','last','inputs','applied','pov')) and
                 cursor['sourceSha256'] == source and cursor['tick'] >= 0 and cursor['pov'] in (-1,0,1) and
                 0 <= cursor['first'] <= cursor['applied'] <= cursor['last'] and
@@ -163,7 +168,10 @@ def prepare(request, source):
                 require(set(seats) == positions[position], 'Missing perspective in privacy group')
                 required.discard(position)
     require(not required, 'Missing privacy group for paired seat captures')
-    return dict(sourceSha256=source, shots=shots, requestSha256=sha(canonical(request)))
+    plan = dict(sourceSha256=source, shots=shots, requestSha256=sha(canonical(request)))
+    if staged:
+        plan['staged'] = True
+    return plan
 
 
 def canonical(data):
@@ -491,6 +499,8 @@ def verify(folder, source, plan=None):
             require(rows[a]['tick'] < rows[b]['tick'] and rows[a]['authority'] != rows[b]['authority'] and
                     rows[a]['pixelsSha256'] != rows[b]['pixelsSha256'], f'{b} stale motion frame', Inconclusive)
     extra = {}
+    if expected.get('staged'):
+        extra['staged'] = True
     if 'session' in spec:
         import scale_session
         extra['fits'] = scale_session.responses(folder, expected['shots'], rows)

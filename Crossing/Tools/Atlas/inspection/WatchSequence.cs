@@ -43,6 +43,7 @@ namespace Crossing
         [Serializable] private sealed class StopPlan
         {
             public string sourceSha256 = "";
+            public bool staged = false;
             public StopShot[] shots = Array.Empty<StopShot>();
         }
         [Serializable] private sealed class StopProgress
@@ -164,10 +165,11 @@ namespace Crossing
             var plan = JsonUtility.FromJson<StopPlan>(System.Text.Encoding.UTF8.GetString(planBytes));
             var planHash = WatchDigest(planBytes);
             var data = File.ReadAllBytes(source);
-            var archive = RecordedMatch.Decode(data);
             if (plan.sourceSha256 != WatchDigest(data) || plan.shots.Length == 0)
                 throw new InvalidDataException("Wrong recording or empty sequence.");
-            var player = new RidgeWatch(archive);
+            RecordedMatch archive;
+            var player = plan.staged ? RidgeWatch.OpenInspection(data, out archive)
+                : new RidgeWatch(archive = RecordedMatch.Decode(data));
             var field = ridge!;
             var camera = field.CameraPath;
             var lens = field.Lens;

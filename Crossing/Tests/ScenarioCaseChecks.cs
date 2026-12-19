@@ -69,6 +69,10 @@ namespace Crossing
                 var staged=StageUnits(keys,68231,0,15);
                 var reloaded=RecordedMatch.Read(staged.Encode());
                 reloaded.Verify();
+                try { RecordedMatch.Decode(staged.Encode()); throw new Exception("Staged player import"); }
+                catch (InvalidDataException) { }
+                try { _ = new RidgeWatch(reloaded); throw new Exception("Staged player Watch"); }
+                catch (InvalidDataException) { }
                 var restored=reloaded.Fork(15);
                 var view=restored.View(0);
                 Require(reloaded.Staged && restored.CanWatch && view.Layout.WorldScale &&

@@ -29,6 +29,8 @@ Use `summary.json` only after a successful exit. The launcher checks the recordi
 
 ## Inspect a resized unit
 
+Use the disposable sequence overlay for a staged unit. Keep the complete replay receipt in **every** shot so Watch can check its provenance against the archive. The plan and summary retain `staged: true`. The ordinary player library, single-stop loader and practice mode cannot open these fixtures.
+
 Start with a played recording when the subject is present. Recreate an inspection after a physical change with the new compiled dimensions. In a disposable checkout, the [scenario command](../Tests/SCENARIOS.md) can place a mobile ground unit and an optional same-faction neighbour on clear terrain. Both belong to West. Supply keys from [the catalogue](Scale.md). Leads deploy with the headquarters. Use a coastal scenario for boats.
 
 ```sh

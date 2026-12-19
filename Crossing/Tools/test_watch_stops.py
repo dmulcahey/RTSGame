@@ -41,6 +41,21 @@ class StopTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ready(dict(self.spec,expected=['west']))
 
+    def test_staged_marker_requires_consistent_complete_receipts(self):
+        self.assertNotIn('staged', self.ready())
+        receipt = dict(cursor=self.cursor, Tick=2, Applied=6, fingerprint='f'*64,
+                       original=dict(Staged=True))
+        first = dict(self.shot, cursor=receipt)
+        plan = dict(self.spec, shots=[first])
+        self.assertIs(self.ready(plan)['staged'], True)
+        for item in (dict(self.cursor, original=dict(Staged=True)),
+                     dict(receipt, original=dict(Staged=1))):
+            with self.assertRaisesRegex(ValueError, 'provenance'):
+                self.ready(dict(self.spec, shots=[dict(first, cursor=item)]))
+        second = dict(name='held', action='hold', cursor=self.cursor, camera='home')
+        with self.assertRaisesRegex(ValueError, 'provenance'):
+            self.ready(dict(plan, shots=[first, second], expected=[*plan['expected'],'held']))
+
     def test_privacy_groups(self):
         east = dict(name='east',action='switch',cursor=dict(self.cursor,pov=1,actors={}),camera='home')
         self.spec['shots'].append(east)
