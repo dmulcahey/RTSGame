@@ -1180,6 +1180,23 @@ Shader "Crossing/ValleySurface"
                     float lichen = smoothstep(.19,.78,mottling)*saturate(i.edges.z*1.47);
                     basalt = lerp(basalt,basalt*float3(.78,1.11,.38),.8*lichen);
                     float3 crown = lerp(silt,grass,terrace);
+                    // Loose shingle fans out under the turf. Break the
+                    // mineral seams across the strand rather than tracing
+                    // the straight wall. Distance comes from the surveyed
+                    // edge. Leave the channel head and rock faces alone.
+                    float bedGap = max(0,i.edges.x);
+                    float coastal = i.edges.y * smoothstep(.08,.64,i.edges.z)
+                        * (1-smoothstep(2.9,6.8,i.edges.z));
+                    float2 deposits = run*float2(.013,.025) + .076*moisture;
+                    float seamStone = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,deposits).r;
+                    float bar = smoothstep(.11,.29,.6*seamStone+.40*moisture-.115);
+                    float drift = 2.6+10*bar+3.8*(sand.r-.1)+2.4*(shale.r-.23);
+                    float shoal = coastal*(1-smoothstep(.3,drift+1.1,bedGap));
+                    float breaks = smoothstep(.07,.30,.52*shale.g+.37*seamStone+.11*sand.r);
+                    float3 clast = lerp(shale*float3(.45,.50,.47),silt*float3(1.79,1.58,1.22),breaks);
+                    float moss = smoothstep(.37,.72,.68*moisture+.51*seamStone+.37*sand.g);
+                    float3 wrack = lerp(clast,grass*float3(1.12,1.37,.78),.76*moss);
+                    crown = lerp(crown,wrack,shoal*(.69+.19*breaks));
                     // Carry soil onto the eroded cut. Free-standing boulders
                     // retain the mineral crust on their whole upper surface.
                     float cap = saturate(crest*(i.normal.y+.55*mottling-.25));
@@ -1415,17 +1432,26 @@ Shader "Crossing/ValleySurface"
                         roughness = lerp(roughness,.61-.29*rub,alloy);
                         if (_BronzeFinish > 1.5)
                         {
-                            // QuayReel runs along local Z. Fade subpixel turns
-                            // to the mean and leave the axle and flanges intact.
-                            float turn = i.local.z * 13;
-                            float detail = 1-smoothstep(.16,.48,fwidth(turn));
-                            float band = (1-smoothstep(.39,.45,abs(i.local.z))) *
-                                         smoothstep(.10,.22,length(i.local.xy));
-                            float wave = cos(6.2831853*turn)*detail;
-                            albedo *= 1+band*(.54*wave-.13);
-                            roughness += band*(.04-.09*wave);
+                            // Only the FS Heavy uses this finish. Follow the
+                            // nine turns of QuayReel in kit space so the
+                            // shoulders line up even as the load contracts.
+                            const float pitch = .093;
+                            float turn = i.local.z / pitch;
+                            float detail = 1-smoothstep(.23,.57,fwidth(turn));
+                            float band = (1-smoothstep(4.32,4.52,abs(turn))) *
+                                         smoothstep(.29,.36,length(i.local.xy));
+                            // A polished crown rolls into a dark oxidized
+                            // groove. Collapse to the broad copper response
+                            // before the turns become narrower than a pixel.
+                            float crest = .5+.5*cos(6.2831853*turn);
+                            float polish = lerp(.57,smoothstep(.035,.87,crest),detail);
+                            float3 wire = lerp(float3(.113,.042,.017),float3(.92,.459,.193),polish);
+                            albedo = lerp(albedo,wire*(.87+.23*rub),band);
+                            roughness = lerp(roughness,.58-.26*polish,band);
+                            metal = lerp(metal,.55+.25*polish,band);
                             float3 axis = TransformObjectToWorldDir(float3(0,0,1));
-                            n = normalize(n+.41*band*detail*sin(6.2831853*turn)*axis);
+                            float bevel = .23*band*detail*sin(6.2831853*turn);
+                            n = normalize(n+bevel*axis);
                         }
                     }
                     float waterMark = -3.81 + 1.26*stain + reach*(1.61 + 1.24*stain);

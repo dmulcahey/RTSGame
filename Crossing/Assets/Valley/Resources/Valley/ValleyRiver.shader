@@ -378,7 +378,7 @@ Shader "Crossing/ValleyRiver"
                     UNITY_BRANCH
                     if (sea.x > 0)
                     {
-                        float3 estuary = SeaBed(bed, path, min(sea.z,shelfDepth),
+                        float3 estuary = SeaBed(world.xz, bed, path, min(sea.z,shelfDepth),
                                                 sea.y, shadow, daylight, caustic, light);
                         result = lerp(result,estuary,sea.x);
                     }

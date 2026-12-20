@@ -40,7 +40,7 @@ float2 SeaChop(float2 p, float2 curl, float4 ripples, float4 groups,
 // CU-N01, FS-N01. Sheltered water reveals stone and weed under the piers.
 // The windward fairway absorbs the bed to a cooler blue. A visible pile
 // or shallow bottom always shortens the *actual* refracted path.
-float3 SeaBed(float3 bed, float path, float depth, float fetch, float sun,
+float3 SeaBed(float2 p, float3 bed, float path, float depth, float fetch, float sun,
               float daylight, float caustic, float irradiance)
 {
     float deep = smoothstep(.85,6.5,depth);
@@ -49,6 +49,22 @@ float3 SeaBed(float3 bed, float path, float depth, float fetch, float sun,
     float3 beam = exp(-absorb*path);
     float3 scatter = lerp(float3(.037,.115,.078),float3(.008,.063,.056),deep);
     scatter = lerp(scatter,float3(.006,.041,.085),open);
+    // Ground the shallow banks in the same wind as the chop. These
+    // ribbons of sand and weed stay fixed to the shelf as the ripples
+    // pass over it. Only change the colour scattered into a water column.
+    // Contact on a pile or hull still follows the real, shorter path.
+    float2 wind = _Estuary.zw;
+    float2 across = float2(dot(p,float2(wind.y,-wind.x)),dot(p,wind));
+    float drift = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,across*float2(.009,.0047)).b;
+    float4 rill = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
+        across*float2(.042,.02) + float2(.12,-.21)*drift);
+    float silt = smoothstep(.366,.58,.71*drift+.29*rill.b+.09*(rill.g-.5));
+    float tongue = (1-smoothstep(1.28+2.9*silt,4.52+2.3*silt,depth))
+                 * smoothstep(.32,1.46,path);
+    float stone = smoothstep(.25,.66,rill.b+.44*(rill.r-.5));
+    float3 weed = lerp(float3(.011,.042,.039),float3(.021,.094,.068),stone);
+    float3 sand = lerp(float3(.065,.14,.091),float3(.121,.237,.168),stone);
+    scatter = lerp(scatter,lerp(weed,sand,silt*silt),.88*tongue);
     // The surface shadow covers only part of a deep scattering column.
     // Keep diffuse daylight in the volume and direct shadow on the bed.
     float bodyLight = lerp(sun, daylight, .5*deep);
