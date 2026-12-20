@@ -332,13 +332,13 @@ Shader "Crossing/ValleySurface"
                 return SAMPLE_TEXTURE2D_GRAD(_Soil,sampler_Stone,sampleUV,gx,gy).rgb;
             }
 
-            float3 TurfScan(float2 p, out float2 slope)
+            float3 TurfScan(float2 p, out float2 slope, out float detail)
             {
                 // A 6.8 m scan with new offsets about every three metres.
                 float2 uv = p * .147;
                 float2 dx = ddx(uv), dy = ddy(uv);
                 float footprint = max(length(dx),length(dy));
-                float detail = 1-smoothstep(.018,.052,footprint);
+                detail = 1-smoothstep(.018,.052,footprint);
                 float3 result = float3(.084,.078,.015);
                 slope = 0;
                 UNITY_BRANCH
@@ -368,7 +368,9 @@ Shader "Crossing/ValleySurface"
             float3 Catchment(float2 p, out float moisture, out float2 slope)
             {
                 float2 across = float2(.83*p.x+.56*p.y,.83*p.y-.56*p.x);
-                float basin = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,across*.0037).r;
+                const float basinScale = .0037;
+                float2 basinUV = across*basinScale;
+                float basin = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,basinUV).r;
                 float flow = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,
                     float2(p.y-.31*p.x,p.x+.31*p.y)*float2(.012,.006)+basin*.23).r;
                 float2 warp = float2(basin-.23,flow-.23);
@@ -376,9 +378,17 @@ Shader "Crossing/ValleySurface"
                     p*.103 + warp*1.31).r;
                 moisture = smoothstep(.139,.302,basin*.49 + flow*.51 + .24*(fines-.23));
 
-                float3 bed = TurfScan(p,slope);
+                float detail;
+                float3 bed = TurfScan(p,slope,detail);
                 float clay = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,across*.047).r;
-                float moss = smoothstep(.143,.310,.71*basin+.29*clay+1.45*(bed.g-bed.r));
+                // A fracture in the rock scan can cut a straight line across
+                // the sod. Let roots follow water held over two metres of
+                // soil. Local clay and the clasts still break up the cover.
+                // Keep runoff at full resolution and the survey tint intact.
+                float2 rootSpan = float2(2*basinScale,0);
+                float retained = SAMPLE_TEXTURE2D_GRAD(_Stone,sampler_Stone,basinUV,rootSpan,rootSpan.yx).r;
+                float cover = lerp(basin,retained,detail);
+                float moss = smoothstep(.143,.310,.71*cover+.29*clay+1.45*(bed.g-bed.r));
                 float3 grass = lerp(float3(.213,.163,.082),float3(.068,.142,.061),moss);
                 grass *= clamp(.04+8.6*bed.g+1.32*clay,.46,1.64);
                 // Soil shows through the low grass at the broken edges of

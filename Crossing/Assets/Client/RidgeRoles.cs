@@ -208,11 +208,23 @@ namespace Crossing
             return RidgeCombatMount.LastPort(unit.Kind, faction, Fitting.Socket(unit.Kind,faction), ground, aim,unit.WorldScale,unit.Scale);
         }
 
-        internal void Handoff(DuelView view, Contact unit, Vector3 point, bool unloading, bool rare)
+        internal readonly struct Receipt
         {
-            if (unit.Kind==Hull.Worker && unit.Health>0 && view.Reports(unit))
-                CurrentFitting(view,unit)?.Handoff(point,unloading,rare,time);
+            internal readonly int Site;
+            internal readonly Vector3 Shoe;
+            internal readonly Quaternion Facing;
+            internal readonly bool Rare;
+
+            internal Receipt(int site,Vector3 shoe,Quaternion facing,bool rare) =>
+                (Site,Shoe,Facing,Rare) = (site,shoe,facing,rare);
         }
+
+        internal bool Handoff(DuelView view, Contact unit, Vector3 point, bool rare, int receiver, Quaternion facing) =>
+            unit.Kind==Hull.Worker && unit.Health>0 && view.Reports(unit) &&
+            CurrentFitting(view,unit)?.Handoff(new Receipt(receiver,point,facing,rare),time)==true;
+
+        internal Receipt? TakeReceipt(DuelView view,Contact unit) =>
+            view.Reports(unit) ? CurrentFitting(view,unit)?.TakeReceipt(time) : null;
 
         // Called only on an observed change of pack. Draw has already
         // retired lost IDs and bound both lenses to this frame's fittings.
@@ -522,59 +534,85 @@ namespace Crossing
             private (int amount,bool rare) released;
             private Transform? parcel, companion;
             private readonly float railRise;
-            private Vector3 rest, terminal;
+            private Vector3 rest;
             private float started, duration, fall;
-            private bool unloading;
+            private Receipt transfer;
+            private bool caught;
+            private bool Unloading => transfer.Site!=0;
 
-            internal void Handoff(Vector3 point,bool leaving,bool isRare,float clock)
+            // The same clock that places the bundle also closes the clamp.
+            // A view cut, a lost fitting or a second load cancels this one.
+            internal Receipt? TakeReceipt(float clock)
             {
+                if (parcel==null || !Unloading || caught || clock-started<duration) return null;
+                caught = true;
+                return transfer;
+            }
+
+            internal bool Handoff(Receipt endpoint,float clock)
+            {
+                bool leaving = endpoint.Site!=0, isRare = endpoint.Rare;
                 var load = leaving ? released : (displayed.amount,displayed.rare);
-                if (load.amount<=0 || load.rare!=isRare || leaving!=(displayed.amount==0)) return;
+                if (load.amount<=0 || load.rare!=isRare || leaving!=(displayed.amount==0)) return false;
                 FinishHandoff();
-                unloading = leaving;
+                transfer = endpoint;
+                caught = false;
                 started = clock;
                 var batch = parcel = (isRare ? rare : alloy)!;
                 rest = batch.localPosition;
                 // Paired loads use the same equal and opposite floor offsets.
                 companion = rest.x==0 ? null : isRare ? secondRare : secondAlloy;
-                terminal = point;
                 // Solve the time to rise above the higher of the two ends
                 // and return to the lower one under the scene's gravity.
-                float drop = Mathf.Abs(batch.parent.position.y - point.y);
+                float drop = Mathf.Abs(batch.parent.position.y - endpoint.Shoe.y);
                 fall = Mathf.Max(.5f,-.5f*Physics.gravity.y);
                 duration = Mathf.Sqrt(railRise/fall) + Mathf.Sqrt((drop+railRise)/fall);
                 batch.gameObject.SetActive(true);
                 if (companion!=null) companion.gameObject.SetActive(true);
                 AdvanceHandoff(clock);
+                return true;
             }
 
             private void AdvanceHandoff(float clock)
             {
                 if (parcel==null) return;
-                float t = (clock-started)/duration;
-                if (t<0 || t>=.9999f) { FinishHandoff(); return; }
+                float age = clock-started;
+                if (age<0 || age>=duration+(Unloading ? 3f/Duel.Rate : 0)) { FinishHandoff(); return; }
+                float t = Mathf.Min(1,age/duration);
                 Transform tray = parcel.parent;
+                Vector3 terminal = transfer.Shoe;
                 // Start and finish in the live socket, even while the
                 // worker turns. Ease the horizontal stroke so the load
                 // comes vertically through the mouth of the basket.
-                float u = unloading ? t : 1-t;
+                float u = Unloading ? t : 1-t;
                 Vector3 travel = Vector3.Lerp(tray.position,terminal,u*u*(3-2*u));
                 travel.y = Mathf.Lerp(tray.position.y,terminal.y,u) +
                     fall * duration * duration * u * (1-u);
+                // Seat a single or paired stack squarely on the receiver.
+                // Decouple it from the departing Worker's pitch and yaw.
+                var turn = Unloading ? Quaternion.Slerp(Quaternion.identity,
+                    Quaternion.Inverse(tray.rotation)*transfer.Facing,u*u*(3-2*u)) : Quaternion.identity;
                 Vector3 local = tray.InverseTransformPoint(travel);
-                parcel.localPosition = local + rest;
-                if (companion!=null) companion.localPosition = local - rest;
+                parcel.localRotation = turn;
+                parcel.localPosition = local + turn*rest;
+                if (companion!=null)
+                {
+                    companion.localRotation = turn;
+                    companion.localPosition = local - turn*rest;
+                }
             }
 
             private void FinishHandoff()
             {
                 if (parcel==null) return;
                 parcel.localPosition=rest;
-                if (unloading) parcel.gameObject.SetActive(false);
+                parcel.localRotation=Quaternion.identity;
+                if (Unloading) parcel.gameObject.SetActive(false);
                 if (companion!=null)
                 {
                     companion.localPosition=-rest;
-                    if (unloading) companion.gameObject.SetActive(false);
+                    companion.localRotation=Quaternion.identity;
+                    if (Unloading) companion.gameObject.SetActive(false);
                 }
                 parcel=companion=null;
             }

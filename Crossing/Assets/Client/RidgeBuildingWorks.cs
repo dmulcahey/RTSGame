@@ -45,11 +45,63 @@ namespace Crossing
             skirt.GetComponent<MeshRenderer>().SetPropertyBlock(paint);
         }
 
+        // Set each delivery plate on the same structural member that carries
+        // the door. The receiving face, clamp and flash share a single frame.
+        private const float LiftEntry = .139f, TreadWidth = 1.27f, TreadDepth = .30f;
+        private static float ApronEdge(RidgeScaleSnapshot scale) =>
+            scale.Get("Lift-public").SourceDepth * .0005f + .018f;
+        private static float StepCentre(float z,float edge,int stair) =>
+            z - edge - .002f - TreadDepth * (stair + .5f);
+
+        private static class Shoe
+        {
+            // All levels have the same origin at the underside of the plate.
+            internal static readonly Bounds Size = RidgeKit.RequirePrefab("IntakeShoe")
+                .GetComponent<LODGroup>().GetLODs()[0].renderers[0].GetComponent<MeshFilter>().sharedMesh.bounds;
+        }
+
+        private static Vector3 IntakeSupport(RidgeBuildingFit fit, Vector3 socket, Vector3 normal)
+        {
+            Vector3 at = socket + Vector3.up * PortDepth + normal * (SocketLength - SocketRadius);
+            if (!fit.Office || normal.z == 0) return at;
+            var half = Shoe.Size.extents;
+            if (fit.City)
+            {
+                // Only the approach side has stairways. Dock at the centre
+                // of the lower tread when it covers the regular intake.
+                if (normal.z < 0)
+                {
+                    float entry = Mathf.Sign(at.x) * fit.Width * LiftEntry;
+                    float edge = ApronEdge(fit.Scale);
+                    float lower = StepCentre(fit.LiftZ,edge,1);
+                    if (Mathf.Abs(at.x-entry) < TreadWidth*.5f + half.x &&
+                        at.z + half.z > lower - TreadDepth*.5f && at.z - half.z < fit.LiftZ - edge)
+                        return new Vector3(entry,CabinFloor*.5f,lower);
+                }
+            }
+            else
+            {
+                // Both CommandKilnFS entries have the same native tread.
+                // Allow the shallow grip strips to key into the plate.
+                float width = 1.355f * fit.Size.ScaleX;
+                if (Mathf.Abs(at.x) < width + half.x)
+                {
+                    at.x = Mathf.Clamp(at.x,half.x-width,width-half.x);
+                    at.y = .046f * fit.Bearing / Roof;
+                    at.z = normal.z * (1.849f + 1.693f) * .5f * fit.Size.ScaleZ;
+                }
+            }
+            return at;
+        }
+
         internal static Vector3 ServicePoint(Contact receiver, Side faction, Vector3 center, Vector3 from) =>
             ServicePoint(receiver,faction,center,from,out _);
 
+        internal static Vector3 Intake(Contact receiver, Side faction, Vector3 center, Vector3 from, out Quaternion facing) =>
+            ServicePoint(receiver,faction,center,from,out facing,true);
+
         internal static Vector3 ServicePoint(Contact receiver, Side faction, Vector3 center, Vector3 from,
-            out Quaternion facing)
+            out Quaternion facing, bool unload=false)
         {
             var rotation = Quaternion.Euler(0,receiver.Heading * .1f,0);
             facing = rotation;
@@ -74,11 +126,12 @@ namespace Crossing
                 seat = default;
                 for (int i=0;i<PortCount;i++)
                 {
-                    var point = Socket(survey,i,out var normal) + normal * SocketLength;
+                    var socket = Socket(survey,i,out var normal);
+                    var point = socket + normal * SocketLength;
                     float distance = (local-point).sqrMagnitude;
                     if (distance >= best) continue;
                     best = distance;
-                    seat = point;
+                    seat = unload ? IntakeSupport(size,socket,normal) + Vector3.up * Shoe.Size.max.y : point;
                     facing = rotation * Quaternion.LookRotation(normal);
                 }
             }
@@ -123,7 +176,8 @@ namespace Crossing
                 {
                     var point = Socket(survey,i,out var normal);
                     var coupling = RidgeKit.Place(fittings,"QuayAxle",point,works);
-                    coupling.localRotation = Quaternion.LookRotation(normal);
+                    var plate = RidgeKit.Place(fittings,"IntakeShoe",IntakeSupport(fit,point,normal),works);
+                    plate.localRotation = coupling.localRotation = Quaternion.LookRotation(normal);
                     coupling.localScale = new Vector3(1,.36f,1);
                 }
                 if (!fit.Office) Dispatch(shell,works,foliage);
@@ -150,10 +204,9 @@ namespace Crossing
                     lifts.Fit(shaft,car,stop);
                     // The apron, the two landing steps and the railings are
                     // fixed. Nothing bridges the moving interior of the car.
-                    var cabin = lifts.Scale.Get("Lift-public");
-                    float edge = cabin.SourceDepth * .0005f * sill.localScale.z + .018f;
+                    float edge = ApronEdge(lifts.Scale);
                     for (int i=0;i<2;i++)
-                        Step(root,works,point.x,point.z-edge-.152f-i*.30f,CabinFloor*(1-i*.5f),1.27f*sill.localScale.x,.30f);
+                        Step(root,works,point.x,StepCentre(point.z,edge,i),CabinFloor*(1-i*.5f),TreadWidth,TreadDepth);
                     var bridge = RidgeKit.Place(root,"BluewayRamp",
                         point+new Vector3(0,stop-.035f,edge),works);
                     // The landing is offset from the centre of an elliptical
@@ -240,7 +293,7 @@ namespace Crossing
                 float z = fit.RoomZ;
                 shell.localPosition = Vector3.forward * z;
                 shell.localScale = new Vector3(fit.Size.ScaleX,fit.Deck / Roof,fit.Depth * .177f);
-                float offset = fit.UpperX, entry = fit.Width * .139f;
+                float offset = fit.UpperX, entry = fit.Width * LiftEntry;
                 var portico = RidgeKit.Place(fittings,"CommandPorticoCU",Vector3.zero,works);
                 var survey = portico.Find("Survey").localPosition;
                 portico.localScale = new Vector3(fit.Width/survey.x,fit.Deck/survey.y,fit.Depth/survey.z);

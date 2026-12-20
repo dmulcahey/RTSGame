@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "d570ccba8cab2cb1c494fd0dbe173dfe97ae750ecc365573bbcd74c15b1e3ce8",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/IntakeShoe.prefab": "48e2064033b9e2b80dd17f0ad1056ac512ec9d52c86c90162ad82bd5f215f734",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/IntakeShoe.prefab.meta": "1d4583a767ac25a40d262f10d51863de38b970cf7c7c55c06a105b7df86e26a6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/IntakeShoe_LOD0.asset": "1ee648bbae1d943c9cf87dfedaf2325c9e6a33251a0135af59847ce1afbbe94d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/IntakeShoe_LOD0.asset.meta": "ecbb7a64eb5c020103d1991f4d95dd8ef57e6ad3cf8b435f8f62c351a65c6aff",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/IntakeShoe_LOD1.asset": "e22d8706400e5302176e782c9f6dae76e008b0622255e10796387248d74b51d3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/IntakeShoe_LOD1.asset.meta": "21472e6419b157e5f2813257f2c44cb02e6f38885b8176558b9ee36052b2e2c9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/IntakeShoe_LOD2.asset": "1cdf6a902da58faa08243de74eef09c4a843d5d6eb723fea151328c66ea99d94",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/IntakeShoe_LOD2.asset.meta": "a0c586dab0c084d02dbc6cf4a493d8471e452a298beb2841aa83a195214b2fc7"
+  },
+  "levels": [
+    "IntakeShoe_LOD0",
+    "IntakeShoe_LOD1",
+    "IntakeShoe_LOD2"
+  ],
+  "name": "IntakeShoe",
+  "version": 1
+}

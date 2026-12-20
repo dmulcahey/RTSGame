@@ -123,6 +123,10 @@ namespace Crossing
                 // RidgeVessels already owns the skimmer's moving mouth and discharge.
                 if (u.Kind is Hull.Worker or Hull.Sluice or Hull.Sifter or Hull.Thimble)
                 {
+                    if (u.Kind==Hull.Worker && u.Cargo==0 && field.TakeReceipt(view,u) is { } contact &&
+                        RidgeSelection.Find(view,contact.Site) is { } site && site.Seat==u.Seat &&
+                        site.Health>0 && site.BuildTicks==0 && view.Reports(site))
+                        Catch(contact.Shoe,contact.Rare ? Brass : Arc,8,true,facing:contact.Facing);
                     if (old.State==Work.Return && old.Cargo>0 && u.Cargo==0) Receive(before,view,old,u);
                     else if (u.Kind==Hull.Worker && old.State==Work.Gather && old.Cargo==0 &&
                         u.State==Work.Return && u.Cargo>0 && u.Scrap==0) SeatLoad(before,view,old,u);
@@ -148,7 +152,7 @@ namespace Crossing
             var point=field.OrePoint(node,field.Member(u));
             if (!point.HasValue) return;
             Vector3 top=point.Value;
-            field.Handoff(view,u,top,false,rare);
+            field.Handoff(view,u,top,rare);
             int count=Math.Min(Quantity(6),BurstCapacity-impact.particleCount);
             if (count<=0) return;
             struck.Add(u.Id);
@@ -268,10 +272,9 @@ namespace Crossing
             {
                 // One clamp for this delivery lane. The common work light can
                 // be a storey above it and several carriers may arrive together.
-                var socket=RidgeIndustry.ServicePoint(receiver,view.Own,center,from,out var facing);
-                if (load.Scrap==0)
-                    field.Handoff(view,empty,socket,true,load.CargoKind==1);
-                Catch(socket,tone,8,true,facing:facing);
+                var shoe=RidgeIndustry.Intake(receiver,view.Own,center,from,out var facing);
+                if (load.Scrap!=0 || !field.Handoff(view,empty,shoe,load.CargoKind==1,receiver.Id,facing))
+                    Catch(shoe,tone,8,true,facing:facing);
                 return;
             }
             var port=Station(view,receiver,false,from);

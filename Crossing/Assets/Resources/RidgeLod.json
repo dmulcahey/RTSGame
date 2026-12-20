@@ -136,6 +136,7 @@
     {"name": "HeatTabsFS","profile": "BailiffCU"},
     {"name": "HeavyCU","profile": "chassis"},
     {"name": "HeavyFS","profile": "chassis"},
+    {"name": "IntakeShoe","profile": "BailiffCU"},
     {"name": "Larch","profile": "Fir"},
     {"name": "LarchSlim","profile": "Fir"},
     {"name": "LarchWide","profile": "Fir"},
