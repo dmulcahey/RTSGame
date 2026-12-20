@@ -32,6 +32,9 @@ namespace Crossing
         // Top surfaces of the two authored cabin floors. A taller car
         // still opens onto the same station at every stop.
         internal const float EastDeck=.4215f, PublicDeck=.3035f;
+        // PublicLift's 16-sided upper floor has a 1.069 m circumradius.
+        // Its inscribed circle also fits the coarser 1.11 m ten-sided deck.
+        internal static readonly float PublicInradius = 1.069f * Mathf.Cos(Mathf.PI / 16);
         internal static float LiftDatum(bool east,float vertical) =>
             (east ? EastDeck : PublicDeck)*(1-vertical);
 

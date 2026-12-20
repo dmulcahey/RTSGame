@@ -1,0 +1,29 @@
+{
+  "blend_sha256": "92844edf92ce479642d6df9c01384e7a9c7ac7c2aa70034017490413da93933a",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownCU.prefab": "941641a1ec88f72dae4bb8205206bc9864785269409e3100022ca1f781090bea",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownCU.prefab.meta": "a87ae17bd9fcaf96db1d23c39aad4ae9daf660a925b673344598e361fd572ff7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownCU_Drive_LOD0.asset": "4253e69aeff80f3e7735b4ec2ff9ff1acae7a59f7e95f48d977329e780f4eed6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownCU_Drive_LOD0.asset.meta": "bbc8e2af62506be9b5966f620181d546064202e3b4a1992cadb9741c6f4b5896",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownCU_Drive_LOD1.asset": "0a44732450d06e066f987f0930dfff9826eb04cca6b2e110e85955e2239dd5b8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownCU_Drive_LOD1.asset.meta": "da94026bf82d45cab499d4f854bab5de4da8b68488df628a76a0c8e7092f1362",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownCU_Drive_LOD2.asset": "6fbb142f0df34d5536dd678dadd8224788916709ce93eed4e39ed0dbc734ad2f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownCU_Drive_LOD2.asset.meta": "de82df155b651031f443d37ee7cc4c3356c52d97a4b1e54f1acee4536f74629f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownCU_Sill_LOD0.asset": "b6b202361fdb0f86d0e2961916d4db8d04b3e8a5c44b602c20e337d22e8256d7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownCU_Sill_LOD0.asset.meta": "03e1e4ca2f8364f4a088b80cb85ec4190f7149323ed30a8cfaada7f9de986c91",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownCU_Sill_LOD1.asset": "b841d7bed8dab38926c9252cd9c9ca08132b2a51f34a749ce71f7f9e7a512bd6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownCU_Sill_LOD1.asset.meta": "dc386d34f090fa6aee21b636ebc951db3bf66d926020daba22a111add9d0e778",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownCU_Sill_LOD2.asset": "643020a7fc972e956d68a78e5e3f55cff8a0b93823d242a034e1c28911153090",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownCU_Sill_LOD2.asset.meta": "553340c8d31b16bbba13035ddf3fd68439e072a6a22db3d8824e5f8789381252"
+  },
+  "levels": [
+    "WatchCrownCU_Drive_LOD0",
+    "WatchCrownCU_Drive_LOD1",
+    "WatchCrownCU_Drive_LOD2",
+    "WatchCrownCU_Sill_LOD0",
+    "WatchCrownCU_Sill_LOD1",
+    "WatchCrownCU_Sill_LOD2"
+  ],
+  "name": "WatchCrownCU",
+  "version": 1
+}

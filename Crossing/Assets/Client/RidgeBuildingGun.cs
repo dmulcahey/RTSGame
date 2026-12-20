@@ -91,7 +91,7 @@ namespace Crossing
                 bearing.localPosition = fit.BatteryStation;
                 if (fit.Watch)
                 {
-                    if (fit.City) GalleryArm(works);
+                    if (fit.City) GalleryCrown(works);
                     else DrumArm(works);
                 }
                 else
@@ -113,31 +113,25 @@ namespace Crossing
                     close = new Barrel(site,works,fit.City,fit.PortScale,Jamb(0));
                     close.Visible(false);
                 }
-                Cradle(works);
+                if (!fit.Watch || !fit.City) Cradle(works);
                 main = new Barrel(bearing,works,fit.City,fit.TubeScale,Vector3.forward * fit.Rail);
                 Reset(0);
             }
 
-            // The arch needs extra reach to clear the external lift. A
-            // covered box girder carries the two exposed return cylinders.
-            // Stop the covers at the fixed fork, clear of the pitching gun.
-            private void GalleryArm(Material works)
+            // The observation room, its landing and the mast remain stationary.
+            // Only the cap and opposed journals follow the existing traverse.
+            private void GalleryCrown(Material works)
             {
-                float h = fit.MantleHeight, z = fit.Rail;
-                Axle(bearing,works,Vector3.down*(fit.BatteryY-fit.Crown+.025f),Vector3.zero,fit.Journal);
-                var spine = RidgeKit.Place(bearing,"HallTraverseCU",new Vector3(0,h*.155f,z*.452f),works);
-                spine.localRotation = Quaternion.Euler(0,90,0);
-                spine.localScale = new Vector3(z*.746f/12.17f,h*.88f,fit.MantleWidth*.46f/1.2f);
-                for (int side=-1;side<=1;side+=2)
-                {
-                    float x = side * fit.Pin * .72f;
-                    Axle(bearing,works,new Vector3(x*.69f,-.29f*h,.04f*z),
-                        new Vector3(x,0,z),fit.MantleWidth*.071f);
-                    var cover = RidgeKit.Place(bearing,"WardWingCU",
-                        new Vector3(side*.019f*fit.MantleWidth,.047f*h,z*.448f),works);
-                    cover.localScale = new Vector3(fit.MantleWidth*.323f,h*1.19f,z*.248f);
-                    if (side < 0) cover.localRotation = Quaternion.Euler(0,180,0);
-                }
+                var crown = RidgeKit.Place(site,"WatchCrownCU",Vector3.up * fit.Bearing,works);
+                var drive = crown.Find("Drive");
+                var pin = drive.Find("Trunnion").localPosition;
+                var survey = crown.Find("Survey").localPosition;
+                float rise = (fit.BatteryY - fit.Bearing) / drive.localPosition.y;
+                float across = fit.Width / (2 * survey.x);
+                crown.localScale = new Vector3(across,rise,fit.Depth / (2 * survey.z));
+                drive.SetParent(bearing,false);
+                drive.localPosition = Vector3.zero;
+                drive.localScale = new Vector3(across,rise,fit.Rail / pin.z);
             }
 
             // Tie the forward cradle to a broad heat-exchanger counterweight.

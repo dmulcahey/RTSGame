@@ -257,6 +257,8 @@ def plan(root, source, *, design=None):
     measured = bindings.scale_users(catalogue)
     for kit in kits:
         master = sources.path(kit)
+        if sources.parents[kit] == 'WatchCrownCU':
+            roles[kit].add('CU-Tower')
         reverse[master].add(names[kit])
         reverse[master.removesuffix('.blend')+'.json'].add(names[kit])
         previous = previous_owner(kit, bindings)

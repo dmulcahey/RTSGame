@@ -73,6 +73,16 @@ class BlenderSources:
         for kit in self.kits:
             parents = bindings.parents.get(kit, ())
             parent = SPLIT.get(kit, bindings.record(kit)[0])
+            # Current multipart prefabs can postdate the locked Atlas. Infer
+            # their group from the native links, then require every link and
+            # the complete pinned companion below, including sibling parts.
+            if not parents and kit not in SPLIT and kit not in DIRECT and '_' in kit:
+                prefab = {p for level in self.levels[kit] for p in reverse.get(KITS+level+'.asset', ())
+                          if p.endswith('.prefab')}
+                if len(prefab) == 1:
+                    name = Path(next(iter(prefab))).stem
+                    if kit.startswith(name+'_'):
+                        parent = name
             self.parents[kit] = parent
             self.groups[self.path(kit)].add(kit)
             if len(parents) > 1 or parents and parent not in parents:

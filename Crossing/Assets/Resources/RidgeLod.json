@@ -34,7 +34,8 @@
     {"id": "QuayParasolWood","units": "relative","thresholds": [0.225,0.09],"rise": [0.225,0.09],"fall": [0.2025,0.081],"motion": [0,1],"shadow": 0,"reflection": 0},
     {"id": "QuayReel","units": "relative","thresholds": [0.04,0.0],"rise": [0.04,0.0],"fall": [0.036,0.0],"motion": [0,1],"shadow": 0,"reflection": 0},
     {"id": "WatchTowerCU_Base","units": "relative","thresholds": [0.125,0.038,0.0],"rise": [0.125,0.038,0.0],"fall": [0.1125,0.0342,0.0],"motion": [0,1,2],"shadow": 0,"reflection": 0},
-    {"id": "WreckBare","units": "relative","thresholds": [0.1,0.024,0.0],"rise": [0.1,0.024,0.0],"fall": [0.09,0.0216,0.0],"motion": [0,1,2],"shadow": 0,"reflection": 0}
+    {"id": "WreckBare","units": "relative","thresholds": [0.1,0.024,0.0],"rise": [0.1,0.024,0.0],"fall": [0.09,0.0216,0.0],"motion": [0,1,2],"shadow": 0,"reflection": 0},
+    {"id": "CampusShaft","units": "relative","thresholds": [0.29,0.09,0],"rise": [0.29,0.09,0],"fall": [0.261,0.081,0],"motion": [0,1,2],"shadow": 0,"reflection": 0}
   ],
   "kits": [
     {"name": "AssayAlloy","profile": "AssayAlloy"},
@@ -57,7 +58,7 @@
     {"name": "CampusPlant","profile": "CampusArm"},
     {"name": "CampusRing","profile": "CampusArm"},
     {"name": "CampusService","profile": "CampusArm"},
-    {"name": "CampusShaft","profile": "CampusArm"},
+    {"name": "CampusShaft","profile": "CampusShaft"},
     {"name": "CampusShoe","profile": "CampusArm"},
     {"name": "CampusTerrace","profile": "CampusArm"},
     {"name": "CampusTower","profile": "CampusArm"},
@@ -232,6 +233,8 @@
     {"name": "WardGlassCU","profile": "BailiffCU"},
     {"name": "WardScreenCU","profile": "BailiffCU"},
     {"name": "WardWingCU","profile": "BailiffCU"},
+    {"name": "WatchCrownCU_Drive","profile": "WatchTowerCU_Base"},
+    {"name": "WatchCrownCU_Sill","profile": "WatchTowerCU_Base"},
     {"name": "WatchTowerCU_Base","profile": "WatchTowerCU_Base"},
     {"name": "WatchTowerCU_Turret","profile": "WatchTowerCU_Base"},
     {"name": "WatchTowerFS_Base","profile": "WatchTowerCU_Base"},

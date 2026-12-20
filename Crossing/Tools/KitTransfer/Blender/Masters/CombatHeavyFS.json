@@ -1,11 +1,11 @@
 {
-  "blend_sha256": "a798fc575d15c6425e01ed48084db1f77062b3ac22b5b6c85da67818629c32c1",
+  "blend_sha256": "e964bc12950519014968bf68dea2468cece1e3ee372da39946873ab26c53e604",
   "inputs": {
     "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyFS.prefab": "9d610b742c1a85b39fbb359b850c9e6594fb4ddee0c125128838352c5c91a420",
     "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyFS.prefab.meta": "53443bcd9e365835aea585b53ae91faa13f4159e31d8be5b1aaeaead0331e8f9",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyFS_LOD0.asset": "ffe783566ab78e9b038b5097205a2d427e3add5d1d8c81cc65b237fd7cee3648",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyFS_LOD0.asset": "29129d9be90fbc88b6dffdc47f26522a3ecdc4d403b93dfc1a53bcf1be0d40bc",
     "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyFS_LOD0.asset.meta": "c57e825f682e498936adbf88eafd8df37e6fba18de9b7a2e8d7d5d29fc61a9db",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyFS_LOD1.asset": "0c624434f1da19c07080f75bc7bf9d54334140779ea4b02ae91847731ee80ecc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyFS_LOD1.asset": "20d299afd7c211c4496ce7c9bd4cccdb0754e8f352ba6c286fc0b4d6b4732421",
     "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyFS_LOD1.asset.meta": "ef7ea23cf349b8d235386afb4f23028df16440d428976a2adb7d4f78cd08a5a7",
     "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyFS_LOD2.asset": "efb7900b41d6a3912a5ff95cff33e80f3aa3aefa213667d3f589515941f8a0a8",
     "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyFS_LOD2.asset.meta": "457f89224ab915b36a09ced30088a35ca0f05494238a32d855aef29ef6b15a4a"

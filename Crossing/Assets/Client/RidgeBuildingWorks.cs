@@ -117,7 +117,7 @@ namespace Crossing
                 private readonly float travel;
 
                 internal LiftCar(Transform root, Material works, RidgeBuildingCabin lifts,
-                    Vector3 point, float stop, float rear)
+                    Vector3 point, float stop, Transform room)
                 {
                     var sill = Child(root,"Public lift sill");
                     sill.localPosition = point;
@@ -128,12 +128,22 @@ namespace Crossing
                     lifts.Fit(shaft,car,stop);
                     // The apron, the two landing steps and the railings are
                     // fixed. Nothing bridges the moving interior of the car.
-                    float edge = lifts.Scale.Get("Lift-public").SourceWidth * .0005f * sill.localScale.z + .018f;
+                    var cabin = lifts.Scale.Get("Lift-public");
+                    float edge = cabin.SourceDepth * .0005f * sill.localScale.z + .018f;
                     for (int i=0;i<2;i++)
-                        Step(root,works,point.x,point.z-edge-.152f-i*.30f,CabinFloor*(1-i*.5f),1.27f,.30f);
+                        Step(root,works,point.x,point.z-edge-.152f-i*.30f,CabinFloor*(1-i*.5f),1.27f*sill.localScale.x,.30f);
                     var bridge = RidgeKit.Place(root,"BluewayRamp",
                         point+new Vector3(0,stop-.035f,edge),works);
-                    bridge.localScale = new Vector3(.337f,1,(rear-point.z-edge+.12f)/4);
+                    // The landing is offset from the centre of an elliptical
+                    // room. Seat both corners on the walking surface. The
+                    // outer canopy overhangs the deck and cannot carry the lip.
+                    float widthScale = .337f * sill.localScale.x;
+                    float corner = Mathf.Abs(point.x-room.localPosition.x) + 2*widthScale;
+                    float x = corner / (RidgeKit.PublicInradius * room.localScale.x);
+                    float reach = RidgeKit.PublicInradius * room.localScale.z * Mathf.Sqrt(Mathf.Max(0,1-x*x));
+                    float span = room.localPosition.z - reach - bridge.localPosition.z;
+                    float lip = bridge.Find("Lip").localPosition.z;
+                    bridge.localScale = new Vector3(widthScale,1,(Mathf.Max(0,span)+.06f*sill.localScale.z)/lip);
                 }
 
                 internal void Present(float phase)
@@ -166,7 +176,7 @@ namespace Crossing
                 RidgeGlass.Place(room,RidgeGlass.PublicCar);
                 float floor = height * (CabinFloor / fit.CabinHeight);
                 return new LiftCar(fittings,works,lifts,new Vector3(liftX,0,fit.LiftZ),
-                    centre.y+floor,centre.z-depth*.5f);
+                    centre.y+floor,room);
             }
 
             private void Gallery(Transform shell, Material works, RidgeBuildingCabin lifts)
