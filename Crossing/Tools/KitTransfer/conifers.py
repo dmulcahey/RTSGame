@@ -79,16 +79,50 @@ def study(kits, reference):
     return meshes
 
 
+def current():
+    """Bind every level to its master, then check the retained needle streams."""
+    if __package__:
+        from .Blender import masters
+    else:
+        from Blender import masters
+    from kit_buffers import decode, native
+    policies = masters.lod.read()
+    reference = PROJECT / "SourceAssets/Conifers"
+    retained = {f.name for f in reference.glob("*.asset")}
+    expected = {f"{tree}_LOD{i}.asset" for tree in TREES for i in range(3)}
+    if retained != expected:
+        raise ValueError("Incomplete historical conifer study")
+    import hashlib
+    meshes = {}
+    for tree in TREES:
+        plan = masters.setup(tree, policies)
+        masters.bind(plan, masters.MASTERS)
+        for key in plan['levels']:
+            path = KITS / (key + ".asset")
+            vertices, indices = decode(native(path), key)
+            if path.name in retained:
+                original, faces = decode(native(reference / path.name), key)
+                if vertices[:len(original)] != original or indices[:len(faces)] != faces:
+                    raise ValueError("Needle study changed: " + key)
+            raw = path.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != plan['inputs'][str(path.relative_to(masters.ROOT))]:
+                raise ValueError('Conifer changed during verification: ' + key)
+            meshes[path.name] = raw
+    if not retained.issubset(meshes):
+        raise ValueError("Missing retained conifer levels")
+    return meshes
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="Write to a new folder instead of comparing")
     output = parser.parse_args().output
     try:
-        meshes = study(KITS, PROJECT / "SourceAssets/Conifers")
+        meshes = current()
     except ValueError as error:
         raise SystemExit(str(error)) from error
     if output:
         output.mkdir()
         for name, mesh in meshes.items():
             (output / name).write_bytes(mesh)
-    print("Wrote" if output else "Matched", len(meshes), "conifer meshes")
+    print("Wrote" if output else "Matched", len(meshes), "conifer meshes against Blender records and the retained needle study")
