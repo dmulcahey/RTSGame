@@ -18,15 +18,14 @@ class Dispatch(unittest.TestCase):
         self.root = Path(scratch.name)
         self.items = {"A": {"provider": "managed"}, "B": {"provider": "native"},
                       "Tools/test_fixture.py": {"provider": "python"}}
-        self.names = {"A": {"key": "A"}, "CROSSING_A": {"key": "A"}, "B": {"key": "B"}}
 
     def choose(self, *argv):
-        return checks.select(checks.options(argv), self.names, {"network": ["A", "B"]}, self.items)
+        return checks.select(checks.options(argv), {"network": ["A", "B"]}, self.items)
 
     def test_read_the_live_selectors(self):
-        self.assertEqual(self.choose("targeted", "CROSSING_A"), ["A"])
+        self.assertEqual(self.choose("targeted", "A"), ["A"])
         self.assertEqual(self.choose("targeted", "cap:network"), ["A", "B"])
-        for args in (("targeted",), ("targeted", "A", "CROSSING_A"), ("targeted", "cap:absent"),
+        for args in (("targeted",), ("targeted", "CROSSING_A"), ("targeted", "A", "A"), ("targeted", "cap:absent"),
                      ("targeted", "MISSING"), ("targeted", "A", "cap:network")):
             with self.assertRaises(ValueError):
                 self.choose(*args)

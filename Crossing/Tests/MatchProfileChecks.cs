@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 
 namespace Crossing
@@ -33,9 +34,6 @@ namespace Crossing
                 return old.Capture().Encode();
             }
             var v2 = Original(false);
-            var legacy = RecordedMatch.Decode(v2);
-            var v1 = new RecordedMatch(legacy.Inputs, legacy.Marks, legacy.SnapshotEvery,
-                legacy.FingerprintEvery, legacy.Seed, sourceVersion:1).Encode();
             var v3 = Original(true);
 
             var game = Start(physical);
@@ -155,17 +153,47 @@ namespace Crossing
                 fault.Marks[index] = new MatchMark(old.Tick,old.Applied,MatchRecording.Fingerprint(bad),bad);
                 RejectRecording(() => RecordedMatch.Decode(fault.Encode(),physical), "incompatible later checkpoint at " + offset);
             }
-            for (int version=1;version<=3;++version)
+            for (int version=2;version<=3;++version)
             {
-                var original = version == 1 ? v1 : version == 2 ? v2 : v3;
+                var original = version == 2 ? v2 : v3;
                 RejectRecording(() => RecordedMatch.Decode(original,physical), "old bytes under new profile");
                 var verified = RecordedMatch.Decode(original,baseline.WithFits(fit));
                 verified.Verify();
                 Require(verified.SourceVersion == version && verified.StateVersion == (version == 3 ? 2 : 1) &&
-                    verified.WorldScale == (version == 3) && verified.Encode().SequenceEqual(original), "Historical writer changed");
+                    verified.WorldScale == (version == 3) && verified.Encode().SequenceEqual(original), "Profile writer changed");
             }
-            Console.WriteLine($"PASS v1–v4, profile {physical.PhysicalRevision}, {profile.Identity}, " +
+            OriginalArchiveChecks(v2);
+            Console.WriteLine($"PASS offline v1 upgrade and current v2–v4, profile {physical.PhysicalRevision}, {profile.Identity}, " +
                 $"rules {game.Config.Digest}, tick 1/{held}–{held+1}, ticket {paid.Ticket}, physical rollback");
+        }
+
+        private static void OriginalArchiveChecks(byte[] unscaled)
+        {
+            // Remove exactly the v2 revision and inherited-origin fields
+            // from a fresh unscaled opening. Keep its original verification marks.
+            const int header = 8 * sizeof(int), digest = 32, added = sizeof(int) + 1;
+            using var source = new MemoryStream(unscaled, header, unscaled.Length - header - digest);
+            using var raw = new MemoryStream();
+            using (var expand = new DeflateStream(source, CompressionMode.Decompress)) expand.CopyTo(raw);
+            using var buffer = new MemoryStream();
+            using var writer = new BinaryWriter(buffer);
+            writer.Write(unscaled, 0, sizeof(int));
+            writer.Write(1);
+            writer.Write(unscaled, 2 * sizeof(int), header - 3 * sizeof(int));
+            writer.Write((int)raw.Length - added);
+            raw.Position = added;
+            using (var compress = new DeflateStream(buffer, CompressionLevel.Fastest, true)) raw.CopyTo(compress);
+            writer.Write(MatchRecording.Fingerprint(buffer.ToArray()));
+            byte[] original = buffer.ToArray(), retained = original.ToArray();
+            RejectRecording(() => RecordedMatch.Decode(original), "retired archive v1 at runtime");
+            var imported = RecordedMatch.ReadScenario(original);
+            imported.Verify();
+            Require(imported.SourceVersion == 2 && imported.Encode().SequenceEqual(unscaled) &&
+                original.SequenceEqual(retained), "Original scenario history or marks changed");
+            original[^1] ^= 1;
+            RejectRecording(() => RecordedMatch.ReadScenario(original), "damaged historical archive");
+            retained[4] = 9;
+            RejectRecording(() => RecordedMatch.ReadScenario(retained), "undeclared archive conversion");
         }
 
         // Use the same staged harbor and production boarding operation as

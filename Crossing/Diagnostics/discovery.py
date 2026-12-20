@@ -9,7 +9,7 @@ import runner
 
 
 def suites(assembly):
-    """Read live aliases and recording policies from the checked executable."""
+    """Read suite keys and recording policies from the checked executable."""
     import json
     import subprocess
     result = runner.command(["dotnet", assembly, "scenario", "list", "--json"],

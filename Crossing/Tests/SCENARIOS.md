@@ -50,7 +50,7 @@ The `recorded` fork retains the original decisions inside a recorded interval. C
 
 ## Run a verified batch
 
-Use the [project Python environment](../Tools/dependencies/README.md). Pick canonical keys and check host requirements with `Tools/scenario.sh list --json`. A listed alias also works for a single suite. For example, `Tools/scenario.sh suite CROSSING_SCALE_OPENING` and `Tools/scenario.sh suite SCALE_OPENING` select the same checks. Unknown selectors and incorrect case fail. Use only one spelling per case in a batch.
+Use the [project Python environment](../Tools/dependencies/README.md). Pick canonical keys and check host requirements with `Tools/scenario.sh list --json`. For example, run `Tools/scenario.sh suite SCALE_OPENING`. Keys are case-sensitive. Use the same key for direct runs, batches and targeted checks. Prefixed suite selectors and environment-only entry points have been retired.
 
 The batch launcher prepares one Checks build, freezes the executable and submits independent cases to the [scheduler](../Tools/Scheduling.md). Each case gets a separate process, working directory, temporary files, home, recordings and log. The scheduler sets the default concurrency. Use `--jobs N` to cap submissions or `--jobs 1` to reproduce the plan serially. Give each run a fresh output directory. Run these examples in the same shell as the first case.
 

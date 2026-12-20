@@ -232,11 +232,7 @@ def cohort(opts, names, prior=None):
             raise ValueError("Choose suite selectors or --plan")
         rows = json.loads(opts.plan.read_text())
     else:
-        rows = []
-        for key in opts.keys:
-            host_for(["suite", key], names)
-            name = names[key]["key"]
-            rows.append(dict(key=name, args=["suite", name]))
+        rows = [dict(key=key, args=["suite", key]) for key in opts.keys]
     if not isinstance(rows, list) or not 1 <= len(rows) <= 10000:
         raise ValueError("Expected 1–10000 cases")
     keys, commands = set(), set()
@@ -248,10 +244,7 @@ def cohort(opts, names, prior=None):
                 or args[0] not in ("suite", "verify", "run", "migrate", "regress", "replay", "fork", "record")
                 or "--allow-native" in args or "--output" in args):
             raise ValueError(f"Unsupported command or output override for {key}")
-        if args[0] == "suite":
-            host_for(args, names)
-            args[1] = names[args[1]]["key"]
-        else:
+        if args[0] != "suite":
             args, _ = paths(args)
             row["args"] = args
         if key.casefold() in keys or tuple(args) in commands:

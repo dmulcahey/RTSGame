@@ -24,7 +24,7 @@ Usage: Tools/check.sh [preflight|quick|targeted|integration|full|spelling] [opti
 Run from the project folder. Use absolute evidence paths for all profiles.
   Tools/check.sh quick --plan               Show the selected checks
   Tools/check.sh targeted --help            Discover selection and output flags
-  Tools/scenario.sh list --json              List suite names, aliases and providers
+  Tools/scenario.sh list --json              List suite keys and providers
   Tools/python.sh Tools/scale.py --help      Inspect the catalogue and preview a resize
   Tools/python.sh Tools/scale.py session --help
                                               Compare fits in an isolated player

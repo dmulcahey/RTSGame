@@ -61,7 +61,7 @@ namespace Crossing
             RecordedMatch? source = null;
             try
             {
-                source = RecordedMatch.Read(bytes);
+                source = RecordedMatch.ReadScenario(bytes);
                 if (verify) source.Verify();
                 return source;
             }

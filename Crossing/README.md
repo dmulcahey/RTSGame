@@ -205,7 +205,7 @@ Run these commands **from `Crossing`** in a [disposable workspace](Tools/depende
 
 | Goal | Command and coverage |
 | --- | --- |
-| Find suites, aliases and host requirements | `Tools/scenario.sh list --json` |
+| Find suite keys and host requirements | `Tools/scenario.sh list --json` |
 | Run one registered suite | `Tools/scenario.sh suite SCALE` |
 | Inspect a short selection | `Tools/check.sh quick --plan` selects explicit recorder suites, shell syntax, top-level Tools Python checks and the catalogue when present. |
 | Inspect broader coverage | `Tools/check.sh integration --plan` excludes native suites and diagnostic providers. Add `--atlas` or `--blender` to opt into their additional providers here or in quick. |

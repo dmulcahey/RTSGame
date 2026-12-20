@@ -267,11 +267,24 @@ namespace Crossing
                 BinaryPrimitives.WriteInt32LittleEndian(legacy, size-1);
                 BinaryPrimitives.WriteInt32LittleEndian(legacy.AsSpan(8),1);
                 SHA256.HashData(legacy.AsSpan(4,size-1),legacy.AsSpan(3+size,SHA256.HashSizeInBytes));
-                File.WriteAllBytes(probe,legacy);
-                Require(reopened.List().Single(e=>e.Id==again.Id).Draft.Count==0 &&
-                    reopened.Read(again.Id).FinalFingerprint==saved.FinalFingerprint &&
-                    File.ReadAllBytes(probe).SequenceEqual(legacy),"v1 save recovery");
-                Console.WriteLine("PASS version-one solo save, pending gestures, confirmation boundary and invalid draft rejection");
+                File.WriteAllBytes(probe, legacy);
+                var retired = reopened.List().Single(e => e.Id == again.Id);
+                Require(!retired.CanResume && !retired.CanWatch && retired.Error.Contains("Incompatible"),
+                    "Offered a retired library format");
+                Reject<InvalidDataException>(() => reopened.Read(again.Id), "retired library format");
+                var imported = reopened.UpgradeCopy(again.Id, legacy, out byte[] converted);
+                Require(converted.SequenceEqual(bytes) && imported.FinalFingerprint == saved.FinalFingerprint &&
+                    File.ReadAllBytes(probe).SequenceEqual(legacy), "v1 save recovery");
+                var current = File.ReadAllBytes(FileFor(copy));
+                reopened.UpgradeCopy(copy.Id, current, out byte[] unchanged);
+                Require(unchanged.SequenceEqual(current), "Current save upgrade changed a draft");
+                Reject<InvalidDataException>(() => reopened.UpgradeCopy(first.Id, legacy, out _), "renamed old save");
+                legacy[4+size-1] ^= 1;
+                Reject<InvalidDataException>(() => reopened.UpgradeCopy(again.Id, legacy, out _), "bad old summary");
+                legacy[4+size-1] ^= 1;
+                legacy[^1] ^= 1;
+                Reject<InvalidDataException>(() => reopened.UpgradeCopy(again.Id, legacy, out _), "bad old payload");
+                Console.WriteLine("PASS offline v1 solo save, pending gestures, confirmation boundary and invalid draft rejection");
                 Console.WriteLine($"PASS library {valid.Length} full replays, seed {seed}, board {first.Board}, " +
                     "resume, finished play, eligibility, integrity, version, path and retention checks");
             }

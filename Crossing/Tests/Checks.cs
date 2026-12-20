@@ -41,11 +41,12 @@ internal static partial class Checks
             Environment.ExitCode = ScenarioCommand.Run(args[1..]);
             return;
         }
-        // Keep all pre-existing environment entry points and their priority.
+        // Never turn an obsolete request for one suite into a run of all defaults.
         foreach (var group in Suites)
-            if (Environment.GetEnvironmentVariable(group.Flag) == "1")
+            if (Environment.GetEnvironmentVariable("CROSSING_" + group.Key) == "1")
             {
-                Suite(group.Key);
+                Console.Error.WriteLine($"Use Tools/scenario.sh suite {group.Key}.");
+                Environment.ExitCode = 2;
                 return;
             }
         DefaultChecks();
@@ -53,11 +54,9 @@ internal static partial class Checks
 
     private static string Host => Path.GetFullPath("Builds/Host/CrossingServer");
     // Every entry declares how it records and which process it needs.
-    // Keep table order: the first enabled environment selector wins.
     internal enum Policy { Managed, ExplicitRecorder, Host, PrivateHost, ManagedDrill, NativeDrill }
     internal sealed record Entry(string Key, Policy Recording, string Tags, Action Test)
     {
-        internal string Flag => "CROSSING_" + Key;
         internal bool NeedsHost => Recording switch
         {
             Policy.Managed or Policy.ExplicitRecorder or Policy.ManagedDrill => false,
@@ -67,7 +66,7 @@ internal static partial class Checks
         internal string Execution => NeedsHost ? "native" : "managed";
         internal object Description => new
         {
-            key = Key, aliases = new[] { Flag }, execution = Execution, host = NeedsHost,
+            key = Key, execution = Execution, host = NeedsHost,
             recording = Recording.ToString(), capabilities = Tags.Split(' ')
         };
     }
@@ -126,9 +125,8 @@ internal static partial class Checks
         new("NETWORK", Policy.Host, "network", NetworkChecks.Run),
     };
 
-    // A newly introduced alias cannot silently take another suite's name.
     private static readonly System.Collections.Generic.Dictionary<string, Entry> Selectors =
-        Suites.SelectMany(s => new[] { (s.Key, s), (s.Flag, s) }).ToDictionary(pair => pair.Item1, pair => pair.s);
+        Suites.ToDictionary(item => item.Key, StringComparer.Ordinal);
 
     internal static Entry Resolve(string name) => Selectors.TryGetValue(name, out var item)
         ? item : throw new ArgumentException("Unknown scenario suite " + name);
@@ -138,18 +136,19 @@ internal static partial class Checks
         var group = Resolve(name);
         string key = group.Key;
         string? previous = Environment.GetEnvironmentVariable("CROSSING_RECORD_DIR");
-        string flag = group.Flag;
-        string? priorFlag = Environment.GetEnvironmentVariable(flag);
+        // Only the focused network scenario has a distinct execution policy.
+        const string focus = "CROSSING_RIDGE_FOCUS";
+        string? priorFocus = Environment.GetEnvironmentVariable(focus);
         try
         {
             if (string.IsNullOrEmpty(previous)) Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", ScenarioFiles.Home);
-            Environment.SetEnvironmentVariable(flag, "1");
+            if (key == "RIDGE_FOCUS") Environment.SetEnvironmentVariable(focus, "1");
             Scenario.Run(key, group.Test, "Tools/scenario.sh suite " + key);
         }
         finally
         {
             Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", previous);
-            Environment.SetEnvironmentVariable(flag, priorFlag);
+            if (key == "RIDGE_FOCUS") Environment.SetEnvironmentVariable(focus, priorFocus);
         }
     }
 

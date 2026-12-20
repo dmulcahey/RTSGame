@@ -87,10 +87,7 @@ def skill_shell():
 
 
 def inventory(names):
-    items = {}
-    for key, row in names.items():
-        if key == row["key"]:
-            items[key] = dict(provider=row["execution"], **row)
+    items = {key: dict(provider=row["execution"], **row) for key, row in names.items()}
     for name in files():
         path = PROJECT / name
         if path.is_symlink() or not path.is_file():
@@ -110,7 +107,7 @@ def inventory(names):
     return items
 
 
-def select(opts, names, capabilities, items):
+def select(opts, capabilities, items):
     if opts.expect:
         prior = runner.read(opts.expect)["inventory"]
         lost = sorted(prior.keys() - items.keys())
@@ -125,7 +122,7 @@ def select(opts, names, capabilities, items):
                     raise ValueError(f"No compiled provider for {requested}")
                 selected.extend(group)
             else:
-                selected.append(names[requested]["key"] if requested in names else requested)
+                selected.append(requested)
     else:
         if opts.selectors:
             raise ValueError("Only targeted accepts individual selectors")
@@ -154,7 +151,7 @@ def select(opts, names, capabilities, items):
 def options(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=("quick", "targeted", "integration", "full"))
-    parser.add_argument("selectors", nargs="*", help="Suite, alias, cap:TAG, module path or control name")
+    parser.add_argument("selectors", nargs="*", help="Suite key, cap:TAG, module path or control name")
     parser.add_argument("--plan", action="store_true", help="Print inventory and selected checks as JSON")
     parser.add_argument("--expect", type=Path, help="Reject checks missing from an earlier inventory")
     parser.add_argument("--out", type=Path, help="New private evidence directory")
@@ -376,7 +373,7 @@ def main(argv):
     dll, build = scenario.prepare()
     names, capabilities = discovery.suites(dll)
     items = inventory(names)
-    selected = select(opts, names, capabilities, items)
+    selected = select(opts, capabilities, items)
     plan = dict(profile=opts.profile, assembly=scenario.digest(dll), builds=build["builds"],
                 inventory=items, selected=selected, capabilities=capabilities)
     if opts.plan:

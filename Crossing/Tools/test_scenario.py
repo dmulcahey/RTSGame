@@ -17,7 +17,7 @@ import runner
 
 
 def entry(key, host=False):
-    return dict(key=key, aliases=["CROSSING_" + key], host=host,
+    return dict(key=key, host=host,
                 execution="native" if host else "managed", recording="test",
                 capabilities=["network"])
 
@@ -35,16 +35,16 @@ class Batches(unittest.TestCase):
         return scenario.cohort(Namespace(**{**defaults, **opts}), self.names,
                                runner.read(source)["results"] if source else None)
 
-    def test_registry_and_aliases(self):
+    def test_canonical_registry(self):
         self.assertEqual(self.index["network"], ["M", "N"])
-        self.assertEqual(self.plan("M"), self.plan("CROSSING_M"))
-        for keys in ((), ("unknown",), ("M", "CROSSING_M"), ("M", "M"), ("N",)):
+        self.assertEqual(self.plan("M"), [dict(key="M", args=["suite", "M"])])
+        for keys in ((), ("unknown",), ("CROSSING_M",), ("M", "CROSSING_M"), ("M", "M"), ("N",)):
             with self.assertRaises(ValueError):
                 self.plan(*keys)
         self.assertEqual(self.plan("N", allow_native=1)[0]["key"], "N")
         with self.assertRaises(ValueError):
             scenario.host_for(["--allow-native", "1", "regress", "bundle"], self.names)
-        for invalid in ([], [entry("M"), entry("CROSSING_M")], [dict(entry("M"), host=True)],
+        for invalid in ([], [entry("M"), entry("M")], [entry("M"), entry("CROSSING_M")], [dict(entry("M"), host=True)],
                         [dict(entry("M"), capabilities=["nonexistent"])]):
             with self.assertRaises(ValueError):
                 coverage_registry.selectors(invalid)

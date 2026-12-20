@@ -62,7 +62,7 @@ namespace Crossing
 
     // Private, append-only storage for one local player. Menu reads stop at
     // the independently checked header. The body is a normal RecordedMatch.
-    public sealed class MatchLibrary
+    public sealed partial class MatchLibrary
     {
         public const int FormatVersion = 2;
         public const int TitleLimit = 80;
@@ -279,22 +279,24 @@ namespace Crossing
             return entry;
         }
 
-        private MatchEntry ReadHeader(BinaryReader file, string id, out int length, out byte[] digest, out int archive)
+        private static byte[] SummaryBytes(BinaryReader file)
         {
             int size = file.ReadInt32();
             MatchStream.Check(size > 0 && size <= HeaderLimit, "Invalid library header length.");
             byte[] header = file.ReadBytes(size);
             MatchStream.Check(header.Length == size &&
                 MatchRecording.Fingerprint(header).SequenceEqual(file.ReadBytes(DigestSize)), "Damaged match summary.");
-            using var data = new BinaryReader(new MemoryStream(header, false));
+            return header;
+        }
+
+        private MatchEntry ReadHeader(BinaryReader file, string id, out int length, out byte[] digest, out int archive)
+        {
+            using var data = new BinaryReader(new MemoryStream(SummaryBytes(file), false));
             MatchStream.Check(data.ReadInt32() == Magic, "Unknown match library format.");
-            int format = data.ReadInt32();
-            MatchStream.Check(format is 1 or FormatVersion, "Incompatible match. Open with its original game version.");
+            MatchStream.Check(data.ReadInt32() == FormatVersion, "Incompatible match. Open with its original game version.");
             int revision = data.ReadInt32();
             archive = data.ReadInt32();
-            int state = RecordedMatch.ArchiveState(archive);
-            bool scaled = state != Duel.LegacyStateFormat;
-            MatchStream.Check(state == Duel.StateFor(scaled, scale), "Incompatible library physical profile.");
+            int state = RecordedMatch.ArchiveState(archive, scale);
             MatchStream.Check(revision == RecordedMatch.GameRevision &&
                 data.ReadInt32() == Duel.SimulationVersion && data.ReadInt32() == state &&
                 data.ReadInt32() == RidgeConfig.Version && data.ReadInt32() == RidgeMap.Version &&
@@ -312,11 +314,9 @@ namespace Crossing
             bool solo = io.Flag(), audience = io.Flag();
             int start = io.Number(), end = io.Number(), winner = io.Number();
             string board = data.ReadUInt32().ToString("X8", CultureInfo.InvariantCulture);
-            // The first menu format had no unsent orders. They are never
-            // reconstructed from a replay or inferred from active commands.
-            var draft = format==1 ? Array.Empty<PlanRow>() : PlanRow.Read(data,scaled);
+            var draft = PlanRow.Read(data, state != Duel.UnscaledStateFormat);
             string title;
-            try { title = Utf8.GetString(data.ReadBytes((int)(size - data.BaseStream.Position))); }
+            try { title = Utf8.GetString(data.ReadBytes((int)(data.BaseStream.Length - data.BaseStream.Position))); }
             catch (DecoderFallbackException e) { throw new InvalidDataException("Invalid match title encoding.", e); }
             MatchStream.Check(ValidTitle(title), "Invalid match title.");
             return new MatchEntry(id, title, new DateTime(ticks, DateTimeKind.Utc), board, west, start, end, winner, solo, audience, draft);
@@ -353,6 +353,11 @@ namespace Crossing
             if (!ValidId(id)) throw new ArgumentException("Invalid match identifier.", nameof(id));
             if (!Exists(new DirectoryInfo(Folder))) throw new DirectoryNotFoundException();
             using var file = Open(Path.Combine(Folder, id + Extension));
+            return Read(file, id);
+        }
+
+        private RecordedMatch Read(BinaryReader file, string id)
+        {
             var entry = ReadHeader(file, id, out int length, out byte[] digest, out int archive);
             byte[] body = file.ReadBytes(length);
             MatchStream.Check(body.Length == length && file.BaseStream.Position == file.BaseStream.Length &&

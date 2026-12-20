@@ -24,7 +24,7 @@ namespace Crossing
             Refuse<InvalidOperationException>(() => live.StartRecording());
             live.Advance(31_000_000);
             var match = RecordedMatch.Decode(capture.Capture().Encode());
-            Require(match.SourceVersion == (live.WatchFixture.ScaledMatch ? RecordedMatch.FileVersion : RecordedMatch.LegacyFileVersion) &&
+            Require(match.SourceVersion == (live.WatchFixture.ScaledMatch ? RecordedMatch.FileVersion : RecordedMatch.UnscaledFileVersion) &&
                 match.CheckpointCount > 1 && match.InputCount > 0,
                 "Missing recorded AI history");
             var player = new RidgeWatch(match);

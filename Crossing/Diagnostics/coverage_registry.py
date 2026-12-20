@@ -17,10 +17,9 @@ def selectors(suites):
                 row["execution"] != ("native" if row["host"] else "managed") or
                 not row["recording"] or not row["capabilities"]):
             raise ValueError(f"Invalid execution policy for {key}")
-        for name in [key, *row["aliases"]]:
-            if name in names:
-                raise ValueError(f"Conflicting suite selector {name}")
-            names[name] = row
+        if key in names or key.startswith("CROSSING_"):
+            raise ValueError(f"Invalid or duplicate suite selector {key}")
+        names[key] = row
         for tag in row["capabilities"]:
             if tag not in REGISTRY or key in capabilities[tag]:
                 raise ValueError(f"Unknown or duplicate diagnostic key {tag} on {key}")

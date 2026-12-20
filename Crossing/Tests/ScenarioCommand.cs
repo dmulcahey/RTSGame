@@ -16,6 +16,7 @@ namespace Crossing
                   fork MATCH --at T --output FILE [--applied N | --inputs N] [--ticks N] [--ai recorded|none|west|east|both]
                   run CASE MATCH [--output ROOT]
                   migrate CASE MATCH [--baseline PRIOR] [--output ROOT]
+                  upgrade RECORDING_OR_COPIED_SAVE --output PRIVATE_ROOT
                   regress BUNDLE [--output ROOT] [--allow-native 1]
                   list [--json]
                   suite NAME
@@ -75,7 +76,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
                 {
                     Console.WriteLine(Usage);
                     foreach (var item in Checks.Suites)
-                        Console.WriteLine($"  {item.Key} ({item.Flag}) {item.Execution} {item.Recording} [{item.Tags}]");
+                        Console.WriteLine($"  {item.Key} {item.Execution} {item.Recording} [{item.Tags}]");
                     return 0;
                 }
                 if (args.SequenceEqual(new[] { "list", "--json" }))
@@ -116,6 +117,13 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         using var recording = game.Record(HostRecordings.SnapshotEvery, HostRecordings.FingerprintEvery);
                         for (int i = 0; i < ticks && game.Winner < 0; ++i) game.WatchTick();
                         Export(destination, recording.Capture());
+                        break;
+                    }
+                    case "upgrade":
+                    {
+                        string source = a.Word(), output = Output(a);
+                        a.End();
+                        ScenarioArchive.Upgrade(source, output);
                         break;
                     }
                     case "regress":
@@ -235,7 +243,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
                 Private(path);
                 byte[] data = Read(path, name.EndsWith(".rcm", StringComparison.Ordinal) ? RecordedMatch.FileLimit : Limit);
                 files.Add(name + " " + Hash(data));
-                if (verify && name is "history.rcm" or "checkpoint.rcm") RecordedMatch.Read(data).Verify();
+                if (verify && name is "history.rcm" or "checkpoint.rcm") RecordedMatch.ReadScenario(data).Verify();
             }
             files.Add("case.json " + Hash(original));
             if (count == 0) Check(folder, "failure.json", true);

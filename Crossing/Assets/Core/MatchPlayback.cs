@@ -23,16 +23,16 @@ namespace Crossing
         public int CheckpointCount => Marks.Count(m => m.State != null);
         public int FingerprintCount => Marks.Length;
         public bool Staged { get; }
-        public int SourceVersion { get; }
+        public int SourceVersion => ArchiveFor(StateVersion);
         public RidgeScaleSnapshot Scale { get; }
-        public bool WorldScale => StateVersion != Duel.LegacyStateFormat;
-        internal int StateVersion => ArchiveState(SourceVersion);
+        public bool WorldScale => StateVersion != Duel.UnscaledStateFormat;
+        internal int StateVersion { get; }
         internal bool StagedAtStart { get; }
         public string FinalFingerprint => Hex(Marks[Marks.Length - 1].Hash);
         internal static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "");
 
         internal RecordedMatch(MatchInput[] inputs, MatchMark[] marks, int interval, int frequency, int? seed,
-            bool stagedAtStart = false, int sourceVersion = 0, RidgeScaleSnapshot? scale = null)
+            bool stagedAtStart = false, RidgeScaleSnapshot? scale = null)
         {
             Inputs = inputs;
             Marks = marks;
@@ -40,15 +40,7 @@ namespace Crossing
             FingerprintEvery = frequency;
             Seed = seed;
             Scale = scale ?? RidgeScale.Default;
-            int format = Duel.CheckpointFormat(marks[0].State ?? throw new InvalidDataException("Missing opening state."), Scale);
-            SourceVersion = sourceVersion != 0 ? sourceVersion : format switch
-            {
-                Duel.LegacyStateFormat => LegacyFileVersion,
-                Duel.StateFormat => FileVersion,
-                Duel.ProfileStateFormat => ProfileFileVersion,
-                _ => throw new InvalidDataException("Unsupported checkpoint format.")
-            };
-            MatchStream.Check(StateVersion == format, "Archive disagrees with the opening survey scale.");
+            StateVersion = Duel.CheckpointFormat(marks[0].State ?? throw new InvalidDataException("Missing opening state."), Scale);
             StagedAtStart = stagedAtStart;
             Staged = stagedAtStart || inputs.Any(i => i.Origin == InputOrigin.Fixture);
         }

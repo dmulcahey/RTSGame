@@ -9,7 +9,7 @@ namespace Crossing
     {
         // Changing the field contract and changing the simulation have separate
         // compatibility gates. Network reports are never a source of checkpoints.
-        internal const int LegacyStateFormat = 1, StateFormat = 2;
+        internal const int UnscaledStateFormat = 1, StateFormat = 2;
         internal const int SimulationVersion = 1;
         internal const int StateLimit = 64 * 1024 * 1024;
         internal bool ScaledMatch => layout.WorldScale;
@@ -21,8 +21,8 @@ namespace Crossing
         private const string OriginalPhysical = "DC30BCF18D593523C526B3344B3FAEF69A5B0CD8337DB624F122379C7B8F2259";
         internal static int StateFor(bool scaled, RidgeScaleSnapshot scale)
         {
-            if (scale.PhysicalRevision == OriginalPhysical) return scaled ? StateFormat : LegacyStateFormat;
-            MatchStream.Check(scaled, "Legacy geometry requires its original physical profile.");
+            if (scale.PhysicalRevision == OriginalPhysical) return scaled ? StateFormat : UnscaledStateFormat;
+            MatchStream.Check(scaled, "Unscaled geometry requires its original physical profile.");
             return ProfileStateFormat;
         }
 
@@ -30,10 +30,10 @@ namespace Crossing
         {
             MatchStream.Check(io.Number(0x31545352) == 0x31545352, "Unknown simulation checkpoint.");
             int version = io.Number(io.Reading ? 0 : StateFor(scaled, scale));
-            MatchStream.Check(version is LegacyStateFormat or StateFormat or ProfileStateFormat &&
+            MatchStream.Check(version is UnscaledStateFormat or StateFormat or ProfileStateFormat &&
                 io.Number(SimulationVersion) == SimulationVersion && io.Number(RidgeConfig.Version) == RidgeConfig.Version &&
                 io.Number(RidgeMap.Version) == RidgeMap.Version, "Incompatible simulation checkpoint.");
-            io.WorldRules = version != LegacyStateFormat;
+            io.WorldRules = version != UnscaledStateFormat;
             io.Scale = scale;
             MatchStream.Check(version == StateFor(io.WorldRules, scale), "Incompatible checkpoint physical profile.");
             if (version == ProfileStateFormat) io.Physical(scale);

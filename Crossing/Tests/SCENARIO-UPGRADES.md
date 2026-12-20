@@ -4,9 +4,31 @@
 
 ## World and recording versions
 
-Scenario script v1 works with both world layouts. Check `view.WorldScale` before asserting field dimensions. Current match archive v3 uses state v2, extended orders and oriented placements. Original archive v1 and v2 use state v1 and 13-byte orders. Keep their geometry, event windows and coordinates. Changing a version byte or multiplying old coordinates cannot recreate those histories.
+Scenario script v1 works with both world layouts. Check `view.WorldScale` before asserting field dimensions. The runtime chooses the archive from the opening checkpoint. The three active layouts all carry the game revision and inherited staging flag.
+
+| Archive | Checkpoint | Authoritative inputs |
+| --- | --- | --- |
+| 2 | 1 | Unscaled arenas, original physical profile, 13-byte orders |
+| 3 | 2 | Original scaled Ridge profile, oriented placements and extended orders |
+| 4 | 3 | Changed physical profile, extended orders, explicit physical identity and checkpoint rule digest |
+
+Preserve the exact geometry, event windows, capacity and coordinates. A different physical profile needs the matching resolver inputs. The CLI uses the installed default and refuses mismatches. Never change a version byte or rescale old coordinates to make a recording load.
 
 Rules have 296 stored values in version 16. Preset text selects version 17 for expanded ranges. Export `PresetVersion` and use `WorldSetting` for new field controls. Preserve explicit lower limits. Restore the recorded rules and map before testing. Compare the same assertions, keep both copies on divergence and never write through a player save.
+
+## Upgrade an archive or a copied save offline
+
+The player and host refuse archive v1 and library summary v1. Use the [scenario launcher](SCENARIOS.md) from a sealed copy of `Crossing` with an existing private output directory. Use only a **copy** of a save, retaining its original filename. Keep all results outside player libraries and Git.
+
+```sh
+Tools/scenario.sh upgrade "$recording" --output "$private"
+Tools/scenario.sh upgrade "$copied_save" --output "$private"
+Tools/scenario.sh migrate "$script" "$recording" --baseline "$prior" --output "$private"
+```
+
+`upgrade` takes one `.rcm` or `.crossing-match` and reports both hashes, replay evidence and a fresh path under `upgraded/`. It checks the original integrity fields and replays from the opening through all recorded decisions and marks before writing. Current inputs remain byte-identical. Archive v1 becomes v2 with revision 1 and no inherited staging flag, as in the original reader. Recorded fixture edits still mark the result as staged. Library summary v1 gains an empty unsent plan. Its identifier, date, title and embedded recording remain unchanged. A damaged or unsupported input fails without a replacement. Keep the original with its matching build for investigation.
+
+The developer commands also read v1 recordings directly. Use the original script, recording and prior baseline with `migrate` to recheck the pinned inputs and assertions. An archive upgrade alone establishes replay integrity. Only a successful script comparison authorizes a new regression baseline. Inspect `review.json` and the original failure if the assertions diverge.
 
 ## v0 to v1
 

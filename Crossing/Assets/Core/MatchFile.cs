@@ -8,23 +8,26 @@ namespace Crossing
 {
     public sealed partial class RecordedMatch
     {
-        // Version 2 identifies the game revision and carries fixture origin
-        // through a second recording of a fork. V1 had no inherited origin.
-        // V3 uses oriented commands and v2 state. Keep the original bytes
-        // for existing recordings, including v1 histories without provenance.
-        internal const int LegacyFileVersion = 2;
-        public const int FileVersion = 3; // Stable writer for the original scaled profile.
+        // These are live layouts. Unscaled arenas, standard Ridge and changed
+        // physical profiles all record today. A caller cannot select a writer.
+        internal const int UnscaledFileVersion = 2;
+        public const int FileVersion = 3;
         public const int ProfileFileVersion = 4;
 
-        // Archive IDs describe the command layout and state codec. Never
-        // infer geometry from equality with the newest supported version.
-        internal static int ArchiveState(int archive) => archive switch
+        private static int ArchiveFor(int state) => state switch
         {
-            1 or LegacyFileVersion => Duel.LegacyStateFormat,
-            FileVersion => Duel.StateFormat,
-            ProfileFileVersion => Duel.ProfileStateFormat,
-            _ => throw new InvalidDataException("Incompatible match. Open it with its original version of The Crossing.")
+            Duel.UnscaledStateFormat => UnscaledFileVersion,
+            Duel.StateFormat => FileVersion,
+            Duel.ProfileStateFormat => ProfileFileVersion,
+            _ => throw new InvalidDataException("Unsupported checkpoint format.")
         };
+        internal static int ArchiveState(int archive, RidgeScaleSnapshot scale)
+        {
+            int state = Duel.StateFor(archive != UnscaledFileVersion, scale);
+            MatchStream.Check(archive == ArchiveFor(state),
+                "Incompatible match format or physical profile. Open it with its original game version.");
+            return state;
+        }
         public const int GameRevision = 1;
         private const int Magic = 0x314D4352;
         private const int HashLength = 32;
@@ -59,11 +62,8 @@ namespace Crossing
 
         private void WriteBody(BinaryWriter writer)
         {
-            if (SourceVersion >= 2)
-            {
-                writer.Write(GameRevision);
-                writer.Write(StagedAtStart);
-            }
+            writer.Write(GameRevision);
+            writer.Write(StagedAtStart);
             writer.Write(SnapshotEvery);
             writer.Write(FingerprintEvery);
             writer.Write(Seed.HasValue);
@@ -127,14 +127,25 @@ namespace Crossing
         internal static RecordedMatch Read(byte[] file, RidgeScaleSnapshot scale, RidgeConfig? expectedRules = null)
         {
             if (scale == null) throw new ArgumentNullException(nameof(scale));
+            using var reader = OpenEnvelope(file);
+            int stateVersion = ArchiveState(reader.ReadInt32(), scale);
+            using var input = OpenBody(file, reader, stateVersion);
+            var io = new MatchStream(input);
+            MatchStream.Check(io.Number() == GameRevision, "Incompatible game revision.");
+            return ReadHistory(input, stateVersion, io.Flag(), scale, expectedRules);
+        }
+
+        private static BinaryReader OpenEnvelope(byte[] file)
+        {
             MatchStream.Check(file.Length > Header + HashLength && file.Length <= FileLimit, "Invalid match length.");
-            int end = file.Length - HashLength;
-            using var reader = new BinaryReader(new MemoryStream(file, 0, end, false));
+            var reader = new BinaryReader(new MemoryStream(file, 0, file.Length - HashLength, false));
             MatchStream.Check(reader.ReadInt32() == Magic, "Unknown match format.");
-            int version = reader.ReadInt32();
-            int stateVersion = ArchiveState(version);
-            bool scaled = stateVersion != Duel.LegacyStateFormat;
-            MatchStream.Check(stateVersion == Duel.StateFor(scaled, scale), "Incompatible match physical profile.");
+            return reader;
+        }
+
+        private static BinaryReader OpenBody(byte[] file, BinaryReader reader, int stateVersion)
+        {
+            int end = file.Length - HashLength;
             MatchStream.Check(reader.ReadInt32() == Duel.SimulationVersion &&
                 reader.ReadInt32() == stateVersion && reader.ReadInt32() == RidgeConfig.Version &&
                 reader.ReadInt32() == RidgeMap.Version && reader.ReadInt32() == Duel.Rate,
@@ -155,10 +166,15 @@ namespace Crossing
                 }
                 MatchStream.Check(deflate.ReadByte() == -1, "Extra data after match.");
             }
-            using var input = new BinaryReader(new MemoryStream(raw, false));
+            return new BinaryReader(new MemoryStream(raw, false));
+        }
+
+        private static RecordedMatch ReadHistory(BinaryReader input, int stateVersion, bool staged,
+            RidgeScaleSnapshot scale, RidgeConfig? expectedRules)
+        {
+            int length = (int)input.BaseStream.Length;
+            bool scaled = stateVersion != Duel.UnscaledStateFormat;
             var io = new MatchStream(input);
-            if (version >= 2) MatchStream.Check(io.Number() == GameRevision, "Incompatible game revision.");
-            bool staged = version >= 2 && io.Flag();
             int snapshot = io.Number(), frequency = io.Number();
             MatchStream.Check(snapshot > 0 && frequency > 0, "Invalid recording intervals.");
             int? seed = io.Flag() ? io.Number() : null;
@@ -201,7 +217,7 @@ namespace Crossing
             }
             MatchStream.Check(marks[0].Applied == 0 && marks[0].State != null && lastPosition == events.Length &&
                 input.BaseStream.Position == input.BaseStream.Length, "Incomplete match history.");
-            return new RecordedMatch(events, marks, snapshot, frequency, seed, staged, version, scale);
+            return new RecordedMatch(events, marks, snapshot, frequency, seed, staged, scale);
         }
     }
 }
