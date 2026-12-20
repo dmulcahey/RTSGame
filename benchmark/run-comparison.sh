@@ -44,7 +44,8 @@ if [[ "${1:-}" == --mesh ]]; then
       [[ -n "${6:-}" ]] || { echo 'Expected mesh command' >&2; exit 2; }
     fi
   fi
-  if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
+  if [[ -z "${MERIDIAN_OWNER:-}" || "${MERIDIAN_OWNER:-}" == "${MERIDIAN_WORKLOAD_PID:-}" ]]; then
+    unset MERIDIAN_WORKLOAD_PID
     exec "$python" isolation.py --resource "$resource" --wait 1800 --project "$(cd -P "../$slot" && pwd)" ./run-comparison.sh "$@"
   fi
   "$python" isolation.py owned "$resource" --project "$(cd -P "../$slot" && pwd)"
@@ -97,7 +98,10 @@ fi
 # Preview renders without timing still share the GPU budget.
 resource=measure
 if [[ "${1:-}" == --preview ]]; then resource=gpu; fi
-if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
+if [[ -z "${MERIDIAN_OWNER:-}" || "${MERIDIAN_OWNER:-}" == "${MERIDIAN_WORKLOAD_PID:-}" ]]; then
+  # A comparison window reserves the machine. Its timing children still
+  # need a measurement lease that drains any independent functional jobs.
+  unset MERIDIAN_WORKLOAD_PID
   exec "$python" isolation.py --resource "$resource" --wait 1800 ./run-comparison.sh "$@"
 fi
 "$python" isolation.py owned "$resource"

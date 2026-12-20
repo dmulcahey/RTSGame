@@ -1,0 +1,123 @@
+"""Submit bounded, independent calls. Only isolation.slot admits actual work."""
+from contextlib import contextmanager, suppress
+import multiprocessing as mp
+from multiprocessing.connection import wait
+import signal
+import threading
+import time
+import traceback
+
+import isolation
+
+
+def jobs(text):
+    value = int(text)
+    if value < 1 or value > max(isolation.MAXIMUM.values()):
+        raise ValueError("Choose a positive submission count within the machine ceiling")
+    return value
+
+
+def width(requested, *resources):
+    """Avoid filling the queue beyond the current profile's useful width."""
+    if isolation._inherited() and isolation._authenticate()["resource"] in isolation.INITIAL:
+        # A functional reservation authorizes exactly one running job.
+        return 1
+    profile = isolation.load_profile()["resources"]
+    count = sum(profile.get(name, {}).get("limit", isolation.INITIAL[name])
+                for name in set(resources))
+    maximum = max(isolation.MAXIMUM.values())
+    return min(count or 1, maximum if requested is None else jobs(requested))
+
+
+@contextmanager
+def _cancel_on_signal():
+    def stop(number, frame):
+        raise SystemExit(128 + number)
+
+    saved = {}
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for number in (signal.SIGTERM, signal.SIGHUP):
+                saved[number] = signal.signal(number, stop)
+        yield
+    finally:
+        for number, old in saved.items():
+            signal.signal(number, old)
+
+
+def _call(send, fn, item):
+    with send, _cancel_on_signal():
+        try:
+            response = True, fn(item)
+        except BaseException as error:
+            error.add_note(traceback.format_exc())
+            response = False, error
+        # On cancellation the owner has closed its end and is joining us.
+        with suppress(BrokenPipeError):
+            send.send(response)
+
+
+def _retire(pending):
+    # A worker can itself be running a batch. Give it time to release its
+    # children and reservations before reaping it. Never signal a shared group.
+    for reader, (_, child) in pending.items():
+        reader.close()
+        if child.is_alive():
+            child.terminate()
+    deadline = time.monotonic() + 10
+    for _, child in pending.values():
+        child.join(max(0, deadline - time.monotonic()))
+        if child.is_alive():
+            child.kill()
+            child.join()
+        child.close()
+
+
+def completed(fn, items, width):
+    """Yield (input position, result) as calls finish. Use module-level functions.
+
+    Spawn keeps the scheduler's lease environment, subprocess groups and signal
+    handlers local to each call. A disposable process cannot return to a pool
+    queue after catching an interruption inside a nested subprocess guard.
+    This iterator neither takes a lease nor changes the order of its inputs.
+    """
+    width = jobs(width)
+    pending = {}
+    source = enumerate(items)
+    if width == 1:
+        for index, item in source:
+            yield index, fn(item)
+        return
+    context = mp.get_context("spawn")
+    with _cancel_on_signal():
+        try:
+            while True:
+                while len(pending) < width:
+                    try:
+                        index, item = next(source)
+                    except StopIteration:
+                        break
+                    reader, send = context.Pipe(duplex=False)
+                    child = context.Process(target=_call, args=(send, fn, item))
+                    with send:
+                        child.start()
+                        pending[reader] = index, child
+                if not pending:
+                    return
+                for reader in wait(pending):
+                    index, child = pending[reader]
+                    try:
+                        success, value = reader.recv()
+                    except EOFError:
+                        raise RuntimeError(f"Submission {index} exited without a result") from None
+                    child.join()
+                    if child.exitcode:
+                        raise RuntimeError(f"Submission {index} exited with {child.exitcode}")
+                    del pending[reader]
+                    child.close()
+                    reader.close()
+                    if not success:
+                        raise value
+                    yield index, value
+        finally:
+            _retire(pending)

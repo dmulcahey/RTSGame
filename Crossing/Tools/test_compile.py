@@ -92,6 +92,23 @@ class Catalogue(unittest.TestCase):
             slot.assert_not_called()
         self.assertFalse(output.exists())
 
+    def test_multiple_targets_require_distinct_outputs_and_all_results(self):
+        release = self.project/'Builds/Preflight/Release'
+        (release/'editor').mkdir(parents=True)
+        (release/'client').symlink_to(release/'editor', target_is_directory=True)
+        flags = ['--project', str(self.project), '--target', 'editor', '--target', 'client']
+        with patch('sys.stderr'), self.assertRaises(SystemExit):
+            preflight.main(flags)
+        (release/'client').unlink()
+        result = release/'editor/result.json'
+        result.write_text('{"result":"pass"}')
+        with patch.object(preflight.toolchain, 'resolve'), \
+             patch.object(preflight.submissions, 'width', return_value=2), \
+             patch.object(preflight.submissions, 'completed', return_value=[(0,{})]), \
+             self.assertRaisesRegex(ValueError, 'Missing compilation targets'):
+            preflight.main(flags)
+        self.assertFalse(result.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,7 +24,18 @@ from isolation_sensors import hardware, sample
 # Keep the original inode and path across checkouts, disposable homes and TMPDIRs.
 def lock_path():
     if sys.platform == 'darwin':
-        temp = subprocess.check_output(['/usr/bin/getconf', 'DARWIN_USER_TEMP_DIR'], text=True).strip()
+        # Sandboxed getconf can echo a disposable TMPDIR when the directory
+        # service is unavailable. Never create a second queue in that folder.
+        env = os.environ.copy()
+        fallback = env.pop('TMPDIR', '')
+        result = subprocess.run(['/usr/bin/getconf', 'DARWIN_USER_TEMP_DIR'],
+                                capture_output=True, text=True, env=env, timeout=5)
+        temp = result.stdout.strip() if not result.returncode else os.getenv('MERIDIAN_USER_TEMP', fallback)
+        folder = Path(temp).resolve()
+        if (not temp or not folder.match('/private/var/folders/*/*/T') or not folder.is_dir()
+                or folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077):
+            raise SystemExit('Cannot verify the macOS user temporary directory. Start with the normal user TMPDIR.')
+        os.environ['MERIDIAN_USER_TEMP'] = temp
     else:
         temp = '/tmp'
     return Path(temp) / f'meridian-{os.getuid()}.lock'
@@ -469,12 +480,14 @@ def _admit(state, job, lease, receipt):
         state.pop('draining', None)
     # A calibration is logically exclusive in the registry. Every member also
     # holds SH against old EX launchers in case the calibration driver dies.
-    lock = fcntl.LOCK_EX if resource == 'measure' else fcntl.LOCK_SH
+    # Inside a controlled workload the driver already holds SH against legacy
+    # EX launchers. The registry drains all siblings before a timing child.
+    lock = fcntl.LOCK_EX if resource == 'measure' and not trial else fcntl.LOCK_SH
     try:
         fcntl.flock(lease, lock | fcntl.LOCK_NB)
     except BlockingIOError:
         return 'legacy or exclusive lease'
-    if resource == 'measure':
+    if resource == 'measure' and not trial:
         lease.truncate(0)
         lease.write(f"{job['pid']} {job['ticket']}\n")
         lease.flush()
@@ -486,14 +499,16 @@ def _admit(state, job, lease, receipt):
 def _request(resource, project, trial, experiment):
     job = dict(resource=resource, pid=os.getpid(), ticket=secrets.token_hex(24),
                active=False, limit=1, workers=None)
-    if trial and (trial['experiment']['resource'] != resource or project is None):
+    mixed = trial and trial['experiment']['resource'] == 'workload'
+    if trial and not mixed and (trial['experiment']['resource'] != resource or project is None):
         raise SystemExit('Calibration requires the selected class and an explicit isolated project')
+    if trial:
+        job['trial'] = trial['lease']
     if resource == 'calibration':
         job['experiment'] = experiment
     elif resource != 'measure':
-        if trial:
+        if trial and not mixed:
             target = trial['experiment']
-            job['trial'] = trial['lease']
         else:
             target = load_profile()['resources'].get(resource, {})
         workers = target.get('workers', WORKERS.get(resource)) if resource in WORKERS else None
@@ -598,7 +613,7 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                         os.environ.pop(key, None)
                     else:
                         os.environ[key] = value
-                if resource == 'measure':
+                if resource == 'measure' and not trial:
                     lease.truncate(0)
             else:
                 receipt['queue_s'] = round(time.monotonic() - started, 4)
@@ -640,8 +655,22 @@ def calibration(resource, limit, wait=0, workers=None):
     if workers is None:
         workers = WORKERS.get(resource, 1)
     _target(resource, limit, workers)
-    with _slot('calibration', wait, None, experiment=dict(
-            resource=resource, limit=limit, workers=workers)) as receipt:
+    with _window(wait, dict(resource=resource, limit=limit, workers=workers)) as receipt:
+        yield receipt
+
+
+@contextmanager
+def workload(wait=0):
+    """Compare whole runners exclusively, retaining normal child admissions."""
+    if _inherited():
+        raise SystemExit('Workload comparison requires a fresh, isolated launcher')
+    with _window(wait, dict(resource='workload')) as receipt:
+        yield receipt
+
+
+@contextmanager
+def _window(wait, experiment):
+    with _slot('calibration', wait, None, experiment=experiment) as receipt:
         # The registry excludes other admitted jobs. Also account for programs
         # started outside our launchers before starting the measurement clock.
         with redirect_stdout(sys.stderr):

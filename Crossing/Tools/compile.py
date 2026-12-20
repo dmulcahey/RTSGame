@@ -5,6 +5,7 @@ Preflight is not a player build. Use the matching imported package assemblies.
 import argparse
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -20,6 +21,7 @@ import toolchain
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT.parent / "benchmark"))
 import isolation
+import submissions
 MANAGED = {'checks':'Tests/Checks.csproj', 'diagnostics':'Diagnostics/Diagnostics.csproj',
            'server':'Server/CrossingServer.csproj'}
 UNITY = ('client', 'diagnostic-client', 'editor')
@@ -205,6 +207,28 @@ def source(value):
     return group, Path(file).resolve(strict=True)
 
 
+def compile_target(item):
+    project, target, output, args, proof = item
+    output.mkdir(exist_ok=True, parents=True)
+    # Sibling targets have independent intermediates. Keep each reservation
+    # below the source project even for an external --output, so an import
+    # or other writer of the whole project still excludes these readers.
+    with tempfile.TemporaryDirectory(dir=project/'Builds', prefix='.preflight-') as reservation, \
+            isolation.slot('managed', 600, project=reservation), \
+            tempfile.TemporaryDirectory(prefix='compiler-') as tmp:
+        # Roslyn otherwise sizes each compilation for every core on the host.
+        env = dict(os.environ, DOTNET_PROCESSOR_COUNT=str(math.ceil(isolation.COST['managed'][0])),
+                   DOTNET_GENERATE_ASPNET_CERTIFICATE='false', DOTNET_CLI_TELEMETRY_OPTOUT='1',
+                   DOTNET_CLI_HOME=str(output/'sdk'), DOTNET_CLI_USE_MSBUILD_SERVER='0', DOTNET_NOLOGO='1',
+                   DOTNET_CLI_UI_LANGUAGE='en-US', TMPDIR=tmp, TMP=tmp, TEMP=tmp)
+        toolchain.scratch(output)
+        if projections.check(project, cache=False)[0] != proof:
+            raise ValueError('Scale inputs changed while waiting for compilation')
+        if target in MANAGED:
+            return managed(project, target, output, env, args.profile)
+        return unity(project, target, output, args.source, args.assemblies, args.define, env, args.profile)
+
+
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--project', default=PROJECT, type=Path, help='path to Crossing')
@@ -212,6 +236,7 @@ def main(argv=None):
     cli.add_argument('--target', action='append', choices=(*MANAGED,*UNITY,'all'))
     cli.add_argument('--profile', default='Release', choices=('Release','Debug'))
     cli.add_argument('--output', type=Path, help='disposable output root')
+    cli.add_argument('--jobs', type=submissions.jobs, help='maximum simultaneous targets, 1 for serial')
     cli.add_argument('--define', action='append', help='require this explicit set of symbols (repeat per symbol)')
     cli.add_argument('--source', type=source, action='append', default=[], help='extra Unity source, e.g. Client=fixture.cs')
     args = cli.parse_args(argv)
@@ -236,31 +261,30 @@ def main(argv=None):
                 raise ValueError(f'Missing {project/MANAGED[target]}')
         return projections.check(project, cache=False)[0]
 
-    env = dict(os.environ, DOTNET_GENERATE_ASPNET_CERTIFICATE='false', DOTNET_CLI_TELEMETRY_OPTOUT='1',
-               DOTNET_CLI_HOME=str(base/'sdk'), DOTNET_CLI_USE_MSBUILD_SERVER='0', DOTNET_NOLOGO='1',
-               DOTNET_CLI_UI_LANGUAGE='en-US')
+    for target in targets:
+        folder = base/args.profile/target
+        if folder.resolve() != folder:
+            cli.error('Compilation targets require separate local output folders')
     with (base/'.compile.lock').open('a') as guard:
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for target in targets:
             (base/args.profile/target/'result.json').unlink(missing_ok=True)
-        before = prerequisites()
-        with isolation.slot('managed', 600, project=project.parent):
-            toolchain.scratch(base)
-            proof, status = projections.check(project)
-            if proof != before:
-                raise ValueError('Scale inputs changed while waiting for compilation')
-            for target in targets:
-                output = base/args.profile/target
-                output.mkdir(exist_ok=True, parents=True)
-                receipt = output/'result.json'
-                if target in MANAGED:
-                    data = managed(project, target, output, env, args.profile)
-                else:
-                    data = unity(project, target, output, args.source, args.assemblies, args.define, env, args.profile)
-                if projections.check(project)[0] != proof:
-                    raise ValueError('Scale inputs changed during preflight')
-                write_json(receipt, dict(result='pass', target=target, profile=args.profile,
-                                         catalogue=proof, validation=status, **data))
+        proof = prerequisites()
+        builds = project/'Builds'
+        if builds.is_symlink():
+            raise ValueError('Expected a local project build directory')
+        builds.mkdir(exist_ok=True)
+        items = [(project, target, base/args.profile/target, args, proof) for target in targets]
+        width = min(len(items), submissions.width(args.jobs, 'managed'))
+        completed = dict(submissions.completed(compile_target, items, width))
+        if set(completed) != set(range(len(items))):
+            raise ValueError('Missing compilation targets')
+        final, status = projections.check(project, cache=base)
+        if final != proof:
+            raise ValueError('Scale inputs changed during preflight')
+        for index, (_, target, output, _, _) in enumerate(items):
+            write_json(output/'result.json', dict(result='pass', target=target, profile=args.profile,
+                                                   catalogue=proof, validation=status, **completed[index]))
 
 
 if __name__ == '__main__':

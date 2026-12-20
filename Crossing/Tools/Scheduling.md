@@ -1,6 +1,6 @@
 # Running work together on a development Mac
 
-Start in the Git root with the [pinned tools](dependencies/README.md). The project uses uv and Homebrew Python. Give each independent job its own sealed workspace, Library, writable cache and output directory. Inspect a workspace before the first import. Keep timings, recordings and reports private.
+Start in the Git root with the [pinned tools](dependencies/README.md). The project uses uv and Homebrew Python. Isolate mutable projects, Editor libraries, caches and outputs. Inspect a workspace before the first import. Independent readers can share immutable inputs. Keep timings, recordings and reports private.
 
 ## Choose the operation
 
@@ -45,6 +45,24 @@ benchmark/run-comparison.sh --calibrate --help
 ```
 
 Each outer reservation prints one `MERIDIAN_JOB` JSON record on stderr. Keep it with the run log. `queue_s` is admission time, `run_s` is execution time, and `per_min` counts that workload's recent successful completions. The record also identifies the limit, thread budget, pressure observation and result. A queue expiry reports the last blocking reason. The process-group timeout starts after admission. Retry a failed stage in its own fresh output directory. A cancelled or dead owner releases capacity. Never delete a live lock or another job's files.
+
+## Compare a complete runner
+
+[Scenario batches](../Tests/SCENARIOS.md#run-a-verified-batch), [check profiles](../README.md#project-checks), multi-target preflight, [Watch](Watch.md) and [Atlas](Atlas/README.md) submit independent work in separate processes. Use `--jobs 1` for a serial control. A higher value bounds submissions. Each child still needs admission and its own mutable state. Run one command from a fresh shell, outside any existing reservation.
+
+For a controlled comparison use the existing calibration entry point. Give it absolute paths, a fresh report directory under `/private/tmp` and the runner's ordinary arguments after `--exercise`. The example uses two small managed suites. Use a prepared project, retain the same executable and alternate the order for a repeat.
+
+```sh
+run=$(mktemp -d /private/tmp/crossing-window.XXXXXXXX)
+benchmark/run-comparison.sh --calibrate --wait 900 --timeout 600 --out "$run/one" \
+  --exercise scenario batch --jobs 1 --out "$run/serial" BOARD_LIBRARY SCALE_OPENING
+benchmark/run-comparison.sh --calibrate --wait 900 --timeout 600 --out "$run/together" \
+  --exercise scenario batch --compare "$run/serial/receipt.json" --out "$run/parallel" BOARD_LIBRARY SCALE_OPENING
+```
+
+The window excludes outside jobs. Its own functional jobs retain class, project and pressure checks. Timing steps within the window wait for all siblings. The alternatives to `scenario` are `check`, `watch` and `atlas`. For example, use `check preflight --target checks --target diagnostics --output "$run/assemblies"` to compile into independent target folders. Each compiler gets a private SDK home and a processor budget. A project import still waits for those compilers.
+
+Each report contains `observation.json` and the two process logs. Compare the exact requested inventories, assertions, simulation fingerprints or frames with the runner's normal verifier before reporting speed. Include setup and retries, separate the outer queue wait from workload wall time and inspect host pressure and wakeup delay. A successful observation never installs a hardware profile. Preserve interrupted evidence and use fresh paths for the retry.
 
 ## Calibrate this machine
 

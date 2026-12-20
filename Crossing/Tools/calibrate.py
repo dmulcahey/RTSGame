@@ -5,6 +5,11 @@ Use Tools/python.sh Tools/calibrate.py --adapter /path/to/workload.py with
   --wait 600 --timeout 120 --out /private/tmp/new-trial
 or with --review /private/tmp/new-trial or --promote /private/tmp/new-trial.
 
+Time a complete runner without changing any limits with
+  --out /private/tmp/new-observation --exercise scenario batch [batch arguments]
+Supported runners: scenario, check, watch and atlas. Use absolute paths.
+Compare the runner's own evidence separately. An exit code cannot prove parity.
+
 The trusted adapter provides command(resource, index, output) returning an
 independent project Path, absolute executable argv and environment overrides.
 Prepare immutable inputs per job. index cycles through the peak number of
@@ -438,10 +443,47 @@ def profile(path, directory, *, promote=False):
     return isolation.install_profile(selected, only=name) if promote else selected
 
 
+def exercise(out, exercise, wait=0, timeout=3600):
+    """Measure a whole workload under ordinary admission in an exclusive window."""
+    tools = Path(__file__).resolve().parent
+    routes = {'scenario': [tools / 'scenario.sh'], 'check': [tools / 'check.sh'],
+              'watch': [tools.parents[1] / 'benchmark/run-comparison.sh', '--watch'],
+              'atlas': [tools / 'Atlas/atlas']}
+    require(exercise and exercise[0] in routes and len(exercise) > 1,
+            'Choose a supported runner and its arguments')
+    cmd = routes[exercise[0]] + exercise[1:]
+    require(cmd[0].is_file() and os.access(cmd[0], os.X_OK), 'Missing runner')
+    require(finite(wait) and wait >= 0 and finite(timeout) and timeout > 0, 'Invalid wait or timeout')
+    root = output_root(out, create=True)
+    report = dict(runner=exercise[0], arguments=hashlib.sha256(json.dumps(exercise).encode()).hexdigest(),
+                  hardware=isolation.hardware(), profile=isolation.load_profile(),
+                  fingerprints=identity(cmd[0]))
+    with (root / 'stdout.log').open('xb') as stdout, (root / 'stderr.log').open('xb') as stderr:
+        with isolation.workload(wait) as lease:
+            start = time.monotonic()
+            env = dict(os.environ, MERIDIAN_WORKLOAD_PID=str(os.getpid()))
+            with isolation.process(cmd, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                                   env=env, cwd=tools.parent) as child:
+                with monitor() as host:
+                    try:
+                        code = child.wait(timeout)
+                    except subprocess.TimeoutExpired:
+                        code = 124
+                    wall = time.monotonic() - start
+            lease['result'] = code
+    report.update(wall_s=wall, lease=lease, host=host, exit=code,
+                  logs={p.name: fingerprint(p) for p in (root/'stdout.log', root/'stderr.log')})
+    (root/'observation.json').write_text(json.dumps(report, allow_nan=False, indent=2) + '\n')
+    print(json.dumps(dict(output=str(root), wall_s=wall, queue_s=lease['queue_s'], exit=code)))
+    return code
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
                                      argument_default=argparse.SUPPRESS)
-    parser.add_argument('--adapter', type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--adapter', type=Path)
+    source.add_argument('--exercise', nargs=argparse.REMAINDER, metavar='RUNNER')
     mode = parser.add_mutually_exclusive_group(required=True)
     for verb in ('out', 'review', 'promote'):
         mode.add_argument('--' + verb, type=Path, metavar='DIR')
@@ -452,6 +494,10 @@ def main(argv):
     for name in ('wait', 'timeout'):
         parser.add_argument('--' + name, type=float)
     options = vars(parser.parse_args(argv))
+    if 'exercise' in options:
+        if 'out' not in options or set(options) - {'exercise', 'out', 'wait', 'timeout'}:
+            parser.error('Use --out, optional --wait and --timeout, then --exercise RUNNER ...')
+        return exercise(**options)
     path = options.pop('adapter')
     if 'out' in options:
         if not {'resource', 'levels', 'jobs'} <= options.keys():

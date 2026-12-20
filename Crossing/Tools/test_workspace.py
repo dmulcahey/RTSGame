@@ -226,6 +226,42 @@ class Isolation(unittest.TestCase):
         done.touch()
         self.assertEqual(task.wait(timeout=6), 0)
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS user directory')
+    def test_disposable_tmpdir_never_opens_another_registry(self):
+        directory = Path(self.project('private-tmp'))
+        ordinary = isolation.lock_path()
+        with mock.patch.dict(os.environ, TMPDIR=str(directory)):
+            self.assertTrue(ordinary.parent.samefile(isolation.lock_path().parent))
+            with mock.patch.object(isolation.subprocess, 'run',
+                                   return_value=mock.Mock(returncode=1)):
+                os.environ.pop('MERIDIAN_USER_TEMP', None)
+                with self.assertRaisesRegex(SystemExit, 'user temporary directory'):
+                    isolation.lock_path()
+        self.assertFalse(list(directory.iterdir()))
+
+    def test_comparison_preserves_isolation_and_nested_measurement(self):
+        with mock.patch.object(isolation, '_check'), isolation.workload():
+            env = os.environ.copy()
+            self.assertIn('wait expired', self.invoke('--resource', 'managed', 'true').stderr)
+            a = self.launch('first', 'native', env=env)
+            b = self.launch('second', 'light', env=env)
+            self.until(lambda: a[1].exists() and b[1].exists())
+            self.assertIn('project in use', self.invoke('--resource', 'managed', '--project',
+                          self.project('first'), 'true', env=env).stderr)
+            timing = self.launch('timer', 'measure', env=env)
+            self.assertFalse(timing[1].exists())
+            self.release(a)
+            self.assertFalse(timing[1].exists())
+            self.release(b)
+            self.until(timing[1].exists)
+            self.assertIn('exclusive request', self.invoke('--resource', 'managed', 'true', env=env).stderr)
+            with isolation._open() as old, self.assertRaises(BlockingIOError):
+                fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.release(timing)
+            self.assertEqual(self.invoke('--resource', 'managed', 'true', env=env).returncode, 0)
+        self.assertFalse(self.jobs())
+        self.assertEqual(self.invoke('--resource', 'measure', 'true').returncode, 0)
+
     def test_preview_waits_only_for_the_package_manager_to_exit(self):
         package='/engine/UnityPackageManager'
         with mock.patch.object(isolation,'owned'), mock.patch.object(isolation.time,'sleep') as wait, \
