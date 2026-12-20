@@ -50,20 +50,20 @@ namespace Crossing.Editor
         }
     }
 
-    // CU-N03. Export once from the unaltered marine set. Remove the disposable
-    // FBX and reopen in a second editor process for the read-only Verify.
+    // CU-N03. Edit the existing native triplets in a disposable authoring
+    // project. Verify from a separate import without the FBX or author cache.
     public static class RidgeCutwaterTransfer
     {
         internal const string Source = "Assets/Editor/Cutwater.fbx";
         private const string Hull = "Cutwater", Glass = "CutwaterGlass";
-        private static readonly (string key, int lod, string guid, string sha)[] Baseline =
+        private static readonly (string key, int lod, string guid)[] Targets =
         {
-            (Hull,0,"9d323c3e0275f44fc9572f73e829d686","e863757f94059ec0d15ed81c6dd71cfb281302f923b750c26968856b61ef2718"),
-            (Hull,1,"be113fe34f3384746ba3f7fb0649a962","fd11e41a969b2f854a7fc485dde1641ef342a5fb5563a0661c5e8857f26d5c68"),
-            (Hull,2,"9224484e4f39b4c7bb59e0ba3c226921","802215b97406e971b69713c1e94387426724146acc1a67e5bfbc3406c4729115"),
-            (Glass,0,"8161b918afead4fcb8e92c2cfefff925","6c782dc9088ff5b33212430399fdd6144f1b658ff1aac81012b71df0d2826b3a"),
-            (Glass,1,"57043823db3c64f1ba6f8affdb55211e","547d93c57722f2790c1d57e3888f8baefb3a37aafb8faa2d521e9fcc6ca914b6"),
-            (Glass,2,"026474d79024f4e17bf496987513079a","c897149c769a2c9e471be2ef0ce486d8cbc17fafd90433e965066ce2046f31c4")
+            (Hull,0,"9d323c3e0275f44fc9572f73e829d686"),
+            (Hull,1,"be113fe34f3384746ba3f7fb0649a962"),
+            (Hull,2,"9224484e4f39b4c7bb59e0ba3c226921"),
+            (Glass,0,"8161b918afead4fcb8e92c2cfefff925"),
+            (Glass,1,"57043823db3c64f1ba6f8affdb55211e"),
+            (Glass,2,"026474d79024f4e17bf496987513079a")
         };
 
         private static void Require(bool valid, string detail)
@@ -86,25 +86,29 @@ namespace Crossing.Editor
             return Sha(path);
         }
 
-        private static Mesh[] Native(bool original)
+        private static Mesh[] Native(bool writing)
         {
             Require(Application.isBatchMode && !EditorApplication.isPlayingOrWillChangePlaymode, "editor state");
             Require(Identity(Kit.Prefab(Hull), "69aab74fc413749be8979224675ac42c") ==
                 "f5cbdff39e5016af16a425e2259ddb4c777dad5c439498d7da8fc1cabcf93205", "changed hull prefab");
             Require(Identity(Kit.Prefab(Glass), "23d7fb17c391a4e229e68b84e53acaf9") ==
                 "e842d78a873a06b39ab0c66b3041295e28a1fa5830ce5d6e4416d4d29577b3cb", "changed glass prefab");
-            var result = new Mesh[Baseline.Length];
+            var result = new Mesh[Targets.Length];
+            // The sealed, reviewed source supplies all six current digests.
+            // Never infer permission to write from the contents of the destination.
+            var expected = Environment.GetEnvironmentVariable("CROSSING_KIT_BASE")?.Split(',');
+            if (writing) Require(expected?.Length == result.Length, "missing sealed source digests");
             for (int i = 0; i < result.Length; i++)
             {
-                var (key,lod,guid,sha) = Baseline[i];
+                var (key,lod,guid) = Targets[i];
                 string path = Kit.Asset(key,lod), digest = Identity(path,guid);
-                Require((digest == sha) == original, $"{path} expected original={original}, SHA256={digest}");
+                if (writing) Require(expected![i] == $"{key}_LOD{lod}={digest}", $"{path} differs from sealed input");
                 var mesh = AssetDatabase.LoadAssetAtPath<Mesh>(path);
                 Kit.RequireObject(mesh,path);
                 Require(mesh.isReadable && mesh.name == key + "_LOD" + lod && !EditorUtility.IsDirty(mesh) &&
                     AssetDatabase.TryGetGUIDAndLocalFileIdentifier(mesh,out string id,out long local) &&
                     id == guid && local == 4300000, path + " unreadable, dirty or changed file ID");
-                if (original)
+                if (writing)
                     Require(AssetDatabase.IsOpenForEdit(path) &&
                         (File.GetAttributes(path) & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) == 0,
                         path + " protected or indirect");
@@ -228,11 +232,11 @@ namespace Crossing.Editor
             var root = AssetDatabase.LoadAssetAtPath<GameObject>(Source);
             Kit.RequireObject(root,Source);
             var filters = root.GetComponentsInChildren<MeshFilter>(true);
-            Require(filters.Length == Baseline.Length && root.GetComponentsInChildren<Renderer>(true).Length == filters.Length &&
+            Require(filters.Length == Targets.Length && root.GetComponentsInChildren<Renderer>(true).Length == filters.Length &&
                 !AssetDatabase.LoadAllAssetsAtPath(Source).OfType<Texture>().Any(),
                 $"{Source} expected six rigid meshes and no textures, found [{string.Join(", ",filters.Select(f=>f.name))}]");
             var frame = Frame(root);
-            foreach (var (key,lod,_,_) in Baseline)
+            foreach (var (key,lod,_) in Targets)
             {
                 string name = key + "_LOD" + lod;
                 var matches = filters.Where(f => f.name == name).ToArray();
@@ -294,7 +298,7 @@ namespace Crossing.Editor
             Kit.RequireObject(pivot,"Cutwater/Bearing");
             for (int i = 0; i < levels.Length; i++)
             {
-                var (key,lod,_,_) = Baseline[i];
+                var (key,lod,_) = Targets[i];
                 var mesh = levels[i];
                 var p = mesh.vertices;
                 var normals = mesh.normals;
@@ -364,9 +368,8 @@ namespace Crossing.Editor
                 // prefab save, material extraction or project-wide SaveAssets.
                 var metadata = target.Select(m => Sha(AssetDatabase.GetAssetPath(m) + ".meta")).ToArray();
                 for (int i = 0; i < target.Length; i++)
-                    Require(!RidgeVertexLayout.Same(target[i],source[i]), target[i].name + " unchanged input");
-                for (int i = 0; i < target.Length; i++)
                 {
+                    if (RidgeVertexLayout.Same(target[i],source[i])) continue;
                     EditorUtility.CopySerialized(source[i],target[i]);
                     EditorUtility.SetDirty(target[i]);
                 }

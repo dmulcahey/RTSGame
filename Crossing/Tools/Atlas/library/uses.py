@@ -12,7 +12,8 @@ import sys
 
 TOOLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOOLS))
-from KitTransfer.kit_editor import FAMILIES, KITS
+from KitTransfer.kit_editor import AUTHORS, FAMILIES, KITS, NATIVE, keys
+from Atlas.library.masters import Bindings, LEVEL
 from workspace import input_path, relative, require, sha
 import watch_stops
 
@@ -20,6 +21,7 @@ ROOT = TOOLS.parents[1]
 VALLEY = KITS.removesuffix('Kits/')
 KIT_TOOLS = 'Crossing/Tools/KitTransfer/'
 SCALE = 'Crossing/Rules/RidgeScale.json'
+TRANSFER = {part:family for family, parts in (FAMILIES | NATIVE).items() for part in parts}
 
 
 def references(root):
@@ -61,7 +63,14 @@ def dependent(reverse, start):
     return visited
 
 
-def owner(kit):
+def owner(kit, bindings=None):
+    if bindings is None:
+        bindings = Bindings(ROOT)
+    if bindings.parents.get(kit):
+        return bindings.record(kit)[1].get('owner')  # Never guess between multiple parents.
+    if kit in NATIVE['Scout']:
+        return KIT_TOOLS+AUTHORS['Scout']
+    # Known adapters also work in sealed copies without the private Atlas.
     for family, parts in FAMILIES.items():
         if kit in parts:
             return KIT_TOOLS+'Blender/'+family+'.blend'
@@ -73,16 +82,114 @@ def owner(kit):
         return KIT_TOOLS+'RidgeVesselGeometry.cs'
 
 
-def plan(root, source):
+def candidate(kit):
+    """Staged alternatives in KitTransfer/README.md have not replaced the native masters."""
+    if kit in NATIVE['Tower']:
+        return KIT_TOOLS+AUTHORS['Tower']
+    if kit in ('CommandArchCU','CommandDrumFS'):
+        return KIT_TOOLS+'RidgeBasesAuthor.cs'
+
+
+def design_request(bindings, catalogue, requested):
+    """A design, a native group, or an assembly. Never choose an arbitrary plate for a shared kit."""
+    key = requested.casefold()
+    for design in bindings.designs:
+        if key == design.casefold():
+            return design, None
+    for row in catalogue['designs']:
+        if key == row['key'].casefold() and row['key'] in bindings.measured:
+            return row['key'], None
+    for kit in bindings.parents.keys() | TRANSFER.keys():
+        if key == kit.casefold():
+            return None, {kit}
+    for parent, record in bindings.masters.items():
+        if key == parent.casefold():
+            return None, {k for k, parents in bindings.parents.items() if parent in parents or
+                          parents.intersection(record.get('nested', {}))}
+    return None, None
+
+
+def discovery(bindings, requested, design, catalogue, rows, missing):
+    """Keep the first lookup compact. The source plan retains full dependency hashes."""
+    result = dict(asset=requested, assembly='unverified', review='full assembly required',
+                  kit_directory=KITS, consumers={},
+                  authoring=KIT_TOOLS+'README.md', player='Crossing/Tools/Watch.md#capture-a-recorded-position')
+    if design in bindings.designs:
+        result.update(bindings.reference(design))
+        for path in result['runtime']:
+            current = input_path(bindings.root, path)
+            if not current.is_file():
+                missing.add('missing historical reader '+path)
+            elif bindings.state(path, sha(current)) != 'matches':
+                result.setdefault('changed_runtime', []).append(path)
+        for name in bindings.designs[design]['masters']:
+            item = bindings.masters.get(name)
+            if item and item.get('nested'):
+                result.setdefault('assemblies', {})[name] = item['owner']
+            resource = bindings.data['masters'][name].get('resource')
+            if resource:
+                result.setdefault('read_only_game_resources', []).append(resource)
+    else:
+        # A single component can have different plates and viewpoints in each design.
+        users = {user for row in rows.values() for user in row['users'] if user in bindings.designs}
+        result['views'] = {user: bindings.designs[user]['best'] for user in sorted(users)}
+        if users:
+            # This is a context view only. Preserve the full list of consumers even for a single kit.
+            context = max(sorted(users), key=lambda user: (
+                sum(user in row['users'] for row in rows.values()), user.startswith(requested[:3]),
+                user == 'CU-Service'))
+            result['example_context'] = bindings.reference(context)
+    by_owner = defaultdict(list)
+    for kit in bindings.parents.keys() | TRANSFER.keys():
+        by_owner[owner(kit,bindings)].append(kit)
+    for key, row in rows.items():
+        summary = {k:row[k] for k in ('editable','source','users','readers','native_state','mode',
+                    'recorded_materials','candidate_only','candidate_status','sockets') if row.get(k) or k=='editable'}
+        if row['editable'] and len(by_owner[row['editable']]) > 1:
+            result.setdefault('shared_sources', {})[row['editable']] = sorted(by_owner[row['editable']])
+        if row['parent'] != key:
+            summary['assembly'] = row['parent']
+        if key in ('EastProduceStand','EastWeighBay'):
+            summary['stock_history'] = KIT_TOOLS+'Editor/RidgeGoodsRefresh.cs'
+        if key in TRANSFER:
+            summary['transfer_family'] = TRANSFER[key]
+            summary['transfer'] = KIT_TOOLS+'TRANSFER.md'
+        result['consumers'][key] = summary
+    selected = (design or requested).casefold()
+    for row in catalogue['designs']:
+        if row['key'].casefold() == selected:
+            result['scale'] = row
+            result['scale_source'] = SCALE
+    result['fit'] = [v['key'] for v in catalogue['components']
+                     if v['key'].partition('/')[0].casefold() == selected]
+    result['unknown'] = sorted(missing)
+    return result
+
+
+def plan(root, source, *, design=None):
     root = root.resolve()
+    bindings = Bindings(root)
+    catalogue = json.loads(input_path(root,SCALE).read_text())
+    requested, only = design, None
     source, separator, component = source.partition('#')
-    source = relative(source)
-    require(not separator or (source==SCALE and component=='Lift-public/entrance'),
-            'Only the verified shared public entrance selector is supported')
-    require(input_path(root,source).is_file(), 'Missing source '+source)
+    if design is None:
+        source = relative(source)
+        require(not separator or (source==SCALE and component=='Lift-public/entrance'),
+                'Only the verified shared public entrance selector is supported')
+        require(input_path(root,source).is_file(), 'Missing source '+source)
+    else:
+        require(bindings.designs, 'Private Atlas reference map required for design discovery')
+        design, only = design_request(bindings, catalogue, requested)
+        if not design and not only:
+            return None
     reverse, unresolved = references(root)
-    kits = {p.stem.split('_LOD')[0] for p in (root/KITS).glob('*_LOD*.asset')}
-    names = {k:KITS+k+'.prefab' for k in kits}
+    levels = defaultdict(list)
+    for path in (root/KITS).glob('*_LOD*.asset'):
+        match = LEVEL.fullmatch(path.relative_to(root).as_posix())
+        require(match, 'Unknown native level '+path.name)
+        levels[match[1]].append(path)
+    kits = set(levels) | set(bindings.parents)
+    names = {k:bindings.record(k)[1].get('prefab', KITS+k+'.prefab') for k in kits}
     code = {p.relative_to(root).as_posix():p.read_text() for p in (root/'Crossing/Assets').rglob('*.cs')
             if p.resolve()==p}
     evidence, missing, roles = {}, set(), defaultdict(set)
@@ -120,13 +227,26 @@ def plan(root, source):
                     if name in kits:
                         reverse[source].add(names[name])
                         evidence[path] = sha(root/path)
+    measured = bindings.scale_users(catalogue)
     for kit in kits:
-        master = owner(kit)
+        master = owner(kit, bindings)
         if master:
             reverse[master].add(names[kit])
-        if kit.startswith('Heavy'):
+        for parent in bindings.parents.get(kit, ()):
+            record = bindings.masters[parent]
+            roles[kit].update(record.get('users', ()))
+            roles[kit].update(measured[parent])
+            if not master:
+                # Include every possible use in the affected scope. Grant none ownership.
+                reverse[record['owner']].add(names[kit])
+                if record.get('prefab'):
+                    reverse[record['prefab']].add(names[kit])
+        if source == candidate(kit):
+            reverse[source].add(names[kit])
+            missing.add('staged alternative only '+kit)
+        if kit.startswith(('Heavy','Walker')):
             reverse['Crossing/Assets/Walkers/Resources/CrossingWalker.shader'].add(names[kit])
-        if kit.startswith('CombatHeavy'):
+        if kit.startswith('CombatHeavy') and 'QuayReel' in names:
             reverse[names['QuayReel']].add(names[kit])
         if kit in ('PublicLiftGlass','EastLiftGlass','CutwaterGlass'):
             reverse[VALLEY+'RidgeGlass.mat'].add(names[kit])
@@ -137,51 +257,118 @@ def plan(root, source):
     roles['HeavyFS'].add('FS-Patrol')
     for kit in ('Cutwater','CutwaterGlass','CutwaterGun'):
         roles[kit].add('CU-Cutter')
-    roles['CutwaterGun'].update(('CU-Tower','CU-Base'))
+    roles['ScoutMountCU'].update(('CU-Scout','CU-Tower','CU-Signal'))
+    roles['ScoutPaddleCU'].update(('CU-Tower','CU-Signal'))
+    roles['ScoutFanFS'].add('FS-Signal')
+    for gun, side in (('CutwaterGun','CU'), ('SundogGun','FS')):
+        roles[gun].update((side+'-Tower',side+'-Base'))
     for side in ('CU','FS'):
         roles['PublicLift'].update((side+'-Tower',side+'-Base'))
         roles['PublicLiftGlass'].update(roles['PublicLift'])
     if component:
         contract('Client/RidgeBuildingCabin',component,'source.name.StartsWith("PublicLift_LOD"')
-        catalogue = json.loads((root/SCALE).read_text())
         anchor, = [item['anchor'] for item in catalogue['components'] if item['key']==component]
         require(anchor=='PublicLift','Unknown lift anchor')
         reverse[SCALE].update((names[anchor],names[anchor+'Glass']))
     affected = dependent(reverse,source)
     for name in affected:
         missing.update(unresolved.get(name,()))
-    selected = {k for k in kits if names[k] in affected}
+    selected = only or ({k for k in roles if design in roles[k]} | {k for k in kits if names[k] in affected})
+    for k in selected - kits:
+        missing.add('missing native kit '+k)
+    selected = selected & kits
     if source.startswith(KITS) and '_LOD' in source:
         selected.add(Path(source).stem.split('_LOD')[0])
-    catalogue = json.loads((root/SCALE).read_text())
     evidence[SCALE] = sha(root/SCALE)
     rows = {}
     for k in sorted(selected):
         prefab = input_path(root,names[k])
-        files = list((root/KITS).glob(k+'_LOD*.asset'))
+        parent, record = bindings.record(k)
+        files = sorted(levels[k])
         if prefab.is_file():
             files.append(prefab)
-        elif k not in FAMILIES['Heavy']:
+        elif k not in FAMILIES['Heavy'] and k not in ('WalkerCU','WalkerFS'):
             missing.add('missing prefab '+k)
-        readers = sorted(p for p,s in code.items() if '"'+k+'"' in s)
-        for name in readers:
-            evidence[name] = sha(root/name)
-        master = owner(k)
-        if master:
-            evidence[master] = sha(input_path(root,master))
+        readers = sorted(p for p,s in code.items() if '"'+parent+'"' in s or '"'+k+'_LOD"' in s)
+        if k in FAMILIES['Heavy']:
+            readers.append('Crossing/Assets/Client/RidgeCompany.cs')
+        vessel = 'Crossing/Assets/Client/RidgeVessels.cs'
+        attachment = re.fullmatch(r'(.+)(Glass|Gun|Ramp)', k)
+        if attachment and all(term in code.get(vessel,'') for term in
+                              (f'"{attachment[1]}"',f'key+"{attachment[2]}"')):
+            readers.append(vessel)
+        if not readers:
+            missing.add('unresolved runtime selection '+parent)
+        for name in set(readers):
+            if name in code:
+                evidence[name] = sha(root/name)
+            else:
+                missing.add('missing reader '+name)
+        master = owner(k, bindings)
+        staged = candidate(k)
+        if staged and not input_path(root,staged).is_file():
+            missing.add('missing staged alternative '+staged)
+            staged = None
+        if master and input_path(root,master).is_file():
+            if master not in evidence:
+                evidence[master] = sha(root/master)
+            if k == 'ScoutMountCU' and 'case "ScoutMountCU"' not in (root/master).read_text():
+                missing.add('unresolved author selection '+k)
+        elif master:
+            missing.add('missing editable source '+master)
+        elif len(bindings.parents.get(k, ())) > 1:
+            missing.add('ambiguous editable source '+k+' '+', '.join(sorted(bindings.parents[k])))
         else:
             missing.add('unknown editable source '+k)
-        rows[k] = dict(editable=master, readers=readers,
+        native, metadata = {}, {}
+        for f in files:
+            path = f.relative_to(root).as_posix()
+            native[f.name] = sha(input_path(root,path))
+            meta = input_path(root,path+'.meta')
+            if meta.is_file():
+                metadata[f.name] = sha(meta)
+            else:
+                missing.add('missing metadata '+path)
+        states = {name:bindings.state(KITS+name, digest) for name, digest in native.items()}
+        if not levels[k]:
+            missing.add('missing native levels '+k)
+        expected = set(bindings.levels.get(k, ()))
+        if k in TRANSFER:
+            expected.update(KITS+name+'.asset' for name in keys(TRANSFER[k]) if name.startswith(k+'_LOD'))
+        for path in expected:
+            if Path(path).name not in native:
+                states[Path(path).name] = 'missing'
+                missing.add('missing level '+path)
+        for name in native:
+            path = KITS+name
+            if path+'.meta' in bindings.pins and bindings.state(path+'.meta',metadata.get(name))!='matches':
+                missing.add('metadata differs from reference '+path)
+            if name.endswith('.asset') and prefab.is_file():
+                local = bindings.levels.get(k,{}).get(path)
+                if names[k] not in reverse.get(path, ()):
+                    missing.add('missing prefab link '+path)
+                elif local and (states[name]!='matches' or states[prefab.name]!='matches'):
+                    guid = re.search(r'^guid: ([0-9a-f]{32})$',(root/(path+'.meta')).read_text(),re.M)
+                    if not guid or f'm_Mesh: {{fileID: {local}, guid: {guid[1]}' not in prefab.read_text():
+                        missing.add('changed native ID link '+path)
+        rows[k] = dict(editable=master, source=bindings.state(master,evidence.get(master)) if master else 'unknown',
+            parent=parent, users=sorted(roles[k]), readers=sorted(set(readers)), native_state=states,
+            recorded_materials=record.get('materials',[]), mode=record.get('mode'), candidate_only=staged,
             sockets=[s for s in re.findall(r'^  m_Name: (.+)$',prefab.read_text(),re.M)
-                     if s!=k and '_LOD' not in s] if prefab.is_file() else [],
+                     if s!=parent and '_LOD' not in s] if prefab.is_file() else [],
             catalogue=[d for d in catalogue['designs'] if d['key'] in roles[k]],
-            native={f.name:sha(input_path(root,f.relative_to(root).as_posix())) for f in files},
-            metadata={f.name:sha(input_path(root,f.relative_to(root).as_posix()+'.meta')) for f in files})
+            native=native, metadata=metadata)
+        if k in NATIVE['Tower']:
+            # Equal GUIDs survived the staged export even though its contents changed.
+            rows[k].update(candidate_status='divergent',
+                mode='Edit the current native levels. Preserve their linked prefab. The C# candidate diverged in geometry, material streams and bounds.')
     for name,path in transient.items():
         rows[name] = dict(editable=path,readers=[path],sockets=[],catalogue=[],native={})
     for name in affected:
         if (root/name).is_file():
             evidence[name] = sha(input_path(root,name))
+    if requested is not None:
+        return discovery(bindings, requested, design, catalogue, rows, missing)
     if not rows:
         missing.add('unknown reach '+source)
     return dict(source=source+separator+component, consumers=rows, dependencies=evidence, unknown=sorted(missing),

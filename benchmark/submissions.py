@@ -1,5 +1,6 @@
 """Submit bounded, independent calls. Only isolation.slot admits actual work."""
 from contextlib import contextmanager, suppress
+from itertools import count
 import multiprocessing as mp
 from multiprocessing.connection import wait
 import os
@@ -82,6 +83,10 @@ def _retire(pending):
 def completed(fn, items, width):
     """Yield (input position, result) as calls finish. Use module-level functions.
 
+    Supply an iterable, or a callback that returns the next ready item or None.
+    A callback is queried again after completions while calls remain in flight.
+    Positions for that mode follow submission order.
+
     Spawn keeps the scheduler's lease environment, subprocess groups and signal
     handlers local to each call. A disposable process cannot return to a pool
     queue after catching an interruption inside a nested subprocess guard.
@@ -89,20 +94,27 @@ def completed(fn, items, width):
     """
     width = jobs(width)
     pending = {}
-    source = enumerate(items)
+    if callable(items):
+        positions = count()
+        def pull():
+            item = items()
+            if item is not None:
+                return next(positions), item
+    else:
+        source = enumerate(items)
+        def pull():
+            return next(source, None)
     if width == 1:
-        for index, item in source:
+        while (entry := pull()) is not None:
+            index, item = entry
             yield index, fn(item)
         return
     context = mp.get_context("spawn")
     with _cancel_on_signal():
         try:
             while True:
-                while len(pending) < width:
-                    try:
-                        index, item = next(source)
-                    except StopIteration:
-                        break
+                while len(pending) < width and (entry := pull()) is not None:
+                    index, item = entry
                     reader, send = context.Pipe(duplex=False)
                     child = context.Process(target=_call, args=(send, fn, item))
                     with send:

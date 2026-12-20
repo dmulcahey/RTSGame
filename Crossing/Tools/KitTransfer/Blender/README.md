@@ -15,7 +15,7 @@ Use Cutwater.blend for future edits after acceptance. The Python construction fi
 
 ## Editor transfer
 
-Use the existing Unity Editor version, an isolated clean authoring copy and the kit transfer dependencies. Stage RidgeVertexLayout.cs with RidgeCutwaterTransfer.cs and follow the [vertex data contract](Channels.md). Bring in only the generated FBX as Assets/Editor/Cutwater.fbx. Never ship an Editor copy of the master. Verify preserved identities, extents, color conversion, native UV and normal channels and the complete existing marine assembly. Remove the temporary transfer input from the disposable copy after export. Reopen natively before integration.
+Use the [guarded transfer adapter](../TRANSFER.md) to inspect and update the six current levels in an isolated project. It checks the reviewed source digests and stages the importer before the FBX. Follow the [vertex data contract](Channels.md). Reuse the private authoring Library for alternatives and require an independent native reopen without the FBX before integration.
 
 
 The Blender file is the source. For inspection without export use Atlas preflight. A diagnostic comparison can render held geometry. It never approves a transfer. To export the reviewed file from a disposable checkout use the [isolated slot](../../Atlas/README.md#run-a-production-case) and the [shared background launcher](background.py). It resolves [the Blender executable](Atlas.md#inputs) and the matching trusted exporter. It never runs the authoring generator.
@@ -27,6 +27,6 @@ R="${ATLAS_WRAPPER:-$PWD/benchmark/run-comparison.sh}"
 
 Set DEST to a fresh absolute path outside the checkout under an existing parent. The diagnostic report gives nominal dimensions, material counts, the triangle counts for each level and an FBX digest. The FBX writer can include a new creation time on every run. Verify its current transfer digest and compare the decoded geometry from the native reopen.
 
-Restrict the one-time authoring step to a throwaway project. After the editor script has compiled, import the FBX, run Crossing.Editor.RidgeCutwaterTransfer.Export, remove the temporary file and its meta from that copy, reopen with Crossing.Editor.RidgeCutwaterTransfer.Verify and compare the six native mesh hashes. Preserve every GUID. Only the two native triplets transfer into the client. A successful import still requires a mounted review at 16 and 38 metres and a threshold-level reflected view with the live camera.
+Preserve every GUID. Only the changed native meshes transfer into the client. A successful import still requires a mounted review at 16 and 38 metres and a threshold-level reflected view with the live camera.
 
 Use [the Atlas comparator](Atlas.md) for assembled geometry review before transfer.

@@ -69,7 +69,15 @@ Use one or more IDs with `compare`, `preflight`, `validate`, `preview` or `verif
 
 The [scheduler](../Scheduling.md) controls admission. Independent checks run concurrently by default. Add `--jobs 1` for serial reproduction or `--jobs N` to cap submissions. A single case keeps its usual report. For multiple cases read `assets` in argument order and each `results` list in plan order. A repeated `--check NAME` selection applies to every case. Each case must support the selection.
 
-Use immutable inputs and distinct writable branches. Only the submitting process writes each journal. Each analyzer gets a fresh run folder. Blender and player recipes sharing `ATLAS_SLOT` run one at a time. Keep linked operations in the same case with explicit `requires` edges. Keep transfer, restoration and independent review in their existing order. Never batch two cases when one needs the other's new results.
+Use immutable inputs and distinct writable branches. Only the submitting process writes each journal. Each analyzer gets a fresh run folder. Keep linked operations in the same case with explicit `requires` edges. As soon as a check passes and the journal validates its proof, its dependents can start alongside unfinished independent checks. Keep transfer, restoration and independent review in their existing order. Never batch two cases when one needs the other's new results.
+
+Blender and player recipes default to the shared `ATLAS_SLOT` and take turns there. To use two existing [isolated slots](#declare-and-operate-a-branch), assign each case with `--slot ID=SLOT`. For example, with qualified `heavy-a/Crossing` and `market-b/Crossing` beside the wrapper's `benchmark` directory, preview the assignment on your writable branch.
+
+```sh
+"$A" preflight CU-N14 CU-W01 --cases "$branch" --slot CU-N14=heavy-a --slot CU-W01=market-b --dry-run
+```
+
+Omit `--dry-run` after verifying each setup. Explicit slots must exist even during this preview. Jobs using the same project or the same player executable still take turns. Each new player has private preferences and temporary storage. Keep a prepared session and all dependent views together. Offline checks and reuse need no engine slot.
 
 Each command has a one-hour limit. Set `--timeout SECONDS` to a positive value up to 86400 for a different limit. Analyzers start their clock after admission. The Blender or player wrapper includes its own queue wait. A timeout stops the owned command group, records Hold and preserves the partial log.
 

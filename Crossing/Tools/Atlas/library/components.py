@@ -178,6 +178,16 @@ def search(query='',asset=None,*,root=ROOT,index=INDEX,discover=False):
     """All words must match. Strict search is the only route returning reviewed examples."""
     try:
         root = root.resolve()
+        # A design or kit is independent of the small, historical reviewed-example index.
+        # Keep plate searches and all strict checks on their original verification path.
+        if (discover and index == INDEX and asset and not query
+                and not re.fullmatch(r'[A-Z]{2}-[A-Z]\d{2}', asset.upper())):
+            if __package__:
+                from .uses import plan
+            else:
+                from uses import plan
+            result = plan(root, '', design=asset)
+            return [result] if result else []
         path = root/index
         entries = json.loads(path.read_text())
         if (not isinstance(entries,list) or not entries or

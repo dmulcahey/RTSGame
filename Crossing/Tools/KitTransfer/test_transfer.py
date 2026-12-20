@@ -31,7 +31,9 @@ class Guard(unittest.TestCase):
         self.camera.write_bytes(b'camera')
         self.position.write_bytes(b'position')
         self.key = 'CutwaterGlass_LOD0'
-        for family in t.editor.FAMILIES:
+        for author in t.editor.AUTHORS.values():
+            (self.source/t.editor.TOOLS/author).write_text('source')
+        for family in t.editor.FAMILIES|t.editor.NATIVE:
             for i,key in enumerate(t.editor.keys(family)):
                 path = self.kits/(key+'.asset')
                 size = 3*(88 if family=='Heavy' else 44)
@@ -52,7 +54,7 @@ class Guard(unittest.TestCase):
         self.before = t.workspace.files(self.source)
         st = self.source.stat()
         t.write(self.source/t.workspace.SEAL,dict(path=str(self.source),version=1,device=st.st_dev,
-                inode=st.st_ino,revision='example',files=self.before,executables=[]))
+                inode=st.st_ino,revision='example',owner='fixture',files=self.before,executables=[]))
         self.inputs = ['--camera',str(self.camera),'--position',str(self.position)]
         self.edits = ['--allow',self.key+'=material']
 
@@ -123,6 +125,7 @@ class Guard(unittest.TestCase):
         def stage(origin,root,*args):
             shutil.copytree(origin/t.editor.KITS,root/t.editor.KITS)
             (root/t.editor.FBX).parent.mkdir()
+            (root/'Crossing/Library').mkdir()
             return {}
 
         def run(cmd,**kwargs):
@@ -146,6 +149,8 @@ class Guard(unittest.TestCase):
                         report = f'CUTWATER PASS mode={op.lower()} meshes=6\n'
                         if op=='Export':
                             report += 'sourceSHA256='+t.sha(root/t.editor.FBX)+'\n'
+                            self.assertEqual(kwargs['env']['CROSSING_KIT_BASE'],','.join(
+                                k+'='+t.sha(self.kits/(k+'.asset')) for k in t.editor.keys('Cutwater')))
                         for key in t.editor.keys('Cutwater'):
                             h = t.sha(root/(t.editor.KITS+key+'.asset'))
                             report += f'CUTWATER NATIVE {key} guid=a sha256={h}\n'
@@ -226,6 +231,105 @@ class Guard(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.invoke('export','--expect','wrong')
         self.assertFalse(self.case.exists())
+
+    def test_current_masters_and_exact_native_inventory(self):
+        for family, levels in [('Scout',9),('Tower',12),('PublicLift',3)]:
+            plan = t.main(['inspect',str(self.source),family])
+            self.assertEqual(len(plan['levels']),levels)
+            self.assertEqual(set(plan['inputs']['inputs']),{family} if family=='Scout' else
+                             {k+'.asset' for k in t.editor.keys(family)})
+        author = self.source/t.editor.TOOLS/t.editor.AUTHORS['Tower']
+        plan = t.main(['inspect',str(self.source),'Tower','--master',str(author)])
+        self.assertEqual(plan['inputs']['inputs'],{'Tower':t.sha(author)})
+        other = self.root/'lift'
+        other.mkdir()
+        for key in t.editor.keys('PublicLift'):
+            shutil.copyfile(self.kits/(key+'.asset'),other/(key+'.asset'))
+        args = ['inspect',str(self.source),'PublicLift','--master',str(other)]
+        self.assertEqual(len(t.main(args)['levels']),3)
+        (other/'PublicLift.prefab').write_bytes(b'not allowed')
+        with self.assertRaisesRegex(ValueError,'native tiers'):
+            t.main(args)
+        (other/'PublicLift.prefab').unlink()
+        (other/'PublicLiftGlass_LOD0.asset').unlink()
+        with self.assertRaisesRegex(ValueError,'native tiers'):
+            t.main(args)
+
+    def test_warm_owner_one_import_clean_reopen_and_protected_inputs(self):
+        self.enterContext(patch.object(t.editor,'scripts',return_value=[]))
+        plan = self.invoke('inspect',edits=False)
+        expected = ['--wait','17','--expect',plan['request']]
+        with self.assertRaisesRegex(ValueError,'owner'):
+            self.invoke('export',*expected,'--warm','--owner','other',edits=False)
+        self.assertFalse(self.case.exists())
+        args = [*expected,'--warm','--owner','fixture']
+        slot = t.editor.warm_path(self.source,'Cutwater')
+        with self.simulated_engines() as spans:
+            first = self.invoke('export',*args,edits=False)
+            self.invoke('export',*args,edits=False,case=self.root/'second')
+            self.invoke('reopen','--receipt',first['receipt'],'--wait','17',edits=False)
+            self.assertEqual([s[2][1] for s in spans],['Blender','Import','Export','Blender','Export','Verify'])
+            self.assertEqual(spans[2][0],spans[4][0])
+            self.assertNotEqual(spans[-1][0],spans[4][0])
+            (slot/'editor'/t.editor.KITS/(self.key+'.asset')).write_bytes(b'foreign edit')
+            with self.assertRaisesRegex(ValueError,'Warm project changed'):
+                self.invoke('export',*args,edits=False,case=self.root/'third')
+            self.assertEqual(len(spans),6)
+        self.assertEqual(self.before,t.workspace.files(self.source))
+
+    def test_interrupted_warm_project_recovers_cold(self):
+        expected = ['--wait','17','--expect',self.invoke('inspect',edits=False)['request']]
+        args = [*expected,'--warm','--owner','fixture']
+        with self.simulated_engines('Export'), self.assertRaises(t.subprocess.CalledProcessError):
+            self.invoke('export',*args,edits=False)
+        with self.simulated_engines() as spans:
+            with self.assertRaisesRegex(ValueError,'Interrupted'):
+                self.invoke('recover',*args,edits=False)
+            self.assertFalse(spans)
+            restored = self.invoke('recover',*expected,edits=False)
+            self.assertEqual(restored['status'],'exported')
+            self.assertEqual([s[2][1] for s in spans],['Blender','Import','Export'])
+        self.assertEqual(self.before,t.workspace.files(self.source))
+
+    def test_geometry_reuse_separates_schedule_view_and_source(self):
+        self.mock_engines()
+        initial = self.invoke('inspect')
+        out = self.invoke('export','--expect',initial['request'])
+        def changed_seal(change):
+            path = self.source/change
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_text('changed')
+            seal = self.source/t.workspace.SEAL
+            data = t.read(seal)
+            data['files'] = t.workspace.files(self.source)
+            seal.write_text(json.dumps(data))
+
+        def recover(plan):
+            return self.invoke('recover','--expect',plan['request'],'--receipt',out['receipt'])
+
+        with patch.object(t.editor,'native',side_effect=AssertionError('unexpected engine')):
+            changed_seal('benchmark/isolation.py')
+            changed_seal('Crossing/Assets/Core/Unrelated.cs')
+            self.assertEqual(self.invoke('inspect')['request'],initial['request'])
+            reused = recover(initial)
+            self.assertTrue(reused['provenance_changed'])
+            self.assertFalse(reused['view_changed'])
+            self.camera.write_bytes(b'new angle')
+            other = self.invoke('inspect')
+            self.assertEqual(other['geometry'],initial['geometry'])
+            self.assertNotEqual(other['request'],initial['request'])
+            with self.assertRaisesRegex(ValueError,'digest'):
+                recover(initial)
+            with self.assertRaisesRegex(ValueError,'Different inputs'):
+                self.invoke('reopen','--receipt',out['receipt'])
+            proof = recover(other)
+            self.assertTrue(proof['view_changed'])
+            self.assertEqual(proof['status'],'geometry only')
+            changed_seal('Crossing/Tools/KitTransfer/Blender/cutwater_export.py')
+            stale = self.invoke('inspect')
+            self.assertNotEqual(stale['geometry'],initial['geometry'])
+            with self.assertRaisesRegex(ValueError,'Different geometry'):
+                recover(stale)
 
     def test_bad_paths_and_stale_context(self):
         expected = self.invoke('inspect')['request']

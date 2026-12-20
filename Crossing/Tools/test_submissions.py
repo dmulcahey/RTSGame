@@ -33,6 +33,18 @@ def nested(path):
     return list(submissions.completed(wait_for_cancel, [path], 2))
 
 
+def chain(item):
+    root, name = item
+    if name == 'slow':
+        deadline = time.monotonic() + 10
+        while not (root / 'child').exists():
+            if time.monotonic() > deadline:
+                raise RuntimeError('A slow peer blocked a newly eligible call')
+            time.sleep(.01)
+    (root / name).touch()
+    return name
+
+
 class Submissions(unittest.TestCase):
     def test_process_boundaries_and_indices(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -51,6 +63,28 @@ class Submissions(unittest.TestCase):
         for invalid in ("0", "-1", "a", "9999"):
             with self.assertRaises(ValueError):
                 submissions.jobs(invalid)
+
+    def test_replenish_after_temporarily_empty_queue(self):
+        for width in (2, 4):
+            with self.subTest(width=width), tempfile.TemporaryDirectory() as tmp:
+                ready = [(Path(tmp), name) for name in ('slow', 'parent')]
+                results = []
+                for index, result in submissions.completed(chain, lambda: ready.pop(0) if ready else None, width):
+                    results.append((index, result))
+                    if result == 'parent':
+                        ready.append((Path(tmp), 'child'))
+                self.assertEqual(results[0], (1, 'parent'))
+                self.assertEqual(sorted(results), [(0, 'slow'), (1, 'parent'), (2, 'child')])
+
+    def test_serial_callback_and_static_none(self):
+        ready = [0]
+        results = []
+        for index, result in submissions.completed(int, lambda: ready.pop() if ready else None, 1):
+            results.append((index, result))
+            if not index:
+                ready.append(1)
+        self.assertEqual(results, [(0, 0), (1, 1)])
+        self.assertEqual(list(submissions.completed(str, [None], 1)), [(0, 'None')])
 
     def test_nested_interruption_closes_all_worker_pipes(self):
         with tempfile.TemporaryDirectory() as tmp:

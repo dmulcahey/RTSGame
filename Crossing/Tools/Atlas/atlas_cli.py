@@ -1,9 +1,10 @@
 """Run Atlas procedures against a private, revisioned production contract."""
 import argparse
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass, field
 import fcntl
 from functools import cache
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,7 @@ import background
 import isolation
 import submissions
 DEFAULT = ROOT/'design/review/atlas-pilots/complete/increments'
+PLAYER_ROOT = Path('/private/tmp').resolve()
 ROUTES = {'compare': {'compare'}, 'preflight': {'preflight','bounds'},
           'validate': {'motion','frames','bounds','retained'}, 'preview': set(revisions.UNITY_RECIPES),
           'verify': None}
@@ -38,6 +40,8 @@ def arguments():
     parser.add_argument('ids', metavar='ID', nargs='*')
     parser.add_argument('--jobs', type=submissions.jobs,
                         help='Bound independent checks across cases. Use 1 for serial reproduction.')
+    parser.add_argument('--slot', action='append', default=[], metavar='ID=SLOT',
+                        help='Use an existing isolated mesh slot for this asset. Defaults to ATLAS_SLOT.')
     parser.add_argument('--timeout', type=float, default=3600,
                         help='Wall seconds per command, including any mesh wrapper wait (default: %(default)s)')
     parser.add_argument('--usage-map',type=Path,help='Private worker and stage accounting map')
@@ -55,10 +59,34 @@ def arguments():
     opts = parser.parse_intermixed_args()
     if not 0 < opts.timeout <= 86400:
         parser.error('Choose a positive timeout no greater than a day')
+    if opts.slot and opts.action not in ROUTES:
+        parser.error('--slot is only available for operations that run checks')
     return opts
 
 
-def jobs(root, spec, args):
+def mesh_slot(lane):
+    wrapper = Path(os.getenv('ATLAS_WRAPPER', ROOT/'benchmark/run-comparison.sh')).resolve(strict=True)
+    if wrapper.name != 'run-comparison.sh' or not re.fullmatch('[a-zA-Z0-9_-]+', lane):
+        raise ValueError('Configure ATLAS_SLOT or --slot ID=SLOT and the isolated run-comparison.sh')
+    # Match --mesh's direct-child contract before submitting any part of a batch.
+    project = wrapper.parents[1]/lane/'Crossing'
+    if (not os.access(wrapper, os.X_OK) or not project.is_dir()
+            or any(p.is_symlink() for p in (project.parent, project, project/'Library',
+                                            project/'Builds', project/'Builds/Tools'))):
+        raise ValueError(f'Expected an executable mesh wrapper and isolated slot {project}')
+    return wrapper, project
+
+
+def player_path(root, spec):
+    player = (root/spec['player']).resolve(strict=True)
+    if os.getenv('ATLAS_PLAYER') and player != Path(os.environ['ATLAS_PLAYER']).resolve(strict=True):
+        raise ValueError('ATLAS_PLAYER differs from the revisioned player')
+    if not player.is_relative_to(PLAYER_ROOT) or not os.access(player, os.X_OK):
+        raise ValueError('Only executable disposable offscreen players are supported')
+    return player
+
+
+def jobs(root, spec, args, slot=None):
     """Only known adapters can start processes. All engines use the project wrapper."""
     env=os.environ
     path=lambda key:str((root/spec[key]).resolve(strict=True))
@@ -67,10 +95,8 @@ def jobs(root, spec, args):
     def python():
         return background.tool('atlas','python')
     def wrap(mode,*args):
-        wrapper=Path(env.get('ATLAS_WRAPPER', ROOT/'benchmark/run-comparison.sh')).resolve(strict=True)
-        lane=env.get('ATLAS_SLOT','')
-        if wrapper.name!='run-comparison.sh' or not re.fullmatch('[a-zA-Z0-9_-]+',lane):
-            raise ValueError('Configure ATLAS_SLOT and the isolated run-comparison.sh')
+        lane = slot if slot is not None else env.get('ATLAS_SLOT', '')
+        wrapper, _ = mesh_slot(lane)
         return [str(wrapper),'--mesh',lane,mode,*args]
     if kind in ('compare','preflight'):
         lod=str(spec.get('lod',0))
@@ -88,15 +114,16 @@ def jobs(root, spec, args):
         if kind == 'retained':
             args = Path(path('capture'))/'output'
         else:
-            player=Path(path('player'))
-            if env.get('ATLAS_PLAYER') and player!=Path(env['ATLAS_PLAYER']).resolve(strict=True):
-                raise ValueError('ATLAS_PLAYER differs from the revisioned player')
-            if not player.is_relative_to(Path('/private/tmp').resolve()):
-                raise ValueError('Only disposable offscreen players are supported')
+            player=player_path(root, spec)
             bindings={'assembly':'ATLAS_ASSEMBLY','materials':'ATLAS_INSPECTION','effects':'ATLAS_EFFECTS'}
             params=[v+'='+path(k) for k,v in bindings.items() if k in spec]
-            yield wrap('run','--resource','player','env',*params,'PROOF_FILTER='+spec['groups'],'PROOF_OUT='+str(args),
-                       str(player),'-batchmode','-noaudio','-force-metal','-logFile',str(args/'metal.log'))
+            # Only switch homes inside the wrapper, after the pinned launcher and admission.
+            unset = [arg for key in sorted(env) if key in bindings.values() or key.startswith('CROSSING_WATCH_')
+                     for arg in ('-u', key)]
+            with tempfile.TemporaryDirectory(dir=args.parent, prefix='player-') as home:
+                yield wrap('run','--resource','player','env',*unset,'HOME='+home,'CFFIXED_USER_HOME='+home,
+                           'TMPDIR='+home+'/',*params,'PROOF_FILTER='+spec['groups'],'PROOF_OUT='+str(args),
+                           str(player),'-batchmode','-noaudio','-force-metal','-logFile',str(args/'metal.log'))
         for binding, scripts in revisions.ANALYZERS.items():
             if binding not in spec:
                 continue
@@ -157,7 +184,7 @@ def check_unity_groups(spec, lines):
 
 def run(task):
     """A worker owns just its new run directory. Only the submitter updates the case."""
-    root, name, spec, revision, timeout, folder = task
+    root, name, spec, revision, timeout, slot, folder = task
     start=time.monotonic()
     out=folder/'output'
     if spec['type']!='compare':out.mkdir()
@@ -167,15 +194,18 @@ def run(task):
         if spec['type'] == 'retained':
             with (root/spec['capture']/'output/metal.log').open(errors='replace') as log:
                 result['driver_frames'] = check_unity_groups(spec, log)
-        for i,cmd in enumerate(jobs(root,spec,out)):
+        for i,cmd in enumerate(jobs(root,spec,out,slot)):
             result['commands'].append(cmd)
             # The mesh wrapper takes its own slot. Release it before CPU-only analysis.
             engine = i == 0 and resource(spec) != 'light'
             admission = nullcontext() if engine else isolation.slot('light', 1800, project=folder)
             with (folder/f'{i}.log').open('x') as f, admission:
+                env = dict(os.environ, TMPDIR=str(folder))
+                if engine:
+                    env['ATLAS_SLOT'] = slot
                 try:
                     isolation.command(cmd, cwd=folder, stdout=f, stderr=subprocess.STDOUT, check=True,
-                                      timeout=timeout, env=dict(os.environ, TMPDIR=str(folder)))
+                                      timeout=timeout, env=env)
                 except subprocess.TimeoutExpired as exc:
                     message = (f'{name} timed out after {timeout:g}s. Inspect {i}.log and retry with '
                                '--changed. Increase --timeout SECONDS for a longer operation.')
@@ -201,7 +231,7 @@ def run(task):
 
 
 def record(task, result):
-    root, name, spec, revision, _, folder = task
+    root, name, spec, revision, _, _, folder = task
     if (result['check'] != name or result['revision'] != revision or result['folder'] != str(folder)
             or result['status'] not in ('pass', 'hold') or result['action'] != 'run'
             or result != ledger.parse((folder/'report.json').read_text())):
@@ -273,61 +303,93 @@ def reuse(root, name):
     return dict(action='reuse',check=name,status='pass',folder=folder,geometry=saved.get('geometry'),seconds=0)
 
 
+def engine_slots(planned, opts):
+    """Reserve shared projects and prepared players by physical identity, even through aliases."""
+    def identity(path):
+        info = path.stat()
+        return info.st_dev, info.st_ino
+
+    engines = {key:case for key,case in planned.items() if resource(case.recipes[key[1]]) != 'light'}
+    assets = {root.name for root, _ in engines}
+    overrides = {}
+    for arg in opts.slot:
+        asset, _, lane = arg.partition('=')
+        if asset not in assets or not lane or asset in overrides:
+            raise ValueError(f'Expected one --slot ID=SLOT per selected engine case, got {arg!r}')
+        mesh_slot(lane)
+        overrides[asset] = lane
+    slots = {}
+    for (root, name), case in engines.items():
+        if root.name in overrides:
+            case.report['slot'] = overrides[root.name]
+        if opts.dry_run or (name in case.state['reuse'] and not opts.force):
+            continue
+        lane = overrides.get(root.name, os.getenv('ATLAS_SLOT', ''))
+        _, project = mesh_slot(lane)
+        case.report['slot'] = lane
+        claims = {identity(project)}
+        spec = case.recipes[name]
+        if resource(spec) == 'player':
+            claims.add(identity(player_path(root, spec)))
+        slots[root, name] = lane, claims
+    return slots
+
+
 def execute(cases, opts):
-    """Expand only proven prerequisites. Preserve plan order independently of completion order."""
-    resources = {resource(case.recipes[name]) for case in cases for name in case.names}
-    width = 1 if opts.dry_run else submissions.width(opts.jobs, *resources)
-    while any(len(case.done) != len(case.names) for case in cases):
-        owners, tasks = [], []
-        slot_busy = False
-        for case in cases:
-            for name in case.names:
-                if name in case.done:
-                    continue
-                spec = case.recipes[name]
-                if not opts.dry_run and any(d not in case.done or d not in case.state['reuse']
-                                            for d in spec.get('requires', [])):
-                    continue
-                if name in case.state['reuse'] and not opts.force:
-                    case.done[name] = reuse(case.root, name)
-                elif opts.dry_run:
-                    case.done[name] = dict(action='planned', check=name)
+    """Replenish after each verified completion. Only the parent writes each journal."""
+    pending = {(case.root, name):case for case in cases for name in case.names}
+    slots = engine_slots(pending, opts)
+    resources = [resource(case.recipes[name]) for (_,name), case in pending.items()
+                 if opts.force or name not in case.state['reuse']]
+    width = 1 if opts.dry_run or len(resources) < 2 else min(len(resources), submissions.width(opts.jobs, *resources))
+    active = {}
+    positions = count()
+    failed = False
+
+    def ready():
+        if failed:
+            return None  # Drain already submitted calls, including independent successes.
+        for key, case in list(pending.items()):
+            root, name = key
+            spec = case.recipes[name]
+            if not opts.dry_run and any(d not in case.done or d not in case.state['reuse']
+                                        for d in spec.get('requires', [])):
+                continue
+            if name in case.state['reuse'] and not opts.force:
+                case.done[name] = reuse(root, name)
+            elif opts.dry_run:
+                case.done[name] = dict(action='planned', check=name)
+            else:
+                if resource(spec) == 'light':
+                    lane, claims = None, set()
+                elif key not in slots:
+                    raise ValueError(f'Atlas proof changed during submission. Retry {root.name}/{name}.')
                 else:
-                    # All engine recipes share ATLAS_SLOT and its mutable project.
-                    # Offline analyzers read frozen inputs and only write to their own run.
-                    engine = resource(spec) != 'light'
-                    if engine and slot_busy:
-                        continue
-                    slot_busy |= engine
-                    runs = case.root/'runs'
-                    runs.mkdir(exist_ok=True)
-                    prefix = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ-')
-                    folder = Path(tempfile.mkdtemp(dir=runs, prefix=prefix))
-                    tasks.append((case.root, name, spec, case.report['revision'], opts.timeout, folder))
-                    owners.append(case)
-                    if len(tasks) == width:
-                        break
-            if len(tasks) == width:
-                break
-        if not tasks:
-            if any(len(case.done) != len(case.names) for case in cases):
-                raise ValueError('Unverified Atlas prerequisite. Recheck the case.')
-            break
-        remaining = set(range(len(tasks)))
-        failed = False
-        for index, result in submissions.completed(run, tasks, len(tasks)):
-            if index not in remaining:
+                    lane, claims = slots[key]
+                if any(claims & busy for _, _, busy in active.values()):
+                    continue
+                runs = root/'runs'
+                runs.mkdir(exist_ok=True)
+                prefix = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ-')
+                folder = Path(tempfile.mkdtemp(dir=runs, prefix=prefix))
+                task = (root, name, spec, case.report['revision'], opts.timeout, lane, folder)
+                active[next(positions)] = case, task, claims
+                del pending[key]
+                return task
+            del pending[key]
+        return None
+
+    with closing(submissions.completed(run, ready, width)) as results:
+        for index, result in results:
+            if index not in active:
                 raise ValueError('Unexpected or duplicate Atlas completion')
-            remaining.remove(index)
-            case = owners[index]
-            case.state = record(tasks[index], result)
+            case, task, _ = active.pop(index)
+            case.state = record(task, result)
             case.done[result['check']] = result
             failed |= result['status'] != 'pass'
-        if remaining:
-            raise ValueError('Incomplete Atlas results')
-        if failed:
-            return 1
-    return 0
+    if active or (pending and not failed):
+        raise ValueError('Incomplete Atlas results. Recheck prerequisites and submitted work.')
+    return int(failed)
 
 
 def finish(opts, case):

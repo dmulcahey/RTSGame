@@ -1,8 +1,29 @@
 # Find reusable Atlas components
 
+## Find a design, assembly or native kit
+
+Start in the private checkout with the [mesh skill](../../../../.agents/skills/crossing-atlas-mesh/SKILL.md). Use a design ID for the full assembly, including shared parts. Use a native name to narrow the search. This reads local files without launching an engine.
+
+```sh
+A=Crossing/Tools/Atlas/atlas
+"$A" library --discover --asset CU-Scout
+"$A" library --discover --asset CU-Heavy
+"$A" library --discover --asset CU-Tower
+"$A" library --discover --asset CU-Cutter
+"$A" library --discover --asset Lift-public
+"$A" library --discover --asset CampusTrack
+```
+
+1. Open `originals[primary]` and the full `historical_player` image. Check their states, the recorded camera, receipt, scope and limits. For shared parts, `views` identifies the designs to inspect. The single `example_context` illustrates one use. A historical camera's eye position is distinct from a Watch aim point.
+2. Read `consumers` by native group. Each `editable` is the owner to inspect first. `source` compares it with the frozen release. `native_state` compares individual files beneath `kit_directory`. `changed`, `missing` and `unrecorded` remain distinct. Preserve matching levels, GUIDs, sockets and untouched parts. Check `shared_sources` for other outputs from that author.
+3. Use [fit editing](../../Scale.md#compare-fits-in-one-offscreen-player) only for the listed `fit` keys. For shape changes follow [the authoring guide](../../KitTransfer/README.md) or the indicated [guarded transfer](../../KitTransfer/TRANSFER.md). For example, the Scout mount and paddle share a generator. Both Tower bases and turrets have a divergent C# candidate. Use the current native levels and preserve their linked prefabs. The Campus arm and track belong to the same steering prefab. Preserve that assembly and its original control.
+4. Inspect `users`, `readers` and `runtime`. The first combines known uses and measured assemblies. The others identify current source selections and the historical runtime paths. Check `changed_runtime` and `unknown` before editing. Trace [indirect uses with full hashes](../../KitTransfer/TRANSFER.md#find-indirect-uses). Dynamic selection can escape text tracing and runtime bindings can replace recorded materials. Repeat the affected views in a qualified [offscreen player](../../Watch.md#capture-a-recorded-position) using a current compatible recording. Confirm the whole assembly independently.
+
+This lookup joins the private [Atlas map](../../../../design/review/ridge-foundry/waves/atlas12/plates/README.md), its locked release manifest and the [measured links](../../../../design/review/ridge-foundry/waves/atlas12/scale/assemblies.csv) checked against their receipt. Scale and fit values come from the current [game catalogue](../../../Rules/RidgeScale.json). A runtime-only effect may have no native groups. The map excludes retired figures and read-only rig authors. If inputs are absent in a sealed copy, run discovery in the private checkout and verify the selected files on the copy. Investigate a broken pin or ambiguous owner at the source. Never refresh historical pins to clear a discrepancy. Discovery always leaves assembly approval open.
+
 ## Find stale work without approving it
 
-From the private repository root with the [project launcher](../../dependencies/README.md#python), discover prior work before replacing a master. Search terms are case insensitive and must match the same example.
+Use a plate ID or a search term to inspect the smaller reviewed-example index from the private repository root with the [project launcher](../../dependencies/README.md#python). Search terms are case insensitive and must match the same example.
 
 ```sh
 A=Crossing/Tools/Atlas/atlas

@@ -1,5 +1,7 @@
 """Native half of the private KitTransfer adapter. Use transfer.py for the guarded entry point."""
 from contextlib import contextmanager
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -9,14 +11,15 @@ import sys
 import tempfile
 
 from toolchain import resolve, CLI_ENV
-from workspace import PLUGIN, files, require, sha
+from workspace import PLUGIN, files, input_path, require, sha, unique
 
 KITS = 'Crossing/Assets/Valley/Resources/Valley/Kits/'
 FAMILIES = {'Heavy': ('HeavyCU', 'HeavyFS'), 'Cutwater': ('Cutwater', 'CutwaterGlass')}
+AUTHORS = {'Tower': 'RidgeTowersAuthor.cs', 'Scout': 'RidgeBodyGeometry.cs'}
+NATIVE = {'Tower': ('WatchTowerCU_Base','WatchTowerCU_Turret','WatchTowerFS_Base','WatchTowerFS_Turret'),
+          'Scout': ('ScoutMountCU','ScoutPaddleCU','ScoutFanFS'), 'PublicLift': ('PublicLift','PublicLiftGlass')}
+TOOLS = 'Crossing/Tools/KitTransfer/'
 FBX = 'Crossing/Assets/Editor/Cutwater.fbx'
-# Reproduce the original guarded Cutwater migration. The existing writer also
-# checks each preimage, native ID, renderer, material and the complete assembly.
-PREIMAGE = 'a3661533dd0ce6cb5eb38bd1d3a622ce3b0e7d0c'
 # Two known first-import changes. Neither can enter the collected native payload.
 IMPORTS = {
     'Crossing/Assets/Settings/UniversalRenderPipelineGlobalSettings.asset': (
@@ -32,16 +35,38 @@ OFFLINE = '''(version 1)
 
 
 def keys(family):
-    return [f'{part}_LOD{i}' for part in FAMILIES[family] for i in range(3)]
+    parts = (FAMILIES | NATIVE)[family]
+    return [f'{part}_LOD{i}' for part in parts for i in
+            range({'PublicLift': 2, 'PublicLiftGlass': 1}.get(part,3))]
+
+
+def native_master(family, exchange):
+    return family in NATIVE and (family not in AUTHORS or not (exchange/AUTHORS[family]).is_file())
+
+
+def writer(family):
+    return 'Ridge'+('Native' if family in NATIVE else family)+'Transfer'
 
 
 def scripts(family):
-    yield f'Editor/Ridge{family}Transfer.cs', 'Editor'
+    yield f'Editor/{writer(family)}.cs', 'Editor'
+    if family in NATIVE:
+        for author in AUTHORS.values():
+            yield author, 'Valley'
     if family == 'Cutwater':
         for part in ('Kit', 'Marine'):
             yield f'Editor/Ridge{part}Transfer.cs', 'Editor'
         for part in ('Body', 'Combat', 'Industrial', 'Court', 'Dock', 'Vessel'):
             yield f'Ridge{part}Geometry.cs', 'Valley'
+
+
+def script_inputs(origin,family):
+    selected = list(scripts(family))
+    layout = 'Editor/RidgeVertexLayout.cs'
+    if (origin/TOOLS/layout).is_file():
+        selected.append((layout, 'Editor'))
+    return {f'Crossing/Assets/{assembly}/{Path(source).name}':origin/TOOLS/source
+            for source,assembly in selected}
 
 
 def guard(before, after, outputs, metadata=()):
@@ -76,7 +101,7 @@ def phase(resource, folder, wait):
 def batch(origin, root, folder, family, exchange, mode, wait):
     """Each invocation takes an Editor slot only for execution and drain."""
     import isolation
-    require(mode in ('Import', 'Export', 'Verify') and family in FAMILIES, 'Invalid native operation')
+    require(mode in ('Import', 'Export', 'Verify') and family in FAMILIES | NATIVE, 'Invalid native operation')
     project = root / 'Crossing'
     require(not (project/'Temp/UnityLockfile').exists(), 'Active editor')
     info = resolve('editor', origin/'Crossing')
@@ -86,11 +111,12 @@ def batch(origin, root, folder, family, exchange, mode, wait):
     cmd = ['/usr/bin/sandbox-exec', '-p', OFFLINE, info['paths']['editor'], '-batchmode',
            '-nographics', '-noaudio', '-quit', '-projectPath', project, '-logFile', log]
     if mode != 'Import':
-        cmd += ['-executeMethod', f'Crossing.Editor.Ridge{family}Transfer.{mode}']
+        cmd += ['-executeMethod', f'Crossing.Editor.{writer(family)}.{mode}']
     # Batch Unity needs the installed Editor's existing local licence. Keep
     # Bee's socket path short and .NET state local. Never start a player.
     with tempfile.TemporaryDirectory(prefix='kit-', dir='/private/tmp') as short:
-        with log.with_suffix('.stdout').open('xb') as stdout, phase('editor', folder, wait):
+        reservation = folder if root.parent == folder else root
+        with log.with_suffix('.stdout').open('xb') as stdout, phase('editor', reservation, wait):
             require(not (project/'Temp/UnityLockfile').exists(), 'Active editor')
             current = engine.stat()
             require(os.path.samestat(identity, current) and current.st_mtime_ns == identity.st_mtime_ns
@@ -100,8 +126,17 @@ def batch(origin, root, folder, family, exchange, mode, wait):
             env = dict(os.environ, **CLI_ENV)
             env.update(TMPDIR=short+'/', TMP=short, TEMP=short, DOTNET_CLI_HOME=short)
             env.pop('HEAVY_SOURCE', None)
+            env.pop('CROSSING_KIT_BASE', None)
             if family == 'Heavy':
                 env['HEAVY_SOURCE'] = str(exchange)
+            elif mode == 'Export':
+                baseline = exchange if native_master(family,exchange) else origin/KITS
+                env['CROSSING_KIT_BASE'] = ','.join(
+                    k+'='+sha(baseline/(k+'.asset')) for k in keys(family))
+            if family in NATIVE:
+                env['CROSSING_KIT_FAMILY'] = family
+                env['CROSSING_KIT_KEYS'] = ','.join(keys(family))
+                env['CROSSING_NATIVE_MASTER'] = '1' if native_master(family,exchange) else '0'
             isolation.command(cmd, cwd=project, env=env, stdout=stdout, stderr=subprocess.STDOUT, check=True)
     require(not (project/'Temp/UnityLockfile').exists(), 'Editor did not close')
     require(not os.path.lexists(root/PLUGIN), 'Unexpected window bundle')
@@ -109,12 +144,18 @@ def batch(origin, root, folder, family, exchange, mode, wait):
     if family == 'Heavy':
         require(sorted(re.findall(r'^HEAVY (\w+) \d+ vertices ', text, re.M)) == sorted(keys(family)),
                 'Incomplete Heavy editor report')
+    elif family in NATIVE:
+        require(f'KIT UPDATE PASS mode={mode.lower()} family={family} meshes={len(keys(family))}' in text,
+                'Missing native update result')
+        require(sorted(re.findall(r'^KIT UPDATE (\w+) guid=',text,re.M)) == sorted(keys(family)),
+                'Incomplete native update')
     elif mode != 'Import':
         require(f'CUTWATER PASS mode={mode.lower()} meshes=6' in text, 'Missing Cutwater result')
         if mode == 'Export':
             require('sourceSHA256='+sha(exchange/'Cutwater.fbx') in text, 'FBX digest changed')
-        native = dict(re.findall(r'^CUTWATER NATIVE (\w+) guid=\w+ sha256=(\w+)', text, re.M))
-        require(native == {k: sha(root/(KITS+k+'.asset')) for k in keys(family)}, 'Native digest mismatch')
+        native = re.findall(r'^CUTWATER NATIVE (\w+) guid=\w+ sha256=(\w+)', text, re.M)
+        require(len(native)==len(keys(family)) and
+                dict(native) == {k: sha(root/(KITS+k+'.asset')) for k in keys(family)}, 'Native digest mismatch')
     return info['versions']
 
 
@@ -136,15 +177,9 @@ def stage(origin, root, family, pending=None):
     """Import a clean copy without a shared Library or the disposable FBX."""
     copy_project(origin,root)
     staged = {}
-    selected = list(scripts(family))
-    layout = 'Editor/RidgeVertexLayout.cs'
-    if (origin/'Crossing/Tools/KitTransfer'/layout).is_file():
-        selected.append((layout, 'Editor'))
-    for source, assembly in selected:
-        path = f'Crossing/Assets/{assembly}/{Path(source).name}'
+    for path,original in script_inputs(origin,family).items():
         target = root/path
         require(not target.exists() and not Path(str(target)+'.meta').exists(), 'Occupied '+path)
-        original = origin/'Crossing/Tools/KitTransfer'/source
         shutil.copyfile(original, target)
         staged[path] = sha(original)
     require(not (root/FBX).exists() and not (root/(FBX+'.meta')).exists(), 'Unexpected Cutwater input')
@@ -154,30 +189,95 @@ def stage(origin, root, family, pending=None):
         if pending is not None:
             if (pending/(key+'.asset')).exists():
                 shutil.copyfile(pending/(key+'.asset'), root/name)
-        elif family == 'Cutwater':
-            data = subprocess.check_output(['git', 'show', PREIMAGE+':'+name],
-                       env=dict(os.environ,GIT_NO_LAZY_FETCH='1',GIT_TERMINAL_PROMPT='0'))
-            (root/name).write_bytes(data)
     return staged
 
 
-def native(origin, folder, family, exchange, pending=None, *, wait):
-    root = folder/'editor'
-    root.mkdir()
-    staged = stage(origin, root, family, pending)
+def warm_path(origin, family):
+    # The workspace lease owns this whole tree, including retirement.
+    return origin / 'Crossing/Builds/KitTransfer' / family
+
+
+def warm_state(root, family, owner, manifest):
+    def identity(path):
+        stat = path.stat()
+        require(path.is_dir() and path.resolve()==path and stat.st_uid==os.getuid(), 'Unowned warm folder')
+        return [stat.st_dev,stat.st_ino]
+    return dict(family=family, owner=owner, project=identity(root),
+                library=identity(root/'Crossing/Library'),
+                source=hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest())
+
+
+def check_warm(origin, family, owner):
+    slot = warm_path(origin,family)
+    require(slot.resolve()==slot, 'Indirect warm project')
+    if not slot.exists():
+        return False
+    root = slot/'editor'
+    marker = input_path(slot,'ready.json')
+    require(marker.is_file() and not os.path.lexists(slot/'running.json') and
+            not os.path.lexists(root/'Crossing/Temp/UnityLockfile'), 'Interrupted or active warm project')
+    state = json.loads(marker.read_bytes(),object_pairs_hook=unique)
+    require(state==warm_state(root,family,owner,files(root)), 'Warm project changed or owned by another author')
+    return True
+
+
+def native(origin, folder, family, exchange, pending=None, *, wait, owner=None):
+    require(not owner or pending is None, 'Verification requires a cold import')
+    slot = warm_path(origin,family) if owner else folder
+    root = slot/'editor'
+    reused = bool(owner and check_warm(origin,family,owner))
+    if reused:
+        # Any interruption leaves this cache untrusted. Recover in a clean
+        # attempt. Never guess which subset of a failed Editor write survived.
+        (slot/'ready.json').rename(slot/'running.json')
+        staged = {name:sha(path) for name,path in script_inputs(origin,family).items()}
+        for key in keys(family):
+            path = KITS+key+'.asset'
+            if sha(root/path)!=sha(origin/path):
+                shutil.copyfile(origin/path,root/path)
+    else:
+        if owner:
+            slot.mkdir(mode=0o700,parents=True)
+        root.mkdir()
+        staged = stage(origin, root, family, pending)
+    direct = native_master(family,exchange)
+    if family in AUTHORS:
+        script = AUTHORS[family]
+        name = 'Crossing/Assets/Valley/'+script
+        author = origin/TOOLS/script if direct else exchange/script
+        if sha(author)!=sha(root/name):
+            shutil.copyfile(author,root/name)
+        staged[name] = sha(author)
+    if direct and pending is None:
+        for key in keys(family):
+            target = root/(KITS+key+'.asset')
+            if sha(target)!=sha(exchange/target.name):
+                shutil.copyfile(exchange/target.name,target)
     before = files(root)
     require(all(before[k] == h for k, h in staged.items()), 'Staged writer mismatch')
     metas = {name+'.meta' for name in staged}
     method = 'Verify' if pending is not None else 'Export'
-    writes = {KITS+k+'.asset' for k in keys(family)} if method == 'Export' else set()
+    writes = {KITS+k+'.asset' for k in keys(family)} if method == 'Export' and not direct else set()
     imports = {}
     if family == 'Cutwater' and method == 'Export':
-        batch(origin, root, folder, family, exchange, 'Import', wait)
-        imports = guard(before, files(root), set(), metas)
+        if not reused:
+            batch(origin, root, folder, family, exchange, 'Import', wait)
+            imports = guard(before, files(root), set(), metas)
         shutil.copyfile(exchange/'Cutwater.fbx', root/FBX)
         before = files(root)
         metas = {FBX+'.meta'}
     versions = batch(origin, root, folder, family, exchange, method, wait)
     after = files(root)
-    return dict(scripts=staged, versions=versions, imports=imports,
-                writes=guard(before, after, writes, metas))
+    result = dict(scripts=staged, versions=versions, imports=imports,
+                  writes=guard(before, after, writes, metas), warm=reused)
+    if owner:
+        state = warm_state(root,family,owner,after)
+        with (slot/'next.json').open('x') as stream:
+            json.dump(state,stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if reused:
+            (slot/'running.json').unlink()
+        (slot/'next.json').rename(slot/'ready.json')
+        result['library'] = state['library']
+    return result

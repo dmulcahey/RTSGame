@@ -21,7 +21,8 @@ class AtlasCommands(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.cases = Path(scratch.name)
+        self.cases = Path(scratch.name).resolve()
+        self.enterContext(patch.dict(cli['player_path'].__globals__, PLAYER_ROOT=self.cases))
         self.root = self.cases/"CU-N01"
         ledger.init(self.root, self.root.name, "initial")
         contract = self.root/"contract.json"
@@ -43,9 +44,13 @@ class AtlasCommands(unittest.TestCase):
             "surface":dict(type="frames",trace="basis",cost=1),
         }
         self.save()
-        self.wrapper = self.cases/"run-comparison.sh"
+        self.wrapper = self.cases/"benchmark/run-comparison.sh"
+        self.wrapper.parent.mkdir()
         self.wrapper.write_text("Do not run")
-        env = patch.dict(os.environ,ATLAS_WRAPPER=str(self.wrapper),ATLAS_SLOT="test")
+        self.wrapper.chmod(0o700)
+        for lane in ("test", "other"):
+            (self.cases/lane/"Crossing").mkdir(parents=True)
+        env = patch.dict(os.environ,ATLAS_WRAPPER=str(self.wrapper),ATLAS_SLOT="test",ATLAS_PLAYER="")
         env.start()
         self.addCleanup(env.stop)
         resolver = patch.object(cli["background"], "tool", side_effect=lambda operation, key: key)
@@ -54,8 +59,18 @@ class AtlasCommands(unittest.TestCase):
         self.calls = self.enterContext(patch.object(cli['isolation'], "command", side_effect=self.execute))
         self.admit = self.enterContext(patch.object(cli['isolation'], "slot", side_effect=lambda *a, **kw: nullcontext()))
         self.enterContext(patch.object(cli['submissions'], "width", side_effect=lambda requested,*_: requested or 4))
+        # Run mocked engine commands in-process unless exercising an explicit completion order.
+        completed = cli['submissions'].completed
         self.submit = self.enterContext(patch.object(cli['submissions'], "completed",
-            side_effect=lambda fn, items, width: enumerate(map(fn,items))))
+            side_effect=lambda fn, ready, width: completed(fn, ready, 1)))
+
+    def another_case(self):
+        second = self.cases/'FS-N12'
+        shutil.copytree(self.root,second)
+        c = json.loads((second/'contract.json').read_text())
+        c['asset'] = second.name
+        (second/'contract.json').write_text(json.dumps(c))
+        return second
 
     def save(self):
         (self.root/"commands.json").write_text(json.dumps({"checks":self.checks}))
@@ -73,7 +88,7 @@ class AtlasCommands(unittest.TestCase):
         self.assertTrue(kwargs["check"])
         kwargs["stdout"].write("captured proof\n")
         if "--mesh" in cmd:
-            self.assertEqual(cmd[:4],[str(self.wrapper.resolve()),"--mesh","test","run"])
+            self.assertEqual(cmd[:4],[str(self.wrapper.resolve()),"--mesh",kwargs["env"]["ATLAS_SLOT"],"run"])
             self.assertIn("--background",cmd)
             self.assertIn("--factory-startup",cmd)
             self.assertIn("--offline-mode",cmd)
@@ -126,6 +141,71 @@ class AtlasCommands(unittest.TestCase):
                 list(cli["jobs"](self.root,self.checks["component"],self.cases))
         self.calls.assert_not_called()
 
+    def test_invalid_slot_fails_before_other_submissions(self):
+        second = self.another_case()
+        (self.cases/'link').symlink_to(self.cases/'test')
+        (self.cases/'linked').mkdir()
+        (self.cases/'linked/Crossing').symlink_to(self.cases/'test/Crossing')
+        (self.cases/'other/Crossing/Library').symlink_to(self.cases/'test/Crossing')
+        for pair in ('FS-N12', 'FS-N12=../test', 'FS-N12=missing', 'FS-N12=link',
+                     'FS-N12=linked', 'FS-N12=other', 'ZZ-N01=test', 'CU-N01=test'):
+            with self.subTest(slot=pair), self.assertRaisesRegex(ValueError, 'slot'):
+                self.invoke('verify', second.name, '--slot', 'CU-N01=test', '--slot', pair)
+        self.submit.assert_not_called()
+        self.assertFalse((self.root/'runs').exists())
+        self.assertFalse((second/'runs').exists())
+
+    def test_parallel_slots_are_bound_per_case(self):
+        second = self.another_case()
+        serial = self.submit.side_effect
+        def concurrent(fn, ready, width):
+            a, b = ready(), ready()
+            self.assertIsNone(ready())
+            self.assertEqual(width, 2)
+            yield 1, fn(b)
+            yield 0, fn(a)
+        self.submit.side_effect = concurrent
+        report = self.invoke('preflight', second.name, '--slot', 'FS-N12=other', '--jobs', '2', '--full')
+        self.assertEqual([r['results'][0]['commands'][0][2] for r in report['assets']], ['test','other'])
+        self.assertEqual(os.environ['ATLAS_SLOT'], 'test')
+        self.assertEqual(self.calls.call_count, 2)
+        self.submit.side_effect = serial
+        with patch.dict(os.environ, ATLAS_SLOT=''):
+            # An intact proof needs no new slot or engine.
+            saved = self.invoke('preflight', second.name, '--changed')
+        self.assertEqual([r['results'][0]['action'] for r in saved['assets']], ['reuse','reuse'])
+        self.assertEqual(self.calls.call_count, 2)
+
+    def test_shared_player_serializes_across_slots_and_gets_private_homes(self):
+        self.checks['surface'] = dict(type='inspection', groups='Market', player='basis')
+        (self.root/'basis').chmod(0o700)
+        self.save()
+        second = self.another_case()
+        (second/'basis').unlink()
+        (second/'basis').hardlink_to(self.root/'basis')
+        def shared(fn, ready, width):
+            first = ready()
+            self.assertIsNone(ready())
+            yield 0, fn(first)
+            yield 1, fn(ready())
+        homes = []
+        def capture(cmd, **kwargs):
+            self.assertEqual(cmd[:6], [str(self.wrapper.resolve()), '--mesh',
+                kwargs['env']['ATLAS_SLOT'], 'run', '--resource', 'player'])
+            home = Path(next(x for x in cmd if x.startswith('HOME=')).split('=', 1)[1])
+            self.assertTrue(home.is_dir() and home.parent == kwargs['cwd'])
+            self.assertIn('CFFIXED_USER_HOME='+str(home), cmd)
+            self.assertIn('TMPDIR='+str(home)+'/', cmd)
+            self.assertEqual(cmd[cmd.index('ATLAS_INSPECTION')-1], '-u')
+            homes.append(home)
+            Path(cmd[-1]).write_text("ENTER Market\nCHECK-PASS Market\nPASS siting driver 5 frames\n")
+        self.submit.side_effect = shared
+        self.calls.side_effect = capture
+        with patch.dict(os.environ, ATLAS_INSPECTION='unrelated'):
+            self.invoke('preview', second.name, '--slot', 'FS-N12=other')
+        self.assertEqual(len(set(homes)), 2)
+        self.assertFalse(any(h.exists() for h in homes))
+
     def test_exact_unity_groups(self):
         check = cli["check_unity_groups"]
         # Supplemental controls are explicitly selected. The driver's order
@@ -155,7 +235,8 @@ class AtlasCommands(unittest.TestCase):
         self.calls.assert_not_called()
 
     def test_group_hold_stops_analysis_and_invalidates_reuse(self):
-        def capture(root, spec, output):
+        (self.root/'basis').chmod(0o700)
+        def capture(root, spec, output, slot):
             (output/"metal.log").write_text("ENTER Market\nCHECK-PASS Market\n"
                                            "CHECK-PASS Market\nPASS siting driver 5 frames\n")
             yield ["frames"]
@@ -289,40 +370,59 @@ class AtlasCommands(unittest.TestCase):
         self.calls.assert_not_called()
 
     def test_ready_checks_reverse_completion_and_forced_prerequisite(self):
-        batches = []
-        def reverse(fn, tasks, width):
-            batches.append([task[1] for task in tasks])
-            self.assertEqual(width,len(tasks))
-            for i in reversed(range(width)):
-                yield i,fn(tasks[i])
+        def reverse(fn, ready, width):
+            self.assertEqual(width, 3)
+            slow, parent = ready(), ready()
+            self.assertEqual((slow[1],parent[1]), ('surface','component'))
+            self.assertIsNone(ready())
+            yield 1, fn(parent)
+            child = ready()
+            self.assertEqual(child[1], 'motion')
+            self.assertIsNone(ready())
+            yield 2, fn(child)
+            yield 0, fn(slow)
+        serial = self.submit.side_effect
         self.submit.side_effect = reverse
         for flag in ('--changed','--force'):
-            batches.clear()
             report = self.invoke('verify',flag)
-            self.assertEqual(batches,[['surface','component'],['motion']])
             self.assertEqual([r['check'] for r in report['results']],['surface','component','motion'])
             self.assertEqual(len({r['folder'] for r in report['results']}),3)
         self.assertEqual([c.args[0] for c in self.admit.call_args_list],['light']*4)
         self.assertEqual(len({c.kwargs['project'] for c in self.admit.call_args_list}),4)
-        batches.clear()
+        self.submit.side_effect = serial
         self.invoke('verify','--force','--jobs','1')
-        self.assertEqual(batches,[['surface'],['component'],['motion']])
+        self.assertEqual(self.submit.call_args.args[2], 1)
+
+    def test_analyzer_inherits_the_active_lease(self):
+        self.admit.side_effect = lambda *a, **kw: patch.dict(os.environ, MERIDIAN_OWNER='lease-owner')
+        self.invoke('verify', '--check', 'surface')
+        self.assertEqual(self.calls.call_args.kwargs['env']['MERIDIAN_OWNER'], 'lease-owner')
+        self.assertEqual(self.submit.call_args.args[2], 1)
 
     def test_one_engine_slot_and_multiple_case_journals(self):
-        second = self.cases/'FS-N12'
-        shutil.copytree(self.root,second)
-        c = json.loads((second/'contract.json').read_text())
-        c['asset'] = second.name
-        (second/'contract.json').write_text(json.dumps(c))
+        second = self.another_case()
+        def shared(fn, ready, width):
+            surface, first, peer = ready(), ready(), ready()
+            self.assertEqual([t[1] for t in (surface, first, peer)], ['surface', 'component', 'surface'])
+            self.assertEqual(peer[0], second)
+            self.assertIsNone(ready())  # The second engine cannot share the mutable project.
+            yield 1, fn(first)
+            child, other = ready(), ready()
+            self.assertEqual([child[1], other[1]], ['motion', 'component'])
+            yield 4, fn(other)
+            yield 5, fn(ready())
+            yield 3, fn(child)
+            yield 0, fn(surface)
+            yield 2, fn(peer)
+        serial = self.submit.side_effect
+        self.submit.side_effect = shared
         report = self.invoke('verify',second.name)
+        self.submit.side_effect = serial
         self.assertEqual([r['asset'] for r in report['assets']],[self.root.name, second.name])
         for case in (self.root,second):
             history = ledger.history(case)
             self.assertTrue(all(row['asset']==case.name for row in history))
             self.assertCountEqual([r['event']['check'] for r in history if r['event']['kind']=='check'],self.checks)
-        groups = [call.args[1] for call in self.submit.call_args_list]
-        self.assertEqual(len({task[0] for task in groups[0]}),2)
-        self.assertTrue(all(sum(cli['resource'](task[2])!='light' for task in group)<=1 for group in groups))
         with patch("evidence.usage.report",return_value={"count":1}) as usage:
             report = self.invoke('verify',second.name,'--usage-map','private.json')
             usage.assert_called_once_with(Path('private.json'))
@@ -336,8 +436,8 @@ class AtlasCommands(unittest.TestCase):
                 self.invoke('verify')
 
     def test_abort_reuses_only_completed_proof(self):
-        def interrupt(fn,tasks,width):
-            yield 0,fn(tasks[0])
+        def interrupt(fn,ready,width):
+            yield 0,fn(ready())
             raise KeyboardInterrupt
         normal = self.submit.side_effect
         self.submit.side_effect = interrupt
@@ -363,11 +463,33 @@ class AtlasCommands(unittest.TestCase):
         self.assertEqual(report['states']['component'],'hold')
         self.assertEqual(report['states']['surface'],'pass')
 
+    def test_hold_drains_only_inflight_and_retry_preserves_peer(self):
+        self.checks['cost'] = dict(type='frames', trace='basis', cost=20)
+        self.save()
+        def fail_first(fn, ready, width):
+            slow, engine = ready(), ready()
+            with patch.object(cli['isolation'], 'command', side_effect=subprocess.CalledProcessError(17, ['engine'])):
+                yield 1, fn(engine)
+            self.assertIsNone(ready())
+            yield 0, fn(slow)
+            self.assertIsNone(ready())
+        serial = self.submit.side_effect
+        self.submit.side_effect = fail_first
+        report, code = cli['main'](self.options('verify', '--jobs', '2'))
+        self.assertEqual(code, 1)
+        self.assertEqual(report['unstarted'], ['motion','cost'])
+        self.assertEqual([r['status'] for r in report['results']], ['pass','hold'])
+        self.submit.side_effect = serial
+        retry = self.invoke('verify', '--changed')
+        self.assertEqual([r['action'] for r in retry['results']], ['reuse','run','run','run'])
+        self.assertEqual(retry['results'][0]['folder'], report['results'][0]['folder'])
+
     def test_reject_missing_duplicate_and_substituted_completion(self):
-        def break_inventory(fn,tasks,width):
+        def break_inventory(fn,ready,width):
+            first, other = ready(), ready()
             if mode=='missing':
                 return
-            result=fn(tasks[0])
+            result=fn(first)
             if mode=='substituted':
                 yield 1,result
             else:
@@ -380,8 +502,8 @@ class AtlasCommands(unittest.TestCase):
             self.assertNotIn('motion',self.invoke('inspect')['reuse'])
 
     def test_changed_input_during_submission_refuses_journal_entry(self):
-        def change(fn,tasks,width):
-            result=fn(tasks[0])
+        def change(fn,ready,width):
+            result=fn(ready())
             (self.root/'trace').write_text('changed')
             yield 0,result
         self.submit.side_effect = change
@@ -390,9 +512,10 @@ class AtlasCommands(unittest.TestCase):
         self.assertEqual(self.invoke('inspect')['reuse'],[])
 
     def test_lost_proof_before_final_report(self):
-        def lose(fn,tasks,width):
-            yield 0,fn(tasks[0])
-            (tasks[0][-1]/'0.log').unlink()
+        def lose(fn,ready,width):
+            task = ready()
+            yield 0,fn(task)
+            (task[-1]/'0.log').unlink()
         self.submit.side_effect = lose
         with self.assertRaisesRegex(ValueError,'no longer valid'):
             self.invoke('verify','--check','surface')
