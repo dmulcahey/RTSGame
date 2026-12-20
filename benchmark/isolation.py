@@ -47,6 +47,7 @@ MAX_SCATTER = .25
 # A continuous stream cannot postpone the oldest experiment indefinitely.
 CALIBRATION_IDLE_S = 3
 CALIBRATION_YIELD_S = 45
+LEGACY_PROBE_S = 120
 # CPU equivalents, working set in MiB and fraction of the functional GPU budget.
 COST = dict(light=(.5, 256, 0), managed=(1.5, 2048, 0), native=(.875, 1536, 0),
             editor=(3, 7680, .12), player=(1.5, 3072, .125),
@@ -372,6 +373,39 @@ def _fit(active, prior, cost, host, reduction):
     return True
 
 
+def _legacy_possible(state):
+    """Only drain for unaccounted lock users or when inspection is unavailable.
+
+    Older launchers wait with the compatibility file open but do not register.
+    _watch forks a guard which inherits the active owner's descriptor. The
+    actual flock is still mandatory on every admission, including after a probe.
+    """
+    if sys.platform != 'darwin':
+        return True
+    registered = {j['pid']: j['lease'] for j in state['jobs']}
+    pins = {j['lease'] for j in (*state['jobs'], *state.get('calibrations', ()))}
+    try:
+        # A child can be a legacy caller too. Only count an inherited guard
+        # when it also has an open handle to a live registration.
+        folder = _directory()
+        listing = subprocess.check_output(['/usr/sbin/lsof', '-nP', '-Fpn', str(LOCK),
+                                           *(str(folder / pin) for pin in sorted(pins))],
+                                          text=True, stderr=subprocess.DEVNULL, timeout=2)
+        handles = {}
+        opened = None
+        for line in listing.splitlines():
+            if line.startswith('p'):
+                opened = handles.setdefault(int(line[1:]), set())
+            elif line.startswith('n') and opened is not None:
+                opened.add(Path(line[1:]).name)
+        if not handles or any(not {LOCK.name, pin} <= handles.get(pid, set())
+                              for pid, pin in registered.items()):
+            return True
+        return any(LOCK.name not in files or files.isdisjoint(pins) for files in handles.values())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+
+
 def _admit(state, job, lease, receipt):
     jobs = state['jobs']
     prior = [item for item in jobs[:jobs.index(job)] if not item['active']]
@@ -417,19 +451,22 @@ def _admit(state, job, lease, receipt):
             return 'class limit'
         if not _fit(active, prior, job['cost'], hardware(), reduction):
             return 'aggregate CPU, memory or GPU budget'
-    # The old queue polls EX every 250 ms without registering. Bound continuous
-    # cohorts of SH traffic so even a pre-upgrade waiter gets an empty interval.
+    # The old queue polls EX every 250 ms without registering. Avoid freezing
+    # other classes for the entire tail of a long build on a modern-only host.
     now = time.monotonic()
     if not active and now - state.get('idle_since', now) >= .35:
         state.pop('cohort', None)
         state.pop('handover', None)
-    if not trial and now - state.get('cohort', now) >= 120:
-        if active:
+        state.pop('draining', None)
+    if not trial and now - state.get('cohort', now) >= LEGACY_PROBE_S:
+        if active and (state.get('draining') or _legacy_possible(state)):
+            state['draining'] = True
             return 'draining shared cohort'
-        if now < state.setdefault('handover', now + .35):
+        if not active and now < state.setdefault('handover', now + .35):
             return 'legacy handover'
-        state.pop('cohort', None)
+        state['cohort'] = now
         state.pop('handover', None)
+        state.pop('draining', None)
     # A calibration is logically exclusive in the registry. Every member also
     # holds SH against old EX launchers in case the calibration driver dies.
     lock = fcntl.LOCK_EX if resource == 'measure' else fcntl.LOCK_SH
@@ -491,7 +528,13 @@ def _calibration_ready(state, lease, wait):
     now = time.monotonic()
     since = head.setdefault('eligible', now)
     quiet = not state['jobs'] and now - state.get('idle_since', -CALIBRATION_IDLE_S) >= CALIBRATION_IDLE_S
-    if not quiet and now - since < min(CALIBRATION_YIELD_S, wait / 2):
+    # A trial cannot start until the current owners finish anyway. Keep
+    # unrelated lanes open during that time. Freeze this set only once, so a
+    # stream of new arrivals cannot perpetually move the drain boundary.
+    active = {j['lease'] for j in state['jobs'] if j.get('active')}
+    original = head.setdefault('owners', sorted(active))
+    if (not quiet and now - since < wait / 2 and
+            (now - since < CALIBRATION_YIELD_S or active.intersection(original))):
         return False
     pending.pop(0)
     return True

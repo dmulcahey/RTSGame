@@ -490,6 +490,57 @@ class Isolation(unittest.TestCase):
         self.assertTrue(ready('second', 2 * edge + isolation.CALIBRATION_IDLE_S))
         self.assertEqual(state['calibrations'], [])
 
+    def test_trial_backfills_a_long_build_but_new_arrivals_cannot_extend_its_wait(self):
+        old = dict(resource='editor', lease='long', active=True)
+        new = dict(resource='managed', lease='new', active=True)
+        state = {'jobs': [old]}
+        def ready(at):
+            with mock.patch.object(isolation.time, 'monotonic', return_value=at):
+                return isolation._calibration_ready(state, 'experiment', 600)
+        self.assertFalse(ready(0))
+        state['jobs'].append(new)
+        self.assertFalse(ready(isolation.CALIBRATION_YIELD_S + 1))
+        state['jobs'].remove(old)
+        self.assertTrue(ready(isolation.CALIBRATION_YIELD_S + 2))
+        self.assertEqual(state['calibrations'], [])
+        self.assertFalse(ready(100))
+        self.assertTrue(ready(400))
+
+    def test_legacy_probe_guards_waiters_and_skips_only_accounted_holders(self):
+        state = dict(jobs=[dict(pid=1, lease='a'), dict(pid=2, lease='b')],
+                     calibrations=[dict(lease='c')])
+        owners = ''.join(f'p{pid}\nf3\nn/tmp/lock\nf5\nn/tmp/{pin}\n'
+                         for pid, pin in enumerate('abca', 1))
+        with mock.patch.object(isolation.sys, 'platform', 'darwin'), \
+                mock.patch.object(isolation.subprocess, 'check_output') as handles:
+            for raw, expected in ((owners, False), (owners+'p9\nf3\nn/tmp/lock\n', True),
+                                  (owners.replace('/b', '/a'), True), ('', True),
+                                  ('p1\n', True), ('p?\n', True)):
+                handles.return_value = raw
+                self.assertEqual(isolation._legacy_possible(state), expected)
+            handles.side_effect = PermissionError()
+            self.assertTrue(isolation._legacy_possible(state))
+
+    def test_long_cohort_admits_parallel_work_unless_legacy_possible(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy), mock.patch.object(
+                    isolation, '_legacy_possible', return_value=legacy) as probe:
+                with isolation.slot('editor', project=self.project('editor'+str(legacy))):
+                    with isolation._registry() as state:
+                        state['cohort'] = time.monotonic() - isolation.LEGACY_PROBE_S - 1
+                    result = self.project('followup'+str(legacy))
+                    with mock.patch.dict(os.environ, clear=True):
+                        if legacy:
+                            for _ in range(2):
+                                with self.assertRaisesRegex(SystemExit, 'draining shared cohort'):
+                                    with isolation.slot('native', project=result):
+                                        self.fail('starved an older launcher')
+                        else:
+                            with isolation.slot('native', project=result):
+                                self.assertEqual(sum(j['active'] for j in self.jobs()), 2)
+                    probe.assert_called_once()
+                self.assertFalse(self.jobs())
+
     def test_live_calibration_queue_allows_followup_work_and_cleans_dead_waiters(self):
         def pending():
             return isolation._read(isolation._directory()/'queue.json', {}).get('calibrations', [])
