@@ -77,10 +77,17 @@ namespace Crossing
         private static byte[] WatchImage(RenderTexture texture, out string pixelsSha256)
         {
             var previous = RenderTexture.active;
+            bool srgb = GL.sRGBWrite;
+            RenderTexture? display = null;
             var frame = new Texture2D(texture.width, texture.height, TextureFormat.RGB24, false);
             try
             {
-                RenderTexture.active = texture;
+                // Convert only the finished image to display sRGB, never the lighting input.
+                display = RenderTexture.GetTemporary(texture.width, texture.height, 0,
+                    RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+                GL.sRGBWrite = display.sRGB;
+                Graphics.Blit(texture, display);
+                RenderTexture.active = display;
                 frame.ReadPixels(new Rect(0, 0, texture.width, texture.height), 0, 0, false);
                 frame.Apply(false);
                 var pixels = frame.GetPixels32();
@@ -88,7 +95,13 @@ namespace Crossing
                 pixelsSha256 = WatchDigest(frame.GetRawTextureData());
                 return frame.EncodeToPNG();
             }
-            finally { RenderTexture.active = previous; Destroy(frame); }
+            finally
+            {
+                RenderTexture.active = previous;
+                GL.sRGBWrite = srgb;
+                if (display != null) RenderTexture.ReleaseTemporary(display);
+                Destroy(frame);
+            }
         }
 
         [Serializable]

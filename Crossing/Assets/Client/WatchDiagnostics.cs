@@ -8,6 +8,8 @@ using UnityEngine;
 using Unity.Profiling;
 using UnityEngine.Profiling;
 using UnityEngine.Rendering;
+using UnityEngine.Experimental.Rendering;
+using UnityEngine.Rendering.Universal;
 
 namespace Crossing
 {
@@ -80,8 +82,20 @@ namespace Crossing
             int starts = int.Parse(Setting("STARTS"));
             side = Setting("WEST") == "FarShore" ? Side.FarShore : Side.Custodians;
             var lens = ridge!.Lens;
-            var texture = new RenderTexture(1440, 900, 24);
+            // URP inherits an offscreen target's format for the intermediate scene.
+            // Match the ordinary PC camera so emission survives until grading.
+            var color = SystemInfo.GetGraphicsFormat(DefaultFormat.LDR);
+            if (lens.allowHDR && GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset pipeline
+                && pipeline.supportsHDR)
+            {
+                bool packed = !Graphics.preserveFramebufferAlpha
+                    && pipeline.hdrColorBufferPrecision == HDRColorBufferPrecision._32Bits
+                    && SystemInfo.IsFormatSupported(GraphicsFormat.B10G11R11_UFloatPack32, GraphicsFormatUsage.Blend);
+                color = packed ? GraphicsFormat.B10G11R11_UFloatPack32 : GraphicsFormat.R16G16B16A16_SFloat;
+            }
+            var texture = new RenderTexture(1440, 900, 24, color);
             if (!texture.Create()) throw new InvalidOperationException("Could not allocate the Watch frame.");
+            Debug.Log($"Watch camera target {texture.graphicsFormat}, {QualitySettings.activeColorSpace} space");
             lens.targetTexture = texture;
             lens.aspect = (float)texture.width / texture.height;
             var cameras = GetComponentsInChildren<Camera>(true).OrderBy(c => c.depth).ToArray();

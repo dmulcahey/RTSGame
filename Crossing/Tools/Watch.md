@@ -12,6 +12,8 @@ The development-only build lives in Crossing/Builds/Diagnostics. Never install o
 
 ## Capture a recorded position
 
+For color comparisons, check the `Watch camera target` line in both Unity logs. Watch uses the PC camera's HDR working format where supported, then writes a display-referred sRGB PNG after grading. Older captures with an 8-bit working target can flatten bright details and change the hue of lamps. Use the same validated capture path on both sides of a lighting comparison. Retain unaffected geometry evidence. This offscreen check does not verify an HDR monitor.
+
 Each live cycle now writes `cycle-N.rcm`, including warm-up cycle 0. The player verifies the recording from its opening state before leaving that cycle. A failure during play also attempts to retain `failed.rcm`. Use the first measured cycle from the overview run above, or substitute an authorized local recording from the same simulation version.
 
 ```sh
