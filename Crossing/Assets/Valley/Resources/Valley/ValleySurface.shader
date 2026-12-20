@@ -662,7 +662,7 @@ Shader "Crossing/ValleySurface"
                 }
             }
 
-            float3 Apron(float2 p, float2 lanes, bool shelf, out float paved, out float wetness, out float meadow,
+            float3 Apron(float2 p, float2 lanes, bool shelf, float outerMargin, out float paved, out float wetness, out float meadow,
                 out float2 ridges)
             {
                 ridges = 0;
@@ -842,6 +842,16 @@ Shader "Crossing/ValleySurface"
                     float edgeFade = smoothstep(5.4,6.99,z) * smoothstep(54,68,x);
                     float coverage = max(verge,edgeFade) * (1-asphalt);
                     meadow = coverage;
+                    // The open grades break into low sod, gravel fans and
+                    // exposed fines. Broad shelves of stone follow the same
+                    // drainage as the apron, with short gaps in the turf.
+                    // Preserve the scanned relief and all graded surfaces.
+                    float loose = smoothstep(3,9,margin)*smoothstep(0,9,-outerMargin);
+                    float bars = smoothstep(.125,.325,seam+.52*(pockets-.22));
+                    float exposed = smoothstep(.024,.080,sediment.b+.36*(sediment.r-sediment.g));
+                    float3 shingle = sediment*float3(1.08,1.21,1.54)+float3(.02,.024,.029);
+                    float3 grass = turf*lerp(float3(.84,.99,.87),float3(1.24,1.10,.96),bars);
+                    turf = lerp(turf,lerp(grass,shingle,bars*exposed*.71),loose);
                     color = lerp(color,turf,coverage);
                     // Compacted gravel only where the landings meet the
                     // ward fronts. Keep broken, permeable margins elsewhere.
@@ -926,6 +936,10 @@ Shader "Crossing/ValleySurface"
                 float reach = smoothstep(0,.7,rise) * exp(-.058*rise)
                             * (1 - smoothstep(5.2,10,abs(i.world.z)));
                 float2 uv = DominantUV(i.local, i.localNormal);
+                // Signed metres outside the apron. The surveyed upper
+                // shelf extends the dressed ground through the north edge.
+                float2 outside = abs(i.world.xz-float2(0,13))-float2(243,69);
+                float margin = max(outside.x,min(outside.y,(i.edges.w+1.5)*20));
                 UNITY_BRANCH
                 if (_Surface < .5 && _FlushDeck > .5)
                 {
@@ -990,12 +1004,11 @@ Shader "Crossing/ValleySurface"
                     }
                     if (terraceTurf > 0) n = normalize(n+float3(turfSlope.x,0,turfSlope.y)*terraceTurf);
                 }
-                else if (_Surface < .5 || (_Surface < 1.5 && _FlushDeck > .5 && i.edges.w < -.5 &&
-                         abs(i.world.x) < 243 && (abs(i.world.z-13) < 69 || i.edges.w < -1.5)))
+                else if (_Surface < .5 || (_Surface < 1.5 && _FlushDeck > .5 && i.edges.w < -.5 && margin < 0))
                 {
                     float paved, meadow;
                     float2 ridges;
-                    albedo = Apron(i.world.xz, i.edges.xy, i.edges.w < -1.5, paved, wetness, meadow,ridges);
+                    albedo = Apron(i.world.xz, i.edges.xy, i.edges.w < -1.5, margin, paved, wetness, meadow,ridges);
                     if (_FlushDeck < .5) albedo *= lerp(i.color.rgb,float3(1,1,1),meadow);
                     float2 s = i.world.xz * .258 + float2(.44,.08), t = i.world.xz * .121;
                     float3 gravelN = UnpackNormal(SAMPLE_TEXTURE2D(_SoilBump,sampler_Stone,s));
@@ -1019,7 +1032,11 @@ Shader "Crossing/ValleySurface"
                         float moisture;
                         float2 turfSlope;
                         float3 turf = Catchment(i.world.xz,moisture,turfSlope);
-                        turf *= lerp(1, i.color.rgb * 2, .82);
+                        // Both materials meet on the same undressed turf.
+                        // Ease in the baked hillside tint and stone on the
+                        // outside only. Never extend haul marks off the apron.
+                        float bank = smoothstep(0,lerp(6,10,i.color.g),margin);
+                        turf *= lerp(1,i.color.rgb*2,.82*bank);
                         // Follow the strike of the exposed layers. A second,
                         // rotated bedding scale breaks the scan repetition.
                         float2 face = float2(i.world.x*.69+i.world.z*.73,
@@ -1030,10 +1047,10 @@ Shader "Crossing/ValleySurface"
                             float2(i.world.x-i.world.z*.72,i.world.y+i.world.x*.24)*.031 + .12*strata.r).rgb;
                         float3 outcrop = i.color.rgb * (.16+1.63*strata+1.38*chunks);
                         float exposure = 1-smoothstep(.55,.93,n.y+.19*(moisture-.5)+.26*(chunks.r-.23));
-                        exposure *= smoothstep(0,1.45,i.world.y);
+                        exposure *= bank*smoothstep(0,1.45,i.world.y);
                         // Dressed terraces are horizontal, with a narrow dark
                         // spill edge, separated by bare vertical risers.
-                        float field = i.edges.z * smoothstep(.83,.98,n.y);
+                        float field = bank*i.edges.z * smoothstep(.83,.98,n.y);
                         float bed = i.world.y/2.35;
                         float parcel = floor(bed+.42);
                         float age = frac(parcel*.618 + (i.world.x < 0 ? .48 : 0));
@@ -1048,7 +1065,7 @@ Shader "Crossing/ValleySurface"
                         float3 cleavage = UnpackNormal(SAMPLE_TEXTURE2D(_StoneBump,sampler_Stone,rockUV));
                         n = Relief(i.world,rockUV,n,cleavage,.63*exposure);
                         n = normalize(n+float3(turfSlope.x,0,turfSlope.y)*(1-exposure)*(1-field));
-                        roughness = .84 - .17*exposure;
+                        roughness = lerp(.81,.84,bank) - .17*exposure;
                     }
                     else
                     {
