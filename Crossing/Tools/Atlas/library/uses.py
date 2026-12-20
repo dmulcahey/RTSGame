@@ -267,8 +267,9 @@ def plan(root, source, *, design=None):
             roles[kit].add('CU-Base')
         if kit in ('DepotCanopyCU', 'DepotCanopyFS'):
             roles[kit].add(kit[-2:]+'-Depot')
-        if kit == 'PatrolCU':
-            roles[kit].update(('CU-Patrol','CU-Ferry'))
+        if kit in ('PatrolCU','WorkerCU','WorkerFS'):
+            side=kit[-2:]
+            roles[kit].update((side+'-'+kit[:-2],side+'-Ferry'))
         reverse[master].add(names[kit])
         reverse[master.removesuffix('.blend')+'.json'].add(names[kit])
         previous = previous_owner(kit, bindings)
@@ -346,7 +347,7 @@ def plan(root, source, *, design=None):
         elif k not in DIRECT:
             missing.add('missing prefab '+k)
         readers = sorted(p for p,s in code.items() if '"'+parent+'"' in s or '"'+k+'_LOD"' in s)
-        if k == 'PatrolCU':
+        if k in ('PatrolCU','WorkerCU','WorkerFS'):
             readers.extend(('Crossing/Assets/Client/RidgeField.cs','Crossing/Assets/Client/RidgeVessels.cs'))
         if k in FAMILIES['Heavy']:
             readers.append('Crossing/Assets/Client/RidgeCompany.cs')

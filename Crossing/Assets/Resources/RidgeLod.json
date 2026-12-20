@@ -236,6 +236,8 @@
     {"name": "WalkerCU","profile": "chassis"},
     {"name": "WalkerFS","profile": "chassis"},
     {"name": "PatrolCU","profile": "chassis"},
+    {"name": "WorkerCU","profile": "chassis"},
+    {"name": "WorkerFS","profile": "chassis"},
     {"name": "WardBraceCU","profile": "BailiffCU"},
     {"name": "WardCU","profile": "BailiffCU"},
     {"name": "WardGlassCU","profile": "BailiffCU"},

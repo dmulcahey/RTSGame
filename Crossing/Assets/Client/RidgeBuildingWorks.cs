@@ -24,6 +24,25 @@ namespace Crossing
                 ((bank ? site.LocalHalfY : site.LocalHalfX) * .001f - SocketLength + .008f);
         }
 
+        // Only the field offices and receivers have these banks. Keep the shared
+        // slab and material unchanged for assay, watch and specialist footings.
+        private static void FinishApron(Transform skirt, RidgeSite site, bool city)
+        {
+            if (site.Kind != Hull.Base && site.Kind != Hull.Depot) return;
+            var paint = new MaterialPropertyBlock();
+            var scale = skirt.localScale;
+            paint.SetVector("_ApronSize", new Vector4(site.LocalHalfX * .001f,site.LocalHalfY * .001f,
+                scale.x,scale.z));
+            // Outer socket centres in the zero-heading frame used below.
+            // Positive local Z is the north delivery face.
+            paint.SetVector("_ApronBanks", new Vector4(Mathf.Abs(Socket(site,0,out _).x),
+                Mathf.Abs(Socket(site,RidgeLayout.SlotCount,out _).x),
+                Mathf.Abs(Socket(site,PortCount-1,out _).z),RidgeLayout.SlotCount / 2));
+            paint.SetVector("_ApronEdge", new Vector4(RidgeFootingCuts.Corner,SocketRadius,
+                PlateDepth,city ? 1 : 0));
+            skirt.GetComponent<MeshRenderer>().SetPropertyBlock(paint);
+        }
+
         internal static Vector3 ServicePoint(Contact receiver, Side faction, Vector3 center, Vector3 from) =>
             ServicePoint(receiver,faction,center,from,out _);
 
@@ -97,6 +116,7 @@ namespace Crossing
                     return;
                 }
                 var survey = new RidgeSite(true,0,Seat,Kind,0,0,scale:fit.Scale);
+                FinishApron(skirt,survey,fit.City);
                 for (int i=0;i<PortCount;i++)
                 {
                     var point = Socket(survey,i,out var normal);

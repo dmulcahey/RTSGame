@@ -1,0 +1,18 @@
+{
+  "blend_sha256": "5443b1ba8979857a55a0e984c61a2f300334033f5b79177c2c1c3d5d1553b4e0",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkerFS_LOD0.asset": "9f99450d971fffced48c0db1c7194c8016699b23ff3b2a1b378f8188f8a183b4",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkerFS_LOD0.asset.meta": "b46c2cf8a3248d1b040acc1e82ccfd539a1c8029c24849802927a0f561a19a90",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkerFS_LOD1.asset": "5c25e99c30fe03ee24df863c14d919d1e5c24e6990b84c27822d6c9a02983321",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkerFS_LOD1.asset.meta": "d95240f4f7567988c2b7b2152bd16ffd0ca681cdde2beff442e94a6903850b0c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkerFS_LOD2.asset": "4edaecb982a96b87bc99bb2137368c14a405f756abe517a8380b558f47542438",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkerFS_LOD2.asset.meta": "42908e2f70bfba8ebf03b9c3eec3cca7401d06e9620069a87faa0518bcff0d25"
+  },
+  "levels": [
+    "WorkerFS_LOD0",
+    "WorkerFS_LOD1",
+    "WorkerFS_LOD2"
+  ],
+  "name": "WorkerFS",
+  "version": 1
+}

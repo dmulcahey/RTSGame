@@ -6,6 +6,8 @@ For registered kits [export the Blender master and check its exact native change
 
 ## In-progress designs
 
+The [Custodian Worker](Blender/Masters/WorkerCU.blend) and [Far Shore Worker](Blender/Masters/WorkerFS.blend) carry separate [blue](Blender/Masters/CollectorCU.blend) and [brass](Blender/Masters/CollectorFS.blend) baskets. Edit each chassis through its own three direct mesh levels. Keep the shared joint data and the basket’s `Load` attachment. Check both empty and loaded field workers and the stowed rider on the Ferry. The [Far Shore Scout](Blender/Masters/ScoutFanFS.blend) retains its own folding linkage.
+
 The [Custodian Patrol](Blender/Masters/PatrolCU.blend) has a dedicated three-level deck with the shared walker joints. Check its deployed shield and the stowed unit on the Ferry. The [Custodian Depot](Blender/Masters/DepotCanopyCU.blend) and [Far Shore Depot](Blender/Masters/DepotCanopyFS.blend) have separate three-level loading halls. Preserve their respective delivery faces. The dock canopies remain separate.
 
 For the field headquarters, edit the [Custodian arch](Blender/Masters/CommandArchCU.blend), [stacked galleries](Blender/Masters/CommandGalleryCU.blend), [portico and climbers](Blender/Masters/CommandPorticoCU.blend) and [Far Shore kiln](Blender/Masters/CommandKilnFS.blend). The Far Shore tower retains [the compact drum](Blender/Masters/CommandDrumFS.blend). Keep their measured bearings, galleries, service points and material bindings in the assembled view. Check both entrance lights from ground level and the command angle when changing the shared terrace planting.

@@ -55,6 +55,9 @@ Shader "Crossing/ValleySurface"
         _Surface("Surface", Float) = 0
         _FlushDeck("Inspection deck", Float) = 0
         [HideInInspector] _SpanBay("Rest station and local deck mask", Vector) = (0,0,0,0)
+        [HideInInspector] _ApronSize("Receiving slab half axes and scale", Vector) = (0,0,0,0)
+        [HideInInspector] _ApronBanks("Outer socket offsets and half count", Vector) = (0,0,0,0)
+        [HideInInspector] _ApronEdge("Corner, socket radius, skirt and district", Vector) = (0,0,0,0)
     }
     SubShader
     {
@@ -94,6 +97,7 @@ Shader "Crossing/ValleySurface"
                 float _CanopyMix, _BronzeFinish, _CourtFinish, _RidgeEquipment, _RareCargo, _ParcelDepth;
                 float4 _RidgeScar;
                 float4 _SpanBay;
+                float4 _ApronSize, _ApronBanks, _ApronEdge;
                 float _RidgeLoss;
             CBUFFER_END
             #include "RidgeAperture.hlsl"
@@ -921,6 +925,81 @@ Shader "Crossing/ValleySurface"
                 return weights.x > weights.z ? p.zy : p.xy;
             }
 
+            // RidgeWorks receiver only. Dress the existing bevel and skirt in
+            // plate axes so the courses travel with the seat and its heading.
+            void ReceivingApron(Varying i, out float3 albedo, out float3 n,
+                                out float roughness, out float metal, out float wetness)
+            {
+                float2 p = i.local.xz * _ApronSize.zw;
+                float2 inset = _ApronSize.xy - abs(p);
+                float2 invScale = rcp(_ApronSize.zw);
+                float chamfer = (dot(inset,invScale)-_ApronEdge.x) / length(invScale);
+                float rim = min(min(inset.x,inset.y),chamfer);
+                float2 pixel = max(.0005,fwidth(p));
+                float aa = max(.0005,fwidth(rim));
+                float top = smoothstep(.45,.96,i.localNormal.y);
+                float depth = saturate(-i.local.y / _ApronEdge.z);
+                float2 uv = DominantUV(float3(p.x,i.local.y,p.y),i.localNormal);
+                float3 grain = SAMPLE_TEXTURE2D(_Asphalt,sampler_Asphalt,uv*.55).rgb;
+                float pores = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,uv*.74).r;
+                float wash = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,uv*.126).r;
+
+                // Close the last course on the coping rather than leaving
+                // slivers of paving at the edges of the smaller depots.
+                float2 span = 2*(_ApronSize.xy-.28);
+                float2 courses = max(1,round(span/float2(1.54,1.21)));
+                float2 size = span / courses;
+                float2 cell = p/size + .5*courses;
+                float2 edge = abs(frac(cell+.5)-.5) * size;
+                float bed = smoothstep(.28-aa*.5,.28+aa*.5,rim);
+                float joint = max(Stripe(edge.x,.012,pixel.x),Stripe(edge.y,.012,pixel.y));
+                float arris = max(Stripe(edge.x-.023,.009,pixel.x),Stripe(edge.y-.023,.009,pixel.y));
+                float tone = SAMPLE_TEXTURE2D_LOD(_Stone,sampler_Stone,floor(cell)*.214,5).r;
+                float3 mineral = lerp(float3(.228,.22,.207),float3(.343,.322,.284),_ApronEdge.w);
+                float3 flag = mineral*(.55+1.08*grain+.57*pores+.75*tone)*(1-.64*joint+.18*arris);
+
+                // Split the return blocks through the skirt. The five front
+                // and rear couplings have different pitches. The three side
+                // positions use the service stands instead.
+                bool bank = inset.y < inset.x;
+                float along = bank ? p.x : p.y;
+                float da = bank ? pixel.x : pixel.y;
+                float reach = bank ? (p.y>0 ? _ApronBanks.x : _ApronBanks.y) : _ApronBanks.z;
+                float pitch = reach / (bank ? _ApronBanks.w : 1);
+                float station = abs(along - pitch*round(along/pitch));
+                float block = Stripe(station-pitch*.5,.015,da);
+                float3 kerb = mineral*(.83+.82*grain+.72*pores)*(1-.65*block);
+                kerb *= lerp(1,.34+.48*wash,smoothstep(.08,.53,depth));
+                albedo = lerp(kerb,flag,bed)*(1-.74*Stripe(rim-.28,.014,aa));
+
+                // Recessed galvanised drain and flush abrasion shoes over
+                // the brass socket ends. Average the ribs beyond resolution.
+                float active = 1-smoothstep(reach+.54-da,reach+.54+da,abs(along));
+                float trench = Stripe(rim-.391,.088,aa)*active*top;
+                float lip = Stripe(abs(rim-.391)-.077,.011,aa);
+                float rib = lerp(Stripe(frac(along*14)-.5,.20,da*14),.40,smoothstep(.018,.052,da));
+                float steel = .053+.18*rib+.22*lip;
+                // Seat two countersunk studs either side of the service line.
+                float shoulder = _ApronEdge.y+.028-max(0,rim-.17)*.66;
+                float shoe = Stripe(station,shoulder,da)*active*(1-bed)*(1-smoothstep(.06,.14,depth));
+                float stud = length(float2(station-_ApronEdge.y*.71,rim-.151));
+                float detail = 1-smoothstep(.014,.045,max(aa,da));
+                float head = (1-smoothstep(.012,.021,stud))*detail;
+                float recess = (1-smoothstep(.022,.032,stud))*detail;
+                float trim = Stripe(station-shoulder+.014,.011,da);
+                float3 plate = float3(.39,.382,.35)*(.79+grain+.58*trim)*(1-.87*recess);
+                plate += lerp(float3(.51,.338,.145),float3(.56,.58,.59),_ApronEdge.w)*head;
+                float polish = active*Stripe(station,.39,da)*(1-smoothstep(.44,1.28,rim))*top;
+                albedo *= 1+.105*polish;
+                albedo = lerp(albedo,float3(.91,.96,1)*steel,trench);
+                albedo = lerp(albedo,plate,shoe);
+                metal = max(.66*shoe,.78*trench);
+                wetness = top*saturate(.07+.72*wash+.22*joint*bed)*(1-.7*metal);
+                roughness = .60+.21*pores-.12*polish-.28*metal;
+                float3 pits = UnpackNormal(SAMPLE_TEXTURE2D(_AsphaltBump,sampler_Stone,uv*.55));
+                n = Relief(i.world,uv,normalize(i.normal),pits,.46-.32*metal);
+            }
+
             half4 Fragment(Varying i) : SV_Target
             {
                 RidgeCutGround(i.world);
@@ -1212,7 +1291,12 @@ Shader "Crossing/ValleySurface"
                         roughness = .51+.39*SAMPLE_TEXTURE2D(_AsphaltRough,sampler_Stone,wall).r;
                         metal = emission = 0;
                     }
-                    if (paving)
+                    UNITY_BRANCH if (paving && _ApronSize.x > 0)
+                    {
+                        ReceivingApron(i,albedo,n,roughness,metal,wetness);
+                        emission = 0;
+                    }
+                    else if (paving)
                     {
                         // CW-W01 flags already have open joints in the mesh.
                         // CU-W01's continuous embankment needs a fine bond.
@@ -1266,7 +1350,7 @@ Shader "Crossing/ValleySurface"
                     // through siting, cable scaling and the whole release.
                     // Keep the historical inspection mask in world space.
                     float3 plate = _SpanBay.y > .5 ? i.local + float3(_SpanBay.x,0,0) : i.world;
-                    if (_FlushDeck > .5 && abs(plate.y)<.002 && abs(plate.z)<4.1 && abs(plate.x)<10)
+                    if (_FlushDeck > .5 && _ApronSize.x == 0 && abs(plate.y)<.002 && abs(plate.z)<4.1 && abs(plate.x)<10)
                     {
                         // CW-W01 wet hardstand. Traffic polishes the oxide along
                         // two wheel paths. Water collects at the shoulders and

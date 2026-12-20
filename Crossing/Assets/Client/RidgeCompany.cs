@@ -56,9 +56,16 @@ namespace Crossing
         private readonly Chassis custodians = new(false,false), farShore = new(false,true);
         private readonly Chassis heavyCU = new(true,false), heavyFS = new(true,true);
         private readonly Chassis patrolCU = new(false,false,"PatrolCU");
-        private Chassis Body(bool heavy, Side side, Hull kind) => heavy
-            ? (side == Side.FarShore ? heavyFS : heavyCU)
-            : side == Side.FarShore ? farShore : kind == Hull.Patrol ? patrolCU : custodians;
+        private readonly Chassis workerCU = new(false,false,"WorkerCU"), workerFS = new(false,true,"WorkerFS");
+
+        private Chassis Body(bool heavy, Side side, Hull kind)
+        {
+            bool shore = side == Side.FarShore;
+            if (heavy) return shore ? heavyFS : heavyCU;
+            if (kind == Hull.Worker) return shore ? workerFS : workerCU;
+            if (kind == Hull.Patrol && !shore) return patrolCU;
+            return shore ? farShore : custodians;
+        }
         private readonly Material cobalt = WalkerFactory.Paint(false);
         private readonly Material gold = WalkerFactory.Paint(true);
         private readonly Material ivory = WalkerFactory.HeavyPaint(false), basalt = WalkerFactory.HeavyPaint(true);
