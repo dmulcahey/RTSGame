@@ -118,7 +118,7 @@ namespace Crossing
             Company = new RidgeCompany(valley);
             industry = new RidgeIndustry(root,this,valley.CampusFoliage);
             CameraPath.BindIndustry(industry);
-            specialists = new RidgeSpecialistView(root,industry,valley);
+            specialists = new RidgeSpecialistView(root,industry,valley,shroud.ExposureQueue);
             fleet = new RidgeFleetView(root);
             campuses=new RidgeCampusScene(root,valley.CampusMaterial);
             roles = new RidgeRoles(root);

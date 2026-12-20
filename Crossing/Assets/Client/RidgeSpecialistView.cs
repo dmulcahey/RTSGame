@@ -85,7 +85,7 @@ namespace Crossing
         private readonly RidgeIndustry industry;
         private readonly ValleyScene valley;
         private readonly Material works;
-        private readonly Material? blueprint;
+        private readonly Material? blueprint, projection;
         private readonly MaterialPropertyBlock tint = new();
         private static readonly int Hue = Shader.PropertyToID("_Hue"), Level = Shader.PropertyToID("_Level");
         private readonly Stack<Display>[] idle = new Stack<Display>[RidgeDesigns.All.Length];
@@ -99,7 +99,7 @@ namespace Crossing
         private int planFrame = -1;
         private Color ink;
 
-        internal RidgeSpecialistView(Transform parent, RidgeIndustry industry, ValleyScene valley)
+        internal RidgeSpecialistView(Transform parent, RidgeIndustry industry, ValleyScene valley, int exposureQueue)
         {
             root = Child(parent,"Ridge | specialists");
             this.industry = industry;
@@ -108,7 +108,13 @@ namespace Crossing
                 ?? throw new InvalidOperationException("Missing RidgeWorks material");
             var shader = Resources.Load<Shader>("RidgeBlueprint");
             if (shader && shader.isSupported)
+            {
                 blueprint = new Material(shader) { name = "Ridge | site plan" };
+                // Translucent plans have no opaque depth. Like survey marks,
+                // reported job previews go over the distant mist behind them.
+                projection = new Material(shader) { name = "Ridge | shop plan", renderQueue = exposureQueue };
+                projection.SetFloat("_Etch",1);
+            }
             for (int i = 0; i < idle.Length; i++) idle[i] = new Stack<Display>(4);
         }
 
@@ -345,6 +351,7 @@ namespace Crossing
             Show(root,false);
             Object.Destroy(root.gameObject);
             if (blueprint != null) Object.Destroy(blueprint);
+            if (projection != null) Object.Destroy(projection);
         }
 
         // The central coach carries both hinges and the deck carries the
@@ -517,7 +524,8 @@ namespace Crossing
             private readonly Renderer[] surfaces;
             private readonly RidgeCondition condition;
             internal Vector3 DamagePoint => condition.Point;
-            private readonly Material[] finishes;
+            private Material[]? finishes;
+            private Display? workpiece;
             private Display? assembly;
             private BayParts? partsInBay;
             private bool drafting;
@@ -570,9 +578,7 @@ namespace Crossing
                             hoist=part.transform.parent;
                             break;
                         }
-                surfaces = skirt != null || landmark != null ? parts : Array.Empty<Renderer>();
-                finishes = skirt != null ? new Material[surfaces.Length] : Array.Empty<Material>();
-                for (int i = 0; i < finishes.Length; i++) finishes[i] = surfaces[i].sharedMaterial;
+                surfaces = parts;
             }
 
             // A pooled kit may be reused across historical replays and live
@@ -594,7 +600,7 @@ namespace Crossing
 
             private static Renderer[] LiveParts(Transform model)
             {
-                // Include inactive staff, panes and all authored LOD children.
+                // Include inactive equipment, panes and all authored LOD children.
                 // Sockets can have an authoring layer of their own.
                 var parts = model.GetComponentsInChildren<Renderer>(true);
                 foreach (var part in parts) part.gameObject.layer = 8;
@@ -603,6 +609,8 @@ namespace Crossing
 
             internal void Hide(RidgeSpecialistView owner)
             {
+                ClearJob(owner);
+                EndPlan();
                 condition.Clear();
                 Show(Root,false);
                 if (assembly != null) owner.Retire(assembly);
@@ -849,6 +857,96 @@ namespace Crossing
                 return false;
             }
 
+            // A shop may project only its reported head ticket. This is a child
+            // of the site, outside the live actor table and the physical shell.
+            private void ProjectJob(RidgeSpecialistView owner,DuelView view,Contact site)
+            {
+                bool active = owner.projection != null && view.Reports(site) && site.Health > 0 &&
+                    site.BuildTicks == 0 && site.Queued > 0 && site.QueueTotal > 0 &&
+                    site.Jobs.Length > 0 && !site.Jobs[0].Returning && site.Jobs[0].Kind == site.Next &&
+                    RidgeDesigns.CanProduce(Kind,site.Next) &&
+                    site.Detail.Mode is not (FieldOp.Pack or FieldOp.Unload);
+                if (workpiece != null && (!active || workpiece.Kind != site.Next || workpiece.Seat != site.Seat ||
+                    workpiece.fit.Snapshot.PhysicalRevision != site.Scale.PhysicalRevision ||
+                    workpiece.fit.WorldScale != site.WorldScale))
+                    ClearJob(owner);
+                if (!active) return;
+
+                bool hall = Kind == Hull.Hall;
+                if (workpiece == null)
+                {
+                    workpiece = owner.Acquire(site.Next);
+                    workpiece.Fit(site.WorldScale,site.Scale);
+                    workpiece.Seat = site.Seat;
+                    var parked = new Contact(site.Scale) { Kind = site.Next, Seat = site.Seat,
+                        WorldScale = site.WorldScale, Health = 1, Maximum = 1 };
+                    workpiece.pose(parked,0,0);
+                    if (site.Next == Hull.Shuttle) workpiece.kiln!.Feed(view,parked,owner.valley,owner.works);
+
+                    // Keep the blueprint at true size where possible. Shrink
+                    // uniformly if a later survey changes the shop or product.
+                    var item = workpiece.fit;
+                    float across = hall ? fit.Width : fit.Depth;
+                    float along = hall ? fit.Depth : fit.Width;
+                    float scale = Mathf.Min(1, .65f * across / item.Width, .85f * along / item.Depth,
+                        (hall ? .62f : .44f) * fit.Height / item.Height);
+                    var part = workpiece.Root;
+                    part.SetParent(Root,false);
+                    part.localPosition = hall ? model.localPosition + Vector3.up * (RidgeCivicModel.DoorFloor * fit.Scale.y) :
+                        Root.InverseTransformPoint(kiln!.SkidFrame!.Find("Deck").position);
+                    part.localRotation = Quaternion.Euler(0,hall ? 180 : 90,0);
+                    part.localScale = Vector3.one * scale;
+                }
+                float done = 1 - Mathf.Clamp01((float)site.QueueTicks/site.QueueTotal);
+                var sample = workpiece.Root;
+                float top = sample.position.y + done * sample.localScale.y * workpiece.fit.Height;
+                workpiece.DrawPlan(owner,owner.projection!,top,hall ? new Color(.18f,.69f,1) : new Color(1,.63f,.13f));
+                Show(sample,true);
+            }
+
+            private void ClearJob(RidgeSpecialistView owner)
+            {
+                if (workpiece == null) return;
+                var sample = workpiece.Root;
+                Show(sample,false);
+                sample.SetParent(owner.root,false);
+                sample.localScale = Vector3.one;
+                owner.Retire(workpiece);
+                workpiece = null;
+            }
+
+            private void DrawPlan(RidgeSpecialistView owner,Material plan,float level,Color color)
+            {
+                if (drafting && lastLevel == level && lastTint == color) return;
+                lastLevel = level;
+                lastTint = color;
+                owner.tint.SetFloat(Level,level);
+                owner.tint.SetColor(Hue,color);
+                finishes ??= new Material[surfaces.Length];
+                for (int i=0; i<surfaces.Length; i++)
+                {
+                    var part = surfaces[i];
+                    if (!drafting)
+                    {
+                        finishes[i] = part.sharedMaterial;
+                        part.sharedMaterial = plan;
+                    }
+                    part.SetPropertyBlock(owner.tint);
+                }
+                drafting = true;
+            }
+
+            private void EndPlan()
+            {
+                if (!drafting) return;
+                for (int i=0; i<surfaces.Length; i++)
+                {
+                    surfaces[i].sharedMaterial = finishes![i];
+                    surfaces[i].SetPropertyBlock(null);
+                }
+                drafting = false;
+            }
+
             internal void Site(RidgeSpecialistView owner,DuelView view,Contact u,Vector3 ground,float clock,bool preview)
             {
                 Fit(u.WorldScale,u.Scale);
@@ -883,27 +981,11 @@ namespace Crossing
                         float fraction = 1 - Mathf.Clamp01(u.BuildTicks / (float)buildTime);
                         float level = preview ? -10000 : ground.y + RidgeIndustry.PadHeight + fraction * Top(u);
                         var color = preview ? owner.ink : own ? new Color(.25f,.84f,.73f) : new Color(1,.43f,.33f);
-                        if (!drafting || lastLevel != level || lastTint != color)
-                        {
-                            lastLevel = level;
-                            lastTint = color;
-                            owner.tint.SetFloat(Level,level);
-                            owner.tint.SetColor(Hue,color);
-                            foreach (var part in surfaces)
-                            {
-                                if (!drafting) part.sharedMaterial = owner.blueprint;
-                                part.SetPropertyBlock(owner.tint);
-                            }
-                        }
+                        DrawPlan(owner,owner.blueprint,level,color);
                     }
-                    else if (drafting)
-                        for (int i = 0; i < surfaces.Length; i++)
-                        {
-                            surfaces[i].sharedMaterial = finishes[i];
-                            surfaces[i].SetPropertyBlock(null);
-                        }
-                    drafting = draw;
+                    else EndPlan();
                 }
+                if (!preview && (Kind is Hull.Hall or Hull.Workshop)) ProjectJob(owner,view,u);
                 if (!preview && u.BuildTicks == 0) condition.Show(u);
                 Show(Root,true);
             }
