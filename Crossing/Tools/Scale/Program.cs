@@ -68,13 +68,14 @@ static object Resolve(JsonElement input)
     // from an earlier catalogue. Check the widest row and DL28 backlog.
     var profile = input.GetProperty("capacity");
     int mobile = profile.GetProperty("mobile").GetInt32();
+    int initial = profile.GetProperty("initialMobile").GetInt32();
     int orders = profile.GetProperty("command").GetProperty("orders").GetInt32();
     var save = profile.GetProperty("save");
     var wire = profile.GetProperty("wire");
     int saved = save.GetProperty("orders").GetInt32();
     int pending = wire.GetProperty("orders").GetInt32();
     var field = Enumerable.Range(0,RidgeConfig.Count).Select(RidgeConfig.WorldSetting).Single(f => f.Key == "capacity");
-    if (mobile < field.Min || mobile * PlanRow.OrdersPerActor > orders || orders < PlanRow.LegacyBudget ||
+    if (initial < field.Min || initial > mobile || mobile * PlanRow.OrdersPerActor > orders || orders < PlanRow.LegacyBudget ||
         orders > saved || saved > PlanRow.EncodedOrders)
         throw new ArgumentException("The settings, command budget and saved plan codec are incompatible.");
     if (pending < orders + 1)

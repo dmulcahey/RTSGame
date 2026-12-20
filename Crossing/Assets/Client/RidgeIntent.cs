@@ -7,16 +7,17 @@ using Clock=System.Diagnostics.Stopwatch;
 
 namespace Crossing
 {
-    // Transient presentation only. One sample per actor, capped independently
-    // of army size. Eviction never removes an order from the receipt journal.
+    // Transient presentation only. Every mobile actor on this seat can own
+    // one preview. Eviction never removes an order from the receipt journal.
     internal sealed class RidgeIntent
     {
-        internal const int Limit=256;
-        internal static readonly long Lifetime=3*Clock.Frequency;
+        internal const int Limit=RidgeCapacity.Mobile;
+        private static long Duration(int ms) => ms*Clock.Frequency/1000;
+        internal static readonly long Lifetime=Duration(RidgeLocalSettings.Preview.Default);
         internal enum Phase { Pending, Accepted, Queued, Refused, Adjusted }
         internal struct Sample
         {
-            internal long Sequence,InputAt,PreviewAt,DecisionAt,MovementAt;
+            internal long Sequence,InputAt,PreviewAt,DecisionAt,MovementAt,Keep;
             internal int X,Y,RequestedX,RequestedY,InputTick,DecisionTick;
             internal Contact Start;
             internal Vector3 Origin;
@@ -26,7 +27,8 @@ namespace Crossing
 
         private readonly Sample[] slots=new Sample[Limit];
         private readonly Dictionary<int,int> units=new Dictionary<int,int>(Limit);
-        private int cursor;
+        private readonly int[] free=new int[Limit];
+        private int cursor,available;
         internal int Count=>units.Count;
         internal int Pending { get; private set; }
         internal int Adjusted { get; private set; }
@@ -34,10 +36,9 @@ namespace Crossing
 
         internal void Clear()
         {
-            if(Count==0) return;
-            Array.Clear(slots,0,Limit);
+            if(Count!=0) Array.Clear(slots,0,Limit);
             units.Clear();
-            Pending=Adjusted=cursor=0;
+            Pending=Adjusted=cursor=available=0;
         }
 
         internal void Remove(int id)
@@ -47,20 +48,30 @@ namespace Crossing
             if(slots[i].Stage==Phase.Adjusted) Adjusted--;
             slots[i]=default;
             units.Remove(id);
+            free[available++]=i;
         }
 
-        internal void Submit(DuelView v,long sequence,Directive order,long inputAt,Vector3 origin)
+        internal void Submit(DuelView v,long sequence,Directive order,long inputAt,Vector3 origin,
+            RidgeLocalSettings? settings=null)
         {
             if(sequence<=0 || order.Action!=Maneuver.March || v.Winner>=0 || v.PublicAudience ||
                 v.Tick<=0 || RidgeSelection.Find(v,order.Unit) is not Contact u ||
                 u.Seat!=v.Seat || !RidgeStats.Mobile(u.Kind)) return;
             Remove(u.Id);
-            int i=cursor;
-            cursor=(cursor+1)%Limit;
-            if(slots[i].Sequence!=0) Remove(slots[i].Start.Id);
+            // Replace an existing actor in its own slot. A superseding order
+            // must never evict a different actor while a slot is vacant.
+            if(available==0 && slots[cursor].Sequence!=0)
+            {
+                Remove(slots[cursor].Start.Id);
+                cursor=(cursor+1)%Limit;
+            }
+            int i;
+            if(available!=0) i=free[--available];
+            else { i=cursor; cursor=(cursor+1)%Limit; }
             units.Add(u.Id,i);
             slots[i]=new Sample { Sequence=sequence,Start=u,Origin=origin,InputAt=inputAt,
-                InputTick=v.Tick,X=order.X,Y=order.Y,RequestedX=order.X,RequestedY=order.Y };
+                InputTick=v.Tick,X=order.X,Y=order.Y,RequestedX=order.X,RequestedY=order.Y,
+                Keep=settings==null ? Lifetime : Duration(settings[RidgeLocalSettings.Preview]) };
             Pending++;
         }
 
@@ -71,7 +82,7 @@ namespace Crossing
             ref var s=ref slots[i];
             if(s.Stage!=Phase.Pending || s.Sequence!=sequence || result.Seat!=s.Start.Seat ||
                 result.Tick<s.InputTick || receivedAt<s.InputAt || order.X!=s.X || order.Y!=s.Y) return;
-            if(receivedAt-s.InputAt>=Lifetime) { Remove(order.Unit); return; }
+            if(receivedAt-s.InputAt>=s.Keep) { Remove(order.Unit); return; }
             switch(result.Stage)
             {
                 case RidgeOrderStage.Accepted: s.Stage=Phase.Accepted; break;
@@ -96,7 +107,7 @@ namespace Crossing
                 if(s.Sequence==0) continue;
                 var start=s.Start;
                 if(v.Seat!=start.Seat || v.Tick<s.InputTick ||
-                    now-(s.DecisionAt==0 ? s.InputAt : s.DecisionAt)>=Lifetime ||
+                    now-(s.DecisionAt==0 ? s.InputAt : s.DecisionAt)>=s.Keep ||
                     RidgeSelection.Find(v,start.Id) is not Contact u || !start.SameSighting(u))
                 { Remove(start.Id); continue; }
                 if(v.Paused || s.Stage is not (Phase.Accepted or Phase.Adjusted) ||
@@ -170,7 +181,7 @@ namespace Crossing
             }
             var actor=RidgeSelection.Find(view,order.Unit);
             if(actor!=null && actor.Seat==view.Seat && !view.PublicAudience)
-                marchIntent.Submit(view,sequence,order,inputAt,ridge.Member(actor));
+                marchIntent.Submit(view,sequence,order,inputAt,ridge.Member(actor),localSettings);
         }
 
         partial void OrderObserved(OrderReceipt receipt,long inputAt)

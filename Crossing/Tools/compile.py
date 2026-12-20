@@ -78,11 +78,15 @@ def include_watch(project, product):
     # Catch stale private members in the ordinary diagnostic preflight, before
     # waiting for Unity import. A staged copy already supplies its own sources.
     from Atlas.inspection.stage import WATCH_SOURCES
-    for relative in WATCH_SOURCES:
+    # The effects probe also calls the live wake, hull and settings APIs.
+    # Compile the partial class here, independently of the archived driver.
+    sources = [(relative, 'inspection') for relative in WATCH_SOURCES]
+    sources.append(('Client/AtlasEffects.cs', 'effects'))
+    for relative, folder in sources:
         assembly, name = relative.split('/')
         if any(p.name == name for p in product[assembly]):
             continue
-        source = project/'Tools/Atlas/inspection'/name
+        source = project/'Tools/Atlas'/folder/name
         if source.is_symlink() or not source.is_file():
             raise ValueError(f'Missing or linked Watch source {source}')
         product[assembly].append(source)

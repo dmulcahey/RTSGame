@@ -50,7 +50,7 @@ namespace Crossing
         // column at the same position retains its seed and landing time.
         internal static int RainGrid(float fraction) => 2*Mathf.CeilToInt(Grid*.5f*Mathf.Sqrt(fraction));
 
-        internal void Present(DuelView? state,Camera lens,Transform? publicCourts,float rainBudget)
+        internal void Present(DuelView? state,Camera lens,Transform? publicCourts,float rainBudget,int detail)
         {
             int phase = state == null ? 0 : RidgeTactics.Phase(state.Config,state.Tick);
             float age = state == null || state.Config.WeatherTicks == 0 ? 0 :
@@ -59,7 +59,6 @@ namespace Crossing
             // Damp stone persists after the shower. Derive it from the phase
             // instead of accumulated time so a seek restores its exact finish.
             float film = phase == 2 ? Mathf.Exp(-age/38) : rain;
-            int detail = RidgeEffects.Detail;
             Shader.SetGlobalVector(Climate,new Vector4(rain,film,phase == 2 ? 1 : 0,phase == 3 ? 1 : 0));
             Shader.SetGlobalFloat(Detail,detail);
             // The covered paving uses these bounds in dry weather too.

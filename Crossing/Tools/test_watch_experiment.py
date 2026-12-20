@@ -22,6 +22,8 @@ class ExperimentTests(unittest.TestCase):
 
     def test_refuse_invalid_options_and_wrong_resources(self):
         for settings in ({"plants":"compute"}, {"plants":"reference", "upload":"mapped"},
+                         {"local":{}}, {"local":{"qualityFloor":True}}, {"local":{"x\ny":1}},
+                         {"local":{"qualityFloor":-1}}, {"local":{"workload":2},"workload":"memory"},
                          {"opaque":"full"}, {"arm":"temporal","mask":"on","opaque":"2x"},
                          {"arm":"interpolation","mask":"on","opaque":"full"},
                          {"arm":"native","mask":"off","opaque":"full"},
@@ -35,6 +37,45 @@ class ExperimentTests(unittest.TestCase):
             self.env.update(CROSSING_EXPERIMENT=str(self.input), CROSSING_FULL_WEAR="1")
             self.prepare(wear="region")
         self.assertEqual(self.cmd, [])
+
+    def test_device_check_requires_the_whole_panel_outside_timing(self):
+        with self.assertRaisesRegex(ValueError, "Admin checks"):
+            self.prepare("measure",device="verify")
+        self.env["CROSSING_EXPERIMENT"]=str(self.input)
+        raw = self.prepare(device="verify")
+        self.assertEqual(self.cmd, ["-ridge-verify-device"])
+        (self.directory/"local-effective.txt").write_text("qualityFloor=75\nworkload=0\n")
+        good = "Device panel verified 2 fields\n"
+        self.assertEqual(experiment.proof(self.directory,raw,good), {"device":"verify"})
+        for missing in ("",good+good,good.replace("2","1")):
+            with self.assertRaises(ValueError):
+                experiment.proof(self.directory,raw,missing)
+
+    def test_local_overrides_use_the_actual_player_profile(self):
+        import watch
+        raw = self.prepare(local={"qualityFloor":90, "defaultPitch":3200})
+        request = self.directory/"local-request.txt"
+        effective = self.directory/"local-effective.txt"
+        self.assertEqual(self.cmd, ["-ridge-local-settings", str(request.resolve())])
+        self.assertEqual(request.read_bytes(), b"defaultPitch=3200\nqualityFloor=90\n")
+        for bad in ("qualityFloor=90\n", "qualityFloor=75\ndefaultPitch=3200\n",
+                    "qualityFloor=90\ndefaultPitch=3200\nqualityFloor=90\n"):
+            effective.write_text(bad)
+            with self.assertRaises(ValueError):
+                experiment.proof(self.directory, raw, "")
+        (self.directory/"unity.log").write_text("captured\n")
+        effective.write_text("qualityFloor=90\nworkload=0\ndefaultPitch=3200\n")
+        experiment.confirm(self.directory, raw)
+        digest = watch.digest(self.input)
+        first = watch.experiment_binding(self.directory, digest)
+        effective.write_text("qualityFloor=90\nworkload=2\ndefaultPitch=3200\n")
+        self.assertNotEqual(first, watch.experiment_binding(self.directory, digest))
+        effective.write_text("qualityFloor=89\nworkload=0\ndefaultPitch=3200\n")
+        with self.assertRaisesRegex(ValueError, "effective local"):
+            watch.experiment_binding(self.directory, digest)
+        request.write_bytes(b"qualityFloor=89\n")
+        with self.assertRaisesRegex(ValueError, "Changed local input"):
+            watch.experiment_binding(self.directory, digest)
 
     def test_exact_launch_and_refuse_fallback(self):
         raw = self.prepare(plants="compute", upload="mapped", traces="graph", visibility="shared", wear="full")

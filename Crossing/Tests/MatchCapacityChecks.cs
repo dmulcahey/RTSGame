@@ -32,7 +32,8 @@ namespace Crossing
 
         private static void CapacityEnvelope()
         {
-            var game = CapacityGame(CapacityRules(("fog", 0)), solo:false);
+            var game = CapacityGame(CapacityRules(("fog", 0), ("capacity", RidgeCapacity.Mobile),
+                ("queueLimit", RidgeCapacity.Queue)), solo:false);
             CapacityStart(game);
             int before = game.ActorBytes().Length;
             game.CapacityFixture(0, Hull.Worker, 1);

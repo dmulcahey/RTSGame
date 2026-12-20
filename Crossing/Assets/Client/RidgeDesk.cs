@@ -449,8 +449,9 @@ namespace Crossing
             var priorNotice=(message,until);
             RidgeFormation.Preview? formation=null;
             int n=order.Action==Maneuver.March && order.Target.What==Subject.Ground && order.Eligible>1
-                ? RidgeOrders.Issue(v,selected,order,SendIntent,preview=>formation=preview,planning ? null : SendFormation)
-                : RidgeOrders.Issue(v,selected,order,SendIntent);
+                ? RidgeOrders.Issue(v,selected,order,SendIntent,preview=>formation=preview,
+                    planning ? null : SendFormation,localSettings)
+                : RidgeOrders.Issue(v,selected,order,SendIntent,preferences:localSettings);
             if (n<order.Eligible && planning && !addingPlan && (message,until)!=priorNotice) return;
             if (n==0)
             {
@@ -510,7 +511,8 @@ namespace Crossing
             if (LibraryInput(pointer)) return;
             if (keys.Down(RidgeKey.Cancel))
             {
-                if (adminOpen) SetAdmin(false);
+                if (adminOpen && localPanel) BackLocal();
+                else if (adminOpen) SetAdmin(false);
                 else if (ExitHomestead()) return;
                 else if (ChoosingOperationTarget) ClearOperationTarget();
                 else if (operationsOpen) ToggleOperations();

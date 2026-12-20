@@ -539,7 +539,7 @@ namespace Crossing
             }
         }
 
-        internal void Present(DuelView? state, Camera lens, bool fullMap,RidgeMotion? motion=null,
+        internal void Present(DuelView? state, Camera lens, bool fullMap,int detail,RidgeMotion? motion=null,
             RidgeSpecialistView? specialists=null)
         {
             Prepare(state,fullMap,motion,specialists);
@@ -547,7 +547,7 @@ namespace Crossing
             mist.SetFloat(Seconds,displayed.Tick/(float)Duel.Rate);
             // Quality changes at a paused tick too. Only the cosmetic volume
             // changes. The same mandatory surface and map masks stay bound.
-            mist.SetFloat("_MistDetail",RidgeEffects.Detail);
+            mist.SetFloat("_MistDetail",detail);
             var draw=new RenderParams(mist)
             {
                 camera=lens, layer=8, shadowCastingMode=ShadowCastingMode.Off,

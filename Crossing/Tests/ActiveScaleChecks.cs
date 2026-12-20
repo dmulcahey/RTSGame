@@ -7,7 +7,9 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        internal (int Pitch,int Start,int Travel,int UpperBound) ActiveGrid()
+        internal const int ActiveWindow = 4;
+
+        internal (int Pitch,int Start,int Travel,int UpperBound) ActiveGrid(int? ticks = null)
         {
             int pitch = layout.Scale.Gap(Hull.Worker, Hull.Worker) + 200;
             // Keep the existing six-metre control while it fits. When even
@@ -16,9 +18,10 @@ namespace Crossing
             int rows = (layout.Bottom - layout.Top - pitch - 1) / pitch;
             int Bound(int start,int travel) => rows * ((layout.Margin - start - 1) / (pitch + travel));
             int start = 90000, travel = 6000;
-            if (Config.Capacity > Bound(start,travel))
+            if (ticks.HasValue || Config.Capacity > Bound(start,travel))
             {
-                travel = sides.Max(side => Config.Speed(Hull.Worker,side));
+                int speed = sides.Max(side => Config.Speed(Hull.Worker,side));
+                travel = (speed * (ticks ?? Rate) + Rate - 1) / Rate;
                 start = RidgeLayout.Bank + Config.Sight(Hull.Worker);
             }
             return (pitch,start,travel,Bound(start,travel));
@@ -29,30 +32,45 @@ namespace Crossing
         internal int StageActiveRoster()
         {
             using var edit = new Scenario.Edit(this);
-            var (pitch,start,travel,limit) = ActiveGrid();
-            if (Config.Capacity > limit) throw new InvalidOperationException($"At most {limit} lanes per bank before obstacles");
-            units.RemoveAll(u => RidgeStats.Mobile(u.Kind));
-            for (int seat = 0; seat < RidgeMap.Players; seat++)
+            // Coast and obstacles can leave too few lanes despite the rectangular
+            // bound. Prove both banks fit before replacing a single actor. Keep
+            // the longest clear layout and at least one tick beyond both windows.
+            var lanes = new (int X,int Y)[RidgeMap.Players,Config.Capacity];
+            var grids = new[] {ActiveGrid(),ActiveGrid(Rate),ActiveGrid(2*ActiveWindow+1)};
+            foreach (var (pitch,start,travel,limit) in grids.Distinct())
             {
-                int sign = seat == 0 ? -1 : 1, placed = 0;
-                var map = TravelFor(seat);
-                for (int y = layout.Top + pitch; y < layout.Bottom - pitch && placed < Config.Capacity; y += pitch)
-                for (int offset = start; offset < layout.Margin - pitch - travel && placed < Config.Capacity;
-                    offset += pitch + travel)
+                if (Config.Capacity > limit) continue;
+                bool fits = true;
+                for (int seat = 0; seat < RidgeMap.Players; seat++)
                 {
-                    int x = RidgeLayout.OriginX + sign * offset;
-                    int target = x + sign * travel;
-                    // The bare survey omits deployed structures. Require a
-                    // straight route on both authoritative and known ground.
-                    if (!RidgeConvoy.Clear(CurrentPassages,Hull.Worker,x,y,target,y) ||
-                        !RidgeConvoy.Clear(map,Hull.Worker,x,y,target,y)) continue;
-                    RidgeAdd(seat, Hull.Worker, (x,y));
-                    placed++;
+                    int sign = seat == 0 ? -1 : 1, placed = 0;
+                    var map = TravelFor(seat);
+                    for (int y = layout.Top + pitch; y < layout.Bottom - pitch && placed < Config.Capacity; y += pitch)
+                    for (int offset = start; offset < layout.Margin - pitch - travel && placed < Config.Capacity;
+                        offset += pitch + travel)
+                    {
+                        int x = RidgeLayout.OriginX + sign * offset;
+                        int target = x + sign * travel;
+                        // A bare survey omits structures. Check the authoritative
+                        // field and the exact map used to accept the seat's order.
+                        if (!RidgeConvoy.Clear(CurrentPassages,Hull.Worker,x,y,target,y) ||
+                            !RidgeConvoy.Clear(map,Hull.Worker,x,y,target,y)) continue;
+                        lanes[seat,placed++] = (x,y);
+                    }
+                    if (placed == Config.Capacity) continue;
+                    Console.WriteLine($"Only {placed} clear {travel} mm lanes on bank {seat}");
+                    fits = false;
+                    break;
                 }
-                if (placed != Config.Capacity) throw new InvalidOperationException($"Only {placed} clear lanes on bank {seat}");
+                if (!fits) continue;
+                units.RemoveAll(u => RidgeStats.Mobile(u.Kind));
+                for (int seat = 0; seat < RidgeMap.Players; seat++)
+                for (int i=0; i<Config.Capacity; ++i)
+                    RidgeAdd(seat,Hull.Worker,lanes[seat,i]);
+                RefreshBuildings();
+                return travel;
             }
-            RefreshBuildings();
-            return travel;
+            throw new InvalidOperationException($"Cannot stage {Config.Capacity} disjoint lanes per bank");
         }
     }
 
@@ -72,6 +90,7 @@ namespace Crossing
             int travel = game.StageActiveRoster();
             var map = game.View(0).Layout;
             game.Inherit(true, map.SourceSeed ?? seed);
+            Scenario.Audience(game);
             using var recording = Scenario.Record(game, 30, 2, seed:game.SourceSeed);
             int tick = game.Tick, count = game.Config.Capacity;
             Require(count == RidgeCapacity.Mobile && game.Config.Fog, "Expected full roster and filtered reports");
@@ -114,10 +133,17 @@ namespace Crossing
             byte[][] Reports(Duel d, int elapsed)
             {
                 Require(d.Tick == tick + elapsed && d.Winner < 0, $"Simulation stopped at {d.Tick}");
+                Require(d.CanWatch, $"Missing inspection audience at {d.Tick}");
+                var all = d.WatchReport(RidgeWatch.All);
+                Require(all.PublicAudience && all.Units.Count(c => c.Kind == Hull.Worker) == count*RidgeMap.Players,
+                    "Incomplete local observer roster");
+                RejectRecording(() => SeatPacket(all), "omniscient observer report on the seat wire");
                 var packets = new byte[RidgeMap.Players][];
                 for (int seat = 0; seat < packets.Length; seat++)
                 {
                     packets[seat] = SeatPacket(d.View(seat), out var report);
+                    Require(packets[seat].SequenceEqual(SeatPacket(d.WatchReport(seat))),
+                        $"Observer did not preserve seat {seat} visibility");
                     var workers = report.Units.Where(c => c.Kind == Hull.Worker).ToArray();
                     Require(workers.Length == count && workers.Select(c => c.Id).Distinct().Count() == count &&
                         workers.All(c => c.Seat == seat && c.Health > 0 && c.State == Work.Move && c.Orders.Length == 1) &&
@@ -125,22 +151,22 @@ namespace Crossing
                         $"Lost worker, pending order, maintenance target or filtered contact at {d.Tick}, seat {seat}");
                     int moved = workers.Count(c => c.Orders[0].Unit == c.Id && c.Y == c.Orders[0].Y &&
                         Math.Abs(c.TargetX - c.Orders[0].X) == travel &&
-                        Math.Abs(c.TargetX - c.X) < (elapsed == 4 ? travel : halfway[c.Id]));
+                        Math.Abs(c.TargetX - c.X) < (elapsed == Duel.ActiveWindow ? travel : halfway[c.Id]));
                     Require(moved == count, $"Only {moved}/{count} moving on seat {seat}, tick {d.Tick}");
-                    if (elapsed == 4)
+                    if (elapsed == Duel.ActiveWindow)
                         foreach (var c in workers) halfway.Add(c.Id, Math.Abs(c.TargetX - c.X));
                 }
                 return packets;
             }
 
-            Scenario.Advance(game, 4);
-            Reports(game,4);
+            Scenario.Advance(game, Duel.ActiveWindow);
+            Reports(game,Duel.ActiveWindow);
             var state = game.SaveState();
             var restored = Duel.RestoreState(state);
             Require(state.SequenceEqual(restored.SaveState()), "Active checkpoint round trip");
-            Scenario.Advance(game, 4);
-            Scenario.Advance(restored, 4);
-            var live = Reports(game,8);
+            Scenario.Advance(game, Duel.ActiveWindow);
+            Scenario.Advance(restored, Duel.ActiveWindow);
+            var live = Reports(game,2*Duel.ActiveWindow);
             byte[] archive = recording.Capture().Encode();
             var history = RecordedMatch.Read(archive);
             history.Verify();
@@ -148,7 +174,7 @@ namespace Crossing
                 i.Order.Action == Maneuver.March) == accepted, "Lost active commands on replay");
             foreach (var copy in new[] {restored, history.Fork(game.Tick)})
             {
-                var replayed = Reports(copy,8);
+                var replayed = Reports(copy,2*Duel.ActiveWindow);
                 Require(copy.SaveState().SequenceEqual(game.SaveState()) &&
                     replayed.Select((p,seat) => p.SequenceEqual(live[seat])).All(same => same),
                     "Checkpoint or playback changed state or seat reports");
@@ -156,7 +182,7 @@ namespace Crossing
             Console.WriteLine($"PASS staged {count} per seat, {count*RidgeMap.Players} moving, {accepted} accepted marches, " +
                 $"seed {game.SourceSeed}, board {game.BoardAgreement:X8} {map.Width}x{map.Height} m, original lane bound {bound}, " +
                 $"tick {tick} to {game.Tick}, {travel} mm lanes, checkpoint {state.Length}, recording {archive.Length}, " +
-                $"seat bytes {string.Join(',',live.Select(p => p.Length))}, fingerprint {history.FinalFingerprint}");
+                $"local audience and filtered seat bytes {string.Join(',',live.Select(p => p.Length))}, fingerprint {history.FinalFingerprint}");
         }
 
         private static void PlanCountBoundaries(PlanRow plan, byte[] encoded)

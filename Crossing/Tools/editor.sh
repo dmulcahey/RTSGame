@@ -14,6 +14,7 @@ if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   operation=editor
   if [[ "$1" == pipeline ]]; then operation=pipeline; fi
   ./Tools/python.sh -B Tools/toolchain.py "$operation" >/dev/null
+  if [[ -f Directory.Build.targets || -e Rules/RidgeScale.json ]]; then ./Tools/python.sh -B Tools/projections.py; fi
   # Reuse Roslyn receipts on an existing matching import. The first import
   # supplies these references, so it cannot depend on a previous one.
   if [[ "$1" != import && -d Library/ScriptAssemblies ]]; then

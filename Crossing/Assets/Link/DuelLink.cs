@@ -574,7 +574,7 @@ namespace Crossing
             }
         }
 
-        private static void ReadOperations(BinaryReader r,DuelView v)
+        private static void ReadOperations(BinaryReader r,DuelView v,int occupied)
         {
             v.FutureStats=v.Solo ? ReadProfile(r,v,null)??v.Config : v.Config;
             static int Amount(BinaryReader input)
@@ -655,7 +655,6 @@ namespace Crossing
             v.Evacuated=Amount(r); v.LostCrew=Amount(r);
             if(!RidgeGrid.Valid(v.GridPriority) || v.PowerUsed>v.PowerSupply || v.PowerUsed>v.PowerDemand ||
                v.ComputeUsed>v.ComputeSupply || v.ComputeUsed>v.ComputeDemand) throw new InvalidDataException();
-            int onField=0;
             foreach(var u in v.Units)
             {
                 u.FaceX=r.ReadInt32(); u.FaceY=r.ReadInt32();
@@ -696,8 +695,6 @@ namespace Crossing
                     if(u.Kind!=Hull.Patrol || !eligible) throw new InvalidDataException();
                 }
                 if(u.Span>=v.Layout.SpanCount || (u.Span>=0)!=(u.State==Work.Engineer || u.State==Work.Breach)) throw new InvalidDataException();
-                if(RidgeStats.Mobile(u.Kind)) onField++;
-                if(v.Layout.WorldScale) onField+=u.Queued;
                 if((u.GridHeld & ~(RidgeGrid.Power|RidgeGrid.Compute))!=0 ||
                    u.GridHeld!=0 && RidgeStats.Mobile(u.Kind) && u.Kind!=Hull.Procession ||
                    (u.Scrap>0 && (u.Scrap!=u.Cargo || u.Kind!=Hull.Worker || u.CargoKind!=0)) ||
@@ -707,7 +704,7 @@ namespace Crossing
                     throw new InvalidDataException();
             }
             int count=r.ReadInt32();
-            if(count<0 || count>(v.Layout.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity)-onField)
+            if(count<0 || count>(v.Layout.WorldScale ? v.Layout.Scale.Profile.Mobile : RidgeEconomy.Capacity)-occupied)
                 throw new InvalidDataException();
             if(count==0) return;
             v.Residents=new Resident[count];
@@ -777,13 +774,13 @@ namespace Crossing
             }
             int count = r.ReadInt32();
             bool ridge = v.Map == Arena.Ridge;
-            int limit = scaled ? RidgeCapacity.Wire.Contacts : ridge ?
+            int limit = scaled ? Math.Min(RidgeCapacity.Wire.Contacts,scale.Profile.Contacts) : ridge ?
                 RidgeMap.Players*(RidgeConfig.MaxBuildingsPerSide + RidgeEconomy.Capacity) : 2 * (Duel.Cap + 1);
             if ((uint)count > limit) throw new InvalidDataException();
             v.Units = new Contact[count];
             var ids = new HashSet<int>();
-            Span<int> mobile = stackalloc int[2], buildings = stackalloc int[2], docks = stackalloc int[2];
-            mobile.Clear();
+            Span<int> occupied = stackalloc int[2], buildings = stackalloc int[2], docks = stackalloc int[2];
+            occupied.Clear();
             buildings.Clear();
             docks.Clear();
             for (int i = 0; i < count; i++)
@@ -803,20 +800,23 @@ namespace Crossing
                 c.FiringAt = r.ReadInt32();
                 if (ridge)
                 {
-                    // Lower live quotas do not invalidate existing structures.
-                    // Keep the dry roster bounded even on the expanded chart.
+                    // The hard profile bounds both seats. Lower live quotas
+                    // never invalidate existing actors or paid reservations.
                     c.WorldScale=scaled;
-                    bool over = scaled ? RidgeStats.Mobile(c.Kind) ? ++mobile[c.Seat] > RidgeCapacity.Mobile :
-                        ++buildings[c.Seat] > RidgeCapacity.Sites :
+                    bool over = scaled ? RidgeStats.Mobile(c.Kind) ? ++occupied[c.Seat] > scale.Profile.Mobile :
+                        ++buildings[c.Seat] > scale.Profile.Sites :
                         c.Kind == Hull.Dock ? ++docks[c.Seat] > RidgeConfig.MaxDocks :
-                        RidgeStats.Mobile(c.Kind) ? ++mobile[c.Seat] > RidgeEconomy.Capacity :
+                        RidgeStats.Mobile(c.Kind) ? ++occupied[c.Seat] > RidgeEconomy.Capacity :
                         ++buildings[c.Seat] > RidgeConfig.MaxLandBuildingsPerSide;
                     if (over) throw new InvalidDataException();
                     ReadRidgeContact(r, c, own);
+                    // Check combined occupancy before allocating any job arrays.
+                    if (scaled && own && (occupied[c.Seat] += c.Queued) > scale.Profile.Mobile)
+                        throw new InvalidDataException("Paid roster exceeds the capacity profile.");
                 }
                 v.Units[i] = c;
             }
-            if (ridge) ReadRidgeState(r, v, previous, scaled, scale);
+            if (ridge) ReadRidgeState(r, v, previous, scaled, scale, occupied[v.Seat]);
             return v;
         }
 
@@ -936,14 +936,14 @@ namespace Crossing
             }
             if(c.Fire>FirePolicy.Hold || c.Fire!=FirePolicy.Free && !RidgeStanding.Armed(c.Kind) ||
                 !RidgeStanding.ValidDuty(c.Kind,c.Duty) || c.Standby>Standby.Stalled ||
-                (uint)c.Maintain>(c.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity) || c.Maintain==0 && c.Product!=default ||
+                (uint)c.Maintain>(c.WorldScale ? c.Scale.Profile.Mobile : RidgeEconomy.Capacity) || c.Maintain==0 && c.Product!=default ||
                 c.Maintain!=0 && !RidgeEconomy.CanTrain(c.Kind,c.Product) ||
                 (c.Maintain!=0 || c.RallyNode>=0) && !RidgeStanding.Producer(c.Kind) ||
                 c.HasRally && !RidgeEconomy.Trainer(c.Kind) ||
                 c.RallyNode>=RidgeLayout.MaxSites || c.HasRally && c.RallyNode>=0) throw new InvalidDataException();
             if (c.NodeId < -1 || c.NodeId >= RidgeLayout.MaxSites || c.Cargo < 0 || (uint)c.CargoKind > 1 ||
                 c.AttackId < -1 || c.RepairId < -1 || c.QueueTicks < 0 ||
-                (uint)c.Queued > (c.WorldScale ? RidgeCapacity.Queue : RidgeEconomy.QueueLimit) ||
+                (uint)c.Queued > (c.WorldScale ? c.Scale.Profile.Queue : RidgeEconomy.QueueLimit) ||
                 c.QueueTotal < 0 || c.BuildTotal < 0 || c.PaidAlloy < 0 || c.PaidRare < 0 ||
                 !OnMap(c.RallyX, c.RallyY) || c.WorkTicks < 0 || c.Next > RidgeDesigns.Last ||
                 c.Queued==0 && c.Next!=default || c.State > Work.Land ||
@@ -992,7 +992,8 @@ namespace Crossing
                 throw new InvalidDataException();
         }
 
-        private static void ReadRidgeState(BinaryReader r, DuelView v, DuelView? previous, bool scaled, RidgeScaleSnapshot scale)
+        private static void ReadRidgeState(BinaryReader r, DuelView v, DuelView? previous, bool scaled,
+            RidgeScaleSnapshot scale, int occupied)
         {
             v.Rare = r.ReadInt32();
             v.KeepAlloy=r.ReadInt32(); v.KeepRare=r.ReadInt32();
@@ -1067,10 +1068,12 @@ namespace Crossing
             }
 
             ReadRules(r, v, previous);
+            if (scaled && scale.Profile != RidgeCapacity.Default && !scale.Profile.Settings(v.Config).Equals(v.Config))
+                throw new InvalidDataException("Report rules exceed the capacity profile.");
 
             if (v.Layout.CoverCount!=v.Config.CoverCount) throw new InvalidDataException();
-            ReadOperations(r,v);
-            if (scaled && RidgeCapacity.SiteCount(v)>RidgeCapacity.Sites)
+            ReadOperations(r,v,occupied);
+            if (scaled && RidgeCapacity.SiteCount(v)>scale.Profile.Sites)
                 throw new InvalidDataException("Too many occupied or reserved sites.");
             v.EventSerial = r.ReadInt32();
             v.EffectsThrough = r.ReadInt32();
@@ -1264,6 +1267,13 @@ namespace Crossing
             }
         }
 
+        // Closing TcpClient also disposes its cached GetStream(). A buffered
+        // reader between the report tag and the body then loses CanRead,
+        // even before it attempts I/O. Each thread owns its wrapper. Closing
+        // the shared socket cancels I/O without disposing another thread's stream.
+        internal static NetworkStream OpenTransport(TcpClient client) =>
+            new NetworkStream(client.Client ?? throw new ObjectDisposedException(nameof(TcpClient)), ownsSocket:false);
+
         private void Connect(string address, int port, string token, Side side)
         {
             try
@@ -1275,12 +1285,13 @@ namespace Crossing
                     return;
                 }
                 // Bound connect and whole-frame time even when a peer trickles individual bytes.
-                using var deadline = new Timer(_ => socket.Close(), null, 6000, Timeout.Infinite);
+                const int frameTimeoutMs = 6000;
+                using var deadline = new Timer(_ => socket.Close(), null, frameTimeoutMs, Timeout.Infinite);
                 socket.Connect(target, port);
                 socket.NoDelay = true;
                 socket.SendTimeout = 2000;
                 socket.ReceiveTimeout = 5000;
-                using NetworkStream stream = socket.GetStream();
+                using NetworkStream stream = OpenTransport(socket);
                 using var reader = new BinaryReader(new BufferedStream(stream, 16384));
                 using var output = new MemoryStream();
                 using var w = new BinaryWriter(output);
@@ -1289,7 +1300,7 @@ namespace Crossing
                 w.Write((byte)side);
                 DuelTransport.WriteCapabilities(w, true);
                 output.WriteTo(stream);
-                new Thread(() => WriteOrders(stream))
+                new Thread(WriteOrders)
                     { IsBackground = true, Name = "Duel orders" }.Start();
                 while (!closed)
                 {
@@ -1332,7 +1343,7 @@ namespace Crossing
                     }
                     else throw new InvalidDataException();
 
-                    deadline.Change(6000, Timeout.Infinite);
+                    deadline.Change(frameTimeoutMs, Timeout.Infinite);
                 }
             }
             catch (InvalidDataException)
@@ -1360,10 +1371,11 @@ namespace Crossing
 
         // One writer after the hello. Neither a quiet server nor a partial
         // inbound frame delays an order. Never touch the socket under the lock.
-        private void WriteOrders(NetworkStream stream)
+        private void WriteOrders()
         {
             try
             {
+                using NetworkStream stream = OpenTransport(socket);
                 using var output = new MemoryStream(RidgeCapacity.Wire.Orders * DuelTransport.CommandBytes);
                 using var w = new BinaryWriter(output);
                 while (true)

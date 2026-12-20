@@ -12,7 +12,7 @@ namespace Crossing
             var home=RidgeHomestead.FoundingHQ(v,v.Seat)!;
             var map=v.Layout;
             Require(home!=null && home.WorldScale && map.WorldScale && map.FreePlacement &&
-                v.Config.Digest==RidgeConfig.Standard.Digest && v.Config.Capacity==RidgeCapacity.Mobile,
+                v.Config.Digest==RidgeConfig.Standard.Digest && v.Config.Capacity==RidgeCapacity.InitialMobile,
                 "New game did not deploy the active rules "+label);
             Require(v.Units.All(c=>c.Seat==v.Seat && c.Faction==v.Own) &&
                 map.Structures.All(s=>s.Seat==v.Seat),"Opening privacy "+label);

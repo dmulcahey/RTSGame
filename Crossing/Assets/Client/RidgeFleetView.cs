@@ -83,8 +83,10 @@ namespace Crossing
                 Vector3.Dot(rotation*Vector3.forward,new Vector3(-site.DX,0,site.DY))>.999f;
         }
 
-        internal RidgeFleetView(Transform parent)
+        private readonly RidgeLocalSettings settings;
+        internal RidgeFleetView(Transform parent,RidgeLocalSettings settings)
         {
+            this.settings=settings;
             root=Child(parent,"Ridge | observed shipping");
             works=Resources.Load<Material>("Valley/RidgeWorks")
                 ?? throw new InvalidOperationException("Missing RidgeWorks material");

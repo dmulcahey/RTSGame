@@ -10,7 +10,7 @@ namespace Crossing
         // A short world-space disturbance belongs to a single visible hull.
         // Water layer 4 is omitted by RiverMirror. Probes are taken before
         // any live fleet object is activated. No trace is stored on the map.
-        private sealed class Wake
+        private sealed partial class Wake
         {
             private readonly Transform bow,port,starboard;
             private readonly ParticleSystem foam,spray;
@@ -21,8 +21,11 @@ namespace Crossing
             private uint random;
             private float distance,drip,fetch;
 
-            internal Wake(Transform hull,Material material,Hull kind,bool fs,bool worldScale,RidgeScaleSnapshot scale)
+            private readonly RidgeLocalSettings settings;
+            internal Wake(Transform hull,Material material,Hull kind,bool fs,bool worldScale,RidgeScaleSnapshot scale,
+                RidgeLocalSettings settings)
             {
+                this.settings=settings;
                 bow=Socket(hull,"Bow");
                 port=Socket(hull,"WakeL");
                 starboard=Socket(hull,"WakeR");
@@ -168,7 +171,7 @@ namespace Crossing
             {
                 // One pulse from the starboard discharge runners. The actual
                 // hold has already emptied. No separate dock payload exists.
-                int n=RidgeEffects.Detail*3;
+                int n=settings[RidgeLocalSettings.EffectsDetail]*3;
                 for(int i=0;i<n;i++)
                 {
                     float phase=i/(float)n;
@@ -322,7 +325,7 @@ namespace Crossing
 
             internal void Advance(float dt,Vector3 delta,Transform? mouth,bool digging,bool draining)
             {
-                int level=RidgeEffects.Detail;
+                int level=settings[RidgeLocalSettings.EffectsDetail];
                 if(level==0 || dt>1)
                 {
                     if(distance!=0 || drip!=0 || fetch!=0 || foam.particleCount!=0 || spray.particleCount!=0) Clear();

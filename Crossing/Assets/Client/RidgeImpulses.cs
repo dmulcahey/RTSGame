@@ -9,7 +9,7 @@ namespace Crossing
     // its own response even when the source is completely redacted.
     internal sealed partial class RidgeEffects
     {
-        private const int BurstCapacity = 1024;
+        private static readonly int BurstCapacity = TracePool.BatchLimit;
         private int receiptLimit = BurstCapacity;
         private static readonly List<ParticleSystemVertexStream> ImpulseStreams = new()
         {

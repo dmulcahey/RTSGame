@@ -2,6 +2,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using NUnit.Framework;
 using UnityEngine;
@@ -79,7 +80,7 @@ namespace Crossing.Editor
         public void FrozenReplacementRetiresBothSightingsAndScrubsTheBorrowedPrefix()
         {
             var pool = new Pool(true);
-            var batch = new Batch();
+            var batch = new Batch(ColorSpace.Gamma);
             var sourceLost = Shot();
             sourceLost.Source = 11;
             var targetLost = Shot(2);
@@ -115,11 +116,118 @@ namespace Crossing.Editor
         }
 
         [Test]
+        public void RetreatDuringReciprocalFireRevokesBothBeamsAndSeekClearsTheBurst()
+        {
+            // Play the south crossing from TransportChecks.SightShot. The
+            // authoritative patrols produce both the fire and the sight break.
+            int Index(string key) => Enumerable.Range(0, RidgeConfig.Count)
+                .Single(i => RidgeConfig.Setting(i).Key == key);
+            var values = RidgeConfig.Default.ToArray();
+            int sight = Index("sightPercent");
+            values[sight] = RidgeConfig.Setting(sight).Min;
+            values[Index("rangePercent")] = 150;
+            values[Index("weatherTicks")] = 0;
+            Assert.IsTrue(RidgeConfig.TryCreate(values, out var rules));
+            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, rules,
+                freePlacement: false, worldScale: false);
+            using var history = game.Record();
+            for (int seat = 0; seat < RidgeMap.Players; seat++)
+                Assert.IsTrue(game.Apply(seat, new Directive(Maneuver.Commit, 1)));
+            int Guard(int seat) => game.View(seat).Units.First(u => u.Seat == seat && u.Kind == Hull.Patrol).Id;
+            int west = Guard(0), east = Guard(1);
+            const int approachMm = 6000;
+            const int left = RidgeLayout.OriginX - approachMm, right = RidgeLayout.OriginX + approachMm;
+            void March(int seat, int id, int x) =>
+                Assert.IsTrue(game.Apply(seat, new Directive(Maneuver.March, id, x, RidgeLayout.SouthY)));
+            void Until(Func<bool> condition, int seconds)
+            {
+                int deadline = game.Tick + seconds * Duel.Rate;
+                while (game.Tick < deadline && !condition()) game.Step();
+                Assert.IsTrue(condition(), "Patrol failed to reach the expected sight boundary at tick " + game.Tick);
+            }
+            bool At(int seat, int id, int x)
+            {
+                var unit = RidgeSelection.Find(game.View(seat), id);
+                return unit != null && unit.X == x && unit.Y == RidgeLayout.SouthY;
+            }
+            March(0, west, left);
+            March(1, east, right);
+            Until(() => At(0, west, left) && At(1, east, right), 110);
+            Assert.IsNull(RidgeSelection.Find(game.View(0), east));
+            March(0, west, RidgeLayout.OriginX);
+            Until(() => RidgeSelection.Find(game.View(0), east) != null, 12);
+            var first = game.View(0);
+            March(0, west, left);
+            game.Step();
+            var hidden = game.View(0);
+            Assert.IsNull(RidgeSelection.Find(hidden, east));
+            March(0, west, RidgeLayout.OriginX);
+            game.Step();
+            var again = game.View(0);
+            var rival = RidgeSelection.Find(again, east)!;
+            Assert.IsNotNull(rival);
+            Assert.IsFalse(rival.SameSighting(RidgeSelection.Find(first, east)));
+
+            var pool = new Pool(true);
+            var batch = new Batch(ColorSpace.Gamma);
+            void Launch(DuelView view)
+            {
+                foreach (var shot in view.Events.Where(e => e.Tick == first.Tick))
+                {
+                    var actor = RidgeSelection.Find(view, shot.Source)!;
+                    var victim = RidgeSelection.Find(view, shot.Target)!;
+                    Assert.IsTrue(actor.InSighting(shot) && victim.InSighting(shot));
+                    Assert.IsFalse(rival.InSighting(shot));
+                    var gun = new Gun(actor.Seat == 0, actor.Kind);
+                    int slot = pool.Add(shot, RidgeField.World(shot.X, shot.Y),
+                        RidgeField.World(shot.TX, shot.TY), 20, 0, gun);
+                    Assert.GreaterOrEqual(slot, 0);
+                }
+                batch.Gather(pool);
+                CollectionAssert.AreEquivalent(new[] { west, east },
+                    pool.Live.Take(pool.Allocated).Where(t => t.Until > 0).Select(t => t.Source));
+                Assert.AreEqual(2, batch.Count);
+            }
+            foreach (var report in new[] { hidden, again })
+            {
+                Launch(first);
+                // Also test a client which missed the intermediate hidden frame.
+                var continuity = new HashSet<int>(report.Units.Where(u => u.Health > 0 &&
+                    u.SameSighting(RidgeSelection.Find(first, u.Id))).Select(u => u.Id));
+                float age = (report.Tick - first.Tick) / (float)Duel.Rate;
+                for (int i = 0; i < pool.Allocated; i++)
+                {
+                    Assert.Less(age, pool.Live[i].Until, "The beam expired before the sight cut.");
+                    Assert.IsTrue(pool.Advance(i, age, true, null));
+                    Assert.IsFalse(pool.Advance(i, age, false, continuity));
+                }
+                batch.Gather(pool);
+                Assert.AreEqual(0, batch.Count);
+                Assert.AreEqual(0, batch.Occupied);
+                Assert.IsTrue(batch.Samples.All(s => s.Equals(default(RidgeTraceSample))));
+            }
+
+            var clip = history.Capture();
+            var watch = new RidgeWatch(clip);
+            watch.Seek(first.Tick - 1);
+            watch.SingleStep();
+            Launch(watch.Display(0));
+            watch.Seek(first.Tick - 1);
+            pool.Clear();
+            batch.Gather(pool);
+            Assert.AreEqual(0, batch.Count);
+            Assert.AreEqual(0, pool.Allocated);
+            Assert.IsTrue(batch.Samples.All(s => s.Equals(default(RidgeTraceSample))));
+            watch.SingleStep();
+            Launch(watch.Display(0));
+        }
+
+        [Test]
         public void PoolsAgreeOnTheSamePresentationClockAndWholeVolley()
         {
             var reference = new Pool(false);
             var batched = new Pool(true);
-            var batch = new Batch();
+            var batch = new Batch(ColorSpace.Gamma);
             for (int i = 0; i < BattleEvent.Limit; i++)
             {
                 var shot = Shot(i + 1);
@@ -150,7 +258,7 @@ namespace Crossing.Editor
             batch.Gather(batched);
             Assert.AreEqual(0, batch.Count);
             for (int i = 0; i < BattleEvent.Limit; i++)
-                Assert.GreaterOrEqual(Fire(batched, Shot(2000 + i), -12, duration), 0);
+                Assert.GreaterOrEqual(Fire(batched, Shot(BattleEvent.Limit + 2 + i), -12, duration), 0);
             Assert.AreEqual(BattleEvent.Limit, batched.Count);
             Assert.AreEqual(BattleEvent.Limit, batched.Allocated);
         }
@@ -159,19 +267,50 @@ namespace Crossing.Editor
         public void AFullBacklogSurvivesBeforeTheExplicitOverflowAndClears()
         {
             var pool = new Pool(true);
-            var batch = new Batch();
+            var batch = new Batch(ColorSpace.Gamma);
             int capacity = Math.Max(BattleEvent.Limit, BattleEvent.Backlog);
             Assert.AreEqual(capacity, batch.Samples.Length);
-            for (int i = 0; i < capacity; i++) Assert.AreEqual(i, Fire(pool, Shot(i + 1), i % 4));
-            for (int i = 1; i <= 7; i++) Assert.AreEqual(-1, Fire(pool, Shot(capacity + i), i));
+            for (int i = 0; i < capacity - 1; i++) Assert.AreEqual(i, Fire(pool, Shot(i + 1)));
+            var lost = Shot(capacity);
+            lost.Target++;
+            int final = Fire(pool, lost);
+            Assert.AreEqual(capacity - 1, final);
+            var hidden = Shot(capacity + 1);
+            hidden.Source = -1;
+            Assert.AreEqual(-1, Fire(pool, hidden));
+            Assert.AreEqual(0, pool.Dropped, "A private launch must not consume or disclose capacity.");
+            Assert.AreEqual(-1, Fire(pool, Shot(capacity + 2)));
             batch.Gather(pool);
             Assert.AreEqual(capacity, batch.Count);
-            Assert.AreEqual(7, pool.Dropped);
+            Assert.AreEqual(1, pool.Dropped);
             for (int i = 0; i < capacity; i++) Assert.AreEqual(i + 1, batch.Samples[i].Serial);
             Assert.AreEqual(1, batch.Occupied);
             var draw = batch.Append(0, 0, pool, Vector3.up * 5, Vector3.forward, Vector3.up, false);
             Assert.AreEqual(4 * capacity, draw.vertexCount);
             Assert.AreEqual(6 * capacity, draw.indexCount);
+
+            // Free exactly one live slot by revoking a target. Its successor
+            // must fit without displacing any other disclosure or changing age.
+            var common = Shot();
+            var sight = new HashSet<int> { common.Source, common.Target };
+            float age = batch.Samples[0].Duration / 2;
+            for (int i = 0; i < capacity; i++)
+                Assert.AreEqual(i != final, pool.Advance(i, age, true, sight));
+            batch.Gather(pool);
+            Assert.AreEqual(capacity - 1, batch.Count);
+            Assert.AreEqual(default(RidgeTraceSample), batch.Samples[batch.Count]);
+            var next = Shot(capacity + 3);
+            Assert.AreEqual(final, Fire(pool, next, now: age));
+            batch.Gather(pool);
+            Assert.AreEqual(capacity, batch.Count);
+            Assert.AreEqual(1, pool.Dropped);
+            Assert.AreEqual(next.Serial, batch.Samples[final].Serial);
+            Assert.AreEqual(1, pool.Live[final].Energy);
+            for (int i = 0; i < final; i++)
+            {
+                Assert.AreEqual(i + 1, batch.Samples[i].Serial);
+                Assert.AreEqual(.5f, pool.Live[i].Energy);
+            }
             pool.Clear();
             batch.Gather(pool);
             Assert.AreEqual(0, pool.Dropped);
@@ -194,7 +333,7 @@ namespace Crossing.Editor
         public void SkippedRegionsDoNotOpenHolesInEitherLens()
         {
             var pool = new Pool(true);
-            var batch = new Batch();
+            var batch = new Batch(ColorSpace.Gamma);
             for (int i = 0; i < 5; i++) Fire(pool, Shot(i + 1), i * 64);
             Fire(pool, Shot(6), 64);
             batch.Gather(pool);
@@ -214,7 +353,7 @@ namespace Crossing.Editor
         public void SpillBoundsIncludeEveryLongCrossingAndPreserveDistinctSeeds()
         {
             var pool = new Pool(true);
-            var batch = new Batch();
+            var batch = new Batch(ColorSpace.Gamma);
             for (int i = 0; i < Batch.Regions + 8; i++) Fire(pool, Shot(i + 1), i * 64 - 1);
             Fire(pool, Shot(99), -2);
             batch.Gather(pool);
@@ -237,12 +376,70 @@ namespace Crossing.Editor
             Assert.AreEqual(pool.Count, seeds.Count);
         }
 
+        [Test, Category("UnityEngine")]
+        public void RibbonMatchesTheNativeLineColorsAtBothEndsAndThroughFade()
+        {
+            var owner = new GameObject("Trace color reference");
+            var baked = new Mesh();
+            try
+            {
+                var lens = owner.AddComponent<Camera>();
+                lens.enabled = false;
+                var line = owner.AddComponent<LineRenderer>();
+                line.useWorldSpace = true;
+                line.textureMode = LineTextureMode.Tile;
+                var start = Vector3.forward * 5;
+                var end = start + Vector3.right;
+                line.positionCount = 2;
+                line.SetPosition(0, start);
+                line.SetPosition(1, end);
+                var batch = new Batch();
+                var vertices = new Batch.Vertex[4];
+                // One byte allows rounding the input gradient before or after
+                // transfer to working space. Compare alpha independently.
+                void Same(Color32 native, Color32 actual)
+                {
+                    Assert.AreEqual(native.r, actual.r, 1);
+                    Assert.AreEqual(native.g, actual.g, 1);
+                    Assert.AreEqual(native.b, actual.b, 1);
+                    Assert.AreEqual(native.a, actual.a, 1);
+                }
+                foreach (bool bronze in new[] { true, false })
+                foreach (var mount in new[] { Hull.Patrol, Hull.Heavy, Hull.Cutter })
+                foreach (float energy in new[] { 1f, .5f, .125f, 1f })
+                {
+                    var gun = new Gun(bronze, mount);
+                    Color a = gun.Breech, b = gun.Tip;
+                    a.a = b.a = energy;
+                    line.startColor = a;
+                    line.endColor = b;
+                    line.BakeMesh(baked, lens, false);
+                    var points = baked.vertices;
+                    var colors = baked.colors32;
+                    Assert.AreEqual(vertices.Length, colors.Length);
+                    var sample = new RidgeTraceSample { Start = start, End = end, Width = line.widthMultiplier,
+                        Profile = gun.Profile, Duration = energy * gun.Duration };
+                    batch.Ribbon(vertices, 0, sample, gun, Vector3.zero, Vector3.forward, Vector3.up, false);
+                    for (int i = 0; i < points.Length; i++)
+                        Same(colors[i], vertices[points[i].x == start.x ? 0 : 2].Tint);
+                    Assert.AreEqual(vertices[0].Tint, vertices[1].Tint);
+                    Assert.AreEqual(vertices[2].Tint, vertices[3].Tint);
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(baked);
+                UnityEngine.Object.DestroyImmediate(owner);
+            }
+        }
+
         [Test]
         public void RibbonKeepsTheSocketTaperSignedDistanceAndFadedHeat()
         {
             Assert.AreEqual(48, Marshal.SizeOf<RidgeTraceSample>());
             Assert.AreEqual(24, Marshal.SizeOf<Batch.Vertex>());
             var vertices = new Batch.Vertex[4];
+            var batch = new Batch(ColorSpace.Gamma);
             foreach (var mount in new[] { Hull.Patrol, Hull.Cutter, Hull.Heavy, Hull.Tower })
             foreach (bool bronze in new[] { false, true })
             {
@@ -256,7 +453,7 @@ namespace Crossing.Editor
                 Assert.AreEqual(gun.Duration, Gun.FromProfile(sample.Profile).Duration);
                 foreach (bool orthographic in new[] { false, true })
                 {
-                    Batch.Ribbon(vertices, 0, sample, gun, start + Vector3.left, Vector3.forward,
+                    batch.Ribbon(vertices, 0, sample, gun, start + Vector3.left, Vector3.forward,
                         Vector3.up, orthographic);
                     Assert.AreEqual(start, (vertices[0].Point + vertices[1].Point) * .5f);
                     Assert.AreEqual(end, (vertices[2].Point + vertices[3].Point) * .5f);
@@ -267,8 +464,10 @@ namespace Crossing.Editor
                     Assert.AreEqual(0, vertices[0].Uv.x);
                     Assert.AreEqual((bronze && mount != Hull.Heavy ? -5f : 5f) / gun.Weight,
                         vertices[2].Uv.x, .00001f);
-                    Assert.AreEqual(128, vertices[0].Tint.a, 1);
-                    Assert.AreEqual(vertices[0].Tint.a, vertices[3].Tint.a);
+                    Color startColor = gun.Breech, endColor = gun.Tip;
+                    startColor.a = endColor.a = .5f;
+                    Assert.AreEqual((Color32)startColor, vertices[0].Tint);
+                    Assert.AreEqual((Color32)endColor, vertices[3].Tint);
                 }
             }
         }

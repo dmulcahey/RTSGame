@@ -54,7 +54,7 @@ namespace Crossing
                 map = Arena.Ridge;
                 side = Side.FarShore;
                 InitAdmin();
-                ridge = new RidgeField(transform);
+                ridge = new RidgeField(transform,localSettings);
             }
             else OpenLab();
             StartSound();

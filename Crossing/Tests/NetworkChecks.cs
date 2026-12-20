@@ -827,7 +827,8 @@ internal static partial class NetworkChecks
             while (serial < BattleEvent.Backlog - 1)
                 Require(writer.Send(Batch(Math.Min(first.Events.Length, BattleEvent.Backlog - 1 - serial))),
                     "sender rejected a batch within its advertised capacity");
-            Require(serial == 1023 && writer.Send(Batch(1)) && serial == 1024, "last event slot lost");
+            Require(serial == BattleEvent.Backlog-1 && writer.Send(Batch(1)) &&
+                serial == BattleEvent.Backlog, "last event slot lost");
             var extra = Batch(1);
             extra.Winner = 0;
             if (!server)

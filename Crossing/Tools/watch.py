@@ -395,17 +395,25 @@ def experiment_input():
 
 
 def experiment_binding(folder, manifest):
+    import watch_experiment
     requested, proof = folder / "experiment.json", folder / "effective.json"
     if manifest is None:
         require(not any(p.exists() or p.is_symlink() for p in (requested, proof)), "Unbound Watch experiment")
         return None
     raw = stops.read(proof)
-    effective = json.loads(raw)
+    effective = json.loads(raw, object_pairs_hook=watch_experiment.unique)
     log = folder / "unity.log"
-    require(effective["experiment"] == manifest == stops.sha(stops.read(requested))
+    config = stops.read(requested)
+    require(effective["experiment"] == manifest == stops.sha(config)
             and log.is_file() and not log.is_symlink() and effective["log"] == digest(log)
             and isinstance(effective["observed"], dict) and effective["observed"], "Unverified Watch experiment")
-    return dict(proof=stops.sha(raw), observed=stops.sha(stops.canonical(effective["observed"])))
+    actual = watch_experiment.proof(folder, config, log.read_text(errors="replace"))
+    require(stops.canonical(effective["observed"]) == stops.canonical(actual), "Changed effective experiment")
+    if "local" in actual:
+        # Bind the full profile as well as the named factors. Another default
+        # changing in a retained capture invalidates its comparison.
+        actual["profile"] = stops.sha(stops.read(folder/"local-effective.txt"))
+    return dict(proof=stops.sha(raw), observed=stops.sha(stops.canonical(actual)))
 
 
 def retry_plan(path, root, output):

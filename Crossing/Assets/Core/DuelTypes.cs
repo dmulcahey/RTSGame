@@ -1,4 +1,6 @@
 #nullable enable
+using System;
+
 namespace Crossing
 {
     public enum Side : byte { Custodians, FarShore }
@@ -132,10 +134,10 @@ namespace Crossing
         // Reserve for a simultaneous volley from every mobile and structure.
         // Local previews retain a short history. Transport uses a separate bound.
         public const int Limit = RidgeCapacity.Contacts, Lifetime = 60;
-        // A standalone seat packet can contain the entire recent history.
-        // Its reader also accepts delayed batches up to the transport backlog.
-        private const int TransportReserve = 1024;
-        public const int Backlog = Limit > TransportReserve ? Limit : TransportReserve;
+        // Reserve one simultaneous volley across the entire installed wire
+        // roster. The scale verifier requires room for every active contact.
+        public const int Backlog = RidgeCapacity.Wire.Contacts > RidgeCapacity.ObserverFloor
+            ? RidgeCapacity.Wire.Contacts : RidgeCapacity.ObserverFloor;
         // A missing prefix is legal only when the complete seat state
         // explicitly retires every omitted cue. Never accept overlap.
         public static bool Follows(int previous, int through, int count, int retired)
@@ -145,6 +147,15 @@ namespace Crossing
         }
         public static int HistoryLimit(bool worldScale) => worldScale ? Limit :
             RidgeMap.Players*(RidgeEconomy.Capacity + RidgeConfig.MaxBuildingsPerSide);
+        // The recent tail participates in checkpoint fingerprints. A bigger
+        // installation must not change a replay of the same match rules.
+        // The physical profile pins the starting allowance and site count.
+        internal static int SeatWindow(bool worldScale, RidgeConfig rules) => worldScale
+            ? RidgeMap.Players * (Math.Max(RidgeCapacity.InitialMobile, rules.Capacity) + RidgeCapacity.Sites)
+            : HistoryLimit(false);
+        internal static int ObserverWindow(bool worldScale, RidgeConfig rules) =>
+            Math.Max(RidgeCapacity.ObserverFloor, SeatWindow(worldScale, rules));
+
         public int Serial, Tick, Source, Target, X, Y, TX, TY, Damage, Repaired;
         public bool Lethal;
     }

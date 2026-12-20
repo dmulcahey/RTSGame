@@ -75,6 +75,11 @@ namespace Crossing
 
         internal Font InspectorFont => sans;
         public bool Diagnose { get; set; }
+#if CROSSING_DIAGNOSTICS
+        // Watch has no IMGUI repaint. Register the same controls offscreen
+        // so it can exercise hit ordering, enabled states and real handlers.
+        internal bool LayoutOnly { get; set; }
+#endif
         private readonly List<Rect> pins = new List<Rect>(15);
         public void Reserve(Rect area) => pins.Add(area);
         public bool Place(ref Rect tag)
@@ -146,6 +151,9 @@ namespace Crossing
             Mathf.Ceil(box.width * scale), Mathf.Ceil(box.height * scale));
         public void Fill(Rect box, Color color)
         {
+#if CROSSING_DIAGNOSTICS
+            if(LayoutOnly) return;
+#endif
             GUI.color = color.linear;
             GUI.DrawTexture(Actual(box), Texture2D.whiteTexture);
             GUI.color = Color.white;
@@ -185,6 +193,9 @@ namespace Crossing
         public void Text(Rect box, string text, int size, Color color, bool bold = false,
             TextAnchor align = TextAnchor.MiddleLeft, bool fixedWidth = false)
         {
+#if CROSSING_DIAGNOSTICS
+            if(LayoutOnly) return;
+#endif
             // Enlarge in the available space without clipping a label at
             // small resolutions. Keep the original metrics for standard text.
             if(TextSize>100)

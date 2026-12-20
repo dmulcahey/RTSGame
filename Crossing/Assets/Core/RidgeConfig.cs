@@ -63,20 +63,21 @@ namespace Crossing
             Stat = RidgeStat.BuildingLimit;
         }
 
-        // Keep the same key, binding, step and edit scope. The standard match
-        // uses the whole storage budget unless a host sets a lower limit.
-        private RidgeSetting(RidgeSetting field, int maximum)
+        // Keep the same key, binding, step and edit scope. Only a smaller
+        // profile can lower the starting allowance without a host edit.
+        private RidgeSetting(RidgeSetting field, int maximum, int? initial = null)
         {
             this = field;
-            Initial = Max = maximum;
+            Max = maximum;
+            Initial = Math.Min(initial ?? maximum, maximum);
         }
 
         internal RidgeSetting AtScale(RidgeCapacityProfile profile) => Stat == RidgeStat.BuildingLimit
             ? new RidgeSetting(this, profile.Sites)
             : Key switch
             {
-                "capacity" => new RidgeSetting(this, profile.Mobile),
-                "queueLimit" => new RidgeSetting(this, profile.Queue),
+                "capacity" => new RidgeSetting(this, profile.Mobile, RidgeCapacity.InitialMobile),
+                "queueLimit" => new RidgeSetting(this, profile.Queue, RidgeCapacity.InitialMobile),
                 "outerLimit" => new RidgeSetting(this, RidgeCapacity.Outer),
                 _ => this
             };
@@ -856,7 +857,7 @@ namespace Crossing
             {
                 text.AppendLine("# outerLimit is shared across the map. Middle is separate. Lower limits preserve paid work, footings and repairs.");
                 text.AppendLine($"# Each side can hold {RidgeCapacity.Sites} building sites in total. Setting a type to that value removes its separate restriction.");
-                text.AppendLine($"# Each side can hold {RidgeCapacity.Mobile} mobile crews, including paid jobs and garrisons. Lower numbers are optional match rules.");
+                text.AppendLine($"# Each side starts with a limit of {RidgeCapacity.InitialMobile} mobile crews, including paid jobs and garrisons. The maximum is {RidgeCapacity.Mobile}.");
             }
             else text.AppendLine("# outerLimit covers North and South together across the map. Middle is separate. Lowering the limit preserves paid work, footings and repairs.");
             text.AppendLine("# Salvage is the share of a destroyed enemy guard or heavy available for worker recovery.");

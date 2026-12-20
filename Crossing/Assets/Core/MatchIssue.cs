@@ -129,6 +129,7 @@ namespace Crossing
         public float[] pose = Array.Empty<float>(), eye = Array.Empty<float>();
         public float fov, renderScale, lodBias;
         public int width, height, effects, vSync, targetFrameRate;
+        public string localSettings="";
 
         public int version = 1, tick, applied, inputs, checkpoint, viewer, revision, stock, rare, eventSerial, effectsThrough;
         public bool hasSeed, paused, replay;

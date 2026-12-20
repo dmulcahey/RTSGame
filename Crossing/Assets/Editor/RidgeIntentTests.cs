@@ -21,6 +21,86 @@ namespace Crossing.Editor
         private static readonly Vector3 Moved=new Vector3(0,0,.2f);
 
         [Test]
+        public void EveryMobileCanKeepAPreviewWhenAnotherActorChangesItsOrder()
+        {
+            var units=new Contact[RidgeCapacity.Mobile];
+            for(int i=0;i<units.Length;i++) units[i]=Actor(i+1);
+            var view=View(units);
+            var intents=new RidgeIntent();
+            for(int id=1;id<=units.Length;id++) intents.Submit(view,id,March(id),100,default);
+            intents.Submit(view,units.Length+1,March(units.Length,50),101,default);
+            Assert.AreEqual(units.Length,intents.Count);
+            intents.Decide(1,March(),Decision(RidgeOrderStage.Accepted),102);
+            Assert.AreEqual(units.Length-1,intents.Pending);
+            intents.Remove(2);
+            intents.Submit(view,units.Length+2,March(2),103,default);
+            Assert.AreEqual(units.Length,intents.Count);
+            Assert.AreEqual(units.Length-1,intents.Pending);
+        }
+
+        [Test]
+        public void PreviewLifetimeIsCapturedPerOrder()
+        {
+            var settings=new RidgeLocalSettings(Array.Empty<string>());
+            var field=RidgeLocalSettings.Preview;
+            Assert.IsTrue(settings.TrySet(field.Key,field.Min));
+            var view=View(Actor(),Actor(2));
+            var intents=new RidgeIntent();
+            intents.Submit(view,1,March(),100,default,settings);
+            Assert.IsTrue(settings.TrySet(field.Key,field.Max));
+            intents.Submit(view,2,March(2),100,default,settings);
+            long shortLife=field.Min*System.Diagnostics.Stopwatch.Frequency/1000;
+            intents.Refresh(view,100+shortLife-1);
+            Assert.AreEqual(2,intents.Count);
+            intents.Refresh(view,100+shortLife);
+            Assert.AreEqual(1,intents.Count);
+            Assert.AreEqual(2,intents[1].Sequence);
+        }
+
+        [Test]
+        public void FormationPreferencesAffectNewGesturesAndPreserveExactOrders()
+        {
+            var d=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+            var deploy=new Directive(Maneuver.Commit,1);
+            Assert.IsTrue(d.Apply(0,deploy) && d.Apply(1,deploy));
+            d.Step();
+            var v=d.View(0);
+            var crew=new HashSet<int>();
+            foreach(var u in v.Units)
+                if(u.Seat==v.Seat && u.Kind==Hull.Worker) crew.Add(u.Id);
+            var target=new RidgeSelection.Target(RidgeSelection.Subject.Ground,0,RidgeLayout.OriginX,v.Layout.MainY);
+            var order=RidgeOrders.Resolve(v,crew,target);
+            Assert.Greater(order.Eligible,1);
+            var prefs=new RidgeLocalSettings(Array.Empty<string>());
+            var issued=new List<Directive>();
+            RidgeFormation.Preview preview=default;
+            int Send(RidgeOrders.Order request)
+            {
+                issued.Clear();
+                return RidgeOrders.Issue(v,crew,request,cmd=>{issued.Add(cmd);return true;},
+                    p=>preview=p,preferences:prefs);
+            }
+            Assert.IsTrue(prefs.TrySet("defaultPitch",2*RidgeFormation.DefaultPitch));
+            Assert.IsTrue(prefs.TrySet("diamondRings",1));
+            Assert.Greater(Send(order),1);
+            Assert.IsFalse(preview.Regional);
+            foreach(var cmd in issued)
+            {
+                int radius=Math.Abs(cmd.X-target.X)+Math.Abs(cmd.Y-target.Y);
+                Assert.IsTrue(radius==0 || radius==prefs.DefaultPitch);
+            }
+            var issuedBefore=issued.ToArray();
+            Assert.IsTrue(prefs.TrySet("regionalMinimum",2));
+            Assert.IsTrue(prefs.TrySet("diamondRings",RidgeFormation.DiamondRings));
+            Assert.Greater(Send(order),1);
+            Assert.IsTrue(preview.Regional);
+            Assert.AreEqual(crew.Count,Send(order.WithIntent(OrderFlags.Exact)));
+            Assert.IsFalse(preview.Regional);
+            foreach(var cmd in issued) Assert.AreEqual((target.X,target.Y),(cmd.X,cmd.Y));
+            foreach(var command in issuedBefore) Assert.IsTrue(d.Apply(0,command));
+        }
+
+        [Test]
         public void FormationUsesRealMarchSubmissionsAndAuthoritativeDecisions()
         {
             var d=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
@@ -63,8 +143,10 @@ namespace Crossing.Editor
             p.Submit(d.View(0),sent+1,invalid,140,default);
             Assert.IsFalse(d.Apply(0,invalid,out var refusal));
             p.Decide(sent+1,invalid,refusal,150);
-            Assert.AreEqual(MarchPhase.Refused,p[sent].Stage);
-            Assert.AreEqual(0,p[sent].AcceptedAt);
+            Assert.AreEqual(sent,p.Count);
+            Assert.AreEqual(sent+1,p[0].Sequence);
+            Assert.AreEqual(MarchPhase.Refused,p[0].Stage);
+            Assert.AreEqual(0,p[0].AcceptedAt);
         }
 
         [Test]

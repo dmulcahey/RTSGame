@@ -35,6 +35,22 @@ class Batches(unittest.TestCase):
         return scenario.cohort(Namespace(**{**defaults, **opts}), self.names,
                                runner.read(source)["results"] if source else None)
 
+    def test_record_pins_the_exact_rules_used_by_retry_and_comparison(self):
+        source = self.root / "match rules.txt"
+        source.write_text("capacity=128\n")
+        row = dict(args=["record", "--seed", "68231", "--rules", str(source)])
+        copies = {}
+        first = scenario.freeze_inputs(row, self.root / "inputs", copies)
+        self.assertEqual(first[:-1], row["args"][:-1])
+        self.assertEqual(row["inputs"], scenario.case_inputs(row["args"]))
+        self.assertEqual(len(row["inputs"]), 1)
+        source.write_text("capacity=9\n")
+        self.assertNotEqual(row["inputs"], scenario.case_inputs(row["args"]))
+        self.assertEqual(Path(first[-1]).read_text(), "capacity=128\n")
+        self.assertEqual(first, scenario.freeze_inputs(row, self.root / "inputs", copies))
+        with self.assertRaisesRegex(ValueError, "Missing value for --rules"):
+            scenario.paths(["record", "--rules"])
+
     def test_canonical_registry(self):
         self.assertEqual(self.index["network"], ["M", "N"])
         self.assertEqual(self.plan("M"), [dict(key="M", args=["suite", "M"])])

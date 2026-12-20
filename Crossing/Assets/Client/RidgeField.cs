@@ -40,6 +40,8 @@ namespace Crossing
         private readonly RidgeSurfaceWear wear;
         private readonly RidgeShroud shroud = new RidgeShroud();
         private readonly RidgeWeather weather = new RidgeWeather();
+        private readonly RidgeLocalSettings settings;
+        internal int EffectsDetail => settings[RidgeLocalSettings.EffectsDetail];
         private readonly RidgeWorkload workload;
         private readonly VolumeProfile skyProfile;
         private readonly ColorAdjustments skyGrade;
@@ -68,8 +70,9 @@ namespace Crossing
         internal RidgeCamera CameraPath { get; }
         private int requestedMode = -1, requestedFocus = -1;
 
-        public RidgeField(Transform root)
+        public RidgeField(Transform root,RidgeLocalSettings settings)
         {
+            this.settings=settings;
             RiverMirror.Configure();
             scenery = root.gameObject.AddComponent<RidgeSceneClock>();
             valley = new ValleyScene(root,flushDeck:true);
@@ -124,7 +127,7 @@ namespace Crossing
             industry = new RidgeIndustry(root,this,valley.CampusFoliage);
             CameraPath.BindIndustry(industry);
             specialists = new RidgeSpecialistView(root,industry,valley,shroud.ExposureQueue);
-            fleet = new RidgeFleetView(root);
+            fleet = new RidgeFleetView(root,settings);
             campuses=new RidgeCampusScene(root,valley.CampusMaterial);
             roles = new RidgeRoles(root);
             effects = new RidgeEffects(root,this);
@@ -143,7 +146,7 @@ namespace Crossing
             };
             radiance = new RenderTexture?[probes.Length];
             for (int i=FirstWorkyard;i<probes.Length;i++) probes[i].customBakedTexture = null;
-            workload=RidgeWorkload.Open();
+            workload=RidgeWorkload.Open(settings);
         }
 
         private ReflectionProbe DeckReflection(Transform root)
@@ -666,11 +669,11 @@ namespace Crossing
             wear.Present(match);
             industry.Present(match);
             specialists.Present(match,motion);
-            shroud.Present(match,Lens,fullMap,motion,specialists);
+            shroud.Present(match,Lens,fullMap,EffectsDetail,motion,specialists);
             campuses.Present(match);
             fleet.Present(match,motion);
             scenery.Present(UnitTime);
-            weather.Present(match,Lens,valley.PublicCourts,workload.Rain);
+            weather.Present(match,Lens,valley.PublicCourts,workload.Rain,EffectsDetail);
             rig.Reflect();
             roles.Begin(match);
             if (match != null)

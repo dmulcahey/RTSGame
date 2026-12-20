@@ -465,7 +465,9 @@ namespace Crossing
         private void RidgeRecord(int seat, BattleEvent item)
         {
             var events = recentShots[seat];
-            if (events.Count == BattleEvent.HistoryLimit(layout.WorldScale)) events.Dequeue();
+            int window = BattleEvent.SeatWindow(layout.WorldScale, Config);
+            // A live reduction can retire several older cues together.
+            while (events.Count >= window) events.Dequeue();
             item.Serial = ++shotSerial[seat];
             item.Tick = Tick;
             events.Enqueue(item);

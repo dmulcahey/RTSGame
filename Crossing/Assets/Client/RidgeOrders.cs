@@ -440,7 +440,8 @@ namespace Crossing
         // Recheck both actor and target against the latest authorized state.
         // A stale enemy ID cannot become a march at its last known position.
         internal static int Issue(DuelView v,IReadOnlyCollection<int> ids,Order order,Func<Directive,bool> send,
-            Action<RidgeFormation.Preview>? onFormation=null,Func<IReadOnlyList<Directive>,int>? sendFormation=null)
+            Action<RidgeFormation.Preview>? onFormation=null,Func<IReadOnlyList<Directive>,int>? sendFormation=null,
+            RidgeLocalSettings? preferences=null)
         {
             if (!order.Allowed) return 0;
             if (!v.Layout.WorldScale && (order.Heading!=0 || order.Flags!=0) ||
@@ -485,7 +486,7 @@ namespace Crossing
                     return sendFormation!(commands);
                 }
                 return Write(v,ids,current.X,current.Y,Emit,order.Target.What==Subject.Water,
-                    (order.Flags&OrderFlags.Exact)!=0,onFormation,batch ? Submit : null);
+                    (order.Flags&OrderFlags.Exact)!=0,onFormation,batch ? Submit : null,preferences);
             }
             if (current.Action==Maneuver.ClearSite && order.Revision!=v.ConfigRevision) return 0;
             if (current.Action is Maneuver.Build or Maneuver.Repair or Maneuver.ClearSite)
@@ -522,10 +523,16 @@ namespace Crossing
             Write(view,ids,x,y,send,false);
 
         private static int Write(DuelView view,IReadOnlyCollection<int> ids,int x,int y,Func<Directive,bool> send,bool water,
-            bool exact=false,Action<RidgeFormation.Preview>? onFormation=null,Func<List<Directive>,int>? submit=null)
+            bool exact=false,Action<RidgeFormation.Preview>? onFormation=null,Func<List<Directive>,int>? submit=null,
+            RidgeLocalSettings? preferences=null)
         {
             if (!Active(view) || view.PublicAudience || ids.Count==0 || MarchBlocked(view,x,y,water)) return 0;
-            int pitch=water ? view.Layout.Marine.Separation : RidgeFormation.DefaultPitch;
+            // Read once for this gesture. Recorded and queued orders retain
+            // their absolute destinations when the player changes preferences.
+            if (!view.Layout.WorldScale) preferences=null;
+            int pitch=water ? view.Layout.Marine.Separation : preferences?.DefaultPitch ?? RidgeFormation.DefaultPitch;
+            int minimum=preferences?.RegionalMinimum ?? RidgeFormation.RegionalMinimum;
+            int rings=preferences?.DiamondRings ?? RidgeFormation.DiamondRings;
             var pending=new List<Contact>(Math.Min(ids.Count,view.Layout.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity));
             var reserved=new List<(int x,int y,Hull kind)>();
             long sx=0,sy=0;
@@ -540,7 +547,7 @@ namespace Crossing
                     sx+=unit.X;
                     sy+=unit.Y;
                 }
-                else if (!view.Layout.WorldScale || !water && !exact && ids.Count>=RidgeFormation.RegionalMinimum)
+                else if (!view.Layout.WorldScale || !water && !exact && ids.Count>=minimum)
                     reserved.Add((unit.TargetX,unit.TargetY,unit.Kind));
             }
             if (pending.Count==0) return 0;
@@ -554,15 +561,15 @@ namespace Crossing
                 foreach (var u in pending) total+=view.Layout.Scale.Gap(u.Kind,u.Kind);
                 pitch=Math.Max(pitch,(int)(total/eligible));
                 // Preserve the diamond's priority for a designated lead.
-                if (eligible>=RidgeFormation.RegionalMinimum && !pending.Exists(u=>u.Kind==Hull.Lead))
-                    regional=RidgeFormation.Prepare(view,pending,x,y,pitch);
+                if (eligible>=minimum && !pending.Exists(u=>u.Kind==Hull.Lead))
+                    regional=RidgeFormation.Prepare(view,pending,x,y,pitch,searchRings:rings);
             }
 
             // A reference comparison must honor the same occupied points.
             // Original small/lead orders retain their own reservation policy.
             if (land && regional==null) reserved.Clear();
             if (regional==null && (!land || onFormation==null))
-                return Reference(view,pending,reserved,x,y,water,exact,pitch,sx,sy,send);
+                return Reference(view,pending,reserved,x,y,water,exact,pitch,rings,sx,sy,send);
 
             // Plan before submitting. If the regional footprint loses a legal
             // move, keep the better-filled reference. Never send both plans.
@@ -571,7 +578,7 @@ namespace Crossing
             int[]? selected=onFormation==null ? null : pending.ConvertAll(c=>c.Id).ToArray();
             if (regional==null || regional.Unassigned.Count!=0 && eligible<=RidgeCapacity.Mobile)
             {
-                Reference(view,pending,reserved,x,y,water,exact,pitch,sx,sy,d=>{ commands.Add(d); return true; });
+                Reference(view,pending,reserved,x,y,water,exact,pitch,rings,sx,sy,d=>{ commands.Add(d); return true; });
                 if (regional!=null && commands.Count>=regional.Assigned.Count) regional=null;
             }
             if (regional!=null)
@@ -601,7 +608,7 @@ namespace Crossing
             water ? !RidgeFleet.Navigable(view.Layout,x,y,view.Seat) : view.Layout.Blocked(x,y);
 
         private static int Reference(DuelView view,List<Contact> pending,List<(int x,int y,Hull kind)> reserved,
-            int x,int y,bool water,bool exact,int pitch,long sx,long sy,Func<Directive,bool> send)
+            int x,int y,bool water,bool exact,int pitch,int rings,long sx,long sy,Func<Directive,bool> send)
         {
             // Reordered snapshots never change which actor gets a scarce slot.
             // An exact group move asks everyone to approach the same point.
@@ -656,7 +663,7 @@ namespace Crossing
                 aligned=pending[i].Kind==first.Kind && (pending[i].X-first.X)%pitch==0 && (pending[i].Y-first.Y)%pitch==0;
             var assigned=aligned ? new List<Contact>(count) : null;
             int originX=(int)(sx/count),originY=(int)(sy/count);
-            for (int ring=0;pending.Count>0 && ring<=RidgeFormation.DiamondRings;ring++)
+            for (int ring=0;pending.Count>0 && ring<=rings;ring++)
             for (int k=0;k<Math.Max(1,4*ring) && pending.Count>0;k++)
             {
                 int b=k%Math.Max(1,ring),a=ring-b;
@@ -684,7 +691,8 @@ namespace Crossing
                 pending.RemoveAt(best);
             }
             if (assigned==null) return count-pending.Count;
-            Span<int> idsBySlot=stackalloc int[assigned.Count];
+            using var translation = new RidgeCapacity.Scratch<int>(assigned.Count);
+            var idsBySlot = translation.Items;
             bool keep=pending.Count==0 && Translated(assigned,reserved,idsBySlot);
             for (int i=0;i<assigned.Count;i++)
             {

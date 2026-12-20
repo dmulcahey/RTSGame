@@ -66,7 +66,12 @@ namespace Crossing
             Require(window == 12, "Update the observation window if the clock changes");
             var frequent = Duel.RidgeVolleyFixture(repair: true, scaled: scaled);
             var skipped = Duel.RidgeVolleyFixture(repair: true, scaled: scaled);
-            int frames=scaled ? 16 : 8;
+            // Keep both original observation windows. Under the larger
+            // history allowance, continue until every perspective rolls over
+            // or the fixture has had time to expend a full guard's health.
+            int minimum=scaled ? 16 : 8;
+            int volleys=skipped.Config.Hits(Hull.Patrol) / skipped.Config.Damage(Hull.Patrol) + 1;
+            int maximum=minimum + volleys * skipped.Config.Period(Hull.Patrol) / window;
             Scenario.Audience(frequent);
             Scenario.Audience(skipped);
             // Read the desk's presentation stream in addition to the raw
@@ -75,7 +80,8 @@ namespace Crossing
             int active = RidgeWatch.All;
             int cut = lens.Read(skipped, active).EventSerial;
             int[] seen = new int[3], repairs = new int[3], deaths = new int[3];
-            for (int frame = 0; frame < frames; frame++)
+            int frames = 0;
+            for (; frames < minimum || (frames < maximum && seen.Min() <= BattleEvent.HistoryLimit(scaled)); frames++)
             {
                 var expected = new[] { new List<BattleEvent>(), new List<BattleEvent>(), new List<BattleEvent>() };
                 for (int i = 0; i < window; i++)
@@ -88,7 +94,7 @@ namespace Crossing
                         expected[bank + 1].AddRange(v.Events.Where(e => e.Tick == frequent.Tick));
                     }
                 }
-                Require(skipped.Tick == (frame + 1) * window, "Skipped observation lost a step");
+                Require(skipped.Tick == (frames + 1) * window, "Skipped observation lost a step");
                 var live = lens.Read(skipped, active);
                 Require(live.EffectsThrough == cut &&
                     live.Events.Where(e => e.Serial > live.EffectsThrough).SequenceEqual(expected[active + 1]),

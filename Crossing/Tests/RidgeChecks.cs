@@ -34,6 +34,7 @@ namespace Crossing
         internal static void RidgeFocus()
         {
             SaveRuleReference();
+            Scenario.Probe(RuleCatalogue);
             RidgeSystems();
             Scenario.Probe(RidgeRepairs);
             Scenario.Probe(CheckAllDoctrines);

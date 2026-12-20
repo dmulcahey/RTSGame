@@ -1,6 +1,7 @@
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -157,6 +158,7 @@ namespace Crossing
             size = Shader.PropertyToID("TraceSize");
         private readonly RidgeTraceSample[] empty;
         private readonly GraphicsBuffer? profileData;
+        private bool capacityVerified;
         internal GraphicsBuffer? Samples { get; }
         internal VisualEffect? Effect { get; }
 
@@ -190,8 +192,34 @@ namespace Crossing
             }
         }
 
+        // The graph reserves one persistent particle per batch slot. Unity pads
+        // attribute storage internally, but counts, IDs and the burst use raw capacity.
+        internal static bool MatchesCapacity(int compiled, int records, float burst)
+        {
+            int expected = RidgeEffects.TracePool.BatchLimit;
+            return compiled == expected && records == expected && burst == expected;
+        }
+
+        internal void VerifyCapacity()
+        {
+            if (capacityVerified) return;
+            var systems = new List<string>(1);
+            Effect!.GetParticleSystemNames(systems);
+            int compiled = systems.Count == 1 ? checked((int)Effect.GetParticleSystemInfo(systems[0]).capacity) : 0;
+            float burst = Effect.GetFloat("TraceSlots");
+            if (!MatchesCapacity(compiled, Samples!.count, burst))
+            {
+                Clear();
+                throw new InvalidOperationException($"Ridge trace capacity mismatch. Graph {compiled}, " +
+                    $"buffer {Samples.count}, burst {burst}, expected {RidgeEffects.TracePool.BatchLimit}.");
+            }
+            capacityVerified = true;
+        }
+
         protected override void Apply(RidgeTraceSample[] authorized, int count, Bounds worldBounds)
         {
+            // An inactive or newly enabled component may not have a live system yet.
+            if (!capacityVerified && Owner.activeSelf && Effect!.aliveParticleCount > 0) VerifyCapacity();
             Samples!.SetData(authorized, 0, 0, count);
             if (Count > count) Samples.SetData(empty, 0, count, Count - count);
             Effect!.SetVector3(center, worldBounds.center);

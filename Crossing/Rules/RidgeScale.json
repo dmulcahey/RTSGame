@@ -2,12 +2,14 @@
   "version": 1,
   "capacity": {
     "version": 1,
-    "mobile": 128,
+    "initialMobile": 128,
+    "observerFloor": 1024,
+    "mobile": 500,
     "sites": 64,
-    "command": {"orders": 256},
-    "save": {"mobile": 128, "sites": 64, "orders": 256, "remembered": 255},
-    "wire": {"mobile": 128, "sites": 64, "orders": 257, "remembered": 255},
-    "render": {"mobile": 128, "sites": 64, "remembered": 255, "apertures": 128, "drawBatch": 128}
+    "command": {"orders": 1000},
+    "save": {"mobile": 500, "sites": 64, "orders": 1000, "remembered": 255},
+    "wire": {"mobile": 500, "sites": 64, "orders": 1001, "remembered": 255},
+    "render": {"mobile": 500, "sites": 64, "remembered": 255, "apertures": 500, "drawBatch": 128}
   },
   "foundations": {"Tower": [12000, 12000], "Base": [16000, 12000], "Depot": [11000, 8000], "Dock": [24000, 30000]},
   "designs": [

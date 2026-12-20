@@ -34,7 +34,8 @@ namespace Crossing.Editor
             Require(graph.Count == count && particles.Count == count, "snapshot count");
             Require(graph.WorldBounds == particles.WorldBounds && graph.WorldBounds == bounds, "bounds");
             var vfx = graph.Effect!;
-            Require(vfx.GetFloat("TraceCount") == count, "burst count");
+            Require(vfx.GetFloat("TraceSlots") == RidgeEffects.TracePool.BatchLimit, "persistent burst size");
+            Require(vfx.GetFloat("TraceCount") == count, "visible count");
             Require(vfx.GetVector3("TraceCenter") == bounds.center && vfx.GetVector3("TraceSize") == bounds.size,
                     "graph bounds");
             var pool = particles.System!;
@@ -96,9 +97,20 @@ namespace Crossing.Editor
             Require(batch.Count==0, "empty prefix after expiry");
         }
 
+        public static void CheckCapacity()
+        {
+            int n = RidgeEffects.TracePool.BatchLimit;
+            Require(RidgeTraceGraph.MatchesCapacity(n, n, n), "matching capacity");
+            Require(!RidgeTraceGraph.MatchesCapacity(n - 1, n, n), "undersized graph");
+            Require(!RidgeTraceGraph.MatchesCapacity(n + 1, n, n), "oversized graph");
+            Require(!RidgeTraceGraph.MatchesCapacity(n, n - 1, n), "undersized buffer");
+            Require(!RidgeTraceGraph.MatchesCapacity(n, n, n - 1), "undersized burst");
+        }
+
         public static void Run()
         {
             Require(Application.isBatchMode && !Application.isPlaying, "offscreen Editor");
+            CheckCapacity();
             var t = typeof(RidgeTraceSample);
             Require(Marshal.SizeOf(t) == 48, "stride");
             string[] names = { "Start", "Width", "End", "Duration", "Seed", "Serial", "Tick", "Profile" };

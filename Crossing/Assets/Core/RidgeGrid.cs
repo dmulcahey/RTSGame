@@ -132,7 +132,8 @@ namespace Crossing
             budget.Reset();
             bool preferred=false, clinics=false, service=false;
             int count=0, depotPower=0;
-            Span<GridLoad> loads=stackalloc GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)];
+            using var sites = new RidgeCapacity.Scratch<GridLoad>(Math.Min(units.Count,RidgeCapacity.Sites));
+            var loads = sites.Items;
             foreach (var u in units)
             {
                 if (u.Seat!=seat || u.Health<=0) continue;

@@ -576,7 +576,7 @@ MonoBehaviour:
   - {fileID: 114350483966674995}
   - {fileID: 114350483966674997}
   dataType: 0
-  capacity: 1024
+  capacity: 1128
   stripCapacity: 1
   particlePerStripCount: 128
   needsComputeBounds: 0

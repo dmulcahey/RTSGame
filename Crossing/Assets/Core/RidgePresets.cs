@@ -172,7 +172,7 @@ namespace Crossing
             catch (Exception e) when (FileError(e)) { return false; }
         }
 
-        private static bool Parse(string path, out RidgeConfig rules, out string error) =>
+        internal static bool Parse(string path, out RidgeConfig rules, out string error) =>
             RidgeConfig.TryImportText(Read(path), out rules, out error);
 
         private static string Export(RidgeConfig rules)

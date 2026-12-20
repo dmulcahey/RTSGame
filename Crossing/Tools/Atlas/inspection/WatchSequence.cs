@@ -180,10 +180,84 @@ namespace Crossing
         // Optional read-only assertions in the same diagnostic build, one per settled shot.
         partial void ObserveStop(RidgeField field, DuelView report, string folder, string label, bool held, int applied);
 
+        // Exercise the real lobby hit list without moving a desktop pointer
+        // or entering the host. Keep this separate from timing observations.
+        private void VerifyDevicePanel()
+        {
+            if (!Application.isBatchMode || view != null || session != null || watch != null || Scale<=0)
+                throw new InvalidOperationException("Device check requires a fresh offscreen lobby.");
+            var initial=localSettings.EffectiveRows();
+            var rules=adminNext.Digest;
+            void Paint()
+            {
+                ui.Begin(Vector2.zero);
+                DrawAdmin(null);
+            }
+            void Press(float x,float y)
+            {
+                if (!ui.Hit(new Vector2(x,y)*Scale,true))
+                    throw new InvalidOperationException("No Admin hit at "+x+","+y);
+                Paint();
+            }
+            try
+            {
+                ui.LayoutOnly=true;
+                ShowAdmin();
+                Paint();
+                float x=(ui.W-1344)*.5f,y=(ui.H-766)*.5f;
+                Press(141,y+733);
+                if (!localPanel) throw new InvalidOperationException("Device settings unavailable.");
+                foreach (var f in RidgeLocalSettings.Fields)
+                {
+                    var row=LocalRow(x,y,f);
+                    Press(row.x+148,row.center.y);
+                    if (localField!=f || row.yMax>y+633 || row.xMax>ui.W)
+                        throw new InvalidOperationException("Unreachable device setting "+f.Key);
+                    int value=localSettings[f];
+                    Press(x+458,y+666);
+                    if (localSettings.IsLocked(f.Key))
+                    {
+                        if (localEntry!=null) throw new InvalidOperationException("Unlocked override "+f.Key);
+                        continue;
+                    }
+                    if (localEntry==null) throw new InvalidOperationException("No entry for "+f.Key);
+                    localEntry=(f.Max+1).ToString();
+                    Paint();
+                    Press(x+1200,y+666);
+                    if (localSettings[f]!=value || localEntry==null)
+                        throw new InvalidOperationException("Accepted invalid "+f.Key);
+                    localEntry=(value==f.Max ? f.Min : f.Max).ToString();
+                    Paint();
+                    Press(x+1200,y+666);
+                    if (localSettings[f]==value || localEntry!=null)
+                        throw new InvalidOperationException("Edit failed for "+f.Key);
+                    Press(x+760,y+666);
+                    if (localSettings[f]!=value) throw new InvalidOperationException("Default failed for "+f.Key);
+                }
+                Press(x+1220,y+32);
+                if (localPanel || !adminOpen || adminNext.Digest!=rules || localSettings.EffectiveRows()!=initial)
+                    throw new InvalidOperationException("Device settings changed the match or another field.");
+                Debug.Log("Device panel verified "+RidgeLocalSettings.Fields.Count+" fields");
+            }
+            finally
+            {
+                ui.LayoutOnly=false;
+                SetAdmin(false);
+            }
+        }
+
         private IEnumerable ReplaySequence(string source, RenderTexture target, Action submit, Func<int> rendered)
         {
+            if (Array.IndexOf(Environment.GetCommandLineArgs(),"-ridge-verify-device")>=0) VerifyDevicePanel();
             var folder = Setting("OUTPUT");
             string PathIn(string file) => Path.Combine(folder, file);
+            // Capture what the running desk loaded, including locked launch
+            // overrides. The request alone is not evidence of effective values.
+            using (var stream = new FileStream(PathIn("local-effective.txt"), FileMode.CreateNew, FileAccess.Write))
+            {
+                var bytes = System.Text.Encoding.ASCII.GetBytes(localSettings.EffectiveRows());
+                stream.Write(bytes, 0, bytes.Length);
+            }
             var planBytes = File.ReadAllBytes(Setting("SEQUENCE"));
             var plan = JsonUtility.FromJson<StopPlan>(System.Text.Encoding.UTF8.GetString(planBytes));
             var planHash = WatchDigest(planBytes);

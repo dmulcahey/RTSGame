@@ -135,6 +135,12 @@ namespace Crossing
             internal readonly RidgeTraceSample[] Samples = new RidgeTraceSample[TracePool.BatchLimit];
             private readonly int[] next = new int[TracePool.BatchLimit], order = new int[TracePool.BatchLimit];
             private readonly Dictionary<(int, int), int> cells = new(Regions);
+            private readonly Dictionary<uint, (Color Start, Color End)> paints = new();
+            private readonly bool linear;
+
+            internal TraceBatch() : this(QualitySettings.activeColorSpace) { }
+            internal TraceBatch(ColorSpace space) => linear = space == ColorSpace.Linear;
+
             internal readonly Region[] Areas = new Region[Regions];
             internal int Occupied { get; private set; }
             internal int Count { get; private set; }
@@ -213,7 +219,7 @@ namespace Crossing
             private readonly Plane[] planes = new Plane[6];
             private Mesh? main, reflected;
 
-            internal static void Ribbon(Vertex[] output, int first, in RidgeTraceSample sample, in Gun gun,
+            internal void Ribbon(Vertex[] output, int first, in RidgeTraceSample sample, in Gun gun,
                 Vector3 eye, Vector3 forward, Vector3 up, bool ortho)
             {
                 Vector3 axis = sample.End - sample.Start;
@@ -224,7 +230,16 @@ namespace Crossing
                 side = side.normalized * (.5f * sample.Width);
                 Vector3 a = side * gun.StartScale, b = side * gun.EndScale;
                 float u = axis.magnitude * gun.Tiling;
-                Color start = gun.Breech, end = gun.Tip;
+                // LineRenderer converts its gradient to the active color space.
+                // RidgeImpulse receives our packed UNorm8 RGB unchanged, so do
+                // the conversion once per profile, before interpolation. Alpha
+                // carries the remaining lifetime and must stay linear.
+                if (!paints.TryGetValue(gun.Profile, out var paint))
+                {
+                    paint = linear ? (gun.Breech.linear, gun.Tip.linear) : (gun.Breech, gun.Tip);
+                    paints.Add(gun.Profile, paint);
+                }
+                var (start, end) = paint;
                 start.a = end.a = Mathf.Clamp01(sample.Duration / gun.Duration);
                 output[first] = new Vertex { Point = sample.Start - a, Tint = start, Uv = Vector2.zero };
                 output[first+1] = new Vertex { Point = sample.Start + a, Tint = start, Uv = Vector2.up };

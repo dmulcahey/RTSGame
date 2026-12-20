@@ -5,21 +5,23 @@ namespace Crossing
     internal static class RidgeCapacityData
     {
         internal const int Version = 1;
-        internal const int Mobile = 128;
+        internal const int InitialMobile = 128;
+        internal const int ObserverFloor = 1024;
+        internal const int Mobile = 500;
         internal const int Sites = 64;
-        internal const int CommandOrders = 256;
-        internal const int SaveMobile = 128;
+        internal const int CommandOrders = 1000;
+        internal const int SaveMobile = 500;
         internal const int SaveSites = 64;
-        internal const int SaveOrders = 256;
+        internal const int SaveOrders = 1000;
         internal const int SaveRemembered = 255;
-        internal const int WireMobile = 128;
+        internal const int WireMobile = 500;
         internal const int WireSites = 64;
-        internal const int WireOrders = 257;
+        internal const int WireOrders = 1001;
         internal const int WireRemembered = 255;
-        internal const int RenderMobile = 128;
+        internal const int RenderMobile = 500;
         internal const int RenderSites = 64;
         internal const int RenderRemembered = 255;
-        internal const int RenderApertures = 128;
+        internal const int RenderApertures = 500;
         internal const int RenderDrawBatch = 128;
     }
 }

@@ -77,29 +77,7 @@ namespace Crossing
         private bool audible, paused;
         private float elapsed;
 
-        // Personal rendering preference. Do not serialize in a match preset.
-        private const string DetailKey = "Ridge.EffectsDetail";
-        private static int preference = -1;
-        internal static int Detail
-        {
-            get
-            {
-                if (preference < 0) preference = Mathf.Clamp(PlayerPrefs.GetInt(DetailKey, 2), 0, 2);
-                return preference;
-            }
-            set
-            {
-                int chosen = Mathf.Clamp(value, 0, 2);
-                if (chosen == Detail) return;
-                preference = chosen;
-                try
-                {
-                    PlayerPrefs.SetInt(DetailKey, chosen);
-                    PlayerPrefs.Save();
-                }
-                catch (PlayerPrefsException e) { Debug.LogWarning("Effects detail applies this session. " + e.Message); }
-            }
-        }
+        private int Detail => field.EffectsDetail;
 
         internal RidgeEffects(Transform parent, RidgeField field)
         {

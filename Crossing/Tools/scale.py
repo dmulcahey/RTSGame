@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 
+import capacity_contract as limits
+
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "Crossing/Rules/RidgeScale.json"
 GENERATOR = Path(__file__).resolve()
@@ -76,8 +78,12 @@ def decode(data):
     fields(doc, "version", "capacity", "foundations", "designs", "components")
     require(integer(doc["version"], 1, 1), "Unsupported catalogue version.")
     cap = doc["capacity"]
-    fields(cap, "version", "mobile", "sites", *CAPACITY_GROUPS)
+    trial = "headlessTrial" in cap
+    fields(cap, "version", "initialMobile", "observerFloor", "mobile", "sites", *CAPACITY_GROUPS,
+           *(("headlessTrial",) if trial else ()))
     require(integer(cap["version"], 1, 1) and integer(cap["mobile"], 1, 65535)
+            and integer(cap["initialMobile"], 1, cap["mobile"])
+            and integer(cap["observerFloor"], 1, 65535)
             and integer(cap["sites"], 1, 255), "Unsupported simulation profile.")
     for group, names in CAPACITY_GROUPS.items():
         limits = cap[group]
@@ -86,9 +92,18 @@ def decode(data):
                     for k in names),
                 "Unsupported " + group + " limits.")
         if "mobile" in names:
-            require(limits["mobile"] >= cap["mobile"] and limits["sites"] >= cap["sites"],
+            if trial and group == "render":
+                require(cap["headlessTrial"] is True and cap["initialMobile"] <= limits["mobile"] < cap["mobile"],
+                        "A headless trial must exceed the installed player roster.")
+            else:
+                require(limits["mobile"] >= cap["mobile"], group + " storage cannot hold the simulation roster.")
+            require(limits["sites"] >= cap["sites"],
                     group + " storage cannot hold the simulation roster.")
-    require(cap["render"]["apertures"] >= cap["mobile"], "Insufficient apertures for one seat's selection.")
+    render = cap["render"]
+    require(render["apertures"] >= (render["mobile"] if trial else cap["mobile"]),
+            "Insufficient apertures for one seat's selection.")
+    # Keep the single float4 array within this player's 8 KiB reserve.
+    require(16 * render["apertures"] <= 8192, "A larger aperture buffer needs player qualification.")
     pads = doc["foundations"]
     fields(pads, "Base", "Tower", "Depot", "Dock")
     for pair in pads.values():
@@ -217,8 +232,11 @@ def projections(doc):
     def constants(prefix, data, names):
         return "".join(f"        internal const int {prefix}{k[0].upper() + k[1:]} = {data[k]};\n"
                        for k in names)
-    storage = code("RidgeCapacityData", constants("", cap, ("version", "mobile", "sites")) + "".join(
+    storage = code("RidgeCapacityData", constants("", cap, ("version", "initialMobile", "observerFloor", "mobile", "sites")) + "".join(
         constants(group.capitalize(), cap[group], names) for group, names in CAPACITY_GROUPS.items()))
+    if cap.get("headlessTrial"):
+        storage += (b"#if UNITY_STANDALONE || UNITY_EDITOR || UNITY_6000_0_OR_NEWER\n"
+                    b"#error Headless scale trial cannot build a Unity player.\n#endif\n")
     shader = (HEADER + f'#define RIDGE_APERTURES {cap["render"]["apertures"]}\n').encode()
     return {CORE: designs, STORAGE: storage, PRESENTATION: presentation, APERTURES: shader}
 
@@ -238,7 +256,13 @@ def check(root, doc):
     generated = projections(doc)
     stale = [name for name, data in generated.items() if snapshot(root / name, True) != data]
     require(not stale, "Missing or stale projection: " + ", ".join(stale) + ". Run scale.py generate --apply.")
+    readers, values, expected = limits.inspect(root, doc["capacity"])
+    if expected is not None:
+        require(digest(expected) == readers[limits.GRAPH],
+                f'{limits.GRAPH} particle capacity must equal the event reserve ({values["backlog"]}). '
+                'Run scale.py generate --apply.')
     return {"inputs": [str(p.relative_to(ROOT)) for p in (SOURCE, GENERATOR)],
+            "readers": readers, "limits": values,
             "outputs": {name: {"sha256": digest(data), "consumers": CONSUMERS[name]}
                         for name, data in generated.items()}}
 
@@ -415,7 +439,7 @@ def recover(path):
     root = path.parents[2]
     pending = journal(path)
     entries = json.loads(snapshot(pending), object_pairs_hook=distinct)
-    allowed = set(CONSUMERS) | {str(path.relative_to(root))}
+    allowed = set(CONSUMERS) | {str(path.relative_to(root)), limits.GRAPH}
     require(isinstance(entries, dict) and entries and set(entries) <= allowed, "Invalid scale recovery file.")
     originals = {}
     for name, entry in entries.items():
@@ -505,6 +529,12 @@ def command(args, path):
     before = {source: original, **{name: snapshot(root / name, True) for name in CONSUMERS}}
     if args.action == "generate":
         generated = projections(doc)
+        readers, _, expected = limits.inspect(root, doc["capacity"])
+        if expected is not None:
+            graph = snapshot(root / limits.GRAPH)
+            require(digest(graph) == readers[limits.GRAPH], "The trace graph changed during generation.")
+            before[limits.GRAPH] = graph
+            generated[limits.GRAPH] = expected
         changes = [name for name, data in generated.items() if before[name] != data]
         if not changes:
             print("Scale projections match.")

@@ -478,8 +478,8 @@ namespace Crossing
             // This scratch span exists only during movement. Boarding,
             // deployment and casualty removal occur outside the loop.
             int count=layout.WorldScale ? units.Count : 0;
-            Span<(double X,double Y)> before=count<=RidgeCapacity.Contacts ?
-                stackalloc (double,double)[count] : new (double,double)[count];
+            using var origins = new RidgeCapacity.Scratch<(double X,double Y)>(count);
+            var before = origins.Items;
             int moving=0;
             for (int i=0;i<count;i++)
             {

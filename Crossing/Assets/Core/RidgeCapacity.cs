@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers;
 
 namespace Crossing
 {
@@ -7,11 +8,30 @@ namespace Crossing
     // rule. A paid ticket occupies its crew slot until exit or cancellation.
     public static class RidgeCapacity
     {
+        public const int InitialMobile = RidgeCapacityData.InitialMobile;
+        public const int ObserverFloor = RidgeCapacityData.ObserverFloor;
         public const int Mobile = RidgeCapacityData.Mobile, Queue = Mobile, Sites = RidgeCapacityData.Sites;
         public const int Contacts = RidgeMap.Players * (Mobile + Sites);
         public const int Walkers = RidgeMap.Players * Mobile;
         public const int Remembered = byte.MaxValue;
         public const int Outer = RidgeMap.MaxPassages - RidgeMap.PassageCount;
+
+        // Roster limits can be much larger than a worker thread's stack.
+        // Fill the requested slice before reading. Keep the sole lease local
+        // to a using declaration, including across early returns and errors.
+        public readonly ref struct Scratch<T> where T : unmanaged
+        {
+            private readonly T[] storage;
+            public Span<T> Items { get; }
+
+            public Scratch(int length)
+            {
+                storage = ArrayPool<T>.Shared.Rent(length);
+                Items = storage.AsSpan(0, length);
+            }
+
+            public void Dispose() => ArrayPool<T>.Shared.Return(storage, clearArray:true);
+        }
 
         // Each reader reserves its own storage. A smaller roster or match
         // policy must never shrink a save parser, peer buffer or GPU array.
@@ -85,8 +105,15 @@ namespace Crossing
                 throw new ArgumentOutOfRangeException(nameof(mobile), "Outside the installed storage profile.");
             Mobile = mobile;
             Sites = sites;
+            // Keep the physical key of an ordinary opening stable as storage grows.
+            // The actual match rule travels in RidgeConfig. An explicit fixture
+            // ceiling must remain distinguishable even at the starting allowance.
+            int opening = Math.Min(Mobile, RidgeCapacity.InitialMobile);
             Identity = FormattableString.Invariant(
-                $"capacity/{Version}/{RidgeCapacity.Mobile}/{RidgeCapacity.Sites}/{Mobile}/{Sites}");
+                $"capacity/{Version}/{RidgeCapacity.InitialMobile}/{RidgeCapacity.Sites}/{opening}/{Sites}");
+            if (Mobile >= RidgeCapacity.InitialMobile &&
+                (Mobile < RidgeCapacity.Mobile || Mobile > RidgeCapacity.Render.Apertures))
+                Identity += FormattableString.Invariant($"/limit/{Mobile}");
         }
 
         // The settings own the legal minimums and steps. Preserve any

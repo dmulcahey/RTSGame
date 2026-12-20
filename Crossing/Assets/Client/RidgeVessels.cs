@@ -127,7 +127,7 @@ namespace Crossing
             return false;
         }
 
-        private sealed class Display
+        private sealed partial class Display
         {
             internal readonly Hull Kind;
             internal readonly Side Side;
@@ -247,7 +247,7 @@ namespace Crossing
                     left=Socket(gun,"Muzzle");
                     if(!fs) right=Socket(gun,"MuzzleB");
                 }
-                wake=new Wake(shell,fleet.spray,kind,fs,worldScale,scale);
+                wake=new Wake(shell,fleet.spray,kind,fs,worldScale,scale,fleet.settings);
             }
 
             internal void Hide()

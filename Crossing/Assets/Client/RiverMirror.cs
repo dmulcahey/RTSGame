@@ -149,6 +149,21 @@ namespace Crossing
             }
         }
 
+        // The river shader perturbs the lookup ray. Give the wide lens a
+        // guard band beyond the outer water pixels, preserving Rescue's FOV.
+        internal static float WideFieldOfView(float degrees) =>
+            2 * Mathf.Rad2Deg * Mathf.Atan(1.09f * Mathf.Tan(.5f * Mathf.Deg2Rad * degrees));
+
+        // FrameShops runs before Prepare. Reconstruct the wide envelope from
+        // this frame's source lens, never the previous reflection camera.
+        // The caller mirrors the boxes, so keep the source's view transform.
+        internal static void PlantFrustum(Camera source,Plane[] mirror)
+        {
+            var projection=Matrix4x4.Perspective(WideFieldOfView(source.fieldOfView),source.aspect,
+                source.nearClipPlane,source.farClipPlane);
+            GeometryUtility.CalculateFrustumPlanes(projection*source.worldToCameraMatrix,mirror);
+        }
+
         internal void Prepare(Bounds? sea = null)
         {
             reflected.enabled = false;
@@ -173,12 +188,7 @@ namespace Crossing
             reflected.transform.SetPositionAndRotation(mirror, Quaternion.LookRotation(
                 Vector3.Reflect(source.transform.forward, Vector3.up),
                 Vector3.Reflect(source.transform.up, Vector3.up)));
-            // Leave a guard band for perturbed rays. Matching the lens FOV
-            // exactly places the outer water pixels in the mirror's fade to
-            // sky even on a flat surface. Preserve the Rescue comparison.
-            reflected.fieldOfView = wideRiver
-                ? 2 * Mathf.Rad2Deg * Mathf.Atan(1.09f * Mathf.Tan(.5f * Mathf.Deg2Rad * source.fieldOfView))
-                : source.fieldOfView;
+            reflected.fieldOfView = wideRiver ? WideFieldOfView(source.fieldOfView) : source.fieldOfView;
             reflected.aspect = source.aspect;
             reflected.nearClipPlane = source.nearClipPlane;
             reflected.farClipPlane = source.farClipPlane;

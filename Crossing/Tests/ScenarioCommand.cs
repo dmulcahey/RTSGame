@@ -23,7 +23,11 @@ namespace Crossing
                   regress BUNDLE [--output ROOT] [--allow-native 1]
                   list [--json]
                   suite NAME
-                  record --output FILE [--seed N] [--ticks N] [--starts N] [--stage-unit KEY[,NEIGHBOUR]]
+                  rules [--key KEY] [--rules FILE] [--output NEW_FILE]
+                  local-settings [--file PATH] [--batch 1]
+                  record --output FILE [--seed N] [--ticks N] [--starts N] [--rules FILE | --stage-unit KEY[,NEIGHBOUR]]
+rules lists the selected preset's fields as JSON. --key filters by exact name. --output writes the full editable preset.
+--rules reads a copy of Admin rules.txt. The default is Standard. AI vs AI recording requires fog enabled.
 --stage-unit records a labelled physical inspection fixture for one or two same-faction ground units.
 --applied counts inputs since the archive began. Watch --inputs counts inputs within this tick.
 Omit both for the end of the tick. --case resolves the script's opening seat and actors without running steps.
@@ -108,21 +112,36 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         Checks.Suite(key);
                         break;
                     }
+                    case "rules":
+                    {
+                        string? input = a.Flag("rules"), key = a.Flag("key"), output = a.Flag("output");
+                        a.End();
+                        Console.Write(ScenarioRules.Describe(ScenarioRules.Load(input), key, output));
+                        break;
+                    }
+                    case "local-settings":
+                    {
+                        string? file = a.Flag("file"), batch = a.Flag("batch");
+                        a.End();
+                        if (batch != null && batch != "1") throw new ArgumentException("Use --batch 1 for a batch capture.");
+                        ScenarioLocalSettings.Print(file, batch != null);
+                        break;
+                    }
                     case "record":
                     {
                         string destination = Output(a);
                         int seed = a.Number("seed", 68231);
                         int starts = a.Number("starts", 0, RidgeMap.StartsPerBank * RidgeMap.StartsPerBank - 1);
                         int ticks = a.Number("ticks", 300, 1_000_000);
-                        string? units = a.Flag("stage-unit");
+                        string? units = a.Flag("stage-unit"), input = a.Flag("rules");
                         a.End();
                         if (units != null)
                         {
+                            if (input != null) throw new ArgumentException("Choose either --rules or --stage-unit.");
                             Export(destination, DuelChecks.StageUnits(units, seed, starts, ticks));
                             break;
                         }
-                        var watch = new RidgeWatch(Side.Custodians, RidgeConfig.Standard, RidgeMap.Generate(seed), starts);
-                        var game = watch.WatchFixture;
+                        var game = ScenarioRules.Start(ScenarioRules.Load(input), seed, starts);
                         using var recording = game.Record(HostRecordings.SnapshotEvery, HostRecordings.FingerprintEvery);
                         for (int i = 0; i < ticks && game.Winner < 0; ++i) game.WatchTick();
                         Export(destination, recording.Capture());

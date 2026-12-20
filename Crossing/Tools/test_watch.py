@@ -163,7 +163,7 @@ class RetryTests(unittest.TestCase):
         self.output = self.root / "planned"
         self.retry = self.output / "retry.json"
         self.calls = []
-        self.observed = "full"
+        self.observed = "mesh"
         keys = ["kept", "one", "signal"]
         cases = []
         for key in keys:
@@ -179,11 +179,11 @@ class RetryTests(unittest.TestCase):
     def capture(self, args, folder, config, plan, available, leases):
         self.calls.append((folder.name, [s["action"] for s in available()["shots"]], args.gpu))
         log = folder / "unity.log"
-        log.write_text("captured\n")
+        log.write_text("captured\nRidge trace mesh True\n")
         if manifest := watch.experiment_input():
             (folder / "experiment.json").write_bytes(Path(os.environ["CROSSING_EXPERIMENT"]).read_bytes())
             (folder / "effective.json").write_text(json.dumps(dict(experiment=manifest, log=watch.digest(log),
-                                                                    observed=dict(detail=self.observed))))
+                                                                    observed=dict(traces=self.observed))))
         if folder.parent == self.run and folder.name != "kept":
             if not watch.experiment_input():
                 log.write_text("InvalidCastException: failed\n  at Retained.Lod (Actor a)\n")
@@ -275,7 +275,7 @@ class RetryTests(unittest.TestCase):
 
     def test_experiment_must_match_original_and_take_effect(self):
         manifest = self.root / "settings.json"
-        manifest.write_text("{}")
+        manifest.write_text(json.dumps(dict(version=1, traces="mesh")))
         os.environ["CROSSING_EXPERIMENT"] = str(manifest)
         self.prepare()
         for setting in ("", str(self.plan)):

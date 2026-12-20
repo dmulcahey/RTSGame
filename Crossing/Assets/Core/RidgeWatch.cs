@@ -260,7 +260,8 @@ namespace Crossing
             Probe.Event(pov,item);
 #endif
             var log=audience[pov+1];
-            if(log.Count==BattleEvent.Backlog) log.Dequeue();
+            int window = BattleEvent.ObserverWindow(layout.WorldScale, Config);
+            while (log.Count >= window) log.Dequeue();
             log.Enqueue(item);
         }
 

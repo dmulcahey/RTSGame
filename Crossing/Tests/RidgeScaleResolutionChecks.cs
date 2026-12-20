@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.IO;
 using Capacity = Crossing.RidgeCapacity;
 
 namespace Crossing
@@ -51,6 +52,8 @@ namespace Crossing
             ScaleBoundary(basis);
             ScaleInputs(basis);
             ScaleAdmission(basis);
+            CapacityIdentity(basis);
+            Scenario.Isolated(BoundedSeatReports);
             FormationDestinations();
             Console.WriteLine($"PASS {basis.All.Count} scale keys, all faction roles, paired pads, Heavy bounds and isolated admission");
         }
@@ -119,19 +122,149 @@ namespace Crossing
             InvalidScale(()=>towerFit.With(new RidgeScaleEdit("CU-Tower",socketY:0)));
         }
 
+        // Raw packets use the caller's physical catalogue. Validate the same
+        // bytes under the installed profile before testing each narrower bound.
+        private static void BoundedSeatReports()
+        {
+            var basis=RidgeScale.Default;
+            var hard=basis.WithProfile(Capacity.Resolve(Capacity.InitialMobile));
+            var small=basis.WithProfile(Capacity.Resolve(16,1));
+            var missed=new System.Collections.Generic.List<string>();
+            static DuelView Read(byte[] packet,RidgeScaleSnapshot? scale,DuelView? previous=null)
+            {
+                using var input=new BinaryReader(new MemoryStream(packet,false));
+                Require(input.ReadByte()==DuelWire.Playing,"Missing raw report");
+                var view=DuelWire.ReadView(input,previous,scale);
+                Require(input.BaseStream.Position==packet.Length,"Trailing raw report");
+                return view;
+            }
+            void Reject(DuelView report,RidgeScaleSnapshot scale,string field,DuelView? previous=null)
+            {
+                var bytes=SeatPacket(report);
+                _=Read(bytes,null);
+                try { Read(bytes,scale,previous); missed.Add(field); }
+                catch (InvalidDataException) { }
+            }
+
+            var enlarged=CapacityGame(CapacityRules(("capacity",Capacity.Mobile),("queueLimit",Capacity.Queue)));
+            Reject(enlarged.View(0),hard,"enlarged preset");
+            var profile=small.Profile;
+            var config=profile.Settings(CapacityRules(("fog",0),("startAlloy",2000),("Worker.alloy",5)));
+            var open=CapacityGame(config,solo:false);
+            CapacityStart(open);
+            foreach (string key in new[]{"capacity","queueLimit","hqLimit"})
+            {
+                var settings=open.View(0);
+                int index=GridField(key);
+                Require(config.TrySet(index,config[index]+1,true,out settings.Config),"Invalid wide rule control");
+                Reject(settings,small,key);
+            }
+            var build=open.View(0);
+            var worker=build.Units.First(u=>u.Seat==0 && u.Kind==Hull.Worker);
+            worker.State=Work.Build;
+            worker.Placement=true;
+            worker.PlannedKind=Hull.Depot;
+            worker.PlannedX=worker.X;
+            worker.PlannedY=worker.Y;
+            worker.BuildTotal=1;
+            Require(Capacity.SiteCount(build)==profile.Sites+1,"Missing site reservation");
+            Reject(build,small,"owner dispatch");
+            open.CapacityFixture(1,Hull.Depot,1);
+            Reject(open.View(0),small,"rival buildings");
+            open.StageScaleDuel();
+            open.CapacityFixture(1,Hull.Worker,profile.Mobile+1);
+            var crowd=open.View(0);
+            Require(crowd.Units.Length<=profile.Contacts &&
+                crowd.Units.Count(u=>u.Seat==1 && RidgeStats.Mobile(u.Kind))==profile.Mobile+1,
+                "Missing visible rival overflow");
+            Reject(crowd,small,"rival mobiles");
+
+            // Lower live quotas after filling all places. Neither existing
+            // jobs nor a previously accepted production target may disappear.
+            var d=CapacityGame(config);
+            CapacityStart(d);
+            int hq=Own(d,0,Hull.Base).Id;
+            Order(d,0,Maneuver.Maintain,hq,(int)Hull.Worker,profile.Mobile);
+            for (int i=RidgeRecruitment.From(d.View(0)).Occupied;i<profile.Mobile;i++)
+                Order(d,0,Maneuver.Train,hq,(int)Hull.Worker);
+            var before=Read(SeatPacket(d.View(0)),small);
+            Adjust(d,GridField("capacity"),9);
+            Adjust(d,GridField("queueLimit"),1);
+            var lowered=d.View(0);
+            var bytes=SeatPacket(lowered);
+            var prior=Read(bytes,null,before);
+            var producer=prior.Units.Single(c=>c.Id==hq);
+            Require(prior.Layout.Scale.Profile==profile && profile.Fits(prior) &&
+                RidgeRecruitment.From(prior).Occupied==profile.Mobile && producer.Maintain==profile.Mobile &&
+                prior.Config.Capacity==9 && producer.Queued>prior.Config.QueueLimit &&
+                producer.Jobs.SequenceEqual(before.Units.Single(c=>c.Id==hq).Jobs),"Lost existing orders under a lower policy");
+            var targets=d.View(0);
+            targets.Units.Single(c=>c.Id==hq).Maintain++;
+            Reject(targets,small,"production target",prior);
+            foreach(int extra in new[]{1,profile.Queue+1-producer.Queued})
+            {
+                var paid=d.View(0);
+                var site=paid.Units.Single(c=>c.Id==hq);
+                var job=site.Jobs[^1];
+                Array.Resize(ref site.Jobs,site.Queued+extra);
+                for(int i=0;i<extra;i++) { job.Id++; site.Jobs[site.Queued++]=job; }
+                Reject(paid,small,extra==1 ? "paid occupancy" : "individual job queue",prior);
+            }
+            var housed=d.View(0);
+            housed.Residents=new[]{new Resident { Id=1000000,Host=hq,Kind=Hull.Worker,Health=1,Maximum=1,
+                Crew=new CrewInfo { Lineage=1000000,Members=1,Originals=1 } }};
+            Reject(housed,small,"resident occupancy",prior);
+            using var stream=new MemoryStream();
+            using var writer=new BinaryWriter(stream);
+            DuelWire.WriteView(writer,lowered,lowered.ConfigRevision);
+            Require(bytes.SequenceEqual(SeatPacket(prior)) &&
+                bytes.SequenceEqual(SeatPacket(Read(stream.ToArray(),null,prior))),
+                "Rejected report changed the prior state or prevented recovery");
+            Require(missed.Count==0,"Explicit profile admitted "+string.Join(", ",missed));
+            Console.WriteLine($"PASS DL28 explicit profile {profile.Mobile}/{profile.Sites}, paid occupancy, lower live rules and unchanged recovery");
+        }
+
+        private static void CapacityIdentity(RidgeScaleSnapshot basis)
+        {
+            var profile = Capacity.Resolve(mobile:Capacity.InitialMobile);
+            var bounded = basis.WithProfile(profile);
+            var survey = RidgeMap.Generate(68231,extended:false);
+            var enlarged = CapacityRules(("capacity",Capacity.Mobile),("queueLimit",Capacity.Queue));
+            var normal = CapacityGame(survey:survey);
+            var capped = CapacityGame(survey:survey.WithScale(bounded));
+            var large = CapacityGame(enlarged,survey:survey);
+            Require(normal.Config.Equals(capped.Config) && !normal.Config.Equals(large.Config) &&
+                !profile.Compatible(basis.Profile.Identity) && !profile.Compatible(Capacity.Resolve(Capacity.Mobile-1).Identity) &&
+                bounded.PhysicalRevision != basis.PhysicalRevision && profile.Settings(enlarged).Equals(normal.Config),
+                "Starting rules and a hard fixture ceiling alias");
+            var stock = normal.SaveState();
+            var restricted = capped.SaveState();
+            var expanded = large.SaveState();
+            var hashes = new[] {stock,restricted,expanded}.Select(bytes =>
+                Convert.ToHexString(MatchRecording.Fingerprint(bytes)));
+            Require(hashes.Distinct().Count() == 3 && Duel.RestoreState(restricted,bounded).Config.Equals(capped.Config) &&
+                Duel.RestoreState(expanded).Config.Equals(enlarged), "Lost a hard ceiling or an enlarged match rule");
+            RejectRecording(() => Duel.RestoreState(stock,bounded), "normal save in a restricted fixture");
+            RejectRecording(() => Duel.RestoreState(restricted), "restricted fixture as a normal save");
+            RejectRecording(() => Duel.RestoreState(expanded,bounded), "enlarged save in a restricted fixture");
+            RejectRecording(() => Duel.CheckpointFormat(expanded,basis,normal.Config), "wrong opening rules");
+            Console.WriteLine($"PASS separate checkpoint identities for starting policy, hard {profile.Mobile} and preset {enlarged.Capacity}");
+        }
+
         private static void ScaleAdmission(RidgeScaleSnapshot basis)
         {
             InvalidScale(() => Capacity.Resolve(mobile:0));
             InvalidScale(() => Capacity.Resolve(mobile:Capacity.Mobile+1));
             InvalidScale(() => Capacity.Resolve(sites:Capacity.Sites+1));
-            var limit = Capacity.Resolve(mobile:Capacity.Mobile-1);
+            var limit = Capacity.Resolve(mobile:Capacity.InitialMobile-1);
+            int missing = RidgeMap.Players * (Capacity.Mobile - limit.Mobile);
             var fixture = basis.WithProfile(limit);
             Require(!basis.Profile.Compatible(limit.Identity) && !limit.Compatible("capacity/0") &&
                 basis.PhysicalRevision != fixture.PhysicalRevision &&
                 fixture.WithProfile(basis.Profile).PhysicalRevision == basis.PhysicalRevision &&
                 limit.PlanBudget == limit.Mobile*PlanRow.OrdersPerActor &&
-                limit.Contacts == Capacity.Contacts-RidgeMap.Players &&
-                limit.Walkers == Capacity.Walkers-RidgeMap.Players &&
+                limit.Contacts == Capacity.Contacts-missing &&
+                limit.Walkers == Capacity.Walkers-missing &&
                 Capacity.Contacts == BattleEvent.HistoryLimit(true) && BattleEvent.Backlog >= Capacity.Contacts,
                 "Physical profile or simulation history mismatch");
             Require(Capacity.Render.Apertures >= Capacity.Mobile && Capacity.Render.DrawBatch > 0 &&
@@ -144,6 +277,7 @@ namespace Crossing
                 Capacity.Save.Sites >= Capacity.Sites && Capacity.Save.Remembered >= Capacity.Remembered,
                 "Saved plan or roster storage is too small");
             Require(Capacity.Remembered == byte.MaxValue && DirectiveCodec.QueueLimit == byte.MaxValue &&
+                BattleEvent.Backlog == Capacity.Wire.Contacts && BattleEvent.Backlog >= BattleEvent.Limit &&
                 Capacity.Wire.Contacts >= Capacity.Contacts && Capacity.Wire.Mobile >= Capacity.Mobile &&
                 Capacity.Wire.Sites >= Capacity.Sites &&
                 Capacity.Wire.Remembered >= Capacity.Remembered && Capacity.Wire.Remembered <= byte.MaxValue &&
@@ -180,7 +314,7 @@ namespace Crossing
                 "Over-capacity admission changed payment, exposed jobs or truncated the roster");
             var cancel = new Directive(Maneuver.CancelJob,hq,ticket);
             Require(game.Apply(0,cancel) && !game.Apply(0,cancel) && game.View(0).Stock == paid+config.Price(Hull.Worker) &&
-                game.Apply(0,train) && game.View(0).Stock == paid && RidgeConfig.Standard.Capacity == Capacity.Mobile &&
+                game.Apply(0,train) && game.View(0).Stock == paid && RidgeConfig.Standard.Capacity == Capacity.InitialMobile &&
                 Capacity.Default.Compatible(basis.Profile.Identity), "Fixture leaked, dropped payment or refunded twice");
         }
     }

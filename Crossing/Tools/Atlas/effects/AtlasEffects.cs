@@ -10,12 +10,10 @@ namespace Crossing
     // Compiled only beside SpectatorProof in an isolated player.
     internal sealed partial class RidgeEffects
     {
-        // Never go through the preference writer.
-        internal static int AtlasQuality { get=>preference; set=>preference=value; }
         internal ParticleSystem AtlasImpact=>impact;
-        internal void AtlasStrike(bool ivory, Vector3 point, Vector3 normal, float force)
+        internal void AtlasStrike(bool ivory, Vector3 point, Vector3 normal, float force, int quality)
         {
-            level=Detail;
+            level=quality;
             Strike(ivory ? FinishKind.Ceramic : FinishKind.Basalt,point,normal,force);
             impact.Pause(false);
         }
@@ -23,6 +21,17 @@ namespace Crossing
 
     internal sealed partial class RidgeFleetView
     {
+        // These members exist only in the inspection assembly. Keep the
+        // production fields private and type-check changes to their contract.
+        private sealed partial class Wake
+        {
+            internal void AtlasSeed(uint seed) => random=seed;
+        }
+        private sealed partial class Display
+        {
+            internal Wake Trail => wake ?? throw new InvalidOperationException("Missing cutter wake");
+        }
+
         [Serializable] sealed class Settings
         {
             public Sample[] samples=Array.Empty<Sample>();
@@ -85,7 +94,13 @@ namespace Crossing
             var orientation=pose.rotation;
             var key=RenderSettings.sun;
             float power=key.intensity;
-            int pref=RidgeEffects.AtlasQuality;
+            // Isolate the study from both the running desk and its personal profile.
+            var local=new RidgeLocalSettings(new[]{"-batchmode"});
+            var detail=RidgeLocalSettings.EffectsDetail;
+            void Quality(int level)
+            {
+                if(!local.TrySet(detail.Key,level)) throw new InvalidDataException("Invalid effects detail");
+            }
             var anchor=new GameObject("Atlas consumer fixture");
             try
             {
@@ -99,12 +114,12 @@ namespace Crossing
                     var expected=new ulong[test.end+1];
                     for(int replay=0;replay<2;replay++)
                     {
-                        RidgeEffects.AtlasQuality=test.quality;
+                        Quality(test.quality);
                         key.intensity=power*test.light;
-                        using var fleet=new RidgeFleetView(anchor.transform);
+                        using var fleet=new RidgeFleetView(anchor.transform,local);
                         using var dry=new RidgeEffects(anchor.transform,field);
                         var hulls=Enumerable.Range(0,water?test.count:0)
-                            .Select(_=>new Display(fleet.root,fleet.works,fleet.spray,Hull.Cutter,Side.FarShore)).ToArray();
+                            .Select(_=>new Display(fleet,Hull.Cutter,Side.FarShore,true)).ToArray();
                         var forward=Quaternion.Euler(0,test.direction,0)*Vector3.forward;
                         var rotation=Quaternion.Euler(0,test.heading,0);
                         var right=rotation*Vector3.right;
@@ -114,8 +129,8 @@ namespace Crossing
                             var ship=hulls[i];
                             ship.Root.SetPositionAndRotation(center+Offset(i)-forward*(test.speed*.4f),rotation);
                             ship.Root.gameObject.SetActive(true);
-                            ship.wake!.Clear();
-                            ship.wake.AtlasSeed((uint)(test.seed+i));
+                            ship.Trail.Clear();
+                            ship.Trail.AtlasSeed((uint)(test.seed+i));
                         }
                         var emitters=water ? hulls.SelectMany(h=>h.Root.GetComponentsInChildren<ParticleSystem>(true)).ToArray()
                             : new[]{dry.AtlasImpact};
@@ -137,10 +152,10 @@ namespace Crossing
                         int peak=0;
                         for(int t=0;t<=test.end;t++)
                         {
-                            const float dt=1f/30;
+                            const float dt=1f/Duel.Rate;
                             string id=$"{label}-{replay}-{t}";
-                            if(t==18)RidgeEffects.AtlasQuality=test.transition;
-                            if(t==90)RidgeEffects.AtlasQuality=test.quality;
+                            if(t==18)Quality(test.transition);
+                            if(t==90)Quality(test.quality);
                             if(t==92)
                             {
                                 foreach(var h in hulls)h.Hide();
@@ -156,12 +171,12 @@ namespace Crossing
                                 {
                                     h.Root.position=center+Offset(i)+right*.7f;
                                     h.Root.gameObject.SetActive(true);
-                                    h.wake!.AtlasSeed((uint)(test.seed+i+100));
+                                    h.Trail.AtlasSeed((uint)(test.seed+i+100));
                                 }
                                 if(t>0 && t!=92)
                                 {
                                     h.Root.position+=delta;
-                                    h.wake!.Advance(dt,delta,null,false,false);
+                                    h.Trail.Advance(dt,delta,null,false,false);
                                 }
                             }
                             if(!water)
@@ -172,7 +187,7 @@ namespace Crossing
                                     {
                                         var axis=rotation*Vector3.right;
                                         var at=center+axis*.51f+Offset(i)+(t>=93 ? Vector3.forward*.3f : Vector3.zero);
-                                        dry.AtlasStrike(test.surface=="ceramic",at,(Vector3.up+forward*.88f).normalized,test.intensity);
+                                        dry.AtlasStrike(test.surface=="ceramic",at,(Vector3.up+forward*.88f).normalized,test.intensity,local[detail]);
                                     }
                             }
                             int total=emitters.Sum(e=>e.particleCount);
@@ -182,7 +197,7 @@ namespace Crossing
                             if(replay==0)expected[t]=hash;
                             else if(hash!=expected[t])throw new Exception($"Replay mismatch {id} {hash} vs {expected[t]}");
                             var pos=water?hulls[0].Root.position:center;
-                            Debug.Log($"ATLASFX {id} t={t} hash={hash:x16} total={total} peak={peak} quality={RidgeEffects.Detail} src={pos:F5} delta={delta:F5}");
+                            Debug.Log($"ATLASFX {id} t={t} hash={hash:x16} total={total} peak={peak} quality={local[detail]} src={pos:F5} delta={delta:F5}");
                             // Keep each receipt latched while the real render path runs.
                             bool capture=test.capture.Contains(t);
                             int frames=t==12?4:capture?2:1;
@@ -201,7 +216,6 @@ namespace Crossing
             {
                 key.intensity=power;
                 pose.SetPositionAndRotation(eye,orientation);
-                RidgeEffects.AtlasQuality=pref;
                 anchor.SetActive(false);
                 UnityEngine.Object.Destroy(anchor);
             }

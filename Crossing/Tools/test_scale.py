@@ -3,12 +3,14 @@ import contextlib
 import csv
 import io
 import json
+import re
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import active_scale
+import capacity_contract as limits
 import scale
 
 
@@ -31,6 +33,32 @@ KITS = {
 }
 
 
+class RosterStorage(unittest.TestCase):
+    def test_roster_size_never_sets_thread_stack_size(self):
+        # Packed query words have one bit per actor. Other variable sizes
+        # here are bounded bridge arrays. Review new shapes before raising
+        # the profile, including indirect counts and tuple element types.
+        def unsafe(source):
+            for match in re.finditer(r'\bstackalloc\s+([^;{]+?)\[([^;{]*?)\]', source):
+                kind, count = (''.join(part.split()) for part in match.groups())
+                if count.isdecimal() or (kind, count) == ('byte', 'ChangeHeader'):
+                    continue
+                if kind == 'int' and count in {
+                        'SpanCount', 'survey.SpanCount', 'layout.SpanCount', 'MaxPassages',
+                        'FreeSpans?SpanCount:0', 'layout.FreeSpans?layout.SpanCount:0', 'v.Passages.Length'}:
+                    continue
+                if kind == 'uint' and count in {'sensors?.Words??0', 'grid?.Words??0'}:
+                    continue
+                yield match.group()
+
+        for sample in ('(double,double)[count]', 'Group[contacts.Length]', 'int[assigned.Count]',
+                       'GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)]'):
+            self.assertTrue(list(unsafe('stackalloc ' + sample)))
+        for directory in ('Core', 'Client', 'Link'):
+            for path in (scale.ROOT / 'Crossing/Assets' / directory).rglob('*.cs'):
+                self.assertEqual([], list(unsafe(path.read_text())), str(path))
+
+
 class ScaleEdits(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -39,7 +67,7 @@ class ScaleEdits(unittest.TestCase):
         self.path = self.root / scale.SOURCE.relative_to(scale.ROOT)
         self.sheet = self.root / "original.csv"
         self.files = [self.path] + [self.root / name for name in scale.CONSUMERS]
-        for path in self.files:
+        for path in self.files + [self.root / name for name in (*limits.SOURCES, limits.GRAPH)]:
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_bytes((scale.ROOT / path.relative_to(self.root)).read_bytes())
         self.before = self.contents()
@@ -195,7 +223,8 @@ class ScaleEdits(unittest.TestCase):
         storage = self.root / scale.STORAGE
         # Change each input alone. Account for every byte in the C# projection,
         # including the saved state, command budget and DL28 storage.
-        for group, key, field, delta in ((None, "mobile", "Mobile", -1),
+        for group, key, field, delta in ((None, "initialMobile", "InitialMobile", -1),
+                                         (None, "mobile", "Mobile", -1),
                                          ("render", "drawBatch", "RenderDrawBatch", -1),
                                          ("render", "apertures", "RenderApertures", 1)):
             with self.subTest(key=key):
@@ -222,37 +251,95 @@ class ScaleEdits(unittest.TestCase):
                 self.invoke("generate", "--apply")
                 self.assertEqual(self.before, self.contents())
 
+    def test_trace_projection_is_scoped_and_atomic(self):
+        graph = self.root / limits.GRAPH
+        old = graph.read_bytes()
+        cap = self.doc["capacity"]
+        proof = json.loads(self.invoke("check", "--json"))["limits"]
+        cap["wire"]["mobile"] += 1
+        new = proof["backlog"] + proof["players"]
+        self.path.write_bytes(scale.encode(self.doc))
+        self.assertIn(limits.GRAPH, self.invoke("generate"))
+        self.assertEqual(old, graph.read_bytes())
+        previous = scale.replace
+        def fail(path, before, after):
+            if path == graph:
+                raise OSError("injected graph write failure")
+            previous(path, before, after)
+        with patch.object(scale, "replace", side_effect=fail):
+            self.refused("generate", "--apply")
+        self.assertEqual(old, graph.read_bytes())
+        self.invoke("generate", "--apply")
+        self.assertEqual(limits.trace_graph(old, new), graph.read_bytes())
+        self.assertEqual(limits.trace_graph(graph.read_bytes(), proof["backlog"]), old)
+        self.assertEqual(json.loads(self.invoke("check", "--json"))["limits"]["backlog"], new)
+        good = graph.read_bytes()
+        for bad in (old, limits.trace_graph(good, new+1), good+good, b"capacity: 1\\n"):
+            graph.write_bytes(bad)
+            self.refused("check")
+        self.refused("generate", "--apply")
+        self.assertEqual(graph.read_bytes(), bad)
+        graph.write_bytes(good)
+        self.invoke("check")
+
+    def test_early_proof_rejects_consistently_regenerated_bad_budgets(self):
+        for channel, key in (("command", "orders"), ("save", "orders"), ("wire", "orders"),
+                             ("save", "remembered"), ("wire", "remembered"), ("render", "remembered")):
+            with self.subTest(channel=channel, field=key):
+                doc = scale.decode(self.before[self.path])
+                doc["capacity"][channel][key] = 1
+                self.path.write_bytes(scale.encode(doc))
+                for k, data in scale.projections(doc).items():
+                    (self.root/k).write_bytes(data)
+                self.refused("check")
+        for path, data in self.before.items():
+            path.write_bytes(data)
+        self.invoke("check")
+
     def test_active_scale_overlay(self):
         out = self.root / "profile"
-        active_scale.overlay(out, 500, 1000)
+        active_scale.overlay(out, 2000, 4000)
         rows = json.loads((out / "overlay.json").read_bytes())
         name = str(self.path.relative_to(self.root))
-        self.assertEqual(set(rows), {name, scale.STORAGE, scale.APERTURES})
+        self.assertEqual(set(rows), {name, scale.STORAGE})
         doc = scale.decode((out / name).read_bytes())
         cap = doc["capacity"]
         self.assertEqual((cap["mobile"], cap["command"]["orders"], cap["save"]["orders"],
-                          cap["wire"]["orders"], cap["render"]["apertures"]), (500, 1000, 1000, 1001, 500))
+                          cap["wire"]["orders"]), (2000, 4000, 4000, 4001))
+        self.assertTrue(cap["headlessTrial"])
+        self.assertEqual(cap["initialMobile"], self.doc["capacity"]["initialMobile"])
+        self.assertEqual(cap["render"], self.doc["capacity"]["render"])
+        self.assertIn(b"#if UNITY_STANDALONE || UNITY_EDITOR || UNITY_6000_0_OR_NEWER\n#error ",
+                      (out / scale.STORAGE).read_bytes())
+        self.assertNotIn(b"#error ", self.before[self.root / scale.STORAGE])
         expected = {name: scale.encode(doc), **scale.projections(doc)}
         for key, row in rows.items():
             self.assertEqual(row, dict(file=key, before=scale.digest(self.before[self.root / key]),
                                        after=scale.digest(expected[key])))
             self.assertEqual((out / key).read_bytes(), expected[key])
-        for mobile, orders in ((128, 256), (500, 999), (500, 65535)):
+        for mobile, orders in ((500, 1000), (2000, 3999), (2000, 65535)):
             with self.assertRaises(ValueError):
                 active_scale.qualification(self.before[self.path], mobile, orders)
         with self.assertRaises(ValueError):
-            active_scale.overlay(out, 500, 1000)
+            active_scale.qualification(scale.encode(doc), 5000, 10000)
+        del cap["headlessTrial"]
+        with self.assertRaises(ValueError):
+            scale.decode(scale.encode(doc))
+        with self.assertRaises(ValueError):
+            active_scale.overlay(out, 2000, 4000)
         self.assertEqual(self.before, self.contents())
 
     def test_incompatible_capacity_rejected_before_publication(self):
-        for group, key, value in (("command", "orders", 255), ("command", "orders", 257),
-                                  ("save", "orders", 255), ("save", "orders", 65536), ("save", "mobile", 127),
+        roster = self.doc["capacity"]["mobile"]
+        budget = self.doc["capacity"]["command"]["orders"]
+        for group, key, value in (("command", "orders", budget-1), ("command", "orders", budget+1),
+                                  ("save", "orders", budget-1), ("save", "orders", 65536), ("save", "mobile", roster-1),
                                   ("save", "sites", 63), ("save", "remembered", 254),
-                                  ("wire", "orders", 256), ("wire", "orders", 65536), ("wire", "mobile", 127),
+                                  ("wire", "orders", budget), ("wire", "orders", 65536), ("wire", "mobile", roster-1),
                                   ("wire", "sites", 63), ("wire", "remembered", 254),
-                                  ("wire", "remembered", 256), ("render", "mobile", 127),
+                                  ("wire", "remembered", 256), ("render", "mobile", roster-1),
                                   ("render", "sites", 63), ("render", "remembered", 254),
-                                  ("render", "apertures", 127),
+                                  ("render", "apertures", roster-1), ("render", "apertures", 513),
                                   ("render", "apertures", 65536), ("render", "drawBatch", 0),
                                   ("render", "drawBatch", True)):
             with self.subTest(group=group, key=key, value=value):
@@ -263,7 +350,7 @@ class ScaleEdits(unittest.TestCase):
 
     def test_constrained_capacity_with_distinct_reader_limits(self):
         cap = self.doc["capacity"]
-        cap.update(mobile=80, sites=45)
+        cap.update(initialMobile=80, mobile=80, sites=45)
         cap["command"].update(orders=160)
         cap["save"].update(mobile=110, sites=50, orders=180)
         cap["wire"].update(mobile=120, sites=60, orders=200)
@@ -363,7 +450,10 @@ class ScaleEdits(unittest.TestCase):
 
     def test_reject_malformed_catalogue(self):
         for change in [lambda d: d.update(version=0),
-                       lambda d: d["capacity"].update(mobile=129),
+                       lambda d: d["capacity"].update(mobile=d["capacity"]["save"]["mobile"] + 1),
+                       lambda d: d["capacity"].update(initialMobile=d["capacity"]["mobile"] + 1),
+                       lambda d: d["capacity"].update(initialMobile=8),
+                       lambda d: d["capacity"].update(headlessTrial=True),
                        lambda d: d["capacity"].update(mobile=8),
                        lambda d: d["designs"].append(d["designs"][0]),
                        lambda d: d["designs"][0].update(side=None),

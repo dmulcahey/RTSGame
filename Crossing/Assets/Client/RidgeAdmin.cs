@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 using static Crossing.FieldHud;
+using Local = Crossing.RidgeLocalSettings;
 
 namespace Crossing
 {
@@ -12,6 +13,10 @@ namespace Crossing
         // Only an immutable config goes to the host. Local names, defaults,
         // draft values and presentation preferences never come from a guest.
         private RidgePresets personalRules = null!;
+        private Local localSettings=null!;
+        private bool localPanel,confirmLocalReset;
+        private Local.Field localField=Local.Workload;
+        private string? localEntry;
         private RidgeConfig adminNext = RidgeConfig.Standard;
         private bool WorldLimits => view == null || view.Layout.WorldScale;
         private RidgeSetting AdminField(int index) =>
@@ -32,7 +37,7 @@ namespace Crossing
         private enum EditScope { Type, Actor, Future }
         private EditScope adminScope, entryScope;
         private int entryActor;
-        private bool adminNaming => adminSaved != null && adminSlot == 0;
+        private bool adminNaming => localEntry!=null || adminSaved != null && adminSlot == 0;
         private Directive? adminPending;
         private int adminStepTick;
         private float adminDeadline;
@@ -41,13 +46,13 @@ namespace Crossing
         {
             adminPages.Clear();
             adminGroups.Clear();
-            _ = RidgeEffects.Detail;
             string profile =
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 Application.isBatchMode && Environment.GetEnvironmentVariable("CROSSING_WATCH_OUTPUT") is string output
                     ? Path.Combine(output, "home") :
 #endif
                 Application.persistentDataPath;
+            localSettings=new Local(Environment.GetCommandLineArgs(),Application.isBatchMode ? null : profile);
             if (!Application.isBatchMode) keys.Load(profile);
             personalRules = new RidgePresets(Path.Combine(profile, "RidgeRules"), worldScale: true);
             library = new MatchLibrary(Path.Combine(profile, "RidgeMatches"));
@@ -193,6 +198,7 @@ namespace Crossing
         {
             if (view != null) ObserveAdmin(view);
             if (!adminOpen || adminClosing) return true;
+            if (localPanel) return LocalInput();
             if (!adminNaming) return false;
             string input = Input.inputString;
             foreach (char c in input)
@@ -240,6 +246,8 @@ namespace Crossing
                 }
             }
             adminOpen = open;
+            localPanel=confirmLocalReset=false;
+            localEntry=null;
             EndPersonalPreview();
             adminClosing = adminMenu = false;
             adminIndex = adminGroup = 0;
@@ -376,7 +384,7 @@ namespace Crossing
         }
 
         private void AdminButton(Rect box, string text, Action action, bool primary = false,
-            bool enabled = true, int size = 16)
+            bool enabled = true, int size = 16, bool active = false)
         {
             int epoch = adminEpoch;
             var owner = session;
@@ -384,7 +392,7 @@ namespace Crossing
             {
                 if (adminOpen && !adminClosing && epoch == adminEpoch && owner == session && !(view?.Winner >= 0))
                     action();
-            }, primary, enabled && !adminClosing, size: size);
+            }, primary, enabled && !adminClosing, active:active, size: size);
         }
 
         private void AdminPage(int page, bool live)
@@ -448,6 +456,7 @@ namespace Crossing
             bool editing = v == null && session == null;
             var full = new Rect(0, 0, ui.W, ui.H);
             if (v == null && !editing) { ui.Block(full); return; }
+            if (localPanel) { DrawLocal(full); return; }
             bool live = SoloAdmin(v);
             var cfg = (editing ? adminSaved : null) ?? v?.Config ?? adminNext;
             int revision = v?.ConfigRevision ?? 0;
@@ -500,11 +509,155 @@ namespace Crossing
             // to the authority. Keep the full-card blocker below its button.
             float left = 24;
             ui.Card(new Rect(left, y + 700, 517, 66));
-            ui.Label(left + 18, y + 722, "THIS DEVICE ONLY", Quiet, 202);
-            string detail = RidgeEffects.Detail == 0 ? "Off" : RidgeEffects.Detail == 1 ? "Reduced" : "Full";
-            AdminButton(new Rect(left + 224, y + 712, 275, 43), "Effects detail    /    " + detail,
-                () => RidgeEffects.Detail = (RidgeEffects.Detail + 1) % 3, enabled: !adminNaming);
+            var detail=Local.EffectsDetail;
+            int current=localSettings[detail];
+            AdminButton(new Rect(left+224,y+712,275,43),detail.Label+"    /    "+detail.Format(current),
+                ()=>localSettings.TrySet(detail.Key,current==detail.Max ? detail.Min : current+1),
+                enabled:!adminNaming && !localSettings.IsLocked(detail.Key));
+            AdminButton(new Rect(left+18,y+712,198,43),"Device settings",()=>SetLocalPanel(true),enabled:!adminNaming);
             if (live && issueDraft != null) DrawIssue(issueDraft);
+        }
+
+        private void SetLocalPanel(bool open)
+        {
+            if (!adminOpen || adminClosing || open && (adminNaming || issueDraft!=null)) return;
+            localPanel=open;
+            localField=Local.Workload;
+            localEntry=null;
+            confirmLocalReset=false;
+            ui.Blur();
+            ++adminEpoch;
+        }
+
+        private void BackLocal()
+        {
+            if (localEntry==null && !confirmLocalReset) { SetLocalPanel(false); return; }
+            localEntry=null;
+            confirmLocalReset=false;
+            ++adminEpoch;
+        }
+
+        private void SelectLocal(Local.Field field)
+        {
+            localField=field;
+            localEntry=null;
+            confirmLocalReset=false;
+            ++adminEpoch;
+        }
+
+        private void AdjustLocal(string key,int direction)
+        {
+            if (!localPanel || !Local.TryField(key,out var field) || localSettings.IsLocked(key)) return;
+            int stride=RidgeBindings.Shift ? 5 : 1;
+            int value=Mathf.Clamp(localSettings[field]+direction*stride*field.Step,field.Min,field.Max);
+            localSettings.TrySet(key,value);
+            SelectLocal(field);
+        }
+
+        private void BeginLocalEntry()
+        {
+            if (localSettings.IsLocked(localField.Key)) return;
+            localEntry="";
+            ++adminEpoch;
+        }
+
+        private void CommitLocal()
+        {
+            if (int.TryParse(localEntry,out int n) && localSettings.TrySet(localField.Key,n)) SelectLocal(localField);
+        }
+
+        // F4 traverses the painted buttons as usual. Outside that mode,
+        // direct controls stay inside this sheet and never move the camera.
+        private bool LocalInput()
+        {
+            if (Input.GetMouseButtonDown(0)) return false;
+            if (confirmLocalReset) return true;
+            if (localEntry==null)
+            {
+                bool back=Input.GetKeyDown(KeyCode.UpArrow) || Input.GetKeyDown(KeyCode.Tab) && RidgeBindings.Shift;
+                if (back || Input.GetKeyDown(KeyCode.DownArrow) || Input.GetKeyDown(KeyCode.Tab))
+                {
+                    int count=Local.Fields.Count;
+                    SelectLocal(Local.Fields[(localField.Index+(back ? -1 : 1)+count)%count]);
+                }
+                else if (Input.GetKeyDown(KeyCode.LeftArrow)) AdjustLocal(localField.Key,-1);
+                else if (Input.GetKeyDown(KeyCode.RightArrow)) AdjustLocal(localField.Key,1);
+                else if (keys.Down(RidgeKey.Confirm)) BeginLocalEntry();
+                return true;
+            }
+            foreach (char c in Input.inputString)
+            {
+                if (c=='\b' && localEntry.Length>0) localEntry=localEntry.Substring(0,localEntry.Length-1);
+                else if (c>='0' && c<='9' && localEntry.Length<8) localEntry+=c;
+            }
+            if (keys.Down(RidgeKey.Confirm)) CommitLocal();
+            return true;
+        }
+
+        internal static Rect LocalRow(float x,float y,Local.Field f)
+        {
+            int split=Local.ThermalSteps.Index;
+            bool right=f.Index>=split;
+            int index=(right ? f.Index-split : f.Index)+(f.Order ? 1 : 0);
+            return new Rect(right ? x+684 : x,y+119+index*39,660,35);
+        }
+
+        private void DrawLocal(Rect full)
+        {
+            ui.Fill(full,new Color(.02f,.06f,.08f,.7f));
+            ui.Block(full);
+            float x=(ui.W-1344)*.5f,y=(ui.H-766)*.5f;
+            ui.Card(new Rect(x-22,y,1388,766));
+            ui.Text(new Rect(x,y+11,400,43),"Device settings",28,White,true);
+            ui.Text(new Rect(x,y+54,1320,26),
+                "Only this client changes. Presentation updates now. Order preferences apply to new requests.",17,Quiet);
+            bool editable=localEntry==null && !confirmLocalReset;
+            AdminButton(new Rect(x+1112,y+12,232,39),"Back to Admin",()=>SetLocalPanel(false),enabled:editable);
+            ui.Label(x,y+91,"PRESENTATION",Mint);
+            ui.Label(x+684,y+91,"THERMAL AND MEMORY",Mint,400);
+            foreach (var f in Local.Fields)
+            {
+                var row=LocalRow(x,y,f);
+                float left=row.x, top=row.y;
+                if (f==Local.Pitch) ui.Label(left,top-29,"ORDER PREFERENCES",Mint);
+                bool locked=localSettings.IsLocked(f.Key);
+                int value=localSettings[f];
+                AdminButton(new Rect(left,top,296,row.height),f.Label,()=>SelectLocal(f),enabled:editable,active:f==localField);
+                ui.Fit(new Rect(left+310,top,123,row.height),f.Format(value),17,
+                    value==localSettings.Initial(f) ? White : Amber,true);
+                ui.Label(left+440,top+8,locked ? "Launch override" : f.Min+" – "+f.Max,locked ? Amber : Quiet,196);
+            }
+            ui.Fill(new Rect(x,y+633,1344,1),Hair);
+            var field=localField;
+            int current=localSettings[field],initial=localSettings.Initial(field);
+            bool change=editable && !localSettings.IsLocked(field.Key);
+            ui.Fit(new Rect(x,y+646,294,41),field.Label,19,White,true);
+            if (confirmLocalReset)
+            {
+                ui.Text(new Rect(x+305,y+646,579,41),"Reset all unlocked device settings?",18,Amber);
+                AdminButton(new Rect(x+884,y+646,175,41),"Cancel",BackLocal);
+                AdminButton(new Rect(x+1072,y+646,272,41),"Restore defaults",()=>{localSettings.Reset(); BackLocal();},true);
+            }
+            else if (localEntry!=null)
+            {
+                bool valid=int.TryParse(localEntry,out int n) && field.Accepts(n);
+                ui.Text(new Rect(x+305,y+646,178,41),localEntry+"│",20,valid ? White : Amber);
+                ui.Fit(new Rect(x+486,y+646,381,41),field.Hint(),16,Quiet);
+                AdminButton(new Rect(x+884,y+646,175,41),"Cancel",BackLocal);
+                AdminButton(new Rect(x+1072,y+646,272,41),"Apply value",CommitLocal,true,valid);
+            }
+            else
+            {
+                AdminButton(new Rect(x+305,y+646,58,41),"−",()=>AdjustLocal(field.Key,-1),enabled:change && current>field.Min,size:22);
+                AdminButton(new Rect(x+371,y+646,180,41),field.Format(current),BeginLocalEntry,true,change);
+                AdminButton(new Rect(x+559,y+646,58,41),"+",()=>AdjustLocal(field.Key,1),enabled:change && current<field.Max,size:22);
+                AdminButton(new Rect(x+634,y+646,270,41),"Default   ·   "+field.Format(initial),
+                    ()=>localSettings.TrySet(field.Key,initial),enabled:change && current!=initial);
+                AdminButton(new Rect(x+1072,y+646,272,41),"Restore defaults…",()=>{confirmLocalReset=true; ++adminEpoch;});
+            }
+            ui.Label(x,y+697,field.Key+"   /   "+localSettings.Status,Mint,1300);
+            ui.Fit(new Rect(x,y+722,1310,28),localEntry!=null ? "Enter applies a valid value. Esc cancels." :
+                $"↑ ↓   Select       ← →   Adjust       Shift   Larger step       Enter   Type value       {Shortcut(RidgeKey.Browse)}   Browse buttons       Esc   Back",16,Quiet);
         }
 
         private void DrawAdminIndex(RidgeConfig cfg, DuelView? v, bool live, float y)
@@ -626,7 +779,7 @@ namespace Crossing
                 "sightPercent" => cfg.Fog ? $"Guard   {cfg.Sight(Hull.Patrol) * .001f:0.##} m" : "Fog disabled",
                 "fireRatePercent" => $"Guard   {cfg.Period(Hull.Patrol) / (float)Duel.Rate:0.##} s per shot",
                 "rangePercent" => $"Guard   {cfg.Reach(Hull.Patrol) * .001f:0.##} m",
-                "capacity" => cfg.Capacity == RidgeCapacity.Mobile ? "Technical limit" : "Mobile slots per side",
+                "capacity" => cfg.Capacity == field.Max ? "Technical limit" : "Mobile slots per side",
                 "queueLimit" => cfg.QueueLimit >= cfg.Capacity ? "Uses mobile slots" : "Per production site",
                 "clinicPower" => $"{cfg.ClinicPower} MW idle · {2*cfg.ClinicPower} staffed",
                 "kilnDuty" => $"{cfg.KilnDuty/(float)Duel.Rate:0.##} s base hot batch",
@@ -796,7 +949,7 @@ namespace Crossing
                 buildingPage && WorldLimits ? $"{RidgeCapacity.Sites} total sites per side. Lower limits keep paid work and existing sites." :
                 buildingPage ? "Lower limits keep paid orders, foundations and completed buildings." :
                 adminGroups[adminGroup] == "Forces" && WorldLimits ?
-                    $"{RidgeCapacity.Mobile} mobile slots per side include field units, passengers and paid jobs." :
+                    $"{cfg.Capacity} mobile slots per side ({RidgeConfig.WorldSetting(RidgeConfig.IndexOf("capacity")).Max} max) include riders and paid jobs." :
                 adminGroups[adminGroup] == "Solo opponent" ? "Home patrols check for raiders. Zero follows planning under Opening." :
                 adminGroups[adminGroup] == "Coastal ore" ? "Shore crews work on land. Skimmers collect finite shoals and unload at docks." :
                 live && adminScope == EditScope.Actor && AdminActor(soloView!,adminId) == null ?
@@ -933,6 +1086,7 @@ namespace Crossing
 
         private bool AdminBlocksCamera(Vector2 pointer)
         {
+            if (localPanel) return true;
             Vector2 p = pointer / Scale;
             float y = (ui.H - 766) * .5f;
             return new Rect(ui.W - 678, y, 654, 766).Contains(p) ||

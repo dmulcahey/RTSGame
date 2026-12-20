@@ -145,6 +145,33 @@ internal static partial class NetworkChecks
         finally { game.OrderChanged -= peer.Notify; }
     }
 
+    private static void CloseBetweenTagAndBody()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start(1);
+        using var client = new TcpClient();
+        client.Connect((IPEndPoint)listener.LocalEndpoint);
+        using var peer = listener.AcceptTcpClient();
+        using var input = DuelLink.OpenTransport(client);
+        using var output = DuelLink.OpenTransport(client);
+        using var reader = new BinaryReader(new BufferedStream(input));
+        using var remote = peer.GetStream();
+        output.WriteByte(DuelWire.Pulse);
+        Require(remote.ReadByte()==DuelWire.Pulse, "duplex control did not send");
+        remote.WriteByte(DuelTransport.Report);
+        Require(reader.ReadByte()==DuelTransport.Report, "duplex control did not read");
+        // End the link at an exact byte boundary, without relying on a race.
+        client.Close();
+        Require(input.CanRead && output.CanWrite, "closing a link disposed a worker's stream");
+        try
+        {
+            new DuelTransport.Receiver().Read(reader,null,out _);
+            throw new InvalidOperationException("published a cancelled report");
+        }
+        catch (Exception error) when (DuelWire.NetworkError(error)) { }
+        Console.WriteLine("PASS cancellation after report tag leaves stream disposal to each worker");
+    }
+
     private static void LostTerminal(DuelLink link, Stream stream)
     {
         var duel = Duel.RidgeVolleyFixture();
@@ -491,6 +518,7 @@ internal static partial class NetworkChecks
         AdmissionChecks();
         ReceiptConnection();
         ReceiptPressure();
+        CloseBetweenTagAndBody();
         VolleyConnection(LostTerminal);
         ZeroProgress();
     }

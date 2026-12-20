@@ -13,6 +13,10 @@ namespace Crossing.Editor
         readonly Texture2D colors = new Texture2D(256,256,TextureFormat.RGBA32,false);
         readonly RidgeTraceSample[] samples = new RidgeTraceSample[RidgeEffects.TracePool.BatchLimit];
         readonly Bounds box = new Bounds(Vector3.zero,new Vector3(5,3,1));
+        // The lens covers y = [-4, 4]. Include the offscreen prefix and the
+        // visible last slot in the published world bounds during reactivation.
+        readonly Bounds fullBox = new Bounds(new Vector3(0,3.5f,0),new Vector3(5,6,1));
+        Bounds activeBounds;
         Camera lens = null!;
         RidgeTraceSink? sink;
         int stage, step;
@@ -54,16 +58,18 @@ namespace Crossing.Editor
                         if (!sink.Ready) throw new Exception("Unsupported sink " + sink.GetType().Name);
                     }
                     var phase = stage%6;
-                    for (int i = 0; i < 2; ++i)
+                    int count = phase == 4 ? samples.Length : phase == 1 ? 2 : phase == 2 ? 1 : 0;
+                    activeBounds = phase == 4 ? fullBox : count > 0 ? box : default;
+                    for (int i = 0; i < count; ++i)
                     {
-                        float y = i==0 && phase!=2 ? 1 : -1;
+                        // No earlier slot can satisfy the final-slot pixel assertion.
+                        float y = phase == 4 ? (i == count - 1 ? 1 : 6) : i == 0 && phase == 1 ? 1 : -1;
                         samples[i] = new RidgeTraceSample { Start = new Vector3(-2,y,0), End = new Vector3(2,y,0), Width=.15f,
                             Duration=.055f, Seed=(uint)(42+i), Tick=51, Serial=42+i, Profile=(uint)(y==1?2:5) };
                     }
-                    int count = phase==1 ? 2 : phase==2 || phase==4 ? 1 : 0;
-                    sink!.Present(samples,count,count>0?box:default);
+                    sink!.Present(samples,count,activeBounds);
                 }
-                if (step > 0 && sink!.Count > 0) sink.Present(samples,sink.Count,box);
+                if (step > 0 && sink!.Count > 0) sink.Present(samples,sink.Count,activeBounds);
                 lens.Render();
                 if (++step >= 16)
                 {
@@ -86,9 +92,29 @@ namespace Crossing.Editor
                         low=Mathf.Min(y,low);high=Mathf.Max(y,high);
                     }
                     string alive = sink is RidgeTraceGraph graph ? graph.Effect!.aliveParticleCount.ToString() : "cpu";
-                    if (sink is RidgeTraceGraph g && g.Count>0) bad |= g.Effect!.culled || g.Effect!.GetComponent<Renderer>().bounds != box;
                     var phase=stage%6;
                     bool valid=(top>0)==(phase==1 || phase==4) && (bottom>0)==(phase==1 || phase==2) && other==0;
+                    if (sink is RidgeTraceGraph g)
+                    {
+                        var effect = g.Effect!;
+                        if (g.Count > 0)
+                        {
+                            g.VerifyCapacity();
+                            valid &= !effect.culled && effect.GetComponent<Renderer>().bounds == activeBounds;
+                            valid &= effect.aliveParticleCount == samples.Length;
+                        }
+                        else valid &= !effect.gameObject.activeInHierarchy && effect.aliveParticleCount == 0;
+                        if (phase == 4 || phase == 5)
+                        {
+                            int index = samples.Length - 1;
+                            var last = new RidgeTraceSample[1];
+                            g.Samples!.GetData(last, 0, index, 1);
+                            bool reset = phase == 5;
+                            bool match = last[0].Equals(reset ? default(RidgeTraceSample) : samples[index]);
+                            valid &= match && g.Count == (reset ? 0 : samples.Length);
+                            Debug.Log($"RIDGE_SLOT index={index} reset={reset} readback={match} live={g.Count} spawned={alive}");
+                        }
+                    }
                     if(phase==1 || phase==2 || phase==4) valid &= Mathf.Abs(left-64)<=3 && Mathf.Abs(right-191)<=3;
                     Debug.Log($"RIDGE_PIXEL stage={stage} top={top} bottom={bottom} other={other} x={left},{right} y={low},{high} alive={alive} ok={valid}");
                     bad |= !valid;

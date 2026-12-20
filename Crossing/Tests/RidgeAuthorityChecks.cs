@@ -284,7 +284,7 @@ namespace Crossing
             var limited=a.WithProfile(RidgeCapacity.Resolve(mobile:101,sites:20));
             var d=AuthorityMatch(limited);
             Require(d.Config.Capacity==101 && d.Config.QueueLimit==101 && d.Config.BuildingLimit(Hull.Base)==20 &&
-                AuthorityMatch(a).Config.Capacity==RidgeCapacity.Mobile,"Capacity crossed a fixture boundary");
+                AuthorityMatch(a).Config.Capacity==RidgeCapacity.InitialMobile,"Capacity crossed a fixture boundary");
             Scenario.Order(d,0,Ready);
             Scenario.Order(d,1,Ready);
             d.Step();

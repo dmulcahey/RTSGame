@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.IO;
+using Local = Crossing.RidgeLocalSettings;
 using UnityEngine;
 using Object = UnityEngine.Object;
 using Stage = Crossing.RidgeWorkload.Stage;
@@ -29,14 +31,14 @@ namespace Crossing.Editor
                 new[]{"-ridge-workload"},new[]{"-ridge-workload","invalid"},
                 new[]{"-ridge-workload","both","-ridge-workload","adaptive"}})
             {
-                using var fixedMode=new RidgeWorkload(args);
+                using var fixedMode=new RidgeWorkload(new Local(args));
                 Frames(fixedMode,64,40,80,3,95,100,true);
                 Check(fixedMode.Rain==1 && fixedMode.Foliage==1 && fixedMode.Reflection==1 &&
                     fixedMode.Reclaim==Stage.Normal,"Reference quality changed under pressure.");
             }
             foreach (var args in new[]{Array.Empty<string>(),new[]{"-batchmode","-ridge-workload","both"}})
             {
-                using var live=new RidgeWorkload(args);
+                using var live=new RidgeWorkload(new Local(args));
                 Frames(live,24,8,40,3,95,100,true);
                 Check(live.Reclaim==Stage.Uploads && live.Reflection==.75f && live.Foliage==.75f &&
                     live.Rain==.75f,"The live pressure safeguards were not enabled.");
@@ -44,7 +46,7 @@ namespace Crossing.Editor
                 Check(live.Reclaim==Stage.Normal && live.Reflection==1 && live.Foliage==1 &&
                     live.Rain==1,"The live field did not recover.");
             }
-            using var control=new RidgeWorkload(new[]{"-ridge-workload","adaptive"});
+            using var control=new RidgeWorkload(new Local(new[]{"-ridge-workload","adaptive"}));
             Frames(control,16,30,8);
             Check(control.Cpu==2 && control.Gpu==0 && control.Reflection==1 && control.Foliage==1 &&
                 control.Rain<1,"A CPU bottleneck reduced resolution.");
@@ -74,14 +76,14 @@ namespace Crossing.Editor
             Check(control.Thermal==3,"A warm machine restored too soon.");
             Frames(control,72);
             Check(control.Thermal==0 && control.Rain==1,"Cool state did not recover.");
-            using var floor=new RidgeWorkload(new[]{"-ridge-workload","adaptive","-ridge-quality-floor","93"});
+            using var floor=new RidgeWorkload(new Local(new[]{"-ridge-workload","adaptive","-ridge-quality-floor","93"}));
             Frames(floor,32,8,31,3,95,100,true);
             Check(floor.Reclaim==Stage.Normal && floor.Rain>=.93f && floor.Foliage>=.93f &&
                 floor.Reflection>=.93f,"Minimum quality or independent memory switch ignored.");
             int side=RidgeWeather.RainGrid(floor.Rain);
             Check(side%2==0 && side<96 && side*side>=.93f*96*96 && RidgeWeather.RainGrid(1)==96,
                 "The rain grid lost its centre or exceeded the permitted reduction.");
-            using var invalid=new RidgeWorkload(new[]{"-ridge-workload","adaptive","-ridge-quality-floor","101"});
+            using var invalid=new RidgeWorkload(new Local(new[]{"-ridge-workload","adaptive","-ridge-quality-floor","101"}));
             Frames(invalid,24,8,31,3);
             Check(invalid.Rain==1 && invalid.Reflection==1,"Malformed minimum reduced quality.");
         }
@@ -89,9 +91,160 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void LocalProfilesAreAtomicAndIsolated()
+        {
+            var empty=Array.Empty<string>();
+            var defaults=new Local(empty);
+            string expected=defaults.EffectiveRows();
+            var keys=new HashSet<string>();
+            foreach (var f in Local.Fields)
+            {
+                Check(keys.Add(f.Key) && f.Label.Length>0 && f.Format(f.Default).Length>0 &&
+                    defaults[f]==f.Default && defaults.TrySet(f.Key,f.Min) && defaults[f]==f.Min &&
+                    defaults.TrySet(f.Key,f.Max) && defaults[f]==f.Max &&
+                    !defaults.TrySet(f.Key,f.Min-1) && !defaults.TrySet(f.Key,f.Max+1) &&
+                    defaults[f]==f.Max,"Invalid local range or key "+f.Key);
+            }
+            defaults.Reset();
+            Check(defaults.EffectiveRows()==expected && !defaults.TrySet("capacity",500) &&
+                !defaults.TrySet("QualityFloor",85),"Match rule or unknown key accepted locally.");
+            var root=Path.Combine(Path.GetTempPath(),"Crossing-local-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var personal=new Local(empty,root);
+                Check(personal.TrySet("effectsDetail",0) && personal.TrySet("defaultPitch",1973) && personal.TrySet("qualityFloor",91) &&
+                    personal.TrySet("workload",2) && personal.TrySet("previewMs",1900),"Failed to save valid values.");
+                var locked=new Local(new[]{"-ridge-workload","adaptive","-ridge-quality-floor","88"},root);
+                Check(locked[Local.Workload]==1 && locked[Local.QualityFloor]==88 && locked.DefaultPitch==1973 &&
+                    locked[Local.Preview]==1900 && !locked.TrySet("qualityFloor",99) &&
+                    locked.TrySet("regionalMinimum",126),"Launch override did not isolate the persisted layer.");
+                var batch=new Local(new[]{"-batchmode"},root);
+                Check(batch[Local.Workload]==0 && batch[Local.EffectsDetail]==Local.EffectsDetail.Default &&
+                    batch[Local.QualityFloor]==Local.QualityFloor.Default &&
+                    batch.DefaultPitch==RidgeFormation.DefaultPitch && batch.TrySet("workload",3),"Batch reused preferences.");
+                batch.Reset();
+                Check(batch[Local.Workload]==0,"Batch reset enabled live controls.");
+                var restored=new Local(empty,root);
+                Check(restored[Local.Workload]==2 && restored[Local.EffectsDetail]==0 && restored[Local.QualityFloor]==91 &&
+                    restored.RegionalMinimum==126,"A launch override escaped into the profile.");
+
+                const string option="-ridge-local-settings";
+                string file=Path.Combine(root,"input.txt");
+                string rows="qualityFloor=82\r\ndiamondRings=17\r\n";
+                File.WriteAllText(file,rows);
+                var imported=new Local(new[]{option,file,"-ridge-workload","both"},root);
+                Check(imported.DiamondRings==17 && imported[Local.QualityFloor]==82 && imported[Local.Workload]==3 &&
+                    imported.IsLocked("diamondRings") && !imported.TrySet("diamondRings",22) &&
+                    imported.DefaultPitch==RidgeFormation.DefaultPitch && imported.TrySet("defaultPitch",1600),
+                    "Import did not start clean or lock supplied keys.");
+                imported.Reset();
+                Check(imported.DiamondRings==17 && File.ReadAllText(file)==rows &&
+                    new Local(empty,root).EffectiveRows()==restored.EffectiveRows(),"Import modified its source or profile.");
+
+                void Reject(params string[] args)
+                {
+                    try { _=new Local(args,root); }
+                    catch (InvalidDataException) { return; }
+                    throw new InvalidOperationException("Malformed import accepted.");
+                }
+                Reject(option);
+                Reject(option,"relative.txt");
+                Reject(option,file,option,file);
+                Reject(option,file,"-ridge-quality-floor","82");
+                Reject(option,file,"-ridge-workload","unknown");
+                Reject(option,file,"-ridge-workload","both","-ridge-workload","fixed");
+                foreach (var invalid in new[]{"","defaultPitch=1800\nunknown=1","previewMs=249","workload=0\nworkload=0",
+                    "diamondRings=1\n\n","workload=2 ","qualityFloor=70\0","defaultPitch=500.0",new string('x',8193)})
+                {
+                    File.WriteAllText(file,invalid);
+                    Reject(option,file);
+                }
+                File.WriteAllText(file,expected);
+                Check(new Local(new[]{option,file}).EffectiveRows()==expected,"Effective rows do not round-trip.");
+                File.WriteAllText(Path.Combine(root,"RidgeLocal.v1"),"qualityFloor=88\nworkload=4\n");
+                var broken=new Local(empty,root);
+                Check(broken.Status.Length>0 && broken.EffectiveRows()==expected,"Part of a corrupt profile was applied.");
+                broken.Reset();
+                var clean=new Local(empty,root);
+                Check(clean.Status.Length==0 && clean.EffectiveRows()==expected,"Profile reset failed.");
+            }
+            finally { Directory.Delete(root,true); }
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void LiveSettingsRetuneAndRestoreTheMirror()
+        {
+            // Check both columns against the smallest design viewport. A
+            // missing final row must fail before another player is built.
+            var layout=new List<Rect>();
+            foreach (var field in Local.Fields)
+            {
+                var row=DuelDesk.LocalRow(0,0,field);
+                Check(!string.IsNullOrWhiteSpace(field.Label) && row.x>=0 && row.xMax<=1344 &&
+                    row.y>=119 && row.yMax<=633 && !layout.Exists(other=>other.Overlaps(row)),
+                    "Missing or overlapping device setting "+field.Key);
+                layout.Add(row);
+            }
+            var settings=new Local(new[]{"-batchmode"});
+            using var control=RidgeWorkload.Open(settings);
+            Check(settings.TrySet("workload",3) && settings.TrySet("reduceMs",250),"Could not enable safeguards.");
+            Frames(control,1,8,40,3,95,100);
+            Check(settings.TrySet("previewMs",1000) && settings.TrySet("regionalMinimum",150) &&
+                settings.TrySet("effectsDetail",0),"Order or effect settings rejected.");
+            Frames(control,1,8,40,3,95,100);
+            Check(control.Gpu==1 && control.Reclaim==Stage.Speculation && control.Thermal==1,
+                "An unrelated preference erased pressure history.");
+            Frames(control,8,8,40,3,95,100);
+            Check(control.Reflection==.75f && control.Reclaim==Stage.Uploads,"Live mode change was ignored.");
+
+            var go=new GameObject("Local settings reflection test");
+            var camera=go.AddComponent<Camera>();
+            camera.enabled=false;
+            var mirror=new RenderTexture(128,64,0);
+            camera.targetTexture=mirror;
+            try
+            {
+                control.ResizeMirror(camera);
+                Check(mirror.width==96 && mirror.height==48,"Adaptive resolution was not applied.");
+                Check(settings.TrySet("qualityFloor",95) && control.Reflection==.95f &&
+                    settings.TrySet("workload",2) && control.Gpu==0 && control.Reclaim==Stage.Uploads,
+                    "The floor or independent mode switch was ignored.");
+                control.ResizeMirror(camera);
+                Check(mirror.width==128 && mirror.height==64 && camera.targetTexture==mirror,
+                    "Switching off adaptation left a reduced reflection target.");
+                settings.Reset();
+                Frames(control,16,8,40,3,95,100);
+                Check(control.Reflection==1 && control.Reclaim==Stage.Normal && !control.Trim,
+                    "A disabled safeguard retained pressure.");
+                Check(settings.TrySet("workload",1),"Could not restore adaptation.");
+                Frames(control,16,8,40);
+                int before=control.Gpu;
+                control.Dispose();
+                control.Dispose();
+                settings.Reset();
+                using var reopened=RidgeWorkload.Open(settings);
+                Frames(reopened,16,8,40,3,95,100);
+                Check(before>0 && control.Gpu==before && reopened.Gpu==0 && reopened.Reclaim==Stage.Normal,
+                    "A retired controller still owned settings or the new desk retained old signals.");
+            }
+            finally
+            {
+                camera.targetTexture=null;
+                mirror.Release();
+                Object.DestroyImmediate(mirror);
+                Object.DestroyImmediate(go);
+            }
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void RepeatedTimingAndPresentWaitAreNotNewCpuWork()
         {
-            using var c=new RidgeWorkload(new[]{"-ridge-workload","adaptive"});
+            using var c=new RidgeWorkload(new Local(new[]{"-ridge-workload","adaptive"}));
             var frame=new FrameTiming { frameStartTimestamp=42, cpuFrameTime=31,
                 cpuMainThreadFrameTime=28, cpuMainThreadPresentWaitTime=20, cpuRenderThreadFrameTime=6, gpuFrameTime=9 };
             Check(c.Timing(frame,out double cpu,out double gpu) && cpu==8 && gpu==9,
@@ -106,7 +259,7 @@ namespace Crossing.Editor
 #endif
         public void MemoryStagesRespectHintsAndRebound()
         {
-            using var c=new RidgeWorkload(new[]{"-ridge-workload","memory"});
+            using var c=new RidgeWorkload(new Local(new[]{"-ridge-workload","memory"}));
             Frames(c,30,30,40,3,ulong.MaxValue);
             Check(c.Reclaim==Stage.Normal && c.Reflection==1 && c.Rain==1,"Absent advice became pressure.");
             Frames(c,3,bytes:90,advice:100);
@@ -192,7 +345,7 @@ namespace Crossing.Editor
 #endif
         public void ReclaimOnlyTheNativeUploadCopyAndRebuildOnDemand()
         {
-            using var c=new RidgeWorkload(new[]{"-ridge-workload","memory"});
+            using var c=new RidgeWorkload(new Local(new[]{"-ridge-workload","memory"}));
             var owner=new List<Object>();
             Texture2D? map=null;
             try

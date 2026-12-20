@@ -52,8 +52,9 @@ namespace Crossing
         // Re-read membership from the authorized report. A Contact from a
         // stale, rival or all-seats view must never supply a point or radius.
         public static Result Prepare(DuelView view,IReadOnlyList<Contact> eligible,
-            int x,int y,int minimumPitch,int quarterTurns=0)
+            int x,int y,int minimumPitch,int quarterTurns=0,int searchRings=DiamondRings)
         {
+            if (searchRings<1) throw new ArgumentOutOfRangeException(nameof(searchRings));
             if (view.PublicAudience || !RidgeSeats.Player(view.Seat) || view.Map!=Arena.Ridge ||
                 !view.Layout.WorldScale || eligible.Count==0)
                 throw new ArgumentException("Expected a player land formation.");
@@ -76,9 +77,9 @@ namespace Crossing
             if (members.Count!=eligible.Count)
                 throw new ArgumentException("Ineligible, repeated or stale formation member.",nameof(eligible));
             // A scattered selection must still converge on the clicked area.
-            // Keep the ordinary search envelope for the installed roster.
-            // Numerical larger formations need a growing destination area.
-            long reach=(long)Math.Max(DiamondRings,2*(int)Math.Ceiling(Math.Sqrt(members.Count)))*minimumPitch;
+            // Use the issuing desk's search envelope as a floor. Large
+            // formations still need enough room for all their members.
+            long reach=(long)Math.Max(searchRings,2*(int)Math.Ceiling(Math.Sqrt(members.Count)))*minimumPitch;
             return Assign(view.Layout.Scale,minimumPitch,members,occupied,
                 (kind,tx,ty)=>Math.Abs((long)tx-x)+Math.Abs((long)ty-y)<=reach &&
                     !view.Layout.Blocked(tx,ty) && RidgeConvoy.Fits(view.Layout,kind,tx,ty),

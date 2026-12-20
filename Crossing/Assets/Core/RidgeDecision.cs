@@ -39,7 +39,8 @@ namespace Crossing
                     int rival=RidgeSeats.Rival(view.Seat);
                     int team=0,workers=0,scouts=0,army=0,guns=0;
                     var contacts=view.Units;
-                    Span<Group> groups=contacts.Length<=RidgeCapacity.Walkers ? stackalloc Group[contacts.Length] : new Group[contacts.Length];
+                    using var membership = new RidgeCapacity.Scratch<Group>(contacts.Length);
+                    var groups = membership.Items;
                     for(int i=0;i<contacts.Length;i++)
                     {
                         var c=contacts[i];

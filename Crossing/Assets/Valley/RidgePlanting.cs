@@ -23,8 +23,7 @@ namespace Crossing
         private readonly Material canopy;
         private readonly bool shadows;
         private readonly int layer;
-        private readonly Plane[] planes = new Plane[6];
-        private readonly Plane[] previous = new Plane[6];
+        private readonly Views planes = new(), previous = new();
         private Vector3 lastEye;
         private float lastScale,lastFoliage;
         private bool captured, reusable;
@@ -225,14 +224,43 @@ namespace Crossing
                     entry.Value.Occupied(clear!,this);
         }
 
-        // The mirrored river and the direct lens must see the same crown.
-        // Let Unity cull each instanced draw for the actual camera/pass.
+        private sealed class Views
+        {
+            internal readonly Plane[] Direct = new Plane[6], Mirror = new Plane[6];
+
+            internal void Set(Plane[] direct,Plane[] mirror)
+            {
+                System.Array.Copy(direct,Direct,Direct.Length);
+                System.Array.Copy(mirror,Mirror,Mirror.Length);
+            }
+
+            internal bool Matches(Views other)
+            {
+                static bool Same(Plane[] a,Plane[] b)
+                {
+                    for (int i=0;i<a.Length;i++)
+                        if (!a[i].normal.Equals(b[i].normal) || a[i].distance!=b[i].distance) return false;
+                    return true;
+                }
+                return Same(Direct,other.Direct) && Same(Mirror,other.Mirror);
+            }
+        }
+
+        private (Vector3 eye,float scale) ReadLens(Camera lens,float bias)
+        {
+            // The first submission is also used by the static environment cubes.
+            if (captured)
+            {
+                GeometryUtility.CalculateFrustumPlanes(lens,planes.Direct);
+                RiverMirror.PlantFrustum(lens,planes.Mirror);
+            }
+            // Both views use the direct lens's existing LOD classification.
+            return (lens.transform.position,bias/(2*Mathf.Tan(lens.fieldOfView*Mathf.Deg2Rad*.5f)));
+        }
+
         public void Draw(Camera lens,float foliage=1)
         {
-            float scale = QualitySettings.lodBias / (2*Mathf.Tan(lens.fieldOfView*Mathf.Deg2Rad*.5f));
-            Vector3 eye = lens.transform.position;
-            // The first submission is also used by the static environment cubes.
-            if (captured) GeometryUtility.CalculateFrustumPlanes(lens,planes);
+            var (eye,scale)=ReadLens(lens,QualitySettings.lodBias);
             Prepare(eye,scale,planes,captured ? foliage : 1);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
             var stream=RidgePlantSubmission.Active;
@@ -249,18 +277,13 @@ namespace Crossing
 
         // Only the CPU preparation can be reused. Submit every batch every
         // frame so lights, wind, material updates and all cameras stay live.
-        private bool Prepare(Vector3 eye,float scale,Plane[] frustum,float foliage)
+        private bool Prepare(Vector3 eye,float scale,Views frustum,float foliage)
         {
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
             IndividualSites=SpanSites=ReusedSites=0;
 #endif
-            if (reusable && lastEye.Equals(eye) && lastScale==scale && lastFoliage==foliage)
-            {
-                int i=0;
-                while (i<previous.Length && previous[i].normal.Equals(frustum[i].normal)
-                    && previous[i].distance==frustum[i].distance) i++;
-                if (i==previous.Length) return true;
-            }
+            if (reusable && lastEye.Equals(eye) && lastScale==scale && lastFoliage==foliage &&
+                previous.Matches(frustum)) return true;
             reusable=false;
             batches.Clear();
             used=0;
@@ -272,7 +295,7 @@ namespace Crossing
                 lastEye=eye;
                 lastScale=scale;
                 lastFoliage=foliage;
-                System.Array.Copy(frustum,previous,previous.Length);
+                previous.Set(frustum.Direct,frustum.Mirror);
                 reusable=true;
             }
             captured = true;
@@ -297,24 +320,38 @@ namespace Crossing
         }
 
 #if UNITY_EDITOR
+        internal bool Inspect(Camera lens,float bias,
+            System.Action<RenderParams,Mesh,Matrix4x4[],int,int> visit,float foliage=1)
+        {
+            var (eye,scale)=ReadLens(lens,bias);
+            return InspectPrepared(eye,scale,visit,captured ? foliage : 1);
+        }
+
         internal bool Inspect(Vector3 eye,float scale,Plane[] frustum,
             System.Action<RenderParams,Mesh,Matrix4x4[],int,int> visit,float foliage=1)
         {
-            bool reused=Prepare(eye,scale,frustum,foliage);
+            planes.Set(frustum,frustum);
+            return InspectPrepared(eye,scale,visit,foliage);
+        }
+
+        private bool InspectPrepared(Vector3 eye,float scale,
+            System.Action<RenderParams,Mesh,Matrix4x4[],int,int> visit,float foliage)
+        {
+            bool reused=Prepare(eye,scale,planes,foliage);
             foreach (var (level,bounds,start,count) in batches)
                 visit(level.Settings(bounds),level.Mesh,poses,start,count);
             return reused;
         }
 #endif
 
-        private static bool InView(Plane[] planes,Bounds area)
+        private static bool InView(Views planes,Bounds area)
         {
-            if (GeometryUtility.TestPlanesAABB(planes,area)) return true;
+            if (GeometryUtility.TestPlanesAABB(planes.Direct,area)) return true;
             // Reflect the bounds instead of the river mirror's camera.
             var centre=area.center;
             centre.y=2*ValleyFall.Water-centre.y;
             area.center=centre;
-            return GeometryUtility.TestPlanesAABB(planes,area);
+            return GeometryUtility.TestPlanesAABB(planes.Mirror,area);
         }
 
         // A grove pairs its wood and leaf draws after planting. Resolve one
@@ -375,7 +412,7 @@ namespace Crossing
                 max=Vector3.Max(max,box.max);
             }
 
-            internal bool Hidden(Vector3 eye,float scale,float casterThreshold,Plane[] planes)
+            internal bool Hidden(Vector3 eye,float scale,float casterThreshold,Views planes)
             {
                 // A shadow caster can contribute from outside both views.
                 // Bound the projected size from above, distance from below.
@@ -390,7 +427,7 @@ namespace Crossing
             // A changing eye may keep an entire run at the same level. Prove
             // the previous choices still hold using the current projection,
             // including zoom. Any overlap with a transition uses the site path.
-            internal bool TrySpan(Vector3 eye,float scale,Plane[] planes,Level[] levels,out Level? level)
+            internal bool TrySpan(Vector3 eye,float scale,Views planes,Level[] levels,out Level? level)
             {
                 level=null;
                 if (covered!=0) return false;
@@ -413,12 +450,12 @@ namespace Crossing
                         break;
                     }
                 }
-                if (level==null || level.Casts || Inside(planes,min,max)) return true;
+                if (level==null || level.Casts || Inside(planes.Direct,min,max)) return true;
                 var lower=min;
                 var upper=max;
                 lower.y=2*ValleyFall.Water-max.y;
                 upper.y=2*ValleyFall.Water-min.y;
-                return Inside(planes,lower,upper);
+                return Inside(planes.Mirror,lower,upper);
             }
 
             private static bool Inside(Plane[] planes,Vector3 lower,Vector3 upper)
@@ -533,7 +570,7 @@ namespace Crossing
                 return false;
             }
 
-            internal void Prepare(RidgePlanting owner,Vector3 eye,float scale,Plane[]? planes,float foliage)
+            internal void Prepare(RidgePlanting owner,Vector3 eye,float scale,Views? planes,float foliage)
             {
                 // Only a single-level trunk can be forced into a casting LOD.
                 bool forceCaster=Trunk && Shed>0 && levels.Length==1;
@@ -623,7 +660,7 @@ namespace Crossing
                 return area;
             }
 
-            internal void Add(RidgePlanting owner,List<Matrix4x4> matrices,int index,Plane[]? planes)
+            internal void Add(RidgePlanting owner,List<Matrix4x4> matrices,int index,Views? planes)
             {
                 var area = boxes[index];
                 if (!Casts && planes!=null && !InView(planes,area)) return;

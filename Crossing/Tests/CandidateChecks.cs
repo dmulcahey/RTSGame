@@ -636,10 +636,24 @@ namespace Crossing
             }
         }
 
+        // The original 478 x 108 survey fits fewer than 1,000 patrols at
+        // eight-metre intervals, even before terrain or buildings. Keep the
+        // spacing for long-range parity and use the current playable board.
+        private static Duel MarchingField(RidgeConfig config, bool dense)
+        {
+            var rules = config.ToArray();
+            rules[GridField("capacity")] = Limit.Mobile;
+            Require(RidgeConfig.TryCreate(rules,true,out var host),"Full formation settings");
+            if (dense) return CapacityGame(host,solo:false);
+            Require(RidgeMap.TryRollBoard(68231,false,host.CoverCount,null,out var board),
+                "Missing playable survey for spread formation");
+            return CapacityGame(host,solo:false,survey:board);
+        }
+
         private static void SensorChecks()
         {
             var cfg=CapacityRules(("fog",1),("weatherTicks",300),("nightSight",50),("highSight",50));
-            var field=CapacityGame(cfg,false);
+            var field=MarchingField(cfg,false);
             CapacityStart(field);
             field.StageScaleDuel();
             Require(field.StageMarchingLines(Limit.Walkers,false)==Limit.Walkers,"Sensor formation truncated");
@@ -725,8 +739,35 @@ namespace Crossing
                 CompareSensors(works,1).Units.Any(c=>c.Id==shop),"Relay or shop sight lost");
         }
 
+        // Enlarging buffers must not change the event suffix of a busy
+        // standard match. The queue itself participates in saved fingerprints.
+        private static void StandardVolleyHistory()
+        {
+            var game=CapacityGame(CapacityRules(("fog",0),("rangePercent",100)),solo:false);
+            using var capture=Scenario.Record(game,6,3,seed:68231);
+            CapacityStart(game);
+            game.StageScaleDuel();
+            for (int seat=0;seat<RidgeMap.Players;++seat)
+                game.CapacityFixture(seat,Hull.Tower,Limit.Sites - Limit.SiteCount(game.View(seat)));
+            int crew=RidgeMap.Players*game.Config.Capacity;
+            Require(game.StageMarchingLines(crew,true)==crew,"Incomplete standard volley");
+            int window=crew + RidgeMap.Players*Limit.Sites;
+            for (int i=0;i<Duel.Rate+2;i++) game.Step();
+            var restored=CapacityReplay(capture,game);
+            for(int seat=0;seat<RidgeMap.Players;++seat)
+            {
+                var report=game.View(seat);
+                Require(report.EventSerial>window && report.Events.Length==window &&
+                    report.Events[0].Serial==report.EventSerial-window+1 &&
+                    report.Events.SequenceEqual(restored.View(seat).Events),
+                    "Installed storage changed the standard event suffix");
+            }
+            Console.WriteLine($"PASS two standard volleys, {window} retained per seat across replay");
+        }
+
         internal static void CandidateChecks()
         {
+            StandardVolleyHistory();
             Scenario.Isolated(() =>
             {
                 CapacityGame().CheckCandidateCells();
@@ -758,7 +799,7 @@ namespace Crossing
                 "Cooldown or opposite-direction shot changed");
             foreach (bool dense in new[] {false,true})
             {
-                var game=CapacityGame(CapacityRules(("fog",0),("rangePercent",dense?100:200)),solo:false);
+                var game=MarchingField(CapacityRules(("fog",0),("rangePercent",dense?100:200)),dense);
                 using var capture=Scenario.Record(game,6,3,seed:68231);
                 CapacityStart(game);
                 game.StageScaleDuel();

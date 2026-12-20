@@ -1,10 +1,11 @@
 """Generate a private capacity overlay for a sealed ACTIVE_SCALE scenario.
 
 From Crossing in a disposable copy:
-  Tools/python.sh -B Tools/active_scale.py --mobile 500 --orders 1000 --out "$profile"
+  Tools/python.sh -B Tools/active_scale.py --mobile 2000 --orders 4000 --out "$profile"
 Stage "$profile/overlay.json" with workspace.py after the corresponding source
 overlay. Run Tools/scenario.sh batch --out "$result" ACTIVE_SCALE in that copy.
-The ordinary catalogue, existing saves and player configuration stay untouched.
+This managed trial cannot build a Unity player. Its results cover only the
+exercised map, orders and queues. Render reserves remain at the installed size.
 """
 import argparse
 import json
@@ -17,12 +18,13 @@ def qualification(source, mobile, orders):
     """Raise only the roster and the readers that need room for this trial."""
     doc = scale.decode(source)
     cap = doc["capacity"]
-    scale.require(type(mobile) is int and mobile > cap["mobile"] and type(orders) is int,
+    scale.require(not cap.get("headlessTrial") and type(mobile) is int and
+                  mobile > max(cap["mobile"], cap["render"]["mobile"]) and type(orders) is int,
                   "Specify a larger per-seat population and its plan budget.")
     cap["mobile"] = mobile
-    for name in ("save", "wire", "render"):
+    cap["headlessTrial"] = True
+    for name in ("save", "wire"):
         cap[name]["mobile"] = max(cap[name]["mobile"], mobile)
-    cap["render"]["apertures"] = max(cap["render"]["apertures"], mobile)
     cap["command"]["orders"] = orders
     cap["save"]["orders"] = max(cap["save"]["orders"], orders)
     cap["wire"]["orders"] = max(cap["wire"]["orders"], orders + 1)

@@ -10,6 +10,7 @@
     <Compile Include="../Assets/Client/WatchReadbackOrder.cs" />
     <Compile Include="../Assets/Client/WindowLayout.cs" />
     <Compile Include="../Assets/Client/RidgeLensFit.cs" />
+    <Compile Include="../Assets/Client/RidgeLocalSettings.cs" />
     <Compile Include="../Assets/Client/FilmTrack.cs" />
   </ItemGroup>
 </Project>

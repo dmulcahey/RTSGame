@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import compile as preflight
 import projections
+import capacity_contract as limits
 
 
 class Catalogue(unittest.TestCase):
@@ -20,8 +21,11 @@ class Catalogue(unittest.TestCase):
         self.project = root/"Crossing"
         (self.project/"Tools").mkdir(parents=True)
         (self.project/"Rules").mkdir()
-        for path in ("Tools/scale.py", "Tools/projections.py", "Rules/RidgeScale.json"):
+        for path in ("Tools/scale.py", "Tools/projections.py", "Tools/capacity_contract.py", "Rules/RidgeScale.json"):
             shutil.copyfile(preflight.PROJECT/path, self.project/path)
+        for name in (*limits.SOURCES, limits.GRAPH):
+            (root/name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(preflight.PROJECT.parent/name, root/name)
         import scale
         source = self.project/"Rules/RidgeScale.json"
         for path, data in scale.projections(scale.decode(source.read_bytes())).items():
@@ -46,6 +50,9 @@ class Catalogue(unittest.TestCase):
         self.assertEqual([p for p in units['Client'] if p.name == staged.name], [staged])
         self.assertIn('AtlasDrawWitness.cs', {p.name for p in units['Client']})
         self.assertIn('WatchScale.cs', {p.name for p in units['Client']})
+        self.assertEqual([p.parent.name for p in units['Client'] if p.name=='AtlasEffects.cs'], ['effects'])
+        preflight.include_watch(preflight.PROJECT, units)
+        self.assertEqual(len(units['Client']), len({p.name for p in units['Client']}))
         with self.assertRaisesRegex(ValueError, 'Missing or linked Watch source'):
             preflight.include_watch(self.project, {'Client':[], 'Core':[]})
 
@@ -66,6 +73,43 @@ class Catalogue(unittest.TestCase):
         self.assertEqual("verified", state)
         self.assertEqual(initial["outputs"], updated["outputs"])
         self.assertNotEqual(initial["key"], updated["key"])
+
+    def test_cached_proof_detects_disconnected_readers(self):
+        before, _ = projections.check(self.project)
+        base = self.project / "Assets"
+        # In each case the original generator and its projections remain
+        # unchanged. A reader with the previous timestamp must still fail.
+        for name, symbol in (
+                ("Core/ActorState.cs", "RidgeCapacity.Save.Queue"),
+                ("Core/MatchPlan.cs", "RidgeCapacity.Command.Orders"),
+                ("Core/RidgeConfig.cs", "profile.Mobile"),
+                ("Core/RidgeCombat.cs", "BattleEvent.SeatWindow"),
+                ("Core/RidgeWatch.cs", "BattleEvent.ObserverWindow"),
+                ("Link/DuelOrders.cs", "RidgeCapacity.Wire.Orders"),
+                ("Link/DuelLink.cs", "RidgeCapacity.Wire.Contacts"),
+                ("Client/RidgeMotion.cs", "RidgeCapacity.Render.Contacts"),
+                ("Client/RidgeCompany.cs", "RidgeCapacity.Render.DrawBatch"),
+                ("Client/ViewRig.cs", "RidgeCapacity.Render.Apertures"),
+                ("Valley/Resources/Valley/RidgeAperture.hlsl", "RIDGE_APERTURES"),
+                ("Client/RidgeImpulses.cs", "TracePool.BatchLimit"),
+                ("Client/RidgeTraceBatch.cs", "BattleEvent.Backlog"),
+                ("Client/RidgeTraceGraph.cs", "TraceSlots")):
+            with self.subTest(reader=name):
+                path = base / name
+                data, stamp = path.read_bytes(), path.stat().st_mtime_ns
+                self.assertIn(symbol.encode(), data)
+                path.write_bytes(data.replace(symbol.encode(), b"1"))
+                os.utime(path, ns=(stamp, stamp))
+                with self.assertRaisesRegex(ValueError, "Capacity contract"):
+                    projections.check(self.project)
+                path.write_bytes(data)
+        path = self.project.parent / limits.GRAPH
+        data = path.read_bytes()
+        path.write_bytes(limits.trace_graph(data, before['limits']['backlog'] - 1))
+        with self.assertRaisesRegex(ValueError, "particle capacity"):
+            projections.check(self.project)
+        path.write_bytes(data)
+        self.assertEqual((before, "unchanged"), projections.check(self.project))
 
     def test_interruption_and_incomplete_receipt(self):
         proof, _ = projections.check(self.project)

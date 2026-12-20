@@ -9,8 +9,6 @@ def replace(s,k,t):
     if s.count(k)!=1: raise ValueError((k,s.count(k)))
     return s.replace(k,t)
 def source(name): return (client/name).read_text()
-wake=replace(source('RidgeWake.cs'),'private uint random;', 'private uint random;\n            internal void AtlasSeed(uint seed) => random=seed;')
-vessel=replace(source('RidgeVessels.cs'),'private readonly Wake? wake;', 'internal readonly Wake? wake;')
 s=source('SpectatorProof.cs')
 anchor='                Debug.Log($"PASS transit {tag} hull #{gun} retained; open water, exact stop and moving wake");'
 s=replace(s,anchor,anchor+'''
@@ -42,5 +40,5 @@ study+='''                desk.ExitProof();
 s=s[:a]+study+s[a:]
 s=replace(s,'("Battle",Battle())','("PatrolFX",PatrolFX()),("Battle",Battle())')
 # Use the existing proof filter to select PatrolFX only for inspector runs.
-for name,txt in [('RidgeWake.cs',wake),('RidgeVessels.cs',vessel),('SpectatorProof.cs',s),('AtlasEffects.cs',Path(__file__).with_name('AtlasEffects.cs').read_text())]:
+for name,txt in [('SpectatorProof.cs',s),('AtlasEffects.cs',Path(__file__).with_name('AtlasEffects.cs').read_text())]:
     (client/name).write_text(txt)

@@ -17,6 +17,7 @@ VALUES = {
     "wear": ("region", "full"),
     "traces": ("line", "mesh", "particles", "graph"),
     "workload": ("fixed", "adaptive", "memory", "both"),
+    "device": ("verify",),
     "readback": ("sync", "verify", "async"),
     "instrumentation": ("cpu", "metal"),
     "arm": ("native", "temporal", "interpolation", "combined"),
@@ -30,13 +31,26 @@ ENV = {"plants": "CROSSING_PLANT_DRAWS", "upload": "CROSSING_PLANT_UPLOAD",
 METAL = {"arm", "opaque", "mask"}
 
 
+def local_rows(local):
+    # Only serialize canonical rows. The player's own catalogue owns bounds
+    # and reports unknown keys. A manifest cannot inject flags or paths.
+    require(isinstance(local, dict) and local and
+            all(re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", k) and type(v) is int and 0 <= v <= 2**31-1
+                for k, v in local.items()), "Invalid local setting")
+    return "".join(f"{k}={local[k]}\n" for k in sorted(local)).encode("ascii")
+
+
 def decode(raw):
     config = json.loads(raw, object_pairs_hook=unique)
     require(isinstance(config, dict) and type(config.get("version")) is int and config["version"] == 1,
             "Expected experiment version 1")
     values = {k: v for k, v in config.items() if k != "version"}
-    require(values and all(k in VALUES and v in VALUES[k] for k, v in values.items()),
+    require(values and all(k == "local" or k in VALUES and v in VALUES[k] for k, v in values.items()),
             "Unsupported or empty Watch experiment")
+    if "local" in values:
+        local_rows(values["local"])
+        require("workload" not in values or "workload" not in values["local"],
+                "Choose the workload in only one place")
     if METAL.intersection(values):
         require(set(values) == METAL, "Use the dedicated MetalFX player with arm, opaque and mask")
         require(values["mask"] == "off" or
@@ -57,6 +71,7 @@ def prepare(command, environment, folder, resource):
         require(resource == "measure", "Instrumentation requires the isolated timing launcher")
     if resource == "measure":
         require(values.get("readback", "sync") == "sync", "Separate capture trials from timing")
+        require("device" not in values, "Separate Admin checks from timing")
     for k, v in values.items():
         if k in ENV:
             environment[ENV[k]] = str(VALUES[k].index(v)) if k in ("visibility", "wear", "instrumentation") else v
@@ -71,6 +86,13 @@ def prepare(command, environment, folder, resource):
         command.append("-ridgeTrace" + traces.capitalize())
     if "workload" in values:
         command.extend(["-ridge-workload", values["workload"]])
+    if "device" in values:
+        command.append("-ridge-verify-device")
+    if "local" in values:
+        source = folder/"local-request.txt"
+        with source.open("xb") as f:
+            f.write(local_rows(values["local"]))
+        command.extend(["-ridge-local-settings", str(source.resolve())])
     with (folder/"experiment.json").open("xb") as f:
         f.write(raw)
     return raw
@@ -124,6 +146,19 @@ def proof(folder, raw, text):
         v = values["workload"]
         only("workload", r"^Ridge workload (.+)$",
              f"adaptive={v in ('adaptive','both')} memory={v in ('memory','both')}")
+    if "device" in values:
+        rows = read(folder/"local-effective.txt").splitlines()
+        check("device", bool(rows) and re.findall(r"^Device panel verified (\d+) fields$", text, re.M)
+              == [str(len(rows))])
+    if "local" in values:
+        # Require one exact value for every requested key, even on a retry.
+        require(read(folder/"local-request.txt") == local_rows(values["local"]), "Changed local input")
+        observed = {}
+        for row in read(folder/"local-effective.txt").decode("ascii").splitlines():
+            key, sep, value = row.partition("=")
+            require(sep and key not in observed and value.isdecimal(), "Malformed local receipt")
+            observed[key] = int(value)
+        check("local", all(observed.get(k) == v for k, v in values["local"].items()))
     if "traces" in values:
         v = values["traces"]
         only("traces", r"^Ridge trace mesh (\w+)$", str(v != "line"))

@@ -25,6 +25,87 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void WideRiverRetainsGuardBandOnlyPlantsAcrossCameraCuts()
+        {
+            var root=new GameObject("River guard plants");
+            var lens=new GameObject("River source lens").AddComponent<Camera>();
+            lens.enabled=false;
+            var surface=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
+            try
+            {
+                const string key="NurseryGreen";
+                const float aspect=1.6f, bias=2;
+                var eye=new Vector3(0,46.6555341f,-95.2627944f);
+                lens.transform.SetPositionAndRotation(eye,Quaternion.Euler(30,0,0));
+                lens.fieldOfView=39;
+                lens.aspect=aspect;
+                lens.nearClipPlane=.15f;
+                lens.farClipPlane=4300;
+                var direct=GeometryUtility.CalculateFrustumPlanes(lens);
+                var mesh=MeshAt(key,2);
+                var guard=new Vector3(63.8749304f,0,.029000506f);
+                var area=new Bounds(guard+mesh.bounds.center,mesh.bounds.size+Vector3.one*(2*RidgePlanting.WindMargin));
+                var reflected=area;
+                reflected.center=new Vector3(area.center.x,2*ValleyFall.Water-area.center.y,area.center.z);
+                Check(!GeometryUtility.TestPlanesAABB(direct,area) &&
+                    !GeometryUtility.TestPlanesAABB(direct,reflected),"Fixture entered the narrow view.");
+                // The actual mirrored centre is inside ValleyRiver's full-weight
+                // UV region even though the narrow view misses the entire box.
+                var camera=lens.worldToCameraMatrix.MultiplyPoint3x4(reflected.center);
+                float ndc=camera.x/(-camera.z*aspect*Mathf.Tan(.5f*Mathf.Deg2Rad*
+                    RiverMirror.WideFieldOfView(lens.fieldOfView)));
+                Check(Mathf.Abs(ndc-.93853f)<.0001f && .5f*(1-ndc)>.028f,"Fixture lost the guard band.");
+
+                var tile=new ValleyMesh();
+                // The first run is fully in the wide mirror. The mixed tail
+                // must use the individual wind-expanded boxes.
+                for (int i=0;i<32;i++)
+                    tile.AddStand(key,Matrix4x4.Translate(guard+Vector3.right*(.5f+.01f*i)));
+                tile.AddStand(key,Matrix4x4.Translate(guard));
+                tile.AddStand(key,Matrix4x4.Translate(guard+Vector3.right*12));
+                var field=new RidgePlanting(surface,8);
+                field.Add(tile,root.transform);
+                void Verify(int expected,bool held)
+                {
+                    int total=0;
+                    bool hit=field.Inspect(lens,bias,(settings,submitted,poses,start,count)=>{
+                        Check(submitted==mesh && settings.shadowCastingMode==ShadowCastingMode.Off,
+                            "Guard-band fixture must use the distant noncaster.");
+                        for (int i=0;i<count;i++)
+                            Check(poses[start+i].Equals(tile.Plants![total++].Item2),"Wrong river plant survived.");
+                    });
+                    Check(total==expected && held==hit,"Wrong river guard submission or stale view.");
+                }
+                Verify(34,false); // Unculled cube.
+                Verify(33,false);
+                Check(field.SpanSites==32 && field.IndividualSites==2,"Guard run or partial tail misclassified.");
+                Verify(33,true);
+                lens.transform.position=eye+Vector3.left*18;
+                Verify(0,false);
+                Verify(0,true);
+                lens.transform.position=eye;
+                Verify(33,false);
+                // Hold the direct projection fixed while only the mirror
+                // envelope narrows. Its planes must participate in the key.
+                var projection=lens.projectionMatrix;
+                lens.aspect=1.35f;
+                lens.projectionMatrix=projection;
+                Verify(0,false);
+                lens.aspect=aspect;
+                lens.ResetProjectionMatrix();
+                Verify(33,false);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(surface);
+                UnityEngine.Object.DestroyImmediate(lens.gameObject);
+                UnityEngine.Object.DestroyImmediate(root);
+            }
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void MovingViewsRetainOnlyProvenSpans()
         {
             var root=new GameObject("Plant pan");

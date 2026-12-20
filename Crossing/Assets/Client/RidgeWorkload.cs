@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
 using Object = UnityEngine.Object;
+using Local = Crossing.RidgeLocalSettings;
 
 namespace Crossing
 {
@@ -19,24 +20,30 @@ namespace Crossing
         {
             internal int Level;
             private double held;
-            internal void Update(double dt,bool high,bool low,int maximum)
+            internal void Configure(int maximum)
+            {
+                Level=Math.Min(Level,maximum);
+                held=0;
+            }
+            internal void Update(Local settings,double dt,bool high,bool low,int maximum)
             {
                 if (high && Level < maximum)
                 {
                     held=Math.Max(0,held)+dt;
-                    if (held>=.5) { Level++; held=0; }
+                    if (held>=settings[Local.Reduce]/1000d) { Level++; held=0; }
                 }
                 else if (low && Level>0)
                 {
                     held=Math.Min(0,held)-dt;
-                    if (held<=-3) { Level--; held=0; }
+                    if (held<=-settings[Local.Restore]/1000d) { Level--; held=0; }
                 }
                 else held=0;
             }
         }
 
-        private readonly bool adaptive, memory;
-        private readonly float floor;
+        private readonly Local settings;
+        private readonly bool live;
+        private bool adaptive, memory, disposed;
         private Band cpu,gpu,hot,pressure;
         private FrameTiming[]? samples;
         private ulong previous;
@@ -53,43 +60,54 @@ namespace Crossing
         internal bool Speculate => Reclaim==Stage.Normal;
         // No reduction of unit detail, aperture masks, foreground geometry,
         // the command camera's resolution or the configured combat cues.
-        private float Scale(int steps) => Math.Max(floor,1-.125f*steps);
+        private float Scale(int steps) => Math.Max(settings[Local.QualityFloor]/100f,1-settings[Local.QualityStep]*steps/1000f);
         internal float Rain => Scale(Math.Max(Cpu,Math.Max(Gpu,Thermal)));
-        internal float Foliage => Scale(Math.Max(0,Math.Max(Gpu,Thermal)-1));
-        internal float Reflection => Scale(Math.Max(0,Gpu-1));
+        internal float Foliage => Scale(Math.Max(0,Math.Max(Gpu,Thermal)-settings[Local.FoliageGrace]));
+        internal float Reflection => Scale(Math.Max(0,Gpu-settings[Local.MirrorGrace]));
 
-        internal RidgeWorkload(string[] args)
+        internal RidgeWorkload(Local settings,bool live=false)
         {
-            const string option="-ridge-workload";
-            int index=Array.IndexOf(args,option);
-            string mode=index<0 ? (Array.IndexOf(args,"-batchmode")<0 ? "both" : "fixed")
-                : index+1<args.Length && index==Array.LastIndexOf(args,option) ? args[index+1] : "fixed";
-            adaptive=mode is "adaptive" or "both";
-            memory=mode is "memory" or "both";
-            int i=Array.IndexOf(args,"-ridge-quality-floor");
-            floor=i<0 ? .75f : i+1<args.Length && i==Array.LastIndexOf(args,"-ridge-quality-floor") &&
-                int.TryParse(args[i+1],out int n) && n>=50 && n<=100
-                ? n/100f : 1; // Ambiguous minimums keep reference quality.
+            this.settings=settings;
+            this.live=live;
+            Configure();
+            settings.PresentationChanged+=Configure;
         }
 
-        internal static RidgeWorkload Open()
+        internal static RidgeWorkload Open(Local settings)
         {
-            var control=new RidgeWorkload(Environment.GetCommandLineArgs());
+            var control=new RidgeWorkload(settings,true);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
             Debug.Log($"Ridge workload adaptive={control.adaptive} memory={control.memory}");
 #endif
-            if (!control.adaptive && !control.memory) return control;
-            if (control.adaptive && FrameTimingManager.IsFeatureEnabled()) control.samples=new FrameTiming[1];
-            if (control.memory)
+            return control;
+        }
+
+        private void Configure()
+        {
+            int mode=settings[Local.Workload];
+            adaptive=(mode&1)!=0;
+            memory=(mode&2)!=0;
+            cpu.Configure(adaptive ? settings[Local.CpuSteps] : 0);
+            gpu.Configure(adaptive ? settings[Local.GpuSteps] : 0);
+            hot.Configure(adaptive ? settings[Local.ThermalSteps] : 0);
+            pressure.Configure(memory ? (int)Stage.Uploads : 0);
+            Trim=false;
+            if (!memory) lowMemory=trim=0;
+            if (!adaptive) samples=null;
+            if (!live) return;
+            if (adaptive && samples==null && FrameTimingManager.IsFeatureEnabled()) samples=new FrameTiming[1];
+            if (memory!=listening)
             {
-                Application.lowMemory+=control.LowMemory;
-                control.listening=true;
+                if (memory) Application.lowMemory+=LowMemory;
+                else Application.lowMemory-=LowMemory;
+                listening=memory;
             }
 #if UNITY_STANDALONE_OSX && !UNITY_EDITOR
-            if (SystemInfo.graphicsDeviceType==UnityEngine.Rendering.GraphicsDeviceType.Metal)
-                control.monitor=CrossingPressureStart();
+            poll=0;
+            if (!adaptive && !memory) StopMonitor();
+            else if (monitor==IntPtr.Zero && SystemInfo.graphicsDeviceType==UnityEngine.Rendering.GraphicsDeviceType.Metal)
+                monitor=CrossingPressureStart();
 #endif
-            return control;
         }
 
 #if UNITY_STANDALONE_OSX && !UNITY_EDITOR
@@ -97,38 +115,49 @@ namespace Crossing
         private double poll;
         private int thermal,warning;
         private ulong allocated,advice;
+        private void StopMonitor()
+        {
+            if (monitor!=IntPtr.Zero) { CrossingPressureStop(monitor); monitor=IntPtr.Zero; }
+            thermal=warning=0;
+            allocated=advice=0;
+        }
         [DllImport("CrossingWindow")] private static extern IntPtr CrossingPressureStart();
         [DllImport("CrossingWindow")] private static extern void CrossingPressureStop(IntPtr handle);
         [DllImport("CrossingWindow")] private static extern void CrossingPressureRead(IntPtr handle,
             out ulong bytes,out ulong recommended,out int heat,out int osWarning);
 #endif
 
-        internal void LowMemory() => lowMemory=4;
+        internal void LowMemory()
+        {
+            if (memory && !disposed) lowMemory=settings[Local.MemoryHold]/1000d;
+        }
 
         // Ordinary and injected samples enter through the same controller.
         // Metal's recommendation is advisory and can be absent or zero.
         internal void Observe(double elapsed,double cpuMs,double gpuMs,int fps,int heat,
                               ulong bytes,ulong recommended,bool osWarning)
         {
-            double dt=elapsed>0 && double.IsFinite(elapsed) ? Math.Min(.125,elapsed) : 0;
+            if (disposed) return;
+            double dt=elapsed>0 && double.IsFinite(elapsed) ? Math.Min(settings[Local.SampleCap]/1000d,elapsed) : 0;
             if (adaptive)
             {
                 double budget=fps>0 ? 1000d/fps : 0;
                 bool valid=budget>0 && cpuMs>0 && gpuMs>0 && double.IsFinite(cpuMs) && double.IsFinite(gpuMs);
-                bool cpuLimited=valid && cpuMs>1.08*budget && cpuMs>gpuMs;
-                bool gpuLimited=valid && gpuMs>1.08*budget && gpuMs>=cpuMs;
-                cpu.Update(dt,cpuLimited,valid && cpuMs<.85*budget,2);
-                gpu.Update(dt,gpuLimited,valid && gpuMs<.85*budget,3);
-                hot.Update(dt,heat>=2,heat==0,3);
+                double highMs=settings[Local.OverBudget]/100d*budget, lowMs=settings[Local.UnderBudget]/100d*budget;
+                bool cpuLimited=valid && cpuMs>highMs && cpuMs>gpuMs;
+                bool gpuLimited=valid && gpuMs>highMs && gpuMs>=cpuMs;
+                cpu.Update(settings,dt,cpuLimited,valid && cpuMs<lowMs,settings[Local.CpuSteps]);
+                gpu.Update(settings,dt,gpuLimited,valid && gpuMs<lowMs,settings[Local.GpuSteps]);
+                hot.Update(settings,dt,heat>=settings[Local.ThermalHigh],heat<=settings[Local.ThermalLow],settings[Local.ThermalSteps]);
             }
             if (!memory) return;
             double ratio=recommended>0 ? (double)bytes/recommended : 0;
-            bool high=osWarning || lowMemory>0 || ratio>=.9;
+            bool high=osWarning || lowMemory>0 || ratio>=settings[Local.MemoryHigh]/100d;
             lowMemory=Math.Max(0,lowMemory-dt);
-            pressure.Update(dt,high,!high && ratio<.7,(int)Stage.Uploads);
+            pressure.Update(settings,dt,high,!high && ratio<settings[Local.MemoryLow]/100d,(int)Stage.Uploads);
             trim=Math.Max(0,trim-dt);
             Trim=high && trim<=0;
-            if (Trim) trim=.25; // Bound destruction and upload work during a long warning.
+            if (Trim) trim=settings[Local.TrimInterval]/1000d; // Bound destruction and upload work during a long warning.
         }
 
         internal bool Timing(in FrameTiming t,out double main,out double render)
@@ -145,8 +174,12 @@ namespace Crossing
         internal void Present(ViewRig rig)
         {
             Trim=false; // More than one presentation can share a frame.
-            if ((!adaptive && !memory) || frame==Time.frameCount) return;
+            if (disposed || frame==Time.frameCount) return;
             frame=Time.frameCount;
+            // After disabling adaptation, restore the original target at the
+            // next safe render point, even when both controllers are now off.
+            if (!adaptive && mirrorWidth!=0) ResizeMirror(rig.DeckMirror);
+            if (!adaptive && !memory) return;
             float dt=Time.unscaledDeltaTime;
             double cpuMs=0,gpuMs=0;
             if (samples!=null)
@@ -159,7 +192,7 @@ namespace Crossing
             if (monitor!=IntPtr.Zero && poll<=0)
             {
                 CrossingPressureRead(monitor,out allocated,out advice,out thermal,out warning);
-                poll=.25;
+                poll=settings[Local.PressurePoll]/1000d;
             }
             Observe(dt,cpuMs,gpuMs,Application.targetFrameRate,thermal,allocated,advice,warning!=0);
 #else
@@ -173,13 +206,14 @@ namespace Crossing
 
         // RiverMirror.Prepare rebinds and renders this very frame. Never
         // reuse a previous eye, skip a reflection or modify the screen target.
-        private void ResizeMirror(Camera camera)
+        internal void ResizeMirror(Camera camera)
         {
             var target=camera.targetTexture;
             if (!target || target==RenderTexture.active || Camera.current!=null) return;
             if (mirrorWidth==0) { mirrorWidth=target.width; mirrorHeight=target.height; }
             int width=Mathf.CeilToInt(mirrorWidth*Reflection);
             int height=Mathf.CeilToInt(mirrorHeight*Reflection);
+            if (!adaptive) mirrorWidth=mirrorHeight=0;
             if (width==target.width && height==target.height) return;
             camera.enabled=false;
             camera.targetTexture=null;
@@ -210,9 +244,12 @@ namespace Crossing
 
         public void Dispose()
         {
+            if (disposed) return;
+            disposed=true;
+            settings.PresentationChanged-=Configure;
             if (listening) { Application.lowMemory-=LowMemory; listening=false; }
 #if UNITY_STANDALONE_OSX && !UNITY_EDITOR
-            if (monitor!=IntPtr.Zero) { CrossingPressureStop(monitor); monitor=IntPtr.Zero; }
+            StopMonitor();
 #endif
         }
     }

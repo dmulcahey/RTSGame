@@ -157,7 +157,7 @@ def paths(args, prepare_file=None):
     pos = 1
     while pos < len(args):
         if args[pos].startswith("--"):
-            if args[pos] not in ("--case", "--baseline"):
+            if args[pos] not in ("--case", "--baseline", "--rules"):
                 pos += 2
                 continue
             pos += 1

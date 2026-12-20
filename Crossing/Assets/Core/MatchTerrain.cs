@@ -60,7 +60,7 @@ namespace Crossing
                         // stale seat obstacles or replacing stored arrays.
                         var ground = free ? survey.WithSites(Array.Empty<RidgeSite>()) : survey;
                         int n = survey.SpanCount;
-                        Span<int> sites = stackalloc int[n];
+                        Span<int> sites = stackalloc int[survey.SpanCount];
                         for (int i=0; i<n; ++i) sites[i] = deck == null ? survey.SpanY(i) : deck[i];
                         try
                         {
