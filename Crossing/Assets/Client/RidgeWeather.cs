@@ -58,7 +58,9 @@ namespace Crossing
             int detail = RidgeEffects.Detail;
             Shader.SetGlobalVector(Climate,new Vector4(rain,film,phase == 2 ? 1 : 0,phase == 3 ? 1 : 0));
             Shader.SetGlobalFloat(Detail,detail);
-            if (film > 0) Survey(publicCourts);
+            // The covered paving uses these bounds in dry weather too.
+            // Sample the public roof as soon as the court changes.
+            Survey(publicCourts);
             if (rain <= 0 || detail == 0 || lens.transform.position.y >= 60) return;
             // One ordered draw before the mandatory shroud, excluded from
             // probes, minimaps, mirror cameras and the Rescue sequence.

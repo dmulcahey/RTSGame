@@ -1427,6 +1427,19 @@ Shader "Crossing/ValleySurface"
                             n = normalize(lerp(n,normalize(i.normal),.85*water));
                             finish = lerp(finish,.055,water);
                             roughness = lerp(roughness,.18,water);
+
+                            // The covered flags continue the street bond but dry
+                            // under the awning. Use the scaled roof that shelters
+                            // them from rain. Retain grain and the actual lamp
+                            // response instead of reflecting open sky indoors.
+                            float shelter = top * (1-RidgeOpenSky(i.world));
+                            float wear = saturate(.36*stain + .85*grain.g + .27*pool);
+                            float3 honed = i.color.rgb * float3(1.15,1.03,.91)
+                                         * (.81+.68*wear) * (1-.23*joint);
+                            albedo = lerp(albedo,honed,shelter);
+                            roughness = lerp(roughness,.39+.16*polish+.08*joint,shelter);
+                            n = normalize(lerp(n,normalize(i.normal),.48*shelter));
+                            wetness = lerp(wetness,.06+.19*wear,shelter);
                         }
                         metal = 0;
                         emission = 0;
