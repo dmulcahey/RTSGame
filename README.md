@@ -29,14 +29,19 @@ After installing the prerequisites, run these commands from the repository root.
 ./Crossing/Tools/python.sh Crossing/Tools/toolchain.py host --path dotnet
 ```
 
-Close the editor and any running player before building. From the repository root run
+### Unattended build and verification
+
+Choose the [checks for your change](Crossing/README.md#project-checks). For a normal signed build, use a [sealed copy](Crossing/Tools/dependencies/README.md#use-a-disposable-workspace). Run this from the copy's root after checking the source seal and prerequisites. Leave other sessions and the installed game alone.
 
 ```sh
 ./Crossing/Tools/build.sh
-./Crossing/Tools/playtest.sh stage
 ```
 
-The build compiles the local host, runs the checks, builds the native pointer plugin and exports a locally signed Mac player under `Crossing/Builds/Stage`. Normal player launch opens the match desk. Use `-skip-film` for direct rescue entry.
+The launcher builds the local host, runs the traditional checks, builds the native pointer plugin and signs the Mac player under `Crossing/Builds/Stage`. It leaves the player closed. Use [offscreen Watch](Crossing/Tools/Watch.md) in a separate diagnostic copy for capture and [release verification](.agents/skills/crossing-release/SKILL.md) for a candidate.
+
+### Interactive playtest
+
+Only with explicit foreground permission, run `./Crossing/Tools/playtest.sh stage` from the built copy's root. This opens a game window on the desktop. Normal player launch opens the match desk. Use `-skip-film` for direct rescue entry.
 
 ## Project workflows
 
@@ -57,13 +62,6 @@ Use [simulation diagnostics](.agents/skills/crossing-simulation/SKILL.md) for Wa
 - [Shared mesh authoring](Crossing/Tools/KitTransfer/README.md) describes native prefabs, rig pivots and checking existing meshes in an isolated copy.
 - [Simulation](Crossing/Assets/Core) and [command link](Crossing/Assets/Link) are shared between the player and [local server](Crossing/Server/README.md).
 - [Unity project](Crossing) contains the scene, client, audio, shaders and [terrain asset credits](Crossing/Assets/Valley/SOURCES.md).
-- [Checks](Crossing/Tests) include routing, formations, display layout and local server parity, invite rejection, rival orders, visibility and match results. To run without launching Unity, use the following commands from the repository root.
-
-```sh
-./Crossing/Tools/host.sh
-./Crossing/Tools/check.sh
-```
+- [Project checks](Crossing/README.md#project-checks) covers suite selection, compilation, native helper requirements and the optional real-time duel.
 
 Keep generated builds and local media outside version control. Source publication does not grant an open-source license. Third-party materials retain their respective licenses.
-
-The default checks include a short two-client TCP match. For an additional real-time base destruction test use `CROSSING_FULL_DUEL=1 ./Crossing/Tools/check.sh` after building the host. These tests bind loopback only.

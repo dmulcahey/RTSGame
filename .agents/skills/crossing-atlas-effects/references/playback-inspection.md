@@ -10,13 +10,14 @@ Use the [Unity inspection tools and invocation](../../../../Crossing/Tools/Atlas
 
 ## Replay the archived controls
 
-From the project root use the private records under `design/review/atlas-pilots`. The following read-only checks apply to matching transit, privacy and dry cases. Use the planned group list selected before the capture. Keep case-specific speeds, actor IDs and expected counts with those fixtures.
+These SpectatorProof checks require the private combined9 run, baseline, associated surveys and the [qualified benchmark environment](../../../../Crossing/Tools/dependencies/README.md#python). Run from the private project root. Use the planned group list selected before the capture. Keep case-specific speeds, actor IDs and expected counts with those fixtures. Watch can replay current gameplay and verify saved frames. Its settled seeks clear transient cues and cannot recreate the inspector's layer and pool records.
 
 ```sh
 A=design/review/atlas-pilots
-Crossing/Tools/python.sh -B .agents/skills/crossing-playtest/scripts/check_groups.py "$PLAN" "$RUN/result.log"
-benchmark/.venv/bin/python -B "$A/independent-effects/review.py" "$A/runs/baseline" "$RUN"
-benchmark/.venv/bin/python -B "$A/independent-effects/layers.py" "$RUN"
+RUN="$A/runs/combined9"
+Crossing/Tools/python.sh -B .agents/skills/crossing-playtest/scripts/check_groups.py "$RUN/groups.txt" "$RUN/result.log"
+Crossing/Tools/python.sh --benchmark -B "$A/independent-effects/review.py" "$A/runs/baseline" "$RUN"
+Crossing/Tools/python.sh --benchmark -B "$A/independent-effects/layers.py" "$RUN"
 ```
 
 Read the effects and independent-effects pilot notes before interpreting their scope. In the cutter example compare full output, foam only, spray only, bare hull and restored output. Verify the same receiver and layer state, then repeat with the second stem shape and a dry event with fragments suppressed and restored. Retain the first failed frame and the historical pause failure. Missing records leave the corresponding check unverified.

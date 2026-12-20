@@ -5,22 +5,24 @@ description: Assemble or verify a Revision 1 Mac game release, including branch 
 
 # Release The Crossing
 
-Separate the player, the instrumented test copy, and private evidence. Keep one integration owner and one exclusive build slot.
+Use this for a Revision 1 Mac candidate, signed helper verification and recovery. Start at the original Git root with `git status -sb`, `git rev-parse HEAD` and `Crossing/Tools/python.sh Crossing/Tools/toolchain.py sign`. Resolve the other [pinned tools](../../../Crossing/Tools/dependencies/README.md#resolve-one-operation) for the requested operation. Work on disposable copies only during verification. Keep personal saves, installed games and active sessions untouched.
+
+A normal Stage build is the input to signed-package checks. Diagnostic players and overlays belong in separate copies. A package match establishes the checked bytes and settings. Verify helper behavior, the ordinary player and recovery separately before any authorized promotion. Stop promotion on a mismatch and retain both versions and reports.
 
 ## Intake
 
 1. Inventory the actual repository, current branch, worktrees, ignored and untracked handoffs, upstream tips, dirty files and stashes. Distinguish project branches from unrelated work. Ask owners to stop writing at explicit digests. Compare overlapping paths individually. A copied branch can contain integrated work with a different history. Check the tree and preserve the source history before retiring it.
-2. Read the build instructions in the root README and `Crossing/Tools`. Check `ProjectSettings/ProjectVersion.txt` under Crossing. Reuse the isolated wrapper and signed-build operator record from the latest verified release where available. Reserve one slot for heavy operations. Use `benchmark/run-comparison.sh` for any measurement, with the project's isolation checks before and after. Keep the main checkout, personal saves, desktop and active applications untouched during trials.
+2. Review [project checks](../../../Crossing/README.md#project-checks) and the pinned [Editor version](../../../Crossing/ProjectSettings/ProjectVersion.txt). Keep one integration owner. Let [scheduled launchers](../../../Crossing/Tools/Scheduling.md) reserve each phase. Keep independent projects, caches and destinations separate. Use `benchmark/run-comparison.sh` for exclusive measurements.
 3. For changed art use `$crossing-atlas-mesh` before export and again in the actual player. Stage only reviewed deltas. Verify in a fresh editor session. Keep generated project caches, tool state, private scripts and editor-only overlays outside shipping inputs.
 4. Freeze a commit and manifest. Run targeted controls in a disposable instrumented copy. Retain the pre-injection digest and every overlay separately. Build the normal uninstrumented player in an isolated checkout. Check the actual packaged helper and player path. A test executable alone cannot prove the delivery. A difference in production inputs requires a new comparison or a documented, reviewed equivalence.
 
-Resolve [the pinned tools for each operation](../../../Crossing/Tools/dependencies/README.md#resolve-one-operation) before importing. Use the project uv environments. Rebuild the isolated tool directory from the verified pins if resolution changes. Keep the installed game and saves separate. Diagnostic players, session overlays and the warm fit cache never belong in a candidate. Retain the rejected contaminated package, rebuild from the clean revision and repeat the helper, signature and offline reader checks. Rehearse recovery only in temporary directories. Retire the rehearsal copies after verification.
+Keep instrumented inputs, warm fit caches and earlier evidence outside the candidate. On contamination retain the rejected package, rebuild from clean inputs and repeat the helper, signature and offline reader checks. If tool resolution changes, restore verified pins in a separate tools directory before retrying.
 
 ## Verify a disposable build
 
 Operate from the root of the checkout containing these tools. Keep source, stage, and QA evidence separate. Use canonical, owner-only temporary directories created with `mktemp -d` and physical paths from `pwd -P`. No command below needs an installed application, an existing profile, an interactive browser or a publication target.
 
-Set `revision` to the full frozen commit, `inputs` to the independently collected plain or gzip JSON map of Crossing and benchmark paths to SHA-256, and `copy` to a matching clean workspace created by `Crossing/Tools/workspace.py`. Check the sealed files **before** Unity import or overlays. Without `--copy`, the original manifest command checks Git objects only. A different commit or edited file must fail. A historical manifest with a different root set requires its original scope.
+Set `revision` to the full frozen commit and `inputs` to the independently collected plain or gzip JSON map of Crossing and benchmark paths to SHA-256. Use the [workspace procedure](../../../Crossing/Tools/dependencies/README.md#use-a-disposable-workspace) to create `copy` at that commit **without overlays or working changes**. Run these commands at the original Git root **before** import. Without `--copy`, the original manifest command checks Git objects only. A different commit or edited file must fail. A historical manifest with a different root set requires its original scope.
 
 ```sh
 py=./Crossing/Tools/python.sh
@@ -30,7 +32,13 @@ rel=.agents/skills/crossing-release/scripts
 "$py" -OO "$rel/test_release.py" -v
 ```
 
-Use the [qualified tools](../../../Crossing/Tools/dependencies/README.md) in the disposable build. Set `CROSSING_VERIFY_PACKAGE=1` for `Crossing/Tools/build.sh` to compare Stage with the signed scratch directory before that directory is removed. To repeat the comparison with a separately prepared fixture, use the following check. `peer` is the physical parent of the scratch app. The command verifies strict ad hoc signatures, release settings, native identities, managed content, directory entries, modes and digests. It independently signs copies of the built host and pointer plugin and reports the packaged helper digest. Preserve the JSON with the build receipt. The failure controls below affect new replicas only.
+With the matching native and Editor prerequisites, run the normal build in the verified copy. Use [compilation preflight](../../../Crossing/Tools/dependencies/README.md#compile-before-an-engine-build) for changed sources when matching references exist. Preserve build logs and the signed comparison in the private evidence directory. The package flag compares Stage with the signed scratch copy before cleanup.
+
+```sh
+CROSSING_VERIFY_PACKAGE=1 "$copy/Crossing/Tools/build.sh" > "$evidence/build.log" 2>&1
+```
+
+To repeat the comparison with a separately prepared fixture, use the following check. `peer` is the physical parent of the scratch app. The command verifies strict ad hoc signatures, release settings, native identities, managed content, directory entries, modes and digests. It independently signs copies of the built host and pointer plugin and reports the packaged helper digest. Preserve the JSON with the build receipt. The failure controls below affect new replicas only.
 
 ```sh
 "$py" "$rel/release.py" signed "$copy" "$peer"
@@ -45,7 +53,7 @@ codesign --verify --deep --strict "$app"
 codesign -dv --verbose=4 "$app"
 ```
 
-Use the helper digest from the signed comparison and the separately recorded SHA-256 of the trusted Release Checks.dll from this build. Run its existing ROLE_HOST, RECORDED_PAIR, SAVE_HOST and RIDGE_FOCUS suites on a byte-identical copy of the signed helper with isolated homes. The native slot is exclusive. Save the reported evidence directory privately. `export` below points to its `export` subfolder from CROSSING_RULE_REFERENCE. This test exercises the packaged helper. The normal offscreen player smoke test remains separate.
+Use the helper digest from the signed comparison and the separately recorded SHA-256 of the trusted Release Checks.dll from this build. Run its existing ROLE_HOST, RECORDED_PAIR, SAVE_HOST and RIDGE_FOCUS suites on a byte-identical copy of the signed helper with isolated homes. The helper command requests native admission. Preserve the reported evidence directory outside the disposable project **before retirement**. Set `export` below to the retained `export` subfolder from CROSSING_RULE_REFERENCE. This test exercises the packaged helper. The normal offscreen player smoke test remains separate.
 
 ```sh
 "$py" "$rel/release.py" helper "$copy" --helper-sha256 "$helperDigest" --checks-sha256 "$checksDigest"

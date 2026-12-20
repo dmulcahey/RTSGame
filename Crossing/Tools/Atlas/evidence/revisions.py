@@ -13,7 +13,37 @@ RESERVED = {"complete_review", "unity"}
 
 
 ACTION_FILES = ("config","stage","camera","previous","effects","materials","regions",
-                "assembly","controls","spec","trace","geometry","player")
+                "assembly","controls","spec","trace","geometry","player","capture")
+UNITY_RECIPES = ("playback", "inspection", "materials")
+GROUP_CHECKER = Path(__file__).resolve().parents[4]/".agents/skills/crossing-playtest/scripts/check_groups.py"
+ANALYZERS = {
+    "effects": ("effects/verify.py",),
+    "materials": ("inspection/verify.py", "inspection/check_workers.py", "regions/atlas_regions.py"),
+    "assembly": ("inspection/assembly_check.py", "inspection/observations.py"),
+}
+
+
+def unity_groups(recipe):
+    e.fields(recipe, ("groups",))
+    labels = e.strings(recipe["groups"].split(","), "Unity groups")
+    e.require(all(not any(c.isspace() for c in label) for label in labels),
+              "unexpected whitespace in Unity groups")
+    return labels
+
+
+def check_capture(root, recipe, files):
+    """Recheck an immutable Atlas run against its original journal, never a new pin."""
+    run = Path(recipe["capture"])
+    base = (root/run).resolve()
+    e.require(base.parent.name == "runs" and base.parents[1].name == root.name,
+              "expected a retained Atlas run for this asset")
+    event = next((r for r in e.history(base.parents[1]) if r["hash"] == recipe["event"]), None)
+    e.require(event and event["asset"] == root.name and event["event"].get("kind") == "check"
+              and event["event"].get("status") == "pass",
+              "missing successful capture event")
+    actual = {str(Path("runs")/run.name/Path(k).relative_to(run)):v for k,v in files.items()
+              if Path(k).is_relative_to(run)}
+    e.require(actual and actual == event["proof"], "retained run differs from the original capture")
 
 
 def _recipes(root,files,signatures):
@@ -22,16 +52,31 @@ def _recipes(root,files,signatures):
         return {}
     recipes = e.parse(source.read_text()).get("checks",{})
     e.require(isinstance(recipes,dict),"invalid action recipes")
+    atlas = Path(__file__).resolve().parents[1]
     for name, recipe in recipes.items():
         e.require(name in signatures and name not in RESERVED, f"unknown or reserved action {name}")
         e.fields(recipe, ("type",))
-        if recipe["type"] in ("playback","inspection","materials"):
-            e.fields(recipe, ("player",))
-            e.require((root/recipe["player"]).is_file(), "missing player executable")
         paths = [recipe[k] for k in ACTION_FILES if e.text(recipe.get(k))]
-        if recipe['type'] in ('compare','preflight','inspection','materials','frames','regions'):
+        if recipe["type"] in (*UNITY_RECIPES, "retained"):
+            unity_groups(recipe)
+            if recipe["type"] == "retained":
+                e.fields(recipe, ("capture", "event"))
+                e.require("player" not in recipe and any(e.text(recipe.get(k)) for k in ANALYZERS),
+                          "expected only retained capture and analyzer")
+            else:
+                e.require("capture" not in recipe, "use retained for offline capture checks")
+                e.fields(recipe, ("player",))
+                e.require((root/recipe["player"]).is_file(), "missing player executable")
+            # A receipt from the old subset check cannot satisfy the exact inventory.
+            paths.extend([str(GROUP_CHECKER), str(atlas/"atlas_cli.py")])
+            for binding, scripts in ANALYZERS.items():
+                if binding in recipe:
+                    e.fields(recipe, (binding,))
+                    paths.extend(str(atlas/script) for script in scripts)
+            if "materials" in recipe:
+                e.fields(recipe, ("regions",))
+        if recipe['type'] in ('compare','preflight','inspection','materials','retained','frames','regions'):
             # A policy change also invalidates old receipts that predate this dependency.
-            atlas = Path(__file__).resolve().parents[1]
             paths.extend(str(atlas / filename) for filename in ('mesh_policy.py', 'retired-figures.json'))
         for key in ("files","tools"):
             paths.extend(e.strings(recipe.get(key,[]),key,empty=True))
@@ -58,6 +103,8 @@ def _recipes(root,files,signatures):
         missing = sorted(members-files.keys())
         if missing:
             files.update(e.hashes(root,missing))
+        if recipe["type"] == "retained":
+            check_capture(root, recipe, files)
         signatures[name] = e.digest([signatures[name],recipe,{k:files[k] for k in members}])
 
     # Fold the exact transitive prerequisites into each dependent signature.

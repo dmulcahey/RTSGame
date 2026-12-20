@@ -7,6 +7,8 @@ description: Check an explicitly selected The Crossing Atlas edition against the
 
 Apply the [decorative people exclusion](../crossing-atlas-mesh/references/production-contract.md#decorative-people). Keep the original illustrations intact. Ignore static human figures in field measurements, required matches and mesh acceptance. Omit their entries from the active model comparison.
 
+For an existing selection run the [read-only selection check](#recheck-existing-selections) first. It needs the original private edition, conversion receipt and staged reader. A match verifies the local selection and bytes. Recover a missing input or reconcile a held or changed ID against the reviewed manifest before proceeding. Keep publication and current geometry approval independent.
+
 The studio owns the private guide. The reader has its own repository and audience. A model revision by itself does not change the selected illustration.
 
 1. Establish the existing reader commit, edition, selected IDs, review holds, and exact original artwork. Compare the requested change to the last published selection. Keep a failed alternative or missing file out even if the ID sequence has gaps. Never collect an edition by directory glob.
@@ -17,7 +19,7 @@ The studio owns the private guide. The reader has its own repository and audienc
 
 ## Recheck field measurements
 
-Use the [compiled catalogue](../../../Crossing/Tools/Scale.md#fit-inputs-and-game-authority) and the private `studio/factions/guide-r1/scale/README.md` from the project root. Run strict generation first. A changed socket, stale caption or changed pose source holds the affected page until new evidence is available. Rebuild from the owning fit and regenerate captions instead of editing generated text. The reference comparison in that guide checks migration against previously verified poses only.
+Use the [compiled catalogue](../../../Crossing/Tools/Scale.md#fit-inputs-and-game-authority) and the private `studio/factions/guide-r1/scale/README.md` from the project root. Use the [scheduled project commands](../../../Crossing/Tools/Scheduling.md) in the private source checkout. Run strict generation first with `ATLAS_FIELD_REFERENCE` unset. A changed socket, stale caption or changed pose source holds the affected page until new evidence is available. Rebuild from the owning fit and regenerate captions instead of editing generated text. The opt-in reference comparison in that guide checks migration against previously verified poses only. A receipt with `priorFit` true and `currentGeometry` false preserves the current hold. Keep the historical reader and original measurements intact.
 
 Check a tower height, a local gun offset and a shared entrance width independently. Verify that a stale projection and an altered caption each fail. Restore the exact source and recheck links, illustrations, excluded figures and the offline layouts without publishing. A new package still needs [release verification](../crossing-release/SKILL.md).
 

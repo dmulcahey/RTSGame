@@ -7,6 +7,8 @@ description: Use first on every mesh and asset production task for The Crossing.
 
 A successful handoff gives the next artist one editable source and a reproducible way to see the working asset in the game. The signed player and the original art are the comparison. A successful transfer only establishes that the geometry survived.
 
+From the private project root start with `Crossing/Tools/Atlas/atlas library --discover --asset CU-N14`, substituting the requested ID. Follow the [owner and native levels](../../../Crossing/Tools/Atlas/library/README.md) and [current case](../../../Crossing/Tools/Atlas/README.md#run-a-production-case). A matching master or native tier can survive a stale dependency. Preserve that work. Check strict applicability before relying on a historical review. If the private index is missing or no record matches, trace the game loader and editable source directly. Keep appearance unverified until independent assembled review.
+
 ## Before editing
 
 Apply the [standing exclusion for decorative people](references/production-contract.md#decorative-people) at intake, construction, transfer and verification. Check the proportions of individual parts against their parent from normal command distance. A correct outside dimension alone cannot establish the size of a turret, door, bearing or tool.
@@ -14,9 +16,9 @@ Apply the [standing exclusion for decorative people](references/production-contr
 1. Read the project agreement and current game decisions, including the user's latest correction. Stay on the requested revision. Separate the project root containing the private Atlas and review evidence from the working Git checkout of the client. Do not commit private material.
 2. Open the full original plate, any reference crop supplied by the user, and the strongest existing player frame at a comparable angle. Use the approved selection and evidence to resolve identity. An unselected variation cannot silently become the target. If an input is missing, inventory what exists and identify the exact missing reference before approval. Never replace the standard with a rendering of the candidate.
 3. Find the current editable source, shared meshes, prefab identities, materials, sockets, animation, collision and every consumer. Record the baseline commit, actual player setup, camera and the details that fail. Reuse built-in engine and Blender features first. State any remaining gap before adding tooling. Prefer fixing the relevant shared master. Put site-specific changes on the instance.
-4. Assign one source owner and a separate reviewer. Isolate editor and player work in a disposable copy. Hold one build slot. Keep the user's desktop untouched. No foreground launches, clipboard access, uploads, add-on installs or changes to user settings.
+4. Assign one source owner and a separate reviewer. Give each disposable project, cache and output one writer. Use [scheduled launchers](../../../Crossing/Tools/Scheduling.md) for Editor, player and Blender work. Reserve exclusive measurement for actual timings. Keep the user's desktop untouched. No foreground launches, clipboard access, uploads, add-on installs or changes to user settings.
 
-After intake use [surfaces](../crossing-atlas-surfaces/SKILL.md) for textures, materials and shader response, and [effects](../crossing-atlas-effects/SKILL.md) for event timing, particles, contact and visibility. Keep one assembled review. Test the smallest affected case first, then verify shared consumers. A proven workflow never grants automatic approval to a new resource.
+After intake use [surfaces](../crossing-atlas-surfaces/SKILL.md) for textures, materials and shader response, and [effects](../crossing-atlas-effects/SKILL.md) for event timing, particles, contact and visibility. Keep one assembled review. Recheck retained evidence first. Qualify a changed setup with one visible subject, a challenged control and restoration before expanding to shared consumers. A proven workflow never grants automatic approval to a new resource.
 
 ## Find the design and choose a change
 

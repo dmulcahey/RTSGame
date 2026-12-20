@@ -22,25 +22,54 @@ Use the project benchmark wrapper and [independent disposable projects](../Sched
 
 ## Run a production case
 
-The [command](atlas) resolves ID under `ATLAS_CASES` or the private increments directory. Use `--cases DIR` to choose a separate history. Keep the working directory private. Set `ATLAS_SLOT` to the name of an existing disposable slot. The selected player must be a disposable app under /private/tmp.
-
-The runner uses `benchmark/run-comparison.sh` or an absolute `ATLAS_WRAPPER` pointing to its isolated copy. Use `--mesh SLOT run COMMAND ...` for functional Blender jobs, `--mesh SLOT run --resource player COMMAND ...` for functional player jobs and `--mesh SLOT measure COMMAND ...` for exclusive timing. Each runs in `SLOT/Crossing` beside the wrapper's `benchmark` directory. Use a direct directory with letters, digits, underscores or hyphens. Symlinks, missing slots, unsupported modes and unknown wrapper flags fail before any legacy benchmark. Both modes check for other engines. Measurement also checks CPU availability before and after the command. Use absolute input paths.
-
-The [tool resolver](../toolchain.py) finds Blender and the Atlas host Python. See [discovery and overrides](../KitTransfer/Blender/Atlas.md#inputs). Test the wrapper with `Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/test_route.py` on an idle Mac. It uses temporary slots, the real lease and an npm tripwire. Use `Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/test_cli.py` for the offline command and receipt checks.
+Start at the repository root with the [qualified project environment](../dependencies/README.md#python). The private checkout supplies source art, the component index, case definitions and retained evidence. A sealed code export alone lacks these. First [discover reusable parts](library/README.md#find-stale-work-without-approving-it). These commands read files only, without running an engine or writing a journal.
 
 ```sh
 A=Crossing/Tools/Atlas/atlas
+"$A" library --discover --asset CU-N14
 "$A" state CU-N01
-"$A" plan CU-N01
+"$A" plan CU-N01 --dry-run
 "$A" compare CU-N01 --dry-run
-"$A" verify CU-N01 --changed --check component
-"$A" preview FS-N10 --effects
-"$A" library bearing
-"$A" usage --usage-map "$MAP" > "$PRIVATE/stage-usage.json"
+"$A" validate FS-N10 --dry-run
 ```
 
-Use [the journal](evidence/README.md) to register a contract, scopes and reviewed defects. In commands.json set source and checks keyed by scoped name. Resolve paths from that case. A compare or preflight needs config, stage and lod. Compare can bind camera and previous. For [motion](motion/README.md) bind spec for bounds or geometry and trace for Heavy bounds and motion. Use trace for frames. [Inspection](inspection/README.md) recipes use player, files including the entire app Contents, groups and assembly, optional controls, materials with regions or effects. Use playback for [events](effects/README.md). Bind each implementation and transitive inputs via tools and files including all external resources read by the stage. For [regions](regions/README.md) bind config and optional harness trace. Check declarations against actual consumers. An undeclared file cannot invalidate a result. Use trusted local scripts only.
+With the current private definitions, expect the dock on hold with separate preflight and component checks. The Patrol lists two archived checks. A dry run selects dependencies and reusable evidence. It does not load the stage, test a binary or grant a pass. Check the original, static figure exclusions, camera, editable owner and current assembly before using a view as evidence.
 
-Assign requires for prerequisites and cost for ordering. Use inspect for all inputs, review for verdicts, state for the compact current snapshot, plan to record the revision, verify for all adapters and --check for a subset. Add --force for a paid control, --full for commands and changed paths. A failed operation stops the chain. A completed diagnostic comparison can still show geometry Hold. Only preflight can gate a dependent export on a clean geometry result. Measurements cannot resolve an artistic hold. Finish with the complete player and an independent decision. Use [the component index](library/README.md) only within each entry's review limits.
+The [command](atlas) uses `--cases DIR`, then `ATLAS_CASES`, then `design/review/atlas-pilots/complete/increments/current`. Keep one writer per case. Preserve the parent journals and `procedures` as historical records. If the current branches are missing, use the private reconstruction instructions. For a read-only check with just the earlier private procedures, run the following.
 
-For stage accounting supply --usage-map with a private mapping of worker scopes, interval, session root, and independent review dates to attach [counter totals](evidence/usage.py) to the timed JSON outcome. Never commit session records. Use nonoverlapping windows. The state.json cache is regenerable. Private focus.json can carry owner, objective, confirmed features, review path, issues and next_action. It never changes a verdict.
+```sh
+P=design/review/atlas-pilots/complete/increments/procedures
+"$A" state CU-N14 --cases "$P"
+"$A" compare CU-W01 --cases "$P" --dry-run
+```
+
+| Subject | Current selectors | Evidence limit |
+|---|---|---|
+| CU-N01, CU-N11, FS-N02 | `compare ID --dry-run` selects preflight and component | Current editable geometry and native stages. Re-establish a matched baseline before comparisons. |
+| CU-N14, FS-N12 | `validate ID --dry-run` selects frames, motion and bounds. `compare` selects the authoring stage. | Both Heavy entries use one paired recording. Count it once. |
+| CU-W01 | `verify CU-W01 --check atlas --dry-run` selects a region. `compare` selects the current market master. | Archived lighting and glazing observations have a separate scope from the current market. |
+| FS-N02, FS-N10 | `validate ID --dry-run` selects archived driver checks. | These prove the original capture can be checked again. Use [Watch](../Watch.md#compare-a-sequence-of-settled-stops) for current gameplay. |
+
+To recheck a saved run on a **writable diagnostic branch**, omit `--dry-run` and choose a single named adapter from the plan. This example appends only diagnostic receipts, leaves the original run untouched and needs no player.
+
+```sh
+"$A" validate FS-N10 --changed --check archived_lifecycle
+```
+
+Expect `run` on the first check, then `reuse` for identical intact proof and inputs. The scope stays `retained capture only`. Investigate the first failed log before expanding the workload. Correct a missing input at its source. Preserve the prior journal, captures and any rejected attempt. A technical success can leave the overall case on hold.
+
+## Declare and operate a branch
+
+Use [the journal](evidence/README.md) to register a new private contract, scopes and reviewed defects. In `commands.json` set `source` and `checks` keyed by scoped name. Resolve paths from that case. Bind implementations in `tools` and transitive inputs in `files`, including every resource read by the stage. Unlisted dependencies cannot invalidate a result. Keep disposable player paths in job-local recipes only. Preserve source, overlay, build and capture receipts outside scratch.
+
+* For preflight and compare set `config`, `stage` and `lod`. Compare can bind `camera` and `previous`. For [motion](motion/README.md) bind `spec` for bounds, or `geometry` and `trace` for Heavy bounds and motion. Use `trace` for frames and `config` with optional harness trace for [regions](regions/README.md).
+* [Inspection](inspection/README.md) and [playback](effects/README.md) use `player`, the whole app Contents under `files`, and `groups`. Include `assembly` with optional `controls`, `materials` with `regions`, or `effects` as appropriate. List **every** selected group once, including supplemental controls, comma-separated without spaces. The private SpectatorProof driver selects by membership and runs in driver order. Each entry needs its own matching pass and the driver must finish with a positive frame count. Image controls are separate assertions.
+* For offline analysis set `type` to `retained`, replace `player` with the original `capture` directory under that asset's `runs` and bind `event` to its successful journal row hash. Supply the same group inventory and analyzer inputs. The reader verifies the original journal and complete run bytes before the group and analyzer checks. Changed, incomplete or substituted captures require investigation.
+
+Use `requires` for prerequisites and `cost` for ordering. Use `inspect` for inputs, `review` for verdicts, `state` for the compact snapshot and `plan` without a dry run to record a revision. Select `--check NAME` to limit execution. Unfiltered `verify` can launch engines. Use `--force` for an intentional repeat and `--full` for commands and changed paths. A failed operation stops the chain. A diagnostic comparison can still show geometry Hold. Require a clean preflight before export and finish with independent player review.
+
+Set `ATLAS_SLOT` only for engine work. The runner uses `benchmark/run-comparison.sh` or an absolute `ATLAS_WRAPPER` pointing to an isolated copy. Use `--mesh SLOT run COMMAND ...` for functional Blender jobs, `--mesh SLOT run --resource player COMMAND ...` for offscreen players and `--mesh SLOT measure COMMAND ...` for exclusive timing. [Scheduling](../Scheduling.md) controls admission. Each slot needs its own direct `SLOT/Crossing` directory beside the wrapper's `benchmark` directory, isolated cache and output. Use letters, digits, underscores or hyphens, no symlinks. Use absolute input paths and disposable players under `/private/tmp`. Qualify one changed setup through capture, visibility, restoration and evidence reading before expanding it.
+
+The [tool resolver](../toolchain.py) finds Blender and Atlas Python. See [discovery and overrides](../KitTransfer/Blender/Atlas.md#inputs). Run `Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/test_cli.py` for offline commands and receipts. The separate `test_route.py` uses actual scheduler admissions with temporary projects and an npm tripwire.
+
+For stage accounting supply `--usage-map` with private worker scopes, nonoverlapping intervals, session root and independent review dates to attach [counter totals](evidence/usage.py) to the result. Never commit session records. The `state.json` cache is regenerable. Private `focus.json` can carry objective, owner, protected features, review path, issues and next action. It never changes a verdict.

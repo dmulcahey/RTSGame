@@ -16,7 +16,7 @@ Install the exact Apple silicon Homebrew release of `python@3.15` (3.15.3) and, 
 
 Each setup creates a relocatable uv environment, syncs only hash-locked wheels and verifies imports before moving it into place. The project uses `$CROSSING_TOOLS/python` with [requirements.txt](requirements.txt). The benchmark uses the checkout's `benchmark/.venv` with [benchmark.txt](benchmark.txt). Append `--offline` to either setup command to require cached wheels. Supply a complete private wheel directory with `UV_FIND_LINKS=/absolute/path` and `--offline` to bypass cached index metadata. The cache defaults to `$CROSSING_TOOLS/uv-cache`. uv never downloads a Python interpreter here.
 
-Setup verifies an existing environment and leaves it intact. For a damaged project environment choose a fresh private tools root and supply `UV_BIN`. For benchmark recovery test a fresh checkout first. Keep earlier environments available until the replacement passes. Use the launcher for Python entry points and `sys.executable` for children. The launcher disables environment overrides and user site packages. No shell activation or profile changes are needed.
+Setup verifies an existing environment and leaves it intact. For a damaged project environment choose a fresh private tools root and supply `UV_BIN`. For benchmark recovery test a fresh checkout first. Keep earlier environments available until the replacement passes. From the repository root use `Crossing/Tools/python.sh` for project Python, append `--atlas` for Atlas or `--benchmark` for the benchmark environment, and use `sys.executable` for same-environment children. Blender runs its own bundled Python. The launcher disables environment overrides and user site packages. No shell activation or profile changes are needed.
 
 ## Resolve one operation
 
@@ -58,19 +58,73 @@ cp Crossing/Tools/dependencies/package*.json "$PLAYWRIGHT_ROOT/"
 
 Use the returned `paths.playwright` package and `paths.chromium` executable with a disposable headless context. Browser tests can run offline after setup.
 
-## Editor workflow
+## Use a disposable workspace
 
-Use a new sealed copy for each independent import. Run the committed revision under the project's isolation launcher. For uncommitted inputs, pass explicit repository paths to `workspace.py create` with `--take`. Save its owner token privately for cleanup.
+Start a Bash session at the **Git root**. Use a trusted revision and an existing absolute private evidence directory in `retained`, outside the checkout and disposable workspace. The export includes tracked `Crossing`, `benchmark` and `.agents/skills` from that revision. Git history, the root README, private studio references, prior imports and generated builds stay behind. Run Git comparisons and workspace management from the original checkout. Use explicit paths for authorized private fixtures.
 
 ```sh
-parent="$(mktemp -d)"
-copy="$parent/working copy"
-./Crossing/Tools/python.sh Crossing/Tools/workspace.py create "$copy" --rev HEAD
-"$copy/Crossing/Tools/editor.sh" pipeline check
+set -eu
+umask 077
+revision="$(git rev-parse --verify 'HEAD^{commit}')"
+scratch="$(mktemp -d /private/tmp/crossing-source.XXXXXXXX)"
+copy="$scratch/project"
+evidence="$(mktemp -d "${retained:?Set the private evidence parent}/workspace.XXXXXXXX")"
+py="$PWD/Crossing/Tools/python.sh"
+ws="$PWD/Crossing/Tools/workspace.py"
+"$py" "$ws" create "$copy" --rev "$revision" > "$evidence/create.json"
+owner="$("$py" -c 'import json,sys; print(json.load(open(sys.argv[1]))["owner"])' "$evidence/create.json")"
+"$py" "$ws" verify "$copy" > "$evidence/verified.json"
+cp "$copy/.crossing-source.json" "$evidence/source.json"
 ```
+
+For an authorized working-tree edit append `--take Crossing/Tests/SCENARIOS.md` to the **create** command before the redirection. Repeat `--take` for each selected repository path, including required metadata. A missing tracked path stages a deletion. Use `--overlay PATCH.json` for ordered, digest-checked changes as described in [workspace.py](../workspace.py). Overlays precede working-tree files. Preserve those inputs and patches separately. A seal records identities and hashes, so a later checkout alone cannot reconstruct uncommitted bytes. For a clean release use only the frozen revision.
+
+**Run and reuse.** Continue in the same shell. Run commands inside the verified copy. The example saves the plan and actual results separately, rechecks the seal and reuses the copy for a second operation. See [project checks](../../README.md#project-checks) for the scope of `--expect`.
+
+```sh
+(
+  cd "$copy/Crossing"
+  Tools/check.sh targeted BOARD_LIBRARY skill-shell --plan > "$evidence/plan.json"
+  Tools/check.sh targeted BOARD_LIBRARY skill-shell --expect "$evidence/plan.json" --out "$evidence/run"
+)
+"$py" "$ws" verify "$copy" > "$evidence/reuse.json"
+"$copy/Crossing/Tools/scenario.sh" list --json > "$evidence/suites.json"
+```
+
+Use one workspace per independent writer. Verify before the first import and again before reuse. Confirm the revision, selected inputs and relevant tool settings still fit the task. A seal excludes generated files. Check their own receipts before reuse. If a command fails, retain its evidence, inspect the first error and verify the copy before continuing. If source changed, stage a fresh copy.
+
+**Retire after shutdown.** Stop only your own job. Preserve logs, recordings, inputs, assertion reports and any required binaries outside the copy. Optional `"$py" "$ws" reset "$copy" --owner "$owner"` clears **Temp, Logs, UserSettings and Recordings** under Crossing only on an intact seal. It retains the warm Library and cannot restore edited sources. Use the recorded identity for retirement from the Git root. A failed owner or lock check requires investigation.
+
+```sh
+"$py" "$ws" remove "$copy" --owner "$owner" > "$evidence/removed.json"
+rmdir "$scratch"
+test -s "$evidence/run/results.json"
+```
+
+## Compile before an engine build
+
+From `Crossing` in a disposable copy, choose the affected `Tools/check.sh preflight` targets after source changes. Repeat `--target` for several. The default `all` requires **both** the managed and Unity prerequisites. When `Library/ScriptAssemblies` exists, `Tools/editor.sh` already requests the Editor target before builds and pipeline sessions, adding the diagnostic client for `diagnostics`. A first import supplies the references. Reuse matching receipts and avoid redundant manual checks.
+
+| Target | Scope |
+| --- | --- |
+| `checks`, `diagnostics`, `server` | .NET projects using the selected SDK. Server compilation leaves native publication to `Tools/host.sh`. |
+| `client`, `diagnostic-client`, `editor` | Unity source compilation without opening the Editor. Use the pinned Editor and package assemblies from a matching import. |
+
+```sh
+Tools/check.sh preflight --target checks
+Tools/check.sh preflight --target diagnostic-client --assemblies "$imported/Library/ScriptAssemblies"
+```
+
+Set `imported` to the absolute path of a trusted matching **Crossing** project for the second command, or omit `--assemblies` when this copy already has the correct import. Verify the Editor revision, manifest and package lock. For a new overlay outside Assets add `--source "Client=$fixture"` with an absolute C# path. Files already staged in Assets are included automatically. Keep diagnostic sources out of production builds.
+
+Reuse the same output root for the same copy. The default is `Builds/Preflight`. Inspect `Release/<target>/result.json` there, or choose `--profile Debug` and inspect the corresponding profile. The compiler checks relevant inputs and outputs and rebuilds affected targets. Preserve the first compiler error and logs on failure. Fix the source or mismatched references before queuing a build. A compile receipt covers the specified configuration. Follow it with focused behavior checks and any required Editor, player and independent verification.
+
+## Editor workflow
+
+For Editor work, start with a [verified disposable project](#use-a-disposable-workspace) for each independent import. Run `"$copy/Crossing/Tools/editor.sh" pipeline check` from the original Git root with the [pinned pipeline tools](#resolve-one-operation). Let the [launchers schedule each phase](../Scheduling.md).
 
 Use `pipeline test ClassName.MethodName` for a specific Editor test in a fresh sealed copy. `pipeline` or `pipeline serve` retains the batch session for scoped CLI use for up to 30 minutes. Every CLI operation needs the exact absolute `--project-path` and a verified child identity. The automated route discovers supported commands, waits up to 300 seconds for compilation and 1,200 for tests, validates reload and console state, and requests shutdown. On a timeout, inspect the operation ID and the copy's `Logs/pipeline.log`. Query the same operation if the owned session remains available. Never resubmit a pending write. No bridge or skill installation is required.
 
-`editor.sh import` runs a batch import. `build` and `diagnostics` use Metal for shader selection. Prepare native inputs with the project build wrappers first. Unity can update serialized settings on first import, so recheck the seal before reuse. Dispose of an altered copy with `workspace.py remove "$copy" --owner "$owner"` after shutdown, using the owner returned at creation.
+`editor.sh import` runs a batch import. `build` and `diagnostics` use Metal for shader selection. Prepare native inputs with the project build wrappers first. Unity can update serialized settings on first import, so recheck the seal before reuse. Retire an altered copy through the owner-checked procedure above after saving evidence and shutting down.
 
 For an upgrade, compare the new Editor and matching modules on unchanged packages, then resolve package changes in a second disposable copy. Keep the old installation and earlier source revision available. Restore the earlier manifest, lock and Editor pin together in a fresh checkout for rollback. Never open an upgraded Library with an older Editor.

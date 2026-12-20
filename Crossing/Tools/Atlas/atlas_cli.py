@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import time
@@ -20,7 +21,7 @@ sys.path.insert(0,str(BLENDER))
 import background
 DEFAULT = ROOT/'design/review/atlas-pilots/complete/increments'
 ROUTES = {'compare': {'compare'}, 'preflight': {'preflight','bounds'},
-          'validate': {'motion','frames','bounds'}, 'preview': {'playback','inspection','materials'},
+          'validate': {'motion','frames','bounds','retained'}, 'preview': set(revisions.UNITY_RECIPES),
           'verify': None}
 
 
@@ -32,7 +33,8 @@ def arguments():
     parser.add_argument('--full',action='store_true',help='Include commands and unchanged inventory')
     parser.add_argument('--asset',help='Filter library by asset')
     parser.add_argument('--discover',action='store_true',help='Read even stale library records without approving them')
-    parser.add_argument('--cases', type=Path, default=os.getenv('ATLAS_CASES',DEFAULT))
+    parser.add_argument('--cases', type=Path, default=os.getenv('ATLAS_CASES'),
+                        help='Private case root. Defaults to current branches, never the archived journals.')
     parser.add_argument('--check', action='append', help='Select a named check and its prerequisites')
     flags=parser.add_mutually_exclusive_group()
     for flag in ('force','changed','dry-run'):
@@ -68,23 +70,27 @@ def jobs(root, spec, args):
             for key in ('camera','previous'):
                 if key in spec:cmd.extend(['--'+key,path(key)])
             yield wrap('run',*cmd)
-    elif kind in ('playback','inspection','materials'):
-        player=Path(path('player'))
-        if env.get('ATLAS_PLAYER') and player!=Path(env['ATLAS_PLAYER']).resolve(strict=True):
-            raise ValueError('ATLAS_PLAYER differs from the revisioned player')
-        if not player.is_relative_to(Path('/private/tmp').resolve()):
-            raise ValueError('Only disposable offscreen players are supported')
-        bindings={'assembly':'ATLAS_ASSEMBLY','materials':'ATLAS_INSPECTION','effects':'ATLAS_EFFECTS'}
-        params=[v+'='+path(k) for k,v in bindings.items() if k in spec]
-        yield wrap('run','--resource','player','env',*params,'PROOF_FILTER='+spec['groups'],'PROOF_OUT='+str(args),
-                   str(player),'-batchmode','-noaudio','-force-metal','-logFile',str(args/'metal.log'))
-        if 'effects' in spec:
-            yield [python(),'-B',str(HERE/'effects/verify.py'),str(args),path('effects')]
-        if 'materials' in spec:
-            yield [python(),'-B',str(HERE/'inspection/verify.py'),str(args),path('materials'),path('regions')]
-        if 'assembly' in spec:
-            cmd=[python(),'-B',str(HERE/'inspection/assembly_check.py'),str(args),path('assembly')]
-            if 'controls' in spec:cmd.extend(['--controls',path('controls')])
+    elif kind in (*revisions.UNITY_RECIPES, 'retained'):
+        if kind == 'retained':
+            args = Path(path('capture'))/'output'
+        else:
+            player=Path(path('player'))
+            if env.get('ATLAS_PLAYER') and player!=Path(env['ATLAS_PLAYER']).resolve(strict=True):
+                raise ValueError('ATLAS_PLAYER differs from the revisioned player')
+            if not player.is_relative_to(Path('/private/tmp').resolve()):
+                raise ValueError('Only disposable offscreen players are supported')
+            bindings={'assembly':'ATLAS_ASSEMBLY','materials':'ATLAS_INSPECTION','effects':'ATLAS_EFFECTS'}
+            params=[v+'='+path(k) for k,v in bindings.items() if k in spec]
+            yield wrap('run','--resource','player','env',*params,'PROOF_FILTER='+spec['groups'],'PROOF_OUT='+str(args),
+                       str(player),'-batchmode','-noaudio','-force-metal','-logFile',str(args/'metal.log'))
+        for binding, scripts in revisions.ANALYZERS.items():
+            if binding not in spec:
+                continue
+            cmd=[python(),'-B',str(HERE/scripts[0]),str(args),path(binding)]
+            if binding == 'materials':
+                cmd.append(path('regions'))
+            if binding == 'assembly' and 'controls' in spec:
+                cmd.extend(['--controls',path('controls')])
             yield cmd
     elif kind in ('frames','motion'):
         cmd=[python(),'-B',str(HERE/'inspection/observations.py'),kind,path('trace')]
@@ -123,6 +129,19 @@ def order(recipes, opts):
     return result
 
 
+def check_unity_groups(spec, lines):
+    """SpectatorProof selects a set, then enters it in driver order."""
+    requested = revisions.unity_groups(spec)
+    # Metal logs also contain engine startup and shutdown outside the driver protocol.
+    # Keep all protocol records and diagnostics, including any after completion.
+    markers = ("ENTER ", "CHECK-", "PASS siting driver", "FAIL ", "ERROR ", "Shader error")
+    protocol = [s for line in lines if (s := line.strip()).startswith(markers) or "Exception:" in s]
+    entered = [s[6:] for s in protocol if s.startswith("ENTER ")]
+    if sorted(entered) != sorted(requested):
+        raise ValueError(f"Unity groups expected {requested!r}, entered {entered!r}")
+    return runpy.run_path(str(revisions.GROUP_CHECKER))["check"](entered, protocol)
+
+
 def run(root, name, spec, state):
     start=time.monotonic()
     folder=root/'runs'/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
@@ -131,15 +150,16 @@ def run(root, name, spec, state):
     if spec['type']!='compare':out.mkdir()
     result=dict(action='run',check=name,folder=str(folder),revision=state['revision'],commands=[],status='hold')
     try:
+        if spec['type'] == 'retained':
+            with (root/spec['capture']/'output/metal.log').open(errors='replace') as log:
+                result['driver_frames'] = check_unity_groups(spec, log)
         for i,cmd in enumerate(jobs(root,spec,out)):
             result['commands'].append(cmd)
             with (folder/f'{i}.log').open('w') as f:
                 subprocess.run(cmd,cwd=ROOT,stdout=f,stderr=subprocess.STDOUT,check=True)
-        if spec['type'] in ('playback','inspection','materials'):
-            lines=(out/'metal.log').read_text(errors='replace').splitlines()
-            groups={line.split()[1] for line in lines if line.startswith('CHECK-PASS ')}
-            if any(line.startswith('CHECK-FAILED') for line in lines) or set(spec['groups'].split(','))-groups:
-                raise ValueError('Incomplete or failed Unity groups')
+            if i == 0 and spec['type'] in revisions.UNITY_RECIPES:
+                with (out/'metal.log').open(errors='replace') as log:
+                    result['driver_frames'] = check_unity_groups(spec, log)
         if spec['type'] in ('compare','preflight'):
             screen=json.loads((out/'preflight.json').read_text())
             result['geometry']=screen['status']
@@ -168,12 +188,14 @@ def main(opts):
         raise ValueError('--discover is only available for library')
     if opts.action=='usage':
         from evidence.usage import report as consumption
-        return consumption(opts.usage_map or opts.cases/'efficiency/usage/baseline.json'),0
+        return consumption(opts.usage_map or (opts.cases or DEFAULT)/'efficiency/usage/baseline.json'),0
     if opts.action=='library':
         from library.components import search
         return dict(matches=search(opts.id or '',opts.asset,discover=opts.discover)),0
     if not opts.id or not re.fullmatch('[A-Z]{2}-[A-Z][0-9]{2}',opts.id):raise ValueError('Invalid asset ID')
-    root=opts.cases.resolve()/opts.id
+    root=(opts.cases or DEFAULT/'current').resolve()/opts.id
+    if not (root/'contract.json').is_file():
+        raise ValueError(f'Missing private Atlas case {root}. Restore its definition or select --cases DIR.')
     c=ledger.parse((root/'contract.json').read_text())
     if c['asset']!=opts.id:raise ValueError('Contract identity mismatch')
     state=revisions.sync(root,write=not opts.dry_run and opts.action not in ('inspect','review','state'))
@@ -206,6 +228,9 @@ def main(opts):
     if opts.action=='review':
         report['history']=[{'revision':r['revision'],'utc':r['utc'],'event':r['event']} for r in
             ledger.history(root) if r['event']['kind'] in ('check','defect','resolution','attempt')]
+    for result in report['results']:
+        if recipes[result['check']]['type'] == 'retained':
+            result['scope'] = 'retained capture only'
     if opts.action=='inspect':
         report['contract']=c
         report['dependencies']=state['manifest']['dependencies']

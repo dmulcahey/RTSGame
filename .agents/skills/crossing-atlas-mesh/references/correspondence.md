@@ -1,6 +1,6 @@
 # Camera and geometry procedure
 
-Use the [headless comparator](../../../../Crossing/Tools/KitTransfer/Blender/Atlas.md) through the existing isolated slot. Keep source art, measurements, working scripts and comparison directories in private review storage. The tool builds a neutral review scene and has no production export step.
+Use the [headless comparator](../../../../Crossing/Tools/KitTransfer/Blender/Atlas.md) through [scheduled Blender admission](../../../../Crossing/Tools/Scheduling.md). Keep source art, measurements, working scripts and comparison directories in private review storage. The tool builds a neutral review scene and has no production export step.
 
 ## 1. Extract the design
 

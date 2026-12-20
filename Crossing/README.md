@@ -1,6 +1,6 @@
 # The Crossing
 
-For a local Mac build, follow [the build instructions](../README.md). After building, run `./Crossing/Tools/playtest.sh stage` from the repository root. The app includes a local server. No account is required.
+For a local Mac build, follow [the build instructions](../README.md#build-on-macos) in the original Git checkout. Use [project checks](#project-checks) for unattended verification. [Interactive playtesting](../README.md#interactive-playtest) opens a game window and requires foreground permission. The app includes a local server. No account is required.
 
 ## Ridge · Battle for the banks
 
@@ -201,7 +201,37 @@ Walkers already across continue. The prototype retrieves those still on the brid
 
 ## Project checks
 
-Start with [the pinned development tools](Tools/dependencies/README.md). These local commands work without an MCP connection. From the repository root use `Crossing/Tools/check.sh --help` for entry points and `Crossing/Tools/scenario.sh list --json` for current suites, aliases and host requirements. Use [a disposable workspace](Tools/workspace.py) for builds and keep evidence outside it. Verify the workspace before import. Use [resource scheduling and calibration](Tools/Scheduling.md) for isolated jobs and use [the diagnostic record](Diagnostics/README.md#investigate-a-case) when a case fails.
+Run these commands **from `Crossing`** in a [disposable workspace](Tools/dependencies/README.md#use-a-disposable-workspace) with the [pinned tools](Tools/dependencies/README.md). They work offline. Use `Tools/check.sh --help` and `Tools/check.sh targeted --help` before selecting providers. Discovery and planning require the project Python environment and .NET SDK. Both may build or reuse Checks.dll. A plan runs no selected checks.
+
+| Goal | Command and coverage |
+| --- | --- |
+| Find suites, aliases and host requirements | `Tools/scenario.sh list --json` |
+| Run one registered suite | `Tools/scenario.sh suite SCALE` |
+| Inspect a short selection | `Tools/check.sh quick --plan` selects explicit recorder suites, shell syntax, top-level Tools Python checks and the catalogue when present. |
+| Inspect broader coverage | `Tools/check.sh integration --plan` excludes native suites and diagnostic providers. Add `--atlas` or `--blender` to opt into their additional providers here or in quick. |
+| Inspect all providers | `Tools/check.sh full --plan` includes native, diagnostic, Atlas and Blender checks. |
+| Select specific checks | `Tools/check.sh targeted BOARD_LIBRARY Tools/test_checks.py catalogue` mixes a suite, a Python module and a control. Use `cap:TAG` for a key in the plan's `capabilities`. Avoid overlapping selections. |
+| Check maintained examples | `Tools/check.sh targeted skill-shell` parses skill shell syntax. `Tools/check.sh targeted scenario-examples` executes the reviewed [scenario recipes](Tests/SCENARIOS.md) in one Bash session. |
+| Compile affected sources | `Tools/check.sh preflight --target checks` or `Tools/check.sh preflight --target diagnostic-client` with [matching references](Tools/dependencies/README.md#compile-before-an-engine-build). |
+| Repeat a failed case | `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` with a sealed failed batch and fresh absolute directory. See [retry and comparison](Tests/SCENARIOS.md#run-a-verified-batch). |
+
+**Plan, then run.** Save the plan outside the copy. Keep the baseline from before your change to detect lost coverage. This example also works on an unchanged copy.
+
+```sh
+umask 077
+proof="$(mktemp -d /private/tmp/crossing-checks.XXXXXXXX)"
+previous="$proof/plan.json"
+Tools/check.sh quick --plan > "$previous"
+Tools/check.sh targeted BOARD_LIBRARY skill-shell --expect "$previous" --out "$proof/run"
+```
+
+`--expect` rejects names missing from the earlier **inventory** across all profiles. Additions, different selections and changed results can still pass. Check the exact intended `selected` list in `run/plan.json` against the dispatched keys and statuses in `run/results.json`. Inspect grouped logs and `run/suites/receipt.json` for suite details. Keep partial results on failure. Empty or skipped mandatory Python tests require investigation.
+
+To execute a profile, remove `--plan` and choose a new absolute `--out` directory. Review its providers first. For trusted native suites, build or verify the matching helper with `Tools/host.sh` and add `--allow-native 1` to the dispatcher or batch. A direct `suite` call uses that helper without a batch flag. Full execution also needs the [Atlas and Blender tools](Tools/dependencies/README.md#resolve-one-operation) and diagnostic resources. For `targeted compare` alone supply `--pair LEFT RIGHT` with two absolute diagnostic case paths. Selecting `scorecard compare` together supplies a pair from the scorecard.
+
+**Traditional build checks.** `Tools/check.sh` with no arguments uses the build's own test path. After `Tools/host.sh`, it runs managed and loopback checks, measurement and scale tests, figure checks and spelling. For the extra real-time duel use `CROSSING_FULL_DUEL=1 Tools/check.sh`. `Tools/build.sh` includes the host and traditional checks and signs the normal Stage player. Keep the installed game separate.
+
+Use [phase-specific scheduling](Tools/Scheduling.md). Let the launchers request resources. Keep projects and output paths independent. If a required process query or host counter is unavailable, preserve the diagnostic and use an authorized environment with that access. Never bypass admission. For exclusive timings, use `../benchmark/run-comparison.sh --crossing` and check [diagnostic evidence](Diagnostics/README.md#investigate-a-case) on failure.
 
 For an art change, begin with [mesh intake](../.agents/skills/crossing-atlas-mesh/SKILL.md). Choose [component preview](Tools/Scale.md#compare-fits-in-one-offscreen-player) for game-owned fits, [guarded source transfer](Tools/KitTransfer/TRANSFER.md) for edited masters and [offscreen inspection](Tools/Watch.md#inspect-a-resized-unit) for a resized unit. The ordinary signed build is a separate verification step.
 
@@ -209,6 +239,4 @@ For changes to dimensions, see [Resizing a Ridge design](Tools/Scale.md). Use th
 
 Use the [scenario guide](Tests/SCENARIOS.md) to record a match, replay a failure, fork at a tick or run the original expectations after a data upgrade. Use [offscreen Watch](Tools/Watch.md) to inspect a named camera stop.
 
-From the RTSGame folder, run `./Crossing/Tools/host.sh` after changing the simulation or server. Then `./Crossing/Tools/check.sh` runs the simulation, local host, measurement and spelling checks. `./Crossing/Tools/build.sh` includes both steps and packages and signs the Stage player. The released copy stays separate. Ridge defaults come from [RidgeConfig](Assets/Core/RidgeConfig.cs). The Rescue exercise uses [field-rules.json](Assets/StreamingAssets/field-rules.json).
-
-Use [the sequential comparison runner](../benchmark/run-comparison.sh) with `--crossing` for timings. Keep the player closed during another test or build. To see available options, run `./benchmark/run-comparison.sh --crossing --help`.
+Ridge defaults come from [RidgeConfig](Assets/Core/RidgeConfig.cs). The Rescue exercise uses [field-rules.json](Assets/StreamingAssets/field-rules.json).

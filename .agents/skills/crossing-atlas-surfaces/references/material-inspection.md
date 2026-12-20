@@ -1,6 +1,6 @@
 # Isolate a disputed appearance in Unity
 
-Use the [resource inspector](../../../../Crossing/Tools/Atlas/inspection/README.md) and [regional measurements](../../../../Crossing/Tools/Atlas/regions/README.md) in a disposable project through the isolated build slot. Prefer existing Unity material, rendering, frame and lighting controls. Use a scoped diagnostic shader output only for a missing contribution. Check tool coverage for the actual shader path. Label any unavailable observation **unverified**. Never infer an internal channel from a beauty capture.
+Use the [resource inspector](../../../../Crossing/Tools/Atlas/inspection/README.md) and [regional measurements](../../../../Crossing/Tools/Atlas/regions/README.md) in a disposable project through [scheduled Editor and player work](../../../../Crossing/Tools/Scheduling.md). Prefer existing Unity material, rendering, frame and lighting controls. Use a scoped diagnostic shader output only for a missing contribution. Check tool coverage for the actual shader path. Label any unavailable observation **unverified**. Never infer an internal channel from a beauty capture.
 
 ## Freeze the environment
 

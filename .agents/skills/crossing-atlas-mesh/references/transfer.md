@@ -1,6 +1,6 @@
 # Local reproduction
 
-Use the repository root as the working directory. Keep all generated evidence outside the Git checkout and outside the release. Run automated operations only in the project's reserved, isolated slot. The checked-in Blender file and prefabs contain no original Atlas art. Use the approved private Atlas workspace for the visual review.
+Use the repository root as the working directory. Keep all generated evidence outside the Git checkout and outside the release. Use [scheduled launchers](../../../../Crossing/Tools/Scheduling.md) with one writer per project and output. For Heavy or Cutwater use the [guarded transfer and recovery commands](../../../../Crossing/Tools/KitTransfer/TRANSFER.md) first. The historical audits below apply only to their original input revisions. The checked-in Blender file and prefabs contain no original Atlas art. Use the approved private Atlas workspace for the visual review.
 
 ## Inspect the existing master
 

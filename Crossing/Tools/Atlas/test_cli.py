@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -90,6 +92,22 @@ class AtlasCommands(unittest.TestCase):
         self.assertFalse((self.root/"runs").exists())
         self.calls.assert_not_called()
 
+    def test_documented_dock_commands_are_read_only(self):
+        doc = Path(__file__).with_name("README.md").read_text().splitlines()
+        self.checks["component"]["type"] = "compare"
+        self.save()
+        for line in ('"$A" state CU-N01', '"$A" plan CU-N01 --dry-run', '"$A" compare CU-N01 --dry-run'):
+            self.assertIn(line, doc)
+            _, action, name, *args = shlex.split(line)
+            self.assertEqual(name, self.root.name)
+            result = self.invoke(action,*args)
+            self.assertEqual(result["status"], "hold")
+            if action == "compare":
+                self.assertEqual(result["results"], [{"action":"planned","check":"component"}])
+        for name in ("state.json", "history.jsonl", "runs"):
+            self.assertFalse((self.root/name).exists())
+        self.calls.assert_not_called()
+
     def test_cycle_and_unlisted_adapter(self):
         self.checks["component"]["requires"]=["motion"]
         self.save()
@@ -104,6 +122,83 @@ class AtlasCommands(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(cli["jobs"](self.root,self.checks["component"],self.cases))
         self.calls.assert_not_called()
+
+    def test_exact_unity_groups(self):
+        check = cli["check_unity_groups"]
+        # Supplemental controls are explicitly selected. The driver's order
+        # differs from the filter order for the four-group assembly fixture.
+        spec = dict(groups="Wharf1,FerryTrip1,Harvest0,PatrolFX")
+        labels = ("Wharf1", "Harvest0", "FerryTrip1", "PatrolFX")
+        lines = [prefix+label for label in labels for prefix in ("ENTER ", "CHECK-PASS ")]
+        done = ["PASS siting driver 469 frames Apple", "done spectator"]
+        self.assertEqual(check(spec, lines+done), 469)
+        for invalid in ([], lines, lines[2:]+done, lines[:2]+lines+done,
+                        lines+["ENTER Other", "CHECK-PASS Other"]+done,
+                        ["ENTER Other", "CHECK-PASS Other"]+lines[2:]+done,
+                        lines[:2]+lines[1:]+done, lines[:-1]+done,
+                        lines[:1]+["CHECK-PASS Harvest0"]+lines[2:]+done,
+                        lines+["CHECK-FAILED PatrolFX"]+done,
+                        lines+done+["CHECK-PASS PatrolFX"], lines+done+done,
+                        lines+["PASS siting driver 0 frames"], lines+done+["Shader error"]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                check(spec, invalid)
+
+    def test_group_contract_before_launch(self):
+        for labels in (None, "", "Market,", "Market, Market", "Market,Market"):
+            self.checks["surface"] = dict(type="materials", player="basis", groups=labels)
+            self.save()
+            with self.subTest(labels=labels), self.assertRaisesRegex(ValueError, "groups"):
+                cli["main"](self.options("verify","--check","surface"))
+        self.calls.assert_not_called()
+
+    def test_group_hold_stops_analysis_and_invalidates_reuse(self):
+        def capture(root, spec, output):
+            (output/"metal.log").write_text("ENTER Market\nCHECK-PASS Market\n"
+                                           "CHECK-PASS Market\nPASS siting driver 5 frames\n")
+            yield ["frames"]
+            self.fail("Unexpected analysis of duplicate result")
+
+        with patch.dict(cli["run"].__globals__, jobs=capture):
+            for kind in cli["revisions"].UNITY_RECIPES:
+                self.checks["surface"] = dict(type=kind, player="basis", groups="Market")
+                self.save()
+                report, code = cli["main"](self.options("verify","--check","surface"))
+                self.assertEqual(code, 1)
+                self.assertIn("unexpected result", report["results"][0]["error"])
+                self.assertEqual(report["states"]["surface"], "hold")
+                self.assertNotIn("surface",report["reuse"])
+
+    def test_retained_capture_uses_original_journal_and_no_player(self):
+        archive = self.cases/"prior"/self.root.name
+        shutil.copytree(self.root, archive)
+        run = archive/"runs/fixture"
+        (run/"output").mkdir(parents=True)
+        log = run/"output/metal.log"
+        log.write_text("ENTER Market\nCHECK-PASS Market\nPASS siting driver 4 frames\n")
+        cli["revisions"].record_result(archive,"surface","pass",["runs/fixture/output/metal.log"],"capture")
+        event = ledger.history(archive)[-1]["hash"]
+        self.checks["surface"] = spec = dict(type="retained", capture=str(run),
+                groups="Market", event=event, assembly="basis")
+        self.save()
+        def offline(cmd,**kwargs):
+            self.assertEqual(Path(cmd[2]).name, "assembly_check.py")
+            self.assertEqual(Path(cmd[3]), run.resolve()/"output")
+            kwargs["stdout"].write("analyzed\n")
+        self.calls.side_effect = offline
+        first = self.invoke("validate","--check","surface")
+        self.assertEqual(first["results"][0]["scope"], "retained capture only")
+        self.assertEqual(first["results"][0]["driver_frames"], 4)
+        self.assertEqual(self.invoke("validate","--check","surface")["results"][0]["action"], "reuse")
+        spec["event"] = "wrong"
+        self.save()
+        with self.assertRaisesRegex(ValueError, "capture event"):
+            self.invoke("validate","--check","surface")
+        spec["event"] = event
+        self.save()
+        log.write_text(log.read_text().replace("4 frames","5 frames"))
+        with self.assertRaisesRegex(ValueError, "differs from the original capture"):
+            self.invoke("validate","--check","surface")
+        self.calls.assert_called_once()
 
     def test_preflight_does_not_inherit_user_scripts(self):
         with patch.dict(os.environ, PYTHONPATH="host-site", BLENDER_USER_SCRIPTS="live"):

@@ -24,7 +24,7 @@ Record **Pass** for supported advancement, **Hold** for an identified defect and
 
 ## 5.4 Select verification by dependencies
 
-For a configured case start with [the asset command](../../../../Crossing/Tools/Atlas/README.md#run-a-production-case). Read `atlas state ID`, sync with `atlas plan ID`, then run `atlas verify ID --changed --check NAME`. Use the scoped result and logged failures. Reuse requires intact evidence and matching inputs. Keep artistic decisions independent.
+For a configured case start with [the asset command](../../../../Crossing/Tools/Atlas/README.md#run-a-production-case). Read `atlas state ID`, inspect `atlas verify ID --dry-run --check NAME` and check analyzer scope before writing. Only on an owned branch, sync with `atlas plan ID`, then run `atlas verify ID --changed --check NAME`. Prefer [offline sequence checks](../../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops), replay and [warm fit edits](../../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player) before another build. Use the scoped result and logged failures. Reuse requires intact evidence and matching inputs. Keep artistic decisions independent.
 
 Use the [evidence recorder](../../../../Crossing/Tools/Atlas/evidence/README.md) from the project root. Bind actual input files or immutable exported snapshots to separate `inputs` keys. Include provenance and canonical values for runtime state. Supply file lists for every category. Only for inapplicable categories may you substitute the string `N/A: reason`. Geometry, camera, rendering and tool files are always required.
 

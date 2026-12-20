@@ -6,18 +6,31 @@ Start in the Git root with the [pinned tools](dependencies/README.md). The proje
 
 Use the normal entry point. The launcher reserves capacity only during the relevant phase. Preparation, verification of a previous receipt and report analysis can run separately.
 
-| Work | Entry point | Starting limit | Calibration ceiling |
-| --- | --- | ---: | ---: |
-| Lightweight checks | `check.sh` controls | 4 | 24 |
-| Managed compilation | `check.sh preflight` or `host.sh` | 4 | 8 |
-| Headless simulation | `scenario.sh` or the native suite | 3 | 16 |
-| Unity Editor | `editor.sh` in a disposable project | 2 | 4 |
-| Functional replay | `run-comparison.sh --watch --replay` | 2 | 8 |
-| Blender CPU | `KitTransfer/transfer.py` or `--mesh SLOT run` | 2 | 6 |
-| Graphics-intensive replay | Add `--gpu` to the functional replay | 1 | 4 |
-| Measurement | Live Watch cycles, `--timing` replay, scorecard, `--crossing` or `--mesh SLOT measure` | 1 exclusive | 1 exclusive |
+| Work | Entry point |
+| --- | --- |
+| Lightweight checks | `check.sh` controls |
+| Managed compilation | `check.sh preflight` or `host.sh` |
+| Headless simulation | `scenario.sh` or the native suite |
+| Unity Editor | `editor.sh` in a disposable project |
+| Functional replay | `run-comparison.sh --watch --replay` |
+| Blender CPU | `KitTransfer/transfer.py` or `--mesh SLOT run` |
+| Graphics-intensive replay | Add `--gpu` to the functional replay |
+| Measurement | Live Watch cycles, `--timing` replay, scorecard, `--crossing` or `--mesh SLOT measure` |
 
-The limits apply individually. Combined work also has to fit the machine's CPU, memory and graphics budgets. Supported operations share one user queue across checkouts and disposable homes. Older launchers retain their exclusive lock. A waiting measurement drains earlier work, admits no later work and checks for other engines. Unrelated applications can still affect the host. Do not stop them. Reserve idle windows for measurements.
+Read current limits from [the scheduler](../../benchmark/isolation.py). Each row shows the class, starting limit, trial ceiling and installed limit on this Mac.
+
+```sh
+Crossing/Tools/python.sh -B - <<'PYTHON'
+import sys
+sys.path.insert(0, 'benchmark')
+import isolation
+applied = isolation.load_profile()['resources']
+for kind, start in isolation.INITIAL.items():
+    print(kind, start, isolation.MAXIMUM[kind], applied.get(kind, {}).get('limit', start))
+PYTHON
+```
+
+Measurements are exclusive. The functional limits apply individually. Combined work also has to fit the machine's CPU, memory and graphics budgets. Supported operations share one user queue across checkouts and disposable homes. Older launchers retain their exclusive lock. A waiting measurement drains earlier work, admits no later work and checks for other engines. Unrelated applications can still affect the host. Do not stop them. Reserve idle windows for measurements.
 
 The scheduler samples CPU activity, free memory, compression, swap growth, disk activity and GPU load on demand. A busy host or a sustained decline in completed work reduces new admissions while active jobs finish. It restores capacity after recovery. Missing GPU telemetry limits sharing. Missing essential counters or process inspection can prevent a launch. Use a process with permission to see the job tree. Keep the Editor licence and offline package cache available.
 
@@ -53,6 +66,8 @@ benchmark/run-comparison.sh --calibrate --adapter "$adapter" --resource light \
 | `blender` | A project per job with both Heavy and Cutwater masters. The test splits a seam and checks restoration. |
 | `editor` | Each project needs the Watch inspection overlay and a first successful diagnostics build to warm imports. Each trial builds again and compares managed player assemblies. |
 | `player`, `gpu` | A working diagnostic player per job, its staged overlays and a [recording and sequence](Watch.md#compare-a-sequence-of-settled-stops) named after the class, for example `player.rcm` and `player.json`. Compare all decoded frame hashes and authority. |
+
+Use the default worker setting for light, managed and headless work. For the Editor, player, GPU and Blender, pass an explicit engine thread count with `--workers` and use the same budget in serial and concurrent runs.
 
 For project workloads make [sealed projects](workspace.py) named `p0`, `p1` and so on through the highest requested level minus one. Use the same source, settings, seed and workload for every index. Keep each dedicated Editor project and its writable files separate. Run a serial warm-up before recording warm-build data. Confirm actual worker counts in the engine logs. Keep setup and retries in the end-to-end cost.
 

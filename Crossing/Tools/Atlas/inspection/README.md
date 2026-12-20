@@ -2,6 +2,8 @@
 
 Use in an isolated, offscreen proof copy only. The existing player already renders the real production resources with URP, exposure, shadows, district lights, probes, command and registered inspection cameras. Its built-in debug modes cannot separate all contributions in the custom fragment shaders. This overlay inserts display taps into those specific production expressions and reuses the driver's own submission and readback. No new runtime settings, permanent shader keywords or player UI. Use the separate clean player for acceptance and cost measurements.
 
+Use [Watch](../../Watch.md#compare-a-sequence-of-settled-stops) for current sequence captures and retained-frame checks. The following private SpectatorProof recipes require the corresponding staged driver. A Watch-only build cannot run those group filters.
+
 ## Stage once
 
 Use a disposable Crossing project under /private/tmp after the project's assembled proof overlay (Market SHOPSTAMP and the Coil ordinary camera). The stage script requires exact source anchors. If another proof project has a different driver, keep the same AtlasInspection.Run call signature and pass the settled production camera, a tick-preserving step, render submission, paint, and screenshot delegate. Record the reference pose, active levels, materials and simulation state separately. Record actual camera matrices for asymmetric or cropped views.
@@ -17,7 +19,7 @@ Check the four diffs against the originals saved alongside staged.json under the
 
 ## Replay without recompiling
 
-Through the existing isolation wrapper set the following for the offscreen QA process. The preset path must be absolute. Choose a new output directory each time. Keep one owner and let all editors close before launching the player.
+Through the existing isolation wrapper set the following for the offscreen QA process. The preset path must be absolute. Choose a new output directory each time. Finish the build for this project before launching its player. Let [the scheduler](../../Scheduling.md) admit separate functional and timing jobs.
 
 | Preset | PROOF_FILTER | Supported views |
 |---|---|---|
@@ -64,7 +66,7 @@ For the canopy, compare guideOff with baseline, restored and final in both distr
 
 ## Controlled build comparison
 
-Use benchmark.json and benchmark-regions.json for the two market orientations. For a one-time build with an embedded preset add `--embed "$I/benchmark.json"` to stage.py. To compare an edited source preset in the same disposable project, use `--refresh --embed "$I/benchmark.json"` after changing the preset. This checks the prior C# digest and rewrites only the inspection class. Keep editor and build times separate from play and wait times. Build under the shared lock. Select the source constant only with `ATLAS_INSPECTION=embedded`. With no setting there is no inspection.
+Use benchmark.json and benchmark-regions.json for the two market orientations. For a one-time build with an embedded preset add `--embed "$I/benchmark.json"` to stage.py. To compare an edited source preset in the same disposable project, use `--refresh --embed "$I/benchmark.json"` after changing the preset. This checks the prior C# digest and rewrites only the inspection class. Keep editor and build times separate from play and wait times. Use the scheduled Editor launcher for the isolated project. Select the source constant only with `ATLAS_INSPECTION=embedded`. With no setting there is no inspection.
 
 Replay with the same plan by absolute path. Keep the signed test binary fixed, switch the single parameter in the external plan, and run again. Use separate output directories and preserve all actual JSON inputs with their fingerprints. Compare the same altered value and restoration in a separately rebuilt constant trial. These paired trials demonstrate the cost of the input-binding loop. An unchanged source rebuild does not measure the cost of editing a constant. Neither method establishes the time to artistic acceptance. The constant path is only a control.
 

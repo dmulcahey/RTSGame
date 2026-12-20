@@ -7,6 +7,8 @@ description: Author, correct or independently verify The Crossing's event-driven
 
 Start with [mesh intake](../crossing-atlas-mesh/SKILL.md) and the [shared contract](../crossing-atlas-mesh/references/production-contract.md). The published Atlas is the minimum for every visible layer and the assembled event. Identify the action shown and distinguish a measured shape from inferred timing. Never promote a still or isolated test as complete acceptance.
 
+For an existing [Watch sequence](../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops) start in the project root with `Crossing/Tools/python.sh Crossing/Tools/watch.py --replay "$match" --verify-sequence "$sequence"`. Supply the matching recording and complete private sequence directory. This checks retained stops offline. Inspect the first failed label, actor and camera before recapturing. Use [scheduled offscreen replay](../../../Crossing/Tools/Scheduling.md) if no compatible capture survives. The archived [SpectatorProof controls](references/playback-inspection.md#replay-the-archived-controls) need their private fixtures for per-layer lifetime, redaction and restoration evidence.
+
 ## Prove the event in the played view
 
 Use [single steps](../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops) through the same oblique shot from both seats. A seek clears transient effects. Begin before the shot. Follow the shared muzzle socket through aim, recoil, impact, retraction and reset, then rewind to the start and repeat. Compare socket and contact in all three axes. A visible miss at an edge keeps the contact open even when the event arrived.

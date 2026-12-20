@@ -44,7 +44,7 @@ done
 "$V" -B "$W" verify "$D/reader"
 ```
 
-Expect `reopened` for each family. Inspect the six `before` and `after` records in each `ready/receipt.json`, and the independently read levels in each `reopen-*/reopen.json`. The native lock waits up to 5,400 seconds by default. The process uses the installed local Editor licence and a private project and Bee directory. The Editor network profile allows localhost only. Blender uses its factory configuration in a temporary home, offline, with auto-execution disabled.
+Expect `reopened` for each family. Inspect the six `before` and `after` records in each `ready/receipt.json`, and the independently read levels in each `reopen-*/reopen.json`. Admission and execution are separate. Inspect each scheduled phase in the private logs. The process uses the installed local Editor licence and a private project and Bee directory. The Editor network profile allows localhost only. Blender uses its factory configuration in a temporary home, offline, with auto-execution disabled.
 
 ## Edit one master
 
@@ -69,11 +69,14 @@ receipt="$("$V" -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["rece
 
 If the inputs or tools changed, keep the failed case, inspect again and use a new case. If the first request file is missing or corrupted, use a fresh case. Never edit receipts or loosen the historical guard. For the previous route use the [manual editor procedure](../../../.agents/skills/crossing-atlas-mesh/references/transfer.md) and [background command](Blender/README.md#editor-transfer). Without the historical Git object, restrict Cutwater to read-only native Verify. Do not run its Export on the current assets.
 
+Keep the case, original request, receipt, inspected plans, reopened evidence, revision and authorized changes outside both workspaces. Verify each seal before retiring it with `workspace.py remove PATH --owner ID` using that copy’s creation receipt. A completed-case recheck still needs an intact compatible author workspace. Recreate the same sealed inputs first if the old workspace was retired.
+
 ## Find indirect uses
 
 Run the [consumer reader](../Atlas/library/uses.py) for source, native or material changes. Add `--full` for file hashes, native tiers, sockets, catalogue rows and candidate code consumers. A game-owned entrance fit is selected by its exact catalogue key. For a material, optionally supply a completed STOP folder and its recording to check all submitted parts in that workload.
 
 ```sh
+V="$(Crossing/Tools/python.sh --atlas --path)"
 U=Crossing/Tools/Atlas/library/uses.py
 "$V" -B "$U" Crossing/Tools/KitTransfer/Blender/Heavy.blend --full
 "$V" -B "$U" 'Crossing/Rules/RidgeScale.json#Lift-public/entrance'

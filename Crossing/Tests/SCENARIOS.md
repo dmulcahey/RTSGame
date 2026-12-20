@@ -4,7 +4,9 @@ Use a recorded game whenever one is available. Start with the failure folder, in
 
 ## Run a first case
 
-Run the shell blocks in order, in one Bash session from `Crossing` in a disposable checkout. The launcher builds the .NET 11 checks and resolves arguments from the caller's directory. Use a new owner-only, physical folder outside the checkout. Recordings contain both banks' private information. Never distribute them through a live connection or place them in a player library. Leave saves and previous evidence in place.
+Run the reviewed shell blocks in order, in one Bash session from `Crossing` in a [disposable workspace](../Tools/dependencies/README.md#use-a-disposable-workspace), or use `Tools/check.sh targeted scenario-examples` for this entire exercise. For an existing failure go directly to [investigation](#investigate-a-failed-run). For mixed checks or a previous inventory, use [project checks](../README.md#project-checks).
+
+The launcher builds the .NET 11 checks and resolves arguments from the caller's directory. Use a new owner-only, physical folder outside the checkout. Recordings contain both banks' private information. Never distribute them through a live connection or place them in a player library. Leave saves and previous evidence in place.
 
 ```sh
 set -eu
@@ -31,17 +33,17 @@ The `recorded` fork retains the original decisions inside a recorded interval. C
 
 ## Run a verified batch
 
-Use the exact names from `Tools/scenario.sh list --json`. To reproduce an older command, pass the listed alias to `suite`. For example, `Tools/scenario.sh suite CROSSING_SCALE_OPENING` and `Tools/scenario.sh suite SCALE_OPENING` exercise the same registered checks. Unknown selectors and incorrect case fail. Use a single spelling for each case in a batch.
+Use the [project Python environment](../Tools/dependencies/README.md). Pick canonical keys and check host requirements with `Tools/scenario.sh list --json`. A listed alias also works for a single suite. For example, `Tools/scenario.sh suite CROSSING_SCALE_OPENING` and `Tools/scenario.sh suite SCALE_OPENING` select the same checks. Unknown selectors and incorrect case fail. Use only one spelling per case in a batch.
 
-Set up the [project Python environment](../Tools/dependencies/README.md) before using these tools. Discover selectors with `Tools/scenario.sh list --json`. The batch launcher builds the checks once, runs each case in a separate process and writes a sealed receipt with input and output hashes. Every output must be a fresh directory. Run these examples in the same shell as the first case.
+The batch launcher builds the checks once, runs each case in a separate process and writes a sealed receipt with input and output hashes. Every output must be a fresh directory. Run these examples in the same shell as the first case.
 
 ```sh
 Tools/scenario.sh list --json >"$cases/selectors.json"
-Tools/scenario.sh batch --out "$cases/first" BOARD_LIBRARY
-Tools/scenario.sh batch --out "$cases/again" --no-build --compare "$cases/first/receipt.json" BOARD_LIBRARY
+Tools/scenario.sh batch --out "$cases/batch" BOARD_LIBRARY
+Tools/scenario.sh batch --out "$cases/again" --no-build --compare "$cases/batch/receipt.json" BOARD_LIBRARY
 ```
 
-Use the same selectors in the same order to compare outcomes. To test a mixture of commands, pass `--plan FILE` with a JSON array of objects. For example, `[{"key":"opening","args":["suite","BOARD_LIBRARY"]}]` names one output. `--retry RECEIPT --first` selects the first failure, keeping the prior folder intact. Omit `--first` to retry each failure. Inspect the first case's `output.log`, its linked bundle and the live tick and applied count before changing a test. A nonzero result can be the expected outcome of a fault injection.
+Use the same selectors in the same order to compare outcomes. To test a mixture of commands, pass `--plan FILE` with a JSON array of objects. For example, `[{"key":"opening","args":["suite","BOARD_LIBRARY"]}]` names one output. Check each expected key, command and status in `receipt.json`. A complete receipt can contain failures. The comparison checks the ordered workload and recorded outcomes. Review the dependencies in `build.json` and the relevant script, recording, scenario, seed and configuration before reusing evidence.
 
 `--no-build` refuses stale managed inputs or outputs. Omit it to rebuild. A native selector also needs a matching helper built with `Tools/host.sh`. Review the local binary and inputs and pass `--allow-native 1` explicitly on each trusted batch. Set `--wait SECONDS` to bound [admission to the simulation queue](../Tools/Scheduling.md) and `--timeout SECONDS` for each case. For an interrupted paid order, run the registered `SCALE` suite and inspect its power settlement history. A completed but blocked ticket remains paid until release or cancellation.
 
@@ -81,6 +83,7 @@ A script starts a new branch. Each step has one operation. Set `perspective` to 
 ```sh
 set -- "$cases/first/regressions"/run-*
 test "$#" -eq 1
+test -f "$1/baseline.json"
 first="$1"
 Tools/scenario.sh migrate "$cases/clock.json" "$cases/game.rcm" --baseline "$first/baseline.json" --output "$cases/check"
 Tools/scenario.sh regress "$first" --output "$cases/repeat"
@@ -102,9 +105,36 @@ Tools/scenario.sh migrate "$cases/v0.json" "$cases/game.rcm" --output "$cases/up
 
 For a schema change, declare the version, allowed additions, defaults, field aliases and exact conversions in [ScenarioUpgrade.cs](ScenarioUpgrade.cs) or the authoritative file reader. Preserve every existing enum ID. Test unknown values, conflicts, removed fields, unsupported versions and changed semantics. Keep the old recording and candidate together on divergence. Use `review.json` to identify the phase and compare expected and actual results. Never regenerate the previous expected answer to hide a difference.
 
+## Repeat a failed batch case
+
+Use `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` for a **completed, sealed** failed batch. Omit `--first` to retry every failed command. Preserve the original directory, logs and referenced inputs. Review the commands before running them. The retry reads the original paths and uses the current build. Check both input and build hashes. Use `regress` on an individual bundle to recheck its pinned assertions. A partial or altered batch needs investigation and a fresh run from the approved plan.
+
+This deliberate negative control expects tick 90 at tick 89. Both attempts must fail on that exact assertion. Use only the disposable recording from the first example.
+
+```sh
+scenario="$PWD/Tools/scenario.sh"
+(
+  cd "$cases"
+  cat > wrong.json <<'JSON'
+{"version":1,"tick":89,"steps":[{"expect":{"view.Tick":90}}]}
+JSON
+  cat > plan.json <<'JSON'
+[{"key":"wrong-tick","args":["run","wrong.json","game.rcm"]}]
+JSON
+  if "$scenario" batch --plan plan.json --out failed --no-build; then exit 1; fi
+)
+receipt="$cases/failed/receipt.json"
+new="$cases/retry"
+if Tools/scenario.sh batch --retry "$receipt" --first --out "$new"; then exit 1; fi
+for attempt in "$cases/failed" "$new"; do
+  test -s "$attempt/receipt.sha256"
+  grep -F 'view.Tick expected eq 90, actual 89' "$attempt/wrong-tick/output.log"
+done
+```
+
 ## Investigate a failed run
 
-1. Read the failure report, build, configuration, last good checkpoint, observed predicate and nearby commands and events. Inspect related histories separately. A failure involving multiple games can lack an attributable tick.
+1. For a batch, find `firstFailure` in `receipt.json` and inspect that key's `output.log` and linked bundles. Read `failure.json` or `review.json`, the build, configuration, last good checkpoint, observed predicate and nearby commands and events. On timeout inspect the last live tick and applied count. Keep unknown progress explicit. Inspect related histories separately. A failure involving multiple games can lack an attributable tick.
 2. Use `verify` on the preserved history and `replay` at the failing position. Check for a recorded prefix if capture itself failed. Reproduce with the original build before changing code.
 3. Run `regress` on the bundle into a fresh sibling directory. For a built-in suite, this checks the pinned evidence and reruns the original assertions for the suite. Only opt into a trusted local native suite with `--allow-native 1` under the project isolation wrapper. If a changed build requires review, keep the refusal and run the identified suite separately. An unverified change must stay visible.
 4. Preserve the bundle after correction. Keep the first failure, the smallest passing control and the result of the original assertions. Use the [diagnostic runner](../Diagnostics/README.md) for hangs, process crashes or cases without a usable recording.

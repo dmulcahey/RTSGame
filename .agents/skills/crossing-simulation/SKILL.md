@@ -5,11 +5,11 @@ description: Record, restore, branch, migrate and verify The Crossing's authorit
 
 # Investigate a simulation
 
-Locate the intended checkout with `git status -sb` and `git rev-parse HEAD`. Check for `Crossing/Tools/scenario.sh`, `Crossing/Tests/SCENARIOS.md` and `Crossing/Diagnostics/README.md`. Read any supplied report and receipt before rebuilding. Keep the existing executable, neighboring libraries, runtime configuration, recordings and earlier results intact. Use a private folder outside the checkout. An authoritative history contains hidden information from both seats. Keep it out of Git, publications, player libraries and live client messages.
+Use this for simulation behavior, historical failures and replay. Inspect the existing receipt and first failure before rebuilding. Preserve the executable, neighboring libraries, runtime configuration, recordings and earlier results. Histories contain hidden information from both seats. Keep them in private storage outside the copy, Git, publications, player libraries and live client messages.
 
 ## Choose the smallest useful reproduction
 
-Start with the [scenario recipes](../../../Crossing/Tests/SCENARIOS.md). Start with the [uv-managed project environment](../../../Crossing/Tools/dependencies/README.md). The recipes cover a recorded run, a batch, a declarative case and a compatible upgrade. Run those shell blocks from `Crossing` in one disposable checkout. The older diagnostic commands below run from the repository root.
+In the original Git checkout check `git status -sb` and `git rev-parse HEAD`. For new runs use a [sealed copy](../../../Crossing/Tools/dependencies/README.md#use-a-disposable-workspace) with the project Python environment and .NET 11. From its `Crossing` directory use `Tools/scenario.sh list --json` for names, aliases and host requirements. Start with [recorded examples](../../../Crossing/Tests/SCENARIOS.md) or a named `Tools/scenario.sh suite SCALE` run. A successful replay establishes the recorded state. Rerun the actual assertions to check behavior.
 
 1. **A failure exists.** Start with its automatic bundle. Read `case.json` and `failure.json` or `review.json`, then `recent.json` if present. Check the expected and actual observations, tick, applied input count, game version, rules, seed and build. Inspect `related-*` histories separately. If attribution is unknown, report it. Keep the last valid checkpoint even if the final history cannot be verified.
 2. **A recording exists.** Use `verify` for the complete replay, then `replay` to restore the relevant tick. Include `--applied` for a particular operation boundary, including when paused. `--applied` counts from the start of the archive. Both the CLI and the [Watch camera runner](../../../Crossing/Tools/Watch.md) accept `--inputs` within one tick. Choose one boundary and verify its reported applied count. Keep those positions distinct. Check both seat views and any allowed full view when visibility matters.
@@ -19,11 +19,11 @@ Start with the [scenario recipes](../../../Crossing/Tests/SCENARIOS.md). Start w
 
 ## Run a group or repeat a failure
 
-Use `Tools/scenario.sh list --json` for canonical selectors and host requirements. Follow the [batch example](../../../Crossing/Tests/SCENARIOS.md#run-a-verified-batch) for the ordered group and comparison. `Tools/check.sh targeted` also accepts tools and catalogue checks. Prefer a named group over an environment flag.
+For mixed work, see [project checks](../../../Crossing/README.md#project-checks). Use `Tools/check.sh quick --plan` for a small selection, `Tools/check.sh integration --plan` for broader coverage or `Tools/check.sh full --plan` for every provider. Inspect `inventory` and `selected`. Planning may compile Checks.dll. `Tools/check.sh targeted BOARD_LIBRARY skill-shell` runs a suite and a syntax check. Use `scenario-examples` to run the maintained recipes.
 
-On a failed command, preserve the sealed receipt and the first affected folder. Use `batch --retry RECEIPT --first --out NEW_DIRECTORY` through the same launcher. A trusted native rerun also needs an explicit `--allow-native 1` after verifying the helper. For a missing or stale helper, run `Tools/host.sh` on the same revision. Rebuild stale managed outputs by dropping `--no-build`. Reproduce the original assertion before deciding to update data.
+For a [batch](../../../Crossing/Tests/SCENARIOS.md#run-a-verified-batch), compare the full ordered workload and retain sealed receipts. On failure inspect `firstFailure`, its log and linked bundle. [Repeat the first failure](../../../Crossing/Tests/SCENARIOS.md#repeat-a-failed-batch-case) into fresh output, then rerun the original assertions after fixing it. The launcher reuses matching managed builds. If `--no-build` rejects a stale dependency or output, omit it to rebuild. Native providers require a matching `Tools/host.sh` build. Review the binary and commands before adding `--allow-native 1` to a batch, dispatch or regression.
 
-For the interrupted paid-order exercise, use the private solo released recording from `design/review/ridge-foundry/waves/tools17/case24/README.md` as `$match`. From Crossing, run `Tools/scenario.sh replay "$match" --at 671 --applied 32`. At tick 671 the archive has operations on either side of the paused save. Resuming after every command at that tick tests a different position. Compare with `Tools/scenario.sh replay "$match" --at 698` and rerun the preserved assertions on payment, blocked exit and single release. A fingerprint alone cannot check those assertions.
+For the paid-order exercise use the private `design/review/ridge-foundry/waves/tools17/case24/receipt.json` in the original checkout. Set `match` to the absolute path of `cases.solo.released`, resolved relative to `tools17`. Run `Tools/scenario.sh replay "$match" --at 671 --applied 32`. Confirm `cursor.tick` is 671 and `cursor.applied` is 32. Later commands at the same tick move past the paused save. Compare with `Tools/scenario.sh replay "$match" --at 698` and rerun the preserved assertions on payment, blocked exit and single release. Without the recording, report the missing fixture and use an available case for other claims.
 
 Use [staged inspection](../../../Crossing/Tools/Watch.md#inspect-a-resized-unit) only for a named visual subject missing from a played match. Keep the staged marker. Record again after a physical edit. For an unchanged world, replay the same history through both private perspectives and retain the original negative result.
 
@@ -44,19 +44,18 @@ For performance work, feed both sides identical recorded commands, tick ranges, 
 
 ## Prepare a fresh case
 
-Prefer a disposable source snapshot for builds. Reuse the existing isolated checkout when its inputs match. Verify .NET 11 and the tools for the selected operation with the [offline tool check](../../../Crossing/Tools/dependencies/README.md#resolve-one-operation). Keep all timing sequential. Use the benchmark wrapper, leave unrelated jobs alone and wait for the isolation slot if occupied. Keep the desktop untouched. Never launch the app interactively or install a diagnostic build. Use existing evidence when remeasurement is unnecessary.
+The linked historical examples start at the **root of the disposable copy**. Resolve only the [required operation](../../../Crossing/Tools/dependencies/README.md#resolve-one-operation). Let [the scheduler](../../../Crossing/Tools/Scheduling.md) admit each phase. Leave unrelated jobs and the desktop alone. Use the benchmark wrapper for exclusive timing. Never launch the game interactively or install a diagnostic build.
 
 ```sh
-root="$(git rev-parse --show-toplevel)"
-cd "$root"
+root="$(pwd -P)"
 umask 077
-cases="$(mktemp -d)"
-cases="$(cd "$cases" && pwd -P)"
-worker="$root/Crossing/Diagnostics/bin/Release/net11.0/Diagnostics"
-Crossing/Tools/python.sh benchmark/isolation.py --resource managed --wait 600 dotnet build Crossing/Diagnostics -c Release
+cases="$(mktemp -d /private/tmp/crossing-cases.XXXXXXXX)"
+Crossing/Tools/check.sh preflight --target diagnostics
+worker="$(Crossing/Tools/python.sh -c 'import json, pathlib; print(pathlib.Path(json.load(open("Crossing/Builds/Preflight/Release/diagnostics/managed.json"))["source"]["profile"]["TargetPath"]).with_suffix(""))')"
+test -x "$worker"
 ```
 
-Keep `root`, `cases` and `worker` in the same shell or substitute their absolute values in later calls. Use a new child directory for each run. The wrapper changes working directory. For an existing case, set `worker` to its original trusted binary and skip the build.
+Keep `root`, `cases` and `worker` in the same shell. Use a fresh child directory for each run. The benchmark wrapper changes working directory. For an existing case, use its original trusted executable and skip compilation.
 
 ## Close the investigation
 

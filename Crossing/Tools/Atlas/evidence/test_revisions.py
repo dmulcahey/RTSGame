@@ -145,7 +145,7 @@ class Revisions(unittest.TestCase):
         commands=self.root/"commands.json"
         recipes={"component":{"type":"preflight","stage":"near"},
                  "motion":{"type":"motion","requires":["component"]},
-                 "surface":{"type":"inspection","requires":["motion"]}}
+                 "surface":{"type":"inspection","groups":"Market","requires":["motion"]}}
         commands.write_text(json.dumps({"checks":recipes}))
         with self.assertRaises(ValueError):
             r.sync(self.root)
