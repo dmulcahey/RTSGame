@@ -2,6 +2,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 
 namespace Crossing
@@ -11,7 +12,7 @@ namespace Crossing
         // Same private request frame as DuelSession. Exercise the production
         // reader, freeze, writer, owner replies and teardown without a socket
         // or changing another test's console or filesystem settings.
-        private static BinaryReader SaveRequest(string root, string title, long through = 0)
+        private static BinaryReader SaveRequest(string root, string? title, long through = 0, int tick = 1, int revision = 0)
         {
             using var bytes = new MemoryStream();
             using var writer = new BinaryWriter(bytes);
@@ -21,9 +22,10 @@ namespace Crossing
             writer.Write("");
             writer.Write(-1);
             writer.Write(-1);
+            writer.Write(title == null ? DuelSession.IssueRequest : DuelSession.SaveRequest);
             writer.Write(through);
-            writer.Write(title);
-            writer.Write(PlanRow.Encode(null));
+            if (title == null) { writer.Write(tick); writer.Write(revision); }
+            else { writer.Write(title); writer.Write(PlanRow.Encode(null)); }
             return new BinaryReader(new MemoryStream(bytes.ToArray(), false));
         }
 
@@ -44,6 +46,109 @@ namespace Crossing
         {
             Require(game.Apply(0,Ready) && game.Apply(1,Ready), "Unable to start recorded solo game");
             game.Step();
+        }
+
+        // Exercise the owner pipe and the exact same private files that the
+        // desk exports. Assert on the reopened bytes, never just the draft.
+        private static void IssueChecks(MatchLibrary library)
+        {
+            var game = StorageGame();
+            using var recording = game.Record(1, 1, watch:true);
+            OpenStorageGame(game);
+            var worker = Own(game,0,Hull.Worker);
+            int site = Own(game,0,Hull.Base).Id, rival = Own(game,1,Hull.Worker).Id;
+            int hp = GridField("Worker.hp"), health = game.Config[hp];
+            Order(game,0,Maneuver.Pause,1);
+            Order(game,0,Maneuver.TuneActor,worker.Id,RidgeScope.Pack(hp,health+5),0);
+            Order(game,0,Maneuver.TuneFuture,hp,health+10,1);
+            Order(game,0,Maneuver.Tune,hp,health,2);
+            Order(game,0,Maneuver.Train,site,(int)Hull.Worker);
+            int beforeRefusal = recording.InputCount;
+            Require(!game.Apply(0,new Directive(Maneuver.TuneFuture,hp,health+10,0)), "Stale edit accepted");
+            var shown = game.View(0);
+            var state = game.SaveState();
+            var source = recording.Capture();
+            string Request(int tick, int revision, long received, long space = long.MaxValue)
+            {
+                using var pipe = SaveRequest(library.Folder,null,6,tick,revision);
+                var reply = new SaveReply();
+                using var owner = new HostLibrary(true,pipe,reply,new StringWriter(),_=>space);
+                Require(SpinWait.SpinUntil(()=>{ owner.Poll(game,received); return reply.Received; },5000),
+                    "Missing private capture reply");
+                return reply.ToString().Trim();
+            }
+            Require(Request(2,3,6)=="ERROR" && Request(1,2,6)=="ERROR" && Request(1,3,7)=="ERROR" &&
+                Request(1,3,6,0)=="SPACE", "Stale cursor, lost fence or insufficient storage admitted");
+            var root = Path.Combine(Path.GetDirectoryName(library.Folder)!, MatchLibrary.IssueFolder);
+            string Serialize(MatchIssue capture) => JsonSerializer.Serialize(capture,
+                new JsonSerializerOptions { IncludeFields=true, IgnoreReadOnlyProperties=true });
+            RecordedMatch Check(string id, MatchIssue capture, int expected, int assertions)
+            {
+                library.FinishIssue(id,capture,Serialize);
+                string path = Path.Combine(root,id);
+                byte[] bytes = File.ReadAllBytes(Path.Combine(path,"match.rcm"));
+                var restored = RecordedMatch.Decode(bytes);
+                restored.Verify();
+                using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(path,"issue.json")));
+                var meta = document.RootElement;
+                Require(meta.GetProperty("applied").GetInt32()==expected && restored.InputCount==expected &&
+                    meta.GetProperty("inputs").GetInt32()==expected-source.Position(1,true) &&
+                    meta.GetProperty("sourceSha256").GetString()==RecordedMatch.Hex(MatchRecording.Fingerprint(bytes)).ToLowerInvariant() &&
+                    meta.GetProperty("description").GetString()==capture.description &&
+                    capture.checkpoint==restored.Open(1,expected).RestoredTick, "Issue cursor, source or private note drift");
+                string script = Path.Combine(path,"steps.json");
+                if (assertions==0) Require(!File.Exists(script), "Capture invented an expectation");
+                else
+                {
+                    string json = File.ReadAllText(script);
+                    Require(ScenarioScript.Assertions(json)==assertions, "Unexpected exported predicates");
+                    var branch = ScenarioScript.Run(json,restored);
+                    branch.Verify();
+                }
+                return restored;
+            }
+            var note = new MatchIssue(shown,0,new[]{worker.Id,rival,-1},rival,IssueTest.None)
+                { description="Private \"obstruction\" / é" };
+            var retained = Check(Request(1,3,6),note,source.InputCount,0);
+            Require(retained.Fork(1).SaveState().SequenceEqual(state) && note.selected.SequenceEqual(new[]{worker.Id}) &&
+                note.inspected==0 && !note.contacts.Any(c=>c.id==rival) &&
+                note.admin.Select(i=>i.scope).SequenceEqual(new[]{"Clock","Actor","Future","Type","Future"}) &&
+                note.admin[1].field==hp && note.admin[1].value==health+5 && note.admin[1].revision==0 &&
+                note.admin[2].field==hp && note.admin[2].value==health+10 && note.admin[2].revision==1 &&
+                !note.admin.Last().accepted && note.admin.Last().applied==beforeRefusal+1 &&
+                !retained.Input(beforeRefusal).Accepted, "Wrong refusal, scope or private contact");
+            Check(Request(1,3,6),new MatchIssue(shown,0,Array.Empty<int>(),site,IssueTest.FinishQueue),source.InputCount,5);
+            var replay = new RidgeWatch(source);
+            replay.Seek(1,beforeRefusal);
+            string? Replay(int viewer, int at) => replay.CaptureIssue(library,viewer,1,at).GetAwaiter().GetResult();
+            Require(Replay(2,beforeRefusal)==null && Replay(0,beforeRefusal+1)==null,
+                "Replay admitted an unknown viewer or stale step");
+            var seat = new MatchIssue(replay.Display(0),0,new[]{worker.Id},worker.Id,IssueTest.Actor,beforeRefusal);
+            Check(Replay(0,beforeRefusal)!,seat,beforeRefusal,7);
+            Require(seat.admin.All(item=>item.accepted) && replay.Applied==beforeRefusal,
+                "Replay changed the cursor or included a future refusal");
+            var east = new MatchIssue(replay.Display(1),1,new[]{worker.Id},0,IssueTest.Position,beforeRefusal);
+            Check(Replay(1,beforeRefusal)!,east,beforeRefusal,4);
+            Require(east.admin.Length==0 && east.selected.Length==0 &&
+                !east.contacts.Any(c=>c.id==worker.Id), "Private edit or hidden selection crossed views");
+            RejectRecording(()=>new MatchIssue(shown,1,Array.Empty<int>(),0,IssueTest.Position), "foreign live seat");
+            RejectRecording(()=>new MatchIssue(replay.Display(-1),0,Array.Empty<int>(),0,IssueTest.Position,beforeRefusal),
+                "audience substituted for seat");
+            RejectRecording(()=>library.FinishIssue("../outside",note,Serialize), "capture path traversal");
+            string stale = Request(1,3,6);
+            RejectRecording(()=>library.FinishIssue(stale,east,Serialize), "mismatched replay cursor");
+            Require(!Directory.Exists(Path.Combine(root,stale)) && state.SequenceEqual(game.SaveState()) &&
+                recording.InputCount==source.InputCount, "Failed export was published or changed the authority");
+            // A replay may stop between the accepted Step and the clock update.
+            // The only legal next operation at that point is the step itself.
+            Order(game,0,Maneuver.Step,0);
+            Require(Request(1,3,6)=="ERROR","Live capture admitted a pending step");
+            var pending = new RidgeWatch(recording.Capture());
+            pending.Seek(1);
+            var wait = new MatchIssue(pending.Display(0),0,Array.Empty<int>(),site,IssueTest.FinishQueue,pending.Applied);
+            Check(pending.CaptureIssue(library,0,1,pending.Applied).GetAwaiter().GetResult()!,wait,pending.Applied,5);
+            Require(game.StepPending && game.Tick==1,"Export applied an administrative action to the live game");
+            Console.WriteLine("PASS private solo + paused replay exports, same-tick refusal, scoped edits, selection and seat privacy, scenario rerun and storage failure");
         }
 
         internal static void MatchStorageChecks()
@@ -67,6 +172,9 @@ namespace Crossing
                         library.List().Single().Id == first.Id, "Changed the last valid slot");
                     library.Read(first.Id).Verify();
                 }
+
+                IssueChecks(library);
+                Preserved();
 
                 string path = Path.Combine(folder,Guid.NewGuid().ToString("N")+".crossing-match");
                 foreach (bool crash in new[]{true,false})

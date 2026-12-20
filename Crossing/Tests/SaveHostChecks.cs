@@ -113,6 +113,35 @@ internal static partial class NetworkChecks
             Require(game.Paused && game.ConfigRevision == 1 && view.Config.HealthPercent == 150 &&
                 Headquarters(view).Jobs.Single().Kind == Hull.Patrol && view.Stock == opening.Stock - view.Config.Price(Hull.Patrol),
                 "A save overtook the pause, price or paid job");
+            // A private helper request is fenced by the decision the desk
+            // has consumed. Preserve a real rejection at the same paused tick.
+            SavedReport(session,v=>v.Paused && v.ConfigRevision==1 && Headquarters(v).Queued==1,"Paused capture");
+            Require(link.Send(new Directive(Maneuver.Tune,8,160,0)),"Stale tune frame");
+            long sequence=link.SubmittedOrders;
+            Wait(()=>
+            {
+                while (link.TryReadReceipt(out var receipt))
+                    if (receipt.Sequence==sequence) return receipt.Result.Stage==RidgeOrderStage.Refused;
+                return false;
+            },"Stale tune refusal");
+            var current=link.Latest!;
+            Require(session.CaptureIssue(current.Tick,current.ConfigRevision,sequence-1).Result==null,
+                "Admitted a capture without the latest decision");
+            var pending=session.CaptureIssue(current.Tick,current.ConfigRevision,sequence);
+            SavedReport(session,_=>pending.IsCompleted,"Local issue request");
+            string id=pending.Result ?? throw new InvalidOperationException("Host did not stage the issue");
+            var issue=new MatchIssue(current,0,new[]{Headquarters(current).Id},Headquarters(current).Id,IssueTest.Actor);
+            library.FinishIssue(id,issue,item=>System.Text.Json.JsonSerializer.Serialize(item,
+                new System.Text.Json.JsonSerializerOptions { IncludeFields=true, IgnoreReadOnlyProperties=true }));
+            string folder=Path.Combine(Path.GetDirectoryName(library.Folder)!,MatchLibrary.IssueFolder,id);
+            var exported=RecordedMatch.Decode(File.ReadAllBytes(Path.Combine(folder,"match.rcm")));
+            exported.Verify();
+            ScenarioScript.Run(File.ReadAllText(Path.Combine(folder,"steps.json")),exported).Verify();
+            Require(!issue.admin.Last().accepted && issue.admin.Last().action=="Tune" && issue.tick==held.EndTick &&
+                issue.applied==held.InputCount+1 && link.Latest!.Paused && link.Latest.ConfigRevision==1 &&
+                library.List().Length==2 && library.Read(library.List().Single(e=>e.Title==paused).Id).FinalFingerprint==held.FinalFingerprint,
+                "Capture lost the refusal, changed the live game or published a new slot");
+            Console.WriteLine("PASS private owner pipe, exact refused edit, reopened scenario and untouched player library");
         }
         var entries = library.List();
         Require(entries.Length == 2 && entries.All(e => e.CanResume), "Quitting solo published a concession");
@@ -192,6 +221,8 @@ internal static partial class NetworkChecks
             SavedReport(guest, v => v.Tick > 0, "Saved guest start");
             session.Save("Host cannot save");
             guest.Save("Guest cannot save");
+            Require(session.CaptureIssue(1,0,1).Result==null && guest.CaptureIssue(1,0,1).Result==null,
+                "Private capture exposed to a live pair");
             Require(!session.CanSave && !guest.CanSave && !session.Saving && !guest.Saving &&
                 session.Link.Send(new Directive(Maneuver.Train, Headquarters(west).Id, (int)Hull.Patrol)), "Paired save exposed");
             SavedReport(session, v => Headquarters(v).Queued == 1, "Saved pair payment");

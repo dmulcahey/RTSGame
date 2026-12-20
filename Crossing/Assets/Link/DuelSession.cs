@@ -14,7 +14,8 @@ namespace Crossing
         // Startup and save requests use only the launching process's pipes.
         // A player invite grants no access to this channel.
         internal const string LibraryPipe = "CROSSING_MATCH_PIPE";
-        internal const int LibraryPipeVersion = 2;
+        internal const int LibraryPipeVersion = 3;
+        internal const byte SaveRequest = 1, IssueRequest = 2;
         internal const string RecordingLow = "RECORDING_LOW", RecordingStopped = "RECORDING_STOPPED",
             ReplayUnavailable = "REPLAY_UNAVAILABLE";
         private readonly bool localLibrary, restoring;
@@ -113,6 +114,38 @@ namespace Crossing
         private static BinaryWriter Requests(Process child) =>
             new BinaryWriter(child.StandardInput.BaseStream, Encoding.UTF8, leaveOpen:true);
 
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || CROSSING_DIAGNOSTICS || NET7_0_OR_GREATER
+        // Shares the save fence and owner pipe, never a network channel. Only
+        // the helper can freeze the recording and assign its exact cursor.
+        public Task<string?> CaptureIssue(int tick, int revision, long decided)
+        {
+            lock (state)
+            {
+                if (!CanSave || host == null || Link?.Latest is not { Paused:true } v ||
+                    v.Tick != tick || v.ConfigRevision != revision || decided != Link.SubmittedOrders)
+                    return Task.FromResult<string?>(null);
+                var pending = Task.Run(() =>
+                {
+                    try
+                    {
+                        using (var writer = Requests(host))
+                        {
+                            writer.Write(IssueRequest);
+                            writer.Write(decided);
+                            writer.Write(tick);
+                            writer.Write(revision);
+                        }
+                        string? reply = host.StandardOutput.ReadLine();
+                        return reply != null && Guid.TryParseExact(reply, "N", out _) ? reply : null;
+                    }
+                    catch (Exception e) when (e is IOException or InvalidOperationException) { return null; }
+                });
+                save = pending;
+                return pending;
+            }
+        }
+#endif
+
         public void Save(string title, IReadOnlyList<PlanRow>? plan = null)
         {
             lock (state)
@@ -142,6 +175,7 @@ namespace Crossing
                     {
                         using (var writer = Requests(host))
                         {
+                            writer.Write(SaveRequest);
                             writer.Write(through);
                             writer.Write(title);
                             writer.Write(draft);

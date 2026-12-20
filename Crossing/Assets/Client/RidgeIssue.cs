@@ -1,0 +1,231 @@
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || CROSSING_DIAGNOSTICS
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+using static Crossing.FieldHud;
+
+namespace Crossing
+{
+    internal sealed partial class DuelDesk
+    {
+        private IssueDraft? issueDraft;
+
+        // One modal for both desks. Bind the source before any free text is
+        // accepted. A replacement session, cursor or seat cannot inherit it.
+        internal sealed class IssueDraft
+        {
+            internal readonly DuelSession? Owner;
+            internal readonly RidgeWatch? Player;
+            internal readonly int Viewer, Applied, Tick, Revision;
+            internal int Subject;
+            internal IssueTest Test;
+            internal string Text = "";
+            internal Task<string>? Writing;
+
+            internal IssueDraft(DuelSession? owner, RidgeWatch? player, int viewer, DuelView v, int id, bool test)
+            {
+                Owner=owner;
+                Player=player;
+                Viewer=viewer;
+                Applied=player?.Applied ?? -1;
+                Tick=v.Tick;
+                Revision=v.ConfigRevision;
+                Subject=id;
+                Test=test ? IssueTest.Position : IssueTest.None;
+            }
+
+            internal bool SamePosition(DuelSession? owner, RidgeWatch? player, int viewer, DuelView? v) =>
+                Owner==owner && Player==player && Viewer==viewer && Applied==(player?.Applied ?? -1) &&
+                v!=null && Tick==v.Tick && Revision==v.ConfigRevision &&
+                (viewer==RidgeWatch.All ? v.PublicAudience : !v.PublicAudience && v.Seat==viewer);
+
+            internal void Edit(RidgeBindings keys,string input)
+            {
+                keys.Context=RidgeFocus.Text;
+                if (Writing!=null) return;
+                foreach (char c in input)
+                {
+                    if (c=='\b')
+                    {
+                        if (Text.Length!=0) Text=Text.Substring(0,Text.Length-1);
+                    }
+                    else if (Text.Length<160 && !char.IsControl(c) && !char.IsSurrogate(c)) Text+=c;
+                }
+            }
+        }
+
+        private int IssueViewer => watch==null ? 0 : watchPov;
+        private bool IssueAvailable => library!=null && ridge!=null && view!=null &&
+            (watch!=null ? session==null && playingEntry?.CanWatch==true && watch.Playback &&
+                watch.PlaybackPaused && !seeking && !sliding && watch.Tick==view.Tick &&
+                (watchPov==RidgeWatch.All ? watch.CanWatchAll && view.PublicAudience :
+                 watchPov is 0 or 1 && !view.PublicAudience && view.Seat==watchPov) :
+                adminOpen && !adminClosing && SoloAdmin(view) && view.Paused && CanSaveMatch &&
+                receiptLink==session?.Link && submitted==decided);
+
+        private void IssueButtons(float x,float y,DuelView v)
+        {
+            bool enabled=IssueAvailable && issueDraft==null;
+            int viewer=IssueViewer, actor=watch==null ? adminId : 0, epoch=adminEpoch;
+            var player=watch;
+            var owner=session;
+            int applied=player?.Applied ?? -1;
+            void Open(bool test)
+            {
+                if (!enabled || !IssueAvailable || view==null || issueDraft!=null || session!=owner || watch!=player ||
+                    IssueViewer!=viewer || applied!=(watch?.Applied ?? -1) || view.Tick!=v.Tick ||
+                    view.ConfigRevision!=v.ConfigRevision || epoch!=adminEpoch || test && v.PublicAudience) return;
+                if (test && player!=null && v.Units.Length!=0) actor=v.Units[0].Id;
+                issueDraft=new IssueDraft(owner,player,viewer,v,actor,test);
+                ui.Blur();
+                painted=Sheet.None;
+            }
+            ui.Button(new Rect(x,y,110,43),"Capture issue",()=>Open(false),enabled:enabled,size:14);
+            ui.Button(new Rect(x+116,y,159,43),v.PublicAudience ? "Choose seat for test" : "Create test from here",
+                ()=>Open(true),enabled:enabled && !v.PublicAudience,size:14);
+        }
+
+        private void CloseIssue()
+        {
+            issueDraft=null;
+            ui.Blur();
+            painted=Sheet.None;
+        }
+
+        // KeyboardInput returns immediately after this call, before F-keys,
+        // shortcuts, camera controls, replay transport or administrative edits.
+        private void IssueInput(IssueDraft draft)
+        {
+            draft.Edit(keys,Input.inputString);
+            if (!draft.SamePosition(session,watch,IssueViewer,view) || keys.Down(RidgeKey.Cancel))
+            { CloseIssue(); return; }
+            if (!SheetReady) return;
+            if (Input.GetMouseButtonDown(0)) { ui.Blur(); ui.Hit(Pointer,true); }
+            else if (Input.GetKeyDown(KeyCode.Tab)) ui.Traverse(RidgeBindings.Shift ? -1 : 1);
+            else if (keys.Down(RidgeKey.Confirm))
+            {
+                if (ui.Browsing) ui.Activate();
+                else if (draft.Writing==null) ExportIssue(draft);
+                else if (draft.Writing.IsCompleted) CloseIssue();
+            }
+        }
+
+        private MatchIssue.Receipt[] IssueReceipts(DuelView v)
+        {
+            if (watch!=null || receiptLink!=session?.Link) return Array.Empty<MatchIssue.Receipt>();
+            var recent=new List<MatchIssue.Receipt>(receiptCount);
+            for (int i=receiptCount; i>0; --i)
+            {
+                var r=receipts[(receiptCursor+receipts.Length-i)%receipts.Length];
+                var result=r.Result;
+                if (result.Seat!=v.Seat || result.Tick>v.Tick) continue;
+                recent.Add(new MatchIssue.Receipt { sequence=r.Sequence, tick=result.Tick, unit=result.Unit,
+                    ticket=result.Ticket, action=r.Decision ? r.Order.Action.ToString() : "Update",
+                    stage=result.Stage.ToString(), reason=result.Reason.ToString() });
+            }
+            return recent.ToArray();
+        }
+
+        private void ExportIssue(IssueDraft draft)
+        {
+            var v=view;
+            if (draft!=issueDraft || draft.Writing!=null || v==null || !IssueAvailable ||
+                !draft.SamePosition(session,watch,IssueViewer,v) ||
+                !MatchIssue.Allowed(draft.Test,v,RidgeSelection.Find(v,draft.Subject))) return;
+            var local=library!;
+            var camera=ridge!.CameraPath;
+            var lens=ridge.Lens;
+            var c=camera.SurveyCentre;
+            var t=lens.transform;
+            var pipeline=GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+            var issue=new MatchIssue(v,draft.Viewer,watch==null ? selected.ToArray() : Array.Empty<int>(),
+                draft.Subject,draft.Test,draft.Applied)
+            {
+                description=draft.Text.Trim(), receipts=IssueReceipts(v),
+                build=Application.version+" / "+Application.buildGUID, engine=Application.unityVersion,
+                graphics=SystemInfo.graphicsDeviceType.ToString(), quality=QualitySettings.names[QualitySettings.GetQualityLevel()],
+                width=lens.pixelWidth, height=lens.pixelHeight, effects=RidgeEffects.Detail,
+                vSync=QualitySettings.vSyncCount, targetFrameRate=Application.targetFrameRate,
+                renderScale=pipeline!=null ? pipeline.renderScale : 1, lodBias=QualitySettings.lodBias,
+                pose=new[]{c.x,c.y,c.z,camera.Distance,t.eulerAngles.x,t.eulerAngles.y}, fov=lens.fieldOfView,
+                eye=new[]{t.position.x,t.position.y,t.position.z}
+            };
+            var stage=watch==null ? session!.CaptureIssue(v.Tick,v.ConfigRevision,decided) :
+                watch.CaptureIssue(local,draft.Viewer,draft.Tick,draft.Applied);
+            // Only immutable data and managed JSON fields cross this boundary.
+            // Retire drains the export even if the user closes the panel.
+            draft.Writing=Task.Run(async () =>
+            {
+                try
+                {
+                    string? id=await stage.ConfigureAwait(false);
+                    if (id==null) return "Position changed or recording unavailable. Capture again while paused.";
+                    local.FinishIssue(id,issue,item=>JsonUtility.ToJson(item));
+                    return $"Saved privately in {MatchLibrary.IssueFolder}/{id}";
+                }
+                catch (Exception) { return "Could not save this capture. Check private storage and try again."; }
+            });
+            Retire(draft.Writing);
+            painted=Sheet.None;
+        }
+
+        private void DrawIssue(IssueDraft draft)
+        {
+            var v=view!;
+            float x=(ui.W-608)*.5f, y=(ui.H-358)*.5f;
+            ui.Block(new Rect(0,0,ui.W,ui.H));
+            ui.Card(new Rect(x-22,y-16,652,390));
+            bool test=draft.Test!=IssueTest.None;
+            ui.Text(new Rect(x,y,608,36),test ? "Create test from here" : "Capture issue",24,White,true);
+            ui.Fit(new Rect(x,y+42,608,27),$"Tick {draft.Tick:N0}   ·   Private recording includes both sides. Nothing is shared.",16,Quiet);
+            if (draft.Writing!=null)
+            {
+                ui.Fit(new Rect(x,y+131,608,39),draft.Writing.IsCompleted ? draft.Writing.Result :
+                    "Saving the recording and checking the position…",17,Mint);
+                ui.Button(new Rect(x,y+301,608,44),"Close",CloseIssue,true);
+                return;
+            }
+            ui.Label(x,y+78,"SHORT DESCRIPTION   /   OPTIONAL",Mint,512);
+            ui.Fill(new Rect(x,y+105,608,42),Blue);
+            string tail=draft.Text;
+            while (tail.Length>0 && ui.LabelWidth(tail+"│",17,false,false)>578) tail=tail.Substring(1);
+            ui.Text(new Rect(x+10,y+105,586,42),tail+"│",17,White);
+            var subject=RidgeSelection.Find(v,draft.Subject);
+            if (test)
+            {
+                void Next()
+                {
+                    int i=Array.FindIndex(v.Units,u=>u.Id==draft.Subject);
+                    draft.Subject=v.Units[(i+1)%v.Units.Length].Id;
+                    draft.Test=IssueTest.Actor;
+                }
+                ui.Button(new Rect(x,y+159,192,36),"Next visible subject",Next,enabled:v.Units.Length>0);
+                ui.Fit(new Rect(x+208,y+159,400,36),subject==null ? "No subject" :
+                    $"{(subject.Seat==v.Seat ? "Own" : "Rival")} {subject.Kind} #{subject.Id}",17,White);
+                void Option(float offset,float width,string text,IssueTest choice)
+                {
+                    ui.Button(new Rect(x+offset,y+203,width,39),text,()=>draft.Test=choice,
+                        enabled:MatchIssue.Allowed(choice,v,subject),active:draft.Test==choice,size:15);
+                }
+                Option(0,108,"Position",IssueTest.Position);
+                Option(114,112,"HP and place",IssueTest.Actor);
+                Option(232,111,"Arrive",IssueTest.Arrive);
+                Option(349,131,"Clear queue",IssueTest.FinishQueue);
+                Option(486,122,"Lose sight",IssueTest.LoseSight);
+                ui.Fit(new Rect(x,y+253,608,30),draft.Test is IssueTest.Actor or IssueTest.Position ?
+                    "Check tick, revision and resources. HP and place adds the subject’s health and position." :
+                    "Wait up to 60 seconds in a separate simulation branch with no new AI orders.",15,Quiet);
+            }
+            else ui.Text(new Rect(x,y+167,608,70),"Includes this camera, visible contacts and your order history.",16,Quiet);
+            ui.Button(new Rect(x,y+301,166,44),"Cancel",CloseIssue);
+            ui.Button(new Rect(x+174,y+301,434,44),test ? "Save private test" : "Save private issue",
+                ()=>ExportIssue(draft),true,IssueAvailable && MatchIssue.Allowed(draft.Test,v,subject));
+        }
+    }
+}
+#endif

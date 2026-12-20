@@ -15,7 +15,7 @@ namespace Crossing
         internal readonly Side West;
         private readonly BinaryReader input;
         private readonly TextWriter replies, notices;
-        private Task<(long Through, string Title, PlanRow[] Draft)?>? request;
+        private Task<(long Through, string? Title, PlanRow[] Draft, int Tick, int Revision)?>? request;
         private Task? writing;
         private (string Title, RecordedMatch Frozen)? completed;
         private MatchRecording? capture;
@@ -83,9 +83,20 @@ namespace Crossing
             if (solo) request = Task.Run(Next);
         }
 
-        private (long Through, string Title, PlanRow[] Draft)? Next()
+        private (long Through, string? Title, PlanRow[] Draft, int Tick, int Revision)? Next()
         {
-            try { return (input.ReadInt64(), input.ReadString(), PlanRow.Read(input)); }
+            try
+            {
+                byte kind = input.ReadByte();
+                long through = input.ReadInt64();
+                if (through < 0) throw new InvalidDataException();
+                return kind switch
+                {
+                    DuelSession.SaveRequest => (through, input.ReadString(), PlanRow.Read(input), -1, -1),
+                    DuelSession.IssueRequest => (through, null, Array.Empty<PlanRow>(), input.ReadInt32(), input.ReadInt32()),
+                    _ => throw new InvalidDataException()
+                };
+            }
             catch (IOException) { return null; }
             catch (InvalidDataException) { Reply("ERROR"); return null; }
         }
@@ -106,10 +117,12 @@ namespace Crossing
             if (request == null || !request.IsCompleted || writing is { IsCompleted: false }) return;
             var next = request.GetAwaiter().GetResult();
             if (next == null) { request = null; return; }
-            var (through, title, draft) = next.Value;
+            var (through, title, draft, tick, revision) = next.Value;
             if (through > received) return;
             request = Task.Run(Next);
-            if (!game.Solo || !game.BothReady || game.Tick == 0 || game.Winner != -1)
+            if (!game.Solo || !game.BothReady || game.Tick == 0 || game.Winner != -1 ||
+                title == null && (!game.Paused || game.StepPending || through != received ||
+                    game.Tick != tick || game.ConfigRevision != revision || game.Recording == null))
             {
                 Reply("ERROR");
                 return;
@@ -122,7 +135,11 @@ namespace Crossing
             catch (Exception e) when (HostRecordings.OptionalCaptureError(e)) { Reply("ERROR"); return; }
             writing = Task.Run(() =>
             {
-                try { Library.Store(title, frozen, draft); Reply(positionOnly ? "POSITION" : "SAVED"); }
+                try
+                {
+                    if (title == null) Reply(Library.StageIssue(frozen));
+                    else { Library.Store(title, frozen, draft); Reply(positionOnly ? "POSITION" : "SAVED"); }
+                }
                 catch (MatchLibrary.InsufficientSpace) { Reply("SPACE"); }
                 catch (ArgumentException) { Reply("TITLE"); }
                 catch (Exception e) when (HostRecordings.OptionalCaptureError(e)) { Reply("ERROR"); }

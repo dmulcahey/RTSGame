@@ -74,6 +74,7 @@ internal static partial class Checks
     internal static readonly Entry[] Suites =
     {
         new("SIGHT_SHOT", Policy.Managed, "combat interface", DuelChecks.SightShot),
+        new("LEGAL_EXPLORE", Policy.Managed, "movement harvest combat bridges landing", DuelChecks.LegalExploration),
         new("WATCH_PRESSURE", Policy.Managed, "movement combat", DuelChecks.WatchPressure),
         new("SCALE_OPENING", Policy.Managed, "movement harvest", DuelChecks.OpeningDeliveries),
         new("SCALE_HARVEST", Policy.Managed, "harvest alloy rare", DuelChecks.ScaleHarvest),
