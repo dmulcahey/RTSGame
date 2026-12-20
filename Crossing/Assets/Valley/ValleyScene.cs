@@ -163,6 +163,8 @@ namespace Crossing
                 alloy.SetFloat("_FlushDeck",1);
                 apron.SetFloat("_FlushDeck",1);
                 stone.SetFloat("_FlushDeck",1);
+                stone.SetVector("_LandscapeRim",new Vector4(ValleyTerrain.EstuaryFlank*.001f,
+                    -ValleyTerrain.DivideReach,0,0));
                 stone.SetVector("_WardDriveSize",new Vector4(RidgeSettlements.DriveHalfWidth,RidgeSettlements.DriveReach,0,0));
                 BindStreets(RidgeMap.Reference);
             }
@@ -780,6 +782,13 @@ namespace Crossing
                 }
             }
             DrawWatershed(false, true);
+            if (next?.Flanks==true)
+                foreach (int side in new[]{-1,1})
+                {
+                    var line=Draw("Upland feeder",ValleyTerrain.UtilityLines(next,side),fieldWorks,false);
+                    line.gameObject.layer=RiverMirror.Landscape;
+                    northTiles.Add(line);
+                }
             if (next == null || !next.Frontier) return;
             if (next.Coast is { } coast)
             {

@@ -61,7 +61,11 @@ An opponent must see both the producer and its bay to see the assembly. Scouting
 
 ### Work the coast
 
-Use **Map → Roll new map** for a coastal board. Choose a worker, select **Dock** and position it with clear dry access and room for a vessel to leave. Check the berth before ordering. Once construction finishes, select the dock to launch a vessel. A blocked exit can hold a paid job. Move the obstruction and check the queue in **J**.
+Open **Map** and choose **Roll new map**. If an inland board is selected, choose **Random each game** first to return to the coastal default. New coastal surveys are 710 m wide on Compact and 790 m on Standard. Older saved boards keep their original shores.
+
+The sea runs behind both home districts. Sail round the headland into the northern basin, cross past the islands and turn down the opposite shore to land behind a base. The central river stays separate. Scout the return beach for rare ore and the water for shoals. Two adjoining woodlots screen the direct approach inland. Bring an empty worker to clear a way through, or go around the trees.
+
+Choose a worker, select **Dock** and position it with clear dry access and room for a vessel to leave. Check the berth before ordering. Once construction finishes, select the dock to launch a vessel. A blocked exit can hold a paid job. Move the obstruction and check the queue in **J**.
 
 | Role | Far Shore | Custodians | Order |
 | --- | --- | --- | --- |

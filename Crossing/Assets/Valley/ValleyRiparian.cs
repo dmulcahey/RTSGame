@@ -6,6 +6,8 @@ namespace Crossing
 {
     internal static partial class ValleyTerrain
     {
+        internal const float ReturnCrown = 3.69f;
+
         // CU-N01 and FS-N01. Small wind-pruned colonies run inland from the
         // broken shore. Only the surveyed woodlots carry a continuous canopy.
         internal static void Riparian(RidgeMap map,RidgeCoast coast,ValleyMesh plants)
@@ -108,6 +110,51 @@ namespace Crossing
             }
             for(int x=RidgeLayout.OriginX-coast.SideStart;x<RidgeLayout.OriginX+coast.SideStart;x+=sites.Next(14300,29800))
                 Drift(x,coast.BaseY+sites.Next(-15600,9300),new Vector2(Skew(1.6f),1).normalized,true);
+
+            // The first windbreak behind the service beach follows moist
+            // contours. Leave the working strand, existing fellable groves
+            // and extraction shelves free. These are presentation instances.
+            var timber=new System.Random(map.Dress(1)^512311);
+            const int cover=(int)(ReturnCrown*1000f+.5f);
+            float Cone(float span)=>(float)(timber.NextDouble()*2-1)*span;
+            for(int bank=0;bank<2;bank++)
+            {
+                int sign=2*bank-1;
+                int district=map.Dress(bank);
+                for(int y=coast.BaseY+timber.Next(9000,24600);y<coast.Bottom-9000;y+=timber.Next(12700,23700))
+                {
+                    int d=timber.Next(7800,40100);
+                    int u=RidgeLayout.OriginX+sign*(coast.SideStart+d);
+                    var p=RidgeField.World(u,y,map.Station);
+                    float wet=Hollow(district,p.x,p.z);
+                    float scale=.86f+.54f*wet;
+                    float rise=Cone(4.2f);
+                    int count=timber.Next(10,24);
+                    float length=timber.Next(9,18);
+                    for(int k=0;k<count;k++)
+                    {
+                        float t=Cone(1);
+                        int v=y+Mathf.RoundToInt(1000*length*t);
+                        int x=u+Mathf.RoundToInt(1000*(rise*t+Cone(4.2f)+3.8f*t*t));
+                        if (Mathf.Abs(x-RidgeLayout.OriginX)<coast.SideStart+cover ||
+                            !coast.Dry(x,v,apron,apron)) continue;
+                        bool taken=false;
+                        foreach(var lot in reserve)
+                            if(Mathf.Abs(x-lot.X)<=lot.Width+cover && Mathf.Abs(v-lot.Y)<=lot.Depth+cover)
+                            { taken=true;break; }
+                        if(taken) continue;
+                        float open=1-.57f*t*t;
+                        string tree=timber.Next(5)==0 ? "LarchWide" : "FirWide";
+                        float radius=(ReturnCrown-RidgePlanting.WindMargin)/PlantRadius(tree,map.Scale);
+                        float height=(7.6f+Cone(2.6f))*scale*open;
+                        float width=Mathf.Min(radius,height*(1.33f+Cone(.32f)));
+                        var root=RidgeField.World(x,v,map.Station);
+                        root.y=map.Grade(x,v)*.001f-.29f;
+                        plants.AddStand(tree,Matrix4x4.TRS(root,Quaternion.Euler(0,timber.Next(360),0),
+                            new Vector3(width,height,width*(.9f+Cone(.10f)))));
+                    }
+                }
+            }
 
             // Cross the actual corners on an oblique bearing. On islands the
             // longer tails meet in the sheltered interior, leaving bare points.

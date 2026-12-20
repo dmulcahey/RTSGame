@@ -29,6 +29,7 @@ Shader "Crossing/ValleySurface"
         _FieldCuts("West and east field skew and offset", Vector) = (0,0,0,0)
         [HideInInspector] _Drill("Drill spacing and bend", Vector) = (1,0,0,0)
         [HideInInspector] _PlantingPhase("Row phase", Float) = 0
+        [HideInInspector] _LandscapeRim("Shared watershed edges", Vector) = (0,0,0,0)
         [HideInInspector] _FootingCuts("Visible foundation sections", 2D) = "black" {}
         [HideInInspector] _FootingGrid("Foundation grid origin, scale and count", Vector) = (0,0,0,0)
         [HideInInspector] _FootingShape("Foundation half axes, inset and trim", Vector) = (0,0,0,0)
@@ -91,7 +92,7 @@ Shader "Crossing/ValleySurface"
             CBUFFER_START(UnityPerMaterial)
                 float _Surface, _FlushDeck, _BypassZ, _Cultivated;
                 float4 _RouteExtent, _ShelfBays, _ShelfLanes, _WorksPlan;
-                float4 _HighBank, _LowBanks;
+                float4 _HighBank, _LowBanks, _LandscapeRim;
                 float4 _FieldCuts, _Drill;
                 float _PlantingPhase;
                 float4 _FootingGrid, _FootingShape;
@@ -1239,6 +1240,32 @@ Shader "Crossing/ValleySurface"
                         n=Relief(i.world,closeUV,n,grain,.76*wear*nearWeight);
                         albedo*=lerp(1,clamp(.32+2.46*ledge,.4,1.75),nearWeight*wear);
                     }
+                    // Signed metres from the same embankment that carries
+                    // the feeder line. Let the tracks dissolve into the pass.
+                    float verge=abs(i.edges.z);
+                    UNITY_BRANCH
+                    if (verge<116)
+                    {
+                        float band=smoothstep(-206,-119,p.y)*(1-smoothstep(460,650,p.y));
+                        float working=band*(1-smoothstep(28,102,verge))*(1-talus);
+                        float2 field=float2(i.edges.z*.019,p.y*.013+.18*strataFine);
+                        float2 div=abs(frac(field)-.5);
+                        float rim=1-smoothstep(.422,.496,max(div.x,div.y));
+                        float crop=frac(dot(floor(field),float2(.437,.742)));
+                        float plough=1-smoothstep(.2,.88,metres);
+                        float stubble=cos(4.45*i.edges.z+2.12*p.y)*plough;
+                        float3 harvest=lerp(float3(.047,.106,.032),float3(.32,.243,.099),crop);
+                        harvest*=.71+.84*strata+.091*stubble;
+                        albedo=lerp(albedo,harvest,.62*working*rim*(1-conifers));
+                        float edge=clamp(.62*metres,.06,3);
+                        float road=1-smoothstep(2.56-edge,2.56+edge,verge);
+                        float bed=1-smoothstep(3.1-edge,4.85+edge,verge+1.55*(strataFine-.25));
+                        float track=1-smoothstep(.14,.51+edge,abs(verge-1.30));
+                        float3 paving=lerp(float3(.22,.171,.104),float3(.074,.082,.086),road);
+                        paving*=.61+1.21*strataFine+.19*track;
+                        albedo=lerp(albedo,paving,bed*band);
+                        roughness=lerp(roughness,.69,road*band);
+                    }
                 }
                 else if (_Surface == 1 && _FlushDeck > .5 && abs(i.edges.w-21)<.1)
                 {
@@ -1764,6 +1791,29 @@ Shader "Crossing/ValleySurface"
 
                 // Follow the real flag, route and metal surfaces. Limit ring
                 // normals to thin standing water rather than the grass canopy.
+                // One belt of water-worn slate crosses both sampling grids
+                // south of the playable shelf. Match the albedo, not the
+                // tessellation. Let the original ground return gradually.
+                if (_Surface==1 && _FlushDeck>.5 && i.edges.w<-.5 &&
+                    (i.world.z< -25 || abs(i.world.x)>264))
+                {
+                    float2 distanceToRim = abs(float2(abs(i.world.x),i.world.z)-_LandscapeRim.xy);
+                    float fade=1-smoothstep(4,48,min(distanceToRim.x,distanceToRim.y));
+                    UNITY_BRANCH if (fade>0)
+                    {
+                        float2 strike=float2(i.world.x*.81+i.world.z*.69,
+                            i.world.z*.57-i.world.x*.48+i.world.y*.66);
+                        float3 lode=SAMPLE_TEXTURE2D(_Stone,sampler_Stone,strike*float2(.036,.087)).rgb;
+                        float3 earth=SAMPLE_TEXTURE2D(_Soil,sampler_Stone,strike*.031+.31*lode.r).rgb;
+                        float slope=1-smoothstep(.58,.95,normalize(i.normal).y+.27*(lode.r-.35));
+                        float3 patch=lerp(float3(.048,.086,.035),float3(.174,.169,.067),
+                            smoothstep(.056,.142,earth.r));
+                        float3 cliff=float3(.21,.19,.15)*(.26+1.71*lode+1.19*earth);
+                        float3 blend=lerp(patch*(.51+1.7*lode),cliff,slope);
+                        albedo=lerp(albedo,blend,fade);
+                        roughness=lerp(roughness,.8,fade);
+                    }
+                }
                 float rainTip = 0;
                 UNITY_BRANCH if (_RidgeClimate.y > .001 && _Surface < 2.5 && _FlushDeck > .5)
                 {

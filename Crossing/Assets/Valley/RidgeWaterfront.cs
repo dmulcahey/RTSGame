@@ -97,7 +97,7 @@ namespace Crossing
             {
                 var a=RidgeField.World(box.L,box.B,map.Station);
                 var b=RidgeField.World(box.R,box.T,map.Station);
-                const float r=ValleyTerrain.StrandRadius;
+                float r=map.Flanks ? ValleyTerrain.ReturnCrown : ValleyTerrain.StrandRadius;
                 visible.Add(Rect.MinMaxRect(a.x-r,a.z-r,b.x+r,b.z+r));
             }
             if (view!=null)
@@ -116,8 +116,8 @@ namespace Crossing
                 else if (!RidgeStats.Mobile(unit.Kind))
                 {
                     var lot=new RidgeSite(unit);
-                    if (map.Flanks && lot.Y-lot.HalfY>coast.ShelfTop+ValleyTerrain.StrandRadius*1000 &&
-                        Mathf.Abs(lot.X-RidgeLayout.OriginX)+lot.HalfX<coast.SideStart-ValleyTerrain.StrandRadius*1000)
+                    if (map.Flanks && lot.Y-lot.HalfY>coast.ShelfTop+ValleyTerrain.ReturnCrown*1000 &&
+                        Mathf.Abs(lot.X-RidgeLayout.OriginX)+lot.HalfX<coast.SideStart-ValleyTerrain.ReturnCrown*1000)
                         continue;
                     Reserve((lot.X-lot.HalfX,lot.Y-lot.HalfY,lot.X+lot.HalfX,lot.Y+lot.HalfY));
                 }

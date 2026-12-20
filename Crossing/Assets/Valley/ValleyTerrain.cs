@@ -850,9 +850,10 @@ namespace Crossing
             return Mathf.Lerp(Profile(start),Profile(start+8),(z-start)*.125f);
         }
 
+        internal const float DivideReach = 4*TileDepth*GridPitch;
         private static ValleyMesh Divide(float north, RidgeMap? survey, bool reflected, ValleyMesh? forest)
         {
-            const float flank = EstuaryFlank/1000f, reach = 400;
+            const float flank = EstuaryFlank/1000f, reach = DivideReach;
             bool tidal = north < Extent;
             float far = tidal ? north + RidgeCoast.Reach/1000f + EstuaryFade : reach;
             var mesh = new ValleyMesh { SmoothSharedVertices = true };
@@ -1001,6 +1002,22 @@ namespace Crossing
                     h=Mathf.Lerp(h,TidalReturn(survey,x,z),join*Smooth(-96,-77,z));
                     if (r==flank) h=TidalReturn(survey,x,z);
                 }
+                // One public terrace follows the power line on both banks.
+                // It crosses the backs of all possible wards whether anyone
+                // occupies them or not. Bind to the land, never to a camera.
+                float reserve=survey?.Flanks==true ? r-ServiceRoad(survey,z) : 1024;
+                float cutting=0;
+                if (survey!=null && z>-241 && z<680 && Mathf.Abs(reserve)<118)
+                {
+                    cutting=ServiceReach(z);
+                    float grade=ServiceGrade(survey,z);
+                    float approach=1-Smooth(12,35,Mathf.Abs(reserve));
+                    float drift=7*(shelf-.4f)+4*(detail-.5f);
+                    float farm=(1-Smooth(48,118,Mathf.Abs(reserve)))*cutting;
+                    farm*=Smooth(survey.Margin*.001f+58,survey.Margin*.001f+98,r);
+                    h=Mathf.Lerp(h,grade+drift,farm*.64f);
+                    h=Mathf.Lerp(h,grade,approach*cutting);
+                }
                 Color wood = Color.Lerp(new Color(.12f,.24f,.16f,0),new Color(.37f,.44f,.25f,0),detail);
                 Color shale = Color.Lerp(new Color(.23f,.28f,.31f,0),new Color(.50f,.48f,.44f,0),fold);
                 Color tint = Color.Lerp(wood,shale,Smooth(28,112,h+ridge*19));
@@ -1009,16 +1026,17 @@ namespace Crossing
                 // the first bare ridges. Plant only the near, dry crowns.
                 float woods=Smooth(.32f,.63f,.73f*shelf+.41f*detail-.13f*crown);
                 woods*=Smooth(2,10,h)*(1-Smooth(84,168,h))*Smooth(26,81,gap);
-                float turnoff=Mathf.Abs(z-RoadCentre(r));
+                float turnoff=Mathf.Abs(reserve);
+                woods*=1-.67f*cutting*(1-Smooth(40,105,turnoff));
                 if (survey?.Flanks==true && r<WardBank(survey)+63)
                     woods*=Smooth(57,106,Mathf.Abs(z));
-                woods*=Smooth(6,21,turnoff);
+                woods*=Smooth(11,20,turnoff);
                 tint=Color.Lerp(tint,new Color(.063f,.122f,.074f,0),.84f*woods);
                 if (forest!=null && survey?.Flanks==true && r>survey.Margin*.001f+14 &&
                     r<636 && z> -158 && z<far+92 && woods>.12f && h>1.6f)
                     Timber(forest,x,h,z,woods);
                 return mesh.Add(new Vector3(x,h,z),Vector3.up,tint,
-                    new Vector4(woods,detail,0,reflected ? -5 : -4));
+                    new Vector4(woods,detail,reserve,reflected ? -5 : -4));
             }
 
             // Share one row of indices between adjacent strips. Skip the
@@ -1048,9 +1066,64 @@ namespace Crossing
 
         // The original off-board ward keeps its own terrace beyond the new
         // sound. The intervening water cannot drive roads through the map.
-        // A windbreak on the low saddle. Keep these outside the survey
+        // The distribution lines and trees use separate public
         // batches, so they cast no additional local or reflected shadows.
-        private static float RoadCentre(float r) => 135+19*Mathf.Sin((r-397)*.020f);
+        private static float ServiceReach(float z) =>
+            Smooth(-206,-119,z)*(1-Smooth(460,650,z));
+        private static float ServiceRoad(RidgeMap map,float z)
+        {
+            // One arc skirts the ward, a second climbs into the orchards.
+            float bend=Smooth(38,188,z)+.89f*Smooth(137,267,z);
+            return WardBank(map)+32+56*bend+29*Smooth(31,153,-z)+
+                (14*Mathf.Sin(z*.023f)+8*Mathf.Sin(z*.051f))*Smooth(54,134,Mathf.Abs(z));
+        }
+        private static float ServiceGrade(RidgeMap map,float z) =>
+            RidgeLayout.Level(WardBank(map))+16*Smooth(38,170,z)+
+                20*Smooth(176,372,z)+11*Smooth(43,188,-z);
+
+        internal static ValleyMesh UtilityLines(RidgeMap map,int side)
+        {
+            // Span lengths and sag are site dependent. Bake the two feeders,
+            // ties and field fences as one small static batch per bank.
+            var land=new ValleyMesh();
+            const uint pole=0x384142, brace=0x787a6b, cable=0x20211d, ceramic=0x879d98;
+            Vector3 Post(float z,float curb) =>
+                new Vector3(side*(ServiceRoad(map,z)+curb),ServiceGrade(map,z),z);
+            Vector3 up=Vector3.up, across=side*Vector3.right;
+            Vector3 previous=default;
+            for (int i=0;i<=15;i++)
+            {
+                float z=-117+36*i;
+                Vector3 root=Post(z,6.5f);
+                Vector3 top=root+10.6f*up;
+                land.Pipe(root-3*up,top+.32f*up,.155f,pole,5);
+                land.Beam(top-1.94f*across,top+1.94f*across,.19f,.22f,brace);
+                foreach (int bank in new[]{-1,1})
+                {
+                    Vector3 arm=across*(bank*1.64f), seat=top+arm;
+                    land.Beam(seat,top-1.26f*up,.104f,.107f,pole);
+                    land.Pipe(seat,seat+.42f*up,.152f,ceramic,5);
+                    if (i>0) land.Cable(previous+arm+.42f*up,seat+.42f*up,
+                        1.64f+.2f*bank,.047f,cable,5);
+                }
+                previous=top;
+            }
+            for (int plot=0;plot<4;plot++)
+            {
+                for(int i=0;i<=10;i++)
+                {
+                    var p=Post(51+78*plot+i*5.3f,-5.4f);
+                    land.Beam(p-1.76f*up,p+1.37f*up,.16f,.16f,brace);
+                    if(i>0)
+                    {
+                        land.Beam(previous+.96f*up,p+.96f*up,.15f,.165f,pole);
+                        land.Beam(previous+.52f*up,p+.52f*up,.11f,.12f,brace);
+                    }
+                    previous=p;
+                }
+            }
+            return land;
+        }
         private static void Timber(ValleyMesh forest,float x,float h,float z,float shade)
         {
             // Stable per lattice point. The silhouette is shared by both
@@ -2045,7 +2118,7 @@ namespace Crossing
                 // the same steep, straight-sided cut all the way to the sky.
                 float inland = Smooth(32, 153, foot);
                 float bank = Smooth(Bank, 53 + 48 * inland, across);
-                float skirt = (1 - Smooth(279, 330, across)) * (1 - Smooth(340, 400, Mathf.Abs(z)));
+                float skirt = (1 - Smooth(279, EstuaryFlank*.001f, across)) * (1 - Smooth(340, 400, Mathf.Abs(z)));
                 float warp = Mathf.PerlinNoise(87 + x * .012f, 62 + z * .011f) - .5f;
                 float u = x + 24 * warp;
                 float v = z + 15 * warp;
