@@ -200,10 +200,10 @@ namespace Crossing
                     throw new InvalidDataException("Unavailable viewpoint.");
                 pending = shot.action + "-" + shot.name;
                 Progress();
-                // A single step emits from the previous settled lens. Clearing the
-                // pose here would let Dolly sample wall time before the next
-                // lens settles, changing tracer width and particle size.
-                if (shot.action != "step") camera.DiagnosticPose = null;
+                // Steps emit from the settled lens. A hold must keep that lens
+                // through the pre-shot update too. An intermediate wall-time
+                // dolly can select a different walker LOD for the next view.
+                if (shot.action != "step" && shot.action != "hold") camera.DiagnosticPose = null;
                 switch (shot.action)
                 {
                     case "seek":
