@@ -72,6 +72,20 @@ namespace Crossing
         private static float Since(float clock,int tick,float duration) =>
             tick>0 ? Mathf.Clamp01((clock-tick/(float)Duel.Rate)/duration) : 1;
 
+        // A returning Sluice can acquire its road bearing one tick after cutting.
+        // Use the reported seam while turning away, never a cached previous
+        // frame. A redacted, exhausted or released assignment gives no offset.
+        internal static Quaternion Departure(DuelView view,Contact unit,float heading,float clock)
+        {
+            if(!unit.WorldScale || unit.State!=Work.Return || unit.Cargo<=0 ||
+                (uint)unit.NodeId>=(uint)view.Layout.SiteTotal) return Quaternion.identity;
+            float turn=Since(clock,unit.Detail.Charge,.4f);
+            if(turn>=1) return Quaternion.identity;
+            var seam=view.Layout.Site(unit.NodeId);
+            float cut=Mathf.Atan2(seam.X-unit.X,unit.Y-seam.Y)*Mathf.Rad2Deg;
+            return Quaternion.AngleAxis(Mathf.DeltaAngle(heading,cut)*(1-Ease(turn)),Vector3.up);
+        }
+
         // The model sees only the cargo in its filtered report. Scale a
         // partial final batch about the floor, leaving even one unit visible.
         private float Volume(Contact u)
@@ -94,6 +108,20 @@ namespace Crossing
             return scale;
         }
 
+        // Reuse the authored fractured ore, including all its lower levels.
+        // The three pieces are local to the machine, so sockets, grade and
+        // changes of scale apply to the whole path, even on a direct seek.
+        private Transform[] Stream(Transform body,string key,Material surface)
+        {
+            var pieces=new Transform[3];
+            for(int i=0;i<pieces.Length;i++)
+                pieces[i]=Pile(RidgeKit.Place(body,key,Vector3.zero,surface));
+            return pieces;
+        }
+
+        private static Vector3 Arc(Vector3 start,Vector3 end,float t,float rise) =>
+            Vector3.Lerp(start,end,t)+Vector3.up*(4*rise*t*(1-t));
+
         private Action<Contact,float,float> Excavator(Transform root,Material surface)
         {
             var body=RidgeKit.Place(root,Sluice,Vector3.zero,surface);
@@ -106,6 +134,7 @@ namespace Crossing
             edge=Socket(bowl,"CuttingEdge");
             var scoop=Pile(Mount(bowl,"ScoopLoad",Bite,surface));
             var hopper=Pile(Mount(body,"Hopper",HopperLoad,surface));
+            var spill=Stream(body,Bite,surface);
             return (unit,clock,travel)=>
             {
                 front.localRotation=middle.localRotation=rear.localRotation=
@@ -124,12 +153,27 @@ namespace Crossing
                 float angle=phase<1 ? dumpAngle*Ease(curl)
                     : Mathf.Lerp(dumpAngle,travelAngle,Ease(phase-1))*lift;
                 bowl.localRotation=Quaternion.Euler(-angle,0,0);
-                float feed=Ease(Mathf.InverseLerp(.55f,1,curl));
-                float size=Ore(scoop,volume*(1-feed));
+                float lifted=Ease(Mathf.InverseLerp(.55f,1,curl));
+                float bite=Mathf.SmoothStep(.15f,1,curl*4);
+                float size=Ore(scoop,volume*(1-lifted)*bite*bite*bite);
                 // A smaller bite nests deeper in the curved liner. Local
                 // offsets in metres fitted against all three bucket levels.
                 if(size>0) scoop.localPosition=Vector3.up*(size*(.024f+.040f*size)-.14f);
-                Ore(hopper,volume*feed,.012f);
+                // The first stones must cross the rim before the mound grows.
+                float heap=Ore(hopper,volume*Ease(Mathf.InverseLerp(.78f,1,curl)),.012f);
+                for(int i=0;i<spill.Length;i++)
+                {
+                    float t=(curl-.46f-.11f*i)/.32f;
+                    var piece=spill[i];
+                    if(curl>=1 || t<=0 || t>=1) { Ore(piece,0); continue; }
+                    float lane=i-1;
+                    float scale=Ore(piece,volume*.018f*Ease(t*5)*Ease((1-t)*5));
+                    var start=bowl.parent.localPosition+bowl.localRotation*
+                        (scoop.parent.localPosition+new Vector3(lane*.47f,.24f,.07f));
+                    var end=hopper.parent.localPosition+new Vector3(lane*.21f,.56f*heap,.15f);
+                    piece.localRotation=Quaternion.Euler(-135*t,35*lane,24*lane*t);
+                    piece.localPosition=Arc(start,end,t,.62f)-piece.localRotation*Vector3.up*(.18f*scale);
+                }
             };
         }
 
@@ -167,9 +211,7 @@ namespace Crossing
             var bin=Mount(lift,"TipPivot",Bin,surface);
             var load=Pile(Mount(bin,"BinLoad",BinLoad,surface));
             var outlet=Socket(bin,"Discharge");
-            var stream=new Transform[3];
-            for(int i=0;i<stream.Length;i++)
-                stream[i]=Pile(RidgeKit.Place(body,BinLoad,Vector3.zero,surface));
+            var stream=Stream(body,BinLoad,surface);
             // Preserve the fixed centre stand for historical recordings.
             int spacing=RidgeConvoy.Door(new RidgeSite(0,0,Hull.Sifter,0,0),Hull.Thimble,0).X;
             var intake=RidgeKilnModel.Intake-Vector3.forward*(spacing*.001f);
@@ -185,6 +227,7 @@ namespace Crossing
                     bool falling=receiver.HasValue && t>0 && t<1;
                     Ore(chunk,falling ? batch*.012f : 0);
                     if(!falling) continue;
+                    chunk.localRotation=Quaternion.identity;
                     // Gravity remains vertical on a grade. The two endpoints
                     // already include their own heading, grade and scale.
                     var point=Vector3.Lerp(start,end,t);
@@ -206,10 +249,13 @@ namespace Crossing
                 Beam(rear,0,foot,travel,walking);
 
                 float dig=cutting ? Cut(unit) : 0;
-                float down=cutting ? Ease(dig*4) : 0;
+                // Ease out of the final sieve crest before the paid handoff.
+                // The Sifter has a cutting timer but no pickup timestamp.
+                const float crest=11f/12;
+                float down=cutting ? Ease(dig*4)*(1-Ease(Mathf.InverseLerp(crest,1,dig))) : 0;
                 float raised=1-down;
                 lowered=cutting && raised<=.001f;
-                float shake=down*Mathf.Abs(Mathf.Sin(dig*6*Mathf.PI));
+                float shake=down*Mathf.Abs(Mathf.Sin(Mathf.Min(dig,crest)*6*Mathf.PI));
                 rake.localRotation=Quaternion.Euler(-8*raised,0,0);
                 screen.localRotation=Quaternion.Euler(-8*raised-5*shake,0,0);
 
@@ -228,9 +274,38 @@ namespace Crossing
                 flow=tipping ? Mathf.Clamp01(1-d.Left/Mathf.Min(.30f*d.Total,.60f*Duel.Rate)) : 0;
                 Ore(load,volume*(1-Ease(flow)),.014f);
                 world=unit.WorldScale;
-                if(!world) Pour(intake);
+                // Reuse the discharge pieces for loose gravel on the working
+                // face only. Never fill the paid bin early or share a stream
+                // with the Thimble. Both stops and reseeks resolve in one pose.
+                if(cutting) Sift(stream,rake,screen,body.InverseTransformPoint(load.parent.position),dig);
+                else if(!world) Pour(intake);
                 else if(!tipping) Pour(null);
             };
+        }
+
+        private static void Sift(Transform[] stream,Transform rake,Transform screen,Vector3 bin,float dig)
+        {
+            for(int i=0;i<stream.Length;i++)
+            {
+                var piece=stream[i];
+                float t=(dig-.50f-.05f*i)/.40f;
+                if(t<=0 || t>=1) { Ore(piece,0); continue; }
+                float lane=i==1 ? .56f : i==0 ? -.56f : -.39f;
+                float size=Ore(piece,(.026f+.008f*i)*Ease(t*10));
+                // Roll over the tooth line and up the two pierced leaves.
+                float bed=Mathf.InverseLerp(.15f,.4f,t);
+                var lip=rake.parent.localPosition+rake.localRotation*new Vector3(lane,-.23f,1.31f);
+                var deck=screen.parent.localPosition+screen.localRotation*
+                    new Vector3(lane,-.14f+.11f*bed,.94f-.68f*bed);
+                float roll=Mathf.Clamp01(t/.15f);
+                var point=Arc(lip,deck,roll,.18f)+Vector3.up*(.39f*size);
+                // The last throw reaches the mouth as the committed load
+                // appears. Earlier pieces fall below the near wall.
+                float flight=Mathf.InverseLerp(.4f,1,t);
+                var mouth=bin+new Vector3(lane*.18f,i==2 ? .64f : .34f,.05f*lane);
+                piece.localRotation=Quaternion.Euler(-210*flight,lane*38,35*flight);
+                piece.localPosition=Arc(point,mouth,flight,1.13f)-piece.localRotation*Vector3.up*(.39f*size);
+            }
         }
     }
 }

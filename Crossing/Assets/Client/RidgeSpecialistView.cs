@@ -751,6 +751,10 @@ namespace Crossing
                     heading = current.Heading;
                     Root.SetPositionAndRotation(previous,Grade(owner.valley,current));
                 }
+                // Ease only the displayed kit. The reported root remains the
+                // authority for position, bearing and interaction.
+                if (Kind == Hull.Sluice)
+                    model.localRotation = RidgeHarvestModel.Departure(view,u,current.Heading,clock);
                 if (Kind == Hull.Mover) Freight(owner,u.Detail.Payload);
                 if (Kind == Hull.Thimble)
                     ReceivingFrom = u.Detail.Mode == FieldOp.Transfer && u.Detail.Left > 0 ? u.Detail.Partner : 0;
