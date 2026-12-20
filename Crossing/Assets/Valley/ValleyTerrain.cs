@@ -417,9 +417,12 @@ namespace Crossing
                         int py=cy+(lengthwise ? drift : along);
                         var root=RidgeField.World(px,py,map.Station);
                         root.y=(map.Grade(px,py)-18)*.001f;
-                        float tall=lift*h*(.43f+.57f*heart)*Range(.76f,1.24f);
-                        float spread=(h+.19f)*Range(.69f,1.39f);
-                        var size=new Vector3(spread,tall,spread*.78f);
+                        // Taper the entire plant towards a bare edge. A
+                        // full-width crown on a short stem flattens the
+                        // outer leaves against the ground.
+                        float tall=lift*h*(.58f+.48f*heart)*Range(.82f,1.20f);
+                        float spread=tall*Range(.95f,1.19f);
+                        var size=new Vector3(spread,tall,spread*.91f);
                         bool bloom=flower && heart>.45f && draw.Next(3)!=0;
                         leaves.AddStand(bloom ? "NurseryBloom" : "NurseryGreen",
                             Matrix4x4.TRS(root,Quaternion.Euler(0,draw.Next(360),0),size));
