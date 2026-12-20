@@ -49,6 +49,7 @@ Shader "Crossing/RidgeShroud"
             // weight, even at a diagonal corner. Saturate just below that
             // limit so the soft shoulder can only extend onto known ground.
             // Limit the wide lobe to keep narrow authorized openings legible.
+            // A short taper approaches the solid bank on bare land.
             static const float ShoulderLimit = .78;
             half2 Coverage(float2 uv, float surfaceY, float localView, float commandView)
             {
@@ -79,18 +80,60 @@ Shader "Crossing/RidgeShroud"
                     // feather toward it from the four nearest diagonal taps.
                     // Add equally to both channels so memory stays separate.
                     float land = commandView*localView*(1.-raised)*smoothstep(0.,.18,grade-_WaterLevel);
-                    UNITY_BRANCH if(land>0. && shoulder.x<ShoulderLimit && shoulder.y>0.)
+                    UNITY_BRANCH if(land>0. && shoulder.y>0.)
                     {
                         uint width, height;
                         _Sight.GetDimensions(width,height);
                         float2 r = .88/float2(width,height);
                         float2 s = float2(r.x,-r.y);
-                        float bank = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv+r,0).g
-                                   + SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv-r,0).g
-                                   + SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv+s,0).g
-                                   + SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv-s,0).g;
+                        float a = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv+r,0).g;
+                        float b = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv-r,0).g;
+                        float c = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv+s,0).g;
+                        float d = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv-s,0).g;
+                        float bank = a+b+c+d;
                         float roll = max(shoulder.y/ShoulderLimit,smoothstep(.01,.40,.25*bank*strength));
                         float lift = min(.25*ShoulderLimit,(ShoulderLimit-shoulder.x)*roll);
+                        // A corner contributes just one diagonal instead of
+                        // two. Follow the strongest nearby unknown sample
+                        // around the turn. Include the axes for narrow spurs.
+                        // Vary the reach with the fixed ground eddies, never
+                        // the mandatory mask. Stop before the raised guard.
+                        // Bilinear survey heights cut across a convex break
+                        // in the terrain. Estimate that shortfall from the
+                        // public grade on either side, only in the uncertain
+                        // band below the raised guard. Keep at least one
+                        // survey millimetre for the transition at its top.
+                        float rise = surfaceY-grade;
+                        float allowance = .015;
+                        UNITY_BRANCH if(rise>allowance && rise<.04)
+                        {
+                            float2 dx = float2(1./width,0.);
+                            float2 dz = float2(0.,1./height);
+                            float across = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv+dx,0).r
+                                         + SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv-dx,0).r;
+                            float along = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv+dz,0).r
+                                        + SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv-dz,0).r;
+                            allowance = clamp(grade-.5*min(across,along),allowance,.04-.001);
+                        }
+                        float bare = (1.-smoothstep(allowance,.04,rise))
+                                   * smoothstep(0.,.18,surfaceY-_WaterLevel);
+                        UNITY_BRANCH if(bare>0.)
+                        {
+                            float axis = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv+float2(r.x,0.),0).g;
+                            axis = max(axis,SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv-float2(r.x,0.),0).g);
+                            axis = max(axis,SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv+float2(0.,r.y),0).g);
+                            axis = max(axis,SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv-float2(0.,r.y),0).g);
+                            float rim = max(axis,max(max(a,b),max(c,d)));
+                            // Diagonals reach sqrt(2) times farther. Weight
+                            // only their excess by inverse distance. Restore
+                            // support as the centre enters the same cell.
+                            rim = min(rim,lerp(axis,rim,rsqrt(2.))+2.*cell.y);
+                            // The centre takes over as the taps pass a lone
+                            // cell. Leave some transmission until the floor.
+                            float bend = smoothstep(.32,.60,tide);
+                            float taper = smoothstep(.06-.045*bend,.88-.20*bend,rim+3.*cell.y);
+                            lift = lerp(lift,1.-shoulder.x,.84*bare*taper);
+                        }
                         fringe = land*(1.-required.x)*smoothstep(0.,.01,shoulder.y)*lift;
                     }
                     shoulder *= 1.-localView*raised*(1.-required.x);
