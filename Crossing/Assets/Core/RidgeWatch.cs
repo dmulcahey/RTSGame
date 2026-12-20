@@ -177,6 +177,7 @@ namespace Crossing
                 // frame. Keep all events since the requested position.
                 current = null;
                 cut = match.WatchSerials;
+                match.BeginWatchSightings();
             }
 
             internal DuelView Read(Duel match, int pov)
@@ -210,6 +211,16 @@ namespace Crossing
         // still bounded by the existing packet format and wire limits.
         private Queue<BattleEvent>[]? audience;
         private int audienceSerial;
+        // A seat can be read for the first time after several playback
+        // steps. Track disclosed endpoints from the seek fence without
+        // constructing reports or attributing pre-seek events to them.
+        internal void BeginWatchSightings()
+        {
+            sightings ??= new Sightings?[RidgeMap.Players];
+            for (int seat=0;seat<sightings.Length;seat++)
+                (sightings[seat] ??= new Sightings(seat)).Commit(this);
+        }
+
         internal (int All, int West, int East) WatchSerials => (audienceSerial, shotSerial[0], shotSerial[1]);
         internal void OpenAudience()
         {

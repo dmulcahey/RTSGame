@@ -65,7 +65,7 @@ namespace Crossing
 
             internal Sightings(int seat) => this.seat = seat;
 
-            private void Commit(Duel game)
+            internal void Commit(Duel game)
             {
                 (current,next) = (next,current);
                 next.Clear();

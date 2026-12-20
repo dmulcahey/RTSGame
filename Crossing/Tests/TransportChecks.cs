@@ -394,11 +394,11 @@ namespace Crossing
             var history=d.Recording!.Capture();
             history.Verify();
 
-            void Check(RecordedMatch clip,DuelView live,BattleEvent hit,bool keeps,string path,bool slow=false)
+            void Check(RecordedMatch clip,DuelView live,BattleEvent hit,bool keeps,string path,bool slow=false,bool deferred=false)
             {
                 var watch=new RidgeWatch(clip);
                 watch.Seek(hit.Tick-1,clip.Position(hit.Tick-1,true));
-                Require(Hidden(watch.Display(0)),"early sight during "+path);
+                if (!deferred) Require(Hidden(watch.Display(0)),"early sight during "+path);
                 if(slow)
                 {
                     watch.SingleStep();
@@ -425,6 +425,7 @@ namespace Crossing
             }
             Check(history,host,shot,true,"single steps",true);
             Check(history,host,shot,true,"8x march");
+            Check(history,host,shot,true,"8x before first display",deferred:true);
 
             // Reciprocal fire alone cannot distinguish a newly visible
             // shooter from a newly visible target. Exercise both separately.
@@ -455,6 +456,7 @@ namespace Crossing
             March(branch,0,west,centre);
             branch.Step();
             Check(orders.Capture(),branch.View(0),shot,false,"retreat and return");
+            Check(orders.Capture(),branch.View(0),shot,false,"unread retreat and return",deferred:true);
 
             // Stop one step short and open sight with the live solo rules.
             // Narrow and reopen after the volley on the very same tick.
@@ -471,6 +473,7 @@ namespace Crossing
             Require(Hidden(paused.View(0)),"paused sight did not narrow");
             Order(paused,0,Maneuver.Tune,sight,60,paused.ConfigRevision);
             Check(edits.Capture(),paused.View(0),hit,false,"paused loss");
+            Check(edits.Capture(),paused.View(0),hit,false,"unread paused loss",deferred:true);
             Console.WriteLine("PASS first shooter and target survive 8x Watch and Reserve, retire on a hidden tick or paused sight loss");
         }
 
