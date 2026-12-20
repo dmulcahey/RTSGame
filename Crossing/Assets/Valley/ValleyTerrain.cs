@@ -159,16 +159,36 @@ namespace Crossing
         private static float CropHeight(float maturity) => .29f+.32f*maturity;
         private static float CropSpread(bool grain) => grain ? .93f : .68f;
 
-        // Low plants only on open ground. Sample the same two-texels-per-
-        // metre public mask as the pavement and reserve every possible work
-        // face, independent of who has seen it, or whether the seam is enabled.
-        public static ValleyMesh Verges(RidgeMap map, byte[] roads, int width, int south, Habitat habitat)
+        // A patch owns eight by eight existing holdings on one bank, numbered
+        // outwards and northwards from the survey grid origin, in millimetres.
+        private const int HoldingPitch=4200, VergeSpan=8*HoldingPitch;
+
+        // Without a patch emit the full original survey. A patch emits only
+        // its low field groups, keeping the outer holding fixed on every edge.
+        // Seed zero returns that exact contribution for replacement. Other
+        // layers and any roots crossing the border keep their original poses.
+        public static ValleyMesh Verges(RidgeMap map, byte[] roads, int width, int south, Habitat habitat,
+            (int Bank,int Column,int Row,int Seed)? patch=null)
         {
+            int origin=RidgeLayout.SouthY-map.Bottom;
+            int limit=map.NorthEnd+(map.Coastal ? RidgeCoast.Slope : 0);
+            if (patch is { } area)
+            {
+                if (!map.Wilds || !map.Frontier)
+                    throw new System.ArgumentException("This survey has no seeded field groups.",nameof(map));
+                if ((uint)area.Bank>=RidgeMap.Players ||
+                    (uint)area.Column>(map.LandMargin-map.NearEdge-1)/VergeSpan ||
+                    (uint)area.Row>(limit-origin-1)/VergeSpan)
+                    throw new System.ArgumentOutOfRangeException(nameof(patch));
+                // Discard mutable occupation, damage and seat knowledge.
+                map=map.FreePlacement ? map.Survey.WithSites(System.Array.Empty<RidgeSite>()) : map.Survey;
+            }
             var leaves = new ValleyMesh();
             bool headlands=map.FreePlacement && map.WorldScale;
             if (!map.Frontier && !headlands) return leaves;
             for (int seat = 0; seat < RidgeMap.Players; seat++)
             {
+                if (patch.HasValue && seat!=patch.Value.Bank) continue;
                 var random = new Random(5779 + seat * 419 + map.Dress(seat));
                 int sign = seat == 0 ? -1 : 1;
                 // Reserve both ends for both civilizations, even if the
@@ -230,13 +250,12 @@ namespace Crossing
                 }
                 int gateA=map.GateRadius(0), gateB=map.GateRadius(1);
                 int GateDistance(int r) => Mathf.Min(Mathf.Abs(r-gateA),Mathf.Abs(r-gateB));
-                int limit=map.NorthEnd+(map.Coastal ? RidgeCoast.Slope : 0);
                 int climate = map.Dress(seat);
                 var plan = new FieldPlan(map,seat,habitat);
                 float Road(int x,int z) => roads[width*(south+Mathf.FloorToInt(z*.002f))
                     + width/2 + Mathf.FloorToInt(x*.002f)] * (8f/255);
 
-                if (headlands)
+                if (headlands && !patch.HasValue)
                 {
                     bool Available(int x,int y) =>
                         OpenField(sign*(x-RidgeLayout.OriginX),RidgeLayout.SouthY-y,false) &&
@@ -294,11 +313,24 @@ namespace Crossing
                 // Each small holding has its own draw. Broken lines turn
                 // with the verge. Paired crop rows follow the parcel's long
                 // axis. Taper to scattered pockets away from working ground.
-                const int pitch=4200;
-                for (int n=RidgeLayout.SouthY-map.Bottom+pitch/2; n<limit; n+=pitch)
-                for (int r=map.NearEdge+pitch/2; r<map.LandMargin; r+=pitch)
+                const int pitch=HoldingPitch;
+                int firstN=origin, firstR=map.NearEdge;
+                int lastN=limit, lastR=map.LandMargin, seed=0;
+                if (patch is { } region)
                 {
-                    var drift=new Random(unchecked(6947 + climate*731 + n*577 + r*3517));
+                    firstN+=region.Row*VergeSpan;
+                    firstR+=region.Column*VergeSpan;
+                    // Clip partial tiles before removing the fixed border.
+                    lastN=Mathf.Min(lastN,firstN+VergeSpan)-pitch;
+                    lastR=Mathf.Min(lastR,firstR+VergeSpan)-pitch;
+                    firstN+=pitch;
+                    firstR+=pitch;
+                    seed=region.Seed;
+                }
+                for (int n=firstN+pitch/2; n<lastN; n+=pitch)
+                for (int r=firstR+pitch/2; r<lastR; r+=pitch)
+                {
+                    var drift=new Random(unchecked((6947 + climate*731 + n*577 + r*3517)^seed));
                     int centre=r+drift.Next(-1440,1441), north=n+drift.Next(-1440,1441);
                     bool descent=n>=map.NorthEnd;
                     if (!OpenField(centre,north,descent)) continue;
@@ -395,12 +427,17 @@ namespace Crossing
                             widthScale*=strength*CropSpread(grain);
                         }
                         var scale=new Vector3(widthScale,height,widthScale*.87f);
+                        // A group can straddle the boundary. Consume its last
+                        // draw before filtering to retain every later root.
+                        int yaw=drift.Next(360);
+                        if (patch.HasValue && (sign*px<firstR || sign*px>=lastR ||
+                            pz+map.Station<firstN || pz+map.Station>=lastN)) continue;
                         leaves.AddStand(grain ? "FieldBarley" : bloom ? "NurseryBloom" : "NurseryGreen",
-                            Matrix4x4.TRS(root,Quaternion.Euler(0,drift.Next(360),0),scale));
+                            Matrix4x4.TRS(root,Quaternion.Euler(0,yaw,0),scale));
                     }
                 }
             }
-            if (map.Wilds && map.WorldScale && map.FreePlacement) PlantMargins(map,leaves);
+            if (!patch.HasValue && map.Wilds && map.WorldScale && map.FreePlacement) PlantMargins(map,leaves);
             return leaves;
         }
 
