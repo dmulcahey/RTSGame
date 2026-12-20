@@ -6,6 +6,29 @@ namespace Crossing
 {
     internal static partial class ValleyTerrain
     {
+        // Sample this survey's root cover only while placing low foliage.
+        // The very same linear texels feed the turf shader. No GPU readback,
+        // camera position, player report or per-frame vegetation query.
+        internal readonly struct Habitat
+        {
+            private readonly Texture2D? soil;
+            private readonly Vector4 extent;
+
+            public Habitat(Texture2D soil,int width,int height,int south,float pitch)
+            {
+                this.soil=soil;
+                extent=new Vector4(width*pitch,height*pitch,width*.5f*pitch,south*pitch);
+            }
+
+            public float Growth(int climate,float x,float z)
+            {
+                if (soil==null) return Hollow(climate,x,z);
+                float u=(x+extent.z)/extent.x, v=(z+extent.w)/extent.y;
+                return u>0 && u<1 && v>0 && v<1
+                    ? soil.GetPixelBilinear(u,v).a : Hollow(climate,x,z);
+            }
+        }
+
         // One plan per public bank. Field colour, planting and the turning
         // ends share local metres with the road mask. Nothing here reads a
         // faction, occupied pad, observer, chosen crossing or clearance state.
@@ -16,6 +39,8 @@ namespace Crossing
             // in metres of nominal material fade in ValleySurface.
             private const float GrassRim = 1.1f;
             private readonly int climate;
+            private readonly Habitat habitat;
+            public float Growth(float x,float z) => habitat.Growth(climate,x,z);
             private readonly RidgeMap survey;
             private readonly uint district;
             private readonly bool longFields;
@@ -45,8 +70,9 @@ namespace Crossing
                 return p + bearing*along + across*(centre-middle-Bend(station+along)+scatter);
             }
 
-            public FieldPlan(RidgeMap map, int bank)
+            public FieldPlan(RidgeMap map, int bank, Habitat habitat=default)
             {
+                this.habitat=habitat;
                 climate = map.Dress(bank);
                 survey = map;
                 bankEdge = map.NearEdge*.001f;
@@ -87,13 +113,47 @@ namespace Crossing
                 return Mathf.Min(Mathf.Abs(d),Mathf.Abs(p-other));
             }
 
+            // Signed distance to the same flood ribbon and swales for
+            // both the sharp property cuts and the much broader soil beds.
+            private float Drainage(float x,float z,out float bend,out float hollow,out float rise)
+            {
+                bend = Mathf.PerlinNoise(19+phase+x*.012f,55+z*.011f)-.5f;
+                hollow = Hollow(climate,x,z)-.5f;
+                rise = survey.Terrace(x,z)-RidgeMap.ShelfRise*.001f;
+                float flood = Mathf.Abs(x)-bankEdge-12-bend*29-hollow*5;
+                float swale = 10+rise*1.35f-bend*28-hollow*36;
+                return Mathf.Min(flood,swale);
+            }
+
+            public Color32 Soil(float x,float z,float road,Color32 plot)
+            {
+                float dry=Drainage(x,z,out float bend,out float hollow,out float rise);
+                // The public terrace, in metres. The steeper banks shed
+                // fines. Their feet are sheltered and hold water longer.
+                float dx=survey.Terrace(x+3,z)-survey.Terrace(x-3,z);
+                float dz=survey.Terrace(x,z+3)-survey.Terrace(x,z-3);
+                float grade=Smooth(.045f,.64f,dx*dx+dz*dz);
+                float flow=1-Smooth(-4,13,dry);
+                float cover=plot.a*(1f/255);
+                float humus=cover*Mathf.Max(0,1-plot.b*(2f/255));
+                float rut=cover*Mathf.Max(0,plot.b*(2f/255)-1);
+                float stone=Mathf.Clamp01(.19f+.48f*grade+.19f*Smooth(-2,3,rise)
+                    +.24f*bend-.28f*hollow-.16f*flow-.12f*humus);
+                float wet=Mathf.Clamp01(.49f+.83f*hollow+.21f*flow+.11f*humus-.12f*stone);
+                float roots=Mathf.Clamp01(.16f+.83f*wet-.15f*stone+.08f*flow)
+                    *(.73f+.27f*Smooth(2,6,road))*(1-.44f*rut);
+                // R available water, G drainage, B mineral exposure,
+                // A viable ground cover. Agriculture, litter and hard wear
+                // stay on the existing higher resolution parcel survey.
+                return new Color(wet,flow,stone,roots);
+            }
+
             // Return the true planting distance. Green stores how far the
             // cultivated material develops. Cap it inside idle grassland,
             // without turning that entire surface into a planted hedge.
             public float Sample(float x, float z, out byte crop, out float cultivated)
             {
-                float bend = Mathf.PerlinNoise(19+phase+x*.012f,55+z*.011f)-.5f;
-                float hollow = Hollow(climate,x,z)-.5f;
+                float dry = Drainage(x,z,out float bend,out float hollow,out _);
                 float u = x-skew*z + bend*26 + hollow*1.6f;
                 float v = z+skew*x - bend*14 + hollow*2.1f;
                 float cross = longFields ? u : v, run = longFields ? v : u;
@@ -107,10 +167,6 @@ namespace Crossing
                 // A continuous unploughed ribbon widens into the same wet
                 // hollows that carry the nursery clusters. It crosses property
                 // lines. Higher, drier ground keeps longer planted reaches.
-                float rise = survey.Terrace(x,z)-RidgeMap.ShelfRise*.001f;
-                float flood = Mathf.Abs(x)-bankEdge-12-bend*29-hollow*5;
-                float swale = 10+rise*1.35f-bend*28-hollow*36;
-                float dry = Mathf.Min(flood,swale);
                 float edge = dry < 0 ? -dry : Mathf.Min(dry,Mathf.Min(side,end));
                 bool grass = dry < 0 || (farm>>24) < (longFields ? 38u : 63u);
                 cultivated = grass ? Mathf.Min(edge,GrassRim) : edge;
@@ -130,11 +186,11 @@ namespace Crossing
         // Reuse the road texture's extent, pitch and lifetime. Red
         // describes the crop, green is the headland distance, blue is wear
         // (below 128 for a copse floor) and alpha blends out at the watershed.
-        internal static void BindParcels(RidgeMap map, byte[] roads, int width, int height, int south,
-            Material stone, ref Texture2D? parcels, List<UnityEngine.Object> owned)
+        internal static Habitat BindParcels(RidgeMap map, byte[] roads, int width, int height, int south,
+            Material stone, ref Texture2D? parcels, ref Texture2D? soil, List<UnityEngine.Object> owned)
         {
             stone.SetFloat("_Cultivated", map.Wilds ? 1 : 0);
-            if (!map.Wilds) return;
+            if (!map.Wilds) return default;
             // BindStreets already supplied an empty, public map in the
             // selected placement mode. Survey alone drops that mode.
             if (parcels == null)
@@ -424,8 +480,37 @@ namespace Crossing
                 int pad=node.Type<=2 ? node.Seat*3+1 : RidgeLayout.Yard(node.Seat);
                 Track(load,map.DeliveryAt(pad,RidgeLayout.SlotCount/2,true));
             }
+            // Drainage varies over metres. One sample for each four road
+            // texels in each direction, including the fractional last row.
+            // Both grids span the same physical rectangle at every mip.
+            int columns=(width+3)/4, rows=(height+3)/4;
+            if (soil==null)
+            {
+                soil=new Texture2D(columns,rows,TextureFormat.RGBA32,true,true)
+                {
+                    name="Public soil and root cover", wrapMode=TextureWrapMode.Clamp,
+                    filterMode=FilterMode.Trilinear, anisoLevel=2
+                };
+                owned.Add(soil);
+            }
+            else if (soil.width!=columns || soil.height!=rows) soil.Reinitialize(columns,rows);
+            var profile=soil.GetPixelData<Color32>(0);
+            for (int j=0;j<rows;j++)
+            {
+                float v=(j+.5f)*height/rows, z=(v-south)*pitch;
+                int line=(int)v*width;
+                for (int i=0;i<columns;i++)
+                {
+                    float u=(i+.5f)*width/columns, x=(u-width*.5f)*pitch;
+                    int k=line+(int)u;
+                    profile[j*columns+i]=(x<0 ? west : east).Soil(x,z,roads[k]*(8f/255),paint[k]);
+                }
+            }
             parcels.Apply(true,false);
+            soil.Apply(true,false);
             stone.SetTexture("_Parcels",parcels);
+            stone.SetTexture("_Habitat",soil);
+            return new Habitat(soil,width,height,south,pitch);
         }
     }
 }

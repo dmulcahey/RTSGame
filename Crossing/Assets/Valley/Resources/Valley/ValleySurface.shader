@@ -18,6 +18,10 @@ Shader "Crossing/ValleySurface"
         [Normal] _BarkBump("Bark relief", 2D) = "bump" {}
         _RouteMap("Surveyed road distance", 2D) = "white" {}
         _Parcels("Field edges and loading marks", 2D) = "black" {}
+        [HideInInspector] _Habitat("Water, drainage, stone and roots", 2D) = "black" {}
+        [HideInInspector] _ParcelTint("Public ground colour and coverage", 2D) = "black" {}
+        [HideInInspector] _ParcelRelief("Public slopes, film and grass", 2D) = "black" {}
+        [HideInInspector] _ParcelLod("Ground texel pitch in metres", Float) = 0
         _Canopy("Mixed crop leaves and stubble", 2D) = "gray" {}
         _CanopyMix("Crop canopy detail", Range(0,1)) = 0
         _Cultivated("Worked ground", Float) = 0
@@ -30,6 +34,9 @@ Shader "Crossing/ValleySurface"
         [HideInInspector] _Drill("Drill spacing and bend", Vector) = (1,0,0,0)
         [HideInInspector] _PlantingPhase("Row phase", Float) = 0
         [HideInInspector] _LandscapeRim("Shared watershed edges", Vector) = (0,0,0,0)
+        [HideInInspector] _WearCells("Observed ground cells", 2D) = "black" {}
+        [HideInInspector] _WearPatches("Compacted ground and char", 2D) = "black" {}
+        [HideInInspector] _WearGrid("Ground origin, inverse cell size and patch columns", Vector) = (0,0,0,0)
         [HideInInspector] _FootingCuts("Visible foundation sections", 2D) = "black" {}
         [HideInInspector] _FootingGrid("Foundation grid origin, scale and count", Vector) = (0,0,0,0)
         [HideInInspector] _FootingShape("Foundation half axes, inset and trim", Vector) = (0,0,0,0)
@@ -94,8 +101,9 @@ Shader "Crossing/ValleySurface"
                 float4 _RouteExtent, _ShelfBays, _ShelfLanes, _WorksPlan;
                 float4 _HighBank, _LowBanks, _LandscapeRim;
                 float4 _FieldCuts, _Drill;
-                float _PlantingPhase;
+                float _PlantingPhase, _ParcelLod;
                 float4 _FootingGrid, _FootingShape;
+                float4 _WearGrid;
                 float4 _WardDriveWest, _WardDriveEast, _WardDriveSize, _WardDriveEnds, _WardDriveBends;
                 float4 _VergeMap, _InlandWorks, _InlandEast, _OuterWorks, _OuterEast;
                 float _CanopyMix, _BronzeFinish, _CourtFinish, _RidgeEquipment, _RareCargo, _ParcelDepth;
@@ -176,31 +184,8 @@ Shader "Crossing/ValleySurface"
                 float3 bump = UnpackNormal(SAMPLE_TEXTURE2D(_BranchBump, sampler_BranchMap, uv));
                 return Relief(i.world, i.edges.yz, n, bump, .52);
             }
-        ENDHLSL
-
-        Pass
-        {
-            Name "Valley"
-            Tags { "LightMode"="UniversalForwardOnly" }
-            HLSLPROGRAM
-            #pragma target 3.5
-            #pragma multi_compile_instancing
-            #pragma vertex Vertex
-            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHTS
-            #pragma multi_compile_fragment _ _CLUSTER_LIGHT_LOOP
-            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BLENDING
-            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BOX_PROJECTION
-            #pragma multi_compile_fragment _ _REFLECTION_PROBE_ATLAS
-            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
-            #pragma fragment Fragment
-            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
-            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
-            #include "Atmosphere.hlsl"
-            #include "RidgeReflections.hlsl"
-
-            Varying Vertex(Input v) { return ValleyVertex(v, true); }
-
+            // Shared by the live surface and the public colour pass.
+            #include "RidgeWeather.hlsl"
             TEXTURE2D(_Bark); SAMPLER(sampler_Bark);
             TEXTURE2D(_BarkBump);
             TEXTURE2D(_Stone); SAMPLER(sampler_Stone);
@@ -213,8 +198,14 @@ Shader "Crossing/ValleySurface"
             TEXTURE2D(_Soil);
             TEXTURE2D(_RouteMap);
             TEXTURE2D(_Parcels); SAMPLER(sampler_Parcels);
+            TEXTURE2D(_Habitat);
+            TEXTURE2D(_ParcelTint);
+            TEXTURE2D(_ParcelRelief);
             TEXTURE2D(_Canopy); SAMPLER(sampler_Canopy);
             TEXTURE2D(_Verge); SAMPLER(sampler_Verge);
+            #include "SurfaceWear.hlsl"
+
+            float2 ParcelExtent() { return float2(_RouteExtent.x,_ParcelDepth); }
 
             float Stripe(float distanceToLine, float width, float aa)
             {
@@ -436,7 +427,21 @@ Shader "Crossing/ValleySurface"
                 span.x = max(.016,.009*pixel);
                 float drift = SAMPLE_TEXTURE2D_GRAD(_Stone,sampler_Stone,fall,span,span.yx).r-.23;
                 float rise = .72*drift+.56*bend;
-                drying = smoothstep(-.059,.067,rise);
+                // Carry the survey's cooler wet hollows into the scanned
+                // cover. Keep relief on the unbroken rock folds. Differencing
+                // sharp road or copse masks would light their square grid.
+                float soilBias = 0;
+                UNITY_BRANCH if (_Cultivated > .5)
+                {
+                    float2 station = p+_RouteExtent.zw;
+                    float2 border = min(station,ParcelExtent()-station);
+                    float extent = smoothstep(0,14,min(border.x,border.y));
+                    float4 soil = SAMPLE_TEXTURE2D(_Habitat,sampler_Parcels,station/ParcelExtent());
+                    moisture = lerp(moisture,soil.r,.47*extent);
+                    soilBias = extent*(.017*(soil.b-.30)-.012*(soil.g-.27)-.023*(soil.a-.5));
+                }
+                float grade = rise+soilBias;
+                drying = smoothstep(-.059,.067,grade);
 
                 // Broken turves run along the lip in short groups. Lower
                 // portions retain deeper green cover and the exposed crests
@@ -448,8 +453,8 @@ Shader "Crossing/ValleySurface"
                 float lump = smoothstep(.067,.109,sod);
                 float rough = .52+.48*(1-smoothstep(.33,.81,abs(2*drying-1)));
                 float clods = (lump-.29)*rough*(1-smoothstep(.16,.66,pixel));
-                float crest = smoothstep(.012,.084,rise+.029*clods);
-                float hollow = 1-smoothstep(-.078,-.012,rise+.021*clods);
+                float crest = smoothstep(.012,.084,grade+.029*clods);
+                float hollow = 1-smoothstep(-.078,-.012,grade+.021*clods);
                 // Keep the fine clods in albedo. Differentiating their
                 // broken crests quantizes sunlight into two-pixel blocks.
                 // The broader unbroken fold supplies the relief instead.
@@ -479,10 +484,9 @@ Shader "Crossing/ValleySurface"
             void Cultivation(float2 p, float road, float hardstand, float edge, float margin, float fine, float gravel,
                 float3 sediment, float moisture, float silt, float pockets, float drying, float paved, float3 turf, inout float2 turfSlope,
                 inout float3 color, inout float wetness,
-                inout float meadow, out float2 ridges)
+                inout float meadow, out float2 ridges, bool survey)
             {
-                float2 extent = float2(_RouteExtent.x,_ParcelDepth);
-                float4 plot = SAMPLE_TEXTURE2D(_Parcels,sampler_Parcels,(p+_RouteExtent.zw)/extent);
+                float4 plot = SAMPLE_TEXTURE2D(_Parcels,sampler_Parcels,(p+_RouteExtent.zw)/ParcelExtent());
                 float grain = clamp(.55+1.25*fine+.82*gravel+.57*sediment.r,.56,1.54);
                 float rubble = 1.87*(fine-.23)+1.4*(gravel-.21)+1.34*(sediment.r-.10);
                 float drift = clamp(3.2*(silt-.22)+1.4*(pockets-.22),-.5,.5);
@@ -597,7 +601,7 @@ Shader "Crossing/ValleySurface"
                 float2 spans = max(_WardDriveSize.yy,ends);
                 float inward = (p.x-drive.x)*drive.w;
                 UNITY_BRANCH
-                if (abs(drive.w) > .5 && all(_WardDriveSize.xy > 0)
+                if (!survey && abs(drive.w) > .5 && all(_WardDriveSize.xy > 0)
                     && inward >= 0 && inward < max(spans.x,spans.y)+1.2)
                 {
                     // Match the low growth clearance. Leave each ramp
@@ -765,7 +769,7 @@ Shader "Crossing/ValleySurface"
             }
 
             float3 Apron(float2 p, float2 lanes, bool shelf, float outerMargin, float fringe, out float paved, out float wetness, out float meadow,
-                out float2 ridges)
+                out float2 ridges, bool survey)
             {
                 ridges = 0;
                 float2 aa = max(.002, fwidth(p));
@@ -1013,7 +1017,7 @@ Shader "Crossing/ValleySurface"
                     meadow *= 1-toe;
                     if (_Cultivated > .5)
                         Cultivation(p,road,hardstand,edge,margin,fine,gravel.r,sediment,moisture,
-                            silt,pockets,drying,paved,turf,turfSlope,color,wetness,meadow,ridges);
+                            silt,pockets,drying,paved,turf,turfSlope,color,wetness,meadow,ridges,survey);
                     ridges += (turfSlope+folds*(1-blend)*(1-paved))*meadow*(1-wetness);
                     // Across the narrow ungraded strip between the wards
                     // and the slope, join the bare bank with the exact same
@@ -1026,6 +1030,126 @@ Shader "Crossing/ValleySurface"
                 }
                 color *= 1 - .44 * wetness;
                 return color * occlusion;
+            }
+
+            struct FieldLayer
+            {
+                float3 color;
+                float2 slope;
+                float wet, dry, rough;
+            };
+
+            FieldLayer FieldMaterial(float2 p, float4 edges, float margin, float fringe,
+                                     float3 tint, bool survey)
+            {
+                FieldLayer land;
+                float paved, meadow;
+                float2 ridges;
+                land.color = Apron(p,edges.xy,edges.w < -1.5,margin,fringe,paved,land.wet,meadow,ridges,survey);
+                land.dry = meadow*(1-paved)*(1-fringe);
+                if (_FlushDeck < .5) land.color *= lerp(tint,float3(1,1,1),meadow);
+                float2 s = p*.258 + float2(.44,.08), t = p*.121;
+                float3 gravelN = UnpackNormal(SAMPLE_TEXTURE2D(_SoilBump,sampler_Stone,s));
+                float3 laneN = UnpackNormal(SAMPLE_TEXTURE2D(_AsphaltBump,sampler_Stone,t));
+                float2 relief = lerp(gravelN.xy,laneN.xy,paved);
+                float strength = (1-fringe)*lerp(.86,_FlushDeck > .5 ? .32 : .62,paved);
+                land.slope = relief*strength*(1-.93*land.wet)*(1-.79*meadow)+ridges;
+                float grit = SAMPLE_TEXTURE2D(_SoilRough,sampler_Stone,s).r;
+                float road = SAMPLE_TEXTURE2D(_AsphaltRough,sampler_Stone,t).r;
+                land.rough = lerp(.31+.63*lerp(grit,road,paved),.122,land.wet);
+                land.rough = lerp(land.rough,.81,meadow);
+                return land;
+            }
+
+            float FieldMargin(float2 outside,float tag)
+            {
+                return max(outside.x,min(outside.y,(tag+1.5)*20));
+            }
+
+            float FieldFringe(float edge)
+            {
+                return _FlushDeck > .5 ? smoothstep(-3.75,-.18,edge) : 0;
+            }
+
+            float2 FieldOutside(float2 p) { return abs(p-float2(0,13))-float2(243,69); }
+            static const float SlopeOrigin = 128.0/255.0;
+        ENDHLSL
+
+        Pass
+        {
+            Name "Valley"
+            Tags { "LightMode"="UniversalForwardOnly" }
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma multi_compile_instancing
+            #pragma vertex Vertex
+            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHTS
+            #pragma multi_compile_fragment _ _CLUSTER_LIGHT_LOOP
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BLENDING
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BOX_PROJECTION
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_ATLAS
+            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
+            #pragma fragment Fragment
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #include "Atmosphere.hlsl"
+            #include "RidgeReflections.hlsl"
+
+            Varying Vertex(Input v) { return ValleyVertex(v, true); }
+
+            // A visible entrance changes the tyre tracks and cut surface.
+            // Evaluate it live, out to the farthest endpoint including its
+            // bend and soft gravel fan. A missing drive has no effect.
+            float PublicGround(float2 p)
+            {
+                float4 drive = p.x < 0 ? _WardDriveWest : _WardDriveEast;
+                if (abs(drive.w)<.5) return 1;
+                float2 ends = p.x < 0 ? _WardDriveEnds.xy : _WardDriveEnds.zw;
+                float2 bends = p.x < 0 ? _WardDriveBends.xy : _WardDriveBends.zw;
+                float2 sides = abs(p.y-drive.yz)-abs(bends)-_WardDriveSize.x;
+                float inward = (p.x-drive.x)*drive.w;
+                float farEnd = max(_WardDriveSize.y,max(ends.x,ends.y));
+                float gap = max(max(-inward,inward-farEnd),min(sides.x,sides.y));
+                return smoothstep(1.25,4,gap);
+            }
+
+            FieldLayer FieldView(float2 p, float4 edges, float margin, float fringe, float3 tint)
+            {
+                // Area in metres per pixel works in the reflection as well as
+                // in the game camera. At a grazing angle keep detail along the
+                // resolved axis instead of classing the whole patch as distant.
+                float2 dx = ddx(p), dy = ddy(p);
+                float metres = sqrt(abs(dx.x*dy.y-dx.y*dy.x));
+                float blend = 0;
+                float4 wide = 0, relief = 0;
+                UNITY_BRANCH if (_ParcelLod>0 && metres>.42*_ParcelLod)
+                {
+                    float2 uv = (p+_RouteExtent.zw)/ParcelExtent();
+                    float2 gx = dx/ParcelExtent(), gy = dy/ParcelExtent();
+                    float2 inside = min(uv,1-uv)*ParcelExtent();
+                    wide = SAMPLE_TEXTURE2D_GRAD(_ParcelTint,sampler_Parcels,uv,gx,gy);
+                    relief = SAMPLE_TEXTURE2D_GRAD(_ParcelRelief,sampler_Parcels,uv,gx,gy);
+                    // Cleared texels represent water, walls and other materials.
+                    // Keep the original detail path at their filtered edges.
+                    blend = smoothstep(.42,.86,metres/_ParcelLod)*smoothstep(.79,.995,wide.a)
+                        *smoothstep(0,3,min(inside.x,inside.y))*PublicGround(p);
+                }
+                FieldLayer land = (FieldLayer)0;
+                UNITY_BRANCH if (blend<1)
+                    land = FieldMaterial(p,edges,margin,fringe,tint,false);
+                UNITY_BRANCH if (blend<=0) return land;
+                float weight = rcp(max(.5,wide.a));
+                relief *= weight;
+                land.color = lerp(land.color,wide.rgb*weight,blend);
+                land.slope = lerp(land.slope,(relief.rg-SlopeOrigin)*1.25,blend);
+                land.wet = lerp(land.wet,relief.b,blend);
+                land.dry = lerp(land.dry,relief.a,blend);
+                // The mean dry response of rocky_terrain_02 and worn_asphalt
+                // is .914 and .861 after remapping. Keep rain and sun live.
+                float rough = lerp(lerp(.888,.122,relief.b),.81,relief.a);
+                land.rough = lerp(land.rough,rough,blend);
+                return land;
             }
 
             float2 DominantUV(float3 p, float3 n)
@@ -1191,8 +1315,8 @@ Shader "Crossing/ValleySurface"
                 float2 uv = DominantUV(i.local, i.localNormal);
                 // Signed metres outside the apron. The surveyed upper
                 // shelf extends the dressed ground through the north edge.
-                float2 outside = abs(i.world.xz-float2(0,13))-float2(243,69);
-                float margin = max(outside.x,min(outside.y,(i.edges.w+1.5)*20));
+                float2 outside = FieldOutside(i.world.xz);
+                float margin = FieldMargin(outside,i.edges.w);
                 UNITY_BRANCH
                 if (_Surface < .5 && _FlushDeck > .5)
                 {
@@ -1395,23 +1519,12 @@ Shader "Crossing/ValleySurface"
                 }
                 else if (_Surface < .5 || (_Surface < 1.5 && _FlushDeck > .5 && i.edges.w < -.5 && margin < 0))
                 {
-                    float paved, meadow;
-                    float2 ridges;
-                    float fringe = _FlushDeck > .5 ? smoothstep(-3.75,-.18,outside.x) : 0;
-                    albedo = Apron(i.world.xz, i.edges.xy, i.edges.w < -1.5, margin, fringe, paved, wetness, meadow,ridges);
-                    dryGround = meadow*(1-paved)*(1-fringe);
-                    if (_FlushDeck < .5) albedo *= lerp(i.color.rgb,float3(1,1,1),meadow);
-                    float2 s = i.world.xz * .258 + float2(.44,.08), t = i.world.xz * .121;
-                    float3 gravelN = UnpackNormal(SAMPLE_TEXTURE2D(_SoilBump,sampler_Stone,s));
-                    float3 laneN = UnpackNormal(SAMPLE_TEXTURE2D(_AsphaltBump,sampler_Stone,t));
-                    float3 relief = lerp(gravelN, laneN, paved);
-                    float strength = (1-fringe)*lerp(.86,_FlushDeck > .5 ? .32 : .62,paved);
-                    n = normalize(n + float3(relief.x,0,relief.y) * strength * (1-.93*wetness) * (1-.79*meadow)
-                        + float3(ridges.x,0,ridges.y));
-                    float grit = SAMPLE_TEXTURE2D(_SoilRough,sampler_Stone,s).r;
-                    float road = SAMPLE_TEXTURE2D(_AsphaltRough,sampler_Stone,t).r;
-                    roughness = lerp(.31 + .63 * lerp(grit,road,paved), .122, wetness);
-                    roughness = lerp(roughness,.81,meadow);
+                    FieldLayer ground = FieldView(i.world.xz,i.edges,margin,FieldFringe(outside.x),i.color.rgb);
+                    albedo = ground.color;
+                    wetness = ground.wet;
+                    dryGround = ground.dry;
+                    n = normalize(n+float3(ground.slope.x,0,ground.slope.y));
+                    roughness = ground.rough;
                 }
                 else if (_Surface < 1.5)
                 {
@@ -1789,6 +1902,8 @@ Shader "Crossing/ValleySurface"
                     roughness = lerp(roughness,.71+.18*soil.g,packed);
                 }
 
+                RidgeSurfaceWear(i,soilUV,gx,gy,wetness,albedo,roughness);
+
                 // Follow the real flag, route and metal surfaces. Limit ring
                 // normals to thin standing water rather than the grass canopy.
                 // One belt of water-worn slate crosses both sampling grids
@@ -2025,6 +2140,50 @@ Shader "Crossing/ValleySurface"
                 #ifdef _WRITE_RENDERING_LAYERS
                     renderingLayers = EncodeMeshRenderingLayer();
                 #endif
+            }
+            ENDHLSL
+        }
+
+        // Used once after a public survey change. No camera, ward drives,
+        // contacts, weather, lights or scene colour participate in this pass.
+        Pass
+        {
+            Name "ParcelSurvey"
+            Tags { "LightMode"="CrossingParcelSurvey" }
+            Cull Off ZWrite Off ZTest Always
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex SurveyVertex
+            #pragma fragment SurveyFragment
+
+            struct SurveyPoint
+            {
+                float4 clip : SV_POSITION;
+                float2 world : TEXCOORD0;
+                float4 edges : TEXCOORD1;
+            };
+
+            SurveyPoint SurveyVertex(Input v)
+            {
+                SurveyPoint o;
+                o.world = v.local.xz;
+                o.edges = v.edges;
+                float2 uv = (o.world+_RouteExtent.zw)/ParcelExtent();
+                o.clip = float4(uv*2-1,.5,1);
+                #if UNITY_UV_STARTS_AT_TOP
+                    o.clip.y = -o.clip.y;
+                #endif
+                return o;
+            }
+
+            void SurveyFragment(SurveyPoint i, out float4 color : SV_Target0, out float4 relief : SV_Target1)
+            {
+                float2 outside = FieldOutside(i.world);
+                float margin = FieldMargin(outside,i.edges.w);
+                if (i.edges.w >= -.5 || i.edges.w < -3.5 || margin >= 0) discard;
+                FieldLayer land = FieldMaterial(i.world,i.edges,margin,FieldFringe(outside.x),float3(1,1,1),true);
+                color = float4(land.color,1);
+                relief = float4(SlopeOrigin+.8*land.slope,land.wet,land.dry);
             }
             ENDHLSL
         }

@@ -162,7 +162,7 @@ namespace Crossing
         // Low plants only on open ground. Sample the same two-texels-per-
         // metre public mask as the pavement and reserve every possible work
         // face, independent of who has seen it, or whether the seam is enabled.
-        public static ValleyMesh Verges(RidgeMap map, byte[] roads, int width, int south)
+        public static ValleyMesh Verges(RidgeMap map, byte[] roads, int width, int south, Habitat habitat)
         {
             var leaves = new ValleyMesh();
             bool headlands=map.FreePlacement && map.WorldScale;
@@ -232,7 +232,7 @@ namespace Crossing
                 int GateDistance(int r) => Mathf.Min(Mathf.Abs(r-gateA),Mathf.Abs(r-gateB));
                 int limit=map.NorthEnd+(map.Coastal ? RidgeCoast.Slope : 0);
                 int climate = map.Dress(seat);
-                var plan = new FieldPlan(map,seat);
+                var plan = new FieldPlan(map,seat,habitat);
                 float Road(int x,int z) => roads[width*(south+Mathf.FloorToInt(z*.002f))
                     + width/2 + Mathf.FloorToInt(x*.002f)] * (8f/255);
 
@@ -315,7 +315,7 @@ namespace Crossing
                     foreach (var yard in holdings) closest=Mathf.Min(closest,(yard-p).sqrMagnitude);
                     float tended=1-Smooth(18*18,39*39,closest);
                     float moisture=descent ? SlopeMoisture(climate,p.x,p.y,
-                        (north-map.NorthEnd)/(float)RidgeCoast.Slope) : Hollow(climate,p.x,p.y);
+                        (north-map.NorthEnd)/(float)RidgeCoast.Slope) : plan.Growth(p.x,p.y);
                     float chance=hedge ? .42f : drilled ? .095f :
                         descent ? Mathf.Lerp(.08f,.42f,Smooth(.39f,.67f,moisture)) : .15f;
                     if (drift.NextDouble()>Mathf.Lerp(chance,.96f,tended)*(.72f+.50f*moisture)) continue;
@@ -434,7 +434,7 @@ namespace Crossing
                     var root=RidgeField.World(px,py,map.Station);
                     float tall=(.32f+.32f*heart+.22f*tuft)*Range(.78f,1.11f);
                     float spread=tall*Range(1.04f,1.38f);
-                    float damp=Hollow(climate,root.x,root.z);
+                    float damp=plan.Growth(root.x,root.z);
                     string key=draw.NextDouble()<tuft*(.39f+.58f*damp) ? "NurseryBloom" : "NurseryGreen";
                     if (map.Wilds)
                     {
@@ -533,7 +533,7 @@ namespace Crossing
                     float t=2f*k/(knots-1)-1;
                     float sweep=bow*(1-t*t)+Range(-.9f,.9f);
                     var heart=centre+axis*(t*(knots-1)*step*.5f)+side*sweep;
-                    float wet=Hollow(climate,heart.x,heart.y);
+                    float wet=plan.Growth(heart.x,heart.y);
                     float radius=k==high ? Range(2.6f,3.4f) : Range(1.45f,2.62f);
                     float height=(k==high ? 1.72f : Range(.89f,1.36f))*(.82f+.41f*wet);
                     bool flower=draw.NextDouble()<.24f+.65f*wet;
@@ -594,7 +594,7 @@ namespace Crossing
                 var p=new Vector2(x,z)*.001f;
                 float shoulder=road(x,z);
                 bool verge=shoulder<7.9f;
-                float wet=Hollow(climate,p.x,p.y);
+                float wet=plan.Growth(p.x,p.y);
                 byte crop=0;
                 float depth=0;
                 float rim=map.Wilds ? plan.Sample(p.x,p.y,out crop,out depth) : float.PositiveInfinity;
@@ -2279,8 +2279,10 @@ namespace Crossing
             {
                 int? station = shelfMap?.Station;
                 const int Depth = TileDepth, Pitch = GridPitch;
-                int width = column < 2 ? 40 : 80;
-                float X(int i) => side * (Bank + column * 80 + Pitch * i);
+                const int tileWidth=40*Pitch;
+                const float returnStart=Bank+2*tileWidth;
+                int width = column < 2 ? tileWidth/Pitch : 2*tileWidth/Pitch;
+                float X(int i) => side * (Bank + column * tileWidth + Pitch * i);
                 // Lines crossing each feeder meet the toe and the crest exactly.
                 // Move the closer interior row, preserving tile seams and the
                 // original two-metre shore lattice used by the water solver.
@@ -2364,7 +2366,11 @@ namespace Crossing
                     {
                         // Stop the engineered grade at the rear shore.
                         // The fixed southern tile must meet natural relief.
-                        plot=Mathf.Min(plot,Mathf.Max(shelfMap.LandMargin*.001f-r,
+                        // Preserve one halo on the fixed inner tile. The
+                        // compact return lies less than TerraceBlend away.
+                        float shore=shelfMap.LandMargin*.001f;
+                        float factor=Mathf.Max(1,TerraceBlend/(shore-returnStart-Pitch));
+                        plot=Mathf.Min(plot,Mathf.Max((shore-r)*factor,
                             (shelfMap.MainY-shelfMap.Bottom)*.001f-z));
                     }
                     if (upper) plot = Mathf.Min(plot,Mathf.Max(r-near,LipGap(z)));
@@ -2444,10 +2450,10 @@ namespace Crossing
                     for (int j=-1;j<=Depth+1;j++)
                     {
                         float z=Z(j,i),x=BankX(X(i),z),r=side*x;
-                        if (r<seam-32 || z<=-100) continue;
+                        if (r<=returnStart+Pitch || r<seam-32 || z<=-100) continue;
                         int a=i+1,b=j+1;
                         float land=shelfMap.Terrace(x,z);
-                        float band=Smooth(seam-31,seam-1,r)*Smooth(-98,endZ-8,z);
+                        float band=Smooth(Mathf.Max(returnStart+Pitch,seam-31),seam-1,r)*Smooth(-98,endZ-8,z);
                         float depth=Smooth(seam,seam+7,r)*Smooth(-100,-76,z);
                         float h=Mathf.Lerp(heights[a,b],land,band);
                         if (r>=seam)

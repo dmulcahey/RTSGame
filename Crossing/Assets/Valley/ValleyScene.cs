@@ -824,6 +824,13 @@ namespace Crossing
             }
         }
 
+        internal void BindSurfaceWear(Texture2D? cells, Texture2D? patches, Vector4 grid)
+        {
+            fieldStone.SetTexture("_WearCells",cells);
+            fieldStone.SetTexture("_WearPatches",patches);
+            fieldStone.SetVector("_WearGrid",grid);
+        }
+
         // Only this observer's terrain materials receive the current cuts.
         internal void BindFootingCuts(Texture2D? cuts, Vector4 grid, Vector4 shape)
         {
@@ -969,7 +976,8 @@ namespace Crossing
         // The arcade and hall spots see whole blocks of the combined district
         // meshes. Keep their pools of light, fading only their contact shadows
         // between the inspection and tactical views. Crossing lights stay live.
-        private Texture2D? roadMask, parcels;
+        private Texture2D? roadMask, parcels, soil;
+        private RenderTexture? parcelTint, parcelRelief;
         // Project public route segments into the existing wet pavement shader,
         // using the same texture upload as RidgeVerge. The mask stores metres
         // from a centre line. It never supplies collision or movement rules.
@@ -1006,10 +1014,6 @@ namespace Crossing
                         if(value<pixels[i]) pixels[i]=(byte)value;
                     }
                 }
-            // The instanced shoulders sample this exact neutral distance map.
-            // Never read a report, a harvest amount, or a chosen start here.
-            if (layout.Extended && northTrees != null)
-                northTrees.Add(ValleyTerrain.Verges(layout,pixels,width,south),basin);
             if(roadMask==null)
             {
                 roadMask=new Texture2D(width,height,TextureFormat.R8,false,true)
@@ -1023,7 +1027,12 @@ namespace Crossing
             roadMask.Apply(false,false);
             fieldStone.SetTexture("_RouteMap",roadMask);
             fieldStone.SetVector("_RouteExtent",new Vector4(width*.5f,height*.5f,width*.25f,south*.5f));
-            ValleyTerrain.BindParcels(layout,pixels,width,parcelHeight,south,fieldStone,ref parcels,owned);
+            var habitat=ValleyTerrain.BindParcels(layout,pixels,width,parcelHeight,south,
+                fieldStone,ref parcels,ref soil,owned);
+            // The instanced shoulders sample the neutral road and soil maps.
+            // Never read a report, a harvest amount, or a chosen start here.
+            if (layout.Extended && northTrees != null)
+                northTrees.Add(ValleyTerrain.Verges(layout,pixels,width,south,habitat),basin);
             // Legacy surveys retain their original soil and farm surfaces.
             // The crop texture is visual only. Roads and traversability stay independent.
             if (layout.Wilds) fieldStone.SetTexture("_Canopy",Load<Texture2D>("Canopy"));
@@ -1088,6 +1097,66 @@ namespace Crossing
                 fieldStone.SetVector(seat==0 ? "_OuterWorks" : "_OuterEast",
                     Pair(RidgeLayout.Candidate(seat,1),RidgeLayout.Candidate(seat,2)));
             }
+            ComposeParcels(layout);
+        }
+
+        // Project the actual public terrain triangles into the survey in XZ.
+        // Their interpolated route distances, cuts and shelf tags remain the
+        // authority. The named pass omits observation, lighting and weather.
+        // SameSurvey above keeps this off the frame and perspective paths.
+        private void ComposeParcels(RidgeMap layout)
+        {
+            fieldStone.SetFloat("_ParcelLod",0);
+            if (!layout.Wilds || parcels==null || soil==null) return;
+            int pass=fieldStone.FindPass("ParcelSurvey");
+            if (pass<0 || SystemInfo.supportedRenderTargetCount<2)
+            {
+                Debug.LogWarning("No public ground pass or second colour target. Retaining detailed field materials.");
+                return;
+            }
+            int width=parcels.width, height=parcels.height;
+            RenderTexture Prepare(ref RenderTexture? buffer,string name)
+            {
+                if (buffer==null)
+                {
+                    buffer=new RenderTexture(width,height,0,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear)
+                    {
+                        name=name, useMipMap=true, autoGenerateMips=false, wrapMode=TextureWrapMode.Clamp,
+                        filterMode=FilterMode.Trilinear, anisoLevel=2
+                    };
+                    owned.Add(buffer);
+                }
+                else if (buffer.width!=width || buffer.height!=height)
+                {
+                    buffer.Release();
+                    buffer.width=width;
+                    buffer.height=height;
+                }
+                return buffer;
+            }
+
+            var tint=Prepare(ref parcelTint,"Public ground colour");
+            var relief=Prepare(ref parcelRelief,"Public ground relief");
+            if ((!tint.IsCreated() && !tint.Create()) || (!relief.IsCreated() && !relief.Create()))
+            {
+                Debug.LogWarning("Ground survey textures unavailable. Retaining detailed field materials.");
+                return;
+            }
+            var survey=fieldStone.GetVector("_RouteExtent");
+            var area=new Rect(-survey.z,-survey.w,survey.x,fieldStone.GetFloat("_ParcelDepth"));
+            using var bake=new CommandBuffer { name="Compose public ground" };
+            bake.SetRenderTarget(new RenderTargetIdentifier[] { tint,relief },BuiltinRenderTextureType.None);
+            bake.ClearRenderTarget(false,true,Color.clear);
+            foreach (var tile in ridges)
+                if (tile.area.Overlaps(area))
+                    bake.DrawMesh(tile.surface.sharedMesh,Matrix4x4.identity,fieldStone,0,pass);
+            bake.GenerateMips(tint);
+            bake.GenerateMips(relief);
+            Graphics.ExecuteCommandBuffer(bake);
+            fieldStone.SetTexture("_ParcelTint",tint);
+            fieldStone.SetTexture("_ParcelRelief",relief);
+            fieldStone.SetFloat("_ParcelLod",survey.x/width);
+            Debug.Log($"Public ground submitted {width}x{height}, soil {soil.width}x{soil.height}");
         }
 
         // A visual replacement is local to the surveyed lot. Preserve its

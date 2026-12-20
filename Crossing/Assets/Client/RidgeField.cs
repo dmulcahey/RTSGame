@@ -37,6 +37,7 @@ namespace Crossing
         private readonly RidgeCampusScene campuses;
         private readonly RidgeRoles roles;
         private readonly RidgeEffects effects;
+        private readonly RidgeSurfaceWear wear;
         private readonly RidgeShroud shroud = new RidgeShroud();
         private readonly RidgeWeather weather = new RidgeWeather();
         private readonly VolumeProfile skyProfile;
@@ -69,6 +70,7 @@ namespace Crossing
             RiverMirror.Configure();
             scenery = root.gameObject.AddComponent<RidgeSceneClock>();
             valley = new ValleyScene(root,flushDeck:true);
+            wear = new RidgeSurfaceWear(valley);
             // A separate URP volume keeps board conditions on the active field
             // and never edits the shared rescue lighting or camera assets.
             skyVolume = new GameObject("Ridge conditions").AddComponent<Volume>();
@@ -222,6 +224,7 @@ namespace Crossing
             bool changed = captured < count;
             if (changed)
             {
+                wear.Cut(); // Static probes must never cache observer history.
                 valley.PresentWardDrives(false);
                 try { CaptureDeck(count); }
                 finally { valley.PresentWardDrives(); }
@@ -527,6 +530,7 @@ namespace Crossing
             // ResetRidge / Present(null) owns session teardown.
             presented = null;
             shroud.CutDisplay();
+            wear.Cut();
             industry.Present(null);
             specialists.Clear();
             fleet.Clear();
@@ -643,6 +647,7 @@ namespace Crossing
             if (lintel.Root.gameObject.activeSelf) lintel.SetLens(Lens);
             // Capture before enabling any destructible site or combat light.
             PresentReflections();
+            wear.Present(match);
             industry.Present(match);
             specialists.Present(match,motion);
             shroud.Present(match,Lens,fullMap,motion,specialists);
@@ -700,6 +705,7 @@ namespace Crossing
             Object.Destroy(skyProfile);
             Object.Destroy(skyVolume.gameObject);
             weather.Dispose();
+            wear.Dispose();
             shroud.Dispose();
             effects.Dispose();
             fleet.Dispose();
