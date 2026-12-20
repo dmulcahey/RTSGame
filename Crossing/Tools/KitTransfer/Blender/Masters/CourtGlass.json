@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "d96e6452c04cf735dcfa3128cb54ccd9eaf302c036311be3fbe89caee1684457",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGlass.prefab": "d2001c1ef2738840aad5af8d88743932d6a2ee0260607c564619769e7b5a4e1b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGlass.prefab.meta": "f370f6af7feb051551e56d7d863456bdae7704e2064555bddb93b3b1e0e7c7b3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGlass_LOD0.asset": "5468144dd41f139e71108209700d62f87d8864b45851ee12bb2b20e7ed6771cf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGlass_LOD0.asset.meta": "8d469b2496abe3f612b08c9d19f1bb5f9503bbb3bf49928fd1bf180d19213601",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGlass_LOD1.asset": "3d7b77908cb3ae38476da7813f85a072cdca493218d0de428c1d7841345a709f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGlass_LOD1.asset.meta": "486d1bb3de2f8c4076f6d780d98b8fc6f9e785e38010ce71e5c480d4dfd5af53",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGlass_LOD2.asset": "b1f4a1018c2b54d1c253d6a3e8d4bb353c46afa22d16af2bf8db036ecc952e0b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGlass_LOD2.asset.meta": "8f7df0b212248d7cd422a1a75f6b9042e1443bdc478e8af1df87fc76708567b7"
+  },
+  "levels": [
+    "CourtGlass_LOD0",
+    "CourtGlass_LOD1",
+    "CourtGlass_LOD2"
+  ],
+  "name": "CourtGlass",
+  "version": 1
+}

@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "f6dd912af3b453f07b144ae722149e3e6d557d62b0430ea0ad3cbaccdc82cb59",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusShaft.prefab": "5eb3edaf4637905d28dc17dbd741d41bb774da00d895276c7a585a7ef381e830",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusShaft.prefab.meta": "8ad7ae2c328e638d174f3b811aaa90ca2693c51555aaaae52fb76f5b1ee7301a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusShaft_LOD0.asset": "3981bc49afafc939b3b3f50de444720153967926e5cb170cc1892d603fe40cad",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusShaft_LOD0.asset.meta": "32ad535f15503bc681d3ebc72e0cadfd478054c3a46aaf0249977a6d8cd4f1c3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusShaft_LOD1.asset": "ed47d2ab005105c70a07b86687aabd6caa0d6e9227106c32713b2bd84cfaab99",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusShaft_LOD1.asset.meta": "76dc3831a96c99947d964c869bf0742bfe251c663531e588508e8d4cfeab2c6b"
+  },
+  "levels": [
+    "CampusShaft_LOD0",
+    "CampusShaft_LOD1"
+  ],
+  "name": "CampusShaft",
+  "version": 1
+}

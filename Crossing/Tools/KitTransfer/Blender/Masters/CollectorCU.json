@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "62867cd6caf4e4496be63a93c96137011d4fa2a5dfc72d7844c381499731188d",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CollectorCU.prefab": "26652905949ef5854b9f2d7864a312a9084a4185030c46fc8f7242e48a2595e6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CollectorCU.prefab.meta": "fc63d93fe1db1f1a23f0f4f492a19163f2875caaa98a47afc05e9dcf59cba2dd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CollectorCU_LOD0.asset": "24eea61b1c9225f860c1a55c09bf68c845aef409605e15f210e451677b5b6db7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CollectorCU_LOD0.asset.meta": "1a3b9bbb292fa9034565db3c61ef06e2cc0830c30d78e4c36b63759d0bdb102a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CollectorCU_LOD1.asset": "1c28c2544927f2e36d655f400eaa79e645893abf2f098602f320bcef28ce2ed0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CollectorCU_LOD1.asset.meta": "763a53f94859eed1ac27ad110e51d3f4473764a15f44d86b92dc33411c63b90d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CollectorCU_LOD2.asset": "7e93b81dd5922919cb27648a86ddfba26c37c185112179d35bbf0d7fd4c80bd6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CollectorCU_LOD2.asset.meta": "8472b092c170b832404b0acc657ca5a6fcbc3331a499af8d67c6fb62ef25dcfd"
+  },
+  "levels": [
+    "CollectorCU_LOD0",
+    "CollectorCU_LOD1",
+    "CollectorCU_LOD2"
+  ],
+  "name": "CollectorCU",
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "37215ae9874688265e9625300bf9dc1191fe860b6653373e22c2851a8e6a0606",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatMantleFS.prefab": "1ca956fd8f6df0b88f19d4659aade4c87940658d0bc88c1b2bbff6dace326219",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatMantleFS.prefab.meta": "93224aae189d4cbaf28610102aad88fccb811921555c26ea9a3e5ac8497a856a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatMantleFS_LOD0.asset": "3a7f356dfa344c2c8e2cf26946d85c65aee1b7b8ab571f27c6add92d443d92d8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatMantleFS_LOD0.asset.meta": "5b24e13b57dc47931b325b03c36b7b7f4531471f79cffbd6ae53a5e56bf414bb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatMantleFS_LOD1.asset": "bedeb090e6f17607f7a286c2c31abd215e26321cb30a945c6fa02cbf520e4698",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatMantleFS_LOD1.asset.meta": "07093a166691054b90af0d56057efeb18c61818bdce2015d0f53ead65710b6d0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatMantleFS_LOD2.asset": "bdbc7968ddaf632d625459e672c9a4b57b416f2e05e7e2313189926a49c55438",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatMantleFS_LOD2.asset.meta": "d55f3f1cda79947db5b639137688f06a5fce8b9901757df586180a7dd8f6db2e"
+  },
+  "levels": [
+    "CombatMantleFS_LOD0",
+    "CombatMantleFS_LOD1",
+    "CombatMantleFS_LOD2"
+  ],
+  "name": "CombatMantleFS",
+  "version": 1
+}

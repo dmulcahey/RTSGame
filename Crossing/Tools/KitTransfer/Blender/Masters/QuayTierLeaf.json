@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "65222a7d66c61bcffe4e19a579c85f5411d33442233e46ae020c05482db8d704",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTierLeaf.prefab": "8ec10914da160894b5bf342b6775679bd6b633a2e8bb92d836344f3dfe81ade8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTierLeaf.prefab.meta": "4ae486f2e0480c95c9ff4ebe96c57e39babe9d730ab5821d7f689ea2fff83c59",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTierLeaf_LOD0.asset": "e6364b70ccf1b2ec30a01bdb70790bcb087252e027946bcac583bad5881f1275",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTierLeaf_LOD0.asset.meta": "5d77277a87869ad4dadee40e15b85e88cc9906a4a3ad4428e4fa0971fd77b0e7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTierLeaf_LOD1.asset": "786e75e5910cf67f2c869ab7341c0369040ffdbf09eaa332d1fc3abddf73b661",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTierLeaf_LOD1.asset.meta": "44f8fb22cb081d28cbc5f951a420bc34869851f996993503866342bd9964f7b1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTierLeaf_LOD2.asset": "17c314ce94d9c05fc49b48382f184dbf4a7cf6b674873b1abad3619aa04febba",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTierLeaf_LOD2.asset.meta": "770d7d2ca2b090791921877a6075b342e97476c45274758e75d97e0a61848b1f"
+  },
+  "levels": [
+    "QuayTierLeaf_LOD0",
+    "QuayTierLeaf_LOD1",
+    "QuayTierLeaf_LOD2"
+  ],
+  "name": "QuayTierLeaf",
+  "version": 1
+}

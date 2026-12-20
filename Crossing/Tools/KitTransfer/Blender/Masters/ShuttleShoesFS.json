@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "81b6345c065a98cbe0b1152634b003485286afe5249509036cda73d1db911949",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleShoesFS.prefab": "ed32513a5f93d9c77908b58f7609258f2f1ed7f3065b68a3c7b009b433c1dc59",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleShoesFS.prefab.meta": "017a8e7e4724be6367f7d323fc54e00c8297c196a96a4fb486369cd9d5acd5ed",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleShoesFS_LOD0.asset": "5142bad28975b20f29540aa168e32f5a41984fd949c514d32ae025b6136d471b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleShoesFS_LOD0.asset.meta": "b6c40b7874148843e4a49f0d525620b693727ea4467343fc191a5c029bb75161",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleShoesFS_LOD1.asset": "dba17d851b18d29d68e1c3bdef274049133bbf3b41abb491f7942dc7e4b03036",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleShoesFS_LOD1.asset.meta": "0966025804d582583eee6f9e80e68bc65f5eb06e5d98f4f504fbfe7d260020cb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleShoesFS_LOD2.asset": "06015e856b445586fa3d19b055fcce459a9ba9fc7797d7ba99dab5028958fe6f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleShoesFS_LOD2.asset.meta": "dc40616c86a9d4788873f9be427ace0ef4a49f3bd27392b020db8a343b9338e5"
+  },
+  "levels": [
+    "ShuttleShoesFS_LOD0",
+    "ShuttleShoesFS_LOD1",
+    "ShuttleShoesFS_LOD2"
+  ],
+  "name": "ShuttleShoesFS",
+  "version": 1
+}

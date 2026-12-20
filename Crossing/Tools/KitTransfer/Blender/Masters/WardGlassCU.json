@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "4f110c3baa11abada7ae006d77545c2a7b5b1d3ae02e2a1da42289b0862372e0",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardGlassCU.prefab": "15f4e4b89d61725482a37a7e5cfd9f516badfa668f45ee7a42ab132afa86da0b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardGlassCU.prefab.meta": "30d87f91e15aa8c34ddb4925ab56c4971e6c5b8c13aa08ac899762f8b18dde19",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardGlassCU_LOD0.asset": "f9ef05cd90c74239d7f60d63d12c5c45e1cfb6dcbade334b7369762818e7cfef",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardGlassCU_LOD0.asset.meta": "402e6a7b8bc75fae425a9b2b88f75249fb9bd85157ac7864078d023258a94057",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardGlassCU_LOD1.asset": "43697a881edbca18c882780d1d0793f2644a3105ded2796d18d39dcafda00862",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardGlassCU_LOD1.asset.meta": "deed8f122f70c98d81a3abb80048f2e59c1fcdbe0098b115da3fe6a62d7ec367",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardGlassCU_LOD2.asset": "e402ea7f521eeea43fe8c1e17186d850aab437230df86840593bdfeb46f94028",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardGlassCU_LOD2.asset.meta": "3557c4809871b3a7d9398c03ada75db6eb3495bb6f072065129f51083b0f44e0"
+  },
+  "levels": [
+    "WardGlassCU_LOD0",
+    "WardGlassCU_LOD1",
+    "WardGlassCU_LOD2"
+  ],
+  "name": "WardGlassCU",
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "c59a08c65e0aa744bee648c28b581f8d5941cfb7d5e2e33c278a8d101c0899b0",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverCrawler.prefab": "a1f2335593e2062988675eb8fb4401af914a67aa23afb6f560cd3883a6ddde7b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverCrawler.prefab.meta": "79520f5abd3d644ed8bd6f1204dc81350d249f7b5304dbb32bccd3a4db8ed89a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverCrawler_LOD0.asset": "3cb8f9914c342f2d22d7aa5fbabf598a4116bc0b98fb6bce0565e05d366b7d9b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverCrawler_LOD0.asset.meta": "2f22e8b7bd65250a2cfd705c2b8bba2393b0a59e942874f0c9c90ecebe9ef084",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverCrawler_LOD1.asset": "6a3dff61b36537e6f45b5a7366f943e56d6f6bd6d8e8d6ea1079f828363a1c04",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverCrawler_LOD1.asset.meta": "826f14ff94b6135ffe53e5a89794f245f2c1a69030e4ad2ac850901827d22189",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverCrawler_LOD2.asset": "4a6b51d2106e7c83b1d77e34467513d652c156d30e76dee8cf43b0389a187911",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverCrawler_LOD2.asset.meta": "f2f97ad9ea47dfd5adb470b9d1a062da6fcd3b8419d76ca65a62946ba2782858"
+  },
+  "levels": [
+    "MoverCrawler_LOD0",
+    "MoverCrawler_LOD1",
+    "MoverCrawler_LOD2"
+  ],
+  "name": "MoverCrawler",
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "3a535024ac56b82f2a73e7a3bbf0ba22901f41a884f3c196e197b21ff797dc0c",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatBankFS.prefab": "0fe1a6cb0dee4b1bae859924fc2431c1919ce60ccba9d99127574f27ff2cdcad",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatBankFS.prefab.meta": "f6dfb16d1a1fdc876dc95acf62ffbe28ee0a5f5d3a4d0f1c848d490b81e07418",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatBankFS_LOD0.asset": "6973b97dc46bf50a11a4e1807a20bfd2d55684d12df3679e038275e5697d20fe",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatBankFS_LOD0.asset.meta": "ec2b1ef26814b7d0357b24f7829f5cae0a3286b15515516b458839cf7d08e7b2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatBankFS_LOD1.asset": "2d17fc106f2cc14f467b30e7310104f2d2507c3f732b41955d8d12cc052efba7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatBankFS_LOD1.asset.meta": "db50f1d6ad32f83d7106d0a2f26621431fc428e4a65aff2fcd817670498c09ec",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatBankFS_LOD2.asset": "3e75352b407cf6bbec7f82cd6456d411459eadd5640c9350689dc0d2e295a02e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatBankFS_LOD2.asset.meta": "417912009a4b82f03c07c06cbcb621d614af385ff72191367481f53fdb7eb639"
+  },
+  "levels": [
+    "HeatBankFS_LOD0",
+    "HeatBankFS_LOD1",
+    "HeatBankFS_LOD2"
+  ],
+  "name": "HeatBankFS",
+  "version": 1
+}

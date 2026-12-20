@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "970c5b5514ca304167602d0cdfd5a74b7388caf6a8931ed0560f52471d0c7996",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleSlingCU.prefab": "244fc91c25b8193b53e2f03d07183f5602233253d632398633ee77d15aca7126",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleSlingCU.prefab.meta": "9f4009a5658e33171bdecc5851e55ae52603b64a1aca7fc24ae3a99d7bd77b8e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleSlingCU_LOD0.asset": "5192d8a08ee14c65f490ef58da2ba236759a4e8b5bd3f0fffa27a92135371b30",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleSlingCU_LOD0.asset.meta": "28ec56a1064316147c98be0a1bdc73f1f2cdcea650993302c4bd785c8f7aff2b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleSlingCU_LOD1.asset": "49e7edf3ee19b358c9abae73a92b5abf58556111d7c09b2bec7f610f087f3996",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleSlingCU_LOD1.asset.meta": "4927fca096c0d4b175faaa6160d3cb80dabbed7cf62cce13a4f85c28268a8abc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleSlingCU_LOD2.asset": "ccdbe7fc886eff82796a7be3a46aaa60ef3784eb7cbb96f0fe018f2bece91d9c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleSlingCU_LOD2.asset.meta": "5c5467bd558e539eb6276e87ac4887eaf24a64b2859da15f4fedfe736e137d8e"
+  },
+  "levels": [
+    "CradleSlingCU_LOD0",
+    "CradleSlingCU_LOD1",
+    "CradleSlingCU_LOD2"
+  ],
+  "name": "CradleSlingCU",
+  "version": 1
+}

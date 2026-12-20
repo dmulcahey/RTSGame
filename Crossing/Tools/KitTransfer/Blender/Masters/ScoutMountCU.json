@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "be5090c1f925d533d4ac9cdbb7dec43fc6a3dce6fdfe46a756f4b6f3f70405a3",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutMountCU.prefab": "cc418098fcd3a2b393c75cd8796fbe27b1d21146fd07f42c600b6402332c9e63",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutMountCU.prefab.meta": "23af0e8a41469ec2ab3c31080b5aad6b1d9ac12331ccaa8c90c09db4fd6b90db",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutMountCU_LOD0.asset": "be66b66875e5c5217edf0b30335b495c0bb5e4f914cc37614772ac0b0d93a71c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutMountCU_LOD0.asset.meta": "2555365e5daaeb2989cbbbb6d1f7f036bac92bd9c56525b27b02968dde7a70b6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutMountCU_LOD1.asset": "70f1167f85b4fd51fc0c4566e59ac2458ee09d2615991395ff212cb453796eab",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutMountCU_LOD1.asset.meta": "8717b9e5cf89b8b5ccc0e9a203e1804f097111b20ee3f72088d1da81f1847b95",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutMountCU_LOD2.asset": "47692e7a6636b0ddee0c6ae413727b8693530d0e20cca1293ec16c6da2c2169c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutMountCU_LOD2.asset.meta": "41a62687c3ff202e590bae64434a3f78cc5ec73be1901623d8fe05742225f50e"
+  },
+  "levels": [
+    "ScoutMountCU_LOD0",
+    "ScoutMountCU_LOD1",
+    "ScoutMountCU_LOD2"
+  ],
+  "name": "ScoutMountCU",
+  "version": 1
+}

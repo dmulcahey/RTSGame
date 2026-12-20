@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "9c457076bf6b0879e3cf83dfd826849e384b6f42c4b02724d15326b8ef780a90",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayParasolWood.prefab": "40906f7f0cc100b1bc38a85c91d41f41e6d6dfffb9ac787f3e50561e17a805e9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayParasolWood.prefab.meta": "e03835837509c5aa6e644d80e173524404016c845e607cef8fc45a176943b5a7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayParasolWood_LOD0.asset": "9363fc3ae23ccaf2faa9191dca423efcbccaf2c729541ed8bcab0689e50f3608",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayParasolWood_LOD0.asset.meta": "c796eb570e3d5d2064465741c6bdb99fb4104f9c3f81f64cefb18ba44786514b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayParasolWood_LOD1.asset": "b1a459c6a14c7524115cdecae2cf74bca6a66ce5b9079f34ac1e7ac3d07e2f9d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayParasolWood_LOD1.asset.meta": "026a9e74e5e4e366cb11d3bd7b687d6ac50d6b62cc4936a64398252b8cf1c997"
+  },
+  "levels": [
+    "QuayParasolWood_LOD0",
+    "QuayParasolWood_LOD1"
+  ],
+  "name": "QuayParasolWood",
+  "version": 1
+}

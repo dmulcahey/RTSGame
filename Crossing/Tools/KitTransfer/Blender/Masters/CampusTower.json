@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "87e7feb705d575f2aaf06a490e5151de1ce46821006847e2c172fc534d6a9dc9",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTower.prefab": "598821919efdd4bd24cd08e954296c19ce3bfe8b3d58d8af6c78a77431c05b95",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTower.prefab.meta": "21884208304b308820263583f4bcaaf1f4c136f9d34dba1946c4ec5a4c540ab3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTower_LOD0.asset": "a6f44403f36d9aec6f0bfc47d95340fafa00d6aeb3a0e4943343a474642f87dc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTower_LOD0.asset.meta": "f8c180f3863006181b27f465036fb3729881cccbc3a1fc129b6de18261323ea9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTower_LOD1.asset": "613520b5fae11873eee50c50b97d5c16a1cdfdbcdab8d368fef571e5e792f591",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTower_LOD1.asset.meta": "56ef684c4e33a8e109a2399b15d74692e5d5bd522acfece065c036e2685acd87"
+  },
+  "levels": [
+    "CampusTower_LOD0",
+    "CampusTower_LOD1"
+  ],
+  "name": "CampusTower",
+  "version": 1
+}

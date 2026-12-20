@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "0d34ba61a27d676a9e2d662ddad717758dd58ee8a084cdb72eb33ff9fbdff0cf",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTreadFS.prefab": "b747e5b7e4d685878128c91c6e0bf8cc62a861fd4eb33b14629d27e746af15d6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTreadFS.prefab.meta": "f469e488c727c5635ef0e0984e3ad832411e3450cdcba3ab88148586ea49ab59",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTreadFS_LOD0.asset": "e1682474fe3dc7719730f3b285d8a40f90e791774a3a34f6e4ee247f92e579af",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTreadFS_LOD0.asset.meta": "2a37a0bf89ff28ae10aceb932f8600f5fc09576a0b841b1a8ab136247c7ecf64",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTreadFS_LOD1.asset": "864aef64ca2be4c8a3e552328430515f59f4f0abe379b1f4e455dd588a078a1a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTreadFS_LOD1.asset.meta": "0210124f17d6fb07825418a47414300f7912c88561cfc4220ba4aec4bff7ab9e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTreadFS_LOD2.asset": "b968077d627d7372ce3c18654f6b8cd95a53fca5e87325afd5a991d91ce9eb68",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTreadFS_LOD2.asset.meta": "74f19fca3f5b0ef80bd67f905d37e8305367ea5173073f85d942260b3dabec5c"
+  },
+  "levels": [
+    "ShuttleTreadFS_LOD0",
+    "ShuttleTreadFS_LOD1",
+    "ShuttleTreadFS_LOD2"
+  ],
+  "name": "ShuttleTreadFS",
+  "version": 1
+}

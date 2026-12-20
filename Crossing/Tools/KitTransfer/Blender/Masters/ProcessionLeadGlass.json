@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "db049297cbf948127c76694c5cffb03b7db0adf2f1ec3e0bcc167d5c4e6ea9d4",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLeadGlass.prefab": "fef062bd23175eb99c1a61d272cef5c27b186e64448c3e172bb7fd8cb7e4a02d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLeadGlass.prefab.meta": "e53bc646ccaad310bae924c18d4d2fe7af0371de79bd1a1ed80f1716fb2dc60a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLeadGlass_LOD0.asset": "9a6678d7d6dd5b78f2a7a02424f6be4f0ec5a0c30984bc8dc59536e3fbd49f80",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLeadGlass_LOD0.asset.meta": "9942077a2ddefa6cfc27de40cfe54f92e2cdde6a3fa08b5eb1f3c33eaa85f1df",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLeadGlass_LOD1.asset": "76138dd208fd4f198524196a3762ee06fb6049fa4a8a9a145870aa819e7d9a62",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLeadGlass_LOD1.asset.meta": "87552c7aa9f94fab895f2464e59587e48de5c25ae74bf99ed8e067a82c390deb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLeadGlass_LOD2.asset": "0f7335669409c1b533ba3be167254df3fa5c5672661f2dc74ad60875ef858a00",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLeadGlass_LOD2.asset.meta": "084c281003b58b4520ac616ffac6ef6256046b95dcaeee73404150c470748c50"
+  },
+  "levels": [
+    "ProcessionLeadGlass_LOD0",
+    "ProcessionLeadGlass_LOD1",
+    "ProcessionLeadGlass_LOD2"
+  ],
+  "name": "ProcessionLeadGlass",
+  "version": 1
+}

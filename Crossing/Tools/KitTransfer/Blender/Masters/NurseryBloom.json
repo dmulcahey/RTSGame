@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "b95f0d95bc48383ace15675855ff4cb4339791fe1b9f946ebdba260f01bfa0d2",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryBloom.prefab": "6da2842d07fc2f35773542b224d02d535237a8912cdb093f5b7dd2bcb2da3ea8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryBloom.prefab.meta": "c405b2398e1a7aeb8e7d7f1ba2276b95c80f6a1243e1836603785c39073ed516",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryBloom_LOD0.asset": "af465f251eb413efb17162da9940e2bc27db9b0be7e3eb36fed58bcacb2ad874",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryBloom_LOD0.asset.meta": "4ee569af539bdb984bab0629d0d83c8fa6350a1de57e715eb5464a3affb4de34",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryBloom_LOD1.asset": "f15cfba8a4bdb0ba0994ba0fb03353b28b9d19024038555ee64973f18485b750",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryBloom_LOD1.asset.meta": "e1cb7f552c39265b262d7657653196b40e97993ca30ae3059a76acedef690009",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryBloom_LOD2.asset": "fc7399579a607e3c2d2295a15bf22ed51bf0288fef7bf31b6e5719dc4757d67f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryBloom_LOD2.asset.meta": "5754b9a1dc3a5d8ebe7080b808f2311e6398bd44ccac4c3ebd59302350f7471c"
+  },
+  "levels": [
+    "NurseryBloom_LOD0",
+    "NurseryBloom_LOD1",
+    "NurseryBloom_LOD2"
+  ],
+  "name": "NurseryBloom",
+  "version": 1
+}

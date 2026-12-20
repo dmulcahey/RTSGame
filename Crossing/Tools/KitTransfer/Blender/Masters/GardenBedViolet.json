@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "6cb891992f15881dc3b01cac4283ac4eaf554ea6c0f221a5749bbea4bd4a6e17",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedViolet.prefab": "b917ba975f429929fd9b0c3d807a9326dd6020ecfc745ff4a52b1a6ccf16588f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedViolet.prefab.meta": "66af17f231b77bae194f73475f278307646f069535c61aee7d6f83d0311a0e27",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedViolet_LOD0.asset": "36605a43bba9f5806b5ef2fc7ef061fd9ebb78e2f9c776d1b0b0e54c217f060e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedViolet_LOD0.asset.meta": "124f7032886ab139ddc5172798e5df8234160afeee8209732c3846445bc6fb79",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedViolet_LOD1.asset": "97f58582a2dee77eba0628cb6e1152f385a0298d8658f823eb409c09f58d4747",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedViolet_LOD1.asset.meta": "df0e1c024fdc793ac123992b9c023aee80635be3844bf1a4c393816c2ab9d160",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedViolet_LOD2.asset": "af9966320e78a6c7999443ba7cad9358f69f335eb0377c8806f818f4841a23d1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedViolet_LOD2.asset.meta": "c79768ea47148a4aae068f4697f3aae2ef38c74de36173bba6fb62f0b2c61523"
+  },
+  "levels": [
+    "GardenBedViolet_LOD0",
+    "GardenBedViolet_LOD1",
+    "GardenBedViolet_LOD2"
+  ],
+  "name": "GardenBedViolet",
+  "version": 1
+}

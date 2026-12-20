@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "7de1d334f1e93a47efe4300c3c04866207e07a7a350175e0031118f2924a7083",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkshopHatchFS.prefab": "14d7fa5bf15dd965fbbe5817118c3deea2050d0e2e25907b5ac26cd60974fdcf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkshopHatchFS.prefab.meta": "759d770454149143fcf6cb406edaa6a2125763f3ed685652bb838ead350fe17a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkshopHatchFS_LOD0.asset": "c5be9cb978729a7832474e5ae348d4f6044206428dac69fdc859f2e15d9de607",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkshopHatchFS_LOD0.asset.meta": "0d4439972861fa0b55bbb067180f31fe45f07224484d88a256d019f2c8d57711",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkshopHatchFS_LOD1.asset": "358aa8f7f0b4765951655cd221b0f722c98f9215ccc0fefeff03ecde602cd07b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkshopHatchFS_LOD1.asset.meta": "e0c562ff319d302014bfdb17a8e5b9fd8d2bee865f17952926a6d8e11b565979",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkshopHatchFS_LOD2.asset": "2ab39333452da3500ac9d87d196b47ae5fb1b27939d9c2c6b5af6e8c36e51913",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkshopHatchFS_LOD2.asset.meta": "f0e77d4e3ec465d6b43f7ee1e8d1468cd37d250a30bbd71fa72fcc9d2ec992f1"
+  },
+  "levels": [
+    "WorkshopHatchFS_LOD0",
+    "WorkshopHatchFS_LOD1",
+    "WorkshopHatchFS_LOD2"
+  ],
+  "name": "WorkshopHatchFS",
+  "version": 1
+}

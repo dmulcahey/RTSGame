@@ -72,12 +72,38 @@ class Discovery(unittest.TestCase):
         self.put(u.SCALE, json.dumps(dict(designs=[dict(key='AA-Car'),dict(key='Wheel-pair')], components=[])))
         self.data['releaseInputs'] = dict(path='inputs.json', sha256=self.put('inputs.json',json.dumps(pins)))
         self.seal()
+        self.counts = {}
+        self.declare(Wheel=1)
+        self.master, self.companion = self.convert('Vehicle', ['Wheel_LOD0'], self.prefab)
 
     def put(self, name, content):
         path = self.root/name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
         return hashlib.sha256(content.encode()).hexdigest()
+
+    def declare(self, **counts):
+        self.counts.update(counts)
+        profiles = []
+        for count in set(self.counts.values()):
+            stops = [i/10 for i in reversed(range(count))]
+            profiles.append(dict(id=f'p{count}', units='relative', thresholds=stops,
+                                 rise=stops, fall=stops, motion=[min(i,2) for i in range(count)],
+                                 shadow=0, reflection=count-1))
+        kits = [dict(name=k,profile=f'p{n}') for k,n in self.counts.items()]
+        self.put(u.lod.SOURCE, json.dumps(dict(version=1,maximum=8,profiles=profiles,kits=kits)))
+
+    def convert(self, name, levels, prefab=None):
+        directory = masters.BLENDER if name in u.FAMILIES else masters.MASTERS
+        master = directory+name+'.blend'
+        paths = [u.KITS+level+'.asset' for level in levels]
+        if prefab:
+            paths.extend([prefab] if isinstance(prefab,str) else prefab)
+        pins = {path+ext:u.sha(self.root/(path+ext)) for path in paths for ext in ('','.meta')}
+        obj = dict(version=1, name=name, blend_sha256=self.put(master,'mesh'), inputs=pins, levels=levels)
+        companion = directory+name+'.json'
+        self.put(companion,json.dumps(obj))
+        return master, self.root/companion
 
     def seal(self):
         digest = self.put(masters.REFERENCE, json.dumps(self.data, sort_keys=True, separators=(',',':')))
@@ -91,23 +117,48 @@ class Discovery(unittest.TestCase):
         result, = components.search(asset=key, root=self.root, discover=True)
         return result
 
+    def test_game_rig_checked_independently_of_original_provenance(self):
+        resource = 'Crossing/Assets/Resources/RidgeFilm/April.bytes'
+        src = masters.BLENDER+'Leads/April'
+        fields = {p:self.put(p,p) for p in (resource,resource+'.meta')}
+        self.put(src+'.json', json.dumps(dict(version=1, name='April',
+                 blend_sha256=self.put(src+'.blend','lead'), inputs=fields)))
+        self.assertEqual(u.lead_source(self.root, resource)['editable'], src+'.blend')
+        for path in (*fields,src+'.blend'):
+            f = self.root/path
+            before = f.read_text()
+            self.put(path, 'changed')
+            with self.assertRaisesRegex(ValueError, 'Stale game rig'):
+                u.lead_source(self.root, resource)
+            self.put(path, before)
+
     def test_design_assembly_and_kit_share_one_native_group(self):
         result = self.discover('aa-car')
         self.assertEqual(result['historical_player']['camera'], {'tick':3})
         self.assertEqual(result['originals']['AA-P01']['state'], 'matches')
         self.assertEqual(result['assembly'], 'unverified')
+        self.assertEqual(result['lod_source'], u.lod.SOURCE)
         for key in ('AA-Car','Wheel-pair','Vehicle','Wheel'):
             with self.subTest(key=key):
                 item = self.discover(key)['consumers']['Wheel']
-                self.assertEqual(item['editable'], self.author)
+                self.assertEqual(item['editable'], self.master)
+                self.assertEqual(item['generator'], self.author)
+                self.assertEqual(item['historical_owner'], self.author)
+                self.assertEqual(item['historical_source'], 'matches')
                 self.assertEqual(item['readers'], [self.reader])
                 self.assertEqual(item['native_state']['Wheel_LOD0.asset'], 'matches')
                 self.assertEqual(item['assembly'], 'Vehicle')
                 self.assertEqual(item['source'], 'matches')
+                self.assertEqual(item['lod']['count'],1)
                 self.assertEqual(item['users'], ['AA-Car','Wheel-pair'])
-        plan = u.plan(self.root, self.author)
-        self.assertEqual(list(plan['consumers']), ['Wheel'])
-        self.assertEqual(plan['review'], 'full assembly required')
+        for path in (self.master,self.author,self.tier):
+            plan = u.plan(self.root, path)
+            self.assertEqual(list(plan['consumers']), ['Wheel'])
+            self.assertEqual(plan['consumers']['Wheel']['editable'],self.master)
+            self.assertEqual(plan['review'], 'full assembly required')
+            self.assertEqual(plan['dependencies'][self.master],u.sha(self.root/self.master))
+            self.assertIn(masters.MASTERS+'Vehicle.json',plan['dependencies'])
+            self.assertEqual(plan['dependencies'][u.lod.SOURCE],u.sha(self.root/u.lod.SOURCE))
         self.assertFalse(components.search(asset='Unknown',root=self.root,discover=True))
         with self.assertRaisesRegex(ValueError,'unverified'):
             components.search(asset='AA-Car',root=self.root)
@@ -118,7 +169,9 @@ class Discovery(unittest.TestCase):
         (self.root/'original').unlink()
         result = self.discover()
         wheel = result['consumers']['Wheel']
-        self.assertEqual(wheel['source'], 'changed')
+        self.assertEqual(wheel['historical_source'], 'changed')
+        self.assertEqual(wheel['source'], 'matches')
+        self.assertEqual(wheel['editable'], self.master)
         self.assertEqual(wheel['native_state']['Wheel_LOD0.asset'], 'matches')
         self.assertEqual(result['originals']['AA-P01']['state'], 'missing')
         self.assertEqual(result['historical_player']['state'], 'changed')
@@ -139,10 +192,11 @@ class Discovery(unittest.TestCase):
         self.seal()
         result = self.discover('Wheel')
         self.assertIsNone(result['consumers']['Wheel']['editable'])
-        self.assertTrue(any('ambiguous editable source' in x for x in result['unknown']))
+        self.assertTrue(any('ambiguous historical parents' in x for x in result['unknown']))
 
     def test_divergent_tower_candidate_cannot_replace_native_master(self):
         part = 'WatchTowerCU_Base'
+        self.declare(WatchTowerCU_Base=3)
         path = u.KITS+part+'_LOD0.asset'
         for ext in ('','.meta'):
             (self.root/(self.tier+ext)).rename(self.root/(path+ext))
@@ -152,10 +206,11 @@ class Discovery(unittest.TestCase):
         self.seal()
         result = self.discover()
         item = result['consumers'][part]
-        self.assertEqual(item['editable'], self.prefab)
+        self.assertIsNone(item['editable'])
+        self.assertEqual(item['historical_owner'], self.prefab)
         self.assertEqual(item['candidate_only'], author)
         self.assertEqual(item['candidate_status'], 'divergent')
-        self.assertEqual(item['transfer_family'], 'Tower')
+        self.assertNotIn('transfer_family',item)
         self.assertEqual(item['native_state'][part+'_LOD2.asset'], 'missing')
         self.assertIn('staged alternative only '+part, u.plan(self.root,author)['unknown'])
 
@@ -172,7 +227,149 @@ class Discovery(unittest.TestCase):
         self.map.with_name('lock.json').unlink()
         with self.assertRaisesRegex(ValueError,'reference map required'):
             self.discover()
-        self.assertIn('unknown editable source Wheel', u.plan(self.root,self.tier)['unknown'])
+        self.assertIsNone(u.plan(self.root,self.tier)['consumers']['Wheel']['editable'])
+
+    def test_reject_changed_or_missing_input_including_each_metadata_file(self):
+        for name in (self.master,self.tier,self.prefab,self.tier+'.meta',self.prefab+'.meta'):
+            with self.subTest(input=name):
+                path = self.root/name
+                original = path.read_text()
+                path.write_text(original+'\n# modified')
+                item = self.discover()['consumers']['Wheel']
+                self.assertIsNone(item['editable'])
+                self.assertEqual(item['source'],'refused')
+                self.assertIn('Stale Blender input '+name,item['refusal'])
+                path.write_text(original)
+        self.companion.unlink()
+        item = self.discover()['consumers']['Wheel']
+        self.assertIsNone(item['editable'])
+        self.assertIn('Missing Blender companion',item['refusal'])
+
+    def test_reviewed_example_discovery_keeps_historical_author_separate(self):
+        row = dict(kit='Wheel', asset='AA-N01', editable=self.author, prefab=self.prefab)
+        self.put(components.INDEX,json.dumps([row]))
+        observed, = components.search(asset='AA-N01',root=self.root,discover=True)
+        self.assertEqual(observed['editable'],self.master)
+        self.assertEqual(observed['historical_owner'],self.author)
+        self.assertEqual(observed['status'],'unverified')
+        self.put(self.master, 'unregistered edit')
+        observed, = components.search(asset='AA-N01',root=self.root,discover=True)
+        self.assertIsNone(observed['editable'])
+        self.assertIn('Stale Blender input',observed['refusal'])
+
+    def test_reject_wrong_identity_foreign_extra_or_duplicate_claims(self):
+        valid = json.loads(self.companion.read_text())
+        for changes in [dict(version=True),dict(version=2),dict(name='Other'),dict(levels=[]),
+                        dict(levels=['Wheel_LOD0']*2),dict(levels=['Other_LOD0']),
+                        dict(inputs={self.tier:valid['inputs'][self.tier]}),
+                        dict(inputs=valid['inputs'] | {'../external': '0'*64})]:
+            with self.subTest(changes=changes):
+                self.companion.write_text(json.dumps(valid | changes))
+                item = self.discover()['consumers']['Wheel']
+                self.assertIsNone(item['editable'])
+                self.assertEqual(item['source'],'refused')
+        self.companion.write_text(json.dumps(valid))
+        self.put(masters.MASTERS+'Other.json', json.dumps(valid | dict(name='Other')))
+        item = self.discover()['consumers']['Wheel']
+        self.assertIsNone(item['editable'])
+        self.assertIn('Ambiguous Blender claims',item['refusal'])
+
+    def test_split_native_assembly_and_direct_walker_without_private_map(self):
+        self.map.unlink()
+        self.map.with_name('lock.json').unlink()
+        prefab = u.KITS+'CampusBogie.prefab'
+        self.declare(CampusArm=1, CampusTrack=1, WalkerCU=1)
+        names = ['CampusArm_LOD0','CampusTrack_LOD0','WalkerCU_LOD0']
+        for number,name in enumerate(names,1):
+            self.put(u.KITS+name+'.asset','--- !u!43 &4300000\n')
+            self.put(u.KITS+name+'.asset.meta',f'guid: {number:032x}')
+        self.put(prefab+'.meta','guid: '+'e'*32)
+        self.put(prefab,''.join(f'  m_Mesh: {{fileID: 4300000, guid: {i:032x}, type: 2}}\n' for i in (1,2)))
+        bogie,_ = self.convert('CampusBogie',names[:2],prefab)
+        walker,_ = self.convert('WalkerCU',names[2:])
+        self.assertEqual(self.discover('WalkerCU')['consumers']['WalkerCU']['editable'],walker)
+        report = self.discover('CampusBogie')
+        self.assertEqual(report['shared_sources'][bogie], ['CampusArm','CampusTrack'])
+        self.assertEqual(self.discover('CampusArm')['consumers']['CampusArm']['editable'],bogie)
+        self.put(u.KITS+'CampusTrack_LOD0.asset','edited')
+        bad = self.discover('CampusArm')['consumers']['CampusArm']
+        self.assertIsNone(bad['editable'])
+        self.assertIn('CampusTrack_LOD0.asset',bad['refusal'])
+
+    def test_sealed_tower_requires_both_groups_even_when_querying_one_part(self):
+        self.map.unlink()
+        self.map.with_name('lock.json').unlink()
+        prefab = u.KITS+'WatchTowerCU.prefab'
+        self.declare(WatchTowerCU_Base=4, WatchTowerCU_Turret=8)
+        names = [f'WatchTowerCU_{part}_LOD{i}' for part,n in [('Base',4),('Turret',8)] for i in range(n)]
+        self.put(u.KIT_TOOLS+u.AUTHORS['Tower'],'candidate')
+        for number,name in enumerate(names,1):
+            self.put(u.KITS+name+'.asset','--- !u!43 &4300000\n')
+            self.put(u.KITS+name+'.asset.meta',f'guid: {number:032x}')
+        self.put(prefab+'.meta','guid: '+'e'*32)
+        self.put(prefab,''.join(f'  m_Mesh: {{fileID: 4300000, guid: {i:032x}, type: 2}}\n'
+                                for i in range(1,len(names)+1)))
+        master,_ = self.convert('WatchTowerCU',names,prefab)
+        assembly = self.discover('WatchTowerCU')['consumers']
+        r = assembly['WatchTowerCU_Base']
+        self.assertEqual(r['editable'],master)
+        self.assertEqual(r['lod']['profile'],'p4')
+        self.assertEqual(r['lod']['motion'],[0,1,2,2])
+        self.assertEqual(assembly['WatchTowerCU_Turret']['lod']['profile'],'p8')
+        self.assertEqual(assembly['WatchTowerCU_Turret']['lod']['reflection'],7)
+        self.assertEqual(r['candidate_status'],'divergent')
+        self.assertEqual(r['transfer_family'],'WatchTowerCU')
+        self.put(u.KITS+'WatchTowerCU_Turret_LOD7.asset','changed')
+        self.assertIsNone(self.discover('WatchTowerCU_Base')['consumers']['WatchTowerCU_Base']['editable'])
+
+    def test_inventory_must_match_shared_policy_even_with_valid_companion(self):
+        self.declare(Wheel=4)
+        rejected = self.discover()['consumers']['Wheel']
+        self.assertIsNone(rejected['editable'])
+        self.assertIn('Wrong LOD inventory',rejected['refusal'])
+        self.assertEqual(rejected['native_state']['Wheel_LOD3.asset'],'missing')
+        self.declare(Wheel=9)
+        with self.assertRaisesRegex(ValueError,'LOD level count'):
+            self.discover()
+
+    def test_retained_family_companion_takes_precedence_without_repinning(self):
+        for family, members in u.FAMILIES.items():
+            with self.subTest(family=family):
+                self.declare(**{member:4 for member in members})
+                levels, prefabs = [], []
+                for member in members:
+                    links = []
+                    for i in range(4):
+                        key = f'{member}_LOD{i}'
+                        levels.append(key)
+                        guid = self.put(u.KITS+key+'.asset',key)[:32]
+                        self.put(u.KITS+key+'.asset.meta','guid: '+guid)
+                        links.append('  m_Mesh: {fileID: 4300000, guid: '+guid+', type: 2}')
+                    if member not in masters.DIRECT:
+                        path = u.KITS+member+'.prefab'
+                        prefabs.append(path)
+                        self.put(path+'.meta','guid: '+self.put(path,'\n'.join(links))[:32])
+                master, companion = self.convert(family,levels,prefabs)
+                obj = json.loads(companion.read_text())
+                pins = json.loads(self.manifest.read_text()) | obj['inputs'] | {master:obj['blend_sha256']}
+                self.data['releaseInputs']['sha256'] = self.put('inputs.json',json.dumps(pins))
+                self.seal()
+                original = self.manifest.read_bytes()
+                companion.unlink()
+                def lookup():
+                    return self.discover(members[0])['consumers'][members[0]]
+                self.assertEqual(lookup()['master_basis'],'retained')
+                companion.write_text('{}')
+                self.assertIsNone(lookup()['editable'])  # No fallback for a bad current companion.
+                obj['blend_sha256'] = self.put(master,'portable revision')
+                companion.write_text(json.dumps(obj))
+                self.assertEqual(lookup()['master_basis'],masters.BLENDER+family+'.json')
+                self.assertEqual(lookup()['editable'],master)
+                self.assertEqual(lookup()['lod']['count'],4)
+                metadata = u.KITS+levels[-1]+'.asset.meta'
+                self.put(metadata,(self.root/metadata).read_text()+'\n# changed')
+                self.assertIn('Stale Blender input '+metadata,lookup()['refusal'])
+                self.assertEqual(self.manifest.read_bytes(),original)
 
 
 if __name__=='__main__':

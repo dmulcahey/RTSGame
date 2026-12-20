@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "d568333e7badf75ba4e6ad0292d3046a62ea2e39da4c3762126faf4070071882",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Rill.prefab": "964c398534e7fb210e284d2084c4941724fbe46b9d2d119f4d14df203f588d82",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Rill.prefab.meta": "f9c10a0e6fbbe2ef25885fa0b9782bae906821c1c0e1f7b3627fc3bfcc7d172c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Rill_LOD0.asset": "61537c85d733e2c1ad519520d971731d9dbf5d6e8989230e5966ab54acac8ef9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Rill_LOD0.asset.meta": "94ba049bb0464fa38c95729772cbda119fcad82c260d4e4c2c6c0894654d03f1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Rill_LOD1.asset": "b48f936187d60ec9bbea8dc9b10eba4a7ea48f2b0211e4ab84d31c0e8ca7cb0a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Rill_LOD1.asset.meta": "690217468acc6484ebed900cfc7719e987dcf44095d056667519231cf45a9eec",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Rill_LOD2.asset": "56d6c7942b4909baafa3213495883bf7db8312c01f7722726e78bf413097652e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Rill_LOD2.asset.meta": "10af67f247581883f0348635ff83a791868bc133fa6caa491d2b0216e64745b3"
+  },
+  "levels": [
+    "Rill_LOD0",
+    "Rill_LOD1",
+    "Rill_LOD2"
+  ],
+  "name": "Rill",
+  "version": 1
+}

@@ -14,6 +14,7 @@ KITS = 'Crossing/Assets/Valley/Resources/Valley/Kits/'
 FIELDS = ('family', 'asset', 'editable', 'parameters', 'attachments', 'motion',
           'materials', 'restrictions', 'preview', 'plate', 'review', 'decision',
           'native', 'views', 'dependencies', 'scope')
+REVIEWED_LEVELS = range(3)  # Frozen examples only. Current kits use the game's LOD catalogue.
 
 
 def geometry(data):
@@ -60,8 +61,11 @@ def verify(row, root, pins, checked):
         for anchor in row.get('sockets',[]):
             if '  m_Name: '+anchor+'\n' not in binding:
                 raise ValueError('Missing '+anchor)
+    if {p.name for p in (root/KITS).glob(row['kit']+'_LOD*.asset')} != {
+            f"{row['kit']}_LOD{i}.asset" for i in REVIEWED_LEVELS}:
+        raise ValueError('Historical review level inventory changed '+row['kit'])
     levels = []
-    for i in range(3):
+    for i in REVIEWED_LEVELS:
         name = base+'_LOD'+str(i)+'.asset'
         info = geometry(check(name).read_text())
         guid = re.search('^guid: ([a-f0-9]{32})$',check(name+'.meta').read_text(),re.M)
@@ -151,11 +155,11 @@ def _observe(row, root, pins, duplicate, ids, checked):
             except ValueError as exc:
                 changes[name] = str(exc)
             levels.append(level)
-    for i in range(3):
+    for i in REVIEWED_LEVELS:
         name = base+f'_LOD{i}.asset'
         if name not in present:
             changes[name] = 'missing level'
-    if len(levels)>3:
+    if len(levels)>len(REVIEWED_LEVELS):
         changes[base] = 'additional levels'
     try:
         verify(row, root, pins, checked)
@@ -178,16 +182,15 @@ def search(query='',asset=None,*,root=ROOT,index=INDEX,discover=False):
     """All words must match. Strict search is the only route returning reviewed examples."""
     try:
         root = root.resolve()
-        # A design or kit is independent of the small, historical reviewed-example index.
-        # Keep plate searches and all strict checks on their original verification path.
-        if (discover and index == INDEX and asset and not query
-                and not re.fullmatch(r'[A-Z]{2}-[A-Z]\d{2}', asset.upper())):
+        if discover and index == INDEX:
             if __package__:
-                from .uses import plan
+                from . import uses
             else:
-                from uses import plan
-            result = plan(root, '', design=asset)
-            return [result] if result else []
+                import uses
+            # Designs and native kits don't depend on the reviewed-example index.
+            if asset and not query and not re.fullmatch(r'[A-Z]{2}-[A-Z]\d{2}', asset.upper()):
+                result = uses.plan(root, '', design=asset)
+                return [result] if result else []
         path = root/index
         entries = json.loads(path.read_text())
         if (not isinstance(entries,list) or not entries or
@@ -205,7 +208,17 @@ def search(query='',asset=None,*,root=ROOT,index=INDEX,discover=False):
             metas = set(directory.glob('*.meta')) if directory.resolve()==directory else set()
             metas.update(root/(r['prefab']+'.meta') for r in entries if r.get('prefab'))
             ids = Counter(_guid(p) for p in metas if p.is_relative_to(root) and p.resolve()==p and p.is_file())
-            return [_observe(row,root,pins,names[row['kit'].casefold()]>1,ids,checked) for row in selected]
+            rows = [_observe(row,root,pins,names[row['kit'].casefold()]>1,ids,checked) for row in selected]
+            if rows and index == INDEX:
+                # Keep the pinned review's author and decision separate from the current edit route.
+                current = uses.BlenderSources(uses.Bindings(root),uses.references(root)[0])
+                for row in rows:
+                    row['historical_owner'],row['historical_source'] = row['editable'],row['source']
+                    if row['kit'] in current.kits:
+                        row.update(current.check(row['kit'],{}))
+                    else:
+                        row.update(editable=None,source='refused',refusal='Missing native group '+row['kit'])
+            return rows
         if (len(entries)!=len(names) or
                 {'@'+r['kit'] for r in entries}!={k for k in pins if k.startswith('@')}):
             raise ValueError('Empty or duplicate kit manifest')

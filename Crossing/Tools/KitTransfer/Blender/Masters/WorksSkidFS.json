@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "f99289fee7d580ccb1006bc8445fb7e740f427e843dd5ff58672a74e57f51426",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorksSkidFS.prefab": "dc2480971b2c48d14c4051b2451ec1339a02c60c0a60b1de0eac3a11b9f58a64",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorksSkidFS.prefab.meta": "55c8b96a869b1b855d484faa37b6c80c4460885804fbe46fb08a6a8f5af18c32",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorksSkidFS_LOD0.asset": "478d2bdff06673389c27bb1a62d20283aa1dd77095389382734e0d796194d1ea",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorksSkidFS_LOD0.asset.meta": "0241253d3a0d05870a2af295b82c2ab5038cf753c6ce312312cc304c544f08ef",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorksSkidFS_LOD1.asset": "7b868d29061ef024732347c029d2cbbe894a490ae63d3042ac865989c7e18a80",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorksSkidFS_LOD1.asset.meta": "696ccfa5e400a0abab0ced0fc5c597ba4aae8f7c466192cbe93bad2b15b9910a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorksSkidFS_LOD2.asset": "a8af3f88d278f88501942619dc507dae04bfee9b98c807804391d6c7bec409b9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorksSkidFS_LOD2.asset.meta": "86cf4a128ca300e1c8a7a522a16619963495922d3e8db26372d63dbf9bfd2c6a"
+  },
+  "levels": [
+    "WorksSkidFS_LOD0",
+    "WorksSkidFS_LOD1",
+    "WorksSkidFS_LOD2"
+  ],
+  "name": "WorksSkidFS",
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "30bd1f0c0c0b4ef777fa4a1f525d955c78a60e15ab257604b7932838b5e8a215",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTongueFS.prefab": "e8ee6a49510a06ec84c11c7f32b3490287af1bca5d3bdc3648f59f50cf590749",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTongueFS.prefab.meta": "e147c01026f435621e8b732b16103ae9245860b97e483073b3a38f8d6a8b642e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTongueFS_LOD0.asset": "0e0b52f056cbc69e9b2ddabfe1ec1b367f855977c6b65cd0dadb60f7dbfd1299",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTongueFS_LOD0.asset.meta": "d7f48ea16149e160b5699398c6e92523d933b94c0736558aa5d1a06731d69ccf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTongueFS_LOD1.asset": "6a184961741d9b58c6b4f9db1376eab370062fab9fba2a12ee5f41dfacdd8ec3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTongueFS_LOD1.asset.meta": "4d90f89fa8fe60562f2aa5cd88a455c5abcf109b49739bfde3123b143ed0f041",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTongueFS_LOD2.asset": "79c5419468320d4a99ecd1f473de7f80ac627e5bdf5398f7dce2fb4b5093adfe",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleTongueFS_LOD2.asset.meta": "e7eba374e0da260af145a90a89a2425402a15c97f6fe34bd1c069bdbae7d0aa4"
+  },
+  "levels": [
+    "ShuttleTongueFS_LOD0",
+    "ShuttleTongueFS_LOD1",
+    "ShuttleTongueFS_LOD2"
+  ],
+  "name": "ShuttleTongueFS",
+  "version": 1
+}

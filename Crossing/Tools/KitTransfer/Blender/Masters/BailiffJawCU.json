@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "ad8bdfffde08f45709093c5b7be22c6360d2d0a6cdc76a4507b61803af05fea2",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffJawCU.prefab": "c6ff145c074b4e918c8690a6d8f66c2668e956346b000f9e3e175e6d0c1957dd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffJawCU.prefab.meta": "2f82087d911a7e9c7a53c6ecf1a9c343e21e021148b4554bd87b1bc5e22167bf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffJawCU_LOD0.asset": "abcc8bab566036e73552ce19b7cc0a63f166a4bb883cd44a8a94ab2165780fe6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffJawCU_LOD0.asset.meta": "8220fe288c8bdb8ec2edd2fae5ba729fbd1f068afab5e5d51cde28b2294a5c69",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffJawCU_LOD1.asset": "ef7742d55ffe5903d5e2cf7716326d95dda7cc9bee7545cab2183f077df7c884",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffJawCU_LOD1.asset.meta": "5c33191c47ff022883ce3943a8db67d8f990f63de6393c82c48a6795e36bcd41",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffJawCU_LOD2.asset": "0e29b6b56e4d11917df5c318d723d588a85120273384dc7ae8f85ad7562a61f2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffJawCU_LOD2.asset.meta": "433f27a978bcbc39ef2da4a80eb73b15b83b7674c72174e6b9f287b631e68f99"
+  },
+  "levels": [
+    "BailiffJawCU_LOD0",
+    "BailiffJawCU_LOD1",
+    "BailiffJawCU_LOD2"
+  ],
+  "name": "BailiffJawCU",
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "a204df3b3a06fe5e8897096f35bd5cadcdf506352c2a3347515efdfa2a98d730",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleLinkFS.prefab": "2dae33bea2e7c93fd1f5f79886fdceacc1f0b42f0bf80d8b6f44422a3e9817fc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleLinkFS.prefab.meta": "ef5904165011cd1c72136fab4f21e6a1663620557f7017d860ac44411a7f176b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleLinkFS_LOD0.asset": "eafa41c215db6440e54d19f5afd297afa18820011e7b14b68fbadf754f619618",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleLinkFS_LOD0.asset.meta": "8568b26718af4878802ef2f2e296aa586b01b9c1863e885ffcd666f741fa20eb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleLinkFS_LOD1.asset": "5edf7dc280a8e133d765e613aa0632ee61e727fbc6aed1999374e40fe7fd0b03",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleLinkFS_LOD1.asset.meta": "9409044b80956b52622c9c380e2e5610db684c91f9753fd9ee12db80d8cccc56",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleLinkFS_LOD2.asset": "bdea0ac161d9caa4ec31d61dc03bb00d51d91ffa211db291d063bce7d27954e9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleLinkFS_LOD2.asset.meta": "b5e3ed9006a4482ebbbd06089e5bc29f8ba3c2cdddbac13294e5049da954d110"
+  },
+  "levels": [
+    "ThimbleLinkFS_LOD0",
+    "ThimbleLinkFS_LOD1",
+    "ThimbleLinkFS_LOD2"
+  ],
+  "name": "ThimbleLinkFS",
+  "version": 1
+}

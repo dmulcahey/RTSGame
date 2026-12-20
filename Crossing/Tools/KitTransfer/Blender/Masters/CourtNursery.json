@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "71b9500d7f7ca5c9526274b41d479b175080cd63096dfaa3b3affcaa9ec9603b",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNursery.prefab": "c395f078b1bc2e817d89f46a53d2dfe1eceaf23e55b35d7f45a477e275ccb5ef",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNursery.prefab.meta": "f604d575cd4b5d9882a541af2eb14890109af1ecc374b2d1016d686338c53f85",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNursery_LOD0.asset": "2ae50c30afea405610dca8e1a16ca795ee911d075babe49cb3f0d7af84f2abe8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNursery_LOD0.asset.meta": "6acaf0f4fcd818086b2e67a7c3a03fe4647eeac4ca026e989cb38909b4bb694b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNursery_LOD1.asset": "66abaa6a720289b08f72b6b8df02dda94316f6cf20f6b2da630a581657d42f5a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNursery_LOD1.asset.meta": "4431f2b7efc16ca5a4a0f4099c4e5696b8d4ba1b1bd2b7f33a94c9277f3c66bf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNursery_LOD2.asset": "c3123f5f3d4c9de910fbbbbb497c7f04d617bf2c565ed15ea29abc2291c5abf2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNursery_LOD2.asset.meta": "dc4bfcca40fa97fab7f150acdcfaa356e84348a93872898bc0bf39617ec6796d"
+  },
+  "levels": [
+    "CourtNursery_LOD0",
+    "CourtNursery_LOD1",
+    "CourtNursery_LOD2"
+  ],
+  "name": "CourtNursery",
+  "version": 1
+}

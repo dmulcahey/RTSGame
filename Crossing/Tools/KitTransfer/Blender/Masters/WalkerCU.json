@@ -1,0 +1,18 @@
+{
+  "blend_sha256": "89a760f6ff52b5c5baccc135719c2de4a0edf0d7f9ea74362ca192bdb88ec914",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WalkerCU_LOD0.asset": "060294e9689f17aa2006ff5520e0ac9d50f4d781cbfea978bc315c6d81daa46d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WalkerCU_LOD0.asset.meta": "1ceeb0d5863dc62c9ee20917f635fb9f5a3183197145c781d1bd81fffdf82137",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WalkerCU_LOD1.asset": "52808c789f9ec61f150c114df52374c4180ad6f799484512292a03fd254d1f00",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WalkerCU_LOD1.asset.meta": "972567ce9e4831718d060ba2b4b3484c4c241b970b11b231ab4400e932fb823f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WalkerCU_LOD2.asset": "4a8ad63babaf91cec366a21f2ce874ac5c83864baa3005807e4da13b74305f71",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WalkerCU_LOD2.asset.meta": "cd53e4590594169396f6bbac59ba4aa81584e45dbb5e4771fa160f4aae677772"
+  },
+  "levels": [
+    "WalkerCU_LOD0",
+    "WalkerCU_LOD1",
+    "WalkerCU_LOD2"
+  ],
+  "name": "WalkerCU",
+  "version": 1
+}

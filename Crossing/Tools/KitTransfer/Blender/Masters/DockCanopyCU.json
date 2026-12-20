@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "9edc12c8b2e6822dfc312f6cea115975007811a5432e322c297eface3556f326",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockCanopyCU.prefab": "b8380176254eeca7b47a996d9df87f7cdd42cae6128992b042d4c7e7def2d52e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockCanopyCU.prefab.meta": "f9ab031e4cc8d8e32221a3c341dcc84a948e73255dfdba085cf9bce085a31a24",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockCanopyCU_LOD0.asset": "b3b79f9fd1749fb48a5632b1e9f75245849a7edd833a7f49e9ca8fde3c0fb958",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockCanopyCU_LOD0.asset.meta": "075ff1fabc361fd633866bfc480e2cf7f9675a022c59cf5bb5d33286f67ff163",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockCanopyCU_LOD1.asset": "6b9a28824fc93d300203d67cd3ac7549c5903667fb57608f45485821bef8866f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockCanopyCU_LOD1.asset.meta": "75da6a1e6f82c115fe588cba97616a6bc858ebdd96c15c3ea7cdfdecde963230"
+  },
+  "levels": [
+    "DockCanopyCU_LOD0",
+    "DockCanopyCU_LOD1"
+  ],
+  "name": "DockCanopyCU",
+  "version": 1
+}

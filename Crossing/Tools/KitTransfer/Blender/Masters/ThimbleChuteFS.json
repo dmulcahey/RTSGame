@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "a20044864d7d6fd36b60434e675afbdf911dd7e5b29995c57caf40e065ce5dac",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleChuteFS.prefab": "a3f125a305abfb5debada212e2d2d2a3673ea3432bc92631de244f94f211f74a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleChuteFS.prefab.meta": "fa026759bbf57fd0d3c6fc918feca57cc55ccdd9b49e47cd1b5057236b0ff28a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleChuteFS_LOD0.asset": "c6748943dae0aaeda04532c3d2f0c3244d850b8ea9cb27de30141aa1aa78530b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleChuteFS_LOD0.asset.meta": "8f1b9e57fce1916be54c4131ab33acd3d0fa9ca00be85c105e91a9d8c793fba1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleChuteFS_LOD1.asset": "fc0811e7ab1cc5ab27415b8a1f5262942e054f03a6b8c64f279adec79fd090bf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleChuteFS_LOD1.asset.meta": "c889e68c42f739f817fee8979526ff24d2a5b0b8df54153b1e391b6d61c67d72",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleChuteFS_LOD2.asset": "0efd6270cdb620f232e2a64793876d8d171d63dd983b425c5f9d7b29f2a9f11f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ThimbleChuteFS_LOD2.asset.meta": "28579d7fd565778ce259958a759f45a2ebca3fe4bb03ccea83241fd26ae7b46d"
+  },
+  "levels": [
+    "ThimbleChuteFS_LOD0",
+    "ThimbleChuteFS_LOD1",
+    "ThimbleChuteFS_LOD2"
+  ],
+  "name": "ThimbleChuteFS",
+  "version": 1
+}

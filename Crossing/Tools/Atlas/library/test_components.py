@@ -99,6 +99,14 @@ class Library(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Stale'):
             self.find()
 
+    def test_historical_triplet_does_not_cover_added_levels(self):
+        (self.root/c.KITS/'Spool_LOD3.asset').write_text('additional level')
+        with self.assertRaisesRegex(ValueError,'Historical review level inventory'):
+            self.find()
+        observed, = self.observe()
+        self.assertEqual(observed['status'],'unverified')
+        self.assertEqual(observed['matching_native'],3)
+
     def test_truncated_entry(self):
         self.index.write_text('[{}]')
         with self.assertRaises(ValueError):

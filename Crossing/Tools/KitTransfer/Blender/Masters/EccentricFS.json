@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "1428573063a5c29844ec55c656593e4726a15299ead620620460f76124c259fe",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EccentricFS.prefab": "9d0247f07eae6185a58dae13dc2747955bddef1b8cac857fed70e671d4ac4fa9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EccentricFS.prefab.meta": "cbb1816b15f73e34e4de137f9b131896cd2550bcfa26805f57b889218269ae37",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EccentricFS_LOD0.asset": "392ce73da89045d0d52759d382e560d263577ffe37e37614c8923c02d96f2d3b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EccentricFS_LOD0.asset.meta": "d2423dcd2aab155fc62c8000758e1982106889f4c92ac33a30245f46ebde9383",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EccentricFS_LOD1.asset": "e42e14fbc5442d6cfadef1892f320ad776221801ed9d52d37533ef2d256399cb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EccentricFS_LOD1.asset.meta": "44fceb62f2bbbd1707450855f25ca6a5c60a475d0006d3556fb2e49e8b58d020",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EccentricFS_LOD2.asset": "962c092fae82581de8da5781c531af472ce7c63efbd052e67c0a166d5b26eacd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EccentricFS_LOD2.asset.meta": "1eb512feaae26c0156c3bbad9be77ead19fc6f53185660cc1d9ec898dc65de29"
+  },
+  "levels": [
+    "EccentricFS_LOD0",
+    "EccentricFS_LOD1",
+    "EccentricFS_LOD2"
+  ],
+  "name": "EccentricFS",
+  "version": 1
+}

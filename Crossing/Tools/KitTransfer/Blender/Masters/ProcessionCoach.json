@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "7e7a585d5927c2f8221a83d73d6f35278256dfc8a4e919d8dbabc125239286a7",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoach.prefab": "43eb83496915d5f33a5cd3356b93bcd86332d7faf971a1b8d987dd3630d49f20",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoach.prefab.meta": "24a0198185a327a97966d63803f7253123670b725b16a6652ed1d72ee62ebfa9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoach_LOD0.asset": "88e70ab55f7b527ca422de9b70a7a88d65ccb04af08362d719bad9abe6b3d098",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoach_LOD0.asset.meta": "697b81b0ec17d7ee67553adfd8416e75f0ad963765bc8cfbe989545bab14fce5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoach_LOD1.asset": "fa92b5ea3ad48101e598330fcb04aa286bd1442a127ab234c86737a9c96f0f64",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoach_LOD1.asset.meta": "4bf83395fb45bb6e09f641e4d6832c61230809f96753de3ecd513342139b9bab",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoach_LOD2.asset": "bf100bca8ee11e0157b7788ca0aa9fbcd447325dea2576ccf063f18c10acb4d1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoach_LOD2.asset.meta": "b46affd83f88c645609758f959828337f27bdd0f24dba07defe96332a7389f02"
+  },
+  "levels": [
+    "ProcessionCoach_LOD0",
+    "ProcessionCoach_LOD1",
+    "ProcessionCoach_LOD2"
+  ],
+  "name": "ProcessionCoach",
+  "version": 1
+}

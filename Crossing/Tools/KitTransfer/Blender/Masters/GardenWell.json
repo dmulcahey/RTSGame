@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "092d93d21a92ad9a1f47b5bb21ca58d167f3cc22f14f89c568eb5061791897dd",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenWell.prefab": "1ab9d86f18b2688fac14d5fdb336503097f3a033dcd52c2ca4f167c0adbbc053",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenWell.prefab.meta": "c9ed10cea64e7ad0edf462b3c4d7d2577b7f2433079dd37a9a26d0b78f22a4a6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenWell_LOD0.asset": "48e0db0fb82f7f40cfc1ae71e792038d8d1d4bb8017778e49cc6efaa680747bf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenWell_LOD0.asset.meta": "879d270305fef9f13d8abef5943f150208f323eba6d5f5b29d1a2c1b10e55a35",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenWell_LOD1.asset": "27a5de76317fe3fb357bcefdec00e057c468d2e7da5188b337f2f130f4cbab09",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenWell_LOD1.asset.meta": "efd0705361a9a0edae2b284bc5ae3b83c9fc389f451b612d3103b64ebf7402bb"
+  },
+  "levels": [
+    "GardenWell_LOD0",
+    "GardenWell_LOD1"
+  ],
+  "name": "GardenWell",
+  "version": 1
+}

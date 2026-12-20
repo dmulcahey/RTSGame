@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "96410518b0938b25ecd95d728cc4d6c1ddfbf66be6b094a8f6b32536db13afd9",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackBend.prefab": "a1a46bc8e40a7232b400e2e0a01a63d5a7ad8364a9137fce41168b712ffb3d6f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackBend.prefab.meta": "a23f31e5da68c2bacc2fa61205456e7068ac4d55d2b46d9303104b016ccf6f38",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackBend_LOD0.asset": "418413e195f3d896d9038c3affa18020db1e1b0426e251c0027566194907c0c3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackBend_LOD0.asset.meta": "4bf5d516fd8aa1b42436210be0f770e398992c09c99d3debda578f463d0a8fe5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackBend_LOD1.asset": "f14dec2ab5ed876165321a4f7e8a62326a9c59832e8b6e40dc288ad4d101b5a0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackBend_LOD1.asset.meta": "4b82fd81d087fa30a8627ab0438e933f504c0b355b54b3a2f3809a05ac5f1660",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackBend_LOD2.asset": "aef92a5650b28a7dea653c12e9f64f69f38145a173293cf59d9b5657d305491b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackBend_LOD2.asset.meta": "c8cb38fc279d1c39d7fb10b611ab6737fed9bd621d333f596ba812785f4b86e6"
+  },
+  "levels": [
+    "MoverTrackBend_LOD0",
+    "MoverTrackBend_LOD1",
+    "MoverTrackBend_LOD2"
+  ],
+  "name": "MoverTrackBend",
+  "version": 1
+}

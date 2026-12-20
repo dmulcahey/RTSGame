@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "8b18747de42286af789e0162bc9284acb0d94468e7123faebe15493821fc17b9",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffLegCU.prefab": "6f9e7309128625728a08fa587f016a4716c9f4d0327a901397f11d46528615d6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffLegCU.prefab.meta": "d6b4e1088092d5cd4e89bc67040dba92ac0f00b34c7aab83d1a9812fefb68f95",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffLegCU_LOD0.asset": "0de3a4a083e68949674c313e98399ebddb74aca36d6c834ec2f49e68ede186cd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffLegCU_LOD0.asset.meta": "e0f6c7cbbfb49dbf01fed8241435f9eab511bb4b0b7817dae082383200215156",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffLegCU_LOD1.asset": "a5f1cfd2bbe1b0900f83875ff601e5fa150cee4784a417fd10a84b49f92cea75",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffLegCU_LOD1.asset.meta": "a8e8bb8dbda37fea31bb1134d932e7c355b21efb0597c3c5624f3aa9aff24ac5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffLegCU_LOD2.asset": "9984d1d8fb58be6a96f9f277092adb1fc58f8b694ffa69a031261cabb778e5d7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffLegCU_LOD2.asset.meta": "aeb59f3cd3390ceb11e5bf1c9acd34f14658eb215b4b004d9f4cf943f0c75aa4"
+  },
+  "levels": [
+    "BailiffLegCU_LOD0",
+    "BailiffLegCU_LOD1",
+    "BailiffLegCU_LOD2"
+  ],
+  "name": "BailiffLegCU",
+  "version": 1
+}

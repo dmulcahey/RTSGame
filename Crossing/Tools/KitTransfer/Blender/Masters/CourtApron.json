@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "1a6f03d2d3b6517f010a70786de5660cef64022d29fc66a4880683f1db0c24af",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtApron.prefab": "40e19a881488565d4b468e270b377c9a417c2d3e121f3a3546fc00d2846a792c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtApron.prefab.meta": "a68c8a04dbe8627d6b770047aa8e3a4fe4d3eeec6338200ab026d9a197260cf1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtApron_LOD0.asset": "06c438024896c412d905448a74be41606a0f578c1549b7ce1b24cd7c0b8f4f2d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtApron_LOD0.asset.meta": "b0b1f1c495ef56a3771c8015d2be7da461245f985a1ebc9d3f9329d71ac6b532",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtApron_LOD1.asset": "25d7631c9036ae55c191f9d6bf761d10f41ee405dd1526d4b216cb71620aa8a2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtApron_LOD1.asset.meta": "93f05deec35b1f2ee6e584a1f8d80d91f770eebaf6d4ab9036661f768607d663",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtApron_LOD2.asset": "2161bc8bc188c7aec7f5e37c10369aeb5dff67d6ec7ca91297748330e3c7f817",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtApron_LOD2.asset.meta": "10bd7993bc363f3bca0ad51d7a44d587237dd67e6330a3a52a1cbc870f71f12b"
+  },
+  "levels": [
+    "CourtApron_LOD0",
+    "CourtApron_LOD1",
+    "CourtApron_LOD2"
+  ],
+  "name": "CourtApron",
+  "version": 1
+}

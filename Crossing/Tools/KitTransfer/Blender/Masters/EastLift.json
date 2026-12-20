@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "32574f034996ed1873ff6c75b16f4157fd87d79ab1fa4eacc2157bb1200847bb",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastLift.prefab": "0e8d1f6a73387ab817da8f6bfc66062f6435e01c9b16b468645cbf81a952f5e1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastLift.prefab.meta": "9995f8acf95cca1444996fe24345a6a8a5a75c33e4124a59df0ac2d11c0fd6b6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastLift_LOD0.asset": "77273dd35a8785726a8fa38a1d94a4522ee5a0b38662492db6f87978843ddf5b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastLift_LOD0.asset.meta": "86a141abbee9b0132956560b2a26cdd56d2697b87cb0d650d5c9aae4f4649d8e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastLift_LOD1.asset": "6f937be2b1811c89252121c451497a9b03373edb0cda4e1f696a79cf9a9d920b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastLift_LOD1.asset.meta": "bfcd52978acba5835d5e9cacd74029f0a672396b8d0b359c1d513cc4d56d5d37"
+  },
+  "levels": [
+    "EastLift_LOD0",
+    "EastLift_LOD1"
+  ],
+  "name": "EastLift",
+  "version": 1
+}

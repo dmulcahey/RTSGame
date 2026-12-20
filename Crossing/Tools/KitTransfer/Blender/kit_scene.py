@@ -10,6 +10,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1]/'Atlas')]
 import mesh_policy
+import portable
 from kit_buffers import HEADER, decode, digest, require, stride
 
 AXES = [0, 2, 1]  # Reflect Y/Z, reversing the triangle order below.
@@ -208,6 +209,7 @@ def create(plan, src, out):
     scene_setup(visible)
     dest = out/(plan['name']+'.blend')
     require(not dest.exists(), 'Destination exists')
+    portable.prepare(bpy)
     result = bpy.ops.wm.save_as_mainfile(filepath=str(dest), compress=True, relative_remap=False)
     require(result == {'FINISHED'}, 'Cannot save '+str(dest))
 

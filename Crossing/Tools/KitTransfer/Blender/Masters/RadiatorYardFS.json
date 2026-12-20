@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "91b0eee4b07ca0980350032ebd93b68b3a3db190ce490661b91a62655bb2770d",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RadiatorYardFS.prefab": "bbe8279743a1cd57d65e86fdbdd72e853bdbba0ef88e9c61b82b3ef6b5b969ae",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RadiatorYardFS.prefab.meta": "c1953754b37ecbd7c1552fdb09d5a8ee15371b2b7f06647237465e8f47a5ba45",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RadiatorYardFS_LOD0.asset": "331f7b7c554cfb80b0e37863b901494fb353c519de97f84769b1ee4162fa78b4",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RadiatorYardFS_LOD0.asset.meta": "76e75c38d5098e80879c58682421a6f8764859d3a6e0944e82899c5e926af7e6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RadiatorYardFS_LOD1.asset": "a35bce923c6a63b58bc42547300758e9dc9f76a2fe9b9383417618e5d4198c70",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RadiatorYardFS_LOD1.asset.meta": "c123ea139929f11b08808cbc5c88fe8ca90db68e0db6292d4ca9034d9f666b9d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RadiatorYardFS_LOD2.asset": "f517bece7460fbc5949fc84089808d4b0ce53f88fc40819543ee573e0dcaf3a7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RadiatorYardFS_LOD2.asset.meta": "99a9e89f95c18e68fe6b9b6c859938eeb84ca13e7019268d1eff2df9ba29b68d"
+  },
+  "levels": [
+    "RadiatorYardFS_LOD0",
+    "RadiatorYardFS_LOD1",
+    "RadiatorYardFS_LOD2"
+  ],
+  "name": "RadiatorYardFS",
+  "version": 1
+}

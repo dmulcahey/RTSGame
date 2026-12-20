@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "21d8fa348f3708b78c9572348b53169dcf930d5d48078eefd37208a55a1f8151",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatPatrolCU.prefab": "d81aadd183e00742712552da5188cace83de8bc8015fde9087d40fb859814083",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatPatrolCU.prefab.meta": "7b69d8c087a26c2a067678faaea3bcf2e82a8b4a931b4e0a3fdc23f4cb0c85d5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatPatrolCU_LOD0.asset": "a5135596a20bbbfdd80e183a4142e8d6f0fb1cc57de8402b9501942596deeaa9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatPatrolCU_LOD0.asset.meta": "633f0920806201df13740d0ff1f8dbd0932d4cf4c779f61e1601802a5cd3956d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatPatrolCU_LOD1.asset": "62a214c19833c656cffa14c0a2770fcfe93e0388db30bd9e0539e8aafeedae73",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatPatrolCU_LOD1.asset.meta": "bea1e755af114f12b0369da3b8105c1d75d847f3e36a58510f4d7183b806958a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatPatrolCU_LOD2.asset": "11df83e32964ca12664a064e3aeac61a22dadee61b4f6862146c57174880388b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatPatrolCU_LOD2.asset.meta": "985f15bfecd513d548c3f4fd096b8660d76fd040d8934206156329d5856d00e8"
+  },
+  "levels": [
+    "CombatPatrolCU_LOD0",
+    "CombatPatrolCU_LOD1",
+    "CombatPatrolCU_LOD2"
+  ],
+  "name": "CombatPatrolCU",
+  "version": 1
+}

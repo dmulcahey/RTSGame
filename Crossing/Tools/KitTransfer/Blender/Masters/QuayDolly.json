@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "28a9d706253dc3c648b3fb5dcfe7067c5d641a5eb39a15b84681c58e3771d837",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayDolly.prefab": "165cae5c27e4abb9956454d0e2315e20c73d25fa5a7b29499d9d5e9c52683a38",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayDolly.prefab.meta": "d4aedba0ffcd0f3a919ee6ce6c168b2d8760ad8e7ded0642ea2684d591beb29c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayDolly_LOD0.asset": "f2cff4e0418f7e3acd4469c6d51af55e7015e66bda972c5974ea751b653e5c79",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayDolly_LOD0.asset.meta": "d543e6a7b87e382398083cbaa56377e3b68c8dbfb40bff6e59bd601eb9c5f657",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayDolly_LOD1.asset": "efcf6b09d1ff79989e8235950521807b91b0c2a941b37093ddf3ac3637a0df1b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayDolly_LOD1.asset.meta": "923921cefe0ad746d35bf58e5679f94a34c55f149a84b0de6fd8d9c74cbfb798"
+  },
+  "levels": [
+    "QuayDolly_LOD0",
+    "QuayDolly_LOD1"
+  ],
+  "name": "QuayDolly",
+  "version": 1
+}

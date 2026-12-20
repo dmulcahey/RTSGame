@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "f6a10144736f377fc6379f1666eca14130f8d68f7c922b89e5dfdb25bf8b9e40",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionSleeve.prefab": "d38731f6df7f031c34f39ad235366e1b9856076fdbbcc754669b16e5ef6783c0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionSleeve.prefab.meta": "217b89136cfba84ac64c19e92e56d2770bbbd590d26c873ffb4084a049511aa6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionSleeve_LOD0.asset": "87ed1edb526909c081d99ba18744ef47b47b79038482ce226ee6692166590cdc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionSleeve_LOD0.asset.meta": "675cfbc3b044de9443268ea91a84cc0dbfe9213e4eeeae475379489781823c48",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionSleeve_LOD1.asset": "9c9c0770f9c4fc2ff68e6c0f2e774ce4649cf41a635671511a7e0519e3b6a71f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionSleeve_LOD1.asset.meta": "7829ff31ba1807e0fe50b4a06030a31be942bab99f7aefc67ea97fe91c279433",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionSleeve_LOD2.asset": "0318e86d631e54b7f7e03fdedca4b93158c13b1cc19995b86b51911b302a6996",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionSleeve_LOD2.asset.meta": "dcd0cb1e4064e24adc0e52f5a17814b8b860444f73f73195a7fd38ccd4c570bc"
+  },
+  "levels": [
+    "ProcessionSleeve_LOD0",
+    "ProcessionSleeve_LOD1",
+    "ProcessionSleeve_LOD2"
+  ],
+  "name": "ProcessionSleeve",
+  "version": 1
+}

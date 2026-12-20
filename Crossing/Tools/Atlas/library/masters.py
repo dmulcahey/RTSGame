@@ -1,4 +1,4 @@
-"""Read the existing private Atlas bindings as data. Never update their pins."""
+"""Resolve current Blender sources independently of the locked historical Atlas."""
 from collections import defaultdict
 import csv
 import hashlib
@@ -7,14 +7,21 @@ import json
 from pathlib import Path
 import re
 
+import lod
 from Atlas import mesh_policy
-from KitTransfer.kit_editor import KITS
+from KitTransfer.kit_editor import FAMILIES, KITS, NATIVE
 from workspace import input_path, require, sha, unique
 
 
 REFERENCE = 'design/review/ridge-foundry/waves/atlas12/plates/reference.json'
 ASSEMBLIES = 'design/review/ridge-foundry/waves/atlas12/scale/assemblies.csv'
 LEVEL = re.compile(re.escape(KITS) + r'([A-Za-z0-9_]+)_LOD(\d+)\.asset')
+BLENDER = 'Crossing/Tools/KitTransfer/Blender/'
+MASTERS = BLENDER+'Masters/'
+DIRECT = {*FAMILIES['Heavy'], 'WalkerCU', 'WalkerFS'}
+RETAINED = {part:family for family, parts in FAMILIES.items() for part in parts}
+SPLIT = {k:k.rsplit('_', 1)[0] for k in NATIVE['Tower']} | dict.fromkeys(
+    ('CampusTrack','CampusArm'), 'CampusBogie')
 
 
 def read(root):
@@ -48,6 +55,127 @@ def scale_links(root, data):
             'Atlas assembly inventory mismatch')
     return unique((row['key'], set(row['measured_links'].split()))
                   for row in csv.DictReader(io.StringIO(content.decode())))
+
+
+class BlenderSources:
+    """Check a whole current authoring group once, even for a single selected child."""
+    def __init__(self, bindings, reverse):
+        self.root, self.bindings = bindings.root, bindings
+        self.policy_hash = sha(input_path(self.root,lod.SOURCE))
+        self.catalogue = lod.read(self.root)
+        self.levels = defaultdict(set)
+        for path in (self.root/KITS).glob('*_LOD*.asset'):
+            match = LEVEL.fullmatch(path.relative_to(self.root).as_posix())
+            require(match, 'Unknown native level '+path.name)
+            self.levels[match[1]].add(path.stem)
+        self.kits = self.levels.keys() | bindings.parents.keys() | self.catalogue.kits.keys()
+        self.parents, self.groups, self.problems = {}, defaultdict(set), {}
+        for kit in self.kits:
+            parents = bindings.parents.get(kit, ())
+            parent = SPLIT.get(kit, bindings.record(kit)[0])
+            self.parents[kit] = parent
+            self.groups[self.path(kit)].add(kit)
+            if len(parents) > 1 or parents and parent not in parents:
+                self.problems[kit] = 'ambiguous historical parents '+', '.join(sorted(parents))
+            for level in self.levels[kit]:
+                actual = {p for p in reverse.get(KITS+level+'.asset', ()) if p.endswith('.prefab')}
+                expected = set() if kit in DIRECT else {KITS+parent+'.prefab'}
+                if actual != expected and kit not in self.problems:
+                    self.problems[kit] = 'ambiguous or missing prefab link '+level
+        self.claims, self.records, self.checked = defaultdict(set), {}, {}
+        self.parent_claims = defaultdict(set)
+        # Read companion headers to catch other files claiming this group. Hash only selected masters.
+        headers = list((self.root/MASTERS).glob('*.json'))
+        for family in FAMILIES:
+            companion = self.root/BLENDER/(family+'.json')
+            if companion.exists() or companion.is_symlink():
+                headers.append(companion)
+        for path in headers:
+            name = path.relative_to(self.root).as_posix()
+            try:
+                raw = input_path(self.root, name).read_bytes()
+                obj = json.loads(raw, object_pairs_hook=unique)
+                require(isinstance(obj,dict) and isinstance(obj.get('levels'),list)
+                        and all(isinstance(level,str) for level in obj['levels']), 'Invalid Blender companion')
+                self.records[name] = obj, hashlib.sha256(raw).hexdigest()
+                if isinstance(obj.get('name'),str):
+                    self.parent_claims[obj['name']].add(name)
+                for level in obj['levels']:
+                    self.claims[level.rsplit('_LOD',1)[0]].add(name)
+            except (OSError, ValueError) as exc:
+                self.records[name] = str(exc)
+
+    def path(self, kit):
+        if kit in RETAINED:
+            return BLENDER+RETAINED[kit]+'.blend'
+        return MASTERS+self.parents[kit]+'.blend'
+
+    def check(self, kit, evidence):
+        path = self.path(kit)
+        evidence[lod.SOURCE] = self.policy_hash
+        if path not in self.checked:
+            try:
+                self.checked[path] = self._check(kit, path, evidence)
+            except (ValueError, OSError) as exc:
+                self.checked[path] = dict(editable=None, source='refused', expected_master=path, refusal=str(exc))
+        # A shared source may contain rigid groups with different transition policies.
+        result = self.checked[path].copy()
+        if kit in self.catalogue.kits:
+            policy = self.catalogue.policy(kit).copy()
+            policy['profile'] = policy.pop('id')
+            policy['count'] = self.catalogue.count(kit)
+            result['lod'] = policy
+        return result
+
+    def _check(self, kit, path, evidence):
+        parts = self.groups[path]
+        retained = RETAINED.get(kit)
+        parent = retained or self.parents[kit]
+        receipt = path.removesuffix('.blend')+'.json'
+        declared = self.parent_claims[parent]
+        require(not declared or declared == {receipt},
+                'Ambiguous Blender companions for '+parent+': '+', '.join(sorted(declared)))
+        required = set(FAMILIES[retained]) if retained else {k for k,v in SPLIT.items() if v==parent}
+        require(not required or required == parts, 'Incomplete or ambiguous Blender group '+parent)
+        files, levels = set(), set()
+        for part in sorted(parts):
+            require(part not in self.problems, self.problems.get(part))
+            claims = self.claims[part]
+            require(not claims or claims == {receipt},
+                    'Ambiguous Blender claims for '+part+': '+', '.join(sorted(claims)))
+            native = self.levels[part]
+            expected = set(self.catalogue.keys(part))
+            require(native == expected, 'Wrong LOD inventory for '+part+
+                    f' missing={sorted(expected-native)} extra={sorted(native-expected)}')
+            levels.update(native)
+            if part not in DIRECT:
+                files.add(KITS+self.parents[part]+'.prefab')
+        files.update(KITS+name+'.asset' for name in levels)
+        files.update({name+'.meta' for name in files})
+        historical = retained and receipt not in self.records
+        if historical:
+            # Only an absent companion permits fallback. A stale or invalid one must fail.
+            pins = self.bindings.pins
+        else:
+            record = self.records.get(receipt)
+            require(record is not None, 'Missing Blender companion '+receipt)
+            if not isinstance(record,tuple):
+                raise ValueError('Invalid Blender companion '+receipt+' '+record)
+            obj, evidence[receipt] = record
+            require(type(obj.get('version')) is int and obj['version']==1 and obj.get('name')==parent,
+                    'Wrong Blender companion version or parent '+receipt)
+            require(sorted(obj['levels'])==sorted(levels), 'Wrong Blender level inventory '+receipt)
+            inputs = obj.get('inputs')
+            require(isinstance(inputs,dict) and set(inputs)==files, 'Wrong Blender input inventory '+receipt)
+            pins = {**inputs, path:obj.get('blend_sha256')}
+        for name in [path,*sorted(files)]:
+            file = input_path(self.root,name)
+            require(file.is_file() and file.stat().st_size, 'Missing or empty Blender input '+name)
+            evidence[name] = sha(file)
+            if not historical or pins:
+                require(evidence[name]==pins.get(name), 'Stale Blender input '+name)
+        return dict(editable=path, source='matches' if pins else 'unrecorded',
+                    master_basis='retained' if historical else receipt)
 
 
 class Bindings:

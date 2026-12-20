@@ -1,0 +1,14 @@
+{
+  "blend_sha256": "40f4aa9ba21d705390e078e4a931fada6b671abe9672c0bae8025abea1b24547",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayClayPot.prefab": "7295d89467cb2880022e7bc17818a01bc0314b3d673a394641f042f5b9a82c35",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayClayPot.prefab.meta": "3a8091798a652573d1225f836220cb54e05097aca1390d57d6721b5ac541e387",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayClayPot_LOD0.asset": "36db725f5f3706201b29f49543b9b9d8e7aeffb5760028e0f64bb338df9e7e22",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayClayPot_LOD0.asset.meta": "0ead61db83dd99e65117d8cc2236b161e367a23a5ebdf9990fd91d399d422d9d"
+  },
+  "levels": [
+    "QuayClayPot_LOD0"
+  ],
+  "name": "QuayClayPot",
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "aa14d5fdd7844dc27aa792de0d770d98bb6648f0992296de4c8248de62284921",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionDoorGlass.prefab": "0d41c59e12f729ef0916df6b5655313c1d330891a5162b384d743ccb5324d370",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionDoorGlass.prefab.meta": "51fcf585248056e4ecaacfb5f35a952ac641f489a18cc2a6cdcc04b154edc847",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionDoorGlass_LOD0.asset": "7b058a40bf91627f8e2e92cc00a61514d677f17a544bc133c3dae2786a4043f1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionDoorGlass_LOD0.asset.meta": "4904c5362957b6fe152b15882dc938fbde96ccd58305b4ca2a472d1f1e048c22",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionDoorGlass_LOD1.asset": "961aa02d064a4c3ceeb17ef822b4b0726fd0d6e1a3897d05c59d194817384090",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionDoorGlass_LOD1.asset.meta": "583b9364a92b9fc64c302cacedb6f9ec3e35f1fcbbfaafb4efcaa556f868eecf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionDoorGlass_LOD2.asset": "b2142b4ca54af9b6472e69767d2f6e25b4cfc39edf0f9653d968731b0ce4a839",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionDoorGlass_LOD2.asset.meta": "58a8d0271671cb2b02c07d1bdd9b5dfab60f6bed241ca4d63d16b5666c91a1db"
+  },
+  "levels": [
+    "ProcessionDoorGlass_LOD0",
+    "ProcessionDoorGlass_LOD1",
+    "ProcessionDoorGlass_LOD2"
+  ],
+  "name": "ProcessionDoorGlass",
+  "version": 1
+}

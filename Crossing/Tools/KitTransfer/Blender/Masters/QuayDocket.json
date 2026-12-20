@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "6b6351423a52df847d71593ac602a5bcd87ea644c843077ea8edd072588e3461",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayDocket.prefab": "f16bf81e91fee0cfc9f0550f4585e1443f2ba1504057fc6637cf23c53147934e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayDocket.prefab.meta": "823e629b4e26f2c90148fc856b8b3b3925e33ff8ed29636a6ed49a1ce3c83cd2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayDocket_LOD0.asset": "5f70925753c96c3b3da352de0ad25b1a932e66363a04532473fa3dce83abb5f7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayDocket_LOD0.asset.meta": "abe297cdf8aba9e688ab9b0f2e451aa0a4629005c84ae8eb6a6c2ee774e2f66a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayDocket_LOD1.asset": "b119da213f2d97e81939c3741d2cdc28008392182774a9820292e287dde7d0df",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayDocket_LOD1.asset.meta": "ed76821320902ba24b2958f8d8e152894bed04dcf042851290286513af80fe22"
+  },
+  "levels": [
+    "QuayDocket_LOD0",
+    "QuayDocket_LOD1"
+  ],
+  "name": "QuayDocket",
+  "version": 1
+}

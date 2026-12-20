@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "45c7338d9099f3db9b0aef0d0ec07b83b8c3cf7f6d0912b19445f99634dd1eae",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillGlass.prefab": "8da6310315667e8b0d7baae4023f97f41160e7acc1197baa680ba363f7f7d505",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillGlass.prefab.meta": "426e7ab1f0fbfd8ca06907494205ae5a7d1134b0f1c9b0b86ad56b7984e608bd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillGlass_LOD0.asset": "b7222d2d1c709575d649709426f963115966b2e26bd30d0b9ebbdf503417eb55",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillGlass_LOD0.asset.meta": "04bd08ce8b110679512fbd38a5d375b1a26fd90487fc7040486795a9a2eb918a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillGlass_LOD1.asset": "de001fb6e5b262dbce2e5226ef3b8d420ea4f2c113e1511c35230f6c4960a52d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillGlass_LOD1.asset.meta": "a48526ebd064093eec35c529d691de9fb10624bc9e96e0a1fdaa71106079977d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillGlass_LOD2.asset": "6b6a3ee2d7abc9e40839af586f394ef20cb65736c725753ff3f146a60482af10",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillGlass_LOD2.asset.meta": "5f4694b254f4879bd644e9eafaae152e63ce8caaf704ca4ce7aaa11aeb21d688"
+  },
+  "levels": [
+    "RillGlass_LOD0",
+    "RillGlass_LOD1",
+    "RillGlass_LOD2"
+  ],
+  "name": "RillGlass",
+  "version": 1
+}

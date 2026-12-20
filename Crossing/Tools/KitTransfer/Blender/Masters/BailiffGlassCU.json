@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "f43daf0879ccafb866c074f0bccf881870aa4227bf2b5d55af56eb4d7af89134",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffGlassCU.prefab": "c0ec4fc90df3e667b4165aa0aca1ee5221c5e472405745e40a4650aa53f577c2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffGlassCU.prefab.meta": "6f781073a37b8102db75cafff3f5be843b8c5f29a818c9e3b286b637bf388324",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffGlassCU_LOD0.asset": "ae11234d0330aa0d51304643da48033a98b8768054b858a5b7016133afdb9a3d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffGlassCU_LOD0.asset.meta": "5be80c1f530af674f0355fcba255379009f3d55b99e3b0d0d9580c9c052c9609",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffGlassCU_LOD1.asset": "c213575e7f397d9fae3c42619c665e108c21b0f640ce5f5ef58d1a498aef61d2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffGlassCU_LOD1.asset.meta": "e962b3e38d78bbc5c9b6ae5c92c552b24dd305f55f70178343077691d2b3180a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffGlassCU_LOD2.asset": "1958219c7d76d9ba168cd43810e6999dbd9745d762d2530d39ce8230f42fb4f1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BailiffGlassCU_LOD2.asset.meta": "7ed80dfaf220ec13a5a4f3b550346ec022e463e97d96380ed80b2813c28a3fe5"
+  },
+  "levels": [
+    "BailiffGlassCU_LOD0",
+    "BailiffGlassCU_LOD1",
+    "BailiffGlassCU_LOD2"
+  ],
+  "name": "BailiffGlassCU",
+  "version": 1
+}

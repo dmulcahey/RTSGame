@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "6397eaffd4221d0a904cb7f73cfcab32ce67c92a03507c3f3a1c51b0d655a2ba",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillArm.prefab": "c7439b1841f5b82e0a6b87090ca142a06c663f0f5a2f520f30600dbdbe5f14a5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillArm.prefab.meta": "bbb16dd7a3685cf4799b3579e6afe7530bdc0e284986c9ee7f7028b171dd28f6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillArm_LOD0.asset": "2bf08cd596a1c76c70e7d4474cea08dd859ac1e111bc84bb03b234eef8df12dc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillArm_LOD0.asset.meta": "8931cc9ef0a5230808aaef6e1afd319de75ba1e34934c9d9c3d7a54e756304dc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillArm_LOD1.asset": "fbf4a217c0af22c8448c5eda232fd31d3d39c7a6e0f2720dd7cf4f391a8dd9bf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillArm_LOD1.asset.meta": "f3d4ea2c4f4be669b4c3e95637da16d0a45181ccf45bd72f09250096b39d626e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillArm_LOD2.asset": "e61de636802ac8537172acd0093c5108d2ee599cb5985954eef971139e9b157c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RillArm_LOD2.asset.meta": "3a4148790dbf4e94e7a550d10d2b9e57ac311fff01f9944764b8026bfdd254e4"
+  },
+  "levels": [
+    "RillArm_LOD0",
+    "RillArm_LOD1",
+    "RillArm_LOD2"
+  ],
+  "name": "RillArm",
+  "version": 1
+}

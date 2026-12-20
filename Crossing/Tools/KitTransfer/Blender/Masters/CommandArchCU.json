@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "0b623d630272916175e29aed20341457793ff1291cde347284debdb2d3869127",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandArchCU.prefab": "23045ef309e3b08634303a3c499f01724c46b599e3f9b3f067827f363e1599ec",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandArchCU.prefab.meta": "f943566b86d07529f4760920232a2af434c61d026132a6883b54beba75c3dc5a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandArchCU_LOD0.asset": "44e17717ab73961287b48064f919cbdbfff09a449d0cdca2bfe77e85d1544e84",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandArchCU_LOD0.asset.meta": "ca89c420cfd04505c477e56afc10cecb40621e8fe767cc6370811cf10a87eb55",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandArchCU_LOD1.asset": "70bcfea2557dc3e0455643a0505dd8a05d64b8116d956b0dcfabbae9fd7dfa4c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandArchCU_LOD1.asset.meta": "409d4d342152685f0420599b4e9c569d496cf4b89b06aa4119a8789d70b324f7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandArchCU_LOD2.asset": "1c32f14e236c43529dfce02a4222c9f7a516fe4ba393c238bd0d5b4eea8ecc52",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandArchCU_LOD2.asset.meta": "9f0ee36f2894d9ed548c02fe5b2118ca8e375b034ef8f2319960802fa80d0d97"
+  },
+  "levels": [
+    "CommandArchCU_LOD0",
+    "CommandArchCU_LOD1",
+    "CommandArchCU_LOD2"
+  ],
+  "name": "CommandArchCU",
+  "version": 1
+}

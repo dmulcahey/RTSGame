@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "6de8f66722142240d70b7cba7b7c70ac4c176f7ac155da0c4e0f38e1cce40be6",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SifterStepFS.prefab": "8249246abdc92949c484f15d676ab59d5e0d76ac391370577c74d10b2e0bc564",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SifterStepFS.prefab.meta": "d9d62567e000317328ad7cb62878c12a0267d5721b33e8e6ce19c75df1bb3086",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SifterStepFS_LOD0.asset": "0ee3661c1afa9c719d9ca99beaaab2d182dc95a2ad110b6189f353548b3081ee",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SifterStepFS_LOD0.asset.meta": "076ed5acbc8ac8fb73eaa7edae585f17cca99462546983e9456af3603798312d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SifterStepFS_LOD1.asset": "ceac44b5b133548648c4d45777698a97e97faa2a3578f314b4260a2f2553b801",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SifterStepFS_LOD1.asset.meta": "ff6d39a12fdfd6fa0b6c987478955526a35f8426038988cf5ee7f961a2d48fae",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SifterStepFS_LOD2.asset": "0d3fff11cdb570e97a08c15d7a66c3f627292f4d8fde25b8ef398d2e83fe96fd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SifterStepFS_LOD2.asset.meta": "e887b86b1cf8624cae5702257fee031a62a416352d52c59fdb6c931e9f598a52"
+  },
+  "levels": [
+    "SifterStepFS_LOD0",
+    "SifterStepFS_LOD1",
+    "SifterStepFS_LOD2"
+  ],
+  "name": "SifterStepFS",
+  "version": 1
+}

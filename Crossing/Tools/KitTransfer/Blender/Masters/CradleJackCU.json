@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "0d4c407359f50cbbda32b506880addb1186b3be42ba3b1ad4ac5997947b2c709",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleJackCU.prefab": "02cb20221dba2f6d2d79f43d26f1d6dfb14fc49abba55a66d5f8839964fe92d3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleJackCU.prefab.meta": "b372782925549817b4cd1ee373b5e25a6b53c91db2e5761d3a19028a28cc7544",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleJackCU_LOD0.asset": "e4bd4907155443d3e475d2b4345f07a87f45b5dd63c427950cefe78bb379b3e4",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleJackCU_LOD0.asset.meta": "4fb129030cbd81939a79acae03116c623775d21d3ae97a936946349646de84c9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleJackCU_LOD1.asset": "f83e89ba317afe1fddc92623edecb219be6cbd16cdfa9336405ad0e7ae7f52b4",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleJackCU_LOD1.asset.meta": "50766df16a0019f06f2d6ecaf541970cfcfda5f2ed260949b10d615ff08f0916",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleJackCU_LOD2.asset": "b910cf2d6e66e6cc7916fbbdc48a866364383afcdc7295d782271824af412325",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleJackCU_LOD2.asset.meta": "1f4471e9faebaa4b2a592044b3474f7a90819878a726a3bcbf33a3cdce320dbc"
+  },
+  "levels": [
+    "CradleJackCU_LOD0",
+    "CradleJackCU_LOD1",
+    "CradleJackCU_LOD2"
+  ],
+  "name": "CradleJackCU",
+  "version": 1
+}

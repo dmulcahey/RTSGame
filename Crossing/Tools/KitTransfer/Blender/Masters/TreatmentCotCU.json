@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "6e32fe5002b2421c71e6397a870a48e543badec435ba1bddf2161747fb37bb06",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TreatmentCotCU.prefab": "67613b77c7e52c02632b2b84c1eec827157914f4b7904c4ed6390403d4cf6b8f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TreatmentCotCU.prefab.meta": "ef8ecc4bef39f42ef27498afe724283fce3f56f42993aace5e8af0734412e55d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TreatmentCotCU_LOD0.asset": "380ea1db4533f419ccdde08acac4b865bd3929b7315cfffd46bcf2a10764e186",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TreatmentCotCU_LOD0.asset.meta": "e219b6c90a1e45f8cf8b01d557d5f4886f793f1cdc307f599bf6caaa108d10ec",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TreatmentCotCU_LOD1.asset": "ffc174ab2ad0799b7735e3602ae3f81a690f6de71d4cf1fddde8d42ffdd07824",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TreatmentCotCU_LOD1.asset.meta": "8ea7bc41b381c7863c26eda208c9220e70ee72a9a6a120c517414a2c552055d1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TreatmentCotCU_LOD2.asset": "3c0d2be4d06bbd49363f0eb5946f8cdbb9019b9dcae8312d5a67a5f25bec354d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TreatmentCotCU_LOD2.asset.meta": "b714a74d061531129dfbde858d6a92abeb3115130a9cc4ccf83bac94b488cb36"
+  },
+  "levels": [
+    "TreatmentCotCU_LOD0",
+    "TreatmentCotCU_LOD1",
+    "TreatmentCotCU_LOD2"
+  ],
+  "name": "TreatmentCotCU",
+  "version": 1
+}

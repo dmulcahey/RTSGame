@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "51541bf263544cf2efc7c743c643f0cba43c778f2ef067f7c852fc50f1817622",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Sundog.prefab": "7f48ab53246932b71492394d802ecbd7ec359c505369e35f33a7208211353b31",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Sundog.prefab.meta": "5d1367cf0355d99f72162a51b41e7a6364689657ceba135779bec483f0f69c80",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Sundog_LOD0.asset": "2f71f5f6e91cb396415b5505be586b7e1400bd9af8ab8a45eb97ce7e216598bb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Sundog_LOD0.asset.meta": "4cb893a51eefe6ad933dff2db7050db8583c8ea14b29652f8d7f39be9be2bdd7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Sundog_LOD1.asset": "4a480ec7cf8edd38a4973e1240e1d71a58070d1f3e6a8f7134666b8ee71eae63",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Sundog_LOD1.asset.meta": "f3fc076392c0d85aae6f00b42c2102e19682372b0adb9ae0758e62a4666f2d3b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Sundog_LOD2.asset": "9b89254d4cf34b0794623a6ccc1f8a1b60f537c5838c504848caa824c96304f0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Sundog_LOD2.asset.meta": "df618e1cd085e0e2ec1614ac0622fd3cdb3c98db824d58b801ed390bc9dc54cf"
+  },
+  "levels": [
+    "Sundog_LOD0",
+    "Sundog_LOD1",
+    "Sundog_LOD2"
+  ],
+  "name": "Sundog",
+  "version": 1
+}

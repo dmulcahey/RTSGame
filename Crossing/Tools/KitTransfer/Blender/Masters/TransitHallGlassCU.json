@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "adbf38f3e2bae61c6e33a18a785c15eed2a1386bef60a03bb9384bcd2b774413",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TransitHallGlassCU.prefab": "bc3830cf1ba4e39219d105b8ea707012685e63eea8b5baa8c0b1879b589d46ad",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TransitHallGlassCU.prefab.meta": "835d4861e0159f6586cdb937d74008c9cff9a9ff8c8e941dd9a1fe0de882af2e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TransitHallGlassCU_LOD0.asset": "27e0286ada0eedc29083c5973a3ff385673dba7855d3d51e384bafca1ddc024c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TransitHallGlassCU_LOD0.asset.meta": "bb168a9b177f868ef501118140128973f146a496d06aba91c165050b4e648ef8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TransitHallGlassCU_LOD1.asset": "ac85bbc3d065cf5d51c3b56ae5f1bced731a823d2ead8b10ebfa181bbc275e31",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TransitHallGlassCU_LOD1.asset.meta": "d901ef4948d15a71e0f8e4e34f2343a50f6e979ecd2a85ddbf9ffc27f872a6d5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TransitHallGlassCU_LOD2.asset": "82a3a50660d238f9b3d4bfdf3f7688bea1cd070f91d2e2846cac87306b186383",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/TransitHallGlassCU_LOD2.asset.meta": "78f9816f3bba557d1bfbc3fa36d4d972c2f74ff1fc9a0bc1659299c8dff257f1"
+  },
+  "levels": [
+    "TransitHallGlassCU_LOD0",
+    "TransitHallGlassCU_LOD1",
+    "TransitHallGlassCU_LOD2"
+  ],
+  "name": "TransitHallGlassCU",
+  "version": 1
+}

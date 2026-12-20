@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "19949a05c02ce01b6d86ff08a297f7c04f6cd8c9081dfd95a18ce1a2e49fbdf3",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckBare.prefab": "d4d130f81b2e0ed63bf7fa8765a7c7e507da04deae830cab8e604b4fb4ba2a34",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckBare.prefab.meta": "7540d8f43974fce12e980631c393dbea5a3c0f9bcc2c8437c38440fa35f16ff1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckBare_LOD0.asset": "d06a1ac4714a495a25b3546b35113ab8b7ae3da9a42ed95191911573469149f4",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckBare_LOD0.asset.meta": "c4ebc1c3b829de02eedd879dd26bb830b71c8684da133ac59d23ffeba18d1aff",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckBare_LOD1.asset": "743919405ba4d8c88d67ac5627b768ae65c352fdce18f7244714b096302e1f94",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckBare_LOD1.asset.meta": "f3c75e31f715acb67c949cb4a36eee4cf66ac524564d1ae34b447c9a0d3b20c6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckBare_LOD2.asset": "cac7859ca71614f90024ab9d1b081ab686cad52afe70fb6cefbf8dd7cf10e98f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckBare_LOD2.asset.meta": "b8d215cf5ccf32fde712612c02ce3573edff5b193e3810f53dcea7e23da0323b"
+  },
+  "levels": [
+    "WreckBare_LOD0",
+    "WreckBare_LOD1",
+    "WreckBare_LOD2"
+  ],
+  "name": "WreckBare",
+  "version": 1
+}

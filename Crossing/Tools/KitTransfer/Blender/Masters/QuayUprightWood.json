@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "5ea1f7bd8dbb9d22881fe8f6c1ea1336edf222b4e1e4434f56a4c03d9073210a",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayUprightWood.prefab": "f3e73217318b5c85b154e6733e9723e3c179941f4beec28af1e4f06e7ae9966a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayUprightWood.prefab.meta": "276921c26814cbe00ef2b706f5e7de924cd392a69f70e6cf2ca625148f5a79d0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayUprightWood_LOD0.asset": "76ac8d64a67cdc53883326804fddbc9018a73408e0c014e98fcb5696f952152d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayUprightWood_LOD0.asset.meta": "a152067e42cf3c75a47f61a58ca43c80e7011be413376dcfdf736036c3a74474",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayUprightWood_LOD1.asset": "477389572893be8fa543a81040fa074954fa9a71d4255e261c87bfc9772a342b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayUprightWood_LOD1.asset.meta": "722db0e693a1cda544f8ca7452b0f0836e344d3daf94d5d1bd9ebec267b876c5"
+  },
+  "levels": [
+    "QuayUprightWood_LOD0",
+    "QuayUprightWood_LOD1"
+  ],
+  "name": "QuayUprightWood",
+  "version": 1
+}

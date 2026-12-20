@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "dfa71925df5634f13a79d2d4416f7b1338aefd882d12a479fb20ecaac92e81d9",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForkliftGlass.prefab": "3bab640391b9a7540d3245caab02a0eac59bb365e97b6c313274625bb3115502",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForkliftGlass.prefab.meta": "350e602b3f6e48ac8653f58218c00cb4dda4a53a229f719f033c19c7a883388c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForkliftGlass_LOD0.asset": "20f2eaeaab16eca1027be3bc8636d3f0411bf493ef221ddd162b2bc9270c9440",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForkliftGlass_LOD0.asset.meta": "049c634bf34080b49c63e5bb8324e355730ccdb70d84476bff0bb30a56eed9bb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForkliftGlass_LOD1.asset": "c067447e4e575aad15e97235779db539f10b8634e7ddc1441bed811f4cfa58f1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForkliftGlass_LOD1.asset.meta": "ab377a4038c1f90346bd431953515f5f495411dfcf5e37a6d7508175093e09aa",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForkliftGlass_LOD2.asset": "0309cdc958ad6ef76a0967d8f55d228fbfb045744e261d6a90f6a6ebfd624e62",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForkliftGlass_LOD2.asset.meta": "888e866b0b8a1314b1f59eae85278b484f20262e02ec3a61b902311d6a62226d"
+  },
+  "levels": [
+    "CourtForkliftGlass_LOD0",
+    "CourtForkliftGlass_LOD1",
+    "CourtForkliftGlass_LOD2"
+  ],
+  "name": "CourtForkliftGlass",
+  "version": 1
+}

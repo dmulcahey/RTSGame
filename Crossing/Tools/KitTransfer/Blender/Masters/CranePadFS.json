@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "a5170cab2dd747ad9824f7b056f45da3febd244dbf36d0feacfe8857409b49d1",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CranePadFS.prefab": "8056599a5c7a42124cd930f18a1bfe395995d66e40696f604fd3a26d0d431654",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CranePadFS.prefab.meta": "3907acd3d58a52824228c379906c5f066af2c14e2754a21ee6a7cce2403323ae",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CranePadFS_LOD0.asset": "73807dbb593fac9e7c8f16cc57f2cac1a3b651db7209bb686ba6d33d25f7c267",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CranePadFS_LOD0.asset.meta": "bf3e77dbf534d3b184151f2c59eacb90576dde84634888e042a6524a85bfd3f6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CranePadFS_LOD1.asset": "276d00bdb78065a36584cd57b80f21772a52af74e9a17530d24d9a5c4e3702ef",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CranePadFS_LOD1.asset.meta": "d3b41889c7c54af416fa2b49c0619b5c430d4e7f5dce039b6457dc64a121416b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CranePadFS_LOD2.asset": "31f825378fc80094be1e113fcd88c746e0698779bf60d4a3bc3d897a16474848",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CranePadFS_LOD2.asset.meta": "04165a025d54ea886465cb90f8ea0efbdecf2b09895e0b6d2521b929932bda16"
+  },
+  "levels": [
+    "CranePadFS_LOD0",
+    "CranePadFS_LOD1",
+    "CranePadFS_LOD2"
+  ],
+  "name": "CranePadFS",
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "f85548cef0ef7981e9afb3019a3e6a721c358058efe096dbd999c83aa359ae41",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNurseryGlass.prefab": "a9644642aa5023ef5da31878aedd15cf5386f4cad71689c39d9199b6aca8437b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNurseryGlass.prefab.meta": "650ad6ad8ac45d4106de628bd84bc75da08a56a401d8cf778cf97b8ce458d0cf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNurseryGlass_LOD0.asset": "f3c6271215cc7a749223ee994aa929bf7eff31758bc94cbf9b6c368b9bb1c0a4",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNurseryGlass_LOD0.asset.meta": "225b7d97f4d088dfc89513cb55c1aa9f7ded63c95b810f394cb4d15b966615c1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNurseryGlass_LOD1.asset": "f2273851938d7096f196d411b68dd1625c37f308ee233c42a994d7dd8931752f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNurseryGlass_LOD1.asset.meta": "87b25eb31354b72289e6ea25e9069f3ea824791dd5a8a602da409520bc312420",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNurseryGlass_LOD2.asset": "64304b90d68c6c1087c0257cad6e5bc011c70a42c5db5ebe65e416b93131a2db",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtNurseryGlass_LOD2.asset.meta": "983ca8985ab3e066157e64b7c3fa5efb1edf111e99b99dd4e3fc596a98108404"
+  },
+  "levels": [
+    "CourtNurseryGlass_LOD0",
+    "CourtNurseryGlass_LOD1",
+    "CourtNurseryGlass_LOD2"
+  ],
+  "name": "CourtNurseryGlass",
+  "version": 1
+}

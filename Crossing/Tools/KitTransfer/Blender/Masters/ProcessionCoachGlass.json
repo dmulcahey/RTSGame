@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "02d4dc5f23d4e2b61c67ffc3b033db39c6e2984595432b30a004f010ab9376f7",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoachGlass.prefab": "b0bb3ccc617cd4ed9365f6337fc2114875e0329006850f9a94e0bd4145698850",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoachGlass.prefab.meta": "8e832f9ba651f3028ec1ea5860d282b7b0641be456499e212a2dba1f00a940ca",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoachGlass_LOD0.asset": "596e29caf4c389f04127b53371190519432d31050faaef789e210791ab310c76",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoachGlass_LOD0.asset.meta": "d96e2623ea2635ec65fbc855c53d583162febbbcb1419d7958349efe942580d3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoachGlass_LOD1.asset": "814ea01e383971996464eb885ec84c4687a3a99089858b4b30081b6c4c2b360b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoachGlass_LOD1.asset.meta": "7eb924ef41ac41a9058edbf9a092756fca5d083824702301e92cb27b86609d95",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoachGlass_LOD2.asset": "7d2b449c0fc21b06525b21db44e3c926c18de1827e6e4944bf20859b11da146f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionCoachGlass_LOD2.asset.meta": "aed1d91b4292c0be25892bcf8c97b550db7cac5157b9fa1eb73590ef0f2f2698"
+  },
+  "levels": [
+    "ProcessionCoachGlass_LOD0",
+    "ProcessionCoachGlass_LOD1",
+    "ProcessionCoachGlass_LOD2"
+  ],
+  "name": "ProcessionCoachGlass",
+  "version": 1
+}

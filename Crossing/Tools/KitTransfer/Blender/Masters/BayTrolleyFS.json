@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "dd3d986583922f6983f2984e4932d2c00cdbafc0f5fe67ef2f824dc4bd032011",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BayTrolleyFS.prefab": "dc0aa4ea78822241f4c9326d3cf1a0a2f675a137d3a5cbed7692cacfc71b174b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BayTrolleyFS.prefab.meta": "e590cd8b47e8bd2477844fb6f99055dc6a2569471854901a44de9e73a5224fe2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BayTrolleyFS_LOD0.asset": "bb63ce8490ad9fbcb4fa863edf8a6195dfa5b406827d1b691a087c773cc6d3eb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BayTrolleyFS_LOD0.asset.meta": "2ea1cd0befbb02c04c4c366782cbf4f6979986c246e8489dfbd0755beaebf118",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BayTrolleyFS_LOD1.asset": "0a95e16271dafe92d8b284c78c6945a3be9c42281e23e2b23110c96f6d23fb98",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BayTrolleyFS_LOD1.asset.meta": "843d993b17d5b97bbbb3c544435232d8321b879a29c6c06f020b6b525495f82b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BayTrolleyFS_LOD2.asset": "2082affc7bc2366622388a34711ba67281b910509986acd6139b752c322ebe68",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BayTrolleyFS_LOD2.asset.meta": "695cb797df89097fdf9d62c99b7f1c3e6d06c2f46a5cf68e4979e465281355d5"
+  },
+  "levels": [
+    "BayTrolleyFS_LOD0",
+    "BayTrolleyFS_LOD1",
+    "BayTrolleyFS_LOD2"
+  ],
+  "name": "BayTrolleyFS",
+  "version": 1
+}

@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "c55f7ed32de5c26fe8e1de9743fd352623ee141fb1bce0c516673d668d2dc742",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayLiftPot.prefab": "639ef2519399326865117aa0320c843b469ff3e5d1341f883549fcf9fb5f7f49",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayLiftPot.prefab.meta": "9dc326cd2cb73dfa4128b0cb442d7b4d3271957a81e3edbb403d36c24d6d5165",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayLiftPot_LOD0.asset": "f7f4631e30630d55d03c1cb17968a983047c6bfe9a55dce1b5c4ca62f2076407",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayLiftPot_LOD0.asset.meta": "1874b706961358402d22560caab8966c7aa15b47ae42ea214b559eb749e3a8bf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayLiftPot_LOD1.asset": "c26b7f6b2b5792db8ffc073bb829d38350855a1fe2ed408383539f10eb398df9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayLiftPot_LOD1.asset.meta": "a249330b5c8340b1ecbc1e2d0610c9851f7a320397ca34a14fde9ab0f66b3481"
+  },
+  "levels": [
+    "QuayLiftPot_LOD0",
+    "QuayLiftPot_LOD1"
+  ],
+  "name": "QuayLiftPot",
+  "version": 1
+}

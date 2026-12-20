@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "61e71d000c7184777ccfaf280ea268dfc3d25e80bf95b2b2865ff1e3d334cbda",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGantry.prefab": "eb6ef110ef301ff2d8bbd79d5571ce5d863523b9ea493c93851e86d7d57108ed",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGantry.prefab.meta": "f8c8ec2637466c8a177589c9ddac2c20d97dafa5424fc862b76d506a8082fc08",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGantry_LOD0.asset": "6485ae5b6bd78bf31610a6fb01a333b5195dea15933ea3e15ce23992b014edaa",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGantry_LOD0.asset.meta": "8a20eedca59d61e25acc1a4182b7460fe6138d8604495934871c0f16612c4cca",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGantry_LOD1.asset": "492f7ca21073e3971c402e31b1df7a2f2d230246599b790e350cc653f20d0841",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGantry_LOD1.asset.meta": "5623ff13fa32197a775479574db509d0b084527b8b22fe18cb42f631e82d4d96",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGantry_LOD2.asset": "6f2426564a55bde1a10019bea3aa12cce1a84acf37e6a5da2d0bd42dae77f53e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtGantry_LOD2.asset.meta": "e1ab1f059c57b7d2ff9ecceb9735ef70c1fee4e8850e69bb860ed356c2257390"
+  },
+  "levels": [
+    "CourtGantry_LOD0",
+    "CourtGantry_LOD1",
+    "CourtGantry_LOD2"
+  ],
+  "name": "CourtGantry",
+  "version": 1
+}

@@ -1,0 +1,14 @@
+{
+  "blend_sha256": "b0786f48fde7cfb433a4b9c359d3fc9d67a4b49877f161d288b9abbeae419f31",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayBluePot.prefab": "6f7e2a77ed8ab21aa11101b9f3232de9bc037a8b0fd4e920c19d5e65b09b1b26",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayBluePot.prefab.meta": "7dc30ba48c35b4b0a8bde72c6c099cddea91178cb52fc9be3df584bd1f5422a5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayBluePot_LOD0.asset": "44b53c46cae3c211f3f464b4adc96630525523de6b3b5d7088183cff6ee608e2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayBluePot_LOD0.asset.meta": "3f7a1ffbb48f31fdcfdf29625ef8ad46e672921e90383e88bf6513d8ad96b63b"
+  },
+  "levels": [
+    "QuayBluePot_LOD0"
+  ],
+  "name": "QuayBluePot",
+  "version": 1
+}

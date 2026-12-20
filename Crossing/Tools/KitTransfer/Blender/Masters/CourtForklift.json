@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "cb51a272ba1a79418af6877877bc29a29807136100beb308e26840c9e430bb4c",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForklift.prefab": "1e575640a1a77e4a50dd64175a5cb328b64cbdd6e0d60be03dc59f71d790653c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForklift.prefab.meta": "e8dfbb84f453c7c4fb7141f28b4c605ce760fcb4d4256d09516b7890d09e04c6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForklift_LOD0.asset": "8c4a7beca619859725d711f03eb1b3bb250ee272e2efe388942316c557b190bd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForklift_LOD0.asset.meta": "69fcfd819b3ff482f3482c946825f7194e15d940cbb1e1deb910262cbd1ae7be",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForklift_LOD1.asset": "2dbffd5aae4645e0f231761f94d37519e6cb7d2ffe17eb2f6815cf6503e0c325",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForklift_LOD1.asset.meta": "187e5bcacdd260519ff98b9f979715371a089eab04027faaee1dc0b92a8872ac",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForklift_LOD2.asset": "3e7ba18c8809e4df512464b83a1a01141b3d77800b30e898ceb6c36b150a9985",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtForklift_LOD2.asset.meta": "7f650218cdd3bcbab8a685ab6ea752b534c2db6047d082a4164b5bac0237c1fe"
+  },
+  "levels": [
+    "CourtForklift_LOD0",
+    "CourtForklift_LOD1",
+    "CourtForklift_LOD2"
+  ],
+  "name": "CourtForklift",
+  "version": 1
+}

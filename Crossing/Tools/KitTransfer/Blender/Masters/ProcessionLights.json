@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "cfd6a0b80ada4af295a08e92d9df07bcdd5d06833ebf87e9bfd92faa48bbbd4f",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLights.prefab": "3bb2e55a0ab3a331e2ff225552958d9375239aa8d6bbea6bc4df34408fcdf29e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLights.prefab.meta": "cb829f36c0ea54425e8ccba586cc36ce14851a073984235fd43e23f2a1293eb4",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLights_LOD0.asset": "a33b2ceece6167b8bc4cebbe3a4823458942caf087c3421aaf1b1820b6b8a0d3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLights_LOD0.asset.meta": "0a1b76ac0a70e0a58b5cefd798bf2818a6403e54212de5c442b5f078c0dfb032",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLights_LOD1.asset": "db3ced812a541a23400b421b0976ebf707e6442c86249d884834264e2ffbe552",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLights_LOD1.asset.meta": "62bfea8bae2f34288f3a90e534726bbd13da889c0043a4d847dfc1f36bc71818",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLights_LOD2.asset": "d74b728752c6938e73fc0a9fd8138368ce5f666020abd59e9db41955587469f9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionLights_LOD2.asset.meta": "3af70596f15643c04dad18343c8a0cf01e949b24eadd904a80705797ee24187a"
+  },
+  "levels": [
+    "ProcessionLights_LOD0",
+    "ProcessionLights_LOD1",
+    "ProcessionLights_LOD2"
+  ],
+  "name": "ProcessionLights",
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "f9e47c3ad9833390d0bd48249990fb42dee810ddb0c16cff98bf35d0bb664aed",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckRace.prefab": "46c10097080353bd68a87704f2c2b4bc8f853e29cea5d4de923954206dbd3b32",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckRace.prefab.meta": "cd3573da638a8f76ad7cf0d6facf230d912a6352fd18bca578581dc382f7c326",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckRace_LOD0.asset": "3b4aaa0869897c1e90acb94c25fd5f7cb1932e976cf0756d6e1118e0e37b7347",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckRace_LOD0.asset.meta": "a9cdb97c635665eb6ede665804073139324ad75fdde0a8f49e260f04032dd2bf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckRace_LOD1.asset": "cd6600081e95e7ceaf066852b847b12adebd40790e6158baef49a41e567a6754",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckRace_LOD1.asset.meta": "1a30b3b1551e88a6e1891587a543ac0e5f8e464522e80dfa0264ba85363ebe3b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckRace_LOD2.asset": "780f41295c1329ef09874216eccb6c8c656c4df8b240d6949b23d35afa21531e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckRace_LOD2.asset.meta": "a9577e6d85bc9b6e0449707bbbfb04264b2a964d86de79a932d3f8376b9cb328"
+  },
+  "levels": [
+    "WreckRace_LOD0",
+    "WreckRace_LOD1",
+    "WreckRace_LOD2"
+  ],
+  "name": "WreckRace",
+  "version": 1
+}

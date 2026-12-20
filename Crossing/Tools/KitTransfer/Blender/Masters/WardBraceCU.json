@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "4560724ccaa317c74b33035577fa2eddfc136e88c1afc8f74b7b7af323ab6567",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardBraceCU.prefab": "1f62dd60353877fb1e31caaa50361b1ff1f98cc190d849d1ad7bc5c725a73de7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardBraceCU.prefab.meta": "c369d648834bb17e18093ee8568413b61d15369f3af8cf414fd315715069d23e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardBraceCU_LOD0.asset": "2148e13fb1de7768ac758872c330e39524dd95689af7054cec1a4e1c9316a32e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardBraceCU_LOD0.asset.meta": "d088f1ccb30435cb0060dd156a8d10fe5aedb111eecfe1b4877b55a7bd53f770",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardBraceCU_LOD1.asset": "92bea3c0424faf157ce45d0b65787f3957f834e60eccc0235a0d349faadc496b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardBraceCU_LOD1.asset.meta": "6e2e729bd5c18372ff07e523e759c5e4462d76c2ee39fb00935e2a4bac02b054",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardBraceCU_LOD2.asset": "557561c77185c0abbae5bbf3392e372ab0fbd31c66c1b25c6225dc66787642ee",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardBraceCU_LOD2.asset.meta": "96674506594073679423f2bcc0afcddfa260d1a0c6bf39269e72e247c8b9aec7"
+  },
+  "levels": [
+    "WardBraceCU_LOD0",
+    "WardBraceCU_LOD1",
+    "WardBraceCU_LOD2"
+  ],
+  "name": "WardBraceCU",
+  "version": 1
+}

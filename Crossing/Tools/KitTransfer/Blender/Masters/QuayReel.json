@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "874ff7edaac5f7a75346700e39af5f2fac5aa3821ce4df489cce21f0fe18cd2a",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayReel.prefab": "7af3775ed80260b381f737f36e5e99e498e2e0b20cd90cc293eeccfe3d9ce7b0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayReel.prefab.meta": "68f55004d5dc04a1088cd2fa3d727e6249e23539e74b8fe1d37e629d00379085",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayReel_LOD0.asset": "f7621638ba780ba427e973ff8ea4071d5a3aced037a2a26433343028825a28cb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayReel_LOD0.asset.meta": "36f239c57846d935c91fc69e120c23824ca679b38c8170303793d775200e4708",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayReel_LOD1.asset": "8dc0cc7cdba3cd28d0cd95724d328781fe9340af58ea0bd34b67951196c915fb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayReel_LOD1.asset.meta": "acf094e90c74401bb7c0f89bfe0fd6ae41ea20a9af7838f21e456c7fbcd4e183"
+  },
+  "levels": [
+    "QuayReel_LOD0",
+    "QuayReel_LOD1"
+  ],
+  "name": "QuayReel",
+  "version": 1
+}

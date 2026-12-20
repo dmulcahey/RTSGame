@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "aa3dad2ec07dc8602eb03e086d200d555ab9d86e61cfa688daac20a37cf1452a",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepCoolerFS.prefab": "c4cc8c5aeccc346bbe76c4a7a34e209f419970df41cd443b82c3cd9ca7840ff1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepCoolerFS.prefab.meta": "9dc5a672243432141e83007ee3da3b6acdbe6f18d8b71c8b555d6bc9a2cad8c6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepCoolerFS_LOD0.asset": "206e62fcb98e0b832c1286e8af5f419619efc6cdce69e7ddde46bb738fe225c3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepCoolerFS_LOD0.asset.meta": "e9e4e13cd5e4939cece4fa7ac9c3fc750a9d88861f26203c5dd7ff0bdb677201",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepCoolerFS_LOD1.asset": "5fef813bd628c99da97130e0f9250e3e954ba5ded98f9aeaee7ba49a2d9d007e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepCoolerFS_LOD1.asset.meta": "83d31b9ce429adb006a189f34734f5febee5a9bc8b62f9af11f08b602eabbff3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepCoolerFS_LOD2.asset": "3a85a3dd236fe4f258e2ce1782915951e0bece7299a44c0171718d6c61e9f587",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepCoolerFS_LOD2.asset.meta": "a21013dc5d88c931e31fa562e00325d31d2c43671602e98c3e30cdf0bb013019"
+  },
+  "levels": [
+    "SweepCoolerFS_LOD0",
+    "SweepCoolerFS_LOD1",
+    "SweepCoolerFS_LOD2"
+  ],
+  "name": "SweepCoolerFS",
+  "version": 1
+}

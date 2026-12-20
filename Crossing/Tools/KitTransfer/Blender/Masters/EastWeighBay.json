@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "3e89f5a4789398bdcf3b625fcd50ca825886b41c7bc4d9f9fcd0bde8a521aa7b",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastWeighBay.prefab": "518813545f3fa6a974fbf57948a32a7a418ba0d30967532fff27dd546a5e7ba1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastWeighBay.prefab.meta": "ebe99dc0be09c9aa74dbf4f617e1182fd389dbc0819a4bc9ec83b82edff2d286",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastWeighBay_LOD0.asset": "4fc9ee2a4a77a503ca5c40a2e732437b63fee314eaa65be53083a28784abe14b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastWeighBay_LOD0.asset.meta": "896aed8430e24751f14d0e56c7586f7770f20e7dbf8dc8b44ee35c38bc34e208",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastWeighBay_LOD1.asset": "7df0fdca34cf77ae63838019442194d6e66bcc8cac2401fcfac50dfb3145f1f8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastWeighBay_LOD1.asset.meta": "5a5af73be9ee4651e56b8a96d0688936c1969ce91186af7cd7f4b2cf91d10be5"
+  },
+  "levels": [
+    "EastWeighBay_LOD0",
+    "EastWeighBay_LOD1"
+  ],
+  "name": "EastWeighBay",
+  "version": 1
+}

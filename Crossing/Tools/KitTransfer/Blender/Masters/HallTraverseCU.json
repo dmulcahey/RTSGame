@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "04be0d9cb983d0990d38e79f407ad10283aab461debabf7d39ea6194503899ca",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HallTraverseCU.prefab": "d59ed7e392cdd800a7126ae2e147d088162dd00f5730ced1ffbd11a0e6d3d9ae",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HallTraverseCU.prefab.meta": "e062e9d09a64c78d8d1051ae1da4c06ea4d1b06e679ef460e9f73876d9f92dfd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HallTraverseCU_LOD0.asset": "64f46828e48bf104f36f914b66c33a2e53d5581e0ca7cf824a43a175985657b0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HallTraverseCU_LOD0.asset.meta": "77f8530d7ccf9b5e09ffb4a7597008a709857757ec459f66df5e2399961753d7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HallTraverseCU_LOD1.asset": "7e9127438715ee1f661ea9edfed4d2dab59d9b8e7263d31ad01bb15c0016521e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HallTraverseCU_LOD1.asset.meta": "2c789cbd7ff3a760c4c54fb6d5e8bec499dab30801c538c985693dcafc978cad",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HallTraverseCU_LOD2.asset": "1a5a9692d9d276e419ad9d0faf1cb0210382c8d1173f8407142ca69f5a2ebcdc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HallTraverseCU_LOD2.asset.meta": "38e5e3354c88204e705be55b4c5b238d9906ae6c5c759666ffa54d160cc6deb9"
+  },
+  "levels": [
+    "HallTraverseCU_LOD0",
+    "HallTraverseCU_LOD1",
+    "HallTraverseCU_LOD2"
+  ],
+  "name": "HallTraverseCU",
+  "version": 1
+}

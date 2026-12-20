@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "f13d6e7e055d770fcc3e3994076c526a9b61eb4ace0222ff105771da77db50b1",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtWorkshop.prefab": "48a0f6e306983c3b74091d256c90506bd7b8cd72899c6fe57b491b40b39efa0e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtWorkshop.prefab.meta": "457ff84629ef59ee301faed1e20f429e507043d251b5eb39c38d206c1a2a6f6f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtWorkshop_LOD0.asset": "06c4b1d1ef8362fbbdb3a9f6382890f8010ce35e5281ccc34ac24cd9a62f8624",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtWorkshop_LOD0.asset.meta": "05dd9902315a934524512544bd162cd9d8142d59d62b8973061b586ae132b01e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtWorkshop_LOD1.asset": "922cf94715c3a8afbea7589d9da8579e56d25877f316e40b5b91a95b1d21b22d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtWorkshop_LOD1.asset.meta": "330a9967b388cde9f29898d2542b2f363cf06068fb6aa0dcd13e4cedda72219e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtWorkshop_LOD2.asset": "75c7f73dd62c9232e1098de9e7c603e6e285e83610657895de401bea254a2fa1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtWorkshop_LOD2.asset.meta": "3da173cfef184902de339f261388e412a97706f9110ee2344e573cc5d693f58c"
+  },
+  "levels": [
+    "CourtWorkshop_LOD0",
+    "CourtWorkshop_LOD1",
+    "CourtWorkshop_LOD2"
+  ],
+  "name": "CourtWorkshop",
+  "version": 1
+}

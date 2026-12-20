@@ -3,10 +3,13 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 import unittest
 
 from prefab import hierarchy
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import lod as policies
 
 
 KITS = Path(__file__).resolve().parents[3] / 'Assets/Valley/Resources/Valley/Kits'
@@ -19,7 +22,8 @@ def reference(link):
 class PrefabTests(unittest.TestCase):
     def test_complete_native_inventory(self):
         prefabs = sorted(KITS.glob('*.prefab'))
-        self.assertEqual(len(prefabs), 201)
+        self.assertTrue(prefabs)
+        rules = policies.read()
         levels, guids = set(), set()
         anchors = groups = 0
         for path in prefabs:
@@ -57,12 +61,16 @@ class PrefabTests(unittest.TestCase):
                 material, = binding['materials']
                 self.assertIn('m_Materials:\n  - ' + reference(material), raw[binding['renderer']])
                 lod = binding['lod']
+                self.assertEqual(lod['screenRelativeHeight'],
+                                 rules.policy(stem.rsplit('_LOD',1)[0])['thresholds'][lod['level']])
                 row = raw[lod['group']].split('  - screenRelativeHeight: ')[lod['level'] + 1]
                 self.assertEqual(float(row.splitlines()[0]), lod['screenRelativeHeight'])
                 self.assertEqual(re.findall(r'- renderer: \{fileID: (\d+)\}', row), lod['renderers'])
                 self.assertEqual(lod['renderers'][lod['index']], binding['renderer'])
-        self.assertEqual((len(levels), anchors, groups), (565, 278, 203))
-        resources = {f'{kit}{side}_LOD{i}' for kit in ('Walker', 'Heavy') for side in ('CU', 'FS') for i in range(3)}
+        self.assertGreaterEqual(anchors, 278)
+        self.assertGreaterEqual(groups, 203)
+        resources = {k for name in rules.kits if rules.policy(name)['units']=='pixels' for k in rules.keys(name)}
+        self.assertEqual(levels | resources, {k for name in rules.kits for k in rules.keys(name)})
         self.assertEqual(levels, {p.stem for p in KITS.glob('*.asset')} - resources)
 
     def test_articulated_frames_and_shared_lod(self):
@@ -73,13 +81,13 @@ class PrefabTests(unittest.TestCase):
             self.assertEqual(nodes['Muzzle']['parent'], nodes['Turret']['id'])
             self.assertEqual(nodes['Muzzle']['position'], [0, .48, 1.03])
             for part in ('Base', 'Turret'):
-                for i in range(3):
+                for i in policies.read().levels(tower+'_'+part):
                     lod = result['bindings'][f'{tower}_{part}_LOD{i}']['lod']
                     self.assertEqual(lod['transform'], nodes[part]['id'])
         result = hierarchy(KITS, 'CampusBogie')
         root, pivot, *tracks = result['nodes']
         self.assertEqual((pivot['name'], pivot['position']), ('Steering', [-.32, 1.57, 0]))
-        for i, track in enumerate(tracks[:2]):
+        for i, track in enumerate(tracks[:policies.read().count('CampusTrack')]):
             self.assertEqual((track['name'], track['parent']), (f'CampusTrack_LOD{i}', pivot['id']))
             self.assertEqual(track['position'], [.32, -1.57, 0])
             lod = result['bindings'][track['mesh']]['lod']

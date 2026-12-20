@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "ac0ed5f6bcc12f6b0f2b2f359a71ab34ae934e540e3cda3095750e55bba9a852",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationGlassCU.prefab": "e33b45fc14d783ecc888eb94f44f4f6065e7bbb367105f08a8c5448d951ea22e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationGlassCU.prefab.meta": "f47a6423ca594024de1d3f850865bf3acb505e61e87a8eff0554831f6455bba5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationGlassCU_LOD0.asset": "7fbd7407c8059491f832e7522d0ed69852ae95b78540721e0f8d2cc2e1f51a07",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationGlassCU_LOD0.asset.meta": "40d5be8ed0ac9d0ebaca42309f5bcfc410db51f6768237f888dd315e8603bfec",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationGlassCU_LOD1.asset": "a082ea10b0de6380b50eeaa67c35bab6cc9ff9cec7b3968e897bceec8b00266a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationGlassCU_LOD1.asset.meta": "e7c7eadb02c3b772710e7fc6f95ea98072c2f8d6b3b50b6d537089be111bd02e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationGlassCU_LOD2.asset": "0ed819c0219a2d219c24ed5c35f89047919e4e8137b5e0847473f4bb683302be",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationGlassCU_LOD2.asset.meta": "88035923d3d5d172d6321b9c2f460390c14686bd0ded243a1e770f444f6df8c5"
+  },
+  "levels": [
+    "SubstationGlassCU_LOD0",
+    "SubstationGlassCU_LOD1",
+    "SubstationGlassCU_LOD2"
+  ],
+  "name": "SubstationGlassCU",
+  "version": 1
+}

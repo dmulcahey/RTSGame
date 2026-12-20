@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "9df665cc2d4758d97d2b725d7d63f8f4d57208c52558a446d7a88967ddf9fee2",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDeck.prefab": "d2532df5e36a8d31051a40a51bb675a9015abc0828349605422997ff3a0111f4",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDeck.prefab.meta": "c866ea99149198765e16cc37cfd540770d5a2afacdd642232d06f8d4df64c5c2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDeck_LOD0.asset": "51cc8e4fead24ce84f4ee310b554997dd760452876f03e2b3b4abf850e36fdb2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDeck_LOD0.asset.meta": "c7365535c4f6fc354b2e77299bf94c3e569a21eeb3e3c05286ee5bc37b39e990",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDeck_LOD1.asset": "a7473e6006db7256712d9abb6e87cfb0cb1ecbdee8d9503772f3a482e5fc8d01",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDeck_LOD1.asset.meta": "89acbbbd740bcf981d5d304ae5edbef76bc0309cd5603b45a6433fc4f257aedf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDeck_LOD2.asset": "5b18b66396556fa26e0f52d6c07f528a689854185185c3a58cfa1e8440c19da9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDeck_LOD2.asset.meta": "d9ddb1f7e2d0d88f0ad0c480d04104236b838665ed168666759550e689db85b3"
+  },
+  "levels": [
+    "MoverDeck_LOD0",
+    "MoverDeck_LOD1",
+    "MoverDeck_LOD2"
+  ],
+  "name": "MoverDeck",
+  "version": 1
+}

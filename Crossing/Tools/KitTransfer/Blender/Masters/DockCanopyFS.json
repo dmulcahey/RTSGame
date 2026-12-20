@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "49134a7f048f4dee4b2eabc4092c1123f6ddb6f53fe657154e5028f3412d325a",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockCanopyFS.prefab": "927082b1b2916e697b4e35d2d8fb6b839c2b60dfa5ef079774b19547f4092550",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockCanopyFS.prefab.meta": "3a8f9fdc16680b1cc9b7cec5c417b725312484dffbc480487690b5ff09138339",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockCanopyFS_LOD0.asset": "4bf59dfb9a8c00eddb3755979426316ecf1dfd345818c31db843e993b012eac1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockCanopyFS_LOD0.asset.meta": "c50e4f81269fe51e65775075d8cc486e9c736f14cf9a19183a75d2687f46294f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockCanopyFS_LOD1.asset": "0a2a7f49f5888eb5e09275a1c2f426acb3b0ace2db0d8a679724c2201e53cae5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockCanopyFS_LOD1.asset.meta": "b065765bf1553a859ef876cbfdf5979efd244d2090ba2394488e72cce4e10835"
+  },
+  "levels": [
+    "DockCanopyFS_LOD0",
+    "DockCanopyFS_LOD1"
+  ],
+  "name": "DockCanopyFS",
+  "version": 1
+}

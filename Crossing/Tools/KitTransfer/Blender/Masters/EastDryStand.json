@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "4799ce36776d80fb57c6f3162aafb43e14b08a0a4ef92ad6a2fc287c50a9d241",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastDryStand.prefab": "88d63d85fd1bccfbd210cef11388dcad14b0a4590aa681a941927077a1c1ea33",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastDryStand.prefab.meta": "c783e8c8601969333b2ab72a01fe26e5197507b9c70b87322c9f88ae46c52fdf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastDryStand_LOD0.asset": "d393f4c48433333a2eae28a7151940e9a332217c7477fed01056aa1993f8d0d3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastDryStand_LOD0.asset.meta": "cf15aba60aafb45879ca4b2ea12d27ee2dcfbec1900eb5a7c5cf1f61830b9378",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastDryStand_LOD1.asset": "10171694382f906c745636754b5a8c813dae88044783f8d9fb14c6da8f963235",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastDryStand_LOD1.asset.meta": "41740ea0f0dd569e2c02845d6f31662b44ae7830fbf12e299740bf2f666a7b92"
+  },
+  "levels": [
+    "EastDryStand_LOD0",
+    "EastDryStand_LOD1"
+  ],
+  "name": "EastDryStand",
+  "version": 1
+}

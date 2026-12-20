@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "f680920a808f39bd80c8746d50d7d01bb84d13c75b056ca644d24e6d00431f31",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CollectorTruck.prefab": "8dc6e365568ddab228544369bca41d4b97862c4fea91464181b16b6c945f5d61",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CollectorTruck.prefab.meta": "277bda755d9015bb6a486ef9e73a1ae02d2affc50e3819b001841e50a8b4f459",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CollectorTruck_LOD0.asset": "76b15094b35cde5524f3f6256839ef5a95e71cde9f5075f4a4adbbd3cd47109b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CollectorTruck_LOD0.asset.meta": "63b7b82fbc5bd25b60c0806d6983ee2449edd0bdc7b83f39d308386a2c96b1cf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CollectorTruck_LOD1.asset": "94e6b1c81a79292a79ed1d1e6ce646ba87530c47d4dec0d20e4386163144c115",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CollectorTruck_LOD1.asset.meta": "5824fe9a5dba50976b1912a823809a5267d0cd2e745cc0ec6aa4ee3c43f0117c"
+  },
+  "levels": [
+    "CollectorTruck_LOD0",
+    "CollectorTruck_LOD1"
+  ],
+  "name": "CollectorTruck",
+  "version": 1
+}

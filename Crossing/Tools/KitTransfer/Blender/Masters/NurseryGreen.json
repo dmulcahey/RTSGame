@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "84cb309c033599cf8b149285972abd064d7f291bbd58b480c8fa2cd4a7b50af4",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryGreen.prefab": "27cc50cc6022b46ae406eace3cbc8897c225948abeb838219045286f4cef85c3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryGreen.prefab.meta": "fb227e4291873cef2f96fba43caeb165caec3d70d23d99b512a3fcc6eff9cc24",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryGreen_LOD0.asset": "133e94a74236b9685667b54dc5dd0e65f74ee77832f4bea066c34a10076f52c1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryGreen_LOD0.asset.meta": "ab0bdb19f190d8b8ebc4e635d370ce11660fac14a890929a717fda3935fd75bf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryGreen_LOD1.asset": "68c8b96abe9954381d74da27fd018dc6ef01a9401016b638e8f94b88b900f34c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryGreen_LOD1.asset.meta": "10acf995957eeec464fd97cbbbede00c4e712fca94b53e5a3d7afb2ed56cede8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryGreen_LOD2.asset": "9a99dc3ae1f4897b689c9f0147aeb5a1b6ee15f5859b55a6c564bdc3289d737a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryGreen_LOD2.asset.meta": "23becf9b3156384339698d790ae50378505fc82e4fec91a1ed485e8b8654444a"
+  },
+  "levels": [
+    "NurseryGreen_LOD0",
+    "NurseryGreen_LOD1",
+    "NurseryGreen_LOD2"
+  ],
+  "name": "NurseryGreen",
+  "version": 1
+}

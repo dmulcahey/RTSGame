@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "28257af422c2d58ef245df23ee9c5c85b0e3cc75788fc229c390dfbc5530ed9f",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCU.prefab": "d8ff4e9a361860acbd3a588b6d82bfe90957abac40f0cf4dbbf0fc4836108d35",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCU.prefab.meta": "52e64d45ddef4a23dea0b6608f7daae721f5b1729ff6f93b619b2b0339bb4d83",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCU_LOD0.asset": "7f328c87d3f7436c7aa5474457c58a48658a586f58dda035e055a3e29c930894",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCU_LOD0.asset.meta": "410595a51375e2a848a7086bfe78852d9814abcb7035284f992d2ab89e380481",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCU_LOD1.asset": "bd25e919d415b203556bf7e2283b80c54a64e2718bef5b8b5016a709ed3d7e4f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCU_LOD1.asset.meta": "96f5d3de755a3135fcfa34ce5e47de7c2709582c73a988982a97d76a4a16835f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCU_LOD2.asset": "5a2c912ce2dbc4ce080def7e2d35360155f4666e56365f5ca0f1d443fb4880bc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCU_LOD2.asset.meta": "f9ecf9791baead6391367e34d0dc44358c4d8cf0db6c05acba68e7ffc4c2a025"
+  },
+  "levels": [
+    "WreckCU_LOD0",
+    "WreckCU_LOD1",
+    "WreckCU_LOD2"
+  ],
+  "name": "WreckCU",
+  "version": 1
+}

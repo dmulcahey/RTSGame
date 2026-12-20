@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "bf69e881ad2a0b4838f755b75d0dcf98d8f2c3c0b575f4fba66f6ce66c466538",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionStairs.prefab": "6908803974185cfe962b65373382886e650a3bccb5951193c333cae2af59950b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionStairs.prefab.meta": "99b532774d28d11b617ff7492335e760f94f93bb8c774fbf0f85599183aa3031",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionStairs_LOD0.asset": "692377cb196009a2ed1f4c1f68dccb0e9e0ba668aa9acbd998adef56cbdd05f9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionStairs_LOD0.asset.meta": "66c0ac23ec040203de96f4046a733e137a546e19f106e2f54300dfe46f532d22",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionStairs_LOD1.asset": "4d8113020dd9b7d596e47bf871a41afdfd7c7c3b88a3e4f98fc97db4fbba1c91",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionStairs_LOD1.asset.meta": "c825a471c8f8ddf824a61b9f03f28e4da7693982c7aef2f8a7a6d6b333360569",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionStairs_LOD2.asset": "1386a9fc35150100bc50d2f04075d9858e47e0d25a5835d621c91b6b25b77536",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionStairs_LOD2.asset.meta": "5ebda547e104a57d7930f6626710040cd4ad516a25fb05f7e5ae31cb93f7229e"
+  },
+  "levels": [
+    "ProcessionStairs_LOD0",
+    "ProcessionStairs_LOD1",
+    "ProcessionStairs_LOD2"
+  ],
+  "name": "ProcessionStairs",
+  "version": 1
+}

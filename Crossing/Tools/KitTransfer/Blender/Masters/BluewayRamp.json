@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "a35d05aa9656d3df28514ef825583a7e582bf97a6a4e09d22a0963e436a3df9a",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BluewayRamp.prefab": "b10b3146b12de8529b710ee05b6958ac61c2e798d4c99e105dfca29e91471ad0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BluewayRamp.prefab.meta": "73e7a287c9cd01e4dd906a8ba98c88b6e303620052217010cc3d1d88c07dfe46",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BluewayRamp_LOD0.asset": "f262d560cc1a39f4b153ac8c16d513a861f98b43d7cdd09c05d135820c7dfd0d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BluewayRamp_LOD0.asset.meta": "ee18e38033288b4d317c36f7af3798b8c1e8969187fa4db588dd033c9476ded0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BluewayRamp_LOD1.asset": "0d2a4888d96172c28030c42ade4894de6c88b61ed31b330e908ca032d34a6b68",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BluewayRamp_LOD1.asset.meta": "1a95cedb6a8062a677fb1ec8b74e5ff0639a40692f03996a9c0fea834d9eca51",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BluewayRamp_LOD2.asset": "c52ccbc4af6cad71ac92c47d620d93607d262aaa4e8c9d7379878f47df4c4c51",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/BluewayRamp_LOD2.asset.meta": "e8a1d685f8304638465d676906e598c18d2e58569944f270a20f7de78d7126c1"
+  },
+  "levels": [
+    "BluewayRamp_LOD0",
+    "BluewayRamp_LOD1",
+    "BluewayRamp_LOD2"
+  ],
+  "name": "BluewayRamp",
+  "version": 1
+}

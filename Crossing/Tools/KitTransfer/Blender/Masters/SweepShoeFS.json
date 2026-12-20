@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "70841f67ce510cd8c21638586473f14683c8b522fd7542885105b4d40cb7e5ff",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShoeFS.prefab": "eedf8a299def1c521da2df665aeb69e2b0993279ce82b10926a06f737226ff1b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShoeFS.prefab.meta": "e082028463ef19beb3a1dbdca3c675176ea4829cfe650bbff7c8854950dd48a9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShoeFS_LOD0.asset": "86f53beca55583d343efa01c33c85597b568fce775ef61ce671cfa36798d4548",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShoeFS_LOD0.asset.meta": "4bd77ed9fa8b9c3920da58697de1ce3489cd583bf59a6e73e6eae81c2e10783f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShoeFS_LOD1.asset": "c5f10416339044ff17d48a5df39ca6cef6899071c9d382d1309e4fd824e78cce",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShoeFS_LOD1.asset.meta": "5ca79990dcff61b42951aa09ec3267ed6b62e342507a4fe2730d19214ede5050",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShoeFS_LOD2.asset": "9ab22f5af50937d7f3acebe4c2a7a521e8d6925e9bbd0772509454d509a2f17d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShoeFS_LOD2.asset.meta": "6cc33cc7669ea128be0d61870cfeb6e19934b353461114f477b06643e89cccd8"
+  },
+  "levels": [
+    "SweepShoeFS_LOD0",
+    "SweepShoeFS_LOD1",
+    "SweepShoeFS_LOD2"
+  ],
+  "name": "SweepShoeFS",
+  "version": 1
+}

@@ -1,0 +1,29 @@
+{
+  "blend_sha256": "da79d2643ff7227843d6d296da65def75006f5b0194be51ea9afa4043083a3dd",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerFS.prefab": "2005592440ae8fe7e4a92fe31d8d243c6b66da687b7b0a42904a33f8c2d758aa",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerFS.prefab.meta": "bb4444e74db48d763d94f890e1394d8a42ae3b299134cc5b074eb224f8e94fa4",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerFS_Base_LOD0.asset": "fa53308d93ae7e05cffd83cd207d67bdd2e5329efd781e04a814129b3cf5bb92",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerFS_Base_LOD0.asset.meta": "6e2f6ab5094513518f6d57d767a02ddfde1bd5b4970077ddc84c68bcb52f19e9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerFS_Base_LOD1.asset": "6410a0228d4add90f892612933222d378bc656a620dd0df088125b915ce98916",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerFS_Base_LOD1.asset.meta": "3fec8a1145f8ecc9518e337e8c052f51a36114eea17dc25780ec54b272126007",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerFS_Base_LOD2.asset": "7d0772de23561d5df3ddd05e0a17a029e1f609174d622889a52ee17d8ef52fc6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerFS_Base_LOD2.asset.meta": "c36bf3c246738cc0acac4060a217ce80b06039cab108c6cbf975202d976096c9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerFS_Turret_LOD0.asset": "095a9bf9c48e699e7c6149304808cef43abd6171158ccc0900630908adf3e9c1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerFS_Turret_LOD0.asset.meta": "78f359654544862cf9c61377ca8a068a008fa9ed9dccb258023d0ddd50959ccc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerFS_Turret_LOD1.asset": "b7cf83c837f6f00235dff5a0a400c95f4805e4cdbf0154955f6f18e008f3702a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerFS_Turret_LOD1.asset.meta": "69d245d56702cdd3d9fbb8008632f70f44f64c9d8dd6d593d5cd5d0dfd00a22a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerFS_Turret_LOD2.asset": "05a6406fc2fcd929483890e3dfe01f920ff627a8db95be1a7ed9ce180438a01f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerFS_Turret_LOD2.asset.meta": "6c5b49808f57f7b30c98218b89ea2d9abd79af117ba4dffc4847de3d0123b068"
+  },
+  "levels": [
+    "WatchTowerFS_Base_LOD0",
+    "WatchTowerFS_Base_LOD1",
+    "WatchTowerFS_Base_LOD2",
+    "WatchTowerFS_Turret_LOD0",
+    "WatchTowerFS_Turret_LOD1",
+    "WatchTowerFS_Turret_LOD2"
+  ],
+  "name": "WatchTowerFS",
+  "version": 1
+}

@@ -1,0 +1,14 @@
+{
+  "blend_sha256": "a2146b610c39af8327192e371badea317a05d09b80fbf79b01945a9504131d57",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastLiftGlass.prefab": "7bc6a89afb1ee0488514500ce4e69bb93535c9c50c637eb395b0dea601b10bc9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastLiftGlass.prefab.meta": "84179b220cb167f0d77011bcc5b4e1ae6fab87c787be2a16a9bc3b0455ecb067",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastLiftGlass_LOD0.asset": "7e4b60ac7d0ce710eb98a0b98a183c7b6059012588299c2acdd50c1bacbf820b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastLiftGlass_LOD0.asset.meta": "a1faa67632c3b1654676a2d722bc9c6767e37ffcb95777ebd1810fc0a732806c"
+  },
+  "levels": [
+    "EastLiftGlass_LOD0"
+  ],
+  "name": "EastLiftGlass",
+  "version": 1
+}

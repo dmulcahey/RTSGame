@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "eff32e7800e0b815cc55942d362269a48c8dc758434a6af8c97de6fd6ba810e5",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionAxle.prefab": "7c1d1f58488038da633885178f361e68d50e1afa37d29e4bc432cd9f438a2366",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionAxle.prefab.meta": "7b6f944267e25a1799a4edecc41d49bff1c7294be044385b3cfb68656e800ca5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionAxle_LOD0.asset": "4f92a1a0af884f00333dd4e923c587d6f25043e19f8bfd4e68a66ea0c01124f8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionAxle_LOD0.asset.meta": "44cf1ddc7f5499c5d0e69642fcf3f5d53f214894e0fb288665fc2f13442afa18",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionAxle_LOD1.asset": "e4ce91b9bca89f5cbc28d7a00fe6619b628967bc00b923e050d34a33a3201bff",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionAxle_LOD1.asset.meta": "6534b77f200b91fbfff1d3b7b97a18f93e9e1a6bfaabf376c1fc121cd817ff57",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionAxle_LOD2.asset": "87c8fddf778ef4fc20ccd0b50496103c4ca30205dd5db3f2457e13e723650b8e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ProcessionAxle_LOD2.asset.meta": "780eb27485d4998906d3e4124e1f5793a161af364da8f8edb2892ef6dcca81f7"
+  },
+  "levels": [
+    "ProcessionAxle_LOD0",
+    "ProcessionAxle_LOD1",
+    "ProcessionAxle_LOD2"
+  ],
+  "name": "ProcessionAxle",
+  "version": 1
+}

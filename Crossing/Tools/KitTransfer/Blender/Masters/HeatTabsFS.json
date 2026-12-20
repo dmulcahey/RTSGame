@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "566db1a665cbc2b3026ed6fd74b6b0635e752ccdd0b24be5ef7b57ec3fa818ef",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatTabsFS.prefab": "b5294988c8c940c19d0a2ba978b4ed96a3643ae39170c0afc783078c07f5743a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatTabsFS.prefab.meta": "ce6977843bdb7437021733cf8a8628d53d422e6be106a0f196f2f800646ea0cc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatTabsFS_LOD0.asset": "34a3f8d33e2a86c30169bb097626c8d672de6e998abc58046a0167c04498a5c0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatTabsFS_LOD0.asset.meta": "7f9dc0bb57421e6ad1e3a17950c3926584a09502dd3bf844dbd4aab46f0c3d62",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatTabsFS_LOD1.asset": "5563a27964c4800608c79bee3d32c3eaebbe56dd2c52240a24bfa1ad65b36618",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatTabsFS_LOD1.asset.meta": "a77e7cbb68277973775191b7f80a6a176df78d1bbf6c9cfa86da4bc4fac05430",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatTabsFS_LOD2.asset": "8f8bc11a1b3541b4ca0d20f9f1b9e0c4b5feac13f1d388d65b135382a862340c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeatTabsFS_LOD2.asset.meta": "e12ece6479268755a4428f7bfd6487c4afce78c585d392326a2e05a2bc728283"
+  },
+  "levels": [
+    "HeatTabsFS_LOD0",
+    "HeatTabsFS_LOD1",
+    "HeatTabsFS_LOD2"
+  ],
+  "name": "HeatTabsFS",
+  "version": 1
+}

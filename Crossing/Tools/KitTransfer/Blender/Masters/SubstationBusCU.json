@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "3dc4b24598c9298ff62f9eb1feb260dfd2a5a53b3cb62580d675d9cd99acdcdc",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationBusCU.prefab": "36dbbe044c8e8a0e855538cea14c1697420d5d49d53db2758471103782e73989",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationBusCU.prefab.meta": "df354d2c213499f9b365010840d4da0cda16b534b54361ef7c3c0e152abfc433",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationBusCU_LOD0.asset": "af5791699c7d52b98db16b500786c1e9daf72e7bf0ecb9f14223ca9d5bb079b4",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationBusCU_LOD0.asset.meta": "764321bec515f87e3ec7476a39d60179e795dcbd366c491e30ad23a7f8d4d992",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationBusCU_LOD1.asset": "744a28b6d7e5f2a816db22979db9d3b556dc700f2c593fd1768c0b0fc93c9a94",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationBusCU_LOD1.asset.meta": "e0a6d0975a79f61eb38220dacc1d32a9bf8b9062bc92375065922f3ce730b0cd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationBusCU_LOD2.asset": "891518f2324d2eb6cf18e03112b86d9ff896e02e7dfc5187a77e7cc24753fd67",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SubstationBusCU_LOD2.asset.meta": "860a0ed77b68adcae870346242761c0bf229624933f85a7ad5f55f8ecc78df8b"
+  },
+  "levels": [
+    "SubstationBusCU_LOD0",
+    "SubstationBusCU_LOD1",
+    "SubstationBusCU_LOD2"
+  ],
+  "name": "SubstationBusCU",
+  "version": 1
+}

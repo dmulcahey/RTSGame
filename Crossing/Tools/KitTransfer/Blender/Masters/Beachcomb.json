@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "e6763eefee85acd0d1045870ace677f7dc4adcddb2a676f33645cd9b862bdba2",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Beachcomb.prefab": "12803d437192d2f23b2eda42df798b9753e4bb4de2a9ef0785b4a4c61338481f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Beachcomb.prefab.meta": "ea8416711cfda2d33135aa657f5507f9f75ce942bd710151acf42b924091a594",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Beachcomb_LOD0.asset": "5d72566eb95d3e95001c763f93b7f3b1a0377c13bbc1e32382e2b614ef7ba2fa",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Beachcomb_LOD0.asset.meta": "63c1229fd6c1c517e5f7917acf7363401be05df2459078b6228dfd27a2765b3f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Beachcomb_LOD1.asset": "be60f060b7ad752a0fc0ca7b9ac7cfb79015724b695be69f047c8ac48acf96e1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Beachcomb_LOD1.asset.meta": "839fff109c4b704f33702ff05d1a632f0df804b31ba5b854b09f41fa91094184",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Beachcomb_LOD2.asset": "3766fa5c89ce5c86aefed5b55efdb3e4509878033298ac134ec5b093d7d01872",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Beachcomb_LOD2.asset.meta": "ca53516924c18e0a4ab43fddcf13266e9a9a68873f41b73f2b45af3d9e72e8cf"
+  },
+  "levels": [
+    "Beachcomb_LOD0",
+    "Beachcomb_LOD1",
+    "Beachcomb_LOD2"
+  ],
+  "name": "Beachcomb",
+  "version": 1
+}

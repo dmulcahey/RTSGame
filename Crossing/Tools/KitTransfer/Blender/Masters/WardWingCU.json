@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "385a97ec8b949f952481bcc58c6eb8d5d658e566e67696c1b0cc6d1120b360ce",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardWingCU.prefab": "a4b9dcd0eb11431f606c48798f35558345f82ba47f5c9f235294352885e1ec05",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardWingCU.prefab.meta": "573ed9db6c05b6219631d1099ed6c3ce14bf30c37856872df0a2c000edf623f3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardWingCU_LOD0.asset": "c7ac35aa1479e4734ce759430a73bdd31f1a857bdb3508ca3a7914f9b694a60e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardWingCU_LOD0.asset.meta": "3edf014e9fc4a082e1d757698a60ebcc2e0e738dd0046283d3abfbf26f534059",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardWingCU_LOD1.asset": "0651243fa01ffe2fbda4de46e2b8e4bd15913012dbf78481803aec3c415a87e6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardWingCU_LOD1.asset.meta": "d17f56c79e4c286dd19e9c172cc7942e420bec235ba3c3b9e8ab171b429c5fb6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardWingCU_LOD2.asset": "984ed08e0e86b94ed8c303a0613acc1814412089df1f79468c1bd18b00e383a5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WardWingCU_LOD2.asset.meta": "554c1b93a693d5c53508f7aa20818c0408fb164bb71055bea0fdaa9b1e1271a7"
+  },
+  "levels": [
+    "WardWingCU_LOD0",
+    "WardWingCU_LOD1",
+    "WardWingCU_LOD2"
+  ],
+  "name": "WardWingCU",
+  "version": 1
+}

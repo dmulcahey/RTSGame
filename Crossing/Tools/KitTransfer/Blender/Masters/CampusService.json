@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "2440a458aab21bd416c323b4dbed5a868919dac6cedc4c2fdc0c07c6505239c2",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusService.prefab": "22419f93af0a6dcf8e3341f6c2987f0e98057e16aa20bd6fb491ae2bade81286",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusService.prefab.meta": "b1891218417a354f11e661c9445a27c9cc702edec1d0492d67f2a0e3c9a16fdd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusService_LOD0.asset": "b5bb03bed082b59e57422e82a459e8e674f95a10685f8ace0b53ba3e070baa55",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusService_LOD0.asset.meta": "4464e50d7bd0c5faddc83f7c1bc6ec6393d54f3cf81c5383a3ac6a068c4251f2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusService_LOD1.asset": "8a77aff4d0378c118571f9f39a56d7e23ec062644014788d26ee4aff3319237a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusService_LOD1.asset.meta": "961ae8cd062ac9e6883f2f406c8875bd3bf02deca37148d212c4eecdc6a6754e"
+  },
+  "levels": [
+    "CampusService_LOD0",
+    "CampusService_LOD1"
+  ],
+  "name": "CampusService",
+  "version": 1
+}

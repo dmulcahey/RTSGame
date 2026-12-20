@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "b94f4654daf38ca1691e429e21221fdf31c0ed02fa67a56d65a6eed33930e2f0",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Fir.prefab": "c0cc88adde6f37ff4d3601f8cb8f031177dbaa662bc18fd21e77ce5cf8ff0afd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Fir.prefab.meta": "41e58137eb196baba8f4e787cccced457d555e1581b7b79df49390bba39ff990",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Fir_LOD0.asset": "cd294e142fb2e4a5c20ba525dbee1b23778f4fdbabdfce4dd0f99dc5cefdb418",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Fir_LOD0.asset.meta": "64dbc04d9f89bdb7c8022c6139b6cc77424e9133a7a5781782a9d87cb56654cf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Fir_LOD1.asset": "f59e2e90a8ccea138cd7dcc33432e639236615a3122e9761e8a3d93cdd851c83",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Fir_LOD1.asset.meta": "871d8f074d743ad4a846e90ef85900fccac4c3fdc94b9a0fcd81db51dcc9645f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Fir_LOD2.asset": "514c319cb39b4004531521e45e7ca9a7f8f158448883d3945d32d80c56393d73",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Fir_LOD2.asset.meta": "b18b4f9eae1107aa3d20190cf796ada264ad2adace400e0e01de1e56da6e2d82"
+  },
+  "levels": [
+    "Fir_LOD0",
+    "Fir_LOD1",
+    "Fir_LOD2"
+  ],
+  "name": "Fir",
+  "version": 1
+}

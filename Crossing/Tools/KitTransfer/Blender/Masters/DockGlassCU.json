@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "ada3424c742e1d989bb600ffd187177ff2f318bf79e4513d38b01694eb59f97f",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockGlassCU.prefab": "63533764bceacdb9837c5d21e10456424e7a9c702e9a312539d572b220f17278",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockGlassCU.prefab.meta": "eb4d3ab6b0811d27b03caa1025aec20a8906e3d729825a77d52e28d95a17405d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockGlassCU_LOD0.asset": "44e53dd35c6cbf51c68ff547dc0e33d18b3f845026635142e6f5ebdc579d402b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockGlassCU_LOD0.asset.meta": "dc67c33884de918fac6d123818cdb56dcb5f64e54fb2601f74b0237b6a3ec89b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockGlassCU_LOD1.asset": "49da58bd752b07dd40324c76e64235062e29fa8eb9fa59df80f25746696e2fa3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockGlassCU_LOD1.asset.meta": "6fa072fe5b457e1b5b8773b56158b3e64a34f7c1905242546cd31a944625eee8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockGlassCU_LOD2.asset": "768be7b141a62b474b5bf14ecdb22913acd14e3acc0af54b9a25d27c6dd71acb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DockGlassCU_LOD2.asset.meta": "4576650eaa7c611ad61bcb4c675a84a24fae3603e0a3bdc709a8b151d3bd3e34"
+  },
+  "levels": [
+    "DockGlassCU_LOD0",
+    "DockGlassCU_LOD1",
+    "DockGlassCU_LOD2"
+  ],
+  "name": "DockGlassCU",
+  "version": 1
+}

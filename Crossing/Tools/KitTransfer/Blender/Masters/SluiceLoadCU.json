@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "d5c8c5b0360e11dbe0e0f292be78c5d6c1b98542f2d5353c5aa0e08f56345fb5",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SluiceLoadCU.prefab": "134a03af7d92e46a637d1944dd94032d78249e352645ffffa6e0aa431b00c806",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SluiceLoadCU.prefab.meta": "3921de276d69c9929cd3e2bd8d8922176b079bd921fc068009c0cecb21b17cba",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SluiceLoadCU_LOD0.asset": "a04978930d4b0114e250788651bf01a29d1c984882a5652af38e2b917da0cd1b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SluiceLoadCU_LOD0.asset.meta": "645765e7384a4be7648519b898b176377bd7c96b8ab89b0148200e30ec3fb351",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SluiceLoadCU_LOD1.asset": "f07b44b61b0c71cd0679de7369f04cbb94d151bdee50d4fd1ce5b1aace39a969",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SluiceLoadCU_LOD1.asset.meta": "f0a4d8753c68bed761c1be4e817a8d89937a9fc3e85a2d99cae1d6206b042742",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SluiceLoadCU_LOD2.asset": "c9110ed0a879786abc31b4419cf6b8e79d9cad90d7b132494f68f92ff0da7b52",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SluiceLoadCU_LOD2.asset.meta": "90009f5de2405bdd2183444d2f05300ed8c7bf93c69952adc41da5f51aae78da"
+  },
+  "levels": [
+    "SluiceLoadCU_LOD0",
+    "SluiceLoadCU_LOD1",
+    "SluiceLoadCU_LOD2"
+  ],
+  "name": "SluiceLoadCU",
+  "version": 1
+}

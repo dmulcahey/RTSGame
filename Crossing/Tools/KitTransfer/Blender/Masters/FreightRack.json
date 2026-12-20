@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "6e6021fd32bf1ee90dd023ae9cd5b44228d14b4bba6df91915013799de6b49c1",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FreightRack.prefab": "b02a6b4291f70288b1ddc061a3ffc0008480a2bbd98bd8c256025535b2760133",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FreightRack.prefab.meta": "6c23d5d5299a6f84fca7e17af7db7e1faeebccf4de2541ac2da8c762757a5e34",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FreightRack_LOD0.asset": "01190cf9138169f1b771d8af2197345e9eade866b258383bc23b114b10d0cfbd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FreightRack_LOD0.asset.meta": "25d847f2fd5cde3eb385b9b3a4f63ee4b5c421a7406d557c04ae520a5e22be7e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FreightRack_LOD1.asset": "899def8ff47a223b931e1c570083c9581a166457ee0755c0decb936cd585f872",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FreightRack_LOD1.asset.meta": "a3a668ba3ae6cd73cad659cbca3f4f9f15c1c0775cdd1531fe837e0098feefcd"
+  },
+  "levels": [
+    "FreightRack_LOD0",
+    "FreightRack_LOD1"
+  ],
+  "name": "FreightRack",
+  "version": 1
+}

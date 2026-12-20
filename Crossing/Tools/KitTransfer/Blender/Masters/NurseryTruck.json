@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "8883e501e54e53bb1202ceb66bc915001ae7580c000bf9ae18e02f50c421b9d3",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryTruck.prefab": "3b550e531f60a2dd3a89f6a2a1e952ece7131c7d17ba43ebbe30dad9f48c95b1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryTruck.prefab.meta": "b0e70b64398bdc58f9336378ea7301711a4528c30faf2051b87e200ad8862dbe",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryTruck_LOD0.asset": "36941b8a0f07490a25569bbbbd86b9b8e0523b80a62b83a9bbf72f6d2ea24cb2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryTruck_LOD0.asset.meta": "2f48bb602cb8d141d54d36a47d037972d86342a727ed04002acfb7abe1b488e3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryTruck_LOD1.asset": "40d94a5c6a6e8ace3f828677ff3845389b15a355124e824e916647fbd339eefd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryTruck_LOD1.asset.meta": "94c3a2d48c986c99cf67c87cf2988693253cb50ee40b05164f1efd3c2046952b"
+  },
+  "levels": [
+    "NurseryTruck_LOD0",
+    "NurseryTruck_LOD1"
+  ],
+  "name": "NurseryTruck",
+  "version": 1
+}

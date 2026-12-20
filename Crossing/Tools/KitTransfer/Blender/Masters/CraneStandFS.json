@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "014a6eedf85234da917f19b844bd08139ace8eda349baf2b0d42c955c531ee18",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CraneStandFS.prefab": "57a3965f1603f3ea2de99669cc8ac1dfe058ab6a7b3a3e278049fa6f21077fcf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CraneStandFS.prefab.meta": "0cb84fc24dae42c199d20b2009caa11420e14cd017728ef1a2e1375a0a9a803e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CraneStandFS_LOD0.asset": "d97befc079b9886be0ca9092cfa4d38c35c44da94988cf3d4f4e6bcca045073a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CraneStandFS_LOD0.asset.meta": "225d9dd3fe129fa5ef86517a005e6ca944b5a71fe2dd9f676a75118ad74f8435",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CraneStandFS_LOD1.asset": "2971e3d5981269abb5df100739a1b15a0a78537e795cef756a8e3666ffd025fc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CraneStandFS_LOD1.asset.meta": "2381a95ec31e20144e96325da0073f9f7b52a518976438bdbbdffa4139c70d8e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CraneStandFS_LOD2.asset": "cd7dcfa82cbf1ae797ad7f84143fec22cf9adbf6be0b6f2b4cc910a0b704f0ec",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CraneStandFS_LOD2.asset.meta": "ca800c55aa7a5fa367a98a902ce5fbcda5be047f70daeb35df282a51ecdb244a"
+  },
+  "levels": [
+    "CraneStandFS_LOD0",
+    "CraneStandFS_LOD1",
+    "CraneStandFS_LOD2"
+  ],
+  "name": "CraneStandFS",
+  "version": 1
+}

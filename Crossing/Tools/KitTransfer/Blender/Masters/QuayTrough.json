@@ -1,0 +1,14 @@
+{
+  "blend_sha256": "a6abda8e4c9b8cc7b677324e7a1ed18ac33abab0445eaf17a624ff1097ffe02b",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTrough.prefab": "6a2b381ab0cf7bc797f669971ca6f4c6251eda468fc5713239d4ef27d030daf8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTrough.prefab.meta": "da399cfdde6a60cd76e28e74ef4cb28340084d77cf371940d7879d0f90b065e7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTrough_LOD0.asset": "3b2e857aa21e1d9435e5ed27ee7bd9b8850bca7f4c8e806c8dd48ea02faba49b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTrough_LOD0.asset.meta": "750e9af7db3f91429e9ff476b454efcdcff613f7556715eecfbd1711bf44edf7"
+  },
+  "levels": [
+    "QuayTrough_LOD0"
+  ],
+  "name": "QuayTrough",
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "725dd404f89b5ca65ae633de523547df690585345a16adddae20c695659578eb",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtLoft.prefab": "84d96574bda38cc4b0b6ba1f8021b3b7127e792a52a13dae51f3358415e55745",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtLoft.prefab.meta": "64bad374711d2dbf660fb26cc7a1cb6d6274b620f33ebdda6cc46c447630bf8c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtLoft_LOD0.asset": "c1a220422789b4ca5c2e9c718fb3ac62edfd8f13f5704796c1d739fda74cf452",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtLoft_LOD0.asset.meta": "04495c990d71a67560779617254c57f9e2eaf091aaf8d36b07a378b85026de2d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtLoft_LOD1.asset": "9bb388d71a55ee22c748e1b18aefbb058d01140489447c773ce4715a5851cc95",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtLoft_LOD1.asset.meta": "85f165c182212d046a333bf951bbc268e96a6966fadbee554683134ef597c9b7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtLoft_LOD2.asset": "a36c2f71757825a3b0cdfdd936d77ec4d3bf0612465e112bbbab6b97363a9348",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CourtLoft_LOD2.asset.meta": "02075babe9ac14da228b5b9c4a0a85fa9a9692de8fa7e7c140572ff472e05813"
+  },
+  "levels": [
+    "CourtLoft_LOD0",
+    "CourtLoft_LOD1",
+    "CourtLoft_LOD2"
+  ],
+  "name": "CourtLoft",
+  "version": 1
+}

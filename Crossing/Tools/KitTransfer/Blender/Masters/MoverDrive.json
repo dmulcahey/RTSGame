@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "c668ffd916ebdf648c10584242c0d0ac5ad362662af8b9ccd0e7e334a679cede",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDrive.prefab": "acb991a83f7e8f3d6f3ec990a99a221e0fef2906d641e66321c6d6565a3832aa",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDrive.prefab.meta": "7b759a35249cfbe0c58ea3ca57a8a715aedad86614e780fbd0248788939eb8cc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDrive_LOD0.asset": "cd582b7690029bf66e49aecc804a674a6b0826f01ed2b5b7fa587b9b606b4461",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDrive_LOD0.asset.meta": "bf6a8aacf3e0f242fe016f89bd5eaccaaef777b627c760bf92f3cfe8047a362e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDrive_LOD1.asset": "6c7ee35083feffedc51c2316d8da00fc6cb053749ed6784d4a658205a00f668a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDrive_LOD1.asset.meta": "d66eebdf00a7e12ad01a18bb54e354a8fb3fcbe4d67442d91f093596f50366bb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDrive_LOD2.asset": "e83992388ee899acdd6eaf97a25d05e7f8099ba80036e4140600a5ce937b3bf8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverDrive_LOD2.asset.meta": "6827e6e2a35309e0df195f64aa6d72f837fde19a92fa43935887b9f57afc0a31"
+  },
+  "levels": [
+    "MoverDrive_LOD0",
+    "MoverDrive_LOD1",
+    "MoverDrive_LOD2"
+  ],
+  "name": "MoverDrive",
+  "version": 1
+}

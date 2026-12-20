@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "294a1a7fdf562b2e627773062e20b0cfc92650a43958c5a8cb9a4cc13c078769",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayRare.prefab": "4d093ddb797285f9bb062ac2ddeefcb5885fa5c6029196a45abdcd9fc599f27b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayRare.prefab.meta": "4ac242999baa5a5f107e014b4165b9fd48cd21f579929f008c598a7db63dd038",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayRare_LOD0.asset": "1c6c5e635d7001dcef4a92c07cc9de2750f16bca96262ad603f2df28b5c32df9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayRare_LOD0.asset.meta": "dbd9de44413d9c82c389eeec376cfe5b84fc30298847584a394c6eeef5b3f311",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayRare_LOD1.asset": "baaf4673cebfcd304468b9d9166b4f7dc23bde6be0774c40d2f44105ef41e654",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayRare_LOD1.asset.meta": "36d077c5bfd17d31391e0061361cc10fa79e40f720e72f3c53f4574895f275e0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayRare_LOD2.asset": "0f38019801a24c89e2cf52829e46728e6533cfa6c40150e8be43223623de0151",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayRare_LOD2.asset.meta": "592acc60a1fef9c5ff937ac30fc72bb4d0bf38cf1def9b5b25e20990106f95fe"
+  },
+  "levels": [
+    "AssayRare_LOD0",
+    "AssayRare_LOD1",
+    "AssayRare_LOD2"
+  ],
+  "name": "AssayRare",
+  "version": 1
+}

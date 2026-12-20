@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "d0cd71a4179c0a8a0e3f8433ae9a6fcb1f678ea42f0e91e318f0ed3f38e0d2c2",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGun.prefab": "e5a1f13fbcfe74673c5d01500c6406f2b6af42d4b3b65f6dfb81f3a664a917f9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGun.prefab.meta": "a0c902fb539b6a61e244e1211ab36f167687e766fc888c663ca5fc41865ad107",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGun_LOD0.asset": "5f6c238c2887a586be06d6b6245f43e3ba485c444233dd1153d27318659ed45c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGun_LOD0.asset.meta": "c121e0d88258297c8e7ed5ca3a8402c6bf2a26a16296f26086933c22e0113ec5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGun_LOD1.asset": "723b4a4072fd2e0825d8938ebcdbe0194dd168e3c3c8b80d19d74e72de915bf9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGun_LOD1.asset.meta": "626b5014e42094ca3c03b478d900b27e67f40909fb9529180e3421f72621d55d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGun_LOD2.asset": "384e9f7d3d0400918352872de141d5e1b7eb8797c8cd92ae428dec9fd7b1907b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGun_LOD2.asset.meta": "cd4c319a8b70e3184545709b9eeb8692b2aeb0ae962ab9b404fa009654e2bfba"
+  },
+  "levels": [
+    "CutwaterGun_LOD0",
+    "CutwaterGun_LOD1",
+    "CutwaterGun_LOD2"
+  ],
+  "name": "CutwaterGun",
+  "version": 1
+}

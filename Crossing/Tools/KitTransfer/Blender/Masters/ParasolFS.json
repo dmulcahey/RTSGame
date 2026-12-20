@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "af2b3ea9d8ab4c83cd535a3e663a543652ed2a5983f06d8279d522a59800f9e4",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ParasolFS.prefab": "cc59450edff8b6ea54566b465b88b0c04bd94f0a5f811269f5a8cf4b2cfd2d52",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ParasolFS.prefab.meta": "e65fbd08b9c72563d2c165f38974202dec3c751f786237ea9838f3c0d87a1ddd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ParasolFS_LOD0.asset": "19d1af8694da5d96e9edc92ea2eb8e40f2ec951316042259316690c021c66aa0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ParasolFS_LOD0.asset.meta": "dc3df7e1cfc92247dd83e8995a5713075ff504c16578812cc4dde9abce19cc16",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ParasolFS_LOD1.asset": "b2830f6b3a0fb21ee4ae6083b04c6a5a25a734e30ccaa8927745eea6e9aa4329",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ParasolFS_LOD1.asset.meta": "28236eec2e536e93978f198defb3dc1f9b7c66d0ea7c5d9c8e546c7baaa1f7da",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ParasolFS_LOD2.asset": "4525eef395dbca87df141f3383c7736a1f55b3a0e16949c80e704d6d8d33351e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ParasolFS_LOD2.asset.meta": "7d4b7560d993fec228469754ea0a403236820c5282e6beb01f7db4fbfaa6f9e2"
+  },
+  "levels": [
+    "ParasolFS_LOD0",
+    "ParasolFS_LOD1",
+    "ParasolFS_LOD2"
+  ],
+  "name": "ParasolFS",
+  "version": 1
+}

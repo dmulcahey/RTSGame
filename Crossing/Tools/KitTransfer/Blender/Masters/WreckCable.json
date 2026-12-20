@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "9687af7c23c892ebbeea4caed851cb0140563028823140bfe2882a3b9402a01d",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCable.prefab": "05dc7a0dc16cf49a98898ed252bcec5fa5133ef922f027610a01d0f52cf889af",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCable.prefab.meta": "f6bb9251c76b2f66f5a2348099aaa24996f339258e033217e06869b375db9358",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCable_LOD0.asset": "8a4b22237762b7fa0d196e86d4633a1697cfd82e71a8d578db99fd534c42f41f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCable_LOD0.asset.meta": "f67be8186b87a674a3ecb98e5b85e203b45b2dcd9e10e286a2f519af4c7cab4d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCable_LOD1.asset": "55c38ab191ba68484abf95c3dd948c0cbbaa81d0337bea18f56cb12db34a0fc7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCable_LOD1.asset.meta": "3820005212442034388a8db29d229c14c87b7dd186ddc23485649c9cf27bc655",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCable_LOD2.asset": "fa906fe511397e00cad52d0da0ed40034682f99c7c3f5a05e63d1620e0c596fd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckCable_LOD2.asset.meta": "ac34c326c361e08322809c4801138cff0f5989c71d41fff036a565b6f303d8ab"
+  },
+  "levels": [
+    "WreckCable_LOD0",
+    "WreckCable_LOD1",
+    "WreckCable_LOD2"
+  ],
+  "name": "WreckCable",
+  "version": 1
+}

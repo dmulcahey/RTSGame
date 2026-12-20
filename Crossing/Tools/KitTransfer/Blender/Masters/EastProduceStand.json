@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "5f1d29c246ba42321dc2b12238d594d7ad730ea48a798278783d5d8d70b891b1",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastProduceStand.prefab": "824848b437bd10d26bdde8922a119d523e8d0610a26aff4a9c86c2cec59e9e05",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastProduceStand.prefab.meta": "e01b4a1eeb5083cf5eea900d20a560feb94563f40e5c761a6f4bc8fff0871556",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastProduceStand_LOD0.asset": "9968f0bb5830b162b87a2ccbf9ea96508a6e08c99c49c6a7b812c84ffa059d67",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastProduceStand_LOD0.asset.meta": "a7cd8498556f837c3ba1ff3a61a292e8a3152c111407cbe7616e293fecdba93a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastProduceStand_LOD1.asset": "f4d370093ea9775ce213163074809b84d319a6542e5e577d615b55eee224df05",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastProduceStand_LOD1.asset.meta": "70042ca06ba9378a36829faf5aab8cfa0ec35ffbfa634a727c0f03ed92cc680a"
+  },
+  "levels": [
+    "EastProduceStand_LOD0",
+    "EastProduceStand_LOD1"
+  ],
+  "name": "EastProduceStand",
+  "version": 1
+}

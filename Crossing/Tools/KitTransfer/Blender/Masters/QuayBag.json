@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "3023a99f76724a95c5386c56b72379a721756cd3567d73f1dd33b411ddf7e234",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayBag.prefab": "449a93d704f17d1c2b28ae6c2b6284138f6ab104d3b68b9daafce13a5d244ed9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayBag.prefab.meta": "d56a182bc961681b57947edbae6631042b1077021398bc05f1d8f862bb6cc2b9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayBag_LOD0.asset": "d1070747a7cb8ad7862d3e22eaa5de57943416d42196628b45f0b8f19ba66d1b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayBag_LOD0.asset.meta": "134b38b9c206c727699c612a7188d7568f67df915753ec59cd325f8dd3ae3e93",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayBag_LOD1.asset": "857ed207a1a64302290fe436de5de5faf04e26a674a5527d4fd7f4fa33b40dd4",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayBag_LOD1.asset.meta": "0ab62042d63d5c232ef9c002b6268e1aee98d2a8f6652e8083a8775637055f90"
+  },
+  "levels": [
+    "QuayBag_LOD0",
+    "QuayBag_LOD1"
+  ],
+  "name": "QuayBag",
+  "version": 1
+}

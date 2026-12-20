@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "66d961b5d86f5ca37abdf7e017f2a43e0795308adf2ec39d8c7351834546bea9",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ClinicCU.prefab": "8bae2e7056a73ba85ecd66e29ca88285b09ba30f98432b1491694dadf6d251d1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ClinicCU.prefab.meta": "11db307a07bff6abf51483467835317ada5c0f57aa3c9736691c3d34e4967191",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ClinicCU_LOD0.asset": "bb2c449d000977abd169b8049e18cf830cf67b86d8196ea9f49ee6da89b5dd8b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ClinicCU_LOD0.asset.meta": "1d9e04389cb8ec6310cbfeff15572fd9b1ca21fa28a1bf51f05287131e9096b0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ClinicCU_LOD1.asset": "6b64fd104b7ad206cb59166413ba765eb859f08cd673a29b0fd478b5ce5ef4f7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ClinicCU_LOD1.asset.meta": "9cc8323dc1cecefcff95cdaecacd092b2d234a1f306da939389c3fc2b8c0f179",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ClinicCU_LOD2.asset": "09fcf748c631bde4089cb600bf82be214a94758c2ad4d14f3fbf78877dd9c4d7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ClinicCU_LOD2.asset.meta": "d3c7d2778f913346f9a23b9aa1c999f1c8602a1b83ec6cdd753fc0b487a5ea94"
+  },
+  "levels": [
+    "ClinicCU_LOD0",
+    "ClinicCU_LOD1",
+    "ClinicCU_LOD2"
+  ],
+  "name": "ClinicCU",
+  "version": 1
+}

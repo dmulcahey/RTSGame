@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "37834ea5d3cbdaca293128b930f9c212b703761a554337d95e309c0af7f5f775",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WestBoardingBay.prefab": "d695913d63e610f7c48e044a2211f7a3c48a116d98d20f9ac282d9f744ad6b63",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WestBoardingBay.prefab.meta": "4c1a13fc3c95fbcb2f8b8de5791a10015aafbf6f68914dd44e4d73b91a1e6c13",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WestBoardingBay_LOD0.asset": "06e38dca17edf14a966cadb18f65fd7da39fd79476dcb59b738b3f91df74a6ba",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WestBoardingBay_LOD0.asset.meta": "b9d37bb3b3da1efd4d2ab9014be2117dffc859d7a353eae89e41803dc66f2571",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WestBoardingBay_LOD1.asset": "8ebda331497b52318bd5bf5a55a4f3e6cae3d5401d31bda5f363e7a7fc462c28",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WestBoardingBay_LOD1.asset.meta": "15d8383ed4b43d140239912f6f8135b15aa425c76ed9139f078827eab0a80aad"
+  },
+  "levels": [
+    "WestBoardingBay_LOD0",
+    "WestBoardingBay_LOD1"
+  ],
+  "name": "WestBoardingBay",
+  "version": 1
+}

@@ -1,0 +1,27 @@
+{
+  "blend_sha256": "9d5f0ea3f59b302644b9190bdd3f73e6a39b71fdb0f18e7ab41eba30ecf4b287",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeavyCU_LOD0.asset": "8207f47a2bcc76884e4cb6e231f959682ed136d77d461cb5857f44fc01063174",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeavyCU_LOD0.asset.meta": "91abc53ae1712e6dec0438c7da85f448985a2d6bfd393c63c730ff3b1ec122f5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeavyCU_LOD1.asset": "fea811f773f787828326b2ee33632fc38ed33392eb7194575498375d38a65959",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeavyCU_LOD1.asset.meta": "270917ad9defc2b9d2c3a90c62b9750739826ce0f9240cad10f8a2a926106bfe",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeavyCU_LOD2.asset": "82deadcfbd244e4c9e2b27f4c468b52ead6b9217240dcf2df36001a0c7d013e7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeavyCU_LOD2.asset.meta": "b6604f389f1f832d1c6f0992f631fe90910a33c6ad4fd370612901b0c8692759",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeavyFS_LOD0.asset": "d097e1e09a3947d8754434d5f63f89c5318aeea914994527eaecf2ecfe68e8be",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeavyFS_LOD0.asset.meta": "4de103c57fa51fbd289e618d1cfc0499a8979637ea67762592a23c2ae407044e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeavyFS_LOD1.asset": "7547a76cd5b1a56ba0631a967a0f3b7f1afaa8a42148dc31d440683580a9ccd1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeavyFS_LOD1.asset.meta": "78883d153e59fcbca92058d3891d64736a8fe09eba13993194e8d7af98084153",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeavyFS_LOD2.asset": "94e3a8f535dda6a365039854eed7119ce15680578b6ac4e0fcb90985da57712d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/HeavyFS_LOD2.asset.meta": "060b6b0759fa2451da576e6dd8584c323e73a2c3a4072ab4cf46563a2496017b"
+  },
+  "levels": [
+    "HeavyCU_LOD0",
+    "HeavyCU_LOD1",
+    "HeavyCU_LOD2",
+    "HeavyFS_LOD0",
+    "HeavyFS_LOD1",
+    "HeavyFS_LOD2"
+  ],
+  "name": "Heavy",
+  "version": 1
+}

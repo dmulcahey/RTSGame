@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "4e0c86aa7b533afcfa0f5ab2db96f7a076ec8f39ae7e85b5b9c9cd6bb72d310e",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleAxleFS.prefab": "8a2e5041cf743d17bf184473ecfe5d1ab604e78dd85157ae595f2aafb373be0f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleAxleFS.prefab.meta": "82be30b3ed9361b06844556ea699a82a36303cf26e1f2e3cf5d259be52878776",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleAxleFS_LOD0.asset": "4037d14c72c8a810e97d119c207100f92c8d11b0059e57a71c3813c588cfa7a7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleAxleFS_LOD0.asset.meta": "07c54da35db039e676a703bfd0d0e640ee6df31c46c96dbbf8bd851b44eb30f9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleAxleFS_LOD1.asset": "ceef4a133e8c214e025b4fad75c89353d403bedb62e0e3937e09d55cc38e407f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleAxleFS_LOD1.asset.meta": "3170a0e422b7b7f6bbe932c681a95d9192f078e6b2972892a8757aead51f1407",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleAxleFS_LOD2.asset": "fb42e105dccf2acf411b51ecd37f16dbd129c66bb08b9294d2a1c032f0dbdfc5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ShuttleAxleFS_LOD2.asset.meta": "9eb8c4935e0f46b8d86ab5c9677013213fd90367674d5164be819bf32a2c88a2"
+  },
+  "levels": [
+    "ShuttleAxleFS_LOD0",
+    "ShuttleAxleFS_LOD1",
+    "ShuttleAxleFS_LOD2"
+  ],
+  "name": "ShuttleAxleFS",
+  "version": 1
+}

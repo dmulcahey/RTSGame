@@ -1,0 +1,14 @@
+{
+  "blend_sha256": "a73c00559b13ba2cbfbf1f5b62421cbca38a3d875bd101f85f72352b38f3fb44",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/PublicLiftGlass.prefab": "438d06c36752b8011803f1335b377fb01e395da5e7d1db9f5a42232b278e8782",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/PublicLiftGlass.prefab.meta": "f60e77efda880dfd4d7baf9341084abe1c9d00a553711894feffa191b33f4c2f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/PublicLiftGlass_LOD0.asset": "d85bc5e5c01ae837fe52b15708bf01aaea435f40093696c35ef430bc29b602a0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/PublicLiftGlass_LOD0.asset.meta": "a74c69f94b2912ea50088b096d2054a79b8bc645738d6112e9e1fe1b21e2ed71"
+  },
+  "levels": [
+    "PublicLiftGlass_LOD0"
+  ],
+  "name": "PublicLiftGlass",
+  "version": 1
+}

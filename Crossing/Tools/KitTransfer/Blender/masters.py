@@ -13,6 +13,7 @@ ROOT = TOOLS.parents[1]
 sys.path[:0] = [str(HERE), str(TOOLS), str(ROOT/'benchmark')]
 import background
 import isolation
+import lod
 import submissions
 from Atlas import mesh_policy
 from kit_buffers import WALKERS, decode, digest, native
@@ -29,13 +30,13 @@ def identity(name, parent=None, mesh=None):
                 rotation=[0, 0, 0, 1], scale=[1, 1, 1])
 
 
-def tree(name):
+def tree(name, policies):
     require(re.fullmatch('[A-Za-z][A-Za-z0-9_]*', name) and not mesh_policy.retired(name),
             'Invalid kit name '+name)
     require(name not in ORIGINALS | {'Heavy'}, 'Use the existing Heavy or Cutwater master')
     if name in WALKERS:
         # These resources have no prefab. The runtime poses the three levels directly.
-        levels = [name+'_LOD'+str(i) for i in range(3)]
+        levels = policies.keys(name)
         return dict(nodes=[identity(name)]+[identity(k, name, k) for k in levels], bindings={
             k: dict(materials=[dict(name='WalkerPose')], lod=dict(level=i)) for i, k in enumerate(levels)})
     return hierarchy(KITS, name)
@@ -49,24 +50,32 @@ def inputs(name, keys):
             for p in sorted(items+[k+'.meta' for k in items])}
 
 
-def setup(name):
-    info = tree(name)
+def setup(name, policies=None):
+    policies = policies or lod.read()
+    info = tree(name, policies)
     levels = sorted(info['bindings'])
     require(levels and not any(mesh_policy.retired(k, mesh=True) for k in levels), 'Empty or retired '+name)
+    for part in {k.rsplit('_LOD', 1)[0] for k in levels}:
+        profile = policies.policy(part)
+        found = [key for key in levels if key.rsplit('_LOD', 1)[0] == part]
+        require(tuple(found) == policies.keys(part), 'Wrong level inventory for '+part)
+        for level, key in enumerate(found):
+            group = info['bindings'][key]['lod']
+            require(level == group['level'] and (name in WALKERS or
+                    group['screenRelativeHeight'] == profile['thresholds'][level]),
+                    'Stale LOD binding for '+key)
     if name in ('CombatPatrolCU', 'ScoutFanFS'):
-        # Read the actual partitions. A triangle reorder could attach a barrel face to the seat.
-        source = (ROOT/'Crossing/Assets/Client/RidgeRigParts.cs').read_text()
+        # A triangle reorder could attach a barrel face to the seat.
         fan = name == 'ScoutFanFS'
         for key in levels:
             tier = info['bindings'][key]['lod']['level']
-            matches = re.findall(r'\('+str(fan).lower()+','+str(tier)+r'\) => \((\d+),(\d+),(\d+)\)', source)
-            require(len(matches) == 1, 'Review the moving partitions for '+key)
-            start, end, total = map(int, matches[0])
+            segment = policies.kits[name]['parts'][tier]
+            start, end, total = segment['start'], segment['end'], segment['total']
             parts = {'Seat': [[0, start]]}
             if fan:
                 parts.update(Arm=[[start, end]], Foil=[[end, total]])
-                if tier == 0:
-                    axle, stop = map(int, re.findall(r'const int axle = (\d+), count = (\d+)-axle;', source)[0])
+                if segment.get('stop'):
+                    axle, stop = segment['axle'], segment['stop']
                     parts.update(Axle=[[axle, stop]], Arm=[[start, axle], [stop, end]])
             else:
                 parts['Tube'] = [[start, end]]
@@ -77,12 +86,14 @@ def setup(name):
 
 def inventory():
     names = sorted({p.stem for p in KITS.glob('*.prefab') if p.stem not in ORIGINALS} | set(WALKERS))
-    plans = [setup(name) for name in names]
+    policies = lod.read()
+    plans = [setup(name, policies) for name in names]
     native_levels = {p.stem for p in KITS.glob('*.asset')}
     levels = [k for plan in plans for k in plan['levels']]
-    kept = {part+'_LOD'+str(i) for part in ORIGINALS for i in range(3)}
+    kept = {k for part in ORIGINALS for k in policies.keys(part)}
     require(len(levels) == len(set(levels)) and not kept.intersection(levels)
-            and set(levels) | kept == native_levels, 'Missing, duplicate or unexpected native kit level')
+            and set(levels) | kept == native_levels == {k for name in policies.kits for k in policies.keys(name)},
+            'Missing, duplicate or unexpected native kit level')
     return plans
 
 

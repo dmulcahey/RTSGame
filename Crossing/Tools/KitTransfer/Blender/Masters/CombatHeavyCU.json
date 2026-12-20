@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "50ddd6cb7cc080da13a2a0a3c77e1c37561c1b3a53a42c75db3f0bec8aaf24d7",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyCU.prefab": "9f178ed41a9f2685974d0302a0f7e36bf49c5ac4c23d355132171bd14203e646",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyCU.prefab.meta": "48401b2d3e14c26d1b8bc865202fae5f2cc39b75967063464a4ee730de5d8b3c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyCU_LOD0.asset": "aa0425e1d58d96154872214d831458bd90f7760168b149a9f66d90757a41d683",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyCU_LOD0.asset.meta": "56faad0d221c6de0deebfcaf2a1318ffc3809284b9012ea0cf7be6c0992eecbc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyCU_LOD1.asset": "3179eede5c528ff9f7ac08545d485716122854e66ecccfd2c44a9781b9732f74",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyCU_LOD1.asset.meta": "028fa8e16196391304f3adf9483067cc870f2ad370a7e2e5295b3218f20ca67d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyCU_LOD2.asset": "96632afac5f5734db5cdbdd4c160d44856875928e4eb56b5a1e52d5f835cced1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CombatHeavyCU_LOD2.asset.meta": "1f3b997423cca4e9963f0c417e4e7ec6dfd292ee2d37387afcfed1fa52f7a7e0"
+  },
+  "levels": [
+    "CombatHeavyCU_LOD0",
+    "CombatHeavyCU_LOD1",
+    "CombatHeavyCU_LOD2"
+  ],
+  "name": "CombatHeavyCU",
+  "version": 1
+}

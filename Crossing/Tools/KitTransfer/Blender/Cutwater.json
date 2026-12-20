@@ -1,0 +1,31 @@
+{
+  "blend_sha256": "4205e786d76f190953652b7012af14114d87fc42137cfb5321c35417301dbc66",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Cutwater.prefab": "f5cbdff39e5016af16a425e2259ddb4c777dad5c439498d7da8fc1cabcf93205",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Cutwater.prefab.meta": "8d33ee2a3016d0ae30be4191409437291f972f272f5c004fd43cb6e01a57b311",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGlass.prefab": "e842d78a873a06b39ab0c66b3041295e28a1fa5830ce5d6e4416d4d29577b3cb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGlass.prefab.meta": "a0a20d0d69f0e7b902d90149c560cecbecd66096283f6e50e5cdd6c9bb862c17",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGlass_LOD0.asset": "3c4746e48356f9fd5d3fe5312a1e3a42cc122855be5a7346537fb41c95fb4fcc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGlass_LOD0.asset.meta": "61d46253098f0edc2fed5a09354398f44dc3282bd1ea5559c7cea6cad54acab7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGlass_LOD1.asset": "2c3f814ef5975118ad84395323fa0972ac749308cef58b89de7d9891f5a72b0b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGlass_LOD1.asset.meta": "8b76f097ab96bc5e934b6cf9aa1c5b77d5bc2592a1b3d65559f88c7d0599dbe9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGlass_LOD2.asset": "304c0c8bced2d4187f64b31456c1994633665d439b0d093d413ccde91416cb4d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CutwaterGlass_LOD2.asset.meta": "2a081504e4a6af72a729813bdb58ea98a1050ff5b34b541ea372a650ec522b8d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Cutwater_LOD0.asset": "b3555a53406c5da4c20ada5c5cba63cb15c4e68e6e6ccd21ad337ecc67e7b3fa",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Cutwater_LOD0.asset.meta": "967f173c0d1468da0d84af3cebc04d6aa024b854964407cf77395c2522be3804",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Cutwater_LOD1.asset": "c835a947f5d92b7ff2d39a2db2e03308059cac3e1e994b872c77b85abd90338c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Cutwater_LOD1.asset.meta": "1cd707ceb00a6052be2b1b577899851c9b7dd00a750776e269b5e1e6e6ad0671",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Cutwater_LOD2.asset": "7112b73e1573b8a2f2a319efad48ae450521f024564c15b2064c16f00069dd22",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Cutwater_LOD2.asset.meta": "07fbb688b2d1d67cd570a060cf78c26caf0deea9a262c345b4161a952fc5f303"
+  },
+  "levels": [
+    "Cutwater_LOD0",
+    "Cutwater_LOD1",
+    "Cutwater_LOD2",
+    "CutwaterGlass_LOD0",
+    "CutwaterGlass_LOD1",
+    "CutwaterGlass_LOD2"
+  ],
+  "name": "Cutwater",
+  "version": 1
+}

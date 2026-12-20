@@ -1,0 +1,23 @@
+{
+  "blend_sha256": "9458f1f151394d27675139f50ad360ed699c0fd6ade7c9c9dd2c3267e5b915ed",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusArm_LOD0.asset": "6a76f17d0560a030b96aece3dd1061ec9bc58f26c140ba2755a92ccabb1d4a01",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusArm_LOD0.asset.meta": "6526175fd889b43f632518aee6af7818ff75e6ff5f919e3b95b90c329405ea9b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusArm_LOD1.asset": "bb47edf713ad87258e4a85e9afa2782212d9e517446a7e57d9b3f228df34e027",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusArm_LOD1.asset.meta": "ab777ac9a62859de5fc3eb4808f6d77e5f550bc7b0313bc090f970be420bccb5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusBogie.prefab": "9919dd20e7bcecf0163cb8a7207ce43b59632cad15f7ce12f3eced1480b999f8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusBogie.prefab.meta": "dc40e55eefd0351598ee506fb2fd7f703dfb345c629cd512c43805672fa9ffc3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTrack_LOD0.asset": "588950d62831159cf1ae03a4779fec1b15b8bf7bda1dd50fe5337b559abf2620",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTrack_LOD0.asset.meta": "d44fb65bf72605ec108b3df77a19a33bc6b4b3031c2c0f92ad88b7e0fe361963",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTrack_LOD1.asset": "01bb885fef23eca09ee33216b9434208a446bde83aaa86faa9641a42d3686732",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTrack_LOD1.asset.meta": "413185fdebed735de939c20d4f714882cd53be54098e9c72d168386328aea81e"
+  },
+  "levels": [
+    "CampusArm_LOD0",
+    "CampusArm_LOD1",
+    "CampusTrack_LOD0",
+    "CampusTrack_LOD1"
+  ],
+  "name": "CampusBogie",
+  "version": 1
+}

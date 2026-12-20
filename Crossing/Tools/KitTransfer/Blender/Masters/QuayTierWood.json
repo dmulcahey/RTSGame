@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "b0982d497ac4d2b23459b5c5a0c675eff0bfca8929c0a7429d094eaa844f9af1",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTierWood.prefab": "6ebfc2c38b9071e2a3baf1c3ceaf5418b52056878b9a52f064892101071b0aa0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTierWood.prefab.meta": "c75a51f24dfae358cd1e9a2c144917d2e1fb2e77cccd6d13997664576c063575",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTierWood_LOD0.asset": "8514d25434ece100cf79ee050aff949df4e8b6fca6f87c4b5fdd7d5dc5eaba69",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTierWood_LOD0.asset.meta": "ff9c103b263ff4a59f7dd45d87692e5a17e45a025241a4e06d7be42548bb5f2b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTierWood_LOD1.asset": "ca27ed4011798c289e4f11a9601a018c3cf16ef42bf214222f6cada6c2785624",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayTierWood_LOD1.asset.meta": "93e51d9ac1fce9bdc96763bba2f74358ff1ba3610d6838c92abf169d1e10c0ac"
+  },
+  "levels": [
+    "QuayTierWood_LOD0",
+    "QuayTierWood_LOD1"
+  ],
+  "name": "QuayTierWood",
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "704655b295966eef7727d73a85dc6d433aa659f5f241bf293bdd02d09551de4c",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShinFS.prefab": "cd8d36954096e4bf344a32a95c5e97febc2ef4d788f81b813d931f0c9d25b749",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShinFS.prefab.meta": "5ac4db93e9be1b600bbfd359aa1009d227c0272a259d1defe00bc92ccc6a6f8a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShinFS_LOD0.asset": "25af6186e0aea81e073c4ae8fd6e157a4b16bd046709fdfe15141f3b2b086b91",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShinFS_LOD0.asset.meta": "37434798b09fa75d5610766c0248e475fa15764cd85cf681c5afb44e05a08d36",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShinFS_LOD1.asset": "80d4c5dc352535b68b8beb24df63c9b3bb54355ed1d6a12774f8d1ba54e7703e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShinFS_LOD1.asset.meta": "197d565d0f1b0aa069b5c1130579882192c76e3423ada711c804d6ab2aa9dbec",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShinFS_LOD2.asset": "6b1345f9129fa5e116e47ff7e18b693db49a7be1a760237aa2d544e23391092d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/SweepShinFS_LOD2.asset.meta": "4d4a5d49c9ba7e5ce01aecb4abe0079215335cf0ef61b543cc8065b686d4894a"
+  },
+  "levels": [
+    "SweepShinFS_LOD0",
+    "SweepShinFS_LOD1",
+    "SweepShinFS_LOD2"
+  ],
+  "name": "SweepShinFS",
+  "version": 1
+}

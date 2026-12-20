@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "0620f0f2deae390c445245212baf2ce4af51cbb5311f55504ff39b2d419a286c",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FreightCaseFS.prefab": "2e198812becd4d66bcc882c12bc4c220c2ac1198842fd729205ccad514dc7f45",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FreightCaseFS.prefab.meta": "bde2f7773e218289348541ae477f75aa5f8e03e8b271f023348736702d7b919a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FreightCaseFS_LOD0.asset": "be158e5e46292fb466a093546407e49d9287f6bc87f5db5730cbc4892d01a2ca",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FreightCaseFS_LOD0.asset.meta": "3b7afc1d06d29a1805dc281dfdc5eac3f79497321351feb65c0e192d96aed52a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FreightCaseFS_LOD1.asset": "576d3078aa6f099218398216b938c9b44bb13c8e5f7f54aeafd8e7993c2fca8e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FreightCaseFS_LOD1.asset.meta": "fa116dbfa33170556daa78e23cf1bdcc5ad2fab26dc4a83ccff077bad7c584c6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FreightCaseFS_LOD2.asset": "cf941300e0fc6222777ba7c19711c15a674f94f23859e99759f00375a4a3dc47",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FreightCaseFS_LOD2.asset.meta": "87bf1d7682d651f6d98d6819d3614ad90b9e0eab5f3fe6058aeb5556bdbb7835"
+  },
+  "levels": [
+    "FreightCaseFS_LOD0",
+    "FreightCaseFS_LOD1",
+    "FreightCaseFS_LOD2"
+  ],
+  "name": "FreightCaseFS",
+  "version": 1
+}

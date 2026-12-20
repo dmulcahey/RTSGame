@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "75237cad95c03384a8d824779d7a1be3bc18cb9b4afb76e04e18ec521548df8d",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusShoe.prefab": "72224f96a11d4fbcb96a302c8069a3755844d6b81a5580e5caaf6d52cbcf0bf1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusShoe.prefab.meta": "9f3e91c55c6c25c9c43eeb0aa8ac55a3421674e3fb9bbe7cfb78056329d1e846",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusShoe_LOD0.asset": "4da807b4b8306c06fcf74e188d345d1ff609ea0fc564c3208e2c2f4369ec7341",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusShoe_LOD0.asset.meta": "a30440c7ccb105f12c49e68c2fc7999a17845bc30c0ce624e40e4cd0de3b882a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusShoe_LOD1.asset": "a04a9809bda88061f98e7cea15420bbc93a32c99c43e64557f2d5061ad953793",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusShoe_LOD1.asset.meta": "f0a5a8bda813eec319a8610dbdfa820fae483d24df037111ae9b3e0eac9eb85e"
+  },
+  "levels": [
+    "CampusShoe_LOD0",
+    "CampusShoe_LOD1"
+  ],
+  "name": "CampusShoe",
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "d2a36aeab7c8f3e708a4087ad507821d93ff68ac2fe20c7323a04bcf0304cafd",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayAlloy.prefab": "652a30aa6278432481abaddd722b3af8ca8dfbc4085e6da08adf7e1bf9d4e5a4",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayAlloy.prefab.meta": "af24e7afb2817997761f9f64ec0c4a50217534278d8a61d93547db31b725285a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayAlloy_LOD0.asset": "69b7e5e33a63031226726c33e84403aa313ca2aab5668bc59c16d637a4e496f0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayAlloy_LOD0.asset.meta": "1ae9e7cbeb04414b264e86152867f423b2d54850c2d4e258aae0a9ac23cb0c7f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayAlloy_LOD1.asset": "de053954193994a6224f0408ad8c4fa652e9dcb3ed3b540c98719fea24844bbd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayAlloy_LOD1.asset.meta": "df24a7d626e1439306cb4e0a388f67a56666129d641272dd2eeeb03f41096932",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayAlloy_LOD2.asset": "57c7ded014e6b756773a00806336a913415facfc8f82789e90aae63ff212e151",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/AssayAlloy_LOD2.asset.meta": "10744bf6e835c7da6a5df008620615cc58eeb677c3a0937c925ad85b265064e9"
+  },
+  "levels": [
+    "AssayAlloy_LOD0",
+    "AssayAlloy_LOD1",
+    "AssayAlloy_LOD2"
+  ],
+  "name": "AssayAlloy",
+  "version": 1
+}

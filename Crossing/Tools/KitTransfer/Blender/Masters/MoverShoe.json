@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "7a64d03c4073332dc4f220031e5c36438ef02ff535b48a10b464cfc85ce2f3d0",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverShoe.prefab": "d2b24a91c15152af78f7e865493f709c1b13efeaaa539fe422daf88e6f4e2da6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverShoe.prefab.meta": "a85853140461ee5a13455bc33e0abf4e2fc10cf3f3f5d7403b6752bd4fb158d6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverShoe_LOD0.asset": "3a6704bb22d840608aa32fdc3444893699d9b97ad034e43af30df1454a102107",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverShoe_LOD0.asset.meta": "313b18c2703fbdb12cd4f7be8a2fc048315fa2a7a652e6706d2ef2d0215d2987",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverShoe_LOD1.asset": "ed388c1cb45ddc4732bf192655fdfd9b28c155e10de26ec87bdf3ea4243f7dcc",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverShoe_LOD1.asset.meta": "eb6ef505e004e5ad7a4aaa0c244e49184591d010b09adbafb8ad3df280474b46",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverShoe_LOD2.asset": "7fe23be851c7de323121cc3a509b421f92982336afec5b8eae483007c3ebe48c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverShoe_LOD2.asset.meta": "cea149f2c643bad1c979fe51a9dd06b6b1575aacee9cc20b74c9d7499c210fa5"
+  },
+  "levels": [
+    "MoverShoe_LOD0",
+    "MoverShoe_LOD1",
+    "MoverShoe_LOD2"
+  ],
+  "name": "MoverShoe",
+  "version": 1
+}

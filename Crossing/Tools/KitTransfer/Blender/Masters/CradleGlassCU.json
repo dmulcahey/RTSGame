@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "a1b3650ec407fc377547d171db6c024fcd7035ff7a4615674ed6d4595a0863ea",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleGlassCU.prefab": "d95187a9d48c56d44940ee1ed29370b0621b1f7c2d4e4342348fea7078dd5cc7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleGlassCU.prefab.meta": "8f543fb0995e4ce06e6a94d011a574fa22012d5e4d30c9c18380e20304dabf37",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleGlassCU_LOD0.asset": "c12305356fea0951c23d3ccb247497ea8f2f01cad9d847cbaef12576633a7854",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleGlassCU_LOD0.asset.meta": "d56fafb58048dccb4bad627c79667eb2676614bc7935ea37eb6c3198164ce9d0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleGlassCU_LOD1.asset": "25f2553822a33b5b1e749453dc7e2b4b5991929591f4c74a074217036195cd01",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleGlassCU_LOD1.asset.meta": "ad7c2dda5ca16253ce9a02ff29056f40deee23686f786a16b16f6830858c6e0b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleGlassCU_LOD2.asset": "42760d655599d8cbb5e11a8350ed947ba3ade134d523585e26abc2391678954d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CradleGlassCU_LOD2.asset.meta": "c4afd323592b7a24b3e5c259408dc3891b2ec65631252f8dccea1e09d7d6ccc4"
+  },
+  "levels": [
+    "CradleGlassCU_LOD0",
+    "CradleGlassCU_LOD1",
+    "CradleGlassCU_LOD2"
+  ],
+  "name": "CradleGlassCU",
+  "version": 1
+}

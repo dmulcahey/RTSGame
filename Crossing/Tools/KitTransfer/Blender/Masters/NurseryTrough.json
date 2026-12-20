@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "73299857832cf100d6e5398daf0a5bd87129585ba1de3116d2fc276255fa126a",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryTrough.prefab": "400d56becd7f9bafe644b2cde6a2c87a5c2ece875c61e16757829767108110b9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryTrough.prefab.meta": "c292dba95e5bf887b092e8cc834a4e8266d66a7c5a57edc50b65cfc0f9fb4d26",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryTrough_LOD0.asset": "672b7c4d4fba80a0a91981e2136a451473122412f1ae89d43988420bf9cfaf24",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryTrough_LOD0.asset.meta": "1d918cbb5361d94f42d47363eacfa8850eb998a16c38073623ca3bebf9a32af7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryTrough_LOD1.asset": "a8827406bf0e3b19cbc54759622e97d4f7770db9a1572fb1dc58945e5d16f4d6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryTrough_LOD1.asset.meta": "a1ceb95eaa1a017b2918ae00072027f2c403dbc47f1591b8f4cd80a7d037377f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryTrough_LOD2.asset": "a96f6c0c718e025b934c7c99d5db7dc22425fe2c5cea5247d495bc58121a0d5b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/NurseryTrough_LOD2.asset.meta": "1939ad5146004eab365fcfc60ae10c1b67b32a06a322b3f1c0fa851c085fa1cd"
+  },
+  "levels": [
+    "NurseryTrough_LOD0",
+    "NurseryTrough_LOD1",
+    "NurseryTrough_LOD2"
+  ],
+  "name": "NurseryTrough",
+  "version": 1
+}

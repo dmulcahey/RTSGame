@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "4a88f29d62d017c559743dc4ec912e5dfa376d374fa9fa7952cbc8047e1c6051",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTerrace.prefab": "7180c37495d0ee7d030e1c7eb9ddeafd7d4e6af919cf86c499ed2391443f33af",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTerrace.prefab.meta": "e5b473a0c2136a0682f605693fc57253bf1903d6c6eadc66f22a59e21e97b6b8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTerrace_LOD0.asset": "1040bcc414ae39b7f10de093be66ae13ab2e5abec66071e1f87543ec64ee44c1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTerrace_LOD0.asset.meta": "2b508de89fa4fab8f8c4ce60c4b38fd821e49409d9ee0e4fc333d4487f795844",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTerrace_LOD1.asset": "c5f8ab44c9f6c99251694e4ace1447149d7f264d9bab448871ca73931fa1d30c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusTerrace_LOD1.asset.meta": "8bab2a9db76de8d142d6e96889f3b859a453292b13009bf776393813a575031f"
+  },
+  "levels": [
+    "CampusTerrace_LOD0",
+    "CampusTerrace_LOD1"
+  ],
+  "name": "CampusTerrace",
+  "version": 1
+}

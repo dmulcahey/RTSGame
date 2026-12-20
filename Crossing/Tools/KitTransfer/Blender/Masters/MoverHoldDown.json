@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "8651ad747c4ad98b012c8480325640706e4918189d4ebbf993c708ae450739c0",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverHoldDown.prefab": "448b4ccf5374d861a8d88d31dfce74a3b228de2953631f62569c54bcd33ea367",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverHoldDown.prefab.meta": "a45d6d397fa03bab721473a71babad961108e913267d640e72913a4410e4242a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverHoldDown_LOD0.asset": "de7e016cc5ebc9ec3c5d70d04ac54b20b007e4fcf54bf6dfd50548731f675fcb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverHoldDown_LOD0.asset.meta": "2f3f3be3daccf0a0ef554a14d8c5068fe1efc023ee27a4bda3be66b6b266d97c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverHoldDown_LOD1.asset": "1e2b1ec5b3bd0e5132bcb77d0ab378039afb2db27c0675a9f07c724b8f939a4e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverHoldDown_LOD1.asset.meta": "5e17be0910bfe8ae6a23ef98839c8c577b0216426155aaf6c0fe84ce95ef7d0c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverHoldDown_LOD2.asset": "66f7b1f2f815fb25293e735998785d05119f987585886ca8fe9b4094265b76d5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverHoldDown_LOD2.asset.meta": "c2a094c8e46656c4eaa1dd436be5a029a3f3ed14600b798d563fef2b46ccb617"
+  },
+  "levels": [
+    "MoverHoldDown_LOD0",
+    "MoverHoldDown_LOD1",
+    "MoverHoldDown_LOD2"
+  ],
+  "name": "MoverHoldDown",
+  "version": 1
+}

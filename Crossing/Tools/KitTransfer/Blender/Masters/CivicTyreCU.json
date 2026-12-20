@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "a0a67b214a0361fa8cfa7db3f1aaa2b8ffcd8b4b4cf5155c4e1e17733d718a40",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CivicTyreCU.prefab": "453675d8b434697a50cdefde65e1e2a3f462802387806e16aa85e3e1a2735535",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CivicTyreCU.prefab.meta": "0d576a5cb6bac8e4db5cc5c7e0f0d416348541a49e92bded684da0c2b5d55a8b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CivicTyreCU_LOD0.asset": "6e0d8317afcc74bae7ff30eba660774f76dc80814a282fc387376e5fc85b3b0f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CivicTyreCU_LOD0.asset.meta": "11dda7c7839b9b44bb5495875abbee277195d4d534d3944ac2216193f05654d8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CivicTyreCU_LOD1.asset": "2e48f2891f242148d54b5ab766fabd8f5e446bba8372fa9ec359e5dae4f5fa0d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CivicTyreCU_LOD1.asset.meta": "a92e0e427621da509671d053144d1bc22b8426558103dcdea5bdd8a9723d296a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CivicTyreCU_LOD2.asset": "c266be130acc666cae6ed4d434450ed660b92eb064010da539466d830f930fbb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CivicTyreCU_LOD2.asset.meta": "63f2e9ae026a85a0cb92a1502d8890d983ff8fc26be067f3a921f1b769ee2e66"
+  },
+  "levels": [
+    "CivicTyreCU_LOD0",
+    "CivicTyreCU_LOD1",
+    "CivicTyreCU_LOD2"
+  ],
+  "name": "CivicTyreCU",
+  "version": 1
+}

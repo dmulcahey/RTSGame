@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "bfa8094b772a1b966a6db954fca37f97ec964aaf728a13a439a1aaa0ff269753",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackRun.prefab": "be8b8335b46f18c0109f511ab0134262feb9b50d663fc67fc9d712c8972a1a19",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackRun.prefab.meta": "7909e93046185dbca030bdf657120b211c7fad610d09a91314693d486e05fa4f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackRun_LOD0.asset": "0eb4c66f46dbcf24311e95435ffc5eda1c6423c67e3f285213bc78fd9b5753a4",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackRun_LOD0.asset.meta": "2964db318dd81a73240d2f5bfdad8b7f449f414085680cdd9bc8ce1f2ad3b178",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackRun_LOD1.asset": "557fc5c218dcbdf9f58264edc2e117ddf2a46fa4c540a03a7249d46e210aae16",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackRun_LOD1.asset.meta": "ed83113c7984e08d6a4f4d0732f056db8d0a3efb572ad7764c628721e3efa2fd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackRun_LOD2.asset": "72a35d7f061842a0405486754456da6f1857a7abb8afbfb3546ac414757b762b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/MoverTrackRun_LOD2.asset.meta": "8ca007b17ed12363968c2876254f9d571953d463b740c61ebe807d3088c50368"
+  },
+  "levels": [
+    "MoverTrackRun_LOD0",
+    "MoverTrackRun_LOD1",
+    "MoverTrackRun_LOD2"
+  ],
+  "name": "MoverTrackRun",
+  "version": 1
+}

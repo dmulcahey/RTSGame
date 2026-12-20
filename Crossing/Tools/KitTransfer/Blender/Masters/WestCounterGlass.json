@@ -1,0 +1,14 @@
+{
+  "blend_sha256": "bea5e37028973372683afab601a69867ad9d06558d0cfcc23da05bcb0a376a27",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WestCounterGlass.prefab": "7d5b09b1480f8461a5c006f6b807964c635a23604ce92d840813ab7affb0033b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WestCounterGlass.prefab.meta": "e1aba68aace12e8fe121a0efaafd32098733c3266831235db89b6d6f28318b3c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WestCounterGlass_LOD0.asset": "9a8e086ba3ecd9a7a6d2c2f4105f06ec193443d4b082cd0efa82adce33a21f3d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WestCounterGlass_LOD0.asset.meta": "fc30eeb277f99a28589f5c9905c3d4a8b17e7904c3d797140fb3f02516a15c33"
+  },
+  "levels": [
+    "WestCounterGlass_LOD0"
+  ],
+  "name": "WestCounterGlass",
+  "version": 1
+}

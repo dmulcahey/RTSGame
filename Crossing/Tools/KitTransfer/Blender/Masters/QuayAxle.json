@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "87a1f238ef9c2c46524e94c10fc306510e927f8d6adbaa326f7d66effa29f996",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayAxle.prefab": "2cf62e8984eff31665095db250c0841cef3d9320a7d42d576ccb81efca692b8e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayAxle.prefab.meta": "1f03ccf55f0a85b32b1c69f7814aace3cf7ed0fbee4c1cbee847b485ca85ae12",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayAxle_LOD0.asset": "3c95c9dd178ea36f5ea97514f3bdcc405dd36355675fe8966a0b6c0572c71953",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayAxle_LOD0.asset.meta": "87aaa1fa0cdf0055454ea454ab47bb0af1210750eab8038f412dedd005e54503",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayAxle_LOD1.asset": "c44c49298248df702cc6b14e134d7fa416046381ddb9c65457761327e8c85dba",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuayAxle_LOD1.asset.meta": "96c2a09f2e0eabab0988e859f13e80ed0c30b304352328e8fc6ac0f58b62b874"
+  },
+  "levels": [
+    "QuayAxle_LOD0",
+    "QuayAxle_LOD1"
+  ],
+  "name": "QuayAxle",
+  "version": 1
+}

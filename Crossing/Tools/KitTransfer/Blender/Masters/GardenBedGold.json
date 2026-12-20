@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "159c46bd5c92b6242cc7377649c4b833c8bfbbdbbfc31b48d118437b43f5388c",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedGold.prefab": "097a32c0614a98f10102f8d732e83122d210fd2310572fb0355b5348499f8b6d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedGold.prefab.meta": "d4db0f36f702eca720cd7b534cbc1e137d0354dfd330dc645ec42bcfa241340f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedGold_LOD0.asset": "42fdf62c5cdf69bca1c701f3c558b8f8818012aefd7a06f7f8d54e7124f95e69",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedGold_LOD0.asset.meta": "4291a8f6bb5658566987ae3a3c886774ac46bc3fc358465919f013831cb018ba",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedGold_LOD1.asset": "c33d9fafb9304b4b07a37b1b595d4fb013e54570eda73ace21d6e66bc935d8eb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedGold_LOD1.asset.meta": "eb64b9a2f315b94c3ceacb07eb924f0488dfe7e477a2b4fa1037c06458565b07",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedGold_LOD2.asset": "85daacfe2cfdf6d22417fb6c92d264959c9b2f786077062088070cd13fb09aaf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/GardenBedGold_LOD2.asset.meta": "67759046d469c47268473a7dabf2a7e6cd2aa3927db3b743adb654bf30bde0e3"
+  },
+  "levels": [
+    "GardenBedGold_LOD0",
+    "GardenBedGold_LOD1",
+    "GardenBedGold_LOD2"
+  ],
+  "name": "GardenBedGold",
+  "version": 1
+}

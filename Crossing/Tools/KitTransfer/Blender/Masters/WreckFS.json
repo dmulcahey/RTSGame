@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "f1ac242fdd284a5c700b07e3eb9e2a0d5c9abe4131c3d8d0d35f77a2ce49a234",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckFS.prefab": "f0e2b8c98dd793be2289bb3b1dba4fea1ae7dc58996eb28467801dbaa2567e2c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckFS.prefab.meta": "54d64df0d3c777a7451d0b8aa265f41289abb48c7429e8ec83ee211f43dc5652",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckFS_LOD0.asset": "c1089620b86fa56e007a2465401213e0bc11fcc2479f5b7c60ef949733c3627f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckFS_LOD0.asset.meta": "e0c3499689eaa8181f3d25083e161f7e2614115a6da4480b7cf391bf1c3d9af0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckFS_LOD1.asset": "d4ac6d0763fad0565b7d62bc424bdf2a79366ca596454a26f149bf523bd9afec",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckFS_LOD1.asset.meta": "de65aa812748cd78986f989eaf35ecc11602255b980a5778aece96800753a63b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckFS_LOD2.asset": "37cf72257f86ee00158add60d333d9914e9585402a29beca17cd58b3ea9b4d34",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WreckFS_LOD2.asset.meta": "e20479690d606c2c9793fb5682348b906897729456d4906225cc8b2111ca041b"
+  },
+  "levels": [
+    "WreckFS_LOD0",
+    "WreckFS_LOD1",
+    "WreckFS_LOD2"
+  ],
+  "name": "WreckFS",
+  "version": 1
+}

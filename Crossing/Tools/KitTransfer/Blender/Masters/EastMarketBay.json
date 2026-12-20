@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "00a29cc2bfeb02476880dc66e280ff4f1a96718298dd6f620216f7d6c7c384b1",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastMarketBay.prefab": "1b32098b34d674f7cef7ee0e54d6cb6e655713b87ed831a7ff927eb81481fe43",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastMarketBay.prefab.meta": "8a52582afe9c3220dfe74d549a12ab724793070e4f335078c88be9e3e7a023bb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastMarketBay_LOD0.asset": "6ca0e2850a50189f4bb14fb79a39105cf56a5ee206c89ac05c546576408a252e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastMarketBay_LOD0.asset.meta": "46e0156045d6315bff2e9d96c54196f8368475184d60c5436cf331872bf9ae13",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastMarketBay_LOD1.asset": "9c4ad1bdbc0a13862663deb68722978ccaa65adc5b88b4ef1a7102a2725be12d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/EastMarketBay_LOD1.asset.meta": "7c8a96054216da1fd5baaa23567cab39dd44629638281f57cd6844a6cc24e8f4"
+  },
+  "levels": [
+    "EastMarketBay_LOD0",
+    "EastMarketBay_LOD1"
+  ],
+  "name": "EastMarketBay",
+  "version": 1
+}
