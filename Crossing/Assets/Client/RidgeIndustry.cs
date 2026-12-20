@@ -172,23 +172,59 @@ namespace Crossing
                 // the two exposed deposits load south toward the upper crossing.
                 trays[i] = Child(face, "Assay skids");
                 if (site.Type == 0) trays[i].localRotation = Quaternion.Euler(0, 180, 0);
+                bool rare = RidgeLayout.IsRare(site.Type);
                 for (int j = 0; j < Batches; j++)
+                    Assay(trays[i], Vector3.right * ((j - 1) * 1.75f), rare, out loads[i, j]);
+            }
+        }
+
+        // A public survey fixes the arrangement once. Change the fill, never
+        // the tray pitch, the order of depletion or the pickup's local frame.
+        private void ArrangeLoads(int site, bool rare, System.Random draw)
+        {
+            int first = draw.Next(Batches), step = draw.Next(1, Batches), facing = draw.Next(4);
+            for (int j = 0; j < Batches; j++)
+            {
+                int shape = (first + j * step) % Batches;
+                int turn = (facing + j) % 4;
+                float twist = (float)draw.NextDouble() * 2 - 1;
+                float yaw = 3 * twist;
+                var offset = Vector3.zero;
+                var load = loads[site, j];
+                if (rare)
                 {
-                    bool rare = RidgeLayout.IsRare(site.Type);
-                    Assay(trays[i], Vector3.right * ((j - 1) * 1.75f), rare, out var load);
-                    loads[i, j] = load;
-                    // Turn the fill on its floor, keeping the skids and their
-                    // catches aligned. Adapt a turned heap to the tray's long
-                    // axis. The canisters stay round and upright.
-                    int turn = (i + j) % 4;
-                    load.localRotation = Quaternion.Euler(0,90 * turn,0);
-                    if (!rare)
-                    {
-                        float height = 1 - .056f * ((2 * i + j) % Batches);
-                        load.localScale = (turn & 1) == 0 ? new Vector3(1,height,1)
-                            : new Vector3(1.075f,height,.91f);
-                    }
+                    // Sealed canisters stay round and upright on the floor.
+                    offset.z = (shape - 1) * .05f;
                 }
+                else
+                {
+                    // One displaced crest retains the full loading height.
+                    // The spread mound and low bank expose different margins.
+                    float width = 1, depth = 1, height = 1;
+                    float side = draw.Next(2) == 0 ? -1 : 1;
+                    if (shape == 0)
+                    {
+                        width = .84f;
+                        depth = .95f;
+                        offset.x = side * .085f;
+                    }
+                    else if (shape == 1)
+                    {
+                        height = .80f + .045f * twist;
+                        yaw = twist;
+                    }
+                    else
+                    {
+                        width = .96f;
+                        depth = .76f;
+                        height = .58f + .05f * twist;
+                        offset.z = side * .13f;
+                    }
+                    // A quarter-turn puts the heap's long axis across the rails.
+                    load.localScale = (turn & 1) == 0 ? new Vector3(width, height, depth)
+                        : new Vector3(1.075f * depth, height, .91f * width);
+                }
+                load.SetLocalPositionAndRotation(offset, Quaternion.Euler(0, 90 * turn + yaw, 0));
             }
         }
 
@@ -332,12 +368,14 @@ namespace Crossing
             {
                 ClearWrecks();
                 survey = view.Layout.Survey;
+                var arrangement = new System.Random(survey.Fingerprint);
                 for (int i = 0; i < trays.Length; i++)
                 {
                     bool supported=i<survey.DrySites;
                     Show(trays[i].parent,supported);
                     if(!supported) continue;
                     var p = survey.Site(i);
+                    ArrangeLoads(i, RidgeLayout.IsRare(p.Type), arrangement);
                     // The three ore trays, their working sockets and slab share
                     // this frame. Reset it when switching to an older replay.
                     var fit = survey.WorldScale ? RidgeKit.Factor(survey.Scale.DryOre(p.Type)) : Vector3.one;
