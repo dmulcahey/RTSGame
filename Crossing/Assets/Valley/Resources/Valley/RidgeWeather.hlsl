@@ -7,7 +7,7 @@ float _RainDetail;
 float4 _RainRoof[2];    // World XZ and half-widths at the two public markets
 float4 _RainCeiling;
 
-float RidgeOpenSky(float3 world)
+float RidgeOpenSky(float3 world,float2 edgeRange)
 {
     float open = 1;
     [unroll] for (int i=0; i<2; ++i)
@@ -15,10 +15,15 @@ float RidgeOpenSky(float3 world)
         float4 box = _RainRoof[i];
         float2 edge = abs(world.xz-box.xy)-box.zw;
         float gap = max(edge.x,edge.y);
-        float cover = (1-smoothstep(-.04,.02,gap)) * step(world.y,_RainCeiling[i]);
+        float cover = (1-smoothstep(edgeRange.x,edgeRange.y,gap)) * step(world.y,_RainCeiling[i]);
         open *= 1-cover*step(.01,box.z);
     }
     return open;
+}
+
+float RidgeOpenSky(float3 world)
+{
+    return RidgeOpenSky(world,float2(-.04,.02));
 }
 
 // A metre grid viewed along the direction of fall. Both the air and

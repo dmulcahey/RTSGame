@@ -1092,6 +1092,7 @@ Shader "Crossing/ValleySurface"
                 float3 v = GetWorldSpaceNormalizeViewDir(i.world);
                 float3 albedo = i.color.rgb;
                 float roughness = .78, metal = 0, wetness = 0;
+                float courtExposure = -1;
                 float emission = i.color.a;
                 float3 guideLight = 0;
                 // Moisture retained above the waterline breaks up across
@@ -1275,6 +1276,16 @@ Shader "Crossing/ValleySurface"
                 {
                     bool concrete = i.color.a > .002 && i.color.a < .006;
                     bool paving = _FlushDeck > .5 && i.color.a > .006 && i.color.a < .010;
+                    // The exposed cut around the arcade slab is thinner
+                    // than a pixel at play distance. Carry the flag surface
+                    // over that edge until its vertical face is resolvable.
+                    // Use the local footprint so this follows market scale.
+                    if (paving && _CourtFinish > .5 && abs(i.normal.y) < .01)
+                    {
+                        float cover = smoothstep(.0015,.005,fwidth(i.local.y));
+                        i.normal = normalize(lerp(i.normal,float3(0,1,0),cover));
+                        uv = lerp(uv,i.local.xz,cover);
+                    }
                     // Match the Thimble's warm ore while retaining the cut
                     // faces, plate grain, edge wear and ordinary lighting.
                     if (_RidgeEquipment > .5 && _RareCargo > .5)
@@ -1432,7 +1443,14 @@ Shader "Crossing/ValleySurface"
                             // under the awning. Use the scaled roof that shelters
                             // them from rain. Retain grain and the actual lamp
                             // response instead of reflecting open sky indoors.
-                            float shelter = top * (1-RidgeOpenSky(i.world));
+                            // The roof cuts off falling drops sharply. Splash
+                            // and water drawn along the joints leave a wider
+                            // drying margin that recedes first on high spots.
+                            float reachIn = .32 * (smoothstep(.13,.38,hollow) - .5);
+                            float bevel = min(.26,.5*aa);
+                            float2 fade = float2(-.27-bevel,.33+bevel)-reachIn;
+                            courtExposure = RidgeOpenSky(i.world,fade);
+                            float shelter = top * (1-courtExposure);
                             float wear = saturate(.36*stain + .85*grain.g + .27*pool);
                             float3 honed = i.color.rgb * float3(1.15,1.03,.91)
                                          * (.81+.68*wear) * (1-.23*joint);
@@ -1510,7 +1528,9 @@ Shader "Crossing/ValleySurface"
                 UNITY_BRANCH if (_RidgeClimate.y > .001 && _Surface < 2.5 && _FlushDeck > .5)
                 {
                     float top = smoothstep(.56,.96,i.normal.y);
-                    float coat = top * RidgeOpenSky(i.world) * _RidgeClimate.y;
+                    float skyAccess = RidgeOpenSky(i.world);
+                    float waterAccess = courtExposure < 0 ? skyAccess : courtExposure;
+                    float coat = top * waterAccess * _RidgeClimate.y;
                     float paved = max(step(1.5,_Surface),smoothstep(.04,.48,wetness));
                     float film = coat * lerp(.12,.82,paved);
                     float stillWet = wetness;
@@ -1520,7 +1540,7 @@ Shader "Crossing/ValleySurface"
                     UNITY_BRANCH if (_RainDetail > 0 && _RidgeClimate.x > 0 && paved > .1)
                     {
                         float pixel = max(length(ddx(i.world.xz)),length(ddy(i.world.xz)));
-                        float3 rain = RidgeRainContact(i.world,_ValleySeconds,pixel) * coat * paved;
+                        float3 rain = RidgeRainContact(i.world,_ValleySeconds,pixel) * (top * skyAccess * _RidgeClimate.y) * paved;
                         n = normalize(n + float3(rain.x,0,rain.y)*.145);
                         rainTip = rain.z;
                     }
