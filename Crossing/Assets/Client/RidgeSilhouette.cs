@@ -18,8 +18,13 @@ namespace Crossing
         {
             kit=null;
             if (!contact.WorldScale || contact.Health<=0 || report.Seat!=seat || report.Tick<tick || report.Config.Fog!=fog ||
-                survey!=report.Layout.Survey || !buildings.TryGetValue(contact.Id,out var building) ||
-                !building.WorldScale || building.Kind!=contact.Kind || building.Seat!=contact.Seat ||
+                survey!=report.Layout.Survey) return false;
+            if (RidgeDesigns.Added(contact.Kind))
+            {
+                kit=ground.StructureParts(contact,pickMeshes);
+                return kit!=null;
+            }
+            if (!buildings.TryGetValue(contact.Id,out var building) || !building.WorldScale || building.Kind!=contact.Kind || building.Seat!=contact.Seat ||
                 building.Faction!=(contact.Seat==report.Seat ? report.Own : report.Rival)) return false;
             if (!pickKits.TryGetValue(building,out kit))
             {
@@ -148,6 +153,61 @@ namespace Crossing
                 return aim;
             }
 
+            private PickMesh Surface(Mesh mesh)
+            {
+                if(!meshes.TryGetValue(mesh,out var surface))
+                {
+                    surface=new PickMesh(mesh.vertices,mesh.triangles);
+                    meshes.Add(mesh,surface);
+                }
+                return surface;
+            }
+
+            private static void Intersect(Ray ray,Matrix4x4 inverse,PickMesh? mesh,Bounds fallback,ref float depth)
+            {
+                Vector3 direction=inverse.MultiplyVector(ray.direction);
+                float length=direction.magnitude;
+                if(length<.000001f) return;
+                var local=new Ray(inverse.MultiplyPoint3x4(ray.origin),direction/length);
+                if(mesh==null)
+                {
+                    if(fallback.IntersectRay(local,out var at)) depth=Mathf.Min(depth,at/length);
+                    return;
+                }
+                float limit=depth*length;
+                if(mesh.Hit(local,ref limit)) depth=limit/length;
+            }
+
+            // Only a freshly reported loss needs an outgoing pose. Share the
+            // mesh trees, but never keep a renderer or a transform from a pool.
+            internal sealed class LastSurface
+            {
+                private readonly List<(Bounds box,Matrix4x4 inverse,PickMesh mesh)> parts;
+                internal LastSurface(PickKit kit)
+                {
+                    parts=new(kit.shown.Count);
+                    foreach(var (part,box) in kit.shown)
+                        if(part.Solid) parts.Add((box,part.Body.worldToLocalMatrix,kit.Surface(part.Mesh)));
+                }
+
+                internal Vector3 Stop(Vector3 start,Vector3 aim)
+                {
+                    if((aim-start).sqrMagnitude<1e-8f) return aim;
+                    var ray=new Ray(start,aim-start);
+                    float depth=float.PositiveInfinity;
+                    foreach(var (box,inverse,mesh) in parts)
+                        if(box.Contains(start) || box.IntersectRay(ray,out var near) && near<depth)
+                            Intersect(ray,inverse,mesh,default,ref depth);
+                    return depth<float.PositiveInfinity ? ray.GetPoint(depth) : aim;
+                }
+            }
+
+            internal LastSurface Freeze(Camera lens,int frame)
+            {
+                Prepare(lens,frame);
+                return new LastSurface(this);
+            }
+
             internal bool Hit(Camera lens,int frame,Ray ray,out float depth,bool solidOnly=false)
             {
                 Prepare(lens,frame);
@@ -158,24 +218,8 @@ namespace Crossing
                     // A selection can use the bounds of an unreadable fitting.
                     // A visible impact must land on an actual opaque triangle.
                     if(solidOnly && !part.Solid) continue;
-                    var inverse=part.Body.worldToLocalMatrix;
-                    Vector3 direction=inverse.MultiplyVector(ray.direction);
-                    float length=direction.magnitude;
-                    if(length<.000001f) continue;
-                    var local=new Ray(inverse.MultiplyPoint3x4(ray.origin),direction/length);
-                    if(!part.Mesh.isReadable)
-                    {
-                        // Only the local bounds of a single non-readable fitting.
-                        if(part.Mesh.bounds.IntersectRay(local,out var at)) depth=Mathf.Min(depth,at/length);
-                        continue;
-                    }
-                    if(!meshes.TryGetValue(part.Mesh,out var surface))
-                    {
-                        surface=new PickMesh(part.Mesh.vertices,part.Mesh.triangles);
-                        meshes.Add(part.Mesh,surface);
-                    }
-                    float limit=depth*length;
-                    if(surface.Hit(local,ref limit)) depth=limit/length;
+                    var surface=part.Mesh.isReadable ? Surface(part.Mesh) : null;
+                    Intersect(ray,part.Body.worldToLocalMatrix,surface,surface==null ? part.Mesh.bounds : default,ref depth);
                 }
                 return depth<float.PositiveInfinity;
             }

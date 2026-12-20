@@ -200,7 +200,10 @@ namespace Crossing
                     throw new InvalidDataException("Unavailable viewpoint.");
                 pending = shot.action + "-" + shot.name;
                 Progress();
-                camera.DiagnosticPose = null;
+                // A single step emits from the previous settled lens. Clearing the
+                // pose here would let Dolly sample wall time before the next
+                // lens settles, changing tracer width and particle size.
+                if (shot.action != "step") camera.DiagnosticPose = null;
                 switch (shot.action)
                 {
                     case "seek":
@@ -221,6 +224,7 @@ namespace Crossing
                 pending = "settle-" + shot.name;
                 Progress();
                 LateUpdate();
+                camera.DiagnosticPose = null;
                 var actor = shot.actor == 0 ? null : report.Units.Single(u => u.Id == shot.actor && u.Health > 0);
                 session?.Begin(shot, player, field, report, industry, actor);
                 camera.Start(report, shot.camera == "overview");

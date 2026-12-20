@@ -169,7 +169,8 @@ namespace Crossing
         {
             if (ridge != null)
             {
-                ridge.Present(view,side,watch!=null && watchPov==RidgeWatch.All,watch?.SpeedTenths??RidgeWatch.Minimum);
+                ridge.Present(view,side,watch!=null && watchPov==RidgeWatch.All,watch?.SpeedTenths??RidgeWatch.Minimum,
+                    watch?.PlaybackPaused == true);
                 ridge.CameraPath.Cutaway(view,CanCommand && !clean ? selected : null);
                 RefreshMonitor();
                 return;

@@ -219,17 +219,27 @@ namespace Crossing
             renderer.minParticleSize = plume ? .0009f : .00135f;
             renderer.maxParticleSize = screenLimit;
             renderer.SetActiveVertexStreams(ImpulseStreams);
-            system.Play(false);
-            if (paused) system.Pause(false);
+            StartEmitter(system, particles.Count);
             particles.Add(system);
             return system;
         }
 
+        private void StartEmitter(ParticleSystem system, int index)
+        {
+            // Pool scatter repeats for the same event history. Per-particle
+            // seeds still carry the actual contact or site IDs.
+            system.randomSeed = (uint)index + 1;
+            system.Play(false);
+            if (paused) system.Pause(false);
+        }
+
         // ParticleSystem handles normal play. Freeze the short exposures with
         // the particles in the solo inspector. Only a real step advances them.
-        private float Advance(DuelView view)
+        private float Advance(DuelView view, bool playbackPaused)
         {
-            bool hold = view.Paused && view.Winner < 0;
+            // Scrubbing and pausing Watch freeze the local presentation even
+            // when the recorded match itself ran continuously.
+            bool hold = playbackPaused || (view.Paused && view.Winner < 0);
             float step = previous == null ? 0 : Mathf.Min(2, (view.Tick - previous.Tick) / (float)Duel.Rate);
             if (!hold && paused) ReleaseBounds();
             if (hold != paused || hold && step > 0)
@@ -286,6 +296,14 @@ namespace Crossing
         internal void CutView(int through)
         {
             Clear();
+            // Clear removes live marks but retains the native cone sequence.
+            // A seek or viewpoint cut starts a new, independent observation.
+            for (int i = 0; i < particles.Count; i++)
+            {
+                var system = particles[i];
+                system.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
+                StartEmitter(system, i);
+            }
             serial = through;
         }
 
@@ -299,7 +317,7 @@ namespace Crossing
         partial void ClearInfrastructureCues();
 
         private int window = FreshTicks;
-        internal void Present(DuelView? view, int speed=RidgeWatch.Minimum)
+        internal void Present(DuelView? view, int speed=RidgeWatch.Minimum, bool playbackPaused=false)
         {
             window = Math.Min(BattleEvent.Lifetime, (FreshTicks*speed+RidgeWatch.Scale-1)/RidgeWatch.Scale);
             if (view == null || view.Map != Arena.Ridge)
@@ -336,7 +354,7 @@ namespace Crossing
             bool sound = controls != null && !controls.mute && voices.Length != 0;
             if (audible && !sound) Silence();
             audible = sound;
-            float now = Advance(view);
+            float now = Advance(view,playbackPaused);
             bool advancing = !paused || view.Tick != previous?.Tick;
             bool checkSight = view != previous && (now < lastTrace || emitters.Count != 0 || struck.Count != 0);
             if (checkSight) CullContacts(view);
@@ -612,6 +630,38 @@ namespace Crossing
             return null;
         }
 
+        private readonly Dictionary<int,(Vector3 aim,RidgeIndustry.PickKit.LastSurface pose)> lastContacts = new();
+
+        // A lethal report can arrive after the receiver has gone. Sample the
+        // outgoing, authorized kit before it returns to the pool. Never retain
+        // a renderer, follow a hidden shooter or infer an earlier pose on seek.
+        internal void LastContacts(DuelView? view)
+        {
+            lastContacts.Clear();
+            var old=previous;
+            if (view==null || old==null || view.EventSerial<=serial || view.Tick!=old.Tick+1 ||
+                view.Seat!=old.Seat || view.PublicAudience!=old.PublicAudience || view.Own!=old.Own ||
+                view.Rival!=old.Rival || view.EffectsThrough!=old.EffectsThrough ||
+                view.Layout.Survey!=old.Layout.Survey || view.ConfigRevision!=old.ConfigRevision ||
+                view.Layout.Scale.PresentationRevision!=old.Layout.Scale.PresentationRevision) return;
+            foreach (var shot in view.Events)
+            {
+                if (!shot.Lethal || shot.Damage<=0 || shot.Tick!=view.Tick || shot.Serial<=serial ||
+                    shot.Source<=0 || shot.Target<=0) continue;
+                var actor=RidgeSelection.Find(view,shot.Source);
+                var prior=RidgeSelection.Find(old,shot.Source);
+                var target=RidgeSelection.Find(old,shot.Target);
+                if (actor==null || prior==null || actor.Kind!=prior.Kind || actor.Seat!=prior.Seat ||
+                    target==null || !target.WorldScale || target.BuildTicks!=0 || !RidgeDesigns.Building(target.Kind) ||
+                    RidgeFleetView.Afloat(target.Kind)) continue;
+                var start=At(old,prior,shot.X,shot.Y)+Vector3.up*RidgeField.Height(old,prior);
+                var face=At(old,target,shot.TX,shot.TY);
+                face.y=field.Member(target).y+RidgeField.Height(old,target);
+                var pose=field.CameraPath.LastSurface(old,target);
+                if (pose!=null) lastContacts[shot.Serial]=(BuildingImpact(old,prior,target,start,face),pose);
+            }
+        }
+
         // The awarded horizontal face is a direction cue. The visible deck
         // or receiver can be recessed several metres, or have an open arch.
         // Resolve the current LOD on receipt before turning any firing mount.
@@ -630,6 +680,17 @@ namespace Crossing
             }
             if(camera.ImpactPoint(view,victim,from,face,out var hit)) return hit;
             var centre=field.Member(victim);
+            if (RidgeDesigns.Added(victim.Kind))
+            {
+                // The awarded point already lies on the footprint. A second
+                // radius offset stops the line in air. An open assembly may
+                // need a fitted panel or the exposed upper works instead.
+                var middle=centre+Vector3.up*RidgeField.Height(view,victim);
+                if (camera.ImpactPoint(view,victim,from,middle,out hit)) return hit;
+                var panel=field.DamagePoint(view,victim) ?? centre+RidgeSpecialistView.Vent(victim);
+                if (camera.ImpactPoint(view,victim,from,panel,out hit)) return hit;
+                return camera.ImpactPoint(view,victim,from,middle,out hit,upperWorks:true) ? hit : face;
+            }
             var side=victim.Seat==view.Seat ? view.Own : view.Rival;
             var fit=new RidgeBuildingFit(side,victim.Kind,field.Presentation);
             var bearing=centre+Vector3.up*(RidgeIndustry.PadHeight+fit.Bearing);
@@ -665,14 +726,21 @@ namespace Crossing
             {
                 Vector3 origin = At(view,actor,shot.X,shot.Y);
                 if (marine) hit = field.FleetHitPoint(view, victim!, target, Vector3.ProjectOnPlane(origin - target, Vector3.up));
-                if (specialist) hit = field.SpecialistHitPoint(victim!,target,origin-target);
+                bool wall = victim!=null && victim.WorldScale && !marine && RidgeDesigns.Building(victim.Kind)
+                    && (!specialist || victim.BuildTicks==0);
+                if (specialist && !wall) hit = field.SpecialistHitPoint(victim!,target,origin-target);
                 Vector3 displacement = Vector3.ProjectOnPlane(hit - origin, Vector3.up);
                 Vector3 aim = displacement.normalized;
-                bool wall = victim != null && victim.WorldScale && victim.Kind is Hull.Base or Hull.Depot or Hull.Tower;
                 bool mounted = wall && !shot.Lethal;
+                RidgeIndustry.PickKit.LastSurface? outgoing=null;
                 if (wall)
                 {
                     hit.y = field.Member(victim!).y + height;
+                    if (shot.Lethal && lastContacts.TryGetValue(shot.Serial,out var final))
+                    {
+                        (hit,outgoing)=final;
+                        lastContacts.Remove(shot.Serial);
+                    }
                     if (mounted)
                         hit = BuildingImpact(view,actor,victim!,origin+Vector3.up*RidgeField.Height(view,actor),hit);
                 }
@@ -690,6 +758,8 @@ namespace Crossing
                 // Stop at the first actual surface on that final bore ray.
                 if (mounted && port.HasValue && field.CameraPath.ImpactPoint(view,victim!,port.Value,hit,out var skin))
                     hit=skin;
+                else if (outgoing!=null && port.HasValue)
+                    hit=outgoing.Stop(port.Value,hit);
                 normal = (Vector3.up - aim * .88f).normalized;
                 if (port.HasValue && (hit - port.Value).sqrMagnitude > .001f)
                 {

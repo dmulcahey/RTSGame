@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -261,6 +262,9 @@ namespace Crossing
 
         internal bool SpecialistHit(DuelView v,Contact c,Ray ray,out float depth) =>
             specialists.Hit(v,c,ray,out depth);
+
+        internal RidgeIndustry.PickKit? StructureParts(Contact unit,Dictionary<Mesh,RidgeIndustry.PickMesh> meshes) =>
+            specialists.StructureParts(unit,meshes);
 
         internal Vector3 SpecialistHitPoint(Contact unit,Vector3 ground,Vector3 from) =>
             specialists.Surface(unit,ground,from);
@@ -530,10 +534,12 @@ namespace Crossing
             requestedMode = requestedFocus = -1;
         }
 
-        public void Present(DuelView? match, Side chosen, bool fullMap=false, int speed=RidgeWatch.Minimum)
+        public void Present(DuelView? match, Side chosen, bool fullMap=false, int speed=RidgeWatch.Minimum,
+            bool playbackPaused=false)
         {
             float dt = Mathf.Min(.1f,Time.unscaledDeltaTime);
             float time = Time.time;
+            effects.LastContacts(match);
             BindPresentation(match);
             layout = match?.Layout ?? RidgeMap.Reference;
             CameraPath.Observe(match);
@@ -665,7 +671,7 @@ namespace Crossing
                 roles.Draw();
             }
             // Authorized exposures now sample this frame's mounted sockets.
-            effects.Present(match,speed);
+            effects.Present(match,speed,playbackPaused);
         }
 
         public void Dispose()

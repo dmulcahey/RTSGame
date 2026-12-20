@@ -290,8 +290,14 @@ namespace Crossing
             // The space below the raised boom is open. Treating the whole
             // site as a sixteen-metre block swallows clicks on nearby loads.
             bool articulated = u.Kind == Hull.Crane || u.WorldScale && u.Kind == Hull.Procession;
-            bool hit = seen && articulated && u.BuildTicks == 0
-                ? actor!.HitParts(ray,u.WorldScale,out depth) : body.IntersectRay(local,out depth);
+            // A completed scaled site can have open sides or an empty bay.
+            // Share its current shell with impact queries. The load inside a
+            // bay remains independently selectable and can still be nearer.
+            bool site=u.WorldScale && u.BuildTicks==0 && RidgeDesigns.Building(u.Kind);
+            depth=float.PositiveInfinity;
+            bool hit = site ? seen && actor!.HitShell(this,view,ray,out depth)
+                : seen && articulated && u.BuildTicks == 0 ? actor!.HitParts(ray,u.WorldScale,out depth)
+                : body.IntersectRay(local,out depth);
             if (seen && u.Bay != 0 && actor!.HitBay(view.Layout.Station,u,ray,out var bay) && (!hit || bay < depth))
             {
                 depth = bay;
@@ -445,6 +451,10 @@ namespace Crossing
             }
         }
 
+        internal RidgeIndustry.PickKit? StructureParts(Contact unit,Dictionary<Mesh,RidgeIndustry.PickMesh> meshes) =>
+            unit.BuildTicks==0 && RidgeDesigns.Building(unit.Kind) && live.TryGetValue(unit.Id,out var actor) &&
+            actor.Kind==unit.Kind && actor.Seat==unit.Seat ? actor.Parts(meshes) : null;
+
         internal Vector3? DamagePoint(Contact target) =>
             live.TryGetValue(target.Id,out var actor) && actor.Kind == target.Kind && actor.Seat == target.Seat
                 ? actor.DamagePoint : null;
@@ -466,6 +476,9 @@ namespace Crossing
             private readonly Transform? hoist;
 
             internal Vector3? Joint(int stroke) => assembly?.partsInBay?.Joint(stroke);
+
+            internal RidgeIndustry.PickKit Parts(Dictionary<Mesh,RidgeIndustry.PickMesh> meshes) =>
+                shell ??= new RidgeIndustry.PickKit(model,meshes);
 
             internal bool HitShell(RidgeSpecialistView owner,DuelView view,Ray ray,out float depth)
             {
