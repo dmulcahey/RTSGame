@@ -17,6 +17,8 @@ namespace Crossing
             internal Action<int> Before = _ => { };
             internal Action<int,DuelView,DuelView> After = (_,_,_) => { };
             internal Action<int> BeforeReport = _ => { };
+            internal Cost? Sample;
+            internal Segment Time(Part part) => new(Sample,part);
             internal int PeakCount, OtherCount, Backlog, Pending, Bytes;
             internal string Detail = "";
             internal Peak(Duel game) => Game = game;
@@ -27,11 +29,14 @@ namespace Crossing
             internal byte[] Opening = Array.Empty<byte>(), Inputs = Array.Empty<byte>();
             internal (int peak,int other,int events,int backlog) Work;
             internal string Archive = "";
+            internal long HeapStart, HeapHigh;
+            internal int Payload, Drain;
             internal readonly List<(int tick,int cursor,byte[] state,byte[] west,byte[] east)> Frames = new();
         }
 
         internal static void Contention(int pair)
         {
+            var mode = ContentionMode();
             var same = Exercise(pair, Together);
             var offset = Exercise(pair, Apart);
             Require(same.Opening.SequenceEqual(offset.Opening), $"Pair {pair} mismatched initial state");
@@ -47,11 +52,12 @@ namespace Crossing
                 return !a.state.SequenceEqual(b.state) || !a.west.SequenceEqual(b.west) || !a.east.SequenceEqual(b.east);
             });
             Require(shifted ? drift == 0 : drift < 0, $"Pair {pair} unexpected cross-arm drift at index {drift}");
+            if (mode.HasValue) SamplePair(pair,same,offset,mode.Value);
             Console.WriteLine($"PASS pair={pair} firstDifferentTick={(drift<0 ? -1 : same.Frames[drift].tick)} " +
                 $"intentional={shifted} controls={same.Frames.Count} commonOpening={RecordedMatch.Hex(MatchRecording.Fingerprint(same.Opening))}");
         }
 
-        private static Arm Exercise(int pair, int scheduled)
+        private static Arm Exercise(int pair, int scheduled, Cost[]? samples = null)
         {
             var peak = ContentionStart(pair,scheduled);
             var d = peak.Game;
@@ -63,14 +69,23 @@ namespace Crossing
             long allocated = 0, high = 0, baseline = GC.GetTotalMemory(false), maxHeap = baseline;
             for (int t = 1; t <= End; ++t)
             {
+                peak.Sample = samples?[t - 1];
                 long bytes = GC.GetAllocatedBytesForCurrentThread();
                 bool waiting = peak.Pending != 0;
                 peak.Before(t);
-                if (pair == 7) d.WatchTick(); else d.Step();
+                using (peak.Time(Part.Step))
+                {
+                    if (pair == 7) d.WatchTick(); else d.Step();
+                }
                 peak.BeforeReport(t);
-                var west = d.View(0);
-                var east = d.View(1);
+                DuelView west, east;
+                using (peak.Time(Part.Views))
+                {
+                    west = d.View(0);
+                    east = d.View(1);
+                }
                 peak.After(t, west, east);
+                if (peak.Sample != null) peak.Sample.Pending = peak.Pending;
                 long delta = GC.GetAllocatedBytesForCurrentThread() - bytes;
                 allocated += delta;
                 high = Math.Max(high,delta);
@@ -125,6 +140,8 @@ namespace Crossing
             }
             arm.Inputs = input.ToArray();
             arm.Archive = RecordedMatch.Hex(MatchRecording.Fingerprint(bytesOnDisk));
+            (arm.HeapStart,arm.HeapHigh,arm.Payload,arm.Drain) = (baseline,maxHeap,peak.Bytes,drain);
+            if (samples != null) return arm;
             Console.WriteLine($"CONTROL pair={pair} mode={(scheduled==Together?"same":"offset")} map={d.BoardCode} seed={history.Seed?.ToString() ?? "reference"} " +
                 $"peak={start+Together} other={start+scheduled} through={d.Tick} peakCount={peak.PeakCount} otherCount={peak.OtherCount} " +
                 $"deliveries={events} lastDamage={(lastDamage < 0 ? -1 : lastDamage+start)} pendingEnd={peak.Pending} " +

@@ -315,10 +315,10 @@ namespace Crossing
 
         // Explicit focus wins. Otherwise defend against nearby armed threats
         // first. Automatic fire never replaces a march or starts a pursuit.
-        private Unit? RidgeAim(Unit u,bool potential=false)
+        private Unit? RidgeAim(Unit u,bool potential=false,int index=-1)
         {
             var grid = candidates?.Ready(this,RidgePhase.Combat)==true ? candidates : null;
-            var target = AimRows(u,potential,grid);
+            var target = AimRows(u,potential,grid,index);
 #if CROSSING_SPATIAL_SHADOW
             if (grid!=null && target!=AimRows(u,potential,null))
                 throw new InvalidOperationException($"Aim mismatch for {u.Id} at {Tick}.");
@@ -326,21 +326,24 @@ namespace Crossing
             return target;
         }
 
-        private Unit? AimRows(Unit u,bool potential,CandidateGrid? grid)
+        private Unit? AimRows(Unit u,bool potential,CandidateGrid? grid,int slot=-1)
         {
             Unit? best = null;
             long nearest = long.MaxValue;
             bool danger = false;
             int x = Round(u.X), y = Round(u.Y), reach = potential && Config.WeatherTicks>0 && Config.Fog
                 ? Math.Min(u.Range,FieldSight(u,true)) : LiveReach(u);
-            var gun=layout.WorldScale ? CombatBody(u) : default;
             int search=layout.WorldScale ? reach+RidgeBody.Bound(u.Kind,Scale) : reach;
+            if (grid!=null && grid.Deferred(slot,search)) return null;
+            var gun=layout.WorldScale ? CombatBody(u) : default;
             bool strict=layout.WorldScale && !potential && u.AttackId>0 &&
                 (u.Speed==0 || (u.Flags&OrderFlags.Direct)!=0);
             Span<uint> rows = stackalloc uint[grid?.Words ?? 0];
             grid?.Targets(rows,x,y,search);
             var scan = new CandidateRows(rows,units.Count,grid==null ? default : grid.Friendly(u.Seat));
-            for (int index=scan.Next(); index>=0; index=scan.Next())
+            int first=scan.Next();
+            if (first<0) grid?.EmptyAim(slot,x,y,search);
+            for (int index=first; index>=0; index=scan.Next())
             {
                 var other=units[index];
                 if (other.Seat == u.Seat || other.Health <= 0) continue;
@@ -382,8 +385,9 @@ namespace Crossing
         private void RidgeCombat()
         {
             PrepareCandidates(RidgePhase.Combat);
-            foreach (var u in units)
+            for (int slot=0;slot<units.Count;slot++)
             {
+                var u=units[slot];
                 u.FiringAt = -1;
                 if (u.Health <= 0 || u.BuildTicks != 0 || u.Damage == 0) continue;
                 if (u.Kind==Hull.Tower && !GridRuns(u)) continue;
@@ -391,7 +395,7 @@ namespace Crossing
                 if(!HasRound(u)) continue;
                 if(u.Kind==Hull.Eccentric && u.Detail.Charge>0) continue;
                 if(FireOnWorks(u) || FireOnFeature(u) || BreachVolley(u)) continue;
-                var target = u.Kind==Hull.Eccentric ? SweepAim(u) : RidgeAim(u);
+                var target = u.Kind==Hull.Eccentric ? SweepAim(u) : RidgeAim(u,index:slot);
                 if (target == null) continue;
                 u.FiringAt = target.Id;
                 if (u.Cooldown != 0) continue;

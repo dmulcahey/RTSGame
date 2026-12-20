@@ -19,10 +19,14 @@ namespace Crossing
             internal readonly bool Available;
             internal int Started, Joined, Fallback, NumericRows, Probes, WorkerRows;
 
-            internal SensorRun(Duel game,bool available=true)
+            internal readonly Random? Schedule;
+            internal int OwnerFirst, WorkerFirst;
+
+            internal SensorRun(Duel game,bool available=true,Random? schedule=null)
             {
                 grid=game.candidates??=new CandidateGrid();
                 Available=available;
+                Schedule=schedule;
                 grid.Attach(this);
             }
 
@@ -97,7 +101,7 @@ namespace Crossing
                 int next=work.Next++;
                 if (!work.Ready) return; // Use the normal direct query.
                 work.Rows.AsSpan(next*Words,Words).CopyTo(rows);
-                if (Probes>=0) CheckRow(game,index,rows);
+                if (Probes>=0 || run.Schedule!=null) CheckRow(game,index,rows);
                 completed=true;
             }
 
@@ -114,7 +118,8 @@ namespace Crossing
                 {
                     next=expected.Next();
                     if (selected.Next()!=next)
-                        throw new InvalidOperationException($"Sensor row changed at actor {index}");
+                        throw new InvalidOperationException($"Sensor row changed at tick {game.Tick}, seat {block!.Seat}, " +
+                            $"target {game.units[index].Id}, roster index {index}");
                 } while (next>=0);
             }
 
@@ -124,13 +129,18 @@ namespace Crossing
                     EvaluateSensor(work.Targets[i],work.Rows.AsSpan(i*Words,Words));
             }
 
+            private enum SensorOrder { Concurrent, OwnerFirst, WorkerFirst }
+
             private bool Dispatch(SensorBlock work,SensorRun run)
             {
                 run.NumericRows+=work.Count;
                 if (!run.Available || work.Count<2) { ++run.Fallback; return false; }
-                // Alternate which thread receives the long slice. Neither
-                // the completion order nor a single-row tail changes order.
-                int split=(run.Started&1)==0 ? 1 : work.Count-1;
+                // Keep the alternating extreme splits as a control. Seeded runs
+                // also force both completion orders without races or sleeps.
+                int split=run.Schedule?.Next(1,work.Count) ?? ((run.Started&1)==0 ? 1 : work.Count-1);
+                var order=run.Schedule==null ? SensorOrder.Concurrent :
+                    (SensorOrder)run.Schedule.Next((int)SensorOrder.WorkerFirst+1);
+                if (order==SensorOrder.OwnerFirst) { EvaluateRows(work,0,split); ++run.OwnerFirst; }
                 var done=new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (!ThreadPool.QueueUserWorkItem(_ =>
                 {
@@ -138,7 +148,7 @@ namespace Crossing
                     catch (Exception error) { done.SetException(error); }
                 })) { ++run.Fallback; return false; }
                 ++run.Started;
-                try { EvaluateRows(work,0,split); }
+                try { if (order==SensorOrder.Concurrent) EvaluateRows(work,0,split); }
                 finally
                 {
                     try
@@ -148,6 +158,7 @@ namespace Crossing
                     }
                     finally { ++run.Joined; }
                 }
+                if (order==SensorOrder.WorkerFirst) { EvaluateRows(work,0,split); ++run.WorkerFirst; }
                 run.WorkerRows+=work.Count-split;
                 return true;
             }
@@ -523,6 +534,7 @@ namespace Crossing
         private static void SensorTrace()
         {
             var opening=PlayedSensors();
+            SensorSchedules(opening);
             var practice=opening.Practice(opening.EndTick);
             using var origin=practice.Record(12,3,watch:true);
             var prefix=origin.Capture();
@@ -605,6 +617,68 @@ namespace Crossing
             Console.WriteLine($"Sensor live actors={one.ActorMembership.Field} ticks={prefix.EndTick}..{one.Tick} " +
                 $"inputs={played.InputCount} stops={stops} batches={run.Joined} workerRows={run.WorkerRows}/{run.NumericRows} " +
                 $"probes={run.Probes} archive={ScenarioFiles.Hash(bytes)} state={played.FinalFingerprint}");
+        }
+
+        // Reuse the paid scouts. A second legal order overwrites a one-operation
+        // fault on the same tick, before the next recorded fingerprint.
+        private static void SensorSchedules(RecordedMatch opening)
+        {
+            var game=opening.Fork(opening.EndTick);
+            using var capture=game.Record(8,4,watch:true,seed:opening.Seed);
+            int hq=Own(game,0,Hull.Base).Id;
+            var goal=game.View(0).Layout.Approach(0,0);
+            Order(game,0,Maneuver.Rally,hq,goal.X,goal.Y);
+            Advance(game,2);
+            int faultTick=game.Tick;
+            Order(game,0,Maneuver.Rally,hq,goal.X,goal.Y);
+            Advance(game,2);
+            var match=capture.Capture();
+            Require(!match.Staged && match.Marks[1].Tick>faultTick,"Sensor control needs a gap between marks");
+            foreach (int seed in new[]{11,7237})
+            {
+                int owner=0,worker=0,concurrent=0;
+                void Observe(Duel trial,bool inject)
+                {
+                    var schedule=new Random(seed);
+                    var direct=match.Open(match.StartTick,0);
+                    if (inject) trial.InjectRallyOffset(hq,faultTick,RidgePhase.Combat);
+                    trial.PhaseChanged+=phase=>
+                    {
+                        if (phase!=RidgePhase.Idle) return;
+                        var (end,count,_)=ReplayDivergence.Next(match,direct);
+                        direct.Advance(end,count);
+                        using (var run=new Duel.SensorRun(trial,schedule:schedule))
+                        {
+                            for (int seat=0;seat<RidgeMap.Players;++seat)
+                            {
+                                var reference=direct.Game.SensorReport(seat,true).View;
+                                // Only the owner sees the changed rally coordinate.
+                                if (inject && end==faultTick && count==1 && seat==0)
+                                    ++reference.Units.Single(u=>u.Id==hq).RallyX;
+                                Require(SeatPacket(reference).SequenceEqual(SeatPacket(trial.View(seat))),
+                                    $"Sensor packet seed {seed}, tick {end}/{count}, seat {seat}");
+                            }
+                            Require(run.Joined==RidgeMap.Players && run.Fallback==0,"Seeded split did not run");
+                            owner+=run.OwnerFirst;
+                            worker+=run.WorkerFirst;
+                            concurrent+=run.Joined-run.OwnerFirst-run.WorkerFirst;
+                        }
+                        Require(!trial.HasSensorRun && !trial.SensorsCurrent,"Sensor schedule survived reset");
+                    };
+                }
+                Require(ReplayDivergence.First(match,d=>Observe(d,false))==null && owner>0 && worker>0 && concurrent>0,
+                    $"Seed {seed} missed a completion order or changed authority");
+                var recovered=match.Open(match.StartTick,0);
+                Observe(recovered.Game,true);
+                recovered.Advance(match.EndTick,match.InputCount);
+                Require(recovered.Game.SaveState().SequenceEqual(game.SaveState()),"Transient fault failed to clear");
+                var diff=ReplayDivergence.First(match,d=>Observe(d,true));
+                Require(diff!=null && diff.Tick==faultTick && diff.Applied==1 && diff.RelatedInput==0 &&
+                    diff.Phase==RidgePhase.Travel && diff.Field==new ReplayDivergence.Field(hq,"RallyX",goal.X,goal.X+1),
+                    $"Missed transient divergence, seed {seed}, tick {faultTick}/1: {diff}");
+                Console.WriteLine($"PASS sensor seed={seed} ownerFirst={owner} workerFirst={worker} concurrent={concurrent} " +
+                    $"tick={diff!.Tick}/{diff.Applied} {diff.Phase} actor={hq} {diff.Field} recovered={match.EndTick}");
+            }
         }
 
         private static void SensorPlayback(RecordedMatch played,RecordedMatch prefix)
@@ -800,6 +874,7 @@ namespace Crossing
 
         internal static void CandidateChecks()
         {
+            AimExpiryChecks();
             StandardVolleyHistory();
             ReducedVolleyHistory();
             Scenario.Isolated(() =>

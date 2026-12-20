@@ -13,16 +13,21 @@ namespace Crossing
         private static void Cut(Peak p, bool zoom)
         {
             var d=p.Game;
-            var lens=new RidgeWatch.Lens();
-            var initial=lens.Read(d,1);
-            var west=lens.Read(d,0);
+            DuelView initial, west;
+            float far, near;
+            using (p.Time(Part.Operation))
+            {
+                var lens=new RidgeWatch.Lens();
+                initial=lens.Read(d,1);
+                west=lens.Read(d,0);
+                var map=west.Layout;
+                far=RidgeLensFit.Board(.001f*map.Margin,.0005f*(map.Bottom-map.Top),
+                    RidgeLensFit.PublicHeight(.25f,map.Scale),65,39,16f/9);
+                near=RidgeLensFit.Body(map.Scale.For(west.Own,zoom?Hull.Scout:Hull.Patrol),1,41,39,16f/9);
+            }
             Require(initial.Seat==1 && west.Seat==0 && !west.PublicAudience &&
                 west.EffectsThrough==west.EventSerial && west.Units.Select(c=>c.Id)
                     .SequenceEqual(d.View(0).Units.Select(c=>c.Id)), "Cut carried prior seat's cues or roster");
-            var map=west.Layout;
-            float far=RidgeLensFit.Board(.001f*map.Margin,.0005f*(map.Bottom-map.Top),
-                RidgeLensFit.PublicHeight(.25f,map.Scale),65,39,16f/9);
-            float near=RidgeLensFit.Body(map.Scale.For(west.Own,zoom?Hull.Scout:Hull.Patrol),1,41,39,16f/9);
             Require(far>near && near>0, "Camera travel");
             p.OtherCount++;
             p.Detail=$"lens={(zoom?"zoom":"cut")} near={near} far={far}";
@@ -82,8 +87,13 @@ namespace Crossing
                     Require(p.PeakCount==2, $"Naval crossfire {p.PeakCount} at gap {gap}");
                 }
                 if(t!=at) return;
-                var checkpoint=d.SaveState();
-                var restored=Duel.RestoreState(checkpoint,d.Scale);
+                byte[] checkpoint;
+                Duel restored;
+                using (p.Time(Part.Operation))
+                {
+                    checkpoint=d.SaveState();
+                    restored=Duel.RestoreState(checkpoint,d.Scale);
+                }
                 Require(restored.SaveState().SequenceEqual(checkpoint) &&
                     SeatPacket(w).SequenceEqual(SeatPacket(restored.View(0))) &&
                     SeatPacket(e).SequenceEqual(SeatPacket(restored.View(1))), "Naval checkpoint drift");
@@ -98,11 +108,12 @@ namespace Crossing
             var d=p.Game;
             var tickets=new HashSet<(int,int)>();
             var arrivals=new HashSet<int>();
+            bool validTickets=true;
             d.OrderChanged+=r=>
             {
-                if(r.Stage==RidgeOrderStage.Reserved) Require(tickets.Add((r.Seat,r.Ticket)),"Duplicate purchase");
+                if(r.Stage==RidgeOrderStage.Reserved) validTickets &= tickets.Add((r.Seat,r.Ticket));
                 if(r.Stage==RidgeOrderStage.Completed)
-                    Require(tickets.Remove((r.Seat,r.Ticket)) && arrivals.Add(r.Actor),"Lost or repeated arrival");
+                    validTickets &= tickets.Remove((r.Seat,r.Ticket)) && arrivals.Add(r.Actor);
             };
             for(int seat=0;seat<2;seat++)
             {
@@ -127,14 +138,16 @@ namespace Crossing
                 }
             }
             Advance(d,job.Duration+job.DeployTicks-1);
-            Require(tickets.Count==2 && arrivals.Count==0,"Arrival window");
+            Require(validTickets && tickets.Count==2 && arrivals.Count==0,"Arrival window");
             Require(salvo.Count==8 && salvo.Values.All(id=>d.View(0).Units.Any(u=>u.Id==id)), $"Missing gun target, staged {salvo.Count}, visible {salvo.Values.Count(id=>d.View(0).Units.Any(u=>u.Id==id))}");
             p.Before=t=>
             {
-                if(t==at) foreach(var s in salvo) Order(d,0,Maneuver.Attack,s.Key,s.Value);
+                if(t==at) using (p.Time(Part.Operation))
+                    foreach(var s in salvo) Order(d,0,Maneuver.Attack,s.Key,s.Value);
             };
             p.After=(t,w,e)=>
             {
+                Require(validTickets,"Duplicate purchase, lost or repeated arrival");
                 if(t==Together)
                 {
                     p.PeakCount=arrivals.Count;
@@ -177,7 +190,8 @@ namespace Crossing
             Require(army.Count==32, "Staged march population");
             p.Before=t=>
             {
-                if(t==at) foreach(var unit in army) March(d,0,unit.Key,(unit.Value.X+1300,unit.Value.Y));
+                if(t==at) using (p.Time(Part.Operation))
+                    foreach(var unit in army) March(d,0,unit.Key,(unit.Value.X+1300,unit.Value.Y));
             };
             p.After=(t,w,e)=>
             {
@@ -216,8 +230,8 @@ namespace Crossing
             // recorded ticks also show this exact reveal in Watch playback.
             p.BeforeReport=t=>
             {
-                if(t==Together || t==3) d.SetObserverFixture(scout,target);
-                if(t==2 || t==4) d.SetObserverFixture(scout,source);
+                if(t<=4) using (p.Time(Part.Fixture))
+                    d.SetObserverFixture(scout,t==Together || t==3 ? target : source);
             };
             p.After=(t,w,e)=>
             {

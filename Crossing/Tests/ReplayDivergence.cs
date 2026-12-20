@@ -44,11 +44,8 @@ namespace Crossing
 
         internal static Difference? First(RecordedMatch source, Action<Duel> configure)
         {
-            try { Replay(source, source.Open(source.StartTick, 0), configure, source.EndTick, source.InputCount); return null; }
-            catch (InvalidDataException) { source.Verify(); } // Reject a broken control before attribution.
-
-            // Only after a failed normal replay. Check each operation, including
-            // multiple orders at one tick, so later convergence cannot mask drift.
+            // This diagnostic compares every operation. A normal replay can
+            // pass all recorded marks after a later order repairs a transient.
             var expected = source.Open(source.StartTick, 0);
             var actual = source.Open(source.StartTick, 0);
             configure(actual.Game);
@@ -58,11 +55,16 @@ namespace Crossing
                 var (end, count, input) = Next(source, expected);
                 expected.Advance(end, count);
                 try { actual.Advance(end, count); }
-                catch (InvalidDataException) when (actual.Tick == end && actual.Applied == count) { }
+                catch (InvalidDataException) when (actual.Tick == end && actual.Applied == count)
+                {
+                    // Only a mismatched state at a mark can be localized below.
+                    if (expected.Game.SaveState().AsSpan().SequenceEqual(actual.Game.SaveState())) throw;
+                }
                 if (input && source.Input(applied).Origin == InputOrigin.Fixture) configure(actual.Game);
                 var observed = actual.Game.SaveState();
                 if (expected.Game.SaveState().AsSpan().SequenceEqual(observed)) continue;
 
+                source.Verify(); // Reject a broken control before attribution.
                 var (phase, field) = Locate(source, configure, tick, applied, end, count);
                 // For a simulation step the most recent accepted actor order is
                 // context only. A matching actor ID does not establish causality.
@@ -76,7 +78,7 @@ namespace Crossing
                 return new Difference(end, count, phase, field, related,
                     Reduce(source, configure, related ?? applied, end, count, observed));
             }
-            throw new InvalidDataException("Candidate divergence did not reproduce.");
+            return null;
         }
 
         // Bisect the removable input prefix. Keep a cut only when replaying the

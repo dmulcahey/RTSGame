@@ -108,12 +108,100 @@ namespace Crossing
                 if (!completed) EvaluateSensor(game.SensorBounds(game.units[index]),rows);
             }
 
+            // Only an empty hostile broad phase is reusable. The padded grid
+            // already covers every opposing body's rounded, rotated reach.
+            // Keep no targets or viewer data and never defer a live decision.
+            private struct AimWindow
+            {
+                internal int Id, Seat, X, Y, Speed, Range, Search, Wake;
+                internal Hull Kind;
+                internal long Generation;
+            }
+            private AimWindow[] windows=Array.Empty<AimWindow>();
+            private RidgeMap? topology;
+            private int roster, rules, observedTick, step, quiet;
+            private long generation;
+            private bool tracking;
+
+            partial void ConfigureExpiry(int count,ref bool enabled);
+            partial void CountExpiry(int id,bool skipped);
+            partial void CountTargetWork(int cells,int links);
+
+            // Recheck all physical assumptions inside the grid build before
+            // any skip. Adjacent steps may differ by one rounding unit. A
+            // jump, replacement (even in-place), missed pass, changed speed,
+            // rule or bridge invalidates all prior deadlines in constant time.
+            private bool BeginExpiry(Duel game)
+            {
+                // Pay for validating the whole roster only while most slots
+                // yielded an empty hostile query on the preceding pass.
+                bool continuous=game.Tick==observedTick+1 && game.CurrentPassages==topology &&
+                    game.ConfigRevision==rules && roster==game.units.Count;
+                bool enabled=continuous && quiet>game.units.Count-quiet;
+                quiet=0;
+                ConfigureExpiry(game.units.Count,ref enabled);
+                if (!continuous || !tracking) generation++;
+                tracking=enabled;
+                topology=game.CurrentPassages;
+                observedTick=game.Tick;
+                rules=game.ConfigRevision;
+                roster=game.units.Count;
+                if (tracking && windows.Length<roster)
+                    windows=new AimWindow[Math.Max(roster,windows.Length*2)];
+                return tracking;
+            }
+
+            private void ObserveMotion(Unit actor,int index)
+            {
+                ref var w=ref windows[index];
+                int x=Round(actor.X),y=Round(actor.Y);
+                if (w.Id!=actor.Id || w.Seat!=actor.Seat || w.Kind!=actor.Kind ||
+                    w.Speed!=actor.Speed || w.Range!=actor.Range ||
+                    Math.Abs(x-w.X)>step || Math.Abs(y-w.Y)>step) generation++;
+                w.Id=actor.Id; w.Seat=actor.Seat; w.Kind=actor.Kind;
+                w.Speed=actor.Speed; w.Range=actor.Range;
+                w.X=x; w.Y=y;
+            }
+
+            internal bool Deferred(int index,int search)
+            {
+                if (index<0 || !tracking) return false;
+                ref var w=ref windows[index];
+                bool skip=w.Generation==generation && w.Search==search && observedTick<w.Wake;
+                if (skip) ++quiet;
+                CountExpiry(w.Id,skip);
+                return skip;
+            }
+
+            // Exhausting the hostile rows before testing targets proves that
+            // no opposing padded footprint touched any searched cell. On
+            // each axis at most two per-tick steps can close that margin.
+            // Wake on equality. At a clamped map edge a negative margin
+            // simply leaves the next query due.
+            internal void EmptyAim(int index,int x,int y,int search)
+            {
+                if (index<0) return;
+                ++quiet;
+                if (!tracking) return;
+                int a=x-search,b=x+search,c=y-search,d=y+search;
+                int dx=Math.Min(a-(left+Pitch*Column(a)),left+Pitch*(Column(b)+1)-b);
+                int dy=Math.Min(c-(top+Pitch*Row(c)),top+Pitch*(Row(d)+1)-d);
+                int margin=Math.Min(dx,dy);
+                if (margin<=2*step) return;
+                ref var w=ref windows[index];
+                w.Generation=generation;
+                w.Search=search;
+                w.Wake=(int)Math.Min(int.MaxValue,(long)observedTick+(margin-1)/(2*step)+1);
+            }
+
             internal void Build(Duel game,RidgePhase phase)
             {
                 Reset(game);
                 // Obstructions read only the travel pass. Combat rebuilds
                 // for all targets, including fixed structures, in this pool.
                 bool travel = phase == RidgePhase.Travel;
+                bool observe=!travel && BeginExpiry(game);
+                int fastest=0;
                 int words=Words-summary;
                 if (!travel)
                 {
@@ -125,10 +213,16 @@ namespace Crossing
                 {
                     var actor = game.units[i];
                     if (travel && actor.Speed<=0) continue;
+                    if (observe)
+                    {
+                        ObserveMotion(actor,i);
+                        fastest=Math.Max(fastest,actor.Speed);
+                    }
                     if (!travel) friendly[actor.Seat*words+(i>>5)]|=1u<<(i&31);
                     int r = travel ? Pad(game.Scale,actor.Kind) : RidgeBody.Bound(actor.Kind,game.Scale)+1;
                     Mark(i,Column(actor.X-r),Row(actor.Y-r),Column(actor.X+r),Row(actor.Y+r));
                 }
+                if (observe) step=(fastest+Rate-1)/Rate+1;
                 pass = phase;
                 revision = game.Revision;
             }
@@ -202,10 +296,12 @@ namespace Crossing
             {
                 rows.Slice(0,summary).Clear();
                 int a=Column(x0), b=Column(x1), first=Row(y0), last=Row(y1);
+                CountTargetWork((b-a+1)*(last-first+1),0);
                 for (int y=first;y<=last;++y)
                 for (int x=a;x<=b;++x)
                     for (int p=heads[y*width+x];p!=0;)
                     {
+                        CountTargetWork(0,1);
                         ref var link=ref links[p-1];
                         Include(rows,link.Word,link.Bits);
                         p=link.Next;

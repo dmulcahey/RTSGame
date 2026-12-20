@@ -44,7 +44,10 @@ namespace Crossing
                     Require(hit.Serial==expected.Count+1,"Authority event gap before release");
                     expected.Add(hit);
                 }
-                Require(expected.Count==west.EventSerial && sender.Send(west),"Sender rejected held events");
+                Require(expected.Count==west.EventSerial,"Held event serial mismatch");
+                bool sent;
+                using(p.Time(Part.Views)) sent=sender.Send(west);
+                Require(sent,"Sender rejected held events");
                 // Compute the eligible suffix from the submitted tick, independent
                 // of the packet's own cutoff and the later pump release tick.
                 while(retired<expected.Count && west.Tick-expected[retired].Tick>=BattleEvent.Lifetime) retired++;
@@ -82,20 +85,30 @@ namespace Crossing
                 }
                 if(t!=at) return;
                 using var stream=new MemoryStream();
-                sender.Start(stream,gzip:true);
-                sender.Complete();
+                using(p.Time(Part.Operation))
+                {
+                    sender.Start(stream,gzip:true);
+                    sender.Complete();
+                }
                 Require(sender.Failure=="" && sender.SentFrames==1,"Replacement snapshot");
                 p.Bytes=checked((int)stream.Length);
                 stream.Position=0;
                 using var r=new BinaryReader(stream);
                 var rx=new DuelTransport.Receiver();
                 Require(r.ReadByte()==DuelTransport.Gzip,"Compressed recovery");
-                var actual=rx.Unpack(r,null,out var answers);
+                DuelView actual;
+                (long,RidgeOrderResult)[] answers;
                 var snapshot=frozen!;
+                bool acknowledged;
+                using(p.Time(Part.Operation))
+                {
+                    actual=rx.Unpack(r,null,out answers);
+                    acknowledged=sender.CanDefer(snapshot.EventSerial) && rx.Acknowledge==1 &&
+                        sender.Acknowledge(rx.Acknowledge);
+                }
                 Require(stream.Position==stream.Length && actual.Tick==snapshot.Tick && actual.EventSerial==w.EventSerial &&
                     actual.EventSerial==expected.Count && actual.KeepAlloy==40 && answers.SequenceEqual(results) &&
-                    results.Count==2 && sender.CanDefer(snapshot.EventSerial) && rx.Acknowledge==1 &&
-                    sender.Acknowledge(rx.Acknowledge) && sender.Acknowledged==1,
+                    results.Count==2 && acknowledged && sender.Acknowledged==1,
                     "Missing decisions, acknowledgement or recovery fence");
                 Require(retired>0 && retired<expected.Count && expected[0].Lethal &&
                     expected.Take(retired).All(hit=>hit.Tick==1 && hit.Damage>0) &&
@@ -163,7 +176,7 @@ namespace Crossing
             int cursor=capture.InputCount;
             p.Before=t=>
             {
-                if(t==Together) d.ContentionReload(added,at);
+                if(t==Together) using (p.Time(Part.Fixture)) d.ContentionReload(added,at);
             };
             p.After=(t,w,e)=>
             {
