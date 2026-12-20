@@ -1,9 +1,9 @@
 {
-  "blend_sha256": "f2281b7c98236db5add5c1af54ca91971b776223adadfb4cbb76e40efa9bbc6c",
+  "blend_sha256": "a83a200749fbdcb7e0e447f0d55272cc68d01c3aa0402a59c0e94c1434f16267",
   "inputs": {
-    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkerCU_LOD0.asset": "c58c0bd37fea0b79ff0dbd1413976b1b83bab9cb83041b4259b7ebe58a06fb99",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkerCU_LOD0.asset": "86db86f2e1716c5e181db7e5944954497f80ee2b24fc25ecaaee5a3c58a6c0de",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WorkerCU_LOD0.asset.meta": "e587eecd58a73d9a3fe07bcda2b8c5d29c232d484e261bbe4d2691cb2e4b9121",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkerCU_LOD1.asset": "6479518d599b935820218dccfdf5b3329867f90f29786ff24d308c05bf8dfc89",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WorkerCU_LOD1.asset": "9929d466db019b97208bb525fa1e39e5a370847caec6cd09e66c8c0cda9042a9",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WorkerCU_LOD1.asset.meta": "f7a0cedb31355833da281c40e1b0df827e54d7e82ae3afc37919bdbd26fa3b2a",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WorkerCU_LOD2.asset": "fa5ac3e4d8444bba328607827a0f098cce65b3f9525509cc901bde6575581b92",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WorkerCU_LOD2.asset.meta": "e4f8a6817f6ce235e9d4b39fa26c49c54e022fbd96726a75538ae99064cd6291"

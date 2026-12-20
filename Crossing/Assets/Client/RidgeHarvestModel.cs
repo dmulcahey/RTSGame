@@ -114,10 +114,16 @@ namespace Crossing
                 // Lower the edge at the seam. No ore appears until the debit.
                 // Charge records the extraction tick, including a stopped load.
                 float volume=Volume(unit);
-                float curl=volume>0 ? Since(clock,unit.Detail.Charge,.75f) : 1;
-                float folded=Cutting(unit) ? 1-Ease(Cut(unit)*3) : Ease(curl);
-                lowered=Cutting(unit) && folded<=.001f;
-                bowl.localRotation=Quaternion.Euler(-97*folded,0,0);
+                // Curl to the hopper, then bring the empty tool back to
+                // road clearance. Both halves use the reported pickup tick.
+                const float pourSeconds=.75f, dumpAngle=97, travelAngle=9;
+                float phase=volume>0 ? 2*Since(clock,unit.Detail.Charge,2*pourSeconds) : 2;
+                float curl=Mathf.Min(phase,1);
+                float lift=Cutting(unit) ? 1-Ease(Cut(unit)*3) : 1;
+                lowered=Cutting(unit) && lift<=.001f;
+                float angle=phase<1 ? dumpAngle*Ease(curl)
+                    : Mathf.Lerp(dumpAngle,travelAngle,Ease(phase-1))*lift;
+                bowl.localRotation=Quaternion.Euler(-angle,0,0);
                 float feed=Ease(Mathf.InverseLerp(.55f,1,curl));
                 float size=Ore(scoop,volume*(1-feed));
                 // A smaller bite nests deeper in the curved liner. Local
