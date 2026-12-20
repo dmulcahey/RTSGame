@@ -571,17 +571,14 @@ namespace Crossing
         internal const float IntakeZ = -56, IntakeHalfWidth = 2.05f, IntakeBed = -2.03f;
         internal static readonly float IntakeHead = RiverX(Bank, IntakeZ) - 1.36f;
 
-        // The existing bank trees and the editor's reusable hillside
-        // crowns share the folded spray and the same anchored fork.
-        internal static void PineSpray(ValleyMesh leaves, Vector3 start, Vector3 reach, Vector3 wing,
-                                       float drop, float bias, uint heart, uint tip, bool inner, bool forks)
+        // The riverbank follows the bent stem at each site. Reuse the folded
+        // conifer spray for both the outer forks and the hanging inner growth.
+        private static void PineSpray(ValleyMesh leaves, Vector3 start, Vector3 reach, Vector3 wing,
+                                      float drop, float bias, uint heart, uint tip, bool forks)
         {
             Vector3 Up(float y) => new Vector3(0, y, 0);
             Vector3 tilt = Up(wing.magnitude * (.31f + 2 * bias));
             RidgeGrove.Spray(leaves,start,reach,wing + tilt,drop,heart,tip,.37f,2);
-            if (inner)
-                leaves.Blade(start,start + reach * .37f - Up(drop * .23f),
-                    wing * .53f - tilt,start + reach * .77f - Up(drop * .68f),heart,tip,.27f);
             if (!forks) return;
             for (int s = -1; s <= 1; s += 2)
             {
@@ -2664,12 +2661,22 @@ namespace Crossing
                 Color shade = LinearTint(heart);
                 Color dark = LinearTint(larch ? 0x976835U : 0x355c46U);
                 Color light = LinearTint(larch ? 0xc89545U : 0x5a7958U);
-                // A dark, narrow inner crown bridges gaps between wind-swept
-                // branches. The higher shoulder hides the trunk from above.
-                Vector3 shoulder = Axis(low + .14f);
-                float heartWidth = height * width * (ridge ? .54f : 1);
-                needles.Pipe(Axis(low - .08f), shoulder, heartWidth * .135f, heart, 7, 3.2f, false);
-                needles.Pipe(shoulder, peak, heartWidth * .435f, deep, 7, .017f, false);
+                if (!ridge)
+                {
+                    // Only the older untextured ground needs a solid crown.
+                    Vector3 shoulder = Axis(low + .14f);
+                    float heartWidth = height * width;
+                    needles.Pipe(Axis(low - .08f), shoulder, heartWidth * .135f, heart, 7, 3.2f, false);
+                    needles.Pipe(shoulder, peak, heartWidth * .435f, deep, 7, .017f, false);
+                }
+                else
+                {
+                    // Keep the original peak above the three drooping tips.
+                    Vector3 leader = Axis(.91f);
+                    RidgeGrove.Spray(needles, leader, peak - leader,
+                        Vector3.Cross(lean.normalized, Vector3.up) * (.022f * height),
+                        0, deep, larch ? 0xc9984eU : 0x6f8963U, .41f, 2);
+                }
                 int count = branches >= 24 ? branches + 9 : branches + 2;
                 for (int i = 0; i < count; i++)
                 {
@@ -2688,7 +2695,21 @@ namespace Crossing
                     if (ridge)
                     {
                         PineSpray(needles, start, reach, side * fan, droop, bias, heart,
-                            larch ? 0xb68942u : (i % 3 == 0 ? 0x718455u : 0x486846u), near, detailed);
+                            larch ? 0xb68942u : (i % 3 == 0 ? 0x718455u : 0x486846u), detailed);
+
+                        // Stagger short, descending fans around the same joint.
+                        // Sparse trees need both flanks. Reuse the limb variation
+                        // so a change of crown cannot reseed either bank.
+                        float radius = height * width * spread * (.58f + bias);
+                        float fall = height * (.126f - .071f * level);
+                        for (int s = 1; s >= (branches < 24 ? -1 : 1); s -= 2)
+                        {
+                            Vector3 inward = side * (.87f * s) - arm * .5f;
+                            Vector3 edge = Vector3.Cross(inward, Vector3.up) * (radius * .81f);
+                            Vector3 limb = inward * radius - Up(fall * (.62f + s * bias));
+                            RidgeGrove.Spray(needles, start, limb, edge + Up(radius * bias),
+                                fall * .38f, heart, deep, .27f, 2);
+                        }
                         continue;
                     }
                     if (detailed)

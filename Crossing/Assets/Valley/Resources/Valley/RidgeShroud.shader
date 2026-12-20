@@ -26,6 +26,7 @@ Shader "Crossing/RidgeShroud"
             #pragma fragment Fragment
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
+            #include "Atmosphere.hlsl"
 
             TEXTURE2D(_Sight); SAMPLER(sampler_Sight);
             TEXTURE2D(_Ground); SAMPLER(sampler_Ground);
@@ -49,10 +50,10 @@ Shader "Crossing/RidgeShroud"
             // limit so the soft shoulder can only extend onto known ground.
             // Limit the wide lobe to keep narrow authorized openings legible.
             static const float ShoulderLimit = .78;
-            half2 Coverage(float2 uv)
+            half2 Coverage(float2 uv, float surfaceY, float localView)
             {
                 float2 cell = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv,0).rg;
-                float2 wide = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv,1.65).rg;
+                float2 wide = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv,2.18).rg;
                 cell.x = 1.-cell.x;
                 wide.x = 1.-wide.x;
                 // Vary only the shoulder, not the sample coordinates. The
@@ -61,8 +62,29 @@ Shader "Crossing/RidgeShroud"
                 float2 xz = uv*_Survey.zw+_Survey.xy;
                 float tide = SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,xz/55.,2.).b;
                 float strength = clamp(1.+1.55*(tide-.5),.83,1.20);
-                float2 shoulder = ShoulderLimit*smoothstep(.015,.36,wide*strength);
-                return lerp(shoulder,1.,smoothstep(0.,.23,cell));
+                float2 shoulder = ShoulderLimit*smoothstep(.015,.34,wide*strength);
+                float2 required = smoothstep(0.,.23,cell);
+                // Resolve nearby opaque silhouettes above the public grade.
+                // A road marking stays in the bank. Only the extra feather
+                // inside a currently visible cell can yield to a raised part.
+                // Memory and unknown cells have required.x == 1. This
+                // adjustment cannot change either of those states.
+                UNITY_BRANCH if(localView>0. && required.x<1. && shoulder.x>0.)
+                {
+                    float grade = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv,0).r;
+                    float raised = smoothstep(.04,.18,surfaceY-max(grade,_WaterLevel));
+                    shoulder *= 1.-localView*raised*(1.-required.x);
+                }
+                return lerp(shoulder,1.,required);
+            }
+
+            // A bank seen almost edge-on scatters the same sky as the valley.
+            // Keep it conspicuous from above. Neither the horizon nor the
+            // low-detail fallback uses the silhouette depth.
+            half3 MistColour(half4 volume, half3 shade, half3 air, half level)
+            {
+                half3 cloud=lerp(shade,volume.rgb/max(volume.a,.001h),saturate(volume.a*4));
+                return lerp(cloud,air,level*(.91h-.32h*volume.a));
             }
 
             // Reuse the river spray's tileable slope and density channels.
@@ -97,88 +119,113 @@ Shader "Crossing/RidgeShroud"
                 float2 p = world.xz - _Survey.xy;
                 float2 outside = max(-p,p-_Survey.zw);
                 float edge = max(outside.x,outside.y);
-                // The sky and distant backdrop can share mist in front of
-                // the shore. Neither has a cell in the exploration sheet.
-                bool backdrop = farPlane || edge >= 106 || (edge>0 && world.y >= _Top);
-                if (backdrop && (_MistDetail<.5 || (eye.y>=_Top && world.y>=_Top))) return 0;
-                half2 cover = max(Coverage(p/_Survey.zw),smoothstep(0.,12.,edge));
-                if(!backdrop && cover.x<.001h) return 0;
-
-                // March from the eye. At grazing angles a leaf or a rock
-                // clips the last segment without shifting the foreground
-                // samples across the visibility boundary.
                 // Derive direction from a fixed clip depth. Even rounding
                 // on the eye ray must not depend on an obscured silhouette.
                 float3 ray = normalize(ComputeWorldSpacePosition(uv,.5,UNITY_MATRIX_I_VP)-eye);
+                // At command tilt finish the entire bank over the home
+                // ward before fading to the distant hills. A partly faded
+                // column can trace the paving through an otherwise solid bank.
+                float inland = 22.*smoothstep(.17,.36,-ray.y);
+                float fade=farPlane ? 1. : smoothstep(inland,70.,edge);
+                bool backdrop=fade>=1.;
+                if(backdrop && (_MistDetail<.5 || min(eye.y,world.y)>=_Top)) return 0;
                 float depth = dot(world-eye,ray);
+                float localView=smoothstep(0.,2.,-edge)*(1.-smoothstep(68.,108.,depth));
+                half2 cover=backdrop ? half2(0,0) :
+                    max(Coverage(p/_Survey.zw,world.y,localView),smoothstep(0.,12.,edge));
+                half level=1.-smoothstep(.015,.365,abs(ray.y));
+                // An observed distant roof still has air between it and the
+                // eye. Keep the near field and steep command rays clear.
+                half distant=level*smoothstep(48.,142.,depth);
+                if(!backdrop && cover.x<.001h && distant<.001h) return 0;
                 float down = max(-ray.y,.0001);
                 float start = max(0.,eye.y-_Top)/down;
                 float room = ray.y > 0 ? (_Top-eye.y)/max(ray.y,.0001) :
                     (min(eye.y,_Top)-_WaterLevel)/down;
-                float reach = clamp(room,0.,74.);
+                float reach = clamp(room,0.,74.+38.*level);
                 float surface = clamp(depth-start,0.,reach);
-                // An opaque unknown cell replaces the surface completely.
-                // Stopping the procedural colour at a roof or a railing
-                // would print its outline in the cloud even at alpha one.
-                // Finish the column using only public height and noise there.
-                // The soft outer lobe, memory and backdrop still clip at depth.
-                float opaque = backdrop ? 0. : smoothstep(ShoulderLimit,1.,cover.y)*(1.-smoothstep(0.,70.,edge));
-                float span = surface*(1.-opaque)+reach*opaque;
+                // The unknown fraction always receives the full public
+                // cloud colour. Shortening the ray as opacity falls drew a
+                // bright line along the shoulder of the dark bank. Stop
+                // the remembered fraction separately at the real surface.
+                half unknown=min(cover.x,cover.y);
+                float span=unknown>0 && fade<1. ? reach : surface;
                 float3 origin = eye + ray*start;
-                float grazing = 1.-smoothstep(.12,.4,abs(ray.y));
                 // Anchor the intervals to the eye and ceiling, independent of
-                // the opaque endpoint. A deeper fragment extends only the
-                // final segment. Neither a leaf nor jitter can move an earlier
-                // sample behind it. No temporal history survives a seat cut.
+                // the opaque endpoint. Fixed half intervals remove the
+                // visible screen-door jitter on slow camera moves. No
+                // temporal history survives a seat cut.
                 int steps = _MistDetail>1.5 ? 10 : _MistDetail>.5 ? 6 : 0;
-                float phase = .5 + .6*grazing*(InterleavedGradientNoise(pixel.xy,0)-.5);
-                float stepLen = reach/max(1.,steps-1.+phase);
-                float sightLod = 1.+grazing;
+                float stepLen = reach/max(1.,steps-.5);
+                float sightLod = 1.+level;
                 float2 wind=float2(-.26,.115)*_MistSeconds;
-                half3 sum=0;
-                half density=0;
+                half3 daylight=lerp(half3(1,1,1),half3(.26,.36,.52),_RidgeClimate.z);
+                half3 shade=half3(.073,.098,.121)*daylight;
+                half3 air=shade;
+                UNITY_BRANCH if(level>0)
+                {
+                    half3 horizon=min(ValleySky(ray),1.);
+                    air=lerp(horizon,horizon.ggg,.22h);
+                }
+                half4 column=0;
+                half4 clipped=0;
                 float travel=0;
                 [loop] for(int i=0;i<steps;++i)
                 {
-                    float segment = min(i==0 ? phase*stepLen : stepLen,span-travel);
-                    if(segment<=0. || density>=.998h) break;
+                    float segment = min(i==0 ? .5*stepLen : stepLen,span-travel);
+                    if(segment<=0. || column.a>=.998h) break;
                     float3 at = origin+ray*travel;
+                    float toSurface=surface-travel;
                     travel+=segment;
                     float2 local=at.xz-_Survey.xy;
                     float2 tc=local/_Survey.zw;
                     float h=at.y-SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,tc,0).r;
                     float2 boundary=max(-local,local-_Survey.zw);
                     half known=SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tc,sightLod).r;
-                    half3 sky=SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,(at.xz+wind)/367.,1.7).rgb;
-                    half3 bank=SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,(at.zx+wind.yx*1.45+float2(.51,-.32)*h)/145.+.055*(sky.gr-.5),1.25).rgb;
-                    half3 curl=SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,(at.xz+wind*2.+float2(-.61,.35)*h)/63.+.043*(bank.rg-.5),1.).rgb;
-                    half plume=saturate(.47+2.25*(sky.b-.5)+1.21*(bank.b-.5)+.56*(curl.b-.5));
-                    float roof=6.5+13*plume;
-                    half cap=smoothstep(roof-6.,roof+1.,h);
+                    float2 drift=at.xz+wind;
+                    half3 sky=SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,drift/239.,1.7).rgb;
+                    float2 crosswind=float2(.8*drift.x+.6*drift.y,.8*drift.y-.6*drift.x);
+                    half3 bank=SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,(crosswind+.45*wind+float2(.51,-.32)*h)/89.+.049*(sky.gr-.5),1.25).rgb;
+                    half3 curl=SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,(at.zx+wind.yx*2.+float2(-.51,.26)*h)/37.+.036*(bank.rg-.5),1.).rgb;
+                    half plume=saturate(.5+1.86*(sky.b-.475)+1.38*(bank.b-.475)+.72*(curl.b-.475));
+                    float roof=7.+11*plume;
+                    half cap=smoothstep(roof-7.,roof+3.,h);
                     half skirt=1-smoothstep(0.,27.+40.*sky.b+14.*plume,max(boundary.x,boundary.y));
                     half thickness=(1-cap)*(1-known)*skirt;
-                    half alpha=1.-exp2(-segment*thickness*(.185+.067*plume));
-                    // Shift some rim light to the vertical gradient at low
-                    // angles. Keep the command view's overhead lighting.
-                    half rim=lerp(.25*cap+.18*known,.20*cap+.12*known+.16*saturate(h/roof),grazing);
-                    half light=saturate(.18+.38*plume+rim+.12*(bank.r-.5)+.22*(curl.g-.5));
-                    half3 tone=lerp(half3(.012,.028,.048),half3(.185,.265,.332),light);
-                    tone+=half3(.085,.094,.104)*saturate(4*cap*(1-cap)+(2-grazing)*known*(1-known));
-                    half contribution=(1.-density)*alpha;
-                    sum+=tone*contribution;
-                    density+=contribution;
+                    float extinction=thickness*(.185+.067*plume);
+                    half alpha=1.-exp2(-segment*extinction);
+                    // Pick out folds by height and sunward slope. Lighting
+                    // the survey mask itself printed a bright grid contour.
+                    half slope=dot(bank.rg+curl.gr-1.,_ValleySun.xz);
+                    half light=saturate(.07+.55*plume+.32*cap+.16*slope);
+                    half3 tone=lerp(half3(.024,.043,.066),half3(.201,.246,.287),light);
+                    tone+=half3(.056,.055,.048)*(4*cap*(1-cap));
+                    tone*=daylight;
+                    // The two integrals share every sample. Only the one
+                    // segment containing the surface can split in two.
+                    half4 lightStep=half4(tone,1)*(1.-column.a);
+                    if(toSurface>0. && toSurface<segment)
+                        clipped=column+lightStep*(1.-exp2(-toSurface*extinction));
+                    column+=lightStep*alpha;
+                    if(toSurface>=segment) clipped=column;
                 }
-                if(backdrop) return half4(sum/max(density,.001h),density);
-                // A short ray, a thin plume or reduced detail cannot turn
-                // unknown into a clearer patch than remembered ground. Fade
-                // to the physical volume only beyond the playable survey.
-                half3 cloud=sum/max(density,.001h);
-                cloud=lerp(half3(.040,.075,.110),cloud,saturate(density*5));
-                half3 memory=half3(.022,.054,.089)+cloud*.24h;
-                half unknown=min(cover.x,cover.y);
-                half3 colour=lerp(memory,cloud,unknown/max(cover.x,.001h));
-                half weight=unknown+(cover.x-unknown)*(.43h+.16h*density);
-                return half4(colour,lerp(weight,density,smoothstep(0.,70.,edge)));
+                half3 cloud=MistColour(column,shade,air,level);
+                if(unknown>=1.0h && fade==0.) return half4(cloud,1);
+                half3 physical=MistColour(clipped,shade,air,level);
+                if(backdrop) return half4(physical,clipped.a);
+
+                // Keep unknown, memory and the visible fraction separate.
+                // Only the latter two may be influenced by the surface.
+                half3 memory=half3(.022,.054,.089)+physical*.24h;
+                half recalled=(cover.x-unknown)*(.43h+.16h*clipped.a);
+                // Never let the aerial veil exceed the existing shoulder
+                // cap or dim a clear opening as much as remembered ground.
+                half veil=max(0.0h,ShoulderLimit-cover.x)*distant*(.26h+.31h*clipped.a);
+                half weight=unknown+recalled+veil;
+                half3 colour=cloud*unknown+memory*recalled+physical*veil;
+                colour=lerp(colour,physical*clipped.a,fade);
+                weight=lerp(weight,clipped.a,fade);
+                return half4(colour/max(weight,.001h),weight);
             }
             ENDHLSL
         }
