@@ -24,18 +24,20 @@ namespace Crossing
                 ((bank ? site.LocalHalfY : site.LocalHalfX) * .001f - SocketLength + .008f);
         }
 
-        // Only the field offices and receivers have these banks. Keep the shared
-        // slab and material unchanged for assay, watch and specialist footings.
+        // The receivers have delivery banks. Towers instead key the watch
+        // ring to the same surveyed skirt. Assay and specialist pads keep
+        // the original material without any per-instance properties.
         private static void FinishApron(Transform skirt, RidgeSite site, bool city)
         {
-            if (site.Kind != Hull.Base && site.Kind != Hull.Depot) return;
+            if (site.Kind is not (Hull.Base or Hull.Depot or Hull.Tower)) return;
             var paint = new MaterialPropertyBlock();
             var scale = skirt.localScale;
             paint.SetVector("_ApronSize", new Vector4(site.LocalHalfX * .001f,site.LocalHalfY * .001f,
                 scale.x,scale.z));
             // Outer socket centres in the zero-heading frame used below.
             // Positive local Z is the north delivery face.
-            paint.SetVector("_ApronBanks", new Vector4(Mathf.Abs(Socket(site,0,out _).x),
+            paint.SetVector("_ApronBanks", site.Kind == Hull.Tower ? Vector4.zero :
+                new Vector4(Mathf.Abs(Socket(site,0,out _).x),
                 Mathf.Abs(Socket(site,RidgeLayout.SlotCount,out _).x),
                 Mathf.Abs(Socket(site,PortCount-1,out _).z),RidgeLayout.SlotCount / 2));
             paint.SetVector("_ApronEdge", new Vector4(RidgeFootingCuts.Corner,SocketRadius,
@@ -109,14 +111,14 @@ namespace Crossing
 
             private void Assemble(Transform shell, Material works, Material foliage, RidgeBuildingCabin lifts)
             {
+                var survey = new RidgeSite(true,0,Seat,Kind,0,0,scale:fit.Scale);
+                FinishApron(skirt,survey,fit.City);
                 if (fit.Watch)
                 {
                     if (fit.City) Gallery(shell,works,lifts);
                     else BatteryDrum(shell,works);
                     return;
                 }
-                var survey = new RidgeSite(true,0,Seat,Kind,0,0,scale:fit.Scale);
-                FinishApron(skirt,survey,fit.City);
                 for (int i=0;i<PortCount;i++)
                 {
                     var point = Socket(survey,i,out var normal);

@@ -55,7 +55,7 @@ Shader "Crossing/ValleySurface"
         _Surface("Surface", Float) = 0
         _FlushDeck("Inspection deck", Float) = 0
         [HideInInspector] _SpanBay("Rest station and local deck mask", Vector) = (0,0,0,0)
-        [HideInInspector] _ApronSize("Receiving slab half axes and scale", Vector) = (0,0,0,0)
+        [HideInInspector] _ApronSize("Service slab half axes and scale", Vector) = (0,0,0,0)
         [HideInInspector] _ApronBanks("Outer socket offsets and half count", Vector) = (0,0,0,0)
         [HideInInspector] _ApronEdge("Corner, socket radius, skirt and district", Vector) = (0,0,0,0)
     }
@@ -315,14 +315,21 @@ Shader "Crossing/ValleySurface"
             }
 
             // Rocky Terrain 02 carries loose stones, moss and short grass.
-            // Translate the same colour and normal patch at each vertex of
-            // a triangular grid. Neighbours agree on both shared vertices.
-            // Use the undisturbed footprint across every patch boundary.
+            // The three edge directions of the triangular grid advance by
+            // one, two or minus one quarter turns. Two neighbouring cells
+            // cannot stamp the same stone cluster in the same orientation.
             float3 TurfPatch(float2 cell, float2 uv, float2 dx, float2 dy, out float2 slope)
             {
-                float2 sampleUV = uv + RainColumn(cell).xy; // static cell hash
-                slope = UnpackNormal(SAMPLE_TEXTURE2D_GRAD(_SoilBump,sampler_Stone,sampleUV,dx,dy)).xy;
-                return SAMPLE_TEXTURE2D_GRAD(_Soil,sampler_Stone,sampleUV,dx,dy).rgb;
+                float quarter = 4*frac(dot(cell,float2(.25,.5)));
+                float2 axis = float2(abs(quarter-2)-1,1-abs(quarter-1));
+                float2x2 turn = float2x2(axis.x,-axis.y,axis.y,axis.x);
+                float2 sampleUV = mul(turn,uv) + RainColumn(cell).xy;
+                float2 gx = mul(turn,dx), gy = mul(turn,dy);
+                // Transform the filter footprint with the scan and bring
+                // its normal back to the common XZ frame before blending.
+                float2 patchN = UnpackNormal(SAMPLE_TEXTURE2D_GRAD(_SoilBump,sampler_Stone,sampleUV,gx,gy)).xy;
+                slope = mul(patchN,turn);
+                return SAMPLE_TEXTURE2D_GRAD(_Soil,sampler_Stone,sampleUV,gx,gy).rgb;
             }
 
             float3 TurfScan(float2 p, out float2 slope)
@@ -374,9 +381,15 @@ Shader "Crossing/ValleySurface"
                 float moss = smoothstep(.143,.310,.71*basin+.29*clay+1.45*(bed.g-bed.r));
                 float3 grass = lerp(float3(.213,.163,.082),float3(.068,.142,.061),moss);
                 grass *= clamp(.04+8.6*bed.g+1.32*clay,.46,1.64);
-                // Bare grains and the larger angular stones retain the colour
-                // of the scan instead of taking the whole grass tint.
-                float mineral = smoothstep(.021,.070,bed.b+.36*(bed.r-bed.g));
+                // Soil shows through the low grass at the broken edges of
+                // gravel patches. The cool cover leaves darker exposed roots
+                // than the dry verge. Keep the large clasts and their relief.
+                float bare = bed.b+.36*(bed.r-bed.g);
+                float roots = smoothstep(.018,.041,bare);
+                float3 earth = lerp(float3(.252,.169,.080),float3(.111,.078,.044),moss);
+                earth *= clamp(.42+4.7*bed.g+.72*clay,.6,1.38);
+                grass = lerp(grass,earth,roots*.84);
+                float mineral = smoothstep(.021,.070,bare);
                 float3 stone = bed*float3(1.06,1.17,1.54)+float3(.012,.016,.021);
                 return lerp(grass,stone,mineral);
             }
@@ -925,10 +938,10 @@ Shader "Crossing/ValleySurface"
                 return weights.x > weights.z ? p.zy : p.xy;
             }
 
-            // RidgeWorks receiver only. Dress the existing bevel and skirt in
-            // plate axes so the courses travel with the seat and its heading.
-            void ReceivingApron(Varying i, out float3 albedo, out float3 n,
-                                out float roughness, out float metal, out float wetness)
+            // Follow the existing bevel in plate axes so the courses stay
+            // with the foundation through heading and scale changes.
+            void ServiceApron(Varying i, out float3 albedo, out float3 n,
+                              out float roughness, out float metal, out float wetness, out float3 lamp)
             {
                 float2 p = i.local.xz * _ApronSize.zw;
                 float2 inset = _ApronSize.xy - abs(p);
@@ -944,60 +957,121 @@ Shader "Crossing/ValleySurface"
                 float pores = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,uv*.74).r;
                 float wash = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,uv*.126).r;
 
-                // Close the last course on the coping rather than leaving
-                // slivers of paving at the edges of the smaller depots.
-                float2 span = 2*(_ApronSize.xy-.28);
-                float2 courses = max(1,round(span/float2(1.54,1.21)));
-                float2 size = span / courses;
-                float2 cell = p/size + .5*courses;
-                float2 edge = abs(frac(cell+.5)-.5) * size;
-                float bed = smoothstep(.28-aa*.5,.28+aa*.5,rim);
-                float joint = max(Stripe(edge.x,.012,pixel.x),Stripe(edge.y,.012,pixel.y));
-                float arris = max(Stripe(edge.x-.023,.009,pixel.x),Stripe(edge.y-.023,.009,pixel.y));
-                float tone = SAMPLE_TEXTURE2D_LOD(_Stone,sampler_Stone,floor(cell)*.214,5).r;
-                float3 mineral = lerp(float3(.228,.22,.207),float3(.343,.322,.284),_ApronEdge.w);
-                float3 flag = mineral*(.55+1.08*grain+.57*pores+.75*tone)*(1-.64*joint+.18*arris);
+                lamp = 0;
 
-                // Split the return blocks through the skirt. The five front
-                // and rear couplings have different pitches. The three side
-                // positions use the service stands instead.
-                bool bank = inset.y < inset.x;
-                float along = bank ? p.x : p.y;
-                float da = bank ? pixel.x : pixel.y;
-                float reach = bank ? (p.y>0 ? _ApronBanks.x : _ApronBanks.y) : _ApronBanks.z;
-                float pitch = reach / (bank ? _ApronBanks.w : 1);
-                float station = abs(along - pitch*round(along/pitch));
-                float block = Stripe(station-pitch*.5,.015,da);
-                float3 kerb = mineral*(.83+.82*grain+.72*pores)*(1-.65*block);
-                kerb *= lerp(1,.34+.48*wash,smoothstep(.08,.53,depth));
-                albedo = lerp(kerb,flag,bed)*(1-.74*Stripe(rim-.28,.014,aa));
+                // Both tower plates carry a circular maintenance walk.
+                // The square outside corners stay on the surveyed apron.
+                UNITY_BRANCH if (_ApronBanks.w == 0)
+                {
+                    float city = _ApronEdge.w;
+                    float radius = length(p);
+                    float track = .894*min(_ApronSize.x,_ApronSize.y)-radius;
+                    float footprint = max(pixel.x,pixel.y);
+                    float arc = max(.001,fwidth(radius));
+                    float detail = 1-smoothstep(.019,.08,footprint);
+                    // Fold the 24 wedge joints into a single quadrant.
+                    float sector = atan2(abs(p.y),max(.001,abs(p.x))) * 3.81971863;
+                    float seam = radius*abs(sector-round(sector))*.26179939;
+                    float inside = smoothstep(-arc,arc,track);
+                    float walk = inside*(1-smoothstep(.81,.81+arc,track));
+                    float radial = Stripe(seam,.012,footprint)*smoothstep(.5,1.45,radius);
+                    float joint = max(radial,Stripe(track-.81,.016,arc));
+                    float course = abs(frac(track*.83+.5)-.5)/.83;
+                    joint = max(joint,Stripe(course,.013,arc)*inside);
+                    // Pale vitrified stone in the city, honed basalt on the
+                    // far bank. Both keep a separate, darker coping course.
+                    float3 tile = lerp(float3(.125,.119,.112),float3(.34,.315,.286),city);
+                    tile *= (.56+.81*grain+.68*pores+.5*wash)*(1+.19*walk);
+                    float3 block = tile*lerp(.54,1,inside*top)*(1-.47*joint);
+                    block *= 1-.44*depth;
+                    block *= 1-.74*Stripe(rim-.213,.018,aa);
+                    float3 trim = lerp(float3(.53,.313,.128),float3(.365,.36,.34),city);
+                    // Slotted perimeter drain with two bright edges. Blend
+                    // unresolved slots to their area average on pullback.
+                    float gutter = Stripe(track+.016,.116,arc);
+                    float rib = frac(12*seam)-.5;
+                    float grate = lerp(.36,Stripe(rib,.18,.5*footprint*12),detail);
+                    float rail = Stripe(abs(track+.016)-.105,.014,arc);
+                    float3 iron = float3(.029,.031,.034) + .135*grate+.28*rail;
+                    // Ferrules straddle each joint. The recessed bronze
+                    // shoe reads wider on the industrial installation.
+                    float strap = Stripe(seam,lerp(.104,.071,city),footprint)
+                                * Stripe(track-.005,.254,arc);
+                    float bore = length(float2(seam,abs(track-.005)-.17));
+                    float washer = (1-smoothstep(.041,.057,bore))*detail;
+                    float head = (1-smoothstep(.022,.035,bore))*detail;
+                    float3 brass = trim*(.74+grain)*(1-.91*washer+.97*head);
+                    float inlay = Stripe(track-.224,.041,arc)*smoothstep(.16,.26,seam);
+                    block = lerp(block,iron,gutter);
+                    block = lerp(block,brass,max(strap,inlay));
+                    // The city light guide sits between its metal rails.
+                    // No point light or contribution to nearby objects.
+                    float guide = inlay*Stripe(track-.224,.023,arc)*top*city;
+                    lamp = float3(1.9,.94,.39)*guide;
+                    albedo = block;
+                    metal = saturate(.71*gutter+.69*strap+.58*inlay)*top;
+                    wetness = saturate(.12+.91*wash+.29*joint)*(1-.58*metal)*top;
+                    roughness = .56+.18*pores-.24*metal-.084*walk;
+                    float3 pit = UnpackNormal(SAMPLE_TEXTURE2D(_AsphaltBump,sampler_Stone,uv*.55));
+                    n = Relief(i.world,uv,normalize(i.normal),pit,.4-.27*metal);
+                }
+                else
+                {
+                    // Close the last course on the coping rather than leaving
+                    // slivers of paving at the edges of the smaller depots.
+                    float2 span = 2*(_ApronSize.xy-.28);
+                    float2 courses = max(1,round(span/float2(1.54,1.21)));
+                    float2 size = span / courses;
+                    float2 cell = p/size + .5*courses;
+                    float2 edge = abs(frac(cell+.5)-.5) * size;
+                    float bed = smoothstep(.28-aa*.5,.28+aa*.5,rim);
+                    float joint = max(Stripe(edge.x,.012,pixel.x),Stripe(edge.y,.012,pixel.y));
+                    float arris = max(Stripe(edge.x-.023,.009,pixel.x),Stripe(edge.y-.023,.009,pixel.y));
+                    float tone = SAMPLE_TEXTURE2D_LOD(_Stone,sampler_Stone,floor(cell)*.214,5).r;
+                    float3 mineral = lerp(float3(.228,.22,.207),float3(.343,.322,.284),_ApronEdge.w);
+                    float3 flag = mineral*(.55+1.08*grain+.57*pores+.75*tone)*(1-.64*joint+.18*arris);
 
-                // Recessed galvanised drain and flush abrasion shoes over
-                // the brass socket ends. Average the ribs beyond resolution.
-                float active = 1-smoothstep(reach+.54-da,reach+.54+da,abs(along));
-                float trench = Stripe(rim-.391,.088,aa)*active*top;
-                float lip = Stripe(abs(rim-.391)-.077,.011,aa);
-                float rib = lerp(Stripe(frac(along*14)-.5,.20,da*14),.40,smoothstep(.018,.052,da));
-                float steel = .053+.18*rib+.22*lip;
-                // Seat two countersunk studs either side of the service line.
-                float shoulder = _ApronEdge.y+.028-max(0,rim-.17)*.66;
-                float shoe = Stripe(station,shoulder,da)*active*(1-bed)*(1-smoothstep(.06,.14,depth));
-                float stud = length(float2(station-_ApronEdge.y*.71,rim-.151));
-                float detail = 1-smoothstep(.014,.045,max(aa,da));
-                float head = (1-smoothstep(.012,.021,stud))*detail;
-                float recess = (1-smoothstep(.022,.032,stud))*detail;
-                float trim = Stripe(station-shoulder+.014,.011,da);
-                float3 plate = float3(.39,.382,.35)*(.79+grain+.58*trim)*(1-.87*recess);
-                plate += lerp(float3(.51,.338,.145),float3(.56,.58,.59),_ApronEdge.w)*head;
-                float polish = active*Stripe(station,.39,da)*(1-smoothstep(.44,1.28,rim))*top;
-                albedo *= 1+.105*polish;
-                albedo = lerp(albedo,float3(.91,.96,1)*steel,trench);
-                albedo = lerp(albedo,plate,shoe);
-                metal = max(.66*shoe,.78*trench);
-                wetness = top*saturate(.07+.72*wash+.22*joint*bed)*(1-.7*metal);
-                roughness = .60+.21*pores-.12*polish-.28*metal;
-                float3 pits = UnpackNormal(SAMPLE_TEXTURE2D(_AsphaltBump,sampler_Stone,uv*.55));
-                n = Relief(i.world,uv,normalize(i.normal),pits,.46-.32*metal);
+                    // Split the return blocks through the skirt. The five front
+                    // and rear couplings have different pitches. The three side
+                    // positions use the service stands instead.
+                    bool bank = inset.y < inset.x;
+                    float along = bank ? p.x : p.y;
+                    float da = bank ? pixel.x : pixel.y;
+                    float reach = bank ? (p.y>0 ? _ApronBanks.x : _ApronBanks.y) : _ApronBanks.z;
+                    float pitch = reach / (bank ? _ApronBanks.w : 1);
+                    float station = abs(along - pitch*round(along/pitch));
+                    float block = Stripe(station-pitch*.5,.015,da);
+                    float3 kerb = mineral*(.83+.82*grain+.72*pores)*(1-.65*block);
+                    kerb *= lerp(1,.34+.48*wash,smoothstep(.08,.53,depth));
+                    albedo = lerp(kerb,flag,bed)*(1-.74*Stripe(rim-.28,.014,aa));
+
+                    // Recessed galvanised drain and flush abrasion shoes over
+                    // the brass socket ends. Average the ribs beyond resolution.
+                    float active = 1-smoothstep(reach+.54-da,reach+.54+da,abs(along));
+                    float trench = Stripe(rim-.391,.088,aa)*active*top;
+                    float lip = Stripe(abs(rim-.391)-.077,.011,aa);
+                    float rib = lerp(Stripe(frac(along*14)-.5,.20,da*14),.40,smoothstep(.018,.052,da));
+                    float steel = .053+.18*rib+.22*lip;
+                    // Seat two countersunk studs either side of the service line.
+                    float shoulder = _ApronEdge.y+.028-max(0,rim-.17)*.66;
+                    float shoe = Stripe(station,shoulder,da)*active*(1-bed)*(1-smoothstep(.06,.14,depth));
+                    float stud = length(float2(station-_ApronEdge.y*.71,rim-.151));
+                    float detail = 1-smoothstep(.014,.045,max(aa,da));
+                    float head = (1-smoothstep(.012,.021,stud))*detail;
+                    float recess = (1-smoothstep(.022,.032,stud))*detail;
+                    float trim = Stripe(station-shoulder+.014,.011,da);
+                    float3 plate = float3(.39,.382,.35)*(.79+grain+.58*trim)*(1-.87*recess);
+                    plate += lerp(float3(.51,.338,.145),float3(.56,.58,.59),_ApronEdge.w)*head;
+                    float polish = active*Stripe(station,.39,da)*(1-smoothstep(.44,1.28,rim))*top;
+                    albedo *= 1+.105*polish;
+                    albedo = lerp(albedo,float3(.91,.96,1)*steel,trench);
+                    albedo = lerp(albedo,plate,shoe);
+                    metal = max(.66*shoe,.78*trench);
+                    wetness = top*saturate(.07+.72*wash+.22*joint*bed)*(1-.7*metal);
+                    roughness = .60+.21*pores-.12*polish-.28*metal;
+                    float3 pits = UnpackNormal(SAMPLE_TEXTURE2D(_AsphaltBump,sampler_Stone,uv*.55));
+                    n = Relief(i.world,uv,normalize(i.normal),pits,.46-.32*metal);
+                }
             }
 
             half4 Fragment(Varying i) : SV_Target
@@ -1009,6 +1083,7 @@ Shader "Crossing/ValleySurface"
                 float3 albedo = i.color.rgb;
                 float roughness = .78, metal = 0, wetness = 0;
                 float emission = i.color.a;
+                float3 guideLight = 0;
                 // Moisture retained above the waterline breaks up across
                 // seams. Splash darkening only starts on observed impact.
                 float rise = max(0, _ValleyCollapse - .55);
@@ -1293,7 +1368,7 @@ Shader "Crossing/ValleySurface"
                     }
                     UNITY_BRANCH if (paving && _ApronSize.x > 0)
                     {
-                        ReceivingApron(i,albedo,n,roughness,metal,wetness);
+                        ServiceApron(i,albedo,n,roughness,metal,wetness,guideLight);
                         emission = 0;
                     }
                     else if (paving)
@@ -1518,7 +1593,7 @@ Shader "Crossing/ValleySurface"
                     lit = i.color.rgb * float3(8.8,4.3,2.25);
                 else
                     lit = lerp(lit, i.color.rgb * signal, emission);
-                lit += float3(.64,.77,.94) * rainTip;
+                lit += guideLight + float3(.64,.77,.94) * rainTip;
                 return half4(AerialPerspective(lit, i.world, v, _FlushDeck), 1);
             }
             ENDHLSL
