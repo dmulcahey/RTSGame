@@ -1,13 +1,13 @@
 {
-  "blend_sha256": "4965b1aa7dfe23471649576dfb7258d0aa9b3bcd376daa593dd584aa6255208a",
+  "blend_sha256": "5fa4ef0179271491e83d1738adf4ca00d310cfb6be689d408fed5f40e61edc71",
   "inputs": {
     "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownFS.prefab": "7c08b365b632291ef36c5a4221d12f651a2425ffcdf9f594ec11b0a0a140f902",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownFS.prefab.meta": "c8a4803ee8bc5d8f6295e6d19b58b360313a42f3e5314d825c722d2d4119c2df",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownFS_Arm_LOD0.asset": "f6946bdb3475ee86574cffe67c04c70e7bf358c1c09751537705bad27768f7aa",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownFS_Arm_LOD0.asset": "62d3b0d1953085c8d5c243ea689728edd6d92914a002e97c6a2311b900af93e9",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownFS_Arm_LOD0.asset.meta": "8e9b618e05f484f976ca178329c98b61d9d727e25cae9cd59f702926c732c9f1",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownFS_Arm_LOD1.asset": "4bed25679ccf849dafdb7f0ac45ee5add5a13504f21334578810a0cd76376f86",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownFS_Arm_LOD1.asset": "e48e70918ccab096a0c44074848641abc3aa834afdc34ddd70166998c3cbc8a3",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownFS_Arm_LOD1.asset.meta": "edc59f423f7c1436c16cb84c741d6652ef2d440ab956e406e556276a888d7a1f",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownFS_Arm_LOD2.asset": "0d887eb00a3e3a23fad4678c63b9debdda2ccdedeb20208d7e1f28176247a4dd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownFS_Arm_LOD2.asset": "8d091ad60389167cb7ae137d80678c52672f77150d83fd0d5ef5bd257a273f10",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownFS_Arm_LOD2.asset.meta": "53d10691bed15b2adf116caa4afe6e62dbe46a85c551dc1d5386c935c4321be7",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownFS_Vane_LOD0.asset": "c481608051ade68861c1e4730422cd24840e889ea6ccbdad95a8b18cf3f7d5fd",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WatchCrownFS_Vane_LOD0.asset.meta": "6972a67c296d54e1d8129b7dc83e88a80f187b2521ebf354331a32d765612c33",
