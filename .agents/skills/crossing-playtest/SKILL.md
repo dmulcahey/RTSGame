@@ -40,7 +40,17 @@ For a changed driver, use the first representative offscreen case to qualify the
 
 Compare West and East at one operation, then return to the first perspective. Keep hidden information out of the live seat. Reject stale effects and use contiguous steps to verify motion. Inspect the raw frames after the reader passes.
 
-For a [warm component session](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player), check the actual pick, an accepted order and a refused order with their acknowledgements. On stale readback restart from the sealed input and verify the original frame. A warm comparison provides development evidence only.
+For a [warm component session](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player), check the projected pick and restored frame. On stale readback restart from the sealed input and verify the original frame. The warm comparison is development evidence only. Watch is read-only. Recorded orders belong to the original match and `progress.jsonl` acknowledges replay operations.
+
+## Check orders with labels on
+
+Use the separate R28 offscreen desk trial. Set `review` to the supplied private evidence root containing `accept` and `controls`. Recheck the retained run from the repository root.
+
+```sh
+Crossing/Tools/python.sh -B "$review/accept/control.py"
+```
+
+In each resolution’s `controls.log`, inspect the projected `PICK`. Match `REQUEST`, `HOST` and `HUD` by `seq` for an accepted move and a refused repair. Check the displayed decision and recovery hint in the labelled frames. The refusal stages a stale local health display while the host keeps the HQ healthy. If relevant inputs changed, use the isolated driver in `$review/controls/README.md` with a fresh output. Keep this evidence separate from the warm replay.
 
 ## Check a grouped capture
 

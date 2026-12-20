@@ -43,6 +43,10 @@ EXCLUSIVE = ('measure', 'calibration')
 WORKERS = dict(editor=3, player=1, blender=2, gpu=2)
 MIN_GAIN = 1.05
 MAX_SCATTER = .25
+# Let successive functional commands finish between calibration batches.
+# A continuous stream cannot postpone the oldest experiment indefinitely.
+CALIBRATION_IDLE_S = 3
+CALIBRATION_YIELD_S = 45
 # CPU equivalents, working set in MiB and fraction of the functional GPU budget.
 COST = dict(light=(.5, 256, 0), managed=(1.5, 2048, 0), native=(.875, 1536, 0),
             editor=(3, 7680, .12), player=(1.5, 3072, .125),
@@ -107,6 +111,8 @@ def _registry():
                 else:
                     file.unlink()
         state['jobs'] = [job for job in state['jobs'] if job['lease'] in live]
+        if 'calibrations' in state:
+            state['calibrations'] = [p for p in state['calibrations'] if p['lease'] in live]
         try:
             yield state
         finally:
@@ -474,6 +480,23 @@ def preflight(resource, *, descendants=False):
             raise SystemExit('Process inspection is unavailable. Retry with access to ps before queuing.') from exc
 
 
+def _calibration_ready(state, lease, wait):
+    """Reserve at most one drain in the ordinary queue for all calibration drivers."""
+    pending = state.setdefault('calibrations', [])
+    if not any(p['lease'] == lease for p in pending):
+        pending.append({'lease': lease})
+    head = pending[0]
+    if head['lease'] != lease or any(j['resource'] == 'calibration' for j in state['jobs']):
+        return False
+    now = time.monotonic()
+    since = head.setdefault('eligible', now)
+    quiet = not state['jobs'] and now - state.get('idle_since', -CALIBRATION_IDLE_S) >= CALIBRATION_IDLE_S
+    if not quiet and now - since < min(CALIBRATION_YIELD_S, wait / 2):
+        return False
+    pending.pop(0)
+    return True
+
+
 @contextmanager
 def _slot(resource, wait, project, trial=None, experiment=None):
     if not math.isfinite(wait) or wait < 0:
@@ -485,6 +508,7 @@ def _slot(resource, wait, project, trial=None, experiment=None):
     saved = {key: os.getenv(key) for key in ('MERIDIAN_OWNER', 'MERIDIAN_TICKET', 'MERIDIAN_JOB_WORKERS')}
     started = time.monotonic()
     begin = pin = None
+    enrolled = False
     with _open() as lease:
         try:
             while True:
@@ -493,10 +517,13 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                         pin = tempfile.NamedTemporaryFile(dir=_directory(), prefix='lease-', delete=False)
                         fcntl.flock(pin, fcntl.LOCK_EX)
                         job['lease'] = Path(pin.name).name
-                        state['jobs'].append(job)
-                    else:
+                    if enrolled:
                         job = next(item for item in state['jobs'] if item['lease'] == job['lease'])
-                    reason = _admit(state, job, lease, receipt)
+                    elif resource != 'calibration' or _calibration_ready(state, job['lease'], wait):
+                        state['jobs'].append(job)
+                        enrolled = True
+                    reason = (_admit(state, job, lease, receipt) if enrolled
+                              else 'yielding to functional work or an earlier calibration')
                 receipt['queue_s'] = round(time.monotonic() - started, 4)
                 if not reason:
                     break
@@ -538,7 +565,10 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                         if begin is not None:
                             receipt['per_min'] = _finish(state, job, receipt['run_s'], receipt['result'])
                         state['jobs'] = [item for item in state['jobs'] if item['lease'] != job['lease']]
-                        if not any(item['active'] for item in state['jobs']):
+                        if resource == 'calibration' and not enrolled:
+                            state['calibrations'] = [p for p in state.get('calibrations', [])
+                                                     if p['lease'] != job['lease']]
+                        if begin is not None and not any(item['active'] for item in state['jobs']):
                             state['idle_since'] = time.monotonic()
                         Path(pin.name).unlink(missing_ok=True)
                 finally:

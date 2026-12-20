@@ -71,7 +71,9 @@ Use the default worker setting for light, managed and headless work. For the Edi
 
 For project workloads make [sealed projects](workspace.py) named `p0`, `p1` and so on through the highest requested level minus one. Use the same source, settings, seed and workload for every index. Keep each dedicated Editor project and its writable files separate. Run a serial warm-up before recording warm-build data. Confirm actual worker counts in the engine logs. Keep setup and retries in the end-to-end cost.
 
-Each measured batch is exclusive. Increase levels from one. Each repeat uses equal work, distinct roots, the same thread budget and independent outputs. The driver checks semantic output equality, actual overlap, timing scatter, failure and timeout rates, memory and swap growth, CPU, disk and GPU activity and a wakeup latency proxy. Read the full `report.json`, including stops and failed levels. A local improvement applies only to the tested hardware and workload.
+Each measured batch is exclusive. Only one calibration request at a time can stop new functional jobs from starting. Other calibration requests wait in arrival order outside that queue. Between batches the next request yields to short follow-up commands until the machine is quiet or the bounded grace period expires. Active jobs always finish. For elapsed cost include the full `lease_queue_s` in each run, including this wait.
+
+Increase levels from one. Each repeat uses equal work, distinct roots, the same thread budget and independent outputs. The driver checks semantic output equality, actual overlap, timing scatter, failure and timeout rates, memory and swap growth, CPU, disk and GPU activity and a wakeup latency proxy. Read the full `report.json`, including stops and failed levels. A local improvement applies only to the tested hardware and workload.
 
 Review a qualified candidate before explicitly installing it. These commands reject missing, changed or insufficient evidence. Promotion merges one class into the private host profile. An unsuccessful trial leaves the active profile unchanged.
 

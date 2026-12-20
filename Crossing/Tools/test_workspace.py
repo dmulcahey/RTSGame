@@ -167,11 +167,14 @@ class Isolation(unittest.TestCase):
             self.addCleanup(patch.stop)
         for key in ('MERIDIAN_OWNER', 'MERIDIAN_TICKET', 'MERIDIAN_JOB_WORKERS'):
             os.environ.pop(key, None)
-        self.start = [sys.executable, '-B', '-c',
+        self.prologue = (
             'import sys,json; from pathlib import Path; sys.path.insert(0,sys.argv[1]); import isolation as m; '
             'm.LOCK=Path(sys.argv[2]); m.hardware=lambda:json.loads(sys.argv[3]); '
-            'm.sample=lambda previous:json.loads(sys.argv[4]); sys.exit(m.main(sys.argv[5:]))',
-            str(Path(isolation.__file__).parent), str(self.lock), json.dumps(self.host), json.dumps(self.quiet)]
+            'm.sample=lambda previous:json.loads(sys.argv[4]); ')
+        self.settings = [str(Path(isolation.__file__).parent), str(self.lock),
+                         json.dumps(self.host), json.dumps(self.quiet)]
+        self.start = [sys.executable, '-B', '-c',
+                      self.prologue + 'sys.exit(m.main(sys.argv[5:]))', *self.settings]
         self.env = os.environ.copy()
 
     def project(self, name):
@@ -467,6 +470,63 @@ class Isolation(unittest.TestCase):
         self.assertAlmostEqual(event['ended_s'] - event['started_s'], event['run_s'], places=3)
         self.assertEqual((event['result'], event['per_min']), (0, 1))
         self.assertNotIn(str(self.root), json.dumps(event))
+
+    def test_calibration_yields_between_batches_with_bounded_fifo_drain(self):
+        state = {'jobs': [{'resource': 'native'}]}
+        def ready(name, at):
+            with mock.patch.object(isolation.time, 'monotonic', return_value=at):
+                return isolation._calibration_ready(state, name, 600)
+        self.assertFalse(ready('first', 0))
+        self.assertFalse(ready('second', 1))
+        # Sustained traffic eventually grants one drain. A later experiment
+        # cannot line up a second barrier blocking everyone behind it.
+        edge = isolation.CALIBRATION_YIELD_S
+        self.assertFalse(ready('first', edge - .1))
+        self.assertTrue(ready('first', edge))
+        state['jobs'].append({'resource': 'calibration'})
+        self.assertFalse(ready('second', 2 * edge))
+        state.update(jobs=[], idle_since=2 * edge)
+        self.assertFalse(ready('second', 2 * edge + .1))
+        self.assertTrue(ready('second', 2 * edge + isolation.CALIBRATION_IDLE_S))
+        self.assertEqual(state['calibrations'], [])
+
+    def test_live_calibration_queue_allows_followup_work_and_cleans_dead_waiters(self):
+        def pending():
+            return isolation._read(isolation._directory()/'queue.json', {}).get('calibrations', [])
+        script = self.prologue + """
+import time
+m.CALIBRATION_IDLE_S = .5
+with m._slot('calibration', 24, None, experiment=dict(resource='light',limit=1,workers=1)):
+    assert len([j for j in m._read(m._directory()/'queue.json', {})['jobs'] if j['active']]) == 1
+    Path(sys.argv[5]).touch()
+"""
+        def request(name):
+            marker = self.root/name
+            p = subprocess.Popen([sys.executable, '-B', '-c', script, *self.settings, marker],
+                                 stderr=subprocess.DEVNULL, env=self.env)
+            def finish():
+                if p.poll() is None:
+                    p.terminate()
+                p.wait(timeout=5)
+            self.addCleanup(finish)
+            return p, marker
+        first = self.launch('compile', 'managed')
+        self.until(first[1].exists)
+        cancelled, absent = request('cancelled')
+        self.until(lambda: len(pending()) == 1)
+        trial, marker = request('admitted')
+        self.until(lambda: len(pending()) == 2)
+        followup = self.launch('next', 'native')
+        self.until(followup[1].exists)
+        cancelled.kill()
+        cancelled.wait(timeout=5)
+        self.until(lambda: len(pending()) == 1)
+        self.release(first)
+        self.assertFalse(marker.exists() or absent.exists())
+        self.release(followup)
+        self.assertEqual(trial.wait(timeout=6), 0)
+        self.assertTrue(marker.exists())
+        self.assertEqual((pending(), self.jobs()), ([], []))
 
     def test_waiter_cancel_and_abrupt_owner_death(self):
         first = self.launch('active', 'managed')
