@@ -20,10 +20,15 @@ namespace Crossing
         private static Material Court => Resources.Load<Material>("Valley/RidgeGlassCourt")
             ?? throw new System.InvalidOperationException("Arcade glazing is missing");
 
-        internal static void Place(Transform parent, string asset)
+        private static Material Lift => Resources.Load<Material>("Valley/RidgeGlassLift")
+            ?? throw new System.InvalidOperationException("Lift glazing is missing");
+
+        internal static void Place(Transform parent, string asset, bool cabin=false)
         {
             var clear = Clear;
-            var finish = clear;
+            // The same PublicLiftGlass is also used on static observation
+            // rooms and booths. Only the car travels under the ring light.
+            var finish = asset == "CampusGlazing" || (cabin && asset == PublicCar) ? Lift : clear;
             if (asset == RidgeCourtPlan.Skylight)
             {
                 // The public arcade already contains the linked MarketRow.

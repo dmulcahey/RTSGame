@@ -219,10 +219,45 @@ namespace Crossing
                 shell.localPosition = Vector3.forward * z;
                 shell.localScale = new Vector3(fit.Size.ScaleX,fit.Deck / Roof,fit.Depth * .177f);
                 float offset = fit.UpperX, entry = fit.Width * .139f;
-                lower = Room(works,lifts,new Vector3(-offset,fit.Deck,z),
-                    fit.Width*.81f,fit.Depth*.665f,fit.Storey,-entry);
-                upper = Room(works,lifts,new Vector3(offset,fit.Deck+fit.Storey,z),
-                    fit.Width*.794f,fit.Depth*.61f,fit.Storey,entry);
+                // The two terraces share one architectural bay. Retain the
+                // lift's landing frame so the bridge still seats on both sides.
+                LiftCar Terrace(Vector3 centre, float width, float depth, float liftX)
+                {
+                    centre.y -= .026f;
+                    float height = fit.Storey + .03f;
+                    var landing = Child(fittings,"Gallery landing");
+                    landing.localPosition = centre;
+                    landing.localScale = new Vector3(width / (2*fit.CabinRadius),
+                        height / fit.CabinHeight,depth / (2*fit.CabinRadius));
+                    var gallery = RidgeKit.Place(landing,"CommandGalleryCU",Vector3.zero,works);
+                    var panes = gallery.Find("Panes");
+                    var span = panes.Find("Survey").localPosition;
+                    gallery.localScale = new Vector3(2*fit.CabinRadius/span.x,
+                        fit.CabinHeight/span.y,2*fit.CabinRadius/span.z);
+                    var clear = RidgeGlass.Clear;
+                    foreach (var window in panes.GetComponentsInChildren<MeshRenderer>(true))
+                        window.sharedMaterial = clear;
+                    RidgeGlass.Finish(panes);
+                    float floor = CabinFloor * landing.localScale.y;
+                    float terrace = CabinFloor * span.y / fit.CabinHeight;
+                    for (int side=-1;side<=1;side+=2)
+                    {
+                        Garden(gallery,works,foliage,new Vector3(side*3.809f,
+                            terrace,-3.184f),-side*22.5f);
+                        var bed = RidgeKit.Place(gallery,"GardenWell",
+                            new Vector3(side*4.925f,terrace,2.435f),works);
+                        bed.localScale = new Vector3(.456f,1,.456f);
+                        var flowers = RidgeKit.Place(bed,side<0 ? "GardenBedViolet" : "GardenBedGold",
+                            Vector3.up*.439f,foliage);
+                        flowers.localScale = new Vector3(1,1.27f,1);
+                    }
+                    return new LiftCar(fittings,works,lifts,new Vector3(liftX,0,fit.LiftZ),
+                        centre.y+floor,landing);
+                }
+                lower = Terrace(new Vector3(-offset,fit.Deck,z),
+                    fit.Width*.81f,fit.Depth*.665f,-entry);
+                upper = Terrace(new Vector3(offset,fit.Deck+fit.Storey,z),
+                    fit.Width*.794f,fit.Depth*.61f,entry);
                 float sill = .073f * shell.localScale.y;
                 for (int sign=-1;sign<=1;sign+=2)
                 {

@@ -259,6 +259,10 @@ def plan(root, source, *, design=None):
         master = sources.path(kit)
         if sources.parents[kit] == 'WatchCrownCU':
             roles[kit].add('CU-Tower')
+        if sources.parents[kit] == 'CommandGalleryCU':
+            roles[kit].add('CU-Base')
+            if kit == 'CommandGalleryCU_Panes':
+                reverse[VALLEY+'RidgeGlass.mat'].add(names[kit])
         reverse[master].add(names[kit])
         reverse[master.removesuffix('.blend')+'.json'].add(names[kit])
         previous = previous_owner(kit, bindings)
@@ -282,11 +286,15 @@ def plan(root, source, *, design=None):
             reverse[names['QuayReel']].add(names[kit])
         if kit in ('PublicLiftGlass','EastLiftGlass','CutwaterGlass','CampusGlazing'):
             reverse[VALLEY+'RidgeGlass.mat'].add(names[kit])
+        if kit in ('PublicLiftGlass','CampusGlazing'):
+            reverse[VALLEY+'RidgeGlassLift.mat'].add(names[kit])
         if kit=='CourtArcadeGlass':
             reverse[VALLEY+'RidgeGlassCourt.mat'].add(names[kit])
     for kit in ('HeavyCU','HeavyFS','CombatHeavyCU','CombatHeavyFS'):
         roles[kit].add(kit[-2:]+'-Heavy')
     roles['HeavyFS'].add('FS-Patrol')
+    # The scaled FS tower mounts its head on the shared command shell.
+    roles['CommandDrumFS'].add('FS-Tower')
     for kit in ('Cutwater','CutwaterGlass','CutwaterGun'):
         roles[kit].add('CU-Cutter')
     roles['ScoutMountCU'].update(('CU-Scout','CU-Tower','CU-Signal'))

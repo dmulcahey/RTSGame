@@ -77,6 +77,8 @@
     {"name": "CombatPatrolCU","profile": "CombatHeavyCU","parts": [{"start": 7788,"end": 9132,"total": 11304},{"start": 3834,"end": 4758,"total": 5106},{"start": 2016,"end": 2436,"total": 2436}]},
     {"name": "CombatPatrolFS","profile": "CombatHeavyCU"},
     {"name": "CommandArchCU","profile": "CommandArchCU"},
+    {"name": "CommandGalleryCU_Panes","profile": "CommandArchCU"},
+    {"name": "CommandGalleryCU_Rooms","profile": "CommandArchCU"},
     {"name": "CommandDrumFS","profile": "CommandArchCU"},
     {"name": "CourtApron","profile": "CourtApron"},
     {"name": "CourtArcade","profile": "CourtApron"},

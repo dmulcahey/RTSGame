@@ -7,6 +7,7 @@ Shader "Crossing/RidgeGlass"
         _Smoothness("Polish", Range(0,1)) = .91
         _LightGuide("Backlit cobalt insert", Range(0,2)) = 1
         [ToggleUI] _CourtLaminate("Arcade laminated sheets", Float) = 0
+        [ToggleUI] _LiftLaminate("Cobalt shaft and illuminated car", Float) = 0
         [NoScaleOffset] _LaminateDetail("Rolled slopes and inclusions", 2D) = "gray" {}
     }
     SubShader
@@ -41,7 +42,7 @@ Shader "Crossing/RidgeGlass"
 
             CBUFFER_START(UnityPerMaterial)
                 float4 _BaseColor, _EdgeColor;
-                float _Smoothness, _LightGuide, _CourtLaminate;
+                float _Smoothness, _LightGuide, _CourtLaminate, _LiftLaminate;
             CBUFFER_END
             TEXTURE2D(_LaminateDetail);
             SAMPLER(sampler_LaminateDetail);
@@ -70,6 +71,14 @@ Shader "Crossing/RidgeGlass"
                 o.normal = TransformObjectToWorldNormal(i.normal);
                 o.coating = i.coating;
                 o.edges = i.edges;
+                // The clear car panes run from the brass rail to the ring
+                // diffuser. Read the real pane ends after cabin height fitting.
+                if (_LiftLaminate > .5 && i.coating.r > .99)
+                {
+                    float bottom = GetCameraRelativePositionWS(unity_RendererBounds_Min.xyz).y;
+                    float top = GetCameraRelativePositionWS(unity_RendererBounds_Max.xyz).y;
+                    o.edges.yw = max(0,float2(o.world.y-bottom,top-o.world.y));
+                }
                 // Each original stock display is a single vertical quad
                 // with blank UV0. Recover its distances from the actual
                 // renderer, even on the opposing bank. Leave curved tile
@@ -125,6 +134,14 @@ Shader "Crossing/RidgeGlass"
                 // Resolve the world-space surface gradient as in Shader Graph
                 // Normal From Height. It averages down with pixel footprint.
                 float height = .008*smoothstep(seal,seal+.022,min(dist.x,dist.y));
+                if (_LiftLaminate > .5)
+                {
+                    // The vertical joint is the only scored edge on the
+                    // shaft. A missing horizontal pair must not mask it.
+                    float cut = lerp(dist.y,dist.x,marked.x);
+                    float crown = 1-saturate(2*cut/max(.04,dot(span,marked)));
+                    height = .006*smoothstep(seal,seal+.024,cut) - .005*Sq(crown);
+                }
                 if (_CourtLaminate > .5)
                 {
                     // A restrained crown between real pressure frames.
@@ -223,6 +240,24 @@ Shader "Crossing/RidgeGlass"
                 float key = saturate(Luminance(sun.color));
                 float3 fill = max(0, SampleSH(n)) + .17*sun.color*saturate(dot(n,sun.direction))*sun.shadowAttenuation;
                 float reflected = lerp(finish.specular.r, 1, Pow4(edge)*edge);
+                if (_LiftLaminate > .5)
+                {
+                    // A curved second interface returns the sky in narrow
+                    // vertical strips. Preserve a view through both layers.
+                    float shaft = marked.x;
+                    float rimReturn = smoothstep(.04,.62,edge);
+                    reflected += (1-reflected) * lerp(.035,.075+.20*rimReturn,shaft);
+                    density = lerp(.14+.15*edge,.52+.18*rimReturn,shaft);
+                    env *= lerp(float3(1,1,1),float3(.37,.65,1.19),shaft);
+                    tint = lerp(tint,float3(.009,.094,.68),.74*shaft);
+                    float band = exp2(-dist.x*37) * saturate(.085/pixel.x);
+                    guide = shaft * (float3(.002,.019,.126) + float3(.024,.18,.63)*band);
+                    // Light enters the car sheet through the warm ceiling
+                    // diffuser and picks up a softer return off the handrail.
+                    float spill = exp2(-7*i.edges.w) + .24*exp2(-11*i.edges.y);
+                    float core = exp2(-abs(.032-i.edges.w)*48)*saturate(.085/pixel.y);
+                    guide += (1-shaft)*float3(1,.46,.112)*(.29*spill+1.35*core);
+                }
                 if (_CourtLaminate > .5)
                 {
                     // Single internal return. Cross the front face twice,
@@ -241,6 +276,8 @@ Shader "Crossing/RidgeGlass"
                 float coating = density * (1 - reflected);
                 float opacity = reflected + coating;
                 float3 lit = (env*reflected + fill*tint*coating) * lerp(.38,1,key) + glint;
+                if (_LiftLaminate > .5)
+                    lit += _LightGuide*guide*(1-reflected);
                 if (_CourtLaminate > .5)
                 {
                     // Reuse the existing filtered box reflection on the

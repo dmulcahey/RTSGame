@@ -53,7 +53,7 @@ namespace Crossing
                 car.localScale=new Vector3(1,fit.y,1);
             }
             else car.localScale=fit;
-            RidgeGlass.Place(car,east ? RidgeGlass.EastCar : RidgeGlass.PublicCar);
+            RidgeGlass.Place(car,east ? RidgeGlass.EastCar : RidgeGlass.PublicCar,cabin:true);
             // HQ and watch refit their moving cars together with the shaft.
             // Public buildings keep the signed outer envelope at every stop.
             if(!east && !field) RidgeSceneClock.Cabins(sill).FitPublic(car);

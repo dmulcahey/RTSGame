@@ -1,0 +1,29 @@
+{
+  "blend_sha256": "48b34bfba871f18705d9e9a5f150f3a5b29883ae698b8ffddbc1c541b19cbea7",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandGalleryCU.prefab": "ab6f4accf11ab234f1ee59f9c5dcb36dfbd52a876cb5cb6c38a7a20bc940ddfe",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandGalleryCU.prefab.meta": "3ee6039bad26237e62a48976f047574dc0c8b29ca946c08c0a01d3330b40a6e8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandGalleryCU_Panes_LOD0.asset": "bc2747035f365ab33164fc3a18c263c03702612e47af94f0460559c7e3137004",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandGalleryCU_Panes_LOD0.asset.meta": "a001489c4ca8a72d1c442f4dae0ee0bc68f5a6f77c65b9b62e64d73b6bb9302f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandGalleryCU_Panes_LOD1.asset": "fcc9edb93a2341a4b1ebabefff37de5d839ec4c5341a97fef3cba7e9efdb19a0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandGalleryCU_Panes_LOD1.asset.meta": "32635ecda68eaaf06a543573763ff1369098b5e315795a4a070e66b203832ee9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandGalleryCU_Panes_LOD2.asset": "e977b2b601464bd9852283f290143139e5dba154e1c240afb80d7b3cafcb5e31",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandGalleryCU_Panes_LOD2.asset.meta": "48c9b863b15facf6d32d23f752918517aa581ace64226492092845ac0edaa9f6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandGalleryCU_Rooms_LOD0.asset": "7dd37303504eca021115d71cac087cf98c21af9efa2b5a9a08b8c347d52f98d8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandGalleryCU_Rooms_LOD0.asset.meta": "1923b96e8389b6121daed7596b1a3497f05dec2f34cf7944a769b8369dfebd5f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandGalleryCU_Rooms_LOD1.asset": "6f286a7900ff6ea23c13c9b06d4d5cf1127f85356b5c10a0df20eea610b6bc96",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandGalleryCU_Rooms_LOD1.asset.meta": "351214b6b2ee9e693f8217404392dfab7e0a827ca1569906d252631c862aead1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandGalleryCU_Rooms_LOD2.asset": "849ed65d83ff780528d3008bdcf550abc046e06c39c7bfff1a42b40e6f4ae16f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandGalleryCU_Rooms_LOD2.asset.meta": "b5f1b59e5d4bd00d868964e215ed46713279796b767e12464e2fa557dae62eb3"
+  },
+  "levels": [
+    "CommandGalleryCU_Panes_LOD0",
+    "CommandGalleryCU_Panes_LOD1",
+    "CommandGalleryCU_Panes_LOD2",
+    "CommandGalleryCU_Rooms_LOD0",
+    "CommandGalleryCU_Rooms_LOD1",
+    "CommandGalleryCU_Rooms_LOD2"
+  ],
+  "name": "CommandGalleryCU",
+  "version": 1
+}

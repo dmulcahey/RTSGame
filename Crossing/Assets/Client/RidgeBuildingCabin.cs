@@ -135,12 +135,10 @@ namespace Crossing
             var key = (source,stop,publicCar,width,height);
             if (variants.TryGetValue(key,out var instance)) return instance;
             var vertices = source.vertices;
-            bool lowDeck = publicCar && source.name.StartsWith("PublicLift_LOD",StringComparison.Ordinal)
-                && !Array.Exists(vertices,p => Mathf.Abs(p.y-RidgeKit.PublicDeck)<.0001f);
             for (int i=0;i<vertices.Length;i++)
             {
                 var p = stop > 0 ? Guide(vertices[i],stop) : Entrance(vertices[i],width);
-                vertices[i] = publicCar ? Interior(p,lowDeck) : p;
+                vertices[i] = publicCar ? Interior(p) : p;
             }
             instance = Object.Instantiate(source);
             instance.name = source.name + (publicCar ? " | Public landing" : " | Field landing");
@@ -150,11 +148,8 @@ namespace Crossing
             return instance;
         }
 
-        private Vector3 Interior(Vector3 p,bool lowDeck)
+        private Vector3 Interior(Vector3 p)
         {
-            // Some levels omit the upper floor disc. Bring the exposed base up
-            // to the same walking surface. Keep the full-detail discs apart.
-            if (lowDeck && Mathf.Abs(p.y-.261f)<.0001f) p.y = RidgeKit.PublicDeck;
             // Compress only the roof courses. The field cars instead grow
             // vertically inside their individually fitted shafts.
             const float top = 2.62f;

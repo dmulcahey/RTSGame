@@ -320,22 +320,28 @@ class Discovery(unittest.TestCase):
         self.assertIn('CampusTrack_LOD0.asset',bad['refusal'])
 
     def test_new_multipart_prefab_after_reference_lock(self):
-        self.declare(WatchCrownCU_Drive=1, WatchCrownCU_Sill=1)
-        names = ['WatchCrownCU_Drive_LOD0','WatchCrownCU_Sill_LOD0']
-        prefab = u.KITS+'WatchCrownCU.prefab'
-        for i,name in enumerate(names,1):
+        self.check_assembly('WatchCrownCU', ('Drive','Sill'), 'CU-Tower', 1)
+        self.check_assembly('CommandGalleryCU', ('Rooms','Panes'), 'CU-Base', 4)
+
+    def check_assembly(self, group, parts, role, start):
+        keys = [group+'_'+part for part in parts]
+        self.declare(**dict.fromkeys(keys,1))
+        names = [key+'_LOD0' for key in keys]
+        prefab = u.KITS+group+'.prefab'
+        for i,name in enumerate(names,start):
             self.put(u.KITS+name+'.asset','--- !u!43 &4300000\n')
             self.put(u.KITS+name+'.asset.meta',f'guid: {i:032x}')
-        self.put(prefab+'.meta','guid: '+'d'*32)
-        self.put(prefab,''.join(f'  m_Mesh: {{fileID: 4300000, guid: {i:032x}, type: 2}}\n' for i in (1,2)))
-        master,_ = self.convert('WatchCrownCU',names,prefab)
-        result = self.discover('WatchCrownCU')['consumers']
-        self.assertEqual(set(result),{'WatchCrownCU_Drive','WatchCrownCU_Sill'})
+        self.put(prefab+'.meta',f'guid: {start+len(names):032x}')
+        self.put(prefab,''.join(f'  m_Mesh: {{fileID: 4300000, guid: {i:032x}, type: 2}}\n'
+                                for i in range(start,start+len(names))))
+        master,_ = self.convert(group,names,prefab)
+        result = self.discover(group)['consumers']
+        self.assertEqual(set(result),set(keys))
         for row in result.values():
-            self.assertIn('CU-Tower',row['users'])
+            self.assertIn(role,row['users'])
             self.assertEqual(row['editable'],master)
         self.put(u.KITS+names[1]+'.asset','changed')
-        self.assertIsNone(self.discover('WatchCrownCU_Drive')['consumers']['WatchCrownCU_Drive']['editable'])
+        self.assertIsNone(self.discover(keys[0])['consumers'][keys[0]]['editable'])
 
     def test_sealed_tower_requires_both_groups_even_when_querying_one_part(self):
         self.map.unlink()

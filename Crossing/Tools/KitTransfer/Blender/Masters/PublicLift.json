@@ -1,11 +1,11 @@
 {
-  "blend_sha256": "1523ad9b6822cb1a2682799b68a18b1d32c6f43fbfe56a6f473becd5bf30fbed",
+  "blend_sha256": "4aad6f4a5e182364e3586d4e78660d8d6a3f713fad758725da85590ea4118668",
   "inputs": {
     "Crossing/Assets/Valley/Resources/Valley/Kits/PublicLift.prefab": "47fd856fddbf37fc518198ace408f59be7f81ce81a7a46563ac9a27eaa4a5681",
     "Crossing/Assets/Valley/Resources/Valley/Kits/PublicLift.prefab.meta": "061bf16e63f428c736344c1f8e74dd0b7a51654c10fed3566d50bd54066bed02",
     "Crossing/Assets/Valley/Resources/Valley/Kits/PublicLift_LOD0.asset": "0e8dee697de03f2598ac581d122725a017333962f285ceb09630177f7728e19f",
     "Crossing/Assets/Valley/Resources/Valley/Kits/PublicLift_LOD0.asset.meta": "83febc4020682dd7eddbaef0ba0b9cf39d2b01c63eb8dac51d0b3f57df1a80f9",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/PublicLift_LOD1.asset": "dedc1cb0110692849457e0dad0696e4e4070baa93cfb3bd81ac77e4a874ba5c3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/PublicLift_LOD1.asset": "c7657de096bf95aba262d893257aa679cb3e637fa54d4fe4c3ed68934b89ccb0",
     "Crossing/Assets/Valley/Resources/Valley/Kits/PublicLift_LOD1.asset.meta": "c41453595980a78820d3898aa58847f842a52d6bbb13f368f5715d6537360a7b"
   },
   "levels": [
