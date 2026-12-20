@@ -380,6 +380,27 @@ namespace Crossing
                     RidgeLayout.NodeHalfZ*.001f+.84f,.77f);
                 var load=map.PickupAt(id,RidgeLayout.SlotCount/2);
                 Track(load,(node.X,node.Y));
+                if (map.FreePlacement && map.WorldScale && node.Type == 0)
+                {
+                    // The public aprons have several worn haulier lanes. Paint
+                    // every candidate equally, including deserted starts.
+                    // Only the stockyard and its loading face inform the wear.
+                    var face = Texel(load.X,load.Y);
+                    var along = (face - Texel(node.X,node.Y)).normalized;
+                    var first = map.PickupAt(id,0);
+                    var last = map.PickupAt(id,RidgeLayout.SlotCount-1);
+                    var left = Texel(first.X,first.Y);
+                    var right = Texel(last.X,last.Y);
+                    float run = (right-left).magnitude * .69f;
+                    Trace(left+along*run*.39f,right+along*run*.39f,run*pitch*.47f,.48f);
+                    for (int lane=0;lane<RidgeLayout.SlotCount;lane++)
+                    {
+                        var stand = map.PickupAt(id,lane);
+                        var start = Texel(stand.X,stand.Y);
+                        var end = start+along*run*(.91f+.07f*((lane+id)%3));
+                        Trace(start-along*(.52f/pitch),end,.42f,.99f,rut:true);
+                    }
+                }
                 if (map.FreePlacement || node.Type==0 || id>=RidgeLayout.SiteCount) continue;
                 int pad=node.Type<=2 ? node.Seat*3+1 : RidgeLayout.Yard(node.Seat);
                 Track(load,map.DeliveryAt(pad,RidgeLayout.SlotCount/2,true));
