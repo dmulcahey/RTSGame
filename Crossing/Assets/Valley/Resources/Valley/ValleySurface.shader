@@ -1155,6 +1155,19 @@ Shader "Crossing/ValleySurface"
                         float across = abs(face.x)>abs(face.y) ? i.local.z : i.local.x;
                         bedding = uv = float2(across,i.local.y-dot(face,i.local.xz));
                     }
+                    else if (i.edges.y < .5 && i.edges.x < -1.5)
+                    {
+                        // The two long inlet walls run along Z. Carry one
+                        // dipping bed through each fold, even where the
+                        // normal turns upwards. Ease the strike across
+                        // broad faults so cracks stop lining up in rows.
+                        float along = i.world.z + .36*i.world.x;
+                        float climb = -2 - i.edges.x;
+                        float fault = sin(.51*along + .24*climb);
+                        float dip = sin(.96*along - .39*climb + .64*fault);
+                        bedding = uv = float2(.91*along + .21*climb + .44*fault,
+                            .84*climb + .14*along + .43*fault + .17*dip);
+                    }
                     float2 stoneUV = uv*float2(.273,.394);
                     float2 run = float2(bedding.x*.83+bedding.y*.56,bedding.y*.83-bedding.x*.56);
                     float3 shale = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,stoneUV).rgb;
