@@ -183,6 +183,7 @@
     {"name": "QuayParasolLeaf","profile": "QuayParasolLeaf"},
     {"name": "QuayParasolWood","profile": "QuayParasolWood"},
     {"name": "QuayReel","profile": "QuayReel"},
+    {"name": "QuaySpindle","profile": "QuayReel"},
     {"name": "QuayTierLeaf","profile": "QuayParasolLeaf"},
     {"name": "QuayTierWood","profile": "QuayParasolWood"},
     {"name": "QuayTrough","profile": "CampusGlazing"},

@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "24703a74ae0fce7163cd97201b09b2e1d077aed13a319e71c69e33b808ce1917",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuaySpindle.prefab": "5860872ee9dd01d46bafa1296ff941970022c8790b4eaa85ce7ceb8e8dade340",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuaySpindle.prefab.meta": "10704bf5b208a96e9d65e5a5d14667f62939bf96bf0fd986e69c95acc9486b49",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuaySpindle_LOD0.asset": "ca933a738c9589b37ed8774dacbdf1756f7e036de4a13d1afa6ea4d08013ec0b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuaySpindle_LOD0.asset.meta": "1bb960d21b76d2fc85b29c914a001274ff5f0f90562b38b15e845dbceeac115d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuaySpindle_LOD1.asset": "7a98ab6ec1958a78991d7ecebced0b6688f0ce80855a58f998ab98f91f0f3898",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/QuaySpindle_LOD1.asset.meta": "3af1bb9537eb74ad090abb7d8a35a40c8c830c002756f863ed27b07a301511b6"
+  },
+  "levels": [
+    "QuaySpindle_LOD0",
+    "QuaySpindle_LOD1"
+  ],
+  "name": "QuaySpindle",
+  "version": 1
+}

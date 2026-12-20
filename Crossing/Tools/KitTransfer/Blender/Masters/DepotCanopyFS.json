@@ -1,13 +1,13 @@
 {
-  "blend_sha256": "e1ff51392718cecfd4b96179fe347f974fcfc79860c3989500303f7ffbc26b1c",
+  "blend_sha256": "0f2908cd43d74624bae4675e9b8c8f6719f6dc3e96181176638ecae1a8c4f357",
   "inputs": {
     "Crossing/Assets/Valley/Resources/Valley/Kits/DepotCanopyFS.prefab": "dba83040d67f4a98a754f49d8b8ab6a23d61c2a0d579d5d30cb3f13f34202649",
     "Crossing/Assets/Valley/Resources/Valley/Kits/DepotCanopyFS.prefab.meta": "90b5bbf3ae832afd0482b57d51d9d0a2315592baef559ba832eb00a7ee431203",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/DepotCanopyFS_LOD0.asset": "27ebff97d34f44cc30665b0c56ae83972bddf7055f5d15c49d57b3c45496e13d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DepotCanopyFS_LOD0.asset": "3cfdd22e8ef37598945cc67124f9c67f893594d41db0cbf20c85a6bf84ee091a",
     "Crossing/Assets/Valley/Resources/Valley/Kits/DepotCanopyFS_LOD0.asset.meta": "8610806c9e479f37bb4e294d29459abaa8ef9ce97ebdd77a0732d9b4ad23443c",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/DepotCanopyFS_LOD1.asset": "b7d9755845e1c325928a9d290ccf210243776ac31548476cdc88e4844136e7e0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DepotCanopyFS_LOD1.asset": "38f4bf3ac4b9098c12c2f0fcc1f2c7a0811df98996733aea853d86fd4ad09d3c",
     "Crossing/Assets/Valley/Resources/Valley/Kits/DepotCanopyFS_LOD1.asset.meta": "f70ca3d032ac0f476ab4ce83b688b62bd300a25d4cb43e62ba4e3c0cc79aee03",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/DepotCanopyFS_LOD2.asset": "2b9daa49eb4c7cde27505546916b7dd6be49d1f91c1abacf969706b47aae9b47",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/DepotCanopyFS_LOD2.asset": "2529375fbe433a0f1bcfc00ba8b0697ae2a9e8facd69ad369492d677a3cc7e2e",
     "Crossing/Assets/Valley/Resources/Valley/Kits/DepotCanopyFS_LOD2.asset.meta": "531d06d6176573913fc15736f920b9bce7b2640b8cf0ef587d2a6c98835ba61e"
   },
   "levels": [

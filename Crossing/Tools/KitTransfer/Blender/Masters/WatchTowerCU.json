@@ -1,13 +1,13 @@
 {
-  "blend_sha256": "d39dce0bdae1cb4452044a7067112b371498bd3963acc551fbe7bc04f2f97ee5",
+  "blend_sha256": "0991e55598ecdaf9473428d5280e37372c74b4f1b134fe485a408fc613a800e4",
   "inputs": {
     "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerCU.prefab": "a067f13ef4e72c3e570681798228ebc35021234cd9e63c5e957580f70eb60948",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerCU.prefab.meta": "2b287463a107aec5d378c4e7f18ee67c18b2b87202a32f344205f004832bc481",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerCU_Base_LOD0.asset": "395cfe3f09a323c66a5e40aef6745a66f27e093b6139937a833eeec4ca17dae0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerCU_Base_LOD0.asset": "d409d0205fa0b6e150284d1c537fde7674abf08feb6142ccd225d17029758bc3",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerCU_Base_LOD0.asset.meta": "37a906784f2ff4298bfd49a5d955480b35b139ef1e965c392531bee4167df6e2",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerCU_Base_LOD1.asset": "89cf5e7fbe700461b5e2a104ba494766f1a5863fcb2d3da25978dc0e6821266e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerCU_Base_LOD1.asset": "5e091793c21b1e30900d08c2990d6cb047ef4aaff598257ae82fdb5ced5d11ce",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerCU_Base_LOD1.asset.meta": "fc5914effb2170bc7c5fc01dbd37416f04c9547c178d3a564cd0f92a9de23945",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerCU_Base_LOD2.asset": "332bf15d636864b4cea9fe40f9db11b3a957d4552116a88d6b3e44e0c5b98a2c",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerCU_Base_LOD2.asset": "b4349245937e3901a17c893c1c056f75d46807b0f28889d334c46a24874ed0b2",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerCU_Base_LOD2.asset.meta": "84127d7f6d1d968c480c698d7664af3ffbfc71dd9c93fbc2559929a945dc7044",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerCU_Turret_LOD0.asset": "aaf0a0b5713ed37486614e222411ce77479a43b1e1640e766d512078ba28fec2",
     "Crossing/Assets/Valley/Resources/Valley/Kits/WatchTowerCU_Turret_LOD0.asset.meta": "6785461d62fa5fafccf2d0f6f23bc24afb974670f2e33dca84b72ec84edc5f5f",

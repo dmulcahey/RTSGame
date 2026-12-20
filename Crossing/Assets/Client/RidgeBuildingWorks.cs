@@ -141,11 +141,12 @@ namespace Crossing
         private static Vector3 WatchLegs(RidgeBuildingFit fit) =>
             new Vector3(fit.Size.ScaleX,fit.Bearing / WatchJoint,fit.Depth * .309f);
 
-        // QuayAxle carries two end fittings only. Where an exposed joint
-        // needs a continuous spindle use the through-shaft of the reel.
+        // Structural collars and partition posts need a continuous shaft,
+        // without the winding of a loaded drum. Keep the axial end faces
+        // on a and b as the owning frame changes scale.
         private static void Axle(Transform parent, Material works, Vector3 a, Vector3 b, float radius)
         {
-            var pivot = RidgeKit.Place(parent,"QuayReel",(a+b)*.5f,works);
+            var pivot = RidgeKit.Place(parent,"QuaySpindle",(a+b)*.5f,works);
             Vector3 line = b-a;
             pivot.localRotation = Quaternion.LookRotation(line,
                 Mathf.Abs(line.normalized.y) > .99f ? Vector3.forward : Vector3.up);

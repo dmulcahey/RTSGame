@@ -276,6 +276,11 @@ def plan(root, source, *, design=None):
         # wharf views exercise its wet rim and the observed parcel mask.
         if kit == 'StrandSedge':
             roles[kit].update(('CU-Dock','FS-Dock'))
+        if kit == 'QuaySpindle':
+            roles[kit].update(('CU-Base','FS-Base','FS-Tower','FS-Depot'))
+        if kit == 'FreightRack':
+            roles[kit].update(('CU-Base','FS-Base','CU-Tower','FS-Tower',
+                               'CU-Dock','FS-Dock','CU-Depot','FS-Depot'))
         if kit == 'IntakeShoe':
             roles[kit].update(('CU-Base','FS-Base','CU-Depot','FS-Depot'))
         if kit in ('DepotCanopyCU', 'DepotCanopyFS'):
