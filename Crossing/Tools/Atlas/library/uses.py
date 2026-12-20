@@ -278,7 +278,7 @@ def plan(root, source, *, design=None):
             reverse['Crossing/Assets/Walkers/Resources/CrossingWalker.shader'].add(names[kit])
         if kit.startswith('CombatHeavy') and 'QuayReel' in names:
             reverse[names['QuayReel']].add(names[kit])
-        if kit in ('PublicLiftGlass','EastLiftGlass','CutwaterGlass'):
+        if kit in ('PublicLiftGlass','EastLiftGlass','CutwaterGlass','CampusGlazing'):
             reverse[VALLEY+'RidgeGlass.mat'].add(names[kit])
         if kit=='CourtArcadeGlass':
             reverse[VALLEY+'RidgeGlassCourt.mat'].add(names[kit])
@@ -292,9 +292,12 @@ def plan(root, source, *, design=None):
     roles['ScoutFanFS'].add('FS-Signal')
     for gun, side in (('CutwaterGun','CU'), ('SundogGun','FS')):
         roles[gun].update((side+'-Tower',side+'-Base'))
-    for side in ('CU','FS'):
-        roles['PublicLift'].update((side+'-Tower',side+'-Base'))
-        roles['PublicLiftGlass'].update(roles['PublicLift'])
+    # Commissioned field lifts are assembled in code, outside the district
+    # prefabs. Trace the shaft and the ferry ramp used as the room landing.
+    field_lift = ('PublicLift','PublicLiftGlass','CampusShaft','CampusGlazing','BluewayRamp','QuayTrough')
+    for part in field_lift:
+        roles[part].update(('CU-Base','CU-Tower','Lift-public'))
+    roles['PublicLiftGlass'].update(roles['PublicLift'])
     if component:
         contract('Client/RidgeBuildingCabin',component,'source.name.StartsWith("PublicLift_LOD"')
         anchor, = [item['anchor'] for item in catalogue['components'] if item['key']==component]
@@ -309,6 +312,10 @@ def plan(root, source, *, design=None):
     selected = selected & kits
     if source.startswith(KITS) and '_LOD' in source:
         selected.add(Path(source).stem.split('_LOD')[0])
+    if selected.intersection(field_lift):
+        contract('Client/RidgeBuildingWorks','Gallery(shell,works,lifts)','CommandArch(shell,works,foliage,lifts)',
+                 'RidgeKit.Lift(', '"CampusShaft"', '"CampusGlazing"', '"BluewayRamp"', '"QuayTrough"')
+        contract('Client/RidgeBuildingFit','City = side == Side.Custodians')
     evidence[SCALE] = sha(root/SCALE)
     rows = {}
     for k in sorted(selected):

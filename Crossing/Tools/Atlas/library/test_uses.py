@@ -121,6 +121,25 @@ class Discovery(unittest.TestCase):
         result, = components.search(asset=key, root=self.root, discover=True)
         return result
 
+    def test_landing_and_shaft_are_field_dependencies_without_historical_links(self):
+        parts = ['CampusShaft','CampusGlazing','BluewayRamp']
+        self.declare(**{part:1 for part in parts})
+        for part in parts:
+            key = part+'_LOD0'
+            path = u.KITS+key+'.asset'
+            prefab = u.KITS+part+'.prefab'
+            guid = self.put(path,key)[:32]
+            self.put(path+'.meta','guid: '+guid)
+            link = '  m_Mesh: {fileID: 4300000, guid: '+guid+', type: 2}'
+            self.put(prefab+'.meta','guid: '+self.put(prefab,link)[:32])
+            self.convert(part,[key],prefab)
+        for part in parts:
+            found = self.discover(part)
+            users = found['consumers'][part]['users']
+            self.assertTrue({'CU-Base','CU-Tower','Lift-public'}.issubset(users))
+            self.assertNotIn('FS-Base',users)
+            self.assertIn('Crossing/Assets/Client/RidgeBuildingWorks.cs selection changed',found['unknown'])
+
     def test_game_rig_checked_independently_of_original_provenance(self):
         resource = 'Crossing/Assets/Resources/RidgeFilm/April.bytes'
         src = masters.BLENDER+'Leads/April'
