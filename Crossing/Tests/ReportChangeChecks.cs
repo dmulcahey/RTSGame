@@ -124,5 +124,63 @@ internal static partial class NetworkChecks
         Require(link.Latest?.Winner == 1 && link.TryReadReceipt(out var receipt) && receipt.Sequence == sequence &&
             peer.SentChanges == 1, "standalone terminal receipt");
         Console.WriteLine("PASS private loopback delta, same-tick recovery, standalone result and terminal command");
+        DelayedFrames();
+    }
+
+    // Use the production link and peer. Let the real client acknowledge each report.
+    // Hold the host input read until the cohort arrives. No link or host internals are changed.
+    private static void DelayedFrames()
+    {
+        const int delayed = Duel.Rate + 1;
+        var game = FrozenGame();
+        Require(game.Apply(0,new Directive(Maneuver.Pause,0)) && !game.Paused,"unpause");
+        using var listener = new TcpListener(IPAddress.Loopback,0);
+        listener.Start(1);
+        string token = Guid.NewGuid().ToString("N");
+        using var link = new DuelLink("127.0.0.1",((IPEndPoint)listener.LocalEndpoint).Port,token,Side.FarShore,true);
+        Wait(listener.Pending,"window connection");
+        using var socket = listener.AcceptTcpClient();
+        using var peer = new DuelHost.Peer(socket);
+        var invite = Encoding.ASCII.GetBytes(token);
+        Wait(() => peer.CheckInvite(invite) == true,"window admission");
+        Require(peer.Send(game.View(0)),"opening");
+        Wait(() => {
+            Require(peer.Receive(game,0,out var applied) && !applied,"initial ack");
+            return peer.Acknowledged == 1;
+        },"initial ack");
+        void Frames(int n) => Wait(() => socket.Available >= n*DuelTransport.CommandBytes, $"queued frames {n}");
+        for (int i=1;i<=delayed;i++)
+        {
+            game.Step();
+            Require(peer.Send(game.View(0)), "held state");
+            Frames(i);
+            Require(link.Latest?.Tick == game.Tick && link.SubmittedOrders == 0 && !link.Closed, "ack drift");
+        }
+        int cap = DuelOrders.Window;
+        var before = game.Operation;
+        for (int n=1;n<=cap;n++)
+        {
+            Require(link.Send(new Directive(Maneuver.Reserve,0,n%100),out long seq) && seq==n, $"send {n}");
+            if (n%RidgeCapacity.Wire.Orders==0) Frames(delayed+n);
+        }
+        Require(!link.Send(new Directive(Maneuver.Reserve,0,77)), "accepted a new command above window");
+        Require(link.Retry(1), "accepted retry missing");
+        Frames(delayed+cap+1);
+        Require(peer.Receive(game,0,out var changed) && changed && peer.ReceivedOrders < cap,
+            "first poll disconnected or exceeded its budget");
+        Wait(() => {
+            Require(peer.Receive(game,0,out _), "deferred pulse or retry disconnected");
+            return peer.ReceivedOrders == cap && socket.Available < DuelTransport.CommandBytes;
+        }, "deferred commands did not drain");
+        Require(game.Operation-before==cap,"admission order or repeated execution");
+        Require(peer.Send(game.View(0)), "decisions");
+        for(int n=1;n<=cap;n++)
+        {
+            OrderReceipt r=default;
+            Wait(() => link.TryReadReceipt(out r), $"decision {n}");
+            Require(r.Sequence==n && r.Result.Seat==0 && r.Result.Stage==RidgeOrderStage.Accepted, "unexpected decision");
+        }
+        Require(!link.TryReadReceipt(out _) && !link.Closed, "extra receipt");
+        Console.WriteLine($"PASS bounded polls, {delayed} delayed acknowledgements, {cap} ordered decisions and one retry");
     }
 }

@@ -2,6 +2,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -354,6 +355,7 @@ internal static partial class NetworkChecks
     {
         CommandHistory();
         StateRecovery();
+        DuelChecks.SightShot();
         AdmissionChecks();
         ReceiptConnection();
         ReceiptPressure();
@@ -366,6 +368,112 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // The first shot can precede the first published contact. Replay
+        // the same fight with and without the intermediate observation.
+        internal static void SightShot()
+        {
+            int sight=GridField("sightPercent");
+            var d=Match(Preset((sight,50),(GridField("rangePercent"),150),(GridField("weatherTicks"),0)));
+            int west=Own(d,0,Hull.Patrol).Id, east=Own(d,1,Hull.Patrol).Id;
+            var left=(RidgeLayout.OriginX-6000,RidgeLayout.SouthY);
+            var right=(RidgeLayout.OriginX+6000,RidgeLayout.SouthY);
+            var centre=(RidgeLayout.OriginX,RidgeLayout.SouthY);
+            March(d,0,west,left);
+            March(d,1,east,right);
+            Until(d,3300,()=>At(Actor(d,0,west),left) && At(Actor(d,1,east),right),"guard approach");
+            bool Hidden(DuelView v) => v.Units.All(c=>c.Id!=east);
+            Contact Rival(DuelView v) => v.Units.Single(c=>c.Id==east);
+            Require(Hidden(d.View(0)),"guards started in sight");
+            March(d,0,west,centre);
+            Until(d,360,()=>!Hidden(d.View(0)),"first sight");
+            var first=d.View(0);
+            var shot=first.Events.Single(e=>e.Tick==first.Tick && e.Source==east && e.Target==west);
+            d.Step();
+            var host=d.View(0);
+            Require(Rival(host).SameSighting(Rival(first)) && Rival(host).InSighting(shot),"ordinary host lost first shot");
+            var history=d.Recording!.Capture();
+            history.Verify();
+
+            void Check(RecordedMatch clip,DuelView live,BattleEvent hit,bool keeps,string path,bool slow=false)
+            {
+                var watch=new RidgeWatch(clip);
+                watch.Seek(hit.Tick-1,clip.Position(hit.Tick-1,true));
+                Require(Hidden(watch.Display(0)),"early sight during "+path);
+                if(slow)
+                {
+                    watch.SingleStep();
+                    Require(Rival(watch.Display(0)).InSighting(hit),"single step lost first shot");
+                    watch.SingleStep();
+                }
+                else if(clip.EndTick==hit.Tick) watch.SingleStep();
+                else
+                {
+                    watch.SpeedTenths=RidgeWatch.Maximum;
+                    watch.PlaybackPaused=false;
+                    // Up to three ticks, clamped at the end of this clip.
+                    int steps=clip.EndTick-watch.Tick;
+                    Require(watch.Advance(12500)==steps,"incomplete fast step");
+                }
+                var report=watch.Display(0);
+                var actual=Rival(report);
+                var expected=Rival(live);
+                Require(!clip.Staged && watch.Finished && report.Tick==live.Tick && report.Events.Contains(hit) &&
+                    (!keeps || hit.Serial>report.EffectsThrough) && expected.InSighting(hit)==keeps &&
+                    actual.InSighting(hit)==keeps && actual.SeenFrom==expected.SeenFrom && actual.SeenAfter==expected.SeenAfter,
+                    $"{path} shot {hit.Tick}/{hit.Serial}, host {expected.SeenFrom}/{expected.SeenAfter}, " +
+                    $"Watch {actual.SeenFrom}/{actual.SeenAfter}");
+            }
+            Check(history,host,shot,true,"single steps",true);
+            Check(history,host,shot,true,"8x march");
+
+            // Reciprocal fire alone cannot distinguish a newly visible
+            // shooter from a newly visible target. Exercise both separately.
+            foreach (int hold in new[] {0,1})
+            {
+                var one=history.Fork(shot.Tick-1);
+                using var record=Scenario.Record(one);
+                Order(one,hold,Maneuver.Stance,hold==0?west:east,(int)FirePolicy.Hold);
+                one.Step();
+                var volley=one.View(0);
+                var lone=volley.Events.Single(e=>e.Tick==one.Tick);
+                Require(lone.Source==(hold==0?east:west) && lone.Target==(hold==0?west:east),"one-way shot");
+                one.Step();
+                Check(record.Capture(),one.View(0),lone,true,hold==0?"shooter":"target");
+            }
+
+            // An unrelated same-tick order must not exclude the new hit.
+            // Walking out of sight for one whole tick must exclude it.
+            var branch=history.Fork(shot.Tick-1);
+            using var orders=Scenario.Record(branch);
+            branch.Step();
+            Require(Rival(branch.View(0)).InSighting(shot),"branch did not repeat first shot");
+            Order(branch,0,Maneuver.Reserve,0,20,10);
+            Check(orders.Capture(),branch.View(0),shot,true,"Reserve");
+            March(branch,0,west,left);
+            branch.Step();
+            Require(Hidden(branch.View(0)),"retreat did not lose sight");
+            March(branch,0,west,centre);
+            branch.Step();
+            Check(orders.Capture(),branch.View(0),shot,false,"retreat and return");
+
+            // Stop one step short and open sight with the live solo rules.
+            // Narrow and reopen after the volley on the very same tick.
+            var paused=history.Practice(shot.Tick-1);
+            using var edits=Scenario.Record(paused);
+            Order(paused,0,Maneuver.Stop,west);
+            Order(paused,0,Maneuver.Tune,sight,60,paused.ConfigRevision);
+            paused.Step();
+            var fired=paused.View(0);
+            var hit=fired.Events.Single(e=>e.Tick==paused.Tick && e.Source==east && e.Target==west);
+            Require(Rival(fired).InSighting(hit),"paused control lost first shot");
+            Order(paused,0,Maneuver.Pause,1);
+            Order(paused,0,Maneuver.Tune,sight,50,paused.ConfigRevision);
+            Require(Hidden(paused.View(0)),"paused sight did not narrow");
+            Order(paused,0,Maneuver.Tune,sight,60,paused.ConfigRevision);
+            Check(edits.Capture(),paused.View(0),hit,false,"paused loss");
+            Console.WriteLine("PASS first shooter and target survive 8x Watch and Reserve, retire on a hidden tick or paused sight loss");
+        }
+
         // At this wooded edge the stationary scanner can detect the rival.
         // Broadcasting disables its long scan, even between two paused orders.
         internal static (DuelView Before,DuelView After,int Scout) ScoutSightings()

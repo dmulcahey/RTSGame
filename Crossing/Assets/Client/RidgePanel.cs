@@ -168,6 +168,7 @@ namespace Crossing
             DrawOperations(v,t.First);
             DrawPlans(v);
             if (!crossingsOpen) advice=DrawInset(v) ?? advice;
+            DrawMarchIntent(v);
             if (t.Count==1 && t.First!=null && v.Config.Progression &&
                 new Rect(selection.x,selection.y,selection.width,84).Contains(Pointer/Scale))
             {

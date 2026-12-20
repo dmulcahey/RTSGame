@@ -124,6 +124,7 @@ internal static partial class Checks
         new("DUEL_MANAGED", Policy.Managed, "movement harvest alloy rare construction production research combat death repair capture jamming supply salvage engineering bridges shelter grid", DuelChecks.Run),
         new("LAYOUT", Policy.Managed, "interface", LayoutChecks.Run),
         new("NETWORK", Policy.Host, "network", NetworkChecks.Run),
+        new("HOST_CADENCE", Policy.Managed, "network movement combat bridges", DuelChecks.HostCadenceChecks),
     };
 
     private static readonly System.Collections.Generic.Dictionary<string, Entry> Selectors =

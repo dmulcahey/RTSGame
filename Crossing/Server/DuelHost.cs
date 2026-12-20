@@ -129,7 +129,7 @@ namespace Crossing
         private static void Play(Duel duel, List<Peer> players, HostRecordings? recording, HostLibrary? owner)
         {
             var clock = Stopwatch.StartNew();
-            long step = Stopwatch.Frequency / Duel.Rate, next = step, heartbeat = 0;
+            var cadence = new HostCadence(Stopwatch.Frequency, Console.Error);
             bool changed = true;
             while (true)
             {
@@ -139,27 +139,27 @@ namespace Crossing
                 // Poll input normally during a solo pause. Publish accepted
                 // changes even when Tick is frozen. The idle heartbeat is a
                 // normal Playing snapshot, never a return to the lobby.
-                if (!duel.Paused || changed || duel.Winner != -1 || clock.ElapsedTicks >= heartbeat ||
-                    players[0].ReportDue)
+                for (int seat = 0; seat < players.Count; seat++)
                 {
-                    for (int seat = 0; seat < players.Count; seat++)
-                        if (!players[seat].Send(duel.View(seat)) && duel.Winner == -1)
+                    if (cadence.CanWait(duel, seat, clock.ElapsedTicks, changed) &&
+                        players[seat].CanDefer(seat == 0 ? duel.WatchSerials.West : duel.WatchSerials.East)) continue;
+                    if (!players[seat].Send(duel.View(seat)) && duel.Winner == -1)
+                    {
+                        duel.Submit(seat, new Directive(Maneuver.Concede), InputOrigin.Host);
+                        recording?.Dispose();
+                        if (players.Count == RidgeMap.Players)
                         {
-                            duel.Submit(seat, new Directive(Maneuver.Concede), InputOrigin.Host);
-                            recording?.Dispose();
-                            if (players.Count == RidgeMap.Players)
-                            {
-                                int rival = RidgeSeats.Rival(seat);
-                                players[rival].Send(duel.View(rival));
-                            }
-                            return;
+                            int rival = RidgeSeats.Rival(seat);
+                            players[rival].Send(duel.View(rival));
                         }
-                    heartbeat = clock.ElapsedTicks + Stopwatch.Frequency;
+                        return;
+                    }
+                    cadence.Reported(seat, duel.Tick, clock.ElapsedTicks);
                 }
                 if (duel.Winner != -1) return;
-                long left = next - clock.ElapsedTicks;
+                long left = cadence.Next - clock.ElapsedTicks;
                 if (left > 0) Thread.Sleep((int)Math.Ceiling(left * 1000.0 / Stopwatch.Frequency));
-                next = Math.Max(next + step, clock.ElapsedTicks - 2 * step);
+                cadence.Advance(clock.ElapsedTicks);
                 changed = false;
                 for (int seat = 0; seat < players.Count && duel.Winner == -1; seat++)
                 {
@@ -242,6 +242,7 @@ namespace Crossing
             private bool invited, deciding;
             public long ReceivedOrders => commands.Received;
             public bool ReportDue { get; private set; }
+            internal bool CanDefer(int serial) => !ReportDue && views.CanDefer(serial);
             internal long AdmittedAt { get; private set; }
             internal long LastPulse { get; private set; }
             internal long Acknowledged => views.Acknowledged;
@@ -323,14 +324,13 @@ namespace Crossing
                 changed = false;
                 try
                 {
-                    int orders = Available() / DuelTransport.CommandBytes;
-                    // Acknowledgements are not commands. Allow one per frame
-                    // over the bounded input window, without increasing it.
-                    if (orders > DuelOrders.Window + Duel.Rate) return Stop("order flood");
-                    int commandsRead = 0;
+                    // A full window can arrive with delayed acknowledgements
+                    // and retries. Bound work per poll, leaving remaining frames
+                    // on the socket until there is room for their decisions.
+                    int frames = Math.Min(DuelOrders.Window, Available() / DuelTransport.CommandBytes);
                     if (idle.ElapsedMilliseconds >= 6000) return Stop("idle");
-                    if (orders != 0) idle.Restart();
-                    for (int i = 0; i < orders; i++)
+                    if (frames != 0) idle.Restart();
+                    for (int i = 0; i < frames; i++)
                     {
                         // Leave bytes on the socket while the writer drains.
                         // Do not execute an order without room for its result.
@@ -345,7 +345,6 @@ namespace Crossing
                             LastPulse = Stopwatch.GetTimestamp();
                             continue;
                         }
-                        if (++commandsRead > DuelOrders.Window) return Stop("order flood");
                         LastCommand = Stopwatch.GetTimestamp();
                         if (duel == null || order.Action > RidgeStanding.Last || epoch != views.Epoch)
                             return Stop("bad command");
@@ -418,6 +417,13 @@ namespace Crossing
             internal string Failure { get; private set; } = "";
 
             public void Start(Stream stream, bool gzip = false) => pump = WriteViews(stream, gzip);
+
+            internal bool CanDefer(int serial)
+            {
+                lock (pending)
+                    return failed == 0 && Failure.Length == 0 && serial == queuedSerial &&
+                        pending.Count == 0 && outcomes.Count == 0;
+            }
 
             internal bool CanDecide
             {

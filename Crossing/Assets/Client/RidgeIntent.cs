@@ -1,0 +1,215 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using static Crossing.FieldHud;
+using Clock=System.Diagnostics.Stopwatch;
+
+namespace Crossing
+{
+    // Transient presentation only. One sample per actor, capped independently
+    // of army size. Eviction never removes an order from the receipt journal.
+    internal sealed class RidgeIntent
+    {
+        internal const int Limit=256;
+        internal static readonly long Lifetime=3*Clock.Frequency;
+        internal enum Phase { Pending, Accepted, Queued, Refused, Adjusted }
+        internal struct Sample
+        {
+            internal long Sequence,InputAt,PreviewAt,DecisionAt,MovementAt;
+            internal int X,Y,RequestedX,RequestedY,InputTick,DecisionTick;
+            internal Contact Start;
+            internal Vector3 Origin;
+            internal Phase Stage;
+            internal long AcceptedAt=>Stage is Phase.Accepted or Phase.Queued or Phase.Adjusted ? DecisionAt : 0;
+        }
+
+        private readonly Sample[] slots=new Sample[Limit];
+        private readonly Dictionary<int,int> units=new Dictionary<int,int>(Limit);
+        private int cursor;
+        internal int Count=>units.Count;
+        internal int Pending { get; private set; }
+        internal int Adjusted { get; private set; }
+        internal ref readonly Sample this[int i]=>ref slots[i];
+
+        internal void Clear()
+        {
+            if(Count==0) return;
+            Array.Clear(slots,0,Limit);
+            units.Clear();
+            Pending=Adjusted=cursor=0;
+        }
+
+        internal void Remove(int id)
+        {
+            if(!units.TryGetValue(id,out int i)) return;
+            if(slots[i].Stage==Phase.Pending) Pending--;
+            if(slots[i].Stage==Phase.Adjusted) Adjusted--;
+            slots[i]=default;
+            units.Remove(id);
+        }
+
+        internal void Submit(DuelView v,long sequence,Directive order,long inputAt,Vector3 origin)
+        {
+            if(sequence<=0 || order.Action!=Maneuver.March || v.Winner>=0 || v.PublicAudience ||
+                v.Tick<=0 || RidgeSelection.Find(v,order.Unit) is not Contact u ||
+                u.Seat!=v.Seat || !RidgeStats.Mobile(u.Kind)) return;
+            Remove(u.Id);
+            int i=cursor;
+            cursor=(cursor+1)%Limit;
+            if(slots[i].Sequence!=0) Remove(slots[i].Start.Id);
+            units.Add(u.Id,i);
+            slots[i]=new Sample { Sequence=sequence,Start=u,Origin=origin,InputAt=inputAt,
+                InputTick=v.Tick,X=order.X,Y=order.Y,RequestedX=order.X,RequestedY=order.Y };
+            Pending++;
+        }
+
+        internal void Decide(long sequence,Directive order,RidgeOrderResult result,long receivedAt)
+        {
+            if(order.Action!=Maneuver.March || order.Unit!=result.Unit ||
+                !units.TryGetValue(order.Unit,out int i)) return;
+            ref var s=ref slots[i];
+            if(s.Stage!=Phase.Pending || s.Sequence!=sequence || result.Seat!=s.Start.Seat ||
+                result.Tick<s.InputTick || receivedAt<s.InputAt || order.X!=s.X || order.Y!=s.Y) return;
+            if(receivedAt-s.InputAt>=Lifetime) { Remove(order.Unit); return; }
+            switch(result.Stage)
+            {
+                case RidgeOrderStage.Accepted: s.Stage=Phase.Accepted; break;
+                case RidgeOrderStage.Refused: s.Stage=Phase.Refused; break;
+                case RidgeOrderStage.Queued: s.Stage=Phase.Queued; break;
+                default: return;
+            }
+            s.DecisionTick=result.Tick;
+            s.DecisionAt=receivedAt;
+            Pending--;
+        }
+
+        // The socket can publish a decision between Consume and ReadOrders.
+        // Never compare it to the previous pose or an earlier paused tick.
+        internal void Refresh(DuelView v,long now)
+        {
+            if(Count==0) return;
+            if(v.PublicAudience || v.Winner>=0) { Clear(); return; }
+            for(int i=0;i<Limit;i++)
+            {
+                ref var s=ref slots[i];
+                if(s.Sequence==0) continue;
+                var start=s.Start;
+                if(v.Seat!=start.Seat || v.Tick<s.InputTick ||
+                    now-(s.DecisionAt==0 ? s.InputAt : s.DecisionAt)>=Lifetime ||
+                    RidgeSelection.Find(v,start.Id) is not Contact u || !start.SameSighting(u))
+                { Remove(start.Id); continue; }
+                if(v.Paused || s.Stage is not (Phase.Accepted or Phase.Adjusted) ||
+                    v.Tick<=s.InputTick || v.Tick<s.DecisionTick) continue;
+                bool changed=(u.State==Work.Move || u.RouteHeld) &&
+                    (u.TargetX!=s.RequestedX || u.TargetY!=s.RequestedY);
+                if(changed!=(s.Stage==Phase.Adjusted)) Adjusted+=changed ? 1 : -1;
+                s.Stage=changed ? Phase.Adjusted : Phase.Accepted;
+                s.X=changed ? u.TargetX : s.RequestedX;
+                s.Y=changed ? u.TargetY : s.RequestedY;
+            }
+        }
+
+        // Repaint timestamps, never enqueue times. A fast decision may arrive
+        // before any predicted frame. In that case PreviewAt stays absent.
+        internal void Painted(int i,long now)
+        {
+            ref var s=ref slots[i];
+            if(s.Sequence!=0 && s.Stage==Phase.Pending && s.PreviewAt==0) s.PreviewAt=now;
+        }
+
+        internal void PaintedSummary(long now)
+        {
+            for(int i=0;i<Limit;i++) Painted(i,now);
+        }
+
+        internal void Movement(int i,DuelView v,Contact u,Vector3 pose,bool visible,long now)
+        {
+            ref var s=ref slots[i];
+            if(!visible || v.Paused || v.PublicAudience || v.Winner>=0 || v.Seat!=u.Seat ||
+                s.Stage is not (Phase.Accepted or Phase.Adjusted) || s.MovementAt!=0 ||
+                v.Tick<=s.InputTick || v.Tick<s.DecisionTick || !s.Start.SameSighting(u) ||
+                s.Start.State==Work.Move || u.X==s.Start.X && u.Y==s.Start.Y ||
+                u.TargetX!=s.X || u.TargetY!=s.Y || u.State!=Work.Move && (u.X!=s.X || u.Y!=s.Y) ||
+                pose.x==s.Origin.x && pose.z==s.Origin.z) return;
+            s.MovementAt=now;
+        }
+    }
+
+    internal sealed partial class DuelDesk
+    {
+        // Local diagnostic readers can sample InputAt → PreviewAt, AcceptedAt
+        // and MovementAt independently. No timestamp or preview enters a view.
+        private readonly RidgeIntent marchIntent=new RidgeIntent();
+
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+        // Stopwatch ticks on this client. Zero means the stage was not observed.
+        // Leave a fast host decision without a predicted frame distinguishable.
+        internal bool TryMarchTiming(long sequence,out (long Input,long Preview,long Acceptance,long Movement) times)
+        {
+            times=default;
+            if(sequence<=0 || watch!=null || view==null || view.PublicAudience) return false;
+            for(int i=0;i<RidgeIntent.Limit;i++)
+            {
+                ref readonly var s=ref marchIntent[i];
+                if(s.Sequence!=sequence || s.Start.Seat!=view.Seat) continue;
+                times=(s.InputAt,s.PreviewAt,s.AcceptedAt,s.MovementAt);
+                return true;
+            }
+            return false;
+        }
+#endif
+
+        partial void OrderSubmitted(long sequence,Directive order,long inputAt,long cueAt)
+        {
+            if(watch!=null || view==null || ridge==null) return;
+            if(order.Action!=Maneuver.March)
+            {
+                if(ReplacesRoute(order)) marchIntent.Remove(order.Unit);
+                return;
+            }
+            var actor=RidgeSelection.Find(view,order.Unit);
+            if(actor!=null && actor.Seat==view.Seat && !view.PublicAudience)
+                marchIntent.Submit(view,sequence,order,inputAt,ridge.Member(actor));
+        }
+
+        partial void OrderObserved(OrderReceipt receipt,long inputAt)
+        {
+            if(receipt.Decision && inputAt!=0)
+                marchIntent.Decide(receipt.Sequence,receipt.Order,receipt.Result,receipt.ReceivedAt);
+        }
+
+        // Native HUD repaint after the cards register their hit areas. No
+        // camera history, new controls, simulation writes or speculative route.
+        private void DrawMarchIntent(DuelView v)
+        {
+            if(marchIntent.Count==0 || v.Paused || v.PublicAudience || watch!=null || ridge==null) return;
+            var lens=ridge.Lens;
+            long now=Clock.GetTimestamp();
+            for(int i=0;i<RidgeIntent.Limit;i++)
+            {
+                ref readonly var s=ref marchIntent[i];
+                if(s.Sequence==0 || s.Stage==RidgeIntent.Phase.Queued) continue;
+                if(s.Stage!=RidgeIntent.Phase.Accepted && v.Layout.Contains(s.X,s.Y) &&
+                    ui.Project(lens,ridge.Ground(s.X,s.Y),out var p) && !ui.Hit(p*Scale,false))
+                {
+                    if(s.Stage==RidgeIntent.Phase.Pending)
+                    {
+                        ui.Fill(Center(p,5),Quiet);
+                        marchIntent.Painted(i,now);
+                    }
+                    else ui.Edge(Center(p,12),s.Stage==RidgeIntent.Phase.Refused ? Coral : Copper,2);
+                }
+                if(s.AcceptedAt==0 || s.MovementAt!=0 || s.Start.State==Work.Move ||
+                    RidgeSelection.Find(v,s.Start.Id) is not Contact u || !s.Start.SameSighting(u)) continue;
+                if(u.X==s.Start.X && u.Y==s.Start.Y) continue;
+                var pose=ridge.Member(u);
+                var pixel=lens.WorldToScreenPoint(pose+Vector3.up*RidgeField.Height(v,u));
+                bool visible=pixel.z>=lens.nearClipPlane && pixel.z<=lens.farClipPlane &&
+                    lens.pixelRect.Contains(pixel) && !ridge.CameraPath.Covered(v,u.Id) &&
+                    !ui.Hit(new Vector2(pixel.x,Screen.height-pixel.y),false);
+                marchIntent.Movement(i,v,u,pose,visible,now);
+            }
+        }
+    }
+}

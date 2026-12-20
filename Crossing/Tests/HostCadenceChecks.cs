@@ -1,0 +1,221 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        internal void StageCadenceCasualties()
+        {
+            using var edit = new Scenario.Edit(this);
+            foreach (var actor in units)
+                if (actor.Kind == Hull.Patrol) actor.Health = 1;
+        }
+    }
+
+    public static partial class DuelChecks
+    {
+        internal static void HostCadenceChecks()
+        {
+            const int step = 100;
+            const int frequency = Duel.Rate * step;
+            var output = new StringWriter();
+            var clock = new HostCadence(frequency, output);
+            long now = 10 * step;
+            for (int i = 0; i < 4; ++i)
+            {
+                now = Math.Max(now, clock.Next);
+                clock.Advance(now);
+                Require(clock.Stride == 1, "One stall exhausted normal reporting");
+            }
+            Require(clock.LostClock == 6 * step && output.ToString() == "", "Single-stall accounting");
+            for (int i = 1; i <= 8; ++i)
+            {
+                clock.Advance(clock.Next + step);
+                Require(clock.Stride == (i < 4 ? 1 : i < 8 ? 2 : 4), "Premature or missing overload response");
+            }
+
+            // Same number of eligible reports, first on coinciding ticks,
+            // then offset per seat. Exclude mandatory publications here.
+            CadenceFences(clock);
+            var game = Match(solo:true);
+            for (int seat = 0; seat < RidgeMap.Players; seat++) clock.Reported(seat, game.Tick, clock.Next);
+            Require(!clock.CanWait(game, 0, clock.Next, false), "Deferred readiness at tick zero");
+            int total = 0, peak = 0, aligned = 0, alignedPeak = 0;
+            for (int tick = 1; tick <= 24; ++tick)
+            {
+                game.Step();
+                clock.Advance(clock.Next + step);
+                int work = 0;
+                for (int seat = 0; seat < RidgeMap.Players; seat++)
+                {
+                    Require(!clock.CanWait(game, seat, clock.Next, true), "Deferred a changed position");
+                    if (clock.CanWait(game, seat, clock.Next, false)) continue;
+                    clock.Reported(seat, game.Tick, clock.Next);
+                    work++;
+                }
+                int together = tick % clock.Stride == 0 ? RidgeMap.Players : 0;
+                peak = Math.Max(peak, work);
+                alignedPeak = Math.Max(alignedPeak, together);
+                total += work;
+                aligned += together;
+            }
+            Require(total == aligned && total == 12 && peak == 1 && alignedPeak == 2, "Staggered seat work");
+            Console.WriteLine($"PASS Cadence aligned={aligned}/{alignedPeak} offset={total}/{peak} reports/peak over 24 ticks");
+            for (int i = 0; i < 3; ++i) clock.Advance(clock.Next);
+            clock.Advance(clock.Next + step/2);
+            for (int i = 1; i <= 8; ++i)
+            {
+                clock.Advance(clock.Next);
+                Require(clock.Stride == (i < 4 ? 4 : i < 8 ? 2 : 1), "Recovery hysteresis");
+            }
+            var lines = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+            Require(lines.Length == 2 && lines[0].StartsWith("HOST_SHORTFALL ") &&
+                lines[1].StartsWith("HOST_RECOVERED "), "Lost or repeated local pressure notice");
+            Order(game, 0, Maneuver.Pause, 1);
+            clock.Reported(0, game.Tick, clock.Next);
+            Require(!clock.CanWait(game, 0, clock.Next, true) &&
+                clock.CanWait(game, 0, clock.Next + frequency - 1, false) &&
+                !clock.CanWait(game, 0, clock.Next + frequency, false), "Paused changes or heartbeat");
+            Order(game, 0, Maneuver.Concede, 0);
+            Require(!clock.CanWait(game, 0, clock.Next, false), "Final report deferred");
+
+            // Inject clock pressure in fractions of one budget, never elapsed
+            // measurements. Real staged operations below verify authority and
+            // report counts, not the runtime cost of the named workloads.
+            PressureTrace("destruction", 1, 1000);
+            PressureTrace("mass-orders", 14, 190);
+            PressureTrace("bridge-loss", 12, 185);
+            PressureTrace("reinforcements", 10, 210);
+            PressureTrace("AI", 16, 145);
+            PressureTrace("combat-checkpoint", 12, 250);
+        }
+
+        private static void CadenceFences(HostCadence clock)
+        {
+            // Keep the pump stopped until all pending states have been observed.
+            var game = Duel.RidgeVolleyFixture(scaled:true);
+            var opening = game.View(0);
+            var decisions = new DuelHost.ViewWriter();
+            Require(decisions.Send(opening) && decisions.CanDefer(0), "Quiet state was not replaceable");
+            var outcome = new RidgeOrderResult(0, 0, 1, RidgeOrderStage.Refused, RidgeReason.Unavailable);
+            Require(decisions.Outcome(1, outcome) && !decisions.CanDefer(0), "Deferred pending refusal");
+            decisions.Complete();
+            var transition = new DuelHost.ViewWriter();
+            Require(transition.Outcome(0, outcome) && !transition.CanDefer(0), "Deferred unsequenced transition");
+            transition.Complete();
+            game.Step();
+            clock.Reported(0, 0, clock.Next);
+            Require(!game.Solo && clock.CanWait(game, 0, clock.Next, true),
+                "Rival acknowledgement signalled through an off-cycle report");
+            var volley = game.View(0);
+            var events = new DuelHost.ViewWriter();
+            Require(volley.EventSerial > 0 && !events.CanDefer(volley.EventSerial) &&
+                events.Send(volley) && !events.CanDefer(volley.EventSerial), "Deferred unseen or pending volley");
+            using var packet = new MemoryStream();
+            events.Start(packet);
+            events.Complete();
+            Require(events.SentFrames == 1 && events.CanDefer(volley.EventSerial), "Event fence never cleared");
+            var failed = new DuelHost.ViewWriter();
+            Require(!failed.Fail(DuelWire.EventFailure) && !failed.CanDefer(0), "Hidden writer failure");
+            failed.Complete();
+        }
+
+        private static void PressureTrace(string name, int duration, int cost)
+        {
+            const int budget = 100;
+            var game = name switch
+            {
+                "destruction" or "combat-checkpoint" => Duel.RidgeVolleyFixture(scaled:true),
+                "AI" => Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore, solo:true, worldScale:true),
+                "bridge-loss" => Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore,
+                    CapacityRules(("fog", 0)), worldScale:true),
+                _ => ScaleBattle(RidgeConfig.Standard)
+            };
+            switch (name)
+            {
+                case "destruction": game.StageCadenceCasualties(); break;
+                case "mass-orders":
+                    Require(game.StageMarchingLines(64, false) == 64, "Missing mass movement orders");
+                    break;
+                case "bridge-loss":
+                    CapacityStart(game);
+                    game.CutBoth();
+                    Require(!game.View(0).Layout.Open(0) && !game.View(0).Layout.Open(1), "Failed to cut bridges");
+                    break;
+                case "reinforcements":
+                    Require(game.CapacityFixture(0, Hull.Worker, 48).Length == 48, "Missing arriving workers");
+                    break;
+                case "AI": CapacityStart(game); break;
+            }
+
+            // The reference publishes every step. Only the test game may
+            // coalesce complete snapshots. Compare the full state every tick.
+            var reference = Duel.RestoreState(game.SaveState());
+            using var capture = Scenario.Record(reference, 10, 3);
+            var clock = new HostCadence(Duel.Rate * budget);
+            int seats = game.Solo ? 1 : RidgeMap.Players;
+            var through = new int[seats];
+            var pending = new bool[seats];
+            game.OrderChanged += result => { if ((uint)result.Seat < seats) pending[result.Seat] = true; };
+            long now = 0, next = budget;
+            int recovered = -1, reports = 0, peakStride = 0;
+            int start = game.Tick;
+            int polls = duration + 20;
+            for (int i = 0; i < polls; ++i)
+            {
+                now = Math.Max(next, now + (i < duration ? cost : budget / 2));
+                next = Math.Max(next + budget, now - 2 * budget);
+                clock.Advance(now);
+                Require(clock.Next == next, "Changed fixed-step scheduling");
+                peakStride = Math.Max(peakStride, clock.Stride);
+                if (game.Solo) { game.Think(1); reference.Think(1); }
+                game.Step();
+                reference.Step();
+                for (int seat = 0; seat < seats; seat++)
+                {
+                    _ = reference.View(seat);
+                    int serial = seat == 0 ? game.WatchSerials.West : game.WatchSerials.East;
+                    if (clock.CanWait(game, seat, now, i == 0) && serial == through[seat] && !pending[seat]) continue;
+                    var report = game.View(seat);
+                    Require(report.EventSerial == serial && report.Events.Length >= serial - through[seat],
+                        "Missing visible event across deferred views");
+                    through[seat] = serial;
+                    pending[seat] = false;
+                    clock.Reported(seat, game.Tick, now);
+                    reports++;
+                }
+                if (i == 0 && name == "destruction")
+                    Require(game.View(0).Events.Count(e => e.Lethal) >= 8, "Expected mass casualties");
+                if (i == 0 && name == "combat-checkpoint")
+                {
+                    Require(game.WatchSerials.West > 0, "Checkpoint missed combat");
+                    capture.Capture().Verify();
+                }
+                Require(game.Tick == start + i + 1 && game.Winner == -1,
+                    $"Stopped {name} at tick {game.Tick} poll {i}, outcome {game.Winner}");
+                Require(game.SaveState().SequenceEqual(reference.SaveState()),
+                    $"Divergent authority in {name} at poll {i}");
+                if (i >= duration && recovered < 0 && next - now == budget && clock.Stride == 1)
+                    recovered = i - duration + 1;
+            }
+            var replay = capture.Capture();
+            replay.Verify();
+            var actual = game.Recording!.Capture();
+            actual.Verify();
+            Require(actual.FinalFingerprint == replay.FinalFingerprint &&
+                (name != "AI" || replay.Inputs.Any(input => input.Origin == InputOrigin.Controller)),
+                "Lost decision or changed final fingerprint");
+            // From two budgets in arrears to one free budget takes six
+            // half-cost polls. The sixth already counts toward restoration.
+            int bound = duration == 1 ? 6 : 6 + 8 - 1;
+            Require(recovered > 0 && recovered <= bound &&
+                (duration == 1 ? peakStride == 1 && reports == seats * polls :
+                    peakStride == 4 && reports < seats * polls), $"Unbounded or ineffective {name} recovery={recovered} stride={peakStride} reports={reports}/{seats*polls}");
+            Console.WriteLine($"PASS Cadence {name} polls={polls} pressure={duration}x{cost}/{budget} reports={reports}/{seats*polls} " +
+                $"peakStride={peakStride} lostClock={clock.LostClock} recoveryPolls={recovered} fingerprint={actual.FinalFingerprint}");
+        }
+    }
+}

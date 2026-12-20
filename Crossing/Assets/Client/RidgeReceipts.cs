@@ -24,6 +24,7 @@ namespace Crossing
         private void ResetReceipts(DuelLink? link=null)
         {
             receiptLink=link;
+            marchIntent.Clear();
             issued.Clear();
             Array.Clear(receipts,0,receipts.Length);
             receiptCount=receiptCursor=receiptPage=0;
@@ -56,6 +57,8 @@ namespace Crossing
                 if(view==null || view.Seat!=receipt.Result.Seat || ridge==null) continue;
                 ReceiveOrder(receipt);
             }
+            if(view==null || watch!=null) marchIntent.Clear();
+            else marchIntent.Refresh(view,Clock.GetTimestamp());
         }
 
         private void ReceiveOrder(OrderReceipt receipt)
@@ -159,11 +162,24 @@ namespace Crossing
         private string? OrderLine(DuelView v,Contact? selectedActor,out string remedy)
         {
             remedy="";
+            if(!v.Paused && marchIntent.Pending>0 &&
+                (!banner.HasValue || Time.unscaledTime>=receiptUntil ||
+                banner.Value.Result.Reason==RidgeReason.None && banner.Value.Result.Stage!=RidgeOrderStage.Refused &&
+                banner.Value.Order.Action==Maneuver.March))
+            {
+                marchIntent.PaintedSummary(Clock.GetTimestamp());
+                return $"Move preview  ·  {issued.Count} awaiting a decision";
+            }
             if(banner is OrderReceipt receipt && receipt.Result.Seat==v.Seat && Time.unscaledTime<receiptUntil)
             {
                 if(!bannerPainted) { OrderDisplayed(receipt,Clock.GetTimestamp()); bannerPainted=true; }
                 remedy=Explain(receipt.Result.Reason);
-                return ReceiptSummary(receipt);
+                string summary=ReceiptSummary(receipt);
+                if(!v.Paused && receipt.Order.Action==Maneuver.March && receipt.Result.Stage==RidgeOrderStage.Accepted &&
+                    marchIntent.Adjusted>0)
+                    summary+=marchIntent.Adjusted==1 ? "  ·  1 destination changed" :
+                        $"  ·  {marchIntent.Adjusted} destinations changed";
+                return summary;
             }
             if(selectedActor!=null && selectedActor.Seat==v.Seat)
             {

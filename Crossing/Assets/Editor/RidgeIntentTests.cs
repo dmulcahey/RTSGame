@@ -1,0 +1,236 @@
+#if UNITY_INCLUDE_TESTS
+#nullable enable
+using System;
+using System.Collections.Generic;
+using NUnit.Framework;
+using UnityEngine;
+using MarchPhase=Crossing.RidgeIntent.Phase;
+
+namespace Crossing.Editor
+{
+    public sealed class RidgeIntentTests
+    {
+        private static Contact Actor(int id=1,int x=10,int seat=0,long sighting=1) =>
+            new Contact { Id=id,Seat=seat,Health=30,Kind=Hull.Worker,Sighting=sighting,
+                X=x,Y=20,TargetX=x,TargetY=20 };
+        private static DuelView View(params Contact[] units) =>
+            new DuelView { Seat=0,Tick=10,Map=Arena.Ridge,Plan=1,Units=units };
+        private static Directive March(int id=1,int x=40)=>new Directive(Maneuver.March,id,x,20);
+        private static RidgeOrderResult Decision(RidgeOrderStage stage,int id=1,int tick=11,int seat=0) =>
+            new RidgeOrderResult(tick,seat,id,stage);
+        private static readonly Vector3 Moved=new Vector3(0,0,.2f);
+
+        [Test]
+        public void FormationUsesRealMarchSubmissionsAndAuthoritativeDecisions()
+        {
+            var d=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+            var deploy=new Directive(Maneuver.Commit,1);
+            Assert.IsTrue(d.Apply(0,deploy) && d.Apply(1,deploy));
+            d.Step();
+            var v=d.View(0);
+            var crew=new HashSet<int>();
+            foreach(var u in v.Units)
+                if(u.Seat==v.Seat && u.Kind==Hull.Worker) crew.Add(u.Id);
+            var p=new RidgeIntent();
+            var orders=new List<Directive>();
+            int opening=v.Stock;
+            int sent=RidgeOrders.Write(v,crew,RidgeLayout.OriginX,v.Layout.MainY,order=>
+            {
+                orders.Add(order);
+                p.Submit(v,orders.Count,order,100,default);
+                return true;
+            });
+            Assert.Greater(sent,1);
+            Assert.AreEqual(sent,p.Pending);
+            Assert.AreEqual(opening,d.View(0).Stock);
+            for(int i=0;i<sent;i++)
+            {
+                var order=orders[i];
+                Assert.AreEqual(Maneuver.March,order.Action);
+                Assert.AreEqual(MarchPhase.Pending,p[i].Stage);
+                Assert.AreEqual(0,p[i].AcceptedAt);
+                p.Painted(i,110);
+                Assert.IsTrue(d.Apply(0,order,out var result));
+                p.Decide(i+1,order,result,120);
+                Assert.AreEqual(MarchPhase.Accepted,p[i].Stage);
+            }
+            d.Step();
+            p.Refresh(d.View(0),130);
+            Assert.AreEqual(0,p.Pending);
+            Assert.AreEqual(sent,p.Count);
+            Assert.AreEqual(opening,d.View(0).Stock);
+            var invalid=March(orders[0].Unit,int.MaxValue);
+            p.Submit(d.View(0),sent+1,invalid,140,default);
+            Assert.IsFalse(d.Apply(0,invalid,out var refusal));
+            p.Decide(sent+1,invalid,refusal,150);
+            Assert.AreEqual(MarchPhase.Refused,p[sent].Stage);
+            Assert.AreEqual(0,p[sent].AcceptedAt);
+        }
+
+        [Test]
+        public void PredictionAcceptanceAndVisibleMovementHaveDifferentClocks()
+        {
+            var p=new RidgeIntent();
+            var v=View(Actor());
+            p.Submit(v,1,March(),100,default);
+            Assert.AreEqual(0,p[0].AcceptedAt);
+            Assert.AreEqual(0,p[0].PreviewAt);
+            p.Painted(0,109);
+            p.Painted(0,110);
+            Assert.AreEqual(109,p[0].PreviewAt);
+            Assert.AreEqual(0,p[0].DecisionAt);
+            var u=Actor(x:11);
+            u.State=Work.Move;
+            u.TargetX=35;
+            var latest=View(u);
+            latest.Tick=11;
+            p.Movement(0,latest,u,Moved,true,115);
+            Assert.AreEqual(0,p[0].MovementAt);
+            p.Decide(1,March(),Decision(RidgeOrderStage.Accepted,tick:12),130);
+            p.Refresh(latest,135);
+            Assert.AreEqual(MarchPhase.Accepted,p[0].Stage);
+            p.Movement(0,latest,u,Moved,true,136);
+            Assert.AreEqual(0,p[0].MovementAt);
+            latest.Tick=12;
+            latest.Paused=true;
+            p.Refresh(latest,140);
+            p.Movement(0,latest,u,Moved,true,140);
+            Assert.AreEqual(0,p[0].MovementAt);
+            Assert.AreEqual(0,p.Adjusted);
+            latest.Paused=false;
+            p.Refresh(latest,150);
+            Assert.AreEqual(1,p.Adjusted);
+            Assert.AreEqual(35,p[0].X);
+            Assert.AreEqual(130,p[0].AcceptedAt);
+            p.Movement(0,latest,u,Moved,false,160);
+            p.Movement(0,latest,u,new Vector3(0,9,0),true,170);
+            Assert.AreEqual(0,p[0].MovementAt);
+            p.Movement(0,latest,u,Moved,true,180);
+            p.Movement(0,latest,u,Moved,true,190);
+            Assert.AreEqual(180,p[0].MovementAt);
+            Assert.AreEqual(100,p[0].InputAt);
+            Assert.AreEqual(10,v.Units[0].X);
+            Assert.AreEqual(35,u.TargetX);
+        }
+
+        [Test]
+        public void RepeatedReportsFollowTheCurrentDestinationAndIgnoreEarlierMotion()
+        {
+            var p=new RidgeIntent();
+            var previous=Actor();
+            previous.State=Work.Move;
+            p.Submit(View(previous),1,March(),100,default);
+            p.PaintedSummary(101);
+            p.PaintedSummary(102);
+            Assert.AreEqual(101,p[0].PreviewAt);
+            p.Decide(1,March(),Decision(RidgeOrderStage.Accepted),120);
+            int tick=11;
+            foreach(int target in new[] { 35,35,38,40,40 })
+            {
+                var moving=Actor(x:tick);
+                moving.State=Work.Move;
+                moving.TargetX=target;
+                var v=View(moving);
+                v.Tick=tick++;
+                p.Refresh(v,140+tick);
+                p.Movement(0,v,moving,Moved,true,145+tick);
+                Assert.AreEqual(target,p[0].X);
+                Assert.AreEqual(target==40 ? 0 : 1,p.Adjusted);
+                Assert.AreEqual(0,p[0].MovementAt);
+            }
+            p.Refresh(View(Actor()),120+RidgeIntent.Lifetime);
+            Assert.AreEqual(0,p.Count);
+        }
+
+        [Test]
+        public void RefusalAndQueuedLegNeverBorrowMovementOrLatePreview()
+        {
+            var p=new RidgeIntent();
+            var v=View(Actor(),Actor(2));
+            p.Submit(v,1,March(),100,default);
+            var next=new Directive(Maneuver.March,2,40,20,flags:OrderFlags.Append);
+            p.Submit(v,2,next,101,default);
+            var accepted=Decision(RidgeOrderStage.Accepted);
+            p.Decide(2,March(),accepted,105);
+            p.Decide(1,March(),Decision(RidgeOrderStage.Accepted,seat:1),105);
+            p.Decide(1,March(),Decision(RidgeOrderStage.Accepted,id:2),105);
+            p.Decide(1,March(x:50),accepted,105);
+            p.Decide(1,March(),Decision(RidgeOrderStage.Reserved),105);
+            Assert.AreEqual(2,p.Pending);
+            p.Decide(1,March(),Decision(RidgeOrderStage.Refused),106);
+            p.Decide(1,March(),accepted,107);
+            p.Decide(2,next,Decision(RidgeOrderStage.Queued,2),108);
+            Assert.AreEqual(MarchPhase.Refused,p[0].Stage);
+            Assert.AreEqual(0,p[0].AcceptedAt);
+            Assert.AreEqual(MarchPhase.Queued,p[1].Stage);
+            Assert.AreEqual(108,p[1].AcceptedAt);
+            var fresh=View(Actor(x:40),Actor(2,40));
+            fresh.Tick=11;
+            p.Refresh(fresh,109);
+            for(int i=0;i<2;i++)
+            {
+                p.Painted(i,110);
+                p.Movement(i,fresh,fresh.Units[i],Moved,true,112);
+                Assert.AreEqual(0,p[i].PreviewAt);
+                Assert.AreEqual(0,p[i].MovementAt);
+            }
+        }
+
+        [Test]
+        public void MissingDeadForeignAndReacquiredContactsCannotCarryIntent()
+        {
+            var p=new RidgeIntent();
+            var dead=Actor(3);
+            dead.Health=0;
+            var v=View(Actor(),Actor(2,seat:1),dead);
+            p.Submit(v,1,new Directive(Maneuver.Train,1,(int)Hull.Worker),100,default);
+            for(int id=2;id<=4;id++) p.Submit(v,id,March(id),100,default);
+            Assert.AreEqual(0,p.Count);
+            foreach(var changed in new[] { View(),View(Actor(seat:1)),View(Actor(sighting:2)),
+                new DuelView { Seat=1,Tick=10,Units=v.Units },
+                new DuelView { Tick=9,Units=v.Units },new DuelView { Tick=11,Winner=1,Units=v.Units } })
+            {
+                p.Submit(v,5,March(),110,default);
+                Assert.AreEqual(1,p.Count);
+                p.Refresh(changed,120);
+                p.Refresh(v,130);
+                Assert.AreEqual(0,p.Count);
+            }
+        }
+
+        [Test]
+        public void LargeBatchesSupersessionTimeoutAndLinkResetAreBounded()
+        {
+            const int total=10000;
+            var units=new Contact[total];
+            for(int i=0;i<total;i++) units[i]=Actor(i+1);
+            var v=View(units);
+            var p=new RidgeIntent();
+            for(int id=1;id<=total;id++) p.Submit(v,id,March(id),100,default);
+            Assert.AreEqual(RidgeIntent.Limit,p.Count);
+            Assert.AreEqual(p.Count,p.Pending);
+            p.Decide(1,March(),Decision(RidgeOrderStage.Accepted),110);
+            p.Submit(v,total+1,March(total,50),111,default);
+            p.Decide(total,March(total),Decision(RidgeOrderStage.Accepted,total),112);
+            Assert.AreEqual(p.Count,p.Pending);
+            p.Remove(total);
+            Assert.AreEqual(p.Count,p.Pending);
+            v.Paused=true;
+            p.Refresh(v,100+RidgeIntent.Lifetime);
+            Assert.AreEqual(0,p.Count);
+            p.Decide(total-1,March(total-1),Decision(RidgeOrderStage.Accepted,total-1),101+RidgeIntent.Lifetime);
+            Assert.AreEqual(0,p.Count);
+            for(int id=1;id<=total;id++) p.Submit(v,id,March(id),200,default);
+            Assert.AreEqual(RidgeIntent.Limit,p.Count);
+            p.Clear();
+            Assert.AreEqual(0,p.Pending);
+            for(int i=0;i<RidgeIntent.Limit;i++) Assert.AreEqual(0,p[i].Sequence);
+            p.Submit(v,1,March(),300,default);
+            Assert.AreEqual(1,p.Count);
+            Assert.AreEqual(0,p[0].PreviewAt);
+            p.Decide(1,March(),Decision(RidgeOrderStage.Accepted),300+RidgeIntent.Lifetime);
+            Assert.AreEqual(0,p.Count);
+        }
+    }
+}
+#endif

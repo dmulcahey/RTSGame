@@ -53,8 +53,8 @@ namespace Crossing
         }
 
         // History belongs to the presentation stream. Never retain a Unit,
-        // report or hidden position. Only IDs already sent to this observer
-        // can require another detection test during a gap.
+        // report or hidden position. Only IDs disclosed by a contact or a
+        // filtered event need another detection test during a gap.
         private Sightings?[]? sightings;
         private sealed class Sightings
         {
@@ -78,11 +78,31 @@ namespace Crossing
             {
                 if (tick == game.Tick && operation == game.Operation) return;
                 if (!game.layout.FreePlacement || game.BothReady)
+                {
                     foreach (var entry in current)
                         if (game.Find(entry.Key) is Unit actor && actor.Seat != seat &&
                             actor.Kind == entry.Value.Kind && game.RidgeVisible(seat,actor))
                             next.Add(entry.Key,entry.Value);
+
+                    // A first volley can be the only disclosure before the
+                    // next order or tick. Keep its visible endpoints under
+                    // the same loss checks as already published contacts.
+                    if (through != game.shotSerial[seat])
+                        foreach (var shot in game.recentShots[seat])
+                            if (shot.Serial > through)
+                            {
+                                ObserveEndpoint(game,shot.Source);
+                                ObserveEndpoint(game,shot.Target);
+                            }
+                }
                 Commit(game);
+            }
+
+            private void ObserveEndpoint(Duel game,int id)
+            {
+                if (id > 0 && !next.ContainsKey(id) && game.Find(id) is Unit actor &&
+                    actor.Seat != seat && game.RidgeVisible(seat,actor))
+                    next.Add(id,(actor.Kind,0,game.Tick,through));
             }
 
             internal void Publish(Duel game,DuelView report)
@@ -91,7 +111,9 @@ namespace Crossing
                 {
                     if (actor.Seat == seat) continue;
                     if (!current.TryGetValue(actor.Id,out var seen) || seen.Kind != actor.Kind)
-                        seen = (actor.Kind,checked(++serial),report.Tick,through);
+                        seen = (actor.Kind,0,report.Tick,through);
+                    // An endpoint lost before publication consumes no serial.
+                    if (seen.Serial == 0) seen.Serial = checked(++serial);
                     actor.Sighting = seen.Serial;
                     actor.SeenFrom = seen.Since;
                     actor.SeenAfter = seen.After;
