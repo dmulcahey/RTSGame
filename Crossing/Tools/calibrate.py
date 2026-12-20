@@ -83,6 +83,7 @@ def controls(host, resource, levels, jobs, workers=1, repeats=3, wait=0, timeout
             and finite(wait) and wait >= 0 and finite(timeout) and timeout > 0,
             'Invalid worker budget, wait or timeout')
     require(resource in isolation.WORKERS or workers == 1, 'This class has no engine worker setting')
+    isolation.require_capacity(resource, workers, host)
     return dict(resource=resource, levels=levels, jobs=jobs, workers=workers, repeats=repeats,
                 wait=wait, timeout=timeout)
 

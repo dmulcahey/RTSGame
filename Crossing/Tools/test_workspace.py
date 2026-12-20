@@ -736,6 +736,23 @@ with m.slot('native'):
             self.assertEqual(ps.call_count, 2)
             opened.assert_not_called()
 
+    def test_impossible_trial_fails_before_the_queue(self):
+        import calibrate
+        with mock.patch.object(isolation, '_window') as window:
+            for host, workers in ((self.host, 15), (self.host, 18),
+                                  (dict(self.host, memory_mib=8192), 1)):
+                with mock.patch.object(isolation, 'hardware', return_value=host):
+                    with self.assertRaisesRegex(ValueError, 'host budget'):
+                        calibrate.controls(host, 'editor', [1, 2], 2, workers)
+                    with self.assertRaisesRegex(ValueError, 'host budget'):
+                        with isolation.calibration('editor', 2, workers=workers):
+                            self.fail('entered an impossible trial')
+            window.assert_not_called()
+        # A high limit is legal when jobs can take turns.
+        for workers in (1, 2, 3, 14):
+            calibrate.controls(self.host, 'editor', [1, 4], 4, workers)
+            isolation._target('editor', 4, workers)
+
     def test_profile_and_exclusive_trial(self):
         row = dict(limit=5, workers=1, serial_per_min=11., parallel_per_min=25., matched=True)
         profile = dict(version=1, hardware=self.host, resources={'managed':row})

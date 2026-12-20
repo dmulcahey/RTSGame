@@ -133,10 +133,12 @@ def _registry():
 
 
 def _target(resource, limit, workers):
+    host = hardware()
     if (resource not in INITIAL or type(limit) is not int or not 1 <= limit <= MAXIMUM[resource]
             or resource not in WORKERS and workers != 1
-            or type(workers) is not int or not 1 <= workers <= hardware()['cpu_count']):
+            or type(workers) is not int or not 1 <= workers <= host['cpu_count']):
         raise ValueError('Invalid isolation resource, concurrency or worker count')
+    require_capacity(resource, workers, host)
 
 
 def calibration_stamp(name, row):
@@ -369,6 +371,13 @@ def _finish(state, job, elapsed, result):
 def _cost(resource, workers):
     cpu, memory, gpu = COST[resource]
     return [max(cpu, workers or 0), memory, gpu]
+
+
+def require_capacity(resource, workers, host):
+    """Reject impossible trials before reserving a window. Only one job must fit."""
+    cost = _cost(resource, workers if resource in WORKERS else None)
+    if not _fit([], [], cost, host, 0):
+        raise ValueError(f'One {resource} job with {workers} worker(s) exceeds the host budget')
 
 
 def _fit(active, prior, cost, host, reduction):

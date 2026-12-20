@@ -87,6 +87,7 @@ class Calibration(unittest.TestCase):
         queue.calibration_stamp = lambda name, row: 'fake-proof'
         queue.WORKERS = {}
         queue.COST = dict(light=(1, 20, 0))
+        queue.require_capacity = Mock()
         queue.warm = lambda data: data['cpu_busy_pct'] > 80
         queue.calibration = lease
         queue.install_profile = Mock(side_effect=lambda profile, only: profile)
