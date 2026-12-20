@@ -1,13 +1,13 @@
 {
-  "blend_sha256": "a779bcccbaaf259735cce94b57a45a7f7af15d953b99fc8ba436f28754627b04",
+  "blend_sha256": "d876f8a9867de2120b0c1c80f162c168b13019f682295cd61ededdb90380640e",
   "inputs": {
     "Crossing/Assets/Valley/Resources/Valley/Kits/Pilgrim.prefab": "98de9b9cfd1b0a64ea98a76fc7c1bfb56239e62c198e91981ab09041b61fd019",
     "Crossing/Assets/Valley/Resources/Valley/Kits/Pilgrim.prefab.meta": "422f6c2eed59484f7c7c9b0120c7a8da6a7e990ce6a7fe9581bba5d728c9e028",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/Pilgrim_LOD0.asset": "9c42f0e79a4ae52712fb69929b30ec7793869d89bb2a01b3b1efefa07fa39586",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Pilgrim_LOD0.asset": "5edd74ce55c9d526185e65fda03abc716ced50848696755126eca738d0544209",
     "Crossing/Assets/Valley/Resources/Valley/Kits/Pilgrim_LOD0.asset.meta": "2a8d832e6e2ad572663d791cc46336ed763c6bc9bab6abed54f5367ce4f04495",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/Pilgrim_LOD1.asset": "06cd1075fed2ee1605332c0518a1962e151cfd70dc7d7d23364326156e2cbbfd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Pilgrim_LOD1.asset": "e02f79f0af5a8018cc36b05d4efc659203ec86cf11fd06db6c648f955fa75da0",
     "Crossing/Assets/Valley/Resources/Valley/Kits/Pilgrim_LOD1.asset.meta": "a5d97bf4b63d070ef5664b560603aa35b8f143dacdb899979aee96214ace2d0c",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/Pilgrim_LOD2.asset": "3d21eddebdf1bb5918f37fd185c2240127013d6c0522cdbfc9b60326fdea18e2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/Pilgrim_LOD2.asset": "9413223f22b55b6c8ca6e4cc6e200803500daaf46e349ea107c0c608b896d87d",
     "Crossing/Assets/Valley/Resources/Valley/Kits/Pilgrim_LOD2.asset.meta": "b31b181fb59bc2bcd6cb7717284ab47150a03a076bfb1b0cd9213f1ef1bc1dc9"
   },
   "levels": [
