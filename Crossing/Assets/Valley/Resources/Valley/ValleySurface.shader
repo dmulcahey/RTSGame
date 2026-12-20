@@ -1147,17 +1147,19 @@ Shader "Crossing/ValleySurface"
                 FieldLayer land = (FieldLayer)0;
                 UNITY_BRANCH if (blend<1)
                     land = FieldMaterial(p,edges,margin,fringe,tint,false);
-                UNITY_BRANCH if (blend<=0) return land;
-                float weight = rcp(max(.5,wide.a));
-                relief *= weight;
-                land.color = lerp(land.color,wide.rgb*weight,blend);
-                land.slope = lerp(land.slope,(relief.rg-SlopeOrigin)*1.25,blend);
-                land.wet = lerp(land.wet,relief.b,blend);
-                land.dry = lerp(land.dry,relief.a,blend);
-                // The mean dry response of rocky_terrain_02 and worn_asphalt
-                // is .914 and .861 after remapping. Keep rain and sun live.
-                float rough = lerp(lerp(.888,.122,relief.b),.81,relief.a);
-                land.rough = lerp(land.rough,rough,blend);
+                UNITY_BRANCH if (blend>0)
+                {
+                    float weight = rcp(max(.5,wide.a));
+                    relief *= weight;
+                    land.color = lerp(land.color,wide.rgb*weight,blend);
+                    land.slope = lerp(land.slope,(relief.rg-SlopeOrigin)*1.25,blend);
+                    land.wet = lerp(land.wet,relief.b,blend);
+                    land.dry = lerp(land.dry,relief.a,blend);
+                    // The mean dry response of rocky_terrain_02 and worn_asphalt
+                    // is .914 and .861 after remapping. Keep rain and sun live.
+                    float rough = lerp(lerp(.888,.122,relief.b),.81,relief.a);
+                    land.rough = lerp(land.rough,rough,blend);
+                }
                 return land;
             }
 

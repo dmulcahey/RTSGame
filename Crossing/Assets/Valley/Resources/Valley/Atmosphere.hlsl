@@ -67,9 +67,10 @@ float3 ValleySky(float3 d)
         sky *= lerp(1,float3(.22,.29,.46),_RidgeClimate.z*(1-smoothstep(.0,.12,d.y)));
         sky = lerp(sky,sky*float3(1.09,.805,.723),warm);
         sky += float3(.18,.089,.047) * pow(sun,580) * clear;
-        return sky + float3(13,7.42,3.8)*smoothstep(.999918,.999955,sun)*clear;
+        sky += float3(13,7.42,3.8)*smoothstep(.999918,.999955,sun)*clear;
     }
-    return sky + float3(9,6.34,3.28) * smoothstep(.99984,.99994,sun);
+    else sky += float3(9,6.34,3.28) * smoothstep(.99984,.99994,sun);
+    return sky;
 }
 
 float3 LowlandPerspective(float3 color, float depth, float altitude, float3 view, float3 lightDir)
