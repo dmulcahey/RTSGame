@@ -80,6 +80,27 @@ class Batches(unittest.TestCase):
         prior = [current[0], dict(current[1], simulation={"sha256": "different"})]
         self.assertEqual([r["status"] for r in collect(*enumerate(current), prior=prior)], [0, 1])
 
+    def test_dispatch_order_is_independent_of_receipt_and_first_failure(self):
+        rows = self.plan("M", "N", allow_native=1) + [dict(key="end", args=["verify", "record.rcm"])]
+        names = dict(self.names, N=dict(self.names["N"], recording="Host"))
+        times = [dict(timing=dict(run_s=t, queue_s=q)) for t,q in ((1,10),(2,1),(4,0))]
+        self.assertEqual(scenario.submission_order(rows, names, 1, times), [0,1,2])
+        self.assertEqual(scenario.submission_order(rows, names, 2, times), [2,1,0])
+        for bad in (None, {}, "unknown", dict(run_s=float("nan"))):
+            times[0]["timing"] = bad
+            self.assertEqual(scenario.submission_order(rows, names, 2, times), [1,0,2])
+        order = scenario.submission_order(rows, names, 2)
+        self.assertEqual(order, [1,0,2])
+        for row in rows:
+            row["inputs"] = {}
+        answers = [dict(r, status=1, error="failed", pass_lines=0, native=i == 1) for i,r in enumerate(rows)]
+        status = dict(jobs=2, results=[], complete=False, workload=scenario.workload(rows))
+        completed = [(i, answers[j]) for i,j in enumerate(order)]
+        with patch.object(scenario.submissions, "completed", return_value=completed), patch("builtins.print"):
+            posted = scenario.execute([], rows, status, self.root / "receipt.json", None, time.monotonic(), order)
+        self.assertEqual(posted, answers)
+        self.assertEqual(status["firstFailure"], "M")
+
     def test_frozen_runtime_and_private_writes(self):
         original = self.root / "original"
         original.write_bytes(b"assembly")

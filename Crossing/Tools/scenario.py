@@ -3,6 +3,7 @@ import argparse
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -408,12 +409,36 @@ def submit(item):
     return run_case(dll, row, folder, opts, names, runtime, command)
 
 
-def execute(items, rows, status, receipt, prior, start):
+def submission_order(rows, names, width, prior=None):
+    """Start long independent cases early. Positions in the plan never change."""
+    order = list(range(len(rows)))
+    if width == 1 or width >= len(rows):
+        return order
+    # A comparison has an ordered, verified cohort. Ignore queue time and
+    # only use timings for dispatch, never for outcome or coverage checks.
+    if prior:
+        times = [row["timing"].get("run_s") if isinstance(row.get("timing"), dict) else None for row in prior]
+        if len(times) == len(rows) and all(type(t) in (int, float) and 0 < t < math.inf for t in times):
+            return sorted(order, key=times.__getitem__, reverse=True)
+    # The full profile's longest cases operate live hosts. Use the registered
+    # policy instead of copying the suite names or timings into this runner.
+    def live(index):
+        args = rows[index]["args"]
+        return args[0] == "suite" and names[args[1]]["recording"] == "Host"
+    return sorted(order, key=live, reverse=True)
+
+
+def execute(items, rows, status, receipt, prior, start, order=None):
     """Persist completed cases in planned order even on an interrupted run."""
+    if order is None:
+        order = list(range(len(rows)))
     results = {}
     prefix = 0
-    for i, result in submissions.completed(submit, items, status["jobs"]):
-        if (type(i) is not int or not 0 <= i < len(rows) or i in results
+    for position, result in submissions.completed(submit, items, status["jobs"]):
+        if type(position) is not int or not 0 <= position < len(order):
+            raise ValueError("Unexpected submission position")
+        i = order[position]
+        if (i in results
                 or type(result["status"]) is not int or type(result["pass_lines"]) is not int
                 or any(result[k] != v for k, v in rows[i].items())
                 or result["args"][0] == "suite" and not result["status"] and result["pass_lines"] < 1):
@@ -502,9 +527,11 @@ def run_batch(opts, start, out, dll, build, frozen):
     if HOST in runtime:
         status["host"] = pinned[HOST]
     atomic(receipt, status)
-    items = ((frozen, row, out, opts, names, {p: pinned[p] for p in required[row["key"]]}, command)
-             for row, command in zip(rows, commands, strict=True))
-    results = execute(items, rows, status, receipt, prior if opts.compare else None, start)
+    comparison = prior if opts.compare else None
+    order = submission_order(rows, names, status["jobs"], comparison)
+    items = ((frozen, rows[i], out, opts, names, {p: pinned[p] for p in required[rows[i]["key"]]}, commands[i])
+             for i in order)
+    results = execute(items, rows, status, receipt, comparison, start, order)
     if HOST in runtime:
         managed.require_host(PROJECT)
     if (inputs() != build["source"] or siblings(dll) != build["outputs"] or harness() != build["harness"]

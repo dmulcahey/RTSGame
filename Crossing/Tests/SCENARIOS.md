@@ -19,15 +19,32 @@ printf 'Private cases in %s\n' "$cases"
 Tools/scenario.sh list
 Tools/scenario.sh suite BOARD_LIBRARY
 Tools/scenario.sh record --seed 68231 --starts 7 --ticks 300 --output "$cases/game.rcm"
-Tools/scenario.sh verify "$cases/game.rcm"
-Tools/scenario.sh replay "$cases/game.rcm" --at 89
-Tools/scenario.sh fork "$cases/game.rcm" --at 89 --ticks 90 --ai recorded --output "$cases/control.rcm"
-Tools/scenario.sh fork "$cases/game.rcm" --at 89 --ticks 90 --ai both --output "$cases/fresh.rcm"
-Tools/scenario.sh verify "$cases/control.rcm"
-Tools/scenario.sh verify "$cases/fresh.rcm"
+scenario="$PWD/Tools/scenario.sh"
+(
+  cd "$cases"
+  cat > branches.json <<'JSON'
+[
+  {"key":"history","args":["verify","game.rcm"]},
+  {"key":"at-89","args":["replay","game.rcm","--at","89"]},
+  {"key":"control","args":["fork","game.rcm","--at","89","--ticks","90","--ai","recorded"]},
+  {"key":"fresh","args":["fork","game.rcm","--at","89","--ticks","90","--ai","both"]}
+]
+JSON
+  "$scenario" batch --no-build --plan branches.json --out branches
+  cat > children.json <<'JSON'
+[
+  {"key":"control","args":["verify","branches/control/history.rcm"]},
+  {"key":"fresh","args":["verify","branches/fresh/history.rcm"]}
+]
+JSON
+  "$scenario" batch --no-build --plan children.json --out children
+)
+cat "$cases/branches/at-89/output.log"
 ```
 
 `record` starts a generated Ridge AI match. `verify` replays the full history and checks authoritative fingerprints. `replay` restores the nearest preceding checkpoint and advances to the requested tick. Check `RestoredTick`, `Applied` and the observations. To stop among orders issued at the same tick, give `replay` or `fork` an absolute `--applied` count from the beginning of this archive, including earlier ticks. Omit it for the position after that tick's recorded inputs.
+
+The four independent commands read the same recording. Each fork writes its own `history.rcm`. Verify both branches together once those files exist. For a single replay use `Tools/scenario.sh replay "$cases/game.rcm" --at 89`. For a single fork use `Tools/scenario.sh fork "$cases/game.rcm" --at 89 --ticks 90 --ai recorded --output "$cases/one.rcm"`.
 
 The `recorded` fork retains the original decisions inside a recorded interval. Choose `west`, `east` or `both` for fresh decisions, or `none` for no new AI orders. A held clock needs a legal resume before it can advance. Use new output names for every branch. Keep the parent immutable.
 
@@ -45,7 +62,9 @@ Tools/scenario.sh batch --jobs 1 --out "$cases/again" --no-build --compare "$cas
 
 Use the same selectors in the same order to compare outcomes. To mix commands, pass `--plan FILE` with a JSON array of objects. For example, `[{"key":"opening","args":["suite","BOARD_LIBRARY"]}]` names one output. All inputs must exist before launch and stay unchanged. Finish a recording in one batch before using it in another. Keep actions that share state in one scenario.
 
-Console output can arrive out of order. The sealed `receipt.json` lists results in plan order. Check `complete`, every expected key and command, and `failures`. Each row links its log by hash and reports admission and execution times under `timing` when it owns a reservation. The comparison checks ordered commands, input hashes, status, pass counts and recorded outcomes. New suite receipts also compare the retained simulator and managed Drill histories by content, preserving duplicate counts. Retention can rotate older histories. Live network boards and native Drill timing vary, so use a fixed recording for exact replay comparisons. Review the dependencies in `build.json` and the relevant script, recording, scenario, seed and configuration before reusing evidence.
+When independent work exceeds the available slots, concurrent comparisons start the longest measured cases first. Without usable timings the runner gives live host suites priority. Console output can arrive out of order. The sealed `receipt.json` and first failed selector always follow plan order. Check `complete`, every expected key and command, and `failures`. Each row links its log by hash and reports admission and execution times under `timing` when it owns a reservation.
+
+The comparison checks ordered commands, input hashes, status, pass counts and recorded outcomes. New suite receipts also compare the retained simulator and managed Drill histories by content, preserving duplicate counts. Retention can rotate older histories. Live network boards and native Drill timing vary, so use a fixed recording for exact replay comparisons. Review the dependencies in `build.json` and the relevant script, recording, scenario, seed and configuration before reusing evidence.
 
 `--no-build` refuses stale managed inputs or outputs. Omit it to rebuild. A native selector also needs a matching helper built with `Tools/host.sh`. Review the local binary and inputs and pass `--allow-native 1` explicitly on each trusted batch. Set `--wait SECONDS` to bound [admission to the simulation queue](../Tools/Scheduling.md) and `--timeout SECONDS` for each case. For an interrupted paid order, run the registered `SCALE` suite and inspect its power settlement history. A completed but blocked ticket remains paid until release or cancellation.
 
@@ -114,7 +133,6 @@ Use `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` for a **co
 This deliberate negative control expects tick 90 at tick 89. Both attempts must fail on that exact assertion. Use only the disposable recording from the first example.
 
 ```sh
-scenario="$PWD/Tools/scenario.sh"
 (
   cd "$cases"
   cat > wrong.json <<'JSON'
