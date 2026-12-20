@@ -282,13 +282,21 @@ Shader "Crossing/RidgeGlass"
                     float2 cell = saturate(i.edges.xy/max(.04,span));
                     float bend = .49+.16*(cell.y-.5)+.06*Sq(2*cell.x-1);
                     float3 turn = back + bend*roll;
-                    float3 lifted = reflect(-v,normalize(turn + 3.22*(n-back)));
+                    // The rolled edge is most distorted inside the bent
+                    // shoulders. Keep the centre of each sheet calm enough
+                    // to return one continuous reflection. As the fine roll
+                    // falls below a pixel the filtered normal loses slope.
+                    float shoulder = 1-smoothstep(.045,.39,min(dist.x,dist.y));
+                    float unresolved = smoothstep(.008,.022,max(pixel.x,pixel.y));
+                    float ripple = lerp(1.91,2.74,shoulder);
+                    float3 lifted = reflect(-v,normalize(turn + lerp(ripple,3.22,unresolved)*(n-back)));
                     float3 calm = reflect(-v,normalize(turn));
                     float3 sharp = RidgeReflection(lifted,i.world,uv,.11,Dusk(lifted,1.25));
                     float3 soft = RidgeReflection(calm,i.world,uv,.34,Dusk(calm,3.42));
                     float flux = Luminance(sharp);
                     float spread = Luminance(soft);
-                    float caustic = smoothstep(.023,.43,(flux-spread)/(.021+flux));
+                    float contrast = (flux-spread)/(.021+flux);
+                    float caustic = smoothstep(lerp(.078,.023,unresolved),.43,contrast);
                     float panel = saturate(.024/max(pixel.x,pixel.y)) * (1-lightReturn) * saturate(dot(roll,roll));
                     // Only the second return carries the strong daylight
                     // catch. The guide and pendant lamps light the bay
