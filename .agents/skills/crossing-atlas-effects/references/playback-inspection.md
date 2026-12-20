@@ -1,5 +1,7 @@
 # Reproducible playback
 
+First [recheck a retained Watch sequence or batch](../SKILL.md#start-with-current-watch-evidence). Use the following specialist controls only for unresolved layer, lifecycle or visibility questions. The historical fixtures below do not qualify a new player.
+
 Use the [Unity inspection tools and invocation](../../../../Crossing/Tools/Atlas/README.md) with the project rendering pipeline in an isolated copy. Follow [playtest](../../crossing-playtest/SKILL.md) for real player evidence. Use the shared benchmark wrapper and offscreen rendering. Keep staged playback, production gameplay and timing runs labeled separately.
 
 1. Save a named preset with the [event definition](event-contract.md), dependencies, actor and receiver transforms, projection, resolution, exposure, clock, step size and initial state. Save explicit values for **source speed, travel direction, source orientation, event intensity, camera distance, environmental lighting, surface type, playback time, random seed and simultaneous event count**. Direction may differ from facing. Record units, limits and actual values read back. Use legal recorded events for game rules. Keep inspector overrides local.

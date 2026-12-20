@@ -5,61 +5,58 @@ description: Use first on every mesh and asset production task for The Crossing.
 
 # The Crossing · Atlas mesh production
 
-A successful handoff gives the next artist one editable source and a reproducible way to see the working asset in the game. The signed player and the original art are the comparison. A successful transfer only establishes that the geometry survived.
+Start every Revision 1 asset task here. The [published Atlas](https://the-crossing-faction-atlas.dmulcahey.chatgpt.site) is the minimum. [Ignore static people](references/production-contract.md#decorative-people) throughout authoring, measurements and review. Preserve the original art and exclude figures from all player geometry and bakes.
 
-From the private project root start with `Crossing/Tools/Atlas/atlas library --discover --asset CU-N14`, substituting the requested ID. Follow the [owner and native levels](../../../Crossing/Tools/Atlas/library/README.md) and [current case](../../../Crossing/Tools/Atlas/README.md#run-a-production-case). A matching master or native tier can survive a stale dependency. Preserve that work. Check strict applicability before relying on a historical review. If the private index is missing or no record matches, trace the game loader and editable source directly. Keep appearance unverified until independent assembled review.
+## Find the working assembly
 
-## Before editing
-
-Apply the [standing exclusion for decorative people](references/production-contract.md#decorative-people) at intake, construction, transfer and verification. Check the proportions of individual parts against their parent from normal command distance. A correct outside dimension alone cannot establish the size of a turret, door, bearing or tool.
-
-1. Read the project agreement and current game decisions, including the user's latest correction. Stay on the requested revision. Separate the project root containing the private Atlas and review evidence from the working Git checkout of the client. Do not commit private material.
-2. Open the full original plate, any reference crop supplied by the user, and the strongest existing player frame at a comparable angle. Use the approved selection and evidence to resolve identity. An unselected variation cannot silently become the target. If an input is missing, inventory what exists and identify the exact missing reference before approval. Never replace the standard with a rendering of the candidate.
-3. Find the current editable source, shared meshes, prefab identities, materials, sockets, animation, collision and every consumer. Record the baseline commit, actual player setup, camera and the details that fail. Reuse built-in engine and Blender features first. State any remaining gap before adding tooling. Prefer fixing the relevant shared master. Put site-specific changes on the instance.
-4. Assign one source owner and a separate reviewer. Give each disposable project, cache and output one writer. Use [scheduled launchers](../../../Crossing/Tools/Scheduling.md) for Editor, player and Blender work. Reserve exclusive measurement for actual timings. Keep the user's desktop untouched. No foreground launches, clipboard access, uploads, add-on installs or changes to user settings.
-
-After intake use [surfaces](../crossing-atlas-surfaces/SKILL.md) for textures, materials and shader response, and [effects](../crossing-atlas-effects/SKILL.md) for event timing, particles, contact and visibility. Keep one assembled review. Recheck retained evidence first. Qualify a changed setup with one visible subject, a challenged control and restoration before expanding to shared consumers. A proven workflow never grants automatic approval to a new resource.
-
-## Find the design and choose a change
-
-In the private project, use the [pinned uv launcher](../../../Crossing/Tools/dependencies/README.md#python) from the repository root. For example, follow the design ID to the selected plate, then look up the plate and each listed kit. The result includes the original, best recorded camera, editable owner, earlier owner digest, runtime readers and native levels.
+From the private project root with the [qualified environment](../../../Crossing/Tools/dependencies/README.md#python), use the **design** ID.
 
 ```sh
-plates=design/review/ridge-foundry/waves/atlas12/plates/check.py
-Crossing/Tools/python.sh --atlas "$plates" --show CU-Cradle
-Crossing/Tools/python.sh --atlas "$plates" --show CU-U01 CradleCU
+Crossing/Tools/Atlas/atlas library --discover --asset CU-Cradle
 ```
 
-The lookup authenticates the frozen map only. Check the original file and current owner against those hashes. Verify the reader selection with [edition](../crossing-atlas-edition/SKILL.md). Follow [discovery](../../../Crossing/Tools/Atlas/library/README.md#find-stale-work-without-approving-it) and [consumer tracing](../../../Crossing/Tools/KitTransfer/TRANSFER.md#find-indirect-uses) on the checkout being changed. A changed owner, stale camera, unresolved consumer or historical illustration requires direct review. Keep the original pins.
+Open the full `originals[primary]` (here CU-U01), approved details and strongest comparable player frame. Check `historical_player`, camera, scope and current hashes. Read each `consumers` entry for `editable`, `source`, `native_state`, `users` and `readers`. Inspect `shared_sources`, `fit`, `changed_runtime` and `unknown`. Follow [ownership and reuse](../../../Crossing/Tools/Atlas/library/README.md) to preserve every usable level, binding and socket. A candidate generator can differ from the live master. Verify the destination files. A plate ID or text search queries the smaller historical library. Empty results, stale reviews or missing private data warrant tracing the loader and owner. Never infer a rebuild or approval.
 
-- **Overall size.** Use [one catalogue](../../../Crossing/Tools/Scale.md#preview-and-apply) on a sealed disposable copy. Preview the requested axes, compare both foundations and inspect the affected readers. Apply once against the preview revision. Verify projections, compiled measurements and [a resized subject beside a control](../../../Crossing/Tools/Watch.md#inspect-a-resized-unit). Rebuild from clean source with only the verified changes listed by the operator. Preserve unchanged native files. Return to the original source and repeat the control.
-- **Component fit.** Use [the HQ gun, shared lift and tower socket examples](../../../Crossing/Tools/Scale.md#fit-inputs-and-game-authority). All three use game-owned inputs without exporting the mesh. Keep mount offsets in the original assembly frame. Use [one prepared player](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player) for alternatives. Check authoring axes, joints, recoil, service stops, natural transitions and an exact discard. Prove the selection again on a clean build.
-- **Authored defect.** Preserve the best master. Freeze the unaffected features and compare one bounded adjustment with hand fitting and the original on identical cameras. Compare the reverse and held-out views. A tie gives no improvement. The same visible defect can keep both alternatives on hold. Use [guarded transfer](../../../Crossing/Tools/KitTransfer/TRANSFER.md) for changed geometry or packed vertex attributes, including a tint with unchanged positions. An interrupted batch must retain the first completed case and reproduce the missing one. Keep tier identities, materials, sockets and metadata intact.
+## Choose the smallest correction
 
-Use the three assignment templates from the private art brief. The author names the frozen relationships and competing explanations. The reviewer seals a blind verdict, strongest contrary detail and any regression before seeing the key. The integrator checks fingerprints, restores the fixture and repeats affected consumers. Record a preference separately from clearance of the defect.
-
-## Route by the earliest affected decision
-
-Use the [shared production contract](references/production-contract.md) before authoring. Record the [review sheet](references/review.md) privately. Name an assembly owner across geometry, finishes, effects, occupants and surroundings. Use [correction](references/correction.md) for each rejection and [verification](references/verification.md) for changed inputs, protected properties, history and selective reruns. Use the [tool guide](../../../Crossing/Tools/Atlas/README.md) and [Blender comparator](../../../Crossing/Tools/KitTransfer/Blender/Atlas.md). Read only the procedures needed at this stage.
-
-Give each stage exactly one verdict. **Pass** requires supporting evidence. **Hold** requires an identified defect and a specific correction assignment before proceeding. **Unverified** means insufficient evidence. Only Pass advances. Before reading the owner's conclusion, the independent reviewer compares the original with the actual candidate and writes a verdict, the strongest contrary evidence and the reason for each decision. A score, import or isolated pass never confers Atlas acceptance.
-
-| Stage | Evidence required to advance |
+| Defect | Change and check |
 |---|---|
-| G0 | [Decompose the published reference and freeze cameras](references/correspondence.md). Record annotated features, ratios, uncertainties and withheld checks. |
-| G1 | [Build the complete editable blockout](references/construction.md) in pose. Preflight geometry and movement, compare components and whole in neutral clay, reverse and orthographic views. Obtain independent primary shape approval before detailed work. |
-| G2 | Verify [relationships and secondary construction](references/component-relationships.md) against evaluated sections, tangencies, recesses and overlaps. Repeat preflight and independent comparison. |
-| G3 | Verify [operation and contact](references/mechanical-validation.md) through the actual motion envelope. For stationary assets check grounding and interacting parts and justify omitted motion. |
-| G4 | Establish detailed geometry. Recheck each detail scale and LOD, including lit three-quarter, reverse and reduced silhouettes at intended coverage. Require independent geometry approval, then inspect production surfaces and effects in isolation and assembled. |
-| G5 | [Transfer and reopen](references/transfer.md). Verify native reconstruction, bindings and every nested level before testing the clean player. |
-| G6 | Independently accept the [complete assembly](references/assembly.md) in Unity under registered and ordinary conditions. Finish performance and regression verification before promoting a reusable asset. |
+| Overall size | [Scale catalogue](../../../Crossing/Tools/Scale.md#preview-and-apply), readers and operating dimensions |
+| Disproportionate gun or entrance | [Warm fit](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player), affected joints, operational views and exact discard |
+| Socket or pivot | Attachment in its parent frame, signed axes and sweep |
+| Color, material or lighting | [Surface owner](../crossing-atlas-surfaces/SKILL.md), binding and affected light |
+| Mapping | Bake or native UV owner, import and restoration |
+| Silhouette or construction | Existing editable master and affected levels |
+| Motion | Rig, contacts, attachment or animation |
+| Effect timing or placement | [Event and replay](../crossing-atlas-effects/SKILL.md) |
+| Regression | Last working evidence, changed inputs and exact restoration |
 
-Apply [assembly checks](references/assembly.md) at intake, export and first light. Before expanding a kit compare the first assembled player view, unchanged control, one changed feature and its restoration. Return to the earliest affected stage on failure. Preserve prior evidence only where dependencies still match. Keep the same acceptance bar for each visible resource.
+The supported [component keys](../../../Crossing/Tools/Scale.md#fit-inputs-and-game-authority) are `CU-Base/gun`, `FS-Base/gun`, `CU-Tower/gun`, `FS-Tower/gun` and `Lift-public/entrance`. Keep proportions relative to the owning assembly through future scale changes.
 
-## Finish or hold
+## Iterate without losing work
 
-Record time to first useful shape, first lit player view and accepted result separately. Keep corrections and rejected attempts in the record. Report native rendering counters with coverage and conditions. Run timing only through the existing benchmark wrapper. Leave missing GPU or presentation data unknown.
+Recheck retained evidence and the affected analyzer first. Try a supported fit in one prepared player or inspect the source. Generate only changed geometry or attributes. Reuse an owned warm [authoring workspace](../../../Crossing/Tools/KitTransfer/TRANSFER.md) for intermediate imports. Rebuild a diagnostic player only for changed dependencies. Independently reopen the chosen production result in a clean project and check every required level and consumer in game.
 
-Compare the review sheet with an independent reading of the actual images. Scope, transfer, appearance, interaction, visibility, and cost each have separate outcomes. An unresolved failure keeps that asset open. Deliver the best verified playable revision separately when appropriate. Update the private burndown and link the evidence. Commit and verify the authorized Git branch, preserve the last known good version and remove only owned scratch after checking recovery.
+Use [scheduled offscreen work](../../../Crossing/Tools/Scheduling.md), one writer per master, project and output. Keep private evidence outside Git. The [case runner](../../../Crossing/Tools/Atlas/README.md#verify-independent-checks-together) needs configured recipes. Seven private cases exist. A design lookup does not create one.
 
-For recurring work in other disciplines, use the [reuse decision](references/reuse.md). Keep an approach provisional until a second case and a fresh handoff reproduce its benefit.
+```sh
+Crossing/Tools/Atlas/atlas validate FS-N10 FS-N02 --dry-run
+```
+
+On an owned writable branch with those cases, run only changed checks. Independent checks overlap. Use separate qualified `--slot` assignments for independent engines. Avoid enclosing reservations.
+
+```sh
+Crossing/Tools/Atlas/atlas validate FS-N10 FS-N02 --cases "$branch" --changed
+```
+
+Inspect `atlas state ID` for `status`, `visual_verdict` and scope. Check `geometry_holds`, `open_defects` and missing dependencies in verification output. Historical checks prove only their recorded scope. Keep completed evidence when retrying a failed check.
+
+## Decide what passes
+
+For routine edits resume at the earliest affected stage and follow its dependencies. For a disputed cause add discriminating controls or a blind comparison. Reserve [method qualification](references/verification.md) for new techniques. New assets follow the complete [production sequence](references/production-contract.md).
+
+- G0 [Register the plate and cameras](references/correspondence.md). G1 independently verify the [posed blockout](references/construction.md).
+- G2 [Relationships](references/component-relationships.md). G3 [Operation and contact](references/mechanical-validation.md). G4 detail, reverse views and LODs.
+- G5 [Transfer and clean reopen](references/transfer.md). G6 independent [assembled Unity review](references/assembly.md) at inspection and command distances including motion, lighting and context.
+
+Only evidence advances a stage. Record defects as Hold and missing evidence as Unverified. Preserve prior decisions, nominate the next correction and use [one review history](references/review.md). Technical success leaves independent artistic acceptance open.

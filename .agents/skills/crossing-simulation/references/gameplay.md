@@ -1,6 +1,6 @@
 # Diagnose gameplay
 
-Use the worker and output root from SKILL.md. Start with the supplied case or a matched live pair. Check `scenario`, `fault`, `audit`, board, west faction and resolved start index before interpreting the evidence.
+Use the worker and output root from [diagnostic worker setup](cases.md#prepare-a-diagnostic-worker). Start with the supplied case or a matched live pair. Check `scenario`, `fault`, `audit`, board, west faction and resolved start index before interpreting the evidence.
 
 ## Trace a suspected resource problem
 

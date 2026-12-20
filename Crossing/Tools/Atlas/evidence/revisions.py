@@ -242,6 +242,7 @@ def _run(folder,write,events=(),revision=None):
                       run=plan["run"],reuse=plan["reuse"],open_defects=plan["open_defects"])
         pending.append(_row(c,rows,inputs,update,{},None,current,plan["reuse"]))
     for event in events:
+        event = e.complete_event(view, event)
         e.require(event["kind"] in ("check","attempt","resolution","defect","time"),"unsupported event")
         if event["kind"]=="check" and event["status"]=="pass":
             recipe = manifest.get("recipes",{}).get(event["check"],{})

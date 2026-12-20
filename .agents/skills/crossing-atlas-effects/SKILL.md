@@ -5,26 +5,39 @@ description: Author, correct or independently verify The Crossing's event-driven
 
 # The Crossing · Atlas effects
 
-Start with [mesh intake](../crossing-atlas-mesh/SKILL.md) and the [shared contract](../crossing-atlas-mesh/references/production-contract.md). The published Atlas is the minimum for every visible layer and the assembled event. Identify the action shown and distinguish a measured shape from inferred timing. Never promote a still or isolated test as complete acceptance.
+After [mesh intake](../crossing-atlas-mesh/SKILL.md), use this for a visible event, particle system, contact or lifetime. Identify the action on the selected plate. Distinguish measured proportions from inferred timing. The published Atlas is the minimum for individual layers and their assembly. Exclude decorative people. Reuse existing shape decisions. Reopen geometry only when the affected socket, receiver surface or moving assembly warrants it.
 
-For an existing [Watch sequence](../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops) start in the project root with `Crossing/Tools/python.sh Crossing/Tools/watch.py --replay "$match" --verify-sequence "$sequence"`. Supply the matching recording and complete private sequence directory. This checks retained stops offline. Inspect the first failed label, actor and camera before recapturing. Use [scheduled offscreen replay](../../../Crossing/Tools/Scheduling.md) if no compatible capture survives. The archived [SpectatorProof controls](references/playback-inspection.md#replay-the-archived-controls) need their private fixtures for per-layer lifetime, redaction and restoration evidence.
+## Start with current Watch evidence
+
+From the project root with the [qualified environment](../../../Crossing/Tools/dependencies/README.md#python), use the matching recording and retained [sequence](../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops). For an [independent batch](../../../Crossing/Tools/Watch.md#batch-independent-functional-sequences), use the original plan, recordings, all captures and a fresh private destination outside the checkout. Choose the applicable offline command.
+
+```sh
+Crossing/Tools/python.sh Crossing/Tools/watch.py --replay "$match" --verify-sequence "$sequence"
+Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" --verify-batch "$private/captures" --output "$private/rechecked"
+```
+
+Missing compatible evidence calls for a qualified offscreen player. Use an unused destination for new captures. Keep the original bundle intact.
+
+```sh
+benchmark/run-comparison.sh --watch --batch "$batch" --output "$private/captures"
+```
+
+Schedule independent weapons, recordings, camera paths, visibility cases and asset families together. Keep a continuous camera move, viewpoint privacy transition or suppression and restoration in one ordered sequence. Allow the [scheduler](../../../Crossing/Tools/Scheduling.md) to admit independent work directly. Reserve exclusive runs for timing.
 
 ## Prove the event in the played view
 
-Use [single steps](../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops) through the same oblique shot from both seats. A seek clears transient effects. Begin before the shot. Follow the shared muzzle socket through aim, recoil, impact, retraction and reset, then rewind to the start and repeat. Compare socket and contact in all three axes. A visible miss at an edge keeps the contact open even when the event arrived.
+Start before onset. **Seeking clears transient effects.** Step through aim, firing, recoil, flight, impact, particle lifetime and recovery in order. Follow the muzzle and contact in all three axes from both authorized seats through the same oblique shot. Verify repeated cues at actual speed. Test rewinding and restoring the original. A received event can still have a visible miss.
 
-Use the [fit session](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player) for a changed gun or tower joint. Check that a displaced contact fails and the restored assembly agrees. Compare a hidden source with an otherwise identical private view. A hidden event must leave neither a trail nor a surviving pool entry. Check the visible control too. Review movement, lifecycle and particle cost separately.
+Use a [warm fit](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player) for supported guns and tower joints. Verify displaced contact fails and the restored assembly agrees. For visibility compare a hidden source with the equivalent visible control. Hidden events must leave no trails or surviving pool entries.
 
-## Load only what the task needs
+## Read the result and recover
 
-| Decision | Procedure |
-|---|---|
-| What triggers it, who can see it and which clock drives it? | [Event contract](references/event-contract.md) |
-| Which existing layers fit and which must change? | [Layer authoring](references/layer-authoring.md) |
-| Which input causes a discrepancy? | [Playback inspection](references/playback-inspection.md) and the [tool index](../../../Crossing/Tools/Atlas/README.md) |
-| Does it recover, reset and respect sight? | [Lifecycle](references/lifecycle.md) |
-| Does quality survive distance and load? | [Scaling](references/scaling.md) |
+Check receipt integrity, complete ordered keys, labels, actors, cameras, submitted parts, visible change and protected regions. Use exact comparison for unchanged controls and restoration. Diagnose the first differing tick and binding before recapture. Recheck changed analyzers on retained frames. Missing coverage remains unverified. Watch consistency alone cannot establish particle state, disclosure or artistic acceptance. Preserve earlier holds.
 
-Use the shared sequence. Establish the reference, contract, decomposition, registered camera and measurements. Require complete editable blockout, geometric and mechanical preflight, local and whole comparison and independent shape approval before secondary and fine work. Inspect [materials](../crossing-atlas-surfaces/SKILL.md) and effects in production rendering before native integration. Keep geometry and import with their owners. Verify a real event via [offscreen playtest](../crossing-playtest/SKILL.md) and seek an independent [assembled review](../crossing-atlas-mesh/references/assembly.md) against the plate, then verify performance and regressions before admitting a reusable asset.
+Verify real gameplay through [offscreen playtest](../crossing-playtest/SKILL.md) and independent [assembly review](../crossing-atlas-mesh/references/assembly.md). Keep lifecycle, disclosure, cost and visual outcomes separate in the [shared history](../crossing-atlas-mesh/references/verification.md). Confirm representative performance and regressions before final reuse.
 
-On failure use the shared [correction procedure](../crossing-atlas-mesh/references/correction.md). Resume at the earliest affected stage, preserve protected properties and use [dependency-aware verification](../crossing-atlas-mesh/references/verification.md). Keep visual, lifecycle, disclosure and cost outcomes separate. Missing evidence stays unverified. A successful workflow cannot clear an open asset hold.
+## Reference by problem
+
+- Use the [event contract](references/event-contract.md) for triggers and clocks, [layer authoring](references/layer-authoring.md) for response and [material controls](../crossing-atlas-surfaces/SKILL.md) for finishes.
+- Use [playback inspection](references/playback-inspection.md) for isolation and [lifecycle](references/lifecycle.md) for reset and disclosure. Archived SpectatorProof `combined9` controls need their historical private fixtures and apply only to those inputs.
+- Use [scaling](references/scaling.md) for load and distance and the [correction procedure](../crossing-atlas-mesh/references/correction.md) for a substantive rejection.

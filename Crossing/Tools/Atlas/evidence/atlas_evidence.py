@@ -180,6 +180,14 @@ def plan(root,c,rows,inputs):
                 status="pass" if all(v=="pass" for v in states.values()) else "hold")
 
 
+def complete_event(contract, event):
+    """Reuse contract facts for a new rejection. Explicit claims still need validation."""
+    if event["kind"] != "defect":
+        return event
+    return {"asset": contract["asset"], "revision": contract["revision"], "status": "hold",
+            "protected_properties": list(contract["protected_properties"]), **event}
+
+
 def validate(root,c,event,rows,inputs):
     kind = event["kind"]
     proof = {}
@@ -284,13 +292,30 @@ def run(args):
     if args.command=="init":
         init(folder,args.asset,args.revision)
         return {"created":str(folder)}
-    c = parse((folder/"contract.json").read_text())
-    inputs = snapshot(folder,c)
-    if args.command=="snapshot":
-        return inputs
     rows = history(folder)
-    require(all(r["asset"]==c["asset"] for r in rows),"asset changed")
-    result = plan(folder,c,rows,inputs)
+    # A recipe or scoped signature cannot be checked as a plain contract.
+    # Give read-only callers the same answer as the asset command. Scoped
+    # writes must retain the caller's pinned revision and prerequisite checks.
+    scoped = (any((folder/name).exists() for name in ("commands.json", "dependencies.json"))
+              or any("content_revision" in row for row in rows))
+    if scoped:
+        require(args.command in ("plan", "summary", "snapshot"),
+                "Scoped history. Use atlas verify or revisions.record_event with the planned revision.")
+        if __package__:
+            from . import revisions
+        else:
+            import revisions
+        result = revisions.sync(folder, write=False)
+        manifest = result.pop("manifest")
+        if args.command=="snapshot":
+            return manifest["inputs"]
+    else:
+        c = parse((folder/"contract.json").read_text())
+        inputs = snapshot(folder,c)
+        if args.command=="snapshot":
+            return inputs
+        require(all(r["asset"]==c["asset"] for r in rows),"asset changed")
+        result = plan(folder,c,rows,inputs)
     if args.command=="plan":
         return result
     if args.command=="summary":
@@ -307,6 +332,7 @@ def run(args):
         event = dict(kind=args.command,id=args.id)
         if args.command=="start":
             event["category"]=args.category
+    event = complete_event(c, event)
     proof, signature = validate(folder,c,event,rows,inputs)
     if args.command=="propose":
         return {"proposal":"eligible","id":event["id"],"note":"No evidence recorded. Keep the prediction and record the measured outcome."}

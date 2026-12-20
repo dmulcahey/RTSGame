@@ -1,6 +1,21 @@
 # Worker evidence and speed parity
 
-Use the variables from SKILL.md. For a historical incident, inspect `report.json`, `manifest.json`, `case.json` if present, the end of `checkpoints.jsonl`, `recent.json` and `worker.log`. Validate local provenance before replaying arguments. The worker and adjacent files are fingerprinted. Preserve changed-build comparisons as new cases.
+## Prepare a diagnostic worker
+
+Use this workflow for hangs, crashes, timing, detector experiments or cases without recordings. Start at the **root of the disposable copy**. Resolve only the [required operation](../../../../Crossing/Tools/dependencies/README.md#resolve-one-operation). Let [the scheduler](../../../../Crossing/Tools/Scheduling.md) admit each phase. Leave unrelated jobs and the desktop alone. Use the benchmark wrapper for exclusive timing. Never launch the game interactively or install a diagnostic build.
+
+```sh
+root="$(pwd -P)"
+umask 077
+cases="$(mktemp -d /private/tmp/crossing-cases.XXXXXXXX)"
+Crossing/Tools/check.sh preflight --target diagnostics
+worker="$(Crossing/Tools/python.sh -c 'import json, pathlib; print(pathlib.Path(json.load(open("Crossing/Builds/Preflight/Release/diagnostics/managed.json"))["source"]["profile"]["TargetPath"]).with_suffix(""))')"
+test -x "$worker"
+```
+
+Keep `root`, `cases` and `worker` in the same shell. Use a fresh child directory for each run. The benchmark wrapper changes working directory. For an existing case, use its original trusted executable and skip compilation.
+
+For a historical incident, inspect `report.json`, `manifest.json`, `case.json` if present, the end of `checkpoints.jsonl`, `recent.json` and `worker.log`. Validate local provenance before replaying arguments. The worker and adjacent files are fingerprinted. Preserve changed-build comparisons as new cases.
 
 ## Reproduce a symptom
 

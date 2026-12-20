@@ -10,13 +10,17 @@ Build and verify the equipment itself, including its controls, access, cargo, do
 
 ## 1.1 Before authoring or changing anything
 
+For routine edits reuse the contract, source lookup, camera and receipts. Name the defect, protected properties, change, evidence and remaining issues once. Resume at the earliest affected stage. Link unchanged records and fill only missing facts. Use one author per shared source and one integrator for shared changes. Seek independent acceptance of the actual candidate. A blind comparison is useful for disputed alternatives.
+
+For a **new** lineage or missing initial contract use the following setup.
+
 Use the [tool index](../../../../Crossing/Tools/Atlas/README.md) and [evidence recorder](../../../../Crossing/Tools/Atlas/evidence/README.md). From the repository root, with a new private review directory and the real IDs, generate the editable JSON template and defect form.
 
 ```sh
 Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/evidence/atlas_evidence.py init "$DIR" "$ASSET" "$REVISION"
 ```
 
-Complete `contract.json` before the first edit. For an existing asset, retain the previous record, compare current inputs and revise only affected entries. Keep a single source of truth for each changeable property. Point to the owning file, selector, units and coordinate system. Generate dependent representations from that source. A frozen review baseline may record independent expected values. Never overwrite them from the candidate.
+Complete the new `contract.json` before initial authoring. For an existing asset, retain the previous record, compare current inputs and revise only affected entries. Keep a single source of truth for each changeable property. Point to the owning file, selector, units and coordinate system. Generate dependent representations from that source. A frozen review baseline may record independent expected values. Never overwrite them from the candidate.
 
 | Contract field | Required content |
 |---|---|
@@ -48,7 +52,7 @@ Resolve visible higher-priority failures before spending significant effort on l
 
 ## 1.3 Choose a production method
 
-Record the decision in `method` before creating resources.
+Reuse the existing `method` decision. Record a new decision for a new asset or changed production method.
 
 1. Inventory approved assets, editable masters, existing tools and built-in engine options.
 2. Identify reusable components and material families. Check visual compatibility with this design and faction at both distances.
@@ -61,4 +65,4 @@ Record the decision in `method` before creating resources.
 
 As each feature passes, add a unique text entry to `protected_properties`. Identify the component, approved property, exact baseline or range, evidence, reviewer and check that detects a regression. Protect silhouettes and section profiles, attachment coordinates, clearance, material assignments, rig and animation behavior, texture registration, collision and selection envelopes, lighting response and gameplay readability as applicable.
 
-Every [correction](correction.md) must name the protected properties it could affect, including indirect changes to shared consumers. Reopen only what a change or new evidence warrants. Preserve unaffected evidence with verified dependencies. Continue through the [production sequence](verification.md).
+For [corrections](correction.md) reuse the protected properties and include any affected shared consumers. Reopen only what a change or new evidence warrants. Preserve unaffected evidence with verified dependencies. Continue through the [production sequence](verification.md).

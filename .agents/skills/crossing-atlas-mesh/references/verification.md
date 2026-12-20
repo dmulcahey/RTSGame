@@ -6,7 +6,9 @@ Apply [the decorative figure exclusion](production-contract.md#decorative-people
 
 ## Choose tools for the affected work
 
-- **P0** Use the [component and assembly comparator](../../../../Crossing/Tools/KitTransfer/Blender/Atlas.md), [evaluated geometry preflight](../../../../Crossing/Tools/KitTransfer/Blender/Preflight.md), [mechanical preflight](mechanical-validation.md) and [Unity resource inspector](../../../../Crossing/Tools/Atlas/inspection/README.md) with [effect playback](../../../../Crossing/Tools/Atlas/effects/README.md) to identify defects before integration. Check each tool against a known fault and restoration. Record unsupported paths as unverified.
+For a routine correction recheck retained proof and affected dependencies first. Preserve earlier stage decisions with verified inputs. An existing fit change needs the affected joints, operational views and restoration. A finish change needs the affected bindings, lighting and consumers. A texture change needs its bake or import, affected surfaces and restoration. Reopen earlier stages only for evidence of a defect or affected inputs. Known methods need no repeat qualification. Use the full sequence for new assets and keep final independent acceptance intact.
+
+- **P0** Use the [component and assembly comparator](../../../../Crossing/Tools/KitTransfer/Blender/Atlas.md), [evaluated geometry preflight](../../../../Crossing/Tools/KitTransfer/Blender/Preflight.md), [mechanical preflight](mechanical-validation.md) and [Unity resource inspector](../../../../Crossing/Tools/Atlas/inspection/README.md) with [effect playback](../../../../Crossing/Tools/Atlas/effects/README.md) to identify defects before integration. When qualifying a new or materially changed tool, check a known fault and restoration. Record unsupported paths as unverified.
 - **P1** Start [dependency verification and evidence recording](../../../../Crossing/Tools/Atlas/evidence/README.md) at intake. Use fingerprints to select reruns, preserve controls and measure the work through acceptance. Priority governs implementation order. Both capabilities are required throughout production.
 
 ## 8. Advance by evidence
@@ -24,7 +26,7 @@ Record **Pass** for supported advancement, **Hold** for an identified defect and
 
 ## 5.4 Select verification by dependencies
 
-For a configured case start with [the asset command](../../../../Crossing/Tools/Atlas/README.md#run-a-production-case). Read `atlas state ID`, inspect `atlas verify ID --dry-run --check NAME` and check analyzer scope before writing. Only on an owned branch, sync with `atlas plan ID`, then run `atlas verify ID --changed --check NAME`. Prefer [offline sequence checks](../../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops), replay and [warm fit edits](../../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player) before another build. Use the scoped result and logged failures. Reuse requires intact evidence and matching inputs. Keep artistic decisions independent.
+For a configured case start with [the asset command](../../../../Crossing/Tools/Atlas/README.md#run-a-production-case). Use `--cases "$branch"` consistently for the owned case root, or export `ATLAS_CASES="$branch"` before every operation there. Read `atlas state ID`, inspect `atlas verify ID --dry-run --check NAME` and check analyzer scope before writing. On that branch sync with `atlas plan ID`, then run `atlas verify ID --changed --check NAME`. Keep configured cases and scoped histories on the [incremental recorder](../../../../Crossing/Tools/Atlas/evidence/README.md#incremental-records). Bind human decisions, corrections and measured timing with `revisions.record_event(folder, event, revision=plan["revision"])`, using the planned content hash from before the operation. A late mismatch requires inspection before reuse. Prefer [offline sequence checks](../../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops), replay and [warm fit edits](../../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player) before another build. Use the scoped result and logged failures. Reuse requires intact evidence and matching inputs. Keep artistic decisions independent.
 
 Use the [evidence recorder](../../../../Crossing/Tools/Atlas/evidence/README.md) from the project root. Bind actual input files or immutable exported snapshots to separate `inputs` keys. Include provenance and canonical values for runtime state. Supply file lists for every category. Only for inapplicable categories may you substitute the string `N/A: reason`. Geometry, camera, rendering and tool files are always required.
 
@@ -61,6 +63,8 @@ Map each named test in `checks` to all its direct and indirect inputs, including
 
 Take the union for combined changes. Include affected protected properties and downstream consumers. Freeze inputs through the test and record evidence against that exact revision. Always require the final complete-asset Unity review before promotion.
 
+**Plain contracts only.** The following sequence is for a history without recipes or scoped dependencies. For a configured case stay on the branch and revision-bound route above.
+
 ```sh
 tool=Crossing/Tools/Atlas/evidence/atlas_evidence.py
 Crossing/Tools/python.sh --atlas "$tool" plan "$DIR"
@@ -68,15 +72,15 @@ Crossing/Tools/python.sh --atlas "$tool" record "$DIR" "$EVENT"
 Crossing/Tools/python.sh --atlas "$tool" summary "$DIR"
 ```
 
-Use one event file per result following the recorder schema. A `check` event includes `check`, `status` (`pass`, `hold` or `unverified`), `reviewer`, `note` and `evidence` files. Record independent G6 art findings separately. Submit the reserved `unity` sign-off last with independent reviewer evidence once all checks including cost and regressions pass and all defects are resolved. An open plan is expected during work. Resolve it with observed evidence. Keep missing coverage explicit.
+Use one event file per result following the recorder schema. A `check` event includes `check`, `status` (`pass`, `hold` or `unverified`), `reviewer`, `note` and `evidence` files. Record the independent G6 art verdict as `complete_review` including any hold. Submit the reserved `unity` sign-off last with independent reviewer evidence once all checks including cost and regressions pass and all defects are resolved. An open plan is expected during work. Resolve it with observed evidence. Keep missing coverage explicit.
 
 ## 5.5 Keep production history
 
 Record automatically where practical. Retain asset, revision, parent revision, input changes, resolved and introduced defects, protected properties affected, previous evidence reused, new evidence generated, measured costs, independent reviewer and verdict. Record rejected attempts and failed controls as well as passes.
 
-Use `start "$DIR" CATEGORY ID` and `stop "$DIR" ID` with the same CLI for active authoring, rendering, import, compilation, waiting, independent review and builds. Use unique interval IDs and the recorder categories `author`, `render`, `import`, `compile`, `wait`, `review` and `build`. Keep observed timestamps for first useful clay, first player view, first technical pass and independent acceptance. Report elapsed time from intake to acceptance including queues. Do not sum overlapping intervals as wall time. Keep unobserved time unknown. A held result has elapsed time to date and no acceptance time.
+Reuse measured command intervals. For scoped cases add a revision-bound `time` event only if the measurement is missing and needed. For plain contracts only, use `start "$DIR" CATEGORY ID` and `stop "$DIR" ID` with the same CLI for active authoring, rendering, import, compilation, waiting, independent review and builds. Use unique interval IDs and the recorder categories `author`, `render`, `import`, `compile`, `wait`, `review` and `build`. Keep observed timestamps for first useful clay, first player view, first technical pass and independent acceptance. Report elapsed time from intake to acceptance including queues. Do not sum overlapping intervals as wall time. Keep unobserved time unknown. A held result has elapsed time to date and no acceptance time.
 
-Report per asset and across comparable cases with counts, denominators and coverage.
+For an efficiency study, derive the following metrics from the history with counts, denominators and coverage. Routine edits only need the related receipts.
 
 | Metric | Counting rule |
 |---|---|
@@ -89,6 +93,8 @@ Report per asset and across comparable cases with counts, denominators and cover
 | Time to independent acceptance | Elapsed per accepted asset, with active work, render, import, compile, queue and review times separately |
 
 ## 9. Prove changes in three phases
+
+**Archived method qualification.** This describes the original research programme. Use it only as a reference when introducing a new production technique. Adapt the cases to real production work. No pilot asset, held-out test, blind review or timing comparison is required for an ordinary correction. For another recurring method see [reuse](reuse.md).
 
 1. **Correct current failures.** Use CU-N14, FS-N12 and CU-W01. Measure troublesome relationships directly from evaluated geometry, demonstrate isolated shader inspection, challenge with known failures, confirm protected unrelated features remain unchanged and show selective revalidation. Require independent Unity acceptance for each.
 2. **Prove generalization.** Select previously untested Atlas assets covering articulated machinery, complex architecture, a curved vehicle or vessel and meaningful layered particles. Record eligibility and the selection before work. Give a fresh modeler only the installed skills, project resources and tools, without private development guidance. Have an independent reviewer judge the complete results against the original Atlas. Record gaps and rerun affected checks after fixes.

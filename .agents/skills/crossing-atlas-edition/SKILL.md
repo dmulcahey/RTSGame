@@ -5,9 +5,11 @@ description: Check an explicitly selected The Crossing Atlas edition against the
 
 # Maintain the reader edition
 
+Use this for an edition decision, reader maintenance or publication check. For an ordinary plate lookup start with [mesh discovery](../crossing-atlas-mesh/SKILL.md) and open the approved original. Reuse the existing selection evidence while selection, files, conversion inputs and reader output remain unchanged. A mesh edit alone requires no edition rebuild. If game dimensions or their measurement sources change, [regenerate the affected measurements](#recheck-field-measurements) and any dependent captions.
+
 Apply the [decorative people exclusion](../crossing-atlas-mesh/references/production-contract.md#decorative-people). Keep the original illustrations intact. Ignore static human figures in field measurements, required matches and mesh acceptance. Omit their entries from the active model comparison.
 
-For an existing selection run the [read-only selection check](#recheck-existing-selections) first. It needs the original private edition, conversion receipt and staged reader. A match verifies the local selection and bytes. Recover a missing input or reconcile a held or changed ID against the reviewed manifest before proceeding. Keep publication and current geometry approval independent.
+For a new or changed selection audit run the [read-only selection check](#recheck-existing-selections) first. It needs the original private edition, conversion receipt and staged reader. A match verifies the local selection and bytes. Recover a missing input or reconcile a held or changed ID against the reviewed manifest before proceeding. Keep publication and current geometry approval independent.
 
 The studio owns the private guide. The reader has its own repository and audience. A model revision by itself does not change the selected illustration.
 
@@ -15,7 +17,7 @@ The studio owns the private guide. The reader has its own repository and audienc
 2. Use the project’s reviewed plate and assembly tools. The private `design/review/ridge-foundry/reader.py` supports the recorded field and coast editions. Read the pinned base, selection hashes, capacity and `--review` path before invoking it. Its non-review mode writes the site. Preserve previous approved image bytes. When a different edition is commissioned, stage the required delta from approved originals in an isolated reader copy. Keep conversion caches outside the site. Check the resulting media for private metadata and unexpected files.
 3. Only reader-facing imagery and story belong in the public output. Exclude decision notes, personal names from discussions, prompts, logs, credits of approval, source paths and task labels. Inspect copy in context. When dialogue is present preserve the speaker before each spoken line. Inspect keyboard navigation, full image, reader text, narrow and wide layouts, filters and links. Review the actual release file list and prior edition diff.
 4. Validate the selection, the conversion receipt and the staged reader together. Use a separately established base list for older plates and verify site-wide counts. Test that a held ID or altered image fails. A technical match never accepts a different drawing or grants publication authority.
-5. Publish only when already authorized and the changed content is approved. Use the established reader destination. Verify the live commit or deployment receipt, retained and new media, metadata, navigation and image loading. If the result is uncertain, inspect before retrying. Keep the last verified version available for rollback. Record the outcome privately.
+5. Publish only when already authorized and the changed content is approved. Use the established reader destination. Verify the live commit or deployment receipt, retained and new media, metadata, navigation and image loading. If the result is uncertain, inspect before retrying. Keep the verified publication identity and retire owned temporary copies after verification. Record the outcome privately.
 
 ## Recheck field measurements
 

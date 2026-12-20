@@ -66,6 +66,27 @@ class Revisions(unittest.TestCase):
         (self.root/"measure").write_text("changed")
         self.assertFalse(r.sync(self.root)["reuse"])
 
+    def test_scoped_reader_does_not_lose_valid_checks_or_accept_plain_writes(self):
+        self.scope_checks()
+        self.pass_checks()
+        journal = self.root/"history.jsonl"
+        before = journal.read_bytes()
+        current = r.sync(self.root, write=False)
+        self.assertEqual(current["status"], "pass")
+        self.assertEqual(self.cmd("snapshot"), current["manifest"]["inputs"])
+        for cmd in ("plan", "summary"):
+            result = self.cmd(cmd)
+            self.assertEqual(result["states"], current["states"])
+            self.assertEqual(result["reuse"], current["reuse"])
+            self.assertEqual(result["status"], "pass")
+        for cmd in ("record", "start", "propose", "stop"):
+            with self.assertRaisesRegex(ValueError,"Scoped history"):
+                self.cmd(cmd)
+        self.assertEqual(journal.read_bytes(), before)
+        (self.root/"far").write_text("changed")
+        self.assertEqual(self.cmd("plan")["run"], ["component.far","complete_review","unity"])
+        self.assertEqual(journal.read_bytes(), before)
+
     def test_timing_and_result_are_recorded_together(self):
         self.scope_checks()
         result = (self.root, "component", "pass", ["capture"], "technical")
@@ -96,7 +117,15 @@ class Revisions(unittest.TestCase):
         defect.update(kind="defect",status="hold",asset="A",revision="v1",classification="construction",
                       stage="G2",evidence=["capture"],required_regression_checks=["component.far"],
                       protected_properties=[],affected_dependencies=["geometry"])
+        for key in ("asset", "revision", "protected_properties", "status"):
+            del defect[key]
+        with self.assertRaisesRegex(ValueError,"incorrect identity"):
+            r.record_event(self.root,dict(defect,asset="different"))
         r.record_event(self.root,defect)
+        self.assertNotIn("asset",defect)
+        saved = e.history(self.root)[-1]["event"]
+        self.assertEqual((saved["asset"],saved["revision"],saved["status"]), ("A","v1","hold"))
+        self.assertEqual(saved["protected_properties"],self.c["protected_properties"])
         self.c["revision"]="v2"
         self.save()
         self.assertEqual(r.sync(self.root)["open_defects"],["id"])

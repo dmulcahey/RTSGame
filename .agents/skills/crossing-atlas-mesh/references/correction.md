@@ -1,8 +1,12 @@
 # Shared correction procedure
 
+For a routine correction use the current [review history](review.md). Link the command receipts, identify the issue, preserve controls, check the intended change and record remaining gaps. No separate experiment, duplicate form or blind comparison is needed. Formal holds still require independent resolution.
+
 ## 5.1 Record every substantive rejection
 
-Keep the [asset contract](production-contract.md), previous successful work, failed frame or measurement, current inputs and last recoverable master together in private evidence. Use the [recorder](../../../../Crossing/Tools/Atlas/evidence/README.md) and the generated `defect-template.json`. Copy the form for each issue with a stable ID. Fill applicable fields, using explicit reasons where required. Keep failed attempts immutable.
+Use the structured path below for consequential defects, disputed causes and independent rejections. Reuse an open issue by ID. A fresh defect event can omit `asset`, `revision`, `status` and `protected_properties`. The [recorder](../../../../Crossing/Tools/Atlas/evidence/README.md) adds the contract identity, Hold and all registered protections. Retain explicit pins for archived or asynchronous submissions. An explicit subset must name every affected protection. Never use a new record to bypass prior failures.
+
+Keep the [asset contract](production-contract.md), previous successful work, failed frame or measurement, current inputs and last recoverable master together in private evidence. Use the [recorder](../../../../Crossing/Tools/Atlas/evidence/README.md) and the generated `defect-template.json`. For a new issue use one stable ID. Follow the [same recorder path](verification.md#54-select-verification-by-dependencies) throughout. Scoped histories require `revisions.record_event` with the planned content revision. Keep the raw proposal and record commands for plain contracts only. Fill applicable fields, using explicit reasons where required. Keep failed attempts immutable.
 
 | Keys | Record |
 |---|---|
@@ -38,7 +42,7 @@ When several causes fit, run the least expensive test that differentiates them. 
 
 ## 5.3 Predict, test and recover
 
-1. Before each iteration state the defect, proposed cause, specific edit, expected visible result, falsifier and features that must remain unaffected. Record the attempt against the defect and source revision. Select [dependent checks](verification.md).
+1. For a disputed or consequential defect, before each iteration state the defect, proposed cause, specific edit, expected visible result, falsifier and features that must remain unaffected. Record the attempt against the defect and source revision. Select [dependent checks](verification.md).
 2. Freeze unaffected inputs. Compare the baseline, one changed cause and restoration. Include a known wrong input where needed to establish sensitivity. Retain the full view alongside the local evidence. Reject a test that cannot distinguish its fault, loses a renderer or changes an unrelated condition.
 3. Compare actual and predicted results. Submit the completed `attempt` event with the same `id`, `hypothesis`, `method`, `test`, `prediction`, `falsifier`, `change`, `actual`, boolean `improved` and `evidence` files. Record what improved, remained or regressed, the affected protected properties and any new defect. If the intervention fails, restore the known baseline before trying another cause. Preserve failed approaches, including their evidence and costs.
 4. After two attempts with the same approach and no meaningful improvement, require a changed hypothesis, construction method or verification method before retrying. Explain what will discriminate this attempt. Never start an unconstrained detailing pass.

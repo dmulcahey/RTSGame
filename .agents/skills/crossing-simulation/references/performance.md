@@ -1,6 +1,6 @@
 # Performance investigation
 
-Use the root and fresh case directories from SKILL.md. Use separate runs for Core, the native host and Unity. Do not run compilers, editors, profilers or other heavy workloads alongside timed comparisons. Check that owned processes exit afterward and preserve unrelated sessions.
+Use the root and fresh case directories from [diagnostic worker setup](cases.md#prepare-a-diagnostic-worker). Use separate runs for Core, the native host and Unity. Do not run compilers, editors, profilers or other heavy workloads alongside timed comparisons. Check that owned processes exit afterward and preserve unrelated sessions.
 
 ## Measure a rendered problem
 

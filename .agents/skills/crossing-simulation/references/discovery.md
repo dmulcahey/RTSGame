@@ -1,6 +1,6 @@
 # Verify detection and search for issues
 
-Use the absolute `worker` and `cases` paths from SKILL.md. For saved results, start at the relevant report below. Keep injected controls separate from ordinary matches, including in totals.
+Use the absolute `worker` and `cases` paths from [diagnostic worker setup](cases.md#prepare-a-diagnostic-worker). For saved results, start at the relevant report below. Keep injected controls separate from ordinary matches, including in totals.
 
 ## Challenge the detectors
 

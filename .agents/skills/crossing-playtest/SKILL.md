@@ -1,63 +1,63 @@
 ---
 name: crossing-playtest
-description: Verify a specific The Crossing player interaction, AI order, fog or observer change using focused private reports, isolated offscreen captures and negative controls. Use when deciding what gameplay evidence actually establishes.
+description: Verify The Crossing player interactions, AI orders, fog and observer changes using isolated offscreen captures, retained reports and negative controls.
 ---
 
-# Prove one player path
+# Prove a player path
 
-Use this for player interactions, AI orders, fog and observer changes. Identify the acceptance check, shipped rules and last comparable failure. For asset work or visual review start with [mesh intake](../crossing-atlas-mesh/SKILL.md).
+Start with the acceptance question and last comparable failure. For asset work or visual review begin with [mesh intake](../crossing-atlas-mesh/SKILL.md). Keep saves and active sessions untouched. Use offscreen drivers only. Leave the desktop, cursor, keyboard and clipboard alone.
 
-From the root of a [disposable copy](../../../Crossing/Tools/dependencies/README.md#use-a-disposable-workspace) with the pinned Python and .NET tools, use `Crossing/Tools/scenario.sh list --json` to find an existing fixture. For a recorded position start with the [Watch sequence](../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops) or recheck a retained one below. A settled frame can prove a visible outcome. To establish real input, inspect the desk's command and acknowledgement. If setup fails, preserve the first failing log and last live simulation state before retrying.
+## Choose the evidence
 
-## Choose the right proof
+| Question | Evidence |
+| --- | --- |
+| Can the player issue the order? | Follow the visible control and projected pick through preview, request, host decision, displayed acknowledgement and world state. |
+| Was it paid once? | Check reservation, access, debit, interruption, refund, blocked exit and eventual deployment. Challenge with a retry and a refusal. |
+| Did the AI decide? | Trace filtered observations and autonomous commands from a real opening. Label staging, direct orders and idle opponents. |
+| Does fog hold? | Compare a hidden change with an unchanged control. Inspect both seats’ packets, cues, remembered markers and effects through loss, pause, return and perspective swaps. Keep full state away from live seats and AI. |
 
-| Question | Minimum evidence |
-|---|---|
-| Can a player do this? | Use the real desk, a visible control and the actual projected pick. Compare the preview to the sent coordinates, acknowledgement, selection and resulting world state. A direct call to the simulation settles only the rules. |
-| Does the opponent decide correctly? | Log its filtered observations, normal decisions and commands from a real opening. Distinguish a staged actor, idle opponent and funded setup from contested or default play. |
-| Could a hidden event leak? | Compare a hidden change to a matched unchanged control. Inspect each private packet, prompts, remembered markers and effects. Exercise loss, return, pause and a perspective swap. Never send the full observer state to either AI. |
-| Did a paid action work? | Record the reservation, physical access, debit, interruption, refund, completion and visible result. Recheck the last load, blocked exit and opposing order where relevant. |
-| Is it fast or legible? | Inspect matched frames at player and command distance. For timing use the project benchmark wrapper with native counters. Report missing GPU data. Capture intervals and repaint counts do not measure displayed FPS. |
+Start from the original failure bundle, scenario record, match receipt or retained Watch output. Pair a known failure or refusal with a reachable positive control. `Crossing/Tools/scenario.sh list --json` lists registered suites only. For mixed checks, `Crossing/Tools/check.sh targeted BOARD_LIBRARY skill-shell --plan` selects a suite and syntax check. [Run the intended checks](../crossing-simulation/SKILL.md) separately. Simulation alone cannot prove desk input.
 
-## Run and challenge
+## Recheck before recapturing
 
-1. Record source revision, inputs, driver-only changes, seed or survey code, private starts, sides, tuning, camera, ticks and the intended list of cases **before** running. Check real movement, clearance, sight, required inventory and frame readiness at the trigger. Derive bounds from live rules.
-2. Select a suite by name or [batch](../../../Crossing/Tests/SCENARIOS.md#run-a-verified-batch) several cases. Use the existing public order handler, driver and offscreen launchers. Follow [phase-specific scheduling](../../../Crossing/Tools/Scheduling.md) with separate projects, caches and outputs. Keep genuine measurements exclusive through `benchmark/run-comparison.sh`. Leave the foreground, cursor, keyboard and clipboard alone. Never deliver an instrumented binary.
-3. Include a known refusal or broken case and a reachable positive case. Where appropriate run both seats, swap order, test empty and loaded states, then restore the original state. Capture **before, transition, after and recovery**. Compare equivalent simulation ticks. Wait for unscaled camera settling by observed pose, with a bounded timeout. Distinguish a failed setup from a failed feature.
-4. Check every expected group, then inspect the raw evidence yourself. Preserve failed attempts and change a relevant condition before retrying. Put open findings on the current register. Respect a consolidation-only scope.
-
-## Repeat a settled view
-
-For a **retained** capture, set `match` to the original archive and `sequence` to the completed output directory. Recheck offline from the matching source root with the [project environment](../../../Crossing/Tools/dependencies/README.md#python). No Editor or player launch is needed.
+From the matching source root use the [project environment](../../../Crossing/Tools/dependencies/README.md#python). Supply absolute paths to the original recording and sequence directory, or the [batch plan](../../../Crossing/Tools/Watch.md#batch-independent-functional-sequences), recordings and retained capture root. Choose the applicable offline command. Use fresh output under `private` outside the checkout.
 
 ```sh
 Crossing/Tools/python.sh Crossing/Tools/watch.py --replay "$match" --verify-sequence "$sequence"
+Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" --verify-batch "$private/captures" --output "$private/rechecked"
 ```
 
-Add `--compare "$original"` for a matched control directory. First recheck the retained evidence and rerun only the affected analyzer. For new captures, reuse an unchanged compatible diagnostic player or [preflight changed code](../../../Crossing/Tools/dependencies/README.md#compile-before-an-engine-build) and rebuild in a separate copy.
+For new evidence use a compatible diagnostic player in a [sealed copy](../../../Crossing/Tools/dependencies/README.md#use-a-disposable-workspace). [Preflight](../../../Crossing/Tools/dependencies/README.md#compile-before-an-engine-build) and rebuild if relevant player inputs changed. Keep diagnostics out of deliveries. From the copy root, with fresh output, run independent functional sequences together.
 
-For a changed driver, use the first representative offscreen case to qualify the path before expanding. Check the actual executable, history, frame labels, tick, applied count, event cutoff, effective rules, seat and settled camera. Check decoded image dimensions against the requested output. For Watch sequences the verifier checks RGB PNG at 1440 × 900. A requested resolution or submitted renderer alone leaves visibility unproved. Require an isolated pixel change on the intended subject, an unchanged guard area and a matching restored image for that comparison. Investigate `failure.json` and the last acknowledged operation in `progress.jsonl` on failure. Reuse the qualification while the relevant inputs match.
+```sh
+benchmark/run-comparison.sh --watch --batch "$batch" --output "$private/captures"
+```
 
-Compare West and East at one operation, then return to the first perspective. Keep hidden information out of the live seat. Reject stale effects and use contiguous steps to verify motion. Inspect the raw frames after the reader passes.
+Let the scheduler admit work directly. Use `--jobs N` to cap submissions or `--jobs 1` to serialize. Avoid outer reservations. Keep motion, camera transitions, privacy swaps and restoration within their [sequence](../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops). Step continuously through effects. Seeking clears transient cues. Use a separate [warm session](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player) for supported fits. Verify projected picks and restored pixels. Restart stale readback from sealed input. Isolate timing with `benchmark/run-comparison.sh`. Offscreen counters cannot prove displayed FPS.
 
-For a [warm component session](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player), check the projected pick and restored frame. On stale readback restart from the sealed input and verify the original frame. The warm comparison is development evidence only. Watch is read-only. Recorded orders belong to the original match and `progress.jsonl` acknowledges replay operations.
+## Interpret the result
+
+Pin ordered keys and frame labels before launch. Capture before, transition, result and recovery. Qualify changed setups on one representative case. Check actual executable, archive, seed, rules, seat, tick, applied count, event cutoff, settled pose and decoded dimensions (Watch sequences use 1440 × 900 RGB). Bound waits using observed readiness. Check `receipt.json` against `receipt.sha256` for a batch. Require completion, zero failures and exactly the planned results in order. On failure preserve `failure.json`, `unity.log` and the last live state in `progress.jsonl`. Recheck completed sequences individually after interruption.
+
+Use `--compare "$original"` for exact reproduction with matching inputs, submitted geometry and pixels. For an intentional change, match camera and state, isolate the subject’s contribution, inspect changed pixels and protect unrelated regions. Compare restoration against the exact original. Inspect the frames at play distance. Technical consistency leaves artistic acceptance to independent Atlas review.
 
 ## Check orders with labels on
 
-Use the separate R28 offscreen desk trial. Set `review` to the supplied private evidence root containing `accept` and `controls`. Recheck the retained run from the repository root.
+Watch acknowledges replay operations only. For desk dispatch start at the original repository root with the private joined trial.
 
 ```sh
-Crossing/Tools/python.sh -B "$review/accept/control.py"
+review="$PWD/design/review/ridge-foundry/waves/tools17"
+cat "$review/controls-retry/joined/verify.log"
 ```
 
-In each resolution’s `controls.log`, inspect the projected `PICK`. Match `REQUEST`, `HOST` and `HUD` by `seq` for an accepted move and a refused repair. Check the displayed decision and recovery hint in the labelled frames. The refusal stages a stale local health display while the host keeps the HQ healthy. If relevant inputs changed, use the isolated driver in `$review/controls/README.md` with a fresh output. Keep this evidence separate from the warm replay.
+Inspect `tested` in the adjacent `receipt.json` and compare `source.json` for revision `85340633`. Read the retained report in place. Running its `verify.py` rewrites the receipt. Six ordinary and retry runs at three resolutions recorded 93 writes, 84 decisions and nine cached replies. Check the projected `PICK`, then match `REQUEST`, `HOST` and `HUD` by sequence. Confirm two distinct charges, one deployment per ticket and a refused repair with a visible recovery hint. The refusal stages stale local health. For the older `415b078` regression use `Crossing/Tools/python.sh -B "$review/accept/control.py"`. Recheck relevant source and driver hashes before reuse. When changed, rerun the affected offscreen interaction in isolation.
 
 ## Check a grouped capture
 
-For the existing grouped siting driver, run from the repository root with the planned case list and the driver's extracted `result.log`. One case name per line.
+For the grouped siting driver, supply the predeclared plan (one name per line) and extracted `result.log`.
 
 ```sh
 Crossing/Tools/python.sh -B .agents/skills/crossing-playtest/scripts/check_groups.py "$plan" "$result"
 ```
 
-The script checks order, entry, completion and the final driver marker. It cannot establish that actions, frames or the harness itself are correct. Never create the plan by extracting PASS lines. Reject missing groups even if the driver reached its end. As a negative control, the historical 17-case Quay capture failed both privacy groups. Its follow-up established movement but still lost particles at the held tick. The final exposure test checks positions, lifetimes and vanishing effects in the private seat. Compare the images and the event data separately.
+This checks ordered entry, completion and final marker. Never derive names from pass lines. Inspect behavior, event data and images independently.

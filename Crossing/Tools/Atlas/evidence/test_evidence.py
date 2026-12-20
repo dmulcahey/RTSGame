@@ -103,7 +103,14 @@ class Ledger(unittest.TestCase):
         d.update(kind="defect",status="hold",asset="A",revision="v1",classification="construction",
                  stage="G2",evidence=["component.log"],required_regression_checks=["component"],
                  protected_properties=[],affected_dependencies=["geometry"])
+        for key in ("asset", "revision", "protected_properties", "status"):
+            del d[key]
+        with self.assertRaisesRegex(ValueError, "incorrect identity"):
+            self.record(**dict(d, revision="stale"))
         self.record(**d)
+        saved = e.history(self.root)[-1]["event"]
+        self.assertEqual((saved["asset"],saved["revision"],saved["status"]), ("A","v1","hold"))
+        self.assertEqual(saved["protected_properties"], self.c["protected_properties"])
         attempt=dict(kind="attempt",id="id",hypothesis="tilt",method="move",test="section",prediction="close",
                      falsifier="gap",actual="gap",change="shift",improved=False,evidence=["component.log"])
         self.record(**attempt)
