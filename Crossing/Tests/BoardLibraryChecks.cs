@@ -137,6 +137,10 @@ namespace Crossing
                 Require(a.TryShore(false,out var inland) && !inland.Coastal &&
                     inland.TryShore(true,out var returned) && returned.Blueprint()==a.Blueprint(),
                     "Changing the shore moved the original survey");
+                Require(RidgeMap.TryBlueprint(inland.Blueprint(),out var savedInland) &&
+                    savedInland.Blueprint()==inland.Blueprint() && savedInland.TryShore(true,out var freshCoast) &&
+                    freshCoast.Blueprint()==inland.WithCoast().Blueprint() && !freshCoast.Flanks,
+                    "An inland save retained the editor's previous shoreline profile");
                 Require(RidgeMap.TryRollBoard(615,true,initial.CoverCount,inland,out var b) &&
                     !b.Coastal && b.Expanded==a.Expanded && b.Rich==a.Rich && b.Capacity==a.Capacity &&
                     b.CoverCount==initial.CoverCount && b.Width!=a.Width && b.Code!=a.Code,

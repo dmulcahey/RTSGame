@@ -25,7 +25,9 @@ namespace Crossing
             if (owner == typeof(Duel)) return field is "stagedSource" or "recordedSeed" or "recording" or "intactEdge" or "siteBuffer" or
                 "candidates" or
                 "gridPreview" or "civicTeams" or "clinicForecast";
-            if (owner == typeof(RidgeMap)) return field is "sourceSeed" or "coast" or "estuaryLots" or "bridgeRuns" or
+            // restoreCoast remembers an unsaved editor toggle. The board
+            // version already encodes the deployed shoreline profile.
+            if (owner == typeof(RidgeMap)) return field is "sourceSeed" or "restoreCoast" or "coast" or "estuaryLots" or "bridgeRuns" or
                 "shores" or "convoyWalls" or "valleyCuts" or "terrain" or "footprints" or "walls";
             // The controller clears and repopulates this list from the seat
             // report before it reads it, including after a cold restore.
