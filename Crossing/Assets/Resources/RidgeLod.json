@@ -80,6 +80,7 @@
     {"name": "CommandGalleryCU_Panes","profile": "CommandArchCU"},
     {"name": "CommandGalleryCU_Rooms","profile": "CommandArchCU"},
     {"name": "CommandDrumFS","profile": "CommandArchCU"},
+    {"name": "CommandKilnFS","profile": "CommandArchCU"},
     {"name": "CourtApron","profile": "CourtApron"},
     {"name": "CourtArcade","profile": "CourtApron"},
     {"name": "CourtArcadeGlass","profile": "CourtApron"},

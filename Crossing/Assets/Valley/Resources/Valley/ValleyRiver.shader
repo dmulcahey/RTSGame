@@ -298,13 +298,25 @@ Shader "Crossing/ValleyRiver"
                 float drop = shorePath * saturate(v.y);
                 float2 query;
                 float inclination = 1;
+                float wallDrop = 0;
                 if (_Sheltered > .5)
                 {
                     // Project the air-to-water ray to the first bed estimate.
                     // Bound excursions near disocclusions and the image edge.
                     float3 bent = refract(-v,n,.7502);
                     inclination = max(.35,-bent.y);
-                    float3 target = world + bent * min(6,drop/inclination);
+                    // A vertical bank stays in the ray longer than a flat
+                    // bed. Intersect the visible face, fading out grazing
+                    // or receding hits, the contact fringe and the sea.
+                    float3 hit = world - v * shorePath;
+                    float3 face = SafeNormalize(cross(ddx(hit),ddy(hit)));
+                    float incoming = dot(face,v);
+                    float entering = dot(face,-bent) * sign(incoming);
+                    float steep = 1-smoothstep(.12,.60,abs(face.y));
+                    float weight = smoothstep(0,.10,entering) * smoothstep(.025,.25,shorePath);
+                    float travel = shorePath * min(1.5,abs(incoming)/max(.10,entering));
+                    wallDrop = (1-sea.x) * steep * weight * max(0,travel*inclination-drop);
+                    float3 target = world + bent * min(6,(drop+wallDrop)/inclination);
                     float2 shift = ComputeNormalizedDeviceCoordinates(target, UNITY_MATRIX_VP) - uv;
                     float2 edge = min(uv,1-uv);
                     // Squeeze the offset, not the image. Letting the shift
@@ -323,7 +335,7 @@ Shader "Crossing/ValleyRiver"
                 if (through <= depth + .025) { query = uv; through = bottom; }
                 path = clamp(through-depth,0,12);
                 if (_Sheltered > .5)
-                    path = min(12,min(drop/inclination,max(0,through-depth)*rayScale));
+                    path = min(12,min((drop+wallDrop)/inclination,max(0,through-depth)*rayScale));
                 // Use the unshifted visible bottom for shore contact. Otherwise
                 // a rippling normal drags the waterline up and down a quay.
                 // A submerged hull or pile shortens the optical path and
@@ -339,7 +351,9 @@ Shader "Crossing/ValleyRiver"
                     // Warm shallow silt follows the visible relief. Red light
                     // attenuates first along the longer refracted path.
                     float3 transmission = exp(-float3(.80,.42,.40)*path);
-                    float shelf = exp(-.80*shelfDepth);
+                    // Keep the extra depth optical. Foam and wash still
+                    // follow the measured shallows at the waterline.
+                    float shelf = exp(-.80*(shelfDepth+wallDrop));
                     float3 deep = lerp(float3(.013,.038,.042),float3(.036,.111,.116),shadow);
                     float3 shallows = lerp(float3(.049,.063,.049),float3(.161,.191,.116),shadow);
                     float3 haze = lerp(deep,shallows,shelf) * (.80+.39*light);

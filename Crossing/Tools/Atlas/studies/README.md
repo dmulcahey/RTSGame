@@ -2,7 +2,7 @@
 
 ## Ridge source variants
 
-The following changes are independent of the [geometry studies](../../KitTransfer/README.md#in-progress-designs). Each applies to [the scale revision](https://github.com/dmulcahey/RTSGame/commit/f208e05bb1d127199274bbb6d5c6aee8e33949fc). Apply one at a time in a disposable source copy. The normal player does not apply them.
+These are historical controls for the [geometry studies](../../KitTransfer/README.md#in-progress-designs). Each applies to [the scale revision](https://github.com/dmulcahey/RTSGame/commit/f208e05bb1d127199274bbb6d5c6aee8e33949fc). Apply one at a time to that revision in a disposable source copy. For current river work start with [ValleyRiver](../../../Assets/Valley/Resources/Valley/ValleyRiver.shader), which already includes the steep-face refraction correction.
 
 | Patch | Change |
 |---|---|

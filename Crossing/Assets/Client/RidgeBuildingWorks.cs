@@ -286,14 +286,6 @@ namespace Crossing
                 RidgeKit.Place(fittings,"FreightRack",fit.Sample - Vector3.up * RackTop,works);
                 RidgeCart.Handcart(fittings,works,new Vector3(-fit.Width * .235f,0,-fit.Depth * .256f),0);
                 Partition(works,new Vector3(3.21f,1.7f,-1.57f * shell.localScale.z),1.28f,1.05f);
-                for (int sign=-1;sign<=1;sign+=2)
-                {
-                    var wing = RidgeKit.Place(fittings,"AssayTray",Vector3.Scale(
-                        new Vector3(1.7f * sign,3.01f,0),shell.localScale),works);
-                    float angle = Mathf.Atan(.342f * shell.localScale.y / shell.localScale.x) * Mathf.Rad2Deg;
-                    wing.localRotation = Quaternion.Euler(0,0,-angle * sign);
-                    wing.localScale = new Vector3(shell.localScale.x * .8f,1,shell.localScale.z * .96f);
-                }
             }
 
             private void Dispatch(Transform shell, Material works, Material foliage)

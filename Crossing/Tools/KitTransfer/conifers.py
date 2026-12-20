@@ -1,4 +1,4 @@
-"""Reproduce the fir and larch needle UV study from the native kit meshes."""
+"""Check the fir and larch needle study against one complete native revision."""
 import argparse
 from pathlib import Path
 import re
@@ -60,20 +60,35 @@ def remap(raw, lod):
     return raw.replace(stream, bytes(data), 1)
 
 
+def study(kits, reference):
+    """Accept the original UV inputs or the installed study, never a partial update."""
+    meshes = {}
+    installed = None
+    for tree in TREES:
+        for tier in range(3):
+            name = f"{tree}_LOD{tier}.asset"
+            raw = (kits / name).read_bytes()
+            expected = (reference / name).read_bytes()
+            current = raw == expected
+            if installed is not None and installed != current:
+                raise ValueError(f"Mixed native conifer revisions at {name}")
+            installed = current
+            if not current and remap(raw, tier) != expected:
+                raise ValueError(f"Mesh differs from the stored study: {name}")
+            meshes[name] = expected
+    return meshes
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="Write to a new folder instead of comparing")
     output = parser.parse_args().output
-    meshes = {}
-    for tree in TREES:
-        for tier in range(3):
-            name = f"{tree}_LOD{tier}.asset"
-            meshes[name] = remap((KITS / name).read_bytes(), tier)
+    try:
+        meshes = study(KITS, PROJECT / "SourceAssets/Conifers")
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     if output:
         output.mkdir()
-    for name, mesh in meshes.items():
-        if output:
+        for name, mesh in meshes.items():
             (output / name).write_bytes(mesh)
-        elif (PROJECT / "SourceAssets/Conifers" / name).read_bytes() != mesh:
-            raise SystemExit(f"Mesh differs from the stored study: {name}")
     print("Wrote" if output else "Matched", len(meshes), "conifer meshes")

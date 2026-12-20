@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "00c572fc4376db0874a322267db119408713f453b2201fa14190d24ca670f023",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandKilnFS.prefab": "a91bad3062229298eaa38725a166694f4333d3aaf20e1d486beed7fad26d7746",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandKilnFS.prefab.meta": "68717bed2ceba56e931825bba718eba1046f840ed686596918b8f5282427b830",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandKilnFS_LOD0.asset": "43992119b2e1006b7d6c59e62237f878f32230e0d6f330bb1ee8018ffa81b6fa",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandKilnFS_LOD0.asset.meta": "7d6a144a20665b6fb37febe67c6f268448b5685c3e99b88463ed811585f2f420",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandKilnFS_LOD1.asset": "e0f99ee3d74afcbf4c2afa3e6940cb715c14bc3b3795c9e269b7ac47f19537bb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandKilnFS_LOD1.asset.meta": "a8891c6a0d5bf24015fb8a25056d74093ddd98a86b3c1d59bd9469a92b2cd3c7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandKilnFS_LOD2.asset": "0a5a19870f10b5ec60fc80b4c1dce053e09753739c24578b66576dccc8b052da",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommandKilnFS_LOD2.asset.meta": "f5bbc0d5b470925677584242102820a396074f22a418e26932a587bf016d92e3"
+  },
+  "levels": [
+    "CommandKilnFS_LOD0",
+    "CommandKilnFS_LOD1",
+    "CommandKilnFS_LOD2"
+  ],
+  "name": "CommandKilnFS",
+  "version": 1
+}

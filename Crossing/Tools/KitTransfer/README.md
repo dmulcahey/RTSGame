@@ -6,6 +6,8 @@ For registered kits [export the Blender master and check its exact native change
 
 ## In-progress designs
 
+For the field headquarters, edit the [Custodian arch](Blender/Masters/CommandArchCU.blend), [stacked galleries](Blender/Masters/CommandGalleryCU.blend) and [Far Shore kiln](Blender/Masters/CommandKilnFS.blend). The Far Shore tower retains [the compact drum](Blender/Masters/CommandDrumFS.blend). Keep their measured bearings, galleries, service points and material bindings in the assembled view.
+
 These earlier generators remain available for recovery and design comparisons in an isolated authoring copy. The tower C# candidate differs from the current native model. Keep its output separate. Stage the building authors in `Assets/Valley` and the walker author in `Assets/Walkers`. Each uses the existing mesh builders in the same assembly. Keep the editor guards. Sizes are local to the authored model and the [field catalogue](../Scale.md) controls their placement in play.
 
 | Design | Source and entry point | Detail levels |
@@ -17,9 +19,9 @@ These earlier generators remain available for recovery and design comparisons in
 
 The three building methods take a key followed by a detail level. Patrol takes just the level. The [optional tower glazing](RidgeTowerAssembly.cs) uses the existing public lift glass on the head and the smaller lift glass on a separate support. Stage it only with a hollow gallery. The current solid geometry has no opening for those panes. Keep the moving head independent of the shell.
 
-The [fir and larch meshes](../../SourceAssets/Conifers) have an [editable UV recipe](conifers.py). Run `Crossing/Tools/python.sh --atlas Crossing/Tools/KitTransfer/conifers.py` from the repository root to reproduce all 18 files in memory and compare them byte for byte. Use `--output` with a new folder outside the project to write a copy. The edits preserve wind, vertex positions, indices and the original kit identities. Retain the existing metadata when comparing versions.
+The six fir and larch [Blender masters](Blender/Masters) own the foliage UVs. Run `Crossing/Tools/python.sh --atlas Crossing/Tools/KitTransfer/conifers.py` from the repository root to compare all 18 levels with the [retained needle study](../../SourceAssets/Conifers). The check accepts an exact match or reproduces the study from a complete set of original blank UV inputs. Mixed revisions and unknown edits fail before output. Use `--output` with a new folder outside the project to write the checked study. Preserve wind, vertex positions, indices, native identities and metadata when editing the UVs.
 
-See the [rendering studies](../Atlas/studies/README.md) for the companion shader variants. All these designs still need assembled visual review before replacing player assets.
+See the [rendering studies](../Atlas/studies/README.md) for the earlier shader variants. Validate against the current source before reusing a study. Technical transfer and sampled player views leave complete Atlas approval open.
 
 ## Before every mesh build
 

@@ -25,12 +25,13 @@ namespace Crossing
             // the parked lift. Keep all three beams off the middle pier.
             Vector3 RowPoint(Vector3 point) => row==null ? point :
                 row.localPosition+Vector3.Scale(row.localScale,point);
-            Aim(arcade, West, RowPoint(new Vector3(RidgeCourtPlan.ScaleX-2.95f,1.54f,-.34f)),6.2f,41f,56,102);
+            Aim(arcade, West, RowPoint(new Vector3(RidgeCourtPlan.ScaleX-4.25f,1.30f,-.34f)),6.7f,52f,56,102);
             Aim(arcade, East, new Vector3(3.15f,1.45f,-.36f),5.2f,43f,56,98);
 
-            // The middle strip casts a warm pool through the open counter bay.
-            Light key = Aim(arcade, Centre, RowPoint(new Vector3(RidgeCourtPlan.ScaleGripX,.78f,2.74f)),
-                5.35f,31f,42,91);
+            // Split the middle beam between the jars behind the scale and the fruit
+            // on the apron. Bias it away from the pier on the service side.
+            Light key = Aim(arcade, Centre, RowPoint(new Vector3(RidgeCourtPlan.ScaleGripX-.55f,.78f,1.30f)),
+                5.35f,31f,78,109);
             if (!Application.isPlaying) return;
             key.GetUniversalAdditionalLightData().additionalLightsShadowResolutionTier =
                 UniversalAdditionalLightData.AdditionalLightsShadowResolutionTierMedium;

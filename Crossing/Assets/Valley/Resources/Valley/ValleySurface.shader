@@ -310,24 +310,71 @@ Shader "Crossing/ValleySurface"
                 return lerp(road,spur,turn) - 2.2*turn*(1-turn);
             }
 
-            // Shared floodplain and hill-foot material. The first two samples
-            // are metres-scale drainage fields, rotated independently. Warp
-            // the fine scan continuously rather than flipping individual tiles.
-            float3 Catchment(float2 p, out float moisture)
+            // Rocky Terrain 02 carries loose stones, moss and short grass.
+            // Translate the same colour and normal patch at each vertex of
+            // a triangular grid. Neighbours agree on both shared vertices.
+            // Use the undisturbed footprint across every patch boundary.
+            float3 TurfPatch(float2 cell, float2 uv, float2 dx, float2 dy, out float2 slope)
+            {
+                float2 sampleUV = uv + RainColumn(cell).xy; // static cell hash
+                slope = UnpackNormal(SAMPLE_TEXTURE2D_GRAD(_SoilBump,sampler_Stone,sampleUV,dx,dy)).xy;
+                return SAMPLE_TEXTURE2D_GRAD(_Soil,sampler_Stone,sampleUV,dx,dy).rgb;
+            }
+
+            float3 TurfScan(float2 p, out float2 slope)
+            {
+                // A 6.8 m scan with new offsets about every three metres.
+                float2 uv = p * .147;
+                float2 dx = ddx(uv), dy = ddy(uv);
+                float footprint = max(length(dx),length(dy));
+                float detail = 1-smoothstep(.018,.052,footprint);
+                float3 result = float3(.084,.078,.015);
+                slope = 0;
+                UNITY_BRANCH
+                if (detail > 0)
+                {
+                    float2 grid = float2(p.x-.57735*p.y,1.1547*p.y)*.326;
+                    float2 baseCell = floor(grid);
+                    float2 f = frac(grid);
+                    float upper = step(1,f.x+f.y);
+                    float2 opposite = lerp(f,1-f,upper);
+                    float3 weight = float3(abs(1-f.x-f.y),opposite.x,opposite.y);
+                    weight *= weight;
+                    weight *= rcp(weight.x+weight.y+weight.z);
+                    float2 da, db, dc;
+                    float3 a = TurfPatch(baseCell+upper,uv,dx,dy,da);
+                    float3 b = TurfPatch(baseCell+float2(1-upper,upper),uv,dx,dy,db);
+                    float3 c = TurfPatch(baseCell+float2(upper,1-upper),uv,dx,dy,dc);
+                    slope = (da*weight.x + db*weight.y + dc*weight.z)*detail;
+                    result = lerp(result,a*weight.x + b*weight.y + c*weight.z,detail);
+                }
+                return result;
+            }
+
+            // Retain the surveyed moisture response. Use the drainage fields
+            // as weights only. Offsetting the surface by their fine detail
+            // stretches individual stones into streaks at foot level.
+            float3 Catchment(float2 p, out float moisture, out float2 slope)
             {
                 float2 across = float2(.83*p.x+.56*p.y,.83*p.y-.56*p.x);
                 float basin = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,across*.0037).r;
                 float flow = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,
                     float2(p.y-.31*p.x,p.x+.31*p.y)*float2(.012,.006)+basin*.23).r;
                 float2 warp = float2(basin-.23,flow-.23);
-                float3 shale = SAMPLE_TEXTURE2D(_Soil,sampler_Stone,
-                    across*.047 + warp*.47).rgb;
                 float fines = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,
                     p*.103 + warp*1.31).r;
                 moisture = smoothstep(.139,.302,basin*.49 + flow*.51 + .24*(fines-.23));
-                float3 turf = lerp(float3(.156,.119,.065),float3(.039,.079,.044),moisture);
-                float silt = smoothstep(.078,.131,shale.r+.24*(flow-.23));
-                return lerp(turf,shale*float3(1.2,1.27,1.19),.16+.59*silt) * (.57+1.85*fines);
+
+                float3 bed = TurfScan(p,slope);
+                float clay = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,across*.047).r;
+                float moss = smoothstep(.143,.310,.71*basin+.29*clay+1.45*(bed.g-bed.r));
+                float3 grass = lerp(float3(.213,.163,.082),float3(.068,.142,.061),moss);
+                grass *= clamp(.04+8.6*bed.g+1.32*clay,.46,1.64);
+                // Bare grains and the larger angular stones retain the colour
+                // of the scan instead of taking the whole grass tint.
+                float mineral = smoothstep(.021,.070,bed.b+.36*(bed.r-bed.g));
+                float3 stone = bed*float3(1.06,1.17,1.54)+float3(.012,.016,.021);
+                return lerp(grass,stone,mineral);
             }
 
             // Convert the slope of the worked soil into a world XZ normal
@@ -355,7 +402,8 @@ Shader "Crossing/ValleySurface"
             // The public survey describes whole holdings. Reuse the same
             // scans as the surrounding banks for soil, leaves and road wear.
             void Cultivation(float2 p, float road, float hardstand, float edge, float margin, float fine, float gravel,
-                float3 sediment, float moisture, float silt, float pockets, float paved, inout float3 color, inout float wetness,
+                float3 sediment, float moisture, float silt, float pockets, float paved, float3 turf, inout float2 turfSlope,
+                inout float3 color, inout float wetness,
                 inout float meadow, out float2 ridges)
             {
                 float2 extent = float2(_RouteExtent.x,_ParcelDepth);
@@ -412,7 +460,10 @@ Shader "Crossing/ValleySurface"
                 // carries pockets of leaf mould and exposed soil.
                 float litter = smoothstep(.67,1,shade)*saturate(.44+.46*drift-.66*rubble);
                 grass = lerp(grass,earth*.92,litter);
-                float3 land = lerp(grass,harvest,field)*grain;
+                // Let the same undrilled ground run into both headlands.
+                // Keep cut rows, worn approaches and leaf mould distinct.
+                float3 verge = lerp(grass*grain,turf,.79*(1-litter));
+                float3 land = lerp(verge,harvest*grain,field);
                 float bare = plot.a*(1-paved);
                 UNITY_BRANCH
                 if (_CanopyMix > 0)
@@ -501,6 +552,7 @@ Shader "Crossing/ValleySurface"
                 float shingle = (1-smoothstep(.04,.31,abs(hollow-.56)))*seep;
                 land = lerp(land,ballast*float3(1,1.08,1.14),shingle*.66);
                 land = lerp(land,float3(.066,.113,.085)*grain,wash*.65);
+                turfSlope *= lerp(1,(1-field)*(1-traffic)*(1-litter),bare);
                 float leaves = field*shoots*(1-traffic)*(1-.74*press);
                 float dew = fleck*leaves*loam;
                 meadow = lerp(meadow,(.61-.44*dew)*(1-traffic)*(1-.79*wash-.24*shingle-.58*press),bare);
@@ -782,7 +834,8 @@ Shader "Crossing/ValleySurface"
                 if (_FlushDeck > .5)
                 {
                     float moisture;
-                    float3 turf = Catchment(p,moisture);
+                    float2 turfSlope;
+                    float3 turf = Catchment(p,moisture,turfSlope);
                     float margin = min(ramp,pad);
                     float soilDrift = 3.9*(gravel.r-.22)+1.76*(fine-.23)+1.47*runoff;
                     float verge = smoothstep(.27,2.94,margin + soilDrift);
@@ -844,7 +897,8 @@ Shader "Crossing/ValleySurface"
                     meadow *= 1-toe;
                     if (_Cultivated > .5)
                         Cultivation(p,road,hardstand,edge,margin,fine,gravel.r,sediment,moisture,
-                            silt,pockets,paved,color,wetness,meadow,ridges);
+                            silt,pockets,paved,turf,turfSlope,color,wetness,meadow,ridges);
+                    ridges += turfSlope*meadow*(1-wetness);
                 }
                 color *= 1 - .44 * wetness;
                 return color * occlusion;
@@ -877,7 +931,9 @@ Shader "Crossing/ValleySurface"
                 {
                     // Distant ground extension under the skyline.
                     float moisture;
-                    albedo = Catchment(i.world.xz,moisture);
+                    float2 turfSlope;
+                    albedo = Catchment(i.world.xz,moisture,turfSlope);
+                    n = normalize(n+float3(turfSlope.x,0,turfSlope.y));
                 }
                 else if (_Surface == 1 && _FlushDeck > .5 && abs(i.edges.w-21)<.1)
                 {
@@ -890,7 +946,8 @@ Shader "Crossing/ValleySurface"
                     float2 washUV = run*.139+shale.r*.076;
                     float3 sand = SAMPLE_TEXTURE2D(_Soil,sampler_Stone,washUV).rgb;
                     float moisture;
-                    float3 grass = Catchment(i.world.xz,moisture);
+                    float2 turfSlope;
+                    float3 grass = Catchment(i.world.xz,moisture,turfSlope);
                     float toLip = i.edges.x + 3.3*(moisture-.5) + 2.8*(shale.r-.23);
                     float terrace = smoothstep(.8,7.1,toLip)*smoothstep(.14,.68,i.edges.z);
                     float scour = 1-smoothstep(.08,.77,i.edges.z+.5*(shale.r-.23));
@@ -907,6 +964,7 @@ Shader "Crossing/ValleySurface"
                     float3 ledge = UnpackNormal(SAMPLE_TEXTURE2D(_StoneBump,sampler_Stone,stoneUV));
                     float3 grit = UnpackNormal(SAMPLE_TEXTURE2D(_SoilBump,sampler_Stone,washUV));
                     n = Relief(i.world,stoneUV,n,lerp(ledge,grit,i.edges.y),.76-.55*terrace);
+                    float terraceTurf = terrace*i.edges.y*(1-scour);
                     // The same public haul marks descend from the shelf to
                     // the dry seams. The sea floor shares tag 21, so test
                     // freeboard as well as the top-face tag and map bounds.
@@ -926,9 +984,11 @@ Shader "Crossing/ValleySurface"
                         float wheel = WheelWear(road,rubble,moisture-.5,edge);
                         float3 gravel = (float3(.301,.248,.18)+.64*sand)*(1+.65*rubble);
                         albedo = lerp(albedo,gravel*(.93-.24*wheel-.14*moisture),bed);
+                        terraceTurf *= 1-bed;
                         wetness = lerp(wetness,(.10+.21*wheel)*moisture+.07*wheel,bed);
                         roughness = lerp(roughness,.73-.23*wetness,bed);
                     }
+                    if (terraceTurf > 0) n = normalize(n+float3(turfSlope.x,0,turfSlope.y)*terraceTurf);
                 }
                 else if (_Surface < .5 || (_Surface < 1.5 && _FlushDeck > .5 && i.edges.w < -.5 &&
                          abs(i.world.x) < 243 && (abs(i.world.z-13) < 69 || i.edges.w < -1.5)))
@@ -957,7 +1017,8 @@ Shader "Crossing/ValleySurface"
                     if (_FlushDeck > .5 && i.edges.w < -.5)
                     {
                         float moisture;
-                        float3 turf = Catchment(i.world.xz,moisture);
+                        float2 turfSlope;
+                        float3 turf = Catchment(i.world.xz,moisture,turfSlope);
                         turf *= lerp(1, i.color.rgb * 2, .82);
                         // Follow the strike of the exposed layers. A second,
                         // rotated bedding scale breaks the scan repetition.
@@ -986,6 +1047,7 @@ Shader "Crossing/ValleySurface"
                         albedo = lerp(grass,outcrop,exposure);
                         float3 cleavage = UnpackNormal(SAMPLE_TEXTURE2D(_StoneBump,sampler_Stone,rockUV));
                         n = Relief(i.world,rockUV,n,cleavage,.63*exposure);
+                        n = normalize(n+float3(turfSlope.x,0,turfSlope.y)*(1-exposure)*(1-field));
                         roughness = .84 - .17*exposure;
                     }
                     else

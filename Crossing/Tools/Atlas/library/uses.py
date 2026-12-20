@@ -295,6 +295,8 @@ def plan(root, source, *, design=None):
     roles['HeavyFS'].add('FS-Patrol')
     # The scaled FS tower mounts its head on the shared command shell.
     roles['CommandDrumFS'].add('FS-Tower')
+    if 'CommandKilnFS' in kits:
+        roles['CommandKilnFS'].add('FS-Base')
     for kit in ('Cutwater','CutwaterGlass','CutwaterGun'):
         roles[kit].add('CU-Cutter')
     roles['ScoutMountCU'].update(('CU-Scout','CU-Tower','CU-Signal'))
