@@ -253,11 +253,16 @@ namespace Crossing
                 acknowledgement = pending;
                 pending = "settle-" + shot.name;
                 Progress();
-                LateUpdate();
+                // A continuous absolute pose needs no subject lookup. Present it
+                // once before collecting roots. A second presentation before
+                // Render would replace the previous walker pose in this frame.
+                bool direct = (shot.action is "step" or "hold") && shot.camera == "pose" &&
+                    camera.DiagnosticPose.HasValue && session == null;
+                if (!direct) LateUpdate();
                 camera.DiagnosticPose = null;
                 var actor = shot.actor == 0 ? null : report.Units.Single(u => u.Id == shot.actor && u.Health > 0);
                 session?.Begin(shot, player, field, report, industry, actor);
-                camera.Start(report, shot.camera == "overview");
+                if (!direct) camera.Start(report, shot.camera == "overview");
                 if (shot.camera == "pose" || shot.camera == "subject")
                 {
                     var p = shot.pose;
@@ -267,6 +272,7 @@ namespace Crossing
                 else if (shot.camera == "focus") camera.Focus(shot.actor);
                 else if (shot.camera != "home" && shot.camera != "overview")
                     throw new InvalidDataException("Unknown camera.");
+                if (direct) LateUpdate();
                 var root = actor == null ? null :
                     RidgeFleetView.Afloat(actor.Kind) ? StopReader<RidgeFleetView>(field, "fleet").StopRoot(actor) :
                     RidgeDesigns.Added(actor.Kind) ? StopReader<RidgeSpecialistView>(field, "specialists").StopRoot(actor) :
@@ -290,7 +296,7 @@ namespace Crossing
                 {
                     var prior = lens.worldToCameraMatrix;
                     var projection = lens.projectionMatrix;
-                    LateUpdate();
+                    if (!direct || i != 0) LateUpdate();
                     Render();
                     stable = BitConverter.SingleToInt32Bits(field.UnitTime) == expectedTime &&
                         prior == lens.worldToCameraMatrix && projection == lens.projectionMatrix ? stable + 1 : 0;

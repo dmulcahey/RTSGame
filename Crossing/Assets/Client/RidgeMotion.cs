@@ -545,7 +545,7 @@ namespace Crossing
             return true;
         }
 
-        public float Advance(DuelView view, ValleyScene valley, float frameDelta, float lintelStride)
+        public float Advance(DuelView view, ValleyScene valley, float frameDelta, float lintelStride, bool sampleTick)
         {
             // A visible ferry must renew each transfer from this report.
             passengers.Clear();
@@ -559,10 +559,10 @@ namespace Crossing
                 Clear();
                 clock = view.Tick - 2;
             }
-            // A paused step must expose the current tick immediately. Repeated
-            // snapshots (including configuration changes) may update the roster
-            // at that tick but must not advance stride, turn rate or idle phase.
-            if (view.Paused || view.Winner >= 0) clock = view.Tick;
+            // Capture the mounted socket and its effect at the same tick. Splitting
+            // a turn over wall-time frames changes heading and foot placement even
+            // after the clock settles. Same-tick replacements still refresh sights.
+            if (sampleTick || view.Paused || view.Winner >= 0) clock = view.Tick;
             else if (!NewSession && view.Tick > 0)
             {
                 // Let late packets consume the cushion without extrapolating.

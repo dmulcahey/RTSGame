@@ -37,7 +37,8 @@ namespace Crossing
         // and routes already active before the client stopped draining too.
         internal const int TransitionReserve = 3 * RidgeCapacity.Wire.Mobile;
         internal const int OutcomeLimit = 2 * DecisionLimit + TransitionReserve;
-        private readonly Queue<(long Sequence, Directive Order)> outgoing = new Queue<(long, Directive)>();
+        private readonly Queue<(long Sequence, Directive Order, bool Pair)> outgoing = new();
+        private readonly HashSet<int> formation = new();
         private readonly Queue<OrderReceipt> receipts = new Queue<OrderReceipt>();
         private readonly (Directive Order, long Enqueued)[] waiting = new (Directive, long)[Window];
         private long received;
@@ -50,20 +51,51 @@ namespace Crossing
             count <= DecisionLimit - unreadDecisions - (Submitted - received) &&
             2 * (Submitted - received + count) <= OutcomeLimit - TransitionReserve - receipts.Count;
 
-        internal long Enqueue(Directive order)
+        internal long Enqueue(Directive order) => Enqueue(order, false);
+
+        private long Enqueue(Directive order, bool pair)
         {
             long sequence = ++Submitted;
             waiting[sequence % Window] = (order, Stopwatch.GetTimestamp());
-            outgoing.Enqueue((sequence, order));
+            outgoing.Enqueue((sequence, order, pair));
             return sequence;
         }
 
-        internal (long Sequence, Directive Order) Dequeue() => outgoing.Dequeue();
+        // Reserve per member, including the unpaired last slot under pressure.
+        // Only mark pairs belonging to the same completed plan. A retry always
+        // addresses one original sequence, independently of the other member.
+        internal int EnqueueFormation(IReadOnlyList<Directive> orders, out long first)
+        {
+            first = 0;
+            if (orders == null || orders.Count < 2 || orders.Count > RidgeCapacity.Mobile || !Fits(1)) return 0;
+            formation.Clear();
+            for (int i = 0; i < orders.Count; i++)
+                if (!DuelTransport.FormationMember(orders[i]) || orders[i].Flags != orders[0].Flags ||
+                    !formation.Add(orders[i].Unit)) return 0;
+            first = Submitted + 1;
+            int sent = 0;
+            while (sent < orders.Count && Fits(1))
+            {
+                bool pair = sent + 1 < orders.Count && Fits(2);
+                Enqueue(orders[sent++], pair);
+                if (pair) Enqueue(orders[sent++]);
+            }
+            return sent;
+        }
+
+        internal (long Sequence, Directive Order, bool Pair) Dequeue() => outgoing.Dequeue();
+
+        internal void WriteNext(BinaryWriter writer, int epoch)
+        {
+            var next = Dequeue();
+            if (next.Pair) DuelTransport.WritePair(writer, epoch, next.Sequence, next.Order, Dequeue().Order);
+            else DuelTransport.WriteCommand(writer, epoch, next.Sequence, next.Order);
+        }
 
         internal bool Retry(long sequence)
         {
             if (sequence <= received || sequence > Submitted || Count >= RidgeCapacity.Wire.Orders) return false;
-            outgoing.Enqueue((sequence, waiting[sequence % Window].Order));
+            outgoing.Enqueue((sequence, waiting[sequence % Window].Order, false));
             return true;
         }
 

@@ -252,7 +252,8 @@ namespace Crossing
                     "maximum plan size");
                 // Mutate the first action byte after the two counts,
                 // revision and foundation, leaving the rest of the row intact.
-                const int actionOffset = 2 * sizeof(byte) + 2 * sizeof(int);
+                const int actionOffset = sizeof(byte) + 2 * sizeof(int) +
+                    (RidgeCapacity.Command.Orders>PlanRow.CompactOrders ? sizeof(ushort) : sizeof(byte));
                 Require(encoded[actionOffset]==(byte)Maneuver.Stop,"plan action offset");
                 encoded[actionOffset]=(byte)Maneuver.Tune;
                 Reject<InvalidDataException>(() => PlanRow.Read(new BinaryReader(new MemoryStream(encoded))),"invalid plan operation");

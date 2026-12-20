@@ -77,12 +77,13 @@ def decode(data):
     require(integer(doc["version"], 1, 1), "Unsupported catalogue version.")
     cap = doc["capacity"]
     fields(cap, "version", "mobile", "sites", *CAPACITY_GROUPS)
-    require(integer(cap["version"], 1, 1) and integer(cap["mobile"], 1, 255)
+    require(integer(cap["version"], 1, 1) and integer(cap["mobile"], 1, 65535)
             and integer(cap["sites"], 1, 255), "Unsupported simulation profile.")
     for group, names in CAPACITY_GROUPS.items():
         limits = cap[group]
         fields(limits, *names)
-        require(all(integer(limits[k], 1, 65535 if k == "orders" else 255) for k in names),
+        require(all(integer(limits[k], 1, 65535 if k in ("mobile", "orders", "apertures") else 255)
+                    for k in names),
                 "Unsupported " + group + " limits.")
         if "mobile" in names:
             require(limits["mobile"] >= cap["mobile"] and limits["sites"] >= cap["sites"],

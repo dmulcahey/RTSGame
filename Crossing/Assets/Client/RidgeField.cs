@@ -582,7 +582,13 @@ namespace Crossing
             }
             else
             {
-                poseDelta = motion.Advance(match,valley,dt*speed/RidgeWatch.Scale,lintel.Stride);
+                bool sampleTick = false;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                // Only the fixed-rate, paused Watch recorder requests exact poses.
+                // Ordinary replay and live performance trials retain interpolation.
+                sampleTick = playbackPaused && Time.captureDeltaTime > 0;
+#endif
+                poseDelta = motion.Advance(match,valley,dt*speed/RidgeWatch.Scale,lintel.Stride,sampleTick);
                 if (motion.NewSession)
                 {
                     Company.Clear();

@@ -7,25 +7,93 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        private static void RejectSeat(Action read,string why)
+        {
+            try { read(); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidOperationException("Accepted " + why);
+        }
+        private static DuelView DecodeSeat(byte[] packet,DuelView? previous=null)
+        {
+            using var bytes=new MemoryStream(packet);
+            using var reader=new BinaryReader(bytes);
+            Require(reader.ReadByte()==DuelWire.Playing,"Missing seat marker");
+            var decoded=DuelWire.ReadView(reader,previous);
+            Require(bytes.Position==bytes.Length,"Trailing seat data");
+            return decoded;
+        }
+
+        // Exercise the two full-width owner counts independently of the
+        // byte-sized per-actor order queue. This is a detached codec fixture.
+        internal static void RosterCounts()
+        {
+            var fixture=CapacityGame(CapacityRules(("bunks",8),("fog",0)),solo:false);
+            CapacityStart(fixture);
+            fixture.StageScaleDuel();
+            int limit=Math.Min(RidgeCapacity.Mobile,RidgeCapacity.Sites*fixture.Config.Bunks);
+            int posts=(limit+fixture.Config.Bunks-1)/fixture.Config.Bunks;
+            fixture.CapacityFixture(0,Hull.Depot,posts-1);
+            var view=fixture.View(0);
+            var sites=view.Units.Where(c=>c.Seat==0 && RidgeShelter.Post(c.Kind)).ToArray();
+            Require(sites.Length>=posts,"Not enough resident posts");
+            var hq=sites.First(c=>c.Kind==Hull.Base);
+            hq.Product=Hull.Worker;
+            hq.Maintain=RidgeCapacity.Mobile;
+            view.Residents=Enumerable.Range(0,limit).Select(i=>new Resident {
+                Id=0x14253647+i,Host=sites[i/view.Config.Bunks].Id,Kind=Hull.Worker,Health=100,Maximum=100,
+                Crew=new CrewInfo { Lineage=0x14253647+i,Members=CrewInfo.Size,Originals=CrewInfo.Size }
+            }).ToArray();
+            var frame=SeatPacket(view,out var full);
+            bool SameRoster(DuelView decoded) =>
+                decoded.Units.Single(c=>c.Id==hq.Id).Maintain==hq.Maintain &&
+                decoded.Residents.SequenceEqual(view.Residents);
+            Require(SameRoster(full),"Owner count truncated");
+            using var encoder=new ReportChanges();
+            var receiver=new DuelTransport.Receiver();
+            DuelView Deliver(long revision,DuelView? previous)
+            {
+                using var body=new MemoryStream();
+                using var packed=new MemoryStream();
+                using var output=new BinaryWriter(body);
+                DuelTransport.WriteReport(output,1,revision,view,view.Events,0,Array.Empty<(long,RidgeOrderResult)>());
+                var packet=encoder.Select(body,DuelTransport.Pack(body,packed),1,revision,receiver.Acknowledge,true);
+                using var input=new BinaryReader(new MemoryStream(packet.ToArray(),false));
+                Require(input.ReadByte()==(previous==null ? DuelTransport.Gzip : DuelTransport.Changes),
+                    "Wrong roster delivery path");
+                var next=previous==null ? receiver.Unpack(input,null,out _) : receiver.Update(input,previous);
+                Require(next!=null && SameRoster(next) && input.BaseStream.Position==packet.Length,
+                    "Full or changed roster drift");
+                return next!;
+            }
+            var first=Deliver(1,null);
+            hq.Maintain--;
+            view.Residents[^1].Leaving=true;
+            _=Deliver(2,first);
+            Require(first.Units.Single(c=>c.Id==hq.Id).Maintain==RidgeCapacity.Mobile &&
+                !first.Residents[^1].Leaving,"Changed the baseline report");
+            int target=frame.Zip(SeatPacket(view)).TakeWhile(pair=>pair.First==pair.Second).Count();
+            int residents=frame.AsSpan().IndexOf(BitConverter.GetBytes(view.Residents[0].Id))-sizeof(int);
+            Require(BitConverter.ToInt32(frame,target)==RidgeCapacity.Mobile &&
+                BitConverter.ToInt32(frame,residents)==limit,"Expected full-width roster counts");
+            foreach (int offset in new[]{target,residents})
+            foreach (int value in new[]{-1,RidgeCapacity.Mobile+1,int.MaxValue})
+            {
+                var invalid=(byte[])frame.Clone();
+                BitConverter.GetBytes(value).CopyTo(invalid,offset);
+                RejectSeat(()=>DecodeSeat(invalid),"out-of-range roster count");
+            }
+            hq.Maintain=RidgeCapacity.Mobile+1;
+            RejectSeat(()=>SeatPacket(view),"oversized production target");
+            hq.Maintain=RidgeCapacity.Mobile;
+            view.Residents=new Resident[RidgeCapacity.Mobile+1];
+            RejectSeat(()=>SeatPacket(view),"oversized resident roster");
+            Console.WriteLine($"PASS DL28 raw, full, delta and invalid bounds for {limit} residents and {hq.Maintain} maintained units");
+        }
+
         // Real deployment, paused practice history and two independent seat
         // reports. Mutation cases below edit only disposable report copies.
         internal static void ScaleWire()
         {
-            static void Reject(Action read,string why)
-            {
-                try { read(); }
-                catch (InvalidDataException) { return; }
-                throw new InvalidOperationException("Accepted " + why);
-            }
-            static DuelView Decode(byte[] packet,DuelView? previous=null)
-            {
-                using var bytes=new MemoryStream(packet);
-                using var reader=new BinaryReader(bytes);
-                Require(reader.ReadByte()==DuelWire.Playing,"Missing seat marker");
-                var decoded=DuelWire.ReadView(reader,previous);
-                Require(bytes.Position==bytes.Length,"Trailing seat data");
-                return decoded;
-            }
             static byte[] Frame(Directive command)
             {
                 using var bytes=new MemoryStream();
@@ -37,6 +105,8 @@ namespace Crossing
                 a.Id==b.Id && a.Kind==b.Kind && a.Seat==b.Seat && a.WorldScale==b.WorldScale &&
                 a.X==b.X && a.Y==b.Y && a.Heading==b.Heading && a.HalfX==b.HalfX && a.HalfY==b.HalfY &&
                 a.LocalHalfX==b.LocalHalfX && a.LocalHalfY==b.LocalHalfY;
+
+            Scenario.Isolated(RosterCounts);
 
             const int seed=68231;
             var legacy=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Default,false,
@@ -71,7 +141,7 @@ namespace Crossing
                 var retry=RecordedMatch.Decode(attempts.Capture().Encode()).Fork(0);
                 foreach(int seat in new[]{0,1})
                 {
-                    var report=Decode(SeatPacket(retry.View(seat)));
+                    var report=DecodeSeat(SeatPacket(retry.View(seat)));
                     Require(report.DeploymentConflict && report.Plan==0 && report.Units.All(c=>c.Seat==seat) &&
                         report.Layout.Structures.All(s=>s.Seat==seat),"Disclosed private deployment conflict");
                 }
@@ -108,8 +178,8 @@ namespace Crossing
 
             var local=game.View(0);
             var packet=SeatPacket(local);
-            var owner=Decode(packet);
-            Reject(()=>Decode(SeatPacket(legacy.View(0)),owner),"historical view in a scaled session");
+            var owner=DecodeSeat(packet);
+            RejectSeat(()=>DecodeSeat(SeatPacket(legacy.View(0)),owner),"historical view in a scaled session");
             var current=owner.Units.Single(c=>c.Id==worker.Id);
             Require(owner.Layout.WorldScale && owner.Units.All(c=>c.WorldScale &&
                 c.Faction==(c.Seat==owner.Seat ? owner.Own : owner.Rival)) &&
@@ -121,13 +191,14 @@ namespace Crossing
             var guest=SeatPacket(remote);
             var visible=remote.Units.Single(c=>c.Id==worker.Id);
             Require(visible.Orders.Length==0 && visible.Flags==0 && visible.PlannedHeading==0,"Intent escaped projection");
+            visible.Maintain=RidgeCapacity.Mobile;
             visible.Flags=march.Flags;
             visible.Orders=new[]{tail};
             visible.PlannedHeading=2719;
             visible.GridMode=1;
             visible.Lab=new RidgeStudy { Id=1,Left=3,Total=5,Paid=12,PaidRare=8 };
             Require(SeatPacket(remote).SequenceEqual(guest),"Writer exposed hidden commands, lab or reservations");
-            var spectator=Decode(guest);
+            var spectator=DecodeSeat(guest);
             Require(spectator.Units.Single(c=>c.Id==opening.Id).Heading==heading &&
                 spectator.Units.Single(c=>c.Id==worker.Id).Orders.Length==0,"Public orientation or private queue missing filter");
             // Feed the writer a richer observer contact. A reserved bay is
@@ -148,7 +219,7 @@ namespace Crossing
             {
                 using var writer=new BinaryWriter(stream);
                 DuelWire.WriteView(writer,local,local.ConfigRevision);
-                var delta=Decode(stream.ToArray(),owner);
+                var delta=DecodeSeat(stream.ToArray(),owner);
                 Require(delta.Layout.WorldScale && delta.Layout.Structures.All(a=>owner.Layout.Structures.Any(b=>Same(a,b))),
                     "A skipped report lost scaled sites");
             }
@@ -165,7 +236,7 @@ namespace Crossing
             {
                 var changed=packet.ToArray();
                 Frame(invalid).CopyTo(changed,at);
-                Reject(()=>Decode(changed),"invalid queued directive");
+                RejectSeat(()=>DecodeSeat(changed),"invalid queued directive");
             }
 
             var plan=new PlanRow {Revision=local.ConfigRevision};
@@ -173,11 +244,11 @@ namespace Crossing
             var draft=PlanRow.Encode(new[]{plan});
             Require(PlanRow.Read(new BinaryReader(new MemoryStream(draft))).Single().Orders.Single().Equals(span),
                 "Private plan lost a bank");
-            Reject(()=>PlanRow.Read(new BinaryReader(new MemoryStream(draft)),false),"extended plan on a legacy save");
+            RejectSeat(()=>PlanRow.Read(new BinaryReader(new MemoryStream(draft)),false),"extended plan on a legacy save");
             var invalidDraft=(byte[])draft.Clone();
             Frame(new Directive(Maneuver.March,worker.Id,int.MinValue,0,heading:1)).CopyTo(invalidDraft,
                 invalidDraft.Length-DirectiveCodec.Size);
-            Reject(()=>PlanRow.Read(new BinaryReader(new MemoryStream(invalidDraft))),"invalid extended plan coordinates");
+            RejectSeat(()=>PlanRow.Read(new BinaryReader(new MemoryStream(invalidDraft))),"invalid extended plan coordinates");
             Require(DirectiveCodec.RidgeFrame(span,false,true) && !DirectiveCodec.RidgeFrame(span,false,false) &&
                 !DirectiveCodec.RidgeFrame(new Directive(Maneuver.SiteBridge,worker.Id,2,-19831,0,OrderFlags.Exact,
                     RidgeLayout.OriginX+RidgeLayout.Bank,int.MinValue),false,true) &&
@@ -214,8 +285,8 @@ namespace Crossing
             Require(scriptBranch.Input(0).Order.Heading==3599 &&
                 scriptBranch.Input(0).Order.Flags==(OrderFlags.Append|OrderFlags.Direct),"Script lost order extension");
             RecordedMatch.Decode(scriptBranch.Encode()).Verify();
-            Reject(()=>ScenarioScript.Assertions(script.Replace(@"""$bearing""","3600")),"script bearing overflow");
-            Reject(()=>ScenarioScript.Assertions(script.Replace(@"""Append"",""Direct""",@"""Direct"",""Cautious""")),
+            RejectSeat(()=>ScenarioScript.Assertions(script.Replace(@"""$bearing""","3600")),"script bearing overflow");
+            RejectSeat(()=>ScenarioScript.Assertions(script.Replace(@"""Append"",""Direct""",@"""Direct"",""Cautious""")),
                 "conflicting script policies");
             // The rival of a solo game has no network seat. Start solo practice
             // only after both reports of the actual pair have been verified.
@@ -242,7 +313,7 @@ namespace Crossing
                 Require(library.Read(row.Id).Encode().SequenceEqual(solo.Encode()),"Resume rewrote the original");
             }
             finally { folder.Delete(true); }
-            Console.WriteLine("PASS DL27 owner intent and public orientation, v3 history, private draft, isolated resume and v2 stability");
+            Console.WriteLine("PASS DL28 owner intent and public orientation, v3 history, private draft, isolated resume and v2 stability");
         }
     }
 }

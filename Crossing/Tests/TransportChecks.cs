@@ -302,6 +302,138 @@ internal static partial class NetworkChecks
         Console.WriteLine("PASS full and compressed gap recovery, stale, partial, duplicate, epoch, oversized, spectator and outcome-overflow refusal");
     }
 
+    // The planner ran on the displayed tick. Advance the authority before
+    // delivery and compare with individual submissions of those exact slots.
+    internal static void FormationConnection(Duel game, Duel control, Directive[] slots, int unknown)
+    {
+        using var log = Scenario.Record(game,seed:68231);
+        using var reference = Scenario.Record(control,seed:68231);
+        using var listener = new TcpListener(IPAddress.Loopback,0);
+        listener.Start(1);
+        string token = Guid.NewGuid().ToString("N");
+        using var link = new DuelLink("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, token, game.View(0).Own);
+        Wait(listener.Pending,"formation connection");
+        using var socket = listener.AcceptTcpClient();
+        using var peer = new DuelHost.Peer(socket);
+        var invite = Encoding.ASCII.GetBytes(token);
+        Wait(() => peer.CheckInvite(invite) == true,"formation admission");
+        Require(peer.Send(game.View(0)), "formation opening");
+        Wait(() => {
+            Require(peer.Receive(game,0,out _) && peer.ReceivedOrders == 0, "formation opening ack");
+            return peer.Acknowledged == 1;
+        },"formation opening report");
+        game.OrderChanged += peer.Notify;
+        try
+        {
+            var issued = slots.ToList();
+            var first = slots[0];
+            issued.Insert(1,new Directive(Maneuver.March,unknown,first.X,first.Y,flags:first.Flags));
+            Require(link.SendFormation(issued,out long sequence)==issued.Count && sequence==1 &&
+                link.SubmittedOrders==issued.Count,"formation submission fence");
+            int bytes=(issued.Count+1)/2*DuelTransport.CommandBytes;
+            Wait(()=>socket.Available>=bytes,"formation burst");
+            Require(socket.Available==bytes,"formation expanded into ordinary frames");
+            game.Step();
+            control.Step();
+            Require(peer.Receive(game,0,out bool applied) && applied && peer.ReceivedOrders==issued.Count &&
+                peer.ReportDue && link.Latest!.Tick<game.Tick,"formation reordered or assigned at the wrong tick");
+            // Delay every receipt until the refused suffix and accepted prefix
+            // have both been retried, then submit an independent stop.
+            var stop=new Directive(Maneuver.Stop,first.Unit);
+            Require(link.Retry(2) && link.Retry(1) && link.Retry(issued.Count) &&
+                link.Send(stop,out long last) && last==issued.Count+1,"formation retry enqueue");
+            issued.Add(stop);
+            Wait(()=>{
+                Require(peer.Receive(game,0,out _),"formation retry rejected");
+                return peer.ReceivedOrders==issued.Count;
+            },"formation retry fence");
+            Require(peer.Send(game.View(0)),"formation decision report");
+            Wait(()=>link.Latest?.Tick==game.Tick,"formation decisions");
+            int accepted=0;
+            for (int i=0;i<issued.Count;i++)
+            {
+                if (control.Apply(0,issued[i],out var expected)) accepted++;
+                Require(link.TryReadReceipt(out var item) && item.Sequence==i+1 && item.Order.Equals(issued[i]) &&
+                    item.Result.Equals(expected) && item.Result.Seat==0 && item.Result.Tick==game.Tick &&
+                    !link.Retry(i+1),"lost, reordered or repeated formation decision "+i);
+                if (i==1) Require(expected.Stage==RidgeOrderStage.Refused && expected.Reason==RidgeReason.Unavailable &&
+                    expected.Actor==0 && expected.Ticket==0,"unknown member disclosure");
+            }
+            Require(accepted>=slots.Length && !link.TryReadReceipt(out _) && link.SubmittedOrders==peer.ReceivedOrders &&
+                log.InputCount==issued.Count,"formation count, acceptance or duplicate mismatch");
+            game.Step();
+            control.Step();
+            var archive=log.Capture().Encode();
+            var restored=RecordedMatch.Read(archive);
+            restored.Verify();
+            Require(archive.SequenceEqual(reference.Capture().Encode()) &&
+                game.SaveState().SequenceEqual(restored.Fork(game.Tick).SaveState()) &&
+                game.SaveState().SequenceEqual(control.SaveState()),"formation replay, state or RCM drift");
+            Console.WriteLine($"PASS DL28 TCP frozen formation {slots.Length} + 1 unavailable, {bytes} bytes vs "+
+                $"{(issued.Count-1)*DuelTransport.CommandBytes}, 3 retries, stop, ordered decisions and byte-identical RCM");
+        }
+        finally { game.OrderChanged -= peer.Notify; }
+    }
+
+    internal static void FormationBudget(Duel game, Directive first, Directive second, bool malformed)
+    {
+        using var log=Scenario.Record(game,seed:68231);
+        using var listener=new TcpListener(IPAddress.Loopback,0);
+        listener.Start(1);
+        using var client=new TcpClient(AddressFamily.InterNetwork) { NoDelay=true,ReceiveTimeout=2500 };
+        client.Connect((IPEndPoint)listener.LocalEndpoint);
+        using var socket=listener.AcceptTcpClient();
+        using var peer=new DuelHost.Peer(socket);
+        var token=Encoding.ASCII.GetBytes(Guid.NewGuid().ToString("N"));
+        using var stream=client.GetStream();
+        using var writer=new BinaryWriter(stream,Encoding.UTF8,true);
+        writer.Write(DuelWire.Version); writer.Write(token); writer.Write((byte)game.View(0).Own);
+        DuelTransport.WriteCapabilities(writer);
+        Wait(()=>peer.CheckInvite(token)==true, "formation admission");
+        Require(peer.Send(game.View(0)),"initial formation view");
+        using var reader=new BinaryReader(stream,Encoding.UTF8,true);
+        Require(reader.ReadByte()==DuelTransport.Report,"initial formation report type");
+        var report=new DuelTransport.Receiver();
+        _=report.Read(reader,null,out _);
+        using var frame=new MemoryStream();
+        using var encode=new BinaryWriter(frame);
+        DuelTransport.WritePair(encode,report.Epoch,1,first,second);
+        var pair=frame.ToArray();
+        if (malformed)
+        {
+            // Corrupt the second Y only. No first member can be admitted.
+            BitConverter.GetBytes(int.MinValue).CopyTo(pair,pair.Length-sizeof(int));
+            writer.Write(pair,0,pair.Length-1);
+            Wait(()=>socket.Available==pair.Length-1,"partial formation frame");
+            Require(peer.Receive(game,0,out bool changed) && !changed && log.InputCount==0,"accepted short pair");
+            writer.Write(pair[^1]);
+            Wait(()=>socket.Available==pair.Length,"invalid formation frame");
+            Require(!peer.Receive(game,0,out _) && peer.ReceivedOrders==0 && log.InputCount==0,
+                "malformed suffix admitted a prefix");
+            return;
+        }
+        // Leave just one slot for a pair, followed by its two exact retries
+        // and a fresh order. A complete frame survives an orderly half-close.
+        frame.SetLength(0);
+        for (int i=1;i<DuelOrders.Window;i++)
+            DuelTransport.WriteCommand(encode,report.Epoch,0,new Directive((Maneuver)DuelWire.Pulse));
+        encode.Write(pair);
+        encode.Write(pair);
+        DuelTransport.WriteCommand(encode,report.Epoch,3,new Directive(Maneuver.Stop,second.Unit));
+        frame.WriteTo(stream);
+        client.Client.Shutdown(SocketShutdown.Send);
+        Wait(()=>socket.Available==frame.Length,"formation budget burst");
+        Require(peer.Receive(game,0,out _) && peer.ReceivedOrders==1 && log.InputCount==1,
+            "pair exceeded per-poll command budget");
+        game.Step();
+        Require(peer.Receive(game,0,out _) && peer.ReceivedOrders==3 && log.InputCount==3 &&
+            !peer.Receive(game,0,out _),"pair tail, exact retry or disconnect fence lost");
+        var replay=RecordedMatch.Read(log.Capture().Encode());
+        replay.Verify();
+        Require(game.SaveState().SequenceEqual(replay.Fork(game.Tick).SaveState()),"split pair restore drift");
+        Console.WriteLine("PASS DL28 pair split at host budget, retries, independent stop and disconnect");
+    }
+
     private static void AdmissionChecks()
     {
         using var listener = new TcpListener(IPAddress.Loopback,0);

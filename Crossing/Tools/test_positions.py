@@ -163,6 +163,66 @@ class PositionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'boundary'):
             p.equivalent(row, clip, before, dict(after, start=1), 12)
 
+    def test_issue_import_binds_only_the_captured_report(self):
+        attrs = {'view.Tick':12, 'view.ConfigRevision':1, 'view.Stock':220, 'view.Rare':0,
+                 'subject.Health':15, 'subject.X':90, 'subject.Y':60}
+        note = dict(version=1, viewer=0, tick=12, applied=6, inputs=1, checkpoint=10, replay=True,
+                    hasSeed=False, seed=0, stock=220, rare=0, revision=1, eventSerial=4, paused=True,
+                    inspected=7, selected=[7], expectation='Actor', flight=[dict(viewer=0)],
+                    contacts=[dict(id=7, seat=0, kind='Worker', x=90, y=60, health=15),
+                              dict(id=8, seat=1, kind='Heavy', x=92, y=61, health=200)])
+        steps = dict(version=1, perspective=0, tick=12, applied=6, actors={'subject': dict(id=7, seat=0)},
+                     steps=[dict(expect=attrs), dict(order={'action':'Pause'})])
+        cursor, report = p.issue_opening(note, steps)
+        self.assertEqual(cursor, dict(pov=0, tick=12, applied=6, actors={'subject': dict(id=7)}))
+        self.assertEqual(len(report['steps']), 1)
+        self.assertEqual(report['steps'][0]['expect']['count.*.*'], 2)
+        self.assertEqual(report['steps'][0]['expect']['u8.Health'], 200)
+        commands, _ = p.plan([dict(key='issue', replay=str(self.match), cursor=cursor, snapshot=report)], self.root)
+        self.assertEqual([r['args'][0] for r in commands], ['verify', 'replay', 'run'])
+        self.assertIn('--case', commands[1]['args'])
+        self.assertEqual(json.loads(Path(commands[2]['args'][1]).read_bytes()), report)
+        self.assertEqual(p.issue_opening(dict(note, expectation='None'), None)[0], cursor)
+        for delta in (dict(viewer=-1), dict(viewer=True), dict(viewer=1), dict(selected=[8]),
+                      dict(inspected=9), dict(contacts=note['contacts']*2), dict(flight=[dict(viewer=1)]),
+                      dict(expectation='None'), dict(inputs=7), dict(stock={'ge':0})):
+            with self.assertRaises(ValueError):
+                p.issue_opening(dict(note, **delta), steps)
+        for bad in (None, dict(steps, applied=5), dict(steps, perspective=1), dict(steps, tick=13),
+                    dict(steps, actors={'subject': dict(id=8, seat=1)}), dict(steps, steps=[]),
+                    dict(steps, steps=[dict(expect={**attrs, 'subject.Health':16})])):
+            with self.assertRaises(ValueError):
+                p.issue_opening(note, bad)
+
+    def test_issue_lookup_keeps_the_original_sidecars_pinned(self):
+        self.match.rename(self.root / 'match.rcm')
+        note, steps = self.root / 'issue.json', self.root / 'steps.json'
+        self.stop['cursor'].update(last=6, actors={'subject':dict(id=7)})
+        self.stop['original'].update(arena='Ridge', Seed=None, BoardCode='fixed', InputCount=6,
+                                     FinalFingerprint=self.stop['fingerprint'], CanWatch=True)
+        self.pin(self.stop)
+        note.write_text(json.dumps(dict(replay=True, inspected=7, selected=[7], tick=12, applied=6, inputs=1,
+                                        viewer=0, checkpoint=10, board='fixed', rules='12345678', paused=True,
+                                        hasSeed=False, seed=0, finalFingerprint=self.stop['fingerprint'],
+                                        sourceSha256=self.stop['cursor']['sourceSha256'])))
+        row = dict(self.item, replay='match.rcm', capture=p.issue_files(self.root))
+        self.rows(row)
+        steps.write_bytes(b'{}')
+        with self.assertRaisesRegex(ValueError, 'Changed issue'):
+            self.rows(row)
+        row['capture'] = p.issue_files(self.root)
+        self.rows(row)
+        for path in (note,steps):
+            prior = path.read_bytes()
+            path.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'Changed issue'):
+                self.rows(row)
+            path.write_bytes(prior)
+        for edit in (dict(pov=1), dict(pov=-1), dict(actors={'subject':dict(id=8)})):
+            self.pin(dict(self.stop, cursor=dict(self.stop['cursor'], **edit)))
+            with self.assertRaisesRegex(ValueError, 'authoritative replay'):
+                self.rows(dict(row, receiptSha256=self.item['receiptSha256']))
+
     def test_no_silent_omission_or_unlabelled_inputs(self):
         for kwargs in (dict(keys=['missing']), dict(keys=['hidden', 'hidden']), dict(find='unrelated')):
             with self.assertRaises(ValueError):

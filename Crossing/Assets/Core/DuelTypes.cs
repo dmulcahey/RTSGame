@@ -131,7 +131,11 @@ namespace Crossing
     {
         // Reserve for a simultaneous volley from every mobile and structure.
         // Local previews retain a short history. Transport uses a separate bound.
-        public const int Limit = RidgeCapacity.Contacts, Lifetime = 60, Backlog = 1024;
+        public const int Limit = RidgeCapacity.Contacts, Lifetime = 60;
+        // A standalone seat packet can contain the entire recent history.
+        // Its reader also accepts delayed batches up to the transport backlog.
+        private const int TransportReserve = 1024;
+        public const int Backlog = Limit > TransportReserve ? Limit : TransportReserve;
         // A missing prefix is legal only when the complete seat state
         // explicitly retires every omitted cue. Never accept overlap.
         public static bool Follows(int previous, int through, int count, int retired)

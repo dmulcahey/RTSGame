@@ -120,9 +120,11 @@ namespace Crossing.Editor
         {
             Check(Stream.Compatible(3,0) && Stream.Compatible(2,0) && !Stream.Compatible(2,2) &&
                 !Stream.Compatible(1,0),"Plant works and winding material contract.");
-            Check(Stream.BufferBytes(Stream.Depth*Stream.Blocks,Stream.Depth)<=104L*1024*1024,
-                "Planting buffer budget exceeded.");
+            Check(Stream.BufferBytes(Stream.PoolBlocks,Stream.Depth)<=Stream.BufferBudget &&
+                Stream.BufferBytes(Stream.PoolBlocks+1,Stream.Depth)>Stream.BufferBudget &&
+                Stream.BufferBudget<=104L*1024*1024,"Incorrect planting buffer budget.");
             var region=new Stream.Region();
+            Check(region.Open(false,Stream.Blocks),"Cannot open survey region.");
             int cursor=0,prior=0;
             for (int repeat=0;repeat<2;repeat++)
                 foreach (int group in new[]{400,1200,6500,28000,40000,12500})
@@ -131,7 +133,7 @@ namespace Crossing.Editor
                     for (int i=0;i<group;i+=511)
                     {
                         int size=Math.Min(511,group-i);
-                        Check(Stream.Place(ref cursor,size,out int start) && start>=prior && cursor==start+size &&
+                        Check(region.Place(ref cursor,size,out int start) && start>=prior && cursor==start+size &&
                             start/Stream.BlockRows==(cursor-1)/Stream.BlockRows,"Crossed a live block boundary.");
                         prior=cursor;
                         batches++;
@@ -140,12 +142,129 @@ namespace Crossing.Editor
                 }
             Check(region.Used==177200 && region.Draws>0 && cursor<=Stream.Limit,"Lost a survey group.");
             cursor=Stream.Limit-3;
-            Check(!Stream.Place(ref cursor,4,out _) && cursor==Stream.Limit-3,"Overwrote the next page.");
-            Check(Stream.Place(ref cursor,3,out _) && cursor==Stream.Limit,"Exact tail refused.");
-            Check(!Stream.Place(ref cursor,int.MaxValue,out _) && !Stream.Place(ref cursor,1,out _),
+            Check(!region.Place(ref cursor,4,out _) && cursor==Stream.Limit-3,"Overwrote the next page.");
+            Check(region.Place(ref cursor,3,out _) && cursor==Stream.Limit,"Exact tail refused.");
+            Check(!region.Place(ref cursor,int.MaxValue,out _) && !region.Place(ref cursor,1,out _),
                 "Wraparound overwrote a full page.");
             cursor=Stream.BlockRows-1;
-            Check(Stream.Place(ref cursor,2,out int next) && next==Stream.BlockRows,"Missing padding.");
+            Check(region.Place(ref cursor,2,out int next) && next==Stream.BlockRows,"Missing padding.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void RepeatedRangesKeepAllCandidates()
+        {
+            // The first two full NurseryGreen draws use the same sites at
+            // different scales. The third candidate only changes one interior
+            // transform. One value per endpoint key loses earlier matches.
+            const int full=511, tail=37;
+            var mirror=new Matrix4x4[Math.Max(3*full+tail,Stream.MaxDraws)];
+            ReadOnlySpan<Matrix4x4> ReadRows(int start,int length) => mirror.AsSpan(start,length);
+            var index=new Stream.Locations(ReadRows);
+            var mutable=new Matrix4x4[full];
+            for (int batch=0;batch<4;batch++)
+            {
+                int length=batch==3 ? tail : full;
+                for (int i=0;i<length;i++)
+                {
+                    float scale=batch==1 ? 2f : .1f;
+                    mutable[i]=new Matrix4x4 { m00=.8f*scale,m11=scale,m22=.9f*scale,m33=1,
+                        m03=1+i*.001f,m23=2 };
+                }
+                if (batch==2) mutable[full/2].m01=.25f;
+                var rows=mutable.AsSpan(0,length);
+                Check(!index.Find(rows,out _),"A distinct pose range aliased another candidate.");
+                rows.CopyTo(mirror.AsSpan(batch*full,length));
+                index.Remember(rows,batch*full);
+            }
+            int repeated=0;
+            foreach (int batch in new[]{0,1,3,2})
+            {
+                int length=batch==3 ? tail : full;
+                var rows=mutable.AsSpan(0,length);
+                ReadRows(batch*full,length).CopyTo(rows);
+                Check(index.Find(rows,out int start) && start==batch*full,
+                    "A matching same-position draw was evicted.");
+                if (batch!=2) repeated+=length;
+                rows[length/2].m10=-1;
+                Check(!index.Find(rows,out _),"A new interior was accepted by position.");
+            }
+            Check(repeated==1059,"The settled field did not reuse every pose.");
+            index.Clear();
+            Check(!index.Find(ReadRows(0,full),out _),"Stale location survived a frame switch.");
+
+            // Exercise the oldest candidate at the entire page's command bound.
+            for (int i=0;i<Stream.MaxDraws;i++)
+            {
+                mirror[i]=new Matrix4x4 { m00=i+1,m11=1,m22=1,m33=1 };
+                index.Remember(ReadRows(i,1),i);
+            }
+            Check(index.Find(ReadRows(0,1),out int first) && first==0,"Collision chain was truncated.");
+            bool rejected=false;
+            try { index.Remember(ReadRows(0,1),0); } catch (InvalidOperationException) { rejected=true; }
+            Check(rejected,"Location table exceeded the command budget.");
+        }
+
+        // 69 groups, with differently sized tiers and two large, moving
+        // visible sets. The middle draw of group 65 changes only internally.
+        private static int SurveySize(int group,int pass) => group switch {
+            <64 => 100, 64 => 512, 65 => 1218, 66 => 28100, 67 => 40000, _ => 10100-pass*73
+        };
+
+        private static Matrix4x4 SurveyPose(int group,int pass,int row)
+        {
+            int camera=group>=66 || group==65 && row==700 ? pass : 0;
+            return new Matrix4x4 { m00=1,m11=1,m22=1,m33=1,m03=group,m13=row,m23=camera };
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void ThreePresentationsRespectResidentRows()
+        {
+            var region=new Stream.Region();
+            Check(region.Open(false,Stream.PoolBlocks),"Cannot open shared block pool.");
+            var before=new Matrix4x4[511];
+            var after=new Matrix4x4[511];
+            int cursor=0,groups=0;
+            for (int pass=0;pass<3;pass++)
+                for (int group=0;group<69;group++)
+                {
+                    int size=SurveySize(group,pass),reused=0,commands=0;
+                    for (int first=0;first<size;first+=511)
+                    {
+                        int length=Math.Min(511,size-first);
+                        for (int i=0;i<length;i++)
+                        {
+                            before[i]=SurveyPose(group,pass-1,first+i);
+                            after[i]=SurveyPose(group,pass,first+i);
+                        }
+                        var oldRange=before.AsSpan(0,length);
+                        var nextRange=after.AsSpan(0,length);
+                        bool same=Stream.Key(oldRange).Equals(Stream.Key(nextRange)) && Stream.Same(oldRange,nextRange);
+                        Check(same==(group<65 || group==65 && first!=511),"Changed interior reused a live draw.");
+                        if (pass>0 && same) reused+=length;
+                        else Check(region.Place(ref cursor,length,out _),"Three simultaneous visits lost a draw.");
+                        commands++;
+                    }
+                    region.Append(size,commands,reused);
+                    groups++;
+                }
+            Check(groups==207 && region.Presented==258771 && region.Used==243533 &&
+                region.Used>Stream.Limit && cursor<=8*Stream.BlockRows,"Incorrect three-pass occupancy.");
+            Check(!region.Open(true,Stream.PoolBlocks),"Live page returned storage early.");
+            region.Fenced=true;
+            Check(!region.Open(false,Stream.PoolBlocks),"Unfinished page returned storage.");
+            Check(region.Open(true,0) && !region.Place(ref cursor,1,out _) &&
+                !region.Fits(1,1,1),"Empty page borrowed a stale range.");
+            Check(region.Open(false,1),"Cannot reopen idle page.");
+            region.Append(Stream.BlockRows,65);
+            Check(!region.Fits(1,1) && region.Fits(1,1,1) && !region.Fits(1,1,2),
+                "A full block must only accept proven repeats.");
+            region.Fenced=true;
+            region.Append(1,1,1);
+            Check(!region.Open(true,1),"Repeated draw reused the previous fence.");
         }
 
 #if UNITY_INCLUDE_TESTS
@@ -157,15 +276,15 @@ namespace Crossing.Editor
             foreach (int size in new[] { 100,511,512,1000,4000,10000,25000,50000 })
             {
                 var span=new Stream.Region();
-                Check(span.Open(false) && span.Fits(size,1),"Fresh region denied.");
+                Check(span.Open(false,Stream.Blocks) && span.Fits(size,1),"Fresh region denied.");
                 int batches=(size+510)/511;
                 span.Append(size,batches);
-                Check(!span.Open(true),"Age or a stale fence allowed a write.");
+                Check(!span.Open(true,Stream.Blocks),"Age or a stale fence allowed a write.");
                 span.Fenced=true;
-                Check(!span.Open(false),"Busy fence allowed a write.");
+                Check(!span.Open(false,Stream.Blocks),"Busy fence allowed a write.");
                 Check(!span.Fits(Stream.Limit-size+1,1) && !span.Fits(int.MaxValue,int.MaxValue),
                     "Region overflow.");
-                Check(span.Open(true) && span.Valid==size && span.Used==0 && span.Draws==0,"Lost high-water mark.");
+                Check(span.Open(true,Stream.Blocks) && span.Valid==size && span.Used==0 && span.Draws==0,"Lost high-water mark.");
                 var flags=new byte[size];
                 for (int round=0;round<4;round++)
                 {
@@ -195,6 +314,7 @@ namespace Crossing.Editor
                 }
             }
             var full=new Stream.Region();
+            Check(full.Open(false,Stream.Blocks),"Cannot open command region.");
             full.Append(Stream.MaxDraws,Stream.MaxDraws);
             Check(!full.Fits(1,1),"Command overflow.");
             bool rejected=false;
@@ -246,7 +366,7 @@ namespace Crossing.Editor
             Add(45,0,5);
             field.Add(tile,root);
             int tick=0;
-            void Capture(float left,float right,int expected)
+            void Capture(float left,float right,int expected,bool finish=true)
             {
                 Matrix4x4[]? source=null;
                 var views=new List<(RenderParams settings,Mesh mesh,int start,int count)>();
@@ -262,7 +382,7 @@ namespace Crossing.Editor
                 int index=0;
                 stream.Inspect=(settings,mesh,poses,normals,args,command,start)=>{
                     var batch=views[index++];
-                    Check(batch.mesh==mesh && start==batch.start,"Reordered visible set.");
+                    Check(batch.mesh==mesh && settings.matProps.GetInteger("_PlantFirst")==start,"Reordered visible set.");
                     VerifySettings(batch.settings,settings,mesh);
                     var cmd=Read<GraphicsBuffer.IndirectDrawIndexedArgs>(args,command,1)[0];
                     Check(cmd.instanceCount==batch.count && cmd.startInstance==0 &&
@@ -270,14 +390,18 @@ namespace Crossing.Editor
                         cmd.baseVertexIndex==mesh.GetBaseVertex(0),"Wrong indirect command.");
                     var actual=Read<Matrix4x4>(poses,start,batch.count);
                     var bases=Read<Stream.Normals>(normals,start,batch.count);
-                    for (int i=0;i<batch.count;i++) VerifyPose(source![start+i],actual[i],bases[i]);
+                    for (int i=0;i<batch.count;i++) VerifyPose(source![batch.start+i],actual[i],bases[i]);
                 };
                 Check(stream.Submit(source!) && index==views.Count,"Missing indirect draw.");
-                stream.CompleteInspection();
-                tick++;
+                if (finish) { stream.CompleteInspection(); tick++; }
             }
-            Capture(0,5,1091); // Initial static probes include all sites.
-            Capture(0,5,1059); // 514 close, 513 far, 32 mirror-only.
+            Capture(0,5,1091,false); // Opening includes all probe sites.
+            Capture(0,5,1059,false); // AfterPosition includes mirror-only sites.
+            long reused=stream.Reused, uploaded=stream.Uploaded, draws=stream.Draws;
+            Capture(0,5,1059); // First settled render, still in the same frame.
+            Check(stream.Reused-reused==1059 && stream.Uploaded==uploaded && stream.Draws>draws,
+                $"Repeated field expected 1059 reused rows, got {stream.Reused-reused}, " +
+                $"{stream.Uploaded-uploaded} uploaded and {stream.Draws-draws} submitted draws.");
             Capture(60,80,546);
             Capture(0,5,1059);
             field.ClearGround(new List<Rect>{new Rect(.5f,1,2,2)});
@@ -356,51 +480,55 @@ namespace Crossing.Editor
             try
             {
                 int fallbacks=stream.Fallbacks;
-                int[] groups={Stream.BlockRows-7,Stream.BlockRows+11,Stream.BlockRows/2,513};
-                var storage=new Matrix4x4[Stream.BlockRows+11];
-                var expected=new List<(GraphicsBuffer poses,GraphicsBuffer basis,int row,int count,int code)>();
+                long reused=stream.Reused, presented=stream.Poses;
+                var storage=new Matrix4x4[40000];
+                var expected=new List<(GraphicsBuffer poses,GraphicsBuffer basis,int row,int count,int group,int pass,int first)>();
                 int commands=0;
-                for (int group=0;group<groups.Length;group++)
-                {
-                    int size=groups[group];
-                    for (int i=0;i<size;i++) storage[i]=Matrix4x4.Translate(new Vector3(group,i,0));
-                    Check(stream.Begin(200,size,(size+510)/511),"Survey group refused.");
-                    for (int i=0;i<size;i+=511)
+                for (int pass=0;pass<3;pass++)
+                    for (int group=0;group<69;group++)
                     {
-                        var paint=(i/511)%2==0 ? surface : works;
-                        stream.Add(new RenderParams(paint),mesh,i,Math.Min(511,size-i));
+                        int size=SurveySize(group,pass);
+                        for (int i=0;i<size;i++) storage[i]=SurveyPose(group,pass,i);
+                        Check(stream.Begin(200,size,(size+510)/511),"Survey group refused.");
+                        for (int i=0;i<size;i+=511)
+                        {
+                            var paint=(i/511+pass)%2==0 ? surface : works;
+                            stream.Add(new RenderParams(paint),mesh,i,Math.Min(511,size-i));
+                        }
+                        int seen=0;
+                        stream.Inspect=(settings,hull,buffer,basis,args,command,start)=>{
+                            var paint=(seen/511+pass)%2==0 ? surface : works;
+                            Check(command==commands++ && settings.material.GetFloat("_Surface")==paint.GetFloat("_Surface"),
+                                "Lost mixed-material order.");
+                            int count=Math.Min(511,size-seen);
+                            expected.Add((buffer,basis,start,count,group,pass,seen));
+                            seen+=count;
+                        };
+                        Check(stream.Submit(storage) && seen==size,"Dropped a mixed group.");
                     }
-                    int seen=0;
-                    stream.Inspect=(settings,hull,buffer,basis,args,command,start)=>{
-                        var paint=(seen/511)%2==0 ? surface : works;
-                        Check(command==commands++ && settings.material.GetFloat("_Surface")==paint.GetFloat("_Surface"),
-                            "Lost mixed-material order.");
-                        int count=Math.Min(511,size-seen);
-                        expected.Add((buffer,basis,start,count,group));
-                        seen+=count;
-                    };
-                    Check(stream.Submit(storage) && seen==size,"Dropped a mixed group.");
-                }
-                // Read after the last group, so overwriting an earlier group is visible.
+                // The same input array was overwritten 207 times. Read the
+                // original GPU ranges only after the final camera submission.
+                var blocks=new HashSet<GraphicsBuffer>();
                 GraphicsBuffer? previous=null;
                 var poses=Array.Empty<Matrix4x4>();
                 var bases=Array.Empty<Stream.Normals>();
-                var visited=new int[groups.Length];
                 foreach (var draw in expected)
                 {
                     if (previous!=draw.poses)
                     {
                         previous=draw.poses;
+                        blocks.Add(previous);
                         poses=Read<Matrix4x4>(previous,0,Stream.BlockRows);
                         bases=Read<Stream.Normals>(draw.basis,0,Stream.BlockRows);
                     }
                     for (int i=0;i<draw.count;i++)
                     {
-                        var pose=Matrix4x4.Translate(new Vector3(draw.code,visited[draw.code]++,0));
+                        var pose=SurveyPose(draw.group,draw.pass,draw.first+i);
                         VerifyPose(pose,poses[draw.row+i],bases[draw.row+i]);
                     }
                 }
-                Check(stream.Fallbacks==fallbacks,"Mixed-material fallback.");
+                Check(stream.Fallbacks==fallbacks && stream.Poses-presented==258771 &&
+                    stream.Reused-reused==15238 && blocks.Count==8,"Wrong three-pass residency or fallback.");
                 stream.CompleteInspection();
             }
             finally { UnityEngine.Object.DestroyImmediate(works); }
@@ -484,6 +612,8 @@ namespace Crossing.Editor
             var tests=new RidgePlantSubmissionTests();
             tests.CompletionRequiresTheDeviceCapabilities();
             tests.SurveyBlocksRetainCompleteDraws();
+            tests.RepeatedRangesKeepAllCandidates();
+            tests.ThreePresentationsRespectResidentRows();
             tests.ChangedRangesRemainWithinFencedRegions();
             tests.FourSplitsRetainTheCasterUnion();
             tests.SubmittedBuffersMatchAuthorizedPlantings();

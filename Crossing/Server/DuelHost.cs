@@ -240,6 +240,7 @@ namespace Crossing
             private readonly Commands commands = new Commands();
             private readonly List<RidgeOrderResult> transitions = new List<RidgeOrderResult>();
             private bool invited, deciding;
+            private (long Sequence, Directive Order)? pairTail;
             public long ReceivedOrders => commands.Received;
             public bool ReportDue { get; private set; }
             internal bool CanDefer(int serial) => !ReportDue && views.CanDefer(serial);
@@ -327,15 +328,35 @@ namespace Crossing
                     // A full window can arrive with delayed acknowledgements
                     // and retries. Bound work per poll, leaving remaining frames
                     // on the socket until there is room for their decisions.
-                    int frames = Math.Min(DuelOrders.Window, Available() / DuelTransport.CommandBytes);
+                    int frames = (pairTail.HasValue ? socket.Available : Available()) / DuelTransport.CommandBytes;
                     if (idle.ElapsedMilliseconds >= 6000) return Stop("idle");
                     if (frames != 0) idle.Restart();
-                    for (int i = 0; i < frames; i++)
+                    for (int i = 0; i < DuelOrders.Window && (pairTail.HasValue || frames > 0); i++)
                     {
-                        // Leave bytes on the socket while the writer drains.
-                        // Do not execute an order without room for its result.
+                        // A pair consumes two decision slots. Keep its validated
+                        // suffix ahead of all later frames across a budget cut
+                        // or writer stall. Never execute without room to reply.
                         if (!views.CanDecide) break;
-                        var (epoch, sequence, order) = DuelTransport.ReadCommand(input);
+                        int epoch = views.Epoch;
+                        long sequence;
+                        Directive order;
+                        if (pairTail is { } tail)
+                        {
+                            (sequence, order) = tail;
+                            pairTail = null;
+                        }
+                        else
+                        {
+                            frames--;
+                            Directive? next;
+                            (epoch, sequence, order, next) = DuelTransport.ReadCommand(input);
+                            if (next is { } second)
+                            {
+                                if (duel == null || duel.Map != Arena.Ridge || !duel.ScaledMatch || epoch != views.Epoch)
+                                    return Stop("bad formation");
+                                pairTail = (sequence + 1, second);
+                            }
+                        }
                         if ((byte)order.Action == DuelWire.Pulse)
                         {
                             long revision = ((long)order.X << 32) | (uint)order.Y;

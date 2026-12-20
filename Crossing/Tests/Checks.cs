@@ -84,6 +84,7 @@ internal static partial class Checks
         new("CONTENTION_6", Policy.Managed, "movement interface", () => DuelChecks.Contention(6)),
         new("CONTENTION_7", Policy.Managed, "harvest combat", () => DuelChecks.Contention(7)),
         new("WATCH_PRESSURE", Policy.Managed, "movement combat", DuelChecks.WatchPressure),
+        new("ACTIVE_SCALE", Policy.Managed, "movement network", DuelChecks.ActiveScaleChecks),
         new("SCALE_OPENING", Policy.Managed, "movement harvest", DuelChecks.OpeningDeliveries),
         new("SCALE_HARVEST", Policy.Managed, "harvest alloy rare", DuelChecks.ScaleHarvest),
         new("SCALE", Policy.Managed, "movement harvest combat production bridges landing network interface", () => RunProbes(DuelChecks.ScaleOpenings, DuelChecks.OpeningDeliveries,

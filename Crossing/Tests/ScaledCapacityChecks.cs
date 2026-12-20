@@ -31,6 +31,8 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal static void ActiveScaleChecks() => ActiveScale(CapacityGame(CapacityRules(("fog", 1)), solo:false));
+
         public static void ScaledCapacityChecks()
         {
             CapacitySettings();
@@ -51,9 +53,9 @@ namespace Crossing
             return config;
         }
 
-        private static Duel CapacityGame(RidgeConfig? config = null, bool solo = true) =>
+        private static Duel CapacityGame(RidgeConfig? config = null, bool solo = true, RidgeMap? survey = null) =>
             new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, config, solo,
-                survey:RidgeMap.Generate(68231, extended:false), worldScale:true);
+                survey:survey ?? RidgeMap.Generate(68231, extended:false), worldScale:true);
 
         private static void CapacityStart(Duel d)
         {

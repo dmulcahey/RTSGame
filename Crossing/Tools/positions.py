@@ -9,6 +9,9 @@ label. Both carry the recording hash. Keep the whole sequence for Watch.
 By default check file identities and cursor structure offline. --verify uses the
 scheduled scenario batch to verify the archives and reproduce the selected stops.
 Assertions describe intended checks. Replay does not execute them or launch Watch.
+For a captured player issue use ISSUE_FOLDER --import-issue NEW. Replay checks
+the captured report. Optional steps are checked for matching opening metadata
+only. Use NEW/index.json with key issue. Keep the capture folder intact.
 For a player seat use INDEX KEY --extract NEW --lead N. Start immediately before
 inputs at tick T-N, stop at the selected operation at T and pin every intervening
 state and filtered report. Reuse NEW/compact/plan.json with scenario.sh batch
@@ -40,7 +43,7 @@ def select(index, keys, find):
         key = item['key']
         require(re.fullmatch('[a-z0-9][a-z0-9_-]{0,63}', key) and key not in seen, f'Invalid or duplicate key {key}')
         seen.add(key)
-        require(set(item) - {'shot'} == {'key', 'purpose', 'workload', 'requires', 'assertions', 'staged',
+        require(set(item) - {'shot', 'capture'} == {'key', 'purpose', 'workload', 'requires', 'assertions', 'staged',
                                          'replay', 'receipt', 'receiptSha256'}
                 and all(text(item[k]) for k in ('purpose', 'workload', 'replay', 'receipt'))
                 and all(isinstance(item[k], list) and item[k] and all(map(text, item[k]))
@@ -75,6 +78,9 @@ def resolve(index, rows):
     for item in rows:
         replay, receipt = (index.parent / item[k] for k in ('replay', 'receipt'))
         require(replay.suffix == '.rcm' and replay.is_file() and not replay.is_symlink(), f'Invalid replay {replay}')
+        if 'capture' in item:
+            require(replay.name == 'match.rcm' and 'shot' not in item and item['capture'] == issue_files(replay.parent),
+                    'Changed issue files')
         if replay not in hashes:
             hashes[replay] = sha(replay)
         source = hashes[replay]
@@ -93,6 +99,8 @@ def resolve(index, rows):
         require(stop in requests[pin], f'{item["key"]} missing shot {stop}')
         state = requests[pin][stop]
         require(state['original']['Staged'] is item['staged'], f'{item["key"]} incorrect staging')
+        if 'capture' in item:
+            check_issue(json.loads(stops.read(replay.parent / 'issue.json'), object_pairs_hook=unique), state)
         yield dict(item, replay=str(replay.resolve()), receipt=str(receipt.resolve()), **state)
 
 
@@ -130,6 +138,10 @@ def plan(rows, out):
             path.write_bytes(stops.canonical(opening))
             args.extend(['--case', str(path)])
         commands.append(dict(key=key, args=args))
+        if 'snapshot' in row:
+            path = out / ('report.' + key + '.json')
+            path.write_bytes(stops.canonical(row['snapshot']))
+            commands.append(dict(key='report.' + key, args=['run', str(path), replay]))
     return commands, owners
 
 
@@ -250,6 +262,123 @@ def extract(row, out, lead):
                 compactBytes=replay.stat().st_size, full=before, extracted=after), item
 
 
+def issue_files(folder):
+    paths = [folder / 'issue.json']
+    steps = folder / 'steps.json'
+    if steps.exists() or steps.is_symlink():
+        paths.append(steps)
+    return {p.name: stops.sha(stops.read(p)) for p in paths}
+
+
+def issue_opening(note, steps):
+    seat, tick, applied = note['viewer'], note['tick'], note['applied']
+    require(stops.integers(note, ('version','viewer','tick','applied','inputs','inspected','checkpoint'))
+            and stops.integers(note, ('stock','rare','revision','eventSerial','seed'))
+            and note['version'] == 1 and seat in (0, 1) and 0 <= note['inputs'] <= applied
+            and type(note['paused']) is bool and type(note['hasSeed']) is bool
+            and 0 <= note['checkpoint'] <= tick and type(note['replay']) is bool
+            and (note['replay'] or seat == 0 and tick > 0 and note['paused'] is True)
+            and all(type(f['viewer']) is int and f['viewer'] == seat for f in note.get('flight', [])),
+            'Invalid issue cursor or perspective')
+    contacts = {c['id']:c for c in note['contacts']}
+    selected, actor = note['selected'], note['inspected']
+    require(isinstance(selected, list) and len(contacts) == len(note['contacts']) and len(selected) == len(set(selected))
+            and all(type(i) is int and i in contacts and contacts[i]['seat'] == seat for i in selected)
+            and (not actor or actor in contacts), 'Invalid selection or inspected actor')
+    test = note['expectation']
+    require(test in ('None','Position','Actor','Arrive','FinishQueue','LoseSight')
+            and (steps is None) == (test == 'None'), 'Missing or unexpected issue steps')
+    expected = {'view.Tick':tick, 'view.Stock':note['stock'], 'view.Rare':note['rare'],
+                'view.ConfigRevision':note['revision']}
+    if steps is not None:
+        require(test == 'Position' or actor in contacts, 'Missing issue subject')
+        subject = {} if test == 'Position' else {'subject': dict(id=actor, seat=contacts[actor]['seat'])}
+        if test == 'Actor':
+            expected.update({'subject.' + k:contacts[actor][k.lower()] for k in ('Health','X','Y')})
+        require(stops.integers(steps, ('version','tick','applied','perspective')) and steps['version'] == 1
+                and (steps['tick'], steps['applied'], steps['perspective']) == (tick, applied, seat)
+                and stops.canonical(steps.get('actors', {})) == stops.canonical(subject)
+                and isinstance(steps['steps'], list) and steps['steps']
+                and stops.canonical(steps['steps'][0]) == stops.canonical(dict(expect=expected)),
+                'Scenario opening disagrees with the issue')
+    # Build only a static check from permitted fields. Never execute supplied steps,
+    # player descriptions, administrative actions or recorded receipt text.
+    expected.update({'view.EventSerial':note['eventSerial'], 'view.Paused':note['paused'], 'count.*.*':len(contacts)})
+    selectors, aliases = {}, {}
+    chosen = set(selected)
+    for i, c in contacts.items():
+        require(stops.integers(c, ('id','seat','x','y','health')) and i > 0 and c['seat'] in (0, 1)
+                and text(c['kind']), 'Invalid issue contact')
+        name = 'subject' if actor == i else f'u{i}'
+        selectors[name] = dict(id=i, seat=c['seat'], kind=c['kind'])
+        for field in ('Health','X','Y'):
+            expected[name + '.' + field] = c[field.lower()]
+        if actor == i or i in chosen:
+            aliases[name] = dict(id=i)
+    check = dict(version=1, tick=tick, applied=applied, perspective=seat, steps=[dict(expect=expected)])
+    if selectors:
+        check['actors'] = selectors
+    return dict(tick=tick, applied=applied, pov=seat, actors=aliases), check
+
+
+def check_issue(note, state):
+    saved, cursor = state['original'], state['cursor']
+    subject = note['inspected']
+    ids = set(note['selected'])
+    if subject:
+        ids.add(subject)
+    actors = {'subject' if i == subject else f'u{i}':i for i in ids}
+    require(saved['Staged'] is False and saved['arena'] == 'Ridge' and (note['replay'] or saved['Solo'])
+            and saved['EndTick'] == note['tick'] == cursor['tick']
+            and saved['InputCount'] == note['applied'] == cursor['applied']
+            and cursor['inputs'] == note['inputs'] and cursor['pov'] == note['viewer'] in (0, 1)
+            and actors == {k:v['id'] for k,v in cursor['actors'].items()}
+            and note['checkpoint'] == state['restoredTick'] and note['board'] == saved['BoardCode']
+            and note['rules'] == cursor['rules'] and note['paused'] is state['paused']
+            and note['hasSeed'] is (saved['Seed'] is not None) and note['seed'] == (saved['Seed'] or 0)
+            and note['finalFingerprint'] == state['authority'] == saved['FinalFingerprint']
+            and note['sourceSha256'] == cursor['sourceSha256'], 'Issue does not match the authoritative replay')
+
+
+def import_issue(folder, out):
+    require(folder.is_dir() and not folder.is_symlink() and not out.resolve().is_relative_to(folder.resolve()),
+            'Choose a captured issue folder and a separate fresh output')
+    folder = folder.resolve()
+    replay = folder / 'match.rcm'
+    pins = issue_files(folder)
+    note = json.loads(stops.read(folder / 'issue.json'), object_pairs_hook=unique)
+    steps = json.loads(stops.read(folder / 'steps.json'), object_pairs_hook=unique) if 'steps.json' in pins else None
+    require('steps.json' not in pins or isinstance(steps, dict), 'Invalid issue steps')
+    require(replay.is_file() and not replay.is_symlink() and sha(replay) == note['sourceSha256'],
+            'Changed issue recording')
+    cursor, snapshot = issue_opening(note, steps)
+    row = dict(key='issue', replay=str(replay), cursor=cursor, snapshot=snapshot)
+    seal, _ = run_batch([row], out)
+    result = output(out, 'issue')
+    seen = result['observations']
+    # Only the replay's recent suffix is available here. Never infer the other
+    # player's receipts or execute recorded orders from the issue metadata.
+    start = cursor['applied'] - len(seen['inputs'])
+    fields = ('Tick','Unit','X','Y','Heading','Flags','X2','Y2','action','Accepted')
+    recent = [dict(applied=i, **{k.lower():entry[k] for k in fields})
+              for i, entry in enumerate(seen['inputs'], start + 1)
+              if entry['origin'] == 'Player' and entry['Seat'] == cursor['pov']]
+    claimed = [{k:entry[k] for k in ('applied', *(name.lower() for name in fields))}
+               for entry in note['commands'] if entry['applied'] > start]
+    require(stops.canonical(recent) == stops.canonical(claimed), 'Changed issue command history')
+    require(note['settings'] == seen['rules'], 'Changed issue settings')
+    item = dict(key='issue', purpose=note['description'] if text(note.get('description')) else 'Captured issue',
+                workload=f"Player {cursor['pov']} at tick {cursor['tick']}",
+                requires=['scenario replay'], assertions=['Reproduce the captured player report.'],
+                replay=str(replay), receipt='batch/issue/output.log', receiptSha256=sha(out/'batch/issue/output.log'),
+                capture=pins, staged=False)
+    index = out / 'index.json'
+    rows = list(resolve(index, [item]))
+    with index.open('xb') as stream:
+        stream.write(stops.canonical(dict(version=1, positions=[item])))
+    return dict(index=str(index), indexSha256=sha(index), verifiedReplay=seal, positions=rows, stepsRun=False)
+
+
 def main(argv):
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -261,7 +390,13 @@ def main(argv):
     mode.add_argument('--watch-plan', action='store_true', help='Print a Watch batch of complete selected sequences')
     mode.add_argument('--extract', type=Path, metavar='NEW_FOLDER', help='Extract one exact simulator workload')
     parser.add_argument('--lead', type=int, metavar='N', help='Number of preceding ticks to include, zero for same-tick')
+    mode.add_argument('--import-issue', type=Path, metavar='NEW_FOLDER', help='Import a private player issue')
     opts = parser.parse_args(argv)
+    if opts.import_issue:
+        if opts.keys or opts.find or opts.lead is not None:
+            parser.error('Supply the capture directory and --import-issue NEW_FOLDER only')
+        print(json.dumps(import_issue(opts.index, opts.import_issue), allow_nan=False))
+        return
     if (opts.lead is None) != (opts.extract is None):
         parser.error('Use --extract and --lead together')
     digest = sha(opts.index)

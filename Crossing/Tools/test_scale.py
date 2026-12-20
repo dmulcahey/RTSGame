@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import active_scale
 import scale
 
 
@@ -193,7 +194,7 @@ class ScaleEdits(unittest.TestCase):
         original = json.loads(self.invoke("atlas"))
         storage = self.root / scale.STORAGE
         # Change each input alone. Account for every byte in the C# projection,
-        # including the saved state, command budget and DL27 storage.
+        # including the saved state, command budget and DL28 storage.
         for group, key, field, delta in ((None, "mobile", "Mobile", -1),
                                          ("render", "drawBatch", "RenderDrawBatch", -1),
                                          ("render", "apertures", "RenderApertures", 1)):
@@ -221,16 +222,38 @@ class ScaleEdits(unittest.TestCase):
                 self.invoke("generate", "--apply")
                 self.assertEqual(self.before, self.contents())
 
+    def test_active_scale_overlay(self):
+        out = self.root / "profile"
+        active_scale.overlay(out, 500, 1000)
+        rows = json.loads((out / "overlay.json").read_bytes())
+        name = str(self.path.relative_to(self.root))
+        self.assertEqual(set(rows), {name, scale.STORAGE, scale.APERTURES})
+        doc = scale.decode((out / name).read_bytes())
+        cap = doc["capacity"]
+        self.assertEqual((cap["mobile"], cap["command"]["orders"], cap["save"]["orders"],
+                          cap["wire"]["orders"], cap["render"]["apertures"]), (500, 1000, 1000, 1001, 500))
+        expected = {name: scale.encode(doc), **scale.projections(doc)}
+        for key, row in rows.items():
+            self.assertEqual(row, dict(file=key, before=scale.digest(self.before[self.root / key]),
+                                       after=scale.digest(expected[key])))
+            self.assertEqual((out / key).read_bytes(), expected[key])
+        for mobile, orders in ((128, 256), (500, 999), (500, 65535)):
+            with self.assertRaises(ValueError):
+                active_scale.qualification(self.before[self.path], mobile, orders)
+        with self.assertRaises(ValueError):
+            active_scale.overlay(out, 500, 1000)
+        self.assertEqual(self.before, self.contents())
+
     def test_incompatible_capacity_rejected_before_publication(self):
         for group, key, value in (("command", "orders", 255), ("command", "orders", 257),
-                                  ("save", "orders", 255), ("save", "orders", 257), ("save", "mobile", 127),
+                                  ("save", "orders", 255), ("save", "orders", 65536), ("save", "mobile", 127),
                                   ("save", "sites", 63), ("save", "remembered", 254),
-                                  ("wire", "orders", 256), ("wire", "orders", 258), ("wire", "mobile", 127),
+                                  ("wire", "orders", 256), ("wire", "orders", 65536), ("wire", "mobile", 127),
                                   ("wire", "sites", 63), ("wire", "remembered", 254),
                                   ("wire", "remembered", 256), ("render", "mobile", 127),
                                   ("render", "sites", 63), ("render", "remembered", 254),
                                   ("render", "apertures", 127),
-                                  ("render", "apertures", 256), ("render", "drawBatch", 0),
+                                  ("render", "apertures", 65536), ("render", "drawBatch", 0),
                                   ("render", "drawBatch", True)):
             with self.subTest(group=group, key=key, value=value):
                 doc = scale.decode(self.before[self.path])

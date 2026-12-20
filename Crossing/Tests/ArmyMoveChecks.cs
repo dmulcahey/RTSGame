@@ -15,10 +15,65 @@ namespace Crossing
 
         internal static void ArmyMoveChecks()
         {
+            FormationFrames();
             ArmyFrames();
             ArmyOrders(0);
             ArmyOrders(48);
             ArmyOrders(64);
+        }
+
+        private static void FormationFrames()
+        {
+            var flags=OrderFlags.AttackMove|OrderFlags.Cautious;
+            var a=new Directive(Maneuver.March,int.MaxValue,RidgeLayout.MinX,RidgeMap.LowestY,flags:flags);
+            var b=new Directive(Maneuver.March,1,RidgeLayout.MaxX,RidgeLayout.MaxY,flags:flags);
+            using var data=new MemoryStream();
+            using var output=new BinaryWriter(data);
+            DuelTransport.WritePair(output,ArmyEpoch,long.MaxValue-1,a,b);
+            data.Position=0;
+            using var input=new BinaryReader(data);
+            var pair=DuelTransport.ReadCommand(input);
+            Require(data.Length==DuelTransport.CommandBytes && data.Position==data.Length &&
+                pair.Epoch==ArmyEpoch && pair.Sequence==long.MaxValue-1 && pair.Order.Equals(a) &&
+                pair.Next?.Equals(b)==true,"Paired command lost member bits or order");
+            void Reject(byte[] bytes)
+            {
+                using var reader=new BinaryReader(new MemoryStream(bytes,false));
+                try { _=DuelTransport.ReadCommand(reader); }
+                catch(Exception ex) when(ex is InvalidDataException or EndOfStreamException) { return; }
+                throw new InvalidOperationException("Malformed pair accepted");
+            }
+            var original=data.ToArray();
+            Reject(original[..^1]);
+            var bad=(byte[])original.Clone();
+            BitConverter.GetBytes(long.MaxValue).CopyTo(bad,sizeof(int));
+            Reject(bad);
+            foreach (var invalid in new[]{a,new Directive(Maneuver.Stop,1),
+                new Directive(Maneuver.March,1,heading:1,flags:flags),
+                new Directive(Maneuver.March,1,flags:flags|OrderFlags.Exact),
+                new Directive(Maneuver.March,1,flags:flags|OrderFlags.Append),
+                new Directive(Maneuver.March,1,flags:OrderFlags.Direct),
+                new Directive(Maneuver.March,1,flags:flags,x2:42)})
+            {
+                var queue=new DuelOrders();
+                Require(queue.EnqueueFormation(new[]{a,invalid},out long seq)==0 && seq==0 &&
+                    queue.Count==0 && queue.Submitted==0,"Malformed formation reached the queue");
+            }
+            var pending=new DuelOrders();
+            Require(pending.EnqueueFormation(new[]{a,b,a},out _)==0 && pending.Submitted==0,
+                "Duplicate member across frames entered a formation");
+            for(int i=1;i<RidgeCapacity.Wire.Orders;i++) pending.Enqueue(new Directive(Maneuver.Stop,1));
+            Require(pending.EnqueueFormation(new[]{a,b},out long first)==1 && first==RidgeCapacity.Wire.Orders &&
+                !pending.Fits(1),"Last slot dropped or overbooked");
+            for(int i=1;i<RidgeCapacity.Wire.Orders;i++) _=pending.Dequeue();
+            data.SetLength(0);
+            pending.WriteNext(output,ArmyEpoch);
+            data.Position=0;
+            var single=DuelTransport.ReadCommand(input);
+            Require(single.Next==null && single.Order.Equals(a) && single.Sequence==first &&
+                pending.Count==0 && !pending.Retry(first+1) && pending.Retry(first),
+                "Unsent suffix acquired an acknowledgement or retry slot");
+            Console.WriteLine("PASS DL28 pair limits, flags, truncation, one-slot admission and unsent suffix");
         }
 
         private static void ArmyFrames()
@@ -251,6 +306,15 @@ namespace Crossing
                     "Duplicate, old, future or short sequence");
                 if (n==0)
                 {
+                    if (count==RidgeFormation.RegionalMinimum)
+                    {
+                        var slots=receipt.Orders.Select(d=>new Directive(Maneuver.March,d.Unit,d.X,d.Y,flags:d.Flags))
+                            .Reverse().ToArray();
+                        Require(slots.Length==count,"Live formation requires a full control");
+                        NetworkChecks.FormationConnection(start.Fork(tick),start.Fork(tick),slots,hidden);
+                        foreach (bool malformed in new[]{true,false})
+                            NetworkChecks.FormationBudget(start.Fork(tick),slots[0],slots[1],malformed);
+                    }
                     var stale=MarchGroup(1+ids.Length,1,reduced,b.X,b.Y);
                     var duplicate=MarchGroup(1+ids.Length,2,new[]{ids[0],ids[1]},b.X,b.Y);
                     Buffer.BlockCopy(duplicate,duplicate.Length-8,duplicate,duplicate.Length-4,4);

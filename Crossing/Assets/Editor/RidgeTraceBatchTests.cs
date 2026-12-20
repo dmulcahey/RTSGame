@@ -30,6 +30,34 @@ namespace Crossing.Editor
         }
 
         [Test]
+        public void CapturedShotsUseTheObservedTickWhileOrdinaryPlayInterpolates()
+        {
+            // Empty authorized views isolate the real clock without terrain samples.
+            var before = new DuelView { Tick = 60 };
+            var shot = new DuelView { Tick = 61 };
+            foreach (float delta in new[] { 0f, 1f / 120, 1f / Duel.Rate, .1f })
+            {
+                var motion = new RidgeMotion();
+                Assert.AreEqual(0f, motion.Advance(before, null!, delta, 0, true));
+                Assert.AreEqual(60f / Duel.Rate, motion.Seconds);
+                Assert.AreEqual(1f / Duel.Rate, motion.Advance(shot, null!, delta, 0, true));
+                Assert.AreEqual(0f, motion.Advance(shot, null!, delta, 0, true));
+                Assert.AreEqual(61f / Duel.Rate, motion.Seconds);
+                Assert.AreEqual(0f, motion.Advance(before, null!, delta, 0, true));
+                Assert.IsTrue(motion.NewSession);
+            }
+            var ordinary = new RidgeMotion();
+            ordinary.Advance(before, null!, .1f, 0, false);
+            Assert.AreEqual(58f / Duel.Rate, ordinary.Seconds);
+            ordinary.Advance(before, null!, .1f, 0, false);
+            Assert.AreEqual(.45f / Duel.Rate, ordinary.Advance(shot, null!, .5f / Duel.Rate, 0, false), .000001f);
+            Assert.AreEqual(60.45f / Duel.Rate, ordinary.Seconds, .000001f);
+            Assert.AreEqual(0f, ordinary.Advance(new DuelView { Tick = 61, Seat = 1 }, null!, .1f, 0, true));
+            Assert.IsTrue(ordinary.NewSession);
+            Assert.AreEqual(61f / Duel.Rate, ordinary.Seconds);
+        }
+
+        [Test]
         public void RedactedLaunchCannotEnterEitherRenderer()
         {
             foreach (bool batched in new[] { false, true })

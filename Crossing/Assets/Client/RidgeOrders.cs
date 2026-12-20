@@ -440,12 +440,13 @@ namespace Crossing
         // Recheck both actor and target against the latest authorized state.
         // A stale enemy ID cannot become a march at its last known position.
         internal static int Issue(DuelView v,IReadOnlyCollection<int> ids,Order order,Func<Directive,bool> send,
-            Action<RidgeFormation.Preview>? onFormation=null)
+            Action<RidgeFormation.Preview>? onFormation=null,Func<IReadOnlyList<Directive>,int>? sendFormation=null)
         {
             if (!order.Allowed) return 0;
             if (!v.Layout.WorldScale && (order.Heading!=0 || order.Flags!=0) ||
                 !DirectiveCodec.KnownFlags(order.Flags) || !DirectiveCodec.Bearing(order.Heading)) return 0;
-            bool Emit(Directive d) => send(new Directive(d.Action,d.Unit,d.X,d.Y,order.Heading,order.Flags,d.X2,d.Y2));
+            Directive Intent(Directive d) => new Directive(d.Action,d.Unit,d.X,d.Y,order.Heading,order.Flags,d.X2,d.Y2);
+            bool Emit(Directive d) => send(Intent(d));
             if (RidgeSiting.IsPlacement(order.Action) || order.Action==Maneuver.ResumeSite)
             {
                 if (order.Revision!=v.ConfigRevision || !Includes(ids,order.WorkerId)) return 0;
@@ -475,8 +476,16 @@ namespace Crossing
                 if (order.Target.What==Subject.Unit)
                     return order.WorkerId==current.WorkerId &&
                         Emit(new Directive(Maneuver.March,order.WorkerId,current.X,current.Y)) ? 1 : 0;
+                // Appending still needs the desk's per-member queue check.
+                bool batch=sendFormation!=null && order.Target.What==Subject.Ground && order.Heading==0 &&
+                    (order.Flags&(OrderFlags.Append|OrderFlags.Exact))==0;
+                int Submit(List<Directive> commands)
+                {
+                    for (int i=0;i<commands.Count;i++) commands[i]=Intent(commands[i]);
+                    return sendFormation!(commands);
+                }
                 return Write(v,ids,current.X,current.Y,Emit,order.Target.What==Subject.Water,
-                    (order.Flags&OrderFlags.Exact)!=0,onFormation);
+                    (order.Flags&OrderFlags.Exact)!=0,onFormation,batch ? Submit : null);
             }
             if (current.Action==Maneuver.ClearSite && order.Revision!=v.ConfigRevision) return 0;
             if (current.Action is Maneuver.Build or Maneuver.Repair or Maneuver.ClearSite)
@@ -513,7 +522,7 @@ namespace Crossing
             Write(view,ids,x,y,send,false);
 
         private static int Write(DuelView view,IReadOnlyCollection<int> ids,int x,int y,Func<Directive,bool> send,bool water,
-            bool exact=false,Action<RidgeFormation.Preview>? onFormation=null)
+            bool exact=false,Action<RidgeFormation.Preview>? onFormation=null,Func<List<Directive>,int>? submit=null)
         {
             if (!Active(view) || view.PublicAudience || ids.Count==0 || MarchBlocked(view,x,y,water)) return 0;
             int pitch=water ? view.Layout.Marine.Separation : RidgeFormation.DefaultPitch;
@@ -557,6 +566,7 @@ namespace Crossing
 
             // Plan before submitting. If the regional footprint loses a legal
             // move, keep the better-filled reference. Never send both plans.
+            bool batch=regional!=null && submit!=null;
             var commands=new List<Directive>(eligible);
             int[]? selected=onFormation==null ? null : pending.ConvertAll(c=>c.Id).ToArray();
             if (regional==null || regional.Unassigned.Count!=0 && eligible<=RidgeCapacity.Mobile)
@@ -571,7 +581,8 @@ namespace Crossing
                     commands.Add(new Directive(Maneuver.March,slot.Id,slot.X,slot.Y));
             }
             int sent=0;
-            while (sent<commands.Count && send(commands[sent])) sent++;
+            if (batch && commands.Count>=2) sent=submit!(commands);
+            else while (sent<commands.Count && send(commands[sent])) sent++;
             if (onFormation!=null)
             {
                 var planned=new HashSet<int>();

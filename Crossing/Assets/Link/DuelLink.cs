@@ -15,13 +15,13 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL27 identifies uninterrupted rival observations within one session.
+    // DL28 carries paired march orders and full-width owner roster counts.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x37324C44;
+        public const uint Version = 0x38324C44;
         public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size;
         private const byte ScaledArena = 0x80;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
@@ -88,7 +88,9 @@ namespace Crossing
                 w.Write(c.QueueTotal); w.Write(c.BuildTotal); w.Write(c.PaidAlloy); w.Write(c.PaidRare);
                 w.Write(c.WorkTicks); w.Write((byte)c.Next); w.Write((byte)c.State);
                 w.Write((byte)c.Fire); w.Write((byte)c.Duty); w.Write((byte)c.Standby);
-                w.Write((byte)c.Product); w.Write((byte)c.Maintain);
+                if ((uint)c.Maintain > (v.Layout.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity))
+                    throw new InvalidDataException("Invalid production target.");
+                w.Write((byte)c.Product); w.Write(c.Maintain);
                 w.Write(c.HasRally); w.Write((byte)(c.RallyNode+1));
                 if(c.Kind==Hull.Worker && c.State==Work.Build)
                 {
@@ -561,7 +563,9 @@ namespace Crossing
                 w.Write(u.GridHeld); w.Write(u.BoardingId); w.Write(u.WreckId); w.Write(u.Scrap);
                 w.Write(u.HoldPost); w.Write(u.BlockedExit); w.Write(u.Evacuating); w.Write(u.RouteHeld); w.Write(u.EscortId); w.Write((byte)(u.Span+1));
             }
-            w.Write((byte)v.Residents.Length);
+            if (v.Residents.Length > (v.Layout.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity))
+                throw new InvalidDataException("Invalid resident count.");
+            w.Write(v.Residents.Length);
             foreach(var u in v.Residents)
             {
                 w.Write(u.Id); w.Write(u.Host); w.Write((byte)u.Kind);
@@ -702,8 +706,8 @@ namespace Crossing
                    (u.HoldPost || u.BlockedExit || u.Evacuating) && !RidgeShelter.Post(u.Kind) && u.Kind!=Hull.Ferry)
                     throw new InvalidDataException();
             }
-            int count=r.ReadByte();
-            if(onField+count>(v.Layout.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity))
+            int count=r.ReadInt32();
+            if(count<0 || count>(v.Layout.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity)-onField)
                 throw new InvalidDataException();
             if(count==0) return;
             v.Residents=new Resident[count];
@@ -921,7 +925,7 @@ namespace Crossing
             c.QueueTotal = r.ReadInt32(); c.BuildTotal = r.ReadInt32(); c.PaidAlloy = r.ReadInt32(); c.PaidRare = r.ReadInt32();
             c.WorkTicks = r.ReadInt32(); c.Next = (Hull)r.ReadByte(); c.State = (Work)r.ReadByte();
             c.Fire=(FirePolicy)r.ReadByte(); c.Duty=(Duty)r.ReadByte(); c.Standby=(Standby)r.ReadByte();
-            c.Product=(Hull)r.ReadByte(); c.Maintain=r.ReadByte();
+            c.Product=(Hull)r.ReadByte(); c.Maintain=r.ReadInt32();
             c.HasRally=Flag(r); c.RallyNode=r.ReadByte()-1;
             if(c.Kind==Hull.Worker && c.State==Work.Build && Flag(r))
             {
@@ -932,7 +936,7 @@ namespace Crossing
             }
             if(c.Fire>FirePolicy.Hold || c.Fire!=FirePolicy.Free && !RidgeStanding.Armed(c.Kind) ||
                 !RidgeStanding.ValidDuty(c.Kind,c.Duty) || c.Standby>Standby.Stalled ||
-                c.Maintain>(c.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity) || c.Maintain==0 && c.Product!=default ||
+                (uint)c.Maintain>(c.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity) || c.Maintain==0 && c.Product!=default ||
                 c.Maintain!=0 && !RidgeEconomy.CanTrain(c.Kind,c.Product) ||
                 (c.Maintain!=0 || c.RallyNode>=0) && !RidgeStanding.Producer(c.Kind) ||
                 c.HasRally && !RidgeEconomy.Trainer(c.Kind) ||
@@ -1217,6 +1221,22 @@ namespace Crossing
             lock (pending) return pending.TryRead(out receipt);
         }
 
+        // Return the submitted prefix so the desk can distinguish unsent
+        // members from later authoritative refusals.
+        public int SendFormation(IReadOnlyList<Directive> orders, out long firstSequence)
+        {
+            lock (pending)
+            {
+                firstSequence = 0;
+                var view = latest;
+                if (closed || view == null || view.Winner != -1 || view.Map != Arena.Ridge || !view.Layout.WorldScale)
+                    return 0;
+                int sent = pending.EnqueueFormation(orders, out firstSequence);
+                if (sent > 0) Monitor.Pulse(pending);
+                return sent;
+            }
+        }
+
         public bool Send(Directive order) => Send(order, out _);
 
         public bool Send(Directive order, out long sequence)
@@ -1353,11 +1373,7 @@ namespace Crossing
                     {
                         if (!closed && !reply && pending.Count == 0) Monitor.Wait(pending, 1000);
                         if (closed || latest?.Winner >= 0) return;
-                        while (pending.Count > 0)
-                        {
-                            var next = pending.Dequeue();
-                            DuelTransport.WriteCommand(w, session, next.Sequence, next.Order);
-                        }
+                        while (pending.Count > 0) pending.WriteNext(w, session);
                         if (reply || output.Length == 0)
                         {
                             DuelTransport.WriteCommand(w, session, 0, new Directive((Maneuver)DuelWire.Pulse,

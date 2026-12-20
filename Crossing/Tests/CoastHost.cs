@@ -146,7 +146,7 @@ internal static partial class NetworkChecks
             Require(a.Send(new Directive(Maneuver.Concede)),"coastal concession");
             Wait(()=>a.Latest!.Winner==1 && b.Latest!.Winner==1,"coastal result");
             RidgePair(a.Latest!,b.Latest!);
-            Console.WriteLine($"PASS DL27 coastal native pair {map.Code}, both shores exact 1 mm dock shifts, hidden orders, payments and refunds");
+            Console.WriteLine($"PASS DL28 coastal native pair {map.Code}, both shores exact 1 mm dock shifts, hidden orders, payments and refunds");
         }
     }
 }

@@ -387,6 +387,17 @@ namespace Crossing
             return RidgeSelection.TargetAt(ridge!,v,pixel);
         }
 
+        private int SendFormation(IReadOnlyList<Directive> orders)
+        {
+            var link=session?.Link;
+            long now=System.Diagnostics.Stopwatch.GetTimestamp();
+            long first=0;
+            int sent=link?.SendFormation(orders,out first) ?? 0;
+            for (int i=0;i<sent;i++) Submitted(link!,first+i,orders[i],now);
+            if (sent!=orders.Count) Notice("Order could not be sent.");
+            return sent;
+        }
+
         private RidgeOrders.Order ResolveRidge(DuelView v,Vector2 pixel)
         {
             var gesture=v.Layout.WorldScale && !placement.HasValue ? Gesture : FieldGesture.Context;
@@ -438,7 +449,7 @@ namespace Crossing
             var priorNotice=(message,until);
             RidgeFormation.Preview? formation=null;
             int n=order.Action==Maneuver.March && order.Target.What==Subject.Ground && order.Eligible>1
-                ? RidgeOrders.Issue(v,selected,order,SendIntent,preview=>formation=preview)
+                ? RidgeOrders.Issue(v,selected,order,SendIntent,preview=>formation=preview,planning ? null : SendFormation)
                 : RidgeOrders.Issue(v,selected,order,SendIntent);
             if (n<order.Eligible && planning && !addingPlan && (message,until)!=priorNotice) return;
             if (n==0)

@@ -43,11 +43,19 @@ namespace Crossing
             }
         }
         // Plant populations are independent of the mobile actor ceiling.
-        // Reserve blocks on demand. Two complete survey passes fit with room
-        // for batch boundaries. Count scratch, commands, prior and GPU rows.
-        internal const int BlockRows=32768, Blocks=6, Depth=3, MaxDraws=4096;
-        internal const int Limit=Blocks*BlockRows;
-        internal const long RowBytes=64+48+64, ScratchBytes=BlockRows*(64+48+1);
+        // Diagnostic budget for three in-flight frames. Each pose buffer
+        // uses 2 MiB slabs. An 80 KiB argument page covers the measured
+        // paired survey bound (2,954 indexed draws) with room for a switch.
+        private const int MatrixBytes=16*sizeof(float), NormalBytes=12*sizeof(float);
+        internal const int Depth=3, BlockRows=2*1024*1024/MatrixBytes;
+        internal const long BufferBudget=104L*1024*1024;
+        internal const long RowBytes=MatrixBytes+NormalBytes+MatrixBytes;
+        internal const long ScratchBytes=BlockRows*(MatrixBytes+NormalBytes+sizeof(byte));
+        internal static readonly int MaxDraws=80*1024/GraphicsBuffer.IndirectDrawIndexedArgs.size;
+        internal static readonly int PoolBlocks=(int)((BufferBudget-BufferBytes(0,Depth))/(BlockRows*RowBytes));
+        // A single planting may occupy a full equal share. Opening, positioning
+        // and settling a camera together can borrow unused blocks in the pool.
+        internal static readonly int Blocks=PoolBlocks/Depth, Limit=Blocks*BlockRows;
         internal static long BufferBytes(int blocks,int pages) => ScratchBytes+
             (long)blocks*BlockRows*RowBytes+(long)(pages+1)*MaxDraws*GraphicsBuffer.IndirectDrawIndexedArgs.size;
 
@@ -62,17 +70,58 @@ namespace Crossing
             return false;
         }
 
-        // Reserve all original draw ranges before any upload. A complete
-        // draw belongs to one buffer, even when a stand spans many buffers.
-        internal static bool Place(ref int cursor,int rows,out int start)
+        // Endpoint positions index possible matches only. A camera or survey
+        // change can rewrite the middle of the same managed array in place.
+        internal static (int,Vector3,Vector3) Key(ReadOnlySpan<Matrix4x4> rows)
         {
-            start=cursor;
-            if ((uint)cursor>Limit || rows<=0 || rows>BlockRows) return false;
-            int available=BlockRows-cursor%BlockRows;
-            if (rows>available) start+=available;
-            if (rows>Limit-start) return false;
-            cursor=start+rows;
-            return true;
+            static Vector3 Position(Matrix4x4 m) => new Vector3(m.m03,m.m13,m.m23);
+            return (rows.Length,Position(rows[0]),Position(rows[rows.Length-1]));
+        }
+
+        internal static bool Same(ReadOnlySpan<Matrix4x4> a, ReadOnlySpan<Matrix4x4> b) =>
+            MemoryMarshal.AsBytes(a).SequenceEqual(MemoryMarshal.AsBytes(b));
+
+        // A position key can represent both high and low vegetation, or
+        // an interior change between two views. Keep every allocated candidate
+        // in the frame. Only the mirrored pose bytes can establish equivalence.
+        internal sealed class Locations
+        {
+            internal delegate ReadOnlySpan<Matrix4x4> ReadRows(int start,int length);
+            private readonly ReadRows read;
+            private readonly Dictionary<(int,Vector3,Vector3),int> heads=new();
+            private readonly (int Start,int Next)[] entries=new (int,int)[MaxDraws];
+            private int used;
+
+            internal Locations(ReadRows read) => this.read=read;
+
+            internal void Clear()
+            {
+                heads.Clear();
+                used=0;
+            }
+
+            internal void Remember(ReadOnlySpan<Matrix4x4> rows,int start)
+            {
+                if (used>=entries.Length) throw new InvalidOperationException("More resident ranges than draws.");
+                var key=Key(rows);
+                int next=heads.TryGetValue(key,out int head) ? head : -1;
+                entries[used]=(start,next);
+                heads[key]=used++;
+            }
+
+            internal bool Find(ReadOnlySpan<Matrix4x4> rows,out int start)
+            {
+                if (heads.TryGetValue(Key(rows),out int head))
+                    for (int i=head;i>=0;i=entries[i].Next)
+                    {
+                        int candidate=entries[i].Start;
+                        if (!Same(rows,read(candidate,rows.Length))) continue;
+                        start=candidate;
+                        return true;
+                    }
+                start=-1;
+                return false;
+            }
         }
 
         // Field works includes the wood paired to each canopy. The heavy
@@ -81,13 +130,21 @@ namespace Crossing
         internal static bool Compatible(float surface,float bronze) =>
             surface==3 || (surface==2 && bronze<=1.5f);
         private const string Keyword="CROSSING_PLANT_INDIRECT";
-        private const int MaterialLimit=8, ExtraRanges=256;
+        // A wood/canopy pair for each preparation and one survey turnover.
+        // Extra dirty runs have 2 KiB of (offset,length) metadata. Beyond
+        // this, transfer a complete span while keeping the exact change count.
+        private const int MaterialLimit=2*(3+1), ExtraRanges=2*1024/(2*sizeof(int));
         private readonly Vector2Int[] ranges=new Vector2Int[1+ExtraRanges];
         private readonly Preparation mode;
         private readonly bool mapped;
         private readonly ComputeShader? compute;
         private readonly int kernel, groupSize;
         private readonly Page?[] pages=new Page[Depth];
+        private readonly Stack<Block> idle=new(PoolBlocks);
+        private int resident,peakReserved;
+        // At most one entry per accepted draw. Clear on every frame switch.
+        private readonly Locations locations;
+        internal long Reused { get; private set; }
         private readonly NativeArray<Matrix4x4> source;
         private readonly NativeArray<byte> changed;
         private readonly NativeArray<Normals> normals;
@@ -176,24 +233,40 @@ namespace Crossing
         // read it. Frame age alone never grants write access to mapped bytes.
         internal struct Region
         {
-            internal int Used, Draws, Valid, Extra;
+            internal int Used, Presented, Draws, Valid, Extra, Capacity;
             internal bool Fenced;
-            internal bool Open(bool passed)
+            internal bool Open(bool passed,int blocks)
             {
+                if ((uint)blocks>PoolBlocks) throw new ArgumentOutOfRangeException(nameof(blocks));
                 if (Used!=0 && (!Fenced || !passed)) return false;
+                Capacity=blocks*BlockRows;
                 Valid=Used;
-                Used=Draws=Extra=0;
+                Used=Presented=Draws=Extra=0;
                 Fenced=false;
                 return true;
             }
 
-            internal bool Fits(int count,int draws) => count>0 && draws>0 && draws<=count &&
-                count<=Limit-Used && draws<=MaxDraws-Draws;
-
-            internal void Append(int count,int draws)
+            // Never split a draw or wrap into another page's live memory.
+            internal bool Place(ref int cursor,int rows,out int start)
             {
-                if (!Fits(count,draws)) throw new ArgumentOutOfRangeException();
-                Used+=count;
+                start=cursor;
+                if ((uint)cursor>Capacity || rows<=0 || rows>BlockRows) return false;
+                int available=BlockRows-cursor%BlockRows;
+                if (rows>available) start+=available;
+                if (rows>Capacity-start) return false;
+                cursor=start+rows;
+                return true;
+            }
+
+            internal bool Fits(int count,int draws,int reused=0) =>
+                count>0 && count<=Limit && draws>0 && draws<=count && draws<=MaxDraws-Draws &&
+                (uint)reused<=count && (reused==0 || Used>0) && count-reused<=Capacity-Used;
+
+            internal void Append(int count,int draws,int reused=0)
+            {
+                if (!Fits(count,draws,reused)) throw new ArgumentOutOfRangeException();
+                Presented+=count;
+                Used+=count-reused;
                 Draws+=draws;
                 Fenced=false;
             }
@@ -209,9 +282,9 @@ namespace Crossing
             {
                 var usage=mapped ? GraphicsBuffer.UsageFlags.LockBufferForWrite : GraphicsBuffer.UsageFlags.None;
                 Prior=new NativeArray<Matrix4x4>(BlockRows,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
-                Poses=new GraphicsBuffer(GraphicsBuffer.Target.Structured,usage,BlockRows,64);
+                Poses=new GraphicsBuffer(GraphicsBuffer.Target.Structured,usage,BlockRows,MatrixBytes);
                 NormalsBuffer=new GraphicsBuffer(GraphicsBuffer.Target.Structured,
-                    gpu ? GraphicsBuffer.UsageFlags.None : usage,BlockRows,48);
+                    gpu ? GraphicsBuffer.UsageFlags.None : usage,BlockRows,NormalBytes);
             }
 
             public void Dispose()
@@ -234,8 +307,8 @@ namespace Crossing
             internal bool Inspected;
 #endif
             internal readonly GraphicsBuffer Args;
-            internal readonly Block?[] Storage=new Block?[Blocks];
-            internal int Cursor, Groups;
+            internal readonly Block?[] Storage=new Block?[PoolBlocks];
+            internal int Cursor, Groups, Acquired;
             internal bool Retired => markers.Failed;
             private readonly Material?[] originals=new Material?[MaterialLimit], copies=new Material?[MaterialLimit];
             private int materials;
@@ -271,7 +344,7 @@ namespace Crossing
                 if (disposed && markers.Pending==0) Args.Dispose();
             }
 
-            internal bool Open()
+            internal bool Open(int blocks)
             {
                 bool complete=false;
 #if UNITY_EDITOR
@@ -280,11 +353,7 @@ namespace Crossing
 #endif
                 if (!complete && Span.Fenced)
                     complete=completion==Completion.Fence ? fence.passed : markers.Complete;
-                if (!Span.Open(complete)) return false;
-                // A tail skipped at a previous draw boundary is uninitialized.
-                // Track the prior prefix separately for each acquired block.
-                foreach (var block in Storage)
-                    if (block!=null) { block.Valid=block.Used; block.Used=0; }
+                if (!Span.Open(complete,blocks)) return false;
                 Cursor=Groups=0;
                 Array.Clear(originals,0,materials);
                 materials=0;
@@ -323,10 +392,15 @@ namespace Crossing
             internal RenderParams Settings;
             internal Mesh Mesh;
             internal int Start,Physical;
+            internal bool Reused;
         }
+
+        private ReadOnlySpan<Matrix4x4> ResidentRows(int start,int length) =>
+            page!.Storage[start/BlockRows]!.Prior.AsReadOnlySpan().Slice(start%BlockRows,length);
 
         internal RidgePlantSubmission(Preparation preparation,bool map)
         {
+            locations=new Locations(ResidentRows);
             mode=preparation;
             mapped=map;
             if (mode==Preparation.Compute)
@@ -354,16 +428,24 @@ namespace Crossing
             if (tick!=frame)
             {
                 frame=tick;
+                locations.Clear();
                 page=pages[(tick&int.MaxValue)%Depth] ??= new Page();
-                if (!page.Open())
+                if (!page.Open(PoolBlocks-resident+idle.Count+page.Acquired))
                 {
                     unavailable=page.Retired ? Refusal.Retired : Refusal.InFlight;
                     page=null;
                     Busy++;
                 }
+                // Only completed pages return their leases. Prefer this page's
+                // own prior prefix on reacquisition, then other idle storage.
+                else while (page.Acquired>0)
+                {
+                    int index=--page.Acquired;
+                    idle.Push(page.Storage[index]!);
+                    page.Storage[index]=null;
+                }
             }
             if (page==null) return Reject(unavailable);
-            if (size>Limit-page.Cursor) return Reject(Refusal.Rows);
             if (batches>MaxDraws-page.Span.Draws) return Reject(Refusal.Commands);
             pending=batches;
             count=size;
@@ -425,7 +507,21 @@ namespace Crossing
                 Uploaded+=length;
                 Writes++;
             }
-            Poses+=count;
+        }
+
+        private Block Acquire(Page owner,int index)
+        {
+            if (owner.Storage[index] is Block current) return current;
+            if (index!=owner.Acquired || (idle.Count==0 && resident>=PoolBlocks))
+                throw new InvalidOperationException("Invalid plant lease.");
+            Block block;
+            if (idle.Count!=0) block=idle.Pop();
+            else { block=new Block(mapped,mode==Preparation.Compute); resident++; }
+            // Unused tails left by draw boundaries were never initialized.
+            block.Valid=block.Used;
+            block.Used=0;
+            owner.Storage[owner.Acquired++]=block;
+            return block;
         }
 
 #if UNITY_EDITOR
@@ -435,9 +531,10 @@ namespace Crossing
         {
             using var target=new Page();
             target.Args.SetData(new GraphicsBuffer.IndirectDrawIndexedArgs[1]);
+            target.Open(1);
             target.Span.Append(1,1);
             target.Seal();
-            bool ready=target.Open();
+            bool ready=target.Open(1);
             if (ready!=(target.Span.Used==0)) throw new InvalidOperationException("Unsafe page reuse.");
         }
 
@@ -461,7 +558,7 @@ namespace Crossing
             {
                 // Reject the entire planting before touching an in-flight
                 // draw or consuming any part of this planting's row budget.
-                int cursor=page.Cursor;
+                int cursor=page.Cursor,reused=0;
                 for (int i=0;i<recorded;i++)
                 {
                     ref var draw=ref draws[i];
@@ -471,16 +568,24 @@ namespace Crossing
                     if (!Compatible(original.GetFloat("_Surface"),original.GetFloat("_BronzeFinish")))
                         return Reject(Refusal.Surface);
                     if (!original.shader.keywordSpace.FindKeyword(Keyword).isValid) return Reject(Refusal.Variant);
-                    if (!Place(ref cursor,(int)commands[i].instanceCount,out draw.Physical))
-                        return Reject(Refusal.Boundary);
+                    var rows=poses.AsSpan(draw.Start,(int)commands[i].instanceCount);
+                    if (locations.Find(rows,out int prior))
+                    {
+                        draw.Physical=prior;
+                        draw.Reused=true;
+                        reused+=rows.Length;
+                    }
+                    else if (!page.Span.Place(ref cursor,rows.Length,out draw.Physical))
+                        return Reject(rows.Length>page.Span.Capacity-cursor ? Refusal.Rows : Refusal.Boundary);
                     if (page.Variant(original) is not Material variant) return Reject(Refusal.Materials);
                     draw.Settings.material=variant;
                 }
                 for (int i=0;i<recorded;)
                 {
+                    if (draws[i].Reused) { i++; continue; }
                     int index=draws[i].Physical/BlockRows, next=i+1;
-                    while (next<recorded && draws[next].Physical/BlockRows==index) next++;
-                    var block=page.Storage[index] ??= new Block(mapped,mode==Preparation.Compute);
+                    while (next<recorded && !draws[next].Reused && draws[next].Physical/BlockRows==index) next++;
+                    var block=Acquire(page,index);
                     int end=next<recorded ? draws[next].Start : count;
                     PreparePoses(page,block,poses,draws[i].Start,draws[i].Physical%BlockRows,end-draws[i].Start);
                     i=next;
@@ -488,14 +593,19 @@ namespace Crossing
                 int command=page.Span.Draws;
                 page.Args.SetData(commands,0,command,recorded);
                 page.Cursor=cursor;
-                page.Span.Append(count,recorded);
-                peakRows=Math.Max(peakRows,page.Span.Used);
+                page.Span.Append(count,recorded,reused);
+                Poses+=count;
+                Reused+=reused;
+                peakRows=Math.Max(peakRows,page.Span.Presented);
+                peakReserved=Math.Max(peakReserved,page.Span.Used);
                 peakCommands=Math.Max(peakCommands,page.Span.Draws);
                 peakGroups=Math.Max(peakGroups,++page.Groups);
                 Block? bound=null;
                 for (int i=0;i<recorded;i++)
                 {
                     ref var draw=ref draws[i];
+                    if (!draw.Reused)
+                        locations.Remember(poses.AsSpan(draw.Start,(int)commands[i].instanceCount),draw.Physical);
                     var block=page.Storage[draw.Physical/BlockRows]!;
                     if (bound!=block)
                     {
@@ -538,6 +648,7 @@ namespace Crossing
             changed.Dispose();
             normals.Dispose();
             foreach (var p in pages) p?.Dispose();
+            foreach (var block in idle) block.Dispose();
         }
 
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
@@ -581,19 +692,15 @@ namespace Crossing
         {
             if (active==null) return;
             var s=active;
-            long bytes=s.Uploaded*(s.compute!=null ? 64 : 112) + s.Draws*GraphicsBuffer.IndirectDrawIndexedArgs.size;
-            int blocks=0,pages=0;
-            foreach (var page in s.pages)
-                if (page!=null)
-                {
-                    pages++;
-                    foreach (var block in page.Storage) if (block!=null) blocks++;
-                }
+            long bytes=s.Uploaded*(s.compute!=null ? MatrixBytes : MatrixBytes+NormalBytes) + s.Draws*GraphicsBuffer.IndirectDrawIndexedArgs.size;
+            int blocks=s.resident,pages=0;
+            foreach (var page in s.pages) if (page!=null) pages++;
             var counters=new System.Text.StringBuilder();
             foreach (Refusal reason in Enum.GetValues(typeof(Refusal)))
                 counters.Append(' ').Append(reason).Append('=').Append(s.Refused(reason));
             Debug.Log($"Plant capacity groups={s.peakGroups} poses={s.peakRows} commands={s.peakCommands} " +
                 $"residentBlocks={blocks} bufferBytes={BufferBytes(blocks,pages)} refusals{counters}");
+            Debug.Log($"Plant residency peakRows={s.peakReserved} reused={s.Reused} idleBlocks={s.idle.Count}");
             Debug.Log($"Plant draws {s.mode} mapped={s.mapped} draws={s.Draws} poses={s.Poses} " +
                 $"changed={s.Changed} uploaded={s.Uploaded} ranges={s.Writes} payloadBytes={bytes} fallback={s.Fallbacks} busy={s.Busy}");
             active=null;

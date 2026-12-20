@@ -49,8 +49,40 @@ namespace Crossing
             DirectiveCodec.Write(w, order);
         }
 
-        internal static (int Epoch, long Sequence, Directive Order) ReadCommand(BinaryReader r) =>
-            (r.ReadInt32(), r.ReadInt64(), DirectiveCodec.Read(r));
+        // A resolved formation keeps the frozen seat's destinations and order.
+        // The 26-byte body holds one tag, shared flags and two (id,x,y) triples.
+        // Reuse the heading and secondary point fields for the second triple.
+        // Neither the tag nor its packed fields reach the simulation or replay.
+        private const byte MarchPair = 254;
+        internal static bool FormationMember(Directive d) =>
+            d.Action == Maneuver.March && d.Heading == 0 && (d.Flags & (OrderFlags.Append | OrderFlags.Exact)) == 0 &&
+            DirectiveCodec.RidgeFrame(d, false, true);
+
+        private static void ValidatePair(int epoch, long sequence, Directive first, Directive second)
+        {
+            if (epoch <= 0 || sequence <= 0 || sequence == long.MaxValue || first.Unit == second.Unit ||
+                first.Flags != second.Flags || !FormationMember(first) || !FormationMember(second))
+                throw new InvalidDataException("Invalid formation pair.");
+        }
+
+        internal static void WritePair(BinaryWriter w, int epoch, long sequence, Directive first, Directive second)
+        {
+            ValidatePair(epoch, sequence, first, second);
+            WriteCommand(w, epoch, sequence, new Directive((Maneuver)MarchPair, first.Unit, first.X, first.Y,
+                second.Unit, first.Flags, second.X, second.Y));
+        }
+
+        internal static (int Epoch, long Sequence, Directive Order, Directive? Next) ReadCommand(BinaryReader r)
+        {
+            int epoch = r.ReadInt32();
+            long sequence = r.ReadInt64();
+            var d = DirectiveCodec.Read(r);
+            if ((byte)d.Action != MarchPair) return (epoch, sequence, d, null);
+            var first = new Directive(Maneuver.March, d.Unit, d.X, d.Y, flags:d.Flags);
+            var second = new Directive(Maneuver.March, d.Heading, d.X2, d.Y2, flags:d.Flags);
+            ValidatePair(epoch, sequence, first, second);
+            return (epoch, sequence, first, second);
+        }
 
         internal static void WriteReport(BinaryWriter w, int epoch, long revision, DuelView view,
             BattleEvent[] events, long through, (long Sequence, RidgeOrderResult Result)[] outcomes)
