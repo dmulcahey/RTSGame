@@ -221,12 +221,16 @@ Shader "Crossing/RidgeGlass"
                     // vertical strips. Preserve a view through both layers.
                     float shaft = marked.x;
                     float rimReturn = smoothstep(.04,.62,edge);
-                    reflected += (1-reflected) * lerp(.035,.075+.20*rimReturn,shaft);
-                    density = lerp(.14+.15*edge,.52+.18*rimReturn,shaft);
-                    env *= lerp(float3(1,1,1),float3(.37,.65,1.19),shaft);
-                    tint = lerp(tint,float3(.009,.094,.68),.74*shaft);
+                    // The passenger looks through both the moving door
+                    // and a fixed screen. Keep the cobalt return at the
+                    // folds and reveal the warm cabin in the flatter centre.
                     float band = exp2(-dist.x*37) * saturate(.085/pixel.x);
-                    guide = shaft * (float3(.002,.019,.126) + float3(.024,.18,.63)*band);
+                    float bevel = max(rimReturn,band);
+                    reflected += (1-reflected) * lerp(.035,.049+.224*rimReturn,shaft);
+                    density = lerp(.14+.15*edge,.225+.43*bevel,shaft);
+                    env *= lerp(float3(1,1,1),float3(.37,.65,1.19),shaft);
+                    tint = lerp(tint,float3(.009,.094,.68),shaft*(.53+.21*bevel));
+                    guide = shaft * (float3(.002,.012,.053)*(1+1.35*bevel) + float3(.024,.18,.63)*band);
                     // Light enters the car sheet through the warm ceiling
                     // diffuser and picks up a softer return off the handrail.
                     float spill = exp2(-7*i.edges.w) + .24*exp2(-11*i.edges.y);
