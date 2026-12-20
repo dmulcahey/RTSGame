@@ -414,8 +414,16 @@ def _admit(state, job, lease, receipt):
     else:
         if any(_overlap(job['project'], item['project']) for item in active + prior):
             return 'project in use'
-        if any(item['resource'] == resource for item in prior):
-            return 'earlier request for this class'
+        # Respect the first eligible peer. A waiter that cannot enter its
+        # project (e.g. preflight behind its Editor) must not occupy every
+        # worker of the class. Still reserve its budget below, and never pass
+        # a measurement, calibration, overlapping project or ready peer.
+        for i, item in enumerate(prior):
+            if item['resource'] != resource:
+                continue
+            if trial or not any(_overlap(item['project'], earlier['project'])
+                                for earlier in active + prior[:i]):
+                return 'earlier request for this class'
         reduction = state.get('reduction', 0)
         slower = 0 if trial else state.get('rates', {}).get(resource, {}).get('reduction', 0)
         limit = max(1, job['limit'] >> max(reduction, slower))

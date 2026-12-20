@@ -34,6 +34,8 @@ Measurements are exclusive. The functional limits apply individually. Combined w
 
 The scheduler samples CPU activity, free memory, compression, swap growth, disk activity and GPU load on demand. A busy host or a sustained decline in completed work reduces new admissions while active jobs finish. It restores capacity after recovery. Missing GPU telemetry limits sharing. Missing essential counters or process inspection can prevent a launch. Use a process with permission to see the job tree. Keep the Editor licence and offline package cache available.
 
+Within a functional class the first eligible project has priority. A preflight blocked by its own queued or active Editor leaves workers available to independent projects. Its budget stays reserved and its original place takes effect as soon as the project is available. Keep a single project’s import, preflight and tests in dependency order. Prefer the existing launchers, which stage those operations automatically.
+
 ## Run and diagnose
 
 Use the engine launchers without an enclosing job. The build orchestrator, checks and two-master transfers already split their work by phase. For a custom single operation specify the resource, canonical project and bounded waits. A nested launcher can reuse the same class or a genuine measurement reservation. It cannot upgrade a functional reservation. Leave the scheduler's ownership and worker environment variables alone.

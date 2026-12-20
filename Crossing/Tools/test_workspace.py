@@ -395,6 +395,34 @@ class Isolation(unittest.TestCase):
         self.release(second)
         self.release(first)
 
+    def test_blocked_project_leaves_unrelated_workers_available(self):
+        # A managed compile waiting for its own Editor must not reserve all
+        # managed slots on other projects. Preserve priority once eligible.
+        def request(name, resource):
+            return isolation._request(resource, self.project(name), None, None)
+
+        editor = request('importing', 'editor')
+        queued = request('importing', 'managed')
+        other = request('ready', 'managed')
+        next_in_line = request('also-ready', 'managed')
+        state = dict(jobs=[editor, queued, other, next_in_line])
+        with tempfile.TemporaryFile() as first, tempfile.TemporaryFile() as second:
+            def admit(job, stream=first):
+                return isolation._admit(state, job, stream, {})
+
+            self.assertEqual(admit(queued), 'project in use')
+            self.assertEqual(admit(next_in_line), 'earlier request for this class')
+            self.assertIsNone(admit(other))
+            editor['active'] = True
+            self.assertEqual(admit(queued), 'project in use')
+            self.assertIsNone(admit(next_in_line, second))
+            state['jobs'].remove(editor)
+            after = request('arriving', 'managed')
+            state['jobs'].append(after)
+            self.assertEqual(admit(after), 'earlier request for this class')
+            state['jobs'].insert(0, isolation._request('measure', None, None, None))
+            self.assertEqual(admit(queued), 'exclusive request ahead')
+
     def test_mixed_budget_and_adaptive_feedback(self):
         def fits(rows, extra, host=self.host):
             return isolation._fit([{'cost': row} for row in rows], [], extra, host, 0)
