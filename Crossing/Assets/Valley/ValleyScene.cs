@@ -163,8 +163,6 @@ namespace Crossing
                 alloy.SetFloat("_FlushDeck",1);
                 apron.SetFloat("_FlushDeck",1);
                 stone.SetFloat("_FlushDeck",1);
-                stone.SetVector("_LandscapeRim",new Vector4(ValleyTerrain.EstuaryFlank*.001f,
-                    -ValleyTerrain.DivideReach,0,0));
                 stone.SetVector("_WardDriveSize",new Vector4(RidgeSettlements.DriveHalfWidth,RidgeSettlements.DriveReach,0,0));
                 BindStreets(RidgeMap.Reference);
             }
@@ -1053,6 +1051,11 @@ namespace Crossing
             // Repeated POV swaps must not stack the same verge instances.
             if (SameSurvey(pavement,layout)) return;
             pavement = layout;
+            // XY joins the distant divide. ZW is the playable ground's
+            // actual junction with the two tidal slopes on this survey.
+            fieldStone.SetVector("_LandscapeRim",new Vector4(ValleyTerrain.EstuaryFlank*.001f,
+                -ValleyTerrain.DivideReach,layout.Flanks ? layout.LandMargin*.001f : 0,
+                layout.Flanks ? (layout.MainY-layout.ShelfTop)*.001f : 0));
             if(publicWorks!=null)
             {
                 var retiring=publicWorks;

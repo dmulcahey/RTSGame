@@ -95,6 +95,88 @@ namespace Crossing
         internal static int Sounding(RidgeCoast coast, int x, int y) =>
             coast.Depth(Mathf.Clamp(x, coast.Left, coast.Right), Mathf.Max(y, coast.Top));
 
+        // One strike crosses the dry beach, cut and drowned terrace. Wash
+        // fine material into long curved tongues between the harder beds.
+        internal static float Sediment(float x, float z)
+        {
+            float u = .83f*x + .56f*z, v = .83f*z - .56f*x;
+            float bend = Mathf.PerlinNoise(41 + u*.022f, 39 + v*.034f);
+            float seam = Mathf.PerlinNoise(21 + u*.048f, 73 + v*.089f + bend);
+            return Mathf.SmoothStep(0, 1, (.68f*bend + .32f*seam - .29f)*2.45f);
+        }
+
+        // Integrate the public land area around each station. A straight
+        // beach covers half the window, a point one quarter and a cove
+        // three quarters. Contours turn through the corners independently
+        // of how many boxes make up an island. The survey stays exact.
+        internal struct Shoal
+        {
+            internal const int Radius = 27000;
+            internal int Reach;
+            internal float Cover, Sand;
+            internal float Gap => (Radius - Reach)*.001f;
+            private float Weight => Mathf.SmoothStep(0, 1, Reach / 8500f);
+            internal Color32 Deposit => new Color(Sand, Cover, Weight, 0);
+
+            internal float Depth(int sounding)
+            {
+                float depth = sounding*.001f;
+                if (Reach == 0 || depth <= RidgeCoast.Draft*.001f) return depth;
+                // Preserve the surveyed toe and a full vessel draft under
+                // the whole shelf. Open a trough behind a recurved outer
+                // bar, then run its ends out into the original deep bed.
+                float d = (.5f-Cover)*(Radius*.004f/3) + 5.4f - 12.8f*Sand;
+                float fall = Mathf.SmoothStep(0, 1, (d+1.5f)/18);
+                float ridge = Mathf.SmoothStep(0, 1, 1-Mathf.Abs(d-8.1f)/4.4f);
+                float deposit = RidgeCoast.Draft*.001f + .32f + .48f*(1-Sand)
+                    + 5.4f*fall - ridge*(1.54f+1.13f*Sand);
+                float lift = Mathf.SmoothStep(0, 1, (Gap-RidgeCoast.Draft*.001f)/2.6f);
+                return Mathf.Lerp(depth, Mathf.Clamp(deposit, RidgeCoast.Draft*.001f+.24f, depth+1), Weight*lift);
+            }
+        }
+
+        // Visit only strips around actual ShoreEdges. Do not include the
+        // river walls, internal parcel seams or ends of the shipping chart.
+        internal static Shoal[,] Shoals(RidgeCoast coast, int[] xs, int[] ys, int mainY)
+        {
+            const int radius = Shoal.Radius;
+            var band = new Shoal[xs.Length,ys.Length];
+            static int First(int[] axis, int p)
+            {
+                int i = Array.BinarySearch(axis, p);
+                return i < 0 ? ~i : i;
+            }
+            static float Integral(int offset) => Mathf.SmoothStep(0, 1, .5f + offset*(.5f/Shoal.Radius));
+            foreach (var edge in coast.Shores)
+            {
+                int ex = edge.X - edge.DY*edge.Length, ey = edge.Y + edge.DX*edge.Length;
+                int l = Math.Min(edge.X,ex), r = Math.Max(edge.X,ex);
+                int t = Math.Min(edge.Y,ey), b = Math.Max(edge.Y,ey);
+                int first = First(ys,t-radius);
+                for (int i = First(xs,l-radius); i < xs.Length && xs[i] < r+radius; i++)
+                for (int j = first; j < ys.Length && ys[j] < b+radius; j++)
+                {
+                    int x = xs[i], y = ys[j];
+                    int gap = Math.Max(Math.Max(l-x,x-r), Math.Max(t-y,y-b));
+                    ref var s = ref band[i,j];
+                    if (radius-gap <= s.Reach) continue;
+                    bool fresh = s.Reach == 0;
+                    s.Reach = radius-gap;
+                    if (!fresh) continue;
+                    s.Sand = Sediment((x-RidgeLayout.OriginX)*.001f, (mainY-y)*.001f);
+                    foreach (var box in coast.Land)
+                    {
+                        if (box.R <= x-radius || box.L >= x+radius || box.B <= y-radius || box.T >= y+radius)
+                            continue;
+                        s.Cover += (Integral(box.R-x) - Integral(box.L-x))
+                                 * (Integral(box.B-y) - Integral(box.T-y));
+                    }
+                    s.Cover = Mathf.Clamp01(s.Cover);
+                }
+            }
+            return band;
+        }
+
         // Distance to upwind land in the public survey. Three bearings soften
         // the boundary of a headland's lee. No camera-dependent wave switches.
         private static float Fetch(RidgeCoast coast, int x, int y, float windX)
@@ -144,6 +226,9 @@ namespace Crossing
             }
             AddFlank(-ValleyTerrain.EstuaryFlank);
             AddFlank(ValleyTerrain.EstuaryFlank);
+            var band = Shoals(coast, xx, yy, map.MainY);
+            int firstX = xs.BinarySearch(xx[0] - origin);
+            int lastZ = zs.BinarySearch(top - yy[0]);
             float offshoreDepth = coast.Depth(origin, coast.Top) * .001f;
             int width = xs.Count;
             var positions = new Vector3[width * zs.Count];
@@ -162,7 +247,8 @@ namespace Crossing
                         (station + zs[row]) * .001f);
                     bool outside = x < coast.Left || x > coast.Right || y < coast.Top || y>coast.Bottom;
                     bool offshore = outside && (map.Flanks || y < coast.Top || Math.Abs(xs[col]) > ValleyTerrain.EstuaryFlank);
-                    float depth = offshore ? offshoreDepth : Sounding(coast, x, y) * .001f;
+                    float depth = offshore ? offshoreDepth
+                        : band[Mathf.Clamp(col-firstX,0,xx.Length-1),lastZ-row].Depth(Sounding(coast,x,y));
                     float exposure = offshore ? 1 : .25f * Fetch(coast, x, y, WindX - .26f)
                                    + .50f * Fetch(coast, x, y, WindX)
                                    + .25f * Fetch(coast, x, y, WindX + .30f);

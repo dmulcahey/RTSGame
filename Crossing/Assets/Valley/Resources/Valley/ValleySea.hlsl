@@ -60,13 +60,15 @@ float3 SeaBed(float2 p, float3 bed, float path, float depth, float fetch, float 
     float drift = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,across*float2(.009,.0047)).b;
     float4 rill = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
         across*float2(.042,.02) + float2(.12,-.21)*drift);
-    float silt = smoothstep(.366,.58,.71*drift+.29*rill.b+.09*(rill.g-.5));
-    float tongue = (1-smoothstep(1.28+2.9*silt,4.52+2.3*silt,depth))
-                 * smoothstep(.32,1.46,path);
+    // The current combs fine silt seaward from the curved gravel bars.
+    // Break the plumes up with the same two wind-aligned samples.
+    float silt = smoothstep(.37,.585,.53*drift+.47*rill.b+.21*(rill.g-.5));
+    float tongue = (1-smoothstep(1.25+1.43*silt,3.31+2.81*silt,depth))
+                 * smoothstep(.32,1.37,path);
     float stone = smoothstep(.25,.66,rill.b+.44*(rill.r-.5));
-    float3 weed = lerp(float3(.011,.042,.039),float3(.021,.094,.068),stone);
-    float3 sand = lerp(float3(.065,.14,.091),float3(.121,.237,.168),stone);
-    scatter = lerp(scatter,lerp(weed,sand,silt*silt),.88*tongue);
+    float3 weed = lerp(float3(.012,.062,.054),float3(.024,.134,.113),stone);
+    float3 sand = lerp(float3(.088,.191,.119),float3(.189,.311,.211),stone);
+    scatter = lerp(scatter,lerp(weed,sand,silt*silt),.91*tongue);
     // The surface shadow covers only part of a deep scattering column.
     // Keep diffuse daylight in the volume and direct shadow on the bed.
     float bodyLight = lerp(sun, daylight, .5*deep);
@@ -79,22 +81,22 @@ void SeaWash(float blend, float fetch, float depth, float visibleDepth,
              float shorePath, float patches, float threads, float4 silk,
              float4 rafts, float light, inout float3 water, inout float foam)
 {
-    // A torn swash travels up the shallow side of the public depth ramp.
+    // A torn swash climbs the shallow side of the submerged bars.
     // A rock or quay in the depth buffer catches a tighter, darker meniscus.
     // Quiet water between groups keeps the reflection legible at command zoom.
     float contact = 1-smoothstep(.018,.32,shorePath);
-    float rim = 1-smoothstep(.11,2.02,min(depth,visibleDepth));
+    float rim = 1-smoothstep(.74,3.38,min(depth,visibleDepth));
     float t = _ValleySeconds * (1-_Still);
-    float surge = .5+.5*sin(3.47*depth + 2.21*t + 3.7*rafts.b + 1.24*silk.b);
-    float front = smoothstep(.69,.96,surge) * (.12+.88*patches);
-    float bubbles = smoothstep(.40,.73,.51*silk.b + .42*rafts.b + .17*silk.a);
-    float lacing = saturate(.39*threads + .42*bubbles + .32*silk.a);
-    float shore = rim * (.12+.88*fetch) * (.17+.83*bubbles);
-    float breaker = shore * (.12+.88*front) * lacing;
-    float fringe = contact * (.025+.15*fetch) * (.08+.92*bubbles);
-    foam = lerp(foam, saturate(.90*breaker + fringe), blend);
-    water *= 1-blend*contact*(.12+.11*patches);
-    water += float3(.041,.079,.073) * (shore*.29+breaker*.62)
+    float surge = .5+.5*sin(4.13*depth + 2.21*t + 5.6*rafts.b + 1.32*silk.b);
+    float front = smoothstep(.71,.98,surge) * (.26+.74*patches);
+    float bubbles = smoothstep(.35,.62,.51*silk.b + .42*rafts.b + .17*silk.a);
+    float lacing = saturate(.20 + .49*threads + .36*bubbles + .41*silk.a);
+    float shore = rim * (.44+.56*fetch) * (.31+.69*bubbles);
+    float breaker = shore * (.06+.94*front) * lacing;
+    float fringe = contact * (.037+.14*fetch) * (.08+.92*bubbles);
+    foam = lerp(foam, saturate(1.14*breaker + fringe), blend);
+    water *= 1-blend*contact*(.07+.09*patches);
+    water += float3(.067,.128,.098) * (shore*.28+breaker*.62)
            * blend * (.23+.77*light) * (1-_Still);
 }
 #endif

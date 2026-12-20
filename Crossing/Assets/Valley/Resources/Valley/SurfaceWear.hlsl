@@ -35,10 +35,13 @@ void RidgeSurfaceWear(Varying i,float2 soilUV,float2 gx,float2 gy,float wetness,
     float grain = SAMPLE_TEXTURE2D_GRAD(_Soil,sampler_Stone,soilUV,gx,gy).g;
     float grit = saturate(4.4*grain);
     float surface = smoothstep(.68,.94,i.normal.y)*(1-.65*wetness);
-    float pressed = saturate(wear.x*(.84+.45*grit))*surface*(1-smoothstep(.035,.115,pixel));
+    float pressed = saturate(wear.x*(1.19+.71*grit))*surface*(1-smoothstep(.035,.115,pixel));
     float charred = smoothstep(.04,.88,wear.y*(.76+.55*grit))*surface*(1-smoothstep(.06,.22,pixel));
-    float3 soilTint = float3(.135,.094,.059)*(.54+.95*grit);
-    albedo = lerp(albedo,.45*albedo+.38*soilTint,pressed);
+    // The tread compresses a dark granular centre and lifts a broken
+    // rim of fines. Keep the road's existing aggregate under both.
+    float3 fines = float3(.149,.099,.054)*(.51+grit);
+    float rim = 4*pressed*(1-pressed)*saturate(.85-1.68*pressed)*grit;
+    albedo = lerp(albedo,.36*albedo+.14*fines,pressed)+.18*rim*fines;
     albedo = lerp(albedo,float3(.023,.017,.013)+.14*albedo+.023*grit,charred);
     roughness = lerp(roughness,min(roughness,.48+.16*grit),pressed);
     roughness = lerp(roughness,.89,charred);

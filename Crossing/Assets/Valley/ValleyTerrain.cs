@@ -992,7 +992,16 @@ namespace Crossing
                 float snow=Smooth(430,1200,gap);
                 float backbone=Mathf.Abs(2*Mathf.PerlinNoise(121+along*.00193f,82+seam*.00091f)-1);
                 float dome=Mathf.PerlinNoise(67+.001f*x,49+.00142f*z);
-                h+=snow*(27+(.25f+.96f*dome)*(104+415*backbone+142*crown));
+                // Fold the outer crest along the same strike as the lower
+                // outcrops. A chain of narrow secondary ridges cuts the
+                // shoulders, then fades beyond the last resolved samples.
+                float highPass=Smooth(378,860,gap)*(1-Smooth(1430,2370,gap));
+                float tooth=Mathf.Abs(2*detail-1);
+                float gully=1-Smooth(.014f,.37f,Mathf.Abs(.97f-2*shelf-.14f*ridge));
+                float ridgecap=(.25f+.96f*dome)*(104+415*backbone+142*crown);
+                h+=snow*(27+ridgecap);
+                h+=highPass*(.24f+Mathf.Min(1.25f,ridgecap*.003f))*
+                    (73*(tooth-.24f)+38*(outcrop-.46f)-57*gully*(1-.61f*tooth));
                 float erosion=Smooth(8,87,h)*Smooth(56,304,gap);
                 h+=erosion*(17*(outcrop-.5f)+8*(detail-.5f));
                 if (survey?.Flanks==true && r>=flank && r<flank+60 && z>=-96 && z<0)
@@ -2454,7 +2463,17 @@ namespace Crossing
                         int a=i+1,b=j+1;
                         float land=shelfMap.Terrace(x,z);
                         float band=Smooth(Mathf.Max(returnStart+Pitch,seam-31),seam-1,r)*Smooth(-98,endZ-8,z);
-                        float depth=Smooth(seam,seam+7,r)*Smooth(-100,-76,z);
+                        // An eroded draw meets the returning inlet behind
+                        // play. Keep the original profile through the last
+                        // active row, then widen into a scalloped ravine.
+                        float tail=1-Smooth(endZ-21,endZ-2,z);
+                        float bankWidth=7;
+                        if (tail>0 && r>=seam)
+                        {
+                            float spur=Mathf.PerlinNoise(23+side*9+z*.043f,34+x*.012f);
+                            bankWidth+=tail*(17+33*spur);
+                        }
+                        float depth=Smooth(seam,seam+bankWidth,r)*Smooth(-100,-76,z);
                         float h=Mathf.Lerp(heights[a,b],land,band);
                         if (r>=seam)
                         {
@@ -2988,6 +3007,38 @@ namespace Crossing
                         if (foot.x < -51 && foot.z < 69 && clump > .68f && seed.Next(4)==0)
                             leaves.AddStand(seed.Next(4)==0 ? "LarchWide" : "FirWide",
                                 Matrix4x4.TRS(foot,Quaternion.Euler(0,Draw(0,360),0),Vector3.one*Draw(2.65f,4.73f)));
+                    }
+                }
+                if (shelfMap?.Flanks==true && column==2 && row==-1)
+                {
+                    // The ravine continues outside the playable coast. Root
+                    // groves on the actual triangles of its broken shoulders.
+                    // Nothing here adds a road, obstacle or simulation actor.
+                    float seam=shelfMap.LandMargin*.001f;
+                    float apronEnd=(shelfMap.MainY-shelfMap.Bottom)*.001f;
+                    var seed=new Random(shelfMap.Dress(side<0 ? 0 : 1)+137791);
+                    float Draw() => (float)seed.NextDouble();
+                    for (int j=2;j<Depth-2;j++)
+                    for (int i=3;i<width-2;i++)
+                    {
+                        float z=Z(j,i);
+                        float r=Mathf.Abs(X(i));
+                        if (z>=apronEnd-10 || r<seam-35) continue;
+                        var p=Plant(i,j,new Vector3(side*Pitch*Draw(),0,Pitch*Draw()));
+                        if (p.y<RidgeCoast.Water*.001f+.32f) continue;
+                        float run=Mathf.Abs(Vertex(i+1,j).y-Vertex(i,j).y);
+                        float lift=Mathf.Abs(Vertex(i,j+1).y-Vertex(i,j).y);
+                        float grade=Mathf.Max(run,lift)/Pitch;
+                        float fault=Mathf.PerlinNoise(29+.046f*p.x+.023f*z,31+z*.064f);
+                        float wet=1-Smooth(-1,5,p.y);
+                        if (grade>1.35f || fault+wet*.18f<.35f) continue;
+                        bool crown=grade<.63f && p.y>-1 && Draw()<.38f*fault;
+                        if (!crown && Draw()>fault*.92f) continue;
+                        float size=crown ? 4.3f+7*Draw() : .42f+1.68f*Draw();
+                        string species=crown ? Draw()<.21f ? "LarchWide" : "FirWide"
+                            : Draw()<.23f ? "NurseryBloom" : "NurseryGreen";
+                        leaves.AddStand(species,Matrix4x4.TRS(p-Up((crown ? .08f : .17f)*size),
+                            Quaternion.Euler(0,360*Draw(),0),size*Vector3.one));
                     }
                 }
                 return new Outcrop($"Watershed {side} {column} {row}", Rock, leaves);
