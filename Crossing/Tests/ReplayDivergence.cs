@@ -30,6 +30,18 @@ namespace Crossing
             cursor.Advance(tick, applied);
         }
 
+        // Held steps and edits are operations even when the clock does not move.
+        internal static (int End, int Count, bool Input) Next(RecordedMatch source, MatchCursor cursor)
+        {
+            int tick = cursor.Tick, applied = cursor.Applied;
+            bool input = applied < source.InputCount && source.Input(applied).Tick == tick;
+            return input ? (tick, applied + 1, true) : (tick + 1, applied, false);
+        }
+
+        internal static bool Addresses(MatchInput item, int? actor) =>
+            item.Accepted && item.Order.Unit == actor &&
+            (PlanRow.Allowed(item.Order.Action) || item.Order.Action is Maneuver.TuneActor or Maneuver.FoundHome);
+
         internal static Difference? First(RecordedMatch source, Action<Duel> configure)
         {
             try { Replay(source, source.Open(source.StartTick, 0), configure, source.EndTick, source.InputCount); return null; }
@@ -43,8 +55,7 @@ namespace Crossing
             while (expected.Tick < source.EndTick || expected.Applied < source.InputCount)
             {
                 int tick = expected.Tick, applied = expected.Applied;
-                bool input = applied < source.InputCount && source.Input(applied).Tick == tick;
-                int end = input ? tick : tick + 1, count = input ? applied + 1 : applied;
+                var (end, count, input) = Next(source, expected);
                 expected.Advance(end, count);
                 try { actual.Advance(end, count); }
                 catch (InvalidDataException) when (actual.Tick == end && actual.Applied == count) { }
@@ -60,9 +71,7 @@ namespace Crossing
                 {
                     var item = source.Input(i);
                     if (item.Origin == InputOrigin.Fixture) break;
-                    if (item.Accepted && item.Order.Unit == field.Actor &&
-                        (PlanRow.Allowed(item.Order.Action) || item.Order.Action is Maneuver.TuneActor or Maneuver.FoundHome))
-                        related = i;
+                    if (Addresses(item, field.Actor)) related = i;
                 }
                 return new Difference(end, count, phase, field, related,
                     Reduce(source, configure, related ?? applied, end, count, observed));
@@ -203,6 +212,7 @@ namespace Crossing
             Require(again?.Field == diff.Field && again.Tick == diff.Tick && again.Phase == diff.Phase &&
                 again.RelatedInput == 0, "Reduced input window lost the fault");
             match.Verify();
+            ReplayCauseChecks(match, actor, at);
             Console.WriteLine($"PASS identical replay, first command at tick 5 and tick {diff.Tick} {diff.Phase} actor {actor} " +
                 $"RallyX {x}->{x+1} input {at}, {match.InputCount}->{reduced.InputCount} inputs");
         }

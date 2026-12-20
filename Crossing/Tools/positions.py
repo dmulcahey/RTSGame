@@ -9,6 +9,10 @@ label. Both carry the recording hash. Keep the whole sequence for Watch.
 By default check file identities and cursor structure offline. --verify uses the
 scheduled scenario batch to verify the archives and reproduce the selected stops.
 Assertions describe intended checks. Replay does not execute them or launch Watch.
+For a player seat use INDEX KEY --extract NEW --lead N. Start immediately before
+inputs at tick T-N, stop at the selected operation at T and pin every intervening
+state and filtered report. Reuse NEW/compact/plan.json with scenario.sh batch
+--compare NEW/compact/batch/receipt.json. Recheck the original before adoption.
 """
 import argparse
 import json
@@ -135,13 +139,14 @@ def compare(row, actual):
     require(stops.canonical(expected) == stops.canonical(observed), f'{row["key"]} changed replay position')
 
 
-def verify(rows, out):
+def run_batch(rows, out, extra=()):
     import scenario
     out = out.resolve()
     require(not out.is_relative_to(scenario.PROJECT.parent), 'Use a fresh private folder outside the source copy')
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     batch = out / 'batch'
     commands, owners = plan(rows, out)
+    commands.extend(extra)
     path = out / 'plan.json'
     path.write_bytes(stops.canonical(commands))
     subprocess.run([scenario.PROJECT / 'Tools/scenario.sh', 'batch', '--plan', path, '--out', batch],
@@ -151,10 +156,98 @@ def verify(rows, out):
     seal, results = scenario.reference(receipt, result['target'])
     require(result['schema'] == 2 and not result['failures']
             and [dict(key=r['key'], args=r['args']) for r in results] == commands, 'Incomplete replay batch')
+    return dict(batch=str(receipt), sha256=seal), owners
+
+
+def output(out, key):
+    return json.loads(stops.read(out / 'batch' / key / 'output.log'), object_pairs_hook=unique)
+
+
+def verify(rows, out):
+    pin, owners = run_batch(rows, out)
     for row in rows:
-        actual = json.loads(stops.read(batch / owners[row['key']] / 'output.log'), object_pairs_hook=unique)
-        compare(row, actual)
-    return dict(batch=str(receipt), sha256=seal)
+        compare(row, output(out, owners[row['key']]))
+    return pin
+
+
+def workload(row, start):
+    cursor = row['cursor']
+    return dict(key='work.' + row['key'], args=['replay', row['replay'], '--work-from', str(start),
+                '--seat', str(cursor['pov']), '--at', str(cursor['tick']), '--applied', str(cursor['applied'])])
+
+
+def window(row, lead):
+    cursor = row['cursor']
+    require(cursor['pov'] in (0, 1), 'Select a player seat for workload extraction')
+    require(0 <= lead <= cursor['tick'] - row['original']['StartTick'], 'Interval outside recording')
+    start = cursor['tick'] - lead
+    return start, dict(key='window.' + row['key'], args=['fork', row['replay'], '--at', str(start),
+                       '--inputs', '0', '--ticks', str(lead), '--ai', 'recorded',
+                       '--end-applied', str(cursor['applied'])])
+
+
+def equivalent(row, clip, before, after, start):
+    # Absolute input numbers differ. Exact tick, in-tick position, player, state,
+    # filtered actor aliases and every intermediate state/report must survive.
+    count = before['applied'] - before['start']
+    require(before['applied'] == row['cursor']['applied'] and after['start'] == 0 and after['applied'] == count
+            and clip['cursor']['applied'] == clip['cursor']['last'] == count
+            and clip['original']['InputCount'] == count and clip['original']['StartTick'] == start
+            and clip['original']['EndTick'] == row['cursor']['tick']
+            and clip['original']['Staged'] is row['staged']
+            and clip['original']['Seed'] == row['original']['Seed']
+            and clip['original']['BoardCode'] == row['original']['BoardCode']
+            and all(clip['cursor'][k] == row['cursor'][k] for k in ('tick','inputs','pov','rules','actors'))
+            and clip['paused'] == row['paused'] and clip['authority'] == row['authority'],
+            'Changed workload boundary, viewer or authority')
+    data = before['outputs']
+    require(data['seat'] == row['cursor']['pov'] and data['final'] == row['authority']
+            and data['from'] == start and data['tick'] == row['cursor']['tick'] and data['inputs'] == count
+            and data['observations'] == 1 + data['tick'] - start + count
+            and all(stops.valid_hash(data[k]) for k in ('states', 'views'))
+            and stops.canonical(data) == stops.canonical(after['outputs']), 'Changed workload trajectory')
+
+
+def check_sources(original, compact):
+    # These are different workloads. Check each seal and its live dependencies
+    # independently, then require one implementation for the extraction.
+    from compare_measurements import scenario_batch
+    builds = set()
+    for pin in (original, compact):
+        path = Path(pin['batch'])
+        batch = json.loads(stops.read(path), object_pairs_hook=unique)
+        report = scenario_batch(path, batch)
+        require(report.source == pin['sha256'] and not report.failures, 'Stale workload evidence')
+        builds.add(tuple(batch[k] for k in ('source', 'assembly', 'harness', 'target')))
+    require(len(builds) == 1, 'Different source, checks build or harness across extraction')
+
+
+def extract(row, out, lead):
+    start, command = window(row, lead)
+    key, work = row['key'], workload(row, start)
+    out = out.resolve()
+    require(not out.exists(), 'Use a new private extraction directory')
+    source, compact = out / 'source', out / 'compact'
+    original, _ = run_batch([row], source, [command, work])
+    compare(row, output(source, key))
+    before = output(source, work['key'])
+    replay = source / 'batch' / command['key'] / 'history.rcm'
+    replay_hash = sha(replay)
+    clipped = dict(row, replay=str(replay), cursor=dict(row['cursor'], applied=before['applied'] - before['start']))
+    reduced, _ = run_batch([clipped], compact, [workload(clipped, start)])
+    after = output(compact, work['key'])
+    receipt = compact / 'batch' / key / 'output.log'
+    clip = identity(output(compact, key))
+    require(replay_hash == sha(replay) == clip['cursor']['sourceSha256'], 'Changed extracted recording')
+    check_sources(original, reduced)
+    equivalent(row, clip, before, after, start)
+    # This is a simulator fixture. It cannot inherit a Watch request for the original history.
+    item = dict(key=key, staged=row['staged'], purpose=row['purpose'], requires=['scenario replay'],
+                workload=f"Ticks {start} through {clip['cursor']['tick']} ending at input {clip['cursor']['inputs']}",
+                assertions=['Match state and viewer digests in the compact scenario batch.'],
+                replay=str(replay.relative_to(out)), receipt=str(receipt.relative_to(out)), receiptSha256=sha(receipt))
+    return dict(original=original, compact=reduced, fullBytes=Path(row['replay']).stat().st_size,
+                compactBytes=replay.stat().st_size, full=before, extracted=after), item
 
 
 def main(argv):
@@ -166,14 +259,24 @@ def main(argv):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--verify', type=Path, metavar='NEW_FOLDER', help='Run authoritative replay checks')
     mode.add_argument('--watch-plan', action='store_true', help='Print a Watch batch of complete selected sequences')
+    mode.add_argument('--extract', type=Path, metavar='NEW_FOLDER', help='Extract one exact simulator workload')
+    parser.add_argument('--lead', type=int, metavar='N', help='Number of preceding ticks to include, zero for same-tick')
     opts = parser.parse_args(argv)
+    if (opts.lead is None) != (opts.extract is None):
+        parser.error('Use --extract and --lead together')
     digest = sha(opts.index)
     selected = select(opts.index, opts.keys, opts.find)
     rows = list(resolve(opts.index, selected))
     verification = verify(rows, opts.verify) if opts.verify else None
+    if opts.extract:
+        require(len(rows) == 1, 'Choose one position for extraction')
+        verification, item = extract(rows[0], opts.extract, opts.lead)
     if verification:
         require(list(resolve(opts.index, selected)) == rows, 'Position input changed during replay')
     require(sha(opts.index) == digest, 'Index changed during lookup')
+    if opts.extract:
+        with (opts.extract / 'index.json').open('xb') as stream:
+            stream.write(stops.canonical(dict(version=1, positions=[item])))
     result = watch_plan(rows) if opts.watch_plan else dict(indexSha256=digest, verifiedReplay=verification, positions=rows)
     print(json.dumps(result, allow_nan=False))
 

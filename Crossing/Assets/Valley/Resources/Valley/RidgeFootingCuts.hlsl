@@ -4,10 +4,45 @@
 // nearest-cell data, never filtered, and every edge is tested in local metres.
 TEXTURE2D(_FootingCuts);
 
-void RidgeCutOne(float3 world, int slot, inout float3 contact)
+// _FootingGrid holds the bucket mask, cells per page edge, inverse cell
+// size and observed pad count. Each page starts with its signed coordinates.
+float4 RidgeFootingLoad(int address, uint width)
 {
-    float4 axis = LOAD_TEXTURE2D(_FootingCuts,int2(slot,0));
-    float4 size = LOAD_TEXTURE2D(_FootingCuts,int2(slot,1));
+    // Only packed texel offsets reach this point. The writer caps them at
+    // 2^24-1 and allocates power-of-two rows. Page keys stay signed.
+    uint texel = (uint)address;
+    return LOAD_TEXTURE2D(_FootingCuts,uint2(texel & (width-1u),texel / width));
+}
+
+int RidgeFootingPage(int2 page, int side, uint width)
+{
+    uint h = (uint)page.x*0x9e3779b1u ^ (uint)page.y*0x85ebca77u;
+    int bucket = (int)((h ^ (h >> 16)) & (uint)_FootingGrid.x);
+    int4 range = int4(RidgeFootingLoad(2*(int)_FootingGrid.w+bucket,width));
+    if (range.z == 0 || all(range.xy == page)) return range.z;
+
+    // Only colliding pages in this bucket, sorted by X then Z.
+    // The nonempty half-open interval contains whole page records. Divide
+    // its positive length once, then bisect page numbers, not addresses.
+    int stride = 1+((side*side) >> 2);
+    uint span = (uint)(range.w-range.z);
+    int lo = 1, hi = (int)(span / (uint)stride);
+    UNITY_LOOP while (lo < hi)
+    {
+        int mid = lo + ((hi-lo) >> 1);
+        int address = range.z+mid*stride;
+        int2 key = int2(RidgeFootingLoad(address,width).xy);
+        if (all(key == page)) return address;
+        if (key.x < page.x || (key.x == page.x && key.y < page.y)) lo = mid+1;
+        else hi = mid;
+    }
+    return 0;
+}
+
+float3 RidgeCutOne(float3 world, int slot, uint width)
+{
+    float4 axis = RidgeFootingLoad(slot*2,width);
+    float4 size = RidgeFootingLoad(slot*2+1,width);
     float2 d = world.xz - axis.xy;
     float2 local = float2(dot(d,axis.zw),dot(d,float2(-axis.w,axis.z)));
     float2 left = (1 - abs(local) / size.xy) * _FootingShape.xy - _FootingShape.z;
@@ -21,7 +56,7 @@ void RidgeCutOne(float3 world, int slot, inout float3 contact)
     float apron = saturate(1-edge/max(.001,abs(size.w)));
     float work = smoothstep(-.16,.13,margin.y)*(1-smoothstep(.34,.94,abs(local.x)/size.x));
     float bed = exp2(-6.5*edge)*saturate(8*apron);
-    contact = max(contact,float3(apron,bed,work*apron));
+    return float3(apron,bed,work*apron);
 }
 
 float3 RidgeCutGround(float3 world)
@@ -29,22 +64,29 @@ float3 RidgeCutGround(float3 world)
     float3 contact = 0;
     UNITY_BRANCH if (_FootingGrid.w > 0 && _FlushDeck > .5 && _Surface < 1.5)
     {
-        int2 cell = int2(floor((world.xz-_FootingGrid.xy)*_FootingGrid.z));
         uint width, height;
         _FootingCuts.GetDimensions(width,height);
-        if (all(cell >= 0) && cell.x < (int)width && cell.y < (int)height-2)
+        int side = (int)_FootingGrid.y;
+        int2 cell = int2(floor(world.xz*_FootingGrid.z));
+        int2 page = int2(floor((float2)cell / (float)side));
+        int head = RidgeFootingPage(page,side,width);
+        if (head > 0)
         {
-            int4 entries = int4(LOAD_TEXTURE2D(_FootingCuts,cell + int2(0,2)));
-            if (entries.w < 0)
+            // Signed floor above guarantees each local coordinate in [0,side).
+            int2 inPage = cell-page*side;
+            int channel = inPage.y*side + inPage.x;
+            int entry = (int)RidgeFootingLoad(head+1+(channel >> 2),width)[channel & 3];
+            if (entry > 0) contact = RidgeCutOne(world,entry-1,width);
+            else if (entry < 0)
             {
-                UNITY_LOOP for (int i=0;i<(int)_FootingGrid.w;i++) RidgeCutOne(world,i,contact);
-            }
-            else if (entries.x > 0)
-            {
-                RidgeCutOne(world,entries.x-1,contact);
-                if (entries.y > 0) RidgeCutOne(world,entries.y-1,contact);
-                if (entries.z > 0) RidgeCutOne(world,entries.z-1,contact);
-                if (entries.w > 0) RidgeCutOne(world,entries.w-1,contact);
+                // Exactly this cell's candidates, including the fifth and beyond.
+                float4 ids = RidgeFootingLoad(-entry,width);
+                int count = (int)ids.x;
+                UNITY_LOOP for (int i=1;i<=count;i++)
+                {
+                    if ((i & 3) == 0) ids = RidgeFootingLoad(-entry+(i >> 2),width);
+                    contact = max(contact,RidgeCutOne(world,(int)ids[i & 3]-1,width));
+                }
             }
         }
     }

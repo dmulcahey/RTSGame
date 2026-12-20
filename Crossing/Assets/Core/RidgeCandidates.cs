@@ -31,6 +31,7 @@ namespace Crossing
             }
             private int[] heads = Array.Empty<int>();
             private Link[] links = Array.Empty<Link>();
+            private uint[] friendly = Array.Empty<uint>();
             private int width, height, left, top, used, summary, sight;
             private readonly List<(int Index,int Left,int Top,int Right,int Bottom)> wide = new();
             // Borrowing the storage for a report invalidates physical rows,
@@ -113,16 +114,30 @@ namespace Crossing
                 // Obstructions read only the travel pass. Combat rebuilds
                 // for all targets, including fixed structures, in this pool.
                 bool travel = phase == RidgePhase.Travel;
+                int words=Words-summary;
+                if (!travel)
+                {
+                    int length=RidgeMap.Players*words;
+                    if (friendly.Length<length) friendly=new uint[Math.Max(length,friendly.Length*2)];
+                    else Array.Clear(friendly,0,length);
+                }
                 for (int i=0; i<game.units.Count; ++i)
                 {
                     var actor = game.units[i];
                     if (travel && actor.Speed<=0) continue;
+                    if (!travel) friendly[actor.Seat*words+(i>>5)]|=1u<<(i&31);
                     int r = travel ? Pad(game.Scale,actor.Kind) : RidgeBody.Bound(actor.Kind,game.Scale)+1;
                     Mark(i,Column(actor.X-r),Row(actor.Y-r),Column(actor.X+r),Row(actor.Y+r));
                 }
                 pass = phase;
                 revision = game.Revision;
             }
+
+            // Seat is immutable and the volley preserves roster order until
+            // casualties. Rebuild with the combat grid even at the same count.
+            // Reach, detection and damage eligibility remain live per shot.
+            internal ReadOnlySpan<uint> Friendly(int seat) =>
+                friendly.AsSpan(seat*(Words-summary),Words-summary);
 
             private void Mark(int index,int a,int first,int b,int last)
             {
@@ -206,20 +221,20 @@ namespace Crossing
         // insertion order. Empty rows still select the original full scan.
         private ref struct CandidateRows
         {
-            private readonly ReadOnlySpan<uint> rows;
+            private readonly ReadOnlySpan<uint> rows, excluded;
             private readonly int count, summary;
             private int offset, word;
             private uint bits, present;
-            internal CandidateRows(ReadOnlySpan<uint> rows,int count)
+            internal CandidateRows(ReadOnlySpan<uint> rows,int count,ReadOnlySpan<uint> excluded=default)
             {
-                this.rows=rows; this.count=count; bits=present=0; offset=word=-1;
+                this.rows=rows; this.count=count; this.excluded=excluded; bits=present=0; offset=word=-1;
                 summary=CandidateWords(CandidateWords(count));
             }
             internal int Next() => rows.IsEmpty ? (++offset<count ? offset : -1) : Selected();
 
             private int Selected()
             {
-                if (bits==0)
+                while (bits==0)
                 {
                     while (present==0)
                     {
@@ -228,6 +243,7 @@ namespace Crossing
                     }
                     word=(offset<<5)+TakeBit(ref present);
                     bits=rows[summary+word];
+                    if (!excluded.IsEmpty) bits&=~excluded[word];
                 }
                 return (word<<5)+TakeBit(ref bits);
             }

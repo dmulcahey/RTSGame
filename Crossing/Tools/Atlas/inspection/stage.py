@@ -119,7 +119,7 @@ def watch_lod(files, assets):
     files[sequence] = before(files[sequence], '                var assembly = root == null',
         '''                root ??= actor == null ? null : StopReader<RidgeRoles>(field, "roles").LodEquipment(actor.Id);
                 WatchLod.Follow(lens, shot.actor, shot.name);''')
-    files[sequence] = before(files[sequence], '                    using (var output = File.Open',
+    files[sequence] = before(files[sequence], '                    captures.Capture(target, generation, label, draw, row,',
         '                    row.lod = WatchLod.Capture(root);')
     # Keep the added hooks out of normal clients and the Editor in the same copy.
     hook(client/'RidgeRoles.cs', '        private readonly Transform root;',

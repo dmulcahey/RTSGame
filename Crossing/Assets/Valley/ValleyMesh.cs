@@ -7,7 +7,7 @@ namespace Crossing
 {
     // Geometry is baked into a handful of static draw calls. The moving span has
     // one mesh per independent section, with a pivot at each section's center.
-    internal sealed class ValleyMesh
+    internal sealed partial class ValleyMesh
     {
         // Rigid or skinned objects sharing this batch's local pivot have
         // independent meshes. Create them after the batch transform exists.

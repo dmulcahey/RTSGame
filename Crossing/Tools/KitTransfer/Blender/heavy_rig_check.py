@@ -54,7 +54,45 @@ assert 'new Vector4(hip.x, hip.y, knee.x, knee.y)' in cs
 for name in ('_HeavyLink','_HeavyFoot','_HeavySplay'):
     assert all(name in file for file in (cs,shader,draw))
 assert shader.count('PoseWalker(input.positionOS, input.normalOS, input.joint);')==1
-assert draw.count('#include "WalkerPose.hlsl"')==4
+assert draw.count('#include "WalkerPose.hlsl"')==5
+
+
+def check_deck(roles, company, draw, shader, surface):
+    """Catch channel swaps or a stale command pose on a later inspection draw."""
+    key = '_RidgeDeckPose'
+    assert f'Shader.PropertyToID("{key}")' in company
+    assert re.search(key + r'\([^\n]+\)\s*=\s*\(0,0,0,0\)', draw), 'Missing procedural default'
+    assert f'UNITY_DEFINE_INSTANCED_PROP(float4, {key})' in shader
+    assert f'UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, {key})' in shader
+    assert 'new Vector4(1 - 2 * tilt.x * tilt.x, 2 * tilt.x * tilt.w, bounce, sway)' in roles
+    assert 'bool shared = motionClass == 1;' in company and 'draw.matProps = shared ? posed : procedural;' in company
+    assert 'if (shared) deckPoses[n] = walker.Deck;' in company
+    assert 'if (properties == posed || properties == vectors?.Posed) properties.SetVectorArray(DeckPose,deckPoses);' in company
+    assert all(part in shader for part in ('if (deck.x == 0)', 'float2 tilt = deck.xy;',
+                                          'float bounce = deck.z;', 'float sway = deck.w;'))
+    for vertex in (shader, surface, draw):
+        assert 'PoseWalker(input.positionOS, input.normalOS, input.joint);' in vertex
+    passes = re.findall(r'Name "([^"]+)".*?HLSLPROGRAM(.*?)ENDHLSL', draw, re.S)
+    assert {'Walker','ShadowCaster','DepthOnly','DepthNormals','MotionVectors'} <= {name for name,_ in passes}
+    for name, program in passes:
+        assert '#pragma multi_compile_instancing' in program and '#include "WalkerPose.hlsl"' in program, name
+    motion = dict(passes)['MotionVectors']
+    for source in (motion,dict(passes)['ShadowCaster']):
+        assert 'PoseWalker(input.positionOS, input.normalOS, input.joint);' in source
+    for name in ('Gait','Deck','Support','Plant','Swing'):
+        key = '_RidgeOld' + name
+        assert f'Shader.PropertyToID("{key}")' in company
+        assert f'UNITY_ACCESS_INSTANCED_PROP(WalkerHistory, {key})' in motion
+    assert 'prevObjectToWorld = valid ? old.Pose : walker.Pose;' in company
+    assert 'gait[n] = valid ? old.Gait : new Vector4(0,0,0,-1);' in company
+    assert 'output.previousCS = output.currentCS;' in motion and 'if (gait.w >= 0)' in motion
+    assert 'PoseWalkerAt(previous,normal,input.joint,gait,' in motion
+    assert 'mul(_PrevViewProjMatrix, mul(UNITY_PREV_MATRIX_M,float4(previous,1)))' in motion
+    assert 'CalcNdcMotionVectorFromCsPositions(input.currentCS,input.previousCS)' in motion
+
+
+check_deck(roles, (root/'Crossing/Assets/Client/RidgeCompany.cs').read_text(), draw, shader,
+           (walk/'Resources/WalkerSurface.hlsl').read_text())
 assert 'Vector2 ankle = HeavyAnkle(farShore);' in cs
 assert 'paint.SetVector("_HeavySplay", HeavySplay(farShore));' in cs
 ankle=cs.split('Vector2 HeavyAnkle(bool shore) =>',1)[1].split(';',1)[0]

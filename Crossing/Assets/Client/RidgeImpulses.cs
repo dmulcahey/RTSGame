@@ -28,21 +28,23 @@ namespace Crossing
                 ? FinishKind.Ceramic : FinishKind.Basalt;
         }
 
-        private readonly struct Gun
+        internal readonly struct Gun
         {
-            internal readonly AnimationCurve Taper;
+            internal readonly uint Profile;
             internal readonly Color Breech, Tip, LightColour;
             internal readonly float Weight, Duration;
             internal readonly bool Heavy, Bronze;
             internal bool RailShot => Bronze && !Heavy;
 
-            internal Gun(FinishKind finish, Hull mount)
+            internal static Gun FromProfile(uint profile) => new((profile & 1u) != 0, (Hull)(profile >> 1));
+
+            internal Gun(bool slate, Hull mount)
             {
-                bool slate = Bronze = finish == FinishKind.Basalt;
+                Bronze = slate;
+                Profile = ((uint)mount << 1) | (slate ? 1u : 0u);
                 Heavy = mount == Hull.Heavy;
                 Weight = Heavy ? 1.28f : mount == Hull.Base || mount == Hull.Tower ? 1.10f :
                     mount == Hull.Cutter ? (slate ? .97f : 1.22f) : mount == Hull.Patrol ? .88f : .73f;
-                Taper = slate ? Rail : Slit;
                 // These are visual decay times, independent of weapon rate.
                 // The pale puff goes dark early, the amber rail leaves a longer ember.
                 Duration = slate ? (Heavy ? .102f : .126f * Weight) : .084f * Weight;
@@ -55,8 +57,17 @@ namespace Crossing
 
             // A single line covers the resolved segment. Tapers read in
             // opposite ways even with the colour removed.
-            private static readonly AnimationCurve Rail = AnimationCurve.Linear(0, .90f, 1, 1.14f);
-            private static readonly AnimationCurve Slit = AnimationCurve.Linear(0, 1.17f, 1, .89f);
+            private const float RailStart = .90f, RailEnd = 1.14f, SlitStart = 1.17f, SlitEnd = .89f;
+            internal float StartScale => Bronze ? RailStart : SlitStart;
+            internal float EndScale => Bronze ? RailEnd : SlitEnd;
+            internal float Tiling => (RailShot ? -1 : 1) / Weight;
+            internal float Range => Weight * (Bronze ? 1.56f : 1.94f);
+            internal AnimationCurve Taper => Bronze ? Curves.Rail : Curves.Slit;
+            private static class Curves
+            {
+                internal static readonly AnimationCurve Rail = AnimationCurve.Linear(0, RailStart, 1, RailEnd);
+                internal static readonly AnimationCurve Slit = AnimationCurve.Linear(0, SlitStart, 1, SlitEnd);
+            }
         }
 
         private static readonly Color
@@ -120,11 +131,11 @@ namespace Crossing
         }
 
         private void Discharge(DuelView view, Contact actor, Vector3 ground, Vector3 port, Vector3 hit,
-            float now, int recipient)
+            float now, in BattleEvent shot)
         {
             var finish = Finish(view, actor);
-            var gun = new Gun(finish, actor.Kind);
-            Streak(port, hit, now, gun, actor.Id, recipient);
+            var gun = new Gun(finish == FinishKind.Basalt, actor.Kind);
+            Streak(port, hit, now, gun, shot);
             int count = Mathf.Min(receiptLimit, Quantity(4));
             if (count == 0) return;
 
@@ -432,12 +443,16 @@ namespace Crossing
 
         // Continuous condition only. The owner of the observed structure
         // controls retirement, including same-tick fog and occupant changes.
+        private static Response VentResponse(bool ceramic, bool critical) =>
+            ceramic ? (critical ? Vapour : Mist) : (critical ? Soot : Exhaust);
+
+        private static int VentInterval(bool critical) => critical ? 3 : 5;
+
         private void VentSmoke(DuelView view, Contact body, ParticleSystem emitter, Vector3 vent, bool critical)
         {
-            if (Finish(view, body) == FinishKind.Ceramic)
-                Burst(emitter, vent, new Vector3(.13f, 1, .08f), critical ? Vapour : Mist);
-            else
-                Burst(emitter, vent, new Vector3(.58f, 1, .20f), critical ? Soot : Exhaust);
+            bool ceramic = Finish(view, body) == FinishKind.Ceramic;
+            Burst(emitter, vent, ceramic ? new Vector3(.13f, 1, .08f) : new Vector3(.58f, 1, .20f),
+                VentResponse(ceramic, critical));
         }
 
         // Transfer is inferred only from two owner snapshots. The active

@@ -12,6 +12,8 @@ namespace Crossing
         // change the installed capacity, or infer a route across a crossing.
         private static void FormationDestinations()
         {
+            Require(RidgeFormation.RegionalMinimum>1 && RidgeFormation.RegionalMinimum<=RidgeCapacity.Mobile,
+                "Regional assignment is unreachable from the installed mobile roster");
             var scale=RidgeScale.Default;
             int pitch=scale.Gap(Hull.Worker,Hull.Worker);
             var empty=Array.Empty<Member>();
@@ -33,7 +35,8 @@ namespace Crossing
                 // The existing diamond inspects every pending member for each
                 // successful candidate. This is its exact open equal-gap case,
                 // before counting reservation comparisons and removals.
-                int slots=Math.Min(count,1+2*24*25);
+                int rings=RidgeFormation.DiamondRings;
+                int slots=Math.Min(count,1+2*rings*(rings+1));
                 long visits=(long)slots*(2*count-slots+1)/2;
                 var crowded=members.Select(m=>new Member(m.Id,m.Kind,0,0)).ToArray();
                 var spread=RidgeFormation.Assign(scale,pitch,crowded,empty,Open,0,0,0,0);
@@ -78,6 +81,7 @@ namespace Crossing
             catch (ArgumentException) { rejected=true; }
             Require(rejected,"Duplicate ID accepted");
             Console.WriteLine("PASS formation solver translation, rotation, mixed clearances, crossing, reinforcement and refusal IDs");
+            FormationWork(scale,pitch);
         }
 
         // Independent x sweep. Check the test fixture itself catches overlap.

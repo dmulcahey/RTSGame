@@ -189,6 +189,26 @@ def progress(folder):
     return dict(tick=None, applied=None, lastStep=None, pending='startup', acknowledgement=None)
 
 
+def backend_inputs(contents):
+    """Bind exactly one player backend and require the diagnostic entry points."""
+    data = contents / 'Resources/Data'
+    mono = [data/'Managed'/name for name in ('Assembly-CSharp.dll','Crossing.Core.dll','Crossing.Link.dll')]
+    native = contents/'Frameworks/GameAssembly.dylib'
+    metadata = data/'il2cpp_data/Metadata/global-metadata.dat'
+    missing = 'Rebuild with the Watch overlay first'
+    if native.exists() or metadata.exists():
+        require(not any(p.exists() for p in mono), 'Ambiguous player backend')
+        payload = read(metadata)
+        require(native.is_file() and not native.is_symlink() and native.stat().st_size > 0
+                and payload.startswith(b'\xaf\x1b\xb1\xfa')
+                and all(symbol in payload for symbol in (b'ReplaySequence', b'StopFingerprint',
+                                                          b'Assembly-CSharp', b'Crossing.Core', b'Crossing.Link')), missing)
+        return [native, metadata]
+    require(b'ReplaySequence' in read(mono[0]) and b'StopFingerprint' in read(mono[1])
+            and mono[2].is_file(), missing)
+    return mono
+
+
 def bind(folder, request_path, source, player, root, player_hash):
     # This preflight is local to the optional overlay. The existing single stop needs no extra dependencies.
     import numpy
@@ -211,20 +231,18 @@ def bind(folder, request_path, source, player, root, player_hash):
     (folder/'sequence.json').write_bytes(canonical(plan))
     if 'inspection' in spec:
         (folder/'inspection.json').write_bytes(canonical(spec['inspection']))
-    managed = player.parents[1] / 'Resources/Data/Managed'
     inputs = [player, receipt, Path(__file__), Path(__file__).with_name('watch.py'),
               INSPECTION/'stop_geometry.py', INSPECTION/'verify.py', INSPECTION/'check_workers.py',
               INSPECTION.parent/'regions/atlas_regions.py',
               INSPECTION.parent/'motion/envelope.py', INSPECTION.parents[1]/'KitTransfer/conifers.py',
-              root/'Crossing/Assets/Client/WatchDiagnostics.cs',root/'Crossing/Assets/Client/WatchReplayDiagnostics.cs']
+              root/'Crossing/Assets/Client/WatchDiagnostics.cs',root/'Crossing/Assets/Client/WatchReplayDiagnostics.cs',
+              root/'Crossing/Assets/Client/WatchReadbacks.cs',root/'Crossing/Assets/Client/WatchReadbackOrder.cs']
     if 'session' in spec:
         import scale_session
         require(scale_session.check_build() == spec['session']['build'] and
                 sha(read(scale_session.SOURCE)) == spec['session']['revision'], 'Wrong scale build or revision')
         inputs += [Path(scale_session.__file__), scale_session.SEAL]
-    inputs += [managed / name for name in ('Assembly-CSharp.dll','Crossing.Core.dll','Crossing.Link.dll')]
-    require(b'ReplaySequence' in read(managed/'Assembly-CSharp.dll') and
-            b'StopFingerprint' in read(managed/'Crossing.Core.dll'), 'Rebuild with the Watch overlay first')
+    inputs += backend_inputs(player.parents[1])
     identity = dict(player=player_hash, inputs={p.name:sha(read(p)) for p in inputs},
                     numpy=numpy.__version__, pillow=PIL.__version__, request=sha(request),
                     sequence=sha(canonical(plan)), source=source)
@@ -331,9 +349,7 @@ def check_row(row, shot, item, plan_hash, source):
     require(events == sorted(set(events)) and all(0 < e <= row['serial'] for e in events) and
             len(row['cue']) == 4 and min(row['cue']) >= 0 and
             0 <= row['through'] <= row['cue'][0] <= row['serial'], f'{name} invalid event stream or cutoff')
-    if shot['action'] in ('seek','switch'):
-        require(row['through'] == row['serial'] and row['cue'][1:] == [0,0,0],
-                f'{name} stale particles, traces or lights after cut')
+    check_cut(row, shot['action'])
     if '-inspect-' not in name:
         require(row['channel'] == row['environment'] == 0, f'{name} inspection state leaked')
     for part in row['parts']:
@@ -341,6 +357,20 @@ def check_row(row, shot, item, plan_hash, source):
                 and numbers(part['bounds'],6) and all(a<=b for a,b in zip(part['bounds'],part['bounds'][3:]))
                 and (part['tier'] >= 0 if part['group'] else part['tier'] == -1),
                 f'{name} invalid part, tier or stale draw witness')
+
+
+def check_cut(row, action):
+    owners = row.get('plumes', [])
+    cut = action in ('seek', 'switch')
+    require(type(owners) is list and (cut or not owners), 'Unexpected plume attribution')
+    if cut:
+        # The player checks eligibility, emission tick and exact count per
+        # emitter. The receipt must account for every particle after the cut.
+        contacts = set(row['contacts'])
+        require(all(type(actor) is int and actor in contacts for actor in owners),
+                f"{row['name']} unobserved damage plume")
+        require(row['through'] == row['serial'] and row['cue'][1:] == [len(owners),0,0],
+                f"{row['name']} stale particles, traces or lights after cut")
 
 
 def decode(folder, row):

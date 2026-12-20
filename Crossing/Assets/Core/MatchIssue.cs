@@ -1,4 +1,3 @@
-#if UNITY_EDITOR || DEVELOPMENT_BUILD || CROSSING_DIAGNOSTICS || NET7_0_OR_GREATER
 #nullable enable
 using System;
 using System.Collections.Generic;
@@ -85,7 +84,7 @@ namespace Crossing
 
     // Plain serializable fields support the player's existing JSON serializer.
     // The private recording is authoritative. Everything displayed in the sidecar
-    // is taken from one filtered report or this viewer's own order history.
+    // uses only this viewer's filtered reports, order history and local diagnostics.
     [Serializable]
     public sealed class MatchIssue
     {
@@ -111,6 +110,20 @@ namespace Crossing
             public int tick, unit, ticket;
             public string action, stage, reason;
         }
+        // Unity LateUpdate wall intervals. Neither presentation timestamps nor
+        // GPU or command latency. Live reports do not carry an applied cursor.
+        [Serializable] public struct FlightFrame
+        {
+            public int frame, viewer, tick, applied, revision, contacts, events, eventSerial, effectsThrough;
+            public int pendingOrders, collections;
+            public double wall;
+            public float gapMs, x, y, z, distance, pitch, yaw;
+            public bool paused;
+        }
+        public const int HistoryFrames=600, RecoveryFrames=60;
+        public const float HitchMs=100;
+        public FlightFrame[] flight=Array.Empty<FlightFrame>();
+        public int hitchFrame=-1;
 
         public string description = "", build = "", engine = "", quality = "", graphics = "";
         public float[] pose = Array.Empty<float>(), eye = Array.Empty<float>();
@@ -160,6 +173,11 @@ namespace Crossing
         {
             if (source.Staged || source.EndTick != tick || replay && source.InputCount != applied)
                 throw new InvalidDataException("Capture cursor changed.");
+            if (flight.Length>HistoryFrames+RecoveryFrames || flight.Any(f =>
+                f.viewer!=viewer || f.tick<source.StartTick || f.tick>tick ||
+                (replay ? f.applied<source.Position(f.tick,true) || f.applied>source.Position(f.tick)
+                        : f.applied!=-1)))
+                throw new InvalidDataException("Diagnostic window outside the captured perspective or cursor.");
             applied = source.InputCount;
             inputs = applied - source.Position(tick, true);
             var cursor = source.Open(tick, applied);
@@ -262,4 +280,3 @@ namespace Crossing
         }
     }
 }
-#endif

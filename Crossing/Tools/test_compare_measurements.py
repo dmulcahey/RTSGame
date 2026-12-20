@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 import compare_measurements as pairs
 
@@ -171,6 +173,94 @@ class Comparisons(unittest.TestCase):
             status, report = invoke()
             self.assertEqual((status, report["status"]), (2, "invalid"))
             path.write_bytes(before)
+
+
+class Design(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / "request.json"
+        self.items = {key: pairs.Evidence(key, dict(kind="watch", viewport=[1440, 900]),
+                                         dict(wear=wear, visibility=visibility), dict(pixels="same"))
+                      for key, wear, visibility in (("a", "region", "shared"), ("b", "full", "shared"),
+                                                     ("c", "region", "split"))}
+        self.first = dict(baseline="a", candidate="b", cost=3, factor="wear", split=["wear"])
+        self.second = dict(baseline="a", candidate="c", cost=2, factor="visibility", split=["visibility"])
+        self.request = dict(remaining=["visibility", "wear", "other"], budget=3, pairs=[self.first, self.second])
+
+    def run_design(self, **changes):
+        self.path.write_text(json.dumps(dict(self.request, **changes)))
+        with patch.object(pairs, "load", side_effect=lambda p: self.items[p.name]) as load:
+            result = pairs.design(self.path)
+            self.assertLessEqual(load.call_count, 3)
+            return result
+
+    def test_cheapest_distinguishing_pair_or_stop(self):
+        self.assertEqual(self.run_design()["next"]["candidate"], "c")
+        self.second["split"] = self.request["remaining"]
+        self.assertEqual(self.run_design()["next"]["candidate"], "b")
+        self.assertEqual(self.run_design(budget=2)["stop"], "budget")
+        self.first["split"] = []
+        self.assertEqual(self.run_design()["stop"], "no distinguishing pair")
+        self.assertEqual(self.run_design(remaining=["wear"])["stop"], "decisive")
+
+    def test_invalid_cost_unknown_hypothesis_mismatch_and_failed_control(self):
+        for change in (dict(cost=-1), dict(cost=True), dict(cost=float("nan")), dict(factor="unknown"),
+                       dict(split=["unknown"]), dict(split=["wear", "wear"]), dict(extra=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.run_design(pairs=[dict(self.first, **change)])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.run_design(pairs=[self.first, self.first])
+        self.items["b"].identity["viewport"] = [700, 900]
+        with self.assertRaisesRegex(ValueError, "viewport"):
+            self.run_design()
+        self.items["b"].identity = self.items["a"].identity
+        self.items["b"].outcomes["pixels"] = "changed"
+        with self.assertRaisesRegex(ValueError, "matched"):
+            self.run_design()
+
+    def test_held_factor_is_ineligible_even_if_cheapest(self):
+        with patch.object(pairs, "reconsider", return_value=dict(config={"visibility": "split"}, reconsider=False)):
+            self.assertEqual(self.run_design(holds=[{}])["next"]["candidate"], "b")
+
+    def test_exact_format_capability_ignores_scene_and_other_formats(self):
+        original = (b"Initializing Metal device caps: Apple\n"
+                    b"RIVER SUPPORT format=packed render=True sample=False linear=False blend=True "
+                    b"combined=False missing=Sample, Linear\n")
+        ready = original.replace(b"False", b"True").replace(b"Sample, Linear", b"None")
+        unrelated = original + b"UI and scene changed\n" + ready.replace(b"packed", b"other")
+        self.assertEqual(pairs.metal_support("packed", unrelated), dict(missing="Sample, Linear", combined="False"))
+        self.assertEqual(pairs.metal_support("packed", ready), dict(missing="None", combined="True"))
+        for invalid in (original + ready, original.replace(b"packed", b"other"),
+                        original.replace(b"sample=False", b"sample=True")):
+            with self.assertRaises(ValueError):
+                pairs.metal_support("packed", invalid)
+
+    def test_named_digest_only_reopens_its_specific_failure(self):
+        case = self.root / "case"
+        case.mkdir()
+        manifest = b'{"version":1,"wear":"full"}'
+        (case/"experiment.json").write_bytes(manifest)
+        target = self.root / "module.dll"
+        target.write_bytes(b"source")
+        identity = json.dumps(dict(inputs={target.name:pairs.sha(b"source"), "ui.dll":pairs.sha(b"ui")})).encode()
+        (case/"identity.json").write_bytes(identity)
+        receipt = dict(complete=True, experiment=pairs.sha(manifest),
+                       results=[dict(key="case", status=1, identity=pairs.sha(identity))],
+                       failureGroups=[dict(keys=["case"], cause="Cannot load module.dll in player")])
+        def check(file):
+            hold = dict(case="case", dependency=file.name, current=file.name, sha256=pairs.sha(file.read_bytes()))
+            with patch.object(pairs.stops, "batch_receipt", return_value=receipt), \
+                    patch.dict("sys.modules", watch_experiment=SimpleNamespace(decode=json.loads)):
+                return pairs.reconsider(self.root, hold)["reconsider"]
+        self.assertFalse(check(target))
+        ui = self.root / "ui.dll"
+        ui.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "Unrelated"):
+            check(ui)
+        target.write_bytes(b"replacement")
+        self.assertTrue(check(target))
 
 
 if __name__ == "__main__":

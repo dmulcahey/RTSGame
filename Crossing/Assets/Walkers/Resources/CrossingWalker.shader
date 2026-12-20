@@ -11,6 +11,12 @@ Shader "Crossing/RescueWalker"
         _HeavyPlant("Heavy contact frame", Vector) = (0,0,0,0)
         _HeavySwing("Heavy airborne frame", Vector) = (0,0,0,0)
         [HideInInspector] _RidgeSupport("Per-leg deck contact", Vector) = (0,0,0,0)
+        [HideInInspector] _RidgeDeckPose("Chassis tilt, bounce and sway", Vector) = (0,0,0,0)
+        [HideInInspector] _RidgeOldGait("Previous stride, weight, loss, time", Vector) = (0,0,0,-1)
+        [HideInInspector] _RidgeOldDeck("Previous chassis pose", Vector) = (0,0,0,0)
+        [HideInInspector] _RidgeOldPlant("Previous contact frame", Vector) = (0,0,0,0)
+        [HideInInspector] _RidgeOldSwing("Previous airborne frame", Vector) = (0,0,0,0)
+        [HideInInspector] _RidgeOldSupport("Previous deck contact", Vector) = (0,0,0,0)
         _Stride("Travel in metres", Float) = 0
         _Motion("Walking weight", Float) = 1
         _UnitSerial("Fleet index", Float) = 0
@@ -89,6 +95,73 @@ Shader "Crossing/RescueWalker"
             #pragma fragment EmptyFragment
             #pragma multi_compile_instancing
             #include "WalkerPose.hlsl"
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "MotionVectors"
+            Tags { "LightMode"="MotionVectors" }
+            ColorMask RG
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex WalkerMotion
+            #pragma fragment WalkerVelocity
+            #pragma multi_compile_instancing
+            #include "WalkerPose.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/MotionVectorsCommon.hlsl"
+
+            // Separate from the current instance buffer. Other passes never
+            // consume a second pose or incur a second link solve.
+            UNITY_INSTANCING_BUFFER_START(WalkerHistory)
+                UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeOldGait)
+                UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeOldDeck)
+                UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeOldPlant)
+                UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeOldSwing)
+                UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeOldSupport)
+            UNITY_INSTANCING_BUFFER_END(WalkerHistory)
+
+            struct WalkerMotionSample
+            {
+                float4 positionCS : SV_POSITION;
+                float4 currentCS : TEXCOORD0;
+                float4 previousCS : TEXCOORD1;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+                UNITY_VERTEX_OUTPUT_STEREO
+            };
+
+            WalkerMotionSample WalkerMotion(WalkerVertex input)
+            {
+                WalkerMotionSample output = (WalkerMotionSample)0;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_TRANSFER_INSTANCE_ID(input,output);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(output);
+                float3 previous = input.positionOS;
+                float3 normal = input.normalOS;
+                PoseWalker(input.positionOS, input.normalOS, input.joint);
+                output.positionCS = TransformObjectToHClip(input.positionOS);
+                output.currentCS = mul(_NonJitteredViewProjMatrix, mul(UNITY_MATRIX_M,float4(input.positionOS,1)));
+                output.previousCS = output.currentCS;
+                float4 gait = UNITY_ACCESS_INSTANCED_PROP(WalkerHistory, _RidgeOldGait);
+                UNITY_BRANCH if (gait.w >= 0)
+                {
+                    PoseWalkerAt(previous,normal,input.joint,gait,
+                        UNITY_ACCESS_INSTANCED_PROP(WalkerHistory, _RidgeOldDeck),
+                        UNITY_ACCESS_INSTANCED_PROP(WalkerHistory, _RidgeOldSupport),
+                        UNITY_ACCESS_INSTANCED_PROP(WalkerHistory, _RidgeOldPlant),
+                        UNITY_ACCESS_INSTANCED_PROP(WalkerHistory, _RidgeOldSwing));
+                    output.previousCS = mul(_PrevViewProjMatrix, mul(UNITY_PREV_MATRIX_M,float4(previous,1)));
+                }
+                return output;
+            }
+
+            float4 WalkerVelocity(WalkerMotionSample input) : SV_Target
+            {
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+                if (input.previousCS.w <= 0) return 0;
+                return float4(CalcNdcMotionVectorFromCsPositions(input.currentCS,input.previousCS),0,0);
+            }
             ENDHLSL
         }
 

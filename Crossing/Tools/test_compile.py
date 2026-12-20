@@ -28,6 +28,16 @@ class Catalogue(unittest.TestCase):
             (root/path).parent.mkdir(parents=True, exist_ok=True)
             (root/path).write_bytes(data)
 
+    def test_deprecated_unity_build_condition_fails_before_import(self):
+        path = self.project/'Example.cs'
+        for directive in ('#if UNITY_EDITOR || DEVELOPMENT_BUILD', '\t# elif !(DEVELOPMENT_BUILD)'):
+            path.write_text('\ufeff// sample\n' + directive + '\n#endif\n')
+            with self.assertRaisesRegex(ValueError, r'Example.cs:2 UAC0009'):
+                preflight.check_variants([path])
+        path.write_text('// #if DEVELOPMENT_BUILD\n#if CROSSING_DIAGNOSTICS // DEVELOPMENT_BUILD\n'
+                        '#elif OUR_DEVELOPMENT_BUILD\n#endif\n')
+        preflight.check_variants([path])
+
     def test_watch_partial_sources_checked_once_in_their_real_assembly(self):
         staged = self.project/'Assets/Client/WatchSequence.cs'
         units = {'Client':[staged], 'Core':[]}

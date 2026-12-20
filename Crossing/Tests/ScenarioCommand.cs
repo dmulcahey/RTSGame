@@ -13,7 +13,10 @@ namespace Crossing
     {
         private const string Usage = @"Tools/scenario.sh verify MATCH
                   replay MATCH [--at T] [--applied N | --inputs N] [--case CASE]
-                  fork MATCH --at T --output FILE [--applied N | --inputs N] [--ticks N] [--ai recorded|none|west|east|both]
+                  replay MATCH --work-from T --seat 0|1 [--at T] [--applied N | --inputs N] [--sample-forks N]
+                  replay MATCH --why ACTOR --seat 0|1 --field NAME [--change first|last]
+                         [--at T] [--applied N | --inputs N] [--from T] [--from-applied N]
+                  fork MATCH --at T --output FILE [--applied N | --inputs N] [--ticks N] [--ai recorded|none|west|east|both] [--end-applied N]
                   run CASE MATCH [--output ROOT]
                   migrate CASE MATCH [--baseline PRIOR] [--output ROOT]
                   upgrade RECORDING_OR_COPIED_SAVE --output PRIVATE_ROOT
@@ -24,6 +27,12 @@ namespace Crossing
 --stage-unit records a labelled physical inspection fixture for one or two same-faction ground units.
 --applied counts inputs since the archive began. Watch --inputs counts inputs within this tick.
 Omit both for the end of the tick. --case resolves the script's opening seat and actors without running steps.
+--end-applied is an absolute recorded fork endpoint. --work-from starts before that tick's inputs.
+Work digests and optional per-thread allocation samples are private checks, never player reports.
+--why checks the current sighting only. Start at the observer cut with --from and --from-applied.
+The default is the first change in the last second. Null means no reportable change.
+Fields include X, Y, Health, Heading and owner-only State, Jamming, RallyX, RallyY,
+TargetX, TargetY, Queued and QueueTicks. A preceding order alone does not establish a cause.
 All artifacts are private. Exports require new files. Successful migrations and failures get separate folders.";
 
         private sealed class Arguments
@@ -164,6 +173,22 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             Console.Write(Json(Summary(source)));
                             break;
                         }
+                        int actor = command == "replay" ? a.Number("why", -1) : -1;
+                        if (actor != -1)
+                        {
+                            int seat = a.Number("seat", -1, 1), at = a.Number("at", source.EndTick);
+                            string field = a.Flag("field") ?? throw new ArgumentException("Select --field NAME.");
+                            string change = a.Flag("change") ?? "first";
+                            int stop = a.Number("applied", -1), within = a.Number("inputs", -1);
+                            int from = a.Number("from", Math.Max(source.StartTick, at - Duel.Rate));
+                            int start = a.Number("from-applied", -1);
+                            a.End();
+                            // Do not append the ordinary replay's both-seat history or counts.
+                            var result = RestoreArchive(bytes, source, () =>
+                                ReplayCause.Query(source, seat, actor, field, change, from, start, at, stop, within));
+                            Console.Write(Json(new { seat, actor, field, change, at, result }));
+                            break;
+                        }
                         string? script = command == "replay" ? a.Flag("case") : null;
                         var scene = script == null ? default : ScenarioScript.Opening(ScenarioUpgrade.Convert(Text(Read(script, Limit))));
                         int tick = a.Number("at", script != null ? scene.Tick : command == "fork" ? -1 : source.EndTick);
@@ -173,6 +198,16 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             a.Number("applied", script != null && inputs == -1 ? scene.Applied : -1), inputs);
                         if (command == "replay")
                         {
+                            int from = a.Number("work-from", -1);
+                            if (from != -1 && script == null)
+                            {
+                                int seat = a.Number("seat", -1, 1), samples = a.Number("sample-forks", 0, 32);
+                                a.End();
+                                Console.Write(Json(RestoreArchive(bytes, source, () =>
+                                    ReplayWork.Query(source, seat, from, tick, applied, samples))));
+                                break;
+                            }
+                            if (from != -1) throw new ArgumentException("Use --seat, not --case, with --work-from.");
                             a.End();
                             if (script != null && (scene.Tick != tick || applied != (scene.Applied == -1 ? last : scene.Applied)))
                                 throw new ArgumentException("Replay position conflicts with the case opening.");
@@ -200,8 +235,9 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         string destination = Output(a);
                         string policy = a.Flag("ai") ?? "recorded";
                         int ticks = a.Number("ticks", 0, 1_000_000);
+                        int end = policy == "recorded" ? a.Number("end-applied", -1) : -1;
                         a.End();
-                        Export(destination, RestoreArchive(bytes, source, () => Branch(source, tick, applied, ticks, policy)));
+                        Export(destination, RestoreArchive(bytes, source, () => Branch(source, tick, applied, ticks, policy, end)));
                         break;
                     }
                     default: throw new ArgumentException(Usage);
@@ -210,6 +246,13 @@ All artifacts are private. Exports require new files. Successful migrations and 
             }
             catch (Exception e)
             {
+                // A failed scoped replay can contain a private directive in its
+                // exception. Keep full diagnostics in the original private bundle.
+                if (e is InvalidDataException && args[0] == "replay" && args.Contains("--why"))
+                {
+                    Console.Error.WriteLine("Scenario failed. The recording did not pass replay validation.");
+                    return 2;
+                }
                 Console.Error.WriteLine("Scenario failed. " + e.Message);
                 if (e.Data["ScenarioFolder"] is string folder)
                     Console.Error.WriteLine("First failure bundle " + Quote(folder));
@@ -363,10 +406,10 @@ All artifacts are private. Exports require new files. Successful migrations and 
             Console.Write(Json(Summary(check)));
         }
 
-        internal static RecordedMatch Branch(RecordedMatch source, int tick, int applied, int ticks, string policy)
+        internal static RecordedMatch Branch(RecordedMatch source, int tick, int applied, int ticks, string policy, int end = -1)
         {
             if (policy == "recorded")
-                return source.Window(tick, checked(tick + ticks), applied, ticks == 0 ? applied : -1);
+                return source.Window(tick, checked(tick + ticks), applied, ticks == 0 && end == -1 ? applied : end);
             if (policy is not ("none" or "west" or "east" or "both")) throw new ArgumentException("Unknown --ai policy.");
             var game = source.Fork(tick, applied);
             using var recording = game.Record(source.SnapshotEvery, source.FingerprintEvery);

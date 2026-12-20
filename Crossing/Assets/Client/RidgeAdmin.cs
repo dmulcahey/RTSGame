@@ -504,9 +504,7 @@ namespace Crossing
             string detail = RidgeEffects.Detail == 0 ? "Off" : RidgeEffects.Detail == 1 ? "Reduced" : "Full";
             AdminButton(new Rect(left + 224, y + 712, 275, 43), "Effects detail    /    " + detail,
                 () => RidgeEffects.Detail = (RidgeEffects.Detail + 1) % 3, enabled: !adminNaming);
-#if UNITY_EDITOR || DEVELOPMENT_BUILD || CROSSING_DIAGNOSTICS
             if (live && issueDraft != null) DrawIssue(issueDraft);
-#endif
         }
 
         private void DrawAdminIndex(RidgeConfig cfg, DuelView? v, bool live, float y)
@@ -880,12 +878,8 @@ namespace Crossing
                         () => RequestAdmin(new Directive(Maneuver.Pause, v.Paused ? 0 : 1)), enabled: free);
                     AdminButton(new Rect(x + 164, y + 8, 163, 43), "Step 1 tick",
                         () => RequestAdmin(new Directive(Maneuver.Step)), enabled: free && v.Paused);
-#if UNITY_EDITOR || DEVELOPMENT_BUILD || CROSSING_DIAGNOSTICS
                     if (v.Paused) IssueButtons(x + 335, y + 8, v);
-                    else
-#endif
-                    ui.Text(new Rect(x + 341, y + 8, 269, 43), v.Paused ?
-                        "Step once and stay paused." : "Pause to step one tick.", 16, Quiet);
+                    else ui.Text(new Rect(x + 341, y + 8, 269, 43), "Pause to step one tick.", 16, Quiet);
                 }
                 bool valid = v != null || adminError.Length == 0;
                 AdminButton(new Rect(x, y + 62, 160, 43), live ? "Save rules as…" : "Save as…",

@@ -296,7 +296,13 @@ class Views(unittest.TestCase):
             code = (project/'Assets/Client/RidgeCompany.cs').read_text()
             self.assertIn('WatchLod.Submitted',code)
             self.assertFalse(code.startswith('#if'))
-            self.assertIn('WatchLod.Capture',(project/'Assets/Client/WatchSequence.cs').read_text())
+            sequence = (project/'Assets/Client/WatchSequence.cs').read_text()
+            enqueue = sequence.index('captures.Capture(')
+            self.assertLess(sequence.index('row.lod = WatchLod.Capture(root)'), enqueue)
+            probe = sequence.index('session.Probe(folder, planHash)')
+            self.assertIn('captures.Drain()', sequence[enqueue:probe])
+            end = sequence.index('acknowledgement = "completed"')
+            self.assertIn('captures.Drain()', sequence[probe:end])
             for name in ['WatchLod','WatchSequence']:
                 self.assertTrue((project/f'Assets/Client/{name}.cs').read_text().startswith('#if CROSSING_DIAGNOSTICS'))
 

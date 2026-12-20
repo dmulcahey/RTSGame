@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using Object = UnityEngine.Object;
+using static Crossing.RidgeWearUpload;
 
 namespace Crossing
 {
@@ -12,17 +13,17 @@ namespace Crossing
     {
         // A public 8 m grid addresses at most 255 active patches. Each has
         // a one-texel gutter for filtering. R is compaction, G is char.
-        private const int Metres=8, Samples=6, Span=Metres*Samples, Pitch=Span+2;
-        private const int Row=16, Size=Row*Pitch;
-        private readonly int[] cell=new int[Row*Row], touched=new int[Row*Row];
+        private const int Metres=8, Samples=6;
+        internal const int Span=Metres*Samples;
+        private readonly RidgeWearUpload upload=new();
         private Dictionary<int,(Contact Unit,float Next)> before=new(), incoming=new();
         private readonly ValleyScene valley;
         private DuelView? previous;
         private Texture2D? grid, patches;
         private byte[] lookup=Array.Empty<byte>(), pixels=Array.Empty<byte>();
-        private int width,height,allocated;
+        private int width,height;
         private Vector2 origin;
-        private bool changed,remapped,bound;
+        private bool regions,bound;
 
         internal RidgeSurfaceWear(ValleyScene valley) => this.valley=valley;
 
@@ -40,8 +41,8 @@ namespace Crossing
             }
             if (patches!=null) Object.Destroy(patches);
             grid=patches=null;
-            changed=remapped=bound=false;
-            allocated=0;
+            upload.Dispose();
+            bound=false;
         }
 
         public void Dispose() => Cut();
@@ -55,6 +56,11 @@ namespace Crossing
             {
                 name="Observed ground cells", filterMode=FilterMode.Point, wrapMode=TextureWrapMode.Clamp
             };
+            regions=RidgeWearUpload.Supported;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            if (Environment.GetEnvironmentVariable("CROSSING_FULL_WEAR")=="1") regions=false;
+            Debug.Log("Ridge ground wear " + (regions ? "region copies" : "full updates"));
+#endif
             patches=new Texture2D(Size,Size,TextureFormat.RG16,false,true)
             {
                 name="Observed ground wear", filterMode=FilterMode.Bilinear, wrapMode=TextureWrapMode.Clamp
@@ -62,32 +68,6 @@ namespace Crossing
             if (lookup.Length!=width*height) lookup=new byte[width*height];
             if (pixels.Length==0) pixels=new byte[Size*Size*2];
         }
-
-        private int Patch(int key,int tick)
-        {
-            int slot=lookup[key];
-            if (slot==0)
-            {
-                if (allocated<cell.Length-1) slot=++allocated;
-                else
-                {
-                    slot=1;
-                    for (int i=2;i<cell.Length;i++)
-                        if (touched[i]<touched[slot]) slot=i;
-                    if (touched[slot]==tick) return -1;
-                    lookup[cell[slot]]=0;
-                    int start=Offset(slot);
-                    for (int j=0;j<Pitch;j++) Array.Clear(pixels,start+j*Size*2,Pitch*2);
-                }
-                cell[slot]=key;
-                lookup[key]=(byte)slot;
-                remapped=true;
-            }
-            touched[slot]=tick;
-            return Offset(slot);
-        }
-
-        private static int Offset(int slot) => (slot%Row+slot/Row*Size)*Pitch*2;
 
         private static Vector2 Point(RidgeMap layout,int x,int y)
         {
@@ -107,8 +87,10 @@ namespace Crossing
             for (int x=Math.Max(0,(left-1)/Span);x<=Math.Min(width-1,(right+1)/Span);x++)
             {
                 int ox=x*Span-1, oz=z*Span-1;
-                int offset=Patch(z*width+x,view.Tick);
-                if (offset<0) continue;
+                int slot=upload.Patch(z*width+x,view.Tick,lookup,pixels);
+                if (slot<0) continue;
+                int offset=Offset(slot);
+                bool changed=false;
                 for (int j=Math.Max(oz,bottom);j<=Math.Min(oz+Pitch-1,top);j++)
                 for (int i=Math.Max(ox,left);i<=Math.Min(ox+Pitch-1,right);i++)
                 {
@@ -120,6 +102,7 @@ namespace Crossing
                     pixels[index]=(byte)Math.Min(255,pixels[index]+amount);
                     changed=true;
                 }
+                if (changed) upload.Mark(slot);
             }
         }
 
@@ -237,7 +220,7 @@ namespace Crossing
                 }
                 incoming[u.Id]=(u,next);
             }
-            if (prior!=null && (changed || remapped) &&
+            if (prior!=null && (upload.Count!=0 || upload.Remapped) &&
                 (!bound || force || view.Paused || view.Winner>=0 || prior.Tick/5!=view.Tick/5))
                 Publish();
             previous=view;
@@ -247,16 +230,14 @@ namespace Crossing
 
         private void Publish()
         {
-            if (remapped)
+            if (upload.Remapped)
             {
                 grid!.SetPixelData(lookup,0);
                 grid.Apply(false,false);
             }
-            patches!.SetPixelData(pixels,0);
-            patches.Apply(false,false);
+            upload.Publish(patches!,pixels,regions);
             if (!bound) valley.BindSurfaceWear(grid,patches,new Vector4(origin.x,origin.y,1f/Metres,Row));
             bound=true;
-            changed=remapped=false;
         }
     }
 }

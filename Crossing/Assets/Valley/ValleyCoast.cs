@@ -615,12 +615,12 @@ namespace Crossing
                     float sink=Mathf.Lerp(1.14f,.71f,weight*(.49f+.51f*crest));
                     Slab(outer-Up(sink*rise),width,rise,depth,turn,Granite(random.Next(6)),8,tidal:true);
                     if(point<.35f || end<3.5f)continue;
-                    float reachIn=Mathf.Min(end*.56f,3.45f*weight);
+                    float inwardReach=Mathf.Min(end*.56f,3.45f*weight);
                     float pitch=turn+fall+Range(.09f,.33f);
                     float ridge=Range(.36f,1.12f)*weight;
-                    var inner=seat-normal*(.41f+1.57f*reachIn);
+                    var inner=seat-normal*(.41f+1.57f*inwardReach);
                     inner.y=lip-.49f*ridge;
-                    Slab(inner,reachIn,ridge,reachIn*.67f,pitch,Granite(random.Next(6)),8,tidal:true);
+                    Slab(inner,inwardReach,ridge,inwardReach*.67f,pitch,Granite(random.Next(6)),8,tidal:true);
                 }
             }
 

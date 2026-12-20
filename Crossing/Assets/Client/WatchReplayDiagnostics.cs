@@ -74,42 +74,58 @@ namespace Crossing
             return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
         }
 
-        private static byte[] WatchImage(RenderTexture texture, out string pixelsSha256)
+        private static RenderTexture WatchDisplay(RenderTexture texture)
         {
             var previous = RenderTexture.active;
             bool srgb = GL.sRGBWrite;
-            RenderTexture? display = null;
-            var frame = new Texture2D(texture.width, texture.height, TextureFormat.RGB24, false);
+            var display = RenderTexture.GetTemporary(texture.width, texture.height, 0,
+                RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
             try
             {
                 // Convert only the finished image to display sRGB, never the lighting input.
-                display = RenderTexture.GetTemporary(texture.width, texture.height, 0,
-                    RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
                 GL.sRGBWrite = display.sRGB;
                 Graphics.Blit(texture, display);
-                RenderTexture.active = display;
-                frame.ReadPixels(new Rect(0, 0, texture.width, texture.height), 0, 0, false);
-                frame.Apply(false);
-                var pixels = frame.GetPixels32();
-                if (pixels.All(p => p.Equals(pixels[0]))) throw new InvalidDataException("Blank Watch frame.");
-                pixelsSha256 = WatchDigest(frame.GetRawTextureData());
-                return frame.EncodeToPNG();
+                return display;
             }
-            finally
+            catch { RenderTexture.ReleaseTemporary(display); throw; }
+            finally { RenderTexture.active = previous; GL.sRGBWrite = srgb; }
+        }
+
+        private static byte[] WatchImage(RenderTexture texture, out string pixelsSha256)
+        {
+            var display = WatchDisplay(texture);
+            try { return ReadWatchDisplay(display, out pixelsSha256); }
+            finally { RenderTexture.ReleaseTemporary(display); }
+        }
+
+        private static byte[] ReadWatchDisplay(RenderTexture display, out string pixelsSha256)
+        {
+            var previous = RenderTexture.active;
+            var frame = new Texture2D(display.width, display.height, TextureFormat.RGB24, false);
+            try
             {
-                RenderTexture.active = previous;
-                GL.sRGBWrite = srgb;
-                if (display != null) RenderTexture.ReleaseTemporary(display);
-                Destroy(frame);
+                RenderTexture.active = display;
+                frame.ReadPixels(new Rect(0, 0, display.width, display.height), 0, 0, false);
+                frame.Apply(false);
+                return EncodeWatchFrame(frame, out pixelsSha256);
             }
+            finally { RenderTexture.active = previous; Destroy(frame); }
+        }
+
+        private static byte[] EncodeWatchFrame(Texture2D frame, out string pixelsSha256)
+        {
+            var pixels = frame.GetPixels32();
+            if (pixels.All(p => p.Equals(pixels[0]))) throw new InvalidDataException("Blank Watch frame.");
+            pixelsSha256 = WatchDigest(frame.GetRawTextureData());
+            return frame.EncodeToPNG();
         }
 
         [Serializable]
         private sealed class WatchStop
         {
             public string build = Application.buildGUID, name = "", sourceSha256 = "", finalFingerprint = "";
-            public string board = "", rules = "", camera = "", frameSha256 = "";
-            public int pov, tick, first, applied, last, rendered, rate = Duel.Rate;
+            public string board = "", rules = "", camera = "", frameSha256 = "", pixelsSha256 = "";
+            public int frame, pov, tick, first, applied, last, rendered, rate = Duel.Rate;
             public float seconds, distance, pitch, yaw, fov;
             public Vector3 centre, eye;
         }
@@ -169,18 +185,24 @@ namespace Crossing
                 throw new InvalidDataException("Requested Watch position or viewpoint was not displayed.");
 
             var lens = ridge.Lens;
-            var image = WatchImage(texture, out _);
             var stop = new WatchStop {
                 name = name, sourceSha256 = WatchDigest(data), finalFingerprint = archive.FinalFingerprint,
-                board = view.Layout.Code, rules = view.Config.Digest, camera = preset, frameSha256 = WatchDigest(image),
+                board = view.Layout.Code, rules = view.Config.Digest, camera = preset, frame = Time.frameCount,
                 pov = watchPov, tick = player.Tick, first = player.FirstAtTick, applied = player.Applied,
                 last = player.LastAtTick, rendered = rendered() - initial, seconds = ridge.UnitTime,
                 centre = camera.SurveyCentre, distance = camera.Distance, eye = lens.transform.position,
                 pitch = lens.transform.eulerAngles.x, yaw = lens.transform.eulerAngles.y, fov = lens.fieldOfView
             };
             string folder = Setting("OUTPUT");
-            File.WriteAllBytes(Path.Combine(folder, stop.name + ".png"), image);
-            File.WriteAllText(Path.Combine(folder, "stop.json"), JsonUtility.ToJson(stop, true));
+            using var captures = new WatchReadbacks(folder);
+            captures.Capture(texture, 1, name, stop.frame, stop, (image, raw) =>
+            {
+                stop.frameSha256 = WatchDigest(image);
+                stop.pixelsSha256 = raw;
+                File.WriteAllBytes(Path.Combine(folder, stop.name + ".png"), image);
+                File.WriteAllText(Path.Combine(folder, "stop.json"), JsonUtility.ToJson(stop, true));
+            });
+            foreach (var wait in captures.Drain()) yield return wait;
         }
     }
 }

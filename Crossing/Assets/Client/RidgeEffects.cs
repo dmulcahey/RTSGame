@@ -58,21 +58,22 @@ namespace Crossing
         private readonly Dictionary<int, (ParticleSystem Emitter,int Next)> smoke = new(Works);
         private readonly Stack<ParticleSystem> unused = new(Works);
         private readonly List<int> expired = new(Works);
-        private readonly LineRenderer[] lines = new LineRenderer[BattleEvent.Limit];
-        private readonly float[] expires = new float[BattleEvent.Limit];
-        private readonly Gun[] traces = new Gun[BattleEvent.Limit];
-        private readonly (int Source, int Target)[] endpoints = new (int, int)[BattleEvent.Limit];
+        private readonly LineRenderer[] lines;
+        private readonly TracePool shots;
+        private readonly TraceBatch? batch;
         private readonly Dictionary<int,Contact> priorContacts = new(RidgeCapacity.Render.Contacts);
         private readonly HashSet<int> continuous = new(), emitters = new(), struck = new();
         private ParticleSystem.Particle[]? cueSamples;
         private float lastTrace;
-        private readonly Light[] flashes = new Light[4];
-        private readonly int[] lit = new int[4];
+        private const int LightCount = 4;
+        private readonly Light[] flashes = new Light[LightCount];
+        private readonly int[] lit = new int[LightCount];
+        private readonly float[] coverage = new float[LightCount];
         private readonly AudioSource[] voices;
         private readonly AudioClip[] clips;
         private AudioSource? controls;
         private DuelView? previous;
-        private int serial, retired, allocated, level;
+        private int serial, retired, level;
         private bool audible, paused;
         private float elapsed;
 
@@ -104,6 +105,16 @@ namespace Crossing
         {
             this.field = field;
             desk = parent;
+            bool batched = true;
+#if CROSSING_DIAGNOSTICS
+            batched = Array.IndexOf(Environment.GetCommandLineArgs(), "-ridgeLineTracers") < 0;
+#endif
+            lines = batched ? Array.Empty<LineRenderer>() : new LineRenderer[BattleEvent.Limit];
+            shots = new TracePool(batched);
+            if (batched) batch = new TraceBatch();
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            Debug.Log("Ridge trace mesh " + (batch != null));
+#endif
             // Only fresh, authorized fire can draw over the screen-space
             // shroud. Keep service arcs, smoke, fractures and wakes separate.
             ink = new Material(glints);
@@ -364,21 +375,16 @@ namespace Crossing
                 foreach (var unit in previous.Units)
                     if (unit.Health > 0) priorContacts[unit.Id] = unit;
             if (checkSight) CullContacts(view);
-            for (int i = 0; i < allocated; i++)
+            for (int i = 0; i < shots.Allocated; i++)
             {
-                if (expires[i] <= 0) continue;
-                var line = lines[i];
-                var ends = endpoints[i];
-                if (expires[i] <= now || checkSight && (!continuous.Contains(ends.Source) ||
-                    ends.Target > 0 && !continuous.Contains(ends.Target)))
-                {
-                    line.enabled = false;
-                    expires[i] = 0;
-                }
-                else if (advancing)
-                    Expose(line, traces[i], (expires[i] - now) / traces[i].Duration);
+                ref readonly var trace = ref shots.Live[i];
+                if (trace.Until <= 0) continue;
+                bool retained = shots.Advance(i, now, advancing, checkSight ? continuous : null);
+                if (batch != null) continue;
+                if (!retained) lines[i].enabled = false;
+                else if (advancing) Expose(lines[i], trace.Gun, trace.Energy);
             }
-            FadeFlashes(now, advancing);
+            FadeFlashes(advancing);
 
             bool refresh = level > 0 && (view != previous || changed);
             if (refresh) CullWorkCues(view);
@@ -399,6 +405,8 @@ namespace Crossing
             if (view == previous)
             {
                 if (refresh) HoldBursts();
+                // Frozen shots still need a new view-facing submission on a pan.
+                DrawTraces();
                 return;
             }
             // The observer can drain several ticks at once. Budget by the
@@ -421,6 +429,7 @@ namespace Crossing
                 else if (action.Damage > 0) Emit(view, action, now);
             }
             HoldBursts();
+            DrawTraces();
             previous = view;
         }
 
@@ -498,6 +507,8 @@ namespace Crossing
         private static bool Smoking(Contact unit) => !RidgeStats.Mobile(unit.Kind) &&
             unit.BuildTicks == 0 && unit.Health > 0 && unit.Maximum > 0 && unit.Health <= .65f * unit.Maximum;
 
+        private static bool CriticalSmoke(Contact unit) => unit.Health <= .3f * unit.Maximum;
+
         // Retire hidden, healed and destroyed actors before issuing a plume.
         // Rebuilding at the very same point must start with a clean emitter.
         private void Maintenance(DuelView view)
@@ -525,9 +536,9 @@ namespace Crossing
                     ? field.FleetHitPoint(view, u, field.Member(u),
                         Quaternion.Euler(0, RidgeFleetView.Heading(view.Layout, u, 0), 0) * Vector3.right)
                     : field.Member(u) + Vent(view,u));
-                bool critical = u.Health <= .3f * u.Maximum;
+                bool critical = CriticalSmoke(u);
                 VentSmoke(view, u, emitter, vent, critical);
-                smoke[u.Id] = (emitter,view.Tick + (critical ? 3 : 5));
+                smoke[u.Id] = (emitter,view.Tick + VentInterval(critical));
             }
 
             var before = previous;
@@ -776,7 +787,7 @@ namespace Crossing
                 normal = (Vector3.up - aim * .88f).normalized;
                 if (port.HasValue && (hit - port.Value).sqrMagnitude > .001f)
                 {
-                    Discharge(view, actor, origin, port.Value, hit, now, shot.Lethal ? 0 : shot.Target);
+                    Discharge(view, actor, origin, port.Value, hit, now, shot);
                     Sound(0, port.Value);
                 }
             }
@@ -835,35 +846,32 @@ namespace Crossing
             line.endColor = b;
         }
 
-        private void Streak(Vector3 start, Vector3 end, float now, in Gun gun, int source, int target)
+        private void Streak(Vector3 start, Vector3 end, float now, in Gun gun, in BattleEvent shot)
         {
-            int i = 0;
-            while (i < allocated && expires[i] > now) i++;
-            if (i == lines.Length) return; // Keep every impact even if the tracer pool is full.
-            if (i == allocated)
-            {
-                var beam = Child("Instant fire").AddComponent<LineRenderer>();
-                Configure(beam);
-                beam.useWorldSpace = true;
-                // U measures distance from the actual bore. A short shot and
-                // a shot across the harbour keep the same muzzle envelope.
-                beam.textureMode = LineTextureMode.Tile;
-                beam.positionCount = 2;
-                lines[allocated++] = beam;
-            }
-            var line = lines[i];
-            traces[i] = gun;
-            endpoints[i] = (source, target);
-            line.widthCurve = gun.Taper;
-            line.textureScale = new Vector2((gun.RailShot ? -1 : 1) / gun.Weight, 1);
-            Expose(line, gun, 1);
             float depth = Vector3.Distance(field.Lens.transform.position, (start + end) * .5f);
-            line.widthMultiplier = Mathf.Clamp(depth * .0057f * gun.Weight, .071f, .28f);
-            line.SetPosition(0, start);
-            line.SetPosition(1, end);
-            expires[i] = now + gun.Duration;
-            lastTrace = Mathf.Max(lastTrace, expires[i]);
-            line.enabled = true;
+            int i = shots.Add(shot, start, end, depth, now, gun);
+            if (i < 0) return; // Impact and sound are independent of the ribbon budget.
+            ref readonly var trace = ref shots.Live[i];
+            if (batch == null)
+            {
+                var line = lines[i];
+                if (line == null)
+                {
+                    lines[i] = line = Child("Instant fire").AddComponent<LineRenderer>();
+                    Configure(line);
+                    line.useWorldSpace = true;
+                    line.textureMode = LineTextureMode.Tile;
+                    line.positionCount = 2;
+                }
+                line.widthCurve = gun.Taper;
+                line.textureScale = new Vector2(gun.Tiling, 1);
+                Expose(line, gun, 1);
+                line.widthMultiplier = trace.Sample.Width;
+                line.SetPosition(0, start);
+                line.SetPosition(1, end);
+                line.enabled = true;
+            }
+            lastTrace = Mathf.Max(lastTrace, trace.Until);
             if (level > 0) Flash(i, start, gun);
         }
 
@@ -907,24 +915,44 @@ namespace Crossing
         {
             Vector3 p = field.Lens.WorldToViewportPoint(port);
             if (p.z <= 0 || p.x < -.1f || p.x > 1.1f || p.y < -.1f || p.y > 1.1f) return;
-            for (int i = 0; i < flashes.Length; i++)
+            // View-height fraction at birth ranks the optional light only.
+            // Reserve the reference's first-come policy for matched controls.
+            float projected = batch == null ? 1 : gun.Range * Mathf.Abs(field.Lens.projectionMatrix.m11) /
+                (field.Lens.orthographic ? 1 : Mathf.Max(field.Lens.nearClipPlane, p.z));
+            int i = LightBudget.Slot(coverage, projected, batch != null);
+            if (i < 0) return;
+            var lamp = flashes[i];
+            if (lamp == null)
             {
-                var lamp = flashes[i];
-                if (lamp == null)
+                flashes[i] = lamp = Child("Bore light").AddComponent<Light>();
+                lamp.type = LightType.Point;
+                lamp.shadows = LightShadows.None;
+                lamp.cullingMask = 1 << 8;
+            }
+            lit[i] = line;
+            coverage[i] = projected;
+            lamp.transform.position = port;
+            lamp.range = gun.Range;
+            lamp.color = gun.LightColour;
+            lamp.intensity = FlashPower(gun, 1);
+            lamp.enabled = true;
+        }
+
+        internal static class LightBudget
+        {
+            internal static int Slot(float[] live, float projected, bool prioritize)
+            {
+                int smallest = -1;
+                for (int i = 0; i < live.Length; i++)
                 {
-                    flashes[i] = lamp = Child("Bore light").AddComponent<Light>();
-                    lamp.type = LightType.Point;
-                    lamp.shadows = LightShadows.None;
-                    lamp.cullingMask = 1 << 8;
+                    if (live[i] == 0) return i;
+                    if (prioritize && live[i] < projected)
+                    {
+                        projected = live[i];
+                        smallest = i;
+                    }
                 }
-                else if (lamp.enabled) continue;
-                lit[i] = line;
-                lamp.transform.position = port;
-                lamp.range = gun.Weight * (gun.Bronze ? 1.56f : 1.94f);
-                lamp.color = gun.LightColour;
-                lamp.intensity = FlashPower(gun, 1);
-                lamp.enabled = true;
-                return;
+                return smallest;
             }
         }
 
@@ -934,20 +962,19 @@ namespace Crossing
             return hot * hot * gun.Weight * (gun.Bronze ? 1.28f : 1.86f);
         }
 
-        private void FadeFlashes(float now, bool advancing)
+        private void FadeFlashes(bool advancing)
         {
             for (int i = 0; i < flashes.Length; i++)
             {
                 var lamp = flashes[i];
                 if (lamp == null || !lamp.enabled) continue;
-                int line = lit[i];
-                if (expires[line] <= 0) { lamp.enabled = false; continue; }
+                ref readonly var trace = ref shots.Live[lit[i]];
+                if (trace.Until <= 0) { lamp.enabled = false; coverage[i] = 0; continue; }
                 // Preserve the exact initial intensity across repeated
                 // holds, even when expiry minus onset lost precision.
                 if (!advancing) continue;
-                var gun = traces[line];
-                float power = FlashPower(gun, (expires[line] - now) / gun.Duration);
-                if (power <= 0) lamp.enabled = false;
+                float power = FlashPower(trace.Gun, trace.Energy);
+                if (power <= 0) { lamp.enabled = false; coverage[i] = 0; }
                 else if (lamp.intensity != power) lamp.intensity = power;
             }
         }
@@ -987,11 +1014,10 @@ namespace Crossing
         private void Retire()
         {
             previous = null;
-            for (int i = 0; i < allocated; i++)
-            {
-                lines[i].enabled = false;
-                expires[i] = 0;
-            }
+            if (batch == null)
+                for (int i = 0; i < shots.Allocated; i++) lines[i].enabled = false;
+            shots.Clear();
+            DrawTraces();
             ClearParticles();
             elapsed = lastTrace = 0;
             continuous.Clear();
@@ -1009,6 +1035,7 @@ namespace Crossing
             struck.Clear();
             foreach (var flash in flashes)
                 if (flash != null) flash.enabled = false;
+            Array.Clear(coverage, 0, coverage.Length);
             ClearWorkCues();
             ClearInfrastructureCues();
         }
@@ -1016,6 +1043,8 @@ namespace Crossing
         public void Dispose()
         {
             Clear();
+            DisposeTraceAlternatives();
+            batch?.Dispose();
             if (root != null) Object.Destroy(root.gameObject);
             Object.Destroy(ink);
             Object.Destroy(contact);

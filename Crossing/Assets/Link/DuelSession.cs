@@ -114,7 +114,6 @@ namespace Crossing
         private static BinaryWriter Requests(Process child) =>
             new BinaryWriter(child.StandardInput.BaseStream, Encoding.UTF8, leaveOpen:true);
 
-#if UNITY_EDITOR || DEVELOPMENT_BUILD || CROSSING_DIAGNOSTICS || NET7_0_OR_GREATER
         // Shares the save fence and owner pipe, never a network channel. Only
         // the helper can freeze the recording and assign its exact cursor.
         public Task<string?> CaptureIssue(int tick, int revision, long decided)
@@ -144,7 +143,6 @@ namespace Crossing
                 return pending;
             }
         }
-#endif
 
         public void Save(string title, IReadOnlyList<PlanRow>? plan = null)
         {

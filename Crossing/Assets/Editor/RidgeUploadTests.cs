@@ -1,0 +1,318 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Rendering;
+using Object = UnityEngine.Object;
+using static Crossing.RidgeWearUpload;
+
+namespace Crossing.Editor
+{
+    public sealed class RidgeUploadTests
+    {
+        private static void Check(bool valid,string reason)
+        {
+            if (!valid) throw new InvalidOperationException(reason);
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void PackedRegionsMatchEveryByteOfTheFullAtlas()
+        {
+            var upload=new RidgeWearUpload();
+            var random=new System.Random(8017);
+            var full=new byte[Size*Size*2];
+            random.NextBytes(full);
+            var copy=(byte[])full.Clone();
+            var stage=new byte[full.Length];
+            void Apply(IEnumerable<int> slots,int runs=-1,int bytes=-1)
+            {
+                var unique=new HashSet<int>(slots);
+                foreach (int slot in unique)
+                {
+                    int x=slot%16*50,y=slot/16*50;
+                    for (int j=0;j<50;j++) random.NextBytes(full.AsSpan(((y+j)*800+x)*2,100));
+                    upload.Mark(slot);
+                    upload.Mark(slot);
+                }
+                Check(upload.Count==unique.Count,"Duplicate or missing dirty slot.");
+                upload.Plan();
+                Check(runs<0 || runs==upload.Runs,"Incorrect coalescing or full fallback.");
+                int size=upload.Width*upload.Height*2;
+                Check(bytes<0 || size==bytes,"Incorrect transfer size.");
+                if (upload.Runs==0)
+                {
+                    Check(size==copy.Length,"Partial atlas used as a full upload.");
+                    Array.Copy(full,copy,copy.Length);
+                }
+                else
+                {
+                    Check(upload.Runs<=16 && size<=320000,"Unbounded staging.");
+                    upload.Pack(full,stage.AsSpan(0,size));
+                    for (int i=0;i<upload.Runs;i++)
+                    {
+                        var r=upload.Region(i);
+                        for (int y=0;y<r.Height;y++)
+                            Array.Copy(stage,((r.SrcY+y)*upload.Width+r.SrcX)*2,
+                                copy,((r.Y+y)*800+r.X)*2,r.Width*2);
+                    }
+                }
+                Check(full.AsSpan().SequenceEqual(copy),"Changed atlas bytes or gutter.");
+                upload.Clear();
+                Check(upload.Count==0 && upload.Runs==0,"Dirty slots leaked between reports.");
+            }
+            Apply(new[]{255},1,5000);
+            Apply(new[]{3,4,5,6},1,20000);
+            Apply(new[]{14,15,16,17},2,20000);
+            Apply(new[]{1,31,240,255},4,20000);
+            Apply(new[]{1,2,3,4,5,6,7,8,9,17,18,19,20,21,22,23,24,25,63},2,160000);
+            var dense=new List<int>();
+            for (int i=16;i<80;i++) dense.Add(i);
+            Apply(dense,1,320000);
+            dense.Add(80);
+            Apply(dense,0,1280000);
+            var fragments=new List<int>();
+            for (int i=1;i<34;i+=2) fragments.Add(i);
+            Apply(fragments,0,1280000);
+            for (int i=0;i<32;i++)
+            {
+                var sample=new List<int>();
+                for (int j=0;j<=i;j++) sample.Add(random.Next(1,256));
+                Apply(sample);
+            }
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void PressureCannotExposeAnOldOrBorrowedSlot()
+        {
+            var upload=new RidgeWearUpload();
+            var grid=new byte[512];
+            var full=new byte[Size*Size*2];
+            Array.Fill(full,(byte)99);
+            for (int i=0;i<255;i++) Check(upload.Patch(i,11,grid,full)==i+1,"Reserved slot reused.");
+            upload.Clear();
+            Check(upload.Patch(255,11,grid,full)<0 && !upload.Remapped,"Same-tick slot evicted.");
+            Check(upload.Patch(0,12,grid,full)==1,"A retained slot moved.");
+            Check(upload.Patch(255,12,grid,full)==2 && grid[1]==0 && grid[255]==2,"Wrong victim.");
+            Check(upload.Count==1 && upload.Remapped,"Empty replacement lost its clear.");
+            upload.Plan();
+            Check(upload.Region(0).X==100 && upload.Region(0).Y==0,"Wrong eviction region.");
+            for (int i=0;i<full.Length;i++)
+            {
+                int x=i/2%800,y=i/2/800;
+                Check(full[i]==(x>=100 && x<150 && y<50 ? 0 : 99),"Stale or oversized eviction.");
+            }
+            upload.Dispose();
+            Array.Clear(grid,0,grid.Length);
+            Check(!upload.Remapped && upload.Count==0 && upload.Patch(300,2,grid,full)==1,
+                "An earlier observer retained a slot.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void CoverageMatchesTheOriginalPaletteAcrossContactLoss()
+        {
+            var seen=new byte[]{0,255,0,255};
+            var visible=new byte[]{0,0,255,255};
+            var rg=new byte[8];
+            var rgba=new Color32[4];
+            void Verify()
+            {
+                RidgeSurveyMask.Encode(visible,seen,rg);
+                RidgeSurveyMask.Colors(rg,rgba);
+                for (int i=0;i<4;i++)
+                {
+                    bool clear=visible[i]>0, unknown=!clear && seen[i]==0;
+                    Check(rg[2*i]==visible[i] && rg[2*i+1]==(unknown ? 255 : 0),"Wrong mask classification.");
+                    var c=rgba[i];
+                    Check(c.r==(unknown?13:20) && c.g==(unknown?24:39) && c.b==(unknown?36:61) &&
+                        c.a==(unknown?255:clear?0:146),"Wrong minimap palette.");
+                }
+            }
+            Verify();
+            Array.Clear(visible,0,visible.Length);
+            Verify();
+            Check(rgba[2].a==255 && rgba[3].a==146,"A contact promoted memory.");
+            Array.Clear(seen,0,seen.Length);
+            Verify();
+            Check(rgba[1].a==255 && rgba[3].a==255,"Stale minimap after reset.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void ViewerChangeSeekAndLostContactReplaceTheDisplayedMask()
+        {
+            using var shroud=new RidgeShroud();
+            const int x=RidgeLayout.OriginX-50000,y=RidgeLayout.SouthY;
+            DuelView View(int tick,int seat,params Contact[] units) =>
+                new DuelView { Tick=tick,Seat=seat,Map=Arena.Ridge,Units=units };
+            var scout=new Contact { Kind=Hull.Scout,Seat=1,Health=1,Id=7,X=x,Y=y };
+            void Present(DuelView report,int state)
+            {
+                shroud.Prepare(report,false);
+                var mask=shroud.Coverage(report);
+                Check(mask!=null && mask.mipmapCount>1 && mask.filterMode==FilterMode.Trilinear &&
+                    mask.wrapMode==TextureWrapMode.Clamp,"Lost world filtering.");
+                Check(shroud.State(report,x,y)==state,"Stale observer or contact.");
+                int i=(x-RidgeLayout.OriginX+report.Layout.Margin)/2000;
+                int j=(report.Layout.Bottom-y)/2000;
+                var bytes=mask!.GetPixelData<byte>(0);
+                int index=(j*mask.width+i)*2;
+                Check(bytes[index]==(state==2?255:0) && bytes[index+1]==(state==0?255:0),
+                    "Displayed mask disagreed with the authorized report.");
+            }
+            var first=View(10,0,scout);
+            Present(first,2);
+            Present(View(10,0),0); // Lost in the same paused tick.
+            Check(shroud.Coverage(first)==null,"Retained a previous report.");
+            var second=View(11,1,scout);
+            Present(second,2);
+            Present(View(12,1),1);
+            Present(View(12,0),0);
+            Check(shroud.Coverage(second)==null,"First seat can read the other mask.");
+            Present(View(4,1),0);
+            shroud.Prepare(first,true);
+            Check(shroud.Coverage(first)==null,"Full-map cut retained a private sheet.");
+            Present(first,2);
+            shroud.Prepare(null,false);
+            Check(shroud.Coverage(first)==null,"Teardown retained a private sheet.");
+        }
+
+    }
+
+    // The regular pipeline uses a null graphics device. Run this fixture
+    // separately with a graphics-enabled offscreen Editor.
+#if UNITY_INCLUDE_TESTS
+    [NUnit.Framework.Explicit("Requires a graphics-enabled offscreen Editor.")]
+#endif
+    public sealed class RidgeUploadGraphicsTests
+    {
+        private static void Check(bool valid,string reason)
+        {
+            if (!valid) throw new InvalidOperationException(reason);
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void RegionTransfersMatchFullUploadsOnSupportedGraphics()
+        {
+            Check(Supported && SystemInfo.supportsAsyncGPUReadback,"Requires texture copies and GPU readback.");
+            using var upload=new RidgeWearUpload();
+            var full=new byte[Size*Size*2];
+            var target=new Texture2D(Size,Size,TextureFormat.RG16,false,true);
+            var control=new Texture2D(Size,Size,TextureFormat.RG16,false,true);
+            try
+            {
+                void Compare()
+                {
+                    upload.Publish(target,full,true);
+                    upload.Publish(control,full,false);
+                    Check(!target.isReadable && control.isReadable,"Wrong atlas ownership.");
+                    var actual=AsyncGPUReadback.Request(target,0);
+                    var reference=AsyncGPUReadback.Request(control,0);
+                    actual.WaitForCompletion();
+                    reference.WaitForCompletion();
+                    Check(!actual.hasError && !reference.hasError,"Atlas readback failed.");
+                    Check(actual.GetData<byte>().AsSpan().SequenceEqual(reference.GetData<byte>().AsSpan()) &&
+                        actual.GetData<byte>().AsSpan().SequenceEqual(full),"GPU atlas mismatch.");
+                }
+                Compare();
+                foreach (int n in new[]{1,4,47,255,1})
+                {
+                    for (int i=1;i<=n;i++)
+                    {
+                        upload.Mark(i);
+                        int start=Offset(i);
+                        full[start]++;
+                        full[start+((Pitch-1)*Size+Pitch-1)*2+1]++;
+                    }
+                    Compare();
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(target);
+                Object.DestroyImmediate(control);
+            }
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void SurveyMaterialPreservesColorsClampedEdgesAndTint()
+        {
+            Check(SystemInfo.supportsAsyncGPUReadback,"Requires GPU readback.");
+            var material=RidgeShroud.CreateOverlay();
+            Check(material!=null,"Missing survey overlay shader.");
+            const int width=17,height=4;
+            var texture=new Texture2D(3,height,TextureFormat.RG16,true,true)
+            {
+                filterMode=FilterMode.Trilinear, wrapMode=TextureWrapMode.Clamp
+            };
+            var target=RenderTexture.GetTemporary(width,height,0,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
+            var previous=RenderTexture.active;
+            bool srgb=GL.sRGBWrite;
+            try
+            {
+                var pixels=texture.GetPixelData<byte>(0);
+                for (int y=0;y<height;y++)
+                    for (int x=0;x<3;x++)
+                    {
+                        int p=(y*3+x)*2;
+                        pixels[p]=(byte)(x==2 ? 255 : 0);
+                        pixels[p+1]=(byte)(x==0 ? 255 : 0);
+                    }
+                texture.Apply(true,false);
+                var tint=new Color(.4f,1,.8f,.75f);
+                var land=new Color(.7f,.45f,.2f,1);
+                material!.SetVector("_Tint",tint);
+                RenderTexture.active=target;
+                GL.sRGBWrite=false;
+                GL.Clear(false,true,land);
+                GL.PushMatrix();
+                try
+                {
+                    GL.LoadPixelMatrix(0,width,height,0);
+                    Graphics.DrawTexture(new Rect(0,0,width,height),texture,material);
+                }
+                finally { GL.PopMatrix(); }
+                var read=AsyncGPUReadback.Request(target,0,TextureFormat.RGBA32);
+                read.WaitForCompletion();
+                Check(!read.hasError,"Minimap capture failed.");
+                var data=read.GetData<Color32>();
+                Color Source(int x)
+                {
+                    Color c=x<=0 ? new Color32(13,24,36,255) : new Color32(20,39,61,(byte)(x==1?146:0));
+                    return QualitySettings.activeColorSpace==ColorSpace.Linear ? c.linear : c;
+                }
+                for (int x=0;x<width;x++)
+                {
+                    float u=(x+.5f)*3/width-.5f;
+                    int left=Mathf.FloorToInt(u);
+                    Color foreground=Color.Lerp(Source(left),Source(left+1),u-left)*tint;
+                    Color expected=Color.Lerp(land,foreground,foreground.a);
+                    for (int y=0;y<height;y++)
+                    {
+                        Color actual=data[y*width+x];
+                        for (int i=0;i<3;i++)
+                            Check(Mathf.Abs(actual[i]-expected[i])<=2.1f/255,"Tint, class or edge mismatch.");
+                    }
+                }
+            }
+            finally
+            {
+                RenderTexture.active=previous;
+                GL.sRGBWrite=srgb;
+                RenderTexture.ReleaseTemporary(target);
+                Object.DestroyImmediate(texture);
+                Object.DestroyImmediate(material);
+            }
+        }
+    }
+}

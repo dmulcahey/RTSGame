@@ -8,6 +8,30 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    // R is currently exposed, G is unknown. Remembered cells have neither
+    // bit. A temporary aperture never becomes part of the survey history.
+    internal static class RidgeSurveyMask
+    {
+        internal static readonly Color32 Unknown=new Color32(13,24,36,255);
+        internal static readonly Color32 Remembered=new Color32(20,39,61,146);
+        internal static readonly Color32 ClearCell=new Color32(20,39,61,0);
+
+        internal static void Encode(ReadOnlySpan<byte> image,ReadOnlySpan<byte> seen,Span<byte> coverage)
+        {
+            for (int i=0;i<image.Length;i++)
+            {
+                coverage[2*i]=image[i];
+                coverage[2*i+1]=image[i]==0 && seen[i]==0 ? (byte)255 : (byte)0;
+            }
+        }
+
+        internal static void Colors(ReadOnlySpan<byte> coverage,Span<Color32> colors)
+        {
+            for (int i=0;i<colors.Length;i++)
+                colors[i]=coverage[2*i+1]!=0 ? Unknown : coverage[2*i]!=0 ? ClearCell : Remembered;
+        }
+    }
+
     // Cosmetic footprint of this seat's observation, never a contact test.
     // Keep line tests on a coarse grid and let the river's existing depth
     // texture and turbulent spray noise supply the detail at screen scale.
@@ -94,19 +118,39 @@ namespace Crossing
 
         private readonly Survey[] surveys={new Survey(),new Survey()};
         private Texture2D? mask, ground, ink;
-        private byte[] image=Array.Empty<byte>(), coverage=Array.Empty<byte>();
-        private Color32[] veil=Array.Empty<Color32>();
+        private readonly Material? overlay;
+        private byte[] image=Array.Empty<byte>();
         private int width,height,left,bottom,survey;
         private bool bound;
         private DuelView? displayed;
-        internal static readonly Color32 Unknown=new Color32(13,24,36,255);
-        private static readonly Color32 Remembered=new Color32(20,39,61,146);
-        private static readonly Color32 ClearCell=new Color32(20,39,61,0);
+        internal static Color32 Unknown => RidgeSurveyMask.Unknown;
+        private static readonly int Tint = Shader.PropertyToID("_Tint");
         private static readonly int Seconds = Shader.PropertyToID("_MistSeconds");
 
         internal RidgeShroud()
         {
             mist.SetTexture("_Eddies", Resources.Load<Texture2D>("CurrentDetail"));
+            overlay=CreateOverlay();
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            Debug.Log("Ridge visibility " + (overlay!=null ? "shared RG16" : "separate RGBA32 overlay"));
+#endif
+        }
+
+        internal static Material? CreateOverlay()
+        {
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            if (Environment.GetEnvironmentVariable("CROSSING_SPLIT_VISIBILITY")=="1") return null;
+#endif
+            var shader=Resources.Load<Shader>("Valley/RidgeSurveyOverlay");
+            if (shader==null || !shader.isSupported) return null;
+            var material=new Material(shader);
+            // The original overlay was sRGB. Bind the palette in the same
+            // working space as a sampled RGBA32 texture (alpha stays linear).
+            Color Palette(Color c) => QualitySettings.activeColorSpace==ColorSpace.Linear ? c.linear : c;
+            material.SetVector("_Unknown",Palette(Unknown));
+            material.SetVector("_Remembered",Palette(RidgeSurveyMask.Remembered));
+            material.SetVector("_ClearCell",Palette(RidgeSurveyMask.ClearCell));
+            return material;
         }
 
         private void Size(RidgeMap map)
@@ -117,7 +161,7 @@ namespace Crossing
             bottom = map.Bottom;
             if (mask == null || mask.width!=width || mask.height!=height)
             {
-                if (mask!=null) Object.Destroy(mask);
+                if (mask!=null) Release(mask);
                 // Filter current and unknown occupancy independently. A
                 // blurred mixture of both must not look like explored ground.
                 mask = new Texture2D(width,height,TextureFormat.RG16,true,true)
@@ -125,20 +169,19 @@ namespace Crossing
                     name="Current observation", filterMode=FilterMode.Trilinear, wrapMode=TextureWrapMode.Clamp
                 };
                 mist.SetTexture("_Sight",mask);
-                if(ground!=null) Object.Destroy(ground);
+                if(ground!=null) Release(ground);
                 ground=new Texture2D(width,height,TextureFormat.RFloat,false,true)
                 {
                     name="Survey elevation",filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp
                 };
                 mist.SetTexture("_Ground",ground);
                 image = new byte[width*height];
-                coverage = new byte[2*image.Length];
-                if(ink!=null) Object.Destroy(ink);
-                ink=new Texture2D(width,height,TextureFormat.RGBA32,false)
-                {
-                    name="Survey memory",filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp
-                };
-                veil=new Color32[image.Length];
+                if(ink!=null) Release(ink);
+                if(overlay==null)
+                    ink=new Texture2D(width,height,TextureFormat.RGBA32,false)
+                    {
+                        name="Survey memory",filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp
+                    };
             }
             var metres=new float[width*height];
             float peak=0;
@@ -345,18 +388,41 @@ namespace Crossing
             return (displayed==v ? image[k] : sheet.Sight[k])!=0 ? 2 : sheet.Seen[k]!=0 ? 1 : 0;
         }
 
-        internal Texture2D? Overlay(DuelView v) => displayed==v ? ink : null;
+        internal Texture2D? Coverage(DuelView v) => displayed==v ? mask : null;
+
+        internal bool DrawOverlay(DuelView v,Rect box)
+        {
+            var texture=Coverage(v);
+            if (texture==null) return false;
+            if (overlay==null)
+            {
+                if (ink==null) return false;
+                GUI.DrawTexture(box,ink);
+            }
+            else if (Event.current.type==EventType.Repaint)
+            {
+                overlay.SetVector(Tint,GUI.color);
+                Graphics.DrawTexture(box,texture,overlay);
+            }
+            return true;
+        }
+
         internal IReadOnlyList<Footprint> Reports(DuelView v) =>
             displayed==v ? surveys[v.Seat].Buildings : Array.Empty<Footprint>();
 
-        internal void Present(DuelView? state, Camera lens, bool fullMap,RidgeMotion? motion=null,
+        internal void Prepare(DuelView? state, bool fullMap,RidgeMotion? motion=null,
             RidgeSpecialistView? specialists=null)
         {
             if(state==null) { Forget(); return; }
-            if(fullMap || state.PublicAudience || !state.Config.Fog) { CutDisplay(); return; }
+            if(fullMap || state.PublicAudience || !state.Config.Fog || (uint)state.Seat>=surveys.Length)
+            {
+                CutDisplay();
+                return;
+            }
             var v=state;
             if(displayed!=v)
             {
+                CutDisplay();
                 Observe(v);
                 var sheet=surveys[v.Seat];
                 // Contact carveouts exist in this frame alone. They cannot
@@ -459,20 +525,26 @@ namespace Crossing
                     }
                 Campus(v,v.HomeWorks,v.Seat,v.Own);
                 Campus(v,v.AwayWorks,1-v.Seat,v.Rival);
-                for(int i=0;i<image.Length;i++)
+                // Write straight into level zero. Do not keep a native alias
+                // past Apply, which rebuilds the complete mist mip chain.
+                var coverage=mask!.GetPixelData<byte>(0).AsSpan();
+                RidgeSurveyMask.Encode(image,sheet.Seen,coverage);
+                if (ink!=null)
                 {
-                    bool unknown=image[i]==0 && sheet.Seen[i]==0;
-                    coverage[2*i]=image[i];
-                    coverage[2*i+1]=unknown ? (byte)255 : (byte)0;
-                    veil[i]=unknown ? Unknown : image[i]!=0 ? ClearCell : Remembered;
+                    RidgeSurveyMask.Colors(coverage,ink.GetPixelData<Color32>(0).AsSpan());
+                    ink.Apply(false,false);
                 }
-                mask!.SetPixelData(coverage,0);
                 mask.Apply(true,false);
-                ink!.SetPixelData(veil,0);
-                ink.Apply(false,false);
                 displayed=v;
             }
-            mist.SetFloat(Seconds,v.Tick/(float)Duel.Rate);
+        }
+
+        internal void Present(DuelView? state, Camera lens, bool fullMap,RidgeMotion? motion=null,
+            RidgeSpecialistView? specialists=null)
+        {
+            Prepare(state,fullMap,motion,specialists);
+            if(displayed==null) return;
+            mist.SetFloat(Seconds,displayed.Tick/(float)Duel.Rate);
             // Quality changes at a paused tick too. Only the cosmetic volume
             // changes. The same mandatory surface and map masks stay bound.
             mist.SetFloat("_MistDetail",RidgeEffects.Detail);
@@ -485,12 +557,22 @@ namespace Crossing
             Graphics.RenderPrimitives(draw,MeshTopology.Triangles,3);
         }
 
+        private static void Release(Object item)
+        {
+#if UNITY_EDITOR
+            if (!Application.isPlaying) { Object.DestroyImmediate(item); return; }
+#endif
+            Object.Destroy(item);
+        }
+
         public void Dispose()
         {
-            if(mask!=null) Object.Destroy(mask);
-            if(ground!=null) Object.Destroy(ground);
-            if(ink!=null) Object.Destroy(ink);
-            Object.Destroy(mist);
+            CutDisplay();
+            if(mask!=null) Release(mask);
+            if(ground!=null) Release(ground);
+            if(ink!=null) Release(ink);
+            if(overlay!=null) Release(overlay);
+            Release(mist);
         }
     }
 }

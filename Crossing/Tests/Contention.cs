@@ -1,0 +1,161 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        // Compare one peak against exactly the same secondary work six ticks later.
+        // Absolute simulation ticks are preserved in each arm's own verified archive.
+        private const int Together = 1, Apart = 7, End = Apart + 12;
+        private sealed class Peak
+        {
+            internal readonly Duel Game;
+            internal Action<int> Before = _ => { };
+            internal Action<int,DuelView,DuelView> After = (_,_,_) => { };
+            internal Action<int> BeforeReport = _ => { };
+            internal int PeakCount, OtherCount, Backlog, Pending, Bytes;
+            internal string Detail = "";
+            internal Peak(Duel game) => Game = game;
+        }
+
+        private sealed class Arm
+        {
+            internal byte[] Opening = Array.Empty<byte>(), Inputs = Array.Empty<byte>();
+            internal (int peak,int other,int events,int backlog) Work;
+            internal string Archive = "";
+            internal readonly List<(int tick,int cursor,byte[] state,byte[] west,byte[] east)> Frames = new();
+        }
+
+        internal static void Contention(int pair)
+        {
+            var same = Exercise(pair, Together);
+            var offset = Exercise(pair, Apart);
+            Require(same.Opening.SequenceEqual(offset.Opening), $"Pair {pair} mismatched initial state");
+            // Player gestures must retain their values, ownership, order and decision.
+            // Shifting a march, attack or AI encounter can change actual settlement.
+            Require(same.Inputs.SequenceEqual(offset.Inputs), $"Pair {pair} player input drift");
+            Require(same.Work == offset.Work, $"Pair {pair} workload changed {same.Work} to {offset.Work}");
+            bool shifted = pair is 3 or 4 or 7;
+            Require((same.Archive != offset.Archive) == shifted, $"Pair {pair} unexpected archive identity");
+            int drift = same.Frames.FindIndex(a =>
+            {
+                var b = offset.Frames[a.tick - same.Frames[0].tick];
+                return !a.state.SequenceEqual(b.state) || !a.west.SequenceEqual(b.west) || !a.east.SequenceEqual(b.east);
+            });
+            Require(shifted ? drift == 0 : drift < 0, $"Pair {pair} unexpected cross-arm drift at index {drift}");
+            Console.WriteLine($"PASS pair={pair} firstDifferentTick={(drift<0 ? -1 : same.Frames[drift].tick)} " +
+                $"intentional={shifted} controls={same.Frames.Count} commonOpening={RecordedMatch.Hex(MatchRecording.Fingerprint(same.Opening))}");
+        }
+
+        private static Arm Exercise(int pair, int scheduled)
+        {
+            var peak = ContentionStart(pair,scheduled);
+            var d = peak.Game;
+            var capture = d.Recording!;
+            var arm = new Arm { Opening = d.SaveState() };
+            int start = d.Tick, events = 0, lastDamage = -1, lastPressure = 0, lastEvent = 0;
+            int[] serial = { d.View(0).EventSerial, d.View(1).EventSerial };
+            int drain = -1;
+            long allocated = 0, high = 0, baseline = GC.GetTotalMemory(false), maxHeap = baseline;
+            for (int t = 1; t <= End; ++t)
+            {
+                long bytes = GC.GetAllocatedBytesForCurrentThread();
+                bool waiting = peak.Pending != 0;
+                peak.Before(t);
+                if (pair == 7) d.WatchTick(); else d.Step();
+                peak.BeforeReport(t);
+                var west = d.View(0);
+                var east = d.View(1);
+                peak.After(t, west, east);
+                long delta = GC.GetAllocatedBytesForCurrentThread() - bytes;
+                allocated += delta;
+                high = Math.Max(high,delta);
+                maxHeap = Math.Max(maxHeap,GC.GetTotalMemory(false));
+                Require(d.Tick == start + t && d.Winner < 0, $"Pair {pair} lost step {t} after {start}");
+                foreach (var view in new[]{west,east})
+                {
+                    Require(!view.PublicAudience && view.Units.Where(c => c.Seat != view.Seat)
+                        .All(c => c.Sighting > 0 && c.Orders.Length == 0 && c.Jobs.Length == 0),
+                        $"Pair {pair} private plan leaked at {d.Tick}");
+                    foreach(var e in view.Events.Where(e => e.Tick == d.Tick))
+                    {
+                        Require(e.Serial == ++serial[view.Seat], $"Pair {pair} event gap on seat {view.Seat}");
+                        if (e.Damage > 0) lastDamage = t;
+                        lastEvent = t;
+                        events++;
+                    }
+                    Require(view.EventSerial == serial[view.Seat], $"Pair {pair} dropped an outcome at tick {d.Tick}");
+                }
+                if (peak.Pending > 0) lastPressure = t;
+                if (waiting && peak.Pending == 0) drain = d.Tick;
+                arm.Frames.Add((d.Tick,capture.InputCount,d.SaveState(),SeatPacket(west),SeatPacket(east)));
+            }
+            // Quiet means no new combat/service records or undrained delivery.
+            // It does not imply idle AI, empty movement routes or spare CPU time.
+            int quiet = End - Math.Max(Math.Max(scheduled + (pair == 6 ? 2 : 0), lastPressure), lastEvent);
+            Require(peak.PeakCount > 0 && peak.OtherCount > 0 && peak.Pending == 0 && quiet >= 10 &&
+                (pair != 5 || drain == start + scheduled), $"Pair {pair} missing peak, secondary, drain or quiet tail");
+            arm.Work = (peak.PeakCount,peak.OtherCount,events,peak.Backlog);
+            var bytesOnDisk = capture.Capture().Encode();
+            var history = RecordedMatch.Read(bytesOnDisk);
+            Require(history.Staged && history.EndTick == d.Tick && history.InputCount == capture.InputCount,
+                $"Pair {pair} stale capture");
+            // Advance from the opening, never seek past a divergent mark. The in-tick
+            // cursor excludes the next step's scheduled inputs at this same tick.
+            var replay = new MatchCursor(history);
+            foreach (var row in arm.Frames)
+            {
+                replay.Advance(row.tick,row.cursor);
+                Require(replay.Game.SaveState().SequenceEqual(row.state) &&
+                    SeatPacket(replay.Game.View(0)).SequenceEqual(row.west) &&
+                    SeatPacket(replay.Game.View(1)).SequenceEqual(row.east),
+                    $"Pair {pair} replay diverged at {row.tick}/{row.cursor}");
+            }
+            using var input = new MemoryStream();
+            using var writer = new BinaryWriter(input);
+            foreach(var order in history.Inputs.Where(order => order.Origin == InputOrigin.Player))
+            {
+                writer.Write(order.Seat);
+                writer.Write(order.Accepted);
+                DirectiveCodec.Write(writer,order.Order);
+            }
+            arm.Inputs = input.ToArray();
+            arm.Archive = RecordedMatch.Hex(MatchRecording.Fingerprint(bytesOnDisk));
+            Console.WriteLine($"CONTROL pair={pair} mode={(scheduled==Together?"same":"offset")} map={d.BoardCode} seed={history.Seed?.ToString() ?? "reference"} " +
+                $"peak={start+Together} other={start+scheduled} through={d.Tick} peakCount={peak.PeakCount} otherCount={peak.OtherCount} " +
+                $"deliveries={events} lastDamage={(lastDamage < 0 ? -1 : lastDamage+start)} pendingEnd={peak.Pending} " +
+                $"backlog={peak.Backlog} drain={drain} quiet={quiet} " +
+                $"payloadBytes={peak.Bytes} stateBytes={arm.Frames[^1].state.Length} recordingBytes={bytesOnDisk.Length} " +
+                $"threadAllocated={allocated} threadMaxTick={high} heapStart={baseline} heapHigh={maxHeap} " +
+                $"hash={history.FinalFingerprint} archive={arm.Archive} {peak.Detail}");
+            return arm;
+        }
+
+        private static Peak ContentionStart(int pair, int scheduled)
+        {
+            if (pair == 5) return DeliveryPeak(scheduled);
+            var map = pair == 2 ? RidgeMap.Generate(68231).WithFrontier(true,true).WithWilds().WithCoast() :
+                pair == 7 ? RidgeMap.Generate(68231) : RidgeMap.Reference;
+            var d = new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RidgeConfig.Standard,false,map,worldScale:true);
+            Scenario.Record(d,watch:true);
+            if (pair == 7) return EconomyPeak(d,scheduled);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready), "Contention admission");
+            if (pair != 3) d.StageScaleDuel();
+            var p = new Peak(d);
+            switch (pair)
+            {
+                case 1: BridgePeak(p,scheduled); break;
+                case 2: SeaPeak(p,scheduled); break;
+                case 3: ReinforcementPeak(p,scheduled); break;
+                case 4: YardPeak(p,scheduled); break;
+                case 6: RevealPeak(p,scheduled); break;
+                default: throw new ArgumentException("Unknown pair");
+            }
+            return p;
+        }
+    }
+}

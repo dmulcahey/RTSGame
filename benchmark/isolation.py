@@ -103,10 +103,22 @@ def _save(path, value):
 
 
 @contextmanager
-def _registry():
+def _gate(mode):
     root = _directory()
     with _open(root/'gate') as gate:
-        fcntl.flock(gate, fcntl.LOCK_EX)
+        fcntl.flock(gate, mode)
+        yield root
+
+
+def _queue_snapshot():
+    """Observe one published queue without reaping leases or racing replacement."""
+    with _gate(fcntl.LOCK_SH) as root:
+        return _read(root/'queue.json', {'jobs': []})
+
+
+@contextmanager
+def _registry():
+    with _gate(fcntl.LOCK_EX) as root:
         path = root/'queue.json'
         state = _read(path, {'jobs': []})
         before = json.dumps(state)
@@ -180,18 +192,25 @@ def validate_profile(profile):
 
 def install_profile(profile, *, only=None):
     with _registry():
+        root = _directory()
         if only is not None:
             validate_profile(profile)
-            profile = dict(profile, resources=load_profile()['resources'] | {only: profile['resources'][only]})
-        _save(_directory()/'profile.json', validate_profile(profile))
+            profile = dict(profile, resources=_profile(root)['resources'] | {only: profile['resources'][only]})
+        _save(root/'profile.json', validate_profile(profile))
         return profile
 
 
-def load_profile():
+def _profile(root):
+    """Caller holds the gate, exclusively when merging a selected resource."""
     try:
-        return validate_profile(_read(_directory()/'profile.json', None))
+        return validate_profile(_read(root/'profile.json', None))
     except (ValueError, TypeError, OverflowError):
         return {'version': 1, 'hardware': hardware(), 'resources': {}}
+
+
+def load_profile():
+    with _gate(fcntl.LOCK_SH) as root:
+        return _profile(root)
 
 
 def _project(project):

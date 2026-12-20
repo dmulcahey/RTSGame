@@ -260,6 +260,81 @@ class Fixture(unittest.TestCase):
         self.assertEqual(ws.main(self.cmd)['files'], 4)
         self.assertFalse((self.target/'ShaderCache').exists())
 
+    def prepare_pointer(self):
+        self.prepare_warm()
+        self.plugin = self.donor/ws.PLUGIN
+        self.built = self.donor/ws.BUILT_PLUGIN
+        self.pointer = self.receipt.parent/'pointer.sha'
+        for path in (self.plugin, self.built):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'pointer binary')
+        digest = ws.sha(self.plugin)
+        self.pointer.write_text(f'{digest}  {ws.PLUGIN}\n')
+        self.proof['player'] = {ws.PLAYER_PLUGIN:digest}
+        self.receipt.write_text(json.dumps(self.proof))
+        return self.plugin, self.built, self.pointer
+
+    def test_warm_pointer_rebuild_never_transfers_generated_outputs(self):
+        paths = self.prepare_pointer()
+        before = {p:ws.sha(p) for p in paths}
+        report = ws.main(self.cmd)
+        self.assertTrue(report['pointer_rebuild_required'])
+        self.assertEqual({p:ws.sha(p) for p in paths}, before)
+        self.assertFalse((self.dest/'Crossing/Builds').exists())
+        self.assertFalse(any(self.dest.rglob('CrossingWindow.bundle')))
+        self.assertEqual(report['files'], 6)
+        self.assertTrue(ws.main(['verify', str(self.dest)])['verified'])
+
+    def test_warm_pointer_rejects_missing_linked_and_stale_inputs(self):
+        for path in self.prepare_pointer():
+            with self.subTest(path=path):
+                backup = path.with_suffix('.saved')
+                path.rename(backup)
+                with self.assertRaisesRegex(ValueError, 'Missing pointer'):
+                    ws.main(self.cmd)
+                path.symlink_to(backup)
+                with self.assertRaisesRegex(ValueError, 'Link in'):
+                    ws.main(self.cmd)
+                path.unlink()
+                path.write_bytes(b'stale')
+                self.receipt.touch()
+                with self.assertRaisesRegex(ValueError, 'changed pointer'):
+                    ws.main(self.cmd)
+                backup.replace(path)
+                self.receipt.touch()
+        self.assertFalse(self.target.exists())
+
+    def test_warm_pointer_requires_manifest_and_clean_destination(self):
+        self.prepare_pointer()
+        for player in ({}, {ws.PLAYER_PLUGIN:None}, {ws.PLAYER_PLUGIN:'f'*64}):
+            self.receipt.write_text(json.dumps(self.proof | dict(player=player)))
+            with self.subTest(player=player), self.assertRaisesRegex(ValueError, 'pointer'):
+                ws.main(self.cmd)
+        self.receipt.write_text(json.dumps(self.proof))
+        target = self.dest/ws.PLUGIN
+        target.parent.mkdir(parents=True)
+        target.write_bytes(self.plugin.read_bytes())
+        with self.assertRaisesRegex(ValueError, 'fresh target'):
+            ws.main(self.cmd)
+        self.assertEqual(target.read_bytes(), self.plugin.read_bytes())
+        self.assertFalse(self.target.exists())
+
+    def test_warm_pointer_race_never_publishes(self):
+        copy = ws.shutil.copy2
+        for path in self.prepare_pointer():
+            def race(source, dest, **kwargs):
+                copy(source, dest, **kwargs)
+                if source.name == 'ArtifactDB':
+                    replacement = path.with_suffix('.replacement')
+                    replacement.write_bytes(path.read_bytes())
+                    replacement.replace(path)
+            self.receipt.touch()
+            with self.subTest(path=path), mock.patch.object(ws.shutil, 'copy2', race):
+                with self.assertRaisesRegex(ValueError, 'changed pointer|Pointer inputs replaced'):
+                    ws.main(self.cmd)
+            self.assertFalse(self.target.exists())
+            self.assertFalse(list(self.root.glob('.warming-*')))
+
     def test_warm_package_drift(self):
         self.prepare_warm(change='Crossing/Packages/other.json')
         with self.assertRaisesRegex(ValueError, 'Package or project settings'):
@@ -491,7 +566,44 @@ class Isolation(unittest.TestCase):
         self.fail('Timed out waiting for private fixture')
 
     def jobs(self):
-        return isolation._read(isolation._directory()/'queue.json', {'jobs': []})['jobs']
+        return isolation._queue_snapshot()['jobs']
+
+    def test_snapshots_exclude_replacement_between_open_and_fstat(self):
+        root = isolation._directory()
+        original = os.open
+        # Keep an unleased row. An observer must not perform scheduler cleanup.
+        queue = dict(jobs=[dict(lease='expired', active=True)], calibrations=[dict(lease='expired')])
+        profile = dict(version=1, hardware=self.host, resources={})
+        for name, data, read, expected in (
+                ('queue.json', queue, self.jobs, queue['jobs']),
+                ('queue.json', queue, isolation._queue_snapshot, queue),
+                ('profile.json', profile, isolation.load_profile, profile)):
+            with self.subTest(reader=read.__name__):
+                target = root/name
+                with isolation._gate(fcntl.LOCK_EX):
+                    isolation._save(target, data)
+                links = []
+                def interleave(path, *args, **kwargs):
+                    fd = original(path, *args, **kwargs)
+                    if path == target:
+                        # Force the writer into the precise interval that used to
+                        # leave an opened but unlinked queue file. No timing race.
+                        with isolation._open(root/'gate') as writer:
+                            try:
+                                fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            except BlockingIOError:
+                                pass
+                            else:
+                                isolation._save(target, data)
+                        links.append(os.fstat(fd).st_nlink)
+                    return fd
+                with mock.patch.object(os, 'open', interleave):
+                    # A direct unguarded open must still fail its safety check.
+                    with self.assertRaisesRegex(SystemExit, 'Unsafe isolation file'):
+                        with isolation._open(target):
+                            self.fail('Accepted an unlinked registry file')
+                    self.assertEqual(read(), expected)
+                self.assertEqual(links, [0, 1])
 
     def launch(self, name, resource, wait=8, env=None):
         path = self.project(name)
@@ -868,12 +980,12 @@ class Isolation(unittest.TestCase):
 
     def test_live_calibration_queue_allows_followup_work_and_cleans_dead_waiters(self):
         def pending():
-            return isolation._read(isolation._directory()/'queue.json', {}).get('calibrations', [])
+            return isolation._queue_snapshot().get('calibrations', [])
         script = self.prologue + """
 import time
 m.CALIBRATION_IDLE_S = .5
 with m._slot('calibration', 24, None, experiment=dict(resource='light',limit=1,workers=1)):
-    assert len([j for j in m._read(m._directory()/'queue.json', {})['jobs'] if j['active']]) == 1
+    assert len([j for j in m._queue_snapshot()['jobs'] if j['active']]) == 1
     Path(sys.argv[5]).touch()
 """
         def request(name):
@@ -902,7 +1014,8 @@ with m._slot('calibration', 24, None, experiment=dict(resource='light',limit=1,w
         self.release(followup)
         self.assertEqual(trial.wait(timeout=6), 0)
         self.assertTrue(marker.exists())
-        self.assertEqual((pending(), self.jobs()), ([], []))
+        final = isolation._queue_snapshot()
+        self.assertEqual((final.get('calibrations', []), final['jobs']), ([], []))
 
     def test_waiter_cancel_and_abrupt_owner_death(self):
         first = self.launch('active', 'managed')
@@ -1041,7 +1154,8 @@ with m.slot('native'):
             changed['stamp'] = isolation.calibration_stamp('managed', changed)
             with self.assertRaises(ValueError):
                 isolation.install_profile(dict(profile, resources={'managed': changed}))
-        isolation._save(isolation._directory()/'profile.json', dict(profile, resources={'managed':dict(row, limit=6)}))
+        with isolation._gate(fcntl.LOCK_EX) as root:
+            isolation._save(root/'profile.json', dict(profile, resources={'managed':dict(row, limit=6)}))
         self.assertEqual(isolation.load_profile()['resources'], {})
         for bad in [dict(row, limit=9), dict(row, workers=0), dict(row, matched=False),
                     dict(row, parallel_per_min=10), dict(row, serial_per_min=float('nan'))]:
@@ -1065,6 +1179,8 @@ with m.slot('native'):
         self.assertEqual(isolation.load_profile()['resources'], {})
         isolation.install_profile(profile)
         self.assertEqual(isolation.load_profile(), profile)
+        with mock.patch.object(isolation, 'load_profile', side_effect=AssertionError('Nested gate')):
+            self.assertEqual(isolation.install_profile(profile, only='managed'), profile)
         with isolation.slot('managed') as result:
             self.assertEqual(result['limit'], 5)
         with isolation.slot('player'):

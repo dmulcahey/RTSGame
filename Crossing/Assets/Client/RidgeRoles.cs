@@ -113,12 +113,12 @@ namespace Crossing
             unit.WorldScale && unit.Kind==Hull.Bailiff && unit.Health>0 && unit.Detail.Deployed &&
             unit.Detail.Mode==FieldOp.Dislodge && view.Reports(unit) && unit.Detail.Target>0;
 
-        public void Add(Contact unit, Side faction, Vector3 position, Quaternion heading,
-                        float distance, float weight, Vector3 aim = default)
+        public Vector4 Add(Contact unit, Side faction, Vector3 position, Quaternion heading,
+                           float distance, float weight, Vector3 aim = default)
         {
             if (seat < 0 || unit.Health <= 0 ||
                 unit.Kind is not (Hull.Worker or Hull.Heavy or Hull.Patrol or Hull.Scout))
-                return;
+                return default;
 
             var fitting = Bind(unit.Id, unit.Kind, faction, unit.WorldScale);
             if (fitting.Sighting != unit.Sighting)
@@ -134,26 +134,28 @@ namespace Crossing
                 bool rare = amount > 0 && unit.CargoKind == 1;
                 fitting.Load(amount, rare, reports ? unit.AmmoPack : 0);
             }
-            fitting.Pose(unit.Id, position, heading, distance, weight, time);
+            var deck = fitting.Pose(unit.Id, position, heading, distance, weight, time);
             bool clamped = unit.Kind==Hull.Scout && unit.WorldScale && restrained.Contains(unit.Id);
             if (clamped) fitting.Reset();
             fitting.Posture(unit.Detail.Deployed && !clamped,position,heading,time,surface);
             fitting.Weapon?.Track(position, aim,
                 reports ? unit.Rounds : 0, time);
+            return deck;
         }
 
-        internal void Aboard(Resident passenger, Side faction, Vector3 position, Quaternion heading,
-                             float distance, float weight, bool worldScale=false)
+        internal Vector4 Aboard(Resident passenger, Side faction, Vector3 position, Quaternion heading,
+                                float distance, float weight, bool worldScale=false)
         {
             // A berth carries identity and role. Stores and weapon state are
             // stowed until the server returns a field contact on disembarkation.
             var fitting = Bind(passenger.Id, passenger.Kind, faction,worldScale);
             fitting.Sighting = 0;
             if (passenger.Kind == Hull.Worker) fitting.Load(0, false, 0);
-            fitting.Pose(passenger.Id, position, heading, distance, weight, time);
+            var deck = fitting.Pose(passenger.Id, position, heading, distance, weight, time);
             fitting.Reset();
             fitting.Posture(false,position,heading,time,surface);
             fitting.Weapon?.Track(position, Vector3.zero, 0, time);
+            return deck;
         }
 
         private Fitting Bind(int id, Hull kind, Side faction,bool worldScale)
@@ -646,8 +648,8 @@ namespace Crossing
                 return Deck.position + frame * Vector3.Scale(pitchRotation*local,Fit.Body);
             }
 
-            internal void Pose(int id, Vector3 position, Quaternion heading, float travel,
-                               float motion, float seconds)
+            internal Vector4 Pose(int id, Vector3 position, Quaternion heading, float travel,
+                                  float motion, float seconds)
             {
                 // Like WalkerFactory.AprilMount, follow WalkerPose.hlsl's rigid
                 // deck. The instanced walkers also have a per-serial gait seed.
@@ -666,6 +668,9 @@ namespace Crossing
                     heading * (Fit.Body.y==Fit.Body.z ? tilt : Fit.DeckTilt(pitch)));
                 if (Kind==Hull.Worker) AdvanceHandoff(seconds);
                 if (!Deck.gameObject.activeSelf) Deck.gameObject.SetActive(true);
+                // Reuse the socket's rotation about local X before scaling. The
+                // two YZ coefficients are cos(pitch) and sin(pitch).
+                return new Vector4(1 - 2 * tilt.x * tilt.x, 2 * tilt.x * tilt.w, bounce, sway);
             }
 
             internal void Reset()

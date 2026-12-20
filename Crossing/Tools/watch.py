@@ -154,10 +154,14 @@ def parse_case(argv=None):
         parser.add_argument("--output", type=Path, required=True, help="New private result directory")
         parser.add_argument("--jobs", type=submissions.jobs, help="Bound submissions. Use 1 for serial replay.")
         parser.add_argument("--verify-batch", type=Path, metavar="RUN", help="Recheck retained captures without Unity")
+        parser.add_argument("--retry", type=Path, metavar="RUN",
+                            help="Write retry.json for failed sequences of a completed capture. No player launch.")
         parser.add_argument("--compare", type=Path, metavar="BASE", help="Compare against an earlier captured batch")
         parser.add_argument("--dry-run", action="store_true", help="Validate every case without launching players")
         parser.add_argument("--timeout", type=int, default=600, help="Seconds per player after admission")
         args = parser.parse_args(argv)
+        if args.retry and (args.jobs or args.compare or args.verify_batch or args.dry_run):
+            parser.error("Use --batch PLAN --retry RUN --output NEW to plan a retry")
         if not 0 < args.timeout <= 86400:
             parser.error("Invalid timeout")
         return args
@@ -284,6 +288,11 @@ def capture(args, folder, config, plan, available, leases=None):
         isolation.check("watch-start")
         try:
             command = [PLAYER, "-batchmode", "-force-metal", "-noaudio", "-logFile", log]
+            settings = None
+            if "CROSSING_EXPERIMENT" in environment:
+                import watch_experiment
+                require(args.sequence, "Experiments require a Watch sequence")
+                settings = watch_experiment.prepare(command, environment, folder, resource)
             workers = os.getenv("MERIDIAN_JOB_WORKERS")
             if workers:
                 command.extend(["-job-worker-count", workers])
@@ -306,6 +315,8 @@ def capture(args, folder, config, plan, available, leases=None):
     if any(fragment in text for fragment in
            ("Exception:", "Assertion failed", "Failed to initialize graphics", "Shader error")):
         raise RuntimeError(f"Unity reported a failure. Inspect {log}")
+    if settings is not None:
+        watch_experiment.confirm(folder, settings)
     if leases is not None:
         observed = re.findall(r"^JobSystem: .*job-worker-count value (\d+)\s*$", text, re.M)
         require(observed == [workers], f"Watch worker count mismatch in {log}")
@@ -335,9 +346,11 @@ def player_stamp(contents=False):
 def inventory(path):
     from workspace import unique
     data = json.loads(stops.read(path), object_pairs_hook=unique)
-    require(isinstance(data, dict) and set(data) == {"version", "expected", "cases"}
-            and type(data["version"]) is int and data["version"] == 1
-            and isinstance(data["cases"], list) and data["cases"], "Expected a nonempty Watch batch v1")
+    fields = {"version", "expected", "cases"}
+    require(isinstance(data, dict) and type(data.get("version")) is int
+            and ((data["version"] == 1 and set(data) == fields) or
+                 (data["version"] == 2 and set(data) == fields | {"retry"} and isinstance(data["retry"], dict)))
+            and isinstance(data["cases"], list) and data["cases"], "Expected a Watch batch or pinned retry plan")
     keys = []
     for row in data["cases"]:
         require(isinstance(row, dict) and {"key", "replay", "sequence"} <= set(row)
@@ -349,6 +362,106 @@ def inventory(path):
     require(keys == data["expected"] and len(keys) == len(set(keys)),
             "Missing, duplicated, substituted or reordered Watch case")
     return data
+
+
+def failure_groups(root, results):
+    """Keep the first player diagnostic and its call site together, even after a process error."""
+    groups = {}
+    for row in results:
+        if not row["status"]:
+            continue
+        folder = root / row["key"]
+        raw = stops.read(folder / "failure.json")
+        details = json.loads(raw)
+        require(details["outcome"] in ("failed", "inconclusive") and details["error"] == row["error"]
+                and ("failure" not in row or row["failure"] == stops.sha(raw)), "Changed Watch failure")
+        cause = details.get("player") or details["error"]
+        if details.get("player"):
+            log = folder / "unity.log"
+            require(log.is_file() and not log.is_symlink(), f"Missing Watch log for {row['key']}")
+            with log.open(errors="replace") as lines:
+                require(any(line.rstrip("\n")[:512] == cause for line in lines),
+                        f"Missing player diagnostic for {row['key']}")
+                frame = next(lines, "").strip()
+                if frame.startswith("at "):
+                    cause += " " + frame.partition(" (")[0]
+        groups.setdefault(cause, []).append(row["key"])
+    return [dict(cause=cause[:640], keys=keys) for cause, keys in groups.items()]
+
+
+def experiment_input():
+    path = os.getenv("CROSSING_EXPERIMENT")
+    return stops.sha(stops.read(Path(path))) if path else None
+
+
+def experiment_binding(folder, manifest):
+    requested, proof = folder / "experiment.json", folder / "effective.json"
+    if manifest is None:
+        require(not any(p.exists() or p.is_symlink() for p in (requested, proof)), "Unbound Watch experiment")
+        return None
+    raw = stops.read(proof)
+    effective = json.loads(raw)
+    log = folder / "unity.log"
+    require(effective["experiment"] == manifest == stops.sha(stops.read(requested))
+            and log.is_file() and not log.is_symlink() and effective["log"] == digest(log)
+            and isinstance(effective["observed"], dict) and effective["observed"], "Unverified Watch experiment")
+    return dict(proof=stops.sha(raw), observed=stops.sha(stops.canonical(effective["observed"])))
+
+
+def retry_plan(path, root, output):
+    """Reconstruct whole failed sequences. A subset never carries over a pass from its parent."""
+    data = inventory(path)
+    require(data["version"] == 1 and not output.is_relative_to(root),
+            "Retry the original inventory with independent output")
+    pin = digest(root / "receipt.json")
+    prior = stops.batch_receipt(root)
+    results = prior["results"]
+    require(type(prior["version"]) is int and prior["complete"] is True
+            and prior["verify"] is None and prior["compare"] is None and "retryOf" not in prior
+            and prior["expected"] == data["expected"] and prior["batch"] == stops.sha(stops.canonical(data))
+            and all(type(r["status"]) is int and r["status"] in (0, 1) for r in results)
+            and type(prior["failures"]) is int and prior["failures"] == sum(r["status"] for r in results) > 0,
+            "Expected a complete, matching, failed Watch capture without comparison")
+    manifest = prior.get("experiment")
+    require(manifest == experiment_input(), "Changed Watch experiment. Rerun the full batch")
+    cases, sources = [], {}
+    shared = None
+    for row, result in zip(data["cases"], results):
+        key = row["key"]
+        folder = root / key
+        replay = (path.parent / row["replay"]).resolve(strict=True)
+        request = (path.parent / row["sequence"]).resolve(strict=True)
+        if replay not in sources:
+            sources[replay] = digest(replay)
+        require(not folder.is_symlink() and result["source"] == sources[replay]
+                and result["request"] == stops.sha(stops.read(request))
+                and result["resource"] == ("gpu" if row.get("gpu") else "player")
+                and result["identity"] == digest(folder / "identity.json"), f"{key} changed Watch inputs")
+        spec, _, identity = stops.bound(folder, result["source"])
+        require("session" not in spec and spec["expected"] == result["labels"]
+                and identity["request"] == result["request"] and identity["player"] == prior["player"]
+                and all(identity[k] == prior["harness"][k] for k in ("numpy", "pillow"))
+                and all(identity["inputs"][k] == prior["harness"]["inputs"][k] for k in ("watch.py", "watch_stops.py"))
+                and (shared is None or shared == identity["inputs"]), f"{key} changed sequence or dependencies")
+        shared = identity["inputs"]
+        require(result.get("effective") == experiment_binding(folder, manifest), f"{key} changed Watch experiment")
+        if result["status"]:
+            cases.append(dict(row, replay=str(replay), sequence=str(request)))
+        else:
+            stops.retained(folder, prior)
+    groups = failure_groups(root, results)
+    require(prior.get("failureGroups", groups) == groups and digest(root / "receipt.json") == pin,
+            "Changed Watch failure groups or receipt")
+    retry = dict(plan=str(path), run=str(root), receipt=pin, groups=groups)
+    return dict(version=2, expected=[c["key"] for c in cases], cases=cases, retry=retry), prior
+
+
+def retry_control(data, output):
+    retry = data["retry"]
+    plan, prior = retry_plan(Path(retry["plan"]).resolve(strict=True), Path(retry["run"]).resolve(strict=True), output)
+    require(stops.canonical(plan) == stops.canonical(data), "Retry plan differs from the original failures")
+    require(prior["harness"] == harness(), "Changed Watch harness. Rerun the full batch")
+    return prior
 
 
 def reference(root, keys):
@@ -444,28 +557,36 @@ def run_sequence(job):
         if isinstance(exc, SystemExit) and isinstance(exc.code, int):
             raise
         stops.failure(job.output, exc)
-        result.update(error=str(exc))
+        result.update(error=str(exc), failure=digest(job.output / "failure.json"))
     return result
 
 
 def harness():
     import numpy
     import PIL
-    files = (__file__, stops.__file__, submissions.__file__, isolation.__file__, toolchain.__file__)
+    import watch_experiment
+    files = (__file__, watch_experiment.__file__, stops.__file__, submissions.__file__, isolation.__file__, toolchain.__file__)
     return dict(inputs={p.name:digest(p) for p in map(Path, files)}, numpy=numpy.__version__,
                 pillow=PIL.__version__, python=sys.version)
 
 
 def batch(opts):
     from scenario import atomic
-    if isolation._inherited():
+    if not opts.retry and isolation._inherited():
         owner = isolation._authenticate()
         require(owner["resource"] == "calibration" and owner["experiment"]["resource"] == "workload",
                 "Submit outside an enclosing lease or use --calibrate --exercise watch")
     opts.batch = opts.batch.resolve(strict=True)
     opts.output = opts.output.resolve()
     require(not opts.output.is_relative_to(ROOT), "Choose a private output directory outside the checkout")
+    if opts.retry:
+        plan, _ = retry_plan(opts.batch, opts.retry.resolve(strict=True), opts.output)
+        opts.output.mkdir(mode=0o700, parents=True)
+        atomic(opts.output / "retry.json", plan)
+        print(f"Planned {len(plan['cases'])} complete failed sequences. No captures. {opts.output / 'retry.json'}")
+        return 0
     data = inventory(opts.batch)
+    parent = retry_control(data, opts.output) if "retry" in data else None
     keys = data["expected"]
     controls = {}
     for field in ("verify_batch", "compare"):
@@ -479,14 +600,28 @@ def batch(opts):
     stamp = None
     if opts.verify_batch:
         player = controls[opts.verify_batch]["player"]
+        manifest = controls[opts.verify_batch].get("experiment")
     else:
         check_player(opts.dry_run)
         stamp, player = player_stamp(), player_stamp(contents=True)
+        manifest = experiment_input()
+    if parent:
+        require(player == parent["player"] and manifest == parent.get("experiment"),
+                "Changed diagnostic player or experiment. Rerun the full batch")
     opts.output.mkdir(mode=0o700, parents=True)
     jobs = [prepare_sequence(row, opts, stamp, player) for row in data["cases"]]
+    if parent:
+        failed = [r for r in parent["results"] if r["status"]]
+        require(all(all(r[k] == v for k, v in job.inputs.items()) for job, r in zip(jobs, failed)),
+                "Changed retry bindings. Rerun the full batch")
     for root, control in controls.items():
         require(control["player"] == player, "Different diagnostic player")
+        if parent:
+            require(control.get("retryOf") == data["retry"]["receipt"], "Different Watch retry parent")
+        require(control.get("experiment") == manifest, "Different Watch experiment")
         for job, prior in zip(jobs, control["results"]):
+            require(prior.get("effective") == experiment_binding(root / job.key, manifest),
+                    f"{job.key} changed Watch experiment")
             require(all(prior[k] == v for k, v in job.inputs.items()), f"{job.key} does not match {root}")
     resources = {"light"} if opts.verify_batch else {"light", *(j.inputs["resource"] for j in jobs)}
     if not opts.verify_batch:
@@ -500,6 +635,10 @@ def batch(opts):
                   player=player, batch=stops.sha(stops.canonical(data)),
                   verify=digest(opts.verify_batch / "receipt.json") if opts.verify_batch else None,
                   compare=digest(opts.compare / "receipt.json") if opts.compare else None, harness=harness())
+    if parent:
+        status["retryOf"] = data["retry"]["receipt"]
+    if manifest:
+        status["experiment"] = manifest
     atomic(receipt, status)
     if opts.dry_run:
         print(f"Prepared {len(jobs)} Watch sequences. No captures. {receipt}")
@@ -514,15 +653,24 @@ def batch(opts):
         atomic(receipt, status)
         print(result["key"], result.get("error", "verified"), flush=True)
     require(all(r["status"] is not None for r in results) and inventory(opts.batch) == data
+            and (not parent or parent == retry_control(data, opts.output))
+            and (opts.verify_batch or manifest == experiment_input())
             and harness() == status["harness"] and (not stamp or player_stamp() == stamp)
             and all(reference(root, keys) == prior for root, prior in controls.items()),
             "Incomplete Watch batch or changed inputs")
-    for job, result in zip(jobs, results):
+    for index, (job, result) in enumerate(zip(jobs, results)):
         job.ready()
+        if manifest and (not result["status"] or (job.folder / "effective.json").exists()):
+            result["effective"] = experiment_binding(job.folder, manifest)
+            if parent:
+                require(result["effective"]["observed"] == failed[index]["effective"]["observed"],
+                        f"{job.key} changed effective experiment. Rerun the full batch")
         if not result["status"]:
             require(result["frames"] == len(job.inputs["labels"]) and
                     result["summary"] == digest(job.output / "summary.json"), "Incomplete Watch result")
     status.update(complete=True, failures=sum(bool(r["status"]) for r in results))
+    if status["failures"]:
+        status["failureGroups"] = failure_groups(opts.output, results)
     atomic(receipt, status)
     (opts.output / "receipt.sha256").write_text(digest(receipt) + "\n")
     print(f'{len(jobs)} sequences, {status["failures"]} failed. {receipt}')

@@ -339,7 +339,7 @@ namespace Crossing
                 (u.Speed==0 || (u.Flags&OrderFlags.Direct)!=0);
             Span<uint> rows = stackalloc uint[grid?.Words ?? 0];
             grid?.Targets(rows,x,y,search);
-            var scan = new CandidateRows(rows,units.Count);
+            var scan = new CandidateRows(rows,units.Count,grid==null ? default : grid.Friendly(u.Seat));
             for (int index=scan.Next(); index>=0; index=scan.Next())
             {
                 var other=units[index];

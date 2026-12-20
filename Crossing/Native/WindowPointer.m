@@ -1,6 +1,7 @@
 // Only observe events already delivered to the player's own window. Never
 // sample the system-wide cursor to resolve a click or a drag.
 #import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
 #import <os/lock.h>
 
 static id monitor;
@@ -104,4 +105,46 @@ void CrossingPointerStop(void) {
         if (monitor) [NSEvent removeMonitor:monitor];
         monitor = nil;
     });
+}
+
+// The opt-in field controller shares the Mac bundle, never the pointer fixture.
+// Sample advice on the game thread. No object destruction or Unity callback
+// occurs on the memory-pressure queue.
+@interface CrossingPressure : NSObject
+@property(nonatomic, strong) id<MTLDevice> device;
+@property(nonatomic, strong) dispatch_source_t source;
+@property(atomic) unsigned long pressure;
+@end
+@implementation CrossingPressure
+@end
+
+void *CrossingPressureStart(void) {
+    CrossingPressure *state = [CrossingPressure new];
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (device.hasUnifiedMemory) state.device = device;
+    state.source = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+        DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    if (state.source) {
+        __weak CrossingPressure *weakState = state;
+        dispatch_source_set_event_handler(state.source, ^{
+            CrossingPressure *owner = weakState;
+            if (owner) owner.pressure = dispatch_source_get_data(owner.source);
+        });
+        dispatch_activate(state.source);
+    }
+    return (__bridge_retained void *)state;
+}
+
+void CrossingPressureRead(void *handle, uint64_t *allocated, uint64_t *advice, int *thermal, int *warning) {
+    CrossingPressure *state = (__bridge CrossingPressure *)handle;
+    *allocated = state.device.currentAllocatedSize;
+    *advice = state.device.recommendedMaxWorkingSetSize;
+    *thermal = (int)NSProcessInfo.processInfo.thermalState;
+    *warning = (state.pressure & (DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL)) != 0;
+}
+
+void CrossingPressureStop(void *handle) {
+    CrossingPressure *state = (__bridge_transfer CrossingPressure *)handle;
+    if (state.source) dispatch_source_cancel(state.source);
 }

@@ -157,7 +157,8 @@ namespace Crossing
             internal void CheckStorage(string label,int rectangles=0,int cornerCells=0)
             {
                 int cells=width*height, words=Words-summary;
-                int retained=heads.Length*sizeof(int)+links.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<Link>()+
+                int retained=heads.Length*sizeof(int)+friendly.Length*sizeof(uint)+
+                    links.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<Link>()+
                     wide.Capacity*5*sizeof(int);
                 int prior=2*cells*words*sizeof(uint);
                 Console.WriteLine($"Candidate storage {label} pitch={Pitch} cells={cells} words={words} " +
@@ -322,6 +323,50 @@ namespace Crossing
             if (first.Id>=other.Id || AimRows(gun,false,null)!=first || AimRows(gun,false,grid)!=first) return false;
             gun.AttackId=other.Id;
             return AimRows(gun,false,null)==other && AimRows(gun,false,grid)==other;
+        }
+
+        // The last slot changes sides without changing the clock, position,
+        // hull or roster length. A stale seat mask must miss this first shot.
+        internal bool CheckTargetTurnover(int heavy,int post)
+        {
+            var target=Find(heavy)!;
+            var gun=Find(post)!;
+            if (units[units.Count-1]!=target || !units.Remove(target)) return false;
+            var ally=RidgeAdd(gun.Seat,target.Kind,(Round(target.X),Round(target.Y)));
+            var grid=new CandidateGrid();
+            grid.Build(this,RidgePhase.Combat);
+            units.Remove(ally);
+            units.Add(target);
+            if (AimRows(gun,false,null)!=target || AimRows(gun,false,grid)==target) return false;
+            grid.Build(this,RidgePhase.Combat);
+            return AimRows(gun,false,grid)==target && AimRows(gun,false,null)==target;
+        }
+
+        // Compare actual candidate visits against the unfiltered grid, in
+        // order, before the two fields run against the full per-tick scan.
+        internal void CheckCombatGroups(bool dense)
+        {
+            var grid=new CandidateGrid();
+            grid.Build(this,RidgePhase.Combat);
+            Span<uint> rows=stackalloc uint[grid.Words];
+            int before=0, after=0;
+            foreach (var gun in units)
+            {
+                if (gun.Damage<=0 || gun.BuildTicks!=0) continue;
+                grid.Targets(rows,Round(gun.X),Round(gun.Y),LiveReach(gun)+RidgeBody.Bound(gun.Kind,Scale));
+                var all=new CandidateRows(rows,units.Count);
+                var enemies=new CandidateRows(rows,units.Count,grid.Friendly(gun.Seat));
+                for (int i=all.Next();i>=0;i=all.Next())
+                {
+                    ++before;
+                    if (units[i].Seat==gun.Seat) continue;
+                    if (enemies.Next()!=i) throw new InvalidOperationException($"Missing target {i} for {gun.Id}");
+                    ++after;
+                }
+                if (enemies.Next()!=-1) throw new InvalidOperationException($"Unexpected target for {gun.Id}");
+            }
+            if (after==0 || after>=before) throw new InvalidOperationException("Unexercised combat masks");
+            Console.WriteLine($"Combat candidate visits dense={dense} before={before} after={after}");
         }
 
         // Staged deployments only. Every destination is a legal player order.
@@ -599,12 +644,20 @@ namespace Crossing
             field.StageScaleDuel();
             Require(field.StageMarchingLines(Limit.Walkers,false)==Limit.Walkers,"Sensor formation truncated");
             for (int seat=0;seat<RidgeMap.Players;++seat) CompareSensors(field,seat,true);
-            field.Step();
+            var brute=Duel.RestoreState(field.SaveState());
+            brute.UseCandidateScans(blockers:true,shooters:true);
+            field.Step(); brute.Step();
+            Require(field.LastCandidateBuild==RidgePhase.Combat && brute.LastCandidateBuild==RidgePhase.Idle &&
+                field.SaveState().SequenceEqual(brute.SaveState()),"Combat under fog diverged from the full scan");
             Require(!field.SensorsCurrent,"Step kept the idle sensor read");
             var cold=Duel.RestoreState(field.SaveState());
             for (int seat=0;seat<RidgeMap.Players;++seat)
-                Require(SeatPacket(CompareSensors(field,seat,true)).SequenceEqual(SeatPacket(CompareSensors(cold,seat))),
+            {
+                var packet=SeatPacket(CompareSensors(field,seat,true));
+                Require(packet.SequenceEqual(SeatPacket(brute.SensorReport(seat,true).View)),"Combat changed a filtered report");
+                Require(packet.SequenceEqual(SeatPacket(CompareSensors(cold,seat))),
                     "Cold sensor report mismatch");
+            }
 
             foreach (int gap in new[]{9500,9501})
             {
@@ -695,6 +748,8 @@ namespace Crossing
             int post=battle.StageScaleActor(1,Hull.Tower,(lot.X,lot.Y),lot.Heading);
             int heavy=battle.StageScaleActor(0,Hull.Heavy,lot.ToWorld(-lot.LocalHalfX-11000,0));
             Require(battle.CheckTargets(heavy,post),"Rotated tower bidirectional aim changed");
+            Scenario.Isolated(() => Require(Duel.RestoreState(battle.SaveState()).CheckTargetTurnover(heavy,post),
+                "Same-size roster change did not expose and correct a stale combat mask"));
             Scenario.Isolated(() => Require(Duel.RestoreState(battle.SaveState()).CheckTargetTie(heavy,post),
                 "Tied aim or focus priority changed"));
             battle.Step();
@@ -715,6 +770,7 @@ namespace Crossing
                 Require(orders==Limit.Walkers && goals.Select(o=>o.Unit).Distinct().Count()==Limit.Walkers &&
                     initial.Staged && game.ActorMembership.Field==Limit.Contacts,
                     $"Truncated formation {orders}/{Limit.Walkers} accepted or staging omitted");
+                game.CheckCombatGroups(dense);
                 var reference=initial.Fork(game.Tick);
                 var moveOnly=initial.Fork(game.Tick);
                 var fireOnly=initial.Fork(game.Tick);

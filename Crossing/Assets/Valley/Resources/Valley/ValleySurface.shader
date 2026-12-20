@@ -75,6 +75,9 @@ Shader "Crossing/ValleySurface"
         HLSLINCLUDE
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "RidgeCondition.hlsl"
+            #if defined(CROSSING_PLANT_INDIRECT)
+                #include "RidgePlantPoses.hlsl"
+            #endif
 
             struct Input
             {
@@ -82,7 +85,11 @@ Shader "Crossing/ValleySurface"
                 float3 normal : NORMAL;
                 float4 color : COLOR;
                 float4 edges : TEXCOORD0;
-                UNITY_VERTEX_INPUT_INSTANCE_ID
+                #if defined(CROSSING_PLANT_INDIRECT)
+                    uint plantInstance : SV_InstanceID;
+                #else
+                    UNITY_VERTEX_INPUT_INSTANCE_ID
+                #endif
             };
 
             struct Varying
@@ -122,11 +129,19 @@ Shader "Crossing/ValleySurface"
             Varying ValleyVertex(Input v, bool animate)
             {
                 Varying o;
-                UNITY_SETUP_INSTANCE_ID(v);
+                #if defined(CROSSING_PLANT_INDIRECT)
+                    uint plantIndex = PlantIndex(v.plantInstance);
+                #else
+                    UNITY_SETUP_INSTANCE_ID(v);
+                #endif
                 o.local = v.local;
                 o.localNormal = v.normal;
                 RidgeYield(v.local,v.normal,_RidgeScar,_RidgeLoss);
-                o.world = TransformObjectToWorld(v.local);
+                #if defined(CROSSING_PLANT_INDIRECT)
+                    o.world = PlantPosition(plantIndex, v.local);
+                #else
+                    o.world = TransformObjectToWorld(v.local);
+                #endif
                 if (_Surface > 2.5 && animate)
                 {
                     float weight = saturate(v.edges.x);
@@ -134,7 +149,11 @@ Shader "Crossing/ValleySurface"
                     o.world.xz += float2(.051,.019) * weight * (wind + .37 * sin(_ValleySeconds * 3 + o.world.y * 1.6));
                 }
                 o.clip = TransformWorldToHClip(o.world);
-                o.normal = TransformObjectToWorldNormal(v.normal);
+                #if defined(CROSSING_PLANT_INDIRECT)
+                    o.normal = PlantNormal(plantIndex, v.normal);
+                #else
+                    o.normal = TransformObjectToWorldNormal(v.normal);
+                #endif
                 o.color = v.color;
                 o.edges = v.edges;
                 return o;
@@ -1091,6 +1110,8 @@ Shader "Crossing/ValleySurface"
             HLSLPROGRAM
             #pragma target 3.5
             #pragma multi_compile_instancing
+            #pragma multi_compile_local_vertex _ CROSSING_PLANT_INDIRECT
+            #pragma target 4.5 CROSSING_PLANT_INDIRECT
             #pragma vertex Vertex
             #pragma multi_compile_fragment _ _ADDITIONAL_LIGHTS
             #pragma multi_compile_fragment _ _CLUSTER_LIGHT_LOOP
@@ -1849,9 +1870,9 @@ Shader "Crossing/ValleySurface"
                             // The roof cuts off falling drops sharply. Splash
                             // and water drawn along the joints leave a wider
                             // drying margin that recedes first on high spots.
-                            float reachIn = .32 * (smoothstep(.13,.38,hollow) - .5);
+                            float inwardReach = .32 * (smoothstep(.13,.38,hollow) - .5);
                             float bevel = min(.26,.5*aa);
-                            float2 fade = float2(-.27-bevel,.33+bevel)-reachIn;
+                            float2 fade = float2(-.27-bevel,.33+bevel)-inwardReach;
                             courtExposure = RidgeOpenSky(i.world,fade);
                             float shelter = top * (1-courtExposure);
                             float wear = saturate(.36*stain + .85*grain.g + .27*pool);
@@ -2104,6 +2125,8 @@ Shader "Crossing/ValleySurface"
             HLSLPROGRAM
             #pragma target 3.5
             #pragma multi_compile_instancing
+            #pragma multi_compile_local_vertex _ CROSSING_PLANT_INDIRECT
+            #pragma target 4.5 CROSSING_PLANT_INDIRECT
             #pragma vertex ShadowVertex
             #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
             #pragma fragment ShadowFragment
@@ -2119,8 +2142,13 @@ Shader "Crossing/ValleySurface"
                     float3 lightDir = _LightDirection;
                 #endif
                 // Retain the original full precision on every untouched material.
-                float3 normalWS = _RidgeLoss > 0 && _RidgeScar.w != 0
-                    ? (float3)o.normal : TransformObjectToWorldNormal(v.normal);
+                #if defined(CROSSING_PLANT_INDIRECT)
+                    float3 normalWS = _RidgeLoss > 0 && _RidgeScar.w != 0
+                        ? (float3)o.normal : PlantNormal(PlantIndex(v.plantInstance), v.normal);
+                #else
+                    float3 normalWS = _RidgeLoss > 0 && _RidgeScar.w != 0
+                        ? (float3)o.normal : TransformObjectToWorldNormal(v.normal);
+                #endif
                 float3 biased = ApplyShadowBias(o.world, normalWS, lightDir);
                 o.clip = ApplyShadowClamping(TransformWorldToHClip(biased));
                 return o;
@@ -2141,6 +2169,8 @@ Shader "Crossing/ValleySurface"
             HLSLPROGRAM
             #pragma target 3.5
             #pragma multi_compile_instancing
+            #pragma multi_compile_local_vertex _ CROSSING_PLANT_INDIRECT
+            #pragma target 4.5 CROSSING_PLANT_INDIRECT
             #pragma vertex DepthVertex
             #pragma fragment DepthFragment
 
@@ -2161,6 +2191,8 @@ Shader "Crossing/ValleySurface"
             HLSLPROGRAM
             #pragma target 3.5
             #pragma multi_compile_instancing
+            #pragma multi_compile_local_vertex _ CROSSING_PLANT_INDIRECT
+            #pragma target 4.5 CROSSING_PLANT_INDIRECT
             #pragma vertex DepthVertex
             #pragma fragment NormalsFragment
             #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/RenderingLayers.hlsl"

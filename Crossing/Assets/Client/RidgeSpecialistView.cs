@@ -115,7 +115,7 @@ namespace Crossing
                 projection = new Material(shader) { name = "Ridge | shop plan", renderQueue = exposureQueue };
                 projection.SetFloat("_Etch",1);
             }
-            for (int i = 0; i < idle.Length; i++) idle[i] = new Stack<Display>(4);
+            for (int i = 0; i < idle.Length; i++) idle[i] = new Stack<Display>(WarmSpareLimit);
         }
 
         private static Transform Child(Transform parent,string name)
@@ -137,11 +137,27 @@ namespace Crossing
             return pool.Count == 0 ? new Display(this,kind) : pool.Pop();
         }
 
+        private const int WarmSpareLimit=4;
+        private int retain=WarmSpareLimit;
+        internal void Budget(RidgeWorkload workload)
+        {
+            // Keep a warm replacement through observer changes. Never
+            // touch a live fitting, a preview or a transfer in progress.
+            retain=workload.Reclaim>=RidgeWorkload.Stage.Spares ? 1 : WarmSpareLimit;
+            if (!workload.Trim || retain==WarmSpareLimit) return;
+            foreach (var pool in idle)
+                if (pool.Count>retain)
+                {
+                    Object.Destroy(pool.Pop().Root.gameObject);
+                    break;
+                }
+        }
+
         private void Retire(Display actor)
         {
             actor.Hide(this);
             var pool = Pool(actor.Kind);
-            if (pool.Count < 4) pool.Push(actor);
+            if (pool.Count < retain) pool.Push(actor);
             else Object.Destroy(actor.Root.gameObject);
         }
 

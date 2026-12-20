@@ -120,6 +120,7 @@ namespace Crossing
             Until(road, 1800, () => Actor(road, 0, mover).Detail.Load == 0, "Actor snapshot freight release");
             Require(Actor(road, 0, lot).Detail.Equals(before), "Packing overwrote the original shop detail");
 
+            Scenario.Probe(SnapshotFields);
             Scenario.Isolated(RejectActorHeaders);
             Console.WriteLine("PASS actor state: private crew, clinic, paths, guests, refit, packing, release and corrupt references");
         }

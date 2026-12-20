@@ -27,9 +27,7 @@ namespace Crossing
 
         private void ResetControls()
         {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD || CROSSING_DIAGNOSTICS
             issueDraft=null;
-#endif
             controlsOpen=keyboardAim=stickyQueue=false;
             nextContact=0;
             captureKey=null;
@@ -53,9 +51,7 @@ namespace Crossing
         // submit a draft, change Watch perspective or issue a second action.
         private bool KeyboardInput()
         {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD || CROSSING_DIAGNOSTICS
             if (issueDraft != null) { IssueInput(issueDraft); return true; }
-#endif
             keys.Context=KeyContext();
             if(Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1))
             { keyboardAim=false; ui.Blur(); }

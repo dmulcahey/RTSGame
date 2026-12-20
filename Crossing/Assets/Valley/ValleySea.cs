@@ -123,7 +123,7 @@ namespace Crossing
                 float depth = sounding*.001f;
                 if (Reach == 0 || depth <= RidgeCoast.Draft*.001f) return depth;
                 // Preserve the surveyed toe and a full vessel draft under
-                // the whole shelf. Open a trough behind a recurved outer
+                // the whole shelf. Cut a channel behind a recurved outer
                 // bar, then run its ends out into the original deep bed.
                 float d = (.5f-Cover)*(Radius*.004f/3) + 5.4f - 12.8f*Sand;
                 float fall = Mathf.SmoothStep(0, 1, (d+1.5f)/18);

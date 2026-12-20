@@ -11,7 +11,27 @@ namespace Crossing
         // One local search covers a square of pitch-spaced positions. The
         // existing small-group diamond retains its own lead and tie rules.
         private const int Side = 12;
-        public const int LocalCapacity = Side * Side;
+        private const int LocalCapacity = Side * Side;
+        public const int RegionalMinimum = 64, DiamondRings = 24, DefaultPitch = 1800;
+
+        // A slot refusal and a send interruption are distinct. These are
+        // local facts only, never an acknowledgement from the authority.
+        public readonly struct Preview
+        {
+            public readonly int Eligible, Sent;
+            public readonly bool Regional;
+            public readonly IReadOnlyList<int> Unassigned, Unsent, Displaced;
+
+            public Preview(int eligible,int sent,bool regional,IReadOnlyList<int> unassigned,
+                IReadOnlyList<int> unsent,IReadOnlyList<int> displaced)
+            {
+                if ((uint)eligible>RidgeCapacity.Mobile || (uint)sent>eligible ||
+                    unassigned.Count+unsent.Count!=eligible-sent || displaced.Count>eligible-unassigned.Count)
+                    throw new ArgumentOutOfRangeException(nameof(eligible));
+                Eligible=eligible; Sent=sent; Regional=regional;
+                Unassigned=unassigned; Unsent=unsent; Displaced=displaced;
+            }
+        }
 
         public readonly struct Member
         {
@@ -55,8 +75,13 @@ namespace Crossing
             }
             if (members.Count!=eligible.Count)
                 throw new ArgumentException("Ineligible, repeated or stale formation member.",nameof(eligible));
+            // A scattered selection must still converge on the clicked area.
+            // Keep the ordinary search envelope for the installed roster.
+            // Numerical larger formations need a growing destination area.
+            long reach=(long)Math.Max(DiamondRings,2*(int)Math.Ceiling(Math.Sqrt(members.Count)))*minimumPitch;
             return Assign(view.Layout.Scale,minimumPitch,members,occupied,
-                (kind,tx,ty)=>!view.Layout.Blocked(tx,ty) && RidgeConvoy.Fits(view.Layout,kind,tx,ty),
+                (kind,tx,ty)=>Math.Abs((long)tx-x)+Math.Abs((long)ty-y)<=reach &&
+                    !view.Layout.Blocked(tx,ty) && RidgeConvoy.Fits(view.Layout,kind,tx,ty),
                 (int)(sx/members.Count),(int)(sy/members.Count),x,y,quarterTurns);
         }
 

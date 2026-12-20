@@ -315,20 +315,20 @@ namespace Crossing
                 // axis. Taper to scattered pockets away from working ground.
                 const int pitch=HoldingPitch;
                 int firstN=origin, firstR=map.NearEdge;
-                int lastN=limit, lastR=map.LandMargin, seed=0;
+                int lastN=limit, radialEnd=map.LandMargin, seed=0;
                 if (patch is { } region)
                 {
                     firstN+=region.Row*VergeSpan;
                     firstR+=region.Column*VergeSpan;
                     // Clip partial tiles before removing the fixed border.
                     lastN=Mathf.Min(lastN,firstN+VergeSpan)-pitch;
-                    lastR=Mathf.Min(lastR,firstR+VergeSpan)-pitch;
+                    radialEnd=Mathf.Min(radialEnd,firstR+VergeSpan)-pitch;
                     firstN+=pitch;
                     firstR+=pitch;
                     seed=region.Seed;
                 }
                 for (int n=firstN+pitch/2; n<lastN; n+=pitch)
-                for (int r=firstR+pitch/2; r<lastR; r+=pitch)
+                for (int r=firstR+pitch/2; r<radialEnd; r+=pitch)
                 {
                     var drift=new Random(unchecked((6947 + climate*731 + n*577 + r*3517)^seed));
                     int centre=r+drift.Next(-1440,1441), north=n+drift.Next(-1440,1441);
@@ -430,7 +430,7 @@ namespace Crossing
                         // A group can straddle the boundary. Consume its last
                         // draw before filtering to retain every later root.
                         int yaw=drift.Next(360);
-                        if (patch.HasValue && (sign*px<firstR || sign*px>=lastR ||
+                        if (patch.HasValue && (sign*px<firstR || sign*px>=radialEnd ||
                             pz+map.Station<firstN || pz+map.Station>=lastN)) continue;
                         leaves.AddStand(grain ? "FieldBarley" : bloom ? "NurseryBloom" : "NurseryGreen",
                             Matrix4x4.TRS(root,Quaternion.Euler(0,yaw,0),scale));

@@ -1,0 +1,606 @@
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Jobs;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace Crossing
+{
+    // Only the authorized, already culled RidgePlanting stream enters this
+    // experiment. Never transfer actor identities, previous sightings or deck
+    // animation through these static pose slots.
+    internal sealed class RidgePlantSubmission : IDisposable
+    {
+        internal enum Preparation { Indirect, Jobs, Compute }
+        internal enum Completion { Unsupported, Fence, Readback }
+
+        // GraphicsFence.passed checks both capabilities for the only
+        // supported Unity 6.7 fence type. Metal can report just the first.
+        internal static Completion SelectCompletion(bool fences,bool asyncCompute,bool readback) =>
+            fences && asyncCompute ? Completion.Fence : readback ? Completion.Readback : Completion.Unsupported;
+
+        internal static Completion DeviceCompletion => SelectCompletion(SystemInfo.supportsGraphicsFence,
+            SystemInfo.supportsAsyncCompute,SystemInfo.supportsAsyncGPUReadback);
+
+        // Several camera contexts may consume one page. An earlier callback
+        // cannot release a subsequent context's region. Errors retire the page.
+        internal struct Markers
+        {
+            internal int Pending { get; private set; }
+            internal bool Failed { get; private set; }
+            internal bool Complete => Pending==0 && !Failed;
+            internal void Submit() => Pending++;
+            internal void Resolve(bool error)
+            {
+                if (Pending<=0) throw new InvalidOperationException("Unexpected plant completion.");
+                Pending--;
+                Failed|=error;
+            }
+        }
+        // Plant populations are independent of the mobile actor ceiling.
+        // Reserve blocks on demand. Two complete survey passes fit with room
+        // for batch boundaries. Count scratch, commands, prior and GPU rows.
+        internal const int BlockRows=32768, Blocks=6, Depth=3, MaxDraws=4096;
+        internal const int Limit=Blocks*BlockRows;
+        internal const long RowBytes=64+48+64, ScratchBytes=BlockRows*(64+48+1);
+        internal static long BufferBytes(int blocks,int pages) => ScratchBytes+
+            (long)blocks*BlockRows*RowBytes+(long)(pages+1)*MaxDraws*GraphicsBuffer.IndirectDrawIndexedArgs.size;
+
+        internal enum Refusal { Invalid, Rows, Commands, Boundary, InFlight, Retired,
+            Properties, Shader, Surface, Variant, Materials }
+        private readonly int[] refusals=new int[Enum.GetValues(typeof(Refusal)).Length];
+        internal int Refused(Refusal reason) => refusals[(int)reason];
+        private bool Reject(Refusal reason)
+        {
+            refusals[(int)reason]++;
+            Fallbacks++;
+            return false;
+        }
+
+        // Reserve all original draw ranges before any upload. A complete
+        // draw belongs to one buffer, even when a stand spans many buffers.
+        internal static bool Place(ref int cursor,int rows,out int start)
+        {
+            start=cursor;
+            if ((uint)cursor>Limit || rows<=0 || rows>BlockRows) return false;
+            int available=BlockRows-cursor%BlockRows;
+            if (rows>available) start+=available;
+            if (rows>Limit-start) return false;
+            cursor=start+rows;
+            return true;
+        }
+
+        // Field works includes the wood paired to each canopy. The heavy
+        // winding finish needs an object-space fragment axis the plant
+        // variant does not supply. Terrain also has a different contract.
+        internal static bool Compatible(float surface,float bronze) =>
+            surface==3 || (surface==2 && bronze<=1.5f);
+        private const string Keyword="CROSSING_PLANT_INDIRECT";
+        private const int MaterialLimit=8, ExtraRanges=256;
+        private readonly Vector2Int[] ranges=new Vector2Int[1+ExtraRanges];
+        private readonly Preparation mode;
+        private readonly bool mapped;
+        private readonly ComputeShader? compute;
+        private readonly int kernel, groupSize;
+        private readonly Page?[] pages=new Page[Depth];
+        private readonly NativeArray<Matrix4x4> source;
+        private readonly NativeArray<byte> changed;
+        private readonly NativeArray<Normals> normals;
+        private readonly Request[] draws=new Request[MaxDraws];
+        private readonly GraphicsBuffer.IndirectDrawIndexedArgs[] commands=new GraphicsBuffer.IndirectDrawIndexedArgs[MaxDraws];
+        private readonly MaterialPropertyBlock props=new();
+        private Page? page;
+        private int frame=-1, count, pending, recorded;
+        private int peakRows,peakCommands,peakGroups;
+        private Refusal unavailable;
+        private bool disposed;
+        internal long Poses { get; private set; }
+        internal long Changed { get; private set; }
+        internal long Uploaded { get; private set; }
+        internal long Writes { get; private set; }
+        internal long Draws { get; private set; }
+        internal int Fallbacks { get; private set; }
+        internal int Busy { get; private set; }
+
+        // Interleaved float4s match the compute and vertex buffers on Metal.
+        // Cofactors scaled by determinant sign give the inverse transpose up
+        // to a positive factor. Normalize after the transform, also for shear.
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Normals
+        {
+            internal Vector4 X,Y,Z;
+            internal static Normals Of(Matrix4x4 m)
+            {
+                var a=new Vector3(m.m00,m.m10,m.m20);
+                var b=new Vector3(m.m01,m.m11,m.m21);
+                var c=new Vector3(m.m02,m.m12,m.m22);
+                var x=Vector3.Cross(b,c);
+                float sign=Vector3.Dot(a,x)<0 ? -1f : 1f;
+                return new Normals { X=sign*x, Y=sign*Vector3.Cross(c,a), Z=sign*Vector3.Cross(a,b) };
+            }
+        }
+
+        [BurstCompile(FloatMode=FloatMode.Strict)]
+        private struct Prepare : IJobParallelFor
+        {
+            [ReadOnly] public NativeArray<Matrix4x4> Source;
+            public NativeArray<Matrix4x4> Prior;
+            [WriteOnly] public NativeArray<byte> Dirty;
+            [WriteOnly] public NativeArray<Normals> Output;
+            public int Valid;
+            public bool Gpu;
+
+            public void Execute(int i)
+            {
+                var pose=Source[i];
+                bool update=i>=Valid || !pose.Equals(Prior[i]);
+                Dirty[i]=update ? (byte)1 : (byte)0;
+                if (!update) return;
+                Prior[i]=pose;
+                if (!Gpu) Output[i]=Normals.Of(pose);
+            }
+        }
+
+        internal static bool Next(ReadOnlySpan<byte> dirty,ref int cursor,out int start)
+        {
+            while (cursor<dirty.Length && dirty[cursor]==0) cursor++;
+            start=cursor;
+            while (cursor<dirty.Length && dirty[cursor]!=0) cursor++;
+            return cursor>start;
+        }
+
+        // One upload per contiguous block, with a fixed allowance for extra disjoint
+        // runs across the entire frame. Retain the exact change count even
+        // when an alternating pattern makes a full transfer preferable.
+        internal static int Plan(ReadOnlySpan<byte> dirty,Span<Vector2Int> runs,out int updates)
+        {
+            int cursor=0,n=0;
+            updates=0;
+            while (Next(dirty,ref cursor,out int start))
+            {
+                updates+=cursor-start;
+                if (n<runs.Length) runs[n]=new Vector2Int(start,cursor-start);
+                n++;
+            }
+            if (n<=runs.Length) return n;
+            runs[0]=new Vector2Int(0,dirty.Length);
+            return 1;
+        }
+
+        // A page can only be reused after the final submitted context that
+        // read it. Frame age alone never grants write access to mapped bytes.
+        internal struct Region
+        {
+            internal int Used, Draws, Valid, Extra;
+            internal bool Fenced;
+            internal bool Open(bool passed)
+            {
+                if (Used!=0 && (!Fenced || !passed)) return false;
+                Valid=Used;
+                Used=Draws=Extra=0;
+                Fenced=false;
+                return true;
+            }
+
+            internal bool Fits(int count,int draws) => count>0 && draws>0 && draws<=count &&
+                count<=Limit-Used && draws<=MaxDraws-Draws;
+
+            internal void Append(int count,int draws)
+            {
+                if (!Fits(count,draws)) throw new ArgumentOutOfRangeException();
+                Used+=count;
+                Draws+=draws;
+                Fenced=false;
+            }
+        }
+
+        private sealed class Block : IDisposable
+        {
+            internal readonly NativeArray<Matrix4x4> Prior;
+            internal readonly GraphicsBuffer Poses, NormalsBuffer;
+            internal int Used,Valid;
+
+            internal Block(bool mapped,bool gpu)
+            {
+                var usage=mapped ? GraphicsBuffer.UsageFlags.LockBufferForWrite : GraphicsBuffer.UsageFlags.None;
+                Prior=new NativeArray<Matrix4x4>(BlockRows,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
+                Poses=new GraphicsBuffer(GraphicsBuffer.Target.Structured,usage,BlockRows,64);
+                NormalsBuffer=new GraphicsBuffer(GraphicsBuffer.Target.Structured,
+                    gpu ? GraphicsBuffer.UsageFlags.None : usage,BlockRows,48);
+            }
+
+            public void Dispose()
+            {
+                Prior.Dispose();
+                Poses.Dispose();
+                NormalsBuffer.Dispose();
+            }
+        }
+
+        private sealed class Page : IDisposable
+        {
+            internal Region Span;
+            private GraphicsFence fence;
+            private readonly Completion completion;
+            private readonly Action<AsyncGPUReadbackRequest> resolved;
+            private Markers markers;
+            private bool disposed;
+#if UNITY_EDITOR
+            internal bool Inspected;
+#endif
+            internal readonly GraphicsBuffer Args;
+            internal readonly Block?[] Storage=new Block?[Blocks];
+            internal int Cursor, Groups;
+            internal bool Retired => markers.Failed;
+            private readonly Material?[] originals=new Material?[MaterialLimit], copies=new Material?[MaterialLimit];
+            private int materials;
+
+            internal Page()
+            {
+                completion=DeviceCompletion;
+                if (completion==Completion.Unsupported) throw new NotSupportedException("No plant completion signal.");
+                resolved=Resolve;
+                Args=new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments,MaxDraws,
+                    GraphicsBuffer.IndirectDrawIndexedArgs.size);
+            }
+
+            internal void Seal()
+            {
+                if (completion==Completion.Fence)
+                    fence=Graphics.CreateGraphicsFence(GraphicsFenceType.AsyncQueueSynchronisation,
+                        SynchronisationStageFlags.AllGPUOperations);
+                else
+                {
+                    // A completion callback for the first word of the issued
+                    // indirect command. Never read poses or wait on a request.
+                    markers.Submit();
+                    AsyncGPUReadback.Request(Args,sizeof(uint),0,resolved);
+                }
+                Span.Fenced=true;
+            }
+
+            private void Resolve(AsyncGPUReadbackRequest request)
+            {
+                markers.Resolve(request.hasError);
+                if (request.hasError) Debug.LogWarning("Plant command readback failed. Retiring page.");
+                if (disposed && markers.Pending==0) Args.Dispose();
+            }
+
+            internal bool Open()
+            {
+                bool complete=false;
+#if UNITY_EDITOR
+                complete=Inspected;
+                Inspected=false;
+#endif
+                if (!complete && Span.Fenced)
+                    complete=completion==Completion.Fence ? fence.passed : markers.Complete;
+                if (!Span.Open(complete)) return false;
+                // A tail skipped at a previous draw boundary is uninitialized.
+                // Track the prior prefix separately for each acquired block.
+                foreach (var block in Storage)
+                    if (block!=null) { block.Valid=block.Used; block.Used=0; }
+                Cursor=Groups=0;
+                Array.Clear(originals,0,materials);
+                materials=0;
+                return true;
+            }
+
+            internal Material? Variant(Material source)
+            {
+                for (int i=0;i<materials;i++) if (originals[i]==source) return copies[i];
+                if (materials==MaterialLimit) return null;
+                int slot=materials++;
+                originals[slot]=source;
+                var copy=copies[slot] ??= new Material(source) { hideFlags=HideFlags.HideAndDontSave };
+                copy.CopyPropertiesFromMaterial(source);
+                copy.EnableKeyword(Keyword);
+                return copy;
+            }
+
+            public void Dispose()
+            {
+                disposed=true;
+                foreach (var block in Storage) block?.Dispose();
+                // An outstanding readback owns its source until the last callback.
+                if (markers.Pending==0) Args.Dispose();
+                foreach (var copy in copies)
+                    if (copy!=null)
+                    {
+                        if (Application.isPlaying) UnityEngine.Object.Destroy(copy);
+                        else UnityEngine.Object.DestroyImmediate(copy);
+                    }
+            }
+        }
+
+        private struct Request
+        {
+            internal RenderParams Settings;
+            internal Mesh Mesh;
+            internal int Start,Physical;
+        }
+
+        internal RidgePlantSubmission(Preparation preparation,bool map)
+        {
+            mode=preparation;
+            mapped=map;
+            if (mode==Preparation.Compute)
+            {
+                compute=Resources.Load<ComputeShader>("Valley/RidgePlantNormals");
+                if (!compute) throw new InvalidOperationException("Missing plant normals kernel.");
+                kernel=compute.FindKernel("PrepareNormals");
+                compute.GetKernelThreadGroupSizes(kernel,out uint x,out uint y,out uint z);
+                if (x==0 || y!=1 || z!=1) throw new InvalidOperationException("Plant dispatch layout.");
+                groupSize=(int)x;
+            }
+            source=new NativeArray<Matrix4x4>(BlockRows,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
+            changed=new NativeArray<byte>(BlockRows,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
+            normals=new NativeArray<Normals>(BlockRows,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
+        }
+
+        internal bool Begin(int tick,int size,int batches)
+        {
+            if (disposed) throw new ObjectDisposedException(nameof(RidgePlantSubmission));
+            if (pending!=0) throw new InvalidOperationException("Unfinished plant submission.");
+            if (size==0 && batches==0) return false;
+            if (size<=0 || batches<=0 || batches>size) return Reject(Refusal.Invalid);
+            if (size>Limit) return Reject(Refusal.Rows);
+            if (batches>MaxDraws) return Reject(Refusal.Commands);
+            if (tick!=frame)
+            {
+                frame=tick;
+                page=pages[(tick&int.MaxValue)%Depth] ??= new Page();
+                if (!page.Open())
+                {
+                    unavailable=page.Retired ? Refusal.Retired : Refusal.InFlight;
+                    page=null;
+                    Busy++;
+                }
+            }
+            if (page==null) return Reject(unavailable);
+            if (size>Limit-page.Cursor) return Reject(Refusal.Rows);
+            if (batches>MaxDraws-page.Span.Draws) return Reject(Refusal.Commands);
+            pending=batches;
+            count=size;
+            recorded=0;
+            return true;
+        }
+
+        internal void Add(RenderParams settings,Mesh mesh,int start,int length)
+        {
+            if (recorded>=pending || start!=(recorded==0 ? 0 :
+                draws[recorded-1].Start+(int)commands[recorded-1].instanceCount) || length<=0 || length>count-start)
+                throw new ArgumentOutOfRangeException(nameof(start));
+            draws[recorded]=new Request { Settings=settings,Mesh=mesh,Start=start };
+            commands[recorded++]=new GraphicsBuffer.IndirectDrawIndexedArgs {
+                indexCountPerInstance=mesh.GetIndexCount(0), instanceCount=(uint)length,
+                startIndex=mesh.GetIndexStart(0), baseVertexIndex=mesh.GetBaseVertex(0), startInstance=0
+            };
+        }
+
+        private static void Upload<T>(GraphicsBuffer buffer,NativeArray<T> data,int start,int offset,int length,
+            bool mapped) where T:unmanaged
+        {
+            if (!mapped) { buffer.SetData(data,start,offset,length); return; }
+            var range=buffer.LockBufferForWrite<T>(offset,length);
+            try { NativeArray<T>.Copy(data,start,range,0,length); }
+            finally { buffer.UnlockBufferAfterWrite<T>(length); }
+        }
+
+        private void PreparePoses(Page owner,Block target,Matrix4x4[] poses,int first,int offset,int count)
+        {
+            if (offset!=target.Used || count>BlockRows-offset) throw new InvalidOperationException("Plant block overlap.");
+            target.Used+=count;
+            NativeArray<Matrix4x4>.Copy(poses,first,source,0,count);
+            var job=new Prepare {
+                Source=source, Prior=target.Prior.GetSubArray(offset,count),
+                Valid=target.Valid-offset, Output=normals, Dirty=changed, Gpu=compute!=null
+            };
+            if (mode==Preparation.Jobs) job.Schedule(count,64).Complete();
+            else for (int i=0;i<count;i++) job.Execute(i);
+            var dirty=changed.AsReadOnlySpan().Slice(0,count);
+            int runs=Plan(dirty,ranges.AsSpan(0,ranges.Length-owner.Span.Extra),out int updates);
+            Changed+=updates;
+            if (runs>1) owner.Span.Extra+=runs-1;
+            if (runs==1 && ranges[0].y!=updates && compute==null)
+                for (int i=0;i<count;i++) if (dirty[i]==0) job.Output[i]=Normals.Of(source[i]);
+            for (int i=0;i<runs;i++)
+            {
+                int start=ranges[i].x,length=ranges[i].y;
+                Upload(target.Poses,source,start,offset+start,length,mapped);
+                if (compute!=null)
+                {
+                    compute.SetInt("_PlantFirst",offset+start);
+                    compute.SetInt("_PlantCount",length);
+                    compute.SetBuffer(kernel,"_PlantPoses",target.Poses);
+                    compute.SetBuffer(kernel,"_PlantOutput",target.NormalsBuffer);
+                    compute.Dispatch(kernel,(length+groupSize-1)/groupSize,1,1);
+                }
+                else Upload(target.NormalsBuffer,normals,start,offset+start,length,mapped);
+                Uploaded+=length;
+                Writes++;
+            }
+            Poses+=count;
+        }
+
+#if UNITY_EDITOR
+        // Exercise the actual device signal and a single nonblocking poll.
+        // A busy page is a valid outcome, an unsupported query is not.
+        internal static void ProbePageCompletion()
+        {
+            using var target=new Page();
+            target.Args.SetData(new GraphicsBuffer.IndirectDrawIndexedArgs[1]);
+            target.Span.Append(1,1);
+            target.Seal();
+            bool ready=target.Open();
+            if (ready!=(target.Span.Used==0)) throw new InvalidOperationException("Unsafe page reuse.");
+        }
+
+        internal Action<RenderParams,Mesh,GraphicsBuffer,GraphicsBuffer,GraphicsBuffer,int,int>? Inspect;
+        // In the editor, Inspect replaces the draw and reads both buffers
+        // synchronously. Only this isolated path may release without a fence.
+        internal void CompleteInspection()
+        {
+            if (Inspect==null || pending!=0 || page==null) throw new InvalidOperationException();
+            Inspect=null;
+            page.Span.Fenced=true;
+            page.Inspected=true;
+        }
+#endif
+        internal bool Submit(Matrix4x4[] poses)
+        {
+            if (page==null || pending==0 || pending!=recorded ||
+                draws[recorded-1].Start+commands[recorded-1].instanceCount!=count || count>poses.Length)
+                throw new InvalidOperationException("Incomplete plant submission.");
+            try
+            {
+                // Reject the entire planting before touching an in-flight
+                // draw or consuming any part of this planting's row budget.
+                int cursor=page.Cursor;
+                for (int i=0;i<recorded;i++)
+                {
+                    ref var draw=ref draws[i];
+                    var original=draw.Settings.material;
+                    if (draw.Settings.matProps!=null) return Reject(Refusal.Properties);
+                    if (original.shader.name!="Crossing/ValleySurface") return Reject(Refusal.Shader);
+                    if (!Compatible(original.GetFloat("_Surface"),original.GetFloat("_BronzeFinish")))
+                        return Reject(Refusal.Surface);
+                    if (!original.shader.keywordSpace.FindKeyword(Keyword).isValid) return Reject(Refusal.Variant);
+                    if (!Place(ref cursor,(int)commands[i].instanceCount,out draw.Physical))
+                        return Reject(Refusal.Boundary);
+                    if (page.Variant(original) is not Material variant) return Reject(Refusal.Materials);
+                    draw.Settings.material=variant;
+                }
+                for (int i=0;i<recorded;)
+                {
+                    int index=draws[i].Physical/BlockRows, next=i+1;
+                    while (next<recorded && draws[next].Physical/BlockRows==index) next++;
+                    var block=page.Storage[index] ??= new Block(mapped,mode==Preparation.Compute);
+                    int end=next<recorded ? draws[next].Start : count;
+                    PreparePoses(page,block,poses,draws[i].Start,draws[i].Physical%BlockRows,end-draws[i].Start);
+                    i=next;
+                }
+                int command=page.Span.Draws;
+                page.Args.SetData(commands,0,command,recorded);
+                page.Cursor=cursor;
+                page.Span.Append(count,recorded);
+                peakRows=Math.Max(peakRows,page.Span.Used);
+                peakCommands=Math.Max(peakCommands,page.Span.Draws);
+                peakGroups=Math.Max(peakGroups,++page.Groups);
+                Block? bound=null;
+                for (int i=0;i<recorded;i++)
+                {
+                    ref var draw=ref draws[i];
+                    var block=page.Storage[draw.Physical/BlockRows]!;
+                    if (bound!=block)
+                    {
+                        props.SetBuffer("_PlantPoses",block.Poses);
+                        props.SetBuffer("_PlantNormals",block.NormalsBuffer);
+                        bound=block;
+                    }
+                    int start=draw.Physical%BlockRows;
+                    props.SetInteger("_PlantFirst",start);
+                    draw.Settings.matProps=props;
+#if UNITY_EDITOR
+                    if (Inspect!=null)
+                        Inspect(draw.Settings,draw.Mesh,block.Poses,block.NormalsBuffer,page.Args,command+i,start);
+                    else
+#endif
+                        Graphics.RenderMeshIndirect(draw.Settings,draw.Mesh,page.Args,1,command+i);
+                    Draws++;
+                }
+                return true;
+            }
+            finally
+            {
+                Array.Clear(draws,0,recorded);
+                pending=recorded=0;
+            }
+        }
+
+        private void Seal(ScriptableRenderContext context,List<Camera> cameras)
+        {
+            if (page==null || frame!=Time.frameCount || page.Span.Used==0) return;
+            page.Seal();
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed=true;
+            RenderPipelineManager.endContextRendering-=Seal;
+            source.Dispose();
+            changed.Dispose();
+            normals.Dispose();
+            foreach (var p in pages) p?.Dispose();
+        }
+
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        private static bool configured;
+        private static RidgePlantSubmission? active;
+        internal static RidgePlantSubmission? Active
+        {
+            get
+            {
+                if (configured) return active;
+                configured=true;
+                var name=Environment.GetEnvironmentVariable("CROSSING_PLANT_DRAWS");
+                if (string.IsNullOrEmpty(name) || name=="reference")
+                {
+                    Debug.Log("Ridge plant path reference");
+                    return null;
+                }
+                var upload=Environment.GetEnvironmentVariable("CROSSING_PLANT_UPLOAD") ?? "setdata";
+                if (name=="brg")
+                {
+                    Debug.LogWarning("Plant BRG unavailable. ValleySurface lacks DOTS instancing and unsafe callbacks are disabled.");
+                    return null;
+                }
+                if (!(name is "indirect" or "jobs" or "compute") || !(upload is "mapped" or "setdata") ||
+                    !SystemInfo.supportsComputeShaders || !SystemInfo.supportsIndirectArgumentsBuffer ||
+                    DeviceCompletion==Completion.Unsupported || SystemInfo.graphicsShaderLevel<45)
+                {
+                    Debug.LogWarning("Plant experiment unavailable. Using RenderMeshInstanced.");
+                    return null;
+                }
+                var mode=name=="compute" ? Preparation.Compute : name=="jobs" ? Preparation.Jobs : Preparation.Indirect;
+                active=new RidgePlantSubmission(mode,upload=="mapped");
+                Debug.Log($"Ridge plant completion {DeviceCompletion}");
+                RenderPipelineManager.endContextRendering+=active.Seal;
+                Application.quitting+=Stop;
+                return active;
+            }
+        }
+
+        private static void Stop()
+        {
+            if (active==null) return;
+            var s=active;
+            long bytes=s.Uploaded*(s.compute!=null ? 64 : 112) + s.Draws*GraphicsBuffer.IndirectDrawIndexedArgs.size;
+            int blocks=0,pages=0;
+            foreach (var page in s.pages)
+                if (page!=null)
+                {
+                    pages++;
+                    foreach (var block in page.Storage) if (block!=null) blocks++;
+                }
+            var counters=new System.Text.StringBuilder();
+            foreach (Refusal reason in Enum.GetValues(typeof(Refusal)))
+                counters.Append(' ').Append(reason).Append('=').Append(s.Refused(reason));
+            Debug.Log($"Plant capacity groups={s.peakGroups} poses={s.peakRows} commands={s.peakCommands} " +
+                $"residentBlocks={blocks} bufferBytes={BufferBytes(blocks,pages)} refusals{counters}");
+            Debug.Log($"Plant draws {s.mode} mapped={s.mapped} draws={s.Draws} poses={s.Poses} " +
+                $"changed={s.Changed} uploaded={s.Uploaded} ranges={s.Writes} payloadBytes={bytes} fallback={s.Fallbacks} busy={s.Busy}");
+            active=null;
+            Application.quitting-=Stop;
+            s.Dispose();
+        }
+#endif
+    }
+}
+#endif

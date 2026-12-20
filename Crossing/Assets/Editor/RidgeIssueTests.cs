@@ -1,10 +1,50 @@
 #nullable enable
 using System;
+using System.IO;
+using System.Threading.Tasks;
+using UnityEngine;
 
 namespace Crossing.Editor
 {
     public sealed class RidgeIssueTests
     {
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void PausedReplayExportsOnlyTheVisibleCursor()
+        {
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true);
+            using var history=game.Record(watch:true);
+            var commit=new Directive(Maneuver.Commit,1);
+            if (!game.Apply(0,commit) || !game.Apply(1,commit)) throw new InvalidOperationException();
+            game.Step();
+            if (!game.Apply(0,new Directive(Maneuver.Pause,1))) throw new InvalidOperationException();
+            var player=new RidgeWatch(history.Capture());
+            player.Seek(game.Tick);
+            var shown=player.Display(0);
+            var subject=Array.Find(shown.Units,u=>u.Seat==0 && u.Health>0)
+                ?? throw new InvalidOperationException("Missing friendly control.");
+            var issue=new MatchIssue(shown,0,new[]{subject.Id,int.MaxValue},subject.Id,IssueTest.Actor,player.Applied)
+                { description="Depot \"smoke\" at the river",pose=new float[]{2,3,4,5,6,7} };
+            string root=Path.GetFullPath(Path.Combine("Temp","Issue-"+Guid.NewGuid().ToString("N")));
+            Directory.CreateDirectory(root);
+            var library=new MatchLibrary(Path.Combine(root,"RidgeMatches"));
+            if (player.CaptureIssue(library,0,player.Tick,player.Applied-1).GetAwaiter().GetResult()!=null)
+                throw new InvalidOperationException("Mismatched operation accepted.");
+            string id=player.CaptureIssue(library,0,player.Tick,player.Applied).GetAwaiter().GetResult()
+                ?? throw new InvalidOperationException("Paused capture refused.");
+            Task.Run(()=>library.FinishIssue(id,issue,item=>JsonUtility.ToJson(item))).GetAwaiter().GetResult();
+            string folder=Path.Combine(root,MatchLibrary.IssueFolder,id);
+            var saved=JsonUtility.FromJson<MatchIssue>(File.ReadAllText(Path.Combine(folder,"issue.json")));
+            if (saved.description!=issue.description || saved.applied!=player.Applied || saved.tick!=player.Tick ||
+                saved.viewer!=0 || saved.selected.Length!=1 || saved.selected[0]!=subject.Id ||
+                saved.contacts.Length!=shown.Units.Length || saved.pose.Length!=6 || saved.sourceSha256.Length!=64 ||
+                !File.Exists(Path.Combine(folder,"match.rcm")) || !File.Exists(Path.Combine(folder,"steps.json")) ||
+                Directory.Exists(library.Folder) || Directory.Exists(folder+".partial"))
+                throw new InvalidOperationException("Wrong cursor, subject, serialization or folder at "+root);
+            Directory.Delete(root,true);
+        }
+
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif

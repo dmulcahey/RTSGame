@@ -109,6 +109,7 @@ namespace Crossing
 
         private void Leave()
         {
+            flight.Reset();
             EndWatch();
             CloseLibrary();
             ClearMonitor();
@@ -173,6 +174,7 @@ namespace Crossing
                     watch?.PlaybackPaused == true);
                 ridge.CameraPath.Cutaway(view,CanCommand && !clean ? selected : null);
                 RefreshMonitor();
+                ObserveIssue();
                 return;
             }
             if (!terrain || drawn != map) MakeChart();

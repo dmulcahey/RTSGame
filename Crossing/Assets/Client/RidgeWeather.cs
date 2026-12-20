@@ -46,7 +46,11 @@ namespace Crossing
             Shader.SetGlobalVector(Ceiling,ceiling);
         }
 
-        internal void Present(DuelView? state,Camera lens,Transform? publicCourts)
+        // Keep whole, centred cells in both vertical layers. The same
+        // column at the same position retains its seed and landing time.
+        internal static int RainGrid(float fraction) => 2*Mathf.CeilToInt(Grid*.5f*Mathf.Sqrt(fraction));
+
+        internal void Present(DuelView? state,Camera lens,Transform? publicCourts,float rainBudget)
         {
             int phase = state == null ? 0 : RidgeTactics.Phase(state.Config,state.Tick);
             float age = state == null || state.Config.WeatherTicks == 0 ? 0 :
@@ -70,8 +74,9 @@ namespace Crossing
                 receiveShadows=false, lightProbeUsage=LightProbeUsage.Off,
                 worldBounds=new Bounds(lens.transform.position,Vector3.one * lens.farClipPlane)
             };
-            drops.SetInt("_Grid",Grid);
-            Graphics.RenderPrimitives(draw,MeshTopology.Triangles,6*Grid*Grid*(detail == 2 ? 2 : 1));
+            int grid=RainGrid(rainBudget);
+            drops.SetInt("_Grid",grid);
+            Graphics.RenderPrimitives(draw,MeshTopology.Triangles,6*grid*grid*(detail == 2 ? 2 : 1));
         }
 
         public void Dispose()

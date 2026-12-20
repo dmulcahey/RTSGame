@@ -66,6 +66,7 @@ namespace Crossing
             if (watch==null || bank==RidgeWatch.All && !watch.CanWatchAll) return;
             bool opening=view==null;
             if (!opening && watchPov==bank) return;
+            flight.Reset();
             watchPov=bank;
             ReadWatch();
             // Retire even the audience → A transition, where both snapshots

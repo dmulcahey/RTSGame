@@ -687,10 +687,10 @@ namespace Crossing
                         walking ? shell.TransformPoint(step.Position) : seats[slot].position;
                     Quaternion heading=walking ? shell.rotation*Quaternion.Euler(0,step.Yaw,0) : seats[slot].rotation;
                     float weight=step.Weight;
-                    company.Add(r.Id,0,Side,position,heading,step.Distance,weight,
+                    var deck = roles.Aboard(r,Side,position,heading,step.Distance,weight,worldScale:v.Layout.WorldScale);
+                    company.Add(r.Id,0,Side,position,heading,step.Distance,weight,deck,
                         RidgeCompany.Armoured(r.Kind,Side),step.Contact,step.Flight,
                         loss:RidgeCondition.Loss(r.Health,r.Maximum),kind:r.Kind,worldScale:v.Layout.WorldScale,snapshot:scale);
-                    roles.Aboard(r,Side,position,heading,step.Distance,weight,worldScale:v.Layout.WorldScale);
                 }
                 if(receiver!=null && (Deployed || v.Residents.Length>0))
                     company.Ground(receiver,shell.worldToLocalMatrix,Deployed);

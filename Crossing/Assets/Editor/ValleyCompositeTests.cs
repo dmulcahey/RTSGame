@@ -1,0 +1,372 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Experimental.Rendering;
+using Object = UnityEngine.Object;
+using Mode = Crossing.ValleyComposite.Mode;
+
+namespace Crossing.Editor
+{
+    public sealed class ValleyCompositeTests
+    {
+        private static void Check(bool valid,string message)
+        {
+            if (!valid) throw new InvalidOperationException(message);
+        }
+
+        private const int Width=1024, South=128;
+        private static RidgeMap Chart(bool compact)
+        {
+            var survey=RidgeMap.Generate(68231,compact).WithFrontier(true,true).WithCoast().WithBights();
+            Check(survey.BoardVersion==13 && survey.Code==(compact?"83A0B02B":"58C578EC"),"Unexpected survey.");
+            return survey.AtScale().WithSites(Array.Empty<RidgeSite>());
+        }
+
+        private static int Height(RidgeMap map) => South+(map.NorthEnd+RidgeMap.MaxStation)/500+16;
+        private static Vector4 Roads(RidgeMap map) =>
+            new Vector4(Width*.5f,(Height(map)+RidgeCoast.Apron/500)*.5f,Width*.25f,South*.5f);
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void ResidentSuffixKeepsTheInlandRectangle()
+        {
+            var candidate=new[]{"-valley-parcel-mip1"};
+            Check(ValleyComposite.Select(Array.Empty<string>(),CopyTextureSupport.Basic)==Mode.Reference &&
+                ValleyComposite.Select(candidate,CopyTextureSupport.None)==Mode.Reference &&
+                ValleyComposite.Select(candidate,CopyTextureSupport.Basic)==Mode.Mip1 &&
+                ValleyComposite.Select(new[]{"-valley-parcel-detail"},CopyTextureSupport.None)==Mode.Detail,
+                "Unexpected baseline or unsupported copy policy.");
+            foreach (bool compact in new[]{false,true})
+            {
+                var map=Chart(compact);
+                Check(ValleyScene.SameSurvey(map,Chart(compact)) && !ValleyScene.SameSurvey(map,Chart(!compact))
+                    && !ValleyScene.SameSurvey(map,map.Survey),"Survey reset or placement mode was lost.");
+                var full=new ValleyComposite.Plan(Width,Height(map),Roads(map),Height(map)*.5f,Mode.Reference);
+                var half=new ValleyComposite.Plan(Width,Height(map),Roads(map),Height(map)*.5f,Mode.Mip1);
+                Check(full.Area.Equals(half.Area) && half.Area.xMin==-256 && half.Area.yMin==-64 &&
+                    half.Area.xMax==256 && half.Area.yMax==341 && full.Pitch==.5f && half.Pitch==1 &&
+                    half.Rows==405 && half.Columns==512,"Road apron or mip changed field registration.");
+                Check(half.Area.Overlaps(new Rect(-90,100,80,100)) &&
+                    half.Area.Overlaps(new Rect(-90,200,80,100)) &&
+                    !half.Area.Overlaps(new Rect(-90,341,80,45)) &&
+                    !half.Area.Overlaps(new Rect(256,100,80,100)),"Dropped a neighbor or admitted an exterior tile.");
+                long bytes=0;
+                for (int j=0;j<10;j++) bytes+=8L*(512>>j)*Math.Max(1,405>>j);
+                Check(half.PairBytes(half.FirstMip)==bytes && full.PairBytes(0)==bytes+8L*Width*Height(map),
+                    "Incorrect non-power-of-two mip chain.");
+            }
+        }
+
+        private static IEnumerable<Mesh> Shelf(RidgeMap map,List<Object> owned)
+        {
+            foreach (var tile in ValleyTerrain.Hinterland(false,true,map).Skip(1).Take(2))
+            {
+                var mesh=tile.Stone.Bake(tile.Name,true);
+                owned.Add(mesh);
+                yield return mesh;
+            }
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void AdjacentTilesShareTheSurveySeam()
+        {
+            foreach (bool compact in new[]{false,true})
+            {
+                var map=Chart(compact);
+                var owned=new List<Object>();
+                try
+                {
+                    var tiles=Shelf(map,owned).ToArray();
+                    (Vector3,Vector3,Vector4)[] Edge(Mesh mesh)
+                    {
+                        var points=mesh.vertices;
+                        var normals=mesh.normals;
+                        var survey=new List<Vector4>();
+                        mesh.GetUVs(0,survey);
+                        return Enumerable.Range(0,points.Length).Where(i=>survey[i].w==-2 &&
+                            points[i].z==200 && points[i].x>=-84 && points[i].x<=-50)
+                            .Select(i=>(points[i],normals[i],survey[i])).ToArray();
+                    }
+                    var seam=Edge(tiles[0]);
+                    Check(seam.Length>=10 && seam.SequenceEqual(Edge(tiles[1])),
+                        $"Changed shelf geometry, normals or material coordinates for {map.Code}.");
+                }
+                finally { foreach (var asset in owned) Object.DestroyImmediate(asset); }
+            }
+        }
+
+        private static byte[] Read(RenderTexture texture,int mip)
+        {
+            // Compare the native linear bytes. Both supported layouts put
+            // coverage last. Avoid a conversion dispatch on each mip.
+            Check(texture.graphicsFormat==GraphicsFormat.R8G8B8A8_UNorm ||
+                texture.graphicsFormat==GraphicsFormat.B8G8R8A8_UNorm,$"Unexpected ground format {texture.graphicsFormat}.");
+            var request=AsyncGPUReadback.Request(texture,mip);
+            request.WaitForCompletion();
+            int w=Math.Max(1,texture.width>>mip), h=Math.Max(1,texture.height>>mip);
+            Check(!request.hasError && request.width==w && request.height==h && request.layerDataSize==w*h*4,
+                $"Ground {texture.name} mip {mip} expected {w}x{h}, received {request.width}x{request.height} " +
+                $"bytes={request.layerDataSize} error={request.hasError}.");
+            return request.GetData<byte>().ToArray();
+        }
+
+        // An independent immediate draw uses its own depth attachment.
+        // Compare the entire coverage mask before checking the mip suffix.
+        private static byte[] ReferenceCoverage(RidgeMap map,Material stone,int pass,List<(MeshCollider,Rect)> ridges)
+        {
+            var prior=RenderTexture.active;
+            var tint=RenderTexture.GetTemporary(Width,Height(map),24,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
+            var relief=RenderTexture.GetTemporary(Width,Height(map),0,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
+            try
+            {
+                Graphics.SetRenderTarget(new[]{tint.colorBuffer,relief.colorBuffer},tint.depthBuffer);
+                GL.Viewport(new Rect(0,0,tint.width,tint.height));
+                GL.Clear(true,true,Color.clear);
+                Check(stone.SetPass(pass),"Cannot apply the immediate ground pass.");
+                foreach (var (tile,_) in ridges)
+                    Graphics.DrawMeshNow(tile.sharedMesh,Matrix4x4.identity,0);
+                RenderTexture.active=prior;
+                var data=Read(tint,0);
+                byte Alpha(int x,int y) => data[4*(y*Width+x)+3];
+                Check(Alpha(400,527)==255 && Alpha(400,528)==255 && Alpha(512,528)==0 && Alpha(0,0)==0,
+                    $"Empty, shifted or unmasked immediate survey for {map.Code}.");
+                return data;
+            }
+            finally
+            {
+                RenderTexture.active=prior;
+                RenderTexture.ReleaseTemporary(relief);
+                RenderTexture.ReleaseTemporary(tint);
+            }
+        }
+
+        // Offscreen graphics test. Compare every channel of every retained
+        // mip, including zero coverage and the seam between real shelf tiles.
+        // Invoke separately with -batchmode -force-metal -executeMethod.
+        // The normal EditMode launcher uses a null graphics device.
+        public static void VerifyGraphics()
+        {
+            Check(SystemInfo.supportsAsyncGPUReadback && SystemInfo.supportedRenderTargetCount>=2 &&
+                (SystemInfo.copyTextureSupport & CopyTextureSupport.Basic)!=0,"Graphics test requires MRT, copy and readback.");
+            bool bc7=SystemInfo.IsFormatSupported(GraphicsFormat.RGBA_BC7_UNorm,GraphicsFormatUsage.Render);
+            Debug.Log($"Ground BC7 render support={bc7}, mip streaming={QualitySettings.streamingMipmapsActive}");
+            foreach (bool compact in new[]{false,true})
+            {
+                var map=Chart(compact);
+                var owned=new List<Object>();
+                var previous=RenderTexture.active;
+                bool srgb=GL.sRGBWrite;
+                bool asynchronous=UnityEditor.ShaderUtil.allowAsyncCompilation;
+                try
+                {
+                    // A batch executeMethod can run before the first camera.
+                    // Initialise the active render pipeline on an isolated,
+                    // empty target, without touching a scene or display.
+                    UnityEditor.ShaderUtil.allowAsyncCompilation=false;
+                    var target=new RenderTexture(Width,Height(map),24,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
+                    owned.Add(target);
+                    Check(target.Create(),"Cannot create the offscreen survey target.");
+                    var host=new GameObject("Offscreen survey control");
+                    owned.Add(host);
+                    var lens=host.AddComponent<Camera>();
+                    lens.enabled=false;
+                    lens.cullingMask=0;
+                    lens.clearFlags=CameraClearFlags.SolidColor;
+                    lens.backgroundColor=new Color(0,0,0,0);
+                    lens.targetTexture=target;
+                    lens.Render();
+                    lens.targetTexture=null;
+                    RenderTexture.active=target;
+                    GL.Viewport(new Rect(0,0,target.width,target.height));
+                    GL.sRGBWrite=false;
+                    var stone=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
+                    owned.Add(stone);
+                    stone.SetFloat("_Surface",1);
+                    stone.SetFloat("_FlushDeck",1);
+                    stone.SetVector("_RouteExtent",Roads(map));
+                    stone.SetVector("_LandscapeRim",new Vector4(ValleyTerrain.EstuaryFlank*.001f,-ValleyTerrain.DivideReach,
+                        map.LandMargin*.001f,(map.MainY-map.ShelfTop)*.001f));
+                    stone.SetFloat("_BypassZ",map.BypassZ);
+                    stone.SetVector("_WardDriveSize",new Vector4(RidgeSettlements.DriveHalfWidth,RidgeSettlements.DriveReach,0,0));
+                    foreach (var (slot,scan) in new[]{("Stone","rock_face_03"),("Soil","rocky_terrain_02"),("Asphalt","worn_asphalt")})
+                        foreach (var (channel,suffix) in new[]{("","Diffuse"),("Bump","nor_gl"),("Rough","Rough")})
+                        {
+                            var texture=Resources.Load<Texture2D>("Valley/"+scan+"_"+suffix);
+                            Check(texture!=null,"Missing ground scan "+scan+"_"+suffix);
+                            stone.SetTexture("_"+slot+channel,texture);
+                            if (!compact) Debug.Log($"Ground {slot}{channel} {texture!.graphicsFormat} " +
+                                $"mips={texture.mipmapCount} streaming={texture.streamingMipmaps}");
+                        }
+                    stone.SetTexture("_Canopy",Resources.Load<Texture2D>("Valley/Canopy"));
+                    stone.SetFloat("_CanopyMix",1);
+                    // Isolate the two tiles from roads. The unpaved control
+                    // retains the actual drainage, parcels, groves and fields.
+                    int roadRows=Height(map)+RidgeCoast.Apron/500;
+                    var roads=new byte[Width*roadRows];
+                    Array.Fill(roads,byte.MaxValue);
+                    var routes=new Texture2D(Width,roadRows,TextureFormat.R8,false,true)
+                        { wrapMode=TextureWrapMode.Clamp, filterMode=FilterMode.Bilinear };
+                    owned.Add(routes);
+                    routes.SetPixelData(roads,0);
+                    routes.Apply(false,false);
+                    stone.SetTexture("_RouteMap",routes);
+                    // SurveyRoad samples the R8 route with sampler_Verge.
+                    // Keep its clamped sampler and the neutral zero border.
+                    var verge=new Texture2D(4,4,TextureFormat.RGBA32,true,true)
+                        { wrapMode=TextureWrapMode.Clamp, filterMode=FilterMode.Trilinear };
+                    owned.Add(verge);
+                    verge.SetPixels32(new Color32[16]);
+                    verge.Apply(true,false);
+                    stone.SetTexture("_Verge",verge);
+                    Texture2D? parcels=null, soil=null;
+                    var habitat=ValleyTerrain.BindParcels(map,roads,Width,Height(map),South,stone,ref parcels,ref soil,owned);
+                    float roots=habitat.Growth(map.Dress(0),-56,200);
+                    var ridges=new List<(MeshCollider,Rect)>();
+                    foreach (var mesh in Shelf(map,owned))
+                    {
+                        var go=new GameObject(mesh.name);
+                        owned.Add(go);
+                        var collider=go.AddComponent<MeshCollider>();
+                        collider.sharedMesh=mesh;
+                        var b=mesh.bounds;
+                        var tags=new List<Vector4>();
+                        mesh.GetUVs(0,tags);
+                        var points=mesh.vertices;
+                        int valid=0;
+                        for (int j=0;j<points.Length;j++)
+                        {
+                            var p=points[j];
+                            if (p.z!=200 || p.x< -60 || p.x> -50) continue;
+                            float margin=Mathf.Max(Mathf.Abs(p.x)-map.LandMargin*.001f,
+                                Mathf.Min(Mathf.Abs(p.z-13)-69,(tags[j].w+1.5f)*20));
+                            if (tags[j].w==-2 && margin<0) valid++;
+                        }
+                        Debug.Log($"Survey tile {mesh.name} {b} indices={mesh.GetIndexCount(0)} eligible={valid}");
+                        Check(valid>=3 && mesh.GetIndexCount(0)>0,"No eligible seam geometry in "+mesh.name);
+                        ridges.Add((collider,Rect.MinMaxRect(b.min.x,b.min.z,b.max.x,b.max.z)));
+                    }
+                    RenderTexture? tint=null, relief=null;
+                    void Compose(Mode mode) => ValleyComposite.Compose(mode,map,stone,parcels,soil,ridges,owned,ref tint,ref relief);
+                    // In the Editor the survey pass may still be queued
+                    // when the one-shot public survey is submitted.
+                    int pass=stone.FindPass("ParcelSurvey");
+                    Check(pass>=0,"Missing ParcelSurvey pass.");
+                    bool ready=UnityEditor.ShaderUtil.IsPassCompiled(stone,pass);
+                    UnityEditor.ShaderUtil.CompilePass(stone,pass,true);
+                    Check(!UnityEditor.ShaderUtil.ShaderHasError(stone.shader) &&
+                        (UnityEditor.ShaderUtil.IsPassCompiled(stone,pass) || !UnityEditor.ShaderUtil.allowAsyncCompilation),
+                        "ParcelSurvey failed to compile.");
+                    var extent=stone.GetVector("_RouteExtent");
+                    var depth=stone.GetFloat("_ParcelDepth");
+                    Check(extent==Roads(map) && depth==405 && stone.GetFloat("_Cultivated")==1,"Wrong field projection.");
+                    Debug.Log($"Survey {map.Code} pipeline={RenderPipelineManager.currentPipeline?.GetType().Name} " +
+                        $"supported={stone.shader.isSupported} enabled={stone.GetShaderPassEnabled("CrossingParcelSurvey")} " +
+                        $"extent={extent} depth={depth} rim={stone.GetVector("_LandscapeRim")}");
+                    var control=ReferenceCoverage(map,stone,pass,ridges);
+                    Compose(Mode.Reference);
+                    Check(stone.GetFloat("_ParcelLod")==.5f && tint!.mipmapCount==11,"Missing native survey.");
+                    Check(tint!.depth==0 && relief!.depth==0,"Resident survey retained a depth attachment.");
+                    var drawn=Read(tint!,0);
+                    int covered=0;
+                    for (int i=3;i<control.Length;i+=4)
+                    {
+                        if (control[i]!=drawn[i])
+                            throw new InvalidOperationException($"Coverage {map.Code} at ({i/4%Width},{i/4/Width}) " +
+                                $"expected {control[i]} actual {drawn[i]}.");
+                        if (drawn[i]==255) covered++;
+                    }
+                    Debug.Log($"Ground {map.Code} immediate and command masks match, covered={covered}");
+                    var source=Enumerable.Range(1,10).Select(m=>(color:Read(tint!,m),slope:Read(relief!,m))).ToArray();
+                    byte Coverage(int x,int z) => source[0].color[(z*512+x)*4+3];
+                    Debug.Log($"Ground {map.Code} pass={pass} precompiled={ready} format={tint!.graphicsFormat} " +
+                        $"uvTop={SystemInfo.graphicsUVStartsAtTop} seam={Coverage(200,263)}/{Coverage(200,264)} " +
+                        $"river={Coverage(256,264)} exterior={Coverage(0,0)}");
+                    if (Coverage(200,263)!=255 || Coverage(200,264)!=255 || Coverage(256,264)!=0 || Coverage(0,0)!=0)
+                    {
+                        // A reflected row is diagnostic only. Registration
+                        // must match the physical field and the shader UVs.
+                        string BoundsOf(byte[] pixels,int w,int h)
+                        {
+                            int x0=w,y0=h,x1=-1,y1=-1,nonzero=0;
+                            for (int i=0;i<w*h;i++)
+                            {
+                                if (pixels[4*i+3]==0) continue;
+                                nonzero++;
+                                x0=Math.Min(x0,i%w); y0=Math.Min(y0,i/w);
+                                x1=Math.Max(x1,i%w); y1=Math.Max(y1,i/w);
+                            }
+                            return $"{nonzero} [{x0},{y0}..{x1},{y1}]";
+                        }
+                        throw new InvalidOperationException($"Missing shelf seam or unmasked river. {map.Code} " +
+                            $"mip0={BoundsOf(Read(tint!,0),1024,810)} mip1={BoundsOf(source[0].color,512,405)} " +
+                            $"opposite rows={Coverage(200,141)}/{Coverage(200,140)} " +
+                            $"tiles={ridges[0].Item2},{ridges[1].Item2}");
+                    }
+
+                    // An observed entrance or viewer wear must not enter
+                    // the cached public pair, even on a fresh bake.
+                    stone.SetVector("_WardDriveWest",new Vector4(-62,199,202,1));
+                    stone.SetVector("_WardDriveSize",new Vector4(2,14,0,0));
+                    stone.SetTexture("_WearCells",Texture2D.whiteTexture);
+                    stone.SetTexture("_WearPatches",Texture2D.whiteTexture);
+                    stone.SetVector("_WearGrid",new Vector4(-64,196,.125f,16));
+                    var foundation=new Texture2D(1,3,TextureFormat.RGBAFloat,false,true);
+                    owned.Add(foundation);
+                    foundation.SetPixel(0,0,new Color(-56,200,1,0));
+                    foundation.SetPixel(0,1,new Color(4,3,-10,1));
+                    foundation.SetPixel(0,2,new Color(1,0,0,0));
+                    foundation.Apply(false,false);
+                    stone.SetTexture("_FootingCuts",foundation);
+                    stone.SetVector("_FootingGrid",new Vector4(-64,196,.0625f,1));
+                    stone.SetVector("_FootingShape",new Vector4(4,3,0,0));
+                    int count=owned.Count;
+                    for (int repeat=0;repeat<2;repeat++)
+                    {
+                        Compose(Mode.Mip1);
+                        Check(owned.Count==count && stone.GetFloat("_ParcelLod")==1 &&
+                            tint!.width==512 && tint.height==405 && tint.mipmapCount==10 &&
+                            relief!.mipmapCount==10 && tint.depth==0 && relief.depth==0,
+                            "Unexpected resident resources, persistent depth or wrong pitch.");
+                        for (int m=0;m<source.Length;m++)
+                        {
+                            void Match(RenderTexture target,byte[] reference)
+                            {
+                                var data=Read(target,m);
+                                if (reference.SequenceEqual(data)) return;
+                                int i=0;
+                                while (i<data.Length && i<reference.Length && reference[i]==data[i]) i++;
+                                throw new InvalidOperationException($"Ground {map.Code} {target.name} mip {m} " +
+                                    $"first difference byte {i}, expected length {reference.Length}, observed {data.Length}.");
+                            }
+                            Match(tint!,source[m].color);
+                            Match(relief!,source[m].slope);
+                        }
+                        Compose(Mode.Detail);
+                        Check(stone.GetFloat("_ParcelLod")==0 && !tint!.IsCreated() && !relief!.IsCreated(),
+                            "Detailed view retained a previous survey.");
+                    }
+                    Compose(Mode.Reference);
+                    Check(stone.GetFloat("_ParcelLod")==.5f && owned.Count==count &&
+                        source[0].color.SequenceEqual(Read(tint!,1)) && source[0].slope.SequenceEqual(Read(relief!,1)),
+                        "Failed to restore the native pair.");
+                    Check(roots==habitat.Growth(map.Dress(0),-56,200) && stone.GetTexture("_Habitat")==soil &&
+                        stone.GetTexture("_Parcels")==parcels,"Replaced or changed the source habitat.");
+                    Debug.Log($"PASS ground {map.Code} full-resolution public survey and all 10 retained mip pairs");
+                }
+                finally
+                {
+                    RenderTexture.active=previous;
+                    GL.sRGBWrite=srgb;
+                    UnityEditor.ShaderUtil.allowAsyncCompilation=asynchronous;
+                    for (int j=owned.Count-1;j>=0;j--) Object.DestroyImmediate(owned[j]);
+                }
+            }
+        }
+    }
+}

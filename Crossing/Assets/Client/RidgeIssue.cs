@@ -1,4 +1,3 @@
-#if UNITY_EDITOR || DEVELOPMENT_BUILD || CROSSING_DIAGNOSTICS
 #nullable enable
 using System;
 using System.Collections.Generic;
@@ -14,6 +13,102 @@ namespace Crossing
     internal sealed partial class DuelDesk
     {
         private IssueDraft? issueDraft;
+        private readonly IssueFlight flight = new IssueFlight();
+
+        // Keep value samples only. The rolling history continues during recovery
+        // so a later hitch can replace the previous incident without a blind spot.
+        internal sealed class IssueFlight
+        {
+            private readonly MatchIssue.FlightFrame[] recent=new MatchIssue.FlightFrame[MatchIssue.HistoryFrames];
+            private readonly MatchIssue.FlightFrame[] incident=
+                new MatchIssue.FlightFrame[MatchIssue.HistoryFrames+MatchIssue.RecoveryFrames];
+            private object? owner;
+            private int next, count, frozen, recovery, hitch;
+
+            internal void Reset()
+            {
+                owner=null;
+                next=count=frozen=recovery=0;
+                hitch=-1;
+            }
+
+            private void CopyRecent(MatchIssue.FlightFrame[] target)
+            {
+                int start=(next+recent.Length-count)%recent.Length;
+                int first=Math.Min(count,recent.Length-start);
+                Array.Copy(recent,start,target,0,first);
+                Array.Copy(recent,0,target,first,count-first);
+            }
+
+            internal void Observe(object source,int viewer,DuelView v,int applied,bool paused,MatchIssue.FlightFrame sample)
+            {
+                if (v.Map!=Arena.Ridge || (applied<0 && (!v.Solo || viewer!=0)) ||
+                    !(viewer==RidgeWatch.All ? v.PublicAudience : viewer is 0 or 1 && !v.PublicAudience && viewer==v.Seat))
+                { Reset(); return; }
+                var prior=recent[(next+recent.Length-1)%recent.Length];
+                if (owner!=source || prior.viewer!=viewer || v.Tick<prior.tick || applied<prior.applied ||
+                    sample.frame<=prior.frame || sample.wall<prior.wall) Reset();
+                owner=source;
+                // A paused menu or text entry must not evict the lead-up. Resume
+                // starts a fresh interval even after a prolonged pause.
+                if (count!=0 && prior.paused && paused) return;
+                sample.gapMs=count==0 || prior.paused ? 0 : (float)((sample.wall-prior.wall)*1000);
+                sample.viewer=viewer;
+                sample.tick=v.Tick;
+                sample.applied=applied;
+                sample.paused=paused;
+                sample.revision=v.ConfigRevision;
+                sample.contacts=v.Units.Length;
+                sample.events=v.Events.Length;
+                sample.eventSerial=v.EventSerial;
+                sample.effectsThrough=v.EffectsThrough;
+                recent[next]=sample;
+                next=(next+1)%recent.Length;
+                count=Math.Min(count+1,recent.Length);
+                if (recovery>0)
+                {
+                    incident[frozen++]=sample;
+                    --recovery;
+                }
+                else if (sample.gapMs>=MatchIssue.HitchMs)
+                {
+                    CopyRecent(incident);
+                    frozen=count;
+                    hitch=sample.frame;
+                    recovery=MatchIssue.RecoveryFrames;
+                }
+            }
+
+            internal void Attach(object source,MatchIssue issue)
+            {
+                if (source!=owner || count==0 || issue.Test!=IssueTest.None) return;
+                var last=recent[(next+recent.Length-1)%recent.Length];
+                if (last.viewer!=issue.viewer || last.tick>issue.tick || last.applied>issue.applied ||
+                    (last.applied>=0)!=issue.replay) return;
+                issue.flight=new MatchIssue.FlightFrame[frozen>0 ? frozen : count];
+                if (frozen>0) Array.Copy(incident,issue.flight,frozen);
+                else CopyRecent(issue.flight);
+                issue.hitchFrame=hitch;
+            }
+        }
+
+        private void ObserveIssue()
+        {
+            var v=view;
+            if (library==null || v==null || ridge==null ||
+                (watch!=null ? session!=null || !watch.Playback || playingEntry?.CanWatch!=true ||
+                    watch.Tick!=v.Tick || watchPov==RidgeWatch.All && !watch.CanWatchAll :
+                    session?.Link==null || session.Link!=receiptLink || !v.Solo || v.Winner>=0))
+            { flight.Reset(); return; }
+            var camera=ridge.CameraPath;
+            var c=camera.SurveyCentre;
+            var angle=ridge.Lens.transform.eulerAngles;
+            flight.Observe((object?)watch ?? session!,IssueViewer,v,watch?.Applied ?? -1,
+                watch?.PlaybackPaused ?? v.Paused,new MatchIssue.FlightFrame {
+                    frame=Time.frameCount, wall=Time.realtimeSinceStartupAsDouble, collections=GC.CollectionCount(0),
+                    pendingOrders=watch==null ? issued.Count : -1, x=c.x, y=c.y, z=c.z,
+                    distance=camera.Distance, pitch=angle.x, yaw=angle.y });
+        }
 
         // One modal for both desks. Bind the source before any free text is
         // accepted. A replacement session, cursor or seat cannot inherit it.
@@ -155,6 +250,7 @@ namespace Crossing
                 pose=new[]{c.x,c.y,c.z,camera.Distance,t.eulerAngles.x,t.eulerAngles.y}, fov=lens.fieldOfView,
                 eye=new[]{t.position.x,t.position.y,t.position.z}
             };
+            flight.Attach((object?)watch ?? session!,issue);
             var stage=watch==null ? session!.CaptureIssue(v.Tick,v.ConfigRevision,decided) :
                 watch.CaptureIssue(local,draft.Viewer,draft.Tick,draft.Applied);
             // Only immutable data and managed JSON fields cross this boundary.
@@ -228,4 +324,3 @@ namespace Crossing
         }
     }
 }
-#endif

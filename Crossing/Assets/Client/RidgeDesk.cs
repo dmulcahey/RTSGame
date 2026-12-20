@@ -436,7 +436,10 @@ namespace Crossing
                 return;
             }
             var priorNotice=(message,until);
-            int n=RidgeOrders.Issue(v,selected,order,SendIntent);
+            RidgeFormation.Preview? formation=null;
+            int n=order.Action==Maneuver.March && order.Target.What==Subject.Ground && order.Eligible>1
+                ? RidgeOrders.Issue(v,selected,order,SendIntent,preview=>formation=preview)
+                : RidgeOrders.Issue(v,selected,order,SendIntent);
             if (n<order.Eligible && planning && !addingPlan && (message,until)!=priorNotice) return;
             if (n==0)
             {
@@ -467,6 +470,15 @@ namespace Crossing
             string label=CommandLabel(order);
             if (v.Layout.WorldScale && label.Length>0) action=label;
             if ((order.Flags&OrderFlags.Append)!=0) action="Queue "+action;
+            if (formation is { } move && (move.Unassigned.Count!=0 || move.Displaced.Count!=0))
+            {
+                string detail=move.Unassigned.Count>0 ? $"   ·   {move.Unassigned.Count} without space" : "";
+                if (move.Displaced.Count>0) detail+=$"   ·   {move.Displaced.Count} shifted";
+                if (move.Unsent.Count>0) detail+=$"   ·   {move.Unsent.Count} unsent";
+                if (selected.Count>move.Eligible) detail+=$"   ·   {selected.Count-move.Eligible} ineligible";
+                Acknowledge($"{action}   ·   {move.Sent} sent{detail}");
+                return;
+            }
             if (v.Layout.WorldScale && (n<order.Eligible || order.Eligible<selected.Count))
             {
                 Acknowledge($"{action}   ·   {n} sent   ·   {order.Eligible-n} unsent   ·   {selected.Count-order.Eligible} ineligible");

@@ -1,0 +1,204 @@
+#nullable enable
+using System;
+using UnityEngine;
+using UnityEngine.Experimental.Rendering;
+using UnityEngine.Rendering;
+using Object = UnityEngine.Object;
+
+namespace Crossing.Editor
+{
+    // Use VerifyPrecreatedTarget for the reference alone. Verify also requires packed format support.
+    // Readback waits are confined to this isolated correctness check.
+    public static class RiverMirrorFormatTests
+    {
+        private static void Require(bool valid, string reason)
+        {
+            if (!valid) throw new InvalidOperationException(reason);
+        }
+
+        private static void RequireMetal()
+        {
+            if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Metal || !SystemInfo.supportsAsyncGPUReadback)
+                throw new NotSupportedException("River comparison requires Metal graphics and readback.");
+        }
+
+        private static Color[] Row(RenderTexture target, int level = 0)
+        {
+            int width = Math.Max(1, target.width >> level);
+            var request = AsyncGPUReadback.Request(target, level, 0, width, 0, 1, 0, 1,
+                GraphicsFormat.R32G32B32A32_SFloat);
+            request.WaitForCompletion();
+            Require(!request.hasError, $"River readback failed at level {level}.");
+            return request.GetData<Color>().ToArray();
+        }
+
+        private static void Fill(RenderTexture target, Func<int, Color> value)
+        {
+            var source = new Texture2D(target.width, 1, TextureFormat.RGBAFloat, false, true)
+                { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+            var previous = RenderTexture.active;
+            try
+            {
+                var pixels = new Color[target.width];
+                for (int i = 0; i < pixels.Length; i++) pixels[i] = value(i);
+                source.SetPixels(pixels);
+                source.Apply(false);
+                Graphics.Blit(source, target);
+            }
+            finally { RenderTexture.active = previous; Object.DestroyImmediate(source); }
+        }
+
+        private static void CheckRange(RenderTexture target, bool packed)
+        {
+            const int count = 512;
+            Fill(target, x => x < count ? Color.white * (x / 16384f)
+                : x == count ? new Color(-2, -1, -.5f) : new Color(5, 64, 1024));
+            var pixels = Row(target);
+            var maxError = Vector3.zero;
+            var steps = Vector3Int.one;
+            for (int x = 0; x < count; x++)
+            for (int c = 0; c < 3; c++)
+            {
+                float v = pixels[x][c], expected = x / 16384f;
+                Require(v >= (x == 0 ? 0 : pixels[x-1][c]), "Dark ramp reversed.");
+                if (x > 0 && v != pixels[x-1][c]) steps[c]++;
+                maxError[c] = Math.Max(maxError[c], Math.Abs(v - expected));
+                // Allow one representable step in the coarsest interval below 1/32.
+                Require(maxError[c] <= (packed ? (c == 2 ? 1/2048f : 1/4096f) : 1/65536f),
+                    $"Dark ramp changed at {x}, channel {c}, observed {v}.");
+            }
+            var negative = pixels[count];
+            var bright = pixels[count+1];
+            Require(negative.r == (packed ? 0 : -2) && negative.g == (packed ? 0 : -1)
+                && negative.b == (packed ? 0 : -.5f), "Unexpected signed range.");
+            Require(bright.r == 5 && bright.g == 64 && bright.b == 1024, "Lost HDR highlight.");
+            Debug.Log($"RIVER RANGE packed={packed} steps={steps} maxError={maxError.ToString("G9")} " +
+                $"negative={negative} bright={bright}");
+        }
+
+        private static void CheckMips(RenderTexture target, int gain)
+        {
+            // A solid fill would also pass with point sampling. Every level after
+            // level zero must average alternating columns and lose the previous fill.
+            Fill(target, x => (x & 1) == 0 ? Color.black : new Color(2, 4, 8) * gain);
+            var baseRow = Row(target);
+            Require(baseRow[0].r == 0 && baseRow[1].r == 2 * gain, "Source stripe changed.");
+            for (int level = 1; level < target.mipmapCount; level++)
+            foreach (var pixel in Row(target, level))
+                Require(pixel.r == gain && pixel.g == 2 * gain && pixel.b == 4 * gain,
+                    $"Stale or missing mip {level} at gain {gain}, saw {pixel}.");
+
+            // First pixel over the dark stripe at LOD 0.5. A nearest-level
+            // sampler returns either 0 or 1 instead of mixing both levels.
+            var previous = RenderTexture.active;
+            var sample = RenderTexture.GetTemporary(2, 2, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+            try
+            {
+                float step = Mathf.Sqrt(2);
+                Graphics.Blit(target, sample, new Vector2(2*step/target.width, 2*step/target.height),
+                    new Vector2((.5f-.5f*step)/target.width, 0));
+                var value = Row(sample)[0].r / gain;
+                Require(value > .25f && value < .75f, $"Fractional mip filtering failed at {value}.");
+                Debug.Log($"RIVER FILTER level=0.5 fraction={value}");
+            }
+            finally { RenderTexture.active = previous; RenderTexture.ReleaseTemporary(sample); }
+        }
+
+        // Exercise the reference independently of packed format availability.
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test, NUnit.Framework.Explicit("Requires offscreen Metal")]
+#endif
+        public static void VerifyPrecreatedTarget()
+        {
+            RequireMetal();
+            var target = RiverMirror.Target("precreated", false);
+            var state = new RiverMirror.TargetState();
+            int reports = 0;
+            string last = "";
+            void Record(string message, string stack, LogType type)
+            {
+                if (!message.StartsWith("RIVER TARGET Reflected radiance precreated ", StringComparison.Ordinal)) return;
+                reports++;
+                last = message;
+            }
+            Application.logMessageReceived += Record;
+            try
+            {
+                foreach (int width in new[] {1280, 960})
+                {
+                    target.Release();
+                    target.width = width;
+                    target.height = width * 9 / 16;
+                    Require(target.Create(), "Could not precreate the mirror.");
+                    Fill(target, _ => new Color(5, 2, 4));
+                    int before = reports;
+                    state.Ensure(target, false);
+                    state.Ensure(target, false);
+                    Require(reports == before + 1 && last.Contains($"packed=False format=R16G16B16A16_SFloat size={width}x{width*9/16} "),
+                        "Existing mirror was not measured exactly once at its effective size.");
+                    Require(Row(target)[0].r == 5, "Checking an existing mirror discarded its contents.");
+                }
+                // Same object and dimensions, wrong format. A size-only cache would accept it.
+                target.Release();
+                target.graphicsFormat = GraphicsFormat.R8G8B8A8_UNorm;
+                Require(target.Create(), "Could not create the substituted mirror.");
+                bool rejected = false;
+                try { state.Ensure(target, false); }
+                catch (InvalidOperationException) { rejected = true; }
+                Require(rejected && reports == 2 && target.IsCreated(), "Substituted mirror passed or was reallocated.");
+            }
+            finally
+            {
+                Application.logMessageReceived -= Record;
+                target.Release();
+                Object.DestroyImmediate(target);
+            }
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test, NUnit.Framework.Explicit("Requires offscreen Metal")]
+#endif
+        public static void Verify()
+        {
+            RequireMetal();
+            var depth = GraphicsFormat.None;
+            foreach (bool packed in new[] {false, true})
+            {
+                var target = RiverMirror.Target("test", packed);
+                var state = new RiverMirror.TargetState();
+                try
+                {
+                    Require(target.width == 1280 && target.height == 720 && !target.IsCreated(), "Changed initial size or lifetime.");
+                    int gain = 1;
+                    foreach (int width in new[] {1280, 1120, 960, 1280})
+                    {
+                        target.Release();
+                        target.width = width;
+                        target.height = width * 9 / 16;
+                        state.Ensure(target, packed);
+                        if (depth == GraphicsFormat.None) depth = target.depthStencilFormat;
+                        Require(target.depthStencilFormat == depth && depth != GraphicsFormat.None &&
+                            target.antiAliasing == 1 && !target.sRGB && target.wrapMode == TextureWrapMode.Clamp &&
+                            target.filterMode == FilterMode.Trilinear && target.useMipMap && target.autoGenerateMips &&
+                            target.mipmapCount == (width < 1024 ? 10 : 11) && target.graphicsFormat ==
+                            (packed ? GraphicsFormat.B10G11R11_UFloatPack32 : GraphicsFormat.R16G16B16A16_SFloat),
+                            "River descriptor changed on resize.");
+                        CheckRange(target, packed);
+                        CheckMips(target, gain);
+                        gain *= 2;
+                    }
+                    if (packed)
+                    {
+                        target.Release();
+                        target.autoGenerateMips = false;
+                        try { state.Ensure(target, true); }
+                        catch (InvalidOperationException) when (!target.IsCreated()) { continue; }
+                        throw new InvalidOperationException("Packed mirror accepted stale mips.");
+                    }
+                }
+                finally { target.Release(); Object.DestroyImmediate(target); }
+            }
+            Debug.Log("RIVER VERIFY passed control, packed, mip refresh, recovery and stale-mip rejection.");
+        }
+    }
+}

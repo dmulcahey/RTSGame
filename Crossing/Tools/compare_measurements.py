@@ -1,5 +1,6 @@
 """Read existing Watch captures, frame readouts, scenario receipts or isolated --crossing results.
 
+Use design REQUEST.json to rank matched Watch pairs or review a held dependency.
 Compare independent repeats on each side. For a frame probe, select two exact shots.
 A mirror comparison pairs opposite holds in each process. No launcher runs here.
 Screens require two repeats per side, 90% channel coverage, separated ranges
@@ -14,6 +15,7 @@ from dataclasses import dataclass, field
 import json
 import math
 import os
+import re
 from pathlib import Path
 from statistics import median
 import sys
@@ -122,7 +124,11 @@ def watch_batch(path):
         if row["status"]:
             failures.append(key)
             continue
-        _, view, results, bundle = capture(path.parent / key, row["source"])
+        folder = path.parent / key
+        _, view, results, bundle = capture(folder, row["source"])
+        if data.get("experiment") or (folder / "experiment.json").exists():
+            require(sha(read(folder / "experiment.json")) == data["experiment"]
+                    and sha(read(folder / "effective.json")) == row["effective"]["proof"], "Changed experiment claim")
         require(bundle["player"] == data["player"] and factors in (None, bundle), "Mixed Watch players or settings")
         factors = bundle
         fixed["cases"][key]["view"] = view
@@ -379,7 +385,110 @@ def compare(left, right, factor, approval=None):
     return dict(report, status=status, functional="matched")
 
 
-def main(argv=None):
+def metal_support(key, log):
+    text = log.decode(errors="replace")
+    require("Initializing Metal device caps:" in text, "Missing Metal device")
+    matches = set(re.findall(r"^RIVER SUPPORT format=" + re.escape(key) +
+        r" render=(True|False) sample=(True|False) linear=(True|False) blend=(True|False)"
+        r" combined=(True|False) missing=([\w, ]+)$", text, re.M))
+    require(len(matches) == 1, f"Missing or conflicting support observations for {key}")
+    flags, = matches
+    absent = [name for name, bit in zip(("Render", "Sample", "Linear", "Blend"), flags) if bit == "False"]
+    require((", ".join(absent) or "None") == flags[-1] and not (absent and flags[-2] == "True"),
+            "Inconsistent format support")
+    return dict(missing=flags[-1], combined=flags[-2])
+
+
+def reconsider(root, hold):
+    """Reopen only the named failing dependency. A changed build or scene proves nothing."""
+    import watch_experiment
+    require(set(hold) in ({"case", "current", "sha256"}, {"case", "current", "sha256", "dependency"}),
+            "Unknown or missing hold field")
+    folder, current = root / hold["case"], root / hold["current"]
+    batch = stops.batch_receipt(folder.parent)
+    row, = (r for r in batch["results"] if r["key"] == folder.name)
+    cause, = (g["cause"] for g in batch["failureGroups"] if folder.name in g["keys"])
+    raw, identity = read(folder/"experiment.json"), read(folder/"identity.json")
+    observed = read(current)
+    require(batch["complete"] and row["status"] and sha(raw) == batch["experiment"]
+            and sha(identity) == row["identity"] and sha(observed) == hold["sha256"], "Stale hold evidence")
+    config = watch_experiment.decode(raw)
+    if "dependency" in hold:
+        key = hold["dependency"]
+        before = json.loads(identity)["inputs"][key]
+        require(key == current.name and valid_hash(before) and
+                re.search(r"(?<![\w.-])" + re.escape(key) + r"(?![\w.-])", cause), "Unrelated dependency")
+        after = sha(observed)
+        reopen = before != after
+    else:
+        # RiverMirror.CheckPacked reports the exact four usages and their combined query.
+        match = re.match(r"NotSupportedException: River comparison disqualified (\w+): "
+                         r"missing=([\w, ]+), combined=(True|False)\.", cause)
+        require(match and config == {"reflection": "packed"}, "Unknown disqualification")
+        key, missing, combined = match.groups()
+        before = metal_support(key, read(folder/"unity.log"))
+        after = metal_support(key, observed)
+        require(before == dict(missing=missing, combined=combined) and combined == "False", "Stale blocker")
+        reopen = after["missing"] == "None" and after["combined"] == "True"
+    return dict(config=config, dependency=key, cause=cause, before=before, after=after, reconsider=reopen)
+
+
+def design(path):
+    """Rank matched Watch pairs by cost, breaking ties by hypotheses separated.
+    Use one cost unit throughout. A split lists the hypotheses predicting one
+    outcome, leaving the others on the opposite side. Paths are request-relative.
+    The command only reads evidence. Reconsideration never qualifies a candidate.
+    """
+    data = json.loads(read(path), object_pairs_hook=unique)
+    require(set(data) - {"holds"} == {"remaining", "budget", "pairs"}, "Unknown or missing design fields")
+    remaining, budget, pairs = data["remaining"], data["budget"], data["pairs"]
+    require(isinstance(remaining, list) and remaining and all(isinstance(k, str) and k.strip() for k in remaining)
+            and len(set(remaining)) == len(remaining) and type(budget) in (int, float)
+            and math.isfinite(budget) and budget >= 0 and isinstance(pairs, list)
+            and isinstance(data.get("holds", []), list), "Invalid hypotheses, comparisons or budget")
+    holds = [reconsider(path.parent, h) for h in data.get("holds", [])]
+    result = dict(holds=holds, ranked=[])
+    if len(remaining) == 1 or not budget:
+        return dict(result, stop="decisive" if len(remaining) == 1 else "budget")
+    cache, seen, workloads = {}, set(), set()
+    for pair in pairs:
+        require(set(pair) == {"baseline", "candidate", "factor", "cost", "split"}, "Bad pair fields")
+        factor, cost, split = pair["factor"], pair["cost"], pair["split"]
+        require(type(cost) in (int, float) and math.isfinite(cost) and cost > 0 and isinstance(split, list)
+                and len(set(split)) == len(split) and set(split) <= set(remaining), "Invalid cost or split")
+        arms = []
+        for field in ("baseline", "candidate"):
+            source = path.parent / pair[field]
+            if source not in cache:
+                cache[source] = load(source)
+            arms.append(cache[source])
+        proof = compare([arms[0]], [arms[1]], factor)
+        require(arms[0].identity["kind"] == "watch" and factor not in ("repeat", "player", "build")
+                and proof.get("functional") == "matched", "Require matched Watch experiments")
+        workloads.add((proof["identity"], arms[0].factors.get("player")))
+        key = frozenset(proof["sources"])
+        require(len(workloads) == 1 and key not in seen, "Mixed workloads or duplicate comparison")
+        seen.add(key)
+        separated = len(split) * (len(remaining) - len(split))
+        if separated and not any(not h["reconsider"] and h["config"].items() <= arm.factors.items()
+                                 for h in holds for arm in arms):
+            result["ranked"].append(dict(factor=factor, cost=cost, split=split, separated=separated,
+                values=proof["values"], baseline=pair["baseline"], candidate=pair["candidate"], sources=proof["sources"]))
+    result["ranked"].sort(key=lambda x: (x["cost"], -x["separated"], x["sources"]))
+    eligible = [p for p in result["ranked"] if p["cost"] <= budget]
+    if not eligible:
+        return dict(result, stop="budget" if result["ranked"] else "no distinguishing pair")
+    return dict(result, next=eligible[0], workload=workloads.pop()[0])
+
+
+def run(argv):
+    if argv[:1] == ["design"]:
+        cli = argparse.ArgumentParser(description=design.__doc__)
+        cli.add_argument("request", type=Path, help="JSON with remaining hypotheses, budget, pairs "
+                         "(baseline and candidate receipt paths, factor, cost, split subset) and optional "
+                         "holds (failed case directory, current log or named dependency, sha256)")
+        path = cli.parse_args(argv[1:]).request
+        return design(path)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--factor", required=True,
                         help="repeat, assembly, player, mirror or one confirmed Watch experiment field")
@@ -389,16 +498,20 @@ def main(argv=None):
                         help="Required for .read.json, e.g. normal-return-basin sky-basin")
     parser.add_argument("--approval", type=Path, help="Private review JSON with change digest, reviewer and reason")
     args = parser.parse_args(argv)
+    require(args.factor == "mirror" or args.shots[0] == args.shots[1], "Unexpected shot substitution")
+    groups = [[load(p, shot) for p in paths] for paths, shot in zip((args.baseline, args.candidate), args.shots)]
+    approval = json.loads(read(args.approval), object_pairs_hook=unique) if args.approval else None
+    return compare(*groups, args.factor, approval)
+
+
+def main(argv=None):
     try:
-        require(args.factor == "mirror" or args.shots[0] == args.shots[1], "Unexpected shot substitution")
-        groups = [[load(p, shot) for p in paths] for paths, shot in zip((args.baseline, args.candidate), args.shots)]
-        approval = json.loads(read(args.approval), object_pairs_hook=unique) if args.approval else None
-        result = compare(*groups, args.factor, approval)
+        result = run(sys.argv[1:] if argv is None else argv)
         print(json.dumps(result, sort_keys=True, allow_nan=False))
-        if result["status"] in ("regression", "failure", "unstable") or result.get("performance") == "regression":
+        if result.get("status") in ("regression", "failure", "unstable") or result.get("performance") == "regression":
             return 1
         return 3 if result.get("metrics") and result["performance"] == "missing" else 0
-    except (KeyError, IndexError, OSError, ValueError, TypeError, AttributeError, ImportError, csv.Error) as error:
+    except (KeyError, IndexError, OSError, ValueError, TypeError, AttributeError, ImportError, OverflowError, csv.Error) as error:
         print(json.dumps(dict(status="invalid", reason=str(error))))
         return 2
 

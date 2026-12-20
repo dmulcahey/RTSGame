@@ -31,6 +31,30 @@ class StopTests(unittest.TestCase):
     def ready(self, spec=None):
         return stops.prepare(spec or self.spec, self.source)
 
+    def test_il2cpp_requires_one_complete_watch_backend(self):
+        native = self.out/'Frameworks/GameAssembly.dylib'
+        metadata = self.out/'Resources/Data/il2cpp_data/Metadata/global-metadata.dat'
+        native.parent.mkdir(parents=True)
+        metadata.parent.mkdir(parents=True)
+        native.write_bytes(b'arm64')
+        payload = b'\xaf\x1b\xb1\xfaReplaySequence StopFingerprint Assembly-CSharp Crossing.Core Crossing.Link'
+        for invalid in (None, payload[4:], payload.replace(b'StopFingerprint', b''), payload.replace(b'ReplaySequence', b'')):
+            if invalid is not None:
+                metadata.write_bytes(invalid)
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                stops.backend_inputs(self.out)
+        metadata.write_bytes(payload)
+        self.assertEqual(stops.backend_inputs(self.out), [native, metadata])
+        native.write_bytes(b'')
+        with self.assertRaises(ValueError):
+            stops.backend_inputs(self.out)
+        native.write_bytes(b'arm64')
+        other = self.out/'Resources/Data/Managed/Crossing.Core.dll'
+        other.parent.mkdir(parents=True)
+        other.write_bytes(b'StopFingerprint')
+        with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+            stops.backend_inputs(self.out)
+
     def test_cursor_and_pinned_count(self):
         self.assertEqual(self.ready()['shots'][0]['actor'],3)
         for edit in (dict(first=6),dict(applied=8),dict(inputs=0),dict(pov=True),dict(sourceSha256='a'*64),
@@ -187,6 +211,18 @@ class StopTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Missing'):
             self.check(self.rows[:-1])
 
+    def test_fresh_maintenance_smoke_does_not_excuse_old_events(self):
+        cut = dict(name='industrial', serial=0, through=0, contacts=[4], plumes=[4]*6, cue=[0,6,0,0])
+        for action in ('seek', 'switch'):
+            stops.check_cut(cut, action)
+            for change in (dict(contacts=[]), dict(plumes=[4]*5+[7]), dict(plumes=[True]*6),
+                           dict(plumes=[]), dict(cue=[0,7,0,0]), dict(cue=[0,6,1,0]),
+                           dict(cue=[0,6,0,1]), dict(serial=1)):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    stops.check_cut(dict(cut, **change), action)
+        with self.assertRaises(ValueError):
+            stops.check_cut(cut, 'step')
+
     def test_displaced_mask_hidden_draw_and_failed_restore(self):
         self.synthetic()
         rows={r['name']:r for r in self.rows}
@@ -277,7 +313,8 @@ class StopTests(unittest.TestCase):
         managed = player.parents[1]/'Resources/Data/Managed'
         overlays = {}
         for path in ['Client/WatchSequence.cs', 'Client/AtlasInspection.cs', 'Client/AtlasDrawWitness.cs',
-                     'Core/WatchSequenceCore.cs','Client/WatchDiagnostics.cs','Client/WatchReplayDiagnostics.cs']:
+                     'Core/WatchSequenceCore.cs','Client/WatchDiagnostics.cs','Client/WatchReplayDiagnostics.cs',
+                     'Client/WatchReadbacks.cs','Client/WatchReadbackOrder.cs']:
             f = project/'Crossing/Assets'/path
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(path)
@@ -317,7 +354,8 @@ class StopTests(unittest.TestCase):
         self.assertEqual(result['binding'], dict(scope='sequence', player=player_hash))
         self.assertEqual(result['comparison']['binding'], result['binding'])
         original = (first/'identity.json').read_bytes()
-        for name in ('The Crossing','Assembly-CSharp.dll','watch.py'):
+        for name in ('The Crossing','Assembly-CSharp.dll','watch.py','WatchReadbacks.cs','WatchReadbackOrder.cs'):
+            self.assertIn(name, json.loads(original)['inputs'])
             changed = json.loads(original)
             changed['inputs'][name] = 'a'*64
             for folder in (first,repeat):

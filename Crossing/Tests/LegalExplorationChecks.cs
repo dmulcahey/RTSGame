@@ -34,6 +34,7 @@ namespace Crossing
             Console.WriteLine($"PASS {trials.Count} branches ({trials.Count(t => t.Match.Staged)} staged), seeds {string.Join(',', trials.Select(t => t.Seed))}, " +
                 $"{trials.Sum(t => t.Match.InputCount)} accepted orders, pause/restore, combat, collapse, passengers");
             ReductionControls();
+            ExploreVariants(trials);
         }
 
         // Fork only after all fixture placement. Every generated choice must

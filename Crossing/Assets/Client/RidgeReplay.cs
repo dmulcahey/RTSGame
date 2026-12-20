@@ -91,6 +91,7 @@ namespace Crossing
             {
                 watch.PlaybackPaused=true;
                 watch.Seek(Mathf.Clamp(tick,watch.StartTick,watch.EndTick),applied);
+                flight.Reset();
                 // Never carry future sightings, cached motions, or cues from
                 // the old position into a different point in the match.
                 ridge!.Survey.Forget();
@@ -184,13 +185,11 @@ namespace Crossing
             {
                 if(watch==player && player.CanPractice) EnterPosition(entry,player.Tick,player.Applied);
             },enabled:player.CanPractice);
-#if UNITY_EDITOR || DEVELOPMENT_BUILD || CROSSING_DIAGNOSTICS
             if (player.PlaybackPaused && !seeking && view != null)
             {
                 IssueButtons(x+791, y-85, view);
                 if (issueDraft != null) DrawIssue(issueDraft);
             }
-#endif
         }
     }
 }

@@ -11,8 +11,6 @@ namespace Crossing
     // This is an intent preview. Only the server can reserve a site, spend or fire.
     internal static partial class RidgeOrders
     {
-        private const int Pitch=1800;
-
         internal readonly struct Order
         {
             internal readonly Target Target;
@@ -441,7 +439,8 @@ namespace Crossing
 
         // Recheck both actor and target against the latest authorized state.
         // A stale enemy ID cannot become a march at its last known position.
-        internal static int Issue(DuelView v,IReadOnlyCollection<int> ids,Order order,Func<Directive,bool> send)
+        internal static int Issue(DuelView v,IReadOnlyCollection<int> ids,Order order,Func<Directive,bool> send,
+            Action<RidgeFormation.Preview>? onFormation=null)
         {
             if (!order.Allowed) return 0;
             if (!v.Layout.WorldScale && (order.Heading!=0 || order.Flags!=0) ||
@@ -476,7 +475,8 @@ namespace Crossing
                 if (order.Target.What==Subject.Unit)
                     return order.WorkerId==current.WorkerId &&
                         Emit(new Directive(Maneuver.March,order.WorkerId,current.X,current.Y)) ? 1 : 0;
-                return Write(v,ids,current.X,current.Y,Emit,order.Target.What==Subject.Water,(order.Flags&OrderFlags.Exact)!=0);
+                return Write(v,ids,current.X,current.Y,Emit,order.Target.What==Subject.Water,
+                    (order.Flags&OrderFlags.Exact)!=0,onFormation);
             }
             if (current.Action==Maneuver.ClearSite && order.Revision!=v.ConfigRevision) return 0;
             if (current.Action is Maneuver.Build or Maneuver.Repair or Maneuver.ClearSite)
@@ -513,12 +513,10 @@ namespace Crossing
             Write(view,ids,x,y,send,false);
 
         private static int Write(DuelView view,IReadOnlyCollection<int> ids,int x,int y,Func<Directive,bool> send,bool water,
-            bool exact=false)
+            bool exact=false,Action<RidgeFormation.Preview>? onFormation=null)
         {
-            bool Blocked(int tx,int ty) => water ? !RidgeFleet.Navigable(view.Layout,tx,ty,view.Seat) :
-                view.Layout.Blocked(tx,ty);
-            if (!Active(view) || ids.Count==0 || Blocked(x,y)) return 0;
-            int pitch=water ? view.Layout.Marine.Separation : Pitch;
+            if (!Active(view) || view.PublicAudience || ids.Count==0 || MarchBlocked(view,x,y,water)) return 0;
+            int pitch=water ? view.Layout.Marine.Separation : RidgeFormation.DefaultPitch;
             var pending=new List<Contact>(Math.Min(ids.Count,view.Layout.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity));
             var reserved=new List<(int x,int y,Hull kind)>();
             long sx=0,sy=0;
@@ -533,9 +531,67 @@ namespace Crossing
                     sx+=unit.X;
                     sy+=unit.Y;
                 }
-                else if (!view.Layout.WorldScale) reserved.Add((unit.TargetX,unit.TargetY,unit.Kind));
+                else if (!view.Layout.WorldScale || !water && !exact && ids.Count>=RidgeFormation.RegionalMinimum)
+                    reserved.Add((unit.TargetX,unit.TargetY,unit.Kind));
             }
             if (pending.Count==0) return 0;
+            int eligible=pending.Count;
+            bool land=view.Layout.WorldScale && !water;
+            if (land && onFormation!=null && eligible>RidgeCapacity.Mobile) return 0;
+            RidgeFormation.Result? regional=null;
+            if (land && !exact && eligible>1)
+            {
+                long total=0;
+                foreach (var u in pending) total+=view.Layout.Scale.Gap(u.Kind,u.Kind);
+                pitch=Math.Max(pitch,(int)(total/eligible));
+                // Preserve the diamond's priority for a designated lead.
+                if (eligible>=RidgeFormation.RegionalMinimum && !pending.Exists(u=>u.Kind==Hull.Lead))
+                    regional=RidgeFormation.Prepare(view,pending,x,y,pitch);
+            }
+
+            // A reference comparison must honor the same occupied points.
+            // Original small/lead orders retain their own reservation policy.
+            if (land && regional==null) reserved.Clear();
+            if (regional==null && (!land || onFormation==null))
+                return Reference(view,pending,reserved,x,y,water,exact,pitch,sx,sy,send);
+
+            // Plan before submitting. If the regional footprint loses a legal
+            // move, keep the better-filled reference. Never send both plans.
+            var commands=new List<Directive>(eligible);
+            int[]? selected=onFormation==null ? null : pending.ConvertAll(c=>c.Id).ToArray();
+            if (regional==null || regional.Unassigned.Count!=0 && eligible<=RidgeCapacity.Mobile)
+            {
+                Reference(view,pending,reserved,x,y,water,exact,pitch,sx,sy,d=>{ commands.Add(d); return true; });
+                if (regional!=null && commands.Count>=regional.Assigned.Count) regional=null;
+            }
+            if (regional!=null)
+            {
+                commands.Clear();
+                foreach (var slot in regional.Assigned)
+                    commands.Add(new Directive(Maneuver.March,slot.Id,slot.X,slot.Y));
+            }
+            int sent=0;
+            while (sent<commands.Count && send(commands[sent])) sent++;
+            if (onFormation!=null)
+            {
+                var planned=new HashSet<int>();
+                foreach (var d in commands) planned.Add(d.Unit);
+                var missing=Array.FindAll(selected!,id=>!planned.Contains(id));
+                Array.Sort(missing);
+                var unsent=new int[commands.Count-sent];
+                for (int i=sent;i<commands.Count;i++) unsent[i-sent]=commands[i].Unit;
+                onFormation(new RidgeFormation.Preview(eligible,sent,regional!=null,missing,unsent,
+                    regional?.Displaced.ToArray() ?? Array.Empty<int>()));
+            }
+            return sent;
+        }
+
+        private static bool MarchBlocked(DuelView view,int x,int y,bool water) =>
+            water ? !RidgeFleet.Navigable(view.Layout,x,y,view.Seat) : view.Layout.Blocked(x,y);
+
+        private static int Reference(DuelView view,List<Contact> pending,List<(int x,int y,Hull kind)> reserved,
+            int x,int y,bool water,bool exact,int pitch,long sx,long sy,Func<Directive,bool> send)
+        {
             // Reordered snapshots never change which actor gets a scarce slot.
             // An exact group move asks everyone to approach the same point.
             // Actual bodies can still hold one another up on arrival.
@@ -562,26 +618,8 @@ namespace Crossing
                     return 0;
                 return send(new Directive(Maneuver.March,actor.Id,x,y)) ? 1 : 0;
             }
-            // The shared point probe is only worker-sized. Use the host's
-            // body clearance once per kind and candidate formation point.
+            // Probe each kind once per candidate.
             var fit=new sbyte[(int)RidgeDesigns.Last+1];
-            if (view.Layout.WorldScale && !water)
-            {
-                long total=0;
-                foreach (var u in pending) total+=view.Layout.Scale.Gap(u.Kind,u.Kind);
-                pitch=Math.Max(pitch,(int)(total/pending.Count));
-                if (pending.Count>RidgeFormation.LocalCapacity)
-                {
-                    var plan=RidgeFormation.Prepare(view,pending,x,y,pitch);
-                    int sent=0;
-                    foreach (var slot in plan.Assigned)
-                    {
-                        if (!send(new Directive(Maneuver.March,slot.Id,slot.X,slot.Y))) break;
-                        sent++;
-                    }
-                    return sent;
-                }
-            }
             bool ClearSlot(Hull kind,int tx,int ty)
             {
                 if (!water && (view.Layout.WorldScale || RidgeConvoy.Large(kind)))
@@ -601,13 +639,13 @@ namespace Crossing
             // An intact formation can already have this exact footprint, just
             // translated. A clipped diamond's centroid need not be its aim.
             // Keep the usual terrain probes and reservations in either case.
-            bool aligned=view.Layout.WorldScale && !water && count<=RidgeCapacity.Mobile;
+            bool aligned=view.Layout.WorldScale && !water && reserved.Count==0 && count<=RidgeCapacity.Mobile;
             var first=pending[0];
             for(int i=1;aligned && i<count;i++)
                 aligned=pending[i].Kind==first.Kind && (pending[i].X-first.X)%pitch==0 && (pending[i].Y-first.Y)%pitch==0;
             var assigned=aligned ? new List<Contact>(count) : null;
             int originX=(int)(sx/count),originY=(int)(sy/count);
-            for (int ring=0;pending.Count>0 && ring<=24;ring++)
+            for (int ring=0;pending.Count>0 && ring<=RidgeFormation.DiamondRings;ring++)
             for (int k=0;k<Math.Max(1,4*ring) && pending.Count>0;k++)
             {
                 int b=k%Math.Max(1,ring),a=ring-b;
@@ -616,7 +654,7 @@ namespace Crossing
                     0=>(a,b),1=>(-b,a),2=>(-a,-b),_=>(b,-a)
                 };
                 int tx=x+(view.Seat==0 ? -dx : dx)*pitch,ty=y+dy*pitch;
-                if (Blocked(tx,ty)) continue;
+                if (MarchBlocked(view,tx,ty,water)) continue;
                 Array.Clear(fit,0,fit.Length);
                 int best=-1;
                 long cost=long.MaxValue;

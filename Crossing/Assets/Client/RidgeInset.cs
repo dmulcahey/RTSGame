@@ -332,9 +332,8 @@ namespace Crossing
                 painted = Sheet.None;
             },enabled:!planning);
             GUI.DrawTexture(ui.Actual(box),insetLand!);
-            var overlay=ridge!.Survey.Overlay(v);
-            if(overlay!=null) GUI.DrawTexture(ui.Actual(box),overlay);
-            else if(!v.PublicAudience && v.Config.Fog) ui.Fill(box,RidgeShroud.Unknown);
+            if(!ridge!.Survey.DrawOverlay(v,ui.Actual(box)) && !v.PublicAudience && v.Config.Fog)
+                ui.Fill(box,RidgeShroud.Unknown);
             InsetView(map,box);
             ui.Edge(box,Hair);
             LastReports(v,box,large);

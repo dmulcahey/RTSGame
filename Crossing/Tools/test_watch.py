@@ -1,5 +1,5 @@
 """Fabricated controls for the offscreen analyzer. These are not game measurements."""
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -49,6 +49,9 @@ class ReplayTests(unittest.TestCase):
                 watch.parse_case([*args, *flags])
         self.assertEqual(watch.parse_case([*args, "--jobs", "1"]).jobs, 1)
         self.assertIsNone(watch.parse_case(args).jobs)
+        for flags in (["--dry-run"], ["--jobs", "1"], ["--verify-batch", "run"], ["--compare", "base"]):
+            with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                watch.parse_case([*args, "--retry", "run", *flags])
 
     def test_pinned_case_order_and_unique_outputs(self):
         name = self.folder / "batch.json"
@@ -122,6 +125,170 @@ class ReplayTests(unittest.TestCase):
                       ["--stop", "a", "1", "--pose", "0", "0", "0", "nan", "10", "1"]):
             with self.subTest(extra=extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 watch.parse_case(self.base + extra)
+
+
+class RetryTests(unittest.TestCase):
+    """Exercise packing, replay admission and completion with a fabricated diagnostics player."""
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(patch.dict(os.environ, CROSSING_EXPERIMENT=""))
+        project = self.root / "project"
+        self.player = project / "game.app/Contents/MacOS/game"
+        self.player.parent.mkdir(parents=True)
+        self.player.write_bytes(b"fixture")
+        self.player.chmod(0o700)
+        managed = self.player.parents[1] / "Resources/Data/Managed"
+        managed.mkdir(parents=True)
+        for name in ("Assembly-CSharp.dll", "Crossing.Core.dll", "Crossing.Link.dll"):
+            (managed / name).write_bytes(b"ReplaySequence StopFingerprint")
+        overlays = {}
+        for name in ("Client/WatchSequence", "Client/AtlasInspection", "Client/AtlasDrawWitness",
+                     "Core/WatchSequenceCore", "Client/WatchDiagnostics", "Client/WatchReplayDiagnostics",
+                     "Client/WatchReadbacks", "Client/WatchReadbackOrder"):
+            path = project / "Crossing" / f"Assets/{name}.cs"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+            overlays[f"Assets/{name}.cs"] = watch.digest(path)
+        (project / "AtlasInspection").mkdir()
+        (project / "AtlasInspection/staged.json").write_text(json.dumps(overlays))
+        self.enterContext(patch.multiple(watch, ROOT=project, PLAYER=self.player,
+                                         check_player=lambda _: None, capture=self.capture))
+        self.enterContext(patch.multiple(watch.isolation, _inherited=lambda: False,
+                                         preflight=lambda _: None, owned=lambda *_: "light"))
+        self.enterContext(patch.object(watch.isolation, "slot")).return_value.__enter__.return_value = {}
+        self.enterContext(patch.object(watch.submissions, "width", return_value=1))
+        self.enterContext(patch.object(watch.stops, "verify", side_effect=self.summary))
+        self.plan, self.run = self.root / "plan.json", self.root / "original"
+        self.output = self.root / "planned"
+        self.retry = self.output / "retry.json"
+        self.calls = []
+        self.observed = "full"
+        keys = ["kept", "one", "signal"]
+        cases = []
+        for key in keys:
+            replay, request = self.root / (key + ".rcm"), self.root / (key + ".json")
+            replay.write_text(key)
+            cursor = dict(tick=1, first=0, last=0, applied=0, inputs=0, pov=1, sourceSha256=watch.digest(replay))
+            first = dict(name="before", action="seek", cursor=cursor, camera="home")
+            step = dict(first, name="after", action="step", cursor=dict(cursor, tick=2))
+            request.write_text(json.dumps(dict(version=1, shots=[first, step], expected=["before", "after"])))
+            cases.append(dict(key=key, sequence=request.name, replay=replay.name, gpu=key == "signal"))
+        self.plan.write_text(json.dumps(dict(version=1, cases=cases, expected=keys)))
+
+    def capture(self, args, folder, config, plan, available, leases):
+        self.calls.append((folder.name, [s["action"] for s in available()["shots"]], args.gpu))
+        log = folder / "unity.log"
+        log.write_text("captured\n")
+        if manifest := watch.experiment_input():
+            (folder / "experiment.json").write_bytes(Path(os.environ["CROSSING_EXPERIMENT"]).read_bytes())
+            (folder / "effective.json").write_text(json.dumps(dict(experiment=manifest, log=watch.digest(log),
+                                                                    observed=dict(detail=self.observed))))
+        if folder.parent == self.run and folder.name != "kept":
+            if not watch.experiment_input():
+                log.write_text("InvalidCastException: failed\n  at Retained.Lod (Actor a)\n")
+            raise RuntimeError("failed " + folder.name)
+
+    @staticmethod
+    def summary(folder, source, plan):
+        return dict(version=2, identity=watch.digest(folder / "identity.json"), source=source,
+                    sequence=watch.digest(folder / "sequence.json"), frames=len(plan["shots"]), metadata="a"*64)
+
+    def batch(self, plan, output, *extra):
+        return watch.batch(watch.parse_case(["--batch", str(plan), "--output", str(output), *extra]))
+
+    def prepare(self):
+        self.assertEqual(self.batch(self.plan, self.run), 1)
+        self.calls.clear()
+        self.assertEqual(self.batch(self.plan, self.output, "--retry", str(self.run)), 0)
+        self.assertFalse(self.calls)
+
+    def test_only_whole_failed_sequences_replay_in_order_without_inheriting_passes(self):
+        self.prepare()
+        original = watch.digest(self.run / "receipt.json")
+        data = watch.inventory(self.retry)
+        self.assertEqual(data["expected"], ["one", "signal"])
+        self.assertEqual(data["retry"]["groups"], [dict(cause="InvalidCastException: failed at Retained.Lod",
+                                                       keys=["one", "signal"])])
+        with self.assertRaises(FileExistsError):
+            self.batch(self.plan, self.output, "--retry", str(self.run))
+        with self.assertRaisesRegex(ValueError, "independent"):
+            self.batch(self.plan, self.run / "new", "--retry", str(self.run))
+        self.assertEqual(self.batch(self.retry, self.root / "again"), 0)
+        self.assertEqual(self.calls, [("one", ["seek", "step"], False), ("signal", ["seek", "step"], True)])
+        receipt = watch.stops.batch_receipt(self.root / "again")
+        self.assertEqual((receipt["retryOf"], receipt["expected"], receipt["failures"]), (original, ["one", "signal"], 0))
+        self.assertEqual(watch.digest(self.run / "receipt.json"), original)
+
+    def test_changed_parent_inputs_or_keys_refused_before_submission(self):
+        self.prepare()
+        for path in ("original/receipt.json", "original/kept/summary.json", "original/one/failure.json",
+                     "original/signal/identity.json", "one.json", "kept.rcm", "original/one/sequence.json"):
+            file = self.root / path
+            original = file.read_bytes()
+            file.write_bytes(original + b" ")
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.batch(self.retry, self.root / "bad")
+            file.write_bytes(original)
+        with patch.object(watch, "harness", return_value={}), self.assertRaisesRegex(ValueError, "harness"):
+            self.batch(self.retry, self.root / "bad")
+        with patch.dict(os.environ, CROSSING_EXPERIMENT=str(self.plan)), self.assertRaisesRegex(ValueError, "experiment"):
+            self.batch(self.retry, self.root / "bad")
+        self.player.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "diagnostic player"):
+            self.batch(self.retry, self.root / "bad")
+        data = watch.inventory(self.retry)
+        data["expected"].pop()
+        data["cases"].pop()
+        self.retry.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "differs"):
+            self.batch(self.retry, self.root / "bad")
+        self.assertFalse(self.calls)
+
+    def test_unsealed_or_inconsistent_results_never_select_a_subset(self):
+        self.prepare()
+        path = self.run / "receipt.json"
+        good = json.loads(path.read_bytes())
+        rows = good["results"]
+        for update in (dict(complete=False), dict(compare="a"*64), dict(mode="verify"), dict(failures=0),
+                       dict(results=rows[::-1]), dict(results=rows[:2]), dict(results=[*rows[:2], rows[1]]),
+                       dict(results=[rows[0], dict(rows[1], status=True), rows[2]]),
+                       dict(results=[rows[0], dict(rows[1], labels=["after"]), rows[2]])):
+            path.write_text(json.dumps(dict(good, **update)))
+            (self.run / "receipt.sha256").write_text(watch.digest(path))
+            with self.subTest(update=list(update)), self.assertRaises(ValueError):
+                self.batch(self.plan, self.root / "bad", "--retry", str(self.run))
+        self.assertFalse((self.root / "bad").exists())
+
+    def test_call_sites_stay_separate_and_unbound_experiments_are_refused(self):
+        self.prepare()
+        log = self.run / "signal/unity.log"
+        log.write_text(log.read_text().replace("Retained.Lod", "Retained.Elsewhere"))
+        results = watch.stops.batch_receipt(self.run)["results"]
+        self.assertEqual([g["keys"] for g in watch.failure_groups(self.run, results)], [["one"], ["signal"]])
+        with self.assertRaisesRegex(ValueError, "failure groups"):
+            self.batch(self.retry, self.root / "bad")
+        (self.run / "kept/experiment.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "Unbound"):
+            self.batch(self.retry, self.root / "bad")
+        self.assertFalse(self.calls)
+
+    def test_experiment_must_match_original_and_take_effect(self):
+        manifest = self.root / "settings.json"
+        manifest.write_text("{}")
+        os.environ["CROSSING_EXPERIMENT"] = str(manifest)
+        self.prepare()
+        for setting in ("", str(self.plan)):
+            with patch.dict(os.environ, CROSSING_EXPERIMENT=setting), self.assertRaisesRegex(ValueError, "experiment"):
+                self.batch(self.retry, self.root / "bad")
+        self.assertFalse(self.calls)
+        self.assertEqual(self.batch(self.retry, self.root / "matched"), 0)
+        self.observed = "other"
+        with self.assertRaisesRegex(ValueError, "effective"):
+            self.batch(self.retry, self.root / "changed")
+        (self.run / "kept/unity.log").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "experiment"):
+            self.batch(self.retry, self.root / "bad")
 
 
 class WatchTests(unittest.TestCase):

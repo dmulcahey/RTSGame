@@ -40,6 +40,7 @@ namespace Crossing
         private readonly RidgeSurfaceWear wear;
         private readonly RidgeShroud shroud = new RidgeShroud();
         private readonly RidgeWeather weather = new RidgeWeather();
+        private readonly RidgeWorkload workload;
         private readonly VolumeProfile skyProfile;
         private readonly ColorAdjustments skyGrade;
         private readonly Volume skyVolume;
@@ -61,6 +62,7 @@ namespace Crossing
         private readonly RidgeMotion motion = new RidgeMotion();
         internal RidgeCompany Company { get; }
         public Camera Lens => rig.Tactical;
+        internal Camera EffectMirror => rig.DeckMirror;
         internal float UnitTime { get; private set; }
         public int Mode => CameraPath.Mode;
         internal RidgeCamera CameraPath { get; }
@@ -141,6 +143,7 @@ namespace Crossing
             };
             radiance = new RenderTexture?[probes.Length];
             for (int i=FirstWorkyard;i<probes.Length;i++) probes[i].customBakedTexture = null;
+            workload=RidgeWorkload.Open();
         }
 
         private ReflectionProbe DeckReflection(Transform root)
@@ -553,6 +556,9 @@ namespace Crossing
             layout = match?.Layout ?? RidgeMap.Reference;
             CameraPath.Observe(match);
             Atmosphere(match);
+            workload.Present(rig);
+            valley.Budget(workload);
+            specialists.Budget(workload);
             valley.BindSurvey(match);
             valley.PresentPassages(match);
             float poseDelta = dt;
@@ -646,7 +652,7 @@ namespace Crossing
             }
             requestedMode = requestedFocus = -1;
             CameraPath.Present(match != null,own,dt,time);
-            valley.FrameShops(Lens,UnitTime);
+            valley.FrameShops(Lens,UnitTime,workload.Foliage);
             if (walker.gameObject.activeSelf) april.SetLens(Lens);
             if (lintel.Root.gameObject.activeSelf) lintel.SetLens(Lens);
             // Capture before enabling any destructible site or combat light.
@@ -658,27 +664,27 @@ namespace Crossing
             campuses.Present(match);
             fleet.Present(match,motion);
             scenery.Present(UnitTime);
-            weather.Present(match,Lens,valley.PublicCourts);
+            weather.Present(match,Lens,valley.PublicCourts,workload.Rain);
             rig.Reflect();
             roles.Begin(match);
             if (match != null)
             {
-                Company.Begin(Lens,rig.DeckMirror);
+                Company.Begin(Lens,rig.DeckMirror,UnitTime,poseDelta);
                 foreach (var c in match.Units)
                 {
                     if (c.Kind == Hull.Lead || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind) ||
                         RidgeDesigns.Added(c.Kind)) continue;
                     ref readonly var pose = ref motion[c.Id];
                     Quaternion rotation = pose.Rotation;
-                    Company.Add(c.Id,c.Sighting,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,
-                        RidgeCompany.Armoured(c.Kind,pose.Faction),pose.ContactPlane,pose.Flight,RidgeCondition.Loss(c),
-                        kind:c.Kind,worldScale:c.WorldScale,snapshot:layout.Scale);
                     // The head may traverse independently of a Heavy's armoured
                     // front. Only use a visible contact, never order coordinates.
                     int focus = c.FiringAt > 0 ? c.FiringAt : c.AttackId;
                     var aim = (c.Kind is Hull.Patrol or Hull.Heavy) && focus > 0 && motion.Visible(focus)
                         ? motion[focus].Position - pose.Position : Vector3.zero;
-                    roles.Add(c,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,aim);
+                    var deck = roles.Add(c,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,aim);
+                    Company.Add(c.Id,c.Sighting,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,deck,
+                        RidgeCompany.Armoured(c.Kind,pose.Faction),pose.ContactPlane,pose.Flight,RidgeCondition.Loss(c),
+                        kind:c.Kind,worldScale:c.WorldScale,snapshot:layout.Scale);
                 }
                 fleet.Riders(match,Company,roles);
                 Company.Draw();
@@ -690,6 +696,7 @@ namespace Crossing
 
         public void Dispose()
         {
+            workload.Dispose();
             RenderSettings.ambientMode = oldAmbient;
             RenderSettings.ambientSkyColor = oldSky;
             RenderSettings.ambientEquatorColor = oldHorizon;

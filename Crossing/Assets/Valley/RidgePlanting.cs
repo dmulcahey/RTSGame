@@ -14,15 +14,26 @@ namespace Crossing
         private const int Capacity = 511;
         internal const float WindMargin = .16f;
         private readonly Dictionary<(string key,Material material,int sector), Stand> stands = new();
-        // Draw flushes every LOD before visiting the next stand. Share only
-        // its temporary matrices, never the bounds, order or visibility.
+        // Every level flushes before the next stand. A planting owns one
+        // ordered stream of batches and at most one retained pose per site.
         private readonly List<Matrix4x4[]> buffers = new();
+        private readonly List<(Level level,Bounds bounds,int start,int count)> batches = new();
+        private Matrix4x4[] poses = System.Array.Empty<Matrix4x4>();
+        private int planted, used;
         private readonly Material canopy;
         private readonly bool shadows;
         private readonly int layer;
         private readonly Plane[] planes = new Plane[6];
-        private bool captured;
-        private List<Rect>? clear, proposed;
+        private readonly Plane[] previous = new Plane[6];
+        private Vector3 lastEye;
+        private float lastScale,lastFoliage;
+        private bool captured, reusable;
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+        // Individual classifications, whole-span copies and the subset
+        // whose ordered bounds were also retained on this preparation.
+        internal int IndividualSites, SpanSites, ReusedSites;
+#endif
+        private List<Rect>? clear, proposed, clearTrees;
         private (Vector4 west,Vector4 east,Vector4 ends,Vector4 bends) drives;
         internal float Loss { get; private set; }
 
@@ -36,6 +47,7 @@ namespace Crossing
         public void Add(ValleyMesh tile, Transform site, Material? surface = null)
         {
             if (tile.Plants == null) return;
+            reusable=false;
             var material = surface ?? canopy;
             material.enableInstancing = true;
             Matrix4x4 origin = site.localToWorldMatrix;
@@ -49,8 +61,12 @@ namespace Crossing
                 int sector = (anchor.x < 0 ? 4 : 0) + reach;
                 var key = (name,material,sector);
                 if (!stands.TryGetValue(key,out var stand))
+                {
                     stands.Add(key,stand = new Stand(name,material,layer,buffers,RidgeSceneClock.ScaleOf(site),shadows));
-                stand.Add(origin * matrix);
+                    stand.Shed=Shedding(name,stand.Trunk);
+                }
+                stand.Add(origin * matrix,this);
+                planted++;
             }
         }
 
@@ -76,14 +92,17 @@ namespace Crossing
         internal void Damage(float loss)
         {
             if (Loss==loss) return;
+            reusable=false;
             Loss=loss;
             foreach (var entry in stands)
-            {
-                var key=entry.Key.key;
-                if (Understory(key)) continue;
-                bool paired=entry.Value.Trunk || key.EndsWith("Leaf",System.StringComparison.Ordinal);
-                entry.Value.Shed=paired ? Mathf.InverseLerp(.2f,.94f,loss) : loss*.48f;
-            }
+                entry.Value.Shed=Shedding(entry.Key.key,entry.Value.Trunk);
+        }
+
+        private float Shedding(string key,bool trunk)
+        {
+            if (Understory(key)) return 0;
+            bool paired=trunk || key.EndsWith("Leaf",System.StringComparison.Ordinal);
+            return paired ? Mathf.InverseLerp(.2f,.94f,Loss) : Loss*.48f;
         }
 
         // Scan the seat report once for both held work and occupied ground.
@@ -139,8 +158,8 @@ namespace Crossing
                 if (i == clear.Count) return;
             }
             drives=next;
-            ClearGround(areas);
             (clear,proposed) = (areas,clear);
+            ApplyGround(false);
         }
 
         // A legacy lobby can reuse its hillside across observer sessions.
@@ -148,10 +167,11 @@ namespace Crossing
         {
             proposed?.Clear();
             if(clear==null) return;
-            bool restore=clear.Count>0 || drives.west.w!=0 || drives.east.w!=0;
+            bool restore=clear.Count>0 || drives.west.w!=0 || drives.east.w!=0 || clearTrees!=null;
             drives=default;
             clear.Clear();
-            if(restore) ClearGround(clear);
+            if(restore) ApplyGround(clearTrees!=null);
+            clearTrees=null;
         }
 
         // Evaluate the two private lanes at the plant's actual depth.
@@ -183,22 +203,118 @@ namespace Crossing
         // Share the ground-cover test without exchanging either observer's list.
         internal void ClearGround(List<Rect> areas,bool all=false)
         {
+            // Waterfront reuses the caller's list. Keep the same exclusions
+            // if another tile is appended after the ground was occupied.
+            clear ??= new List<Rect>();
+            clear.Clear();
+            clear.AddRange(areas);
+            if (all)
+            {
+                clearTrees ??= new List<Rect>();
+                clearTrees.Clear();
+                clearTrees.AddRange(areas);
+            }
+            ApplyGround(all);
+        }
+
+        private void ApplyGround(bool all)
+        {
+            reusable=false;
             foreach (var entry in stands)
                 if (all || Understory(entry.Key.key))
-                    entry.Value.Occupied(areas,this);
+                    entry.Value.Occupied(clear!,this);
         }
 
         // The mirrored river and the direct lens must see the same crown.
         // Let Unity cull each instanced draw for the actual camera/pass.
-        public void Draw(Camera lens)
+        public void Draw(Camera lens,float foliage=1)
         {
             float scale = QualitySettings.lodBias / (2*Mathf.Tan(lens.fieldOfView*Mathf.Deg2Rad*.5f));
             Vector3 eye = lens.transform.position;
             // The first submission is also used by the static environment cubes.
             if (captured) GeometryUtility.CalculateFrustumPlanes(lens,planes);
+            Prepare(eye,scale,planes,captured ? foliage : 1);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            var stream=RidgePlantSubmission.Active;
+            if (stream!=null && stream.Begin(Time.frameCount,used,batches.Count))
+            {
+                foreach (var (level,bounds,start,count) in batches)
+                    stream.Add(level.Settings(bounds),level.Mesh,start,count);
+                if (stream.Submit(poses)) return;
+            }
+#endif
+            foreach (var (level,bounds,start,count) in batches)
+                Graphics.RenderMeshInstanced(level.Settings(bounds),level.Mesh,0,poses,count,start);
+        }
+
+        // Only the CPU preparation can be reused. Submit every batch every
+        // frame so lights, wind, material updates and all cameras stay live.
+        private bool Prepare(Vector3 eye,float scale,Plane[] frustum,float foliage)
+        {
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+            IndividualSites=SpanSites=ReusedSites=0;
+#endif
+            if (reusable && lastEye.Equals(eye) && lastScale==scale && lastFoliage==foliage)
+            {
+                int i=0;
+                while (i<previous.Length && previous[i].normal.Equals(frustum[i].normal)
+                    && previous[i].distance==frustum[i].distance) i++;
+                if (i==previous.Length) return true;
+            }
+            reusable=false;
+            batches.Clear();
+            used=0;
+            if (poses.Length<planted) poses=new Matrix4x4[planted];
             foreach (Stand group in stands.Values)
-                group.Draw(eye,scale,captured ? planes : null);
+                group.Prepare(this,eye,scale,captured ? frustum : null,foliage);
+            if (captured)
+            {
+                lastEye=eye;
+                lastScale=scale;
+                lastFoliage=foliage;
+                System.Array.Copy(frustum,previous,previous.Length);
+                reusable=true;
+            }
             captured = true;
+            return false;
+        }
+
+        private void Flush(Level level,Bounds bounds,Matrix4x4[] buffer,int count)
+        {
+            // A full level can flush between two other levels' submissions.
+            System.Array.Copy(buffer,0,poses,used,count);
+            batches.Add((level,bounds,used,count));
+            used+=count;
+        }
+
+        internal bool RetireDrawCache()
+        {
+            if (poses.Length==0) return false;
+            reusable=false;
+            batches.Clear();
+            poses=System.Array.Empty<Matrix4x4>();
+            return true;
+        }
+
+#if UNITY_EDITOR
+        internal bool Inspect(Vector3 eye,float scale,Plane[] frustum,
+            System.Action<RenderParams,Mesh,Matrix4x4[],int,int> visit,float foliage=1)
+        {
+            bool reused=Prepare(eye,scale,frustum,foliage);
+            foreach (var (level,bounds,start,count) in batches)
+                visit(level.Settings(bounds),level.Mesh,poses,start,count);
+            return reused;
+        }
+#endif
+
+        private static bool InView(Plane[] planes,Bounds area)
+        {
+            if (GeometryUtility.TestPlanesAABB(planes,area)) return true;
+            // Reflect the bounds instead of the river mirror's camera.
+            var centre=area.center;
+            centre.y=2*ValleyFall.Water-centre.y;
+            area.center=centre;
+            return GeometryUtility.TestPlanesAABB(planes,area);
         }
 
         // A grove pairs its wood and leaf draws after planting. Resolve one
@@ -219,27 +335,131 @@ namespace Crossing
         internal static Matrix4x4 PlantPose(Matrix4x4 matrix,Vector3 factor) =>
             factor.Equals(Vector3.one) ? matrix : matrix*Matrix4x4.Scale(factor);
 
+        // Skip runs in planting order, without sorting or changing the
+        // indices used to pair a stripped trunk with its leaves.
+        private struct Block
+        {
+            internal const int Length=32;
+            private Vector3 min,max;
+            private float smallest,largest;
+            private uint covered;
+            internal Level? Retained;
+            internal Bounds Prefix,Result;
+            internal bool HasPrefix;
+
+            internal Block(Vector3 centre)
+            {
+                this=default;
+                min=max=centre;
+                smallest=float.PositiveInfinity;
+            }
+
+            internal void Include(Vector3 centre,float extent)
+            {
+                min=Vector3.Min(min,centre);
+                max=Vector3.Max(max,centre);
+                smallest=Mathf.Min(smallest,Mathf.Abs(extent));
+                largest=Mathf.Max(largest,Mathf.Abs(extent));
+            }
+
+            internal void Cover(int index,bool occupied)
+            {
+                uint bit=1u<<(index%Length);
+                covered=occupied ? covered|bit : covered&~bit;
+                Retained=null;
+            }
+
+            internal void Include(Bounds box)
+            {
+                min=Vector3.Min(min,box.min);
+                max=Vector3.Max(max,box.max);
+            }
+
+            internal bool Hidden(Vector3 eye,float scale,float casterThreshold,Plane[] planes)
+            {
+                // A shadow caster can contribute from outside both views.
+                // Bound the projected size from above, distance from below.
+                Vector3 nearest=Vector3.Max(min,Vector3.Min(max,eye));
+                float projected=largest*scale;
+                if (projected*projected>=casterThreshold*(eye-nearest).sqrMagnitude) return false;
+                // Pad the coarse box against rounding at the frustum edge.
+                var area=new Bounds((min+max)*.5f,max-min+Vector3.one*(2*WindMargin));
+                return !InView(planes,area);
+            }
+
+            // A changing eye may keep an entire run at the same level. Prove
+            // the previous choices still hold using the current projection,
+            // including zoom. Any overlap with a transition uses the site path.
+            internal bool TrySpan(Vector3 eye,float scale,Plane[] planes,Level[] levels,out Level? level)
+            {
+                level=null;
+                if (covered!=0) return false;
+                var nearest=Vector3.Max(min,Vector3.Min(max,eye));
+                float near=(eye-nearest).sqrMagnitude;
+                float far=Vector3.Max(eye-min,max-eye).sqrMagnitude;
+                float low=smallest*scale, high=largest*scale;
+                low*=low;
+                high*=high;
+                if (Retained!=null && low>=Retained.threshold*far &&
+                    (Retained==levels[0] || high<Retained.Earlier*near))
+                    level=Retained;
+                else
+                {
+                    foreach (var candidate in levels)
+                    {
+                        if (high<candidate.threshold*near) continue;
+                        if (!(low>=candidate.threshold*far)) return false;
+                        level=candidate;
+                        break;
+                    }
+                }
+                if (level==null || level.Casts || Inside(planes,min,max)) return true;
+                var lower=min;
+                var upper=max;
+                lower.y=2*ValleyFall.Water-max.y;
+                upper.y=2*ValleyFall.Water-min.y;
+                return Inside(planes,lower,upper);
+            }
+
+            private static bool Inside(Plane[] planes,Vector3 lower,Vector3 upper)
+            {
+                // The least favourable corner must lie inside every plane.
+                // Keep a guard beyond the individual boxes' wind expansion.
+                foreach (var plane in planes)
+                {
+                    var n=plane.normal;
+                    var corner=new Vector3(n.x>=0 ? lower.x : upper.x,n.y>=0 ? lower.y : upper.y,
+                        n.z>=0 ? lower.z : upper.z);
+                    if (!(plane.GetDistanceToPoint(corner)>WindMargin)) return false;
+                }
+                return true;
+            }
+        }
+
         private sealed class Stand
         {
-            private readonly List<(Matrix4x4 matrix, Vector3 center, float extent)> sites = new();
+            private readonly List<(Vector3 center,float extent,bool covered)> sites = new();
+            private readonly List<Matrix4x4> matrices = new();
+            private readonly List<Block> blocks = new();
             private readonly Level[] levels;
             private readonly float size;
             private readonly Vector3 focus;
             private readonly Vector3 factor;
-            private bool[]? covered;
+            private readonly float casterThreshold=float.PositiveInfinity;
+            private readonly bool low;
             internal readonly bool Trunk;
             internal float Shed;
 
-            private readonly RenderParams settings;
             internal Stand(string name, Material material, int layer, List<Matrix4x4[]> buffers,RidgeScaleSnapshot scale,bool shadows)
             {
-                settings = new RenderParams(material) {
+                var settings = new RenderParams(material) {
                     layer = layer, shadowCastingMode = shadows ? ShadowCastingMode.On : ShadowCastingMode.Off,
                     receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
                 };
                 var prefab = RidgeKit.RequirePrefab(name);
                 factor=PlantFactor(name,prefab.transform.localScale,scale);
                 Trunk=name.EndsWith("Wood",System.StringComparison.Ordinal);
+                low=Understory(name);
                 var group = prefab.GetComponent<LODGroup>();
                 size = group.size;
                 focus = group.localReferencePoint;
@@ -247,31 +467,41 @@ namespace Crossing
                 // transformation and may extend past the rest bounds.
                 var lods = group.GetLODs();
                 levels = new Level[lods.Length];
+                float earlier=float.PositiveInfinity;
                 for (int i=0;i<levels.Length;i++)
                 {
                     Mesh mesh = lods[i].renderers[0].GetComponent<MeshFilter>().sharedMesh;
-                    bool low = Understory(name);
                     bool casts = i==0 || (i<lods.Length-1 && !low);
                     if (i == buffers.Count) buffers.Add(new Matrix4x4[Capacity]);
-                    levels[i] = new Level(mesh,lods[i].screenRelativeTransitionHeight,casts,buffers[i]);
+                    levels[i] = new Level(mesh,lods[i].screenRelativeTransitionHeight,casts,buffers[i],settings,earlier);
+                    earlier=Mathf.Min(earlier,levels[i].threshold);
+                    if (casts) casterThreshold=Mathf.Min(casterThreshold,levels[i].threshold);
                 }
             }
 
-            internal void Add(Matrix4x4 matrix)
+            internal void Add(Matrix4x4 matrix,RidgePlanting owner)
             {
                 // Settle the final frame before computing LOD and culling.
                 matrix=PlantPose(matrix,factor);
                 Vector3 s = matrix.lossyScale;
                 float extent = size*Mathf.Max(s.x,Mathf.Max(s.y,s.z));
-                sites.Add((matrix,matrix.MultiplyPoint3x4(focus),extent));
-                foreach(var level in levels) level.CacheBounds(matrix);
+                Vector3 center=matrix.MultiplyPoint3x4(focus);
+                var areas=low ? owner.clear : owner.clearTrees;
+                if (sites.Count%Block.Length==0) blocks.Add(new Block(center));
+                var block=blocks[blocks.Count-1];
+                block.Include(center,extent);
+                foreach(var level in levels) block.Include(level.CacheBounds(matrix));
+                bool covered=areas!=null && Covered(matrix,areas,owner);
+                block.Cover(sites.Count,covered);
+                blocks[blocks.Count-1]=block;
+                matrices.Add(matrix);
+                sites.Add((center,extent,covered));
             }
 
             internal void NearestTrunk(Vector3 near,ref float best,ref Vector3 root,ref float height)
             {
-                foreach (var site in sites)
+                foreach (var m in matrices)
                 {
-                    var m=site.matrix;
                     float x=near.x-m.m03,z=near.z-m.m23;
                     float distance=x*x+z*z;
                     if (distance>=best) continue;
@@ -283,67 +513,103 @@ namespace Crossing
 
             internal void Occupied(List<Rect> areas,RidgePlanting owner)
             {
-                if (covered == null || covered.Length != sites.Count) covered = new bool[sites.Count];
                 for (int i=0; i<sites.Count; i++)
                 {
-                    var m = sites[i].matrix;
-                    var foot = new Vector2(m.m03,m.m23);
-                    covered[i] = owner.InDrive(foot);
-                    if(covered[i]) continue;
-                    foreach (var area in areas)
-                        if (area.Contains(foot)) { covered[i] = true; break; }
+                    var site=sites[i];
+                    site.covered=Covered(matrices[i],areas,owner);
+                    sites[i]=site;
+                    var block=blocks[i/Block.Length];
+                    block.Cover(i,site.covered);
+                    blocks[i/Block.Length]=block;
                 }
             }
 
-            internal void Draw(Vector3 eye, float scale, Plane[]? planes)
+            private static bool Covered(Matrix4x4 m,List<Rect> areas,RidgePlanting owner)
             {
-                for(int i=0;i<sites.Count;i++)
+                var foot=new Vector2(m.m03,m.m23);
+                if (owner.InDrive(foot)) return true;
+                foreach (var area in areas)
+                    if (area.Contains(foot)) return true;
+                return false;
+            }
+
+            internal void Prepare(RidgePlanting owner,Vector3 eye,float scale,Plane[]? planes,float foliage)
+            {
+                // Only a single-level trunk can be forced into a casting LOD.
+                bool forceCaster=Trunk && Shed>0 && levels.Length==1;
+                for(int first=0;first<sites.Count;first+=Block.Length)
                 {
-                    if (covered != null && covered[i]) continue;
-                    // Wood and leaf poses have the same order and sector.
-                    // A stripped fork needs its own last LOD because the
-                    // distant leaf proxy normally includes the trunk.
-                    bool stripped=Shed>0 && Mathf.Repeat((i+1)*.618034f,1)<Shed;
-                    if (stripped && !Trunk) continue;
-                    var (matrix,center,extent) = sites[i];
-                    float projected = extent * scale;
-                    float distance = (eye-center).sqrMagnitude;
-                    foreach (Level level in levels)
-                        if (projected*projected >= level.threshold*distance ||
-                            (stripped && level==levels[levels.Length-1]))
+                    var block=blocks[first/Block.Length];
+                    if (planes!=null && !forceCaster && block.Hidden(eye,scale,casterThreshold,planes)) continue;
+                    int end=Mathf.Min(first+Block.Length,sites.Count);
+                    if (foliage>=1 && planes!=null && Shed==0 && block.TrySpan(eye,scale,planes,levels,out var span))
+                    {
+                        if (span==null) continue;
+                        if (span.Append(owner,matrices,first,end,ref block))
                         {
-                            level.Add(settings,matrix,i,planes);
-                            break;
+                            blocks[first/Block.Length]=block;
+                            continue;
                         }
+                    }
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+                    owner.IndividualSites+=end-first;
+#endif
+                    for(int i=first;i<end;i++)
+                    {
+                        var (center,extent,covered)=sites[i];
+                        if (covered) continue;
+                        // A stripped fork needs its own last LOD because the
+                        // distant leaf proxy normally includes the trunk.
+                        bool stripped=Shed>0 && Mathf.Repeat((i+1)*.618034f,1)<Shed;
+                        if (stripped && !Trunk) continue;
+                        float projected = extent * scale;
+                        float distance = (eye-center).sqrMagnitude;
+                        // Only distant scenic trees. Never introduce a new
+                        // cull at the last authored level or affect a grove.
+                        float detail=foliage<1 && distance>60*60 ? projected*foliage : projected;
+                        foreach (Level level in levels)
+                            if (detail*detail >= level.threshold*distance ||
+                                (level==levels[levels.Length-1] &&
+                                 (stripped || projected*projected>=level.threshold*distance)))
+                            {
+                                level.Add(owner,matrices,i,planes);
+                                break;
+                            }
+                    }
                 }
-                foreach (var level in levels) level.Submit(settings);
+                foreach (var level in levels) level.Flush(owner);
             }
         }
 
         private sealed class Level
         {
-            private readonly Mesh mesh;
-            internal float Top => mesh.bounds.max.y;
+            internal readonly Mesh Mesh;
+            internal float Top => Mesh.bounds.max.y;
+            private readonly RenderParams settings;
             private readonly Matrix4x4[] poses;
             internal readonly float threshold;
             private int count;
             private Bounds bounds;
-            private readonly bool casts;
+            internal readonly bool Casts;
+            internal readonly float Earlier;
             private readonly List<Bounds> boxes = new();
 
-            internal Level(Mesh mesh, float ratio, bool casts, Matrix4x4[] poses)
+            internal Level(Mesh mesh,float ratio,bool casts,Matrix4x4[] poses,RenderParams settings,float earlier)
             {
-                this.mesh = mesh;
-                this.casts = casts;
+                Mesh = mesh;
+                Casts = casts;
+                Earlier=earlier;
                 this.poses = poses;
+                if (!casts) settings.shadowCastingMode=ShadowCastingMode.Off;
+                this.settings=settings;
                 threshold = ratio * ratio;
             }
 
-            internal void CacheBounds(Matrix4x4 matrix)
+            internal Bounds CacheBounds(Matrix4x4 matrix)
             {
                 // Bounds follow the actual rotated, scaled mesh. Account for
                 // wind even if the foliage pivot is on a narrow trunk.
-                var b=mesh.bounds;
+                var b=Mesh.bounds;
                 Vector3 span=b.extents;
                 Vector3 Axis(Vector3 axis)
                 {
@@ -352,35 +618,63 @@ namespace Crossing
                 }
                 Vector3 e=Axis(Vector3.right*span.x) + Axis(Vector3.up*span.y)
                     + Axis(Vector3.forward*span.z);
-                boxes.Add(new Bounds(matrix.MultiplyPoint3x4(b.center),2*e+Vector3.one*(2*WindMargin)));
+                var area=new Bounds(matrix.MultiplyPoint3x4(b.center),2*e+Vector3.one*(2*WindMargin));
+                boxes.Add(area);
+                return area;
             }
 
-            internal void Add(RenderParams settings, Matrix4x4 matrix, int index, Plane[]? planes)
+            internal void Add(RidgePlanting owner,List<Matrix4x4> matrices,int index,Plane[]? planes)
             {
                 var area = boxes[index];
-                if(!casts && planes != null && !GeometryUtility.TestPlanesAABB(planes,area))
-                {
-                    // RiverMirror reflects the eye across the water. Reflecting
-                    // the bounds instead keeps any mirror-only trees submitted.
-                    var reflected = area;
-                    var centre = area.center;
-                    centre.y = 2*ValleyFall.Water-centre.y;
-                    reflected.center = centre;
-                    if(!GeometryUtility.TestPlanesAABB(planes,reflected)) return;
-                }
+                if (!Casts && planes!=null && !InView(planes,area)) return;
                 if (count==0) bounds=area;
                 else bounds.Encapsulate(area);
-                poses[count++] = matrix;
-                if (count==Capacity) Submit(settings);
+                poses[count++] = matrices[index];
+                if (count==Capacity) Flush(owner);
             }
 
-            internal void Submit(RenderParams settings)
+            internal bool Append(RidgePlanting owner,List<Matrix4x4> matrices,int first,int end,ref Block block)
+            {
+                int length=end-first;
+                // A split may interleave full submissions from different LODs.
+                if (count+length>Capacity) return false;
+                // Bounds.Encapsulate rounds after each site. Only reuse the
+                // exact ordered result when the incoming bound also matches.
+                bool same=block.Retained==this && block.HasPrefix==(count!=0)
+                    && (count==0 || block.Prefix.Equals(bounds));
+                if (same) bounds=block.Result;
+                else
+                {
+                    block.Retained=this;
+                    block.HasPrefix=count!=0;
+                    block.Prefix=bounds;
+                    int i=first;
+                    if (count==0) bounds=boxes[i++];
+                    for (;i<end;i++) bounds.Encapsulate(boxes[i]);
+                    block.Result=bounds;
+                }
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+                owner.SpanSites+=length;
+                if (same) owner.ReusedSites+=length;
+#endif
+                matrices.CopyTo(first,poses,count,length);
+                count+=length;
+                if (count==Capacity) Flush(owner);
+                return true;
+            }
+
+            internal void Flush(RidgePlanting owner)
             {
                 if (count==0) return;
-                settings.worldBounds=bounds;
-                if(!casts) settings.shadowCastingMode=ShadowCastingMode.Off;
-                Graphics.RenderMeshInstanced(settings,mesh,0,poses,count);
+                owner.Flush(this,bounds,poses,count);
                 count=0;
+            }
+
+            internal RenderParams Settings(Bounds bounds)
+            {
+                var result=settings;
+                result.worldBounds=bounds;
+                return result;
             }
         }
     }

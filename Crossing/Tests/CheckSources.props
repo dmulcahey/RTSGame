@@ -7,6 +7,7 @@
     <Compile Include="../Server/HostCadence.cs" />
     <Compile Include="../Server/HostRecordings.cs" />
     <Compile Include="../Server/HostLibrary.cs" />
+    <Compile Include="../Assets/Client/WatchReadbackOrder.cs" />
     <Compile Include="../Assets/Client/WindowLayout.cs" />
     <Compile Include="../Assets/Client/RidgeLensFit.cs" />
     <Compile Include="../Assets/Client/FilmTrack.cs" />

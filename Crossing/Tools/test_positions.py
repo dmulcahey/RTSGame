@@ -126,6 +126,43 @@ class PositionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.rows()
 
+    def test_exact_interval_and_refused_perspectives(self):
+        row, = self.rows()
+        start, command = p.window(row, 0)
+        self.assertEqual(start, 12)
+        self.assertEqual(command['args'][2:], ['--at', '12', '--inputs', '0', '--ticks', '0',
+                                               '--ai', 'recorded', '--end-applied', '6'])
+        self.assertEqual(p.workload(row, start)['args'][2:], ['--work-from', '12', '--seat', '0',
+                                                              '--at', '12', '--applied', '6'])
+        for lead in (-1, 3):
+            with self.assertRaisesRegex(ValueError, 'Interval'):
+                p.window(row, lead)
+        with self.assertRaisesRegex(ValueError, 'seat'):
+            p.window(dict(row, cursor=dict(row['cursor'], pov=-1)), 0)
+
+    def test_trajectory_and_cursor_both_required(self):
+        row, = self.rows()
+        row['original'].update(Seed=None, BoardCode='fixed')
+        clip = copy.deepcopy(row)
+        clip['original'].update(StartTick=12, InputCount=1)
+        clip['cursor'].update(first=0, last=1, applied=1, sourceSha256='c'*64)
+        outputs = dict(seat=0, tick=12, inputs=1, observations=2, states='1'*64, views='2'*64,
+                       final=row['authority'], **{'from': 12})
+        before = dict(start=5, applied=6, outputs=outputs)
+        after = dict(start=0, applied=1, outputs=outputs)
+        p.equivalent(row, clip, before, after, 12)
+        for delta in (dict(states='3'*64), dict(views='4'*64), dict(seat=1),
+                      dict(inputs=0), dict(observations=1), dict(final='5'*64)):
+            with self.assertRaisesRegex(ValueError, 'trajectory'):
+                p.equivalent(row, clip, before, dict(after, outputs=dict(outputs, **delta)), 12)
+        for delta in (dict(authority='6'*64), dict(paused=False),
+                      dict(cursor=dict(clip['cursor'], inputs=2)), dict(cursor=dict(clip['cursor'], pov=1)),
+                      dict(original=dict(clip['original'], Staged=True)), dict(original=dict(clip['original'], Seed=1))):
+            with self.assertRaisesRegex(ValueError, 'boundary'):
+                p.equivalent(row, dict(clip, **delta), before, after, 12)
+        with self.assertRaisesRegex(ValueError, 'boundary'):
+            p.equivalent(row, clip, before, dict(after, start=1), 12)
+
     def test_no_silent_omission_or_unlabelled_inputs(self):
         for kwargs in (dict(keys=['missing']), dict(keys=['hidden', 'hidden']), dict(find='unrelated')):
             with self.assertRaises(ValueError):

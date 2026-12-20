@@ -16,14 +16,197 @@ namespace Crossing
         private const float HalfX = RidgeLayout.PadHalfX * .001f, HalfZ = RidgeLayout.PadHalfZ * .001f;
         private readonly ValleyScene valley;
         private readonly MeshFilter lining;
-        private readonly List<RidgeSite> known = new();
-        // Share the observed plate grid with its ground finish. The
-        // shoulder follows the smaller half span, up to a few metres.
-        private readonly List<(RidgeSite site,Vector3 position,float reach,bool cut)> pads = new();
+        private readonly Index index = new();
         private Texture2D? map;
-        private Color[] pixels = Array.Empty<Color>();
-        private RidgeMap? survey;
-        private int station;
+
+        // One directory per observed valley. Neither camera motion nor the
+        // distance between settlements changes the size of a page.
+        internal sealed class Index
+        {
+            private const int Shift = 2, Side = 1 << Shift, Cells = Side * Side, Stride = 1 + Cells / 4;
+            private readonly List<(RidgeSite site,long sighting,int from,int after)> known = new();
+            private readonly List<(Vector3 position,Quaternion turn,float reach,int x0,int z0,int x1,int z1)> pads = new();
+            private readonly Dictionary<(int x,int z),int> pages = new();
+            private readonly List<(int bucket,int x,int z)> ordered = new();
+            private int[] counts = Array.Empty<int>();
+            private RidgeMap? survey;
+            private int viewer;
+            private bool audience;
+            internal int Texels { get; private set; }
+            internal Vector4 Grid { get; private set; }
+
+            internal bool Observe(DuelView? view)
+            {
+                if (view == null || view.Map != Arena.Ridge || !view.Layout.WorldScale)
+                {
+                    if (survey == null) return false;
+                    Clear();
+                    return true;
+                }
+                bool changed = survey != view.Layout.Survey || viewer != view.Seat || audience != view.PublicAudience;
+                int n = 0;
+                // The report itself is the visibility boundary. No remembered
+                // sites, pending plans, or shoreline anchors of docks.
+                foreach (var c in view.Units)
+                {
+                    if (c.Health <= 0 || !c.WorldScale || c.Kind == Hull.Dock || !RidgeDesigns.Building(c.Kind)) continue;
+                    if (n < known.Count)
+                    {
+                        var (prev,sighting,from,after) = known[n];
+                        if (prev.Id != c.Id || prev.Seat != c.Seat || prev.X != c.X || prev.Y != c.Y ||
+                            prev.Heading != c.Heading || prev.Kind != c.Kind || sighting != c.Sighting ||
+                            from != c.SeenFrom || after != c.SeenAfter || prev.Scale.PhysicalRevision != c.Scale.PhysicalRevision)
+                        {
+                            known[n] = (new RidgeSite(c),c.Sighting,c.SeenFrom,c.SeenAfter);
+                            changed = true;
+                        }
+                    }
+                    else
+                    {
+                        known.Add((new RidgeSite(c),c.Sighting,c.SeenFrom,c.SeenAfter));
+                        changed = true;
+                    }
+                    n++;
+                }
+                if (n < known.Count) { known.RemoveRange(n,known.Count-n); changed = true; }
+                if (!changed) return false;
+                survey = view.Layout.Survey;
+                viewer = view.Seat;
+                audience = view.PublicAudience;
+                Prepare(view.Layout);
+                return true;
+            }
+
+            internal void Clear()
+            {
+                known.Clear();
+                survey = null;
+                ResetPages();
+            }
+
+            private void ResetPages()
+            {
+                pages.Clear();
+                ordered.Clear();
+                pads.Clear();
+                Grid = Vector4.zero;
+                Texels = 0;
+            }
+
+            private void Prepare(RidgeMap layout)
+            {
+                ResetPages();
+                if (known.Count == 0) return;
+                foreach (var (site,_,_,_) in known)
+                {
+                    var grade = site.Foundation(layout);
+                    bool cut = grade.Cut * .001f >= RidgeIndustry.PadHeight - .04f;
+                    Vector3 p = RidgeField.World(site.X,site.Y,layout.Station);
+                    p.y = grade.Floor * .001f + RidgeIndustry.PadHeight;
+                    float reach = Mathf.Min(4.25f,.00053f*Mathf.Min(site.LocalHalfX,site.LocalHalfY));
+                    float dx = site.HalfX*.001f+reach, dz = site.HalfY*.001f+reach;
+                    int x0 = Mathf.FloorToInt((p.x-dx)/Cell), x1 = Mathf.FloorToInt((p.x+dx)/Cell);
+                    int z0 = Mathf.FloorToInt((p.z-dz)/Cell), z1 = Mathf.FloorToInt((p.z+dz)/Cell);
+                    pads.Add((p,Quaternion.Euler(0,site.Heading*.1f,0),cut ? reach : -reach,x0,z0,x1,z1));
+                    for (int z=Page(z0);z<=Page(z1);z++)
+                    for (int x=Page(x0);x<=Page(x1);x++)
+                        pages[(x,z)] = 0;
+                }
+
+                // Bucket heads are direct hits. Collisions are ordered by
+                // signed page coordinates for bounded binary search in HLSL.
+                int buckets = Mathf.NextPowerOfTwo(pages.Count);
+                foreach (var (x,z) in pages.Keys)
+                {
+                    uint h = unchecked((uint)x*0x9e3779b1u ^ (uint)z*0x85ebca77u);
+                    ordered.Add(((int)((h^(h>>16)) & (uint)(buckets-1)),x,z));
+                }
+                ordered.Sort();
+                for (int i=0;i<ordered.Count;i++) pages[(ordered[i].x,ordered[i].z)] = i;
+                Grid = new Vector4(buckets-1,Side,1/Cell,pads.Count);
+                int length = checked(ordered.Count*Cells);
+                if (counts.Length < length) counts = new int[Mathf.NextPowerOfTwo(length)];
+                else Array.Clear(counts,0,length);
+                VisitCells(default);
+                int texels = checked(2*pads.Count + buckets + ordered.Count*Stride);
+                for (int i=0;i<length;i++)
+                    if (counts[i] > 1) texels = checked(texels + (counts[i]+4)/4);
+                // Numeric offsets in RGBAFloat must be exactly representable.
+                if (texels > 1<<24) throw new InvalidOperationException("Foundation texture address overflow.");
+                Texels = texels;
+            }
+
+            private static int Page(int cell) => cell >> Shift;
+
+            // First count memberships, then scatter into their reserved
+            // channels. A single pad stays inline. Crowded cells store a
+            // negative texel address for [count, id+1, id+1, ...].
+            private void VisitCells(Span<Color> data,int first = 0)
+            {
+                for (int i=0;i<pads.Count;i++)
+                {
+                    var pad = pads[i];
+                    for (int z=pad.z0;z<=pad.z1;z++)
+                    for (int x=pad.x0;x<=pad.x1;x++)
+                    {
+                        int px=Page(x), pz=Page(z);
+                        int page=pages[(px,pz)], cell=(z-pz*Side)*Side + x-px*Side;
+                        if (data.IsEmpty) { counts[page*Cells+cell]++; continue; }
+                        int channel=(first+page*Stride+1)*4 + cell;
+                        int entry=(int)data[channel/4][channel%4];
+                        if (entry < 0)
+                        {
+                            // The list count doubles as its write cursor.
+                            int used=(int)++data[-entry].r;
+                            channel=-entry*4+used;
+                        }
+                        data[channel/4][channel%4]=i+1;
+                    }
+                }
+            }
+
+            internal void Write(Span<Color> data)
+            {
+                data.Clear();
+                for (int i=0;i<pads.Count;i++)
+                {
+                    var (p,turn,reach,_,_,_,_) = pads[i];
+                    var site = known[i].site;
+                    Vector3 right = turn * Vector3.right;
+                    data[2*i] = new Color(p.x,p.z,right.x,right.z);
+                    data[2*i+1] = new Color(site.LocalHalfX*.001f,site.LocalHalfY*.001f,p.y,reach);
+                }
+                int table = 2*pads.Count;
+                int first = table+(int)Grid.x+1;
+                int tail = first+ordered.Count*Stride;
+                for (int i=0;i<ordered.Count;i++)
+                {
+                    var (bucket,x,z) = ordered[i];
+                    int head = first+i*Stride;
+                    ref var range = ref data[table+bucket];
+                    if (range.b==0) range = new Color(x,z,head,0);
+                    range.a = head+Stride;
+                    data[head] = new Color(x,z,0,0);
+                    for (int j=0;j<Cells;j++)
+                    {
+                        int count = counts[i*Cells+j];
+                        if (count<2) continue;
+                        data[head+1+j/4][j%4] = -tail;
+                        tail += (count+4)/4;
+                    }
+                }
+                VisitCells(data,first);
+            }
+
+            internal void Line(RidgeMap layout, ValleyMesh walls)
+            {
+                for (int i=0;i<pads.Count;i++)
+                {
+                    var pad=pads[i];
+                    if (pad.reach>0) Retain(layout,walls,known[i].site,pad.position,pad.turn);
+                }
+            }
+        }
 
         internal RidgeFootingCuts(Transform parent, ValleyScene valley, Material works)
         {
@@ -36,107 +219,30 @@ namespace Crossing
 
         internal void Present(DuelView? view)
         {
-            if (view == null || view.Map != Arena.Ridge || !view.Layout.WorldScale)
-            {
-                if (survey != null) Clear();
-                return;
-            }
-            // Never derive a cut from remembered sites, planned foundations,
-            // earlier frames or the public shoreline anchor of a dock.
-            bool changed = survey != view.Layout.Survey || station != view.Layout.Station;
-            int n = 0;
-            foreach (var c in view.Units)
-            {
-                if (c.Health <= 0 || !c.WorldScale || c.Kind == Hull.Dock || !RidgeDesigns.Building(c.Kind)) continue;
-                if (n == known.Count) { known.Add(new RidgeSite(c)); changed = true; }
-                else
-                {
-                    var prev = known[n];
-                    if (prev.X != c.X || prev.Y != c.Y || prev.Heading != c.Heading || prev.Kind != c.Kind ||
-                        prev.Scale.PhysicalRevision != c.Scale.PhysicalRevision)
-                    {
-                        known[n] = new RidgeSite(c);
-                        changed = true;
-                    }
-                }
-                n++;
-            }
-            if (n < known.Count) { known.RemoveRange(n,known.Count-n); changed = true; }
-            if (!changed) return;
-            station = view.Layout.Station;
-            survey = view.Layout.Survey;
-            pads.Clear();
-            foreach (var site in known)
-            {
-                var grade = site.Foundation(view.Layout);
-                bool cut = grade.Cut * .001f >= RidgeIndustry.PadHeight - .04f;
-                Vector3 p = RidgeField.World(site.X,site.Y,station);
-                p.y = grade.Floor * .001f + RidgeIndustry.PadHeight;
-                float reach = Mathf.Min(4.25f,.00053f*Mathf.Min(site.LocalHalfX,site.LocalHalfY));
-                pads.Add((site,p,reach,cut));
-            }
-            Refresh(view.Layout);
-        }
-
-        private void Refresh(RidgeMap layout)
-        {
+            if (!index.Observe(view)) return;
             ReleaseLining();
-            if (pads.Count == 0)
+            if (index.Texels == 0)
             {
-                valley.BindFootingCuts(null,Vector4.zero,Vector4.zero);
+                ReleaseMap();
                 return;
             }
-            Vector3 lo = pads[0].position, hi = lo;
-            foreach (var (site,p,reach,_) in pads)
-            {
-                var ext = new Vector3(site.HalfX * .001f+reach,0,site.HalfY * .001f+reach);
-                lo = Vector3.Min(lo,p-ext);
-                hi = Vector3.Max(hi,p+ext);
-            }
-            // First two rows hold exact oriented rectangles in world metres.
-            // The remaining cells contain local indices only. A sparse border
-            // can touch several rectangles, even when lots do not overlap.
-            int w = Mathf.Max(pads.Count,Mathf.FloorToInt((hi.x-lo.x)/Cell)+1);
-            int h = Mathf.FloorToInt((hi.z-lo.z)/Cell)+3;
-            if (map == null || map.width < w || map.height < h)
+            if (map == null || map.width*map.height < index.Texels || map.width*map.height > 4*index.Texels)
             {
                 if (map != null) Object.Destroy(map);
-                map = new Texture2D(Mathf.NextPowerOfTwo(w),Mathf.NextPowerOfTwo(h),TextureFormat.RGBAFloat,false,true)
+                int width = Mathf.NextPowerOfTwo(Mathf.CeilToInt(Mathf.Sqrt(index.Texels)));
+                int height = Mathf.NextPowerOfTwo((index.Texels+width-1)/width);
+                map = new Texture2D(width,height,TextureFormat.RGBAFloat,false,true)
                 {
                     name = "Observed foundation cuts", filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp
                 };
-                pixels = new Color[map.width * map.height];
             }
-            else Array.Clear(pixels,0,pixels.Length);
-            int stride = map.width;
-            var walls = new ValleyMesh();
-            for (int i=0;i<pads.Count;i++)
-            {
-                var (site,p,reach,cut) = pads[i];
-                var turn = Quaternion.Euler(0,site.Heading*.1f,0);
-                Vector3 right = turn * Vector3.right;
-                pixels[i] = new Color(p.x,p.z,right.x,right.z);
-                // Positive reach indicates an uphill cut. A negative
-                // reach permits surface wear only, with no change to grade.
-                pixels[stride+i] = new Color(site.LocalHalfX*.001f,site.LocalHalfY*.001f,p.y,cut ? reach : -reach);
-                float dx = site.HalfX*.001f+reach, dz = site.HalfY*.001f+reach;
-                int x0 = Mathf.FloorToInt((p.x-dx-lo.x)/Cell), x1 = Mathf.FloorToInt((p.x+dx-lo.x)/Cell);
-                int z0 = Mathf.FloorToInt((p.z-dz-lo.z)/Cell), z1 = Mathf.FloorToInt((p.z+dz-lo.z)/Cell);
-                for (int z=z0;z<=z1;z++)
-                for (int x=x0;x<=x1;x++)
-                {
-                    ref Color entry = ref pixels[(z+2)*stride+x];
-                    if (entry.r==0) entry.r=i+1;
-                    else if (entry.g==0) entry.g=i+1;
-                    else if (entry.b==0) entry.b=i+1;
-                    else entry.a = entry.a==0 ? i+1 : -1; // crowded corner, fall back to exact list
-                }
-                if (cut) Retain(layout,walls,site,p,turn);
-            }
-            map.SetPixels(pixels);
+            // Write directly into the texture's CPU storage. No second full
+            // Color[] and no global buffer binding on unrelated materials.
+            index.Write(map.GetRawTextureData<Color>().AsSpan());
             map.Apply(false,false);
-            valley.BindFootingCuts(map,new Vector4(lo.x,lo.z,1/Cell,pads.Count),
-                new Vector4(HalfX,HalfZ,Border,Corner));
+            valley.BindFootingCuts(map,index.Grid,new Vector4(HalfX,HalfZ,Border,Corner));
+            var walls = new ValleyMesh();
+            index.Line(view!.Layout,walls);
             if (walls.HasFaces) lining.sharedMesh = walls.Bake("Ridge | local cut and fill");
         }
 
@@ -191,19 +297,18 @@ namespace Crossing
             lining.sharedMesh = null;
         }
 
-        private void Clear()
+        private void ReleaseMap()
         {
-            known.Clear();
-            pads.Clear();
-            survey = null;
             valley.BindFootingCuts(null,Vector4.zero,Vector4.zero);
-            ReleaseLining();
+            if (map != null) Object.Destroy(map);
+            map = null;
         }
 
         public void Dispose()
         {
-            Clear();
-            if (map != null) Object.Destroy(map);
+            index.Clear();
+            ReleaseMap();
+            ReleaseLining();
         }
     }
 }

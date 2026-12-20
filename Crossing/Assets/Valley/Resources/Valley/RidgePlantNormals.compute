@@ -1,0 +1,23 @@
+#pragma kernel PrepareNormals
+#include "RidgePlantPoses.hlsl"
+
+RWStructuredBuffer<PlantNormals> _PlantOutput;
+uint _PlantCount;
+
+// The snapshot already includes the mirror and offscreen casters. Do not
+// prune against a single frustum or move another site's instance into view.
+[numthreads(64, 1, 1)]
+void PrepareNormals(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= _PlantCount) return;
+    uint id = _PlantFirst + tid.x;
+    PlantPose pose = _PlantPoses[id];
+    float3 a = pose.right.xyz, b = pose.up.xyz, c = pose.forward.xyz;
+    float3 x = cross(b,c);
+    float s = dot(a,x) < 0 ? -1 : 1;
+    PlantNormals basis;
+    basis.x = float4(s * x, 0);
+    basis.y = float4(s * cross(c,a), 0);
+    basis.z = float4(s * cross(a,b), 0);
+    _PlantOutput[id] = basis;
+}

@@ -14,6 +14,8 @@ Warm is a diagnostic pilot only. Supply a reviewed build receipt with the donor
 seal SHA-256 (source), explicit changed import hashes (imports), and diagnostics
 log SHA-256 (log). Run a fresh scheduled Editor build afterwards and compare
 with a clean control. No compiled player, assemblies or session state is reused.
+For a pointer-enabled donor, retain pointer.sha next to the receipt and the
+diagnostic app in the donor. Rebuild the target plugin with Tools/pointer.sh.
 """
 import argparse
 from contextlib import contextmanager
@@ -37,6 +39,8 @@ GENERATED = ('Crossing/Library', 'Crossing/Builds', 'Crossing/Logs', 'Crossing/T
              'Crossing/obj', 'Crossing/UserSettings', 'Crossing/Recordings', 'Crossing/MemoryCaptures')
 SESSION = ('Crossing/Temp', 'Crossing/Logs', 'Crossing/UserSettings', 'Crossing/Recordings')
 PLUGIN = 'Crossing/Assets/Plugins/CrossingWindow.bundle'
+PLAYER_PLUGIN = 'Contents/PlugIns/' + Path(PLUGIN).name
+BUILT_PLUGIN = 'Crossing/Builds/Diagnostics/The Crossing.app/' + PLAYER_PLUGIN
 STAGED = 'AtlasInspection/staged.json'
 IMPORT_WRITES = {'Crossing/ProjectSettings/ProjectSettings.asset',
                  'Crossing/Assets/Settings/PC_RPAsset.asset',
@@ -379,6 +383,28 @@ def cache_inventory(library, names):
     return manifest, directories, latest
 
 
+def pointer_state(donor, receipt, player):
+    """Bind the excluded input, the emitted bundle and the prebuild digest. Never copy them."""
+    require(isinstance(player, dict), 'Expected a diagnostic player manifest')
+    paths = (input_path(receipt.parent, 'pointer.sha'), input_path(donor, PLUGIN),
+             input_path(donor, BUILT_PLUGIN))
+    if PLAYER_PLUGIN not in player:
+        require(not any(os.path.lexists(p) for p in paths), 'Unsealed pointer plugin')
+        return None
+    digest = player[PLAYER_PLUGIN]
+    require(is_digest(digest), 'Invalid pointer plugin digest')
+    expected = hashlib.sha256(f'{digest}  {PLUGIN}\n'.encode()).hexdigest()
+    cutoff = receipt.stat().st_mtime_ns
+    state = []
+    for path, value in zip(paths, (expected, digest, digest)):
+        require(path.is_file(), f'Missing pointer input {path}')
+        info = path.stat()
+        require(info.st_uid == os.getuid() and info.st_ctime_ns <= cutoff and sha(path) == value,
+                f'Stale or changed pointer input {path}')
+        state.append((info.st_dev, info.st_ino, info.st_ctime_ns))
+    return state
+
+
 def warm(dest, owner, donor, donor_owner, receipt):
     """Populate a new project atomically without changing either source seal."""
     import toolchain
@@ -404,11 +430,15 @@ def warm(dest, owner, donor, donor_owner, receipt):
             require(isinstance(entries, dict) and entries and all(
                 relative(k).startswith('Assets/') and is_digest(v) and old['files'].get('Crossing/'+k) == v
                 for k, v in entries.items()), 'Unsealed staging entries')
+        player = record.get('player', {})
+        pointer = pointer_state(donor, receipt, player)
+        def fresh():
+            require(not any(os.path.lexists(dest/key) for key in (*GENERATED, PLUGIN)),
+                    'Expected fresh target without generated inputs')
         def validate():
             verify(donor, imported, staged=staged)
             verify(dest, new)
-            require(not any(os.path.lexists(dest/key) for key in (*GENERATED, PLUGIN))
-                    and not os.path.lexists(donor/PLUGIN), 'Expected fresh target and no unsealed plugin')
+            fresh()
         validate()
         changed = sorted(k for k in old['files'].keys() | new['files'].keys()
                          if old['files'].get(k) != new['files'].get(k))
@@ -457,16 +487,17 @@ def warm(dest, owner, donor, donor_owner, receipt):
                     and all(sha(stage/k) == h for k, h in digests.items()),
                     'Incomplete or changed import copy')
             validate()
-            unchanged(proof)
             require(cache_inventory(library, names) == (prior, directories, latest),
                     'Import cache changed during transfer')
             idle(donor, dest)
-            require(not os.path.lexists(dest/'Crossing/Library'), 'Target changed during transfer')
+            require(pointer_state(donor, receipt, player) == pointer, 'Pointer inputs replaced during transfer')
+            unchanged(proof)
+            fresh()
             stage.rename(dest/'Crossing/Library')
         digest = hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()
         return dict(pilot=True, source=proof[donor/SEAL], target=proof[dest/SEAL], receipt=proof[receipt],
                     editor=editor, changed=changed, caches=names, files=len(prior), bytes=size,
-                    sha256=digest, clean_comparison_required=True)
+                    sha256=digest, pointer_rebuild_required=pointer is not None, clean_comparison_required=True)
 
 
 def main(argv=None):

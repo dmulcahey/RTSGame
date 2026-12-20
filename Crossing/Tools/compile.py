@@ -60,6 +60,19 @@ def differences(previous, current):
     return [k for k in sorted(previous.keys()|current.keys()) if current.get(k) != previous.get(k)]
 
 
+def check_variants(sources):
+    # Unity's UAC0009 analyzer only runs in the Editor. Reject obsolete
+    # conditionals before they can hide an ordinary-player code path.
+    for path in sources:
+        data = path.read_bytes()
+        if b'DEVELOPMENT_BUILD' not in data:
+            continue
+        for line, raw in enumerate(data.decode('utf-8-sig').splitlines(), 1):
+            code = raw.partition('//')[0]
+            if re.match(r'^\s*#\s*(if|elif)\b', code) and re.search(r'\bDEVELOPMENT_BUILD\b', code):
+                raise ValueError(f'{path}:{line} UAC0009: obsolete DEVELOPMENT_BUILD condition')
+
+
 def include_watch(project, product):
     # Watch adds partial classes to two assemblies in a disposable project.
     # Catch stale private members in the ordinary diagnostic preflight, before
@@ -142,6 +155,7 @@ def unity(project, target, output, extra, references, defines, env, profile):
             reasons = ['missing or changed assembly']
         if reasons:
             receipt.unlink(missing_ok=True)
+            check_variants(sources)
             args = [paths['dotnet'], paths['csc'], '-nologo', '-noconfig', '-nostdlib+', '-deterministic+',
                     '-target:library', '-langversion:9.0', '-optimize'+('+' if profile=='Release' else '-'),
                     '-define:'+','.join(flags), '-out:'+str(out)]

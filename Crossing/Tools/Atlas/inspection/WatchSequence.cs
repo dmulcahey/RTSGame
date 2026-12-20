@@ -35,7 +35,30 @@ namespace Crossing
     internal sealed partial class RidgeEffects
     {
         internal int[] StopCues() => new[] { serial, particles.Sum(p => p.particleCount),
-            lines.Count(l => l && l.enabled), flashes.Count(l => l && l.enabled) };
+            TraceCount, flashes.Count(l => l && l.enabled) };
+
+        // A seek retires transient effects. An authorized damaged building
+        // immediately emits one fresh plume. Attribute every such particle
+        // to its displayed contact without masking any other live system.
+        internal int[] StopPlumes(DuelView report)
+        {
+            var owners = new List<int>();
+            var used = new HashSet<ParticleSystem>();
+            foreach (var unit in report.Units)
+            {
+                if (level == 0 || !Smoking(unit)) continue;
+                bool critical = CriticalSmoke(unit);
+                var response = VentResponse(Finish(report, unit) == FinishKind.Ceramic, critical);
+                int count = Quantity(response.Count);
+                if (!smoke.TryGetValue(unit.Id, out var state) || !used.Add(state.Emitter) ||
+                    state.Next != report.Tick + VentInterval(critical) ||
+                    state.Emitter.particleCount != count || !particles.Contains(state.Emitter))
+                    throw new InvalidDataException("Missing or stale damage plume " + unit.Id);
+                for (int i = 0; i < count; ++i) owners.Add(unit.Id);
+            }
+            if (used.Count != smoke.Count) throw new InvalidDataException("Orphaned damage plume.");
+            return owners.ToArray();
+        }
     }
 
     internal sealed partial class DuelDesk
@@ -82,7 +105,7 @@ namespace Crossing
             public Vector3 eye, centre, subject;
             public Quaternion rotation, key;
             public int[] contacts = Array.Empty<int>(), sight = Array.Empty<int>(), events = Array.Empty<int>(),
-                cue = Array.Empty<int>();
+                cue = Array.Empty<int>(), plumes = Array.Empty<int>();
             public float[] projection = Array.Empty<float>(), worldToCamera = Array.Empty<float>();
             public ScaleStop? fit;
             public StopPart[] parts = Array.Empty<StopPart>();
@@ -178,10 +201,10 @@ namespace Crossing
             var session = plan.shots[0].generation == 0 ? null : new ScaleSession();
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string pending = "verify", acknowledgement = "opened", lastStep = "";
-            void Progress()
+            void Progress(StopRow? saved = null, string? action = null)
             {
-                var state = new StopProgress { tick = player.Tick, applied = player.Applied, lastStep = lastStep,
-                    pending = pending, acknowledgement = acknowledgement };
+                var state = new StopProgress { tick = saved?.tick ?? player.Tick, applied = saved?.applied ?? player.Applied,
+                    lastStep = lastStep, pending = saved == null ? pending : "", acknowledgement = action ?? acknowledgement };
                 using var trace = new StreamWriter(PathIn("progress.jsonl"), true);
                 trace.WriteLine(JsonUtility.ToJson(state));
             }
@@ -194,6 +217,8 @@ namespace Crossing
             LateUpdate();
             acknowledgement = "verified";
             using var rows = new StreamWriter(PathIn("frames.jsonl")) { AutoFlush = true };
+            using var captures = new WatchReadbacks(folder);
+            int generation = 0;
             foreach (var shot in plan.shots)
             {
                 if (shot.pov < -1 || shot.pov > 1 || (shot.pov == RidgeWatch.All && !player.CanWatchAll))
@@ -204,6 +229,11 @@ namespace Crossing
                 // through the pre-shot update too. An intermediate wall-time
                 // dolly can select a different walker LOD for the next view.
                 if (shot.action != "step" && shot.action != "hold") camera.DiagnosticPose = null;
+                if (shot.action == "seek" || shot.action == "switch" || shot.generation != 0)
+                {
+                    foreach (var wait in captures.Drain()) yield return wait;
+                    generation++;
+                }
                 switch (shot.action)
                 {
                     case "seek":
@@ -277,16 +307,16 @@ namespace Crossing
                     if (watch != player || view != report || player.Tick != shot.tick ||
                         player.Applied != shot.applied || watchPov != shot.pov || draw != Time.frameCount)
                         throw new InvalidDataException("Stale presentation " + label);
-                    var image = WatchImage(target, out string raw);
                     var light = RenderSettings.sun;
                     var row = new StopRow {
                         name = label, plan = planHash, sourceSha256 = plan.sourceSha256,
-                        authority = player.StopFingerprint(), frameSha256 = WatchDigest(image), pixelsSha256 = raw,
+                        authority = player.StopFingerprint(),
                         packet = report.PublicAudience ? "" : PacketHash(report),
                         board = report.Layout.Code, rules = report.Config.Digest, tick = player.Tick,
                         first = player.FirstAtTick, applied = player.Applied, last = player.LastAtTick,
                         pov = watchPov, audience = report.PublicAudience, held = player.PlaybackPaused, paused = report.Paused,
                         through = report.EffectsThrough, serial = report.EventSerial, cue = effects.StopCues(),
+                        plumes = shot.action is "seek" or "switch" ? effects.StopPlumes(report) : Array.Empty<int>(),
                         events = report.Events.Select(e => e.Serial).ToArray(),
                         contacts = report.Units.Select(u => u.Id).ToArray(),
                         sight = report.Units.Select(u => report.PublicAudience ? -1 : field.SurveyState(report, u.X, u.Y)).ToArray(),
@@ -313,12 +343,18 @@ namespace Crossing
                         row.heading = actor.Heading;
                         row.subject = field.Member(actor);
                     }
-                    using (var output = File.Open(PathIn(label+".png"), FileMode.CreateNew))
-                        output.Write(image, 0, image.Length);
-                    rows.WriteLine(JsonUtility.ToJson(row));
-                    lastStep = label;
+                    string action = acknowledgement;
+                    captures.Capture(target, generation, label, draw, row, (image, raw) =>
+                    {
+                        row.frameSha256 = WatchDigest(image);
+                        row.pixelsSha256 = raw;
+                        using (var output = File.Open(PathIn(label+".png"), FileMode.CreateNew))
+                            output.Write(image, 0, image.Length);
+                        rows.WriteLine(JsonUtility.ToJson(row));
+                        lastStep = label;
+                        Progress(row, action);
+                    });
                     pending = "";
-                    Progress();
                 }
                 Capture(shot.name);
                 ObserveStop(field, report, folder, shot.name, player.PlaybackPaused, player.Applied);
@@ -342,7 +378,11 @@ namespace Crossing
                     Render();
                     Capture(shot.name + "-restored");
                 }
-                session?.Probe(folder, planHash);
+                if (session != null)
+                {
+                    foreach (var wait in captures.Drain()) yield return wait;
+                    session.Probe(folder, planHash);
+                }
                 if (shot.inspect)
                 {
                     pending = "inspect-" + shot.name;
@@ -373,6 +413,7 @@ namespace Crossing
                 yield return null;
             }
             camera.DiagnosticPose = null;
+            foreach (var wait in captures.Drain()) yield return wait;
             acknowledgement = "completed";
             Progress();
         }

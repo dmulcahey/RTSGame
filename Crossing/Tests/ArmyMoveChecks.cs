@@ -8,117 +8,157 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
-        // Private experiment. One authenticated connection, one formation and
-        // one outstanding retry. No live peer or recorded match reads this data.
-        private sealed class ArmyTrial
-        {
-            internal const int Epoch=5;
-            private static readonly int Header=Gesture(0,0,Array.Empty<int>(),0,0).Length;
-            private int[] members=Array.Empty<int>();
-            private int revision;
-            private long sequence;
-            private byte[]? previous;
-            private Receipt? last;
-
-            internal sealed class Receipt
-            {
-                internal readonly List<Directive> Orders=new();
-                internal readonly List<RidgeOrderResult> Outcomes=new();
-                internal RidgeFormation.Result Plan=new();
-            }
-
-            // A new revision sends the sorted membership. A zero count reuses
-            // the connection's current revision. Facing is independent of the
-            // footprint policy, here a rotation in quarter turns.
-            internal static byte[] Gesture(long number,int revision,int[] ids,int x,int y,
-                int bearing=900,int spacing=1800,byte turns=0,OrderFlags flags=OrderFlags.Direct)
-            {
-                using var bytes=new MemoryStream();
-                using var writer=new BinaryWriter(bytes);
-                writer.Write(Epoch);
-                writer.Write(number);
-                writer.Write(revision);
-                writer.Write(x);
-                writer.Write(y);
-                writer.Write(checked((ushort)bearing));
-                writer.Write(checked((ushort)spacing));
-                writer.Write(turns);
-                writer.Write((byte)flags);
-                writer.Write(checked((ushort)ids.Length));
-                foreach (int id in ids.OrderBy(id=>id)) writer.Write(id);
-                return bytes.ToArray();
-            }
-
-            internal Receipt? Receive(Duel game,byte[] frame)
-            {
-                if (previous!=null && previous.SequenceEqual(frame)) return last;
-                using var reader=new BinaryReader(new MemoryStream(frame,false));
-                if (frame.Length<Header ||
-                    reader.ReadInt32()!=Epoch || reader.ReadInt64()!=sequence+1) return null;
-                int next=reader.ReadInt32(),x=reader.ReadInt32(),y=reader.ReadInt32();
-                int bearing=reader.ReadUInt16(),spacing=reader.ReadUInt16(),turns=reader.ReadByte();
-                var flags=(OrderFlags)reader.ReadByte();
-                int count=reader.ReadUInt16();
-                if (count>RidgeCapacity.Mobile || reader.BaseStream.Position+count*sizeof(int)!=frame.Length ||
-                    turns>3 || spacing==0 || (flags & OrderFlags.Exact)!=0 ||
-                    !DirectiveCodec.RidgeFrame(new Directive(Maneuver.March,1,x,y,bearing,flags),false,true)) return null;
-                var group=members;
-                if (count==0)
-                {
-                    if (next!=revision || members.Length==0) return null;
-                }
-                else
-                {
-                    if (next!=revision+1) return null;
-                    group=new int[count];
-                    for (int i=0;i<count;i++)
-                    {
-                        group[i]=reader.ReadInt32();
-                        if (group[i] <= (i==0 ? 0 : group[i-1])) return null;
-                    }
-                }
-
-                // The connection supplies seat zero. Only the filtered public
-                // report enters assignment, never opponent state or topology.
-                var report=game.View(0);
-                if (report.Tick<=0 || report.Winner>=0 || report.Layout.Blocked(x,y)) return null;
-                var wanted=new HashSet<int>(group);
-                var eligible=report.Units.Where(c=>wanted.Contains(c.Id) && c.Seat==report.Seat &&
-                    c.Health>0 && c.BuildTicks==0 && RidgeStats.Mobile(c.Kind) && !RidgeStats.Marine(c.Kind) &&
-                    RidgeActions.MarchNeed(report,c).Length==0).ToArray();
-                var result=new Receipt();
-                if (eligible.Length!=0)
-                    result.Plan=RidgeFormation.Prepare(report,eligible,x,y,spacing,turns);
-                var assigned=result.Plan.Assigned.ToDictionary(slot=>slot.Id);
-                var missing=new HashSet<int>(result.Plan.Unassigned);
-                foreach (int id in group)
-                {
-                    if (!assigned.TryGetValue(id,out var slot))
-                    {
-                        result.Outcomes.Add(new RidgeOrderResult(report.Tick,report.Seat,id,RidgeOrderStage.Refused,
-                            missing.Contains(id) ? RidgeReason.Position : RidgeReason.Unavailable));
-                        continue;
-                    }
-                    var directive=new Directive(Maneuver.March,id,slot.X,slot.Y,bearing,flags);
-                    result.Orders.Add(directive);
-                    game.Apply(report.Seat,directive,out var settled);
-                    result.Outcomes.Add(settled);
-                }
-                members=group;
-                revision=next;
-                sequence++;
-                previous=(byte[])frame.Clone();
-                return last=result;
-            }
-        }
+        private const int ArmyEpoch=5;
+        private static byte[] MarchGroup(long first,int revision,int[] ids,int x,int y,
+            int heading=900,int spacing=RidgeFormation.DefaultPitch,int turns=0,OrderFlags flags=OrderFlags.Direct) =>
+            RidgeArmyGesture.Encode(ArmyEpoch,first,1,revision,ids,x,y,heading,spacing,turns,flags);
 
         internal static void ArmyMoveChecks()
         {
-            ArmyOrders(false);
-            ArmyOrders(true);
+            ArmyFrames();
+            ArmyOrders(0);
+            ArmyOrders(48);
+            ArmyOrders(64);
         }
 
-        private static int[] ArmyLine(Duel game)
+        private static void ArmyFrames()
+        {
+            bool Refused(Action test)
+            {
+                try { test(); }
+                catch (InvalidDataException) { return true; }
+                catch (ArgumentException) { return true; }
+                catch (EndOfStreamException) { return true; }
+                return false;
+            }
+            int limit=RidgeArmyGesture.JournalMembers;
+            Require(RidgeArmyGesture.FrameLength(limit)>ushort.MaxValue-sizeof(int) &&
+                Refused(()=>RidgeArmyGesture.FrameLength(limit+1)) &&
+                Refused(()=>MarchGroup(1,1,new int[RidgeArmyGesture.MaximumMembers+1],0,0)) &&
+                Refused(()=>MarchGroup(1,1,new[]{1,1},0,0)) &&
+                Refused(()=>MarchGroup(1,1,new[]{1},0,0,flags:OrderFlags.Exact)),
+                "Unrepresentable, duplicate or exact membership encoded");
+            var frame=MarchGroup(1,1,Enumerable.Range(1,RidgeArmyGesture.MaximumMembers).ToArray(),0,0);
+            Require(RidgeArmyGesture.TryDecode(frame,out var parsed) && parsed!=null &&
+                parsed.Members.Count==RidgeArmyGesture.MaximumMembers &&
+                !RidgeArmyGesture.TryDecode(frame.Append((byte)0).ToArray(),out _) &&
+                !RidgeArmyGesture.TryDecode(frame.Take(frame.Length-1).ToArray(),out _),
+                "Accepted truncated or oversized army frame");
+            using var bytes=new MemoryStream();
+            using var writer=new BinaryWriter(bytes);
+            Require(Refused(()=>RidgeArmyGesture.WriteJournal(writer,1,new byte[ushort.MaxValue+1])) &&
+                bytes.Length==0,"Journal length wrapped or partially written");
+            RidgeArmyGesture.WriteJournal(writer,1,frame);
+            bytes.SetLength(bytes.Length-1);
+            bytes.Position=0;
+            using var reader=new BinaryReader(bytes);
+            Require(Refused(()=>RidgeArmyGesture.ReadJournal(reader)),"Truncated journal replayed");
+            Console.WriteLine($"PASS checked army framing, journal width {limit} members, installed {parsed!.Members.Count}");
+        }
+
+        private static void ArmyReceipts(DuelOrders queue,RidgeArmyGesture.Receipt receipt,DuelView report)
+        {
+            Require(queue.Fits(receipt.Count),"Receipt window exhausted");
+            var batch=new (long Sequence,RidgeOrderResult Result)[receipt.Count];
+            for (int i=0;i<batch.Length;i++)
+            {
+                var outcome=receipt.Outcomes[i];
+                long number=queue.Enqueue(new Directive(Maneuver.March,outcome.Unit));
+                Require(number==receipt.FirstSequence+i && queue.Dequeue().Sequence==number,"Sequence gap");
+                batch[i]=(number,outcome);
+            }
+            queue.Publish(batch,report);
+            queue.Publish(batch,report);
+            foreach (var entry in batch)
+                Require(queue.TryRead(out var item) && item.Sequence==entry.Sequence && item.Result.Equals(entry.Result),
+                    "Missing, reordered or mismatched army decision");
+            Require(!queue.TryRead(out _),"A duplicate decision escaped the retry filter");
+        }
+
+        private static void ArmySessions(Duel game,int[] ids,int x,int y)
+        {
+            using var history=Scenario.Record(game,seed:68231);
+            var session=new RidgeArmyGesture.Session(game,0,ArmyEpoch,retryWindow:DuelOrders.Window);
+            byte[] Frame(int group,int revision,int[]? members=null,int spacing=RidgeFormation.DefaultPitch) =>
+                RidgeArmyGesture.Encode(session.Epoch,session.Through+1,group,revision,
+                    members ?? Array.Empty<int>(),x,y,spacing:spacing);
+            // Record host boundaries separately. A compact payload alone
+            // cannot tell a resume from a retry or establish a fresh epoch.
+            var recovered=history.Capture().Fork(game.Tick);
+            var script=new List<(int Tick,Action<RidgeArmyGesture.Session> Replay)>();
+            RidgeArmyGesture.Receipt? Track(Func<RidgeArmyGesture.Session,RidgeArmyGesture.Receipt?> operation)
+            {
+                var reply=operation(session);
+                var decisions=reply?.Outcomes.ToArray();
+                long through=session.Through;
+                script.Add((game.Tick,target=>
+                {
+                    var again=operation(target);
+                    Require(target.Through==through && (decisions==null ? again==null :
+                        again!=null && again.Outcomes.SequenceEqual(decisions)),"Recovery changed a decision prefix");
+                }));
+                return reply;
+            }
+            RidgeArmyGesture.Receipt? Receive(byte[] frame,int budget=RidgeCapacity.Mobile) =>
+                Track(s=>s.Receive(frame,budget));
+            bool Reset(int epoch,long through=0)
+            {
+                bool accepted=session.Resync(epoch,through);
+                script.Add((game.Tick,s=>Require(s.Resync(epoch,through)==accepted,"Epoch boundary drift")));
+                return accepted;
+            }
+            var first=Frame(1,1,ids);
+            var split=Receive(first,2) ?? throw new InvalidOperationException("Missing partial receipt");
+            int inputs=history.InputCount;
+            Require(!split.Complete && session.Through==2 && split.Outcomes.Count==2 &&
+                Receive(first)==split && Receive(Frame(2,1,ids))==null &&
+                !Reset(ArmyEpoch+1) && history.InputCount==inputs,"Retry or reconnect advanced a partial gesture");
+            game.Step();
+            Require(Track(s=>s.Continue())==split && split.Complete && session.Through==ids.Length &&
+                split.Outcomes.Select(o=>o.Unit).SequenceEqual(ids.OrderBy(id=>id)) &&
+                split.Outcomes[0].Tick+1==split.Outcomes[2].Tick,"Lost frozen prefix on continuation");
+            var other=Frame(2,1,ids.Skip(1).ToArray());
+            var cut=Receive(other,1) ?? throw new InvalidOperationException("Interrupted receipt");
+            int sent=history.InputCount;
+            Require(Track(s=>s.Interrupt())==cut && cut.Complete && cut.Orders.Count==1 &&
+                cut.Outcomes.Skip(1).All(o=>o.Stage==RidgeOrderStage.Refused) &&
+                Receive(other)==cut && history.InputCount==sent,"Interrupted suffix applied or lost");
+            var reduced=ids.Take(2).ToArray();
+            Require(Receive(Frame(1,2,reduced))?.Count==2 && Receive(Frame(1,1))==null &&
+                Receive(Frame(2,1))?.Count==ids.Length-1 &&
+                Receive(Frame(1,2))?.Outcomes.Select(o=>o.Unit).SequenceEqual(reduced)==true,
+                "Overlapping groups lost independent revisions");
+            Require(Reset(ArmyEpoch+1) && session.Through==0 && Receive(first)==null &&
+                Receive(Frame(1,1))==null && Receive(Frame(2,1))==null,
+                "Reconnection reused an old epoch or cached group");
+            var blocked=RidgeArmyGesture.Encode(session.Epoch,1,1,1,ids,RidgeLayout.MinX,RidgeMap.LowestY);
+            var narrow=Receive(blocked) ?? throw new InvalidOperationException("Fresh full resync");
+            Require(narrow.Plan.Unassigned.Count==ids.Length && narrow.Orders.Count==0 &&
+                narrow.Outcomes.Where(o=>o.Reason==RidgeReason.Position).Select(o=>o.Unit)
+                    .SequenceEqual(narrow.Plan.Unassigned),"Unassigned IDs did not receive position failures");
+            ArmyReceipts(new DuelOrders(),narrow,game.View(0));
+            var stale=Frame(1,1);
+            Require(Receive(stale)!=null,"New epoch lost member cache");
+            var obsolete=Enumerable.Range(1_000_000,RidgeArmyGesture.MaximumMembers).ToArray();
+            Require(Receive(Frame(3,1,obsolete))!=null,"Missing unavailable group");
+            while (session.Through<=DuelOrders.Window+ids.Length)
+                Require(Receive(Frame(3,1))!=null,"Lost retry window progress");
+            Require(Receive(stale)==null && Reset(ArmyEpoch+2,long.MaxValue-1) &&
+                Receive(Frame(1,1,reduced))==null,"Expired replay or sequence overflow");
+            using var check=Scenario.Record(recovered,seed:68231);
+            var replay=new RidgeArmyGesture.Session(recovered,0,ArmyEpoch,retryWindow:DuelOrders.Window);
+            foreach (var entry in script)
+            {
+                Advance(recovered,entry.Tick-recovered.Tick);
+                entry.Replay(replay);
+            }
+            Require(recovered.SaveState().SequenceEqual(game.SaveState()) &&
+                history.Capture().Encode().SequenceEqual(check.Capture().Encode()),"Recovery changed RCM or game state");
+            CapacityReplay(history,game);
+            Console.WriteLine("PASS independent groups, partial continuation, interrupted suffix, reductions, resync and retry expiry");
+        }
+
+        private static int[] ArmyLine(Duel game,int count)
         {
             using var edit=new Scenario.Edit(game);
             game.StageScaleDuel();
@@ -127,20 +167,21 @@ namespace Crossing
             for (int y=map.Bottom-18000;y>map.Top+10000;y-=8000)
             for (int x=RidgeLayout.OriginX-map.Margin+13000;x<RidgeLayout.OriginX-55000;x+=8000)
             {
-                if (!Enumerable.Range(0,6).All(i=>RidgeConvoy.Clear(map,Hull.Worker,
+                if (!Enumerable.Range(0,(count+7)/8).All(i=>RidgeConvoy.Clear(map,Hull.Worker,
                     x-7000,y+i*gap,x+7*gap+7000,y+i*gap))) continue;
-                return Enumerable.Range(0,48).Select(i=>game.StageScaleActor(0,Hull.Worker,
+                return Enumerable.Range(0,count).Select(i=>game.StageScaleActor(0,Hull.Worker,
                     (x+i%8*gap,y+i/8*gap))).ToArray();
             }
             throw new InvalidOperationException("No legal staged formation");
         }
 
-        private static void ArmyOrders(bool staged)
+        private static void ArmyOrders(int count)
         {
+            bool staged=count>0;
             var opening=CapacityGame(solo:false);
             using var setup=Scenario.Record(opening,seed:68231);
             CapacityStart(opening);
-            var ids=staged ? ArmyLine(opening) :
+            var ids=staged ? ArmyLine(opening,count) :
                 opening.View(0).Units.Where(c=>c.Seat==0 && c.Kind==Hull.Worker).Select(c=>c.Id).ToArray();
             Require(ids.Length>=3,"Expected selectable crews");
             var start=setup.Capture();
@@ -157,8 +198,9 @@ namespace Crossing
                 SeatPacket(opening.View(0)).SequenceEqual(SeatPacket(game.View(0))),"Blind counterpart differs");
             using var history=Scenario.Record(game,seed:68231);
             using var direct=Scenario.Record(ordinary,seed:68231);
-            var session=new ArmyTrial();
-            var blind=new ArmyTrial();
+            var session=new RidgeArmyGesture.Session(game,0,ArmyEpoch,retryWindow:DuelOrders.Window);
+            var blind=new RidgeArmyGesture.Session(opening,0,ArmyEpoch);
+            var loopback=new DuelOrders();
             var before=game.View(0);
             int unavailable=Own(game,0,Hull.Base).Id;
             var origin=before.Units.Where(c=>ids.Contains(c.Id)).ToArray();
@@ -172,11 +214,11 @@ namespace Crossing
             var a=aims[0]; var b=aims[1]; var c=aims[2];
             int[] reduced=ids.Skip(1).Append(hidden).Append(unavailable).ToArray();
             var packets=new[]{
-                ArmyTrial.Gesture(1,1,ids,a.X,a.Y),
-                ArmyTrial.Gesture(2,1,Array.Empty<int>(),b.X,b.Y,2700,3000,2,OrderFlags.Direct|OrderFlags.Append),
-                ArmyTrial.Gesture(3,2,reduced,c.X,c.Y)
+                MarchGroup(1,1,ids,a.X,a.Y),
+                MarchGroup(1+ids.Length,1,Array.Empty<int>(),b.X,b.Y,2700,3000,2,OrderFlags.Direct|OrderFlags.Append),
+                MarchGroup(1+2*ids.Length,2,reduced,c.X,c.Y)
             };
-            Require(packets[0].SequenceEqual(ArmyTrial.Gesture(1,1,ids.Reverse().ToArray(),a.X,a.Y)),
+            Require(packets[0].SequenceEqual(MarchGroup(1,1,ids.Reverse().ToArray(),a.X,a.Y)),
                 "Membership enumeration changed bytes");
             using var journal=new MemoryStream();
             using var save=new BinaryWriter(journal);
@@ -186,8 +228,8 @@ namespace Crossing
             {
                 byte[] frame=packets[n];
                 int startBytes=history.CapturedBytes;
-                var receipt=session.Receive(game,frame) ?? throw new InvalidOperationException("Gesture refused");
-                var other=blind.Receive(opening,frame);
+                var receipt=session.Receive(frame) ?? throw new InvalidOperationException("Gesture refused");
+                var other=blind.Receive(frame);
                 Require(other!=null && other.Orders.SequenceEqual(receipt.Orders) &&
                     other.Outcomes.SequenceEqual(receipt.Outcomes),"Hidden actor changed assignment or result");
                 Require(receipt.Outcomes.All(o=>o.Tick==game.Tick) && receipt.Outcomes.Any(o=>o.Stage!=RidgeOrderStage.Refused),
@@ -198,18 +240,24 @@ namespace Crossing
                 if (n==2) Require(receipt.Orders.All(d=>d.Unit!=ids[0] && d.Unit!=hidden && d.Unit!=unavailable) &&
                     receipt.Outcomes.Count(o=>o.Reason==RidgeReason.Unavailable && (o.Unit==hidden || o.Unit==unavailable))==2,
                     "Removed or unavailable member received an order");
+                Require(receipt.Complete && receipt.Count==(n==2 ? reduced.Length : ids.Length) &&
+                    receipt.Outcomes.Select(o=>o.Unit).SequenceEqual((n==2 ? reduced : ids).OrderBy(id=>id)),
+                    "Receipt sequence no longer follows the complete membership");
+                ArmyReceipts(loopback,receipt,game.View(0));
                 var state=game.SaveState();
                 int inputs=history.InputCount;
-                Require(session.Receive(game,frame)==receipt && session.Receive(game,frame.SkipLast(1).ToArray())==null &&
-                    session.Receive(game,packets[(n+2)%3])==null,"Duplicate, old, future or short sequence");
+                Require(session.Receive(frame)==receipt && session.Receive(frame.SkipLast(1).ToArray())==null &&
+                    (n==0 ? session.Receive(packets[2])==null : session.Receive(packets[0])?.FirstSequence==1),
+                    "Duplicate, old, future or short sequence");
                 if (n==0)
                 {
-                    var stale=ArmyTrial.Gesture(2,1,reduced,b.X,b.Y);
-                    var duplicate=ArmyTrial.Gesture(2,2,new[]{ids[0],ids[0]},b.X,b.Y);
+                    var stale=MarchGroup(1+ids.Length,1,reduced,b.X,b.Y);
+                    var duplicate=MarchGroup(1+ids.Length,2,new[]{ids[0],ids[1]},b.X,b.Y);
+                    Buffer.BlockCopy(duplicate,duplicate.Length-8,duplicate,duplicate.Length-4,4);
                     var wrongEpoch=(byte[])packets[1].Clone(); wrongEpoch[0]++;
-                    Require(session.Receive(game,stale)==null && session.Receive(game,duplicate)==null &&
-                        session.Receive(game,wrongEpoch)==null &&
-                        session.Receive(game,ArmyTrial.Gesture(1,1,ids,b.X,b.Y))==null,
+                    Require(session.Receive(stale)==null && session.Receive(duplicate)==null &&
+                        session.Receive(wrongEpoch)==null &&
+                        session.Receive(MarchGroup(1,1,ids,b.X,b.Y))==null,
                         "Changed membership, retry bytes or stale connection accepted");
                 }
                 Require(inputs==history.InputCount && state.SequenceEqual(game.SaveState()),"Retry mutated history or match");
@@ -221,7 +269,7 @@ namespace Crossing
                 using var writer=new BinaryWriter(burst);
                 foreach (var order in receipt.Orders)
                 {
-                    DuelTransport.WriteCommand(writer,ArmyTrial.Epoch,
+                    DuelTransport.WriteCommand(writer,ArmyEpoch,
                         direct.InputCount+burst.Position/DuelTransport.CommandBytes+1,order);
                 }
                 Require(burst.Length==receipt.Orders.Count*DuelTransport.CommandBytes,"Batch changed payload size");
@@ -230,15 +278,13 @@ namespace Crossing
                 foreach (var order in receipt.Orders)
                 {
                     var received=DuelTransport.ReadCommand(decoder);
-                    Require(received.Epoch==ArmyTrial.Epoch && received.Sequence==direct.InputCount+1 &&
+                    Require(received.Epoch==ArmyEpoch && received.Sequence==direct.InputCount+1 &&
                         received.Order.Equals(order),"Ordinary frame lost order or sequence");
                     ordinary.Apply(0,received.Order);
                 }
                 wire+=burst.Length;
                 Require(state.SequenceEqual(ordinary.SaveState()),"Direct operations diverged");
-                save.Write(game.Tick);
-                save.Write((ushort)frame.Length);
-                save.Write(frame);
+                RidgeArmyGesture.WriteJournal(save,game.Tick,frame);
                 game.Step(); ordinary.Step(); opening.Step();
                 if (movement<0 && game.View(0).Units.Any(m=>origin.Any(p=>p.Id==m.Id && (p.X!=m.X || p.Y!=m.Y))))
                     movement=game.Tick-tick;
@@ -247,15 +293,14 @@ namespace Crossing
                 $"No progress, displacement or direct parity for {ids.Length} members, movement {movement}, repairs {repairs}");
             var recovered=start.Fork(tick);
             using var recovery=Scenario.Record(recovered,seed:68231);
-            var retry=new ArmyTrial();
+            var retry=new RidgeArmyGesture.Session(recovered,0,ArmyEpoch);
             journal.Position=0;
             using var reader=new BinaryReader(journal);
             while (journal.Position<journal.Length)
             {
-                int at=reader.ReadInt32();
+                var (at,command)=RidgeArmyGesture.ReadJournal(reader);
                 Advance(recovered,at-recovered.Tick);
-                var command=reader.ReadBytes(reader.ReadUInt16());
-                Require(recovered.Tick==at && retry.Receive(recovered,command)!=null,"Compact replay lost a gesture");
+                Require(recovered.Tick==at && retry.Receive(command)!=null,"Compact replay lost a gesture");
             }
             Advance(recovered,game.Tick-recovered.Tick);
             var encoded=history.Capture().Encode();
@@ -275,6 +320,7 @@ namespace Crossing
                 peer.Orders.SequenceEqual(unchanged.Orders),"Individual stop disturbed another member");
             Require(history.InputCount*(RecordedMatch.InputBytes+DirectiveCodec.Size)==growth &&
                 history.InputCount*DuelTransport.CommandBytes==wire,"Input or wire accounting drift");
+            if (!staged) ArmySessions(start.Fork(tick),ids,a.X,a.Y);
             Console.WriteLine($"PASS army commands staged={staged} members={ids.Length} inputs={history.InputCount} "+
                 $"individualBytes={wire} coalescedBytes={wire} gestureBytes={string.Join(',',packets.Select(p=>p.Length))} "+
                 $"inputGrowth={growth} archiveBytes={encoded.Length} journalBytes={journal.Length} probes={work} pairs={pairs} displaced={repairs} "+

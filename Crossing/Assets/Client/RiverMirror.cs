@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering.Universal;
 using Object = UnityEngine.Object;
 
@@ -20,9 +21,12 @@ namespace Crossing
         private readonly Plane[] planes = new Plane[6];
         private readonly int clipMatrix, eye, texture;
         private readonly RenderTexture view;
+        private TargetState viewState;
         private static readonly Bounds Channel = new Bounds(new Vector3(0,-4,4), new Vector3(20,3,12400));
         private static readonly Bounds Bends = new Bounds(new Vector3(0,-4,0), new Vector3(70,3,800));
         private readonly bool wideRiver;
+        private static readonly bool Packed = Array.IndexOf(Environment.GetCommandLineArgs(), "-river-packed-hdr") >= 0;
+        private const GraphicsFormat PackedFormat = GraphicsFormat.B10G11R11_UFloatPack32;
         internal static readonly bool Lit = Array.IndexOf(Environment.GetCommandLineArgs(), "-river-lit") >= 0;
         private static readonly bool Disabled = Lit || Array.IndexOf(Environment.GetCommandLineArgs(), "-river-no-mirror") >= 0;
 
@@ -50,6 +54,7 @@ namespace Crossing
             clipMatrix = Shader.PropertyToID("_RiverProjection" + suffix);
             eye = Shader.PropertyToID("_RiverEye" + suffix);
             texture = Shader.PropertyToID("_RiverView" + suffix);
+            view = Target(suffix, Packed);
             reflected = new GameObject("River reflection " + suffix).AddComponent<Camera>();
             reflected.transform.SetParent(source.transform.parent, false);
             reflected.enabled = false;
@@ -64,12 +69,84 @@ namespace Crossing
             data.requiresDepthOption = CameraOverrideOption.Off;
             data.volumeLayerMask = 0;
             data.renderShadows = true;
-            view = new RenderTexture(1280, 720, 24, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+            reflected.targetTexture = view;
+        }
+
+        private static void CheckPacked()
+        {
+            void Check(GraphicsFormat format)
+            {
+                GraphicsFormatUsage required = GraphicsFormatUsage.None, missing = GraphicsFormatUsage.None;
+                bool Supports(GraphicsFormatUsage usage)
+                {
+                    required |= usage;
+                    if (SystemInfo.IsFormatSupported(format, usage)) return true;
+                    missing |= usage;
+                    return false;
+                }
+
+                // Query every capability, even if the first one fails.
+                bool render = Supports(GraphicsFormatUsage.Render);
+                bool sample = Supports(GraphicsFormatUsage.Sample);
+                bool linear = Supports(GraphicsFormatUsage.Linear);
+                bool blend = Supports(GraphicsFormatUsage.Blend);
+                bool combined = SystemInfo.IsFormatSupported(format, required);
+                Debug.Log($"RIVER SUPPORT format={format} render={render} sample={sample} linear={linear} " +
+                    $"blend={blend} combined={combined} missing={missing}");
+                if (format == PackedFormat && (missing != GraphicsFormatUsage.None || !combined))
+                    throw new NotSupportedException($"River comparison disqualified {format}: missing={missing}, combined={combined}.");
+            }
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+            Check(GraphicsFormat.R16G16B16A16_SFloat);
+#endif
+            Check(PackedFormat);
+        }
+
+        // ValleyRiver samples only RGB with fractional LOD. Reject an unsupported
+        // experiment explicitly so a substituted format cannot pass as packed HDR.
+        internal static RenderTexture Target(string suffix, bool packed)
+        {
+            if (packed) CheckPacked();
+            var target = new RenderTexture(1280, 720, 24, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
             {
                 name = "Reflected radiance " + suffix, wrapMode = TextureWrapMode.Clamp,
                 filterMode = FilterMode.Trilinear, useMipMap = true, autoGenerateMips = true
             };
-            reflected.targetTexture = view;
+            if (packed) target.graphicsFormat = PackedFormat;
+            return target;
+        }
+
+        // Binding a camera can create the texture before first use, including
+        // when the adaptive controller rebinds the same object after a resize.
+        internal struct TargetState
+        {
+            private (int width, int height, GraphicsFormat format) observed;
+
+            internal void Ensure(RenderTexture target, bool packed)
+            {
+                bool existing = target.IsCreated();
+                if (!existing && !target.Create()) throw new InvalidOperationException("Cannot create " + target.name);
+                var actual = (target.width, target.height, format: target.graphicsFormat);
+                if (existing && actual == observed) return;
+                observed = default;
+                int levels = 1;
+                for (int edge = Math.Max(actual.width, actual.height); edge > 1; edge >>= 1) levels++;
+                var expected = packed ? PackedFormat : GraphicsFormat.R16G16B16A16_SFloat;
+                if (actual.width < 1 || actual.height < 1 || actual.format != expected || target.sRGB ||
+                    !target.useMipMap || !target.autoGenerateMips || target.mipmapCount != levels ||
+                    target.filterMode != FilterMode.Trilinear)
+                {
+                    if (!existing) target.Release();
+                    throw new InvalidOperationException($"Invalid river target {actual.width}x{actual.height} " +
+                        $"{actual.format}, expected linear {expected} with {levels} trilinear mips.");
+                }
+                observed = actual;
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+                var bytes = GraphicsFormatUtility.ComputeMipChainSize(actual.width, actual.height, actual.format, levels);
+                Debug.Log($"RIVER TARGET {target.name} packed={packed} format={actual.format} " +
+                    $"size={actual.width}x{actual.height} mips={levels} colorBytes={bytes} depth={target.depthStencilFormat}");
+#endif
+            }
         }
 
         internal void Prepare(Bounds? sea = null)
@@ -86,7 +163,7 @@ namespace Crossing
                 !(sea.HasValue && GeometryUtility.TestPlanesAABB(planes, sea.Value))) return;
             WaterInView = true;
             if (Disabled) return;
-            if (!view.IsCreated()) view.Create();
+            viewState.Ensure(view, Packed);
             Vector3 origin = source.transform.position;
             Vector3 mirror = origin;
             mirror.y = 2 * ValleyFall.Water - mirror.y;

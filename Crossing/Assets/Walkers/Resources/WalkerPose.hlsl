@@ -21,6 +21,7 @@ UNITY_INSTANCING_BUFFER_START(WalkerInstance)
     UNITY_DEFINE_INSTANCED_PROP(float4, _HeavyPlant)
     UNITY_DEFINE_INSTANCED_PROP(float4, _HeavySwing)
     UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeSupport)
+    UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeDeckPose)
 UNITY_INSTANCING_BUFFER_END(WalkerInstance)
 
 float _FieldTime;
@@ -56,15 +57,18 @@ float2 ChassisPoint(float2 yz, float2 tilt, float bounce)
     return float2(.737 + bounce, 0) + RotatePlane(yz - float2(.737, 0), tilt);
 }
 
-void PoseWalker(inout float3 p, inout float3 n, float4 joint)
+// Gait packs travel, motion weight, damage and simulation display time.
+// The motion pass also evaluates this same solver at the previous sample.
+void PoseWalkerAt(inout float3 p, inout float3 n, float4 joint, float4 gait, float4 deck,
+                  float4 pads, float4 plant, float4 flight)
 {
     if (joint.x == 0)
-        RidgeYield(p,n,_RidgeScar,UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _RidgeLoss));
+        RidgeYield(p,n,_RidgeScar,gait.z);
     if (joint.w > 1.5)
         return;
 
-    float travelMeters = UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _Stride);
-    float weight = saturate(UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _Motion));
+    float travelMeters = gait.x;
+    float weight = saturate(gait.y);
     float serial = UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _UnitSerial);
     float seed = frac(serial * .618034);
     // Heavy uses -1 and -2 for its two articulated levels. The shared
@@ -72,21 +76,28 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     bool heavy = joint.w < 0;
     float travelCycle = _HeavyFoot.z;
     float cycle = frac(travelMeters / travelCycle + seed);
-    float idle = sin(1.69 * _FieldTime + 2.0 * PI * seed);
-    float strideAngle = cycle * 2.0 * PI;
-    // The load frame stays damped at speed. The upper and lower links absorb
-    // most of the vertical movement, while the deck pitches into each stride.
-    float bounce = lerp(.0017 * idle, .0033 * cos(strideAngle * 2.0 - .27), weight);
-    float sway = .007 * sin(strideAngle - .3) * weight;
-    float pitch = lerp(.0028 * idle, .017 + .0047 * sin(2.0 * strideAngle), weight);
-    float2 tilt = float2(cos(pitch), sin(pitch));
+    // Command-scale cells reuse this actor's socket pose in every pass.
+    // Its pitch cosine is always positive. Zero keeps the full procedural
+    // path for inspection, carriers and actors without a fitted socket.
+    UNITY_BRANCH if (deck.x == 0)
+    {
+        float idle = sin(1.69 * gait.w + 2.0 * PI * seed);
+        float strideAngle = cycle * 2.0 * PI;
+        float pitch = lerp(.0028 * idle, .017 + .0047 * sin(2.0 * strideAngle), weight);
+        deck.xy = float2(cos(pitch), sin(pitch));
+        deck.z = lerp(.0017 * idle, .0033 * cos(strideAngle * 2.0 - .27), weight);
+        deck.w = .007 * sin(strideAngle - .3) * weight;
+    }
+    float2 tilt = deck.xy;
+    float bounce = deck.z;
+    float sway = deck.w;
     if (joint.x < 1.5)
     {
         if (joint.x > .5)
         {
             // A servo dwells at both ends of a sweep. While travelling the
             // stabilizer keeps the optical bench approximately level.
-            float sweep = sin(_FieldTime * (1.09 + .117 * seed) + 2.0 * PI * seed);
+            float sweep = sin(gait.w * (1.09 + .117 * seed) + 2.0 * PI * seed);
             float scan = (.166 - .145 * weight) * sweep * (1.45 - .45 * sweep * sweep);
             float2 turn = float2(cos(scan), sin(scan));
             float2 pivot = float2(0, .307);
@@ -107,7 +118,6 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     float side = joint.z;
     // Master-space support for each leg, fore first then aft, positive
     // side first in each pair. Zero on the field and legacy machines.
-    float4 pads = UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _RidgeSupport);
     float support = fore > 0 ? (side > 0 ? pads.x : pads.y) : (side > 0 ? pads.z : pads.w);
     float2 hip = float2(.737, .329 * fore);
     float2 knee = float2(.425, .548 * fore);
@@ -129,12 +139,10 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     float2 footTravel = float2(support + _HeavyFoot.w * lift * (1.095 - .19 * swing), weight * travel);
     float lateral = 0;
     float2 soleTurn = float2(1,0);
-    float4 plant = UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _HeavyPlant);
     bool planted = abs(plant.w) >= 1;
     if (planted)
     {
         float signPair = side * fore * sign(plant.w);
-        float4 flight = UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _HeavySwing);
         float4 stepPose = signPair > 0 ? plant : flight;
         // Rotate the planted plane in physical metres before returning
         // to authored link coordinates. Legacy carriers supply no ratio.
@@ -263,6 +271,17 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
         p.xy = axle + RotatePlane(p.xy - axle, lean) + float2(sway, 0);
         n.xy = RotatePlane(n.xy, lean);
     }
+}
+
+void PoseWalker(inout float3 p, inout float3 n, float4 joint)
+{
+    float4 gait = float4(UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _Stride),
+                         UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _Motion),
+                         UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _RidgeLoss), _FieldTime);
+    PoseWalkerAt(p,n,joint,gait,UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _RidgeDeckPose),
+                 UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _RidgeSupport),
+                 UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _HeavyPlant),
+                 UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _HeavySwing));
 }
 
 struct WalkerDepth
