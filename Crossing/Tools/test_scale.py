@@ -222,7 +222,7 @@ class ScaleEdits(unittest.TestCase):
         original = json.loads(self.invoke("atlas"))
         storage = self.root / scale.STORAGE
         # Change each input alone. Account for every byte in the C# projection,
-        # including the saved state, command budget and DL28 storage.
+        # including the saved state, command budget and DL29 storage.
         for group, key, field, delta in ((None, "initialMobile", "InitialMobile", -1),
                                          (None, "mobile", "Mobile", -1),
                                          ("render", "drawBatch", "RenderDrawBatch", -1),
@@ -294,6 +294,26 @@ class ScaleEdits(unittest.TestCase):
                 self.refused("check")
         for path, data in self.before.items():
             path.write_bytes(data)
+        self.invoke("check")
+
+    def test_classic_opening_and_direct_capacity_bindings(self):
+        current = self.doc["capacity"]
+        for changes, error in ((dict(mobile=10, initialMobile=9, sites=1), "classic"),
+                               (dict(initialMobile=8), "opening")):
+            with self.subTest(profile=changes):
+                cap = dict(current, **changes)
+                with self.assertRaisesRegex(ValueError, error):
+                    limits.inspect(self.root, cap)
+        path = self.root / "Crossing/Assets/Core/RidgeCapacity.cs"
+        original = path.read_text()
+        for field in ("Mobile", "RenderApertures", "SaveOrders", "WireMobile"):
+            with self.subTest(field=field):
+                token = "RidgeCapacityData." + field
+                self.assertIn(token, original)
+                path.write_text(original.replace(token, token+" - 1"))
+                with self.assertRaisesRegex(ValueError, "Capacity contract"):
+                    limits.inspect(self.root, current)
+        path.write_text(original)
         self.invoke("check")
 
     def test_active_scale_overlay(self):

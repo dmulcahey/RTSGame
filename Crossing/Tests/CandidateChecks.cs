@@ -765,9 +765,43 @@ namespace Crossing
             Console.WriteLine($"PASS two standard volleys, {window} retained per seat across replay");
         }
 
+        // Admission can shrink while a paid army is in the field. A quiet
+        // history window must still deliver every new serial to the sender.
+        private static void ReducedVolleyHistory()
+        {
+            int initial=Limit.InitialMobile;
+            int window=RidgeMap.Players*(initial+Limit.Sites);
+            int perSeat=Math.Min(Limit.Mobile,window);
+            if (RidgeMap.Players*perSeat<=window) return;
+            var rules=CapacityRules(("fog",0),("capacity",perSeat),("rangePercent",100));
+            var game=CapacityGame(rules,solo:true);
+            using var capture=Scenario.Record(game,6,3,seed:68231);
+            CapacityStart(game);
+            game.StageScaleDuel();
+            Scenario.Audience(game);
+            int crew=RidgeMap.Players*perSeat;
+            Require(game.StageMarchingLines(crew,true)==crew,"Incomplete lowered-policy volley");
+            Adjust(game,GridField("capacity"),initial);
+            game.Step();
+            var report=game.View(0);
+            var sender=new DuelHost.ViewWriter();
+            Require(report.EventSerial>window && sender.Send(report),
+                $"Lowering admission split a volley before delivery ({report.Events.Length}/{report.EventSerial})");
+            Require(report.Events.Length==report.EventSerial && report.Events[0].Serial==1 &&
+                game.WatchReport(0).Events.SequenceEqual(report.Events) &&
+                game.AudienceView().Events.Length==report.Events.Length,
+                "Missing first volley at a viewer boundary");
+            var restored=CapacityReplay(capture,game);
+            for(int seat=0;seat<RidgeMap.Players;++seat)
+                Require(game.View(seat).Events.SequenceEqual(restored.View(seat).Events),
+                    "Lowered-policy volley diverged on recovery");
+            Console.WriteLine($"PASS lowered to {initial} with {perSeat} live per side, {report.EventSerial} events intact");
+        }
+
         internal static void CandidateChecks()
         {
             StandardVolleyHistory();
+            ReducedVolleyHistory();
             Scenario.Isolated(() =>
             {
                 CapacityGame().CheckCandidateCells();

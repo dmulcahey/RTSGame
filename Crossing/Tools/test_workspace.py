@@ -90,6 +90,23 @@ class Fixture(unittest.TestCase):
         ws.main(['remove', str(self.dest), *owner])
         self.assertFalse(self.dest.exists())
 
+    def test_staged_revision_owns_projection_contract(self):
+        contract = self.root/'contract'
+        contract.write_text("def check(root, cache=None):\n"
+                            "    if cache is not False or (root/'Assets/X.cs').read_text()!='original':\n"
+                            "        raise ValueError('wrong staged input')\n")
+        def candidate():
+            return self.overlay('staged', [('Crossing/Directory.Build.targets', None, self.original),
+                                           ('Crossing/Tools/projections.py', None, contract)])
+        safe = contract.read_text()
+        contract.write_text("def check(root, cache=None): raise ValueError('reader mismatch')\n")
+        with self.assertRaisesRegex(ValueError, 'reader mismatch'):
+            self.build(candidate())
+        self.assertFalse(self.dest.exists())
+        contract.write_text(safe)
+        self.assertEqual(self.build(candidate())['inputs'], len(self.baseline)+2)
+        self.assertFalse((self.dest/'Crossing/Builds').exists())
+
     def test_invalid_sources(self):
         link = self.root/'link'
         link.symlink_to(self.original)

@@ -100,9 +100,9 @@ namespace Crossing
             message = "";
             try
             {
-                session = join ? DuelSession.Join(side, GUIUtility.systemCopyBuffer) :
+                session = join ? DuelSession.Join(side, GUIUtility.systemCopyBuffer, localSettings.Reports) :
                     new DuelSession(executable, side, map, ai, addresses[address],
-                        ridge == null ? null : HostOptions(), ridge == null ? null : BoardOptions(), library);
+                        ridge == null ? null : HostOptions(), ridge == null ? null : BoardOptions(), library, reports:localSettings.Reports);
             }
             catch (Exception e) { Notice(e.Message); }
         }

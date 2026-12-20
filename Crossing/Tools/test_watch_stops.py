@@ -3,6 +3,7 @@ import copy
 from contextlib import redirect_stdout
 import io
 import json
+import os
 import shutil
 import struct
 import tempfile
@@ -13,7 +14,9 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 import watch
+import watch_experiment
 import watch_stops as stops
+import compare_measurements as pairs
 
 
 class StopTests(unittest.TestCase):
@@ -302,6 +305,131 @@ class StopTests(unittest.TestCase):
         identity.write_bytes(stops.canonical(dict(json.loads(identity.read_bytes()), inputs={'The Crossing':'a'*64})))
         with self.assertRaisesRegex(ValueError, 'Changed Watch binding'):
             stops.recheck(self.out, self.source)
+
+    def stored_experiment(self):
+        command = self.stored_batch()
+        root = self.out.parents[1]
+        batch = stops.batch_receipt(self.out.parent)
+        row = batch['results'][0]
+        harness = watch.harness()
+        identity = self.out/'identity.json'
+        identity.write_bytes(stops.canonical(dict(json.loads(identity.read_bytes()), player=batch['player'],
+            inputs=harness['inputs'], numpy=harness['numpy'], pillow=harness['pillow'])))
+        summary = watch.save_summary(self.out, self.check())
+        row.update(identity=watch.digest(identity), summary=watch.digest(summary))
+        (self.out/'case.json').write_bytes(stops.canonical(dict(replay=str(root/'game.rcm'))))
+        (self.out/'unity.log').write_text('Initialize engine version: test\nGfxDevice: test\n'
+                                         'Initializing Metal device caps: test\nDevice panel verified 2 fields\n')
+        manifest = root/'trial.json'
+        manifest.write_bytes(stops.canonical(dict(version=1,device='verify',local=dict(qualityFloor=90))))
+        raw = watch_experiment.prepare([], {'CROSSING_EXPERIMENT': str(manifest)}, self.out, 'player')
+        profile = self.out/'local-effective.txt'
+        profile.write_text('qualityFloor=90\nthermalHigh=2\n')
+        watch_experiment.confirm(self.out, raw)
+        batch.update(experiment=stops.sha(raw), harness=harness, verify=None, compare=None,
+                     batch=stops.sha(stops.canonical(watch.inventory(root/'batch.json'))))
+        # Compute the expected pin separately from the reader under test.
+        actual = dict(device='verify',local=dict(qualityFloor=90),profile=watch.digest(profile))
+        row['effective'] = dict(proof=watch.digest(self.out/'effective.json'), observed=stops.sha(stops.canonical(actual)))
+        self.seal(batch)
+        return command, batch, profile
+
+    def seal(self, batch):
+        path = self.out.parent/'receipt.json'
+        path.write_bytes(stops.canonical(batch))
+        (self.out.parent/'receipt.sha256').write_text(watch.digest(path))
+
+    def test_experiment_profile_cannot_drift_in_sequence_batch_or_measurement(self):
+        command, batch, profile = self.stored_experiment()
+        receipt, root = self.out.parent/'receipt.json', self.out.parents[1]
+        verify = ['watch.py', '--replay', str(root/'game.rcm'), '--verify-sequence', str(self.out)]
+        with patch('sys.argv', verify), redirect_stdout(io.StringIO()) as output:
+            watch.main()
+        self.assertTrue(json.loads(output.getvalue())['binding']['experiment']['pinned'])
+        self.assertEqual(pairs.load(receipt).factors['local'], {'qualityFloor':90})
+        original = profile.read_bytes()
+        with patch.object(watch.submissions, 'completed') as submit, \
+             patch.object(watch.isolation, '_inherited', return_value=False):
+            for before, after in ((b'thermalHigh=2', b'thermalHigh=3'), (b'qualityFloor=90', b'qualityFloor=95')):
+                profile.write_bytes(original.replace(before, after))
+                with self.subTest(edit=before), patch('sys.argv', verify), self.assertRaises(ValueError):
+                    watch.main()
+                with self.subTest(edit=before), self.assertRaises(ValueError):
+                    watch.batch(watch.parse_case(command+[str(root/'bad')]))
+                with self.subTest(edit=before), self.assertRaises(ValueError):
+                    pairs.load(receipt)
+            submit.assert_not_called()
+        profile.write_bytes(original)
+        for name in ('experiment.json', 'effective.json', 'local-request.txt', 'local-effective.txt', 'unity.log'):
+            path = self.out/name
+            saved = path.read_bytes()
+            path.unlink()
+            with self.subTest(removed=name), self.assertRaises(ValueError):
+                stops.retained(self.out)
+            path.write_bytes(saved + b' ')
+            with self.subTest(stale=name), self.assertRaises(ValueError):
+                stops.retained(self.out)
+            path.write_bytes(saved)
+        for field in ('proof', 'observed'):
+            changed = copy.deepcopy(batch)
+            del changed['results'][0]['effective'][field]
+            self.seal(changed)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'changed Watch experiment'):
+                pairs.load(receipt)
+
+    def test_standalone_and_interrupted_sequences_cannot_certify_unpinned_experiments(self):
+        _, batch, _ = self.stored_experiment()
+        standalone = self.out.parents[1]/'detached'
+        shutil.copytree(self.out, standalone)
+        batch['complete'] = False
+        del batch['results'][0]['effective']
+        self.seal(batch)
+        (self.out.parent/'receipt.sha256').unlink()
+        for folder in (standalone, self.out):
+            with self.subTest(folder=folder):
+                binding = stops.recheck(folder, self.source)['binding']
+                self.assertEqual(binding['scope'], 'sequence')
+                self.assertFalse(binding['experiment']['pinned'])
+                with self.assertRaisesRegex(ValueError, 'Unpinned Watch experiment'):
+                    pairs.capture(folder, self.source)
+        with self.assertRaisesRegex(ValueError, 'Unpinned Watch experiment'):
+            stops.compare(standalone, self.out)
+
+    def test_independently_pinned_runs_hold_unrequested_settings_fixed(self):
+        _, batch, _ = self.stored_experiment()
+        left = pairs.load(self.out.parent/'receipt.json')
+        self.out = shutil.copytree(self.out.parent, self.out.parents[1]/'other')/self.out.name
+        raw = stops.canonical(dict(version=1,device='verify',local=dict(qualityFloor=95)))
+        (self.out/'experiment.json').write_bytes(raw)
+        (self.out/'local-request.txt').write_text('qualityFloor=95\n')
+        batch['experiment'] = stops.sha(raw)
+        for thermal in (2, 3):
+            (self.out/'local-effective.txt').write_text(f'qualityFloor=95\nthermalHigh={thermal}\n')
+            (self.out/'effective.json').unlink()
+            watch_experiment.confirm(self.out, raw)
+            batch['results'][0]['effective'] = watch_experiment.binding(self.out, batch['experiment'])['effective']
+            self.seal(batch)
+            right = pairs.load(self.out.parent/'receipt.json')
+            if thermal == 2:
+                self.assertEqual(pairs.compare([left], [right], 'local')['functional'], 'matched')
+            else:
+                with self.assertRaisesRegex(ValueError, 'Changed fixed input'):
+                    pairs.compare([left], [right], 'local')
+
+    def test_retry_reauthenticates_failed_experiment_profile_before_planning(self):
+        _, batch, profile = self.stored_experiment()
+        root = self.out.parents[1]
+        stops.failure(self.out, ValueError('fixture'))
+        batch['failures'] = 1
+        batch['results'][0].update(status=1, error='fixture', failure=watch.digest(self.out/'failure.json'))
+        self.seal(batch)
+        args = (root/'batch.json', self.out.parent, root/'retry')
+        with patch.dict(os.environ, CROSSING_EXPERIMENT=str(root/'trial.json')):
+            plan, _ = watch.retry_plan(*args)
+            self.assertEqual(plan['expected'], ['visibility'])
+            profile.write_text('qualityFloor=90\nthermalHigh=3\n')
+            with self.assertRaisesRegex(ValueError, 'changed Watch experiment'):
+                watch.retry_plan(*args)
 
     def test_standalone_capture_pins_player_and_inputs_on_both_sides_of_comparison(self):
         root = self.out.resolve()

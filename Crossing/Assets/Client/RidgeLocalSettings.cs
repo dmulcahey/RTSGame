@@ -25,7 +25,8 @@ namespace Crossing
             }
 
             internal bool Order => this==Pitch || this==regional || this==rings || this==Preview;
-            internal bool ControlsWorkload => !Order && this!=EffectsDetail;
+            internal bool Link => this==ReferenceDepth || this==PatchPercent;
+            internal bool ControlsWorkload => !Order && !Link && this!=EffectsDetail;
             // Step is the +/- control's stride. Exact input uses integer units.
             internal bool Accepts(int value) => value>=Min && value<=Max;
             internal string Format(int value) => this==Workload ? modes[value] : this==EffectsDetail ? details[value] :
@@ -65,6 +66,9 @@ namespace Crossing
         internal static readonly Field GpuSteps=Define("gpuSteps","GPU levels",3,1,4);
         internal static readonly Field FoliageGrace=Define("foliageGrace","Foliage levels spared",1,0,3);
         internal static readonly Field MirrorGrace=Define("mirrorGrace","Reflection levels spared",1,0,3);
+        internal static readonly Field ReferenceDepth=Define("referenceFrames","Report history",ReportPolicy.DefaultDepth,1,ReportPolicy.AnchorInterval,1," views");
+        internal static readonly Field PatchPercent=Define("patchPercent","Maximum patch",ReportPolicy.DefaultPercent,0,ReportPolicy.FullPercent,5,"%");
+        internal ReportPolicy Reports => new ReportPolicy(this[ReferenceDepth],this[PatchPercent]);
         internal static readonly Field ThermalSteps=Define("thermalSteps","Thermal levels",3,1,4);
         internal static readonly Field ThermalHigh=Define("thermalHigh","Heat threshold",2,2,3);
         internal static readonly Field ThermalLow=Define("thermalLow","Cool threshold",0,0,1);

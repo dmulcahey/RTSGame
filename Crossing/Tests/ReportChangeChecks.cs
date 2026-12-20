@@ -23,10 +23,14 @@ internal static partial class NetworkChecks
             using var writer = new BinaryWriter(data);
             DuelTransport.WriteReport(writer, 47, revision, view, view.Events, 0,
                 Array.Empty<(long,RidgeOrderResult)>());
-            var full = DuelTransport.Pack(data,gzip);
-            var selected = changes.Select(data,full,47,revision,ack,replaceable);
-            Require(selected == full || selected.Length + DuelTransport.CommandBytes < full.Length,
-                "delta exceeded independent packet cost");
+            var selected = changes.Select(data,gzip,47,view.Seat,revision,ack,replaceable);
+            if (selected.GetBuffer()[0] == DuelTransport.Changes)
+            {
+                Require(gzip.Length == 0, "sparse change still compressed the discarded report");
+                var full = DuelTransport.Pack(data,gzip);
+                Require(selected.Length + DuelTransport.CommandBytes < full.Length,
+                    "change exceeded independent cost in sparse control");
+            }
             return selected.ToArray();
         }
         DuelView? Read(byte[] packet, DuelView? prior)
@@ -48,10 +52,11 @@ internal static partial class NetworkChecks
         Require(start[0] == DuelTransport.Gzip && delta[0] == DuelTransport.Changes, "delta not selected");
         void Invalid(byte[] frame)
         {
+            long ack = receiver.Acknowledge;
             try { Read(frame,prior); }
             catch (Exception e) when (e is EndOfStreamException or InvalidDataException)
             {
-                Require(receiver.Acknowledge == 1 && prior.KeepAlloy == 0, "invalid delta advanced base");
+                Require(receiver.Acknowledge == ack && prior.KeepAlloy == 0, "invalid delta advanced base");
                 return;
             }
             throw new InvalidOperationException("accepted malformed change");
@@ -62,36 +67,64 @@ internal static partial class NetworkChecks
             BitConverter.GetBytes(value).CopyTo(altered,offset);
             return altered;
         }
+        const int epoch = sizeof(byte), seat = epoch + sizeof(int), reference = seat + sizeof(int),
+            distance = reference + sizeof(long), length = distance + sizeof(int), bytes = length + sizeof(int),
+            offset = bytes + sizeof(int), count = offset + sizeof(int), payload = count + sizeof(ushort);
         Invalid(delta[..^1]);
-        Invalid(Set(delta,1,99));                 // epoch
-        Invalid(Set(delta,5,1));                  // stale revision
-        Invalid(Set(delta,13,DuelTransport.MaxReport+1));
-        Invalid(Set(delta,17,int.MaxValue));      // unbounded payload
-        Invalid(Set(delta,21,-1));                // bad start
-        Invalid(Set(delta,21,int.MaxValue));
-        Invalid(Set(delta,25,0));                 // zero run
-        int next = 27 + BitConverter.ToUInt16(delta,25);
-        Require(next+6 < delta.Length, "missing disjoint ranges");
-        Invalid(Set(delta,next,BitConverter.ToInt32(delta,21)));
-        Invalid(Set(delta,17,delta.Length-22));   // partial last run
+        Invalid(Set(delta,epoch,99));
+        Invalid(Set(delta,seat,1));
+        Invalid(Set(delta,reference,0));
+        Invalid(Set(delta,distance,0));
+        Invalid(Set(delta,distance,ReportPolicy.DefaultDepth+1));
+        Invalid(Set(Set(delta,reference,-1),reference+sizeof(int),int.MaxValue));
+        Invalid(Set(delta,length,DuelTransport.MaxReport+1));
+        Invalid(Set(delta,bytes,int.MaxValue));
+        Invalid(Set(delta,offset,-1));
+        Invalid(Set(delta,offset,int.MaxValue));
+        Invalid(Set(delta,count,0));
+        int next = payload + BitConverter.ToUInt16(delta,count);
+        Require(next+sizeof(int)+sizeof(ushort) < delta.Length, "missing disjoint ranges");
+        Invalid(Set(delta,next,BitConverter.ToInt32(delta,offset)));
+        Invalid(Set(delta,bytes,delta.Length-offset-1));
         var updated = Read(delta,prior)!;
         Require(updated.KeepAlloy == 20 && updated.KeepRare == 10 && receiver.Acknowledge == 2 &&
             updated.Tick == prior.Tick && prior.KeepAlloy == 0, "paused delta wrong or mutable");
-        var noAck = Encode(second,3,0);
+        // A newer publication must not be mistaken for the named reference.
+        var delayed = Encode(first,3,1);
+        Require(delayed[0] == DuelTransport.Changes && BitConverter.ToInt64(delayed,reference) == 1 &&
+            BitConverter.ToInt32(delayed,distance) == 2, "late acknowledgement forced a full report");
+        Invalid(delta);                         // already published
+        Invalid(Set(delayed,reference,2));       // valid retained bytes, wrong absolute revision
+        var current = Read(delayed,updated)!;
+        Require(current.KeepAlloy == 0 && updated.KeepAlloy == 20 && receiver.Acknowledge == 3,
+            "older reference published newer private fields");
+        var noAck = Encode(second,4,0);
         Require(noAck[0] == DuelTransport.Gzip, "missing ack used for changes");
-        // Simulate losing our predecessor. Never publish a partial state.
-        var lost = Encode(first,4,3);
-        Require(lost[0] == DuelTransport.Changes && Read(lost,updated) == null &&
-            receiver.Acknowledge == 0 && receiver.Revision == 2, "missing predecessor was published");
-        var recovered = Read(Encode(first,5,receiver.Acknowledge),updated)!;
-        Require(recovered.KeepAlloy == 0 && receiver.Acknowledge == 5, "full state failed to recover");
-        Require(Encode(second,6,5,false)[0] == DuelTransport.Gzip, "reliable result depended on base");
+        // Drop the acknowledged report. The receiver must forget all bases,
+        // including a previously usable one, until independent recovery.
+        var lost = Encode(first,5,4);
+        Require(lost[0] == DuelTransport.Changes && Read(lost,current) == null &&
+            receiver.Acknowledge == 0 && receiver.Revision == 3, "missing predecessor was published");
+        var stale = Encode(first,6,3);
+        Require(stale[0] == DuelTransport.Changes && Read(stale,current) == null &&
+            receiver.Acknowledge == 0 && receiver.Revision == 3, "history resurrected after miss");
+        var recovered = Read(Encode(first,7,receiver.Acknowledge),current)!;
+        Require(recovered.KeepAlloy == 0 && receiver.Acknowledge == 7, "full state failed to recover");
+        Require(Encode(second,8,7,false)[0] == DuelTransport.Gzip, "reliable result depended on base");
+        for (int i=1;i<=ReportPolicy.DefaultDepth;i++)
+            Require(Encode(second,8+i,8)[0] == DuelTransport.Changes, "lost retained reference");
+        Require(Encode(first,9+ReportPolicy.DefaultDepth,8)[0] == DuelTransport.Gzip,"expired ack reused");
         Require(Encode(first,Duel.Rate-1,0)[0] == DuelTransport.Gzip &&
             Encode(second,Duel.Rate,Duel.Rate-1)[0] == DuelTransport.Gzip, "periodic anchor missing");
-        var writer = new DuelHost.ViewWriter();
-        Require(!writer.Acknowledge(-1) && !writer.Acknowledge(1) && writer.Acknowledge(0), "impossible ack");
+        try
+        {
+            Encode(game.View(1),Duel.Rate+1,Duel.Rate);
+            throw new InvalidOperationException("changed viewer reused a private encoder");
+        }
+        catch (InvalidDataException) { }
+        ReferenceBounds(first,second);
         Console.WriteLine($"PASS full {start.Length}, changed {delta.Length} + ack {DuelTransport.CommandBytes}, " +
-            "bounded malformed runs, unacknowledged, dropped, reliable and periodic reports");
+            $"delayed {delayed.Length}, skipped full compression, bounded references and recovery");
 
         using var listener = new TcpListener(IPAddress.Loopback,0);
         listener.Start(1);
@@ -124,7 +157,113 @@ internal static partial class NetworkChecks
         Require(link.Latest?.Winner == 1 && link.TryReadReceipt(out var receipt) && receipt.Sequence == sequence &&
             peer.SentChanges == 1, "standalone terminal receipt");
         Console.WriteLine("PASS private loopback delta, same-tick recovery, standalone result and terminal command");
+        ReportPolicyChecks(first);
         DelayedFrames();
+    }
+
+    private static void ReportPolicyChecks(DuelView first)
+    {
+        // Exercise both byte boundaries in a complete capability message.
+        // A truncated byte should not be able to negotiate a different policy.
+        var controls=new RidgeLocalSettings(new[] { "-batchmode" });
+        var defaults=controls.Reports;
+        Require(defaults.Depth==ReportPolicy.DefaultDepth && defaults.Percent==ReportPolicy.DefaultPercent,
+            "Device and link defaults disagree");
+        Require(!controls.TrySet("referenceFrames",0) && !controls.TrySet("patchPercent",ReportPolicy.FullPercent+1) &&
+            controls.TrySet("referenceFrames",ReportPolicy.AnchorInterval) && controls.TrySet("patchPercent",0),
+            "Device link ranges");
+        var settings=controls.Reports;
+        using var hello=new MemoryStream();
+        using var writer=new BinaryWriter(hello);
+        DuelTransport.WriteCapabilities(writer,true,settings);
+        var bytes=hello.ToArray();
+        using var input=new BinaryReader(hello);
+        hello.Position=0;
+        Require(DuelTransport.Compatible(input,out bool compressed,out var disabled) && compressed &&
+            disabled.Percent==0 && disabled.Depth==ReportPolicy.AnchorInterval &&
+            settings.Depth==disabled.Depth && bytes.Length==DuelTransport.CapabilityBytes,
+            "Link negotiation changed a setting");
+        foreach (var (index, bad) in new[] { (0,0), (0,ReportPolicy.AnchorInterval+1), (1,ReportPolicy.FullPercent+1) })
+        {
+            var malformed=(byte[])bytes.Clone();
+            malformed[4*sizeof(int)+sizeof(byte)+index]=(byte)bad;
+            using var reader=new BinaryReader(new MemoryStream(malformed));
+            Require(!DuelTransport.Compatible(reader,out _,out _),"Invalid report policy admitted");
+        }
+        using var encoder=new ReportChanges(disabled);
+        var receiver=new DuelTransport.Receiver(disabled);
+        using var raw=new MemoryStream();
+        using var gzip=new MemoryStream();
+        using var body=new BinaryWriter(raw);
+        DuelView? previous=null;
+        for (int i=1; i<=2; ++i)
+        {
+            raw.SetLength(0);
+            DuelTransport.WriteReport(body,47,i,first,first.Events,0,Array.Empty<(long,RidgeOrderResult)>());
+            var full=encoder.Select(raw,gzip,47,first.Seat,i,i-1,true);
+            using var reader=new BinaryReader(new MemoryStream(full.ToArray()));
+            Require(reader.ReadByte()==DuelTransport.Gzip,"Disabled policy sent a delta");
+            previous=receiver.Unpack(reader,previous,out _);
+            Require(receiver.Acknowledge==0 && previous.Tick==first.Tick,"Disabled references were retained");
+        }
+        controls.Reset();
+        Require(controls.Reports.Depth==defaults.Depth && controls.Reports.Percent==defaults.Percent &&
+            settings.Percent==0,"An active connection followed a device edit");
+        Console.WriteLine("PASS link settings, negotiation bounds, independent reports and next-session reset");
+    }
+
+    private static void ReferenceBounds(DuelView first,DuelView second)
+    {
+        var history = new ReportHistory();
+        int width = DuelTransport.MaxReport / ReportPolicy.DefaultDepth + 1;
+        int slots = DuelTransport.MaxReport / width;
+        for (int i=1;i<=slots;i++) history.Retain(i,width);
+        var oldest = history.Find(1);
+        Require(oldest?.Length == width && slots < ReportPolicy.DefaultDepth, "byte budget precondition");
+        Require(ReferenceEquals(history.Retain(slots+1,width),oldest) && history.Find(1) == null,
+            "added a reference over the byte budget");
+        history.Retain(slots+2,width-1);
+        Require(history.Find(slots+1) == null,"resized history leaked old dimensions");
+        try
+        {
+            history.Retain(slots+3,DuelTransport.MaxReport+1);
+            throw new InvalidOperationException("oversized history admitted");
+        }
+        catch (InvalidDataException) { }
+
+        using var stream = new MemoryStream();
+        var writer = new DuelHost.ViewWriter();
+        Require(!writer.Acknowledge(-1) && !writer.Acknowledge(1) && writer.Acknowledge(0), "impossible ack");
+        writer.Start(stream,true);
+        void Send(DuelView view,long revision)
+        {
+            Require(writer.Send(view),"writer refused reset fixture");
+            Wait(() => writer.Acknowledge(revision),"writer did not offer revision");
+        }
+        try
+        {
+            Send(first,1);
+            Send(second,2);
+            Require(writer.Acknowledge(1) && writer.Acknowledged == 2, "late ack rewound sender");
+            Require(writer.Acknowledge(0) && writer.Acknowledge(2) && writer.Acknowledged == 0,
+                "late ack cancelled full recovery");
+            Send(first,3);
+            Send(second,4);
+        }
+        finally { writer.Complete(); }
+        Require(writer.SentFrames == 4 && writer.SentChanges == 2,"reset did not force one independent anchor");
+        stream.Position=0;
+        using var r = new BinaryReader(stream);
+        var rx = new DuelTransport.Receiver();
+        DuelView? prior = null;
+        foreach (var tag in new[] { DuelTransport.Gzip, DuelTransport.Changes, DuelTransport.Gzip, DuelTransport.Changes })
+        {
+            Require(r.ReadByte() == tag, "unexpected reset packet");
+            prior = tag == DuelTransport.Gzip ? rx.Unpack(r,prior,out _) : rx.Update(r,prior);
+            Require(prior != null && prior.KeepAlloy == (tag == DuelTransport.Gzip ? first : second).KeepAlloy,
+                "bad publication after reset");
+        }
+        Require(stream.Position == stream.Length && rx.Acknowledge == 4, "reset lost cursor");
     }
 
     // Use the production link and peer. Let the real client acknowledge each report.
@@ -137,7 +276,8 @@ internal static partial class NetworkChecks
         using var listener = new TcpListener(IPAddress.Loopback,0);
         listener.Start(1);
         string token = Guid.NewGuid().ToString("N");
-        using var link = new DuelLink("127.0.0.1",((IPEndPoint)listener.LocalEndpoint).Port,token,Side.FarShore,true);
+        var policy=new ReportPolicy(ReportPolicy.DefaultDepth+1, ReportPolicy.FullPercent);
+        using var link = new DuelLink("127.0.0.1",((IPEndPoint)listener.LocalEndpoint).Port,token,Side.FarShore,true,policy:policy);
         Wait(listener.Pending,"window connection");
         using var socket = listener.AcceptTcpClient();
         using var peer = new DuelHost.Peer(socket);
@@ -156,6 +296,8 @@ internal static partial class NetworkChecks
             Frames(i);
             Require(link.Latest?.Tick == game.Tick && link.SubmittedOrders == 0 && !link.Closed, "ack drift");
         }
+        Require(peer.SentChanges == policy.Depth,
+            "held acknowledgement did not reuse exactly its bounded history");
         int cap = DuelOrders.Window;
         var before = game.Operation;
         for (int n=1;n<=cap;n++)

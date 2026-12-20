@@ -58,17 +58,26 @@ namespace Crossing
         internal byte[] SaveState()
         {
             using var buffer = new MemoryStream();
-            using var writer = new BinaryWriter(buffer);
-            Transfer(new MatchStream(writer), this, Scale);
-            MatchStream.Check(buffer.Length <= StateLimit, "Checkpoint too large.");
+            WriteState(buffer);
+            CheckStateSize(buffer.Length);
             return buffer.ToArray();
         }
+
+        // The fingerprint covers the complete checkpoint, including Header.
+        internal void WriteState(Stream destination)
+        {
+            using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen:true);
+            Transfer(new MatchStream(writer), this, Scale);
+        }
+
+        internal static void CheckStateSize(long bytes) =>
+            MatchStream.Check(bytes <= StateLimit, "Checkpoint too large.");
 
         internal static Duel RestoreState(byte[] checkpoint) => RestoreState(checkpoint, RidgeScale.Default);
 
         internal static Duel RestoreState(byte[] checkpoint, RidgeScaleSnapshot scale)
         {
-            MatchStream.Check(checkpoint.Length <= StateLimit, "Checkpoint too large.");
+            CheckStateSize(checkpoint.Length);
             using var input = new BinaryReader(new MemoryStream(checkpoint, false));
             var game = Transfer(new MatchStream(input), null, scale);
             MatchStream.Check(input.BaseStream.Position == checkpoint.Length, "Unexpected data after checkpoint.");

@@ -14,31 +14,37 @@ namespace Crossing
         // This fixed-width identity is public. It excludes presentation fits
         // and is sent once at admission, never with individual frames.
         private static readonly byte[] Physical = System.Text.Encoding.ASCII.GetBytes(RidgeScale.Default.PhysicalRevision);
-        internal static readonly int CapabilityBytes = 4 * sizeof(int) + 1 + Physical.Length;
+        internal static readonly int CapabilityBytes = 4 * sizeof(int) + 3 * sizeof(byte) + Physical.Length;
         // The declared output and source are both bounded before allocation.
         // Reserve an envelope for rules, geography, roster and ordered events
         // in addition to every contact carrying a full legal directive queue.
         internal const int MaxReport = 1024 * 1024 + RidgeCapacity.Wire.Contacts *
             (4096 + DirectiveCodec.QueueLimit * DirectiveCodec.Size);
 
-        internal static void WriteCapabilities(BinaryWriter w, bool gzip = false)
+        internal static void WriteCapabilities(BinaryWriter w, bool gzip = false, ReportPolicy? policy = null)
         {
             w.Write(RidgeCapacity.Default.Version);
             w.Write(RidgeCapacity.Mobile);
             w.Write(RidgeCapacity.Sites);
             w.Write(RidgeCapacity.Wire.Orders);
             w.Write(gzip ? Changes : Report);
+            policy ??= ReportPolicy.Standard;
+            w.Write(checked((byte)policy.Depth));
+            w.Write(checked((byte)policy.Percent));
             w.Write(Physical);
         }
 
-        internal static bool Compatible(BinaryReader r, out bool gzip)
+        internal static bool Compatible(BinaryReader r, out bool gzip, out ReportPolicy policy)
         {
             int version = r.ReadInt32(), mobile = r.ReadInt32(), sites = r.ReadInt32(), maximum = r.ReadInt32();
             byte mode = r.ReadByte();
             gzip = mode == Changes;
+            int depth = r.ReadByte(), percent = r.ReadByte();
+            bool valid = ReportPolicy.Valid(depth, percent);
+            policy = valid ? new ReportPolicy(depth, percent) : ReportPolicy.Standard;
             bool physical = true;
             foreach (byte expected in Physical) physical &= r.ReadByte() == expected;
-            return physical && (gzip || mode == Report) && version == RidgeCapacity.Default.Version && mobile == RidgeCapacity.Mobile &&
+            return valid && physical && (gzip || mode == Report) && version == RidgeCapacity.Default.Version && mobile == RidgeCapacity.Mobile &&
                 sites == RidgeCapacity.Sites && maximum == RidgeCapacity.Wire.Orders;
         }
 
@@ -128,8 +134,7 @@ namespace Crossing
                 throw new InvalidDataException("Invalid rival sighting.");
         }
 
-        // Full reports are independently decodable. The change encoder
-        // compares its result with this exact size before transmission.
+        // Independent anchors also supply the next sparse change budget.
         internal static MemoryStream Pack(MemoryStream body, MemoryStream encoded)
         {
             if (body.Length > MaxReport) throw new InvalidDataException();
@@ -151,17 +156,26 @@ namespace Crossing
             internal int Epoch { get; private set; }
             internal long Revision { get; private set; }
             private long received;
-            private byte[]? baseline;
-            internal long Acknowledge => baseline == null ? 0 : Revision;
+            private readonly ReportHistory history;
+            private readonly bool updates;
+
+            internal Receiver(ReportPolicy? policy = null)
+            {
+                history = new ReportHistory(policy);
+                updates = (policy ?? ReportPolicy.Standard).Percent != 0;
+            }
+            private int viewer = -1;
+            internal long Acknowledge => history.Find(Revision) == null ? 0 : Revision;
 
             internal DuelView? Update(BinaryReader r, DuelView? previous)
             {
-                var raw = ReportChanges.Apply(r,Epoch,Revision,baseline,out long next);
-                if (raw == null) { baseline = null; return null; }
+                if (!updates || previous == null || previous.Seat != viewer) throw new InvalidDataException();
+                var raw = ReportChanges.Apply(r,Epoch,viewer,Revision,history,out long next);
+                if (raw == null) { history.Clear(); return null; }
                 using var body = new BinaryReader(new MemoryStream(raw,false));
-                if (body.ReadByte()!=Report || previous==null) throw new InvalidDataException();
+                if (body.ReadByte()!=Report) throw new InvalidDataException();
                 var view = Read(body,previous,out _,true,next);
-                baseline = raw;
+                history.Retain(Revision,raw.Length,raw);
                 return view;
             }
 
@@ -187,7 +201,7 @@ namespace Crossing
                 using var body = new BinaryReader(new MemoryStream(raw, false));
                 if (body.ReadByte() != Report) throw new InvalidDataException();
                 var report = Read(body, previous, out outcomes, true);
-                baseline = raw;
+                if (updates) history.Retain(Revision,raw.Length,raw);
                 return report;
             }
 
@@ -233,7 +247,9 @@ namespace Crossing
                 if (bounded && r.BaseStream.Position != r.BaseStream.Length) throw new InvalidDataException();
                 if (delta != 0 && (revision != delta || count != 0 || view.Winner != -1 || view.Events.Length != 0))
                     throw new InvalidDataException();
-                baseline = null;
+                if (viewer != -1 && viewer != view.Seat) throw new InvalidDataException();
+                if (!bounded) history.Clear();
+                viewer = view.Seat;
                 Epoch = epoch;
                 Revision = revision;
                 received = through;

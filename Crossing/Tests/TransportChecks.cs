@@ -396,7 +396,7 @@ internal static partial class NetworkChecks
             Require(archive.SequenceEqual(reference.Capture().Encode()) &&
                 game.SaveState().SequenceEqual(restored.Fork(game.Tick).SaveState()) &&
                 game.SaveState().SequenceEqual(control.SaveState()),"formation replay, state or RCM drift");
-            Console.WriteLine($"PASS DL28 TCP frozen formation {slots.Length} + 1 unavailable, {bytes} bytes vs "+
+            Console.WriteLine($"PASS DL29 TCP frozen formation {slots.Length} + 1 unavailable, {bytes} bytes vs "+
                 $"{(issued.Count-1)*DuelTransport.CommandBytes}, 3 retries, stop, ordered decisions and byte-identical RCM");
         }
         finally { game.OrderChanged -= peer.Notify; }
@@ -458,7 +458,7 @@ internal static partial class NetworkChecks
         var replay=RecordedMatch.Read(log.Capture().Encode());
         replay.Verify();
         Require(game.SaveState().SequenceEqual(replay.Fork(game.Tick).SaveState()),"split pair restore drift");
-        Console.WriteLine("PASS DL28 pair split at host budget, retries, independent stop and disconnect");
+        Console.WriteLine("PASS DL29 pair split at host budget, retries, independent stop and disconnect");
     }
 
     private static void AdmissionChecks()
@@ -472,9 +472,17 @@ internal static partial class NetworkChecks
         using var send=new BinaryWriter(client.GetStream());
         send.Write(DuelWire.Version); send.Write(token); send.Write((byte)Side.Custodians);
         Require(peer.CheckInvite(token)==null, "partial hello committed a seat");
-        send.Write(RidgeCapacity.Default.Version); send.Write(RidgeCapacity.Mobile+1);
-        send.Write(RidgeCapacity.Sites); send.Write(RidgeCapacity.Wire.Orders); send.Write(DuelTransport.Report);
-        send.Write(Encoding.ASCII.GetBytes(RidgeScale.Default.PhysicalRevision));
+        // Corrupt one field of a complete hello. A hand-written frame can
+        // silently become a short read when a capability is added.
+        using var hello=new MemoryStream();
+        using var offer=new BinaryWriter(hello);
+        DuelTransport.WriteCapabilities(offer);
+        var wrongCapacity=hello.ToArray();
+        Require(wrongCapacity.Length==DuelTransport.CapabilityBytes &&
+            BitConverter.ToInt32(wrongCapacity,sizeof(int))==RidgeCapacity.Mobile,
+            "Capacity test requires a complete live offer");
+        BitConverter.GetBytes(RidgeCapacity.Mobile+1).CopyTo(wrongCapacity,sizeof(int));
+        send.Write(wrongCapacity);
         Wait(()=> peer.CheckInvite(token)==false,"incompatible capacity admitted");
         Require(client.GetStream().ReadByte()==DuelWire.Denied && peer.AdmittedAt==0, "incompatible peer got a view");
 

@@ -56,7 +56,8 @@ namespace Crossing
                 using var packed=new MemoryStream();
                 using var output=new BinaryWriter(body);
                 DuelTransport.WriteReport(output,1,revision,view,view.Events,0,Array.Empty<(long,RidgeOrderResult)>());
-                var packet=encoder.Select(body,DuelTransport.Pack(body,packed),1,revision,receiver.Acknowledge,true);
+                var packet=encoder.Select(body,packed,1,view.Seat,revision,previous==null ? 0 : 1,true);
+                if (previous!=null) Require(packed.Length==0,"Roster change compressed the complete report");
                 using var input=new BinaryReader(new MemoryStream(packet.ToArray(),false));
                 Require(input.ReadByte()==(previous==null ? DuelTransport.Gzip : DuelTransport.Changes),
                     "Wrong roster delivery path");
@@ -68,7 +69,14 @@ namespace Crossing
             var first=Deliver(1,null);
             hq.Maintain--;
             view.Residents[^1].Leaving=true;
-            _=Deliver(2,first);
+            var second=Deliver(2,first);
+            hq.Maintain++;
+            view.Residents[^1].Leaving=false;
+            _=Deliver(3,second);
+            Require(second.Units.Single(c=>c.Id==hq.Id).Maintain==RidgeCapacity.Mobile-1 &&
+                second.Residents[^1].Leaving,"Delayed change mutated the newer publication");
+            hq.Maintain--;
+            view.Residents[^1].Leaving=true;
             Require(first.Units.Single(c=>c.Id==hq.Id).Maintain==RidgeCapacity.Mobile &&
                 !first.Residents[^1].Leaving,"Changed the baseline report");
             int target=frame.Zip(SeatPacket(view)).TakeWhile(pair=>pair.First==pair.Second).Count();
@@ -87,7 +95,7 @@ namespace Crossing
             hq.Maintain=RidgeCapacity.Mobile;
             view.Residents=new Resident[RidgeCapacity.Mobile+1];
             RejectSeat(()=>SeatPacket(view),"oversized resident roster");
-            Console.WriteLine($"PASS DL28 raw, full, delta and invalid bounds for {limit} residents and {hq.Maintain} maintained units");
+            Console.WriteLine($"PASS raw, full, delayed delta and invalid bounds for {limit} residents and {hq.Maintain} maintained units");
         }
 
         // Real deployment, paused practice history and two independent seat
@@ -313,7 +321,7 @@ namespace Crossing
                 Require(library.Read(row.Id).Encode().SequenceEqual(solo.Encode()),"Resume rewrote the original");
             }
             finally { folder.Delete(true); }
-            Console.WriteLine("PASS DL28 owner intent and public orientation, v3 history, private draft, isolated resume and v2 stability");
+            Console.WriteLine("PASS DL29 owner intent and public orientation, v3 history, private draft, isolated resume and v2 stability");
         }
     }
 }

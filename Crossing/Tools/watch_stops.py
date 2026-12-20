@@ -553,11 +553,12 @@ def verify(folder, source, plan=None):
 
 
 def batch_receipt(root, optional=False):
+    from workspace import unique
     path, pin = root/'receipt.json', root/'receipt.sha256'
     if optional and not path.exists() and not pin.exists():
         return None
     raw = read(path)
-    data = json.loads(raw)
+    data = json.loads(raw, object_pairs_hook=unique)
     if optional and not pin.exists() and not ('expected' in data and 'results' in data):
         return None  # An enclosing operation can have an unrelated receipt.
     if not optional or data['complete'] is not False or pin.exists():
@@ -572,6 +573,7 @@ def batch_receipt(root, optional=False):
 
 def retained(folder, batch=None):
     """Check the original capture pins, never the currently installed player."""
+    import watch_experiment
     require(not (folder/'failure.json').exists(), 'Retained run failed')
     saved = read(folder/'summary.json')
     report = json.loads(saved)
@@ -586,6 +588,7 @@ def retained(folder, batch=None):
         scope = dict(scope='sequence', player=identity['player'])
     if batch is None:
         batch = batch_receipt(folder.parent, optional=True)
+    result = None
     if batch is not None:
         require(folder.name in batch['expected'] and not folder.is_symlink(), f'Wrong Watch control {folder}')
         result = batch['results'][batch['expected'].index(folder.name)]
@@ -600,15 +603,21 @@ def retained(folder, batch=None):
                     f'Changed Watch control {folder}')
         if batch['complete']:
             scope = dict(scope='batch', player=batch['player'])
+    claim = watch_experiment.retained(folder, batch, result)
+    if claim:
+        scope['experiment'] = claim
     return report, scope
 
 
 def compatible(previous, folder):
     _, before = retained(previous)
+    prior_experiment = before.get('experiment')
+    require(not prior_experiment or prior_experiment['pinned'], 'Unpinned Watch experiment', Inconclusive)
     if (folder/'summary.json').exists():
         _, after = retained(folder)
         if before['player'] and after['player']:
             require(before['player'] == after['player'], 'Different diagnostic player', Inconclusive)
+        require(prior_experiment == after.get('experiment'), 'Different or unpinned Watch experiment', Inconclusive)
     current = json.loads(read(folder/'identity.json'))
     prior = json.loads(read(previous/'identity.json'))
     require(prior == current, 'Version, source, player, overlay, plan or harness differs. Review separately.', Inconclusive)
@@ -627,6 +636,13 @@ def compare(previous, folder):
     """Recheck the old private evidence. Never rewrite a baseline after a difference."""
     require(previous.resolve() != folder.resolve(), 'Use two independent captures')
     result = recheck(previous, compatible(previous, folder))
+    if not (folder/'summary.json').exists():
+        # A newly captured sequence has not yet been committed to a batch.
+        import watch_experiment
+        current = watch_experiment.retained(folder, None, None)
+        prior = result['binding'].get('experiment')
+        require((current and current['observed']) == (prior and prior['observed']),
+                'Different Watch experiment', Inconclusive)
     def frames(path):
         return [json.loads(line) for line in read(path/'frames.jsonl').splitlines()]
     a,b = frames(previous),frames(folder)

@@ -2,12 +2,49 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
+using System.Security.Cryptography;
 
 namespace Crossing
 {
+    public sealed partial class RecordedMatch
+    {
+        internal static Stream BodySink(DeflateStream stream) => new CompressedBody(stream);
+
+        // Test oracle for the original one-shot compression and envelope. Only
+        // WriteBody owns field order. Compare every byte, including the digest.
+        internal byte[] BufferedArchive(out int length)
+        {
+            using var output = new MemoryStream();
+            using var writer = new BinaryWriter(output);
+            writer.Write(Magic);
+            writer.Write(SourceVersion);
+            writer.Write(Duel.SimulationVersion);
+            writer.Write(StateVersion);
+            writer.Write(RidgeConfig.Version);
+            writer.Write(RidgeMap.Version);
+            writer.Write(Duel.Rate);
+            using var body = new MemoryStream();
+            using (var data = new BinaryWriter(body, System.Text.Encoding.UTF8, true)) WriteBody(data);
+            MatchStream.Check(body.Length <= MaximumBytes, "Match is too large.");
+            length = (int)body.Length;
+            writer.Write(length);
+            using (var compressed = new DeflateStream(output, CompressionLevel.Fastest, true))
+            {
+                body.Position = 0;
+                body.CopyTo(compressed);
+            }
+            writer.Write(MatchRecording.Fingerprint(output.ToArray()));
+            MatchStream.Check(output.Length <= FileLimit, "Compressed match is too large.");
+            return output.ToArray();
+        }
+    }
+
     public sealed partial class MatchRecording
     {
+        internal static Stream FingerprintSink(SHA256 hash) => new StateDigest(hash);
+
         // Inspect private storage without changing any archive or player file.
         internal byte[] ControllerBlock(int index, byte[]? replace = null)
         {
@@ -36,7 +73,8 @@ namespace Crossing
                 if (i % 11 == 0) _ = game.WatchReport(i % 3 - 1);
             }
             var original = recorder.Capture();
-            var bytes = original.Encode();
+            StreamingFingerprint(game, original);
+            var bytes = CheckedArchive(original, measure:true);
             var match = RecordedMatch.Decode(bytes);
             Require(match.Seed == seed && match.StartTick == 0 && match.EndTick == game.Tick &&
                 match.CheckpointCount == 7 && match.FingerprintEvery == 107 &&
@@ -82,6 +120,58 @@ namespace Crossing
             catch (InvalidDataException e) { Require(e.Message.Contains("tick 0, operation 0"), "Incorrect first divergence"); }
             Console.WriteLine($"PASS Watch {game.BoardCode}, seed {seed}, {orders} controller inputs, {plans} decisions, " +
                 $"{match.CheckpointCount} checkpoints, {match.FingerprintCount} fingerprints, {bytes.Length} bytes");
+        }
+
+        private static byte[] CheckedArchive(RecordedMatch match, bool measure = false)
+        {
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            var expected = match.BufferedArchive(out int length);
+            long middle = GC.GetAllocatedBytesForCurrentThread();
+            var actual = match.Encode();
+            long buffered = middle - start, streamed = GC.GetAllocatedBytesForCurrentThread() - middle;
+            Require(expected.SequenceEqual(actual),
+                $"Streamed archive v{match.SourceVersion} changed at checkpoint interval {match.SnapshotEvery}");
+            if (measure)
+            {
+                Require(buffered - streamed >= length, "Archive encoding still allocates an uncompressed body");
+                Console.WriteLine($"PASS identical archive, body {length} bytes, file {actual.Length} bytes, " +
+                    $"allocated {buffered} buffered, {streamed} streamed");
+            }
+            return actual;
+        }
+
+        private static void CheckSinkLimit(Stream sink, byte[] chunk, int limit, string label)
+        {
+            for (int remaining = limit; remaining > 0; remaining -= chunk.Length)
+                sink.Write(chunk, 0, Math.Min(chunk.Length, remaining));
+            Require(sink.Length == limit, label + " stopped before the last byte");
+            RejectRecording(() => sink.WriteByte(0), "first byte past the " + label + " limit");
+            Require(sink.Length == limit, "Rejected byte changed " + label + " length");
+        }
+
+        private static void StreamingFingerprint(Duel game, RecordedMatch match)
+        {
+            // Both paths have run during this match. Compare the same live state and
+            // require at least the final snapshot copy to disappear from allocations.
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            var state = game.SaveState();
+            var expected = MatchRecording.Fingerprint(state);
+            long middle = GC.GetAllocatedBytesForCurrentThread();
+            var actual = MatchRecording.Fingerprint(game);
+            long buffered = middle - start, streamed = GC.GetAllocatedBytesForCurrentThread() - middle;
+            Require(expected.SequenceEqual(actual) && match.Marks[^1].State == null &&
+                match.Marks[^1].Hash.SequenceEqual(expected), "Capture changed the canonical checkpoint fingerprint");
+            Require(buffered - streamed >= state.Length, "Fingerprint still allocates a checkpoint");
+
+            // Fill the real sink to exactly the legal byte boundary without a giant fixture.
+            using var hash = SHA256.Create();
+            using var sink = MatchRecording.FingerprintSink(hash);
+            CheckSinkLimit(sink, state, Duel.StateLimit, "checkpoint fingerprint");
+            using var codec = new DeflateStream(Stream.Null, CompressionLevel.NoCompression);
+            using var body = RecordedMatch.BodySink(codec);
+            CheckSinkLimit(body, state, RecordedMatch.MaximumBytes, "archive body");
+            Console.WriteLine($"PASS canonical fingerprint, state {state.Length} bytes, allocated {buffered} buffered, " +
+                $"{streamed} streamed, rejected bytes {Duel.StateLimit + 1} checkpoint and {RecordedMatch.MaximumBytes + 1} archive");
         }
 
         // An empty support array used to republish unchanged terrain on the
@@ -166,7 +256,7 @@ namespace Crossing
                     d.Step();
                 }
                 for (int tick = 0; tick < MatchRecording.DefaultSnapshotEvery; ++tick) Play(game);
-                var bytes = recording.Capture().Encode();
+                var bytes = CheckedArchive(recording.Capture());
                 var history = RecordedMatch.Decode(bytes, scale);
                 history.Verify();
                 Require(history.SourceVersion == version && history.Encode().SequenceEqual(bytes), "Controller archive drift");
@@ -314,13 +404,18 @@ namespace Crossing
             Order(game, 0, Maneuver.Step, 0);
             int pending = recorder.InputCount;
             byte[] before = game.SaveState();
+            Require(recorder.Capture().Marks[^1].Hash.SequenceEqual(MatchRecording.Fingerprint(before)),
+                "Paused admin edit or pending step missing from fingerprint");
             game.Think(1);
             game.Step();
             Require(game.Tick == 2 && game.Paused, "Single step while paused");
+            var mark = recorder.LastValid().Marks[^1];
+            Require(mark.Tick == game.Tick && mark.State == null &&
+                mark.Hash.SequenceEqual(MatchRecording.Fingerprint(game.SaveState())), "Paused fingerprint mark drift");
             Order(game, 0, Maneuver.Pause, 0);
             Advance(game, 27);
             Require(game.Apply(0, new Directive(Maneuver.Concede)), "Terminal recording");
-            var archive = RecordedMatch.Decode(recorder.Capture().Encode());
+            var archive = RecordedMatch.Decode(CheckedArchive(recorder.Capture()));
             archive.Verify();
             int left = archive.Position(1, true), right = archive.Position(1);
             for (int n = left; n <= right; n++)

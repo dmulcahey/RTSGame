@@ -20,10 +20,19 @@ BINDINGS = {
     'Core/MatchPlan.cs': ('remaining=RidgeCapacity.Command.Orders;', 'extended?RidgeCapacity.Save.Orders:'),
     'Core/DuelTypes.cs': ('Limit=RidgeCapacity.Contacts,', 'Backlog=RidgeCapacity.Wire.Contacts>RidgeCapacity.ObserverFloor'
                           '?RidgeCapacity.Wire.Contacts:RidgeCapacity.ObserverFloor;'),
-    'Core/RidgeCombat.cs': ('BattleEvent.SeatWindow(layout.WorldScale,Config)',),
-    'Core/RidgeWatch.cs': ('BattleEvent.ObserverWindow(layout.WorldScale,Config)',),
+    'Core/RidgeCombat.cs': ('window=BattleEvent.SeatWindow(layout.WorldScale,Config);',
+                            'BattleEvent.Retain(events,item,window,BattleEvent.HistoryLimit(layout.WorldScale));'),
+    'Core/RidgeWatch.cs': ('window=BattleEvent.ObserverWindow(layout.WorldScale,Config);',
+                           'BattleEvent.Retain(log,item,window,BattleEvent.Backlog);'),
+    'Core/MatchState.cs': ('EventState(io,recentShots[seat],BattleEvent.HistoryLimit(ScaledMatch));',
+                           'EventState(io,stream,BattleEvent.Backlog);'),
     'Link/DuelOrders.cs': ('count<=RidgeCapacity.Wire.Orders-Count',),
-    'Link/DuelLink.cs': ('Math.Min(RidgeCapacity.Wire.Contacts,scale.Profile.Contacts)', 'count>BattleEvent.Backlog'),
+    'Link/DuelLink.cs': ('Math.Min(RidgeCapacity.Wire.Contacts,scale.Profile.Contacts)',
+                         'w.Write(v.Units.Length);', 'int count=r.ReadInt32();bool ridge=v.Map==Arena.Ridge;',
+                         'w.Write(v.Residents.Length);', 'int count=r.ReadInt32();if(count<0||count>(v.Layout.WorldScale?',
+                         'w.Write(c.Queued);', 'c.Queued=r.ReadInt32();',
+                         'w.Write(c.Maintain);', 'c.Maintain=r.ReadInt32();',
+                         'w.Write(events.Length);', 'int count=r.ReadInt32();if((uint)count>BattleEvent.Backlog'),
     'Client/RidgeCompany.cs': ('Capacity=RidgeCapacity.Render.Walkers;', 'Limit=RidgeCapacity.Render.DrawBatch;'),
     'Client/RidgeMotion.cs': ('Capacity=RidgeCapacity.Render.Contacts;',),
     'Client/RidgeIntent.cs': ('Limit=RidgeCapacity.Mobile;',),
@@ -87,11 +96,21 @@ def inspect(root, capacity):
     classic = number('RidgeRules', 'Capacity')
     cap = capacity
     core = readers['Core/RidgeCapacity.cs']
+    # A mere reference does not bind the destination. Check the complete
+    # initializer, including the owning class and the terminating delimiter.
     for group in ('', 'command', 'save', 'wire', 'render'):
+        owner = group.capitalize() or 'RidgeCapacity'
+        body = core.partition('publicstaticclass' + owner + '{')[2].split('}', 1)[0]
         fields = cap[group] if group else ('initialMobile', 'mobile', 'sites', 'observerFloor')
         for field in fields:
-            symbol = group.capitalize() + field[0].upper() + field[1:]
-            demand('RidgeCapacityData.' + symbol in core, f'missing {symbol} reader')
+            name = field[0].upper() + field[1:]
+            symbol = group.capitalize() + name
+            target = 'Walkers=RidgeMap.Players*' if symbol == 'RenderMobile' else name + '='
+            expression = re.escape(target + 'RidgeCapacityData.' + symbol)
+            demand(len(re.findall(r'(?:constint|,)' + expression + r'[,;]', body)) == 1,
+                   f'{owner} must directly bind {symbol}')
+    demand(core.count('Queue=Mobile,') + core.count('Queue=Mobile;') == 2,
+           'simulation and save queues must hold the full roster')
     demand(core.count('Contacts=RidgeMap.Players*(Mobile+Sites)') == 3,
            'simulation, save and wire contacts must include both rosters and sites')
     demand('Walkers=RidgeMap.Players*RidgeCapacityData.RenderMobile;' in core and
@@ -105,6 +124,27 @@ def inspect(root, capacity):
         demand(cap[channel]['remembered'] >= (1 << 8) - 1, f'{channel} truncates remembered sites')
     def contacts(channel):
         return seats * (channel['mobile'] + channel['sites'])
+    # The policy minimum comes from the same setting as Admin. The
+    # unscaled game still shares the network, rendering and event buffers.
+    config = readers['Core/RidgeConfig.cs']
+    minima = re.findall(r'newRidgeSetting\("Forces","capacity","[^"]+",RidgeEconomy.Capacity,(\d+),', config)
+    demand(len(minima) == 1 and cap['initialMobile'] >= int(minima[0]),
+           'initialMobile is below the opening roster minimum')
+
+    def classic_sites(name, path=()):
+        demand(name not in path, 'cyclic classic site bound')
+        rhs = re.findall(r'(?:constint|,)' + name + r'=([^,;]+)[,;]', config)
+        demand(len(rhs) == 1 and re.fullmatch(r'(?:[0-9_]+|Max\w+(?:\+Max\w+)*)', rhs[0]),
+               f'unverified classic site expression {name}')
+        if rhs[0][0].isdigit():
+            return int(rhs[0])
+        return sum(classic_sites(term, (*path, name)) for term in rhs[0].split('+'))
+
+    buildings = classic_sites('MaxBuildingsPerSide')
+    demand(contacts(cap) >= seats*(classic + buildings),
+           'installed event history cannot hold a classic volley')
+    demand(cap['render']['mobile'] >= classic and cap['render']['sites'] >= buildings
+           and cap['render']['apertures'] >= classic, 'renderer cannot hold a classic roster')
     burst = max(contacts(cap), contacts(cap['wire']), cap['observerFloor'])
     limits = dict(players=seats, contacts=contacts(cap), orders=orders, backlog=burst,
                   apertures=cap['render']['apertures'], headless=cap.get('headlessTrial', False))

@@ -261,8 +261,7 @@ namespace Crossing
 #endif
             var log=audience[pov+1];
             int window = BattleEvent.ObserverWindow(layout.WorldScale, Config);
-            while (log.Count >= window) log.Dequeue();
-            log.Enqueue(item);
+            BattleEvent.Retain(log, item, window, BattleEvent.Backlog);
         }
 
         private void AudienceEvent(Unit source,Unit target,int damage,bool lethal,int repair)

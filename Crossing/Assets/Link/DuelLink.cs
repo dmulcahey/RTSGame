@@ -15,13 +15,13 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL28 carries paired march orders and full-width owner roster counts.
+    // DL29 negotiates a bounded reference window and binds each patch to a private base.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x38324C44;
+        public const uint Version = 0x39324C44;
         public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size;
         private const byte ScaledArena = 0x80;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
@@ -1110,7 +1110,7 @@ namespace Crossing
     {
         private readonly TcpClient socket = new TcpClient(AddressFamily.InterNetwork);
         private readonly DuelOrders pending = new DuelOrders();
-        private readonly DuelTransport.Receiver reports = new DuelTransport.Receiver();
+        private readonly DuelTransport.Receiver reports;
         private int session;
         private long acknowledged;
         private bool reply;
@@ -1185,11 +1185,13 @@ namespace Crossing
         public DuelLink(string address, int port, string token, Side side)
             : this(address, port, token, side, false) { }
 
-        internal DuelLink(string address, int port, string token, Side side, bool solo, bool restoring = false)
+        internal DuelLink(string address, int port, string token, Side side, bool solo, bool restoring = false,
+            ReportPolicy? policy = null)
         {
+            reports = new DuelTransport.Receiver(policy);
             localBot = solo;
             restored = solo && restoring;
-            new Thread(() => Connect(address, port, token, side))
+            new Thread(() => Connect(address, port, token, side, policy))
                 { IsBackground = true, Name = "Duel connection" }.Start();
         }
 
@@ -1274,7 +1276,7 @@ namespace Crossing
         internal static NetworkStream OpenTransport(TcpClient client) =>
             new NetworkStream(client.Client ?? throw new ObjectDisposedException(nameof(TcpClient)), ownsSocket:false);
 
-        private void Connect(string address, int port, string token, Side side)
+        private void Connect(string address, int port, string token, Side side, ReportPolicy? policy)
         {
             try
             {
@@ -1298,7 +1300,7 @@ namespace Crossing
                 w.Write(DuelWire.Version);
                 w.Write(Encoding.ASCII.GetBytes(token));
                 w.Write((byte)side);
-                DuelTransport.WriteCapabilities(w, true);
+                DuelTransport.WriteCapabilities(w, true, policy);
                 output.WriteTo(stream);
                 new Thread(WriteOrders)
                     { IsBackground = true, Name = "Duel orders" }.Start();

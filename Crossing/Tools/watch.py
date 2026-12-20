@@ -14,6 +14,7 @@ import sys
 from measure import ROOT, isolation, summary, values
 import submissions
 import toolchain
+import watch_experiment
 import watch_stops as stops
 from watch_stops import require
 
@@ -290,7 +291,6 @@ def capture(args, folder, config, plan, available, leases=None):
             command = [PLAYER, "-batchmode", "-force-metal", "-noaudio", "-logFile", log]
             settings = None
             if "CROSSING_EXPERIMENT" in environment:
-                import watch_experiment
                 require(args.sequence, "Experiments require a Watch sequence")
                 settings = watch_experiment.prepare(command, environment, folder, resource)
             workers = os.getenv("MERIDIAN_JOB_WORKERS")
@@ -394,28 +394,6 @@ def experiment_input():
     return stops.sha(stops.read(Path(path))) if path else None
 
 
-def experiment_binding(folder, manifest):
-    import watch_experiment
-    requested, proof = folder / "experiment.json", folder / "effective.json"
-    if manifest is None:
-        require(not any(p.exists() or p.is_symlink() for p in (requested, proof)), "Unbound Watch experiment")
-        return None
-    raw = stops.read(proof)
-    effective = json.loads(raw, object_pairs_hook=watch_experiment.unique)
-    log = folder / "unity.log"
-    config = stops.read(requested)
-    require(effective["experiment"] == manifest == stops.sha(config)
-            and log.is_file() and not log.is_symlink() and effective["log"] == digest(log)
-            and isinstance(effective["observed"], dict) and effective["observed"], "Unverified Watch experiment")
-    actual = watch_experiment.proof(folder, config, log.read_text(errors="replace"))
-    require(stops.canonical(effective["observed"]) == stops.canonical(actual), "Changed effective experiment")
-    if "local" in actual:
-        # Bind the full profile as well as the named factors. Another default
-        # changing in a retained capture invalidates its comparison.
-        actual["profile"] = stops.sha(stops.read(folder/"local-effective.txt"))
-    return dict(proof=stops.sha(raw), observed=stops.sha(stops.canonical(actual)))
-
-
 def retry_plan(path, root, output):
     """Reconstruct whole failed sequences. A subset never carries over a pass from its parent."""
     data = inventory(path)
@@ -452,8 +430,8 @@ def retry_plan(path, root, output):
                 and all(identity["inputs"][k] == prior["harness"]["inputs"][k] for k in ("watch.py", "watch_stops.py"))
                 and (shared is None or shared == identity["inputs"]), f"{key} changed sequence or dependencies")
         shared = identity["inputs"]
-        require(result.get("effective") == experiment_binding(folder, manifest), f"{key} changed Watch experiment")
         if result["status"]:
+            watch_experiment.retained(folder, prior, result)
             cases.append(dict(row, replay=str(replay), sequence=str(request)))
         else:
             stops.retained(folder, prior)
@@ -572,7 +550,6 @@ def run_sequence(job):
 def harness():
     import numpy
     import PIL
-    import watch_experiment
     files = (__file__, watch_experiment.__file__, stops.__file__, submissions.__file__, isolation.__file__, toolchain.__file__)
     return dict(inputs={p.name:digest(p) for p in map(Path, files)}, numpy=numpy.__version__,
                 pillow=PIL.__version__, python=sys.version)
@@ -628,8 +605,6 @@ def batch(opts):
             require(control.get("retryOf") == data["retry"]["receipt"], "Different Watch retry parent")
         require(control.get("experiment") == manifest, "Different Watch experiment")
         for job, prior in zip(jobs, control["results"]):
-            require(prior.get("effective") == experiment_binding(root / job.key, manifest),
-                    f"{job.key} changed Watch experiment")
             require(all(prior[k] == v for k, v in job.inputs.items()), f"{job.key} does not match {root}")
     resources = {"light"} if opts.verify_batch else {"light", *(j.inputs["resource"] for j in jobs)}
     if not opts.verify_batch:
@@ -669,7 +644,7 @@ def batch(opts):
     for index, (job, result) in enumerate(zip(jobs, results)):
         job.ready()
         if manifest and (not result["status"] or (job.folder / "effective.json").exists()):
-            result["effective"] = experiment_binding(job.folder, manifest)
+            result["effective"] = watch_experiment.binding(job.folder, manifest)["effective"]
             if parent:
                 require(result["effective"]["observed"] == failed[index]["effective"]["observed"],
                         f"{job.key} changed effective experiment. Rerun the full batch")

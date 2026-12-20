@@ -5,48 +5,139 @@ using System.Text;
 
 namespace Crossing
 {
-    // The base is always the last report on this private link. Work on the
-    // encoded seat view so there is no second path for disclosing actor data.
+    // A connection opts into a bounded report cache. One independent anchor
+    // per second of full-rate updates bounds the useful reference distance.
+    public sealed class ReportPolicy
+    {
+        public const int AnchorInterval = Duel.Rate;
+        public const int DefaultDepth = 4, DefaultPercent = 50;
+        public const int FullPercent = 100;
+        public static readonly ReportPolicy Standard = new ReportPolicy(DefaultDepth, DefaultPercent);
+
+        public int Depth { get; }
+        public int Percent { get; }
+
+        internal static bool Valid(int depth, int percent) =>
+            depth >= 1 && depth <= AnchorInterval && percent >= 0 && percent <= FullPercent;
+
+        public ReportPolicy(int depth, int percent)
+        {
+            if (!Valid(depth, percent)) throw new ArgumentOutOfRangeException();
+            Depth = depth;
+            Percent = percent;
+        }
+
+        internal int PatchBudget(int full) => (int)((long)full * Percent / FullPercent) - DuelTransport.CommandBytes;
+    }
+
+    // Keep only same-sized reports for a single private connection. The
+    // aggregate byte reserve can reduce the requested depth. Resizing resets it.
+    internal sealed class ReportHistory
+    {
+        private readonly (long Revision, byte[]? Bytes)[] entries;
+        internal int Depth => entries.Length;
+
+        internal ReportHistory(ReportPolicy? policy = null) =>
+            entries = new (long, byte[]?)[(policy ?? ReportPolicy.Standard).Depth];
+        private int slots;
+        internal int Length { get; private set; }
+
+        internal void Clear()
+        {
+            Array.Clear(entries,0,entries.Length);
+            Length = slots = 0;
+        }
+
+        internal byte[]? Find(long revision)
+        {
+            if (revision <= 0 || slots == 0) return null;
+            ref var entry = ref entries[revision % slots];
+            return entry.Revision == revision ? entry.Bytes : null;
+        }
+
+        // Senders reuse the displaced slot for their next copy. Receivers
+        // can transfer ownership of an already validated independent buffer.
+        internal byte[] Retain(long revision, int length, byte[]? owned = null)
+        {
+            if (length <= 0 || length > DuelTransport.MaxReport || revision <= 0 ||
+                owned != null && owned.Length != length) throw new InvalidDataException();
+            if (length != Length)
+            {
+                Clear();
+                Length = length;
+                slots = Math.Min(Depth,DuelTransport.MaxReport / length);
+            }
+            ref var entry = ref entries[revision % slots];
+            entry.Revision = revision;
+            return entry.Bytes = owned ?? entry.Bytes ?? new byte[length];
+        }
+    }
+
+    // Compare only serialized seat views. Never construct a change from the
+    // authoritative roster or from another connection's observation.
     internal sealed class ReportChanges : IDisposable
     {
-        private readonly MemoryStream prior = new MemoryStream(), patch = new MemoryStream();
-        private long retained;
-        private const int Range = sizeof(int) + sizeof(ushort);
+        private readonly ReportHistory history;
+        private readonly ReportPolicy policy;
+        internal ReportChanges(ReportPolicy? policy = null)
+        {
+            this.policy = policy ?? ReportPolicy.Standard;
+            history = new ReportHistory(this.policy);
+        }
 
-        internal MemoryStream Select(MemoryStream body, MemoryStream full, int epoch,
+        private readonly MemoryStream patch = new MemoryStream();
+        private const int Range = sizeof(int) + sizeof(ushort);
+        private int session, viewer, independentBytes;
+        private long last;
+
+        internal MemoryStream Select(MemoryStream body, MemoryStream encoded, int epoch, int seat,
             long revision, long acknowledged, bool replaceable)
         {
-            var frame = full;
-            // Decisions, impacts and terminal state always stand alone. Also
-            // send periodic full reports and reseed after a lost acknowledgement.
-            if (replaceable && revision % Duel.Rate != 0 && acknowledged > 0 &&
-                acknowledged == retained && revision == retained+1 && prior.Length == body.Length &&
-                WriteChanges(body,epoch,revision,(int)full.Length-DuelTransport.CommandBytes))
-                frame = patch;
+            if (body.Length <= 0 || body.Length > DuelTransport.MaxReport || epoch <= 0 || (uint)seat > 1 ||
+                revision <= last || last != 0 && (epoch != session || seat != viewer))
+                throw new InvalidDataException();
+            session = epoch;
+            viewer = seat;
+            last = revision;
 
-            // A raw report isn't length framed. It isn't a delta base.
-            retained = 0;
-            prior.SetLength(0);
-            if (!ReferenceEquals(frame,body))
+            // Keep independent decisions, effects, final results and periodic
+            // anchors. On a sparse change bypass GZip entirely, accounting
+            // for the acknowledgement and the selected compression margin.
+            var prior = history.Find(acknowledged);
+            MemoryStream frame;
+            if (replaceable && revision % ReportPolicy.AnchorInterval != 0 && prior != null &&
+                revision - acknowledged <= history.Depth && prior.Length == body.Length &&
+                WriteChanges(body,prior,revision,acknowledged,policy.PatchBudget(independentBytes)))
+                frame = patch;
+            else
             {
-                body.WriteTo(prior);
-                retained = revision;
+                frame = DuelTransport.Pack(body,encoded);
+                independentBytes = (int)frame.Length;
             }
+
+            // Unframed raw reports cannot be referenced. Do keep independent
+            // compressed frames even before their acknowledgements arrive.
+            if (policy.Percent == 0 || ReferenceEquals(frame,body)) history.Clear();
+            else body.GetBuffer().AsSpan(0,(int)body.Length).CopyTo(history.Retain(revision,(int)body.Length));
             return frame;
         }
 
-        private bool WriteChanges(MemoryStream body, int epoch, long revision, int budget)
+        private bool WriteChanges(MemoryStream body, byte[] prior, long revision, long reference, int budget)
         {
             patch.SetLength(0);
             using var output = new BinaryWriter(patch,Encoding.UTF8,true);
             output.Write(DuelTransport.Changes);
-            output.Write(epoch);
-            output.Write(revision);
+            output.Write(session);
+            output.Write(viewer);
+            output.Write(reference);
+            // The reconstructed seat report independently carries its absolute
+            // revision. Substituting another retained reference must not work.
+            output.Write((int)(revision-reference));
             output.Write((int)body.Length);
             long header = patch.Position;
             output.Write(0);
             int length = (int)body.Length;
-            byte[] a=prior.GetBuffer(), b=body.GetBuffer();
+            byte[] a=prior, b=body.GetBuffer();
             int i=0;
             while (i<length)
             {
@@ -70,20 +161,24 @@ namespace Crossing
             return patch.Length<budget;
         }
 
-        internal static byte[]? Apply(BinaryReader reader, int epoch, long revision,
-            byte[]? prior, out long next)
+        internal static byte[]? Apply(BinaryReader reader, int epoch, int seat, long revision,
+            ReportHistory history, out long next)
         {
-            int session = reader.ReadInt32();
-            next = reader.ReadInt64();
+            int session = reader.ReadInt32(), viewer = reader.ReadInt32();
+            long reference = reader.ReadInt64();
+            int distance = reader.ReadInt32();
             int length = reader.ReadInt32(), bytes = reader.ReadInt32();
-            if (session!=epoch || epoch<=0 || next<=revision || length<=0 || length>DuelTransport.MaxReport ||
+            if (session!=epoch || epoch<=0 || viewer!=seat || reference<=0 ||
+                distance<=0 || distance>history.Depth || reference>long.MaxValue-distance ||
+                reference+distance<=revision || length<=0 || length>DuelTransport.MaxReport ||
                 bytes<=Range || bytes>=length) throw new InvalidDataException();
+            next = reference+distance;
             byte[] encoded=reader.ReadBytes(bytes);
             if (encoded.Length!=bytes) throw new EndOfStreamException();
-            // A missing base is recoverable. Consume exactly this envelope,
-            // then request a full state without publishing or advancing it.
-            if (next!=revision+1 || prior==null || prior.Length!=length) return null;
-            var raw=(byte[])prior.Clone();
+            // A missing base is recoverable. Consume and validate exactly
+            // this envelope without publishing a partial replacement.
+            byte[]? prior=history.Find(reference);
+            byte[]? raw=prior?.Length==length ? (byte[])prior.Clone() : null;
             using var ranges=new BinaryReader(new MemoryStream(encoded,false));
             int end=0;
             while (bytes!=0)
@@ -92,7 +187,8 @@ namespace Crossing
                 int start=ranges.ReadInt32(), count=ranges.ReadUInt16();
                 if (start<end || count==0 || start>length-count || count>bytes-Range)
                     throw new InvalidDataException();
-                if (ranges.Read(raw,start,count)!=count) throw new EndOfStreamException();
+                if (raw == null) ranges.BaseStream.Position += count;
+                else if (ranges.Read(raw,start,count)!=count) throw new EndOfStreamException();
                 bytes-=Range+count;
                 end=start+count;
             }
@@ -101,7 +197,7 @@ namespace Crossing
 
         public void Dispose()
         {
-            prior.Dispose();
+            history.Clear();
             patch.Dispose();
         }
     }

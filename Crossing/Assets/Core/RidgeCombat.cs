@@ -466,11 +466,9 @@ namespace Crossing
         {
             var events = recentShots[seat];
             int window = BattleEvent.SeatWindow(layout.WorldScale, Config);
-            // A live reduction can retire several older cues together.
-            while (events.Count >= window) events.Dequeue();
             item.Serial = ++shotSerial[seat];
             item.Tick = Tick;
-            events.Enqueue(item);
+            BattleEvent.Retain(events, item, window, BattleEvent.HistoryLimit(layout.WorldScale));
             WatchRecord(seat,item);
         }
 

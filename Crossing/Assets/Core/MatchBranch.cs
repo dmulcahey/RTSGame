@@ -31,7 +31,7 @@ namespace Crossing
             cursor.Advance(through, last);
             var end = marks[marks.Count - 1];
             if (end.Tick != through || end.Applied != events.Length)
-                marks.Add(new MatchMark(through, events.Length, MatchRecording.Fingerprint(cursor.Game.SaveState()), null));
+                marks.Add(new MatchMark(through, events.Length, MatchRecording.Fingerprint(cursor.Game), null));
             return new RecordedMatch(events, marks.ToArray(), SnapshotEvery, FingerprintEvery, Seed, Staged, scale:Scale);
         }
 
@@ -64,7 +64,7 @@ namespace Crossing
         {
             if (recording != null) throw new InvalidOperationException("This match is already being recorded.");
             if (source.Staged != stagedSource || source.EndTick != Tick ||
-                !MatchRecording.Fingerprint(SaveState()).SequenceEqual(source.Marks[source.Marks.Length - 1].Hash))
+                !MatchRecording.Fingerprint(this).SequenceEqual(source.Marks[source.Marks.Length - 1].Hash))
                 throw new InvalidDataException("This position does not match the end of the recording.");
             return recording = new MatchRecording(this, source);
         }

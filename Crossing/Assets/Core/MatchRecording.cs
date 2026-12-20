@@ -192,6 +192,26 @@ namespace Crossing
             return hash.ComputeHash(state);
         }
 
+        internal static byte[] Fingerprint(Duel game)
+        {
+            using var hash = SHA256.Create();
+            // Coalesce primitive writes and drain the last partial block before finalizing.
+            using (var stream = new BufferedStream(new StateDigest(hash))) game.WriteState(stream);
+            hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+            return hash.Hash!;
+        }
+
+        private sealed class StateDigest : MatchOutput
+        {
+            private readonly SHA256 hash;
+            internal StateDigest(SHA256 hash) => this.hash = hash;
+            protected override void Append(byte[] buffer, int offset, int count, long nextLength)
+            {
+                Duel.CheckStateSize(nextLength);
+                hash.TransformBlock(buffer, offset, count, buffer, offset);
+            }
+        }
+
         private bool Reserve(int bytes, bool prior = false)
         {
             if (closed) return false;
@@ -344,9 +364,10 @@ namespace Crossing
 
         private void Mark(bool checkpoint)
         {
-            byte[] state = game.SaveState();
-            if (!Reserve(RecordedMatch.MarkBytes + (checkpoint ? state.Length : 0))) return;
-            marks.Add(new MatchMark(game.Tick, inputs.Count, Fingerprint(state), checkpoint ? state : null));
+            var state = checkpoint ? game.SaveState() : null;
+            var hash = state == null ? Fingerprint(game) : Fingerprint(state);
+            if (!Reserve(RecordedMatch.MarkBytes + (state?.Length ?? 0))) return;
+            marks.Add(new MatchMark(game.Tick, inputs.Count, hash, state));
             if (checkpoint) { CheckpointCount++; LastCheckpoint = game.Tick; }
         }
 
@@ -365,7 +386,7 @@ namespace Crossing
             if (closed) throw new ObjectDisposedException(nameof(MatchRecording));
             var saved = marks.ToArray();
             var last = saved[saved.Length - 1];
-            var current = Fingerprint(game.SaveState());
+            var current = Fingerprint(game);
             if (last.Tick != game.Tick || last.Applied != inputs.Count)
             {
                 Array.Resize(ref saved, saved.Length + 1);

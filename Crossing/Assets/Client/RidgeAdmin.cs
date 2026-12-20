@@ -598,8 +598,10 @@ namespace Crossing
         {
             int split=Local.ThermalSteps.Index;
             bool right=f.Index>=split;
-            int index=(right ? f.Index-split : f.Index)+(f.Order ? 1 : 0);
-            return new Rect(right ? x+684 : x,y+119+index*39,660,35);
+            int index=(right ? f.Index-split : f.Index)+(f.Order || f.Link ? 1 : 0);
+            int rows=Math.Max(split,Local.Fields.Count-split)+1;
+            int step=(633-119)/rows;
+            return new Rect(right ? x+684 : x,y+119+index*step,660,step-3);
         }
 
         private void DrawLocal(Rect full)
@@ -610,7 +612,7 @@ namespace Crossing
             ui.Card(new Rect(x-22,y,1388,766));
             ui.Text(new Rect(x,y+11,400,43),"Device settings",28,White,true);
             ui.Text(new Rect(x,y+54,1320,26),
-                "Only this client changes. Presentation updates now. Order preferences apply to new requests.",17,Quiet);
+                "Presentation changes now. Orders use new preferences on the next request. Link settings apply on the next connection.",17,Quiet);
             bool editable=localEntry==null && !confirmLocalReset;
             AdminButton(new Rect(x+1112,y+12,232,39),"Back to Admin",()=>SetLocalPanel(false),enabled:editable);
             ui.Label(x,y+91,"PRESENTATION",Mint);
@@ -619,7 +621,8 @@ namespace Crossing
             {
                 var row=LocalRow(x,y,f);
                 float left=row.x, top=row.y;
-                if (f==Local.Pitch) ui.Label(left,top-29,"ORDER PREFERENCES",Mint);
+                if (f==Local.Pitch) ui.Label(left,top-28,"ORDER PREFERENCES",Mint);
+                if (f==Local.ReferenceDepth) ui.Label(left,top-28,"LINK    /    NEXT CONNECTION",Mint,520);
                 bool locked=localSettings.IsLocked(f.Key);
                 int value=localSettings[f];
                 AdminButton(new Rect(left,top,296,row.height),f.Label,()=>SelectLocal(f),enabled:editable,active:f==localField);

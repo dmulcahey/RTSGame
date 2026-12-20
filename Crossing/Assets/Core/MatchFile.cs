@@ -6,6 +6,28 @@ using System.Linq;
 
 namespace Crossing
 {
+    // Count actual canonical bytes as the serializer drains its buffer. Flush
+    // must not inject a DEFLATE sync marker. The owner finishes the codec once.
+    internal abstract class MatchOutput : Stream
+    {
+        private long length;
+        protected abstract void Append(byte[] buffer, int offset, int count, long nextLength);
+        public sealed override void Write(byte[] buffer, int offset, int count)
+        {
+            Append(buffer, offset, count, length + count);
+            length += count;
+        }
+        public override long Length => length;
+        public override long Position { get => length; set => throw new NotSupportedException(); }
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+
     public sealed partial class RecordedMatch
     {
         // These are live layouts. Unscaled arenas, standard Ridge and changed
@@ -88,6 +110,23 @@ namespace Crossing
             }
         }
 
+        private sealed class CompressedBody : MatchOutput
+        {
+            private readonly DeflateStream compressed;
+            internal CompressedBody(DeflateStream compressed) => this.compressed = compressed;
+            protected override void Append(byte[] buffer, int offset, int count, long nextLength)
+            {
+                MatchStream.Check(nextLength <= MaximumBytes, "Match is too large.");
+                compressed.Write(buffer, offset, count);
+            }
+        }
+
+        private static byte[] ArchiveDigest(byte[] data, int length)
+        {
+            using var hash = System.Security.Cryptography.SHA256.Create();
+            return hash.ComputeHash(data, 0, length);
+        }
+
         public byte[] Encode()
         {
             using var output = new MemoryStream();
@@ -99,17 +138,21 @@ namespace Crossing
             writer.Write(RidgeConfig.Version);
             writer.Write(RidgeMap.Version);
             writer.Write(Duel.Rate);
-            using var body = new MemoryStream();
-            using (var data = new BinaryWriter(body, System.Text.Encoding.UTF8, true)) WriteBody(data);
-            MatchStream.Check(body.Length <= MaximumBytes, "Match is too large.");
-            writer.Write((int)body.Length);
+            writer.Write(0); // Backfill the uncompressed length before hashing the envelope.
+            int length;
             using (var compressed = new DeflateStream(output, CompressionLevel.Fastest, true))
             {
-                body.Position = 0;
-                body.CopyTo(compressed);
+                var body = new CompressedBody(compressed);
+                using var data = new BinaryWriter(new BufferedStream(body));
+                WriteBody(data);
+                data.Flush();
+                length = (int)body.Length;
             }
-            writer.Write(MatchRecording.Fingerprint(output.ToArray()));
-            MatchStream.Check(output.Length <= FileLimit, "Compressed match is too large.");
+            MatchStream.Check(output.Length <= FileLimit - HashLength, "Compressed match is too large.");
+            output.Position = Header - sizeof(int);
+            writer.Write(length);
+            output.Position = output.Length;
+            writer.Write(ArchiveDigest(output.GetBuffer(), (int)output.Length));
             return output.ToArray();
         }
 
@@ -150,8 +193,7 @@ namespace Crossing
                 reader.ReadInt32() == stateVersion && reader.ReadInt32() == RidgeConfig.Version &&
                 reader.ReadInt32() == RidgeMap.Version && reader.ReadInt32() == Duel.Rate,
                 "Incompatible match. Open it with its original version of The Crossing.");
-            using (var hasher = System.Security.Cryptography.SHA256.Create())
-                MatchStream.Check(hasher.ComputeHash(file, 0, end).SequenceEqual(file.Skip(end)), "Damaged match file.");
+            MatchStream.Check(ArchiveDigest(file, end).SequenceEqual(file.Skip(end)), "Damaged match file.");
             int length = reader.ReadInt32();
             MatchStream.Check(length > 0 && length <= MaximumBytes, "Invalid match content size.");
             byte[] raw = new byte[length];

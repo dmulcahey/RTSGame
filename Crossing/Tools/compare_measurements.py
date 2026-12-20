@@ -71,18 +71,6 @@ def scenario_batch(path, data):
     return Evidence(pin, fixed, dict(assembly=data["assembly"]), outcomes, failures=failed)
 
 
-def experiment(folder):
-    request, proof = folder / "experiment.json", folder / "effective.json"
-    if not any(p.exists() or p.is_symlink() for p in (request, proof)):
-        return {}
-    import watch_experiment
-    raw, log = read(request), read(folder / "unity.log")
-    observed = watch_experiment.proof(folder, raw, log.decode(errors="replace"))
-    require(json.loads(read(proof)) == dict(experiment=sha(raw), log=sha(log), observed=observed),
-            "Stale experiment proof")
-    return observed
-
-
 def capture(folder, source, shot=None):
     report = stops.recheck(folder, source)
     identity = json.loads(read(folder / "identity.json"))
@@ -97,6 +85,13 @@ def capture(folder, source, shot=None):
     binaries = {k: identity["inputs"].pop(k) for k in list(identity["inputs"])
                 if k.endswith(".dll") or k == "The Crossing"}
     fixed = dict(binding=identity, viewport=stops.SIZE, frames={}, machine=machine(folder / "unity.log"))
+    claim = report["binding"].get("experiment")
+    factors = {}
+    if claim:
+        require(claim["pinned"], "Unpinned Watch experiment")
+        factors = claim["factors"]
+        if claim["fixed"] is not None:
+            fixed["local"] = claim["fixed"]
     result = {}
     for row in raw:
         if shot is not None and row["name"] != shot:
@@ -108,7 +103,7 @@ def capture(folder, source, shot=None):
         result[key + ".pixels"] = row["pixelsSha256"]
         result[key + ".parts"] = stops.parts(row)
     require(result, "Missing Watch shot")
-    return report, fixed, result, dict(player=player, build=(report["build"], binaries), **experiment(folder))
+    return report, fixed, result, dict(player=player, build=(report["build"], binaries), **factors)
 
 
 def watch_batch(path):
@@ -126,9 +121,6 @@ def watch_batch(path):
             continue
         folder = path.parent / key
         _, view, results, bundle = capture(folder, row["source"])
-        if data.get("experiment") or (folder / "experiment.json").exists():
-            require(sha(read(folder / "experiment.json")) == data["experiment"]
-                    and sha(read(folder / "effective.json")) == row["effective"]["proof"], "Changed experiment claim")
         require(bundle["player"] == data["player"] and factors in (None, bundle), "Mixed Watch players or settings")
         factors = bundle
         fixed["cases"][key]["view"] = view

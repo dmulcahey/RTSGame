@@ -297,10 +297,10 @@ namespace Crossing
                         invited = true;
                     }
                     if (Available() < DuelTransport.CapabilityBytes) return null;
-                    if (!DuelTransport.Compatible(input, out bool gzip)) return Deny();
+                    if (!DuelTransport.Compatible(input, out bool gzip, out var policy)) return Deny();
                     idle.Restart();
                     AdmittedAt = Stopwatch.GetTimestamp();
-                    views.Start(stream, gzip);
+                    views.Start(stream, gzip, policy);
                     return true;
                 }
                 catch (Exception e) when (DuelWire.NetworkError(e)) { return Stop("admission closed"); }
@@ -426,18 +426,24 @@ namespace Crossing
             private Task? pump;
             internal readonly int Epoch = RandomNumberGenerator.GetInt32(1, int.MaxValue);
             internal long SentBytes, SentFrames, LastSend, MaxAge, MaxEventAge, DrainTicks;
-            private long offered, acknowledged;
+            private long offered, acknowledged, resetThrough;
             internal long SentChanges;
             internal long Acknowledged => Interlocked.Read(ref acknowledged);
             internal bool Acknowledge(long revision)
             {
-                if (revision < 0 || revision > Volatile.Read(ref offered)) return false;
+                long sent = Volatile.Read(ref offered);
+                if (revision < 0 || revision > sent) return false;
+                // The input thread owns the reset fence. A late pulse cannot
+                // undo a recovery request or rewind a newer acknowledgement.
+                if (revision == 0) resetThrough = sent;
+                else if (revision <= resetThrough || revision <= Acknowledged) return true;
                 Interlocked.Exchange(ref acknowledged, revision);
                 return true;
             }
             internal string Failure { get; private set; } = "";
 
-            public void Start(Stream stream, bool gzip = false) => pump = WriteViews(stream, gzip);
+            public void Start(Stream stream, bool gzip = false, ReportPolicy? policy = null) =>
+                pump = WriteViews(stream, gzip, policy);
 
             internal bool CanDefer(int serial)
             {
@@ -552,11 +558,11 @@ namespace Crossing
                 }
             }
 
-            private async Task WriteViews(Stream stream, bool gzip)
+            private async Task WriteViews(Stream stream, bool gzip, ReportPolicy? policy)
             {
                 using var output = new MemoryStream();
                 using var encoded = gzip ? new MemoryStream() : null;
-                using var changes = gzip ? new ReportChanges() : null;
+                using var changes = gzip ? new ReportChanges(policy) : null;
                 using var writer = new BinaryWriter(output);
                 using var deadline = new CancellationTokenSource();
                 try
@@ -573,11 +579,11 @@ namespace Crossing
                             replaceable = events.Length == 0 && decisions.Length == 0 && packet.Winner == -1;
                             DuelTransport.WriteReport(writer, Epoch, SentFrames + 1, packet, events, through, decisions);
                         }
-                        var frame = view != null && encoded != null ? DuelTransport.Pack(output, encoded) : output;
+                        var frame = output;
                         if (view != null)
                         {
                             if (changes != null)
-                                frame = changes.Select(output, frame, Epoch, SentFrames + 1, Acknowledged, replaceable);
+                                frame = changes.Select(output, encoded!, Epoch, view.Seat, SentFrames + 1, Acknowledged, replaceable);
                             Volatile.Write(ref offered, SentFrames + 1);
                         }
                         deadline.CancelAfter(5000);

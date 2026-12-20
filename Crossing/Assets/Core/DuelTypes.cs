@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 
 namespace Crossing
 {
@@ -155,6 +156,17 @@ namespace Crossing
             : HistoryLimit(false);
         internal static int ObserverWindow(bool worldScale, RidgeConfig rules) =>
             Math.Max(RidgeCapacity.ObserverFloor, SeatWindow(worldScale, rules));
+
+        // Lower admission can shorten the historical tail, but a host reads
+        // once per tick. Do not drop the start of an unsent volley or size
+        // this viewer's history from an opponent's hidden population.
+        internal static void Retain(Queue<BattleEvent> events, BattleEvent item, int window, int reserve)
+        {
+            while (events.Count >= window && events.Peek().Tick < item.Tick) events.Dequeue();
+            if (events.Count >= reserve)
+                throw new InvalidOperationException("One tick exceeded the installed event reserve.");
+            events.Enqueue(item);
+        }
 
         public int Serial, Tick, Source, Target, X, Y, TX, TY, Damage, Repaired;
         public bool Lethal;

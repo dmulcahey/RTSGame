@@ -111,6 +111,35 @@ class Catalogue(unittest.TestCase):
         path.write_bytes(data)
         self.assertEqual((before, "unchanged"), projections.check(self.project))
 
+    def test_width_changes_fail_even_if_both_ends_agree(self):
+        # Both directions may compile and round-trip small matches while 500
+        # becomes 244. Mutate actual reader/writer pairs under a warm proof.
+        control, _ = projections.check(self.project)
+        for field, reader in (("c.Maintain", "c.Maintain=r.ReadInt32()"),
+                              ("c.Queued", "c.Queued = r.ReadInt32()"),
+                              ("v.Residents.Length", "int count=r.ReadInt32();\n            if(count<0"),
+                              ("v.Units.Length", "int count = r.ReadInt32();\n            bool ridge"),
+                              ("events.Length", "int count = r.ReadInt32();\n            if ((uint)count > BattleEvent.Backlog")):
+            path = self.project/"Assets/Link/DuelLink.cs"
+            original = path.read_text()
+            stamp = path.stat().st_mtime_ns
+            writer = f"w.Write({field});"
+            self.assertEqual(original.count(writer), 1)
+            self.assertEqual(original.count(reader), 1)
+            narrowed = original.replace(writer, f"w.Write((byte){field});")
+            for case, data in (("write", narrowed), ("read", original), ("both", narrowed)):
+                with self.subTest(field=field, case=case):
+                    if case != "write":
+                        data = data.replace(reader, reader.replace("ReadInt32()", "ReadByte()"))
+                    path.write_text(data)
+                    os.utime(path, ns=(stamp, stamp))
+                    try:
+                        with self.assertRaisesRegex(ValueError, "Capacity contract"):
+                            projections.check(self.project)
+                    finally:
+                        path.write_text(original)
+        self.assertEqual((control, "unchanged"), projections.check(self.project))
+
     def test_interruption_and_incomplete_receipt(self):
         proof, _ = projections.check(self.project)
         journal = self.project/"Rules/.ridge-scale.pending"

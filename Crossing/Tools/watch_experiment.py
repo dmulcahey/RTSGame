@@ -1,11 +1,10 @@
 """Strict, per-launch comparisons for disposable Watch players."""
-import hashlib
 import json
 import re
 from pathlib import Path
 
 from workspace import unique
-from watch_stops import canonical, read, require
+from watch_stops import canonical, read, require, sha
 
 # Provide only the factors under test. No arbitrary launch switches or paths.
 VALUES = {
@@ -146,19 +145,27 @@ def proof(folder, raw, text):
         v = values["workload"]
         only("workload", r"^Ridge workload (.+)$",
              f"adaptive={v in ('adaptive','both')} memory={v in ('memory','both')}")
+    profile, observed = None, {}
+    if "device" in values or "local" in values:
+        profile = read(folder/"local-effective.txt")
+        for row in profile.decode("ascii").splitlines():
+            key, sep, value = row.partition("=")
+            require(sep and re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", key) and key not in observed
+                    and value.isdecimal(), "Malformed local receipt")
+            observed[key] = int(value)
+        if "workload" in values:
+            require(observed.get("workload") == VALUES["workload"].index(values["workload"]),
+                    "Conflicting local workload")
     if "device" in values:
-        rows = read(folder/"local-effective.txt").splitlines()
-        check("device", bool(rows) and re.findall(r"^Device panel verified (\d+) fields$", text, re.M)
-              == [str(len(rows))])
+        check("device", observed and re.findall(r"^Device panel verified (\d+) fields$", text, re.M)
+              == [str(len(observed))])
     if "local" in values:
         # Require one exact value for every requested key, even on a retry.
         require(read(folder/"local-request.txt") == local_rows(values["local"]), "Changed local input")
-        observed = {}
-        for row in read(folder/"local-effective.txt").decode("ascii").splitlines():
-            key, sep, value = row.partition("=")
-            require(sep and key not in observed and value.isdecimal(), "Malformed local receipt")
-            observed[key] = int(value)
         check("local", all(observed.get(k) == v for k, v in values["local"].items()))
+    else:
+        request = folder/"local-request.txt"
+        require(not request.exists() and not request.is_symlink(), "Unbound local input")
     if "traces" in values:
         v = values["traces"]
         only("traces", r"^Ridge trace mesh (\w+)$", str(v != "line"))
@@ -178,13 +185,54 @@ def proof(folder, raw, text):
                   and all(r["mode"] == v and r["frame"] == f["frame"] and r["frameSha256"] == f["frameSha256"]
                           for r, f in zip(rows, frames)))
     require(found == values, "Unobserved experiment factor")
-    return found
+    return found, profile, observed
 
 
 def confirm(folder, raw):
     log = read(folder/"unity.log")
-    observed = proof(folder, raw, log.decode(errors="replace"))
-    receipt = dict(experiment=hashlib.sha256(raw).hexdigest(), log=hashlib.sha256(log).hexdigest(),
-                   observed=observed)
+    factors, _, _ = proof(folder, raw, log.decode(errors="replace"))
+    receipt = dict(experiment=sha(raw), log=sha(log), observed=factors)
     with (folder/"effective.json").open("xb") as f:
         f.write(canonical(receipt))
+
+
+def binding(folder, manifest):
+    """Reconstruct the capture pin and comparison inputs from the same observations."""
+    request, receipt = folder/"experiment.json", folder/"effective.json"
+    if manifest is None:
+        # Ordinary Watch sequences also write local-effective.txt.
+        require(not any(p.exists() or p.is_symlink() for p in (request, receipt, folder/"local-request.txt")),
+                "Unbound Watch experiment")
+        return None
+    config, raw, log = read(request), read(receipt), read(folder/"unity.log")
+    effective = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(effective, dict) and set(effective) == {"experiment", "log", "observed"}
+            and effective["experiment"] == manifest == sha(config) and effective["log"] == sha(log),
+            "Unverified Watch experiment")
+    factors, profile, settings = proof(folder, config, log.decode(errors="replace"))
+    require(canonical(effective["observed"]) == canonical(factors), "Changed effective experiment")
+    actual = factors.copy()
+    if profile is not None:
+        actual["profile"] = sha(profile)
+    pin = dict(proof=sha(raw), observed=sha(canonical(actual)))
+    # A declared local override may vary between arms. Other settings must agree.
+    fixed = {k: v for k, v in settings.items() if k not in factors.get("local", {})
+             and not (k == "workload" and k in factors)}
+    return dict(effective=pin, factors=factors, fixed=sha(canonical(fixed)) if profile is not None else None)
+
+
+def retained(folder, batch, result):
+    """Validate a sealed row, or distinguish self-consistency from an original pin."""
+    if batch is None:
+        request = folder/"experiment.json"
+        manifest = sha(read(request)) if request.exists() or request.is_symlink() else None
+    else:
+        manifest = batch.get("experiment")
+    claim = binding(folder, manifest)
+    pinned = batch is not None and batch["complete"]
+    if pinned or (result is not None and "effective" in result):
+        require(result.get("effective") == (claim and claim["effective"]),
+                f"{folder.name} changed Watch experiment")
+    if claim:
+        return dict(pinned=pinned, observed=claim["effective"]["observed"],
+                    factors=claim["factors"], fixed=claim["fixed"])

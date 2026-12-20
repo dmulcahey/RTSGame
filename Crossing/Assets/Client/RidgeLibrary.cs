@@ -148,7 +148,7 @@ namespace Crossing
                 // The helper rereads the original file, validating identity
                 // and eligibility again before admitting the local seat.
                 var next=new DuelSession(executable,entry.West,Arena.Ridge,true,"127.0.0.1",
-                    library:library,resumeId:entry.Id,practiceTick:tick,practiceApplied:applied);
+                    library:library,resumeId:entry.Id,practiceTick:tick,practiceApplied:applied,reports:localSettings.Reports);
                 Leave();
                 session=next;
                 solo=true;

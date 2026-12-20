@@ -134,7 +134,7 @@ namespace Crossing
                 var mark = match.Marks[nextMark];
                 if (mark.Tick > Tick || mark.Applied > Applied) return;
                 if (mark.Tick != Tick || mark.Applied != Applied) throw Diverged("Missed a verification point.");
-                var hash = MatchRecording.Fingerprint(game.SaveState());
+                var hash = MatchRecording.Fingerprint(game);
                 if (!hash.SequenceEqual(mark.Hash))
                     throw Diverged($"Expected {RecordedMatch.Hex(mark.Hash)}, got {RecordedMatch.Hex(hash)}.");
                 if (mark.State != null && !MatchRecording.Fingerprint(mark.State).SequenceEqual(hash))

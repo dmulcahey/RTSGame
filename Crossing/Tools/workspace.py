@@ -267,8 +267,14 @@ def create(dest, revision, overlays=(), take=()):
                     p.chmod(0o700 if source.stat().st_mode & 0o111 else 0o600)
         require(files(stage) == expected, 'Incomplete capture')
         if 'Crossing/Directory.Build.targets' in expected:
-            from projections import check
-            check(stage/'Crossing', cache=False)
+            # Run the projection contract of the staged revision. Importing
+            # this checkout's verifier would mix schemas across controls.
+            command = ("from pathlib import Path; from runpy import run_path; "
+                       "run_path('Tools/projections.py')['check'](Path.cwd(), cache=False)")
+            result = subprocess.run([sys.executable, '-I', '-B', '-c', command],
+                                    cwd=stage/'Crossing', capture_output=True, text=True, timeout=90)
+            require(result.returncode == 0, 'Staged projection validation failed: ' + result.stderr.strip())
+            require(files(stage) == expected, 'Source changed during projection validation')
         unchanged(observed)
         # Baseline for a precise reset. Mutable caches are never copied back.
         owner = uuid.uuid4().hex

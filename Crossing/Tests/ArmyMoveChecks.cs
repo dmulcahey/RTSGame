@@ -73,7 +73,7 @@ namespace Crossing
             Require(single.Next==null && single.Order.Equals(a) && single.Sequence==first &&
                 pending.Count==0 && !pending.Retry(first+1) && pending.Retry(first),
                 "Unsent suffix acquired an acknowledgement or retry slot");
-            Console.WriteLine("PASS DL28 pair limits, flags, truncation, one-slot admission and unsent suffix");
+            Console.WriteLine("PASS DL29 pair limits, flags, truncation, one-slot admission and unsent suffix");
         }
 
         private static void ArmyFrames()

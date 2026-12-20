@@ -46,13 +46,25 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(self.cmd, ["-ridge-verify-device"])
         (self.directory/"local-effective.txt").write_text("qualityFloor=75\nworkload=0\n")
         good = "Device panel verified 2 fields\n"
-        self.assertEqual(experiment.proof(self.directory,raw,good), {"device":"verify"})
+        self.assertEqual(experiment.proof(self.directory,raw,good)[0], {"device":"verify"})
         for missing in ("",good+good,good.replace("2","1")):
             with self.assertRaises(ValueError):
                 experiment.proof(self.directory,raw,missing)
+        (self.directory/"unity.log").write_text(good)
+        experiment.confirm(self.directory, raw)
+        manifest = experiment.sha(raw)
+        row = dict(effective=experiment.binding(self.directory, manifest)["effective"])
+        batch = dict(complete=True, experiment=manifest)
+        self.assertTrue(experiment.retained(self.directory, batch, row)["pinned"])
+        profile = self.directory/"local-effective.txt"
+        profile.write_text("qualityFloor=80\nworkload=0\n")
+        with self.assertRaisesRegex(ValueError, "changed Watch experiment"):
+            experiment.retained(self.directory, batch, row)
+        profile.write_text("qualityFloor=75\nqualityFloor=75\n")
+        with self.assertRaisesRegex(ValueError, "Malformed local receipt"):
+            experiment.retained(self.directory, batch, row)
 
     def test_local_overrides_use_the_actual_player_profile(self):
-        import watch
         raw = self.prepare(local={"qualityFloor":90, "defaultPitch":3200})
         request = self.directory/"local-request.txt"
         effective = self.directory/"local-effective.txt"
@@ -66,16 +78,29 @@ class ExperimentTests(unittest.TestCase):
         (self.directory/"unity.log").write_text("captured\n")
         effective.write_text("qualityFloor=90\nworkload=0\ndefaultPitch=3200\n")
         experiment.confirm(self.directory, raw)
-        digest = watch.digest(self.input)
-        first = watch.experiment_binding(self.directory, digest)
+        digest = experiment.sha(raw)
+        first = experiment.binding(self.directory, digest)
         effective.write_text("qualityFloor=90\nworkload=2\ndefaultPitch=3200\n")
-        self.assertNotEqual(first, watch.experiment_binding(self.directory, digest))
+        self.assertNotEqual(first["effective"], experiment.binding(self.directory, digest)["effective"])
         effective.write_text("qualityFloor=89\nworkload=0\ndefaultPitch=3200\n")
         with self.assertRaisesRegex(ValueError, "effective local"):
-            watch.experiment_binding(self.directory, digest)
+            experiment.binding(self.directory, digest)
         request.write_bytes(b"qualityFloor=89\n")
         with self.assertRaisesRegex(ValueError, "Changed local input"):
-            watch.experiment_binding(self.directory, digest)
+            experiment.binding(self.directory, digest)
+
+    def test_workload_must_match_the_local_profile_when_both_are_observed(self):
+        raw = self.prepare(workload="adaptive", device="verify")
+        (self.directory/"unity.log").write_text(
+            "Ridge workload adaptive=True memory=False\nDevice panel verified 2 fields\n")
+        profile = self.directory/"local-effective.txt"
+        profile.write_text("workload=1\nthermalHigh=2\n")
+        experiment.confirm(self.directory, raw)
+        claim = experiment.binding(self.directory, experiment.sha(raw))
+        self.assertEqual(claim["fixed"], experiment.sha(experiment.canonical(dict(thermalHigh=2))))
+        profile.write_text("workload=0\nthermalHigh=2\n")
+        with self.assertRaisesRegex(ValueError, "Conflicting local workload"):
+            experiment.binding(self.directory, experiment.sha(raw))
 
     def test_exact_launch_and_refuse_fallback(self):
         raw = self.prepare(plants="compute", upload="mapped", traces="graph", visibility="shared", wear="full")
@@ -101,7 +126,7 @@ class ExperimentTests(unittest.TestCase):
         raw = self.prepare(traces="mesh", workload="both")
         self.assertEqual(self.cmd, ["-ridge-workload","both"])
         log = "Ridge trace mesh True\nRidge workload adaptive=True memory=True\n"
-        self.assertEqual(experiment.proof(self.directory,raw,log), experiment.decode(raw))
+        self.assertEqual(experiment.proof(self.directory,raw,log)[0], experiment.decode(raw))
         with self.assertRaises(ValueError):
             experiment.proof(self.directory,raw,log.replace("memory=True","memory=False"))
 
@@ -117,7 +142,7 @@ class ExperimentTests(unittest.TestCase):
         p = self.directory/"metal/evidence.jsonl"
         row = dict(arm="combined",opaque="full", reset=True, requested=True, produced=True, contextMask=True)
         p.write_text(json.dumps(row))
-        self.assertEqual(experiment.proof(self.directory, raw, ""), experiment.decode(raw))
+        self.assertEqual(experiment.proof(self.directory, raw, "")[0], experiment.decode(raw))
         p.write_text(json.dumps(row)+"\n"+json.dumps(dict(row,contextMask=False)))
         with self.assertRaises(ValueError):
             experiment.proof(self.directory, raw, "")
@@ -129,7 +154,7 @@ class ExperimentTests(unittest.TestCase):
         audit = self.directory/"readback.jsonl"
         audit.write_text(json.dumps(dict(frame, mode="async")))
         text = "Ridge readback async\nPublic ground submitted 1024x810\nGround mip 1 RGBA8\n"
-        self.assertEqual(experiment.proof(self.directory, raw, text), experiment.decode(raw))
+        self.assertEqual(experiment.proof(self.directory, raw, text)[0], experiment.decode(raw))
         audit.write_text(json.dumps(dict(frame, frame=60, mode="async")))
         with self.assertRaises(ValueError):
             experiment.proof(self.directory, raw, text)
