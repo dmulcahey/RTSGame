@@ -507,8 +507,8 @@ namespace Crossing
             return count;
         }
 
-        // The server enforces physical separation. Retain Ridge's existing
-        // diamond assignment, with the lead identified by role instead of ID.
+        // The server enforces physical separation. Keep the diamond for
+        // small groups and allocate larger land formations in regions.
         public static int Write(DuelView view,IReadOnlyCollection<int> ids,int x,int y,Func<Directive,bool> send) =>
             Write(view,ids,x,y,send,false);
 
@@ -567,9 +567,34 @@ namespace Crossing
             var fit=new sbyte[(int)RidgeDesigns.Last+1];
             if (view.Layout.WorldScale && !water)
             {
-                int total=0;
+                long total=0;
                 foreach (var u in pending) total+=view.Layout.Scale.Gap(u.Kind,u.Kind);
-                pitch=Math.Max(pitch,total/pending.Count);
+                pitch=Math.Max(pitch,(int)(total/pending.Count));
+                if (pending.Count>RidgeFormation.LocalCapacity)
+                {
+                    var members=new List<RidgeFormation.Member>(pending.Count);
+                    var moving=new HashSet<int>();
+                    foreach (var u in pending)
+                    {
+                        moving.Add(u.Id);
+                        members.Add(new RidgeFormation.Member(u.Id,u.Kind,u.X,u.Y));
+                    }
+                    var occupied=new List<RidgeFormation.Member>();
+                    foreach (var u in view.Units)
+                        if (u.Seat==view.Seat && u.Health>0 && RidgeStats.Mobile(u.Kind) &&
+                            !RidgeStats.Marine(u.Kind) && !moving.Contains(u.Id))
+                            occupied.Add(new RidgeFormation.Member(u.Id,u.Kind,u.TargetX,u.TargetY));
+                    var plan=RidgeFormation.Assign(view.Layout.Scale,pitch,members,occupied,
+                        (kind,tx,ty)=>!Blocked(tx,ty) && RidgeConvoy.Fits(view.Layout,kind,tx,ty),
+                        (int)(sx/pending.Count),(int)(sy/pending.Count),x,y);
+                    int sent=0;
+                    foreach (var slot in plan.Assigned)
+                    {
+                        if (!send(new Directive(Maneuver.March,slot.Id,slot.X,slot.Y))) break;
+                        sent++;
+                    }
+                    return sent;
+                }
             }
             bool ClearSlot(Hull kind,int tx,int ty)
             {

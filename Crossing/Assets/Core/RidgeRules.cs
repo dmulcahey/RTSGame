@@ -878,14 +878,11 @@ namespace Crossing
             var visible = new List<Contact>(units.Count);
             var sensors=all || opening ? null : PrepareSensors(seat);
             Span<uint> observers=stackalloc uint[sensors?.Words ?? 0];
-            foreach (var u in units)
+            for (int i=0;i<units.Count;++i)
             {
+                var u=units[i];
                 if (opening && u.Seat!=seat) continue;
-                if (sensors!=null && u.Seat!=seat)
-                {
-                    var target=SensorBounds(u);
-                    sensors.Observers(observers,target.X,target.Y,target.Rim);
-                }
+                if (sensors!=null && u.Seat!=seat) sensors.Observers(this,i,observers);
                 if (!all && !RidgeVisible(seat,u,observers)) continue;
                 int x = Round(u.X), y = Round(u.Y);
                 var c = new Contact

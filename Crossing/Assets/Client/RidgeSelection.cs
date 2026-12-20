@@ -1,5 +1,6 @@
 #nullable enable
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using UnityEngine;
 
 namespace Crossing
@@ -17,12 +18,58 @@ namespace Crossing
             { What=what; Id=id; X=x; Y=y; }
         }
 
+        // WithEvents shares the published, viewer-filtered array. A replacement,
+        // even on the same tick, has its own index. Neither the index nor its
+        // weak key keeps an old frame or a previous sighting alive.
+        private static readonly ConditionalWeakTable<Contact[],ContactIndex> contacts = new();
+        private static readonly ConditionalWeakTable<Contact[],ContactIndex>.CreateValueCallback buildIndex =
+            units => new ContactIndex(units);
+
+        private sealed class ContactIndex
+        {
+            private readonly int first;
+            private readonly int[]? slots;
+            private readonly Dictionary<int,int>? sparse;
+
+            internal ContactIndex(Contact[] units)
+            {
+                // Reports have unique positive IDs but no required sort order.
+                int last=first=units[0].Id;
+                foreach (var unit in units)
+                {
+                    if (unit.Id<first) first=unit.Id;
+                    if (unit.Id>last) last=unit.Id;
+                }
+                // Use a direct table only when it fits in the space of one
+                // (ID, position) pair per contact. Zero denotes a missing ID.
+                int span=last-first+1;
+                if (span<=2*units.Length)
+                {
+                    slots=new int[span];
+                    for (int i=0;i<units.Length;i++) slots[units[i].Id-first]=i+1;
+                }
+                else
+                {
+                    sparse=new Dictionary<int,int>(units.Length);
+                    for (int i=0;i<units.Length;i++) sparse.Add(units[i].Id,i);
+                }
+            }
+
+            internal int Position(int id)
+            {
+                if (slots==null) return sparse!.TryGetValue(id,out int i) ? i : -1;
+                int offset=id-first;
+                return (uint)offset<slots.Length ? slots[offset]-1 : -1;
+            }
+        }
+
         internal static Contact? Find(DuelView view,int id)
         {
-            if (id>0)
-                foreach (var c in view.Units)
-                    if (c.Id==id && c.Health>0) return c;
-            return null;
+            if (id<=0) return null;
+            var units=view.Units;
+            if (units.Length==0) return null;
+            int index=contacts.GetValue(units,buildIndex).Position(id);
+            return index>=0 && units[index].Health>0 ? units[index] : null;
         }
 
         internal static void Prune(DuelView view,HashSet<int> selected) =>

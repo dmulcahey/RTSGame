@@ -1,0 +1,204 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        // Codec stress only. Use the same pending directive shape on every
+        // mobile, without simulating the path or inventing legal deployment.
+        internal void StageCapacityQueues(int count)
+        {
+            foreach (var actor in units)
+                if (RidgeStats.Mobile(actor.Kind))
+                {
+                    var order = new Directive(Maneuver.March, actor.Id, RidgeLayout.OriginX, 0,
+                        flags: OrderFlags.Append);
+                    actor.Orders = new Queue<Directive>(Enumerable.Repeat(order, count));
+                }
+        }
+    }
+
+    public static partial class DuelChecks
+    {
+        internal static void MatchCapacityChecks()
+        {
+            Scenario.Isolated(CapacityEnvelope);
+            CapacityDecisions();
+        }
+
+        private static void CapacityEnvelope()
+        {
+            var game = CapacityGame(CapacityRules(("fog", 0)), solo:false);
+            CapacityStart(game);
+            int before = game.ActorBytes().Length;
+            game.CapacityFixture(0, Hull.Worker, 1);
+            int worker = game.ActorBytes().Length - before;
+            for (int seat = 0; seat < RidgeMap.Players; ++seat)
+            {
+                var field = game.View(seat);
+                game.CapacityFixture(seat, Hull.Tower, RidgeCapacity.Sites - RidgeCapacity.SiteCount(field));
+                game.CapacityFixture(seat, Hull.Worker, RidgeCapacity.Mobile - RidgeRecruitment.From(field).Live);
+            }
+            game.Inherit(true, game.SourceSeed);
+            int roster = game.ActorBytes().Length, baseline = game.SaveState().Length;
+            int live = RidgeCapacity.Walkers;
+            const int queue = DirectiveCodec.QueueLimit;
+            const int entry = DirectiveCodec.Size + RecordedMatch.InputBytes;
+            long State(int mobile, int depth) => baseline + (long)(mobile - live) * worker +
+                (long)mobile * (sizeof(int) + depth * DirectiveCodec.Size);
+
+            // Include one Int32 per pending queue. Check before allocation.
+            Require(worker > 0 && State(live, queue) <= Duel.StateLimit, "Invalid actor size or checkpoint budget");
+            game.StageCapacityQueues(queue);
+            byte[] full = game.SaveState();
+            Require(full.Length == State(live, queue) && Duel.RestoreState(full).SaveState().SequenceEqual(full),
+                "Maximum pending orders lost on checkpoint restore");
+            using (var recording = game.Record())
+            {
+                var archive = RecordedMatch.Read(recording.Capture().Encode());
+                archive.Verify();
+                Require(archive.Staged && archive.Fork(game.Tick).SaveState().SequenceEqual(full),
+                    "Full roster replay drift");
+            }
+            var view = game.View(0);
+            using var body = new MemoryStream();
+            using var writer = new BinaryWriter(body);
+            DuelTransport.WriteReport(writer, 1, 1, view, view.Events, 0, Array.Empty<(long, RidgeOrderResult)>());
+            using var packed = new MemoryStream();
+            var delivery = DuelTransport.Pack(body, packed);
+            delivery.Position = 0;
+            using var reader = new BinaryReader(delivery);
+            var receiver = new DuelTransport.Receiver();
+            var restored = reader.ReadByte() switch
+            {
+                DuelTransport.Gzip => receiver.Unpack(reader, null, out _),
+                DuelTransport.Report => receiver.Read(reader, null, out _),
+                _ => throw new InvalidDataException("Unexpected recovery frame")
+            };
+            Require(restored.Units.Length == RidgeCapacity.Contacts &&
+                restored.Units.Sum(u => u.Orders.Length) == RidgeCapacity.Mobile * queue &&
+                restored.Units.All(u => u.Seat == 0 || u.Orders.Length == 0), "Recovery lost or leaked a queue");
+            game.StageCapacityQueues(queue + 1);
+            RejectRecording(() => game.SaveState(), "oversized actor queue");
+            Console.WriteLine($"PASS staged {live} mobiles, {view.Units.Length} contacts, worker {worker}, " +
+                $"actors {roster}, state {baseline}, full {full.Length}, recovery {body.Length}/{delivery.Length}, " +
+                $"order {DirectiveCodec.Size}, input {entry}, rejected {queue + 1}");
+            // Fixed map, fixed sites, added workers. These are projections,
+            // independent of available deployment, terrain and active routes.
+            foreach (int n in new[] { 256, 1000, 4000, 10000, 25000, 50000 })
+            {
+                long depth = (Duel.StateLimit - State(n, 0)) / (DirectiveCodec.Size * (long)n);
+                Console.WriteLine($"Projected mobiles {n}, state with empty queues {State(n, 0)}, " +
+                    $"full {State(n, queue)}, queue depth by bytes {Math.Min(queue, depth)}, " +
+                    $"one order per mobile costs {(long)n * entry} bytes, {n} input entries");
+            }
+        }
+
+        // Test-only byte splice. An empty block reuses the previous decision
+        // for that seat. The input ordinal survives even when no bytes change.
+        private static byte[] DecisionChange(byte[] prior, byte[] next)
+        {
+            if (prior.AsSpan().SequenceEqual(next)) return Array.Empty<byte>();
+            int prefix = 0, suffix = 0, shorter = Math.Min(prior.Length, next.Length);
+            while (prefix < shorter && prior[prefix] == next[prefix]) ++prefix;
+            while (suffix < shorter - prefix && prior[^(suffix + 1)] == next[^(suffix + 1)]) ++suffix;
+            using var data = new MemoryStream();
+            using var writer = new BinaryWriter(data);
+            writer.Write(prefix);
+            writer.Write(suffix);
+            writer.Write(next, prefix, next.Length - prefix - suffix);
+            return data.ToArray();
+        }
+
+        private static byte[] ApplyDecisionChange(byte[] prior, byte[] change)
+        {
+            if (change.Length == 0) return prior;
+            using var reader = new BinaryReader(new MemoryStream(change));
+            int prefix = reader.ReadInt32(), suffix = reader.ReadInt32();
+            var next = new byte[checked(prefix + change.Length - 2 * sizeof(int) + suffix)];
+            prior.AsSpan(0, prefix).CopyTo(next);
+            change.AsSpan(2 * sizeof(int)).CopyTo(next.AsSpan(prefix));
+            prior.AsSpan(prior.Length - suffix).CopyTo(next.AsSpan(next.Length - suffix));
+            return next;
+        }
+
+        private static void CapacityDecisions()
+        {
+            var game = CapacityGame(CapacityRules(("thinkTicks", 60), ("reactionTicks", 15)), solo:false);
+            using var recording = Scenario.Record(game, MatchRecording.DefaultSnapshotEvery,
+                MatchRecording.DefaultFingerprintEvery, seed:68231);
+            int opening = recording.CapturedBytes;
+            void Play(Duel d)
+            {
+                for (int seat = 0; seat < RidgeMap.Players; ++seat) d.Think(seat);
+                d.Step();
+            }
+            const int minute = 60 * Duel.Rate;
+            for (int i = 0; i < minute; ++i) Play(game);
+            Require(game.Tick == minute, "AI capacity case failed to advance");
+            byte[] file = recording.Capture().Encode();
+            var match = RecordedMatch.Decode(file);
+            var inputs = match.Inputs.ToArray();
+            var totals = new (int Count, int Changed, int Bytes, int Delta)[2];
+            var previous = new byte[RidgeMap.Players][];
+            var issued = new bool[RidgeMap.Players];
+            // Decode each segment from its own checkpoint. Preserve orders
+            // and marks verbatim so the normal reader can prove byte parity.
+            foreach (var mark in match.Marks.Where(m => m.State != null))
+            {
+                var anchor = Duel.RestoreState(mark.State!);
+                for (int seat = 0; seat < previous.Length; ++seat) previous[seat] = anchor.OpponentBytes(seat);
+                int end = Math.Min(mark.Tick + match.SnapshotEvery, match.EndTick);
+                int stop = match.Position(end, true);
+                for (int i = mark.Applied; i < stop; ++i)
+                {
+                    var item = inputs[i];
+                    int seat = item.Seat;
+                    if (item.Origin == InputOrigin.Controller && item.Tick != 0) issued[seat] = true;
+                    if (item.Origin != InputOrigin.Decision) continue;
+                    byte[] next = item.Data!;
+                    var delta = DecisionChange(previous[seat], next);
+                    ref var sum = ref totals[issued[seat] ? 1 : 0];
+                    ++sum.Count;
+                    if (delta.Length > 0) ++sum.Changed;
+                    sum.Bytes += next.Length;
+                    sum.Delta += delta.Length;
+                    previous[seat] = ApplyDecisionChange(previous[seat], delta);
+                    Require(previous[seat].SequenceEqual(next), $"Decision changed at tick {item.Tick}, seat {seat}");
+                    inputs[i] = new MatchInput(item.Tick, seat, item.Order, item.Origin, item.Accepted, previous[seat]);
+                    issued[seat] = false;
+                }
+            }
+            Require(totals[0].Count > totals[0].Changed && totals[0].Changed > 0 && totals[1].Count > 0 &&
+                totals.Sum(t => t.Count) == inputs.Count(i => i.Origin == InputOrigin.Decision),
+                "Missing changed, unchanged or order-issuing decisions");
+            var rebuilt = new RecordedMatch(inputs, match.Marks, match.SnapshotEvery, match.FingerprintEvery,
+                match.Seed, scale:match.Scale);
+            rebuilt.Verify();
+            Require(rebuilt.Encode().SequenceEqual(file), "Decision reconstruction changed the original archive");
+            int resume = match.SnapshotEvery + 2 * Duel.Rate;
+            var cursor = rebuilt.Open(resume);
+            Require(cursor.RestoredTick == match.SnapshotEvery, "Skipped midpoint checkpoint");
+            using var continuation = cursor.Game.Record();
+            for (int tick = resume; tick < minute; ++tick) Play(cursor.Game);
+            var tail = continuation.Capture();
+            Require(cursor.Game.SaveState().SequenceEqual(game.SaveState()) &&
+                tail.InputCount == match.InputCount - cursor.Applied, "Resumed controller state or count changed");
+            for (int i = 0; i < tail.InputCount; ++i)
+            {
+                var a = tail.Input(i);
+                var b = match.Input(i + cursor.Applied);
+                Require(a.Tick == b.Tick && a.Seat == b.Seat && a.Order.Equals(b.Order) && a.Origin == b.Origin &&
+                    a.Accepted == b.Accepted && a.Data.AsSpan().SequenceEqual(b.Data), "Resumed AI decision differs");
+            }
+            Console.WriteLine($"PASS one minute, opening {opening}, growth {recording.CapturedBytes - opening}, " +
+                $"file {file.Length}, {match.InputCount} inputs, {match.FingerprintCount} marks, " +
+                $"AI decisions (count, changed, full, splice) idle {totals[0]}, issued {totals[1]}, " +
+                $"checkpoint {cursor.RestoredTick}, resumed {resume}, matched {tail.InputCount} inputs");
+        }
+    }
+}

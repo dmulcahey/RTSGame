@@ -51,6 +51,7 @@ namespace Crossing
             ScaleBoundary(basis);
             ScaleInputs(basis);
             ScaleAdmission(basis);
+            FormationDestinations();
             Console.WriteLine($"PASS {basis.All.Count} scale keys, all faction roles, paired pads, Heavy bounds and isolated admission");
         }
 

@@ -9,37 +9,147 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // Scoped to one match. The test borrows a pool thread for a block
+        // and joins it before any visibility decision or next phase.
+        internal sealed class SensorRun : IDisposable
+        {
+            internal const int BlockRows=64;
+            private readonly CandidateGrid grid;
+            internal readonly int Owner=Environment.CurrentManagedThreadId;
+            internal readonly bool Available;
+            internal int Started, Joined, Fallback, NumericRows, Probes, WorkerRows;
+
+            internal SensorRun(Duel game,bool available=true)
+            {
+                grid=game.candidates??=new CandidateGrid();
+                Available=available;
+                grid.Attach(this);
+            }
+
+            internal void CheckOwner()
+            {
+                if (Environment.CurrentManagedThreadId!=Owner || Started!=Joined)
+                    throw new InvalidOperationException("Owner work overlapped sensor evaluation");
+            }
+
+            public void Dispose()
+            {
+                CheckOwner();
+                grid.Detach(this);
+            }
+        }
+
         private sealed partial class CandidateGrid
         {
             internal RidgePhase LastBuild => pass;
             internal int Probes=-1;
 
-            // Inputs are copied on the owner thread. Workers only read the
-            // frozen numeric index, with one output slice per query.
-            internal void CheckPartitions((int X,int Y,int Rim)[] inputs)
+            private sealed class SensorBlock
             {
-                var one=new uint[inputs.Length*Words];
-                var two=new uint[one.Length];
-                void Run(uint[] output,int first,int end)
+                internal readonly (int X,int Y,int Rim)[] Targets=new (int,int,int)[SensorRun.BlockRows];
+                internal uint[] Rows=Array.Empty<uint>();
+                internal int Count, Next, Seat;
+                internal bool Ready;
+            }
+            private SensorBlock? block;
+            internal SensorRun? Run;
+            internal void Attach(SensorRun run)
+            {
+                if (Run!=null) throw new InvalidOperationException("Nested sensor dispatch");
+                Run=run;
+                block=new SensorBlock();
+            }
+
+            internal void Detach(SensorRun run)
+            {
+                if (Run!=run) throw new InvalidOperationException("Wrong sensor owner");
+                Run=null;
+                block=null;
+                sensorRevision=-1;
+            }
+
+            partial void BeginSensorRows(int seat)
+            {
+                if (block==null) return;
+                Run!.CheckOwner();
+                block.Next=block.Count=0;
+                block.Seat=seat;
+            }
+
+            partial void Partition(Duel game,int index,Span<uint> rows,ref bool completed)
+            {
+                var work=block;
+                if (work==null) return;
+                var run=Run!;
+                run.CheckOwner();
+                // Gather on the owner. Consume results in the same order as
+                // RidgeView, even if the last row finished first.
+                if (work.Next==work.Count)
                 {
-                    for (int i=first;i<end;++i)
-                    {
-                        var q=inputs[i];
-                        Observers(output.AsSpan(i*Words,Words),q.X,q.Y,q.Rim);
-                    }
+                    work.Next=work.Count=0;
+                    for (int i=index;i<game.units.Count && work.Count<work.Targets.Length;++i)
+                        if (game.units[i].Seat!=work.Seat)
+                            work.Targets[work.Count++]=game.SensorBounds(game.units[i]);
+                    int size=work.Targets.Length*Words;
+                    if (work.Rows.Length<size) work.Rows=new uint[size];
+                    work.Ready=Dispatch(work,run);
                 }
-                Run(one,0,inputs.Length);
-                int middle=inputs.Length/2;
+                int next=work.Next++;
+                if (!work.Ready) return; // Use the normal direct query.
+                work.Rows.AsSpan(next*Words,Words).CopyTo(rows);
+                if (Probes>=0) CheckRow(game,index,rows);
+                completed=true;
+            }
+
+            // In the staged differential also compare every selected actor,
+            // including those after detection would have stopped scanning.
+            private void CheckRow(Duel game,int index,ReadOnlySpan<uint> actual)
+            {
+                Span<uint> direct=stackalloc uint[Words];
+                EvaluateSensor(game.SensorBounds(game.units[index]),direct);
+                var expected=new CandidateRows(direct,game.units.Count);
+                var selected=new CandidateRows(actual,game.units.Count);
+                int next;
+                do
+                {
+                    next=expected.Next();
+                    if (selected.Next()!=next)
+                        throw new InvalidOperationException($"Sensor row changed at actor {index}");
+                } while (next>=0);
+            }
+
+            private void EvaluateRows(SensorBlock work,int first,int end)
+            {
+                for (int i=first;i<end;++i)
+                    EvaluateSensor(work.Targets[i],work.Rows.AsSpan(i*Words,Words));
+            }
+
+            private bool Dispatch(SensorBlock work,SensorRun run)
+            {
+                run.NumericRows+=work.Count;
+                if (!run.Available || work.Count<2) { ++run.Fallback; return false; }
+                // Alternate which thread receives the long slice. Neither
+                // the completion order nor a single-row tail changes order.
+                int split=(run.Started&1)==0 ? 1 : work.Count-1;
                 var done=new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (!ThreadPool.QueueUserWorkItem(_ =>
                 {
-                    try { Run(two,middle,inputs.Length); done.SetResult(Environment.CurrentManagedThreadId); }
+                    try { EvaluateRows(work,split,work.Count); done.SetResult(Environment.CurrentManagedThreadId); }
                     catch (Exception error) { done.SetException(error); }
-                })) throw new InvalidOperationException("No sensor worker");
-                try { Run(two,0,middle); }
-                finally { done.Task.GetAwaiter().GetResult(); }
-                if (middle==0 || done.Task.Result==Environment.CurrentManagedThreadId || !one.SequenceEqual(two))
-                    throw new InvalidOperationException("Sensor partitions changed a candidate row");
+                })) { ++run.Fallback; return false; }
+                ++run.Started;
+                try { EvaluateRows(work,0,split); }
+                finally
+                {
+                    try
+                    {
+                        if (done.Task.GetAwaiter().GetResult()==run.Owner)
+                            throw new InvalidOperationException("No distinct sensor worker");
+                    }
+                    finally { ++run.Joined; }
+                }
+                run.WorkerRows+=work.Count-split;
+                return true;
             }
 
             // Retained backing payload, including unused pool capacity.
@@ -59,22 +169,26 @@ namespace Crossing
 
         internal RidgePhase LastCandidateBuild => candidates?.LastBuild ?? RidgePhase.Idle;
         internal bool SensorsCurrent => candidates?.Ready(this,RidgePhase.Idle)==true;
+        internal bool HasSensorRun => candidates?.Run!=null;
         partial void CountSensorProbe()
         {
             if (candidates is { Probes: >=0 } grid) ++grid.Probes;
+            if (candidates?.Run is SensorRun run) { run.CheckOwner(); ++run.Probes; }
         }
 
         internal (DuelView View,int Probes) SensorReport(int seat,bool scan,bool partitions=false)
         {
             var grid=candidates??=new CandidateGrid();
+            using var run=partitions ? new SensorRun(this) : null;
             grid.Sensors=!scan;
             grid.Probes=0;
             try
             {
                 var report=View(seat);
                 if (!scan && !SensorsCurrent) throw new InvalidOperationException("Sensor grid not exercised");
-                if (partitions)
-                    grid.CheckPartitions(units.Where(u=>u.Seat!=seat).Take(64).Select(SensorBounds).ToArray());
+                if (run!=null && (run.Joined==0 || run.NumericRows!=units.Count(u=>u.Seat!=seat) ||
+                    run.Fallback!=(run.NumericRows%SensorRun.BlockRows==1 ? 1 : 0)))
+                    throw new InvalidOperationException("Incomplete partitioned sensor report");
                 return (report,grid.Probes);
             }
             finally { grid.Sensors=true; grid.Probes=-1; }
@@ -288,18 +402,193 @@ namespace Crossing
             long revision=game.Revision;
             var before=game.SaveState();
             var reference=game.SensorReport(seat,true);
-            var local=game.SensorReport(seat,false,partitions);
+            var local=game.SensorReport(seat,false);
             var packet=SeatPacket(local.View);
             Require(SeatPacket(reference.View).SequenceEqual(packet) && revision==game.Revision &&
                 before.SequenceEqual(game.SaveState()),$"Sensor report changed seat {seat} at {game.Tick}");
             Require(local.Probes<=reference.Probes,"Local sensors added sight tests");
             if (partitions)
             {
+                var two=game.SensorReport(seat,false,true);
+                Require(SeatPacket(two.View).SequenceEqual(packet) && two.Probes==local.Probes &&
+                    !game.HasSensorRun && before.SequenceEqual(game.SaveState()),"Partitioned sensor report changed");
                 Require(local.Probes<reference.Probes,"Full formation did not remove sight tests");
                 Console.WriteLine($"Sensor seat={seat} tick={game.Tick} probes={reference.Probes}->{local.Probes} " +
                     $"workers=1/2 packet={ScenarioFiles.Hash(packet)}");
             }
             return local.View;
+        }
+
+        // Unstaged match. Both headquarters pay for their scouts, dispatch
+        // them through real doors and rally on opposite approaches.
+        private static RecordedMatch PlayedSensors()
+        {
+            var cfg=CapacityRules(("fog",1),("startAlloy",2000),("Scout.ticks",30),("Scout.speedMm",3000),
+                ("speedPercent",200),("sightPercent",200),("weatherTicks",0));
+            var one=CapacityGame(cfg,false);
+            var two=CapacityGame(cfg,false);
+            using var a=one.Record(120,30,watch:true,seed:68231);
+            using var b=two.Record(120,30,watch:true,seed:68231);
+            using var run=new Duel.SensorRun(two);
+            const int scouts=23;
+            foreach (var game in new[]{one,two})
+            {
+                CapacityStart(game);
+                for (int seat=0;seat<RidgeMap.Players;++seat)
+                {
+                    var v=game.View(seat);
+                    int hq=v.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Base).Id;
+                    var point=v.Layout.Approach(0,seat);
+                    Scenario.Order(game,seat,new Directive(Maneuver.Rally,hq,point.X,point.Y));
+                    for (int i=0;i<scouts+seat;++i)
+                        Scenario.Order(game,seat,new Directive(Maneuver.Train,hq,(int)Hull.Scout));
+                }
+            }
+            Require(run.NumericRows==0 && !two.SensorsCurrent,"Opening bypassed the short scan");
+            int expected=one.ActorMembership.Field+2*scouts+1;
+            int contacts=0, moving=0;
+            for (int step=0;step<60*Duel.Rate;++step)
+            {
+                one.Step(); two.Step();
+                if (one.Tick%Duel.Rate!=0) continue;
+                contacts=moving=0;
+                for (int seat=0;seat<RidgeMap.Players;++seat)
+                {
+                    var v=one.View(seat);
+                    Require(SeatPacket(v).SequenceEqual(SeatPacket(two.View(seat))),
+                        $"Live seat {seat} drift at {one.Tick}");
+                    if (v.Units.Any(c=>c.Seat!=seat)) ++contacts;
+                    moving+=v.Units.Count(c=>c.Seat==seat && c.Kind==Hull.Scout && c.State==Work.Move);
+                }
+                Require(one.SaveState().SequenceEqual(two.SaveState()),$"Live authority drift at {one.Tick}");
+                if (one.ActorMembership.Field==expected && contacts==RidgeMap.Players && moving>0) break;
+            }
+            Require(one.ActorMembership.Field==expected && contacts==RidgeMap.Players && moving>0 && run.Joined>0,
+                $"Paid scouts at {one.Tick} actors={one.ActorMembership.Field}/{expected} contacts={contacts} moving={moving}");
+            var bytes=a.Capture().Encode();
+            Require(bytes.SequenceEqual(b.Capture().Encode()),"Paid opening histories changed");
+            var played=RecordedMatch.Decode(bytes);
+            played.Verify();
+            Require(!played.Staged && played.Seed==68231,"Sensor opening used a fixture");
+            Console.WriteLine($"Sensor paid tick={one.Tick} actors={expected} movingScouts={moving} " +
+                $"inputs={played.InputCount} batches={run.Joined} archive={ScenarioFiles.Hash(bytes)}");
+            return played;
+        }
+
+        private static void SensorTrace()
+        {
+            var opening=PlayedSensors();
+            var practice=opening.Practice(opening.EndTick);
+            using var origin=practice.Record(12,3,watch:true);
+            var prefix=origin.Capture();
+            var one=prefix.Fork(prefix.EndTick);
+            var two=prefix.Fork(prefix.EndTick);
+            using var a=one.Continue(prefix);
+            using var b=two.Continue(prefix);
+            int stops=0;
+            void Same()
+            {
+                ++stops;
+                // Solo only sends the player packet. Compare the controller's
+                // filtered contact order locally, including acquisition IDs.
+                Require(SeatPacket(one.View(0)).SequenceEqual(SeatPacket(two.View(0))) &&
+                    one.View(1).Units.Select(c=>(c.Id,c.X,c.Y,c.Sighting,c.SeenFrom,c.SeenAfter))
+                    .SequenceEqual(two.View(1).Units.Select(c=>(c.Id,c.X,c.Y,c.Sighting,c.SeenFrom,c.SeenAfter))),
+                    $"Sensor report drift at {one.Tick}/{a.InputCount}");
+                Require(a.InputCount==b.InputCount && one.Operation==two.Operation &&
+                    one.SaveState().SequenceEqual(two.SaveState()),$"Sensor authority drift at stop {stops}");
+            }
+            void OrderBoth(int seat,Directive order,bool expected=true)
+            {
+                Require(one.Apply(seat,order)==expected && two.Apply(seat,order)==expected,
+                    $"Sensor trace order {order.Action} at {one.Tick}");
+                Same();
+            }
+            void StepBoth()
+            {
+                one.Think(1); two.Think(1);
+                one.Step(); two.Step(); Same();
+            }
+            using (var unavailable=new Duel.SensorRun(two,false))
+            {
+                Same();
+                Require(unavailable.Fallback==RidgeMap.Players && unavailable.Started==0,
+                    "Unavailable worker did not take the direct path");
+            }
+            int pending;
+            var run=new Duel.SensorRun(two);
+            using (run)
+            {
+                for (int i=0;i<4;++i) StepBoth();
+                OrderBoth(0,new Directive(Maneuver.Pause,1));
+                int held=one.Tick;
+                StepBoth();
+                OrderBoth(1,new Directive(Maneuver.Pause),false);
+                OrderBoth(0,new Directive(Maneuver.Tune,RidgeConfig.FogIndex,0,one.ConfigRevision));
+                Require(!two.SensorsCurrent,"Fog-off report retained sensor work");
+                OrderBoth(0,new Directive(Maneuver.Tune,RidgeConfig.FogIndex,1,one.ConfigRevision));
+                OrderBoth(0,new Directive(Maneuver.Step));
+                pending=a.InputCount;
+                Require(one.Tick==held && two.StepPending,"Paused inputs advanced the sensor clock");
+                var cold=Duel.RestoreState(two.SaveState());
+                Require(!cold.HasSensorRun && !cold.SensorsCurrent,"Restored a worker or frozen sensor read");
+                using (var resumed=new Duel.SensorRun(cold))
+                {
+                    cold.Think(1); cold.Step(); StepBoth();
+                    Require(cold.Tick==held+1 && cold.Paused && cold.SaveState().SequenceEqual(one.SaveState()) &&
+                        SeatPacket(cold.View(0)).SequenceEqual(SeatPacket(Duel.RestoreState(one.SaveState()).View(0))) &&
+                        resumed.Joined>0,"Saved step or fresh sensor ownership diverged");
+                }
+                OrderBoth(0,new Directive(Maneuver.Pause,0));
+                for (int i=0;i<20;++i) StepBoth();
+            }
+            Require(!two.HasSensorRun && run.Joined>2 && run.Joined==run.Started && run.Probes>0 &&
+                run.WorkerRows>0 && run.WorkerRows<run.NumericRows,"Unjoined or unused sensor partition");
+            Same();
+            using (var again=new Duel.SensorRun(two))
+            {
+                Same();
+                Require(again.Joined==RidgeMap.Players,"Sensor dispatch did not re-enter");
+            }
+            var bytes=a.Capture().Encode();
+            Require(bytes.SequenceEqual(b.Capture().Encode()),"Recorded command, result or tick trace changed");
+            var played=RecordedMatch.Decode(bytes);
+            played.Verify();
+            Require(!played.Staged && played.Fork(prefix.EndTick+4,pending).StepPending,
+                "Replay lost the pending step");
+            SensorPlayback(played,prefix);
+            Console.WriteLine($"Sensor live actors={one.ActorMembership.Field} ticks={prefix.EndTick}..{one.Tick} " +
+                $"inputs={played.InputCount} stops={stops} batches={run.Joined} workerRows={run.WorkerRows}/{run.NumericRows} " +
+                $"probes={run.Probes} archive={ScenarioFiles.Hash(bytes)} state={played.FinalFingerprint}");
+        }
+
+        private static void SensorPlayback(RecordedMatch played,RecordedMatch prefix)
+        {
+            var direct=new RidgeWatch(played);
+            var split=new RidgeWatch(played);
+            foreach (int speed in new[]{10,37,80})
+            {
+                foreach (var watch in new[]{direct,split})
+                {
+                    watch.Seek(prefix.EndTick,prefix.InputCount);
+                    watch.SpeedTenths=speed;
+                    watch.PlaybackPaused=false;
+                }
+                using var run=new Duel.SensorRun(split.WatchFixture);
+                for (int frame=0;frame<60 && !direct.Finished;++frame)
+                {
+                    direct.Advance(33791);
+                    split.Advance(973);
+                    split.Advance(32818);
+                    Require(direct.Tick==split.Tick && direct.Applied==split.Applied &&
+                        direct.WatchFixture.SaveState().SequenceEqual(split.WatchFixture.SaveState()) &&
+                        SeatPacket(direct.Observe(0)).SequenceEqual(SeatPacket(split.Observe(0))),
+                        $"Observation schedule changed the replay at {speed}/{frame}");
+                }
+                Require(direct.Finished && split.Finished && run.Joined>0 &&
+                    ScenarioFiles.Hash(split.WatchFixture.SaveState())==played.FinalFingerprint,
+                    $"Sensor replay did not settle at {speed}");
+            }
         }
 
         private static void SensorChecks()
@@ -388,6 +677,7 @@ namespace Crossing
             Scenario.Isolated(() =>
             {
                 CapacityGame().CheckCandidateCells();
+                SensorTrace();
                 SensorChecks();
                 var scale=RidgeScale.Default;
                 var survey=RidgeMap.Generate(68231);

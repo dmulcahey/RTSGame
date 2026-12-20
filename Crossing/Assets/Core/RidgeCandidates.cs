@@ -76,6 +76,7 @@ namespace Crossing
             internal void BuildSensors(Duel game,int seat)
             {
                 Reset(game);
+                BeginSensorRows(seat);
                 sight=0;
                 for (int i=0;i<game.units.Count;++i)
                 {
@@ -89,8 +90,22 @@ namespace Crossing
                 sensorRevision=game.Revision;
             }
 
-            internal void Observers(Span<uint> rows,int x,int y,int rim) =>
-                Targets(rows,x,y,sight+rim);
+            // Both the direct path and a partition use this numeric query.
+            // Only the owner gathers bounds and interprets the returned rows.
+            private void EvaluateSensor((int X,int Y,int Rim) target,Span<uint> row) =>
+                Targets(row,target.X,target.Y,sight+target.Rim);
+
+            // Only the checks supply a partition. Production has no buffer,
+            // selector or worker to initialize, schedule or join.
+            partial void BeginSensorRows(int seat);
+            partial void Partition(Duel game,int index,Span<uint> rows,ref bool completed);
+
+            internal void Observers(Duel game,int index,Span<uint> rows)
+            {
+                bool completed=false;
+                Partition(game,index,rows,ref completed);
+                if (!completed) EvaluateSensor(game.SensorBounds(game.units[index]),rows);
+            }
 
             internal void Build(Duel game,RidgePhase phase)
             {
