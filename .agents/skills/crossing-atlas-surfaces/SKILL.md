@@ -17,7 +17,7 @@ Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/library/uses.py Crossing/A
 
 Inspect `consumers`, `unknown`, `mesh_export` and `review` even after exit zero. For a STOP comparison inspect `comparison.coverage`, `misses`, `verification`, `observed` and `unobserved`. Confirm every predicted consumer is present before narrowing. “Observed draws covered” can mean only three of 22 consumers appeared. Use `--full` to expand unknowns. A missing submitted part, unresolved runtime binding or absent observation prevents narrowing. Trace the indirect binding and verify the full affected assembly. Matching native files can survive an obsolete review.
 
-For packed attributes and native UVs edit the linked [Blender master](../../../Crossing/Tools/KitTransfer/Blender/Masters.md). Keep Unity materials as the runtime reference. Check shader response on both sides of every affected `lod` boundary. Preserve other levels and their manual overrides.
+For packed attributes and native UVs edit the linked [Blender master](../../../Crossing/Tools/KitTransfer/Blender/Masters.md). Keep Unity materials as the runtime reference. Check shader response on both sides of affected [level changes](../../../Crossing/Tools/KitTransfer/Blender/Masters.md#add-detail-levels). Prefabs use relative screen height. Instanced bodies use projected pixels with hysteresis. Preserve other levels and their manual overrides.
 
 ## Choose one operation
 
@@ -27,12 +27,12 @@ For packed attributes and native UVs edit the linked [Blender master](../../../C
 | Material assignment | Verify renderer, slot and appearance with original mesh hashes |
 | Texture contents | [Reimport the mapped texture](references/texture-authoring.md), inspect settings, mips and seams |
 | Bake-only UV | Rebake, preserve original geometry as a control and compare native streams |
-| Native UV | Regenerate the affected levels, inspect split corners and [channel map](../../../Crossing/Tools/KitTransfer/Blender/Channels.md) |
+| Native UV | Regenerate affected levels and inspect split corners. Use [registered channels](../../../Crossing/Tools/KitTransfer/TRANSFER.md#edit-one-master) or [dedicated Heavy and Cutwater writers](../../../Crossing/Tools/KitTransfer/Blender/Channels.md) |
 | Vertex tint | [Transfer changed attributes](../../../Crossing/Tools/KitTransfer/TRANSFER.md#edit-one-master) even with identical positions |
 | Shader or include | Compile affected player variants and verify [shader inputs](references/shader-integration.md) |
 | Lighting | Compare [matched lighting and restoration](references/lighting-response.md) with a neighbouring control |
 
-Consult the [material library](references/material-contract.md) for a shared finish. For the conifer UV recipe `Crossing/Tools/python.sh --atlas Crossing/Tools/KitTransfer/conifers.py` compares native tiers in memory. Route event behavior to [effects](../crossing-atlas-effects/SKILL.md).
+For a registered Walker surface edit use `--allow WalkerCU_LOD0=uv1` on that level. Detail uses `uv2`. The rigid layout has a single UV stream, `uv0`. Consult the [material library](references/material-contract.md) for a shared finish. For the conifer UV recipe `Crossing/Tools/python.sh --atlas Crossing/Tools/KitTransfer/conifers.py` compares native tiers in memory. Route event behavior to [effects](../crossing-atlas-effects/SKILL.md).
 
 ## Recheck the affected views
 

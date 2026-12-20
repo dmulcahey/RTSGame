@@ -254,7 +254,7 @@ def resource_for(args):
     return "gpu" if args.gpu else "player"
 
 
-def prepare_case(args, folder, recording):
+def prepare_case(args, folder, recording, player_hash):
     folder.mkdir(mode=0o700, parents=True)
     config = dict(vars(args))
     del config["gpu"], config["timing"]
@@ -262,7 +262,7 @@ def prepare_case(args, folder, recording):
     plan = None
     if args.sequence:
         try:
-            plan = stops.bind(folder, Path(args.sequence), recording, PLAYER, ROOT)
+            plan = stops.bind(folder, Path(args.sequence), recording, PLAYER, ROOT, player_hash)
             if args.compare:
                 stops.compatible(Path(args.compare), folder)
             config = dict(config, sequence=str(folder / "sequence.json"))
@@ -353,23 +353,12 @@ def inventory(path):
 
 def reference(root, keys):
     """Only successful captures are controls. Recheck their actual pixels in the analysis slot."""
-    path = root / "receipt.json"
-    raw = stops.read(path)
-    require(stops.sha(raw) == stops.read(root / "receipt.sha256").decode().strip(), "Changed Watch receipt")
-    data = json.loads(raw)
-    require(data["version"] == 1 and data["complete"] is True and data["mode"] == "capture"
-            and stops.valid_hash(data["player"])
-            and data["failures"] == 0 and data["expected"] == keys
-            and [r["key"] for r in data["results"]] == keys, "Incomplete or mismatched Watch control")
+    data = stops.batch_receipt(root)
+    require(data["complete"] is True and data["failures"] == 0 and data["expected"] == keys,
+            "Incomplete or mismatched Watch control")
     for result in data["results"]:
         folder = root / result["key"]
-        saved = stops.read(folder / "summary.json")
-        report = json.loads(saved)
-        require(folder.resolve() == folder and result["status"] == 0 and not (folder / "failure.json").exists()
-                and result["identity"] == digest(folder / "identity.json")
-                and result["summary"] == stops.sha(saved) and result["frames"] == len(result["labels"])
-                and all(result[k] == report[k] for k in ("source", "sequence", "metadata", "frames")),
-                f"Changed Watch control {folder}")
+        stops.retained(folder, data)
     return data
 
 
@@ -397,7 +386,7 @@ class Sequence:
         return plan
 
 
-def prepare_sequence(row, opts, stamp):
+def prepare_sequence(row, opts, stamp, player):
     key, out = row["key"], opts.output / row["key"]
     replay = (opts.batch.parent / row["replay"]).resolve(strict=True)
     request = (opts.batch.parent / row["sequence"]).resolve(strict=True)
@@ -423,7 +412,7 @@ def prepare_sequence(row, opts, stamp):
             stops.compatible(Path(args.compare), folder)
     else:
         folder = out
-        config, _ = prepare_case(args, folder, source)
+        config, _ = prepare_case(args, folder, source, player)
     inputs = dict(source=source, request=stops.sha(raw), identity=digest(folder / "identity.json"),
                   resource=resource_for(args), labels=spec["expected"])
     job = Sequence(key, out, folder, args, inputs, config, stamp)
@@ -448,8 +437,7 @@ def run_sequence(job):
             summary = stops.verify(folder, source, plan) if job.config else stops.recheck(folder, source)
             if args.compare:
                 summary["comparison"] = stops.compare(Path(args.compare), folder)
-            report = job.output / "summary.json"
-            report.write_text(json.dumps(summary, indent=2))
+            report = save_summary(job.output, summary)
             result.update(status=0, summary=digest(report), metadata=summary["metadata"],
                           frames=summary["frames"], sequence=summary["sequence"])
     except (Exception, SystemExit) as exc:
@@ -495,7 +483,7 @@ def batch(opts):
         check_player(opts.dry_run)
         stamp, player = player_stamp(), player_stamp(contents=True)
     opts.output.mkdir(mode=0o700, parents=True)
-    jobs = [prepare_sequence(row, opts, stamp) for row in data["cases"]]
+    jobs = [prepare_sequence(row, opts, stamp, player) for row in data["cases"]]
     for root, control in controls.items():
         require(control["player"] == player, "Different diagnostic player")
         for job, prior in zip(jobs, control["results"]):
@@ -541,6 +529,14 @@ def batch(opts):
     return int(status["failures"] != 0)
 
 
+def save_summary(folder, result):
+    report = folder / "summary.json"
+    report.write_text(json.dumps(result, indent=2))
+    if "identity" in result:
+        (folder / "summary.sha256").write_text(digest(report) + "\n")
+    return report
+
+
 def main():
     args = parse_case()
     if hasattr(args, "batch"):
@@ -558,21 +554,30 @@ def main():
         raise SystemExit("Choose a private output directory outside the checkout")
     args.output = str(folder)
     recording = digest(Path(args.replay)) if args.replay else None
-    config, plan = prepare_case(args, folder, recording)
+    stamp = player_stamp() if args.sequence else None
+    config, plan = prepare_case(args, folder, recording, player_stamp(contents=True) if stamp else None)
     if args.dry_run:
         print(folder / "sequence.json")
         return
     player = digest(PLAYER)
+    binding = digest(folder / "identity.json") if stamp else None
     def available():
         toolchain.scratch(folder, Path(args.replay).stat().st_size if args.replay else 1)
         if (not os.access(PLAYER, os.X_OK) or digest(PLAYER) != player or
                 args.replay and digest(Path(args.replay)) != recording):
             raise ValueError("Recording or player changed during preparation. Start a new case.")
+        if stamp:
+            require(player_stamp() == stamp and digest(folder / "identity.json") == binding
+                    and digest(Path(args.sequence)) == digest(folder / "request.json"),
+                    "Player, request or binding changed during capture")
+            stops.bound(folder, recording, plan)
     available()
     try:
         capture(args, folder, config, plan, available)
         if args.sequence:
-            result = stops.verify(folder, digest(Path(args.replay)), plan)
+            available()
+            result = stops.verify(folder, recording, plan)
+            require(result.get("identity") == binding, "Sequence identity changed during analysis")
             if args.compare:
                 result["comparison"] = stops.compare(Path(args.compare), folder)
         elif args.replay:
@@ -586,9 +591,7 @@ def main():
         if args.sequence:
             stops.failure(folder, exc)
         raise
-    report = folder / "summary.json"
-    report.write_text(json.dumps(result, indent=2))
-    print(report)
+    print(save_summary(folder, result))
 
 
 if __name__ == "__main__":

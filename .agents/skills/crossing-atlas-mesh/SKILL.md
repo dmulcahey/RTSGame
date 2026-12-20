@@ -39,7 +39,7 @@ The supported [component keys](../../../Crossing/Tools/Scale.md#fit-inputs-and-g
 
 Recheck retained evidence and the affected analyzer first. Try a supported fit in one prepared player or inspect the source. Generate only changed geometry or attributes. Reuse an owned warm [authoring workspace](../../../Crossing/Tools/KitTransfer/TRANSFER.md) for intermediate imports. Rebuild a diagnostic player only for changed dependencies. Independently reopen the chosen production result in a clean project and check every required level and consumer in game.
 
-Use [scheduled offscreen work](../../../Crossing/Tools/Scheduling.md), one writer per master, project and output. Keep private evidence outside Git. The [case runner](../../../Crossing/Tools/Atlas/README.md#verify-independent-checks-together) needs configured recipes. Seven private cases exist. A design lookup does not create one.
+Use [scheduled offscreen work](../../../Crossing/Tools/Scheduling.md), one writer per master, project and output. Keep private evidence outside Git. The [case runner](../../../Crossing/Tools/Atlas/README.md#verify-independent-checks-together) needs configured recipes. Seven private cases exist. A design lookup does not create one. The example below checks **archived captures only**. Use the current Blender pair and Watch for a changed assembly.
 
 ```sh
 A=Crossing/Tools/Atlas/atlas
@@ -56,7 +56,7 @@ do
 done
 ```
 
-Keep the same case directory. Read `geometry` and `geometry_holds` in the operation report and fresh state. A completed comparison can reject geometry. Missing verdicts prove nothing. Check `status`, `visual_verdict` and `review_scope` in state. Use `"$A" inspect ID --cases "$branch"` for dependencies and `open_defects`. For historical decisions consult the matching saved report or `review` check note. Keep completed evidence on retry.
+Keep the same case directory. Read `geometry` and `geometry_holds` in the operation report and fresh state. A completed comparison can reject geometry. Missing verdicts prove nothing. Match `reviewed_revision` to `revision`. Check `status`, `visual_verdict`, `review_scope` and the independent `complete_review` and `unity` records. Treat `recorded_visual_verdict` as historical. Use `"$A" inspect ID --cases "$branch"` for dependencies and `open_defects`. For historical decisions consult the matching saved report or `review` check note. Keep completed evidence on retry.
 
 The [LOD catalogue](../../../Crossing/Assets/Resources/RidgeLod.json) declares one to eight levels per kit. Check each consumer’s `lod`, including motion, shadow and reflection. Use [derive and stage](../../../Crossing/Tools/KitTransfer/Blender/Masters.md#add-detail-levels) for registered additions. Preserve overrides. Verify [natural zoom](../../../Crossing/Tools/Atlas/inspection/README.md#inspect-natural-display-transitions) on approach and retreat. Leave population tuning to Wave 10.
 

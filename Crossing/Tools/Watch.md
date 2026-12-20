@@ -52,13 +52,20 @@ Keep this `west.json` for the [sequence example](#compare-a-sequence-of-settled-
 
 For level changes use [natural transition inspection](Atlas/inspection/README.md#inspect-natural-display-transitions). Stage `--watch --lod` in the disposable build before capturing the seed. A normal retained Watch sequence can supply a camera and recording but lacks those extra measurements.
 
-Use a fresh disposable copy under `/private/tmp` with the same game inputs as the recording. Every `--sequence` capture requires the Watch overlay installed by `stage.py --watch` before the diagnostic build. Channel inspection is optional. Keep it separate from ordinary builds and timed runs. Keep the plans, both seats' reports, command histories and output private. Use the [pinned project Python](dependencies/README.md#python) for the analyzer and the offscreen launcher. It provides NumPy and Pillow.
+Use a fresh [disposable workspace](dependencies/README.md#use-a-disposable-workspace) under `/private/tmp` with the same game inputs as the recording. Follow the linked create and verify steps through saving the pristine `.crossing-source.json` and verification result outside the copy. Keep plans, both seats' reports, command histories and output private. The [pinned project Python](dependencies/README.md#python) provides NumPy and Pillow.
 
 ```sh
-cd "$scratch"
-Crossing/Tools/python.sh Crossing/Tools/Atlas/inspection/stage.py "$PWD/Crossing" --watch
+cd "${copy:?Set the verified workspace root}" || exit 1
+Crossing/Tools/python.sh -B Crossing/Tools/Atlas/inspection/stage.py "$PWD/Crossing" --watch
+```
+
+Every `--sequence` capture needs this overlay. Before building, compare the exact source changes against the saved seal. Match paths and SHA-256 values under `Crossing/` to `AtlasInspection/staged.json`. Expect three shader edits and five C# additions. With `--lod`, also expect `WatchLod.cs` and edits to `RidgeCompany.cs` and `RidgeRoles.cs`. Inspect the originals saved beside the receipt and stop on unrelated changes. The staged copy deliberately differs from its seal. Ordinary workspace `verify` checks the pristine inputs and `reset` only clears fixture state on an intact copy. Neither validates nor undoes staging.
+
+```sh
 Crossing/Tools/editor.sh diagnostics
 ```
+
+Retain the overlay receipt and diagnostic build identity with the capture. Check each overlay file against `staged.json`, then match that receipt’s digest, player bundle, executable and DLLs against `identity.json` before reuse. Keep this copy separate from ordinary builds and timed runs. Retire it through the workspace owner after shutdown.
 
 The plan takes the JSON from [scenario replay](../Tests/SCENARIOS.md) directly. Resolve named actors with a case that specifies the opening tick, perspective and actor names. Keep the full replay result for independent checks of the fingerprint, map, effective rules and recorded pause. The nested `cursor` alone supplies the position and actors for earlier recordings. After a Tune command regenerate the replay receipt with the current scenario reader. Retain the original recording.
 
@@ -98,7 +105,11 @@ Pin the exact ordered `expected` labels before capture. Begin with one probe per
 * When comparing West and East at one operation, add a `privacy` group with one shot per perspective. Include All once if present. A second look from West can be a separate shot outside that group. For example, use `"privacy": [["west","east"]]` even if `west-return` follows.
 * For a channel control, set `inspect` on the shot and include a top-level [inspection preset](Atlas/inspection/README.md) object as `inspection`. Match each case's `view` to the shot name. Begin and end with unchanged `final` cases, change one layer between them and append the labels `SHOT-inspect-CASE` to `expected`. Keep a fixed camera. Ordinary and through-inspection images have separate baselines.
 
-The comparison requires matching versions, source, plan and player. A shifted view, obscured subject or missing geometry cannot establish a visual pass. Keep discrepancies and changed versions for review. Never replace the prior evidence automatically. Run `Crossing/Tools/python.sh Crossing/Tools/test_watch_stops.py` for fabricated controls.
+Keep the whole capture directory. New sequence captures bind the player bundle, executable, managed assemblies, overlays, harness, recording and plan in `identity.json`. The version 2 `summary.json` pins that file, and `summary.sha256` pins the summary. Keep batch members with the original parent `receipt.json` and `receipt.sha256`. Preserve these checksums independently with the review evidence. They detect changes against the retained receipts and provide no authentication if all copies are replaced.
+
+Read `binding.scope` after `--verify-sequence` and `comparison.binding.scope` for its baseline. `sequence` and `batch` identify the original receipt used. `binding.player` is the capture-time bundle digest. Offline verification makes no claim about the installed player or current source. `historical-unpinned` means only the recording, retained instructions, frame data and assertions could be rechecked. The player and harness remain unverified even when two historical images match. Keep the originals and recapture with a qualified player when that identity matters.
+
+Use `--compare` for exact reproduction with matching versions, source, plan and player. A shifted view, obscured subject or missing geometry cannot establish a visual pass. Keep discrepancies and changed versions for review. Never replace the prior evidence automatically. Run `Crossing/Tools/python.sh Crossing/Tools/test_watch_stops.py` for fabricated controls.
 
 ## Batch independent functional sequences
 

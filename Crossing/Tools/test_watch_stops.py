@@ -3,6 +3,7 @@ import copy
 from contextlib import redirect_stdout
 import io
 import json
+import shutil
 import struct
 import tempfile
 import unittest
@@ -247,6 +248,89 @@ class StopTests(unittest.TestCase):
                                           failures=0, expected=spec['expected'], results=[row])))
         (self.out.parent/'receipt.sha256').write_text(watch.digest(receipt))
         return ['--batch', str(plan), '--verify-batch', str(self.out.parent), '--output']
+
+    def test_retained_sequence_uses_available_batch_pins_or_marks_historical_scope(self):
+        self.stored_batch()
+        old = self.out.parents[1]/'old'
+        shutil.copytree(self.out, old)
+        self.assertEqual(stops.recheck(old, self.source)['binding'],
+                         dict(scope='historical-unpinned', player=None))
+        self.assertEqual(stops.recheck(self.out, self.source)['binding'], dict(scope='batch', player='a'*64))
+        receipt = self.out.parent/'receipt.json'
+        original = receipt.read_bytes()
+        receipt.write_bytes(original+b' ')
+        with self.assertRaisesRegex(ValueError, 'Changed Watch receipt'):
+            stops.recheck(self.out, self.source)
+        receipt.write_bytes(original)
+        identity = self.out/'identity.json'
+        identity.write_bytes(stops.canonical(dict(json.loads(identity.read_bytes()), inputs={'The Crossing':'a'*64})))
+        with self.assertRaisesRegex(ValueError, 'Changed Watch binding'):
+            stops.recheck(self.out, self.source)
+
+    def test_standalone_capture_pins_player_and_inputs_on_both_sides_of_comparison(self):
+        root = self.out.resolve()
+        replay, project, first, repeat = root/'game.rcm', root/'project', root/'first', root/'repeat'
+        replay.write_bytes(b'synthetic')
+        self.cursor['sourceSha256'] = self.source = watch.digest(replay)
+        self.synthetic()
+        player = project/'Diagnostics.app/Contents/MacOS/The Crossing'
+        managed = player.parents[1]/'Resources/Data/Managed'
+        overlays = {}
+        for path in ['Client/WatchSequence.cs', 'Client/AtlasInspection.cs', 'Client/AtlasDrawWitness.cs',
+                     'Core/WatchSequenceCore.cs','Client/WatchDiagnostics.cs','Client/WatchReplayDiagnostics.cs']:
+            f = project/'Crossing/Assets'/path
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(path)
+            overlays['Assets/'+path] = watch.digest(f)
+        (project/'AtlasInspection').mkdir()
+        (project/'AtlasInspection/staged.json').write_bytes(stops.canonical(overlays))
+        player.parent.mkdir(parents=True)
+        player.write_bytes(b'test')
+        player.chmod(0o700)
+        managed.mkdir(parents=True)
+        for name in ('Assembly-CSharp.dll','Crossing.Core.dll','Crossing.Link.dll'):
+            (managed/name).write_bytes(b'ReplaySequence StopFingerprint')
+
+        def capture(args, folder, config, plan, available):
+            available()
+            for filename in ['frames.jsonl','progress.jsonl',*(n+'.png' for n in self.spec['expected'])]:
+                shutil.copyfile(root/filename, folder/filename)
+
+        command = ['watch.py', '--replay', str(replay)]
+        record = command+['--sequence',str(root/'request.json'),'--output']
+        with patch.object(watch, 'ROOT', project), patch.object(watch, 'PLAYER', player), \
+             patch.object(watch, 'check_player'), patch.object(watch, 'capture', capture), \
+             patch('sys.argv', record+[str(first)]), redirect_stdout(io.StringIO()):
+            watch.main()
+            player_hash = watch.player_stamp(contents=True)
+            with patch('sys.argv', record+[str(root/'changed')]), \
+                 patch.object(watch, 'capture', lambda *_: (managed/'Crossing.Core.dll').write_text('changed')), \
+                 self.assertRaisesRegex(ValueError, 'changed during capture'):
+                watch.main()
+            self.assertFalse((root/'changed/summary.json').exists())
+        shutil.copytree(first, repeat)
+        player.unlink()
+        with patch('sys.argv',command+['--verify-sequence',str(repeat),'--compare',str(first)]), \
+             redirect_stdout(io.StringIO()) as output:
+            watch.main()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result['binding'], dict(scope='sequence', player=player_hash))
+        self.assertEqual(result['comparison']['binding'], result['binding'])
+        original = (first/'identity.json').read_bytes()
+        for name in ('The Crossing','Assembly-CSharp.dll','watch.py'):
+            changed = json.loads(original)
+            changed['inputs'][name] = 'a'*64
+            for folder in (first,repeat):
+                (folder/'identity.json').write_bytes(stops.canonical(changed))
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'capture identity'):
+                stops.recheck(repeat, self.source)
+            with self.assertRaisesRegex(ValueError, 'capture identity'):
+                stops.compare(first, repeat)
+            for folder in (first,repeat):
+                (folder/'identity.json').write_bytes(original)
+        (repeat/'summary.sha256').unlink()
+        with self.assertRaisesRegex(ValueError, 'summary.sha256'):
+            stops.recheck(repeat, self.source)
 
     def test_offline_batch_verifies_original_assertions_without_launching_or_writing_to_control(self):
         command = self.stored_batch()

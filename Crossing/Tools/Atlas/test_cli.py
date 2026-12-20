@@ -330,6 +330,33 @@ class AtlasCommands(unittest.TestCase):
         self.assertEqual(self.invoke("state")["geometry_holds"], [])
         self.assertEqual(self.invoke("inspect")["geometry"], {"component":"Pass"})
 
+    def test_focus_cannot_promote_an_unreviewed_or_stale_revision(self):
+        revision = self.invoke("state")["revision"]
+        brief = self.root/"focus.json"
+        note = dict(reviewed_revision=revision, visual_verdict="pass", review="absent.txt",
+                    scope="command view only", confirmed=["upper frame"])
+        brief.write_text(json.dumps(note))
+        self.assertEqual(self.invoke("state")["visual_verdict"], "unverified")
+        (self.root/"review.txt").write_text("Upper frame clearly visible at command distance")
+        cli["revisions"].record_event(self.root, dict(kind="check", check="complete_review", status="pass",
+            evidence=["review.txt"], reviewer="independent reader", note="command view only"), revision)
+        self.assertEqual(self.invoke("state")["visual_verdict"], "unverified")
+        brief.write_text(json.dumps(dict(note, review="review.txt")))
+        reviewed = self.invoke("state")
+        self.assertEqual(reviewed["visual_verdict"], "pass")
+        self.assertEqual(reviewed["confirmed"], ["upper frame"])
+        self.assertEqual(reviewed["status"], "hold")
+        (self.root/"geometry").write_text("modified input")
+        stale = self.invoke("state")
+        self.assertEqual(stale["visual_verdict"], "unverified")
+        self.assertEqual(stale["confirmed"], [])
+        self.assertEqual(stale["recorded_visual_verdict"], "pass")
+        self.assertEqual(stale["review_scope"], "command view only")
+        self.assertEqual(stale["reviewed_revision"], revision)
+        (self.root/"geometry").write_text("geometry")
+        (self.root/"review.txt").write_text("substituted evidence")
+        self.assertEqual(self.invoke("state")["visual_verdict"], "unverified")
+
     def test_reuse_stale_proof_and_input_change(self):
         first = self.invoke("verify","--changed")
         self.assertEqual(self.calls.call_count,3)

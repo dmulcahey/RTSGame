@@ -47,9 +47,9 @@ P=design/review/atlas-pilots/complete/increments/procedures
 
 | Subject | Current selectors | Evidence limit |
 |---|---|---|
-| CU-N01, CU-N11, FS-N02 | `compare ID --dry-run` selects preflight and component | Current editable geometry and native stages. Re-establish a matched baseline before comparisons. |
+| CU-N01, CU-N11, FS-N02 | `compare ID --dry-run` selects preflight and component | These checks read exported Unity meshes. Export Blender edits first, then establish a matched baseline for comparisons. |
 | CU-N14, FS-N12 | `validate ID --dry-run` selects frames, motion and bounds. `compare` selects the authoring stage. | Both Heavy entries use one paired recording. Count it once. |
-| CU-W01 | `verify CU-W01 --check atlas --dry-run` selects a region. `compare` selects the current market master. | Archived lighting and glazing observations have a separate scope from the current market. |
+| CU-W01 | `verify CU-W01 --check atlas --dry-run` selects an archived region. `compare` uses the historical `market.py` geometry. | For new work check both [CourtArcade and CourtArcadeGlass](../KitTransfer/Blender/Market.md) in the current assembly. The archived commands cannot verify either master. |
 | FS-N02, FS-N10 | `validate ID --dry-run` selects archived driver checks. | These prove the original capture can be checked again. Use [Watch](../Watch.md#compare-a-sequence-of-settled-stops) for current gameplay. |
 
 To recheck a saved run on a **writable diagnostic branch**, omit `--dry-run` and choose a single named adapter from the plan. This example appends only diagnostic receipts, leaves the original run untouched and needs no player.
@@ -101,4 +101,6 @@ Set `ATLAS_SLOT` only for engine work. The runner uses `benchmark/run-comparison
 
 The [tool resolver](../toolchain.py) finds Blender and Atlas Python. See [discovery and overrides](../KitTransfer/Blender/Atlas.md#inputs). Run `Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/test_cli.py` for offline commands and receipts. The separate `test_route.py` uses actual scheduler admissions with temporary projects and an npm tripwire.
 
-For stage accounting supply `--usage-map` with private worker scopes, nonoverlapping intervals, session root and independent review dates to attach [counter totals](evidence/usage.py) to the result. Never commit session records. The `state.json` cache is regenerable. Private `focus.json` can carry objective, owner, protected features, review path, issues and next action. It never changes a verdict.
+For stage accounting supply `--usage-map` with private worker scopes, nonoverlapping intervals, session root and independent review dates to attach [counter totals](evidence/usage.py) to the result. Never commit session records. The `state.json` cache is regenerable.
+
+The private `focus.json` brief points to a review. Its `recorded_visual_verdict` in fresh state is historical. A positive `visual_verdict` requires the brief's `reviewed_revision` to match the current content revision, intact independent `complete_review` proof and no open defect or geometry hold. If the brief names a `review` file, use the exact path from that proof. Check `review_scope` for the actual views and `status` for the whole case. A scoped review can pass while final Unity approval is pending.

@@ -16,7 +16,7 @@ Crossing/Tools/python.sh Crossing/Tools/watch.py --replay "$match" --verify-sequ
 Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" --verify-batch "$private/captures" --output "$private/rechecked"
 ```
 
-Missing compatible evidence calls for a qualified offscreen player. Use an unused destination for new captures. Keep the original bundle intact.
+Prefer the sealed batch. For standalone and interrupted sequences check `binding.scope` and the player, assembly and overlay digests against independent receipts. Treat `historical-unpinned` as replay and frame consistency only. Follow the [Watch staging boundary](../crossing-playtest/SKILL.md) before reusing a player or preparing a new one. Use an unused destination for new captures. Keep the original bundle intact.
 
 ```sh
 benchmark/run-comparison.sh --watch --batch "$batch" --output "$private/captures"

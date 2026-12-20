@@ -6,7 +6,7 @@ Edit [CourtArcade.blend](Masters/CourtArcade.blend) and [CourtArcadeGlass.blend]
 
 ## Geometry
 
-Use Unity metres. The CourtArcade origin coincides with the Counter socket. Positive Z points toward the road. Positive X points toward the loader. In Blender map each position to (−X,−Z,Y) and reverse face order. Register the whole court before fitting the camera. The position within the court, market shelves, loading equipment and handover are controlled in RidgeWorkyards and its runtime partners.
+Use Unity metres. The CourtArcade origin coincides with the Counter socket. Positive Z points toward the road. Positive X points toward the loader. The [registered masters](kit_scene.py) map Unity positions to Blender (X,Z,Y) and reverse face order. For example, the Unity node at (−2.4,3.28,2.27) sits at (−2.4,2.27,3.28) in Blender. Leave the existing local transforms intact. Register the whole court before fitting the camera. RidgeWorkyards and its runtime partners control placement, shelves, loading equipment and handover.
 
 The two openings cut a continuous surface. Keep their pier, returns, lip and soffit on common station lines. The overhead window is a real framed aperture. The cobalt insert has a recessed opaque lining. Pressure bars follow the actual canopy and UV0 measures distance in metres to each physical frame, across tessellation boundaries. The four values give opposing horizontal and vertical distances in the order left, bottom, right, top. Clear panes have transparent white vertex colour and cobalt has linear bytes (6,32,159,255). Keep the pendant names and diffuser signal compatible with RidgeMarketLighting. Check the 1.53 m service aisle from the front to the rear and inspect the side display against both planted lots.
 

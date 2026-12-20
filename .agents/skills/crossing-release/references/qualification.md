@@ -83,6 +83,15 @@ PY
 
 Require matching local signatures, helper, entries, file modes and digests. A missing receipt, unexpected owner, link or mismatch stops promotion. Keep the failure and identify both payloads before any recovery.
 
+## Authorized development replacement
+
+The verifier ends at the package comparison. Never run `rehearse` or its replica-only exchange code against an installed app.
+
+1. Record the prior bundle identity, signed helper, path and payload digest outside both apps. Keep the prior payload intact. Stage the verified candidate in a private sibling folder on the target filesystem and check it again after copying.
+2. Immediately recheck the exact destination, owner, prior digest and any active sessions or helpers. Preserve user data. Stop on changes or an unavailable ownership check.
+3. Use an authorized atomic exchange on that filesystem, keeping the previous app at the temporary path until the installed comparison passes. For a first install, move into the confirmed vacant destination without replacement.
+4. After interruption compare both paths to the retained digests before acting. If already installed correctly, finish verification. If the old app is still in place, leave it intact. On a failed replacement restore only the identified prior app after rechecking both identities and session use. Verify restoration. Preserve both on ambiguity. Remove only the operation’s temporary payload after verified success.
+
 ## Verify recovery
 
 Use `history` against a **receipt directory** only. Pass `--staged` for the earlier staged pair or replace `--commit "$previous"` with `--build "$buildName"` for named pre-commit records. The verifier checks the saved manifest and available signature evidence. Recorded paths never select a target. Historical evidence does not attest to any current installation.

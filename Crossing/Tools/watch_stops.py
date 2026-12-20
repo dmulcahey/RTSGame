@@ -189,11 +189,12 @@ def progress(folder):
     return dict(tick=None, applied=None, lastStep=None, pending='startup', acknowledgement=None)
 
 
-def bind(folder, request_path, source, player, root):
+def bind(folder, request_path, source, player, root, player_hash):
     # This preflight is local to the optional overlay. The existing single stop needs no extra dependencies.
     import numpy
     import PIL
     require(player.is_file(), 'Build the disposable diagnostics player')
+    require(valid_hash(player_hash), 'Missing diagnostic player identity')
     receipt = root / 'AtlasInspection/staged.json'
     overlays = json.loads(read(receipt))
     require({'Assets/Client/WatchSequence.cs','Assets/Client/AtlasInspection.cs',
@@ -224,8 +225,9 @@ def bind(folder, request_path, source, player, root):
     inputs += [managed / name for name in ('Assembly-CSharp.dll','Crossing.Core.dll','Crossing.Link.dll')]
     require(b'ReplaySequence' in read(managed/'Assembly-CSharp.dll') and
             b'StopFingerprint' in read(managed/'Crossing.Core.dll'), 'Rebuild with the Watch overlay first')
-    identity = dict(inputs={p.name:sha(read(p)) for p in inputs}, numpy=numpy.__version__, pillow=PIL.__version__,
-                    request=sha(request), sequence=sha(canonical(plan)), source=source)
+    identity = dict(player=player_hash, inputs={p.name:sha(read(p)) for p in inputs},
+                    numpy=numpy.__version__, pillow=PIL.__version__, request=sha(request),
+                    sequence=sha(canonical(plan)), source=source)
     (folder/'identity.json').write_bytes(canonical(identity))
     return plan
 
@@ -511,26 +513,84 @@ def verify(folder, source, plan=None):
     if 'session' in spec:
         import scale_session
         extra['fits'] = scale_session.responses(folder, expected['shots'], rows)
-    return dict(**extra, version=1, build=records[0]['build'], sequence=identity['sequence'], source=source,
+    if 'player' in identity:
+        require(valid_hash(identity['player']), 'Invalid diagnostic player identity')
+        extra['identity'] = sha(canonical(identity))
+    return dict(**extra, version=2 if 'player' in identity else 1, build=records[0]['build'],
+                sequence=identity['sequence'], source=source,
                 metadata=sha(read(folder/'frames.jsonl')), frames=len(rows), positions=len(positions),
                 uniqueImages=len({r['pixelsSha256'] for r in records}), coverage=coverage, tiers=tiers)
 
 
+def batch_receipt(root, optional=False):
+    path, pin = root/'receipt.json', root/'receipt.sha256'
+    if optional and not path.exists() and not pin.exists():
+        return None
+    raw = read(path)
+    data = json.loads(raw)
+    if optional and not pin.exists() and not ('expected' in data and 'results' in data):
+        return None  # An enclosing operation can have an unrelated receipt.
+    if not optional or data['complete'] is not False or pin.exists():
+        require(sha(raw) == read(pin).decode().strip(), 'Changed Watch receipt')
+    keys = data['expected']
+    require(data['version'] == 1 and data['mode'] == 'capture' and type(data['complete']) is bool
+            and valid_hash(data['player'])
+            and [r['key'] for r in data['results']] == keys and len(keys) == len(set(keys)),
+            'Incomplete or mismatched Watch control')
+    return data
+
+
+def retained(folder, batch=None):
+    """Check the original capture pins, never the currently installed player."""
+    require(not (folder/'failure.json').exists(), 'Retained run failed')
+    saved = read(folder/'summary.json')
+    report = json.loads(saved)
+    raw = read(folder/'identity.json')
+    identity = json.loads(raw)
+    pin = folder/'summary.sha256'
+    scope = dict(scope='historical-unpinned', player=None)
+    if report['version'] != 1 or 'identity' in report or 'player' in identity or pin.exists():
+        require(report['version'] == 2 and sha(saved) == read(pin).decode().strip()
+                and report['identity'] == sha(raw) and valid_hash(identity['player']),
+                'Changed Watch summary or capture identity')
+        scope = dict(scope='sequence', player=identity['player'])
+    if batch is None:
+        batch = batch_receipt(folder.parent, optional=True)
+    if batch is not None:
+        require(folder.name in batch['expected'] and not folder.is_symlink(), f'Wrong Watch control {folder}')
+        result = batch['results'][batch['expected'].index(folder.name)]
+        require(result['identity'] == sha(raw) and result['request'] == identity['request']
+                and result['source'] == identity['source'] and identity.get('player', batch['player']) == batch['player'],
+                f'Changed Watch binding {folder}')
+        # An interruption may leave a finished sequence waiting for the parent to record its result.
+        if batch['complete'] or result['status'] is not None:
+            require(result['status'] == 0 and result['summary'] == sha(saved)
+                    and result['frames'] == len(result['labels'])
+                    and all(result[k] == report[k] for k in ('source','sequence','metadata','frames')),
+                    f'Changed Watch control {folder}')
+        if batch['complete']:
+            scope = dict(scope='batch', player=batch['player'])
+    return report, scope
+
+
 def compatible(previous, folder):
+    _, before = retained(previous)
+    if (folder/'summary.json').exists():
+        _, after = retained(folder)
+        if before['player'] and after['player']:
+            require(before['player'] == after['player'], 'Different diagnostic player', Inconclusive)
     current = json.loads(read(folder/'identity.json'))
     prior = json.loads(read(previous/'identity.json'))
     require(prior == current, 'Version, source, player, overlay, plan or harness differs. Review separately.', Inconclusive)
-    require((previous/'summary.json').is_file() and not (previous/'failure.json').exists(), 'Previous run failed')
     return current['source']
 
 
 def recheck(folder, source):
-    require(not (folder/'failure.json').exists(), 'Retained run failed')
-    baseline = json.loads(read(folder/'summary.json'))
+    baseline, scope = retained(folder)
     result = verify(folder,source)
     require(canonical(result) == canonical({k:v for k,v in baseline.items() if k!='comparison'}),
             'Previous result or metadata changed')
-    return result
+    return dict(result, binding=scope)
 
 
 def compare(previous, folder):
@@ -544,4 +604,4 @@ def compare(previous, folder):
     for old,new in zip(a,b):
         match(old,new,('name','build')+POSITION+PRIVATE+CAMERA+LIGHT+SUBJECT+('cue','pixelsSha256'))
         require(parts(old) == parts(new), f"{old['name']} submitted parts differ", Inconclusive)
-    return dict(matched=len(a), baseline=result['metadata'])
+    return dict(matched=len(a), baseline=result['metadata'], binding=result['binding'])

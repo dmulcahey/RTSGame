@@ -19,6 +19,7 @@ Work from the repository root. Use the [qualified launcher](../../dependencies/R
 set -eu
 umask 077
 D="$(mktemp -d /private/tmp/crossing-lod.XXXXXXXX)"
+REV="$(git rev-parse HEAD)"
 V="$(Crossing/Tools/python.sh --atlas --path)"
 B="$PWD/Crossing/Tools/KitTransfer/Blender"
 NAME=CombatHeavyFS
@@ -50,7 +51,7 @@ Start from [RidgeLod.json](../../../Assets/Resources/RidgeLod.json). The shared 
 * Native prefab groups use the declared relative screen heights, with Unity's lens, quality and shadow handling. Keep the prefab and the catalogue in sync. A fitted group can override the local size. A nonzero final cut culls it.
 * Instanced bodies use projected pixels, per-camera history, separate rise and fall cuts, detail promotion and a final zero cut. The body renderer uses the profile's shadow and reflection floors and per-level motion classes. These controls do not force native prefab groups. Keep simulation independent of rendering.
 
-For an additional tier, use `--plan "$plan"` on the same `derive` invocation. The JSON below illustrates a fourth tier for the existing three-level weapon. Check the actual masks and distances before choosing it. Set `profiles` by native part, with one new policy ID per changed group. Supply every renderer of a shared group. Provide exactly one recipe per appended level. The registered draft route excludes split mechanisms and dedicated family writers.
+For an additional tier save the following JSON as `$D/levels.json` and add `--plan "$D/levels.json"` to the `derive` invocation above. Choose this before creating the draft. This example adds a fourth tier for the existing three-level weapon. Check the actual masks and distances before choosing it. Set `profiles` by native part, with one new policy ID per changed group. Supply every renderer of a shared group. Provide exactly one recipe per appended level. The registered draft route excludes split mechanisms and dedicated family writers.
 
 ```json
 {
@@ -75,20 +76,37 @@ Omit complete components by vertex group, simplify a temporary mesh using a rati
 
 ## Stage a reviewed draft
 
-Keep the original revision fixed. Use [independent author and reader copies](../TRANSFER.md#transfer-a-registered-blender-master). For added levels, give both `workspace.py create` calls the same `--overlay "$D/draft/overlay.json"`. Omit that option when refreshing existing levels. The initial overlay reserves new GUIDs and seeds their slots from the last original mesh. **Never install that draft.**
+Continue in the same shell with the original `D`, `B`, `NAME`, `V` and `REV`. This example assumes the fourth-level plan above was supplied to `derive`. Use the clean source revision that provided the original master and the same overlay on both copies. The initial overlay reserves new GUIDs and seeds their slots from the last original mesh. **Never install that draft.**
 
-Pass the following arguments to each transfer step for this name. Declare the exact intended `--allow KEY=ROLE` changes, including all new streams that differ from their seeds.
+For a refresh without added tiers omit the overlay and replace the five `--allow` entries with the [actual expected channel changes](../TRANSFER.md#edit-one-master). Keep camera and position bindings in the separate Watch receipt. Supplying `--camera` and `--position` to the geometry transfer would change the request that staging checks.
 
 ```sh
+for role in author reader
+do
+    "$V" -B Crossing/Tools/workspace.py create "$D/$role" --rev "$REV" \
+        --overlay "$D/draft/overlay.json" > "$D/$role.json"
+done
 draft_transfer() {
     "$V" -B "$B/../transfer.py" "$@" --manifest "$D/draft/$NAME.json" \
-        --exchange "$D/draft/bin" --export-proof "$D/draft/proof.json"
+        --exchange "$D/draft/bin" --export-proof "$D/draft/proof.json" \
+        --allow "${NAME}_LOD3=position" --allow "${NAME}_LOD3=normal" \
+        --allow "${NAME}_LOD3=color" --allow "${NAME}_LOD3=uv0" --allow "${NAME}_LOD3=indices"
 }
+draft_field() {
+    "$V" -B -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"
+}
+draft_transfer inspect "$D/author" "$NAME" > "$D/plan.json"
+draft_field "$D/plan.json" changed
 ```
 
-Review `inspect`, run `export` with the reviewed request hash, then `reopen` with the export receipt hash on the separate reader. Save its JSON as `$D/reopened.json`. Keep both copies, draft and case until staging has succeeded. A no-change control needs no candidate. For a changed result use the following steps, with `REV` and `receipt` from that transfer.
+Review the request and declared edits in `$D/plan.json`. Keep both copies, draft and case until staging has succeeded. A no-change control needs no candidate. For the changed draft continue with a separate, clean reader.
 
 ```sh
+request="$(draft_field "$D/plan.json" request)"
+draft_transfer export "$D/author" "$NAME" "$D/case" --expect "$request" > "$D/export.json"
+receipt="$(draft_field "$D/export.json" receipt)"
+draft_transfer reopen "$D/reader" "$NAME" "$D/case" --receipt "$receipt" > "$D/reopened.json"
+test "$(draft_field "$D/reopened.json" status)" = reopened
 "$V" -B "$B/masters.py" stage "$NAME" --draft "$D/draft" \
     --reader "$D/reader" --receipt "$receipt" --reopened "$D/reopened.json" --out "$D/reviewed"
 "$V" -B Crossing/Tools/workspace.py create "$D/candidate" --rev "$REV" \

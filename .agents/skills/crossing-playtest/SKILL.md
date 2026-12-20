@@ -27,7 +27,9 @@ Crossing/Tools/python.sh Crossing/Tools/watch.py --replay "$match" --verify-sequ
 Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" --verify-batch "$captures" --output "$private/rechecked"
 ```
 
-For new evidence use a compatible diagnostic player in the sealed copy. [Preflight](../../../Crossing/Tools/dependencies/README.md#compile-before-an-engine-build) and rebuild if relevant player inputs changed. Keep diagnostics out of deliveries. From the copy root, with fresh output, run independent functional sequences together.
+Prefer the sealed batch. For standalone or interrupted work inspect `binding.scope` and match the retained digest, player, DLLs and overlay to independent receipts. Treat `historical-unpinned` as frame and replay consistency only.
+
+Verify and save the [pristine seal](../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops) before staging Watch in a dedicated copy. Once staged, check the exact overlay changes, `AtlasInspection/staged.json`, build and capture identities. The original seal records provenance. Never reset the overlay into an ordinary build. [Preflight](../../../Crossing/Tools/dependencies/README.md#compile-before-an-engine-build) and rebuild if relevant player inputs changed. Keep diagnostics out of deliveries. From the copy root, with fresh output, run independent functional sequences together.
 
 ```sh
 benchmark/run-comparison.sh --watch --batch "$batch" --output "$private/captures"
