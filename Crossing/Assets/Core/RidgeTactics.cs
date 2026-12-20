@@ -27,7 +27,7 @@ namespace Crossing
             Elevated(v.Config,v.Layout,observer.X,observer.Y,tx,ty,RidgeAdvance.Sight(v,observer));
         public static int Elevated(RidgeConfig cfg,RidgeMap layout,int x,int y,int tx,int ty,int sight)
         {
-            if(!layout.Extended || Math.Min(y,ty)>=MinY) return Downhill(cfg,x,tx,sight);
+            if(!layout.Extended || !layout.Flanks && Math.Min(y,ty)>=MinY) return Downhill(cfg,x,tx,sight);
             int rise=Math.Clamp(layout.Grade(x,y)-layout.Grade(tx,ty),0,FirstRise);
             return sight+(int)(((long)sight*cfg.HighSight*rise+50L*FirstRise)/(100L*FirstRise));
         }
@@ -106,7 +106,7 @@ namespace Crossing
         public bool FireLine(int x,int y,int tx,int ty)
         {
             if(!Visible(x,y,tx,ty)) return false;
-            if(Extended && Math.Min(y,ty)<MinY)
+            if(Extended && (Math.Min(y,ty)<MinY || OnReturn(x) || OnReturn(tx)))
             {
                 // New transition spans are bilinear. Evaluate the two lips
                 // exactly and sample the grade between them in both axes.

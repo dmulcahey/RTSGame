@@ -13,10 +13,10 @@ namespace Crossing
         // The first five values describe v7. Each newer survey family owns
         // four groups of five shapes, ordered Base, Richer, Larger, Combined.
         private const int FrontierProfiles=4, WildOffset=FrontierProfiles, FeederOffset=WildOffset+FrontierProfiles;
-        private const int CoastOffset=FeederOffset+FrontierProfiles;
-        private const int Extensions=(1+CoastOffset+FrontierProfiles)*ShelfVariants;
+        private const int CoastOffset=FeederOffset+FrontierProfiles, FlankOffset=CoastOffset+FrontierProfiles;
+        private const int Extensions=(1+FlankOffset+FrontierProfiles)*ShelfVariants;
         private int ExtensionGroup=>plan[Extension]==0 ? 0 : (plan[Extension]-1)/ShelfVariants;
-        private int ProfileOffset=>ExtensionGroup>CoastOffset ? CoastOffset :
+        private int ProfileOffset=>ExtensionGroup>FlankOffset ? FlankOffset : ExtensionGroup>CoastOffset ? CoastOffset :
             ExtensionGroup>FeederOffset ? FeederOffset : ExtensionGroup>WildOffset ? WildOffset : 0;
         private int ShelfProfile=>ExtensionGroup-ProfileOffset;
         private int ShelfShape=>plan[Extension]==0 ? 0 : (plan[Extension]-1)%ShelfVariants+1;

@@ -43,12 +43,12 @@ namespace Crossing
         }
 
         internal static void Bars(ValleyMesh cliffs, ValleyMesh leaves, RiverBanks banks,
-                                  float mouth=float.PositiveInfinity)
+                                  float mouth=float.PositiveInfinity,bool free=false)
         {
             var shelf = new RidgeBanks(cliffs, leaves, 31843, banks);
-            foreach (var bar in RiverBanks.Bars)
+            foreach (var bar in RiverBanks.BarsFor(free))
                 if (RiverBanks.KeepBar(bar.z,bar.radius,mouth))
-                    shelf.Outcrop(bar.x, bar.z, bar.radius);
+                    shelf.Outcrop(bar.x, bar.z, bar.radius,free && ValleyTerrain.UpperBend(bar.z)>0);
             // Former central skerry. Keep the crossing pool open, with
             // sunken shale on the low saddle rather than another whitecap.
             for (int i = 0; i < 27; i++)
@@ -68,7 +68,7 @@ namespace Crossing
             return Mathf.SmoothStep(0, 1, .59f + .53f * Mathf.Sin(phase));
         }
 
-        internal static float Depth(float x, float z, float west, float east)
+        internal static float Depth(float x, float z, float west, float east,bool free=false)
         {
             float centre = .5f * (west + east);
             int side = x < centre ? -1 : 1;
@@ -79,7 +79,11 @@ namespace Crossing
             float bar = quiet * (.44f + 1.45f * fan + .55f * grit);
             float shoal = .09f + .26f * grit + .21f * (1 - fan);
             float trench = 2.62f + 1.26f * Mathf.PerlinNoise(x * .27f + 54, z * .17f + 17);
-            float depth = Mathf.Lerp(shoal, trench, Mathf.SmoothStep(0, 1, (shore - bar * .54f) / 3.57f));
+            // The outside cut scours quickly to blue water. A shallow apron
+            // extends from the low, planted inside of the turn.
+            float scour=free ? Mathf.Clamp(side*centre*.19f,-1,1)*ValleyTerrain.UpperBend(z) : 0;
+            float depth = Mathf.Lerp(shoal, trench, Mathf.SmoothStep(0, 1,
+                (shore - bar * (.54f-.34f*scour)) / (3.57f-1.41f*scour)));
             // Extend the submerged saddle between the two exposures below
             // the upper bridge. No emergent rock or whitecap in this gap.
             float saddle = (x + .84f) * (x + .84f) * .15f + (z - 12.2f) * (z - 12.2f) * .47f;
@@ -145,7 +149,7 @@ namespace Crossing
             }
         }
 
-        private void Outcrop(float x, float z, float r)
+        private void Outcrop(float x, float z, float r,bool tail)
         {
             // A flat fractured crown, a lower lip and a tail of drowned
             // offcuts. Tilt the laminae together along the local strike.
@@ -154,6 +158,16 @@ namespace Crossing
             float height = r * (low ? .24f : Range(.34f, .63f));
             var cap = new Vector3(x, Water + height, z);
             float length = r * (low ? .47f : Range(.62f, .99f));
+            if (tail)
+            {
+                // Stretch the silt bar along the local current. Keep the
+                // rock's head at the registered bow of its standing wave.
+                float X(float at) => .5f*(ValleyTerrain.Shore(-1,at,true)+ValleyTerrain.Shore(1,at,true));
+                turn=turn*.27f-Mathf.Atan2(X(z+3)-X(z-3),6);
+                length*=1.47f;
+                height*=.73f;
+                cap.y=Water+height;
+            }
             cap = Shelf(cap, Water - 4.2f, r, length, turn, 1.17f, low ? .14f : .91f, bar:true);
             if (r >= .88f) crown.CopyTo(planted, 0);
             Vector3 strike = ValleyMesh.Radial(turn);
@@ -162,7 +176,7 @@ namespace Crossing
             chip.y = Water + (low ? -.12f : height * .56f);
             Shelf(chip, Water - 4.2f, r * .71f, length * .57f, turn, 1.1f, low ? 0 : .55f, bar:true);
             if (r >= .88f)
-                Sedges(cap, Mathf.Min(.39f, r * .29f));
+                Sedges(cap, tail ? Mathf.Min(.92f,r*.51f) : Mathf.Min(.39f, r * .29f));
             if (Mathf.Abs(z) > 90) return;
             for (int i = 0; i < 6; i++)
             {

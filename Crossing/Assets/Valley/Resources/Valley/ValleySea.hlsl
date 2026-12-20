@@ -3,9 +3,11 @@
 
 // Public soundings, drift and fetch come from ValleySea. A negative w is
 // unique to the coastal mesh. The first row matches the last river row.
-float SeaMix(float z)
+float SeaMix(float2 p)
 {
-    return smoothstep(0, 1, (z - _Estuary.x) * _Estuary.y);
+    // Only the river mouth has a current to mix with. The two
+    // back channels carry full tidal waves south of the shelf too.
+    return smoothstep(0, 1, max(p.y - _Estuary.x, abs(p.x) - 22) * _Estuary.y);
 }
 
 float3 SeaSwell(float2 p, float4 channel)
@@ -17,7 +19,7 @@ float3 SeaSwell(float2 p, float4 channel)
     float3 waves = Wave(p, _Estuary.zw, 19.7, .031, 1.04)
                  + Wave(p, float2(-.39,.921), 13.8, .015, .43)
                  + Wave(p, float2(.771,.637), 24.6, .011, 2.78);
-    return waves * (.26 + .74*fetch) * shoaling * SeaMix(p.y) * (1-_Still);
+    return waves * (.26 + .74*fetch) * shoaling * SeaMix(p) * (1-_Still);
 }
 
 // A wind front crosses the inlet independently of the advected current.

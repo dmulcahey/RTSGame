@@ -417,6 +417,50 @@ Shader "Crossing/ValleySurface"
                 return clamp(slope*(sign(det)/max(abs(det),1e-8)),-.48,.48);
             }
 
+            // Follow the same folds through the rolling grass, across the
+            // field and up the far slope. Keep this layer separate from the
+            // shore and from the fine stone relief that fades at a distance.
+            float3 InlandTurf(float2 p, out float moisture, out float2 slope,
+                out float2 folds, out float drying)
+            {
+                float3 turf = Catchment(p,moisture,slope);
+                float pixel = max(length(ddx(p)),length(ddy(p)));
+                // A long bend in the drainage turns the low banks of silt.
+                // Filter both scans in metres before deriving the normal.
+                float2 valley = p.x*float2(.0019,-.0013)+p.y*float2(.0017,.0024);
+                float2 span = float2(max(.021,.003*pixel),0);
+                float bend = SAMPLE_TEXTURE2D_GRAD(_Stone,sampler_Stone,valley,span,span.yx).r-.23;
+                float2 fall = p.x*float2(.0037,.0026)+p.y*float2(-.0013,.0081);
+                fall += bend*float2(.13,-.43);
+                span.x = max(.016,.009*pixel);
+                float drift = SAMPLE_TEXTURE2D_GRAD(_Stone,sampler_Stone,fall,span,span.yx).r-.23;
+                float rise = .72*drift+.56*bend;
+                drying = smoothstep(-.059,.067,rise);
+
+                // Broken turves run along the lip in short groups. Lower
+                // portions retain deeper green cover and the exposed crests
+                // dry to straw. The original scan still supplies the stones.
+                float2 hummocks = p.x*float2(.019,-.008)+p.y*float2(.013,.036);
+                hummocks += float2(.61*drift,.74*bend);
+                span.x = max(.015,.039*pixel);
+                float sod = SAMPLE_TEXTURE2D_GRAD(_Soil,sampler_Stone,hummocks,span,span.yx).r;
+                float lump = smoothstep(.067,.109,sod);
+                float rough = .52+.48*(1-smoothstep(.33,.81,abs(2*drying-1)));
+                float clods = (lump-.29)*rough*(1-smoothstep(.16,.66,pixel));
+                float crest = smoothstep(.012,.084,rise+.029*clods);
+                float hollow = 1-smoothstep(-.078,-.012,rise+.021*clods);
+                // Keep the fine clods in albedo. Differentiating their
+                // broken crests quantizes sunlight into two-pixel blocks.
+                // The broader unbroken fold supplies the relief instead.
+                folds = FieldSlope(p,1.61*rise)*(1-smoothstep(.37,1.86,pixel));
+
+                float3 grass = lerp(float3(.145,.222,.048),float3(.056,.115,.043),hollow);
+                float3 straw = lerp(float3(.274,.244,.079),float3(.402,.287,.139),crest);
+                float3 bank = lerp(grass,straw,saturate(drying+.21*clods-.19*(moisture-.5)));
+                float grain = clamp(.39+3.06*turf.g+.36*clods,.48,1.59);
+                return lerp(turf,bank*grain,.42+.29*max(crest,hollow));
+            }
+
             // A five metre canopy and a slightly larger, rotated repeat.
             // The texture's Mirror sampler keeps both edges continuous.
             // Prefer the interior of the other patch near each fold.
@@ -524,7 +568,7 @@ Shader "Crossing/ValleySurface"
                 }
                 // Carry the same pale, dry ridges and damp furrows through
                 // neighbouring holdings, leaving the worn tracks distinct.
-                float3 tint = lerp(float3(.80,.91,.89),float3(1.15,1.08,1.04),drying);
+                float3 tint = lerp(float3(.70,.84,.83),float3(1.30,1.18,1.06),drying);
                 land = lerp(land,land*tint,field);
                 // Graded loose shoulders bleed into the verge. Long traces
                 // come from actual pickup, return, deployment and service
@@ -593,11 +637,18 @@ Shader "Crossing/ValleySurface"
                 // collects at its broken edges. Keep the travel surface dry
                 // enough to distinguish gravel from the wet hollows.
                 float hollow = border+.17*drift+clamp(.68*rubble,-.18,.18);
-                float seep = seepage*(1-shade)*(1-traffic)*(1-smoothstep(.68,.94,border));
-                float wash = (1-smoothstep(.07,.30+.24*seepage+min(.13,edge*.31),hollow))*seep;
-                float shingle = (1-smoothstep(.04,.31,abs(hollow-.56)))*seep;
-                land = lerp(land,ballast*float3(1,1.08,1.14),shingle*.66);
-                land = lerp(land,float3(.066,.113,.085)*grain,wash*.65);
+                float bank = smoothstep(.14,.83,drying+.15*drift);
+                float channel = (1-shade)*(1-traffic)*(1-smoothstep(.68,1.04,border));
+                float seep = seepage*channel;
+                float wash = (1-smoothstep(.07,.30+.24*seepage+min(.13,edge*.31),hollow))*seep*(1-.71*bank);
+                float shingle = (1-smoothstep(.04,.31,abs(hollow-.56)))*seep*(.27+.73*bank);
+                // Silt and rooted edges break up the old continuous pair
+                // of bright lines. Keep water in the sheltered low points.
+                float cut = 1-smoothstep(.09,1.04,border);
+                float lip = smoothstep(.18,.61,border)*(1-smoothstep(.61,1.07,border));
+                land *= 1-.19*cut*channel;
+                land = lerp(land,ballast*float3(1,1.08,1.14),shingle*.57);
+                land = lerp(land,float3(.048,.089,.067)*grain,wash*.71);
                 turfSlope *= lerp(1,(1-field)*(1-traffic)*(1-litter),bare);
                 float leaves = field*shoots*(1-traffic)*(1-.74*press);
                 float dew = fleck*leaves*loam;
@@ -677,12 +728,15 @@ Shader "Crossing/ValleySurface"
                 // leaf and grit samples. Differentiating that fine detail
                 // produces visible two-pixel steps in the lighting.
                 float drill = resolve*(1-smoothstep(.05,.47,furrow));
-                float runoff = 1-smoothstep(.06,.68,border);
-                float bedHeight = (.024*drill-.018*tread)*interior-.013*runoff;
+                float bedHeight = (.024*drill-.018*tread)*interior;
                 float relief = bare*(bedHeight*(1-shade)*(1-traffic)-.021*imprint)
                     - paved*plot.a*rutDepth;
                 ridges = FieldSlope(p,relief)*(1-smoothstep(.14,.43,edge));
                 ridges *= lerp(1,.54+.45*bedCover,field*(1-traffic)*bare);
+                // Broader than the drill. Soften before a pixel spans the
+                // bank and suppress the cut at every graded crossing.
+                float2 ditch = FieldSlope(p,.043*lip-.145*cut);
+                ridges += ditch*(1-smoothstep(.39,1.08,edge))*bare*(1-traffic)*(1-shade)*(.96-.51*bank);
 
                 // FS-Y39 and CU-Y44. The continuous bearing course turns
                 // over the retaining wall, then breaks into damp aggregate
@@ -880,11 +934,11 @@ Shader "Crossing/ValleySurface"
                 meadow = 0;
                 if (_FlushDeck > .5)
                 {
-                    float moisture;
-                    float2 turfSlope;
-                    float3 turf = Catchment(p,moisture,turfSlope);
+                    float moisture, drying;
+                    float2 turfSlope, folds;
+                    float3 turf = InlandTurf(p,moisture,turfSlope,folds,drying);
                     float3 bankTurf = turf;
-                    float2 bankSlope = turfSlope;
+                    float2 bankSlope = turfSlope+folds;
                     float margin = min(ramp,pad);
                     float soilDrift = 3.9*(gravel.r-.22)+1.76*(fine-.23)+1.47*runoff;
                     float verge = smoothstep(.27,2.94,margin + soilDrift);
@@ -899,19 +953,7 @@ Shader "Crossing/ValleySurface"
                     float bars = smoothstep(.125,.325,seam+.52*(pockets-.22));
                     float exposed = smoothstep(.024,.080,sediment.b+.36*(sediment.r-sediment.g));
                     float3 shingle = sediment*float3(1.08,1.21,1.54)+float3(.02,.024,.029);
-                    // Broad oblique tongues of dry silt cross the surveyed
-                    // cuts. Filter the rock scan over metres so individual
-                    // cracks cannot stamp straight lines into the meadow.
-                    float2 fall = p.x*float2(.0037,.0026)+p.y*float2(-.0013,.0081);
-                    float2 span = float2(max(.014,.0085*edge),0);
-                    float drift = SAMPLE_TEXTURE2D_GRAD(_Stone,sampler_Stone,fall,span,span.yx).r;
-                    float drying = smoothstep(.151,.315,drift+.25*(seam-.23)+.05*(.5-moisture));
-                    float3 grass = turf*lerp(float3(.91,.97,.85),float3(1.21,1.09,.96),bars);
-                    float3 pasture = lerp(float3(.101,.141,.052),float3(.279,.211,.120),drying);
-                    // Keep the granular scan and its world-space normals in
-                    // both the ochre exposed patches and the greener hollows.
-                    pasture *= clamp(.27+3.2*turf.g+1.24*gravel.r,.46,1.76);
-                    grass = lerp(grass,pasture,.36+.34*abs(2*drying-1));
+                    float3 grass = turf*lerp(float3(.88,.94,.83),float3(1.19,1.10,.96),bars);
                     turf = lerp(turf,lerp(grass,shingle,bars*exposed*.71),loose);
                     color = lerp(color,turf,coverage);
                     // Compacted gravel only where the landings meet the
@@ -971,7 +1013,7 @@ Shader "Crossing/ValleySurface"
                     if (_Cultivated > .5)
                         Cultivation(p,road,hardstand,edge,margin,fine,gravel.r,sediment,moisture,
                             silt,pockets,drying,paved,turf,turfSlope,color,wetness,meadow,ridges);
-                    ridges += turfSlope*meadow*(1-wetness);
+                    ridges += (turfSlope+folds*(1-blend)*(1-paved))*meadow*(1-wetness);
                     // Across the narrow ungraded strip between the wards
                     // and the slope, join the bare bank with the exact same
                     // tint, roughness and undisturbed turf normal.
@@ -1154,10 +1196,49 @@ Shader "Crossing/ValleySurface"
                 if (_Surface < .5 && _FlushDeck > .5)
                 {
                     // Distant ground extension under the skyline.
-                    float moisture;
-                    float2 turfSlope;
-                    albedo = Catchment(i.world.xz,moisture,turfSlope);
+                    float moisture, drying;
+                    float2 turfSlope, folds;
+                    albedo = InlandTurf(i.world.xz,moisture,turfSlope,folds,drying);
+                    turfSlope += folds;
                     n = normalize(n+float3(turfSlope.x,0,turfSlope.y));
+                }
+                else if (_Surface == 1 && _FlushDeck > .5 && i.edges.w < -3.5)
+                {
+                    // The divide. Read the same geological bedding in the
+                    // mirror, without the close grain or its normal taps.
+                    float2 p = i.world.xz;
+                    float2 fold = float2(.78*p.x+.61*p.y, .78*p.y-.61*p.x);
+                    float strata = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,fold*.0042).r;
+                    float strataFine = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,
+                        float2(.013*fold.x,.029*fold.y+.037*i.world.y)+.32*strata).r;
+                    float rain = saturate(.47*i.edges.y+1.63*strata+.97*(strataFine-.23));
+                    float talus = 1-smoothstep(.52,.93,n.y+.18*(rain-.5));
+                    float snowLine = smoothstep(235,386,i.world.y+101*(rain-.55)+53*(n.y-.8));
+                    float conifers = smoothstep(.22,.73,i.edges.x+.33*(rain-.5))*(1-talus);
+                    float3 outcrop = lerp(float3(.074,.071,.058),float3(.36,.32,.286),rain);
+                    float3 grass = lerp(float3(.161,.14,.064),float3(.035,.077,.048),rain);
+                    grass *= (.43+1.18*i.color.rgb);
+                    float3 cover = lerp(grass,float3(.014,.041,.031),conifers);
+                    float3 ground = lerp(cover,outcrop,talus);
+                    float mineral = smoothstep(.16,.38,strataFine+.15*strata);
+                    ground *= .69+.48*mineral;
+                    float shoal = 1-smoothstep(-3.9,2.4,i.world.y+4*strata);
+                    ground = lerp(ground,outcrop*float3(.77,.92,1.08),shoal);
+                    albedo=lerp(ground,float3(.66,.71,.76),snowLine*(1-.8*talus));
+                    roughness=.84-.27*shoal;
+                    float metres=max(length(ddx(p)),length(ddy(p)));
+                    UNITY_BRANCH
+                    if (i.edges.w > -4.5 && metres<.72)
+                    {
+                        float nearWeight = 1-smoothstep(.12,.72,metres);
+                        float2 wallUV=float2(.88*fold.y+.12*fold.x,i.world.y+.059*fold.x);
+                        float2 closeUV=lerp(p,wallUV,saturate(.22+talus))*.166;
+                        float3 ledge=SAMPLE_TEXTURE2D(_Stone,sampler_Stone,closeUV).rgb;
+                        float3 grain=UnpackNormal(SAMPLE_TEXTURE2D(_StoneBump,sampler_Stone,closeUV));
+                        float wear=saturate(.37+talus+shoal);
+                        n=Relief(i.world,closeUV,n,grain,.76*wear*nearWeight);
+                        albedo*=lerp(1,clamp(.32+2.46*ledge,.4,1.75),nearWeight*wear);
+                    }
                 }
                 else if (_Surface == 1 && _FlushDeck > .5 && abs(i.edges.w-21)<.1)
                 {
@@ -1212,7 +1293,15 @@ Shader "Crossing/ValleySurface"
                     float3 basalt = shale * float3(.91,1.04,1.19)*i.color.rgb*1.74;
                     float lichen = smoothstep(.19,.78,mottling)*saturate(i.edges.z*1.47);
                     basalt = lerp(basalt,basalt*float3(.78,1.11,.38),.8*lichen);
-                    float3 crown = lerp(silt,grass,terrace);
+                    // The deeper upland soil breaks into mineral fans
+                    // and violet-grey runnels on its way to the sea. Use
+                    // the same storage scales on each side of the grade.
+                    float drainage = smoothstep(.19,.79,moisture+.35*(shale.r-.23));
+                    float high = smoothstep(1.3,7.1,i.edges.z+1.86*drainage);
+                    float3 upland = lerp(float3(.29,.203,.084),float3(.055,.131,.064),drainage);
+                    float3 turf = grass*(1+.39*high);
+                    turf = lerp(turf,upland,high*(.13+.38*drainage));
+                    float3 crown = lerp(silt,turf,terrace);
                     // Loose shingle fans out under the turf. Break the
                     // mineral seams across the strand rather than tracing
                     // the straight wall. Distance comes from the surveyed
@@ -1229,7 +1318,7 @@ Shader "Crossing/ValleySurface"
                     float2 foldUV = run*float2(.016,.051)+float2(.13,-.046)*bar;
                     float strata = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,foldUV).r;
                     float fold = smoothstep(.154,.31,strata+.086*(moisture-.5));
-                    float drift = 3.1+bar*(6.4+8.6*fold)+6*(sand.r-.1)+4.2*(shale.r-.23);
+                    float drift = 2.5+bar*(7.6+12.6*fold)+8*(sand.r-.1)+5.2*(shale.r-.23);
                     float shoal = coastal*(1-smoothstep(.3,drift+1.1,bedGap));
                     float breaks = smoothstep(.07,.30,.52*shale.g+.37*seamStone+.11*sand.r);
                     float3 clast = lerp(shale*float3(.45,.50,.47),silt*float3(1.79,1.58,1.22),breaks);
@@ -1304,9 +1393,10 @@ Shader "Crossing/ValleySurface"
                     // slab on the long slopes and match the apron at y = 0.
                     if (_FlushDeck > .5 && i.edges.w < -.5)
                     {
-                        float moisture;
-                        float2 turfSlope;
-                        float3 turf = Catchment(i.world.xz,moisture,turfSlope);
+                        float moisture, drying;
+                        float2 turfSlope, folds;
+                        float3 turf = InlandTurf(i.world.xz,moisture,turfSlope,folds,drying);
+                        turfSlope += folds;
                         // Both materials meet on the same undressed turf.
                         // Ease in the baked hillside tint and stone on the
                         // outside only. Never extend haul marks off the apron.

@@ -97,7 +97,17 @@ namespace Crossing
                 return shared+WildRange(channel+1000*(seat+1),-margin,margin);
             }
             int r,n;
-            if(far)
+            if(Flanks && !wood && region==(Expanded?2:0))
+            {
+                // Shift one bonus alloy pair to the high bench, beyond
+                // the wooded swales on long surveys or the civic ring on
+                // short ones. Keep the two approaches in the same sector.
+                r=Expanded ? Offset(k,FarEdge-4000,LandMargin-6200,Span==0?6000:300) :
+                    Offset(k,OuterCrest,FarEdge-11000,2000);
+                n=Expanded ? Offset(k+1,ShelfEnd+10000,LongEnd-24000,8000) :
+                    Offset(k+1,ShelfEnd-13000,ShelfEnd-7000,1500);
+            }
+            else if(far)
             {
                 int start=39000+(i-4)*40000;
                 r=Offset(k,start,start+20000,3000);
@@ -172,7 +182,7 @@ namespace Crossing
             int w=WildRange(key,3500,5600),d=WildRange(key+1,3300,4700);
             for(int attempt=0;attempt<32;attempt++)
             {
-                int r=WildRange(key+2+2*attempt,83000,Margin-11000);
+                int r=WildRange(key+2+2*attempt,83000,LandMargin-11000);
                 int n=band==0?WildRange(key+3+2*attempt,-32000,-14500):
                     WildRange(key+3+2*attempt,47000,57500);
                 bool Space(int seat)

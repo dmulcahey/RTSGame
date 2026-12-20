@@ -234,10 +234,12 @@ namespace Crossing
             }
         }
 
-        // On a single bank Grade is monotone in radius. At any radius the
-        // terrace blend is monotone in Y, so the four corners bound the lot.
+        // Each bank rises inland and can fall away again at the outer crest.
+        // Bound the two sides separately, preserving the original bearing limits.
         public (int Low,int High) Grade(RidgeMap map)
         {
+            bool rear=map.Flanks && Math.Abs((long)X-OriginX)+HalfX>map.LandMargin;
+            int crest=OriginX+(X<OriginX ? -map.LandMargin : map.LandMargin);
             if (Heading%900!=0)
             {
                 var sw=ToWorld(-LocalHalfX,LocalHalfY);
@@ -251,17 +253,21 @@ namespace Crossing
                     low=Math.Min(low,value); high=Math.Max(high,value);
                 }
                 Include(se); Include(ne); Include(nw);
-                // On the feeder transition the height is bilinear. The
-                // extrema can be inside a rotated edge. Bound each interval
-                // by the opposite corners of its monotone terrain patch.
-                if (map.Extended && Y-HalfY<MinY && Y+HalfY>SouthY-RidgeMap.ShelfEntry)
+                // At the feeder blend or the junction of two coastal slopes
+                // an extremum can fall inside a rotated edge. An interval
+                // crossing the crest must be split before using corner bounds.
+                if (rear || map.Extended && Y-HalfY<MinY && Y+HalfY>SouthY-RidgeMap.ShelfEntry)
                 {
                     var site=this;
                     void Edge((int X,int Y) p,(int X,int Y) q,bool alongX,int at,int first,int last)
                     {
-                        if (last-first<=1 || p.X==q.X || p.Y==q.Y) return;
-                        int u=map.Grade(p.X,q.Y),v=map.Grade(q.X,p.Y);
-                        if (Math.Min(u,v)>=low && Math.Max(u,v)<=high) return;
+                        if (last-first<=1 || p.X==q.X) return;
+                        if (!rear || crest<=Math.Min(p.X,q.X) || crest>=Math.Max(p.X,q.X))
+                        {
+                            if (p.Y==q.Y) return;
+                            int u=map.Grade(p.X,q.Y),v=map.Grade(q.X,p.Y);
+                            if (Math.Min(u,v)>=low && Math.Max(u,v)<=high) return;
+                        }
                         // Bisect local coordinates. Reusing rounded world
                         // points drifts off the original edge on deep cuts.
                         int t=first+(last-first)/2;
@@ -278,7 +284,10 @@ namespace Crossing
             }
             int a=map.Grade(X-HalfX,Y-HalfY), b=map.Grade(X+HalfX,Y-HalfY);
             int c=map.Grade(X-HalfX,Y+HalfY), d=map.Grade(X+HalfX,Y+HalfY);
-            return (Math.Min(Math.Min(a,b),Math.Min(c,d)),Math.Max(Math.Max(a,b),Math.Max(c,d)));
+            int peak=Math.Max(Math.Max(a,b),Math.Max(c,d));
+            if(rear && X-HalfX<crest && crest<X+HalfX)
+                peak=Math.Max(peak,Math.Max(map.Grade(crest,Y-HalfY),map.Grade(crest,Y+HalfY)));
+            return (Math.Min(Math.Min(a,b),Math.Min(c,d)),peak);
         }
 
         // Level the plate at the natural centre without changing a neighbour's
@@ -495,7 +504,7 @@ namespace Crossing
             if (WorldScale)
             {
                 if (candidate.OverlapsBox(OriginX-Bank,ShelfTop,OriginX+Bank,Bottom)) return false;
-                if (y-hy<=ShelfTop && Coast is RidgeCoast coast)
+                if (Coast is RidgeCoast coast && y-hy<=coast.Bottom)
                     foreach (var water in coast.WaterBoxes)
                         if (candidate.OverlapsBox(water.L,water.T,water.R,water.B)) return false;
             }

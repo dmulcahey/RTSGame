@@ -103,7 +103,7 @@ namespace Crossing
             if (view!=null)
             foreach (var unit in view.Units)
             {
-                if (unit.Health<=0 || unit.Y>coast.ShelfTop) continue;
+                if (unit.Health<=0 || !map.Flanks && unit.Y>coast.ShelfTop) continue;
                 if (unit.Kind==Hull.Dock)
                 {
                     if (coast.TryDock(unit.X,unit.Y,out var dock,heading:unit.WorldScale ? unit.Heading : null)) Reserve(dock.DockBounds);
@@ -116,6 +116,9 @@ namespace Crossing
                 else if (!RidgeStats.Mobile(unit.Kind))
                 {
                     var lot=new RidgeSite(unit);
+                    if (map.Flanks && lot.Y-lot.HalfY>coast.ShelfTop+ValleyTerrain.StrandRadius*1000 &&
+                        Mathf.Abs(lot.X-RidgeLayout.OriginX)+lot.HalfX<coast.SideStart-ValleyTerrain.StrandRadius*1000)
+                        continue;
                     Reserve((lot.X-lot.HalfX,lot.Y-lot.HalfY,lot.X+lot.HalfX,lot.Y+lot.HalfY));
                 }
             }
@@ -125,7 +128,7 @@ namespace Crossing
                 while (i<visible.Count && visible[i]==clearings[i]) i++;
                 if (i==visible.Count) return;
             }
-            strand.ClearGround(visible);
+            strand.ClearGround(visible,all:map.Flanks);
             (clearings,visible)=(visible,clearings);
         }
 

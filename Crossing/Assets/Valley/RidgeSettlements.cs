@@ -57,7 +57,7 @@ namespace Crossing
             site.stands = new RidgePlanting(foliage,liveLayer);
             int district = faction==Side.Custodians ? 1 : -1;
             site.Ward(district,district,true);
-            if(survey.Wilds)
+            if(survey.Wilds && !survey.Flanks)
             {
                 site.driveEnds.x=site.Headland(survey,site.drives.y,out site.driveBends.x);
                 site.driveEnds.y=site.Headland(survey,site.drives.z,out site.driveBends.y);

@@ -94,12 +94,28 @@ float3 AerialPerspective(float3 color, float3 positionWS, float3 view, float rid
         // converge. Use the same column on either side of the shore.
         float mist = smoothstep(.9,1.66,lengthInAir)*(1-smoothstep(.5,31,positionWS.y));
         open *= 1-.94*mist;
+        // The high dry layer transmits more of a distant peak than
+        // the wet river inversion. Keep the low crests legible through
+        // the valley and dissolve the final divide before the far clip.
+        float height=max(0,positionWS.y);
+        float alpine=smoothstep(43,310,height);
+        float incline=smoothstep(.15,.55,abs(view.y));
+        float sight=lerp(1,.84-.49*alpine,
+            dry*smoothstep(.93,2.8,lengthInAir)*(1-incline)*smoothstep(20,68,height));
+        lengthInAir*=sight;
         float column = lengthInAir*lengthInAir;
         float thinning = .58*lengthInAir + .84*column/(1+.18*lengthInAir);
         float optical = column/(1+open*smoothstep(.19,.48,lengthInAir)*thinning);
         float air = 1 - exp2(-1.78*optical);
         air *= 1-.8*smoothstep(.18,.85,view.y);
-        result = lerp(color, ValleySky(-view), air);
+        float3 beyond = ValleySky(-view);
+        float vapor = smoothstep(69,221,depth)*(1-smoothstep(294,720,depth));
+        float inversion = (1-smoothstep(4,54,positionWS.y))*vapor*open;
+        float lit = saturate(dot(-view,_ValleySun.xyz));
+        float3 mistLight = beyond*float3(.86,.97,1.05)+float3(.093,.074,.052)*lit*lit;
+        beyond = lerp(beyond,mistLight,.36*inversion);
+        air = lerp(air,1,smoothstep(3360,4270,depth));
+        result = lerp(color,beyond,air);
     }
     else
     {

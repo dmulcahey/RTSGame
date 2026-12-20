@@ -110,7 +110,7 @@ namespace Crossing
                 {
                     int y = map.Top + row*1000 + 500;
                     Color32 tint;
-                    if (coast!=null && y<=coast.ShelfTop)
+                    if (coast!=null && (y<=coast.ShelfTop || map.Flanks && Mathf.Abs(x-OriginX)>map.LandMargin))
                     {
                         if (coast.Wet(x,y))
                             tint=Color.Lerp(new Color(.14f,.45f,.495f),SurveyWater,

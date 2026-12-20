@@ -51,7 +51,7 @@ namespace Crossing
             // cut. Keep a working approach on either side even before felling.
             (int X,int Y) Saddle(int bank)
             {
-                int inner=Margin,outer=0;
+                int inner=LandMargin,outer=0;
                 foreach(var rock in sea.Rocks)
                 {
                     if(rock.T<=sea.BaseY || (rock.L<OriginX?0:1)!=bank) continue;
@@ -147,8 +147,25 @@ namespace Crossing
             }
             // Leave the clear inner and outer beaches, both gate throats,
             // uphill mining approaches and the upper return road navigable.
-            Belt(1,Rich?11:9,NearEdge,Margin-gap,sea.BaseY+18000,ShelfTop-gap);
-            Belt(2,4,Neck+gap,Margin-gap,MinY+GateHalf,MaxY-gap);
+            Belt(1,Rich?11:9,NearEdge,LandMargin-gap,sea.BaseY+18000,ShelfTop-gap);
+            Belt(2,Flanks?2:4,Neck+gap,LandMargin-gap,MinY+GateHalf,MaxY-gap);
+            if(Flanks)
+            {
+                // Spend the last two home pairs on a contiguous screen down
+                // each return slope. Cutting either compartment opens a direct
+                // track. Keep both ends open and the tidal apron unobstructed.
+                const int belt=key+40000;
+                int width=WildRange(belt,8500,10800),depth=WildRange(belt+1,7100,8200);
+                (int X,int Y) Section(int bank,int part)
+                {
+                    int k=belt+2+3*bank;
+                    int radius=sea.SideStart+WildRange(k,19200,24800);
+                    int y=Home(bank).Y+WildRange(k+1,-2000,2000);
+                    int sign=WildRange(k+2,0,100)==0 ? -1 : 1;
+                    return (OriginX+BankSign(bank)*radius,y+sign*part*2*depth);
+                }
+                for(int i=0;i<2;i++) woods.Add(new WoodPair(Section(0,i),Section(1,i),width,depth));
+            }
             if(Expanded) Belt(3,2,NearEdge+10000,FarEdge-10000,ShelfTop+18000,SouthY-ShelfEnd-gap);
             return woods.ToArray();
         }

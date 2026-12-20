@@ -15,7 +15,8 @@ namespace Crossing
             // Above the wet margin and below the onset of drilled rows,
             // in metres of nominal material fade in ValleySurface.
             private const float GrassRim = 1.1f;
-            private readonly int climate, station;
+            private readonly int climate;
+            private readonly RidgeMap survey;
             private readonly uint district;
             private readonly bool longFields;
             private readonly float bankEdge, skew, breadth, phase;
@@ -47,7 +48,7 @@ namespace Crossing
             public FieldPlan(RidgeMap map, int bank)
             {
                 climate = map.Dress(bank);
-                station = map.Station;
+                survey = map;
                 bankEdge = map.NearEdge*.001f;
                 // Alternate long riverside holdings with shorter cross-slope
                 // fields. Even equal dressing rolls give different banks.
@@ -106,7 +107,7 @@ namespace Crossing
                 // A continuous unploughed ribbon widens into the same wet
                 // hollows that carry the nursery clusters. It crosses property
                 // lines. Higher, drier ground keeps longer planted reaches.
-                float rise = RidgeMap.NorthShelf(station,x,z)-RidgeMap.ShelfRise*.001f;
+                float rise = survey.Terrace(x,z)-RidgeMap.ShelfRise*.001f;
                 float flood = Mathf.Abs(x)-bankEdge-12-bend*29-hollow*5;
                 float swale = 10+rise*1.35f-bend*28-hollow*36;
                 float dry = Mathf.Min(flood,swale);
@@ -171,7 +172,7 @@ namespace Crossing
                 {
                     int k=j*width+i;
                     float x=(i+.5f-width*.5f)*pitch, r=Mathf.Abs(x);
-                    float low=Mathf.Min(Mathf.Min(map.Margin*.001f-r,r-map.NearEdge*.001f),
+                    float low=Mathf.Min(Mathf.Min(map.LandMargin*.001f-r,r-map.NearEdge*.001f),
                         Mathf.Min(n-(RidgeLayout.SouthY-map.Bottom)*.001f,toe-n));
                     float high=Mathf.Min(Mathf.Min(map.FarEdge*.001f-r,r-map.NearEdge*.001f),
                         Mathf.Min(n-top,map.NorthEnd*.001f-n));

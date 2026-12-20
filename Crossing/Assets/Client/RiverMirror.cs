@@ -14,6 +14,9 @@ namespace Crossing
         private readonly Camera source, reflected;
         internal Camera Lens => reflected;
         internal bool WaterInView { get; private set; }
+        // Keep the detailed public terrain in the direct lenses and its
+        // coarser sibling in the river. Both exclude UI and private probes.
+        internal const int Landscape=13, Return=14;
         private readonly Plane[] planes = new Plane[6];
         private readonly int clipMatrix, eye, texture;
         private readonly RenderTexture view;
@@ -103,6 +106,8 @@ namespace Crossing
             reflected.nearClipPlane = source.nearClipPlane;
             reflected.farClipPlane = source.farClipPlane;
             reflected.cullingMask = source.cullingMask & ~((1 << 4) | (1 << 5));
+            if (wideRiver && (source.cullingMask & (1<<Landscape))!=0)
+                reflected.cullingMask=(reflected.cullingMask & ~(1<<Landscape)) | (1<<Return);
             reflected.ResetProjectionMatrix();
             Matrix4x4 camera = reflected.worldToCameraMatrix;
             Vector3 normal = camera.MultiplyVector(Vector3.up).normalized;

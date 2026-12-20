@@ -75,6 +75,7 @@ namespace Crossing
                 camera.fieldOfView = fov;
                 camera.nearClipPlane = .15f;
                 camera.farClipPlane = 4300;
+                if (landscape.WideRiver) camera.cullingMask &= ~(1<<RiverMirror.Return);
                 camera.clearFlags = CameraClearFlags.Skybox;
                 var data = camera.GetUniversalAdditionalCameraData();
                 if (renderer >= 0) data.SetRenderer(renderer);

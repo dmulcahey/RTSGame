@@ -18,6 +18,7 @@ namespace Crossing
         // its temporary matrices, never the bounds, order or visibility.
         private readonly List<Matrix4x4[]> buffers = new();
         private readonly Material canopy;
+        private readonly bool shadows;
         private readonly int layer;
         private readonly Plane[] planes = new Plane[6];
         private bool captured;
@@ -25,9 +26,10 @@ namespace Crossing
         private (Vector4 west,Vector4 east,Vector4 ends,Vector4 bends) drives;
         internal float Loss { get; private set; }
 
-        public RidgePlanting(Material foliage, int layer)
+        public RidgePlanting(Material foliage, int layer, bool shadows=true)
         {
             canopy = foliage;
+            this.shadows=shadows;
             this.layer = layer;
         }
 
@@ -47,7 +49,7 @@ namespace Crossing
                 int sector = (anchor.x < 0 ? 4 : 0) + reach;
                 var key = (name,material,sector);
                 if (!stands.TryGetValue(key,out var stand))
-                    stands.Add(key,stand = new Stand(name,material,layer,buffers,RidgeSceneClock.ScaleOf(site)));
+                    stands.Add(key,stand = new Stand(name,material,layer,buffers,RidgeSceneClock.ScaleOf(site),shadows));
                 stand.Add(origin * matrix);
             }
         }
@@ -179,10 +181,10 @@ namespace Crossing
 
         // Separate field and shore batches supply their own observed areas.
         // Share the ground-cover test without exchanging either observer's list.
-        internal void ClearGround(List<Rect> areas)
+        internal void ClearGround(List<Rect> areas,bool all=false)
         {
             foreach (var entry in stands)
-                if (Understory(entry.Key.key))
+                if (all || Understory(entry.Key.key))
                     entry.Value.Occupied(areas,this);
         }
 
@@ -229,10 +231,10 @@ namespace Crossing
             internal float Shed;
 
             private readonly RenderParams settings;
-            internal Stand(string name, Material material, int layer, List<Matrix4x4[]> buffers,RidgeScaleSnapshot scale)
+            internal Stand(string name, Material material, int layer, List<Matrix4x4[]> buffers,RidgeScaleSnapshot scale,bool shadows)
             {
                 settings = new RenderParams(material) {
-                    layer = layer, shadowCastingMode = ShadowCastingMode.On,
+                    layer = layer, shadowCastingMode = shadows ? ShadowCastingMode.On : ShadowCastingMode.Off,
                     receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
                 };
                 var prefab = RidgeKit.RequirePrefab(name);
@@ -449,7 +451,11 @@ namespace Crossing
 
             // Windrows bend around broad trunks. Vary spread and height
             // together on the paired meshes. Leave room for the outer shoots.
-            int count = Mathf.Clamp(Mathf.CeilToInt(4*w*d/(lowland ? 40 : 60)),1,3);
+            // A fellable thicket has a continuous high crown, unlike the
+            // scattered meadow clumps. Every trunk, sapling and tuft still
+            // belongs to this single damageable woodland compartment.
+            bool rear=map.Flanks && Mathf.Abs(g.X-RidgeLayout.OriginX)>map.LandMargin;
+            int count = Mathf.Clamp(Mathf.CeilToInt(4*w*d/(rear ? 27 : lowland ? 35 : 48)),1,rear ? 6 : 4);
             var trunks = new (Vector2 point,float shade)[count];
             float bend = roll.Next(2)==0 ? 1 : -1;
             for (int i=0;i<trunks.Length;i++)
@@ -470,7 +476,7 @@ namespace Crossing
             // One flank carries a higher belt and the other opens to light.
             float turn = Range(0,2*Mathf.PI);
             var flank = new Vector2(Mathf.Cos(turn),Mathf.Sin(turn));
-            int stems = Mathf.Clamp(Mathf.CeilToInt(w*d),9,49);
+            int stems = Mathf.Clamp(Mathf.CeilToInt(w*d*(rear ? 1.55f : 1.18f)),12,rear ? 68 : 55);
             for (int i=0;i<stems;i++)
             {
                 float angle = turn + 2.399963f*i + Range(-.18f,.18f);
@@ -487,7 +493,7 @@ namespace Crossing
                     if ((point-trunk.point).sqrMagnitude < trunk.shade*trunk.shade) { shaded = true; break; }
                 if (!shaded)
                 {
-                    float high = Mathf.Lerp(8.5f,5.3f,Smooth(.30f,.70f,hollow));
+                    float high = Mathf.Lerp(9.7f,6.7f,Smooth(.30f,.70f,hollow));
                     float belt = Smooth(.26f,1.11f,distance-.31f*facing);
                     float height = Mathf.Lerp(high,2.1f,belt)*Range(.66f,1.21f);
                     float width = Mathf.Min(height*Range(.78f,1.31f),room/pineRadius);

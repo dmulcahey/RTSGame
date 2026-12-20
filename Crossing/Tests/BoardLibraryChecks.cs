@@ -10,6 +10,83 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        private static void FlankSurvey(RidgeMap survey)
+        {
+            var map=survey.AtScale().WithSites(Array.Empty<RidgeSite>());
+            var sea=map.Coast!;
+            int origin=RidgeLayout.OriginX;
+            var old=survey.OriginalShelf().WithFrontier(map.Expanded,map.Rich).WithCoast();
+            var inlet=old.Coast!;
+            var stock=RidgeConfig.Standard;
+            Require(old.SiteTotal==map.SiteTotal && Enumerable.Range(0,map.SiteTotal).All(i=>
+                old.Site(i).Seat==map.Site(i).Seat && old.Site(i).Type==map.Site(i).Type &&
+                old.Active(stock,i)==map.Active(stock,i) && old.Deposit(stock,i)==map.Deposit(stock,i) &&
+                (i>=RidgeLayout.SiteCount || old.Site(i)==map.Site(i))),"Flank deposits changed starts or stock");
+            Require(map.BoardVersion==RidgeMap.FlankVersion && map.Flanks && sea.Bottom==map.Bottom &&
+                map.Width==RidgeMap.WidthMetres(map.Span!=0,true) && map.GroveCount<=RidgeFeature.GroveSlots &&
+                !sea.Navigable(origin,map.MainY) && !RidgeMap.TryBlueprint("11"+map.Blueprint().Substring(2),out _),
+                "Flank survey identity or river mouth");
+            for(int seat=0;seat<RidgeMap.Players;seat++)
+            {
+                int sign=seat==0?-1:1;
+                var seam=sea.Seams[RidgeMap.Players+seat];
+                var shoal=sea.Shoals[RidgeMap.Players+seat];
+                var high=Enumerable.Range(RidgeLayout.SiteCount,old.DrySites-RidgeLayout.SiteCount)
+                    .Where(i=>!map.CoastNode(i) && map.Site(i).Seat==seat && map.Site(i)!=old.Site(i))
+                    .Select(i=>map.Site(i)).ToArray();
+                Require(high.Length==(map.Pairs>0?1:0) && high.All(p=>p.Type==3 &&
+                    map.Grade(p.X,p.Y)==RidgeLayout.FirstRise+RidgeLayout.FinalRise),
+                    "Missing high alloy or changed unrelated pockets");
+                Require(sea.Seams[seat]==inlet.Seams[seat] && sea.Shoals[seat]==inlet.Shoals[seat] &&
+                    (seam.X-origin)*sign>sea.SideEnd && map.Grade(seam.X,seam.Y)==RidgeCoast.BankHeight &&
+                    (shoal.X-origin)*sign>sea.SideEnd && shoal.Y>RidgeLayout.SouthY-RidgeMap.ShelfEntry &&
+                    sea.Navigable(shoal.X,shoal.Y),"Moved inlet sources or missing return resources");
+                int lane=origin+sign*(map.Margin-30000);
+                int approach=sea.BaseY-80000;
+                // A diagonal edge can reach higher than every corner where
+                // the two descents join. A wide plate can span the rear crest.
+                int radius=(sea.SideStart+sea.SideEnd)/2;
+                var joint=new RidgeSite(0,seat,Hull.Depot,origin+sign*radius,sea.ShelfTop-RidgeCoast.Slope/2,
+                    5000,5000,450,true);
+                var crest=new RidgeSite(0,seat,Hull.Base,origin+sign*((RidgeLayout.OuterCrest+sea.SideStart)/2),
+                    map.MainY,(sea.SideStart-RidgeLayout.OuterCrest)/2+9000,4000,0,true);
+                Require(joint.Grade(map).High>=map.Grade(joint.X-sign*3000,joint.Y+4000) &&
+                    crest.Grade(map).High>=map.Grade(origin+sign*sea.SideStart,map.MainY) &&
+                    !new RidgeSite(true,0,seat,Hull.Base,origin+sign*radius,map.MainY).Foundation(map).Supported,
+                    "Underestimated the rear crest or approved a steep foundation");
+                Require(sea.Clear(origin,approach,lane,approach) &&
+                    sea.Clear(lane,approach,lane,map.Bottom-20000) && map.Blocked(lane,map.MainY) &&
+                    DirectiveCodec.RidgeFrame(new Directive(Maneuver.March,1,lane,map.MainY),false,true),
+                    "Disconnected return channel or invalid wire bounds");
+                for(int i=0;i<RidgeMap.StartsPerBank;i++)
+                {
+                    int y=map.Pad(RidgeLayout.Candidate(seat,i)).Y;
+                    var edge=sea.Shores.ToArray().Single(e=>e.Region==seat && e.DX==sign &&
+                        (uint)((y-e.Y)*sign)<e.Length);
+                    Require(RidgeFleet.TryLanding(map,edge.X,y,out var beach) &&
+                        sea.Clear(lane,y,beach.LandingBerth.X,y) &&
+                        RidgeFleet.TryRamp(map,beach.LandingBerth.X,y,out var ramp) && ramp.Landing==beach.Landing &&
+                        sea.TryDock(edge.X,y,out var dock) && RidgeFleet.CanLaunch(map,dock,seat) &&
+                        map.Fits(RidgeSiting.Site(map,0,seat,Hull.Dock,edge.X,y,dock.Heading)) &&
+                        map.Grade(dock.Service.X,y)==RidgeCoast.BankHeight && map.Grade(lane,y)==RidgeCoast.Water,
+                        $"Unusable rear beach {map.Code} bank {seat} basin {i}");
+                }
+                int sections=0;
+                for(int i=0;i<map.GroveCount;i++)
+                {
+                    var g=map.Grove(seat,i);
+                    if(Math.Abs(g.X-origin)<=map.LandMargin) continue;
+                    int cut=RidgeFeature.Grove(seat,i);
+                    var cleared=map.WithClearings(1UL<<cut);
+                    var other=map.Grove(1-seat,i);
+                    Require(map.Blocked(g.X,g.Y) && !cleared.Blocked(g.X,g.Y) &&
+                        cleared.Blocked(other.X,other.Y) && !survey.Cleared(cut),"Shared flank clearing state");
+                    sections++;
+                }
+                Require(sections==2,"Rear woodland lost a compartment");
+            }
+        }
+
         public static void BoardLibraryChecks()
         {
             var root=Directory.CreateTempSubdirectory("RidgeBoardLibrary-");
@@ -32,6 +109,8 @@ namespace Crossing
                     host.TrySetDefault(local,out _),"Other draft setup");
                 Require(RidgeMap.TryRollBoard(68231,false,ore.CoverCount,null,out var coast) &&
                     coast.Coastal,"Roll a coastal board");
+                FlankSurvey(coast);
+                FlankSurvey(RidgeMap.Generate(615,true).WithFrontier(false,false).WithCoast().WithFlanks());
                 var a=coast.WithCapacity(5);
                 Require(a.TryShore(false,out var inland) && !inland.Coastal &&
                     inland.TryShore(true,out var returned) && returned.Blueprint()==a.Blueprint(),

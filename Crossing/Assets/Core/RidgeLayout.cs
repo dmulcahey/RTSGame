@@ -14,7 +14,9 @@ namespace Crossing
         public const int LaneHalfWidth = 3600, Bank = 12500;
         public const int HomeDepth = 215000, YardDepth = 112000;
         public const int FieldHalfWidth = HomeDepth + 24000;
-        public const int MinX = OriginX - FieldHalfWidth, MaxX = OriginX + FieldHalfWidth;
+        // Wire envelope only. The individual survey still owns its command bounds.
+        private const int MaxMargin = FieldHalfWidth + RidgeCoast.ReturnWidth;
+        public const int MinX = OriginX - MaxMargin, MaxX = OriginX + MaxMargin;
         public const int MinY = SouthY - 67000, MaxY = SouthY + 41000;
         public const int SiteCount = 14, MaxSites = SiteCount+8+RidgeCoast.SeamCount+RidgeCoast.ShoalCount;
         public const int PadCount = 20, SlotCount = 5, BerthCount = 50;
@@ -118,7 +120,8 @@ namespace Crossing
             if ((uint)mask >= (1<<SpanCount)) throw new ArgumentOutOfRangeException(nameof(mask));
             return mask==OpenMask ? this : new RidgeMap(this,mask,deckSites,BuiltMask,ClearedMask);
         }
-        public static int WidthMetres(bool compact) => (FieldHalfWidth-(compact ? CompactInset : 0))/500;
+        public static int WidthMetres(bool compact,bool flanks=false) =>
+            (FieldHalfWidth-(compact ? CompactInset : 0)+(flanks ? RidgeCoast.ReturnWidth : 0))/500;
         public static readonly RidgeMap Reference = new RidgeMap(new int[Fields]);
         private readonly int[] plan;
         private readonly (int L,int T,int R,int B)[] terrain, footprints, walls;
@@ -134,7 +137,8 @@ namespace Crossing
         public int BypassY => MainY-GapMetres*1000;
         public int MiddleY => (MainY+BypassY)/2;
         public int Span => plan[0];
-        public int Margin => FieldHalfWidth - Span;
+        public int LandMargin => FieldHalfWidth - Span;
+        public int Margin => LandMargin + (Flanks ? RidgeCoast.ReturnWidth : 0);
         public int Rear(int seat) => HomeDepth - Span + D(seat,0) * 350;
         public int Inland(int seat) => YardDepth - Span / 2 + D(seat,1) * 500;
         public int Dress(int seat) => D(seat,11);
@@ -188,7 +192,8 @@ namespace Crossing
         private int? sourceSeed;
         internal int? SourceSeed => Survey.sourceSeed;
         private RidgeMap Revised(int[] values, bool? worldScale = null, RidgeScaleSnapshot? scale = null) =>
-            new RidgeMap(values,worldScale??WorldScale,scale??Scale) { sourceSeed = SourceSeed };
+            new RidgeMap(values,worldScale??WorldScale,scale??Scale) {
+                sourceSeed = SourceSeed, restoreFlanks = Survey.restoreFlanks };
 
         // A caller may reuse its original survey across fixtures. Start with
         // separate terrain caches even when the design revision is unchanged.

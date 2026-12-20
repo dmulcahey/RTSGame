@@ -373,7 +373,7 @@ namespace Crossing
                 panorama=true;
                 return;
             }
-            commandAim = new Vector3(sign*(view.Layout.Margin*.001f + 5), RidgeLayout.Level(view.Layout.Margin*.001f)+3.6f, (view.Layout.MainY-home.Y)*.001f);
+            commandAim = new Vector3(sign*(ValleyTerrain.WardBank(view.Layout) + 5), RidgeLayout.Level(view.Layout.LandMargin*.001f)+3.6f, (view.Layout.MainY-home.Y)*.001f);
             FlyTo(39,12,sign*77);
         }
 
@@ -680,7 +680,7 @@ namespace Crossing
             if(FocusId==0 && commandAim==Span && progress>=1)
             {
                 centre.y=LocalGrade(centre,view?.Layout.Extended==true ?
-                    RidgeMap.NorthShelf(view.Layout.Station,centre.x,centre.z):RidgeLayout.Level(centre.x));
+                    view.Layout.Terrace(centre.x,centre.z):RidgeLayout.Level(centre.x));
                 offset.y=centre.y;
             }
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR

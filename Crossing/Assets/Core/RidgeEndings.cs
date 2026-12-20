@@ -208,7 +208,7 @@ namespace Crossing
             int left = Math.Max(sea.Left + gap, x - halfX - search);
             int right = Math.Min(sea.Right - gap, x + halfX + search);
             int top = Math.Max(sea.Top + gap, y - halfY - search);
-            int bottom = Math.Min(sea.ShelfTop - gap, y + halfY + search);
+            int bottom = Math.Min(sea.Bottom - gap, y + halfY + search);
             if (left > right || top > bottom) return false;
 
             bool Reaches(int sx, int sy)

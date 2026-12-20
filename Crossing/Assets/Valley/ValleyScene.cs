@@ -27,6 +27,8 @@ namespace Crossing
         private Material? courtFinish;
         private readonly Material riverMaterial;
         private readonly Transform distantGround, channelBed;
+        private readonly Transform? reflectedGround;
+        private RidgePlanting? uplandForest;
         private readonly Transform? upperCurrent;
         private float riverEnd=float.PositiveInfinity;
         internal Bounds? SeaBounds => shelfMap?.Coast is { } coast ? ValleySea.MirrorBounds(shelfMap,coast) : null;
@@ -178,6 +180,12 @@ namespace Crossing
                 RidgeVerge.Build(basin, alloy, foliage, stone);
             }
             distantGround=Draw("Approaches", ValleyTerrain.Aprons(flushDeck), flushDeck ? stone : apron, false);
+            if (flushDeck)
+            {
+                distantGround.gameObject.layer=RiverMirror.Landscape;
+                reflectedGround=Draw("Reflected divide",ValleyTerrain.Aprons(true,reflected:true),stone,false);
+                reflectedGround.gameObject.layer=RiverMirror.Return;
+            }
             var banks = new RiverBanks();
             var leaves = new ValleyMesh();
             ValleyTerrain.Outcrop? conifers = flushDeck
@@ -216,6 +224,7 @@ namespace Crossing
             {
                 DrawWatershed(districts, false);
                 DrawWatershed(districts, true);
+                ValleyTerrain.Skylines(basin,alloy,RiverMirror.Landscape,RiverMirror.Return);
                 if (districts)
                 {
                     RidgeEast.Build(basin, alloy, foliage, stone, planting!);
@@ -669,6 +678,16 @@ namespace Crossing
             return true;
         }
 
+        private void Rebind(Transform part,Mesh mesh)
+        {
+            var filter=part.GetComponent<MeshFilter>();
+            var old=filter.sharedMesh;
+            filter.sharedMesh=mesh;
+            owned.Add(mesh);
+            owned.Remove(old);
+            Object.Destroy(old);
+        }
+
         private void BindShelf(RidgeMap? survey)
         {
             var next = survey != null && survey.Extended ? survey : null;
@@ -693,6 +712,9 @@ namespace Crossing
             northTiles.Clear();
             landscape = new Bounds();
             foreach (var ridge in ridges) landscape.Encapsulate(ridge.surface.sharedMesh.bounds);
+            bool shoreChanged = (shelfMap?.Flanks == true || next?.Flanks == true) &&
+                (shelfMap?.Flanks != next?.Flanks || shelfMap?.Margin != next?.Margin ||
+                 shelfMap?.Station != next?.Station);
             shelfMap = next;
             if (bankPines != null) Active(bankPines, next == null);
             if (innerPines != null) Active(innerPines, next?.Frontier != true);
@@ -702,7 +724,8 @@ namespace Crossing
             int? station = next?.FreeBanks == true ? next.Station : (int?)null;
             float mouth=next?.Coastal==true ? (next.MainY-next.ShelfTop)*.001f : float.PositiveInfinity;
             bool changeEnd=mouth!=riverEnd;
-            if (changeEnd || (openBank && freeBankStation != station))
+            bool changeCourse=station.HasValue!=freeBankStation.HasValue;
+            if (changeEnd || freeBankStation != station)
             {
                 void Retire(Transform? part)
                 {
@@ -724,7 +747,7 @@ namespace Crossing
                 var leaves = new ValleyMesh();
                 var cliffs = ValleyTerrain.Cliffs(leaves,true,false,hidden,hidden,next);
                 RidgeBanks.Dress(cliffs,leaves,false,next);
-                RidgeBanks.Bars(cliffs,leaves,new RiverBanks(),mouth);
+                RidgeBanks.Bars(cliffs,leaves,new RiverBanks(),mouth,station.HasValue);
                 wildRavine = Draw("Surveyed channel",cliffs,fieldStone);
                 wildWindbreaks = Draw("Surveyed bank trees",leaves,fieldTrees);
             }
@@ -732,25 +755,29 @@ namespace Crossing
             Active(windbreaks,!openBank);
             if (wildRavine != null) Active(wildRavine,openBank);
             if (wildWindbreaks != null) Active(wildWindbreaks,openBank);
-            if (changeEnd)
+            if (changeEnd || changeCourse)
             {
                 // Only the original headwater reach is displaced. Restore
                 // every mesh when returning to the lobby or a legacy survey.
-                void Rebind(Transform part,Mesh mesh)
-                {
-                    var filter=part.GetComponent<MeshFilter>();
-                    var old=filter.sharedMesh;
-                    filter.sharedMesh=mesh;
-                    owned.Add(mesh);
-                    owned.Remove(old);
-                    Object.Destroy(old);
-                }
-                if (upperCurrent!=null) Rebind(upperCurrent,RiverBanks.UpperSurface(mouth));
-                Rebind(channelBed,RiverBanks.Bottom(true,mouth,next?.Coast).Bake("Channel bed"));
-                var apron=next?.Coastal==true ? ValleyTerrain.Aprons(true,mouth) : ValleyTerrain.Aprons(true);
-                Rebind(distantGround,apron.Bake("Approaches"));
-                if (!RiverMirror.Lit) ValleySea.Cut(riverMaterial,next);
+                if (upperCurrent!=null) Rebind(upperCurrent,RiverBanks.UpperSurface(mouth,station.HasValue));
+                Rebind(channelBed,RiverBanks.Bottom(true,mouth,next?.Coast,station.HasValue).Bake("Channel bed"));
+                if (changeEnd && !RiverMirror.Lit) ValleySea.Cut(riverMaterial,next);
                 riverEnd=mouth;
+            }
+            if (changeEnd || shoreChanged)
+            {
+                var forest=new ValleyMesh();
+                ValleyMesh Range(bool mirror) => next?.Coastal==true ?
+                    ValleyTerrain.Aprons(true,mouth,next,mirror,mirror ? null : forest) :
+                    ValleyTerrain.Aprons(true,reflected:mirror);
+                Rebind(distantGround,Range(false).Bake("Approaches"));
+                if (reflectedGround!=null) Rebind(reflectedGround,Range(true).Bake("Reflected divide"));
+                uplandForest=null;
+                if (forest.Plants!=null)
+                {
+                    uplandForest=new RidgePlanting(fieldTrees,RiverMirror.Landscape,false);
+                    uplandForest.Add(forest,basin);
+                }
             }
             DrawWatershed(false, true);
             if (next == null || !next.Frontier) return;
@@ -803,6 +830,13 @@ namespace Crossing
 
         // The simulation owns XZ movement. Use the same static rock triangles for
         // placement and picking, excluding foliage and the other bank furniture.
+        // The inland shelf and feeder slopes keep their own terrain and
+        // deck support. Only the charted banks and their tidal approaches
+        // use the marine surface, including its negative dry heights.
+        private static bool OnSeaChart(RidgeCoast coast,int x,int y) =>
+            x>=coast.Left && x<=coast.Right && y>=coast.Top && y<=coast.Bottom &&
+            (y<=coast.ShelfTop || Mathf.Abs(x-RidgeLayout.OriginX)>=coast.SideStart);
+
         public float SurfaceY(float x, float z)
         {
             // A vessel follows the waterline. Seabed, rubble and cosmetic
@@ -811,7 +845,7 @@ namespace Crossing
             {
                 int sx=RidgeLayout.OriginX+Mathf.RoundToInt(x*1000);
                 int sy=shelfMap.MainY-Mathf.RoundToInt(z*1000);
-                if (sy<=coast.ShelfTop && sy>=coast.Top && sx>=coast.Left && sx<=coast.Right)
+                if (OnSeaChart(coast,sx,sy))
                     return coast.Grade(sx,sy)*.001f;
             }
             for(int i=0;i<elevatedCount;i++)
@@ -846,7 +880,7 @@ namespace Crossing
                 // Let the nearer dry triangles win. The historical zero
                 // plane would otherwise mask the entire negative apron.
                 if (plane>=0 && (distance<0 || ray.GetPoint(distance).z>=riverEnd ||
-                    (sy<=coast.ShelfTop && sy>=coast.Top && sx>=coast.Left && sx<=coast.Right)))
+                    (OnSeaChart(coast,sx,sy))))
                     distance=plane;
             }
             foreach (var ridge in ridges)
@@ -1239,7 +1273,7 @@ namespace Crossing
                 if(ward==null)
                 {
                     wardSites[seat]=site;
-                    Vector3 entry=new Vector3((seat==0?-1:1)*state.Layout.Margin*.001f,RidgeLayout.Level(state.Layout.Margin*.001f),
+                    Vector3 entry=new Vector3((seat==0?-1:1)*ValleyTerrain.WardBank(state.Layout),RidgeLayout.Level(state.Layout.LandMargin*.001f),
                         (state.Layout.MainY-site.Y)*.001f);
                     homes[seat]=RidgeSettlements.HomeWard(basin,fieldWorks,fieldTrees,
                         seat==state.Seat ? state.Own : state.Rival,seat,entry,state.Layout.Survey);
@@ -1255,7 +1289,7 @@ namespace Crossing
             drivesReady=visible;
             // Only cultivated maps use the worn entrances. Keep plant
             // clearance on exactly the same maps as the ground shader.
-            if(visible && chart?.Wilds==true)
+            if(visible && chart?.Wilds==true && !chart.Flanks)
             {
                 var west=RidgeSettlements.Drives(homes[0],out var left,out var westTurn);
                 var east=RidgeSettlements.Drives(homes[1],out var right,out var eastTurn);
@@ -1285,6 +1319,7 @@ namespace Crossing
             planting?.Draw(lens);
             waterfront?.DrawBanks(lens);
             northTrees?.Draw(lens);
+            uplandForest?.Draw(lens);
             Vector3 worldEye = lens.transform.position;
             Vector3 eye = basin.InverseTransformPoint(worldEye);
             foreach (var (lamp, centre) in shopLights)

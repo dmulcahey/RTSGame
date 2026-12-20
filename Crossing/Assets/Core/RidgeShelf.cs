@@ -38,13 +38,30 @@ namespace Crossing
         }
         public int Grade(int x,int y)
         {
-            // The wet inlet includes the last row of the coastal survey.
-            if(Coastal && y<=ShelfTop) return Coast!.Grade(x,y);
+            if(Coastal && (y<=ShelfTop || OnReturn(x))) return Coast!.Grade(x,y);
+            return InlandGrade(x,y,Extended,Flanks);
+        }
+        private bool OnReturn(int x)=>Flanks && (x<OriginX-LandMargin || x>OriginX+LandMargin);
+        // Two eroded benches continue the southern contours north of
+        // the gates. The mouth, bridge seats and landings stay level.
+        private static int Bench(int r) => ShelfRise
+            +Math.Clamp(r-50000,0,32000)*1440/32000
+            +Math.Clamp(r-126000,0,42000)*1810/42000;
+
+        public float Terrace(float x,float z)
+        {
+            if (!Flanks) return NorthShelf(Station,x,z);
+            return InlandGrade(OriginX+(int)Math.Round(x*1000f),MainY-(int)Math.Round(z*1000f),true,true)*.001f;
+        }
+
+        internal static int InlandGrade(int x,int y,bool extended,bool flanks)
+        {
             int ground=RidgeTactics.Ground(x);
-            if(!Extended || y>=MinY) return ground;
+            if(!extended || y>=MinY) return ground;
             int n=SouthY-y;
-            if(n>=ShelfEntry) return ShelfRise;
-            return ((ShelfEntry-n)*ground+(n-OldNorth)*ShelfRise+(ShelfEntry-OldNorth)/2)/(ShelfEntry-OldNorth);
+            int terrace=flanks ? Bench(Math.Abs(x-OriginX)) : ShelfRise;
+            if(n>=ShelfEntry) return terrace;
+            return ((ShelfEntry-n)*ground+(n-OldNorth)*terrace+(ShelfEntry-OldNorth)/2)/(ShelfEntry-OldNorth);
         }
         // Both ends must work from each district without using the other gate.
         private bool NorthernRoutes()
@@ -82,10 +99,10 @@ namespace Crossing
                     Wall(0,NearEdge-1,SouthY-NorthLip.Min+1,NorthEnd);
                 }
                 else if (!FreeBanks) Wall(0,NearEdge-1,ShelfEntry,NorthEnd);
-                Wall(FarEdge+1,Margin,ShelfEntry,NorthEnd);
+                if(!Flanks) Wall(FarEdge+1,LandMargin,ShelfEntry,NorthEnd);
                 Wall(0,GateRadius(0)-GateHalf-1,OldNorth+1,ShelfEntry-1);
                 Wall(GateRadius(0)+GateHalf+1,GateRadius(1)-GateHalf-1,OldNorth+1,ShelfEntry-1);
-                Wall(GateRadius(1)+GateHalf+1,Margin,OldNorth+1,ShelfEntry-1);
+                Wall(GateRadius(1)+GateHalf+1,LandMargin,OldNorth+1,ShelfEntry-1);
             }
             Coast?.AddRocks(list);
         }

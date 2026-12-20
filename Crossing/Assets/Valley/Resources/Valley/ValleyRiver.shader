@@ -407,7 +407,7 @@ Shader "Crossing/ValleyRiver"
             {
                 float2 p = i.world.xz;
                 float2 uv = GetNormalizedScreenSpaceUV(i.clip);
-                float3 sea = float3(i.channel.w < 0 ? SeaMix(p.y) : 0,
+                float3 sea = float3(i.channel.w < 0 ? SeaMix(p) : 0,
                                     saturate(-1-i.channel.w),max(0,i.channel.x));
                 float4 bank = Waterline(i.uv);
                 // Blend the close bank scan into the mesh's shore distance,

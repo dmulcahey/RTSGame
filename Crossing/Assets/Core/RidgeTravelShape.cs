@@ -115,7 +115,7 @@ namespace Crossing
         {
             if (swept.X<OriginX-Margin+swept.HalfX || swept.X>OriginX+Margin-swept.HalfX ||
                 swept.Y<Top+swept.HalfY || swept.Y>Bottom-swept.HalfY || !SiteObstaclesClear(swept)) return false;
-            if (Coast!=null && swept.Y-swept.HalfY<=ShelfTop)
+            if (Coast!=null && swept.Y-swept.HalfY<=Coast.Bottom)
                 foreach (var water in Coast.WaterBoxes)
                     if (swept.OverlapsBox(water.L,water.T,water.R,water.B)) return false;
             if (FreeSpans)

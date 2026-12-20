@@ -164,7 +164,7 @@ namespace Crossing
             probe.blendDistance = resolution == 256 ? .22f : 2;
             probe.boxProjection = true;
             // Never bake the players, moving equipment or the glass itself.
-            probe.cullingMask = ~(1 << 8);
+            probe.cullingMask = ~((1 << 8) | (1 << RiverMirror.Return));
             probe.resolution = resolution;
             probe.hdr = true;
             probe.nearClipPlane = .06f;
@@ -390,7 +390,7 @@ namespace Crossing
             var hit=ray.GetPoint(distance);
             x=RidgeLayout.OriginX+Mathf.RoundToInt(hit.x*1000);
             y=layout.MainY-Mathf.RoundToInt(hit.z*1000);
-            if (shore) return x>=coast.Left && x<=coast.Right && y>=coast.Top && y<=coast.ShelfTop;
+            if (shore) return x>=coast.Left && x<=coast.Right && y>=coast.Top && y<=coast.Bottom;
             return coast.Wet(x,y) && valley.Ground(ray).y<=level+.001f;
         }
 

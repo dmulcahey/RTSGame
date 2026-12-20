@@ -220,7 +220,7 @@ namespace Crossing
             if(boardNaming && board!=null) { BoardSaveMenu(x,y,board); return; }
             string code=board==null ? "RANDOM" : board.CoverCount==adminNext.CoverCount ? board.Code : "COVER EDIT";
             ui.Label(x,y+8,$"RIDGE   /   MAP {code}   /   RULES {adminNext.Digest}",Mint,500);
-            ui.Fit(new Rect(x,y+31,504,44),board==null ? "New map each game" :
+            ui.Fit(new Rect(x,y+31,504,44),board==null ? "New coastal map each game" :
                 boardSlot>0 ? boardTitle : "New layout",28,White,true);
             ui.Fit(new Rect(x,y+76,500,31),$"Hidden starts  ·  AI plan {adminNext.ThinkTicks/(float)Duel.Rate:0.##} s  ·  home patrol {adminNext.PatrolInterval/(float)Duel.Rate:0.##} s  ·  force {adminNext.AttackStrength}",16,Quiet);
             bool change=board?.FeederWoods==true;
@@ -232,8 +232,8 @@ namespace Crossing
             ui.Button(new Rect(x+450,y+112,49,39),"+",()=>ChangeCover(cover.Step),enabled:board!=null && adminNext.CoverCount<cover.Max);
             ui.Button(new Rect(x,y+164,244,44),"Roll new map",()=>RollBoard(board?.Span>0),true);
             ui.Button(new Rect(x+255,y+164,244,44),"Random each game",()=>{board=null;boardSlot=boardCursor=0;boardTitle=boardNote="";},active:board==null);
-            ui.Button(new Rect(x,y+220,244,43),$"Compact   ·   {RidgeMap.WidthMetres(true)} × {board?.Height??RidgeMap.FrontierHeight} m",()=>ChangeBoard(true,0),active:board?.Span>0);
-            ui.Button(new Rect(x+255,y+220,244,43),$"Standard   ·   {RidgeMap.WidthMetres(false)} × {board?.Height??RidgeMap.FrontierHeight} m",()=>ChangeBoard(false,0),active:board?.Span==0);
+            ui.Button(new Rect(x,y+220,244,43),$"Compact   ·   {RidgeMap.WidthMetres(true,board?.Flanks??true)} × {board?.Height??RidgeMap.FrontierHeight} m",()=>ChangeBoard(true,0),active:board?.Span>0);
+            ui.Button(new Rect(x+255,y+220,244,43),$"Standard   ·   {RidgeMap.WidthMetres(false,board?.Flanks??true)} × {board?.Height??RidgeMap.FrontierHeight} m",()=>ChangeBoard(false,0),active:board?.Span==0);
             ui.Button(new Rect(x,y+279,126,44),$"− {RidgeMap.StationStep/1000} m",()=>ChangeBoard(board?.Span>0,-RidgeMap.StationStep),enabled:board?.Station> -RidgeMap.MaxStation);
             ui.Button(new Rect(x+374,y+279,126,44),$"+ {RidgeMap.StationStep/1000} m",()=>ChangeBoard(board?.Span>0,RidgeMap.StationStep),enabled:board?.Station<RidgeMap.MaxStation);
             string spans=board==null ? "Bridge positions" : $"Bridges   {board.Station/1000}  /  {board.GapMetres+board.Station/1000} m";
@@ -256,7 +256,7 @@ namespace Crossing
             ui.Button(new Rect(x+127,y+516,119,35),"Richer",()=>Variant(false,true),active:current&&!large&&rich,size:16);
             ui.Button(new Rect(x+254,y+516,119,35),"Larger",()=>Variant(true,false),active:current&&large&&!rich,size:16);
             ui.Button(new Rect(x+381,y+516,119,35),"Combined",()=>Variant(true,true),active:current&&large&&rich,size:16);
-            ui.Fit(new Rect(x,y+553,503,37),boardNote.Length==0?$"Richer splits ore. Larger adds land. Roll for a v{RidgeMap.CoastVersion} coast.":boardNote,15,Amber);
+            ui.Fit(new Rect(x,y+553,503,37),boardNote.Length==0?"Richer splits ore. Larger adds land. Coastal ferries can flank.":boardNote,15,Amber);
             ui.Button(new Rect(x,y+593,500,43),"Done",()=>boardOpen=false,true);
         }
     }

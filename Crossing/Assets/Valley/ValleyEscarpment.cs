@@ -44,7 +44,7 @@ namespace Crossing
                 float fold = Mathf.PerlinNoise(43+phase+p.x*.014f+p.z*.008f,61+p.z*.017f);
                 float wash = Smooth(.32f,.72f,fold*.72f+wet*.28f);
                 float toe = apron + 17*wash;
-                float baseY = RidgeMap.NorthShelf(survey.Station,p.x,p.z);
+                float baseY = survey.Terrace(p.x,p.z);
                 float rise = Mathf.Max(0,p.y-baseY);
                 float body = Smooth(toe,toe+18,gap);
                 float spur = rise*(1-.46f*wash) + (1-wash)*(4+5*wet);
@@ -94,7 +94,7 @@ namespace Crossing
                     float slopeX = vertex(u+1,v).y-vertex(u-1,v).y;
                     float slopeZ = vertex(u,v+1).y-vertex(u,v-1).y;
                     if (slopeX*slopeX+slopeZ*slopeZ > 2.25f*GridPitch*GridPitch) continue;
-                    float headroom = .46f*gap + RidgeMap.NorthShelf(survey.Station,p.x,p.z) - p.y;
+                    float headroom = .46f*gap + survey.Terrace(p.x,p.z) - p.y;
                     float height = Mathf.Min(.76f*headroom,(6.2f+7.8f*Roll())*(.8f+.42f*wet));
                     if (height < 4.5f) continue;
                     canopy.AddStand(random.Next(7)==0 ? "LarchWide" : "Fir",

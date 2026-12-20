@@ -183,6 +183,7 @@ namespace Crossing
                     Plant("NurseryGreen",u,v,width,.61f+crown);
                 }
             });
+            if (map.Flanks) Riparian(map,coast,plants);
             return plants;
         }
 
@@ -248,7 +249,7 @@ namespace Crossing
             const float water=RidgeCoast.Water*.001f;
             const float bench=RidgeMap.ShelfRise*.001f;
             const float lip=RidgeCoast.BankHeight*.001f;
-            const float flankLimit=EstuaryFlank*.001f;
+            float flankLimit=(map.Flanks ? map.Margin : EstuaryFlank)*.001f;
             const float fade=EstuaryFade;
             const float deep=water-18;
             float mouth=Z(coast.ShelfTop);
@@ -275,6 +276,16 @@ namespace Crossing
             // bed a little farther, so a corner with three zero soundings
             // cannot leave an opaque triangle coplanar with the sea.
             float Bed(int x,int y)=>water-Mathf.Max(.13f,ValleySea.Sounding(coast,x,y)*.001f);
+            // The rear slopes meet the two river terraces and the inlet.
+            // Shade the actual public grade. Keep a full flat lip at the
+            // outer end of every slope for the dock and landing geometry.
+            Vector3 FaceNormal(int x,int y)
+            {
+                const int sample=250;
+                int dx=coast.Grade(x-sample,y)-coast.Grade(x+sample,y);
+                int dz=coast.Grade(x,y+sample)-coast.Grade(x,y-sample);
+                return new Vector3(dx,2*sample,dz).normalized;
+            }
             int GroundPoint(ValleyMesh tile,float x,float z,float h,float gap)
             {
                 float slope=(bench-lip)/(RidgeCoast.Slope*.001f);
@@ -293,13 +304,21 @@ namespace Crossing
                 float h=land ? coast.Grade(x,y)*.001f : Bed(x,y);
                 float gap=land ? StrandDistance(x,y)*.001f : 0;
                 var tile=land ? dry : submerged;
-                int at=GroundPoint(tile,X(x),Z(y),h,gap);
+                int at;
+                if (land && map.Flanks && h>lip+.001f)
+                    at=tile.Add(new Vector3(X(x),h,Z(y)),FaceNormal(x,y),new Color32(128,128,128,0),
+                        new Vector4(gap,1,h-water,21));
+                else at=GroundPoint(tile,X(x),Z(y),h,gap);
                 lookup[i,j]=at+1;
                 return at;
             }
             for (int j=0;j<yy.Length-1;j++)
             for (int i=0;i<xx.Length-1;i++)
             {
+                // South of the inlet the survey's central dry rectangle
+                // masks shipping only. The original land and river own it.
+                if (map.Flanks && yy[j]>=coast.ShelfTop &&
+                    xx[i]>=RidgeLayout.OriginX-coast.SideStart && xx[i+1]<=RidgeLayout.OriginX+coast.SideStart) continue;
                 bool land=ValleySea.LandCell(coast,xx[i],yy[j],xx[i+1],yy[j+1]);
                 var surface=land ? dry : submerged;
                 surface.Face(Sample(i,j,land),Sample(i+1,j,land),
@@ -389,6 +408,39 @@ namespace Crossing
                 var toe=new Vector3(a.x,lip,Z(coast.ShelfTop-RidgeCoast.Slope));
                 var btm=new Vector3(a.x,lip,Z(innerY));
                 rims.Add(wash.Inlet(a,toe,btm,side));
+                if(map.Flanks)
+                {
+                    // No old dry scenery beyond the rim. Carry the bed
+                    // below the open water to meet the outer divide.
+                    int e=side>0 ? xx.Length-1 : 0;
+                    for(int j=1;j<yy.Length;j++)
+                    {
+                        int toe0=Sample(e,j-1,false), toe1=Sample(e,j,false);
+                        int deep0=GroundPoint(submerged,side*(flankLimit+fade),Z(yy[j-1]),deep,0);
+                        int deep1=GroundPoint(submerged,side*(flankLimit+fade),Z(yy[j]),deep,0);
+                        if(side>0) submerged.Face(toe0,deep0,deep1,toe1);
+                        else submerged.Face(toe1,deep1,deep0,toe0);
+                    }
+                    // Continue each home beach a few metres beyond play.
+                    // The south hills close over the bed, never the map.
+                    int last=yy.Length-1;
+                    for(int i=0;i<xx.Length-1;i++)
+                    {
+                        if(side*(xx[i]-RidgeLayout.OriginX)<coast.SideStart ||
+                            side*(xx[i+1]-RidgeLayout.OriginX)<coast.SideStart) continue;
+                        bool land=ValleySea.LandCell(coast,xx[i],yy[last-1],xx[i+1],yy[last]);
+                        var tile=land ? strand : submerged;
+                        float Height(int k)=>land ? coast.Grade(xx[k],coast.Bottom)*.001f : Bed(xx[k],coast.Bottom);
+                        int Join(int k,float away,float level)=>GroundPoint(tile,X(xx[k]),Z(coast.Bottom)-away,level,
+                            land ? StrandDistance(xx[k],coast.Bottom)*.001f : 0);
+                        float h0=Height(i), h1=Height(i+1);
+                        float outcrop=5+3*Mathf.Sin(X(xx[i])*.23f);
+                        float run=5+3*Mathf.Sin(X(xx[i+1])*.23f);
+                        tile.Face(Join(i,0,h0),Join(i+1,0,h1),Join(i+1,run,h1),Join(i,outcrop,h0));
+                        tile.Face(Join(i,outcrop,h0),Join(i+1,run,h1),Join(i+1,run+12,deep),Join(i,outcrop+12,deep));
+                    }
+                    continue;
+                }
                 // Continue the entire cross-section past the survey. Use
                 // the very same dry, submerged and wet materials and samples
                 // as the adjacent tiles. These returns have no colliders.
@@ -471,7 +523,7 @@ namespace Crossing
             // The old lateral moraines sat on top of the extended shelf.
             // Even with full grid jitter each skirt spans <1.4 radii.
             // Clear the fade on both axes and sink the skirts to deep bed.
-            const float ridgeLine=flankLimit+fade+32;
+            float ridgeLine=flankLimit+fade+32;
             var divide=new Landscape(new ValleyMesh(),23717,true);
             foreach (int side in new[]{-1,1})
             {

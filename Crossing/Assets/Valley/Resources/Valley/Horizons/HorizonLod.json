@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "maximum": 8,
+  "profiles": [
+    {"id": "DistantDistrict", "units": "relative", "thresholds": [0.68, 0], "rise": [0.68, 0], "fall": [0.61, 0], "motion": [2, 2], "shadow": 1, "reflection": 1}
+  ],
+  "kits": [
+    {"name": "HighGardens", "profile": "DistantDistrict"},
+    {"name": "HighBasins", "profile": "DistantDistrict"}
+  ]
+}
