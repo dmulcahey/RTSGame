@@ -9,7 +9,7 @@ namespace Crossing
     // codec describes the filtered position, including owner-only data.
     internal static class DuelTransport
     {
-        internal const byte Report = 5, OrderFailure = 6, Gzip = 7;
+        internal const byte Report = 5, OrderFailure = 6, Gzip = 7, Changes = 8;
         internal const int CommandBytes = sizeof(int) + sizeof(long) + DuelWire.OrderBytes;
         // This fixed-width identity is public. It excludes presentation fits
         // and is sent once at admission, never with individual frames.
@@ -27,7 +27,7 @@ namespace Crossing
             w.Write(RidgeCapacity.Mobile);
             w.Write(RidgeCapacity.Sites);
             w.Write(RidgeCapacity.Wire.Orders);
-            w.Write(gzip ? Gzip : Report);
+            w.Write(gzip ? Changes : Report);
             w.Write(Physical);
         }
 
@@ -35,7 +35,7 @@ namespace Crossing
         {
             int version = r.ReadInt32(), mobile = r.ReadInt32(), sites = r.ReadInt32(), maximum = r.ReadInt32();
             byte mode = r.ReadByte();
-            gzip = mode == Gzip;
+            gzip = mode == Changes;
             bool physical = true;
             foreach (byte expected in Physical) physical &= r.ReadByte() == expected;
             return physical && (gzip || mode == Report) && version == RidgeCapacity.Default.Version && mobile == RidgeCapacity.Mobile &&
@@ -96,8 +96,8 @@ namespace Crossing
                 throw new InvalidDataException("Invalid rival sighting.");
         }
 
-        // Compress only a complete, already filtered report. Both peers keep
-        // the full codec. A write never depends on a previous delivery.
+        // Full reports are independently decodable. The change encoder
+        // compares its result with this exact size before transmission.
         internal static MemoryStream Pack(MemoryStream body, MemoryStream encoded)
         {
             if (body.Length > MaxReport) throw new InvalidDataException();
@@ -119,6 +119,19 @@ namespace Crossing
             internal int Epoch { get; private set; }
             internal long Revision { get; private set; }
             private long received;
+            private byte[]? baseline;
+            internal long Acknowledge => baseline == null ? 0 : Revision;
+
+            internal DuelView? Update(BinaryReader r, DuelView? previous)
+            {
+                var raw = ReportChanges.Apply(r,Epoch,Revision,baseline,out long next);
+                if (raw == null) { baseline = null; return null; }
+                using var body = new BinaryReader(new MemoryStream(raw,false));
+                if (body.ReadByte()!=Report || previous==null) throw new InvalidDataException();
+                var view = Read(body,previous,out _,true,next);
+                baseline = raw;
+                return view;
+            }
 
             internal DuelView Unpack(BinaryReader r, DuelView? previous,
                 out (long Sequence, RidgeOrderResult Result)[] outcomes)
@@ -141,13 +154,15 @@ namespace Crossing
                 if (zip.ReadByte() != -1) throw new InvalidDataException();
                 using var body = new BinaryReader(new MemoryStream(raw, false));
                 if (body.ReadByte() != Report) throw new InvalidDataException();
-                return Read(body, previous, out outcomes, true);
+                var report = Read(body, previous, out outcomes, true);
+                baseline = raw;
+                return report;
             }
 
             // Read after the Report byte. A missing replaceable snapshot is
             // harmless. Check both reliable cursors before publishing any data.
             internal DuelView Read(BinaryReader r, DuelView? previous,
-                out (long Sequence, RidgeOrderResult Result)[] outcomes, bool bounded = false)
+                out (long Sequence, RidgeOrderResult Result)[] outcomes, bool bounded = false, long delta = 0)
             {
                 int epoch = r.ReadInt32();
                 long revision = r.ReadInt64(), through = r.ReadInt64();
@@ -184,6 +199,9 @@ namespace Crossing
                         reason, job, actor, pending));
                 }
                 if (bounded && r.BaseStream.Position != r.BaseStream.Length) throw new InvalidDataException();
+                if (delta != 0 && (revision != delta || count != 0 || view.Winner != -1 || view.Events.Length != 0))
+                    throw new InvalidDataException();
+                baseline = null;
                 Epoch = epoch;
                 Revision = revision;
                 received = through;

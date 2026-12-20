@@ -1311,6 +1311,7 @@ internal static partial class NetworkChecks
         DeadPosition();
         ImmediateOrders();
         TransportChecks();
+        ReportChangeChecks();
         VolleyConnection(PlannedVolley,solo:true);
         BoundedWriter();
         VolleyConnection(ReliableVolley);

@@ -1104,6 +1104,9 @@ namespace Crossing
         private readonly TcpClient socket = new TcpClient(AddressFamily.InterNetwork);
         private readonly DuelOrders pending = new DuelOrders();
         private readonly DuelTransport.Receiver reports = new DuelTransport.Receiver();
+        private int session;
+        private long acknowledged;
+        private bool reply;
         private readonly Queue<BattleEvent> inbox = new Queue<BattleEvent>();
         private bool unread;
         private int receivedSerial, receivedTick, expired;
@@ -1150,6 +1153,10 @@ namespace Crossing
                 lock (pending)
                 {
                     pending.Publish(outcomes, view);
+                    session = reports.Epoch;
+                    acknowledged = reports.Acknowledge;
+                    reply = acknowledged > 0;
+                    if (reply) Monitor.Pulse(pending);
                     while (inbox.Count != 0 && (inbox.Peek().Serial <= view.EffectsThrough ||
                         view.Tick - inbox.Peek().Tick >= BattleEvent.Lifetime))
                         expired = inbox.Dequeue().Serial;
@@ -1272,11 +1279,32 @@ namespace Crossing
                     if (message == DuelWire.EventFailure) { status = "Match disconnected. Combat delivery failed."; return; }
                     if (message == DuelWire.Waiting && latest == null)
                         status = "Waiting for opponent";
-                    else if (message is DuelTransport.Report or DuelTransport.Gzip)
+                    else if (message is DuelTransport.Report or DuelTransport.Gzip or DuelTransport.Changes)
                     {
-                        DuelView view = message == DuelTransport.Gzip
-                            ? reports.Unpack(reader, latest, out var outcomes)
-                            : reports.Read(reader, latest, out outcomes);
+                        DuelView? view;
+                        (long Sequence, RidgeOrderResult Result)[] outcomes;
+                        if (message == DuelTransport.Changes)
+                        {
+                            view = reports.Update(reader,latest);
+                            if (view == null)
+                            {
+                                // No usable predecessor. Keep the last validated
+                                // publication until the next full report arrives.
+                                lock (pending)
+                                {
+                                    acknowledged = 0;
+                                    reply = true;
+                                    Monitor.Pulse(pending);
+                                }
+                                // A stream of unusable states must still time out.
+                                continue;
+                            }
+                            outcomes = Array.Empty<(long, RidgeOrderResult)>();
+                        }
+                        else
+                            view = message == DuelTransport.Gzip
+                                ? reports.Unpack(reader, latest, out outcomes)
+                                : reports.Read(reader, latest, out outcomes);
                         if (view.Own != side && !(view.Map == Arena.Ridge && view.Seat == 1)) throw new InvalidDataException();
                         if (view.Map == Arena.Ridge && view.Solo != localBot) throw new InvalidDataException();
                         Publish(view, outcomes);
@@ -1323,17 +1351,19 @@ namespace Crossing
                     output.SetLength(0);
                     lock (pending)
                     {
-                        if (!closed && pending.Count == 0) Monitor.Wait(pending, 1000);
+                        if (!closed && !reply && pending.Count == 0) Monitor.Wait(pending, 1000);
                         if (closed || latest?.Winner >= 0) return;
                         while (pending.Count > 0)
                         {
                             var next = pending.Dequeue();
-                            DuelTransport.WriteCommand(w, reports.Epoch, next.Sequence, next.Order);
+                            DuelTransport.WriteCommand(w, session, next.Sequence, next.Order);
                         }
-                    }
-                    if (output.Length == 0)
-                    {
-                        DuelTransport.WriteCommand(w, reports.Epoch, 0, new Directive((Maneuver)DuelWire.Pulse));
+                        if (reply || output.Length == 0)
+                        {
+                            DuelTransport.WriteCommand(w, session, 0, new Directive((Maneuver)DuelWire.Pulse,
+                                0, (int)(acknowledged >> 32), unchecked((int)acknowledged)));
+                            reply = false;
+                        }
                     }
                     output.WriteTo(stream);
                 }

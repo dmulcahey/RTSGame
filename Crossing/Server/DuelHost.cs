@@ -244,6 +244,8 @@ namespace Crossing
             public bool ReportDue { get; private set; }
             internal long AdmittedAt { get; private set; }
             internal long LastPulse { get; private set; }
+            internal long Acknowledged => views.Acknowledged;
+            internal long SentChanges => Interlocked.Read(ref views.SentChanges);
             internal long LastCommand { get; private set; }
             internal long LastDecision { get; private set; }
             internal string Disconnect { get; private set; } = "";
@@ -322,7 +324,10 @@ namespace Crossing
                 try
                 {
                     int orders = Available() / DuelTransport.CommandBytes;
-                    if (orders > DuelOrders.Window) return Stop("order flood");
+                    // Acknowledgements are not commands. Allow one per frame
+                    // over the bounded input window, without increasing it.
+                    if (orders > DuelOrders.Window + Duel.Rate) return Stop("order flood");
+                    int commandsRead = 0;
                     if (idle.ElapsedMilliseconds >= 6000) return Stop("idle");
                     if (orders != 0) idle.Restart();
                     for (int i = 0; i < orders; i++)
@@ -333,12 +338,14 @@ namespace Crossing
                         var (epoch, sequence, order) = DuelTransport.ReadCommand(input);
                         if ((byte)order.Action == DuelWire.Pulse)
                         {
-                            if (sequence != 0 || epoch != 0 && epoch != views.Epoch ||
-                                (order.Unit | order.X | order.Y) != 0 || DirectiveCodec.Extended(order))
+                            long revision = ((long)order.X << 32) | (uint)order.Y;
+                            if (sequence != 0 || (epoch != views.Epoch && (epoch != 0 || revision != 0)) ||
+                                order.Unit != 0 || DirectiveCodec.Extended(order) || !views.Acknowledge(revision))
                                 return Stop("bad pulse");
                             LastPulse = Stopwatch.GetTimestamp();
                             continue;
                         }
+                        if (++commandsRead > DuelOrders.Window) return Stop("order flood");
                         LastCommand = Stopwatch.GetTimestamp();
                         if (duel == null || order.Action > RidgeStanding.Last || epoch != views.Epoch)
                             return Stop("bad command");
@@ -399,6 +406,15 @@ namespace Crossing
             private Task? pump;
             internal readonly int Epoch = RandomNumberGenerator.GetInt32(1, int.MaxValue);
             internal long SentBytes, SentFrames, LastSend, MaxAge, MaxEventAge, DrainTicks;
+            private long offered, acknowledged;
+            internal long SentChanges;
+            internal long Acknowledged => Interlocked.Read(ref acknowledged);
+            internal bool Acknowledge(long revision)
+            {
+                if (revision < 0 || revision > Volatile.Read(ref offered)) return false;
+                Interlocked.Exchange(ref acknowledged, revision);
+                return true;
+            }
             internal string Failure { get; private set; } = "";
 
             public void Start(Stream stream, bool gzip = false) => pump = WriteViews(stream, gzip);
@@ -513,6 +529,7 @@ namespace Crossing
             {
                 using var output = new MemoryStream();
                 using var encoded = gzip ? new MemoryStream() : null;
+                using var changes = gzip ? new ReportChanges() : null;
                 using var writer = new BinaryWriter(output);
                 using var deadline = new CancellationTokenSource();
                 try
@@ -521,13 +538,21 @@ namespace Crossing
                     {
                         if (failed != 0) break;
                         output.SetLength(0);
+                        bool replaceable = false;
                         if (view == null) writer.Write(DuelWire.Waiting);
                         else
                         {
                             var packet = Batch(view, through, out var events, out var decisions);
+                            replaceable = events.Length == 0 && decisions.Length == 0 && packet.Winner == -1;
                             DuelTransport.WriteReport(writer, Epoch, SentFrames + 1, packet, events, through, decisions);
                         }
                         var frame = view != null && encoded != null ? DuelTransport.Pack(output, encoded) : output;
+                        if (view != null)
+                        {
+                            if (changes != null)
+                                frame = changes.Select(output, frame, Epoch, SentFrames + 1, Acknowledged, replaceable);
+                            Volatile.Write(ref offered, SentFrames + 1);
+                        }
                         deadline.CancelAfter(5000);
                         await stream.WriteAsync(frame.GetBuffer().AsMemory(0, (int)frame.Length), deadline.Token);
                         deadline.CancelAfter(Timeout.Infinite);
@@ -536,6 +561,7 @@ namespace Crossing
                         MaxAge = Math.Max(MaxAge, LastSend - at);
                         if (view != null)
                         {
+                            if (frame.GetBuffer()[0] == DuelTransport.Changes) Interlocked.Increment(ref SentChanges);
                             SentFrames++;
                             lock (pending)
                             {
