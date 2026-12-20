@@ -10,6 +10,8 @@ Every asset task and visual review starts with local $crossing-atlas-mesh. The p
 
 Keep one authoritative definition per changeable rule and one editable source per repeated design. Prefer existing implementations and built-in tools.
 
+The game is unreleased. Evolve contracts, callers, data and tests together in place. Do not add compatibility bridges or shims.
+
 ## Token efficiency and coordination
 
 - Use existing outputs for routine status. Add management tooling only to prevent a consequential error or eliminate demonstrated recurring waste. Include setup, maintenance and token costs. Avoid duplicate reports and manual summaries.
@@ -19,6 +21,8 @@ Keep one authoritative definition per changeable rule and one editable source pe
 
 ## Verification
 
+- When a pattern is prohibited, causes a defect or keeps recurring, add a verifier, regression test or lint at the earliest stage that can catch the class of error. Prove it rejects the bad case and accepts a valid control.
+- Run independent checks in parallel through the project launchers. Share compilation and prepared inputs. Keep ordered sequences together and reserve isolated runs for measurement or reproduction.
 - Match checks to risk. Reproduce defects, test affected behavior and measure claimed gains against the existing path. Run full regression when impact is unclear. Preserve independent acceptance and full regression at agreed integration and release checkpoints.
 - Reuse private build and test outputs as receipts. Capture relevant source and configuration fingerprints, dependencies, harness version, scenario, seed and result automatically where applicable. Reuse evidence only when relevant inputs are verified unchanged.
 - Share helpers for navigation, camera selection, deployment, synchronization, overlays and replay. Keep feature assertions local. Capture live simulation state on timeout.
