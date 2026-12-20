@@ -48,6 +48,18 @@ namespace Crossing
         // Set each delivery plate on the same structural member that carries
         // the door. The receiving face, clamp and flash share a single frame.
         private const float LiftEntry = .139f, TreadWidth = 1.27f, TreadDepth = .30f;
+        // The gallery, its bridge, stair and car share a single radial frame.
+        // Fan the two wings away from the arch about their storey centres.
+        // The offset of the approaches follows the aspect of the building.
+        private static Quaternion GalleryFrame(RidgeBuildingFit fit, float side, out Vector3 origin)
+        {
+            float splay = Mathf.Atan2(fit.Width * .094f, fit.RoomZ - fit.LiftZ);
+            var turn = Quaternion.AngleAxis(-side * splay * Mathf.Rad2Deg, Vector3.up);
+            var centre = new Vector3(side * fit.UpperX, 0, fit.RoomZ);
+            origin = centre - turn * centre;
+            return turn;
+        }
+
         private static float ApronEdge(RidgeScaleSnapshot scale) =>
             scale.Get("Lift-public").SourceDepth * .0005f + .018f;
         private static float StepCentre(float z,float edge,int stair) =>
@@ -71,12 +83,18 @@ namespace Crossing
                 // of the lower tread when it covers the regular intake.
                 if (normal.z < 0)
                 {
-                    float entry = Mathf.Sign(at.x) * fit.Width * LiftEntry;
+                    float side = Mathf.Sign(at.x);
+                    var turn = GalleryFrame(fit,side,out var origin);
+                    var local = Quaternion.Inverse(turn) * (at - origin);
+                    float entry = side * fit.Width * LiftEntry;
                     float edge = ApronEdge(fit.Scale);
                     float lower = StepCentre(fit.LiftZ,edge,1);
-                    if (Mathf.Abs(at.x-entry) < TreadWidth*.5f + half.x &&
-                        at.z + half.z > lower - TreadDepth*.5f && at.z - half.z < fit.LiftZ - edge)
-                        return new Vector3(entry,CabinFloor*.5f,lower);
+                    var across = turn * Vector3.right;
+                    float hx = Mathf.Abs(across.x) * half.x + Mathf.Abs(across.z) * half.z;
+                    float hz = Mathf.Abs(across.z) * half.x + Mathf.Abs(across.x) * half.z;
+                    if (Mathf.Abs(local.x-entry) < TreadWidth*.5f + hx &&
+                        local.z + hz > lower - TreadDepth*.5f && local.z - hz < fit.LiftZ - edge)
+                        return origin + turn * new Vector3(entry,CabinFloor*.5f,lower);
                 }
             }
             else
@@ -317,7 +335,10 @@ namespace Crossing
                 {
                     centre.y -= .026f;
                     float height = fit.Storey + .03f;
-                    var landing = Child(fittings,"Gallery landing");
+                    var wing = Child(fittings,"Command wing");
+                    var turn = GalleryFrame(fit,Mathf.Sign(liftX),out var origin);
+                    wing.SetLocalPositionAndRotation(origin,turn);
+                    var landing = Child(wing,"Gallery landing");
                     landing.localPosition = centre;
                     landing.localScale = new Vector3(width / (2*fit.CabinRadius),
                         height / fit.CabinHeight,depth / (2*fit.CabinRadius));
@@ -350,7 +371,7 @@ namespace Crossing
                             Vector3.up*.439f,foliage);
                         flowers.localScale = new Vector3(1,1.27f,1);
                     }
-                    return new LiftCar(fittings,works,lifts,new Vector3(liftX,0,fit.LiftZ),
+                    return new LiftCar(wing,works,lifts,new Vector3(liftX,0,fit.LiftZ),
                         centre.y+floor,landing);
                 }
                 lower = Terrace(new Vector3(-offset,fit.Deck,z),
