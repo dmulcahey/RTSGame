@@ -1,14 +1,27 @@
 #nullable enable
 using System;
+using System.Buffers.Binary;
 using System.IO;
 using System.Linq;
 
 namespace Crossing
 {
+    public sealed partial class MatchRecording
+    {
+        // Inspect private storage without changing any archive or player file.
+        internal byte[] ControllerBlock(int index, byte[]? replace = null)
+        {
+            var item = inputs[index];
+            if (replace != null) inputs[index] = WithState(item, replace);
+            return item.Data!;
+        }
+    }
+
     public static partial class DuelChecks
     {
         internal static void RecordingChecks()
         {
+            ControllerHistory();
             PausedRecording();
             BranchChecks();
             SyntheticInputs();
@@ -119,6 +132,114 @@ namespace Crossing
                 }
             }
             Console.WriteLine("PASS rejected changed held step, decision and fixture results");
+        }
+
+        private static void ControllerHistory()
+        {
+            const int seed = 68231;
+            for (int version = 2; version <= 4; ++version)
+            {
+                var scale = version == 4 ? RidgeScale.Default.With(new RidgeScaleEdit("CU-Base", width:16010))
+                    : RidgeScale.Default;
+                var rules = version == 2 ? Preset((GridField("thinkTicks"), 60), (GridField("reactionTicks"), 15))
+                    : CapacityRules(("thinkTicks", 60), ("reactionTicks", 15));
+                var map = RidgeMap.Generate(seed, extended:false).WithScale(scale);
+                var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, false, map, worldScale:version != 2);
+                using var recording = game.Record(seed:seed);
+                int changedWithoutOrders = 0;
+                var prior = new byte[RidgeMap.Players][];
+                void Play(Duel d)
+                {
+                    for (int seat = 0; seat < RidgeMap.Players; ++seat)
+                    {
+                        int first = recording.InputCount;
+                        d.Think(seat);
+                        if (d != game || recording.InputCount == first) continue;
+                        var input = recording.Input(recording.InputCount - 1);
+                        if (input.Origin != InputOrigin.Decision) continue;
+                        var state = d.OpponentBytes(seat);
+                        Require(input.Seat == seat && state.SequenceEqual(input.Data!), "Live controller snapshot drift");
+                        if (recording.InputCount == first + 1 && prior[seat] != null &&
+                            !state.SequenceEqual(prior[seat])) ++changedWithoutOrders;
+                        prior[seat] = state;
+                    }
+                    d.Step();
+                }
+                for (int tick = 0; tick < MatchRecording.DefaultSnapshotEvery; ++tick) Play(game);
+                var bytes = recording.Capture().Encode();
+                var history = RecordedMatch.Decode(bytes, scale);
+                history.Verify();
+                Require(history.SourceVersion == version && history.Encode().SequenceEqual(bytes), "Controller archive drift");
+                var fork = history.Fork(history.EndTick);
+                using var loaded = fork.Continue(history);
+                Require(loaded.Capture().Encode().SequenceEqual(bytes), "History changed on Continue");
+                for (int t = 0; t < MatchRecording.DefaultSnapshotEvery; ++t)
+                {
+                    Play(game);
+                    Play(fork);
+                }
+                var end = recording.Capture();
+                var file = end.Encode();
+                var continued = loaded.Capture();
+                continued.Verify();
+                Require(continued.Encode().SequenceEqual(file) && history.Encode().SequenceEqual(bytes) &&
+                    fork.SaveState().SequenceEqual(game.SaveState()), "Continued controller history changed");
+                var decisions = Enumerable.Range(0, end.InputCount)
+                    .Where(i => end.Input(i).Origin == InputOrigin.Decision).ToArray();
+                int full = decisions.Sum(i => end.Input(i).Data!.Length);
+                var blocks = decisions.Select(i => recording.ControllerBlock(i)).Distinct().ToArray();
+                int retained = blocks.Sum(b => b.Length);
+                int inputWidth = RecordedMatch.InputBytes + (end.WorldScale ? DirectiveCodec.Size : DirectiveCodec.LegacySize);
+                int budget = full + end.InputCount * inputWidth +
+                    end.Marks.Sum(m => RecordedMatch.MarkBytes + (m.State?.Length ?? 0));
+                Require(changedWithoutOrders > 0 && blocks.Length < decisions.Length && retained < full &&
+                    decisions.Select(i => end.Input(i).Data).Distinct().Count() == decisions.Length &&
+                    decisions.All(i => !ReferenceEquals(end.Input(i).Data, recording.ControllerBlock(i))) &&
+                    decisions.Where(i => i < history.InputCount).All(i =>
+                        !ReferenceEquals(history.Input(i).Data, loaded.ControllerBlock(i))) &&
+                    recording.CapturedBytes == budget && loaded.CapturedBytes == budget,
+                    "Missing idle memory, mutable alias, unchanged storage or incorrect canonical cost");
+                Console.WriteLine($"PASS v{version} {decisions.Length} decisions, {changedWithoutOrders} changed " +
+                    $"without orders, {full} canonical, {retained} retained in {blocks.Length} blocks");
+                Console.WriteLine($"Controller v{version} prior {RecordedMatch.Hex(MatchRecording.Fingerprint(bytes))} " +
+                    $"complete {RecordedMatch.Hex(MatchRecording.Fingerprint(file))}");
+                Play(game);
+                Play(game);
+                Require(recording.InputCount > end.InputCount, "Expected unsealed decision");
+                if (version == 3) RejectControllerChanges(recording, end.InputCount, decisions, file);
+                recording.Dispose();
+                Require(recording.LastValid().Encode().SequenceEqual(file), "Aborted capture changed its sealed prefix");
+            }
+        }
+
+        private static void RejectControllerChanges(MatchRecording recorder, int start, int[] decisions, byte[] sealedFile)
+        {
+            int index = Enumerable.Range(start, recorder.InputCount - start)
+                .First(i => recorder.Input(i).Origin == InputOrigin.Decision && recorder.ControllerBlock(i)[0] > 1);
+            byte[] good = recorder.ControllerBlock(index);
+            void Reject(byte[] bad)
+            {
+                recorder.ControllerBlock(index, bad);
+                try
+                {
+                    RejectRecording(() => recorder.Input(index), "malformed live decision");
+                    RejectRecording(() => recorder.Capture(), "malformed decision in archive");
+                    Require(recorder.LastValid().Encode().SequenceEqual(sealedFile), "Malformed tail spoiled sealed history");
+                }
+                finally { recorder.ControllerBlock(index, good); }
+            }
+            Reject(good[..^1]);
+            Reject(good[..1]);
+            int seat = recorder.Input(index).Seat;
+            int rival = decisions.First(i => recorder.Input(i).Seat != seat);
+            int chain = decisions.First(i => recorder.Input(i).Seat == seat && recorder.ControllerBlock(i)[0] > 1);
+            foreach (var (field, value) in new[] { (0, index), (0, rival), (0, chain), (1, int.MaxValue),
+                (2, -1), (3, int.MaxValue) })
+            {
+                var bad = good.ToArray();
+                BinaryPrimitives.WriteInt32LittleEndian(bad.AsSpan(1 + field * sizeof(int)), value);
+                Reject(bad);
+            }
         }
 
         private static void BranchChecks()

@@ -572,21 +572,7 @@ namespace Crossing
                 pitch=Math.Max(pitch,(int)(total/pending.Count));
                 if (pending.Count>RidgeFormation.LocalCapacity)
                 {
-                    var members=new List<RidgeFormation.Member>(pending.Count);
-                    var moving=new HashSet<int>();
-                    foreach (var u in pending)
-                    {
-                        moving.Add(u.Id);
-                        members.Add(new RidgeFormation.Member(u.Id,u.Kind,u.X,u.Y));
-                    }
-                    var occupied=new List<RidgeFormation.Member>();
-                    foreach (var u in view.Units)
-                        if (u.Seat==view.Seat && u.Health>0 && RidgeStats.Mobile(u.Kind) &&
-                            !RidgeStats.Marine(u.Kind) && !moving.Contains(u.Id))
-                            occupied.Add(new RidgeFormation.Member(u.Id,u.Kind,u.TargetX,u.TargetY));
-                    var plan=RidgeFormation.Assign(view.Layout.Scale,pitch,members,occupied,
-                        (kind,tx,ty)=>!Blocked(tx,ty) && RidgeConvoy.Fits(view.Layout,kind,tx,ty),
-                        (int)(sx/pending.Count),(int)(sy/pending.Count),x,y);
+                    var plan=RidgeFormation.Prepare(view,pending,x,y,pitch);
                     int sent=0;
                     foreach (var slot in plan.Assigned)
                     {

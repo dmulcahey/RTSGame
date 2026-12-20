@@ -29,6 +29,37 @@ namespace Crossing
             public int RepairRegions { get; internal set; }
         }
 
+        // Re-read membership from the authorized report. A Contact from a
+        // stale, rival or all-seats view must never supply a point or radius.
+        public static Result Prepare(DuelView view,IReadOnlyList<Contact> eligible,
+            int x,int y,int minimumPitch,int quarterTurns=0)
+        {
+            if (view.PublicAudience || !RidgeSeats.Player(view.Seat) || view.Map!=Arena.Ridge ||
+                !view.Layout.WorldScale || eligible.Count==0)
+                throw new ArgumentException("Expected a player land formation.");
+            var selected=new HashSet<Contact>(eligible);
+            var members=new List<Member>(eligible.Count);
+            var occupied=new List<Member>();
+            long sx=0,sy=0;
+            foreach (var u in view.Units)
+            {
+                if (u.Seat!=view.Seat || u.Health<=0 || !RidgeStats.Mobile(u.Kind) || RidgeStats.Marine(u.Kind))
+                    continue;
+                if (selected.Contains(u) && u.BuildTicks==0 && RidgeActions.MarchNeed(view,u).Length==0)
+                {
+                    members.Add(new Member(u.Id,u.Kind,u.X,u.Y));
+                    sx+=u.X;
+                    sy+=u.Y;
+                }
+                else occupied.Add(new Member(u.Id,u.Kind,u.TargetX,u.TargetY));
+            }
+            if (members.Count!=eligible.Count)
+                throw new ArgumentException("Ineligible, repeated or stale formation member.",nameof(eligible));
+            return Assign(view.Layout.Scale,minimumPitch,members,occupied,
+                (kind,tx,ty)=>!view.Layout.Blocked(tx,ty) && RidgeConvoy.Fits(view.Layout,kind,tx,ty),
+                (int)(sx/members.Count),(int)(sy/members.Count),x,y,quarterTurns);
+        }
+
         // The reference point can stay fixed when members join. A caller can
         // also pass previous destinations to repair a plan after ground changes.
         // Quarter turns rotate positions, independent of actor facing or travel.

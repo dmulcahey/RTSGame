@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
@@ -124,7 +125,11 @@ namespace Crossing
         private bool closed;
         public string? Error { get; private set; }
         public int InputCount => inputs.Count;
-        public MatchInput Input(int index) => inputs[index];
+        public MatchInput Input(int index)
+        {
+            var item = inputs[index];
+            return item.Origin == InputOrigin.Decision ? WithState(item, Expand(index, item)) : item;
+        }
         public int StartTick => marks[0].Tick;
         public int LastCheckpoint { get; private set; }
         public int CheckpointCount { get; private set; }
@@ -206,10 +211,99 @@ namespace Crossing
             return true;
         }
 
+        // Only the live recorder sees these blocks. OpponentState begins with
+        // a Boolean. A different first byte identifies a span replacement
+        // relative to a full decision in the same seat, never another change.
+        private const byte Change = 2;
+        private const int AnchorAt = 1, LengthAt = AnchorAt + sizeof(int);
+        private const int PrefixAt = LengthAt + sizeof(int), SuffixAt = PrefixAt + sizeof(int);
+        private const int ChangeHeader = SuffixAt + sizeof(int);
+        // Last is one-based so a new seat cannot borrow the first input.
+        private (int Anchor, int Last)[]? controllers;
+
+        private static MatchInput WithState(MatchInput item, byte[] data) =>
+            new MatchInput(item.Tick, item.Seat, item.Order, item.Origin, item.Accepted, data);
+
+        private byte[] Retain(int seat, byte[] next, bool prior)
+        {
+            MatchStream.Check((uint)seat < RidgeMap.Players && next.Length != 0 && next[0] <= 1,
+                "Invalid decision state.");
+            controllers ??= new (int, int)[RidgeMap.Players];
+            ref var row = ref controllers[seat];
+            int last = row.Last - 1;
+            row.Last = inputs.Count + 1;
+            if (last >= 0)
+            {
+                var basis = inputs[row.Anchor].Data!;
+                int prefix = 0, suffix = 0, common = Math.Min(basis.Length, next.Length);
+                while (prefix < common && basis[prefix] == next[prefix]) ++prefix;
+                if (prefix == basis.Length && prefix == next.Length) return basis;
+                while (suffix < common - prefix &&
+                    basis[basis.Length - 1 - suffix] == next[next.Length - 1 - suffix]) ++suffix;
+                if (prefix + suffix > ChangeHeader)
+                {
+                    Span<byte> header = stackalloc byte[ChangeHeader];
+                    header[0] = Change;
+                    BinaryPrimitives.WriteInt32LittleEndian(header.Slice(AnchorAt), row.Anchor);
+                    BinaryPrimitives.WriteInt32LittleEndian(header.Slice(LengthAt), next.Length);
+                    BinaryPrimitives.WriteInt32LittleEndian(header.Slice(PrefixAt), prefix);
+                    BinaryPrimitives.WriteInt32LittleEndian(header.Slice(SuffixAt), suffix);
+                    var middle = next.AsSpan(prefix, next.Length - prefix - suffix);
+                    var previous = inputs[last].Data!;
+                    if (previous.Length == ChangeHeader + middle.Length &&
+                        header.SequenceEqual(previous.AsSpan(0, ChangeHeader)) &&
+                        middle.SequenceEqual(previous.AsSpan(ChangeHeader))) return previous;
+                    var block = new byte[ChangeHeader + middle.Length];
+                    header.CopyTo(block);
+                    middle.CopyTo(block.AsSpan(ChangeHeader));
+                    return block;
+                }
+            }
+            row.Anchor = inputs.Count;
+            return prior ? (byte[])next.Clone() : next;
+        }
+
+        private byte[] Expand(int index, MatchInput item)
+        {
+            var data = item.Data!;
+            // Archives and callers own their copies, even for repeated states.
+            if (data.Length > 0 && data[0] <= 1) return (byte[])data.Clone();
+            MatchStream.Check(data.Length >= ChangeHeader && data[0] == Change, "Invalid decision block.");
+            int anchor = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(AnchorAt));
+            int length = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(LengthAt));
+            int prefix = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(PrefixAt));
+            int suffix = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(SuffixAt));
+            MatchStream.Check((uint)anchor < index && inputs[anchor].Origin == InputOrigin.Decision &&
+                inputs[anchor].Seat == item.Seat, "Invalid decision anchor.");
+            var basis = inputs[anchor].Data!;
+            MatchStream.Check(basis.Length > ChangeHeader && basis[0] == 1 && length > data.Length &&
+                length <= Duel.StateLimit && (uint)prefix <= basis.Length &&
+                (uint)suffix <= basis.Length - prefix && length - prefix - suffix == data.Length - ChangeHeader,
+                "Invalid decision change.");
+            var state = new byte[length];
+            basis.AsSpan(0, prefix).CopyTo(state);
+            data.AsSpan(ChangeHeader).CopyTo(state.AsSpan(prefix));
+            basis.AsSpan(basis.Length - suffix).CopyTo(state.AsSpan(length - suffix));
+            return state;
+        }
+
+        private MatchInput[] Snapshot(int count)
+        {
+            var result = new MatchInput[count];
+            inputs.CopyTo(0, result, 0, count);
+            if (controllers != null)
+                for (int i = 0; i < count; ++i)
+                    if (result[i].Origin == InputOrigin.Decision) result[i] = Input(i);
+            return result;
+        }
+
         private void Append(MatchInput item, bool prior = false)
         {
             int width = game.ScaledMatch ? DirectiveCodec.Size : DirectiveCodec.LegacySize;
-            if (Reserve(RecordedMatch.InputBytes + width + (item.Data?.Length ?? 0), prior)) inputs.Add(item);
+            // Archive admission always charges the full canonical decision.
+            if (!Reserve(RecordedMatch.InputBytes + width + (item.Data?.Length ?? 0), prior)) return;
+            if (item.Origin == InputOrigin.Decision) item = WithState(item, Retain(item.Seat, item.Data!, prior));
+            inputs.Add(item);
         }
 
         internal void Order(int tick, int seat, Directive order, InputOrigin origin, bool accepted) =>
@@ -261,9 +355,7 @@ namespace Crossing
         internal RecordedMatch LastValid()
         {
             var last = marks[marks.Count - 1];
-            var sealedInputs = new MatchInput[last.Applied];
-            inputs.CopyTo(0, sealedInputs, 0, last.Applied);
-            return new RecordedMatch(sealedInputs, marks.ToArray(),
+            return new RecordedMatch(Snapshot(last.Applied), marks.ToArray(),
                 interval, frequency, seed, stagedAtStart, scale:game.Scale);
         }
 
@@ -281,7 +373,7 @@ namespace Crossing
             }
             else if (!System.Linq.Enumerable.SequenceEqual(last.Hash, current))
                 throw new InvalidDataException($"Unrecorded edit at tick {game.Tick}, operation {inputs.Count}.");
-            return new RecordedMatch(inputs.ToArray(), saved, interval, frequency, seed, stagedAtStart, scale:game.Scale);
+            return new RecordedMatch(Snapshot(inputs.Count), saved, interval, frequency, seed, stagedAtStart, scale:game.Scale);
         }
 
         // Implemented only by the checks assembly for explicitly scoped runs.
