@@ -197,39 +197,62 @@ namespace Crossing
                 lamp.shadows=LightShadows.None;
             }
 
-            private void Planter(float x,float z,float yaw=0,float floor=0)
-                => Planter(Site(At(x,z,floor)),yaw);
+            private void Planter(float x,float z,float yaw=0,float floor=0,bool street=false)
+                => Planter(Site(At(x,z,floor)),yaw,street);
 
-            private void Planter(Vector3 position,float yaw)
+            private void Planter(Vector3 position,float yaw,bool street=false)
             {
                 var tray=RidgeKit.Place(court,"QuayTrough",position,works);
                 tray.localRotation=Turn(yaw);
                 var plants=RidgeKit.Place(tray,"NurseryTrough",Vector3.up*.432f,leaves);
                 if(draw.Next(2)==0)plants.localRotation=Turn(180);
+                // A broad low border at the road, with the compact troughs
+                // retained on landings and beside the stalls.
+                if(street)
+                {
+                    tray.localScale=Vector3.Scale(tray.localScale,new Vector3(1.52f,1,1.32f));
+                    plants.localScale=Vector3.Scale(plants.localScale,new Vector3(1,1.52f,1));
+                }
             }
 
-            private void Bed(float x,float z,bool tree=false,bool besideArcade=false)
+            private static readonly Vector3 Soil=Vector3.up*.439f;
+
+            private Transform Bed(float x,float z,bool tree=false)
             {
                 var rim=Kit("GardenWell",x,z,.005f);
-                var soil=Vector3.up*.439f;
-                var plant=RidgeKit.Place(rim,draw.Next(2)==0?"GardenBedGold":"GardenBedViolet",soil,leaves);
-                plant.localScale=Vector3.Scale(plant.localScale,new Vector3(1,draw.Next(85,109)*.01f,1));
+                var plant=RidgeKit.Place(rim,draw.Next(2)==0?"GardenBedGold":"GardenBedViolet",Soil,leaves);
+                float growth=draw.Next(85,109)*.01f;
+                plant.localScale=Vector3.Scale(plant.localScale,new Vector3(1.10f,growth*(tree?1.54f:1.21f),1.10f));
                 plant.localRotation=Turn(draw.Next(4)*90);
-                if(!tree)return;
-                // Limit inward spread to the space left by the widest portal.
-                // Face the longer crown towards the court on each hand.
-                var anchor=Group(rim,"Orchard shade",soil,x>0?0:180);
-                // Keep all three survey draws so the same cart, bed colours
-                // and planting face the street on either bank. Only the well
-                // by the arcade carries the high, spreading CU-W01 parasol.
-                int form=draw.Next(2);
-                float spread=draw.Next(43,49)*.01f;
-                float height=draw.Next(81,103)*.01f;
-                if(besideArcade) (form,spread,height)=(1,.77f,1.28f);
+                return rim;
+            }
+
+            private void Shade(Transform rim,int form,float yaw,float spread,float height)
+            {
+                var anchor=Group(rim,"Orchard shade",Soil,yaw);
                 var design=RidgeEast.TreeDesign(form);
                 anchor.localScale=Vector3.Scale(RidgeKit.Factor(design.name,RidgeSceneClock.ScaleOf(court)),new Vector3(spread,height,spread));
                 RidgeKit.Place(anchor,design.name+"Wood",Vector3.zero,works);
                 RidgeKit.Place(anchor,design.name+"Leaf",Vector3.zero,leaves);
+            }
+
+            private void StreetTree(float x,float z,bool besideArcade=false)
+            {
+                var rim=Bed(x,z,true);
+                // Preserve the three survey draws and the arcade's high fork.
+                // Turn the long boughs over the roof, as in CU-W01.
+                int form=draw.Next(2);
+                float spread=draw.Next(88,100)*.01f;
+                float height=draw.Next(98,111)*.01f;
+                if(besideArcade) (form,spread,height)=(1,1.17f,1.28f);
+                Shade(rim,form,x>0?0:180,spread,height);
+            }
+
+            private void RearTree(float x)
+            {
+                // Stagger the second crown towards the fields. The street
+                // side stays open for the cart, low displays and shutters.
+                Shade(Bed(x,-3.48f,true),0,x>0?180:0,.76f,.86f);
             }
 
             private void Counter(float x)
@@ -291,12 +314,12 @@ namespace Crossing
                 // passes the nose of the pier, clear of the public aisle.
                 RidgeForklift.Place(court,works,Position(arcade,RidgeForklift.Bay-At(0,Rear)),RidgeForklift.BayYaw);
                 Lift(RidgeCourtPlan.TowerX);
-                Bed(-10.51f,-.44f,true,besideArcade:true);
-                Bed(-10.51f,-3.48f);
+                StreetTree(-10.51f,-.44f,besideArcade:true);
+                RearTree(-10.51f);
                 // Nursery delivery faces the dry stand across the side aisle.
                 Truck(-8.22f,2.30f,true);
                 Planter(-8.10f,.01f,90,floor);
-                Planter(6.41f,3.52f,-12);
+                Planter(6.41f,3.52f,-12,street:true);
             }
 
             internal void Exchange(float wing)
@@ -309,20 +332,21 @@ namespace Crossing
                 RidgeKit.Place(gantry,"FreightRack",Mount(gantry,"Upper rack"),works);
                 Planter(Position(gantry,At(0,1.52f,Mount(gantry,"Landing").y)),0);
                 Counter(-dock);
-                Bed(-wing-hand*.58f,-.36f,true);
+                StreetTree(-wing-hand*.58f,-.36f);
                 Bed(-wing,2.48f);
                 Truck(wing,-2.72f,false);
                 Kit("QuayReel",wing-.53f*hand,.38f,.51f,90);
                 Kit("QuayReel",wing+.84f*hand,.48f,.51f,90);
                 RidgeCart.Handcart(court,works,At(dock-hand*1.26f,1.99f),hand>0?0:180);
-                Planter(-dock,3.94f);
+                Planter(-dock,3.94f,street:true);
+                RearTree(-wing-hand*1.32f);
             }
 
             internal void Nursery(float wing)
             {
                 float hand=Mathf.Sign(wing);
-                Bed(wing+hand*.58f,-.41f,true);
-                Bed(-wing-hand*.58f,.08f,true);
+                StreetTree(wing+hand*.58f,-.41f);
+                StreetTree(-wing-hand*.58f,.08f);
                 Counter(0);
                 float stall=4.84f*hand;
                 var shade=Room(RidgeCourtPlan.Nursery,"Glasshouse",stall);
@@ -334,11 +358,16 @@ namespace Crossing
                 for(int k=0;k<3;k++)
                 {
                     Bed(-stall,Rear-.53f+k*2.05f);
-                    Planter(stall,1.36f+k*1.29f);
+                    Planter(stall,1.36f+k*1.29f,street:true);
                 }
                 Bed(-stall+hand*1.98f,Rear-.22f);
                 Bed(-stall+hand*1.98f,Rear+1.86f);
                 Truck(-stall,3.38f,true);
+                // Carry the low beds round the back of the open nursery.
+                // Keep these draws after the delivery's seeded parking angle.
+                RearTree(wing+hand*1.32f);
+                Bed(-wing+hand*.87f,Rear+.22f);
+                Bed(-wing-hand*1.12f,Rear-.67f);
             }
         }
     }

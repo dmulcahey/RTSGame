@@ -166,7 +166,70 @@ namespace Crossing
                     }
                 }
             }
+            // The lee of each rising bed carries a continuous thicket.
+            // Keep it in the observer's existing ground-cover batch.
+            Headlands(map,coast,(x,y,angle,span,mass)=>
+            {
+                float dx=Mathf.Cos(angle),dz=Mathf.Sin(angle);
+                for(int i=0;i<2+5*mass;i++)
+                {
+                    float across=span*Range(.27f,.83f),along=span*Range(-.81f,.79f);
+                    int u=x+Mathf.RoundToInt(1000*(dx*along-dz*across));
+                    int v=y-Mathf.RoundToInt(1000*(dz*along+dx*across));
+                    float width=Range(.68f,StrandRadius-RidgePlanting.WindMargin);
+                    int gap=Setback(width,false);
+                    if(!coast.Dry(u,v,gap,gap))continue;
+                    float crown=mass*Range(.86f,1.85f)*(1-.62f*Mathf.Abs(along)/span);
+                    Plant("NurseryGreen",u,v,width,.61f+crown);
+                }
+            });
             return plants;
+        }
+
+        // FS-N01. A dipping outcrop crosses the point obliquely. Follow
+        // both returns down to the water, but carry one strike upslope,
+        // independent of the chart's rectangular parcels and the camera.
+        private static void Headlands(RidgeMap map,RidgeCoast coast,
+            System.Action<int,int,float,float,float> plate,
+            System.Action<ShoreEdge,bool,float>? face=null)
+        {
+            var draw=new System.Random(map.Dress(1)+8723);
+            float Range(float a,float b)=>Mathf.Lerp(a,b,(float)draw.NextDouble());
+            var returns=new Dictionary<(int,int),ShoreEdge>();
+            foreach(var edge in coast.Shores)
+            {
+                var end=edge.At(edge.Length);
+                returns[(end.X,end.Y)]=edge;
+            }
+            foreach(var edge in coast.Shores)
+            {
+                // The river inlet and the ends of the survey have their
+                // own continuous profiles. Only use real two-sided turns.
+                if(!returns.TryGetValue((edge.X,edge.Y),out var incoming))continue;
+                bool island=edge.Region>=RidgeMap.Players;
+                float angle=Mathf.Atan2(edge.DY,-edge.DX)+Range(.51f,1.03f);
+                float dx=Mathf.Cos(angle),dz=Mathf.Sin(angle);
+                float length=Range(7,12)*(island ? 1.48f : 1);
+                // Keep this stream identical in the strand and rock passes.
+                float left=length*Range(.36f,.69f),right=length*Range(.43f,.85f);
+                face?.Invoke(incoming,true,left);
+                face?.Invoke(edge,false,right);
+                float phase=Range(0,6);
+                for(float s=1.6f;s<length;s+=Range(1.24f,2.39f))
+                {
+                    float t=s/length;
+                    float swing=t*(1.68f*Mathf.Sin(s*.52f+phase)+Range(-.91f,.91f));
+                    int x=edge.X+Mathf.RoundToInt(1000*(dx*s-dz*swing));
+                    int y=edge.Y-Mathf.RoundToInt(1000*(dz*s+dx*swing));
+                    float mass=(1-Smooth(.42f,1,t))*Range(.66f,1);
+                    float span=Mathf.Min(s*.30f,.92f+2.47f*mass);
+                    // Fractured rings span <1.37 radii on each axis. Bound
+                    // the oblique footprint of the whole slab at any yaw.
+                    int gap=Mathf.CeilToInt(1700*span);
+                    if(!coast.Dry(x,y,gap,gap))continue;
+                    plate(x,y,angle+Range(-.31f,.28f),span,mass);
+                }
+            }
         }
 
         // Guide 1.0 CU-W01 / CW-W01 and R1 CU-N01, FS-N01, CU-N11, FS-N04.
@@ -285,6 +348,18 @@ namespace Crossing
                      new Vector3(edge.DX,0,-edge.DY),true);
                 wash.ReturnStone(new Vector3(X(edge.X),lip,Z(edge.Y)));
             }
+            // A separate stream preserves the inlet, talus and island trees.
+            // Keep the ledges in the same apron-clipped visual strata.
+            var beds=new Landscape(new ValleyMesh(),map.Dress(1)+12967,true,strand);
+            Headlands(map,coast,(x,y,angle,span,mass)=>
+                beds.Fold(new Vector3(X(x),coast.Grade(x,y)*.001f,Z(y)),angle,span,mass),
+                (edge,reverse,length)=>
+                {
+                    var c=edge.At(reverse ? edge.Length : 0);
+                    var normal=new Vector3(edge.DX,0,-edge.DY);
+                    beds.Promontory(new Vector3(X(c.X),lip,Z(c.Y)),normal,reverse,
+                        Mathf.Min(length,edge.Length*.0005f));
+                });
             var headlands=new Landscape(canopy ?? new ValleyMesh(),map.Dress(1)+1711,true,uplands.Rock);
             var rims=new List<Vector3[,]>(2);
             foreach (int side in new[]{-1,1})
@@ -408,6 +483,43 @@ namespace Crossing
 
         private sealed partial class Landscape
         {
+            // Long, overlapping shelves, weathered back into the bank.
+            // Below the tide their flared feet reach no farther than the
+            // original talus. The longest axis follows the local face.
+            public void Promontory(Vector3 corner,Vector3 normal,bool reverse,float length)
+            {
+                const float reach=TalusReach*.001f;
+                var along=Vector3.Cross(Vector3.up,normal)*(reverse ? -1 : 1);
+                float angle=normal.x==0 ? 0 : Mathf.PI*.5f;
+                // Bridge the two cuts with a single oblique prow. As in
+                // Talus, bury even the high side of the tilted crown below
+                // the bearing. Leave the upper landing surface untouched.
+                if(!reverse)
+                    Slab(corner-Up(.91f),reach*.45f,.70f,reach*.53f,angle+Range(.35f,.91f),
+                        Granite(random.Next(6)),8,tidal:true);
+                for(float s=.42f;s<length;)
+                {
+                    float mass=1-Smooth(.23f,length,s);
+                    float width=Mathf.Min(.68f*s,Range(.82f,2.71f)*(.48f+.52f*mass));
+                    float depth=Range(.32f,.42f);
+                    float height=Range(.57f,.71f);
+                    var crest=corner+along*s+normal*(reach-1.37f*depth);
+                    float burial=.14f*(1-mass)+Range(.013f,.068f);
+                    Slab(crest-Up(1.27f*height+burial),width,height,depth,angle,
+                        Granite(random.Next(6)),8,tidal:true);
+                    s+=width*Range(1.04f,1.63f);
+                }
+            }
+
+            public void Fold(Vector3 p,float angle,float span,float mass)
+            {
+                // Wide, low exposures break through the soil on the lee
+                // slope. Sink the roots and keep the original grade intact.
+                float height=.09f+.12f*mass;
+                Slab(p-Up(.66f*height),span,height,span*Range(.48f,.72f),angle,
+                    Granite(random.Next(6)),8,tidal:true);
+            }
+
             // The dry line changes grade at the toe, but the exposed beds
             // and their debris run continuously down to the last return.
             public Vector3[,] Inlet(Vector3 a,Vector3 toe,Vector3 btm,int side)

@@ -224,7 +224,14 @@ Shader "Crossing/RidgeShroud"
                 float sightLod = 1.+level;
                 float2 wind=float2(-.26,.115)*_MistSeconds;
                 half3 daylight=lerp(half3(1,1,1),half3(.26,.36,.52),_RidgeClimate.z);
-                half3 shade=half3(.073,.098,.121)*daylight;
+                // Open sky lights broad folds, especially along the sunward
+                // face. Use only the public wind, weather and eye direction.
+                half clearAir=1.-saturate(max(_RidgeClimate.x,_RidgeClimate.z));
+                half grazing=saturate(dot(ray.xz,_ValleySun.xz));
+                half forward=grazing*grazing;
+                half3 crown=lerp(half3(.166,.211,.252),half3(.235,.224,.196),
+                                 clearAir*(.36h+.64h*forward));
+                half3 shade=half3(.066,.092,.121)*daylight;
                 half3 air=shade;
                 UNITY_BRANCH if(level>0)
                 {
@@ -258,12 +265,14 @@ Shader "Crossing/RidgeShroud"
                     half thickness=(1-cap)*(1-known)*skirt;
                     float extinction=thickness*(.185+.067*plume);
                     half alpha=1.-exp2(-segment*extinction);
-                    // Pick out folds by height and sunward slope. Lighting
-                    // the survey mask itself printed a bright grid contour.
-                    half slope=dot(bank.rg+curl.gr-1.,_ValleySun.xz);
-                    half light=saturate(.07+.55*plume+.32*cap+.16*slope);
-                    half3 tone=lerp(half3(.024,.043,.066),half3(.201,.246,.287),light);
-                    tone+=half3(.056,.055,.048)*(4*cap*(1-cap));
+                    // Light the long rolls first. Keep the finer eddies in
+                    // the density, leaving the visibility mask out of the light.
+                    half swell=saturate(.5h+1.95h*(sky.b-.475h)+.75h*(bank.b-.475h));
+                    half slope=dot(.75h*sky.rg+.25h*bank.rg-.5h,_ValleySun.xz);
+                    half light=saturate(.08h+.48h*swell+.10h*plume+.27h*cap+.20h*slope);
+                    half3 tone=lerp(half3(.025,.047,.072),crown,light);
+                    half rim=4*cap*(1-cap);
+                    tone+=half3(.044,.046,.048)*rim*(.62h+.38h*forward);
                     tone*=daylight;
                     // The two integrals share every sample. Only the one
                     // segment containing the surface can split in two.
