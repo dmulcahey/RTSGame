@@ -157,43 +157,18 @@ Shader "Crossing/RidgeGlass"
                 UNITY_BRANCH if (_CourtLaminate > .5)
                 {
                     float3 sheet = TransformWorldToObject(i.world);
+                    // CU-W01. Keep the shop windows on their original roll.
+                    // On the cobalt return, resolve finer ripples along the
+                    // underside and up the bend. They turn the reflection
+                    // normal only. The light guide carries no printed grain.
                     float2 q = SheetPoint(sheet)*.21;
+                    if (insert > .5) q = (sheet.xz + sheet.y*float2(.36,.80))*1.35;
                     grain = SAMPLE_TEXTURE2D_GRAD(_LaminateDetail,sampler_LaminateDetail,q,ddx(q),ddy(q)).rgb;
-                    float2 tilt = (grain.rg-.5)*lerp(.032,.046,insert);
-                    float3 warp = TransformObjectToWorldNormal(float3(tilt,dot(tilt,float2(.47,.83))),false);
+                    float2 tilt = (grain.rg-.5)*lerp(.032,.112,insert);
+                    float3 roll = float3(tilt,dot(tilt,float2(.47,.83)));
+                    if (insert > .5) roll = float3(tilt.x,dot(tilt,float2(.36,.80)),tilt.y);
+                    float3 warp = TransformObjectToWorldNormal(roll,false);
                     n = normalize(n + warp - n*dot(warp,n));
-                    // CU-W01. Return daylight through the cobalt liner.
-                    // Keep the broad roll in local metres across rib and
-                    // LOD boundaries. Floor at mip 4 to suppress point grain.
-                    UNITY_BRANCH if (insert > .5)
-                    {
-                        float3 inside = refract(-v,n,1.0/1.5);
-                        float path = max(.74,-dot(inside,n));
-                        float3 p = sheet + TransformWorldToObjectDir(inside,false)*(.029/path);
-                        float2 bed = float2(p.x*.083, (p.y+p.z)*.212 + p.x*.013);
-                        float lod = max(4.0,log2(max(.001,512*max(pixel.x*.09,pixel.y*.31))));
-                        float3 roll = SAMPLE_TEXTURE2D_LOD(_LaminateDetail,sampler_LaminateDetail,bed,lod).rgb;
-                        // The slopes in this same filtered sample turn the
-                        // liner towards or away from the eye. The response
-                        // fades back to neutral under a head-on view.
-                        float2 delta = roll.rg-.5;
-                        float3 bedSlope = float3(.083*delta.x+.013*delta.y,.212*delta.yy);
-                        float3 incline = TransformObjectToWorldNormal(bedSlope,false);
-                        float rake = dot(incline,v-n*dot(v,n));
-                        float gather = lerp(.68,1.32,smoothstep(-.025,.025,rake));
-                        // Pressure ribs shade the edges. The bowed sheet
-                        // picks up a broad view-dependent return between them.
-                        float2 pane = saturate(i.edges.xy/max(.04,span));
-                        float crown = 4*pane.x*(1-pane.x);
-                        float bandY = .39+.21*dot(v,n)+.10*(pane.x-.5);
-                        float band = exp2(-12*Sq(pane.y-bandY));
-                        float light = smoothstep(.37,.58,roll.b)*.62 + .38*band;
-                        float body = (.48+.52*crown) * light * path * gather;
-                        float lower = marked.y * exp2(-i.edges.y*7) * saturate(.18/pixel.y);
-                        guide = i.coating.rgb * float3(.58,.77,1.13) * (.18*path)
-                              + float3(.009,.048,.105) * lower
-                              + float3(.09,.235,.56) * body;
-                    }
                 }
                 // Finish the screen derivatives before rejecting back faces.
                 UNITY_BRANCH if (side < 0 && insert < .5) return 0;
@@ -265,7 +240,9 @@ Shader "Crossing/RidgeGlass"
                     density = saturate(density + lightReturn*.11 + .036*(grain.b-.5));
                     // The cobalt panel is backed by a dark liner. Give the
                     // clear vestibule a second, cooler dielectric return.
-                    density = lerp(density, .91+.08*lightReturn, insert);
+                    // Show the liner through the face. Only the clamped
+                    // margin and the grazing return approach full density.
+                    density = lerp(density, .62+.21*lightReturn+.10*edge, insert);
                     reflected += reflected * Sq(1-reflected) * (1-density);
                     // Two clear sheets overlap at the stocked bays. Keep
                     // the oblique return without veiling them head on.
@@ -280,10 +257,29 @@ Shader "Crossing/RidgeGlass"
                     lit += _LightGuide*guide*(1-reflected);
                 if (_CourtLaminate > .5)
                 {
-                    // Reuse the existing filtered box reflection on the
-                    // internal pass. Bound the HDR response of the liner.
                     if (insert > .5)
-                        guide *= .80 + .27*key + 1.19*env/(.29+env);
+                    {
+                        // Light enters the cobalt interlayer between ribs.
+                        // The backing dims through the longer path at grazing
+                        // angles. The frame casts a soft shadow into the core.
+                        float3 back = side * normalize(i.normal);
+                        float through = (5 + 4*Sq(saturate(dot(v,back))))/9;
+                        float2 shade = marked * exp2(-dist*7) * saturate(.28/pixel);
+                        float core = (1-.68*shade.x)*(1-.54*shade.y);
+                        guide = i.coating.rgb * float3(.69,.59,.72)
+                              * core * through * (.78+.22*key);
+
+                        // A second return of the live reflection catches at
+                        // the polished shoulder and near the critical angle
+                        // (cosine .745 for glass to air). Fade subpixel lines.
+                        float2 bead = marked * exp2(-abs(dist-.039)*93) * saturate(.031/pixel);
+                        float catchLight = max(bead.x,bead.y);
+                        float3 inside = refract(-v,n,1.0/1.5);
+                        float oblique = 1-smoothstep(.74,.81,-dot(inside,back));
+                        float3 bounce = env/(.14+env);
+                        guide += bounce * lerp(.22,1,key) * float3(.054,.19,.56)
+                               * (core*(.22+1.09*oblique) + 2.1*catchLight);
+                    }
                     lit += _LightGuide * guide * density * (1-.65*reflected);
                 }
                 else

@@ -219,6 +219,22 @@ namespace Crossing
                 shell.localPosition = Vector3.forward * z;
                 shell.localScale = new Vector3(fit.Size.ScaleX,fit.Deck / Roof,fit.Depth * .177f);
                 float offset = fit.UpperX, entry = fit.Width * .139f;
+                var portico = RidgeKit.Place(fittings,"CommandPorticoCU",Vector3.zero,works);
+                var survey = portico.Find("Survey").localPosition;
+                portico.localScale = new Vector3(fit.Width/survey.x,fit.Deck/survey.y,fit.Depth/survey.z);
+                // One cutting serves both stone baskets and the outboard terrace
+                // troughs. The inner beds stay low beside the lift bridges.
+                var vine = portico.Find("Climbers");
+                foreach (var part in vine.GetComponentsInChildren<MeshRenderer>(true))
+                    part.sharedMaterial = foliage;
+                var mate = UnityEngine.Object.Instantiate(vine,portico,false);
+                // Keep the tips clear of the beacon faces from elevated views.
+                var basket = vine.localPosition + new Vector3(0,.705f,.11f);
+                vine.localPosition = basket;
+                mate.localPosition = new Vector3(-basket.x,basket.y,basket.z);
+                vine.localScale = new Vector3(1,.54f,.54f);
+                mate.localScale = new Vector3(.88f,.50f,.51f);
+
                 // The two terraces share one architectural bay. Retain the
                 // lift's landing frame so the bridge still seats on both sides.
                 LiftCar Terrace(Vector3 centre, float width, float depth, float liftX)
@@ -242,8 +258,15 @@ namespace Crossing
                     float terrace = CabinFloor * span.y / fit.CabinHeight;
                     for (int side=-1;side<=1;side+=2)
                     {
-                        Garden(gallery,works,foliage,new Vector3(side*3.809f,
-                            terrace,-3.184f),-side*22.5f);
+                        var seat = new Vector3(side*3.809f,terrace,-3.184f);
+                        float yaw = -side*22.5f;
+                        Garden(gallery,works,foliage,seat,yaw);
+                        if (side*liftX>0)
+                        {
+                            var hanging = UnityEngine.Object.Instantiate(vine,gallery,false);
+                            hanging.SetLocalPositionAndRotation(seat,Quaternion.Euler(0,yaw,0));
+                            hanging.localScale = side<0 ? new Vector3(1.07f,1.02f,1) : Vector3.one;
+                        }
                         var bed = RidgeKit.Place(gallery,"GardenWell",
                             new Vector3(side*4.925f,terrace,2.435f),works);
                         bed.localScale = new Vector3(.456f,1,.456f);
@@ -265,8 +288,16 @@ namespace Crossing
                         new Vector3(sign * 2.23f,sill-.006f,-.45f),works);
                     station.localRotation = Quaternion.Euler(0,180,0);
                     RidgeGlass.Place(station,"EastShopGlass");
-                    Garden(fittings,works,foliage,new Vector3(sign * 2.22f * shell.localScale.x,
-                        2.48f * shell.localScale.y,z),90 * sign);
+                    var shoulder = new Vector3(sign * 2.22f * shell.localScale.x,
+                        2.48f * shell.localScale.y,z);
+                    Garden(fittings,works,foliage,shoulder,90 * sign);
+                    // The negative shoulder sits immediately beneath the lower terrace.
+                    if (sign>0)
+                    {
+                        var hanging = UnityEngine.Object.Instantiate(vine,fittings,false);
+                        hanging.SetLocalPositionAndRotation(shoulder,Quaternion.Euler(0,-90,0));
+                        hanging.localScale = new Vector3(.93f,.85f,.9f);
+                    }
                 }
             }
 

@@ -263,6 +263,8 @@ def plan(root, source, *, design=None):
             roles[kit].add('CU-Base')
             if kit == 'CommandGalleryCU_Panes':
                 reverse[VALLEY+'RidgeGlass.mat'].add(names[kit])
+        if sources.parents[kit] == 'CommandPorticoCU':
+            roles[kit].add('CU-Base')
         if kit in ('DepotCanopyCU', 'DepotCanopyFS'):
             roles[kit].add(kit[-2:]+'-Depot')
         if kit == 'PatrolCU':
