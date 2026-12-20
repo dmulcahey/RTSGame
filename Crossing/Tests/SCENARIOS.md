@@ -11,7 +11,7 @@ The launcher builds the .NET 11 checks and resolves arguments from the caller's 
 ```sh
 set -eu
 umask 077
-cases="$(mktemp -d)"
+cases="$(mktemp -d "${TMPDIR:-/tmp}/crossing-examples.XXXXXXXX")"
 cases="$(cd "$cases" && pwd -P)"
 export CROSSING_RECORD_DIR="$cases/evidence"
 export CROSSING_RECORD_SNAPSHOT=60 CROSSING_RECORD_FINGERPRINT=15
