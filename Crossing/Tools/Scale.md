@@ -86,15 +86,33 @@ For ordinary write errors the command restores its prior bytes. If a process was
 
 ## Limits
 
-The default simulation reserves 128 mobile and 64 site slots per seat, or 384 contacts across two seats. Embarked actors and outstanding paid jobs each occupy one mobile slot. Admission preserves payment on refusal. A lower policy never discards existing actors or jobs.
+`initialMobile` sets the starting policy (128 per seat). Change **Admin → Forces → Units per side** or use a [rules preset](../Tests/SCENARIOS.md#inspect-rules-and-device-settings) within the installed envelope. This build reserves 500 mobile and 64 site slots per seat, or 1,128 contacts across two seats. Embarked actors and outstanding paid jobs each occupy one mobile slot. Admission preserves payment on refusal. A lower policy never discards existing actors or jobs.
 
 In `capacity`, `mobile` and `sites` set the simulation limits. The `save`, `wire` and `render` groups each reserve their own per-seat roster and remembered-site storage. Generation rejects a reader too small for the simulation. Changing the simulation limits leaves the reader settings intact.
 
-`command.orders` reserves 256 commands. The save must hold a full plan and the wire must hold the plan plus Resume, currently 257 orders. `render.apertures` reserves 128 cutaways and must cover a full selection for one seat. Only this setting controls the shader array. `render.drawBatch` independently limits each draw to 128 instances.
+`command.orders` reserves 1,000 commands. The save must hold a full plan and the wire must hold the plan plus Resume, currently 1,001 orders. `render.apertures` reserves 500 cutaways and must cover a full selection for one seat. Only this setting controls the shader array. `render.drawBatch` independently limits each draw to 128 instances.
 
-The 100-actor reference is a workload. Classic presets keep their 50-unit policy and five-job queue. On the current profile a plan permits two orders per mobile, with a zero count representing 256 orders in an extended row. The one-byte pending-order count and one-byte remembered-site count have separate 255 ceilings. Battle history follows contact storage. The transport backlog and rendering batch remain independent. Main, shadow and reflection submissions split dense groups at the configured draw limit.
+The 100-actor reference is a workload. Classic presets keep their 50-unit policy and five-job queue. On the current profile a plan permits two orders per mobile, with a zero count representing 256 orders in an extended row. A plan with any row above 256 uses 16-bit counts throughout. The one-byte pending-order count and one-byte remembered-site count have separate 255 ceilings. Battle history follows contact storage. The event backlog holds at least one contact-sized burst. The render batch stays independent. Main, shadow and reflection submissions split dense groups at the configured draw limit.
 
-A DL27 host compares the physical catalogue identity at admission, including the active limits. Rebuild both peers and the helper after applying a physical change. A presentation-only fit leaves this identity unchanged. Keep live storage and wire widths unchanged during a session. Use compatible peers and a disposable history for profile tests. Reject incompatible identities before adoption. Verify both seats at the boundary before widening any limit.
+A DL29 host compares the physical catalogue identity at admission, including the active limits. Rebuild both peers and the helper after applying a physical change. A presentation-only fit leaves this identity unchanged. Keep live storage and wire widths unchanged during a session. Use compatible peers and a disposable history for profile tests. Reject incompatible identities before adoption. Verify both seats at the boundary before widening any limit.
+
+### Verify capacity across systems
+
+Run `Tools/python.sh -B Tools/scale.py check --json` from `Crossing` before a build. Review `limits` and the named `readers`. Workspace creation, command-line builds and compilation preflight check these relationships automatically. A previously successful check is reused only if the reader files and generated outputs still match.
+
+[The verifier](capacity_contract.py) checks host controls, saved queues and plans, wire reserves, preview and draw storage, shader apertures and tracer storage against the same profile. The contract checks classic roster storage, the opening minimum and the full width of roster counts in both directions. Register new readers alongside the nearest binding. A coincidentally equal literal is still a disconnected reader. Add a failure to [the preflight tests](test_compile.py) and an actual boundary exercise in the owning suite. Include the last valid slot, overflow, reset, restoration and a smaller live policy where applicable.
+
+Run `Tools/python.sh -B Tools/scale.py generate` to preview a change. Inspect the result before adding `--apply`. The transaction updates the normal generated files and just the particle capacity in the existing trace graph. An ambiguous graph fails closed. Rebuild the client and helper together and rerun the native last-slot checks. A source check alone cannot verify a shader, GPU allocation or rendered result.
+
+Match rules determine the local event tail, with the physical profile's initial roster as the minimum. The additional `observerFloor` preserves a larger viewing window. Wire storage must hold a full burst, even at a lower live limit. Exercise the same busy recording on both sides of a storage increase.
+
+### Use a private active roster
+
+In a sealed copy under `Crossing`, run `Tools/scenario.sh batch --out "$control" ACTIVE_SCALE` first. The test stages the roster. It uses real movement, orders, checkpoints, recordings and seat reports. This proves a simulation workload only.
+
+For a larger trial, run `Tools/python.sh -B Tools/active_scale.py --mobile 2000 --orders 4000 --out "$profile"` with a fresh absolute directory outside the copy. These are per-seat limits. Apply `"$profile/overlay.json"` as the last layer on the exact same sources using [workspace creation](dependencies/README.md#use-a-disposable-workspace). In that new copy run `Tools/scenario.sh batch --out "$trial" ACTIVE_SCALE` from `Crossing`. Check the actual mobile count, accepted commands, movement, restoration, per-seat report sizes and fingerprint. Keep the overlay private and separate from player builds. Unity rejects a headless trial profile.
+
+The fixture checks both banks for disjoint legal lanes before staging workers. Inspect the printed travel distance. Larger profiles can need shorter lanes on the same board. Each worker receives an outbound order and one queued return. The control covers eight movement ticks, including a checkpoint and an authorized spectator view. Qualify longer battles, contested routing, full queues, live transport and display independently before raising the installed envelope.
 
 ## What is outside the catalogue
 

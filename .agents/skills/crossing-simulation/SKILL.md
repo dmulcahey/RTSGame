@@ -16,9 +16,11 @@ Run from `Crossing` in a [sealed copy](../../../Crossing/Tools/dependencies/READ
 | Find registered suite keys and host requirements | `Tools/scenario.sh list --json` |
 | Run one suite | `Tools/scenario.sh suite SCALE` |
 | Run independent suites | `Tools/scenario.sh batch --out "$out" BOARD_LIBRARY LAYOUT` |
-| Compare this same ordered pair against its sealed `receipt.json` | `Tools/scenario.sh batch --jobs 1 --no-build --compare "$receipt" --out "$new" BOARD_LIBRARY LAYOUT` |
+| Reproduce this ordered pair serially against its sealed `receipt.json` | `Tools/scenario.sh batch --jobs 1 --no-build --compare "$receipt" --out "$new" BOARD_LIBRARY LAYOUT` |
 | Retry the first failure in plan order | `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` |
 | Plan mixed checks | `Tools/check.sh targeted BOARD_LIBRARY skill-shell --plan` |
+| Select by changed source | `Tools/check.sh targeted --changed Crossing/Assets/Core/RidgeFormation.cs --plan` with each repository path supplied separately |
+| Exercise legal command combinations | `Tools/scenario.sh batch --out "$out" LEGAL_EXPLORE SIGHT_SHOT` |
 | Execute that selection | `Tools/check.sh targeted BOARD_LIBRARY skill-shell --out "$out"` |
 | Inspect quick checks | `Tools/check.sh quick --plan` |
 | Inspect broader coverage | `Tools/check.sh integration --plan` excludes native and diagnostic providers |
@@ -29,7 +31,21 @@ Use exact `key` values from the suite list. Old command aliases and `CROSSING_<s
 
 [Project checks](../../../Crossing/README.md#project-checks) and [batches](../../../Crossing/Tests/SCENARIOS.md#run-a-verified-batch) schedule independent work automatically. On `scenario.sh batch` and `check.sh` profiles, use `--jobs N` to cap submissions or `--jobs 1` for serial reproduction. An inherited ordinary reservation serializes nested work. Let launchers request admission directly. Keep dependent steps in one case. Matching builds are reused. Only `scenario.sh batch` accepts `--no-build` here. If it refuses stale inputs, omit it to rebuild. For `--compare` preserve the exact ordered cases and arguments. Check build and harness identity separately. For native suites verify the matching `Tools/host.sh` helper first. Only add `--allow-native 1` to trusted batches, dispatches or regressions.
 
+For a change-based plan read `affected.checks` and `affected.followup`. Run it with a fresh `--out` in place of `--plan`. Reuse the shared compilation. For the [full backstop](../../../Crossing/README.md#project-checks) pass `--audit-selection "$run"` on the same sealed inputs. Inspect `summary.json` for missing coverage and changed results. Correct a missed dependency in the selector and exercise the original failure.
+
+## Change a rule or limit
+
+Inspect [host and device catalogues](../../../Crossing/Tests/SCENARIOS.md#inspect-rules-and-device-settings) first. Use `Tools/scenario.sh rules --key capacity` for the authoritative bounds and `Tools/scenario.sh local-settings` for local controls. Verify the exact preset digest at replay. Keep rule scope, commitments and defaults stable when increasing storage. Extend the [capacity checks](../../../Crossing/Tools/Scale.md#verify-capacity-across-systems) for every new reader. Reject a too-small consumer, exercise the last supported slot and replay a busy control. Keep larger private `ACTIVE_SCALE` trials out of player builds.
+
+## Start from a private position
+
+Use [Capture issue or Create test from here](../../../Crossing/README.md#capture-a-problem-or-make-a-test) for a settled solo or saved replay cursor. Keep `issue.json`, `match.rcm` and any `steps.json` together. Use the [captured position workflow](../../../Crossing/Tests/SCENARIOS.md#investigate-a-captured-position) for exact commands. Query a visible field with `replay --why` for one seat and uninterrupted sighting. Preserve the last observer cut and applied count. Verify the proposed cause by replay.
+
+Use `--import-issue` on a player-seat capture to create a verified private index. Run supplied expectations separately. With a private position index, `Tools/python.sh Tools/positions.py "$index" --find shot` checks identities. Verify a named seat position with `--verify "$new"`. Use `--extract "$clip" --lead 2` to isolate the last two ticks for a fast repeat. Compare the compact batch and original digests, then replay the original after changing code. Search results and intended assertions alone establish no behavior.
+
 ## Reproduce and correct
+
+When several cases fail, group them by the first failing assertion and its inputs. Reproduce one instance per suspected cause. Preserve each case and rerun all affected cases after correction. Turn the smallest legal reproduction into a [scenario assertion](../../../Crossing/Tests/SCENARIO-STEPS.md) or focused test. Check that it fails for the original reason and passes both the fix and a nearby valid control.
 
 1. Inspect `firstFailure` in a sealed `receipt.json`, then that case's `output.log` and [linked bundles](../../../Crossing/Tests/SCENARIOS.md#investigate-a-failed-run). Read `failure.json` or `review.json`, expected and actual observations, last live tick, applied count and recent events. Keep the last valid checkpoint. Inspect related histories separately and flag unknown attribution. Retry only sealed batches. After interruption rerun the plan into fresh output.
 2. `verify` checks replay fingerprints. Restore with `Tools/scenario.sh replay "$match" --at "$tick"`. Choose `--applied` from archive start or `--inputs` within the tick. Confirm the returned cursor, especially while paused. Compare filtered views when visibility matters. [Watch](../../../Crossing/Tools/Watch.md) accepts the in-tick count.
@@ -37,6 +53,8 @@ Use exact `key` values from the suite list. Old command aliases and `CROSSING_<s
 4. Rerun `Tools/scenario.sh regress "$bundle" --output "$new"` after correction. For [offline upgrades](../../../Crossing/Tests/SCENARIO-UPGRADES.md#upgrade-an-archive-or-a-copied-save-offline) run `Tools/scenario.sh upgrade "$input" --output "$new"` as a standalone developer command on a `.rcm` or copied `.crossing-match`. Keep the save’s original filename. Preserve the original and both hashes. An upgrade establishes replay integrity only. For [regression migration](../../../Crossing/Tests/SCENARIOS.md#carry-a-case-forward) use `Tools/scenario.sh migrate "$script" "$match" --baseline "$baseline" --output "$new"` on the original inputs. Require unchanged assertions, replay and prior fingerprints before accepting a new baseline. Preserve existing enum IDs. Retain divergent results for review.
 
 For the retained paid-order case, resolve `cases.solo.released` from the original checkout’s private `design/review/ridge-foundry/waves/tools17/case24/receipt.json` relative to `tools17`. Run `Tools/scenario.sh replay "$match" --at 671 --applied 32`. Confirm `cursor.tick` 671 and `cursor.applied` 32, then compare `--at 698`. Recheck payment, obstruction and single deployment against the original assertions. Report missing fixtures.
+
+For independent failures inspect `causes` in the check summary or `failureGroups` in a Watch batch. Distinguish scheduler admission (`queue_s`) from execution (`run_s`). Discard a proposed reduction if it changes the failure signature, viewer or command legality. Preserve the original input.
 
 ## Decide what passed
 

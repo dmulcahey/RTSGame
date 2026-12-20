@@ -28,7 +28,7 @@ Build on supported ground with room for the foundation. A dock also needs a suit
 
 You can wall off a road, block a factory exit or strand a delivery. An accepted order may wait until you open access. Move blocking units, create another route or cancel the order if it is still eligible. If work has begun, an available worker can resume it by right-clicking the unfinished foundation.
 
-Standard settings allow 64 ground sites and 128 mobile units per side. Buildings, foundations and paid placements share the site allowance. Passengers and paid recruits count toward the mobile allowance. **Admin** lets you set smaller limits. Lowering a limit preserves existing commitments. Select a producer and right-click land or a deposit for a rally. A dock uses open water. Use **J** to inspect a paid job and its exit or to cancel while eligible.
+Standard settings allow 64 ground sites and 128 mobile units per side. Buildings, foundations and paid placements share the site allowance. Passengers and paid recruits count toward the mobile allowance. Use **Admin → Forces → Units per side** to choose 9–500 mobile units per side in this build. Lowering a limit preserves existing commitments. Select a producer and right-click land or a deposit for a rally. A dock uses open water. Use **J** to inspect a paid job and its exit or to cancel while eligible.
 
 ### Field operations
 
@@ -121,7 +121,7 @@ Use **Map** in the lobby to roll a board, choose Compact or Standard, adjust the
 
 For solo play, choose a strategy and a raid memory interval in **Admin → Solo opponent**. **Home patrol reaction** sets how often free patrols can respond to visible raiders on their bank. Zero follows the planning interval under **Opening**. Changing this setting leaves automatic fire and the Watch playback speed alone. Each new battle starts with fresh AI memory.
 
-For a human match, both players need the same build and native helper. DL27 checks that both players and the helper use matching physical dimensions and capacity limits. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players can position their HQ before committing. Choose **Review rules & ready**, review the shared settings, then choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
+For a human match, both players need the same build and native helper. DL29 checks that both players and the helper use matching physical dimensions and capacity limits. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players can position their HQ before committing. Choose **Review rules & ready**, review the shared settings, then choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
 
 ### Watch a simulation
 
@@ -140,6 +140,24 @@ Finished solo games, matches you host and AI games you watch through the result 
 To try a different order, pause at a playable point after deployment and before the result. Choose **Practice · West**. You take the west side in a new solo game against the AI. Save it to keep your branch. The original match remains available. For a file that has moved, select **Refresh**. Incompatible entries need the game version that wrote them.
 
 Older compatible matches keep their original map, rules and placement model. New matches on a saved map use current dimensions. A replay that fails its integrity or compatibility checks stays on disk for review.
+
+#### Capture a problem or make a test
+
+In solo play press **F2**. The panel requests a pause. Wait for **Paused** and for your last order to settle. Choose **Pause** if the match stays running. In a saved replay, pause at the exact order you want to inspect. Choose **Capture issue**, describe the problem and select **Save private issue**. Wait for the saved folder name before quitting. Live multiplayer has no capture control.
+
+To check a result, choose a player seat and **Create test from here**. Pick the visible subject and an available expectation, then **Save private test**. The game saves the recording and cursor alongside the test. An exported expectation still needs to be [run in the simulator](Tests/SCENARIOS.md#investigate-a-captured-position).
+
+Keep the whole `RidgeIssues` folder private. The description, camera, visible contacts, orders and recent frame history help locate a problem. The recording can reveal both seats.
+
+### Field rendering
+
+Open **Admin → Device settings** to adjust effects, graphics workload, memory response and quality on this Mac. The same page sets how you issue formation orders, including minimum land spacing, when to divide the group into regions, how far to search for positions and how long to show an order preview. These choices apply to your next orders. The host checks every destination. Shared rules and recorded orders stay intact.
+
+**Report history** and **Maximum patch** apply when you next connect. The first controls how many recent views your link can reuse. The second caps the cost of an update as a percentage of the last full report. Set it to zero to request full reports. Both ends can shorten the history to stay within the memory budget.
+
+Ordinary play stores these preferences in `RidgeLocal.v1`. For a repeatable session, pass `-ridge-local-settings` and the absolute path to a [validated settings file](Tests/SCENARIOS.md#inspect-rules-and-device-settings). Supplied values stay locked for this run. Other values start at their defaults and changes last until exit.
+
+Live play adapts optional rain, distant foliage and river reflections to sustained load and reclaims spare resources under memory pressure. It keeps the command camera and orders unchanged. Use `-ridge-quality-floor 90` to set a 90 percent lower bound on adjustable quality. The range is 50–100 and the default is 75. Use `-ridge-workload fixed` to hold reference quality and disable pressure responses, or choose `adaptive`, `memory` or `both`. These launch settings last for the session. Batch captures default to fixed quality.
 
 ### Rules and inspection
 
@@ -214,10 +232,13 @@ Run these commands **from `Crossing`** in a [disposable workspace](Tools/depende
 | Inspect a short selection | `Tools/check.sh quick --plan` selects explicit recorder suites, shell syntax, top-level Tools Python checks and the catalogue when present. |
 | Inspect broader coverage | `Tools/check.sh integration --plan` excludes native suites and diagnostic providers. Add `--atlas` or `--blender` to opt into their additional providers here or in quick. |
 | Inspect all providers | `Tools/check.sh full --plan` includes native, diagnostic, Atlas and Blender checks. |
+| Plan checks for a change | `Tools/check.sh targeted --changed Crossing/Assets/Core/RidgeFormation.cs --plan` takes repository paths. Repeat `--changed` for every changed path. |
 | Select specific checks | `Tools/check.sh targeted BOARD_LIBRARY Tools/test_checks.py catalogue` mixes a suite, a Python module and a control. Use `cap:TAG` for a key in the plan's `capabilities`. Avoid overlapping selections. |
 | Check maintained examples | `Tools/check.sh targeted skill-shell` parses skill shell syntax. `Tools/check.sh targeted scenario-examples` executes the reviewed [scenario recipes](Tests/SCENARIOS.md) in one Bash session. |
 | Compile affected sources | `Tools/check.sh preflight --target checks` or `Tools/check.sh preflight --target diagnostic-client` with [matching references](Tools/dependencies/README.md#compile-before-an-engine-build). |
 | Repeat a failed case | `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` with a sealed failed batch and fresh absolute directory. See [retry and comparison](Tests/SCENARIOS.md#run-a-verified-batch). |
+
+**Choose by change.** Inspect `affected.checks` and `affected.followup` for extra player or manual coverage. Unknown changes can select the entire inventory. Remove `--plan` and supply a fresh `--out` directory for the targeted run. At integration use `Tools/check.sh full --audit-selection "$run" --allow-native 1 --out "$new"` in the same sealed workspace with a matching host. Without a prior run, pass the changed paths directly to `full`. See `summary.json` for the first failure, missed failures and status differences. Expand selection rules and add a regression case for every miss.
 
 **Plan, then run.** Save the plan outside the copy. Keep the baseline from before your change to detect lost coverage. This example also works on an unchanged copy.
 

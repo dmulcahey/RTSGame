@@ -423,13 +423,79 @@ class StopTests(unittest.TestCase):
         batch['failures'] = 1
         batch['results'][0].update(status=1, error='fixture', failure=watch.digest(self.out/'failure.json'))
         self.seal(batch)
-        args = (root/'batch.json', self.out.parent, root/'retry')
-        with patch.dict(os.environ, CROSSING_EXPERIMENT=str(root/'trial.json')):
-            plan, _ = watch.retry_plan(*args)
-            self.assertEqual(plan['expected'], ['visibility'])
-            profile.write_text('qualityFloor=90\nthermalHigh=3\n')
-            with self.assertRaisesRegex(ValueError, 'changed Watch experiment'):
-                watch.retry_plan(*args)
+        args = (root/'batch.json', self.out.parent, root/'retry', batch['experiment'])
+        plan, _ = watch.retry_plan(*args)
+        self.assertEqual(plan['expected'], ['visibility'])
+        profile.write_text('qualityFloor=90\nthermalHigh=3\n')
+        with self.assertRaisesRegex(ValueError, 'changed Watch experiment'):
+            watch.retry_plan(*args)
+
+    def test_offline_retry_uses_retained_experiment_and_rechecks_the_whole_parent(self):
+        _, batch, _ = self.stored_experiment()
+        parent, root = self.out.parent, self.out.parents[1]
+        successful = copy.deepcopy(batch)
+        retried = shutil.copytree(self.out, root/'retried/visibility')
+        kept = shutil.copytree(self.out, parent/'kept')
+        plan = root/'batch.json'
+        data = watch.inventory(plan)
+        data['expected'].append('kept')
+        data['cases'].append(dict(data['cases'][0], key='kept', sequence='captured/kept/request.json'))
+        plan.write_bytes(stops.canonical(data))
+        batch.update(expected=data['expected'], batch=watch.digest(plan), failures=1)
+        batch['results'].append(dict(batch['results'][0], key='kept'))
+        stops.failure(self.out, ValueError('fixture'))
+        batch['results'][0].update(status=1, error='fixture', failure=watch.digest(self.out/'failure.json'))
+        self.seal(batch)
+        retry = root/'planned/retry.json'
+        with patch.dict(os.environ, CROSSING_EXPERIMENT=str(root/'trial.json')), redirect_stdout(io.StringIO()):
+            self.assertEqual(watch.batch(watch.parse_case([
+                '--batch', str(plan), '--retry', str(parent), '--output', str(retry.parent)])), 0)
+        selected = watch.inventory(retry)
+        self.assertEqual(selected['expected'], ['visibility'])
+        successful.update(batch=stops.sha(stops.canonical(selected)), retryOf=watch.digest(parent/'receipt.json'))
+        self.out = retried
+        self.seal(successful)
+        command = ['--batch', str(retry), '--verify-batch', str(retried.parent), '--output']
+        other = root/'other.json'
+        other.write_bytes(stops.canonical(dict(version=1,device='verify')))
+        with patch.dict(os.environ), patch.object(watch, 'capture', side_effect=AssertionError('no player')), \
+             patch.object(watch.isolation, 'slot') as slot, patch.object(watch.isolation, 'owned', return_value='light'), \
+             patch.object(watch.submissions, 'width', return_value=1), \
+             patch.object(watch.isolation, '_inherited', return_value=False), redirect_stdout(io.StringIO()):
+            slot.return_value.__enter__.return_value = dict(resource='light', result=0)
+            os.environ.pop('CROSSING_EXPERIMENT', None)
+            for name in ('absent', 'different'):
+                if name == 'different':
+                    os.environ['CROSSING_EXPERIMENT'] = str(other)
+                with self.subTest(name=name):
+                    output = root/name
+                    self.assertEqual(watch.batch(watch.parse_case(command+[str(output)])), 0)
+                    record = json.loads((output/'receipt.json').read_bytes())
+                    self.assertEqual(record['experiment'], batch['experiment'])
+                    self.assertEqual(record['retryOf'], successful['retryOf'])
+                    self.assertEqual(record['results'][0]['effective'], successful['results'][0]['effective'])
+            with self.assertRaisesRegex(ValueError, 'experiment'):
+                watch.batch(watch.parse_case(['--batch', str(retry), '--output', str(root/'live')]))
+            for folder in (kept, retried):
+                profile = folder/'local-effective.txt'
+                saved = profile.read_bytes()
+                profile.write_bytes(saved.replace(b'thermalHigh=2', b'thermalHigh=3'))
+                with self.subTest(folder=folder), self.assertRaisesRegex(ValueError, 'changed Watch experiment'):
+                    watch.batch(watch.parse_case(command+[str(root/'bad')]))
+                profile.write_bytes(saved)
+            self.seal(dict(successful, retryOf='f'*64))
+            with self.assertRaisesRegex(ValueError, 'Different Watch retry parent'):
+                watch.batch(watch.parse_case(command+[str(root/'wrong-parent')]))
+            # A valid retry capture of another experiment still cannot attest to this parent.
+            (retried/'local-request.txt').unlink()
+            (retried/'experiment.json').write_bytes(other.read_bytes())
+            (retried/'effective.json').unlink()
+            watch_experiment.confirm(retried, other.read_bytes())
+            successful['experiment'] = watch.digest(other)
+            successful['results'][0]['effective'] = watch_experiment.binding(retried, successful['experiment'])['effective']
+            self.seal(successful)
+            with self.assertRaisesRegex(ValueError, 'Changed Watch experiment'):
+                watch.batch(watch.parse_case(command+[str(root/'wrong-experiment')]))
 
     def test_standalone_capture_pins_player_and_inputs_on_both_sides_of_comparison(self):
         root = self.out.resolve()

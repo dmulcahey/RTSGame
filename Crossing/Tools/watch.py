@@ -394,7 +394,7 @@ def experiment_input():
     return stops.sha(stops.read(Path(path))) if path else None
 
 
-def retry_plan(path, root, output):
+def retry_plan(path, root, output, manifest):
     """Reconstruct whole failed sequences. A subset never carries over a pass from its parent."""
     data = inventory(path)
     require(data["version"] == 1 and not output.is_relative_to(root),
@@ -408,8 +408,7 @@ def retry_plan(path, root, output):
             and all(type(r["status"]) is int and r["status"] in (0, 1) for r in results)
             and type(prior["failures"]) is int and prior["failures"] == sum(r["status"] for r in results) > 0,
             "Expected a complete, matching, failed Watch capture without comparison")
-    manifest = prior.get("experiment")
-    require(manifest == experiment_input(), "Changed Watch experiment. Rerun the full batch")
+    require(manifest == prior.get("experiment"), "Changed Watch experiment. Rerun the full batch")
     cases, sources = [], {}
     shared = None
     for row, result in zip(data["cases"], results):
@@ -442,9 +441,10 @@ def retry_plan(path, root, output):
     return dict(version=2, expected=[c["key"] for c in cases], cases=cases, retry=retry), prior
 
 
-def retry_control(data, output):
+def retry_control(data, output, manifest):
     retry = data["retry"]
-    plan, prior = retry_plan(Path(retry["plan"]).resolve(strict=True), Path(retry["run"]).resolve(strict=True), output)
+    plan, prior = retry_plan(Path(retry["plan"]).resolve(strict=True), Path(retry["run"]).resolve(strict=True),
+                             output, manifest)
     require(stops.canonical(plan) == stops.canonical(data), "Retry plan differs from the original failures")
     require(prior["harness"] == harness(), "Changed Watch harness. Rerun the full batch")
     return prior
@@ -565,13 +565,12 @@ def batch(opts):
     opts.output = opts.output.resolve()
     require(not opts.output.is_relative_to(ROOT), "Choose a private output directory outside the checkout")
     if opts.retry:
-        plan, _ = retry_plan(opts.batch, opts.retry.resolve(strict=True), opts.output)
+        plan, _ = retry_plan(opts.batch, opts.retry.resolve(strict=True), opts.output, experiment_input())
         opts.output.mkdir(mode=0o700, parents=True)
         atomic(opts.output / "retry.json", plan)
         print(f"Planned {len(plan['cases'])} complete failed sequences. No captures. {opts.output / 'retry.json'}")
         return 0
     data = inventory(opts.batch)
-    parent = retry_control(data, opts.output) if "retry" in data else None
     keys = data["expected"]
     controls = {}
     for field in ("verify_batch", "compare"):
@@ -582,17 +581,17 @@ def batch(opts):
                     "Keep controls and output independent")
             setattr(opts, field, root)
             controls[root] = reference(root, keys)
+    # Offline replay uses the sealed capture's settings even when the shell names another experiment.
+    manifest = controls[opts.verify_batch].get("experiment") if opts.verify_batch else experiment_input()
+    parent = retry_control(data, opts.output, manifest) if "retry" in data else None
     stamp = None
     if opts.verify_batch:
         player = controls[opts.verify_batch]["player"]
-        manifest = controls[opts.verify_batch].get("experiment")
     else:
         check_player(opts.dry_run)
         stamp, player = player_stamp(), player_stamp(contents=True)
-        manifest = experiment_input()
     if parent:
-        require(player == parent["player"] and manifest == parent.get("experiment"),
-                "Changed diagnostic player or experiment. Rerun the full batch")
+        require(player == parent["player"], "Changed diagnostic player. Rerun the full batch")
     opts.output.mkdir(mode=0o700, parents=True)
     jobs = [prepare_sequence(row, opts, stamp, player) for row in data["cases"]]
     if parent:
@@ -636,7 +635,7 @@ def batch(opts):
         atomic(receipt, status)
         print(result["key"], result.get("error", "verified"), flush=True)
     require(all(r["status"] is not None for r in results) and inventory(opts.batch) == data
-            and (not parent or parent == retry_control(data, opts.output))
+            and (not parent or parent == retry_control(data, opts.output, manifest))
             and (opts.verify_batch or manifest == experiment_input())
             and harness() == status["harness"] and (not stamp or player_stamp() == stamp)
             and all(reference(root, keys) == prior for root, prior in controls.items()),

@@ -4,7 +4,7 @@ Use a recorded game whenever one is available. Start with the failure folder, in
 
 ## Run a first case
 
-Run the reviewed shell blocks in order, in one Bash session from `Crossing` in a [disposable workspace](../Tools/dependencies/README.md#use-a-disposable-workspace), or use `Tools/check.sh targeted scenario-examples` for this entire exercise. For an existing failure go directly to [investigation](#investigate-a-failed-run). For mixed checks or a previous inventory, use [project checks](../README.md#project-checks).
+Run the generated match exercise in one Bash session. Skip the [optional private capture recipes](#investigate-a-captured-position). Run the remaining shell blocks in order from `Crossing` in a [disposable workspace](../Tools/dependencies/README.md#use-a-disposable-workspace), or use `Tools/check.sh targeted scenario-examples` to execute the generated match exercise. For an existing failure go directly to [investigation](#investigate-a-failed-run). For mixed checks or a previous inventory, use [project checks](../README.md#project-checks).
 
 The launcher builds the .NET 11 checks and resolves arguments from the caller's directory. Use a new owner-only, physical folder outside the checkout. Recordings contain both banks' private information. Never distribute them through a live connection or place them in a player library. Leave saves and previous evidence in place.
 
@@ -18,7 +18,12 @@ export CROSSING_RECORD_SNAPSHOT=60 CROSSING_RECORD_FINGERPRINT=15
 printf 'Private cases in %s\n' "$cases"
 Tools/scenario.sh list
 Tools/scenario.sh suite BOARD_LIBRARY
-Tools/scenario.sh record --seed 68231 --starts 7 --ticks 300 --output "$cases/game.rcm"
+Tools/scenario.sh rules --key capacity --output "$cases/control.txt" > "$cases/capacity.json"
+Tools/scenario.sh rules --rules "$cases/control.txt" > "$cases/rules.json"
+Tools/scenario.sh local-settings > "$cases/device.json"
+printf '%s\n' 'qualityFloor=90' 'previewMs=1200' > "$cases/local.txt"
+Tools/scenario.sh local-settings --batch 1 --file "$cases/local.txt" > "$cases/effective.json"
+Tools/scenario.sh record --seed 68231 --starts 7 --ticks 300 --rules "$cases/control.txt" --output "$cases/game.rcm"
 scenario="$PWD/Tools/scenario.sh"
 (
   cd "$cases"
@@ -26,6 +31,7 @@ scenario="$PWD/Tools/scenario.sh"
 [
   {"key":"history","args":["verify","game.rcm"]},
   {"key":"at-89","args":["replay","game.rcm","--at","89"]},
+  {"key":"west-window","args":["replay","game.rcm","--work-from","87","--at","89","--seat","0"]},
   {"key":"control","args":["fork","game.rcm","--at","89","--ticks","90","--ai","recorded"]},
   {"key":"fresh","args":["fork","game.rcm","--at","89","--ticks","90","--ai","both"]}
 ]
@@ -44,9 +50,44 @@ cat "$cases/branches/at-89/output.log"
 
 `record` starts a generated Ridge AI match. `verify` replays the full history and checks authoritative fingerprints. `replay` restores the nearest preceding checkpoint and advances to the requested tick. Check `RestoredTick`, `Applied` and the observations. To stop among orders issued at the same tick, give `replay` or `fork` an absolute `--applied` count from the beginning of this archive, including earlier ticks. Omit it for the position after that tick's recorded inputs.
 
-The four independent commands read the same recording. Each fork writes its own `history.rcm`. Verify both branches together once those files exist. For a single replay use `Tools/scenario.sh replay "$cases/game.rcm" --at 89`. For a single fork use `Tools/scenario.sh fork "$cases/game.rcm" --at 89 --ticks 90 --ai recorded --output "$cases/one.rcm"`.
+The five independent commands read the same recording. The two-tick window checks both the authoritative state and West’s report. Each fork writes its own `history.rcm`. Verify both branches together once those files exist. For a single replay use `Tools/scenario.sh replay "$cases/game.rcm" --at 89`. For a single fork use `Tools/scenario.sh fork "$cases/game.rcm" --at 89 --ticks 90 --ai recorded --output "$cases/one.rcm"`.
 
 The `recorded` fork retains the original decisions inside a recorded interval. Choose `west`, `east` or `both` for fresh decisions, or `none` for no new AI orders. A held clock needs a legal resume before it can advance. Use new output names for every branch. Keep the parent immutable.
+
+## Inspect rules and device settings
+
+From `Crossing`, `Tools/scenario.sh rules` reports every host setting with its exact key, label, range, step, unit and scope. Check `live`, `actor` and `future` before requesting an edit. Use `--key capacity` for one field. Even with a key filter, `--output` writes the entire editable preset to a new path. Edit a copy and validate with `rules --rules FILE`. Pass that same file to `record --rules FILE` and compare the returned digest with the replay cursor. AI recordings require fog enabled. Staged units use a separate setup. In a batch, include the preset as an input and keep it unchanged.
+
+`Tools/scenario.sh local-settings` lists the keys, bounds and displayed values of the player's device controls without reading personal preferences. Use `--batch 1` to see the fixed capture defaults. Validate a session with `--file FILE`. Use one ASCII `key=number` per line and a regular file of 1–8,192 bytes. Supply unsigned whole numbers. Each key may appear once. Check `locked` and `effective` before comparing runs. Use [Watch settings](../Tools/Watch.md#compare-player-settings) to verify what the player consumed.
+
+## Investigate a captured position
+
+These optional commands require a private capture or a populated index. From the sealed copy's `Crossing` directory, point `issue` at the complete private folder reported by [Capture issue](../README.md#capture-a-problem-or-make-a-test). Check `issue.json` for the viewer and exact tick and operation. Keep `match.rcm` private even if you selected one seat. For **Create test from here** run `Tools/scenario.sh run "$issue/steps.json" "$issue/match.rcm" --output "$new"`. Only test exports have steps. For solo West recordings, inspect `admin` in `issue.json` for each administrative operation’s scope, applied position and accepted or refused outcome. Replay the archive to verify it. The recent `commands` list is bounded. Live `receipts` contain recent decisions and ticket updates. Replay captures leave them empty. Confirm the predicate and actual result.
+
+To add a player-seat capture to the private index, run `Tools/python.sh -B Tools/positions.py "$issue" --import-issue "$new"` with a fresh absolute directory outside the capture. Use `"$new/index.json"` with key `issue`. Import checks the archived recording, settings, cursor, recent commands and any test opening. It leaves the supplied steps unexecuted. Keep the original files with the index.
+
+For a visible actor, start at the last observer cut. Restrict the interval to its current sighting. Choose the recorded seat, actor ID, field and absolute applied count. Use `--from-applied` for a cut within the first tick.
+
+```bash
+Tools/scenario.sh replay "$match" --at "$tick" --applied "$applied" \
+  --seat "$seat" --why "$actor" --field Health --from "$start" --change first
+```
+
+Use `--change last` for the latest change. A null result means no reportable change. A preceding order alone cannot establish the cause. Private state digests and host traces must stay out of player reports.
+
+For repeatable cases use a private [position index](../Tools/positions.py). Its version 1 format binds a recording and a hashed replay receipt or Watch stop to a purpose, workload, requirements, assertions and staging flag. Search first, then use exact keys from your index. These examples use a seat position named `natural-shot` at least two ticks into the match. Use a fresh absolute output directory for each operation.
+
+```bash
+Tools/python.sh Tools/positions.py "$index" --find shot
+Tools/python.sh Tools/positions.py "$index" natural-shot --verify "$new"
+Tools/python.sh Tools/positions.py "$index" natural-shot --extract "$clip" --lead 2
+Tools/scenario.sh batch --plan "$clip/compact/plan.json" \
+  --compare "$clip/compact/batch/receipt.json" --out "$repeat"
+Tools/python.sh Tools/compare_measurements.py --factor repeat \
+  --baseline "$clip/compact/batch/receipt.json" --candidate "$repeat/receipt.json"
+```
+
+A matched functional result with missing performance measurements confirms replay parity only. Isolate timing separately. Verification checks archive and cursor identity. Run behavioral assertions separately. Extraction includes all operations from the opening tick through the selected operation. It compares authoritative and seat digests with full replay. Recheck the original after a correction. Use `--watch-plan` for indexed Watch stops to retain their full sequences. To exercise seeded command combinations run `Tools/scenario.sh batch --out "$new" LEGAL_EXPLORE SIGHT_SHOT`. Preserve failing histories and promote the smallest legal reproduction that retains the original failure.
 
 ## Run a verified batch
 
@@ -74,7 +115,9 @@ For an exact paused boundary in `replay` or `fork`, supply `--at T` and either `
 
 ## Test field scale
 
-Use `Tools/scenario.sh suite SCALE` to exercise both banks, rotated foundations, deliberate obstruction, contact, transport, field bridges and the directive format used by DL27. For a size edit, follow [Resizing a Ridge design](../Tools/Scale.md) and repeat the dependent player checks. Use the native host and two peers to verify a live rematch. A staged order round trip alone cannot establish how another seat sees it.
+For staged active population checks use [ACTIVE_SCALE](../Tools/Scale.md#use-a-private-active-roster). Keep active counts separate from rendering loads.
+
+Use `Tools/scenario.sh suite SCALE` to exercise both banks, rotated foundations, deliberate obstruction, contact, transport, field bridges and the directive format used by DL29. For a size edit, follow [Resizing a Ridge design](../Tools/Scale.md) and repeat the dependent player checks. Use the native host and two peers to verify a live rematch. A staged order round trip alone cannot establish how another seat sees it.
 
 A new recording uses the current geometry. Keep an original archive with its own world version, then fork at the recorded tick. Inspect [extended orders and private views](SCENARIO-STEPS.md#field-orders) and [version compatibility](SCENARIO-UPGRADES.md#world-and-recording-versions) before promoting a regression.
 

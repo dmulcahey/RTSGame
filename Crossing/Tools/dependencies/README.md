@@ -101,6 +101,21 @@ rmdir "$scratch"
 test -s "$evidence/run/results.json"
 ```
 
+### Check overlays and reuse verified imports
+
+Before sharing compiler or Editor work, run `"$py" "$ws" plan "$copy" --overlay "$first" --overlay "$second"` on an intact base. Use the same ordered layers on `create` for a new directory. Each JSON object maps a repository path to `before` and `after` SHA-256 digests and a relative `file`. Use null for a missing side. Resolve a stale base, overlap or missing predecessor with its writer. A plan does not apply edits.
+
+For repeat diagnostic builds with unchanged packages and project settings, the `warm` pilot can seed **a fresh destination** before preflight writes `Builds`. Keep a verified idle donor on the same Editor pin. Use the owners from the respective create receipts. The reviewed private donor receipt binds the SHA-256 of the source seal in `source`, the approved changed import hashes in `imports` and the diagnostics log hash in `log`. An instrumented donor qualifies only when the original seal already covers each staged file at its current hash. Include its staging hash in `staged`. Ordinary Watch instrumentation applied after sealing changes those files and disqualifies the donor. Seed the new destination before staging. A pointer-enabled donor also needs its packaged app, plug-in hash in `player` and matching `pointer.sha` beside the receipt.
+
+```sh
+"$py" -B benchmark/isolation.py --resource light --project "$copy" --wait 1200 --timeout 420 \
+  "$py" -B "$ws" warm "$copy" --owner "$owner" --from "$donor" \
+  --from-owner "$donor_owner" --receipt "$receipt" > "$evidence/warm.json"
+"$py" "$ws" verify "$copy" > "$evidence/post-warm.json"
+```
+
+Only verified import caches transfer. Rebuild the pointer with `Crossing/Tools/pointer.sh` in the destination when required. Run the scheduled Editor build there. Preserve refusals, locks, originals and receipts. Use a new clean copy on refusal. Compare with a clean build at integration and before delivery. Reuse a qualified player for [independent Watch sequences](../Watch.md#batch-independent-functional-sequences).
+
 ## Compile before an engine build
 
 From `Crossing` in a disposable copy, choose the affected `Tools/check.sh preflight` targets after source changes. Repeat `--target` for several. The default `all` requires **both** the managed and Unity prerequisites. When `Library/ScriptAssemblies` exists, `Tools/editor.sh` already requests the Editor target before builds and pipeline sessions, adding the diagnostic client for `diagnostics`. A first import supplies the references. Reuse matching receipts and avoid redundant manual checks.

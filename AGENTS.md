@@ -10,10 +10,14 @@ Every asset task and visual review starts with local $crossing-atlas-mesh. The p
 
 Keep one authoritative definition per changeable rule and one editable source per repeated design. Prefer existing implementations and built-in tools.
 
+Define tunable game values once with a key, units, default, validated range, scope and time of application. Expose them through Admin and the relevant preset, scenario, replay or inspection tools. Keep local preferences separate from host authority. Derive limits from their real consumers and raise or remove them as the whole path is proved. Document technical invariants and test boundaries, including a rejected value. Avoid magic numbers in consumers and tests. Register each new capacity reader in [the shared verifier](Crossing/Tools/Scale.md#verify-capacity-across-systems). Prove the last slot, the first rejected value and a deliberately undersized consumer. Increasing storage must preserve existing match behavior and replay fingerprints.
+
 The game is unreleased. Evolve contracts, callers, data and tests together in place. Do not add compatibility bridges or shims.
 
 ## Token efficiency and coordination
 
+- Maintain project tooling proactively during authorized work. When repeated setup, waiting, retries or manual checks waste time, check existing work and extend the smallest suitable tool without waiting for a separate request. Bound the effort by likely savings. Compare equivalent outcomes before and after, separating queue time, execution time and team token cost. Keep the existing safety and acceptance checks.
+- Update affected project skills and references alongside workflow changes. Require independent fresh-context review against the verbatim approved requirements, then a separate fresh-context audit against actual code and tools for correctness, usability, efficiency, clarity, consistency and tool coverage. Exercise changed paths with representative controls, correct findings and recheck affected guidance before declaring it complete.
 - Use existing outputs for routine status. Add management tooling only to prevent a consequential error or eliminate demonstrated recurring waste. Include setup, maintenance and token costs. Avoid duplicate reports and manual summaries.
 - Locate symbols first. Share focused excerpts, failing assertions and relevant paths. Keep full logs private. Batch findings, escalate actionable blockers or interface changes promptly, and prefer completion notifications over polling.
 - Start parallel work from a compiling baseline. Agree on shared interfaces and assign one owner each. Keep coupled changes together. Parallelize independent assets after agreeing on rendering, materials and cameras.

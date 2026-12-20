@@ -145,6 +145,29 @@ The final command needs the plan, original recordings and retained capture direc
 
 Check the exit status and `receipt.json`. A successful batch has `complete: true`, zero failures, a matching `receipt.sha256` and one result per requested key in plan order. Player and analysis reservations record separate queue and execution times. Use the controlled comparison wrapper for any speed claim. Read the affected key's `failure.json`, `progress.jsonl` and `unity.log` after a refusal. Keep the evidence. An interrupted batch cannot serve as a control. Recheck completed cases with `--verify-sequence` or rerun the inventory in a fresh directory.
 
+### Retry failed sequences
+
+Keep the original batch, recordings, output and any `CROSSING_EXPERIMENT` file. For a completed, sealed, failed capture without a comparison, use the original plan and run directory. From the staged project root, choose two new directories outside the original run.
+
+```sh
+Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" \
+  --retry "$captures" --output "$private/retry-plan"
+benchmark/run-comparison.sh --watch --batch "$private/retry-plan/retry.json" \
+  --output "$private/retried"
+```
+
+The first command checks inputs and writes a plan. The second launches each failed **sequence** with all its original transitions. A retry keeps its own results and cannot replace the parent receipt. Use it for reproduction on unchanged dependencies. After a correction, select every sequence affected by that change in a fresh batch. Use the entire inventory when scope is uncertain or at integration. A partial run, altered evidence or a retry of a retry needs the original batch. If a failed launch never produced verified effective settings, capture the full experimental batch again.
+
+### Compare player settings
+
+Set `CROSSING_EXPERIMENT` to an absolute path to a private JSON file for launch and retry. Offline batch verification uses the manifest stored with the batch. Use version 1 and only the factors under test. For example, `{"version":1,"traces":"mesh","workload":"both"}` requests the ordinary tracer geometry and live pressure controls. The batch default holds quality fixed. Confirm `effective.json` against the requested options and the sequence evidence. An unsupported path or fallback fails the requested comparison even when play continues.
+
+To exercise the actual Admin panel offscreen, use `{"version":1,"device":"verify","local":{"qualityFloor":90,"defaultPitch":3200,"previewMs":1200,"effectsDetail":1}}` on a functional sequence. Inspect the device-panel check in the player log and the complete `local-effective.txt` alongside the requested subset. Use `--verify-batch` to recheck the full profile, including settings you did not override. With `--verify-sequence`, inspect `binding.experiment.pinned`. A standalone or interrupted experiment can show internal consistency only. Matched comparisons require completed batches with verified settings. Recapture earlier device runs that lack a full profile digest. Omit `device` for timing. Use [the settings catalogue](../Tests/SCENARIOS.md#inspect-rules-and-device-settings) to validate keys and values. Supply workload through just one field.
+
+See [accepted combinations](watch_experiment.py). Keep MetalFX trials on the specifically instrumented player and a functional GPU reservation. Keep asynchronous readback trials separate from timing. Frame evidence stays bound to the requested cursor, viewer and camera through delayed completion. Check the full sequence after a reset. Offscreen runs cannot establish display latency.
+
+Compare existing receipts with `Crossing/Tools/python.sh Crossing/Tools/compare_measurements.py --factor repeat --baseline "$first/receipt.json" --candidate "$second/receipt.json"`. Use a single confirmed factor for intentional changes. For a performance comparison use the [isolated launcher](Scheduling.md), matching inputs, repeated runs and verified coverage. A screen needs at least two independent runs per side and 90 percent coverage. It can flag regressions or inconclusive evidence. Check actual outcomes before accepting a gain. Use `compare_measurements.py design --help` to rank already matched trials and check whether a blocked dependency changed.
+
 ## Live cycles
 
 Live cycles always reserve an exclusive [measurement window](Scheduling.md). Recorded functional captures use the player budget. Add `--gpu` for a graphics-intensive capture or `--timing` for an exclusive timed replay. A timing window preserves the standard player thread count. Preparing a plan and verifying saved captures need no player.
