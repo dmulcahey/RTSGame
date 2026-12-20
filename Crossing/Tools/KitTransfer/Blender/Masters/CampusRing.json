@@ -1,11 +1,11 @@
 {
-  "blend_sha256": "a4601499b60b9f77eae0b4f2aa8800a9523ff8c936968bc36beabc7fc2712c44",
+  "blend_sha256": "db933091c3fe96ee0e5e8ff4b72dfa5c43fc1bb1e676f1db8533c3baf79760cd",
   "inputs": {
     "Crossing/Assets/Valley/Resources/Valley/Kits/CampusRing.prefab": "413a44abb140965e717cd0bc690775b518562f43973028b3496947c642ab7ffb",
     "Crossing/Assets/Valley/Resources/Valley/Kits/CampusRing.prefab.meta": "1c3114c45ef05dcde07e4d13da0664dfa6e9cb6778f068284199ce5909cb032f",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusRing_LOD0.asset": "809598fc278e4969349ab57190ebb795185ee8788d90bcdb9078757d04f6ab7f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusRing_LOD0.asset": "cbaa275e0319e5fe0f40fae9b239ed3efb4b2bfb30139a8ad067f5c6d1cdafb1",
     "Crossing/Assets/Valley/Resources/Valley/Kits/CampusRing_LOD0.asset.meta": "15edd288a967949982bcd2bcf34635301a53437e99d423193756fc16a76d6c9e",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusRing_LOD1.asset": "6a9354666d85f6804472226e249c9d4aacf1ab4082cc51bf916c3142f056f4b6",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CampusRing_LOD1.asset": "df3d0993922da63c4fa4d5dcc79bd0eb5537628ccb68566222f3fa991dae56c4",
     "Crossing/Assets/Valley/Resources/Valley/Kits/CampusRing_LOD1.asset.meta": "cb951d9c822e55aa054fa15e41e5be684b10b4bb283537a1ff7edbacac69fb8d"
   },
   "levels": [
