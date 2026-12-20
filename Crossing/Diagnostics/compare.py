@@ -19,9 +19,11 @@ def rendered(core, player):
     fingerprints = next(line for line in metadata if line.startswith("board="))
     fields = dict(item.split("=", 1) for item in fingerprints.split())
     view = {"all": "-1", "west": "0", "east": "1"}[actual["view"]]
-    if fields["board"] != expected["code"] or fields["pov"] != view or (
-            "rulesDigest" in expected and fields["rules"] != expected["rulesDigest"]):
-        raise ValueError("Rendered board, rules or viewpoint differ")
+    if not expected.get("rulesDigest") or fields.get("rules") != expected["rulesDigest"]:
+        raise ValueError("Missing or different rendered rules digest")
+    if (fields["board"] != expected["code"] or fields["pov"] != view or
+            fields.get("west") != expected["west"] or fields.get("starts") != str(expected["starts"])):
+        raise ValueError("Rendered board, starts, faction or viewpoint differ")
     verify.compare(core, core)
     with (core / "checkpoints.jsonl").open() as trace:
         checkpoints = {r["tick"]: r for r in map(json.loads, trace)}

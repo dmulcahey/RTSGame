@@ -41,7 +41,7 @@ Write each event as a JSON object in a separate private file. Record via `Crossi
 }
 ```
 
-Use `pass`, `hold` or `unverified`. Include all views, controls, native logs and independent written decisions needed to substantiate the particular claim. Name the real reviewer. An author cannot approve their own final `unity` review or defect resolution. The name comparison is a guard against mistakes. The project owner still verifies reviewer independence, actual images and supporting evidence. Every recorded check, including failure, requires a file. For a missing capture, attach the diagnostic report and use `unverified`.
+Use `pass`, `hold` or `unverified`. Include all views, controls, native logs and independent written decisions needed to substantiate the particular claim. Name the real reviewer. An independent reviewer must record `complete_review`, final `unity` review and defect resolution. The name comparison is a guard against mistakes. The project owner still verifies reviewer independence, actual images and supporting evidence. Every recorded check, including failure, requires a file. For a missing capture, attach the diagnostic report and use `unverified`.
 
 Link routine changes to their existing receipts. For a new substantive rejection use `defect-template.json` once, with `kind` of `defect`, unique `id`, G0 through G6 stage and lowercase classification from the correction process. Both recorders fill omitted `asset` and `revision` from the contract, `status` with `hold` and `protected_properties` with all registered protections. Explicit values are validated. For asynchronous work keep the explicit identity and bind the expected content revision in `record_event` before submission. Reuse an existing defect ID for its follow-up attempts. Identify protected properties at risk, affected input keys and named regressions excluding the automatic final check. Include original reference and measurement where available. For earlier failures, preserve provenance with `origin_revision` and attach archived evidence. Current hashes describe only the inputs supplied at recording time.
 
@@ -101,8 +101,22 @@ An override replaces the named dependency list. References and shared contract t
 
 The matching `commands.json` check adds its own recipe and the content of its file-valued `config`, `stage`, `camera`, `previous`, `effects`, `materials`, `regions`, `assembly`, `spec`, `trace` and `geometry` fields. List any other inputs in `files` and verifier implementations in `tools`. Use absolute paths or paths relative to the asset folder. Point directories at immutable inputs only. Their file trees are checked recursively, including additions and deletions. Keep output, history and cache directories outside them.
 
+From the repository root set `DIR` to the absolute path of the owned asset folder containing `contract.json`, such as `$branch/FS-N10`. Preview the revision without writing.
+
+```sh
+Crossing/Tools/python.sh --atlas - "${DIR:?set the owned asset folder}" <<'PY'
+import sys
+from pathlib import Path
+from Crossing.Tools.Atlas.evidence.revisions import sync, record_result, record_event
+
+folder = Path(sys.argv[1]).resolve(strict=True)
+print(sync(folder, write=False)["revision"])
+PY
+```
+
+Inside a component check, use the same imports and folder. Pin the revision before running the check. Record a pass only after verifying its actual output.
+
 ```python
-from revisions import sync, record_result
 plan = sync(folder)
 # After a successful execution on this revision, retain the real output.
 updated = record_result(folder, "component", "pass", ["runs/a/section.json"],

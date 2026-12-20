@@ -5,6 +5,8 @@ import scenario
 from scenario import PROJECT, digest, runner
 import workspace
 
+GUIDE_EXTENSIONS = {".md", ".markdown", ".mdx", ".mdown", ".mkd", ".mdwn", ".mkdn", ".mdtxt", ".rmd", ".qmd"}
+
 
 def owner(path):
     # Narrow only exact owners. In particular, shared protocol, rules, build
@@ -31,15 +33,18 @@ def owner(path):
     if path in ("Assets/Core/RidgeAdmin.cs", "Assets/Client/RidgeAdmin.cs", "Assets/Client/Admin.cs",
                 "Tests/LiveScopes.cs"):
         return "admin"
-    if path.endswith(".md") and (path.startswith((".agents/skills/crossing-", "Tools/", "Tests/"))
-                                 or path == "README.md"):
+    if Path(path).suffix.lower() in GUIDE_EXTENSIONS and (path in workspace.ROOT_GUIDES or path == "Crossing/README.md"
+            or path.startswith((".agents/skills/", "Tools/", "Tests/", "Assets/", "Server/", "Diagnostics/",
+                                "SourceAssets/", "benchmark/"))):
         return "guides"
 
 
 def selection(changed, capabilities, items):
     if not changed:
         raise ValueError("Missing changed paths")
-    paths = [workspace.relative(name).removeprefix("Crossing/") for name in changed]
+    # Both README files are independently editable. Keep their identities distinct.
+    paths = [name if name == "Crossing/README.md" else workspace.relative(name).removeprefix("Crossing/")
+             for name in changed]
     if len(paths) != len(set(paths)):
         raise ValueError("Duplicate changed path")
     areas = {owner(path) for path in paths}
@@ -68,6 +73,8 @@ def selection(changed, capabilities, items):
         required.update(("SITING", "ESTUARY", "TRAIL", "REACH", "RIDGE_MANAGED", "LAYOUT"))
     elif area in ("walker", "water"):
         required.update(("Tools/test_lod.py", "Tools/test_compile.py", "SCALE"))
+        if area == "walker":
+            required.update(("Tools/KitTransfer/Blender/test_lod_stage.py", "Tools/Atlas/inspection/test_lod_views.py"))
         needs.append("Compile shaders in Unity and verify matched " +
                      ("deformation, motion and shadow passes." if area == "walker"
                       else "water, reflection formats and camera journeys."))
@@ -75,7 +82,7 @@ def selection(changed, capabilities, items):
         required.update(("skill-shell", "Tools/test_workflow.py"))
         if "Tests/SCENARIOS.md" in paths:
             required.add("scenario-examples")
-        needs.append("Check changed guide links, prose and applicable examples separately. Spelling covers source.")
+        needs.append("Review guidance and exercise affected examples. Spelling covers source.")
     if area in ("walker", "water", "sight", "admin", "formation"):
         required.update(("Tools/test_watch.py", "Tools/test_watch_stops.py"))
         needs.append("Run matched offscreen Watch checks separately. Dispatcher tests cover the harness only.")

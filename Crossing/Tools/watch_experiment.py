@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from workspace import unique
-from watch_stops import canonical, read, require, sha
+from watch_stops import canonical, read, readback_evidence, require, sha
 
 # Provide only the factors under test. No arbitrary launch switches or paths.
 VALUES = {
@@ -108,16 +108,10 @@ def prepare(command, environment, folder, resource):
 
 
 def readback_matches(folder, text, mode):
-    if set(re.findall(r"^Ridge readback (.*)$", text, re.M)) != {mode}:
+    try:
+        return readback_evidence(folder, text)["mode"] == mode
+    except (KeyError, TypeError, ValueError):
         return False
-    audit = folder/"readback.jsonl"
-    if mode == "sync":
-        return not audit.exists() and not audit.is_symlink()
-    rows = [json.loads(line) for line in read(audit).splitlines()]
-    frames = [json.loads(line) for line in read(folder/"frames.jsonl").splitlines()]
-    return rows and [r["name"] for r in rows] == [f["name"] for f in frames] and all(
-        r["mode"] == mode and r["frame"] == f["frame"] and r["frameSha256"] == f["frameSha256"]
-        for r, f in zip(rows, frames))
 
 
 def issue_stop(folder):

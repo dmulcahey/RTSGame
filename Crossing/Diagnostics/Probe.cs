@@ -288,8 +288,8 @@ namespace Crossing
                 throw new ArgumentException("Unknown option or fixture");
             Beat(0,"setup");
             var map=RidgeMap.Generate(seed,compact);
-            var rules=scenario=="live"?RidgeConfig.Default:DuelChecks.StrikeRules();
-            var watch=new RidgeWatch(west,rules,map,starts);
+            var watch = scenario == "live" ? RidgeWatch.LiveControl(west, map, starts) :
+                new RidgeWatch(west, DuelChecks.StrikeRules(), map, starts);
             var game=watch.Match;
             recording = new ProbeHistory(game, scenario + "/" + fault, args, folder);
             Write("case.json",new {seed,compact,starts,west=west.ToString(),board=map.Blueprint(),code=map.Code,

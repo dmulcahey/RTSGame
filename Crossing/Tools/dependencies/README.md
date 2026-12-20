@@ -60,7 +60,7 @@ Use the returned `paths.playwright` package and `paths.chromium` executable with
 
 ## Use a disposable workspace
 
-Start a Bash session at the **Git root**. Use a trusted revision and an existing absolute private evidence directory in `retained`, outside the checkout and disposable workspace. The export includes tracked `Crossing`, `benchmark` and `.agents/skills` from that revision. Git history, the root README, private studio references, prior imports and generated builds stay behind. Run Git comparisons and workspace management from the original checkout. Use explicit paths for authorized private fixtures.
+Start a Bash session at the **Git root**. Use a trusted revision and an existing absolute private evidence directory in `retained`, outside the checkout and disposable workspace. The export includes tracked `Crossing`, `benchmark`, `.agents/skills`, `AGENTS.md` and `README.md` from that revision. This lets the [guide checks](../../README.md#project-checks) resolve local links using the same inventory that travels with the code. Git history, private studio references, prior imports and generated builds stay behind. Run Git comparisons and workspace management from the original checkout. Use explicit paths for authorized private fixtures.
 
 ```sh
 set -eu
@@ -103,9 +103,13 @@ test -s "$evidence/run/results.json"
 
 ### Check overlays and reuse verified imports
 
-Before sharing compiler or Editor work, run `"$py" "$ws" plan "$copy" --overlay "$first" --overlay "$second"` on an intact base. Use the same ordered layers on `create` for a new directory. Each JSON object maps a repository path to `before` and `after` SHA-256 digests and a relative `file`. Use null for a missing side. Resolve a stale base, overlap or missing predecessor with its writer. A plan does not apply edits.
+Before sharing compiler or Editor work, run `"$py" "$ws" plan "$copy" --overlay "$first" --overlay "$second"` on an intact base. Use the same ordered layers on `create` for a new directory. Each JSON object maps a repository path to `before` and `after` SHA-256 digests and a relative `file`. Use null for a missing side. Planning leaves the copy unchanged.
 
-For repeat diagnostic builds with unchanged packages and project settings, the `warm` pilot can seed **a fresh destination** before preflight writes `Builds`. Keep a verified idle donor on the same Editor pin. Use the owners from the respective create receipts. The reviewed private donor receipt binds the SHA-256 of the source seal in `source`, the approved changed import hashes in `imports` and the diagnostics log hash in `log`. An instrumented donor qualifies only when the original seal already covers each staged file at its current hash. Include its staging hash in `staged`. Ordinary Watch instrumentation applied after sealing changes those files and disqualifies the donor. Seed the new destination before staging. A pointer-enabled donor also needs its packaged app, plug-in hash in `player` and matching `pointer.sha` beside the receipt.
+Inspect `ready` and each entry in `writes`. Combine `disjoint` edits and count identical `shared` writes once. Keep each `dependent` write after its `requires` layer. Return `stale`, `conflicting` or `out_of_order` writes to their owners and repeat the plan after correction. Stop on a failed command or a false `ready`. When `invalidated_checks` is `all`, reassess coverage before reusing evidence. Plan [affected checks](../../README.md#project-checks) for the combined `changed` paths and rerun them on the verified result. Keep full coverage for unknown changes.
+
+For repeat diagnostic builds with unchanged packages and project settings, the `warm` pilot can seed **a fresh destination** before preflight writes `Builds`. Keep a verified idle donor on the same Editor pin. Use the owners from the respective create receipts. The reviewed private donor receipt binds the SHA-256 of the source seal in `source`, the approved changed import hashes in `imports` and the diagnostics log hash in `log`. An instrumented donor qualifies only when the original seal already covers each staged file at its current hash. Include its staging hash in `staged`. Ordinary Watch instrumentation applied after sealing changes those files and disqualifies the donor. Seed the new destination before staging. Use `{}` for empty imports and omit `staged` on an unstaged copy.
+
+For a pointer-enabled donor, keep both the source plug-in and its packaged copy unchanged. Set `player["Contents/PlugIns/CrossingWindow.bundle"]` to their lowercase SHA-256. Before writing the receipt, save `pointer.sha` beside it with that digest, two spaces, `Crossing/Assets/Plugins/CrossingWindow.bundle` and a final newline. Keep those three files untouched after sealing.
 
 ```sh
 "$py" -B benchmark/isolation.py --resource light --project "$copy" --wait 1200 --timeout 420 \

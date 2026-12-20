@@ -136,14 +136,6 @@ namespace Crossing
                 var samples = new FrameSample[32768];
                 using var draws = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Draw Calls Count");
                 using var triangles = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Triangles Count");
-                File.WriteAllLines(Path.Combine(folder, "player.txt"), new[] {
-                    Application.unityVersion, Application.buildGUID, SystemInfo.deviceModel,
-                    SystemInfo.graphicsDeviceName, SystemInfo.graphicsDeviceVersion,
-                    QualitySettings.names[QualitySettings.GetQualityLevel()],
-                    $"vSync={QualitySettings.vSyncCount} target={Application.targetFrameRate} size={texture.width}x{texture.height}",
-                    $"board={board.Code} pov={pov} west={side} starts={starts} rules={RidgeConfig.Standard.Digest}",
-                    $"cpuTimerFrequency={FrameTimingManager.GetCpuTimerFrequency()}"
-                });
                 using (var states = new StreamWriter(Path.Combine(folder, "seats.csv")))
                 using (var memory = new StreamWriter(Path.Combine(folder, "memory.csv")))
                 using (var frames = new StreamWriter(Path.Combine(folder, "frames.csv")))
@@ -156,7 +148,18 @@ namespace Crossing
                     {
                         int used = 0;
                         lastFrame = 0;
-                        watch = new RidgeWatch(side, RidgeConfig.Standard, board, starts);
+                        watch = RidgeWatch.LiveControl(side, board, starts);
+                        if (cycle == 0)
+                        {
+                            File.WriteAllLines(Path.Combine(folder, "player.txt"), new[] {
+                                Application.unityVersion, Application.buildGUID, SystemInfo.deviceModel,
+                                SystemInfo.graphicsDeviceName, SystemInfo.graphicsDeviceVersion,
+                                QualitySettings.names[QualitySettings.GetQualityLevel()],
+                                $"vSync={QualitySettings.vSyncCount} target={Application.targetFrameRate} size={texture.width}x{texture.height}",
+                                $"board={board.Code} pov={pov} west={side} starts={starts} rules={watch.RulesDigest}",
+                                $"cpuTimerFrequency={FrameTimingManager.GetCpuTimerFrequency()}"
+                            });
+                        }
                         if (Environment.GetEnvironmentVariable("CROSSING_WATCH_RECORD") == "1")
                             liveDiagnostic = watch.StartRecording();
                         watch.Advance((1000000L + Duel.Rate - 1) / Duel.Rate);

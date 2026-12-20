@@ -17,7 +17,7 @@ For a routine correction recheck retained proof and affected dependencies first.
 2. Register the reference camera, verify independent landmarks, freeze it and measure defining relationships (G0).
 3. Build the complete editable blockout with attachments in pose. Run stage-appropriate geometry and mechanical preflight before expensive renders.
 4. Compare components and the whole asset. Obtain independent primary geometry approval (G1) before detail.
-5. Refine secondary construction and verify component relationships (G2). Prove mechanical operation and contact where applicable (G3). Add fine detail (G4). Repeat relevant preflight, comparisons and independent reviews at each stage and for production LODs.
+5. Refine secondary construction and verify component relationships (G2). Prove mechanical operation and contact where applicable (G3). Add fine detail (G4). Repeat relevant preflight, comparisons and independent reviews at each stage and for every production LOD. Verify the [staged level](../../../../Crossing/Tools/KitTransfer/Blender/Atlas.md#inputs) against the declared inventory before crediting a comparison.
 6. Inspect production materials and effects in isolation using the actual rendering path. Check neutral coverage, restored controls and the assembled result.
 7. Integrate in native Unity, reopen and verify reconstruction (G5). Obtain independent in-game Atlas review of the complete working asset (G6), including inspection, ordinary play, motion and context.
 8. Verify performance and regressions under representative conditions and shared consumers before accepting the reusable asset.
@@ -67,12 +67,16 @@ Take the union for combined changes. Include affected protected properties and d
 
 ```sh
 tool=Crossing/Tools/Atlas/evidence/atlas_evidence.py
-Crossing/Tools/python.sh --atlas "$tool" plan "$DIR"
-Crossing/Tools/python.sh --atlas "$tool" record "$DIR" "$EVENT"
-Crossing/Tools/python.sh --atlas "$tool" summary "$DIR"
+(
+    plan_rc=0
+    Crossing/Tools/python.sh --atlas "$tool" plan "$DIR" || plan_rc=$?
+    [ "$plan_rc" -le 1 ] || exit "$plan_rc"
+    Crossing/Tools/python.sh --atlas "$tool" record "$DIR" "$EVENT" || exit "$?"
+    Crossing/Tools/python.sh --atlas "$tool" summary "$DIR"
+)
 ```
 
-Use one event file per result following the recorder schema. A `check` event includes `check`, `status` (`pass`, `hold` or `unverified`), `reviewer`, `note` and `evidence` files. Record the independent G6 art verdict as `complete_review` including any hold. Submit the reserved `unity` sign-off last with independent reviewer evidence once all checks including cost and regressions pass and all defects are resolved. An open plan is expected during work. Resolve it with observed evidence. Keep missing coverage explicit.
+Plan exit 1 means work remains open. Stop on exit 2 or any unexpected failure. Check the returned `status` even when the command succeeds. A summary can report a hold with exit 0. Use one event file per result following the recorder schema. A `check` event includes `check`, `status` (`pass`, `hold` or `unverified`), `reviewer`, `note` and `evidence` files. Record the independent G6 art verdict as `complete_review` including any hold. Submit the reserved `unity` sign-off last with independent reviewer evidence once all checks including cost and regressions pass and all defects are resolved. An open plan is expected during work. Resolve it with observed evidence. Keep missing coverage explicit.
 
 ## 5.5 Keep production history
 

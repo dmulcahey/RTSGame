@@ -5,6 +5,7 @@ from pathlib import Path
 
 import runner
 from verify import compare
+from compare import rendered
 
 
 class ParityTests(unittest.TestCase):
@@ -30,6 +31,32 @@ class ParityTests(unittest.TestCase):
 
     def trace(self, folder):
         (folder / "checkpoints.jsonl").write_text("\n".join(map(json.dumps, self.rows)))
+
+    def test_live_control_requires_actual_rules_and_both_seats(self):
+        self.write([30, 60, 85])
+        core, player = self.paths
+        settings = dict(seed=68231, compact=False, west="FarShore", starts=0, ticks=85)
+        case = dict(runner.read(core / "case.json"), **settings, code="B", scenario="live", fault="none")
+        runner.save(player / "case.json", dict(settings, view="all", cycles=1))
+        runner.save(player / "summary.json", dict(cycles=[{}]))
+        metadata = "board=B pov=-1 west=FarShore starts=0 rules=ABCD1234"
+        seats = "cycle,tick,winner,west,east\n0,85,-1,one,two\n1,85,-1,one,two\n"
+        (player / "player.txt").write_text(metadata)
+        (player / "seats.csv").write_text(seats)
+        for wrong in (case, dict(case, rulesDigest="00000000")):
+            runner.save(core / "case.json", wrong)
+            with self.assertRaisesRegex(ValueError, "rules digest"):
+                rendered(core, player)
+        runner.save(core / "case.json", dict(case, rulesDigest="ABCD1234"))
+        self.assertEqual(rendered(core, player), 1)
+        for change in ("west=Custodians", "starts=1"):
+            (player / "player.txt").write_text(metadata + " " + change)
+            with self.assertRaisesRegex(ValueError, "faction"):
+                rendered(core, player)
+        (player / "player.txt").write_text(metadata)
+        (player / "seats.csv").write_text(seats.replace("one,two", "two,one"))
+        with self.assertRaisesRegex(ValueError, "Private reports"):
+            rendered(core, player)
 
     def test_changed_trace_is_rejected(self):
         for key in ("digest", "history", "seats", "orders", "winner"):

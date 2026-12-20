@@ -12,7 +12,7 @@ Use [Cutwater.blend](Cutwater.blend) for edits. Regenerating from the original P
 
 * Model geometry inside the ±2 m half-beam and ±5.75 m half-length. Preserve the bearing support at (0, 2.37, 1.15).
 * Each material is named P_AARRGGBB_description. RGB is the visible sRGB paint. The first byte reserves the existing emission and surface codes. Use 00 on the visor. The inspected Blender material is a lighting aid. Runtime reflection and smoothness come from the game shaders.
-* Use the ridge_edges property on planar opaque panels. Each four-sided plate exports distances to its four edges in two pairs for the existing game shader. Portholes and glass intentionally have no implicit frame seams.
+* Mark planar opaque panels with `ridge_edges`. Only a marked quad with all four evaluated edges at least 0.025 m long exports the two distance pairs for the shader. Shorter edges or triangulated panels lose the band. Portholes and glass intentionally have no implicit frame seams.
 * Inspect the lamination at both angles and all relevant levels. Check real frame thickness and shading at the leading corner. Do not use a normal map or dark paint to stand in for an opening.
 
 ## Editor transfer
@@ -29,6 +29,6 @@ R="${ATLAS_WRAPPER:-$PWD/benchmark/run-comparison.sh}"
 
 Set DEST to a fresh absolute path outside the checkout under an existing parent. The diagnostic report gives nominal dimensions, material counts, the triangle counts for each level and an FBX digest. The FBX writer can include a new creation time on every run. Verify its current transfer digest and compare the decoded geometry from the native reopen.
 
-Preserve every GUID. Only the changed native meshes transfer into the client. A successful import still requires a mounted review at 16 and 38 metres and a threshold-level reflected view with the live camera.
+Preserve every GUID. Only changed native meshes enter the client payload. Follow [source adoption](../TRANSFER.md#adopt-a-reviewed-edit) to keep the reviewed `Cutwater.blend` and complete `Cutwater.json` together. A successful import still requires a mounted review at 16 and 38 metres and a threshold-level reflected view with the live camera.
 
 Use [the Atlas comparator](Atlas.md) for assembled geometry review before transfer.

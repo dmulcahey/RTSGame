@@ -8,14 +8,17 @@ Use this workflow for hangs, crashes, timing, detector experiments or cases with
 root="$(pwd -P)"
 umask 077
 cases="$(mktemp -d /private/tmp/crossing-cases.XXXXXXXX)"
+export CROSSING_RECORD_DIR="$cases/records"
 Crossing/Tools/check.sh preflight --target diagnostics
 worker="$(Crossing/Tools/python.sh -c 'import json, pathlib; print(pathlib.Path(json.load(open("Crossing/Builds/Preflight/Release/diagnostics/managed.json"))["source"]["profile"]["TargetPath"]).with_suffix(""))')"
 test -x "$worker"
 ```
 
-Keep `root`, `cases` and `worker` in the same shell. Use a fresh child directory for each run. The benchmark wrapper changes working directory. For an existing case, use its original trusted executable and skip compilation.
+Keep `root`, `cases` and `worker` in the same shell. Use a fresh child directory for each run. The benchmark wrapper changes working directory. For an existing case, keep the fresh recording root, skip compilation and use the trusted original executable. Restore `CROSSING_RECORD_SNAPSHOT` and `CROSSING_RECORD_FINGERPRINT` from the recorded `reproduce` command after checking its source.
 
 For a historical incident, inspect `report.json`, `manifest.json`, `case.json` if present, the end of `checkpoints.jsonl`, `recent.json` and `worker.log`. Validate local provenance before replaying arguments. The worker and adjacent files are fingerprinted. Preserve changed-build comparisons as new cases.
+
+Follow the supervisor’s `recording.json` to the private history outside its case directory. A completed run names an `archive`. On failure preserve the entire `folder` under `$CROSSING_RECORD_DIR/probe/failed`, including `invocation.json`, the last sealed `latest.rcm` checkpoint and any failure evidence. Preserve needed archives before rotation. `CROSSING_RECORD_KEEP` defaults to 16 completed histories. For a [20-case survey](../../../../Crossing/Diagnostics/README.md#screen-for-unusual-behavior), give each batch its own private recording root and allow for its replays.
 
 ## Reproduce a symptom
 

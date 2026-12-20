@@ -6,16 +6,25 @@ Use [Watch](../../Watch.md#compare-a-sequence-of-settled-stops) for current sequ
 
 ## Inspect natural display transitions
 
-Start with an existing recording, replay receipt and a Watch `subject` shot of the intended actor. Use one disposable project with the current [RidgeLod resource](../../../Assets/Resources/RidgeLod.json). Add `--lod` when staging the Watch overlay **before** building. Run the ordinary seed plan on this same player. The additional probes read the active camera, actual group bindings, fitted vertices and split triangles, plus the selected actor's instanced body submissions. Only in this build, reserve `lod-*-hide-body` labels for explicit body suppression controls.
+For this example choose a played recording with a West Custodian Base deployed at tick 89. For inexpensive overlay and request controls see [test_lod_views.py](test_lod_views.py). Follow the [Watch seal and overlay checks](../../Watch.md#compare-a-sequence-of-settled-stops) through verification of a fresh disposable copy with the current [RidgeLod resource](../../../Assets/Resources/RidgeLod.json). Save the pristine seal and verification result outside the copy. Stage once with `--watch --lod` in place of the ordinary Watch command.
 
 ```sh
+cd "${copy:?Set the verified workspace root}" || exit 1
 I=Crossing/Tools/Atlas/inspection
-Crossing/Tools/python.sh "$I/stage.py" "$PWD/Crossing" --watch --lod
-Crossing/Tools/editor.sh diagnostics
-benchmark/run-comparison.sh --watch --replay "$match" --sequence "$seedPlan" --output "$private/seed"
+Crossing/Tools/python.sh -B "$I/stage.py" "$PWD/Crossing" --watch --lod || exit 1
 ```
 
-For example, use the `opening` subject camera on the Custodian Base from the [Watch example](../../Watch.md#compare-a-sequence-of-settled-stops). The seed needs no isolation. Pick the native kit name, such as `CommandArchCU`, from the submitted parts or `lod.groups[].levels[].meshes` in `frames.jsonl`. For repeated kits supply the exact `--group` path in both commands. For an instanced actor use its body key, such as `HeavyFS`, without a group. The default guard is the top-left 40 × 40 pixels. Choose a separate unchanged patch with `--guard X Y W H` in both commands if needed.
+Before building, compare all changes against the saved seal and match paths and hashes to `AtlasInspection/staged.json`. Check the extra `WatchLod.cs`, `RidgeCompany.cs` and `RidgeRoles.cs` changes. Stop on any discrepancy. [Build and verify the Watch player](../../Watch.md#build-the-diagnostic-player) once in this copy. Retain the overlay receipt and diagnostic build identity with the seed capture and check them against `identity.json`.
+
+Set `played` to the recording's absolute path. Use the [headquarters setup](../../Watch.md#set-up-a-played-headquarters-replay) and [plan generation](../../Watch.md#build-the-sequence-plan) through the Python block that writes `$private/plan.json`. Keep `match` and `private` from that setup. Skip the ordinary Watch capture block. The `opening` subject shot may omit `isolate`. In that case omit its `guard` and `region` and remove `opening-absent` and `opening-restored` from `expected`.
+
+```sh
+benchmark/run-comparison.sh --watch --replay "$match" --sequence "$private/plan.json" --output "$private/seed" || exit 1
+```
+
+Use this same player for the seed and walk. The additional probes read the active camera, actual group bindings, fitted vertices and split triangles, plus the selected actor's instanced body submissions. Only in this build, reserve `lod-*-hide-body` labels for explicit body suppression controls.
+
+Pick the native kit name, such as `CommandArchCU` on the Custodian Base, from the submitted parts or `lod.groups[].levels[].meshes` in `frames.jsonl`. For repeated kits supply the exact `--group` path in both commands. For an instanced actor use its body key, such as `HeavyFS`, without a group. The default guard is the top-left 40 × 40 pixels. Choose a separate unchanged patch with `--guard X Y W H` in both commands if needed.
 
 ```sh
 Crossing/Tools/python.sh --atlas "$I/lod_views.py" "$private/seed" opening CommandArchCU --plan "$private/dolly.json"

@@ -42,17 +42,28 @@ namespace Crossing
         private int adminStepTick;
         private float adminDeadline;
 
-        private void InitAdmin()
+        internal bool ConfigureMatch(string path, string[] args)
         {
-            adminPages.Clear();
-            adminGroups.Clear();
+            executable = path;
             string profile =
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 Application.isBatchMode && Environment.GetEnvironmentVariable("CROSSING_WATCH_OUTPUT") is string output
                     ? Path.Combine(output, "home") :
 #endif
                 Application.persistentDataPath;
-            localSettings=new Local(Environment.GetCommandLineArgs(),Application.isBatchMode ? null : profile);
+            // Both desks use the same report policy. The lab never opens the Ridge library.
+            localSettings = new Local(args, Application.isBatchMode ? null : profile);
+            if (Array.IndexOf(args, "-duel-lab") >= 0) return false;
+            map = Arena.Ridge;
+            side = Side.FarShore;
+            InitAdmin(profile);
+            return true;
+        }
+
+        private void InitAdmin(string profile)
+        {
+            adminPages.Clear();
+            adminGroups.Clear();
             if (!Application.isBatchMode) keys.Load(profile);
             personalRules = new RidgePresets(Path.Combine(profile, "RidgeRules"), worldScale: true);
             library = new MatchLibrary(Path.Combine(profile, "RidgeMatches"));

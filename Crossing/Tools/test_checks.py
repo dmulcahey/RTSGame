@@ -40,7 +40,8 @@ class Dispatch(unittest.TestCase):
         for path, area, expected in (
                 ("Crossing/Assets/Core/FormationSlots.cs", "formation", "FUTURE_MOVE FUTURE_NET SCALE DRILL_MANAGED SCENARIOS"),
                 ("Assets/Client/RidgeSight.cs", "sight", "SIGHT_SHOT RIDGE_ROLES WATCH_PRESSURE FUTURE_NET LAYOUT"),
-                ("Assets/Walkers/Resources/WalkerPose.hlsl", "walker", "Tools/test_lod.py Tools/test_watch_stops.py"),
+                ("Assets/Walkers/Resources/WalkerPose.hlsl", "walker", "Tools/test_lod.py Tools/test_watch_stops.py "
+                 "Tools/KitTransfer/Blender/test_lod_stage.py Tools/Atlas/inspection/test_lod_views.py"),
                 ("Assets/Valley/Resources/Valley/ValleyRiver.shader", "water", "Tools/test_watch.py SCALE"),
                 ("Assets/Core/MatchState.cs", "codec", "SCENARIOS SCENARIO_LIMITS SAVE_HOST RECORDED_PAIR"),
                 ("Assets/Client/RidgeAdmin.cs", "admin", "RIDGE_MANAGED REACH SCENARIOS FUTURE_NET"),
@@ -129,16 +130,44 @@ class Dispatch(unittest.TestCase):
             self.choose("integration", "--expect", str(plan))
 
     def test_skill_shell_examples_are_never_executed(self):
-        doc = self.root / "crossing-test/SKILL.md"
-        doc.parent.mkdir()
-        with patch.object(checks, "SKILLS", self.root):
-            with self.assertRaisesRegex(ValueError, "No shell examples"):
-                checks.skill_shell()
-            doc.write_text("```sh\nexit 42\n```\n")
-            self.assertEqual(checks.skill_shell(), 0)
-            doc.write_text("```bash\nif :\n```\n")
-            with self.assertRaisesRegex(ValueError, "Invalid shell"):
-                checks.skill_shell()
+        name = ".agents/skills/crossing-test/SKILL.md"
+        doc = self.root/name
+        doc.parent.mkdir(parents=True)
+        doc.write_text("No examples\n")
+        with self.assertRaisesRegex(ValueError, "No shell examples"):
+            checks.guide_checks(self.root, {name})
+        doc.write_text("```sh\nexit 42\n```\n")
+        self.assertEqual(checks.guide_checks(self.root, {name}), 0)
+        extra = "Crossing/Diagnostics/README.md"
+        (self.root/extra).parent.mkdir(parents=True)
+        (self.root/extra).write_text("```bash\nif :\n```\n")
+        with self.assertRaisesRegex(ValueError, "Invalid shell"):
+            checks.guide_checks(self.root, {name, extra})
+
+    def test_guide_links_use_the_committed_inventory_and_case(self):
+        name = ".agents/skills/crossing-test/SKILL.md"
+        (self.root/name).parent.mkdir(parents=True)
+        (self.root/name).write_text("# Check `one`\n```sh\nexit 13\n```\n")
+        (self.root/"AGENTS.md").write_text("[Operators](.agents/skills/crossing-test/)\n")
+        # An ignored file may exist locally and still be missing in a clean checkout.
+        (self.root/"private.md").write_text("Private note\n")
+        files = {name, "AGENTS.md", "README.md"}
+        doc = self.root/"README.md"
+        doc.write_text(f"[Run]({name}#check-one) [Policy](AGENTS.md)\n")
+        self.assertEqual(checks.guide_checks(self.root, files), 0)
+        for link, problem in ((name+"#obsolete","heading"), ("private.md","link"),
+                              ("agents.md","link"), ("../file","link")):
+            with self.subTest(link=link), self.assertRaisesRegex(ValueError, problem):
+                doc.write_text(f"[Broken]({link})")
+                checks.guide_checks(self.root, files)
+
+    def test_root_and_player_guides_are_separate_selected_inputs(self):
+        changed = ["README.md", "Crossing/README.md", "AGENTS.md", "Crossing/Server/README.md",
+                   "Crossing/Assets/Valley/SOURCES.md", "Crossing/Diagnostics/README.md"]
+        plan = checks.affected.selection(changed, {}, checks.inventory({}))
+        self.assertEqual(plan["area"], "guides")
+        self.assertEqual(len(set(plan["changed"])), len(changed))
+        self.assertEqual(set(plan["checks"]), {"skill-shell", "Tools/test_workflow.py"})
 
     def test_same_module_name_in_isolated_directories(self):
         test = """import unittest

@@ -6,7 +6,7 @@ Edit the Blender master. Use normal texture unwraps, named materials and rigid p
 
 * Both families read the evaluated mesh after modifiers. Texture layers on corners establish seams. Preserve their names and values in the master for baking. These shaders have no general texture UV input. A change to a bake-only coordinate without a seam can leave the native mesh identical. Check the bake separately. Never substitute the first UV map for the rigid link, paint, edge distances or rest position.
 * On [Heavy](Heavy.md), keep the object’s three-part `link` and the material’s `finish` and `light`. The exporter computes the tier and wear. When using a lens, stencil, warning or cable treatment, supply a corner UV layer named **RidgeDetail**. The shader reads that material’s own coordinates. Other finishes ignore those coordinates. The Heavy optical crown computes its coordinates from position. A second texture layer stays independent.
-* On [Cutwater](README.md), use the existing paint swatches and `ridge_edges` on measured panels. Distances come from the four evaluated sides in metres. Recheck them after topology changes. Splitting a quad into triangles removes its band, so inspect the resulting panel count. Glazing keeps zero distances and zero emission. Turn a changed panel back into a continuous quad if its edge band must survive.
+* On [Cutwater](README.md), use the existing paint swatches and `ridge_edges` on measured panels. A band requires a marked opaque quad with every evaluated edge at least 0.025 m long. Recheck the shortest edge after geometry changes. Splitting a quad into triangles removes its band, so inspect the resulting panel count. Glazing keeps zero distances and zero emission. Turn a changed panel back into a continuous quad if its edge band must survive.
 * Resolve a reserved name by renaming the ordinary texture layer in the **source**. The writer reserves `joint`, `surface`, `detail`, `edges`, `rest`, `TEXCOORD0`–`TEXCOORD7` and the temporary FBX names `PlateNear` and `PlateFar`. It rejects invalid or missing required attributes. Avoid using `RidgeDetail` as a generic paint map.
 
 ## Transfer contract
@@ -29,7 +29,9 @@ WalkerSurface derives the rest normal and height while posing the vertex. Its va
 
 ## Checks and recovery
 
-From the root of the isolated tools copy, with the existing [private slot](../../Atlas/README.md#run-a-production-case), run the real masters in memory. The fixture attaches a two-face witness, reorders points, creates a UV seam, tests treatment coordinates, triggers collisions and restores the originals. It writes no master.
+From the [prepared Crossing directory](../../../README.md#project-checks), run `Tools/check.sh targeted Tools/KitTransfer/Blender/test_vertex_channels.py` outside any reservation. The dispatcher schedules the real masters in background Blender. The fixture attaches a two-face witness, reorders points, creates a UV seam, tests treatment coordinates, triggers collisions and restores the originals. It writes no master.
+
+For an existing qualified [private slot](../../Atlas/README.md#run-a-production-case), the following alternative starts at the root of the isolated tools copy.
 
 ```sh
 R="${ATLAS_WRAPPER:-$PWD/benchmark/run-comparison.sh}"
@@ -37,6 +39,8 @@ R="${ATLAS_WRAPPER:-$PWD/benchmark/run-comparison.sh}"
   "$PWD/Crossing/Tools/KitTransfer/Blender/test_vertex_channels.py"
 ```
 
-Use the [guarded family export and independent reopen](../TRANSFER.md). Keep all six Heavy streams and swept bounds from the same checkout. Verification reads them again and compares the complete native vertex and index buffers. If a rig input changed, regenerate the bounds with the owning exporter. For Cutwater check the six current digests before export. Compare all six native digests on a clean import without the FBX and reopen the whole marine assembly.
+Use the [selected workspace’s catalogue](../TRANSFER.md#transfer-a-registered-blender-master) to list every level of each part. Heavy uses `HeavyCU` and `HeavyFS`. Cutwater uses `Cutwater` and `CutwaterGlass`. Each family currently has six meshes in total.
 
-On any failure hold the entire set. Preserve the failed exchange for diagnosis, discard the disposable authoring copy and retry from the previous complete meshes and metadata. Never mix levels from two runs. Check all GUIDs, file IDs, shader passes, moving links, shadows, reflections, edge response and normal player builds after reopening. Compare native and player precision on the target platform. Player compression and stripping can differ from the editor. Keep technical transfer and Atlas approval separate.
+Use the [guarded family export and independent clean reopen](../TRANSFER.md#offline-walkthrough). Compare the native streams, bounds and digests for every declared level. Keep each Heavy binary with its swept bounds from the same checkout. Regenerate bounds with the owning exporter after rig changes. Verify the complete vertex and index buffers. For Cutwater check every current native digest against the sealed source before export. Reopen the whole marine assembly without the FBX and compare every resulting native digest with the export receipt.
+
+On any failure hold the entire set. Preserve the failed exchange and any interrupted or modified warm project for diagnosis. [Recover](../TRANSFER.md#recover-a-fixture) from the previous complete meshes and metadata. Retry cold or use a new owned copy. Retire the original only after preserving evidence and verifying ownership. Never mix levels from two runs. Check all GUIDs, file IDs, shader passes, moving links, shadows, reflections, edge response and normal player builds after reopening. Compare native and player precision on the target platform. Player compression and stripping can differ from the editor. Keep technical transfer and Atlas approval separate.

@@ -1,6 +1,6 @@
 # Mechanical preflight and contact
 
-Establish motion envelopes during blockout. Use [assembly checks](assembly.md) and the [tool guide](../../../../Crossing/Tools/Atlas/README.md) for execution. Complete G3 before final detail. Repeat checks on any affected level, rig, transformation, interpolator or geometry change.
+Establish motion envelopes during blockout. Use [assembly checks](assembly.md) and the [tool guide](../../../../Crossing/Tools/Atlas/README.md) for execution. For general assemblies, follow [sampled motion and contact tests](../../../../Crossing/Tools/Atlas/motion/README.md#evaluate-a-sampled-assembly). Use `envelope.py` for evaluated points or transforms and `blender_motion.py` for animated Blender samples. Sampled bounds need independent coverage between poses. Complete G3 before final detail. Repeat checks on any affected level, rig, transformation, interpolator or geometry change.
 
 ## Build around movement
 
@@ -27,6 +27,6 @@ For the two Heavy chassis see [Heavy.md](../../../../Crossing/Tools/KitTransfer/
 
 ## Verify support in world space
 
-For a planted support, track the same evaluated tread or pad witnesses throughout stance. Apply the actor transform and measure both signed height above the local surface and tangential displacement relative to that surface. Subtract receiver motion on moving platforms. Report peak per-step and accumulated drift, sample interval and coverage. Exclude the airborne phase using the observed contact interval. A flat height trace can conceal sliding.
+The motion report measures drift between consecutive samples. For a planted support, track the same evaluated tread or pad witnesses throughout stance. Apply the actor transform and measure both signed height above the local surface and tangential displacement relative to that surface. Subtract receiver motion on moving platforms. Report peak per-step and accumulated drift, sample interval and coverage. Exclude the airborne phase using the observed contact interval. A flat height trace can conceal sliding.
 
 Test a stationary heading order where legal, steady travel in both directions, braking into a turn and restart. Separate synthetic extremes from recorded production orders. Preserve the straight run as a control. Identify the active body, attachment and shadow tiers in captures. A camera distance alone cannot establish which nested levels rendered. Check any simplified motion at the screen size where it actually appears.

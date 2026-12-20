@@ -167,6 +167,7 @@ class StopTests(unittest.TestCase):
                     m_MeshCompression=0,_typelessdata=vertices.hex(),m_IndexBuffer='000001000200000002000300')
         (self.out/'hq_LOD1.asset').write_text(''.join(f'  {k}: {value}\n' for k,value in mesh.items()))
         zero = dict(x=0,y=0,z=0)
+        (self.out/'unity.log').write_text('Ridge readback sync\n')
         self.rows = []
         for i,name in enumerate(self.spec['expected'],1):
             image=Image.new('RGB',stops.SIZE,'black')
@@ -197,6 +198,45 @@ class StopTests(unittest.TestCase):
         rows = self.rows if rows is None else rows
         (self.out/'frames.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
         return stops.verify(self.out,self.source)
+
+    def test_readback_with_no_explicit_experiment(self):
+        self.synthetic()
+        log = self.out/'unity.log'
+        log.write_text('Ridge readback async\n')
+        entries = [dict(mode='async', generation=1, name=r['name'], frame=r['frame'], published=r['frame']+1,
+                        width=stops.SIZE[0], height=stops.SIZE[1], format='B8G8R8A8_UNorm',
+                        frameSha256=r['frameSha256'], pixelsSha256=r['pixelsSha256'],
+                        controlPixels='', controlFrame='') for r in self.rows]
+        def write():
+            (self.out/'readback.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in entries))
+        write()
+        report = self.check()
+        watch.save_summary(self.out, report)
+        self.assertEqual(stops.recheck(self.out, self.source)['readback']['mode'], 'async')
+        with tempfile.TemporaryDirectory() as root:
+            sync = shutil.copytree(self.out, Path(root)/"sync", ignore=shutil.ignore_patterns("summary.json", "readback.jsonl"))
+            (sync/'unity.log').write_text('Ridge readback sync\n')
+            with self.assertRaisesRegex(stops.Inconclusive, 'Different Watch readback'):
+                stops.compare(self.out, sync)
+        entries[-1]['published'] += 1
+        write()
+        with self.assertRaisesRegex(ValueError, 'metadata changed'):
+            stops.recheck(self.out, self.source)
+        for edits in (dict(generation=True), dict(pixelsSha256='a'*64), dict(published=1)):
+            saved = entries[-1]
+            entries[-1] = dict(saved, **edits)
+            write()
+            with self.subTest(edits=edits), self.assertRaisesRegex(ValueError, 'readback'):
+                self.check()
+            entries[-1] = saved
+        shots = [dict(name=r['name'],action=a) for r,a in zip(self.rows, ('seek','hold','switch'))]
+        entries[-1]['generation'] = 2
+        write()
+        stops.readback_evidence(self.out, log.read_text(), shots, self.rows)
+        entries[1]['published'] = self.rows[-1]['frame']+1
+        write()
+        with self.assertRaisesRegex(ValueError, 'crossed a reset'):
+            stops.readback_evidence(self.out, log.read_text(), shots, self.rows)
 
     def test_decode_visibility_and_recovery(self):
         result=self.synthetic()
@@ -319,7 +359,7 @@ class StopTests(unittest.TestCase):
         row.update(identity=watch.digest(identity), summary=watch.digest(summary))
         (self.out/'case.json').write_bytes(stops.canonical(dict(replay=str(root/'game.rcm'))))
         (self.out/'unity.log').write_text('Initialize engine version: test\nGfxDevice: test\n'
-                                         'Initializing Metal device caps: test\nDevice panel verified 2 fields\n')
+                                         'Initializing Metal device caps: test\nDevice panel verified 2 fields\nRidge readback sync\n')
         manifest = root/'trial.json'
         manifest.write_bytes(stops.canonical(dict(version=1,device='verify',local=dict(qualityFloor=90))))
         raw = watch_experiment.prepare([], {'CROSSING_EXPERIMENT': str(manifest)}, self.out, 'player')
@@ -346,7 +386,9 @@ class StopTests(unittest.TestCase):
         with patch('sys.argv', verify), redirect_stdout(io.StringIO()) as output:
             watch.main()
         self.assertTrue(json.loads(output.getvalue())['binding']['experiment']['pinned'])
-        self.assertEqual(pairs.load(receipt).factors['local'], {'qualityFloor':90})
+        loaded = pairs.load(receipt)
+        self.assertEqual(loaded.factors['local'], {'qualityFloor':90})
+        self.assertEqual(loaded.factors['readback'], 'sync')
         original = profile.read_bytes()
         with patch.object(watch.submissions, 'completed') as submit, \
              patch.object(watch.isolation, '_inherited', return_value=False):
@@ -524,7 +566,7 @@ class StopTests(unittest.TestCase):
 
         def capture(args, folder, config, plan, available):
             available()
-            for filename in ['frames.jsonl','progress.jsonl',*(n+'.png' for n in self.spec['expected'])]:
+            for filename in ['frames.jsonl','progress.jsonl','unity.log',*(n+'.png' for n in self.spec['expected'])]:
                 shutil.copyfile(root/filename, folder/filename)
 
         command = ['watch.py', '--replay', str(replay)]

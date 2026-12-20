@@ -21,7 +21,6 @@ import submissions
 TOOLS = PROJECT / "Tools"
 BENCH = PROJECT.parent / "benchmark/run-comparison.sh"
 DOC = PROJECT / "Tests/SCENARIOS.md"
-SKILLS = PROJECT.parent / ".agents/skills"
 ROOTS = ("Tools", "Diagnostics", "Tests")
 # Most modules use private fixtures. The scale resolver actually builds in
 # Builds/Tools/Scale and must reserve the source project for that operation.
@@ -74,18 +73,64 @@ def controls():
     return commands
 
 
-def skill_shell():
-    """Check syntax without launching examples that require an editor or an existing match."""
-    count = 0
-    for doc in sorted(SKILLS.glob("crossing-*/**/*.md")):
-        for block in re.findall(r"^```(?:sh|bash)\n(.*?)^```$", doc.read_text(), re.M | re.S):
-            if not block.strip() or runner.command(["bash", "-n", "-c", block], timeout=10).returncode:
-                raise ValueError(f"Invalid shell example in {doc}")
-            count += 1
-    if not count:
-        raise ValueError(f"No shell examples in {SKILLS}")
-    print(f"Checked syntax of {count} project skill examples")
+def guide_checks(root, files):
+    """Check local destinations against the sealed file list, even on a case-insensitive Mac."""
+    from posixpath import normpath
+    from urllib.parse import unquote, urlsplit
+
+    docs = {name: (root/name).read_text() for name in sorted(files)
+            if Path(name).suffix.lower() in affected.GUIDE_EXTENSIONS}
+    folders = {str(folder) for name in files for folder in Path(name).parents}
+    links = anchors = examples = skills = 0
+    headings = {}
+    for name, text in docs.items():
+        # These guides use ATX headings and inline Markdown links.
+        ids = set()
+        for title in re.findall(r"^#{1,6} +(.+)$", text, re.M):
+            key = re.sub(r"[^\w\- ]", "", title.strip().lower()).replace(" ", "-")
+            index, unique = 0, key
+            while unique in ids:
+                index += 1
+                unique = f"{key}-{index}"
+            ids.add(unique)
+        headings[name] = ids
+
+    for name, text in docs.items():
+        for link in re.findall(r"\[[^\]\n]*\]\(([^)\n]+)\)", text):
+            address = urlsplit(link.strip("<>"))
+            if address.scheme in ("http", "https", "mailto"):
+                continue
+            path = unquote(address.path)
+            target = normpath(str(Path(name).parent/path)) if path else name
+            if address.scheme or address.netloc or (target not in files and target not in folders):
+                raise ValueError(f"Broken local link in {name}: {link}")
+            links += 1
+            if address.fragment and target in docs:
+                if unquote(address.fragment) not in headings[target]:
+                    raise ValueError(f"Missing heading in {name}: {link}")
+                anchors += 1
+        for shell, block in re.findall(r"^```(sh|bash|zsh)[ \t]*\n(.*?)^```[ \t]*$", text, re.M | re.S):
+            parser = "zsh" if shell == "zsh" else "bash"
+            if not block.strip() or runner.command([parser, "-n", "-c", block], timeout=10).returncode:
+                raise ValueError(f"Invalid shell example in {name}")
+            examples += 1
+            skills += name.startswith(".agents/skills/crossing-")
+    if not skills:
+        raise ValueError("No shell examples in Crossing skills")
+    print(f"Checked {len(docs)} guides, {links} local links, {anchors} headings, "
+          f"{examples} shell examples including {skills} in skills")
     return 0
+
+
+def skill_shell():
+    """Check all committed or explicitly staged Markdown without executing examples."""
+    import workspace
+    root = PROJECT.parent
+    if (root/workspace.SEAL).is_file():
+        files = set(runner.read(root/workspace.SEAL)["files"])
+    else:
+        files = set(filter(None, workspace.git("ls-files", "-z").decode().split("\0")))
+    return guide_checks(root, files)
 
 
 def inventory(names):

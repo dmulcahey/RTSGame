@@ -1,6 +1,6 @@
 # Local reproduction
 
-Use the repository root as the working directory. Keep all generated evidence outside the Git checkout and outside the release. Use [scheduled launchers](../../../../Crossing/Tools/Scheduling.md) with one writer per project and output. For supported families use the [guarded transfer and recovery commands](../../../../Crossing/Tools/KitTransfer/TRANSFER.md) first. The historical audits below apply only to their original input revisions. The checked-in Blender file and prefabs contain no original Atlas art. Use the approved private Atlas workspace for the visual review.
+Work from the repository root. Use owned scratch for temporary outputs. Retain proofs in the [private review tree](../../../../Crossing/Tools/Atlas/README.md#run-a-production-case) before cleanup. Keep evidence untracked and out of all publications and releases. Use [scheduled launchers](../../../../Crossing/Tools/Scheduling.md) with one writer per project and output. For supported families use the [guarded transfer and recovery commands](../../../../Crossing/Tools/KitTransfer/TRANSFER.md) first. The historical audits below apply only to their original input revisions. The checked-in Blender file and prefabs contain no original Atlas art. Use the approved private Atlas workspace for the visual review.
 
 ## Update a current master
 
@@ -12,14 +12,14 @@ Overlap independent families only with separate writable copies, caches and dest
 
 ## Inspect the existing master
 
-In a terminal owned by the build process, reserve a fresh destination in the project scratch area. The destination must not exist. The following example uses the tested Blender installation on Mac. On another platform resolve the tool path first. Do not run the creation generator over an edited file.
+Choose a fresh absolute output path outside the checkout. Its parent must already exist. Leave the destination itself absent. The following example uses the tested Blender installation on Mac. On another platform resolve the tool path first. Do not run the creation generator over an edited file.
 
 ```bash
 dest="$(mktemp -d)/review"
 bash .agents/skills/crossing-atlas-mesh/scripts/review_cutwater.sh "$dest"
 ```
 
-Look at the five source images and the report in that directory. For a fast first look use `--preview`. File creation metadata can vary. Compare geometry, exact decoded images under fixed render settings where practical, and the native editor streams. Use `--save-source` only to write a **separate** scene-only copy for a source handoff. Inspect for unexpected paths, dependencies or embedded data, then reopen it before staging. The Cutwater export rejects linked libraries, text and images because that master uses paint swatches. Do not apply this restriction to a different design that legitimately owns textures.
+Inspect the report and images. The default review currently produces five images. Use `--preview` alone for one starboard view. File creation metadata can vary. Compare geometry, exact decoded images under fixed render settings where practical, and the native editor streams. Use `--save-source` only to write a **separate** scene-only copy for a source handoff. Inspect for unexpected paths, dependencies or embedded data, then reopen it before staging. Only `--save-source` and the original authoring path reject linked libraries, texts and images. Ordinary Cutwater export leaves this check open. Do not apply this restriction to a different design that legitimately owns textures.
 
 ## Native editor checks
 

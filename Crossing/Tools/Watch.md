@@ -1,14 +1,30 @@
 # Offscreen Watch diagnostics
 
-On macOS, use a clean disposable checkout with the [pinned Editor](../ProjectSettings/ProjectVersion.txt) and the [project environment](dependencies/README.md). Run the isolated launchers below from its root. The live cycles here and replays with `--timing` require exclusive measurement on a quiet machine. Let the [scheduler](Scheduling.md) admit [independent functional sequences](#batch-independent-functional-sequences) concurrently with separate outputs.
+On macOS, use a [verified disposable workspace](dependencies/README.md#use-a-disposable-workspace) with the [pinned Editor](../ProjectSettings/ProjectVersion.txt) and the [project environment](dependencies/README.md). Run the isolated launchers below from its root. The live cycles here and replays with `--timing` require exclusive measurement on a quiet machine. Let the [scheduler](Scheduling.md) admit [independent functional sequences](#batch-independent-functional-sequences) concurrently with separate outputs.
+
+## Build the diagnostic player
+
+For `--sequence`, [stage and verify the overlay](#compare-a-sequence-of-settled-stops) before this build. Use the workspace's fresh private `evidence` directory outside the copy. The seal excludes the generated native plug-in. The Editor build alone leaves it out on a fresh copy. Build it in this workspace and verify the packaged bytes before launch.
 
 ```sh
-Crossing/Tools/editor.sh diagnostics
+cd "${copy:?Set the verified workspace root}" || exit 1
+plugin=Crossing/Assets/Plugins/CrossingWindow.bundle
+packaged="Crossing/Builds/Diagnostics/The Crossing.app/Contents/PlugIns/CrossingWindow.bundle"
+Crossing/Tools/pointer.sh || exit 1
+shasum -a 256 "$plugin" > "${evidence:?Set the private evidence directory}/pointer.sha" || exit 1
+Crossing/Tools/editor.sh diagnostics || exit 1
+shasum -a 256 -c "$evidence/pointer.sha" || exit 1
+cmp "$plugin" "$packaged" || exit 1
+```
+
+Keep `pointer.sha` with the player identity. A missing or different bundle blocks Metal workload experiments using adaptive quality or memory pressure. For a sequence, continue with its plan. The following runs are separate live measurements.
+
+```sh
 benchmark/run-comparison.sh --watch --output /private/tmp/watch-overview-01 --cycles 3 --ticks 150
 benchmark/run-comparison.sh --watch --output /private/tmp/watch-west-01 --cycles 3 --ticks 150 --view west
 ```
 
-The development-only build lives in Crossing/Builds/Diagnostics. Never install or distribute it. Rebuild after source changes. Supply a fresh absolute output directory outside the checkout. The launcher gives the player a separate home and temporary directory under that output. Keep recordings, logs, images and receipts private. Run the fabricated analyzer checks separately with `Crossing/Tools/python.sh Crossing/Tools/test_watch.py`.
+The development-only build lives in Crossing/Builds/Diagnostics. Never install or distribute it. Rebuild after source changes. Supply a fresh absolute output directory outside the checkout. The launcher gives the player a separate home and temporary directory under that output. Keep recordings, logs, images and receipts private. For analyzer, sequence and experiment controls, set `proof` to a fresh absolute output path and run `Crossing/Tools/check.sh targeted Tools/test_watch.py Tools/test_watch_stops.py Tools/test_watch_experiment.py --out "$proof"` outside timing. Check all three results.
 
 ## Capture a recorded position
 
@@ -36,19 +52,20 @@ Use the disposable sequence overlay for a staged unit. Keep the complete replay 
 Start with a played recording when the subject is present. Recreate an inspection after a physical change with the new compiled dimensions. In a disposable checkout, the [scenario command](../Tests/SCENARIOS.md) can place a mobile ground unit and an optional same-faction neighbour on clear terrain. Both belong to West. Supply keys from [the catalogue](Scale.md). Leads deploy with the headquarters. Use a coastal scenario for boats.
 
 ```sh
-private="$(mktemp -d /private/tmp/crossing-inspect.XXXXXXXX)"
+private="$(mktemp -d /private/tmp/crossing-inspect.XXXXXXXX)" || exit 1
 match="$private/units.rcm"
-Crossing/Tools/scenario.sh record --stage-unit CU-Cradle,CU-Ward --ticks 30 --output "$match"
-Crossing/Tools/scenario.sh verify "$match"
+actor=subject0
+Crossing/Tools/scenario.sh record --stage-unit CU-Cradle,CU-Ward --ticks 30 --output "$match" || exit 1
+Crossing/Tools/scenario.sh verify "$match" || exit 1
 cat > "$private/position.json" <<'JSON'
 {"version":1,"tick":30,"perspective":0,"actors":{"subject0":{"kind":"Cradle","seat":0,"index":0},"subject1":{"kind":"Ward","seat":0,"index":0}},"steps":[{"expect":{"view.Tick":30}}]}
 JSON
-Crossing/Tools/scenario.sh replay "$match" --case "$private/position.json" > "$private/west.json"
+Crossing/Tools/scenario.sh replay "$match" --case "$private/position.json" > "$private/west.json" || exit 1
 ```
 
 Expect `WorldScale`, `CanWatch` and `Staged` to be true. Check the resolved IDs and positions, especially when the starting force contains the same role. Use short actor names without hyphens and the hull name after the faction prefix as the kind. The staged recording provides evidence for presentation and restoration. Check costs, production and deployment through legal play.
 
-Keep this `west.json` for the [sequence example](#compare-a-sequence-of-settled-stops). In the Python section select `subject0` in place of `hq`. Adjust the camera to the assembly. Compare a reverse view and an ordinary command view with fixed seed, deployment, tick, neighbour, pose and quality settings. Build the applied change in a separate clean checkout. Repeat from the original inputs after discarding the change. Compare the submitted meshes, attachment and unchanged neighbour. Preserve all original recordings and outputs separately.
+Keep `private`, `match`, `actor=subject0` and the tick-30 `west.json`. [Prepare the Watch overlay](#compare-a-sequence-of-settled-stops), skip the headquarters setup and [build the sequence plan](#build-the-sequence-plan). Adjust the camera to the assembly. Compare a reverse view and an ordinary command view with fixed seed, deployment, tick, neighbour, pose and quality settings. Build the applied change in a separate clean checkout. Repeat from the original inputs after discarding the change. Compare the submitted meshes, attachment and unchanged neighbour. Preserve all original recordings and outputs separately.
 
 ## Compare a sequence of settled stops
 
@@ -58,33 +75,41 @@ Use a fresh [disposable workspace](dependencies/README.md#use-a-disposable-works
 
 ```sh
 cd "${copy:?Set the verified workspace root}" || exit 1
-Crossing/Tools/python.sh -B Crossing/Tools/Atlas/inspection/stage.py "$PWD/Crossing" --watch
+Crossing/Tools/python.sh -B Crossing/Tools/Atlas/inspection/stage.py "$PWD/Crossing" --watch || exit 1
 ```
 
 Every `--sequence` capture needs this overlay. Before building, compare the exact source changes against the saved seal. Match paths and SHA-256 values under `Crossing/` to `AtlasInspection/staged.json`. Expect three shader edits and five C# additions. With `--lod`, also expect `WatchLod.cs` and edits to `RidgeCompany.cs` and `RidgeRoles.cs`. Inspect the originals saved beside the receipt and stop on unrelated changes. The staged copy deliberately differs from its seal. Ordinary workspace `verify` checks the pristine inputs and `reset` only clears fixture state on an intact copy. Neither validates nor undoes staging.
 
-```sh
-Crossing/Tools/editor.sh diagnostics
-```
-
-Retain the overlay receipt and diagnostic build identity with the capture. Check each overlay file against `staged.json`, then match that receipt’s digest, player bundle, executable and DLLs against `identity.json` before reuse. Keep this copy separate from ordinary builds and timed runs. Retire it through the workspace owner after shutdown.
+[Build the diagnostic player](#build-the-diagnostic-player) once in this copy, including the native plug-in check. Retain the overlay receipt and diagnostic build identity with the capture. Check each overlay file against `staged.json`, then match that receipt’s digest, player bundle, executable and DLLs against `identity.json` before reuse. Keep this copy separate from ordinary builds and timed runs. Retire it through the workspace owner after shutdown.
 
 The plan takes the JSON from [scenario replay](../Tests/SCENARIOS.md) directly. Resolve named actors with a case that specifies the opening tick, perspective and actor names. Keep the full replay result for independent checks of the fingerprint, map, effective rules and recorded pause. The nested `cursor` alone supplies the position and actors for earlier recordings. After a Tune command regenerate the replay receipt with the current scenario reader. Retain the original recording.
 
-The following example expects the West Base to be deployed at tick 89. Use the same role name `hq` in the case and the plan. The guard is an unrelated 40 × 40 pixel rectangle at the top left of this particular view. Choose one outside the projected body and shadows.
+### Set up a played headquarters replay
+
+For a [staged unit](#inspect-a-resized-unit), go directly to [plan generation](#build-the-sequence-plan). For the headquarters example set `played` to the absolute path of a played recording with the West Base deployed at tick 89. Use a fresh private directory.
 
 ```sh
+private="$(mktemp -d /private/tmp/crossing-hq.XXXXXXXX)" || exit 1
+match="${played:?set an absolute path to a played recording}"
+actor=hq
 west="$private/west.case.json"
 cat > "$west" <<'JSON'
 {"version":1,"tick":89,"perspective":0,"actors":{"hq":{"kind":"Base","seat":0,"index":0}},"steps":[{"expect":{"view.Tick":89}}]}
 JSON
-Crossing/Tools/scenario.sh replay "$match" --case "$west" > "$private/west.json"
-Crossing/Tools/python.sh - "$private" <<'PY'
+Crossing/Tools/scenario.sh replay "$match" --case "$west" > "$private/west.json" || exit 1
+```
+
+### Build the sequence plan
+
+Use the receipt and actor from the chosen setup. Check that `subject0` resolves to the staged Cradle at tick 30 or `hq` to the played West Base at tick 89. The guard is a 40 × 40 pixel rectangle at the top left of this particular view. Choose one outside the projected body and shadows.
+
+```sh
+Crossing/Tools/python.sh - "$private" "${actor:?select a replay setup}" <<'PY' || exit 1
 import json, sys
 from pathlib import Path
 out = Path(sys.argv[1])
 cursor = json.loads((out / "west.json").read_text())
-view = dict(cursor=cursor, actor="hq", camera="subject", pose=[0,2,0,38,41,0])
+view = dict(cursor=cursor, actor=sys.argv[2], camera="subject", pose=[0,2,0,38,41,0])
 plan = dict(version=1, shots=[
     dict(view, name="opening", action="seek", isolate="*", guard=[0,0,40,40]),
     dict(view, name="held", action="hold")],
@@ -92,9 +117,14 @@ plan = dict(version=1, shots=[
     identical=[["opening","held"]])
 (out / "plan.json").write_text(json.dumps(plan))
 PY
-Crossing/Tools/python.sh Crossing/Tools/watch.py --replay "$match" --sequence "$private/plan.json" --dry-run --output "$private/check"
-benchmark/run-comparison.sh --watch --replay "$match" --sequence "$private/plan.json" --output "$private/first"
-benchmark/run-comparison.sh --watch --replay "$match" --sequence "$private/plan.json" --compare "$private/first" --output "$private/repeat"
+```
+
+For a natural level walk, [capture the seed](Atlas/inspection/README.md#inspect-natural-display-transitions) with the LOD player and skip the block below. For ordinary sequence reproduction use the same verified player for both captures.
+
+```sh
+Crossing/Tools/python.sh Crossing/Tools/watch.py --replay "$match" --sequence "$private/plan.json" --dry-run --output "$private/check" || exit 1
+benchmark/run-comparison.sh --watch --replay "$match" --sequence "$private/plan.json" --output "$private/first" || exit 1
+benchmark/run-comparison.sh --watch --replay "$match" --sequence "$private/plan.json" --compare "$private/first" --output "$private/repeat" || exit 1
 Crossing/Tools/python.sh Crossing/Tools/watch.py --replay "$match" --verify-sequence "$private/repeat" --compare "$private/first"
 ```
 
@@ -107,11 +137,11 @@ Pin the exact ordered `expected` labels before capture. Begin with one probe per
 * When comparing West and East at one operation, add a `privacy` group with one shot per perspective. Include All once if present. A second look from West can be a separate shot outside that group. For example, use `"privacy": [["west","east"]]` even if `west-return` follows.
 * For a channel control, set `inspect` on the shot and include a top-level [inspection preset](Atlas/inspection/README.md) object as `inspection`. Match each case's `view` to the shot name. Begin and end with unchanged `final` cases, change one layer between them and append the labels `SHOT-inspect-CASE` to `expected`. Keep a fixed camera. Ordinary and through-inspection images have separate baselines.
 
-Keep the whole capture directory. New sequence captures bind the player bundle, executable, managed assemblies, overlays, harness, recording and plan in `identity.json`. The version 2 `summary.json` pins that file, and `summary.sha256` pins the summary. Keep batch members with the original parent `receipt.json` and `receipt.sha256`. Preserve these checksums independently with the review evidence. They detect changes against the retained receipts and provide no authentication if all copies are replaced.
+Keep the whole capture directory. New sequence captures bind the player bundle, executable, managed assemblies, overlays, harness, recording and plan in `identity.json`. The version 2 `summary.json` pins that file and the effective readback mode. For asynchronous captures it also pins `readback.jsonl` in `readback.audit`. The file `summary.sha256` pins the summary. Keep earlier evidence intact. Use its original reader for historical inspection and a fresh capture where current proof is needed. Keep batch members with the original parent `receipt.json` and `receipt.sha256`. Preserve these checksums independently with the review evidence. They detect changes against the retained receipts and provide no authentication if all copies are replaced.
 
 Read `binding.scope` after `--verify-sequence` and `comparison.binding.scope` for its baseline. `sequence` and `batch` identify the original receipt used. `binding.player` is the capture-time bundle digest. Offline verification makes no claim about the installed player or current source. `historical-unpinned` means only the recording, retained instructions, frame data and assertions could be rechecked. The player and harness remain unverified even when two historical images match. Keep the originals and recapture with a qualified player when that identity matters.
 
-Use `--compare` for exact reproduction with matching versions, source, plan and player. A shifted view, obscured subject or missing geometry cannot establish a visual pass. Keep discrepancies and changed versions for review. Never replace the prior evidence automatically. Run `Crossing/Tools/python.sh Crossing/Tools/test_watch_stops.py` for fabricated controls.
+Use `--compare` for exact reproduction with matching versions, source, plan and player. A shifted view, obscured subject or missing geometry cannot establish a visual pass. Keep discrepancies and changed versions for review. Never replace the prior evidence automatically. Use the [scheduled analyzer checks](#offscreen-watch-diagnostics) for fabricated controls.
 
 ## Batch independent functional sequences
 
@@ -130,18 +160,18 @@ Save a private JSON file such as `$private/batch.json`. Supply the real recordin
 }
 ```
 
-From the disposable project root, use fresh output paths outside the checkout. The dry run checks every plan, recording, overlay and player binding. Omit it when the first ordinary batch gives equivalent coverage. The [scheduler](Scheduling.md) sets capacity and worker counts. `gpu` requests a heavier graphics reservation. `--jobs` limits concurrent submissions and `--jobs 1` runs the same work serially.
+From the disposable project root, use fresh output paths outside the checkout. Run the batch once and verify it offline. The [scheduler](Scheduling.md) sets capacity and worker counts. `gpu` requests a heavier graphics reservation. `--jobs` limits concurrent submissions.
 
 ```sh
 batch="$private/batch.json"
-Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" --dry-run --output "$private/ready"
-benchmark/run-comparison.sh --watch --batch "$batch" --jobs 1 --output "$private/serial"
-benchmark/run-comparison.sh --watch --batch "$batch" --compare "$private/serial" --output "$private/parallel"
-Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" --verify-batch "$private/parallel" \
-  --compare "$private/serial" --output "$private/rechecked"
+captures="$private/captures"
+benchmark/run-comparison.sh --watch --batch "$batch" --output "$captures" || exit 1
+Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" --verify-batch "$captures" --output "$private/rechecked" || exit 1
 ```
 
-The final command needs the plan, original recordings and retained capture directories. It decodes the images and rechecks the original assertions without launching Unity or modifying either run. Omit `--compare` for a standalone recheck. A comparison also verifies the earlier images, camera, authority, visibility, effects, submitted geometry and exact pixel hashes.
+The final command needs the plan, original recordings and retained capture directories. It decodes the images and rechecks the original assertions without launching Unity or modifying the capture. For a separate preflight when needed, use `Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" --dry-run --output "$private/ready"` to check plans, recordings, overlays and player bindings.
+
+Only for serial reproduction, rerun with `benchmark/run-comparison.sh --watch --batch "$batch" --jobs 1 --compare "$captures" --output "$private/serial"`. A comparison also verifies the earlier images, camera, authority, visibility, effects, submitted geometry and exact pixel hashes.
 
 Check the exit status and `receipt.json`. A successful batch has `complete: true`, zero failures, a matching `receipt.sha256` and one result per requested key in plan order. Player and analysis reservations record separate queue and execution times. Use the controlled comparison wrapper for any speed claim. Read the affected key's `failure.json`, `progress.jsonl` and `unity.log` after a refusal. Keep the evidence. An interrupted batch cannot serve as a control. Recheck completed cases with `--verify-sequence` or rerun the inventory in a fresh directory.
 
@@ -160,13 +190,23 @@ The first command checks inputs and writes a plan. The second launches each fail
 
 ### Compare player settings
 
-Set `CROSSING_EXPERIMENT` to an absolute path to a private JSON file for launch and retry. Offline batch verification uses the manifest stored with the batch. Use version 1 and only the factors under test. For example, `{"version":1,"traces":"mesh","workload":"both"}` requests the ordinary tracer geometry and live pressure controls. The batch default holds quality fixed. Confirm `effective.json` against the requested options and the sequence evidence. An unsupported path or fallback fails the requested comparison even when play continues.
+Set `CROSSING_EXPERIMENT` to an absolute path to a private JSON file for launch and retry. Offline batch verification uses the manifest stored with the batch. Use version 1 and only the factors under test. Confirm `effective.json` against the requested options and the sequence evidence. An unsupported path or fallback fails the requested comparison even when play continues.
+
+Batch mode defaults to fixed quality. For Metal workloads, [verify the packaged plug-in](#build-the-diagnostic-player) and run matched batches on the same player. Start with `{"version":1,"traces":"mesh","workload":"fixed"}`. Change only `workload` to `adaptive`, `memory` or `both` for the controls under test. Check the `Ridge workload` line in each `unity.log`. Both flags must be false for the fixed control and true for `both`. A successful fixed run alone leaves the native pressure monitor untested.
 
 To exercise the actual Admin panel offscreen, use `{"version":1,"device":"verify","local":{"qualityFloor":90,"defaultPitch":3200,"previewMs":1200,"effectsDetail":1}}` on a functional sequence. Inspect the device-panel check in the player log and the complete `local-effective.txt` alongside the requested subset. Use `--verify-batch` to recheck the full profile, including settings you did not override. With `--verify-sequence`, inspect `binding.experiment.pinned`. A standalone or interrupted experiment can show internal consistency only. Matched comparisons require completed batches with verified settings. Recapture earlier device runs that lack a full profile digest. Omit `device` for timing. Use [the settings catalogue](../Tests/SCENARIOS.md#inspect-rules-and-device-settings) to validate keys and values. Supply workload through just one field.
 
-See [accepted combinations](watch_experiment.py). Keep MetalFX trials on the specifically instrumented player and a functional GPU reservation. Keep asynchronous readback trials separate from timing. Frame evidence stays bound to the requested cursor, viewer and camera through delayed completion. Check the full sequence after a reset. Offscreen runs cannot establish display latency.
+Use `{"version":1,"issue":"verify"}` alone on a functional sequence from a played Ridge replay. End on a player seat with a visible subject. Omit staged recordings and rematches. The disposable profile exercises **Capture issue**, **Create test from here** and a refusal. Check both exports under the sequence’s `home/RidgeIssues` against the last cursor and `effective.json`. Use [the simulator](../Tests/SCENARIOS.md#investigate-a-captured-position) to import each and run the actor expectation separately. Keep recordings and exports private.
 
-Compare existing receipts with `Crossing/Tools/python.sh Crossing/Tools/compare_measurements.py --factor repeat --baseline "$first/receipt.json" --candidate "$second/receipt.json"`. Use a single confirmed factor for intentional changes. For a performance comparison use the [isolated launcher](Scheduling.md), matching inputs, repeated runs and verified coverage. A screen needs at least two independent runs per side and 90 percent coverage. It can flag regressions or inconclusive evidence. Check actual outcomes before accepting a gain. Use `compare_measurements.py design --help` to rank already matched trials and check whether a blocked dependency changed.
+For a pose comparison choose `"walkers":"shared"` or `"walkers":"procedural"` in a version 1 manifest. Require a nonempty class 1 submission on the requested path. `--timing` uses synchronous capture even when the manifest omits `readback`. Confirm the effective path and exclude evidence capture from frame costs.
+
+See [accepted combinations](watch_experiment.py). Keep MetalFX trials on the specifically instrumented player and a functional GPU reservation. Keep asynchronous readback trials separate from timing. Recheck the complete sequence after a reset, including captures without an experiment manifest. Match the single `Ridge readback` line in `unity.log` to `readback.mode` in `summary.json`. Exact `--compare` requires matching modes. Synchronous capture has no sidecar. For `async` and `verify`, retain `readback.jsonl` under its `readback.audit` digest. The offline check ties every entry to the ordered draw, generation, publication frame, dimensions, supported format and decoded PNG and pixel hashes. The `verify` mode also requires the synchronous control hashes. A missing, reordered or changed entry holds that capture. Offscreen runs cannot establish display latency.
+
+For functional parity set `first` and `second` to two completed capture-batch roots. Run `Crossing/Tools/python.sh Crossing/Tools/compare_measurements.py --factor repeat --baseline "$first/receipt.json" --candidate "$second/receipt.json"`. Expect `functional` to be `matched` for identical outcomes. These receipts contain no timing metrics, so `performance` stays `missing`. Replace `repeat` with the one confirmed factor for an intentional change.
+
+For timing use matching `.read.json` frame readouts from [isolated measurements](Scheduling.md). Keep each readout beside its original probe directory. Supply balanced independent repeats under `--baseline` and `--candidate` with `--shots BASE CANDIDATE`. Use the same shot label on both sides except for paired mirror holds. A screen requires at least two runs per side and 90 percent channel coverage. Verify any gain on the joined build.
+
+Use `Crossing/Tools/python.sh Crossing/Tools/compare_measurements.py design REQUEST.json` to rank matched Watch pairs and check changed dependencies. Supply remaining hypotheses, a budget, pairs and any holds. Use `design --help` for syntax.
 
 ## Live cycles
 

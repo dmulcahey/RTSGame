@@ -18,6 +18,8 @@ Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" --verify-batch
 
 Prefer the sealed batch. For standalone and interrupted sequences check `binding.scope` and the player, assembly and overlay digests against independent receipts. Treat `historical-unpinned` as replay and frame consistency only. Follow the [Watch staging boundary](../crossing-playtest/SKILL.md) before reusing a player or preparing a new one. Use an unused destination for new captures. Keep the original bundle intact.
 
+For [settings comparisons](../../../Crossing/Tools/Watch.md#compare-player-settings), require a successful `--verify-batch` on each complete sealed batch. Match `effective.json` to the requested settings and confirm the requested path ran in each sequence. Standalone and interrupted sequences establish internal consistency only. Treat `binding.experiment.pinned=false`, an unsupported setting or a fallback as inconclusive for that comparison.
+
 ```sh
 benchmark/run-comparison.sh --watch --batch "$batch" --output "$private/captures"
 ```
@@ -32,7 +34,11 @@ Use a [warm fit](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-
 
 ## Read the result and recover
 
-Check receipt integrity, complete ordered keys, labels, actors, cameras, submitted parts, visible change and protected regions. Use exact comparison for unchanged controls and restoration. Diagnose the first differing tick and binding before recapture. Recheck changed analyzers on retained frames. Missing coverage remains unverified. Watch consistency alone cannot establish particle state, disclosure or artistic acceptance. Preserve earlier holds.
+Check receipt integrity, complete ordered keys, labels, actors, cameras, submitted parts, visible change and protected regions. Use exact comparison for unchanged controls and restoration. Diagnose the first differing tick and binding before recapture. Recheck changed analyzers on retained frames.
+
+Use [failure-only retry](../../../Crossing/Tools/Watch.md#retry-failed-sequences) to reproduce whole failed sequences from a completed, sealed original capture without a comparison. Keep inputs and dependencies unchanged. Recapture the full experimental batch if effective settings are missing. After a fix, run a fresh batch covering every affected sequence. Run the full inventory when scope is uncertain or at integration.
+
+Missing coverage remains unverified. Watch consistency alone cannot establish particle state, disclosure or artistic acceptance. Preserve earlier holds.
 
 Verify real gameplay through [offscreen playtest](../crossing-playtest/SKILL.md) and independent [assembly review](../crossing-atlas-mesh/references/assembly.md). Keep lifecycle, disclosure, cost and visual outcomes separate in the [shared history](../crossing-atlas-mesh/references/verification.md). Confirm representative performance and regressions before final reuse.
 

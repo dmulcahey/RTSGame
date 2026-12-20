@@ -110,15 +110,37 @@ class AtlasCommands(unittest.TestCase):
         self.assertFalse((self.root/"runs").exists())
         self.calls.assert_not_called()
 
+    def test_undeclared_level_rejected_before_engine_launch(self):
+        for kind in ("compare", "preflight"):
+            for value in (True, -1, "0", cli["levels"].read().maximum):
+                with self.subTest(kind=kind, lod=value), self.assertRaisesRegex(ValueError, "LOD comparison"):
+                    list(cli["jobs"](self.root, dict(type=kind, lod=value), self.cases))
+        self.calls.assert_not_called()
+
     def test_documented_dock_commands_are_read_only(self):
         doc = Path(__file__).with_name("README.md").read_text().splitlines()
         self.checks["component"]["type"] = "compare"
         self.save()
-        for line in ('"$A" state CU-N01', '"$A" plan CU-N01 --dry-run', '"$A" compare CU-N01 --dry-run'):
-            self.assertIn(line, doc)
-            _, action, name, *args = shlex.split(line)
-            self.assertEqual(name, self.root.name)
-            result = self.invoke(action,*args)
+        # Parse the documented invocation itself. Never let a missing --cases
+        # option select the writer's real review branch. No shell is executed.
+        for action in ("state", "plan", "compare"):
+            prefix = f'"$A" {action} {self.root.name}'
+            lines = [line for line in doc if line.startswith(prefix)]
+            self.assertEqual(len(lines), 1, prefix)
+            command, guard, failure = lines[0].partition(" || ")
+            self.assertEqual((guard, failure), (" || ", "exit 1"))
+            program, *args = shlex.split(command)
+            self.assertEqual(program, "$A")
+            branch = "${branch:?set an owned root}"
+            self.assertEqual(args[2:4], ["--cases", branch])
+            args[3] = str(self.cases)
+            with patch.object(sys, "argv", ["atlas", *args]):
+                opts = cli["arguments"]()
+            self.assertEqual(opts.cases, self.cases)
+            self.assertEqual(opts.ids, [self.root.name])
+            self.assertEqual(opts.dry_run, action != "state")
+            result, code = cli["main"](opts)
+            self.assertEqual(code, 0, result)
             self.assertEqual(result["status"], "hold")
             if action == "compare":
                 self.assertEqual(result["results"], [{"action":"planned","check":"component"}])

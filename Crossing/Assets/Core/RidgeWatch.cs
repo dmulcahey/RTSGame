@@ -16,7 +16,13 @@ namespace Crossing
         private readonly MatchCursor? cursor;
         // Rewinding replaces the cursor's game, including both surveys.
         private Duel game => live ?? cursor!.Game;
+#if CROSSING_PROBE || CROSSING_DIAGNOSTICS
+        // The headless worker and offscreen player exercise one ordinary match.
+        public static RidgeWatch LiveControl(Side west, RidgeMap map, int starts) =>
+            new RidgeWatch(west, RidgeConfig.Standard, map, starts);
+#endif
 #if CROSSING_DIAGNOSTICS
+        public string RulesDigest => game.Config.Digest;
         public DuelView PrivateReport(int seat) => game.View(seat);
 #endif
 #if CROSSING_PROBE

@@ -47,15 +47,9 @@ namespace Crossing
         {
             Application.runInBackground = true;
             field = owner;
-            executable = path;
             toggle = window;
-            if (Array.IndexOf(Environment.GetCommandLineArgs(),"-duel-lab") < 0)
-            {
-                map = Arena.Ridge;
-                side = Side.FarShore;
-                InitAdmin();
+            if (ConfigureMatch(path, Environment.GetCommandLineArgs()))
                 ridge = new RidgeField(transform,localSettings);
-            }
             else OpenLab();
             StartSound();
         }
@@ -94,15 +88,21 @@ namespace Crossing
             until = Time.unscaledTime + 4;
         }
 
+        internal DuelSession CreateSession(bool ai, string? invite = null)
+        {
+            var reports = localSettings.Reports;
+            if (invite != null) return DuelSession.Join(side, invite, reports);
+            return new DuelSession(executable, side, map, ai, addresses[address],
+                ridge == null ? null : HostOptions(), ridge == null ? null : BoardOptions(), library, reports:reports);
+        }
+
         private void Begin(bool ai, bool join = false)
         {
             solo = ai;
             message = "";
             try
             {
-                session = join ? DuelSession.Join(side, GUIUtility.systemCopyBuffer, localSettings.Reports) :
-                    new DuelSession(executable, side, map, ai, addresses[address],
-                        ridge == null ? null : HostOptions(), ridge == null ? null : BoardOptions(), library, reports:localSettings.Reports);
+                session = CreateSession(ai, join ? GUIUtility.systemCopyBuffer ?? "" : null);
             }
             catch (Exception e) { Notice(e.Message); }
         }

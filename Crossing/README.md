@@ -61,7 +61,7 @@ An opponent must see both the producer and its bay to see the assembly. Scouting
 
 ### Work the coast
 
-Open **Map** and choose **Roll new map**. If an inland board is selected, choose **Random each game** first to return to the coastal default. New coastal surveys are 710 m wide on Compact and 790 m on Standard. Older saved boards keep their original shores.
+Open **Map**. If an inland board is selected, choose **Random each game** first to return to the coastal default. Then choose **Roll new map**. New coastal surveys are 710 m wide on Compact and 790 m on Standard. Older saved boards keep their original shores.
 
 The sea runs behind both home districts. Sail round the headland into the northern basin, cross past the islands and turn down the opposite shore to land behind a base. The central river stays separate. Scout the return beach for rare ore and the water for shoals. Two adjoining woodlots screen the direct approach inland. Bring an empty worker to clear a way through, or go around the trees.
 
@@ -147,6 +147,8 @@ In solo play press **F2**. The panel requests a pause. Wait for **Paused** and f
 
 To check a result, choose a player seat and **Create test from here**. Pick the visible subject and an available expectation, then **Save private test**. The game saves the recording and cursor alongside the test. An exported expectation still needs to be [run in the simulator](Tests/SCENARIOS.md#investigate-a-captured-position).
 
+To investigate stalls, open **Admin → Device settings** and set **Record stalls from**, **Before a stall** and **After a stall**. The first sets the frame gap in milliseconds. The other two limit how many frames to keep through the stall and during recovery. Changing these settings clears recent history. Use **Capture issue** to include that history. A test export leaves it out.
+
 Keep the whole `RidgeIssues` folder private. The description, camera, visible contacts, orders and recent frame history help locate a problem. The recording can reveal both seats.
 
 ### Field rendering
@@ -169,7 +171,7 @@ For focused smoke checks use `./Tools/scenario.sh suite RIDGE_FOCUS` from `Cross
 
 ## Internal tactical lab
 
-The previous prototype is available only with the `-duel-lab` launch argument. The rules below apply to that mode.
+This prototype is for interactive play with explicit foreground permission. Each player must launch the built app with `-duel-lab`. The rules below apply to that mode. Use [offscreen Watch](Tools/Watch.md) for unattended Ridge checks.
 
 Select a faction and a map, then choose **Skirmish vs AI**. The AI plays the other faction and follows the same income, vision and order rules. The Narrows has three approaches through a central barrier. The Divide has staggered ridges. Both boards cover 1,000 by 600 metres.
 
@@ -177,7 +179,8 @@ For two people, use the same build on two Macs on a trusted private network. Tra
 
 1. The host chooses a faction and map. Click **This Mac only** to cycle to the Mac’s private LAN address. Choose **Host human match**, then **Copy private link**. Send it privately. Anyone holding the invite on that network can claim the second seat.
 2. The guest chooses a faction, copies the complete link and clicks **Join from clipboard**. The host sets the map. Choose a permanent opening on the board. Both players start with 100 alloy. The clock, movement and production wait for both choices. No AI fills an empty human seat.
-3. For a same-Mac check, keep **This Mac only** and open another instance with `open -n "Crossing/Builds/Stage/The Crossing.app"` from the repository root. Copy the invite from the first instance and join from the second.
+
+For two people on one Mac, launch two instances of `Crossing/Builds/Stage/The Crossing.app` from the same built copy, both with `-duel-lab`. Keep **This Mac only** on the host. Choose **Host human match** and **Copy private link** in the first instance, then **Join from clipboard** in the second.
 
 The first prototype has no reconnect or pause on disconnect. A departing player forfeits if the server stays up. Closing the hosting app stops its helper. Use **Concede** for a result on both sides. Each new lobby creates a fresh invite.
 
@@ -234,11 +237,11 @@ Run these commands **from `Crossing`** in a [disposable workspace](Tools/depende
 | Inspect all providers | `Tools/check.sh full --plan` includes native, diagnostic, Atlas and Blender checks. |
 | Plan checks for a change | `Tools/check.sh targeted --changed Crossing/Assets/Core/RidgeFormation.cs --plan` takes repository paths. Repeat `--changed` for every changed path. |
 | Select specific checks | `Tools/check.sh targeted BOARD_LIBRARY Tools/test_checks.py catalogue` mixes a suite, a Python module and a control. Use `cap:TAG` for a key in the plan's `capabilities`. Avoid overlapping selections. |
-| Check maintained examples | `Tools/check.sh targeted skill-shell` parses skill shell syntax. `Tools/check.sh targeted scenario-examples` executes the reviewed [scenario recipes](Tests/SCENARIOS.md) in one Bash session. |
+| Check maintained examples | `Tools/check.sh targeted skill-shell` checks local links, Markdown headings and shell syntax across the source inventory. It leaves examples unexecuted. `Tools/check.sh targeted scenario-examples` executes the reviewed [scenario recipes](Tests/SCENARIOS.md) in one Bash session. |
 | Compile affected sources | `Tools/check.sh preflight --target checks` or `Tools/check.sh preflight --target diagnostic-client` with [matching references](Tools/dependencies/README.md#compile-before-an-engine-build). |
 | Repeat a failed case | `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` with a sealed failed batch and fresh absolute directory. See [retry and comparison](Tests/SCENARIOS.md#run-a-verified-batch). |
 
-**Choose by change.** Inspect `affected.checks` and `affected.followup` for extra player or manual coverage. Unknown changes can select the entire inventory. Remove `--plan` and supply a fresh `--out` directory for the targeted run. At integration use `Tools/check.sh full --audit-selection "$run" --allow-native 1 --out "$new"` in the same sealed workspace with a matching host. Without a prior run, pass the changed paths directly to `full`. See `summary.json` for the first failure, missed failures and status differences. Expand selection rules and add a regression case for every miss.
+**Choose by change.** Inspect `affected.checks` and `affected.followup` for extra player or manual coverage. Unknown changes can select the entire inventory. Keep the `--changed` paths and replace `--plan` with `--out "$run"` for a new, absent directory. When the selection includes native suites, as in the RidgeFormation example, verify the matching `Tools/host.sh` helper and add `--allow-native 1` to the trusted run. At integration use `Tools/check.sh full --audit-selection "$run" --allow-native 1 --out "$new"` in the same sealed workspace with a matching host. Without a prior run, pass the changed paths directly to `full`. See `summary.json` for the first failure, missed failures and status differences. Expand selection rules and add a regression case for every miss.
 
 **Plan, then run.** Save the plan outside the copy. Keep the baseline from before your change to detect lost coverage. This example also works on an unchanged copy.
 

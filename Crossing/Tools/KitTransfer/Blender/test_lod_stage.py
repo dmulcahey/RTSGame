@@ -94,12 +94,25 @@ class DraftTests(unittest.TestCase):
             self.assertEqual(draft['bindings'][track]['lod']['renderers'], expected)
 
     def test_direct_resources(self):
+        rules = lod.read(ROOT)
         for name in kit_buffers.WALKERS:
-            self.dest = self.tmp / name
-            self.dest.mkdir()
-            draft = self.check_draft(name, {name: profile(4, units='pixels')})
-            draft.pop('changes')
-            self.assertEqual(draft, masters.tree(name, lod.read(self.dest)))
+            with self.subTest(walker=name):
+                self.dest = self.tmp / name
+                self.dest.mkdir()
+                count = rules.count(name)
+                same = dict(rules.policy(name), id='trial')
+                with self.assertRaisesRegex(ValueError, 'Can only add levels'):
+                    extend(ROOT, self.dest, name, {name: same})
+                self.assertFalse(list(self.dest.iterdir()))
+                next_level = profile(count + 1, units='pixels')
+                if count == rules.maximum:
+                    with self.assertRaisesRegex(ValueError, 'level count'):
+                        extend(ROOT, self.dest, name, {name: next_level})
+                    self.assertFalse(list(self.dest.iterdir()))
+                    continue
+                draft = self.check_draft(name, {name: next_level})
+                draft.pop('changes')
+                self.assertEqual(draft, masters.tree(name, lod.read(self.dest)))
 
     def test_refusals_leave_no_files(self):
         part = 'ScoutMountCU'

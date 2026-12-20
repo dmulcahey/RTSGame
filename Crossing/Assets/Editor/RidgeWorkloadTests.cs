@@ -25,6 +25,48 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void LabStartsBothModesAndJoinsByInvitation()
+        {
+            string path = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Builds", "Host", "CrossingServer"));
+            Check(File.Exists(path), "Build the local helper first with Tools/host.sh");
+            var go = new GameObject("Local lab session test");
+            go.SetActive(false);
+            try
+            {
+                var desk = go.AddComponent<DuelDesk>();
+                Check(!desk.ConfigureMatch(path, new[] { "-batchmode", "-duel-lab" }), "Lab chose Ridge setup");
+                try
+                {
+                    using var invalid = desk.CreateSession(false, "bad-invitation");
+                    Check(false, "Bad invitation accepted");
+                }
+                catch (FormatException) { }
+                using (var bot = desk.CreateSession(true))
+                    Wait(bot, () => bot.Link?.Latest?.Map == Arena.Narrows);
+                using var host = desk.CreateSession(false);
+                Wait(host, () => host.Link?.Status == "Waiting for opponent");
+                using var guest = desk.CreateSession(false, host.Invite);
+                Wait(guest, () => guest.Link?.Latest?.Map == Arena.Narrows && host.Link?.Latest?.Map == Arena.Narrows);
+                Check(host.Link!.Latest!.Seat != guest.Link!.Latest!.Seat, "Lab seats coincide");
+            }
+            finally { Object.DestroyImmediate(go); }
+
+            static void Wait(DuelSession session, Func<bool> ready)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (!ready())
+                {
+                    session.Poll();
+                    if (session.Link?.Closed == true || clock.Elapsed.TotalSeconds > 15)
+                        throw new InvalidOperationException("Lab session failed. " + session.Link?.Status);
+                    System.Threading.Thread.Sleep(5);
+                }
+            }
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void SeparateSignalsProtectTheReferenceAndFloors()
         {
             foreach (var args in new[]{new[]{"-batchmode"},new[]{"-ridge-workload","fixed"},

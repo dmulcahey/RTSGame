@@ -29,7 +29,7 @@ Inspect `lod` on each consumer. The [shared game catalogue](../../../Assets/Reso
 
 In a sealed copy without private evidence, query the native name, for example `"$A" library --discover --asset ScoutMountCU`. The companion can establish current file identity there. A retained source marked `unrecorded` still needs its private baseline. Follow design IDs and visual references in the private checkout.
 
-`historical_owner`, `historical_source` and `native_state` describe the frozen release comparison. `generator` and `candidate_only` identify earlier construction code and alternatives. Preserve a matching historical level even when its earlier generator has changed. The lookup joins the private [Atlas map](../../../../design/review/ridge-foundry/waves/atlas12/plates/README.md), its locked release manifest and the [measured links](../../../../design/review/ridge-foundry/waves/atlas12/scale/assemblies.csv) checked against their receipt. Scale and fit values come from the current [game catalogue](../../../Rules/RidgeScale.json). A runtime-only effect may have no native groups. The map excludes retired figures and read-only rig authors. Never refresh historical pins to clear a discrepancy. Discovery always leaves assembly approval open.
+`historical_owner`, `historical_source` and `native_state` describe the frozen release comparison. `generator` and `candidate_only` identify earlier construction code and alternatives. Preserve a matching historical level even when its earlier generator has changed. From the private checkout root, see the Atlas map at `design/review/ridge-foundry/waves/atlas12/plates/README.md`. The lookup joins the map, its locked release manifest and the measured links in `design/review/ridge-foundry/waves/atlas12/scale/assemblies.csv` checked against their receipt. Scale and fit values come from the current [game catalogue](../../../Rules/RidgeScale.json). A runtime-only effect may have no native groups. The map excludes retired figures and read-only rig authors. Never refresh historical pins to clear a discrepancy. Discovery always leaves assembly approval open.
 
 ## Find stale work without approving it
 
@@ -42,7 +42,7 @@ A=Crossing/Tools/Atlas/atlas
 "$A" library "gun mount" --discover --asset CU-N14
 ```
 
-Inspect the [private index](../../../../design/review/atlas-pilots/complete/increments/library/examples.json) and its adjacent pins only in the original private checkout. Discovery can return unverified rows with a successful exit. An empty list means the query found no entries. A checkout missing the index cannot establish that an asset is absent.
+From the original private checkout root inspect `design/review/atlas-pilots/complete/increments/library/examples.json` and its adjacent pins. Discovery can return unverified rows with a successful exit. An empty list means the query found no entries. A checkout missing the index cannot establish that an asset is absent.
 
 | Evidence | Meaning |
 |---|---|

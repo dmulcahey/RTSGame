@@ -24,25 +24,31 @@ Use the project benchmark wrapper and [independent disposable projects](../Sched
 
 ## Run a production case
 
-Start at the repository root with the [qualified project environment](../dependencies/README.md#python). The private checkout supplies source art, the component index, case definitions and retained evidence. A sealed code export alone lacks these. First [discover reusable parts](library/README.md#find-stale-work-without-approving-it). These commands read files only, without running an engine or writing a journal.
+Start at the private repository root with the [qualified project environment](../dependencies/README.md#python). A sealed code export lacks the source art, component index, case definitions and retained evidence. [Find the assembly](library/README.md#find-a-design-assembly-or-native-kit) by design ID first. The second query looks up its [historical Heavy example](library/README.md#find-stale-work-without-approving-it).
 
 ```sh
 A=Crossing/Tools/Atlas/atlas
+"$A" library --discover --asset CU-Heavy
 "$A" library --discover --asset CU-N14
-"$A" state CU-N01
-"$A" plan CU-N01 --dry-run
-"$A" compare CU-N01 --dry-run
-"$A" validate FS-N10 --dry-run
+```
+
+Only the seven cases listed below have configured recipes here. Neither an empty result nor a new design creates a case. For these separate read-only examples set `branch` to your owned case root containing the Dock (CU-N01) and Patrol (FS-N10).
+
+```sh
+"$A" state CU-N01 --cases "${branch:?set an owned root}" || exit 1
+"$A" plan CU-N01 --cases "${branch:?set an owned root}" --dry-run || exit 1
+"$A" compare CU-N01 --cases "${branch:?set an owned root}" --dry-run || exit 1
+"$A" validate FS-N10 --cases "${branch:?set an owned root}" --dry-run || exit 1
 ```
 
 With the current private definitions, expect the dock on hold with separate preflight and component checks. The Patrol lists two archived checks. A dry run selects dependencies and reusable evidence. It does not load the stage, test a binary or grant a pass. Check the original, static figure exclusions, camera, editable owner and current assembly before using a view as evidence.
 
-The [command](atlas) uses `--cases DIR`, then `ATLAS_CASES`, then `design/review/atlas-pilots/complete/increments/current`. Keep one writer per case. Preserve the parent journals and `procedures` as historical records. If the current branches are missing, use the private reconstruction instructions. For a read-only check with just the earlier private procedures, run the following.
+The [command](atlas) uses `--cases DIR`, then `ATLAS_CASES`, then `design/review/atlas-pilots/complete/increments/current`. Keep the same explicit root from preview through validation and state checks, with one writer per case. Preserve the parent journals and `procedures` as historical records. If the current branches are missing, use the private reconstruction instructions. For a separate read-only check with just the earlier private procedures, run the following.
 
 ```sh
 P=design/review/atlas-pilots/complete/increments/procedures
-"$A" state CU-N14 --cases "$P"
-"$A" compare CU-W01 --cases "$P" --dry-run
+"$A" state CU-N14 --cases "$P" || exit 1
+"$A" compare CU-W01 --cases "$P" --dry-run || exit 1
 ```
 
 | Subject | Current selectors | Evidence limit |
@@ -52,10 +58,12 @@ P=design/review/atlas-pilots/complete/increments/procedures
 | CU-W01 | `verify CU-W01 --check atlas --dry-run` selects an archived region. `compare` uses the historical `market.py` geometry. | For new work check both [CourtArcade and CourtArcadeGlass](../KitTransfer/Blender/Market.md) in the current assembly. The archived commands cannot verify either master. |
 | FS-N02, FS-N10 | `validate ID --dry-run` selects archived driver checks. | These prove the original capture can be checked again. Use [Watch](../Watch.md#compare-a-sequence-of-settled-stops) for current gameplay. |
 
-To recheck a saved run on a **writable diagnostic branch**, omit `--dry-run` and choose a single named adapter from the plan. This example appends only diagnostic receipts, leaves the original run untouched and needs no player.
+To recheck just one adapter on a **writable diagnostic branch**, preview its selection first. This example appends only diagnostic receipts, leaves the original run untouched and needs no player. For multiple cases use the batch below instead.
 
 ```sh
-"$A" validate FS-N10 --changed --check archived_lifecycle
+"$A" validate FS-N10 --cases "${branch:?set an owned root}" --check archived_lifecycle --dry-run || exit 1
+"$A" validate FS-N10 --cases "${branch:?set an owned root}" --check archived_lifecycle --changed || exit 1
+"$A" state FS-N10 --cases "${branch:?set an owned root}" || exit 1
 ```
 
 Expect `run` on the first check, then `reuse` for identical intact proof and inputs. The scope stays `retained capture only`. Investigate the first failed log before expanding the workload. Correct a missing input at its source. Preserve the prior journal, captures and any rejected attempt. A technical success can leave the overall case on hold.
@@ -64,11 +72,11 @@ Check `geometry` and `geometry_holds` in the report or a fresh `state`. A compar
 
 ### Verify independent checks together
 
-Use one or more IDs with `compare`, `preflight`, `validate`, `preview` or `verify`. Preview the selection first. These two cases select three historical checks across two assets. For execution set `branch` to a writable diagnostic case root with the same recipes.
+Use one or more IDs with `compare`, `preflight`, `validate`, `preview` or `verify`. Set `branch` to a writable diagnostic case root before preview. These two cases select three historical checks across two assets.
 
 ```sh
-"$A" validate FS-N10 FS-N02 --dry-run
-"$A" validate FS-N10 FS-N02 --cases "$branch" --changed
+"$A" validate FS-N10 FS-N02 --cases "${branch:?set an owned root}" --dry-run || exit 1
+"$A" validate FS-N10 FS-N02 --cases "${branch:?set an owned root}" --changed || exit 1
 ```
 
 The [scheduler](../Scheduling.md) controls admission. Independent checks run concurrently by default. Add `--jobs 1` for serial reproduction or `--jobs N` to cap submissions. A single case keeps its usual report. For multiple cases read `assets` in argument order and each `results` list in plan order. A repeated `--check NAME` selection applies to every case. Each case must support the selection.
@@ -78,7 +86,7 @@ Use immutable inputs and distinct writable branches. Only the submitting process
 Blender and player recipes default to the shared `ATLAS_SLOT` and take turns there. To use two existing [isolated slots](#declare-and-operate-a-branch), assign each case with `--slot ID=SLOT`. For example, with qualified `heavy-a/Crossing` and `market-b/Crossing` beside the wrapper's `benchmark` directory, preview the assignment on your writable branch.
 
 ```sh
-"$A" preflight CU-N14 CU-W01 --cases "$branch" --slot CU-N14=heavy-a --slot CU-W01=market-b --dry-run
+"$A" preflight CU-N14 CU-W01 --cases "${branch:?set an owned root}" --slot CU-N14=heavy-a --slot CU-W01=market-b --dry-run || exit 1
 ```
 
 Omit `--dry-run` after verifying each setup. Explicit slots must exist even during this preview. Jobs using the same project or the same player executable still take turns. Each new player has private preferences and temporary storage. Keep a prepared session and all dependent views together. Offline checks and reuse need no engine slot.

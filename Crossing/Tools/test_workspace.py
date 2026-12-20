@@ -46,6 +46,13 @@ class Fixture(unittest.TestCase):
         with mock.patch.object(ws, 'git', return_value=self.rev.encode()), mock.patch.object(ws, 'export', self.export):
             return ws.create(self.dest, self.rev, layers)
 
+    def test_only_project_guides_may_join_the_source_roots(self):
+        for guide in ('AGENTS.md', 'README.md'):
+            ws.controlled(guide)
+        for path in ('private.md', '.gitignore', 'AGENTS.md/private', '../README.md', 'design/notes.md'):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                ws.controlled(path)
+
     def test_ordered_change_add_remove_and_reuse(self):
         new = self.root/'candidate'
         new.write_text('new')

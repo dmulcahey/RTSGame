@@ -461,9 +461,56 @@ def bound(folder, source, plan=None):
     return spec, expected, identity
 
 
+def readback_evidence(folder, log, shots=None, records=None):
+    """Bind the actual path to each draw, even without an experiment manifest."""
+    from workspace import unique
+    modes = re.findall(r'^Ridge readback (.*)$', log, re.M)
+    require(len(modes) == 1 and modes[0] in ('sync', 'async', 'verify'), 'Missing or ambiguous Watch readback')
+    mode = modes[0]
+    audit = folder/'readback.jsonl'
+    if mode == 'sync':
+        require(not audit.exists() and not audit.is_symlink(), 'Unexpected synchronous readback log')
+        return dict(mode=mode)
+
+    raw = read(audit)
+    entries = [json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()]
+    if records is None:
+        records = [json.loads(line, object_pairs_hook=unique) for line in read(folder/'frames.jsonl').splitlines()]
+    if shots is None:
+        shots = json.loads(read(folder/'sequence.json'), object_pairs_hook=unique)['shots']
+    require(shots and entries and len(entries) == len(records), 'Incomplete Watch readback')
+    formats = {'R8G8B8A8_SRGB', 'R8G8B8A8_UNorm', 'B8G8R8A8_SRGB', 'B8G8R8A8_UNorm'}
+    index = generation = 0
+    previous = published = -1
+    for entry, row in zip(entries, records):
+        name, frame = row['name'], row['frame']
+        if index < len(shots) and name == shots[index]['name']:
+            shot = shots[index]
+            index += 1
+            if shot['action'] in ('seek', 'switch') or shot.get('generation', 0):
+                # Capture drains outstanding work before the next observation.
+                require(published <= frame, f'{name} readback crossed a reset')
+                generation += 1
+        png, pixels = row['frameSha256'], row['pixelsSha256']
+        require(index and isinstance(entry, dict) and integers(entry, ('frame', 'published', 'generation', 'width', 'height'))
+                and type(frame) is int and previous < frame <= entry['published'] and published <= entry['published']
+                and entry['generation'] == generation and entry.get('mode') == mode
+                and (entry['width'], entry['height']) == SIZE and entry.get('format') in formats
+                and entry.get('name') == name and entry['frame'] == frame,
+                f'{name} inconsistent Watch readback')
+        require(valid_hash(png) and valid_hash(pixels)
+                and (entry.get('frameSha256'), entry.get('pixelsSha256')) == (png, pixels)
+                and (entry.get('controlFrame'), entry.get('controlPixels')) == ((png, pixels) if mode == 'verify' else ('', '')),
+                f'{name} inconsistent Watch readback pixels')
+        previous, published = frame, entry['published']
+    require(index == len(shots), 'Missing Watch readback shot')
+    return dict(mode=mode, audit=sha(raw))
+
+
 def verify(folder, source, plan=None):
     spec, expected, identity = bound(folder, source, plan)
-    records = [json.loads(line) for line in read(folder/'frames.jsonl').splitlines()]
+    from workspace import unique
+    records = [json.loads(line, object_pairs_hook=unique) for line in read(folder/'frames.jsonl').splitlines()]
     rows = {r['name']: r for r in records}
     end = progress(folder)
     labels = spec['expected']
@@ -474,9 +521,10 @@ def verify(folder, source, plan=None):
             'Missing, reordered or unexpected frame')
     frames = [r['frame'] for r in records]
     require(frames == sorted(set(frames)), 'Duplicate or non-monotonic frame number')
+    log = read(folder/'unity.log').decode(errors='replace')
+    readback = readback_evidence(folder, log, expected['shots'], records)
     pres = spec.get('inspection',{}).get('cases',[])
     if pres:
-        log = read(folder/'unity.log').decode(errors='replace')
         from Atlas.inspection.verify import check_view, matches
         logged = re.findall(r'^ATLASINSPECT (\S+) frame=(\d+) .* case=(\{.*\})$',log,re.M)
         require(len(logged) == len(pres), 'Missing or duplicate inspection result')
@@ -546,7 +594,7 @@ def verify(folder, source, plan=None):
     if 'player' in identity:
         require(valid_hash(identity['player']), 'Invalid diagnostic player identity')
         extra['identity'] = sha(canonical(identity))
-    return dict(**extra, version=2 if 'player' in identity else 1, build=records[0]['build'],
+    return dict(**extra, version=2 if 'player' in identity else 1, build=records[0]['build'], readback=readback,
                 sequence=identity['sequence'], source=source,
                 metadata=sha(read(folder/'frames.jsonl')), frames=len(rows), positions=len(positions),
                 uniqueImages=len({r['pixelsSha256'] for r in records}), coverage=coverage, tiers=tiers)
@@ -646,6 +694,8 @@ def compare(previous, folder):
     def frames(path):
         return [json.loads(line) for line in read(path/'frames.jsonl').splitlines()]
     a,b = frames(previous),frames(folder)
+    mode = readback_evidence(folder, read(folder/'unity.log').decode(errors='replace'), records=b)['mode']
+    require(result['readback']['mode'] == mode, 'Different Watch readback paths', Inconclusive)
     require(len(a) == len(b), 'Different numbers of frames')
     for old,new in zip(a,b):
         match(old,new,('name','build')+POSITION+PRIVATE+CAMERA+LIGHT+SUBJECT+('cue','pixelsSha256'))

@@ -21,7 +21,9 @@ Run through the actual stop deadline. Increasing lifetime to bridge a gap can le
 
 Hold one moving event at the same tick in uninterrupted Full, owner and opponent runs. Compare each view to its own pre-pause sample. Compare authorized views where visible. Verify positions, remaining lifetimes, counts, transform, effect time and game clock. Resume, lose sight, switch observers, change ownership when supported, and return. Check the outgoing private history clears. A newly selected view may start without a trail. Reject inherited hidden travel, replayed events or stale lighting. Compare hidden input with an otherwise identical absent-source case. Verify a real visible recovery and actual report filtering. Never supply an observer's full state to a private seat.
 
-Watch reports only cue serial, total particles, enabled traces and enabled flashes. To check per-layer lifetimes and pool reuse, use the [SpectatorProof inspector](../../../../Crossing/Tools/Atlas/effects/README.md#read-the-evidence) with a compatible private driver. Without its state traces leave these observations unverified.
+Watch records the cue serial, total particles, active trace count and enabled flashes in `cue`. A seek or viewpoint switch clears outgoing cues. A visible damaged building may immediately emit a fresh plume. Each entry in `plumes` must name a current contact, one ID per particle. Require `through == serial` and `cue[1:] == [len(plumes), 0, 0]`. Reject an absent owner or any unaccounted particle.
+
+To check per-layer lifetimes and pool reuse, use the [SpectatorProof inspector](../../../../Crossing/Tools/Atlas/effects/README.md#read-the-evidence) with a compatible private driver. Without its state traces leave these observations unverified.
 
 From the project root, set `PROOF_OUT` to the matching `example.json` capture. For the archived preset use `design/review/atlas-pilots/complete/workflow/inspection/inspect1`. Keep the [challenge](../../../../Crossing/Tools/Atlas/effects/README.md#controls-and-limits) specific to this preset.
 

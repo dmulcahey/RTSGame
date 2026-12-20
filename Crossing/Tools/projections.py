@@ -34,8 +34,9 @@ def check(project, cache=None):
     # Hash exactly the readers inspected by the catalogue. A change to
     # unrelated code rechecks its bindings without changing build identities.
     def intact(readers):
-        return bool(readers) and all(k.startswith("Crossing/Assets/") and ".." not in Path(k).parts
-                                     and digest(root/k) == v for k, v in readers.items())
+        return bool(readers) and all(
+            (k.startswith("Crossing/Assets/") or k == "Crossing/Diagnostics/Probe.cs")
+            and ".." not in Path(k).parts and digest(root/k) == v for k, v in readers.items())
 
     before = read_inputs()
     try:

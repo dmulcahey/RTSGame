@@ -90,6 +90,7 @@ class Views(unittest.TestCase):
         request = stops.canonical(spec)
         sequence = stops.canonical(stops.prepare(spec,capture.source))
         files = {'request.json':request, 'sequence.json':sequence,
+                 'unity.log':(capture.out/'unity.log').read_bytes(),
                  'identity.json':stops.canonical(dict(source=capture.source, request=stops.sha(request),
                                                      sequence=stops.sha(sequence))),
                  'progress.jsonl':stops.canonical(dict(acknowledgement='completed',pending='',
@@ -120,6 +121,11 @@ class Views(unittest.TestCase):
         (target/'summary.json').write_bytes(stops.canonical(stops.verify(target,capture.source)))
         result = views.inspect(target,*views.read_capture(target),seed,expected,*call)
         self.assertEqual([t['levels'] for t in result['transitions']],[[0,1],[1,0]])
+        log = target/'unity.log'
+        log.write_bytes(files['unity.log']*2)
+        with self.assertRaisesRegex(ValueError, 'ambiguous Watch readback'):
+            views.read_capture(target)
+        log.write_bytes(files['unity.log'])
         (target/(spec['expected'][1]+'.png')).unlink()
         with self.assertRaisesRegex(ValueError,'Missing'):
             views.read_capture(target)

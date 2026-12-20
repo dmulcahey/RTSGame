@@ -4,7 +4,7 @@ A real-time strategy prototype for Apple silicon Macs. On Ridge, scout the oppos
 
 ## Play The Crossing · Revision 1
 
-Open **The Crossing.app**. In **Map**, use **Roll new map** for a coastal board. Save separate copies to compare **Base**, **Richer**, **Larger** and **Combined** on the same terrain. Older boards preserve their earlier boundaries. A named map stores the terrain and optionally the ore settings. Each new match has its own starting choices.
+Open **The Crossing.app**. For a coastal board, open **Map**. If the selected board is inland, choose **Random each game** first. Then choose **Roll new map**. Save separate copies to compare **Base**, **Richer**, **Larger** and **Combined** on the same terrain. Older boards preserve their earlier boundaries. A named map stores the terrain and optionally the ore settings. Each new match has its own starting choices.
 
 Choose a faction and **Skirmish vs AI**. **Deploy** uses the proposed HQ. **HQ and crew** lets you position your base and each starting unit before you commit. Right-click nearby alloy with workers selected. When northern works are enabled, press **V**. Far Shore needs to anchor its shop to refine ore. Custodians can connect civic supply or fund independent works.
 
@@ -45,11 +45,11 @@ Only with explicit foreground permission, run `./Crossing/Tools/playtest.sh stag
 
 ## Project workflows
 
-Use the [scale guide](Crossing/Tools/Scale.md) to resize an existing design. The same catalogue supplies the game's dimensions and the Atlas measurement tables. Changes are previewed before writing.
+Start every asset task and visual review with the [Atlas mesh workflow](.agents/skills/crossing-atlas-mesh/SKILL.md). The published Atlas sets the minimum quality. Match the original silhouette, working part proportions and angular transitions before judging surface treatment. Follow the [decorative people exclusion](.agents/skills/crossing-atlas-mesh/references/production-contract.md#decorative-people) when building or verifying assets. Keep failed comparisons open even after a successful import.
 
-Start every mesh or material change and visual review with the [Atlas mesh workflow](.agents/skills/crossing-atlas-mesh/SKILL.md). Match the original silhouette, working part proportions and angular transitions before judging surface treatment. Follow the [decorative people exclusion](.agents/skills/crossing-atlas-mesh/references/production-contract.md#decorative-people) when building or verifying assets. Keep failed comparisons open even after a successful import.
+After mesh intake, use the [scale guide](Crossing/Tools/Scale.md) to resize an existing design. The same catalogue supplies the game's dimensions and the Atlas measurement tables. Changes are previewed before writing.
 
-After mesh intake, use [surfaces](.agents/skills/crossing-atlas-surfaces/SKILL.md) for materials and [effects](.agents/skills/crossing-atlas-effects/SKILL.md) for event timing, visibility and contact. The [coastal trial](Crossing/Tools/Atlas/studies/README.md) is an optional inspection fixture for a disposable project.
+Use [surfaces](.agents/skills/crossing-atlas-surfaces/SKILL.md) for materials and [effects](.agents/skills/crossing-atlas-effects/SKILL.md) for event timing, visibility and contact. The [coastal trial](Crossing/Tools/Atlas/studies/README.md) is an optional inspection fixture for a disposable project.
 
 The normal player uses the revised Custodian landing and ferry, Beachcomb and Far Shore patrol mount. The original [landing and ramp](https://github.com/dmulcahey/RTSGame/commit/47a13c2a97c04cff8da8d2f80e90c587100a9f1d) and [apron and bow lights](https://github.com/dmulcahey/RTSGame/commit/93b92826e5f95534175760d28068654642551e47) remain in history. Check shared model sources and native asset bindings in [KitTransfer](Crossing/Tools/KitTransfer/README.md).
 

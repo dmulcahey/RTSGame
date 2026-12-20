@@ -92,6 +92,8 @@ def capture(folder, source, shot=None):
         factors = claim["factors"]
         if claim["fixed"] is not None:
             fixed["local"] = claim["fixed"]
+    # The same player can choose async or sync without an explicit switch.
+    factors = dict(factors, readback=report["readback"]["mode"])
     result = {}
     for row in raw:
         if shot is not None and row["name"] != shot:

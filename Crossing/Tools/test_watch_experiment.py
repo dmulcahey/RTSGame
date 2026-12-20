@@ -257,17 +257,32 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             experiment.proof(self.directory, raw, "")
 
+    def capture(self, folder, mode):
+        frame = dict(name="west", frame=61, frameSha256="ab"*32, pixelsSha256="cd"*32)
+        (folder/"frames.jsonl").write_text(json.dumps(frame))
+        (folder/"sequence.json").write_text(json.dumps(dict(shots=[dict(name="west", action="seek")])))
+        audit = dict(frame, mode=mode, published=65, generation=1, width=1440, height=900,
+                     format="R8G8B8A8_SRGB", controlFrame=frame["frameSha256"] if mode=="verify" else "",
+                     controlPixels=frame["pixelsSha256"] if mode=="verify" else "")
+        (folder/"readback.jsonl").write_text(json.dumps(audit))
+        return audit
+
     def test_readback_bound_to_rendered_frames(self):
         raw = self.prepare(readback="async", ground="mip1")
-        frame = dict(name="west", frame=61, frameSha256="ab"*32)
-        (self.directory/"frames.jsonl").write_text(json.dumps(frame))
+        entry = self.capture(self.directory, "async")
         audit = self.directory/"readback.jsonl"
-        audit.write_text(json.dumps(dict(frame, mode="async")))
         text = "Ridge readback async\nPublic ground submitted 1024x810\nGround mip 1 RGBA8\n"
         self.assertEqual(experiment.proof(self.directory, raw, text)[0], experiment.decode(raw))
-        audit.write_text(json.dumps(dict(frame, frame=60, mode="async")))
-        with self.assertRaises(ValueError):
-            experiment.proof(self.directory, raw, text)
+        for field, bad in dict(frame=60, published=60, generation=2, width=1, height=0, format="sRGB",
+                               name="east", mode="verify", controlFrame=entry["frameSha256"],
+                               frameSha256="00"*32, pixelsSha256="00"*32).items():
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "readback"):
+                audit.write_text(json.dumps(dict(entry, **{field:bad})))
+                experiment.proof(self.directory, raw, text)
+        control = self.capture(self.directory, "verify")
+        for field in ("controlFrame", "controlPixels"):
+            audit.write_text(json.dumps(dict(control, **{field:""})))
+            self.assertFalse(experiment.readback_matches(self.directory, "Ridge readback verify", "verify"))
 
     def test_functional_verify_readback_and_explicit_timing_control(self):
         for resource, mode in (("player", "verify"), ("measure", "sync")):
@@ -280,9 +295,7 @@ class ExperimentTests(unittest.TestCase):
                 self.assertEqual(env["CROSSING_READBACK"], mode)
                 (folder/"unity.log").write_text(f"Ridge readback {mode}\n")
                 if mode == "verify":
-                    frame = dict(name="west", frame=61, frameSha256="ab"*32)
-                    (folder/"frames.jsonl").write_text(json.dumps(frame))
-                    (folder/"readback.jsonl").write_text(json.dumps(dict(frame, mode=mode)))
+                    self.capture(folder, mode)
                 experiment.confirm(folder, raw, timing=resource == "measure")
                 claim = experiment.binding(folder, experiment.sha(raw))
                 self.assertEqual(claim["factors"], {"readback":mode})

@@ -52,7 +52,7 @@ cat "$cases/branches/at-89/output.log"
 
 The five independent commands read the same recording. The two-tick window checks both the authoritative state and West’s report. Each fork writes its own `history.rcm`. Verify both branches together once those files exist. For a single replay use `Tools/scenario.sh replay "$cases/game.rcm" --at 89`. For a single fork use `Tools/scenario.sh fork "$cases/game.rcm" --at 89 --ticks 90 --ai recorded --output "$cases/one.rcm"`.
 
-The `recorded` fork retains the original decisions inside a recorded interval. Choose `west`, `east` or `both` for fresh decisions, or `none` for no new AI orders. A held clock needs a legal resume before it can advance. Use new output names for every branch. Keep the parent immutable.
+The `recorded` fork retains the original decisions inside a recorded interval. Choose `west`, `east` or `both` for fresh decisions, or `none` for no new AI orders. A held clock needs a legal resume before it can advance. For a standalone fork, use a new filename in an existing private directory. Keep the parent immutable.
 
 ## Inspect rules and device settings
 
@@ -66,14 +66,18 @@ These optional commands require a private capture or a populated index. From the
 
 To add a player-seat capture to the private index, run `Tools/python.sh -B Tools/positions.py "$issue" --import-issue "$new"` with a fresh absolute directory outside the capture. Use `"$new/index.json"` with key `issue`. Import checks the archived recording, settings, cursor, recent commands and any test opening. It leaves the supplied steps unexecuted. Keep the original files with the index.
 
-For a visible actor, start at the last observer cut. Restrict the interval to its current sighting. Choose the recorded seat, actor ID, field and absolute applied count. Use `--from-applied` for a cut within the first tick.
+The import result’s `flight` section summarizes local diagnostic frames. `hitchFrame` is −1 when no stall triggered a capture. `pressurePolls` counts distinct hardware readings. Each entry in `localMaxima` includes its own march sequence and source frame. Compare the same sequence in `issue.json` to follow a single command from input through preview, decision, acceptance and first visible movement. An absent interval is `null` in the summary and −1 on a sampled march. A frame without a march has no command clocks. A replay retains its applied cursor without live command timings. These values cannot establish display latency.
+
+For a visible actor, start at or after the last observer cut within its current sighting. Choose the recorded seat, actor ID, field and absolute applied count. Use `--from-applied` for a cut within the first tick.
+
+For `--why`, `--work-from` and position extraction, limit each window to 180 ticks and 4,096 inputs. From the last retained checkpoint at or before the opening cursor to the end, allow at most 3,600 ticks and 16,384 inputs. On refusal, shorten the window near a retained checkpoint while preserving the viewer boundary. Extraction includes the opening tick’s inputs, so check that the whole tick is in scope.
 
 ```bash
 Tools/scenario.sh replay "$match" --at "$tick" --applied "$applied" \
   --seat "$seat" --why "$actor" --field Health --from "$start" --change first
 ```
 
-Use `--change last` for the latest change. A null result means no reportable change. A preceding order alone cannot establish the cause. Private state digests and host traces must stay out of player reports.
+Use `--change last` for the latest change. A null `result` means no reportable change. `result.PrecedingOrder` gives context. Attribute the change only when `result.ConfirmedCause` names a cause. Private state digests and host traces must stay out of player reports.
 
 For repeatable cases use a private [position index](../Tools/positions.py). Its version 1 format binds a recording and a hashed replay receipt or Watch stop to a purpose, workload, requirements, assertions and staging flag. Search first, then use exact keys from your index. These examples use a seat position named `natural-shot` at least two ticks into the match. Use a fresh absolute output directory for each operation.
 
@@ -95,7 +99,7 @@ Use the [project Python environment](../Tools/dependencies/README.md). Pick cano
 
 Only `suite RIDGE_FOCUS` selects the abbreviated network coverage on a fresh run. An inherited `CROSSING_RIDGE_FOCUS` cannot shorten `suite NETWORK`. Reproducing a recorded failure restores its original switches.
 
-The batch launcher prepares one Checks build, freezes the executable and submits independent cases to the [scheduler](../Tools/Scheduling.md). Each case gets a separate process, working directory, temporary files, home, recordings and log. The scheduler sets the default concurrency. Use `--jobs N` to cap submissions or `--jobs 1` to reproduce the plan serially. Give each run a fresh output directory. Run these examples in the same shell as the first case.
+The batch launcher prepares one Checks build, freezes the executable and submits independent cases to the [scheduler](../Tools/Scheduling.md). Each case gets a separate process, working directory, temporary files, home, recordings and log. The scheduler sets the default concurrency. Use `--jobs N` to cap submissions or `--jobs 1` to reproduce the plan serially. Choose a new output directory that does not yet exist. Run these examples in the same shell as the first case.
 
 ```sh
 Tools/scenario.sh list --json >"$cases/selectors.json"
@@ -142,7 +146,7 @@ Tools/scenario.sh run "$cases/clock.json" "$cases/game.rcm" --output "$cases/fir
 
 A script starts a new branch. Each step has one operation. Set `perspective` to 0 or 1 for West or East and `ai` to a list of seats to make fresh decisions. Defaults are West and an empty list. The optional `applied` position has the same meaning as on the command line. Name actors by ID or by visible seat, kind and optional index. Send a normal `order`, observe a fresh seat view with `expect`, or use `waitUntil` with a tick budget. Save a value with `remember` and refer to it with `$name`. A script must make at least one assertion.
 
-[ScenarioScriptChecks.cs](ScenarioScriptChecks.cs) supplies executable examples for actors, production, movement, visibility and bounded waits. Add a shared operation only when more than one case needs it. Keep specialized C# assertions in a named suite. Use `Scenario.Edit` only for deliberate test staging and retain provenance. The ordinary player rejects staged histories.
+[ScenarioScriptChecks.cs](ScenarioScriptChecks.cs) exercises actors, production, visibility and bounded waits. [ScaleWire.cs](ScaleWire.cs) exercises a queued `March` with a remembered bearing. Add a shared operation only when more than one case needs it. Keep specialized C# assertions in a named suite. Use `Scenario.Edit` only for deliberate test staging and retain provenance. The ordinary player rejects staged histories.
 
 ## Carry a case forward
 
@@ -169,11 +173,11 @@ JSON
 Tools/scenario.sh migrate "$cases/v0.json" "$cases/game.rcm" --output "$cases/upgrade"
 ```
 
-For a schema change, declare the version, allowed additions, defaults, field aliases and exact conversions in [ScenarioUpgrade.cs](ScenarioUpgrade.cs) or the authoritative file reader. Preserve every existing enum ID. Test unknown values, conflicts, removed fields, unsupported versions and changed semantics. Keep the old recording and candidate together on divergence. Use `review.json` to identify the phase and compare expected and actual results. Never regenerate the previous expected answer to hide a difference.
+Change the current schema, writers, readers, fixtures and assertions together. Restrict historical field translation to [offline developer migrations](SCENARIO-UPGRADES.md). For scripts, declare the supported versions, additions, defaults and exact conversions in [ScenarioUpgrade.cs](ScenarioUpgrade.cs). Keep aliases out of live readers. Preserve every existing enum ID. Test unknown values, conflicts, removed fields, unsupported versions and changed semantics. Keep the old recording and candidate together on divergence. Use `review.json` to identify the phase and compare expected and actual results. Never regenerate the previous expected answer to hide a difference.
 
 ## Repeat a failed batch case
 
-Use `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` for a **completed, sealed** failed batch. The first failure is the earliest failed case in plan order. Omit `--first` to retry every failed command. Preserve the original directory, logs, histories and referenced inputs. Review the commands before running them. The retry reads the original paths and uses the current build. Check both input and build hashes. Use `regress` on an individual bundle to recheck its pinned assertions. After interruption, inspect the partial receipt and logs, then run the approved plan again in a fresh directory. Only a sealed batch can authorize a retry or comparison.
+Use `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` for a **completed, sealed** failed batch. The first failure is the earliest failed case in plan order. Omit `--first` to retry every failed command. Preserve the original directory, logs, histories and referenced inputs. Review the commands before running them. The retry reads the original paths and uses the current build. Check both input and build hashes. Choose the [reproduction command by bundle type](#investigate-a-failed-run). After interruption, inspect the partial receipt and logs, then run the approved plan again in a fresh directory. Only a sealed batch can authorize a retry or comparison.
 
 This deliberate negative control expects tick 90 at tick 89. Both attempts must fail on that exact assertion. Use only the disposable recording from the first example.
 
@@ -200,11 +204,11 @@ done
 ## Investigate a failed run
 
 1. For a batch, find `firstFailure` in `receipt.json` and inspect that key's `output.log` and linked bundles. Read `failure.json` or `review.json`, the build, configuration, last good checkpoint, observed predicate and nearby commands and events. On timeout inspect the last live tick and applied count. Keep unknown progress explicit. Inspect related histories separately. A failure involving multiple games can lack an attributable tick.
-2. Use `verify` on the preserved history and `replay` at the failing position. Check for a recorded prefix if capture itself failed. Reproduce with the original build before changing code.
-3. Run `regress` on the bundle into a fresh sibling directory. For a built-in suite, this checks the pinned evidence and reruns the original assertions for the suite. Only opt into a trusted local native suite with `--allow-native 1` under the project isolation wrapper. If a changed build requires review, keep the refusal and run the identified suite separately. An unverified change must stay visible.
+2. Reproduce with the original build before changing code. When `failure.json` names `source`, run `Tools/scenario.sh verify "$bundle/original.rcm"`. Inspect any verified prefix in `history.rcm` and its last `checkpoint.rcm`. Damaged sources can lack a trustworthy tick. For intact histories, verify and replay at the failing position.
+3. Use `Tools/scenario.sh regress "$bundle" --output "$new"` only for a pinned suite (`managed.json`) or a declarative case with the original inputs and `baseline.json` or `review.json`. Keep the output in a fresh sibling directory. For a built-in suite, this checks the pinned evidence and reruns the original assertions. For trusted native suites verify the local helper and add `--allow-native 1`. If a changed build requires review, keep the refusal and run the identified suite separately. An unverified change must stay visible.
 4. Preserve the bundle after correction. Keep the first failure, the smallest passing control and the result of the original assertions. Use the [diagnostic runner](../Diagnostics/README.md) for hangs, process crashes or cases without a usable recording.
 
-Managed checks attach histories automatically. A development host records when `CROSSING_RECORD_DIR` points to an absolute private directory. The same setting selects the evidence root for tests. `CROSSING_RECORD_KEEP` bounds the regular completed pool, default 16. The snapshot and fingerprint settings above are in ticks. Their normal defaults are 900 and 120. Failed cases require separate retention. Explicit archives and player saves stay outside routine rotation. Keep recordings, reviews, logs and receipts out of Git.
+Managed checks attach histories automatically. Set `CROSSING_RECORD_DIR` to an absolute owner-only directory outside the checkout for standalone tests and development hosts. Keep its `failed` directory. Batch cases use their own `records` roots and clear inherited recording settings. `CROSSING_RECORD_KEEP` bounds the regular completed pool, default 16. Restore the recorded intervals for reproduction. `CROSSING_RECORD_SNAPSHOT` defaults to 900 ticks and `CROSSING_RECORD_FINGERPRINT` to 120. Failed cases require separate retention. Explicit archives and player saves stay outside routine rotation. Keep recordings, reviews, logs and receipts out of Git.
 
 ## Verify in the player or compare runs
 

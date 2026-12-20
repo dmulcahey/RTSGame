@@ -27,7 +27,7 @@ The guarded handoff accepts position and normal edits within the existing envelo
 
 ## Export and reopen
 
-Run from the repository root using the [pinned environment](../../../dependencies/README.md) and normal [scheduler](../../../Scheduling.md). The commands require process inspection. Start with just the affected master. The first example checks unchanged geometry. Use a fresh private destination for every attempt.
+Run from the repository root using the [pinned environment](../../../dependencies/README.md) and normal [scheduler](../../../Scheduling.md). The commands require process inspection. Start with just the affected master. The first example uses `--book Verge` for inspection only. Use a fresh private destination for every attempt.
 
 ```sh
 G=Crossing/Tools/KitTransfer/Blender/Generated
@@ -36,7 +36,7 @@ run=$(mktemp -d /private/tmp/crossing-geometry.XXXXXXXX)
 "$P" -B "$G/blend.py" export "$G" --book Verge --out "$run/inspect"
 ```
 
-For a candidate, pass the directory containing the 11 masters and one `--edit KEY` per expected changed batch on **each** export, transfer and reopen. For example a shared grate edit requires `--edit Verge-00 --edit Verge-03`. Review the changed outputs. Missing or extra changes fail. A failed attempt must have no success receipt. Use the complete set at integration.
+For a candidate, pass the directory containing the 11 masters and one `--edit KEY` per expected changed batch on **each** export, transfer and reopen. For example a shared grate edit requires `--edit Verge-00 --edit Verge-03`. Review the changed outputs. Missing or extra changes fail. A failed attempt must have no success receipt. Every `stage.py --read` and `--reopen` requires a complete export without `--book`, even for a single edit.
 
 ```sh
 "$P" -B "$G/blend.py" export "$G" --out "$run/export"

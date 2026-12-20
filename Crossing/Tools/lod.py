@@ -90,6 +90,12 @@ class Catalogue:
     def count(self, name):
         return len(self.policy(name)['thresholds'])
 
+    def comparison_level(self, index):
+        """Validate the shared CLI range. Each stage checks its primary kit."""
+        require(type(index) is int and 0 <= index < self.maximum,
+                f'comparison level must be an integer from 0 to {self.maximum - 1}')
+        return index
+
     def levels(self, name):
         return range(self.count(name))
 

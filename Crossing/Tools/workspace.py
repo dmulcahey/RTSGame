@@ -35,6 +35,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 SEAL = '.crossing-source.json'
 ROOTS = ('Crossing', 'benchmark', '.agents/skills')
+ROOT_GUIDES = ('AGENTS.md', 'README.md')
 GENERATED = ('Crossing/Library', 'Crossing/Builds', 'Crossing/Logs', 'Crossing/Temp',
              'Crossing/obj', 'Crossing/UserSettings', 'Crossing/Recordings', 'Crossing/MemoryCaptures')
 SESSION = ('Crossing/Temp', 'Crossing/Logs', 'Crossing/UserSettings', 'Crossing/Recordings')
@@ -97,7 +98,7 @@ def excluded(key):
 
 
 def controlled(key):
-    require(relative(key).startswith(tuple(p + '/' for p in ROOTS)) and not excluded(key)
+    require((relative(key) in ROOT_GUIDES or key.startswith(tuple(p + '/' for p in ROOTS))) and not excluded(key)
             and not any(x.startswith('.') and x not in ('.agents', '.gitignore') for x in key.split('/')),
             f'Outside staged source roots: {key}')
 
@@ -221,12 +222,15 @@ def unchanged(observed):
 
 
 def export(folder, revision):
-    listing = git('ls-tree', '-r', '-z', revision, '--', *ROOTS).decode().split('\0')
+    listing = git('ls-tree', '-r', '-z', revision, '--', *ROOTS, *ROOT_GUIDES).decode().split('\0')
+    exports = list(ROOTS)
     for row in filter(None, listing):
         head, key = row.split('\t', 1)
         controlled(key)
+        if key in ROOT_GUIDES:
+            exports.append(key)
         require(head.split()[0] in ('100644', '100755'), f'Unsupported git entry {key}')
-    with subprocess.Popen(['git', '-C', ROOT, 'archive', revision, '--', *ROOTS],
+    with subprocess.Popen(['git', '-C', ROOT, 'archive', revision, '--', *exports],
                           stdout=subprocess.PIPE) as proc:
         try:
             subprocess.run(['tar', '-xf', '-', '-C', folder], stdin=proc.stdout, check=True)

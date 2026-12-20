@@ -92,7 +92,8 @@ This fragment uses the visible crew and values remembered in
 | Path | Value |
 | --- | --- |
 | `crew.orders`, `crew.order.Heading`, `crew.order.Flags`, `crew.lab.Id` | Named contact’s queue count, first queued order fields and facility study. Recheck the other seat separately to verify privacy. |
-| `view.WorldScale`, `view.Stock`, `view.Tick`, `view.Paused` | A public scalar field of `DuelView`. |
+| `view.WorldScale` | A special selector that reads `DuelView.Layout.WorldScale`. |
+| `view.Stock`, `view.Tick`, `view.Paused` | A public scalar field of `DuelView`. |
 | `base.State`, `base.detail.Offline` | A public scalar field of the named `Contact` or its `FieldDetail`. |
 | `base.visible` | Whether this seat currently sees the bound ID. A false value alone cannot distinguish fog from destruction. |
 | `base.jobs`, `base.job.Id` | Length of the reported jobs array, or a public scalar of the first `Job`. The queue is private to the owner. |

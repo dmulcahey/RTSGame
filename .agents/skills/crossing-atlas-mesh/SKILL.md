@@ -58,7 +58,7 @@ done
 
 Keep the same case directory. Read `geometry` and `geometry_holds` in the operation report and fresh state. A completed comparison can reject geometry. Missing verdicts prove nothing. Match `reviewed_revision` to `revision`. Check `status`, `visual_verdict`, `review_scope` and the independent `complete_review` and `unity` records. Treat `recorded_visual_verdict` as historical. Use `"$A" inspect ID --cases "$branch"` for dependencies and `open_defects`. For historical decisions consult the matching saved report or `review` check note. Keep completed evidence on retry.
 
-The [LOD catalogue](../../../Crossing/Assets/Resources/RidgeLod.json) declares one to eight levels per kit. Check each consumer’s `lod`, including motion, shadow and reflection. Use [derive and stage](../../../Crossing/Tools/KitTransfer/Blender/Masters.md#add-detail-levels) for registered additions. Preserve overrides. Verify [natural zoom](../../../Crossing/Tools/Atlas/inspection/README.md#inspect-natural-display-transitions) on approach and retreat. Leave population tuning to Wave 10.
+The [LOD catalogue](../../../Crossing/Assets/Resources/RidgeLod.json) declares one to eight levels per kit. Check each consumer’s `lod`, including motion, shadow and reflection. For [matched comparisons](../../../Crossing/Tools/KitTransfer/Blender/Atlas.md#inputs), request each required level explicitly and verify the actual staged part. Use [derive and stage](../../../Crossing/Tools/KitTransfer/Blender/Masters.md#add-detail-levels) for registered additions. Preserve overrides. Verify [natural zoom](../../../Crossing/Tools/Atlas/inspection/README.md#inspect-natural-display-transitions) on approach and retreat. Leave population tuning to Wave 10.
 
 ## Decide what passes
 

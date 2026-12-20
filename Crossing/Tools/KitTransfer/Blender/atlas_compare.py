@@ -5,12 +5,16 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
 
 import numpy as np
 from PIL import Image
 import background
 from atlas_metrics import exclusions, polygon
+
+sys.path.insert(0, str(background.TOOLS))
+import lod
 
 
 def fit(config, size):
@@ -65,20 +69,30 @@ def fit(config, size):
                 fit_rms_px=float(np.sqrt(((pose(p)[1]-pixels)**2).sum()/len(items))))
 
 
-def main():
+def options(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('config', type=Path)
     parser.add_argument('stage', type=Path)
     parser.add_argument('out', type=Path)
     parser.add_argument('--blender', help='Override the project Blender executable')
-    parser.add_argument('--lod', type=int, choices=range(3), default=2)
+    parser.add_argument('--lod', type=int, default=0, help='Primary kit level, starting at 0')
     parser.add_argument('--fit', action='store_true')
     parser.add_argument('--camera', type=Path, help='Lock to an earlier camera.json')
     parser.add_argument('--quick', action='store_true', help='Matched view only')
     parser.add_argument('--previous', type=Path, help='Earlier comparison directory under the same camera')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    book = lod.read()
+    try:
+        book.comparison_level(args.lod)
+    except ValueError as error:
+        parser.error(str(error))
     if args.camera and args.fit:
         parser.error('Choose fitting or a saved camera')
+    return args
+
+
+def main():
+    args = options()
     start = time.monotonic()
     root = Path(__file__).resolve().parents[4]
     out = args.out.resolve()

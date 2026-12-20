@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -74,6 +75,29 @@ class Catalogue(unittest.TestCase):
         self.assertEqual(initial["outputs"], updated["outputs"])
         self.assertNotEqual(initial["key"], updated["key"])
 
+    def test_new_capacity_channels_need_registered_readers(self):
+        # Run over the real production tree, independent of the fixture assembled
+        # from SOURCES. An omitted consumer must not disappear from both checks.
+        access = re.compile(r'\bRidgeCapacity\.(?:Command|Wire|Save|Render)\.\w+')
+        def missing():
+            for folder in ("Assets", "Server"):
+                for path in (preflight.PROJECT/folder).rglob("*.cs"):
+                    relative = path.relative_to(preflight.PROJECT)
+                    if any(part in {"Editor", "bin", "obj"} for part in relative.parts):
+                        continue
+                    name = (relative.relative_to("Assets") if folder == "Assets" else Path("Crossing")/relative).as_posix()
+                    if name == "Core/RidgeCapacity.cs":
+                        continue
+                    text = re.sub(r'//[^\n]*|/\*.*?\*/', '', path.read_text(), flags=re.S)
+                    uses = set(access.findall(re.sub(r'\s*\.\s*', '.', text)))
+                    proven = set(access.findall(" ".join(limits.BINDINGS.get(name, ()))))
+                    if uses - proven:
+                        yield name, sorted(uses - proven)
+        self.assertEqual(list(missing()), [])
+        with patch.dict(limits.BINDINGS, {"Link/DuelTransport.cs": ()}):
+            self.assertEqual(list(missing()), [("Link/DuelTransport.cs",
+                                               ["RidgeCapacity.Wire.Contacts", "RidgeCapacity.Wire.Orders"])])
+
     def test_cached_proof_detects_disconnected_readers(self):
         before, _ = projections.check(self.project)
         base = self.project / "Assets"
@@ -85,8 +109,22 @@ class Catalogue(unittest.TestCase):
                 ("Core/RidgeConfig.cs", "profile.Mobile"),
                 ("Core/RidgeCombat.cs", "BattleEvent.SeatWindow"),
                 ("Core/RidgeWatch.cs", "BattleEvent.ObserverWindow"),
+                ("Core/RidgeWatch.cs", "RidgeConfig.Standard"),
+                ("Client/WatchDiagnostics.cs", "RidgeWatch.LiveControl"),
+                ("Client/WatchDiagnostics.cs", "watch.RulesDigest"),
+                ("../Diagnostics/Probe.cs", "RidgeWatch.LiveControl"),
+                ("../Diagnostics/Probe.cs", "rulesDigest=game.Config.Digest"),
                 ("Link/DuelOrders.cs", "RidgeCapacity.Wire.Orders"),
+                ("Link/DuelTransport.cs", "RidgeCapacity.Wire.Contacts"),
+                ("Link/DuelTransport.cs", "DirectiveCodec.QueueLimit"),
+                ("Link/DuelTransport.cs", "RidgeScale.Default.PhysicalRevision"),
+                ("Link/DuelTransport.cs", "w.Write(Physical)"),
+                ("Link/DuelTransport.cs", "physical &= r.ReadByte() == expected"),
                 ("Link/DuelLink.cs", "RidgeCapacity.Wire.Contacts"),
+                ("Core/MatchTerrain.cs", "RidgeCapacity.Save.Remembered"),
+                ("Core/RidgeArmyGesture.cs", "RidgeCapacity.Wire.Orders"),
+                ("Client/RidgeEffects.cs", "RidgeCapacity.Render.Sites"),
+                ("Client/RidgePlans.cs", "RidgeCapacity.Command.Orders"),
                 ("Client/RidgeMotion.cs", "RidgeCapacity.Render.Contacts"),
                 ("Client/RidgeCompany.cs", "RidgeCapacity.Render.DrawBatch"),
                 ("Client/ViewRig.cs", "RidgeCapacity.Render.Apertures"),
@@ -103,6 +141,17 @@ class Catalogue(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Capacity contract"):
                     projections.check(self.project)
                 path.write_bytes(data)
+        path = base / "Link/DuelTransport.cs"
+        data = path.read_text()
+        for name in ("Default.Version", "Mobile", "Sites", "Wire.Orders"):
+            field = "RidgeCapacity." + name
+            for side in ("w.Write(" + field + ")", "== " + field):
+                with self.subTest(admission=side):
+                    self.assertEqual(data.count(side), 1)
+                    path.write_text(data.replace(side, side.replace(field, "1")))
+                    with self.assertRaisesRegex(ValueError, "DuelTransport"):
+                        projections.check(self.project)
+                    path.write_text(data)
         path = self.project.parent / limits.GRAPH
         data = path.read_bytes()
         path.write_bytes(limits.trace_graph(data, before['limits']['backlog'] - 1))

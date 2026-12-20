@@ -161,6 +161,15 @@ For the **dedicated writers and recovery controls**, the roles are `geometry` fo
 
 At acceptance run `reopen` on a separately sealed reader. It always imports a fresh Library. Retain the independent verification and repeat the affected player views, assembly and motion checks. For a [registered draft](Blender/Masters.md#add-detail-levels) going to `masters.py stage`, omit both `--camera` and `--position` throughout transfer. Stage reconstructs a geometry-only request. Bind the camera and position separately in the [Watch sequence](../Watch.md#compare-a-sequence-of-settled-stops). Other transfer routes can pin `--camera FILE --position FILE` together on every step.
 
+## Adopt a reviewed edit
+
+The adapter produces a changed native payload and proof. Keep the editable source and its registration in sync before adoption.
+
+- For a registered edit, [derive the revised pair](Blender/Masters.md#edit-a-registered-master) and [stage the reviewed draft](Blender/Masters.md#stage-a-reviewed-draft) even when the level count stays the same.
+- For an approved Heavy or Cutwater edit, stage the exact reviewed `.blend`, independently reopened changed native files and complete version 1 `Heavy.json` or `Cutwater.json` together. Check the family name, `blend_sha256`, every declared level and all `inputs` hashes against the sealed candidate. Preserve unchanged siblings, GUIDs, metadata and both Cutwater prefab and metadata hashes. Never repin an unexplained difference.
+
+Rerun the [full consumer check](#find-indirect-uses) with `uses.py` on the master and `--full` in that sealed candidate. Confirm every part resolves to the intended master and review its consumers. A stale companion blocks discovery.
+
 ## Recover a fixture
 
 A failed operation retains its attempt and leaves the source intact. For an interrupted case run `recover` with the original `--expect` and input options. Omit the warm flags to retry cold. A modified or interrupted authoring project is held for investigation. Leave it alone and use a new sealed copy for further warm work. A changed master, exporter, affected dependency or missing request requires inspection and a new case.

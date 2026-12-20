@@ -19,6 +19,8 @@ V="$(Crossing/Tools/python.sh --atlas Crossing/Tools/toolchain.py atlas --path p
 
 Inspect discovery with `Crossing/Tools/python.sh --atlas Crossing/Tools/toolchain.py blender --path blender`. The comparator's explicit `--blender` takes priority over `ATLAS_BLENDER`, then `BLENDER_BIN`. Set `ATLAS_PYTHON` only for an equivalent locked uv environment. [Verify or restore the Homebrew-based interpreter](../../dependencies/README.md#python) before starting a slot. Invalid explicit overrides fail. The standalone comparator propagates Blender script failures as exit code 17. The Atlas case runner records a failed check and stops dependants. Inspect the private render log for the cause.
 
+Choose `--lod` from the [part inventory](../TRANSFER.md#transfer-a-registered-blender-master). The default is 0. The parser accepts indices from zero through `lod.read().maximum - 1`. The stage must reject a level absent from the primary part. For example, `WalkerCU_LOD3` requires a Walker stage that loads that exact mesh. Check the staged geometry at each requested level.
+
 The example loads the pre-existing complete near Heavy as a control. Use an inexpensive whole blockout for new work. Supply a new directory each time. Compare subsequent changes with `--camera "$caseDir/first/camera.json"` in place of `--fit`. Omit both options for the supplied camera, useful when architecture has too few reliable anchors. Use `--quick` only for a diagnostic matched frame. The complete comparison must include reverse and orthographic inspection.
 
 For these private trials, inputs are in design/review/atlas-pilots under CU-N14, FS-N12 and market-match. Use the corresponding survey revision's stage.py for the market. Both layout rivals must have equal developed dimensions, opening order, height and camera. Preserve the original common frontage as a separate control.
@@ -37,7 +39,7 @@ Provide a JSON object. Use a native unmirrored image without stretching or rotat
 |landmarks|Map stable names to objects with pixel [x,y], world [x,y,z] and role fit, check or critical. Save uncertainty if known. Keep independent anchors and do not classify a guessed point as visible.|
 |ratios, angles|Arrays of four names for segment AB divided by CD, or two names for a directed segment measured clockwise in screen coordinates. Choose sufficiently long baselines. Reversed endpoint order changes the angle.|
 
-A stage exposes `stage(root, asset, lod)`. Start with an empty scene. Link or load the relevant master, evaluate all moving attachments at known sockets and verify contacts. Leave only relevant meshes visible. Keep registration in metres. The driver replaces all materials for clay. Set an object's custom property `mask` to false for context present in clay but absent from the measured shape, such as a shop interior. This also requests a separate stage-material preview, which does not reproduce Unity lighting. Review objects that occlude the subject and exclude their image regions. The sample heavy_stage.py reads native prefab offsets, runtime scale, ammunition load, turret and drum buffers. Recheck it when those inputs change. Its LOD0 markers must not be assigned to missing detail in a coarse proxy.
+A stage exposes `stage(root, asset, lod)`. Start with an empty scene. Link or load the relevant master, evaluate all moving attachments at known sockets and verify contacts. Leave only relevant meshes visible. Keep registration in metres. The driver replaces all materials for clay. Set an object's custom property `mask` to false for context present in clay but absent from the measured shape, such as a shop interior. This also requests a separate stage-material preview, which does not reproduce Unity lighting. Review objects that occlude the subject and exclude their image regions. The sample `heavy_stage.py` requires a declared body level and limits the turret and drum to their own last available levels. It uses native prefab sockets, ring and rise factors and the default ammunition load at author scale. Recheck it when those inputs change. Verify the live `RidgeWalkerFit` and match scale in the player. Its LOD0 markers must not be assigned to missing detail in a coarse proxy.
 
 ## Limits and validation
 
@@ -45,17 +47,18 @@ The optional fit holds the target, roll and lens fixed. It adjusts orbit, distan
 
 Each directory saves input and camera records, pose matrices, a copy of the stage, original at native resolution, clay, mask, overlay, silhouette differences, landmark vectors, ranked offsets, JSON metrics and Blender log. Preserve dependencies and the master revision too. Orange is missing material, cyan is excess and purple is excluded. Scores normalize by the traced reference bounding-box diagonal. A 2D ratio is a projected relationship, not an engineering measurement. The metric routine never grants acceptance.
 
-Run the local controls with the following command.
+From the [prepared Crossing directory](../../../README.md#project-checks), use the pinned check dispatcher outside any existing reservation.
 
-```bash
-(cd "$T" && "$V" -B -m unittest test_atlas_compare test_atlas_metrics)
+```sh
+Tools/check.sh targeted Tools/KitTransfer/Blender/test_atlas_compare.py \
+  Tools/KitTransfer/Blender/test_atlas_metrics.py Tools/KitTransfer/Blender/test_atlas_components.py
 ```
 
 These check projection, withheld data, degeneracy, synthetic overlap, missing evidence and bad comparisons. Compare with a previously approved, camera-matched case of the same kind before using numerical guides as production tolerances. Review every real result independently against the complete plate. Keep the ordinary game view and the saved Atlas view separate.
 
 Open index.html from a completed directory to slide between the plate and study at the original aspect ratio. Select silhouette, landmark offsets, trace or exclusions to inspect the evidence. The links open the original, camera and raw measurements. The viewer needs no web service.
 
-Set `required_parts` in each case to a dictionary of unique mesh-name prefixes and minimum counts. For example, CU-N14 near uses `{"CombatHeavyCU_LOD":1,"QuayReel_LOD":1,"Upper spar":4,"Foot crown":4}`. A failed count leaves parts.json and the render log, without a score. Verify the actual frame too. Prefix counts do not establish that parts are visible, correctly placed or connected. Choose corresponding proxy names for a true blockout.
+Set `required_parts` in each case to a dictionary of unique mesh-name prefixes and minimum counts. For example, CU-N14 near uses `{"CombatHeavyCU_LOD":1,"QuayReel_LOD":1,"Upper spar":4,"Foot crown":4}`. A missing required prefix stops preflight. Read `findings` in `preflight.json` and inspect `render.log`. Expect `parts.json` only after preflight returns. Verify the actual frame too. Prefix counts do not establish that parts are visible, correctly placed or connected. Choose corresponding proxy names for a true blockout.
 
 The preflight report records `ignored_static_humans` and effective `required_parts`. Only exact retired identities and omitted figure objects are removed from part requirements. A prefix that also matches equipment retains its full minimum. Review mixed selectors and outdated contacts at intake. A figure cannot satisfy a missing equipment check or make an empty stage pass.
 
@@ -95,4 +98,4 @@ Run the original command twice in separate new directories, adding `--camera "$c
 - Open **Components** in index.html. The local report links the original, candidate, previous, clay, ownership mask, neighbors, overlay, signed silhouette difference, landmark displacement and section. The mask uses Blender's accelerated triangle ray queries against the whole evaluated mesh scene at pixel centers, treating glass as opaque for ownership. It cannot measure transmission, displaced shading, hair or particles. Use equivalent explicit evaluated meshes for instanced components. Check the mask against the clay and use Unity for final appearance.
 - Inspect measurements.json for pixel offsets and missing, extra and shared area in this region. Optional `reference` and `intended` metadata stay separate from actual bounds and projected observations. No threshold confers approval. If the selected component no longer exists, keep that failure. To compare its replacement, use a prior whole-asset run for context and record the change of membership.
 
-Run `Crossing/Tools/python.sh --atlas -m unittest discover -s Crossing/Tools/KitTransfer/Blender -p 'test_atlas*.py'` from the checkout root for non-render controls.
+The [scheduled checks](#limits-and-validation) include component comparisons. For evaluated geometry use the [preflight controls](Preflight.md#deliberate-controls).

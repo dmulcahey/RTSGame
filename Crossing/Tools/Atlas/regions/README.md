@@ -1,6 +1,6 @@
 # Measure a registered material region
 
-Use the existing benchmark Python environment, Pillow and NumPy. Keep the original capture files and run separate manifests per camera, light and view. This complements the whole-frame surface controls and geometric masks. It cannot accept a material.
+Use the [pinned Atlas Python profile](../../dependencies/README.md#python) with Pillow and NumPy. Keep the original capture files and run separate manifests per camera, light and view. This complements the whole-frame surface controls and geometric masks. It cannot accept a material.
 
 Apply the [static human rule](../README.md#standing-rule-for-static-humans). For original art and historical comparisons, put visible figure footprints in a top-level `static_humans` array of native polygons. This excludes them from all regions and silhouette totals for that registration. Keep the neighboring equipment in view. An empty region fails. A retired figure in a live assembly fails even if it appears only in an inactive tier.
 

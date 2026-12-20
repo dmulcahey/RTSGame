@@ -25,6 +25,8 @@ BLENDER = HERE.parent/'KitTransfer/Blender'
 sys.path.insert(0,str(BLENDER))
 sys.path.insert(0,str(ROOT/'benchmark'))
 import background
+sys.path.insert(0, str(background.TOOLS))
+import lod as levels
 import isolation
 import submissions
 DEFAULT = ROOT/'design/review/atlas-pilots/complete/increments'
@@ -99,7 +101,7 @@ def jobs(root, spec, args, slot=None):
         wrapper, _ = mesh_slot(lane)
         return [str(wrapper),'--mesh',lane,mode,*args]
     if kind in ('compare','preflight'):
-        lod=str(spec.get('lod',0))
+        lod=str(levels.read().comparison_level(spec.get('lod',0)))
         if kind=='preflight':
             prefix=wrap('run')
             with background.command(HERE/'preflight.py',path('config'),path('stage'),args,lod) as cmd:
