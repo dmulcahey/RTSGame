@@ -225,6 +225,14 @@ Shader "Crossing/RidgeShroud"
                 half3 colour=cloud*unknown+memory*recalled+physical*veil;
                 colour=lerp(colour,physical*clipped.a,fade);
                 weight=lerp(weight,clipped.a,fade);
+                // The surface rule describes the ground at the end of
+                // the ray. A distant clear roof can still sit behind a
+                // solid bank. Use only the column in front of the roof,
+                // fading back to surface coverage at command angles.
+                half screen = smoothstep(.58h,.997h,clipped.a)
+                    * smoothstep(42.,98.,depth) * (1.-smoothstep(.13,.36,abs(ray.y)));
+                colour=lerp(colour,physical,screen);
+                weight=lerp(weight,1.,screen);
                 return half4(colour/max(weight,.001h),weight);
             }
             ENDHLSL

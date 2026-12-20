@@ -307,7 +307,8 @@ Shader "Crossing/ValleyRiver"
                     inclination = max(.35,-bent.y);
                     // A vertical bank stays in the ray longer than a flat
                     // bed. Intersect the visible face, fading out grazing
-                    // or receding hits, the contact fringe and the sea.
+                    // or receding hits and the contact fringe. A hull is
+                    // still a wall when it crosses into the estuary.
                     float3 hit = world - v * shorePath;
                     float3 face = SafeNormalize(cross(ddx(hit),ddy(hit)));
                     float incoming = dot(face,v);
@@ -315,7 +316,7 @@ Shader "Crossing/ValleyRiver"
                     float steep = 1-smoothstep(.12,.60,abs(face.y));
                     float weight = smoothstep(0,.10,entering) * smoothstep(.025,.25,shorePath);
                     float travel = shorePath * min(1.5,abs(incoming)/max(.10,entering));
-                    wallDrop = (1-sea.x) * steep * weight * max(0,travel*inclination-drop);
+                    wallDrop = steep * weight * max(0,travel*inclination-drop);
                     float3 target = world + bent * min(6,(drop+wallDrop)/inclination);
                     float2 shift = ComputeNormalizedDeviceCoordinates(target, UNITY_MATRIX_VP) - uv;
                     float2 edge = min(uv,1-uv);
@@ -335,7 +336,18 @@ Shader "Crossing/ValleyRiver"
                 if (through <= depth + .025) { query = uv; through = bottom; }
                 path = clamp(through-depth,0,12);
                 if (_Sheltered > .5)
-                    path = min(12,min((drop+wallDrop)/inclination,max(0,through-depth)*rayScale));
+                {
+                    float reach = max(0,through-depth)*rayScale;
+                    float optical = (drop+wallDrop)/inclination;
+                    // A bent ray can miss the keel and land on the seabed.
+                    // Do not light that remote sample with the centimetres
+                    // of water over the hull. Leave the actual contact and
+                    // foreground rejection at their measured depths.
+                    float behind = smoothstep(.12,.62,reach-shorePath);
+                    float bedPath = min(sea.z/inclination,reach);
+                    optical += sea.x * behind * max(0,bedPath-optical);
+                    path = min(12,min(optical,reach));
+                }
                 // Use the unshifted visible bottom for shore contact. Otherwise
                 // a rippling normal drags the waterline up and down a quay.
                 // A submerged hull or pile shortens the optical path and
