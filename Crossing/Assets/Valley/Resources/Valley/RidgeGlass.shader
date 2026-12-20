@@ -271,6 +271,31 @@ Shader "Crossing/RidgeGlass"
                     float gain = highlight * resolved * (1-lightReturn) * incident/(.046+incident);
                     env *= float3(.36,.83,1);
                     env += float3(.044,.24,.88) * gain/max(.16,reflected);
+
+                    // The turned lip of the light guide also returns an
+                    // image from higher in the street. Trace that second
+                    // reflection through the roll of the glass. The ribs
+                    // shade it, and a uniform sky gives no sharp glint.
+                    float3 back = side * normalize(i.normal);
+                    float3 axis = TransformObjectToWorldDir(float3(1,0,0));
+                    float3 roll = cross(back,axis);
+                    float2 cell = saturate(i.edges.xy/max(.04,span));
+                    float bend = .49+.16*(cell.y-.5)+.06*Sq(2*cell.x-1);
+                    float3 turn = back + bend*roll;
+                    float3 lifted = reflect(-v,normalize(turn + 3.22*(n-back)));
+                    float3 calm = reflect(-v,normalize(turn));
+                    float3 sharp = RidgeReflection(lifted,i.world,uv,.11,Dusk(lifted,1.25));
+                    float3 soft = RidgeReflection(calm,i.world,uv,.34,Dusk(calm,3.42));
+                    float flux = Luminance(sharp);
+                    float spread = Luminance(soft);
+                    float caustic = smoothstep(.023,.43,(flux-spread)/(.021+flux));
+                    float panel = saturate(.024/max(pixel.x,pixel.y)) * (1-lightReturn) * saturate(dot(roll,roll));
+                    // Only the second return carries the strong daylight
+                    // catch. The guide and pendant lamps light the bay
+                    // after dark, even under a daytime district probe.
+                    float daylight = saturate(1-_RidgeClimate.z-.63*_RidgeClimate.x-.28*_RidgeClimate.w);
+                    float ribbon = caustic * panel * flux/(.029+flux) * daylight;
+                    env += float3(.15,.59,2.65) * ribbon/max(.16,reflected);
                 }
                 float coating = density * (1 - reflected);
                 float opacity = reflected + coating;

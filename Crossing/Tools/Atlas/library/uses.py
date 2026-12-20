@@ -173,7 +173,8 @@ def discovery(bindings, requested, design, catalogue, rows, missing, sources):
     for key, row in rows.items():
         summary = {k:row[k] for k in ('editable','source','master_basis','expected_master','refusal',
                     'historical_owner','historical_source','generator','users','readers','native_state','lod',
-                    'recorded_materials','candidate_only','candidate_status','sockets') if row.get(k) or k=='editable'}
+                    'recorded_materials','candidate_only','candidate_status','sockets',
+                    'inactive','historical_users') if row.get(k) or k=='editable'}
         if row['editable'] and len(sources.groups[row['editable']]) > 1:
             result.setdefault('shared_sources', {})[row['editable']] = sorted(sources.groups[row['editable']])
         if row['parent'] != key:
@@ -217,6 +218,16 @@ def plan(root, source, *, design=None):
     names = {k:KITS+sources.parents[k]+'.prefab' for k in kits}
     code = {p.relative_to(root).as_posix():p.read_text() for p in (root/'Crossing/Assets').rglob('*.cs')
             if p.resolve()==p}
+    # Check actual Unity links before adding authoring and historical edges.
+    # The retired background porters were the only carriers of QuayBag.
+    # Both the plate index and measured assembly list predate their removal.
+    bag = 'QuayBag'
+    inactive = {}
+    if bag in kits and sources.parents[bag] == bag:
+        linked = reverse.get(names[bag]) or any(
+            reverse.get(KITS + level + '.asset', set()) - {names[bag]} for level in sources.levels[bag])
+        if not linked and not any(bag in text for text in code.values()):
+            inactive[bag] = []
     evidence, missing, roles = {}, set(), defaultdict(set)
     if not bindings.data:
         missing.add('Private Atlas unavailable. Historical owner, shared uses and references unverified.')
@@ -336,6 +347,9 @@ def plan(root, source, *, design=None):
     for part in field_lift:
         roles[part].update(('CU-Base','CU-Tower','Lift-public'))
     roles['PublicLiftGlass'].update(roles['PublicLift'])
+    for key in inactive:
+        inactive[key] = sorted(roles[key])
+        roles[key].clear()
     if component:
         contract('Client/RidgeBuildingCabin',component,'source.name.StartsWith("PublicLift_LOD"')
         anchor, = [item['anchor'] for item in catalogue['components'] if item['key']==component]
@@ -375,7 +389,7 @@ def plan(root, source, *, design=None):
         if attachment and all(term in code.get(vessel,'') for term in
                               (f'"{attachment[1]}"',f'key+"{attachment[2]}"')):
             readers.append(vessel)
-        if not readers:
+        if not readers and k not in inactive:
             missing.add('unresolved runtime selection '+parent)
         for name in set(readers):
             if name in code:
@@ -430,6 +444,9 @@ def plan(root, source, *, design=None):
                      if s!=parent and '_LOD' not in s] if prefab.is_file() else [],
             catalogue=[d for d in catalogue['designs'] if d['key'] in roles[k]],
             native=native, metadata=metadata)
+        if k in inactive:
+            rows[k].update(inactive='Retained hand prop for removed background figures',
+                           historical_users=inactive[k])
         if k in NATIVE['Tower']:
             # Equal GUIDs survived the staged export even though its contents changed.
             rows[k].update(candidate_status='divergent')

@@ -121,6 +121,34 @@ class Discovery(unittest.TestCase):
         result, = components.search(asset=key, root=self.root, discover=True)
         return result
 
+    def test_porter_bag_is_retained_until_a_real_caller_returns(self):
+        self.declare(QuayBag=1)
+        mesh = u.KITS+'QuayBag_LOD0.asset'
+        prefab = u.KITS+'QuayBag.prefab'
+        link = '  m_Mesh: {fileID: 4300000, guid: '+'c'*32+', type: 2}'
+        self.put(mesh,'--- !u!43 &4300000\n')
+        self.put(mesh+'.meta','guid: '+'c'*32)
+        self.put(prefab,link)
+        self.put(prefab+'.meta','guid: '+'d'*32)
+        self.convert('QuayBag',['QuayBag_LOD0'],prefab)
+        self.data['masters']['QuayBag'] = dict(prefab=prefab, owner=prefab,
+            meshes=[[mesh,'4300000']], users=['AA-Car'])
+        self.seal()
+        self.assertNotIn('QuayBag',self.discover()['consumers'])
+        bag = self.discover('QuayBag')['consumers']['QuayBag']
+        self.assertEqual(bag['historical_users'],['AA-Car'])
+        self.assertTrue(bag['inactive'])
+        self.assertTrue(bag['editable'].endswith('/QuayBag.blend'))
+        self.put(self.reader,'Load("Vehicle"); Load("QuayBag")')
+        self.assertEqual(self.discover()['consumers']['QuayBag']['readers'],[self.reader])
+        self.put(self.reader,'Load("Vehicle")')
+        original = (self.root/self.prefab).read_text()
+        for guid in ('c','d'):
+            self.put(self.prefab, original+'\n  m_Link: {guid: '+guid*32+'}')
+            current = self.discover()
+            self.assertNotIn('inactive',current['consumers']['QuayBag'])
+            self.assertIn('unresolved runtime selection QuayBag',current['unknown'])
+
     def test_landing_and_shaft_are_field_dependencies_without_historical_links(self):
         parts = ['CampusShaft','CampusGlazing','BluewayRamp']
         self.declare(**{part:1 for part in parts})
