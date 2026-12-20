@@ -155,12 +155,18 @@ namespace Crossing
         private static float SlopeMoisture(int seed,float x,float z,float descent) =>
             Mathf.Lerp(Hollow(seed,x,z),.74f,.46f*descent);
 
+        private const float DrilledDepth=2f, RowMargin=1.65f, BarleyMaturity=.38f;
+        private static float CropHeight(float maturity) => .29f+.32f*maturity;
+        private static float CropSpread(bool grain) => grain ? .93f : .68f;
+
         // Low plants only on open ground. Sample the same two-texels-per-
         // metre public mask as the pavement and reserve every possible work
         // face, independent of who has seen it, or whether the seam is enabled.
         public static ValleyMesh Verges(RidgeMap map, byte[] roads, int width, int south)
         {
             var leaves = new ValleyMesh();
+            bool headlands=map.FreePlacement && map.WorldScale;
+            if (!map.Frontier && !headlands) return leaves;
             for (int seat = 0; seat < RidgeMap.Players; seat++)
             {
                 var random = new Random(5779 + seat * 419 + map.Dress(seat));
@@ -173,7 +179,7 @@ namespace Crossing
                 // every site and grove for each individual root is expensive.
                 var clear = new List<(int X,int Y,int Width,int Depth)>();
                 var holdings = new List<Vector2>();
-                if (map.Wilds)
+                if (map.Wilds || headlands)
                 {
                     for (int i=0;!map.FreePlacement && i<RidgeLayout.PadCount;i++)
                     {
@@ -186,7 +192,7 @@ namespace Crossing
                     for (int i=0;i<map.CoverCount;i++) clear.Add(map.Cover(seat,i));
                 }
                 int lowerOnly=clear.Count;
-                for (int i=map.Wilds ? 0 : RidgeLayout.SiteCount;i<map.DrySites;i++)
+                for (int i=map.Wilds || headlands ? 0 : RidgeLayout.SiteCount;i<map.DrySites;i++)
                 {
                     var site=map.Site(i);
                     int across=map.Wilds ? RidgeLayout.PadHalfX+3*RidgeLayout.Clearance : 8500;
@@ -222,6 +228,19 @@ namespace Crossing
                     }
                     return false;
                 }
+                int gateA=map.GateRadius(0), gateB=map.GateRadius(1);
+                int GateDistance(int r) => Mathf.Min(Mathf.Abs(r-gateA),Mathf.Abs(r-gateB));
+                int limit=map.NorthEnd+(map.Coastal ? RidgeCoast.Slope : 0);
+                int climate = map.Dress(seat);
+                var plan = new FieldPlan(map,seat);
+                float Road(int x,int z) => roads[width*(south+Mathf.FloorToInt(z*.002f))
+                    + width/2 + Mathf.FloorToInt(x*.002f)] * (8f/255);
+
+                if (headlands)
+                    PlantHeadlands(map,seat,leaves,plan,(x,y) =>
+                        OpenField(sign*(x-RidgeLayout.OriginX),RidgeLayout.SouthY-y,false) &&
+                        Road(x-RidgeLayout.OriginX,map.MainY-y)>=4 && !WorkFace(x,y));
+                if (!map.Frontier) continue;
                 // Preserve the original shelf scatter on older surveys. On
                 // Wilds the same shoulders are part of the field pass below.
                 if (!map.Wilds)
@@ -249,11 +268,6 @@ namespace Crossing
                 // CU-W01 and CU-U01. Full, low banks of flowers interrupt
                 // shorter swards. All possible yards get the same attention,
                 // even on an empty bank. Distance never follows a camera.
-                int climate = map.Dress(seat);
-                var plan = new FieldPlan(map,seat);
-                int gateA=map.GateRadius(0), gateB=map.GateRadius(1);
-                int GateDistance(int r) => Mathf.Min(Mathf.Abs(r-gateA),Mathf.Abs(r-gateB));
-                int limit=map.NorthEnd+(map.Coastal ? RidgeCoast.Slope : 0);
                 bool OpenField(int r, int n,bool descent)
                 {
                     // Low scrub ends before the level dock apron. Leave the
@@ -273,8 +287,6 @@ namespace Crossing
                         (map.FreePlacement || (Mathf.Abs(n-map.Spine) >= RidgeMap.BayWidth/2+2000 &&
                         Mathf.Abs(n-RidgeMap.Street) >= RidgeMap.StreetWidth/2+2000));
                 }
-                float Road(int x,int z) => roads[width*(south+Mathf.FloorToInt(z*.002f))
-                    + width/2 + Mathf.FloorToInt(x*.002f)] * (8f/255);
                 // Each small holding has its own draw. Broken lines turn
                 // with the verge. Paired crop rows follow the parcel's long
                 // axis. Taper to scattered pockets away from working ground.
@@ -292,7 +304,7 @@ namespace Crossing
                     var p=new Vector2(x,z)*.001f;
                     float rim=plan.Sample(p.x,p.y,out byte crop,out float cultivated);
                     bool verge=road<5.5f, hedge=verge || (!descent && rim<1.95f);
-                    bool drilled=!descent && !hedge && cultivated>2;
+                    bool drilled=!descent && !hedge && cultivated>DrilledDepth;
                     float gate=Mathf.Max(GateDistance(centre),
                         Mathf.Max(RidgeMap.OldNorth-north,north-RidgeMap.ShelfEntry))*.001f;
                     float closest=gate*gate;
@@ -322,11 +334,11 @@ namespace Crossing
                     axis.Normalize();
                     Vector2 across=new Vector2(-axis.y,axis.x);
                     float maturity=Maturity(crop);
-                    bool grain=drilled && maturity>.38f;
+                    bool grain=drilled && maturity>BarleyMaturity;
                     int rows=drilled ? drift.Next(2,5) : 1;
                     int stems=drilled ? drift.Next(5,9) : hedge ? drift.Next(6,10) : drift.Next(5,9);
                     float pitchAlong=drilled ? drift.Next(510,734) : hedge ? 590 : 480;
-                    float high=drilled ? .29f+.32f*maturity : hedge ? .6f : .34f+.14f*moisture;
+                    float high=drilled ? CropHeight(maturity) : hedge ? .6f : .34f+.14f*moisture;
                     bool flowers=!drilled && drift.NextDouble()<.16f+.69f*moisture;
                     for (int row=0;row<rows;row++)
                     for (int i=0;i<stems;i++)
@@ -354,7 +366,7 @@ namespace Crossing
                         if (drilled)
                         {
                             plan.Sample(px*.001f,pz*.001f,out byte lot,out float depth);
-                            if (lot!=crop || depth<1.65f) continue;
+                            if (lot!=crop || depth<RowMargin) continue;
                         }
                         // Keep only the low, rooted native plants in open
                         // movement space. Re-evaluate the grade at every foot.
@@ -376,7 +388,7 @@ namespace Crossing
                         {
                             float strength=drift.Next(69,121)*.01f;
                             height*=strength;
-                            widthScale*=strength*(grain ? .93f : .68f);
+                            widthScale*=strength*CropSpread(grain);
                         }
                         var scale=new Vector3(widthScale,height,widthScale*.87f);
                         leaves.AddStand(grain ? "FieldBarley" : bloom ? "NurseryBloom" : "NurseryGreen",
@@ -386,6 +398,90 @@ namespace Crossing
             }
             if (map.Wilds && map.WorldScale && map.FreePlacement) PlantMargins(map,leaves);
             return leaves;
+        }
+
+        // CU-W01. Broken sweeps at the outer shoulders, separate from the
+        // small pockets against the paving. Dress every public bay before
+        // the starting draw. An independent stream preserves the field rows.
+        private static void PlantHeadlands(RidgeMap map,int seat,ValleyMesh leaves,
+            FieldPlan plan,System.Func<int,int,bool> available)
+        {
+            int climate=map.Dress(seat);
+            var shape=new Random(unchecked(climate*1637+seat));
+            void Sweep(int x,int y,int dx,int dy)
+            {
+                var draw=new Random(shape.Next());
+                float Range(float a,float b) => Mathf.Lerp(a,b,(float)draw.NextDouble());
+                var axis=new Vector2(dx,dy);
+                var normal=new Vector2(-axis.y,axis.x).normalized;
+                float bow=Range(-1350,1350), peak=Range(-.42f,.42f);
+                int count=Mathf.RoundToInt(axis.magnitude*.009f);
+                for(int i=0;i<count;i++)
+                {
+                    // A deep green shoulder runs out in short fans.
+                    // Gather the flowers on a single off-centre crest.
+                    float t=2*(i+Range(0,1))/count-1;
+                    float heart=1-t*t;
+                    float tuft=1-Smooth(.18f,.82f,Mathf.Abs(t-peak));
+                    float across=bow*heart+Range(-1,1)*(330+850*heart);
+                    int px=x+Mathf.RoundToInt(dx*t+normal.x*across);
+                    int py=y+Mathf.RoundToInt(dy*t+normal.y*across);
+                    if (!available(px,py)) continue;
+                    var root=RidgeField.World(px,py,map.Station);
+                    float tall=(.32f+.32f*heart+.22f*tuft)*Range(.78f,1.11f);
+                    float spread=tall*Range(1.04f,1.38f);
+                    float damp=Hollow(climate,root.x,root.z);
+                    string key=draw.NextDouble()<tuft*(.39f+.58f*damp) ? "NurseryBloom" : "NurseryGreen";
+                    if (map.Wilds)
+                    {
+                        // A sweep crossing tilled ground fills out the crop
+                        // already in the furrow. Keep its age and row pitch.
+                        plan.Sample(root.x,root.z,out byte crop,out float depth);
+                        if (depth>DrilledDepth)
+                        {
+                            float age=Maturity(crop);
+                            var p=plan.Plant(new Vector2(root.x,root.z),crop,age,0,0,Range(-.08f,.08f));
+                            px=RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000);
+                            py=map.MainY-Mathf.RoundToInt(p.y*1000);
+                            plan.Sample(p.x,p.y,out byte lot,out float planted);
+                            if (lot!=crop || planted<RowMargin || !available(px,py)) continue;
+                            root=RidgeField.World(px,py,map.Station);
+                            bool grain=age>BarleyMaturity;
+                            key=grain ? "FieldBarley" : "NurseryGreen";
+                            tall=CropHeight(age)*(.7f+.51f*heart)*Range(.85f,1.1f);
+                            spread*=CropSpread(grain);
+                        }
+                    }
+                    root.y=(map.Grade(px,py)-26)*.001f;
+                    leaves.AddStand(key,
+                        Matrix4x4.TRS(root,Quaternion.Euler(0,draw.Next(360),0),
+                            new Vector3(spread,tall,spread*.9f)));
+                }
+            }
+
+            var house=map.Scale.Site(Hull.Base);
+            for(int i=0;i<RidgeMap.StartsPerBank;i++)
+            {
+                int id=RidgeLayout.HomeNode(RidgeLayout.Candidate(seat,i));
+                var apron=map.Site(id);
+                var pick=map.PickupAt(id,RidgeLayout.SlotCount/2);
+                int side=shape.Next(2)==0 ? -1 : 1;
+                int flank=house.HalfX+shape.Next(9300,11100);
+                Sweep(apron.X+side*flank,pick.Y-house.Depth,side*1700,5300);
+                Sweep(apron.X-side*(flank+2200),pick.Y-house.HalfY,side*2400,4100);
+                Sweep(apron.X+side*(house.HalfX+5200),apron.Y+shape.Next(-2200,2900),
+                    side*4100,-1700);
+                Sweep(apron.X-side*(house.HalfX+3000),apron.Y+3200,side*2700,1200);
+            }
+            for(int i=0;i<map.WorkyardCount;i++)
+            {
+                var lot=map.Workyard(seat,i);
+                int back=lot.Y>map.WorkyardEntrance(seat,i).Y ? 1 : -1;
+                int side=shape.Next(2)==0 ? -1 : 1;
+                Sweep(lot.X+side*(lot.Width+4100),lot.Y,side*1400,back*4500);
+                Sweep(lot.X-side*(lot.Width+5600),lot.Y+back*3200,side*2100,back*3200);
+                Sweep(lot.X+side*lot.Width/3,lot.Y+back*(lot.Depth+3900),4900,back*800);
+            }
         }
 
         // The survey leaves a bare band around every working face. Retain

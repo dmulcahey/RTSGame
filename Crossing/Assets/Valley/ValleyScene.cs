@@ -662,7 +662,8 @@ namespace Crossing
         internal static bool SameSurvey(RidgeMap? a, RidgeMap b)
         {
             if (a == b) return true;
-            if (a == null || a.Scale.PhysicalRevision != b.Scale.PhysicalRevision || a.FreePlacement != b.FreePlacement || a.Fingerprint != b.Fingerprint) return false;
+            if (a == null || a.WorldScale != b.WorldScale || a.Scale.PhysicalRevision != b.Scale.PhysicalRevision ||
+                a.FreePlacement != b.FreePlacement || a.Fingerprint != b.Fingerprint) return false;
             for (int j = 0; j < RidgeMap.Fields; j++)
                 if (a[j] != b[j]) return false;
             return true;
@@ -671,8 +672,9 @@ namespace Crossing
         private void BindShelf(RidgeMap? survey)
         {
             var next = survey != null && survey.Extended ? survey : null;
-            if (next == null ? shelfMap == null : next.Frontier ? SameSurvey(shelfMap,next) :
-                shelfMap != null && !shelfMap.Frontier && shelfMap.Station == next.Station) return;
+            // The home verges share this batch. Different surveys can have
+            // the same station but different shoulders, roads and planting.
+            if (next == null ? shelfMap == null : SameSurvey(shelfMap,next)) return;
             // Destroy is deferred until frame end. Retire the previous picking
             // surfaces synchronously, including shared edges on both banks.
             foreach(var (filter,original,_) in dockBanks)
@@ -963,7 +965,7 @@ namespace Crossing
                 }
             // The instanced shoulders sample this exact neutral distance map.
             // Never read a report, a harvest amount, or a chosen start here.
-            if (layout.Frontier && northTrees != null)
+            if (layout.Extended && northTrees != null)
                 northTrees.Add(ValleyTerrain.Verges(layout,pixels,width,south),basin);
             if(roadMask==null)
             {
