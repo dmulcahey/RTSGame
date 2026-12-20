@@ -179,7 +179,7 @@ namespace Crossing
         internal void ClearGround(List<Rect> areas)
         {
             foreach (var entry in stands)
-                if (entry.Key.key is "NurseryGreen" or "NurseryBloom")
+                if (entry.Key.key is "NurseryGreen" or "NurseryBloom" or "StrandSedge")
                     entry.Value.Occupied(areas,this);
         }
 
@@ -245,7 +245,8 @@ namespace Crossing
                 for (int i=0;i<levels.Length;i++)
                 {
                     Mesh mesh = lods[i].renderers[0].GetComponent<MeshFilter>().sharedMesh;
-                    bool casts = i==0 || (i<lods.Length-1 && !name.StartsWith("Nursery",System.StringComparison.Ordinal));
+                    bool low = name.StartsWith("Nursery",System.StringComparison.Ordinal) || name=="StrandSedge";
+                    bool casts = i==0 || (i<lods.Length-1 && !low);
                     if (i == buffers.Count) buffers.Add(new Matrix4x4[Capacity]);
                     levels[i] = new Level(mesh,lods[i].screenRelativeTransitionHeight,casts,buffers[i]);
                 }

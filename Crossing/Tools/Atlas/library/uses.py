@@ -269,6 +269,10 @@ def plan(root, source, *, design=None):
             roles[kit].add('CU-Base')
         if kit == 'OreSpill':
             roles[kit].update(('CU-Sluice','FS-Sifter'))
+        # Shared shoreline vegetation belongs to the public map. Both
+        # wharf views exercise its wet rim and the observed parcel mask.
+        if kit == 'StrandSedge':
+            roles[kit].update(('CU-Dock','FS-Dock'))
         if kit == 'IntakeShoe':
             roles[kit].update(('CU-Base','FS-Base','CU-Depot','FS-Depot'))
         if kit in ('DepotCanopyCU', 'DepotCanopyFS'):

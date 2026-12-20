@@ -1132,14 +1132,27 @@ Shader "Crossing/ValleySurface"
                     float scour = 1-smoothstep(.08,.77,i.edges.z+.5*(shale.r-.23));
                     float3 silt = lerp(shale*float3(.99,.89,.72),sand*float3(1.64,1.41,1.15),
                         smoothstep(.05,.18,sand.r));
-                    float3 rock = shale*float3(.98,1.04,1.12)*i.color.rgb*1.58;
-                    float seaweed = (1-smoothstep(.11,.26,abs(i.edges.z-.18)))*
-                        smoothstep(.11,.29,shale.g);
-                    albedo = lerp(rock,lerp(silt,grass,terrace),i.edges.y);
-                    albedo = lerp(albedo,albedo*float3(.34,.61,.39),seaweed);
-                    albedo *= 1-.46*scour;
-                    wetness = scour;
-                    roughness = lerp(.81,.28,scour);
+                    // Fractured rock drains quickly. Only sheltered pores
+                    // and the splash line return a sharp image of the sky.
+                    // Share the soil, stone and valley dampness samples.
+                    float rockFace = 1-i.edges.y;
+                    float crest = smoothstep(.45,.75,i.edges.z);
+                    float mottling = saturate(1.7*shale.g+1.8*sand.r+.37*moisture-.31);
+                    float weed = (1-smoothstep(.09,.30,abs(i.edges.z-.12-.13*mottling)))*
+                        smoothstep(.08,.30,shale.g);
+                    float3 basalt = shale * float3(.91,1.04,1.19)*i.color.rgb*1.74;
+                    float lichen = smoothstep(.19,.78,mottling)*saturate(i.edges.z*1.47);
+                    basalt = lerp(basalt,basalt*float3(.78,1.11,.38),.8*lichen);
+                    float3 crown = lerp(silt,grass,terrace);
+                    // Carry soil onto the eroded cut. Free-standing boulders
+                    // retain the mineral crust on their whole upper surface.
+                    float cap = saturate(crest*(i.normal.y+.55*mottling-.25));
+                    float3 rock = lerp(basalt,crown,cap*step(-.5,i.edges.x));
+                    albedo = lerp(crown,rock,rockFace);
+                    albedo *= lerp(1,float3(.36,.63,.37),weed)*(1-.46*scour);
+                    float runnel = saturate(.26+.46*mottling+.28*weed);
+                    wetness = scour*lerp(1,runnel,rockFace);
+                    roughness = lerp(.81,.28+.27*rockFace,wetness);
                     float3 ledge = UnpackNormal(SAMPLE_TEXTURE2D(_StoneBump,sampler_Stone,stoneUV));
                     float3 grit = UnpackNormal(SAMPLE_TEXTURE2D(_SoilBump,sampler_Stone,washUV));
                     n = Relief(i.world,stoneUV,n,lerp(ledge,grit,i.edges.y),.76-.55*terrace);
@@ -1242,6 +1255,15 @@ Shader "Crossing/ValleySurface"
                         albedo *= lerp(1, .51, damp);
                         roughness = lerp(.22 + .63*SAMPLE_TEXTURE2D(_StoneRough,sampler_Stone,uv*.214).r,.165,damp);
                         n = Relief(i.world, uv, n, UnpackNormal(SAMPLE_TEXTURE2D(_StoneBump,sampler_Stone,uv*.214)), .96);
+                        // Submerged rock has no second air-to-water
+                        // reflection. Keep the glossy contact, then expose
+                        // the mineral colour through the overlying water.
+                        if (_FlushDeck > .5 && abs(i.edges.w-22)<.1)
+                        {
+                            float immersed = smoothstep(.016,.27,i.edges.z);
+                            roughness = lerp(roughness,.78,immersed);
+                            albedo *= lerp(1,float3(1.36,1.87,1.84),immersed);
+                        }
                         // The public landing carries ValleyMesh's cast-stone
                         // paint byte. Continue the cap joints onto the wall.
                         // Neither a proposed deck nor occupancy affects them.

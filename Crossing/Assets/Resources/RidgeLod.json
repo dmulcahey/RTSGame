@@ -215,6 +215,7 @@
     {"name": "SluiceCU","profile": "CourtForklift"},
     {"name": "SluiceGlassCU","profile": "CourtForklift"},
     {"name": "SluiceLoadCU","profile": "CourtForklift"},
+    {"name": "StrandSedge","profile": "NurseryBloom"},
     {"name": "StrikerFS","profile": "BailiffCU"},
     {"name": "SubstationBusCU","profile": "BailiffCU"},
     {"name": "SubstationCU","profile": "BailiffCU"},

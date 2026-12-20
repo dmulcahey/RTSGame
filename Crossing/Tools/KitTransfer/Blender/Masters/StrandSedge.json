@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "c9a48bfa528a841f7390388038224a772aa33ce2467c757105d6892fde08e284",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/StrandSedge.prefab": "9e438535197025fc1c1bac064e776934615b59f9b227386dd7c6298eadf58740",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/StrandSedge.prefab.meta": "cdbde95601a916499a16977f3b9a373f54d2956936dee94502e7a45fe6c3e5d7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/StrandSedge_LOD0.asset": "c6b00ebb703ff96032cbf118327ded7e706045f673f7192345025e0fba4642ea",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/StrandSedge_LOD0.asset.meta": "20f5d1c5c2ea758b3773e3e7708e630b4f0ae8490878a294172f1fc6b82fe2e3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/StrandSedge_LOD1.asset": "f369306db43ec86c68103ff3f291ca22e104f866e6c630a04f5b4e044e45bfe0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/StrandSedge_LOD1.asset.meta": "db739a7daee7cc0ac4d0a6c5936ab33d2d6fa4eb8964c38075eb2226273c597f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/StrandSedge_LOD2.asset": "25d8a6471c012b0cc08efdba125b8c3f410f6f2e1384e8b0ff8e42936e5165b9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/StrandSedge_LOD2.asset.meta": "feb4c987eaba17f9fabe97fec021184fe17aafae913d58e27ae08b2e227173c6"
+  },
+  "levels": [
+    "StrandSedge_LOD0",
+    "StrandSedge_LOD1",
+    "StrandSedge_LOD2"
+  ],
+  "name": "StrandSedge",
+  "version": 1
+}

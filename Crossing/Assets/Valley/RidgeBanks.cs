@@ -154,13 +154,13 @@ namespace Crossing
             float height = r * (low ? .24f : Range(.34f, .63f));
             var cap = new Vector3(x, Water + height, z);
             float length = r * (low ? .47f : Range(.62f, .99f));
-            cap = Shelf(cap, Water - 4.2f, r, length, turn, 1.17f, low ? .14f : .91f);
+            cap = Shelf(cap, Water - 4.2f, r, length, turn, 1.17f, low ? .14f : .91f, bar:true);
             if (r >= .88f) crown.CopyTo(planted, 0);
             Vector3 strike = ValleyMesh.Radial(turn);
             Vector3 along = new Vector3(-strike.z, 0, strike.x);
             Vector3 chip = cap - along * length * .76f + strike * r * Range(-.38f, .42f);
             chip.y = Water + (low ? -.12f : height * .56f);
-            Shelf(chip, Water - 4.2f, r * .71f, length * .57f, turn, 1.1f, low ? 0 : .55f);
+            Shelf(chip, Water - 4.2f, r * .71f, length * .57f, turn, 1.1f, low ? 0 : .55f, bar:true);
             if (r >= .88f)
                 Sedges(cap, Mathf.Min(.39f, r * .29f));
             if (Mathf.Abs(z) > 90) return;
@@ -169,14 +169,14 @@ namespace Crossing
                 float size = Range(.12f, .36f) * r;
                 Vector3 p = chip - along * (length * i * .27f) + strike * Range(-.9f, .88f) * r;
                 p.y = Water - .09f - i * .073f;
-                Shelf(p, Water - 4.2f, size, size * Range(.49f, 1.23f), turn, 1.17f, 0);
+                Shelf(p, Water - 4.2f, size, size * Range(.49f, 1.23f), turn, 1.17f, 0, bar:true);
             }
         }
 
         // Build clipped and weathered corners. The near-horizontal cap and
         // recessed base are independent of height, even on deeply rooted bars.
         private Vector3 Shelf(Vector3 centre, float bottom, float width, float length,
-                           float yaw, float light, float moss)
+                           float yaw, float light, float moss, bool bar = false)
         {
             Vector3 axis = ValleyMesh.Radial(yaw);
             Vector3 cross = new Vector3(-axis.z, 0, axis.x);
@@ -211,7 +211,26 @@ namespace Crossing
                 rim[i].y = exposed && islands != null ? Water : centre.y + tip - rise * Range(.89f, 1.52f);
                 foot[i] = centre + ray * Range(1.04f, 1.15f);
                 foot[i].y = bottom;
-                if (splitFace)
+                if (bar)
+                {
+                    // Keep the surveyed crown and wake. Under the surface
+                    // a broken shelf spreads over the bed before the buried
+                    // keel. Each corner follows its own bedding plane.
+                    float run = Mathf.Min(width,.98f);
+                    float fault = Mathf.PerlinNoise(31 + rim[i].x*1.8f, 42 + rim[i].z*1.8f);
+                    float strike = (.48f+.52f*p.z)*(.51f+.49f*fault);
+                    float spread = run*(.30f+.47f*strike+.31f*fault);
+                    var along = ray.normalized;
+                    joint[i] = rim[i] + along*(spread*Weather(.09f,.41f))
+                        - Vector3.up*(.08f+run*(.18f+.31f*fault));
+                    ledge[i] = joint[i] + along*spread
+                        - Vector3.up*(.13f+run*Weather(.49f,.93f));
+                    // The drowned joint spreads into the bed. Returning
+                    // to the dry core below it exposes an inverted lip.
+                    var toe = ledge[i]+along*spread*.32f;
+                    foot[i] = new Vector3(toe.x,bottom,toe.z);
+                }
+                else if (splitFace)
                 {
                     // Keep the whole foot-to-ledge quad used in the water
                     // outline. Break back the dry section along inclined
@@ -298,7 +317,32 @@ namespace Crossing
                 }
                 Color edge = Color.Lerp(shale, lichen, patch);
                 Color split = flank * .43f;
-                if (splitFace)
+                if (bar)
+                {
+                    // Split at the weathered edge. Keep the silt on top of
+                    // the drowned shelves and the shadow below the lip.
+                    int Drowned(Vector3 p,Vector3 n,Color color) =>
+                        stone.Add(p,n,color,new Vector4(0,0,Water-p.y,22));
+                    // Roll the submerged shoulder into the bed without
+                    // the two extra hard lighting seams of a cut block.
+                    // Adjacent sides share a normal and colour at each toe.
+                    Vector3 Round(int k,float rise)
+                    {
+                        var ray = ledge[k]-centre;
+                        ray.y = 0;
+                        return (ray.normalized + Vector3.up*rise).normalized;
+                    }
+                    void Tier(Vector3[] lower,Vector3[] upper,Color toe,Color lip,float low,float high)
+                    {
+                        stone.Face(Drowned(lower[i],Round(i,low),toe),Drowned(upper[i],Round(i,high),lip),
+                                   Drowned(upper[j],Round(j,high),lip),Drowned(lower[j],Round(j,low),toe));
+                    }
+                    Color grit = Color.Lerp(shale,new Color(.31f,.32f,.24f,0),.59f);
+                    Tier(foot,ledge,grit*.53f,grit*.79f,.38f,.57f);
+                    Tier(ledge,joint,grit*.79f,grit*.87f,.57f,.78f);
+                    Tier(joint,rim,grit*.87f,flank,.78f,.18f);
+                }
+                else if (splitFace)
                 {
                     Vector3 lowerNormal = Vector3.Cross(ledge[i] - foot[i], ledge[j] - ledge[i]).normalized;
                     Vector3 upperNormal = Vector3.Cross(a - joint[i], b - a).normalized;
