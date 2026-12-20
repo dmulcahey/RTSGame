@@ -22,10 +22,11 @@ from mathutils import Vector
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'Atlas'))
 import mesh_policy
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from vertex_channels import CornerUVs, PLATE_PAIRS
+from vertex_channels import CornerUVs, PLATE_PAIRS, check_collections, collection_keys, read_lod
 
-KEYS = tuple(f"{part}_LOD{level}" for level in range(3)
-             for part in ("Cutwater", "CutwaterGlass"))
+CATALOGUE = read_lod()
+PARTS = ("Cutwater", "CutwaterGlass")
+KEYS = collection_keys(CATALOGUE, PARTS)
 MARKS = {"OriginCheck": (0, 0, 0), "StarboardCheck": (1, 0, 0),
          "BowCheck": (0, 1, 0), "UpCheck": (0, 0, 1)}
 
@@ -126,7 +127,7 @@ def pack(name, graph, work):
                     distances.append(edge_table.get(k, (0., 0., 0., 0.)))
         finally:
             obj.to_mesh_clear()
-    if not faces or (not panes and not name.endswith('2') and not shaded_quads):
+    if not faces or (not panes and int(name.rsplit('_LOD', 1)[1]) < 2 and not shaded_quads):
         raise ValueError(f"Missing visible parts or measured plates on {name}")
     if any(not math.isfinite(x) for x in chain.from_iterable(vertices)):
         raise ValueError(f"Invalid coordinate in {name}")
@@ -161,6 +162,7 @@ def pack(name, graph, work):
 
 
 def export_master(out):
+    check_collections(bpy.data.collections, KEYS)
     bpy.ops.object.select_all(action='DESELECT')
     for k in KEYS:
         collection = checked_collection(k)
@@ -259,12 +261,14 @@ def preview(folder, work, full):
     poses = [('starboard', 0, (18.6, 10.75, 4.91), 61, False)]
     if full:
         poses += [('clay', 0, (18.6, 10.75, 4.91), 61, True),
-                  ('stern', 0, (-15, -12, 7), 55, False),
-                  ('command', 1, (12, 14, 15.8), 54, False),
-                  ('overview', 2, (12, 14, 15.8), 54, False)]
+                  ('stern', 0, (-15, -12, 7), 55, False)]
+        for level in range(1, max(map(CATALOGUE.count, PARTS))):
+            tag = {1: 'command', 2: 'overview'}.get(level, f'overview-lod{level}')
+            poses.append((tag, level, (12, 14, 15.8), 54, False))
     for tag, level, pos, lens, neutral in poses:
+        visible = {CATALOGUE.keys(part)[min(level, CATALOGUE.count(part)-1)] for part in PARTS}
         for name in KEYS:
-            bpy.data.objects[name].hide_render = not name.endswith(str(level))
+            bpy.data.objects[name].hide_render = name not in visible
         bpy.context.view_layer.material_override = clay if neutral else None
         camera.location = pos
         data.lens = lens
@@ -296,7 +300,7 @@ def main():
         import cutwater
         bpy.ops.wm.read_factory_settings(use_empty=True)
         bpy.context.scene.unit_settings.system = 'METRIC'
-        cutwater.build()
+        cutwater.build(CATALOGUE)
         for key in KEYS:
             group = checked_collection(key)
             group.hide_viewport = group.hide_render = not key.endswith('0')

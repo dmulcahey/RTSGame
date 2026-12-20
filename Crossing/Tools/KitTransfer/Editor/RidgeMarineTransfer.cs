@@ -2,6 +2,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 using Kit = Crossing.Editor.RidgeKitTransfer;
@@ -47,25 +48,30 @@ namespace Crossing.Editor
 
         private static void Transfer(bool write)
         {
-            var yards=new Kit.Family(RidgeDockGeometry.Keys,RidgeDockGeometry.Take,
-                RidgeDockGeometry.Sockets,.32f,.08f,0){Align=Align};
-            var fleet=new Kit.Family(RidgeVesselGeometry.Keys,RidgeVesselGeometry.Take,
-                RidgeVesselGeometry.Sockets,.20f,.05f,0){Align=Align};
-            Require(yards.Keys.Length==3 && fleet.Keys.Length==18,"incomplete kit list");
+            var yards=RidgeDockGeometry.Keys;
+            var fleet=RidgeVesselGeometry.Keys;
+            Require(yards.Length==3 && fleet.Length==18,"incomplete kit list");
             var keys=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var families=new List<Kit.Family>();
             foreach(var family in new[]{yards,fleet})
-            foreach(string key in family.Keys)
-                Require(keys.Add(key) && (Size(key)==30)==(family==yards),"duplicate or misplaced key "+key);
+            foreach(string key in family)
+            {
+                bool dock=family==yards;
+                var policy=RidgeLod.For(key);
+                Require(keys.Add(key) && (Size(key)==30)==dock && !policy.Pixels,"invalid marine key "+key);
+                families.Add(new Kit.Family(new[]{key},dock?RidgeDockGeometry.Take:RidgeVesselGeometry.Take,
+                    dock?RidgeDockGeometry.Sockets:RidgeVesselGeometry.Sockets,policy.thresholds){Align=Align});
+            }
 
             // This performs the existing all-destination preflight (including
             // .meta), reads every socket back and inspects each native LOD link.
             // The false branch never calls Take, ImportAsset or SaveAssets.
-            Kit.Process(write,yards,fleet);
+            Kit.Process(write,families.ToArray());
             var audit=new Audit();
-            foreach(var family in new[]{yards,fleet})
-            foreach(string key in family.Keys) audit.Read(key);
-            audit.Assemblies();
-            Debug.Log($"MARINE PASS mode={(write?"export":"verify")} prefabs=21 meshes=63 uniqueGuids=84 levels=3");
+            foreach(string key in yards.Concat(fleet)) audit.Read(key);
+            int meshes=keys.Sum(RidgeLod.Count);
+            audit.Assemblies(keys.Count+meshes);
+            Debug.Log($"MARINE PASS mode={(write?"export":"verify")} prefabs={keys.Count} meshes={meshes} uniqueGuids={keys.Count+meshes}");
         }
 
         // Never synthesize a replacement during verification. These points,
@@ -158,8 +164,13 @@ namespace Crossing.Editor
             private readonly Dictionary<string,Transform> roots=new();
             private readonly Dictionary<string,Shape[]> geometry=new();
             private readonly HashSet<string> ids=new(StringComparer.OrdinalIgnoreCase);
-            private int level;
-            private Shape ShapeOf(string key)=>geometry[key][level];
+            private float projected;
+            private Shape ShapeOf(string key)
+            {
+                var shapes=geometry[key];
+                // Continue contact checks with the final mesh after a component culls.
+                return shapes[Math.Min(RidgeLod.For(key).Select(projected),shapes.Length-1)];
+            }
 
             private void Identity(string path)
             {
@@ -179,8 +190,9 @@ namespace Crossing.Editor
                 var group=root.GetComponent<LODGroup>();
                 Require(group.enabled && Mathf.Abs(group.size-Size(key))<Tolerance &&
                     (group.localReferencePoint-Centre(key)).magnitude<Tolerance,key+" LOD reference");
-                var shapes=new Shape[3];
                 var levels=group.GetLODs();
+                Require(levels.Length==RidgeLod.Count(key),key+" LOD count");
+                var shapes=new Shape[levels.Length];
                 bool glass=key.Contains("Glass",StringComparison.Ordinal);
                 int mounts=0;
                 foreach(Transform socket in root.transform)
@@ -190,7 +202,7 @@ namespace Crossing.Editor
                             socket.GetComponents<Component>().Length==1,key+" nonempty socket "+socket.name);
                     mounts++;
                 }
-                for(int i=0;i<3;i++)
+                for(int i=0;i<levels.Length;i++)
                 {
                     var renderer=levels[i].renderers[0];
                     var mesh=renderer.GetComponent<MeshFilter>().sharedMesh;
@@ -206,7 +218,8 @@ namespace Crossing.Editor
                     CheckStreams(mesh,key,i,glass);
                 }
                 geometry.Add(key,shapes);
-                Debug.Log($"MARINE MASTER {key} sockets={mounts} verts={shapes[0].Points.Length}/{shapes[1].Points.Length}/{shapes[2].Points.Length} size={group.size:F2}");
+                string vertices=string.Join("/",shapes.Select(shape=>shape.Points.Length));
+                Debug.Log($"MARINE MASTER {key} sockets={mounts} verts={vertices} size={group.size:F2}");
             }
 
             private static void CheckStreams(Mesh mesh,string key,int index,bool glass)
@@ -264,11 +277,15 @@ namespace Crossing.Editor
                 return p;
             }
 
-            internal void Assemblies()
+            internal void Assemblies(int expected)
             {
-                Require(ids.Count==84,"marine identity count");
-                for(level=0;level<3;level++)
+                Require(ids.Count==expected,"marine identity count");
+                // Each member can switch independently. Sweep every distinct boundary
+                // so e.g. a fourth shell level still meets the actual gun and glass.
+                var cuts=geometry.Keys.SelectMany(key=>RidgeLod.For(key).thresholds);
+                foreach(float cut in cuts.Distinct().OrderByDescending(value=>value))
                 {
+                    projected=cut;
                     Docks();
                     Collector(true); Collector(false);
                     Cutter(true); Cutter(false);

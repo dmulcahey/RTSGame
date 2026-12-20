@@ -3,6 +3,9 @@ import bpy, bmesh, math, sys
 from mathutils import Vector, Quaternion
 from pathlib import Path
 from math import sin,cos,pi
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
+from lod import read
+catalogue=read()
 dest=Path(sys.argv[-1])
 assert not dest.exists()
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -72,7 +75,7 @@ def shell(name,sections,mat,loc=(0,0,0),rot=None):
     prior=edge
    faces.append(prior)
    # Reinforced louvres within the return rather than raised transfers.
-   if lod!=2:
+   if not far:
     for t in (.30,.53,.72):
      off=Vector((s*.006,0,.004))
      rod('Horizontal fin',corner(-.022,t)-off,corner(.226,t)-off,.0045,steel,6)
@@ -91,12 +94,12 @@ def panel(name,p,dim,m,c=.008,rot=None):
  x,y,z=[i/2 for i in dim]
  b=min(.003,c*.42,x*.24,y*.24,z*.5)
  sections=[rect(x,y,-z,c),rect(x,y,z-b,c),rect(x-b,y-b,z,c)] if detail and c else [rect(x,y,-z,c),rect(x,y,z,c)]
- if not c or lod==2: sections=[s[::2] for s in sections]
+ if not c or far: sections=[s[::2] for s in sections]
  return shell(name,sections,m,p,rot)
 def rod(name,a,b,r,m,n=12,r2=None):
  a,b=Vector(a),Vector(b)
  d=b-a
- n=n if detail else 8 if lod==1 else 6
+ n=n if detail else segments
  return shell(name,[[(rad*cos(2*pi*i/n),rad*sin(2*pi*i/n),z) for i in range(n)] for rad,z in [(r,0),(r2 or r,d.length)]],m,a,d.to_track_quat('Z','Y'))
 def disk(name,x,y,z,r,h,m,n=16,r2=None):
  rod(name,(x,y,z),(x,y,z+h),r,m,n,r2)
@@ -121,7 +124,7 @@ def body():
   shell('Lower tub',[rounded(x,y,z,r) for z,x,y,r in [(.584,.342,.574,.164),(.625,.454,.689,.195),(.66,.472,.71,.197),(.693,.469,.702,.197),(.774,.397,.613,.176),(.785,.381,.598,.165)]],paint)
  race=.254 if shore else .183
  disk('Swivel base',0,0,.74 if shore else .78,race,.07 if shore else .03,joint,40)
- if lod!=2:
+ if not far:
   disk('Bearing lip',0,0,.786,race+.008,.009,brass if shore else steel,40)
  if not shore:
   panel('Cobalt receiver',(0,.710,.668),(.314,.005,.033),blue,.006)
@@ -200,7 +203,7 @@ def leg(s,f):
     rod('Bearing',p+Vector((s*r,0,0)),p+Vector((s*r*(1.1+i*.07),0,0)),r*(.8-i*.25),m,16)
  link=(2,f,s)
  pin(hip,.096)
- if shore and lod!=2:
+ if shore and not far:
   # Fixed shell overhangs the rotary hub with a shadowed arc beneath.
   link=(0,0,0)
   for i in range(-2,3):
@@ -237,7 +240,7 @@ def leg(s,f):
     a=hip+v*t+q@Vector((d*.051,0,.087))
     rod('Pin',a,a+q@Vector((0,0,.009)),.008,brass,6)
    span('End retainer',.77,(.018,.088,.06),steel,d*.056,.039,.004)
- if lod!=2:
+ if not far:
   for d in [-1,1]:
    span('Link trim',.627,(.028,.238,.116),paint,d*.07,.004)
    if detail:
@@ -253,7 +256,7 @@ def leg(s,f):
  link=(5,f,s)
  span('Plunger',.637,(.071,.188,.048),steel)
  link=(3,f,s)
- if lod!=2:
+ if not far:
   for d in [-1,1]:
    p=start+q@Vector((d*.038,0,.05))
    for a,b,r,mat in [(0,.33,.023,joint),(.33,.72,.026,steel),(.279,.99,.016,brass)]:
@@ -266,7 +269,7 @@ def leg(s,f):
      panel('Stripe',start+v*t+q@Vector((d*.076,0,0)),(.002,.016,.093),warning,0,q@Quaternion((1,0,0),.34))
  link=(4,f,s)
  pin(ankle,.038)
- if shore and lod!=2:
+ if shore and not far:
   for d in [-1,1]:
    panel('Ankle yoke',ankle+Vector((d*.055,0,.006)),(.028,.082,.112),paint,.012)
    rod('Ankle stud',ankle+Vector((d*.068,0,0)),ankle+Vector((d*.079,0,0)),.023,brass,12)
@@ -274,7 +277,7 @@ def leg(s,f):
  y=ankle.y
  disk('Sole',x,y,.001,.105,.063,tread,12,.099)
  disk('Foot crown',x,y,.042,.094,.049,paint,12,.079)
- if lod!=2:
+ if not far:
   for i in range(8):
    a=pi*i/4
    reach=.099+.015*abs(sin(a)) if shore else .091
@@ -287,14 +290,20 @@ def leg(s,f):
     rod('Toe stud',(u+.03*cos(a),w+.03*sin(a),.046),(u+.037*cos(a),w+.037*sin(a),.046),.007,brass,6)
 for shore in [False,True]:
  paint=slate if shore else ivory
- for lod in range(3):
-  detail=lod==0
-  group=bpy.data.collections.new(('HeavyFS' if shore else 'HeavyCU')+'_LOD'+str(lod))
+ name='HeavyFS' if shore else 'HeavyCU'
+ count=catalogue.count(name)
+ for level,key in enumerate(catalogue.keys(name)):
+  # These are construction templates. Additional tiers progressively reduce
+  # radial sections. Existing masters and their authored overrides export directly.
+  detail=level==0
+  far=level>count//2
+  segments=(6 if far else 8) if count<=3 else count+3-level
+  group=bpy.data.collections.new(key)
   scene.collection.children.link(group)
   link=(0,0,0)
   body()
   for f in (-1,1):
    for s in (-1,1):leg(s,f)
-  group.hide_viewport=lod!=0 or shore
+  group.hide_viewport=not detail or shore
   group.hide_render=group.hide_viewport
 bpy.ops.wm.save_as_mainfile(filepath=str(dest),compress=True)

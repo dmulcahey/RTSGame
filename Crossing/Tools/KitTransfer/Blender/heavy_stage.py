@@ -76,8 +76,9 @@ def landmarks(root, asset):
     return points
 
 
-def _native(mount, lod, drum):
-    name = f'QuayReel_LOD{min(lod, 1)}' if drum else f'{mount.name}_LOD{lod}'
+def _native(mount, lod, drum, catalogue):
+    part = 'QuayReel' if drum else mount.name
+    name = catalogue.keys(part)[min(lod, catalogue.count(part)-1)]
     source = (mount.kits / (name + '.asset')).read_text()
     _match(r'm_IndexFormat: (0)\s', source)
     records = bytes.fromhex(_match(r'_typelessdata: ([0-9a-f]+)', source)[0])
@@ -111,11 +112,15 @@ def stage(root, asset, lod):
     from mathutils import Vector
     sys.path.insert(0, str(Path(root)/'Crossing/Tools/Atlas'))
     import mesh_policy
-    if not bpy.app.background or lod not in (0, 1, 2):
-        raise ValueError('Use a disposable background Blender process and LOD 0, 1 or 2')
+    sys.path.insert(0, str(Path(root)/'Crossing/Tools'))
+    from lod import read
+    catalogue = read(root)
     mount = _Mount(root, asset)
-    parts = [_native(mount, lod, drum) for drum in (False, True)]
-    target = f'Heavy{asset[:2]}_LOD{lod}'
+    body = 'Heavy'+asset[:2]
+    if not bpy.app.background or type(lod) is not int or lod not in catalogue.levels(body):
+        raise ValueError(f'Use background Blender and a declared {body} level')
+    parts = [_native(mount, lod, drum, catalogue) for drum in (False, True)]
+    target = catalogue.keys(body)[lod]
     master = Path(root) / 'Crossing/Tools/KitTransfer/Blender/Heavy.blend'
     with bpy.data.libraries.load(str(master), link=False) as (src, dst):
         if target not in src.collections:

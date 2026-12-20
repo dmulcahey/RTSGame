@@ -11,6 +11,7 @@ import sys
 import tempfile
 from typing import NamedTuple
 
+import lod
 from toolchain import resolve, CLI_ENV
 from workspace import PLUGIN, files, input_path, require, sha, unique
 
@@ -45,12 +46,20 @@ class BlenderMaster(NamedTuple):
         return 'Blender-'+self.name
 
 
-def keys(family):
+def parts(family):
     if isinstance(family,BlenderMaster):
+        return tuple(dict.fromkeys(key.rsplit('_LOD',1)[0] for key in family.levels))
+    return (FAMILIES | NATIVE)[family]
+
+
+def keys(family, root=lod.ROOT):
+    """Use the selected workspace's kit policy, including each part of a compound prefab."""
+    catalogue = lod.read(root)
+    names = [key for part in parts(family) for key in catalogue.keys(part)]
+    if isinstance(family,BlenderMaster):
+        require(names and sorted(names)==sorted(family.levels), 'Incomplete or extra declared Blender tiers')
         return family.levels
-    parts = (FAMILIES | NATIVE)[family]
-    return [f'{part}_LOD{i}' for part in parts for i in
-            range({'PublicLift': 2, 'PublicLiftGlass': 1}.get(part,3))]
+    return names
 
 
 def native_master(family, exchange):
@@ -116,11 +125,12 @@ def phase(resource, folder, wait):
 def master_result(text, origin, family, mode):
     changed = set(family.changed) if mode=='Apply' else set()
     expected = []
-    for key in keys(family):
+    names = keys(family,root=origin)
+    for key in names:
         meta = input_path(origin,KITS+key+'.asset.meta').read_text()
         guid, = re.findall(r'^guid: ([0-9a-f]{32})$',meta,re.M)
         expected.append(f'BLENDER MASTER {key} guid={guid} changed={int(key in changed)}')
-    expected.append(f'BLENDER MASTER PASS mode={mode.lower()} meshes={len(keys(family))} changed={len(changed)}')
+    expected.append(f'BLENDER MASTER PASS mode={mode.lower()} meshes={len(names)} changed={len(changed)}')
     rows = [line.strip() for line in text.splitlines() if line.startswith('BLENDER MASTER ')]
     require(sorted(rows)==sorted(expected), 'Missing, extra or mismatched Blender master result')
 
@@ -131,6 +141,7 @@ def batch(origin, root, folder, family, exchange, mode, wait):
     master = isinstance(family,BlenderMaster)
     require(mode in ('Apply','Verify') if master else
             mode in ('Import', 'Export', 'Verify') and family in FAMILIES | NATIVE, 'Invalid native operation')
+    names = keys(family,root=origin)
     project = root / 'Crossing'
     require(not (project/'Temp/UnityLockfile').exists(), 'Active editor')
     info = resolve('editor', origin/'Crossing')
@@ -156,6 +167,7 @@ def batch(origin, root, folder, family, exchange, mode, wait):
             env.update(TMPDIR=short+'/', TMP=short, TEMP=short, DOTNET_CLI_HOME=short)
             env.pop('HEAVY_SOURCE', None)
             env.pop('CROSSING_KIT_BASE', None)
+            env.pop('CROSSING_KIT_ORIGIN', None)
             env.pop('RIDGE_MASTER_SOURCE', None)
             env.pop('RIDGE_MASTER_INPUT', None)
             if master:
@@ -165,10 +177,12 @@ def batch(origin, root, folder, family, exchange, mode, wait):
             elif mode == 'Export':
                 baseline = exchange if native_master(family,exchange) else origin/KITS
                 env['CROSSING_KIT_BASE'] = ','.join(
-                    k+'='+sha(baseline/(k+'.asset')) for k in keys(family))
+                    k+'='+sha(baseline/(k+'.asset')) for k in names)
+            if family=='Cutwater':
+                env['CROSSING_KIT_ORIGIN'] = str(origin)
             if family in NATIVE:
                 env['CROSSING_KIT_FAMILY'] = family
-                env['CROSSING_KIT_KEYS'] = ','.join(keys(family))
+                env['CROSSING_KIT_KEYS'] = ','.join(names)
                 env['CROSSING_NATIVE_MASTER'] = '1' if native_master(family,exchange) else '0'
             isolation.command(cmd, cwd=project, env=env, stdout=stdout, stderr=subprocess.STDOUT, check=True)
     require(not (project/'Temp/UnityLockfile').exists(), 'Editor did not close')
@@ -177,20 +191,22 @@ def batch(origin, root, folder, family, exchange, mode, wait):
     if master:
         master_result(text,origin,family,mode)
     elif family == 'Heavy':
-        require(sorted(re.findall(r'^HEAVY (\w+) \d+ vertices ', text, re.M)) == sorted(keys(family)),
+        require(sorted(re.findall(r'^HEAVY (\w+) \d+ vertices ', text, re.M)) == sorted(names),
                 'Incomplete Heavy editor report')
     elif family in NATIVE:
-        require(f'KIT UPDATE PASS mode={mode.lower()} family={family} meshes={len(keys(family))}' in text,
+        require(re.findall(r'^KIT UPDATE PASS mode=(\w+) family=(\w+) meshes=(\d+)\b',text,re.M)
+                == [(mode.lower(),family,str(len(names)))],
                 'Missing native update result')
-        require(sorted(re.findall(r'^KIT UPDATE (\w+) guid=',text,re.M)) == sorted(keys(family)),
+        require(sorted(re.findall(r'^KIT UPDATE (\w+) guid=',text,re.M)) == sorted(names),
                 'Incomplete native update')
     elif mode != 'Import':
-        require(f'CUTWATER PASS mode={mode.lower()} meshes=6' in text, 'Missing Cutwater result')
+        require(re.findall(r'^CUTWATER PASS mode=(\w+) meshes=(\d+)\b',text,re.M)
+                == [(mode.lower(),str(len(names)))], 'Missing Cutwater result')
         if mode == 'Export':
             require('sourceSHA256='+sha(exchange/'Cutwater.fbx') in text, 'FBX digest changed')
         native = re.findall(r'^CUTWATER NATIVE (\w+) guid=\w+ sha256=(\w+)', text, re.M)
-        require(len(native)==len(keys(family)) and
-                dict(native) == {k: sha(root/(KITS+k+'.asset')) for k in keys(family)}, 'Native digest mismatch')
+        require(len(native)==len(names) and
+                dict(native) == {k: sha(root/(KITS+k+'.asset')) for k in names}, 'Native digest mismatch')
     return info['versions']
 
 
@@ -218,7 +234,7 @@ def stage(origin, root, family, pending=None):
         shutil.copyfile(original, target)
         staged[path] = sha(original)
     require(not (root/FBX).exists() and not (root/(FBX+'.meta')).exists(), 'Unexpected Cutwater input')
-    for key in keys(family):
+    for key in keys(family,root=origin):
         name = KITS+key+'.asset'
         require((root/name).is_file() and (root/(name+'.meta')).is_file(), 'Missing '+name)
         if pending is not None:
@@ -258,6 +274,7 @@ def check_warm(origin, family, owner):
 
 def native(origin, folder, family, exchange, pending=None, *, wait, owner=None):
     require(not owner or pending is None, 'Verification requires a cold import')
+    names = keys(family,root=origin)
     slot = warm_path(origin,family) if owner else folder
     root = slot/'editor'
     reused = bool(owner and check_warm(origin,family,owner))
@@ -266,7 +283,7 @@ def native(origin, folder, family, exchange, pending=None, *, wait, owner=None):
         # attempt. Never guess which subset of a failed Editor write survived.
         (slot/'ready.json').rename(slot/'running.json')
         staged = {name:sha(path) for name,path in script_inputs(origin,family).items()}
-        for key in keys(family):
+        for key in names:
             path = KITS+key+'.asset'
             if sha(root/path)!=sha(origin/path):
                 shutil.copyfile(origin/path,root/path)
@@ -284,7 +301,7 @@ def native(origin, folder, family, exchange, pending=None, *, wait, owner=None):
             shutil.copyfile(author,root/name)
         staged[name] = sha(author)
     if direct and pending is None:
-        for key in keys(family):
+        for key in names:
             target = root/(KITS+key+'.asset')
             if sha(target)!=sha(exchange/target.name):
                 shutil.copyfile(exchange/target.name,target)
@@ -296,7 +313,7 @@ def native(origin, folder, family, exchange, pending=None, *, wait, owner=None):
         method = 'Apply'
         writes = {KITS+k+'.asset' for k in family.changed}
     else:
-        writes = {KITS+k+'.asset' for k in keys(family)} if method == 'Export' and not direct else set()
+        writes = {KITS+k+'.asset' for k in names} if method == 'Export' and not direct else set()
     imports = {}
     if family == 'Cutwater' and method == 'Export':
         if not reused:

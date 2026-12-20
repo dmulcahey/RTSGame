@@ -7,6 +7,7 @@ import re
 import struct
 
 import kit_buffers
+import lod
 import prefab
 from Atlas import mesh_policy
 from kit_editor import BlenderMaster, KITS, TOOLS
@@ -45,13 +46,20 @@ def registration(args, seal, bins):
     # and CampusBogie. The two walkers have no prefab.
     paths = {KITS+k+'.asset' for k in levels}
     related = set()
+    catalogue = lod.read(source)
     if name in kit_buffers.WALKERS:
-        require(set(levels)=={Path(p).stem for p in seal['files'] if p.startswith(KITS+name+'_LOD')
-                              and p.endswith('.asset')}, 'Wrong walker inventory')
+        require(tuple(levels)==catalogue.keys(name), 'Wrong walker inventory')
     else:
         paths.add(KITS+name+'.prefab')
         tree = prefab.hierarchy(source/KITS,name)
         require(set(levels)==tree['bindings'].keys(), 'Wrong prefab or incomplete level inventory')
+        for key,entry in tree['bindings'].items():
+            part,level = key.rsplit('_LOD',1)
+            group = entry['lod']
+            policy = catalogue.policy(part)
+            require(int(level) in catalogue.levels(part) and group['level']==int(level)
+                    and group['screenRelativeHeight']==policy['thresholds'][int(level)],
+                    'Changed LOD binding '+key)
         valley = Path(KITS).parent
         related.update(str(valley/(m['name']+'.mat')) for b in tree['bindings'].values()
                        for m in b['materials'] if not m.get('builtin'))
@@ -109,6 +117,11 @@ def check_exchange(folder, spec, native):
         require(all(i<n for i, in struct.iter_unpack('<H',indices)), 'Out-of-range Blender index '+key)
         fields = channels(key,vertices,indices)
         edits = sorted(k for k,h in fields.items() if h!=old['attributes'][k])
+        part,level = key.rsplit('_LOD',1)
+        segments = spec['lod']['kits'][part].get('parts')
+        if segments:
+            require('indices' not in edits and len(indices)==2*segments[int(level)]['total'],
+                    'Changed movement partition '+key)
         if edits:
             observed[key] = edits
             layout = '<22f' if kit_buffers.stride(key)==88 else '<6f4x4f'

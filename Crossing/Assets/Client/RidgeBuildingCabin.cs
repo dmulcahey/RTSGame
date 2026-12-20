@@ -134,8 +134,9 @@ namespace Crossing
             int height = publicCar ? door.Height!.Value : 0;
             var key = (source,stop,publicCar,width,height);
             if (variants.TryGetValue(key,out var instance)) return instance;
-            bool lowDeck = publicCar && source.name == "PublicLift_LOD1";
             var vertices = source.vertices;
+            bool lowDeck = publicCar && source.name.StartsWith("PublicLift_LOD",StringComparison.Ordinal)
+                && !Array.Exists(vertices,p => Mathf.Abs(p.y-RidgeKit.PublicDeck)<.0001f);
             for (int i=0;i<vertices.Length;i++)
             {
                 var p = stop > 0 ? Guide(vertices[i],stop) : Entrance(vertices[i],width);
@@ -151,7 +152,7 @@ namespace Crossing
 
         private Vector3 Interior(Vector3 p,bool lowDeck)
         {
-            // LOD1 omits the upper floor disc. Bring its exposed base up
+            // Some levels omit the upper floor disc. Bring the exposed base up
             // to the same walking surface. Keep the full-detail discs apart.
             if (lowDeck && Mathf.Abs(p.y-.261f)<.0001f) p.y = RidgeKit.PublicDeck;
             // Compress only the roof courses. The field cars instead grow

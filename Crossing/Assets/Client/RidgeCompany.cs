@@ -17,33 +17,50 @@ namespace Crossing
         // at this scale, leaving .112 m between envelopes at 1.8 m pitch.
         // Scale travel with the legs.
         internal const float Scale = .75f;
+        internal const float AssistHysteresis = .85f;
         internal static bool Armoured(Hull kind, Side side) =>
             kind == Hull.Heavy || (kind == Hull.Patrol && side == Side.FarShore);
         private const int Hidden = -2, Shadow = -1;
-        private readonly Mesh[] custodians = Chassis(false), farShore = Chassis(true);
-        private static Mesh[] Chassis(bool farShore) => new[]
+        private sealed class Chassis
         {
-            WalkerFactory.Ridge(farShore, 0), WalkerFactory.Ridge(farShore, 1), WalkerFactory.Ridge(farShore, 2)
-        };
+            internal readonly Mesh[] Levels;
+            internal readonly RidgeLod.Profile Policy;
+            internal readonly Bounds Sweep;
+            internal readonly int Articulated;
+
+            internal Chassis(bool heavy, bool shore)
+            {
+                string side = shore ? "FS" : "CU";
+                string key = heavy ? "Heavy" + side : WalkerFactory.RidgeKey(shore);
+                Policy = RidgeLod.For(key);
+                Levels = new Mesh[Policy.Count];
+                // A motion class can span several geometry levels. Use the
+                // cheapest articulated option for the small-viewport assist.
+                Articulated = Array.FindLastIndex(Policy.motion, mode => mode == 1);
+                for (int i = 0; i < Levels.Length; i++)
+                {
+                    var mesh = heavy ? Resources.Load<Mesh>("Valley/Kits/Heavy" + side + "_LOD" + i)
+                        : WalkerFactory.Ridge(shore,i);
+                    if (!mesh) throw new InvalidOperationException("Missing chassis " + key + "_LOD" + i);
+                    Levels[i] = mesh;
+                }
+                // A conservative envelope stays stable through tier changes.
+                var sweep = Levels[0].bounds;
+                for (int i = 1; i < Levels.Length; i++) sweep.Encapsulate(Levels[i].bounds);
+                Sweep = sweep;
+            }
+        }
+        private readonly Chassis custodians = new(false,false), farShore = new(false,true);
+        private readonly Chassis heavyCU = new(true,false), heavyFS = new(true,true);
+        private Chassis Body(bool heavy, Side side) => heavy
+            ? (side == Side.FarShore ? heavyFS : heavyCU)
+            : (side == Side.FarShore ? farShore : custodians);
         private readonly Material cobalt = WalkerFactory.Paint(false);
         private readonly Material gold = WalkerFactory.Paint(true);
-        private readonly Mesh[] heavyCU = Heavy(false), heavyFS = Heavy(true);
         private readonly Material ivory = WalkerFactory.HeavyPaint(false), basalt = WalkerFactory.HeavyPaint(true);
-        private static Mesh[] Heavy(bool shore)
-        {
-            var meshes = new Mesh[3];
-            for (int level = 0; level < meshes.Length; level++)
-            {
-                string path = "Valley/Kits/Heavy" + (shore ? "FS" : "CU") + "_LOD" + level;
-                meshes[level] = Resources.Load<Mesh>(path);
-                if (!meshes[level]) throw new InvalidOperationException("Missing chassis " + path);
-            }
-            return meshes;
-        }
-        private readonly Bounds swept, heavySweep;
         private readonly View main = new View(), river = new View();
         private readonly Dictionary<Mesh,RidgeRampSupport.Pads> pads=new();
-        private readonly List<(RidgeRampSupport[] deck,Matrix4x4 inverse,bool deployed)> decks=new();
+        private readonly List<(RidgeRampSupport? direct,RidgeRampSupport? reflection,Matrix4x4 inverse,bool deployed)> decks=new();
         private bool reflecting;
 
         // Main lens only. MirrorOnly and ShadowOnly are disjoint subsets of Culled.
@@ -62,15 +79,6 @@ namespace Crossing
             RidgeCondition.Bind(gold,false,Side.FarShore);
             RidgeCondition.Bind(ivory,true,Side.Custodians);
             RidgeCondition.Bind(basalt,true,Side.FarShore);
-            // Keep one conservative envelope through LOD changes and turns.
-            Bounds allLevels = custodians[0].bounds;
-            foreach (Mesh mesh in custodians) allLevels.Encapsulate(mesh.bounds);
-            foreach (Mesh mesh in farShore) allLevels.Encapsulate(mesh.bounds);
-            swept = allLevels;
-            allLevels = heavyCU[0].bounds;
-            foreach (Mesh mesh in heavyCU) allLevels.Encapsulate(mesh.bounds);
-            foreach (Mesh mesh in heavyFS) allLevels.Encapsulate(mesh.bounds);
-            heavySweep = allLevels;
         }
 
         public void Begin(Camera lens, Camera mirror)
@@ -105,7 +113,8 @@ namespace Crossing
             flight.w = -fit.Body.x / fit.Body.z;
             // Project the actual animated mesh bounds onto world axes, including
             // toe travel through a turn. One test per actor precedes batching.
-            Bounds envelope = heavy ? heavySweep : swept;
+            var body = Body(heavy,faction);
+            Bounds envelope = body.Sweep;
             Vector3 size = envelope.size;
             var bounds = new Bounds(pose.MultiplyPoint3x4(envelope.center), new Vector3(
                 Mathf.Abs(pose.m00) * size.x + Mathf.Abs(pose.m01) * size.y + Mathf.Abs(pose.m02) * size.z,
@@ -117,13 +126,13 @@ namespace Crossing
             // taller walker. Use the short side of the swept footprint for
             // the limited detail slots, before yaw inflates the world AABB.
             float breadth = Mathf.Min(size.x * fit.Body.x, size.z * fit.Body.z);
-            int direct = main.Submit(faction, bounds, walker, breadth);
-            int reflected = reflecting ? river.Submit(faction, bounds, walker) : Hidden;
+            int direct = main.Submit(faction, bounds, walker, body, breadth);
+            int reflected = reflecting ? river.Submit(faction, bounds, walker, body) : Hidden;
             switch (direct)
             {
                 case 0: Close++; break;
                 case 1: Medium++; break;
-                case 2: Far++; break;
+                case >= 2: Far++; break;
                 default:
                     Culled++;
                     if (reflected >= 0) MirrorOnly++;
@@ -152,20 +161,20 @@ namespace Crossing
 
         // A heel may be on the plate while the actor is still on the land
         // roster. Resolve support after submitting both sets to each lens.
-        internal void Ground(RidgeRampSupport[] deck,Matrix4x4 inverse,bool deployed) =>
-            decks.Add((deck,inverse,deployed));
+        internal void Ground(RidgeRampSupport.Deck deck,Matrix4x4 inverse,bool deployed) =>
+            decks.Add((main.Receiver(deck),reflecting ? river.Receiver(deck) : null,inverse,deployed));
 
-        private Vector4 Contact(in Walker walker,Mesh mesh,int lod)
+        private Vector4 Contact(in Walker walker,Mesh mesh,bool mirror)
         {
-            if(lod<2)
-                foreach(var item in decks)
-                {
-                    var local=item.inverse*walker.Pose;
-                    var surface=item.deck[lod];
-                    if(!surface.Near(local,item.deployed)) continue;
-                    if(!pads.TryGetValue(mesh,out var feet)) pads[mesh]=feet=new(mesh);
-                    return surface.Solve(feet,local,walker.Plane,walker.Flight,item.deployed);
-                }
+            foreach(var item in decks)
+            {
+                var surface=mirror ? item.reflection : item.direct;
+                if(surface==null) continue;
+                var local=item.inverse*walker.Pose;
+                if(!surface.Near(local,item.deployed)) continue;
+                if(!pads.TryGetValue(mesh,out var feet)) pads[mesh]=feet=new(mesh);
+                return surface.Solve(feet,local,walker.Plane,walker.Flight,item.deployed);
+            }
             return default;
         }
 
@@ -174,7 +183,7 @@ namespace Crossing
             internal Matrix4x4 Pose;
             internal bool Heavy;
             internal int Serial, Next;
-            internal Vector4 Plane, Flight, Support;
+            internal Vector4 Plane, Flight;
             internal float Stride, Motion, Loss;
         }
 
@@ -195,7 +204,7 @@ namespace Crossing
             private readonly Vector4[] contacts = new Vector4[RidgeCapacity.DrawBatch], flights = new Vector4[RidgeCapacity.DrawBatch];
             private static readonly int Motion = Shader.PropertyToID("_Motion");
             private readonly Plane[] planes = new Plane[6];
-            private Dictionary<int,byte> previous = new(Capacity), current = new(Capacity);
+            private Dictionary<(int serial, Side side, bool heavy),int> previous = new(Capacity), current = new(Capacity);
             private readonly Walker[] instances = new Walker[Capacity];
             private readonly Dictionary<(int x, int z, Side side, int lod, bool shadow, bool heavy), int> cells =
                 new Dictionary<(int, int, Side, int, bool, bool), int>(Capacity);
@@ -205,8 +214,8 @@ namespace Crossing
             private readonly float[] losses = new float[RidgeCapacity.DrawBatch];
             private Camera lens = null!;
             private Vector3 eye, forward;
-            private float focalPixels, detailedHeight, articulatedHeight;
-            private bool orthographic;
+            private float focalPixels, focalRelative, detailedHeight, articulatedHeight;
+            private bool orthographic, mirror;
             private int count;
 
             internal void Clear()
@@ -225,11 +234,15 @@ namespace Crossing
                 count = 0;
                 (previous,current) = (current,previous);
                 current.Clear();
+                if (lens != camera) previous.Clear();
                 lens = camera;
+                mirror = !primary;
                 eye = camera.transform.position;
                 forward = camera.transform.forward;
                 orthographic = camera.orthographic;
-                focalPixels = .5f * camera.pixelHeight * Mathf.Abs(camera.projectionMatrix.m11);
+                float focal = .5f * Mathf.Abs(camera.projectionMatrix.m11);
+                focalPixels = focal * camera.pixelHeight;
+                focalRelative = focal * QualitySettings.lodBias;
                 // Use the same screen-height bias as the prefab LODGroups.
                 // The reflected image and offscreen casters keep their former
                 // cutoffs. Never demote an existing high-resolution inspection.
@@ -241,7 +254,10 @@ namespace Crossing
                 GeometryUtility.CalculateFrustumPlanes(camera, planes);
             }
 
-            internal int Submit(Side faction, Bounds bounds, Walker walker, float breadth = 0)
+            internal RidgeRampSupport? Receiver(RidgeRampSupport.Deck deck) =>
+                deck.For(eye,focalRelative,orthographic);
+
+            internal int Submit(Side faction, Bounds bounds, Walker walker, Chassis body, float breadth = 0)
             {
                 bool visible = GeometryUtility.TestPlanesAABB(planes, bounds);
                 if (!visible)
@@ -256,27 +272,36 @@ namespace Crossing
                 Vector3 center = bounds.center;
                 float depth = orthographic ? 1 : Mathf.Max(.01f, Vector3.Dot(forward, center - eye));
                 float pixelsPerMetre = focalPixels / depth;
-                float pixels = bounds.size.y * pixelsPerMetre;
+                var profile = body.Policy;
+                float projected = bounds.size.y * (profile.Pixels ? pixelsPerMetre : focalRelative / depth);
                 // Hysteresis follows the unit's ID across cells, regardless of
                 // submission order. Full rig for inspection, articulated hull
                 // at command scale, cut-down silhouette only at tiny sizes.
                 // Only a submission on the immediately preceding frame can
                 // supply hysteresis. Recruits need no fixed fleet index.
-                previous.TryGetValue(walker.Serial,out byte prior);
-                float close = prior == 1 ? 144 : 168;
-                float medium = prior == 3 ? 17 : 14;
-                if (visible) medium = Mathf.Min(medium, articulatedHeight * (prior == 2 || prior == 1 ? .85f : 1));
-                int lod = pixels >= close ? 0 : pixels >= medium ? 1 : 2;
+                var identity = (walker.Serial,faction,walker.Heavy);
+                if (!previous.TryGetValue(identity,out int prior)) prior = -1;
+                int lod = profile.Select(projected,prior,!visible,mirror);
+                if (lod == profile.Count)
+                {
+                    current[identity] = lod;
+                    return Hidden;
+                }
+                if (visible && !mirror && profile.Pixels && body.Articulated >= 0 && lod > body.Articulated &&
+                    projected >= articulatedHeight * (prior >= 0 && prior <= body.Articulated ? AssistHysteresis : 1))
+                    lod = body.Articulated;
                 int x = Mathf.FloorToInt(center.x / 12), z = Mathf.FloorToInt(center.z / 12);
                 int index = count++;
                 instances[index] = walker;
-                if (visible && lod == 1 &&
-                    Mathf.Max(bounds.size.y, breadth) * pixelsPerMetre >= detailedHeight * (prior == 1 ? .85f : 1))
+                // The inspection budget upgrades only the immediate neighbour
+                // of the finest level. A distant proxy never skips a tier.
+                if (visible && !mirror && profile.Pixels && lod == 1 &&
+                    Mathf.Max(bounds.size.y, breadth) * pixelsPerMetre >= detailedHeight * (prior == 0 ? AssistHysteresis : 1))
                 {
                     // Prioritize the formation under the reticle. Break ties by
                     // stable ID and favour the last frame through small pans.
                     float cost = (center - eye - forward * depth).sqrMagnitude + .04f * depth * depth;
-                    detail.Add((prior == 1 ? cost * .9f : cost, walker.Serial, index, x, z, faction));
+                    detail.Add((prior == 0 ? cost * .9f : cost, walker.Serial, index, x, z, faction));
                 }
                 else Group(index, x, z, faction, lod, !visible);
                 return visible ? lod : Shadow;
@@ -298,7 +323,7 @@ namespace Crossing
             private void Group(int index, int x, int z, Side faction, int lod, bool shadow)
             {
                 ref var walker = ref instances[index];
-                current[walker.Serial] = (byte)(lod + 1);
+                current[(walker.Serial,faction,walker.Heavy)] = lod;
                 var cell = (x, z, faction, lod, shadow, walker.Heavy);
                 walker.Next = cells.TryGetValue(cell, out int head) ? head : -1;
                 cells[cell] = index;
@@ -310,9 +335,11 @@ namespace Crossing
                 {
                     var cell = pair.Key;
                     bool shore = cell.side == Side.FarShore;
-                    Mesh[] levels = cell.heavy ? (shore ? company.heavyFS : company.heavyCU)
-                        : (shore ? company.farShore : company.custodians);
-                    var hull = levels[cell.lod];
+                    var body = company.Body(cell.heavy,cell.side);
+                    Mesh[] levels = body.Levels;
+                    // Current assets cast in the same draw. Only split the
+                    // shadow pass when the policy requests a cheaper mesh.
+                    int caster = Math.Max(cell.lod,body.Policy.shadow);
                     // Unity derives a tight combined bound per occupied cell.
                     // Layer 8 also keeps the walkers out of the static deck probe.
                     Material paint = cell.heavy ? (shore ? company.basalt : company.ivory)
@@ -320,30 +347,43 @@ namespace Crossing
                     var draw = new RenderParams(paint)
                     {
                         camera = lens, layer = 8, matProps = properties,
-                        shadowCastingMode = cell.shadow ? ShadowCastingMode.ShadowsOnly : ShadowCastingMode.On,
+                        shadowCastingMode = cell.shadow ? ShadowCastingMode.ShadowsOnly
+                            : caster == cell.lod ? ShadowCastingMode.On : ShadowCastingMode.Off,
                         receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
                     };
-                    int n = 0;
-                    for (int i = pair.Value; i >= 0; i = instances[i].Next)
+                    Batch(company,draw,levels[cell.lod],body.Policy.motion[cell.lod],pair.Value);
+                    if (!cell.shadow && caster != cell.lod)
                     {
-                        ref Walker walker = ref instances[i];
-                        poses[n] = walker.Pose;
-                        serial[n] = walker.Serial;
-                        stride[n] = walker.Stride;
-                        losses[n] = walker.Loss;
-                        contacts[n]=walker.Plane;
-                        flights[n]=walker.Flight;
-                        if(company.decks.Count>0) walker.Support=company.Contact(walker,hull,cell.lod);
-                        supports[n]=walker.Support;
-                        motion[n++] = walker.Motion;
-                        if (n == poses.Length)
-                        {
-                            Submit(draw,hull,n);
-                            n = 0;
-                        }
+                        draw.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
+                        Batch(company,draw,levels[caster],body.Policy.motion[caster],pair.Value);
                     }
-                    if (n != 0) Submit(draw,hull,n);
                 }
+            }
+
+            private void Batch(RidgeCompany company,RenderParams draw,Mesh hull,int motionClass,int head)
+            {
+                // Class 2 has no articulated pads, regardless of tier index.
+                bool articulated = motionClass != 2;
+                bool support = articulated && company.decks.Count>0;
+                int n = 0;
+                for (int i = head; i >= 0; i = instances[i].Next)
+                {
+                    ref Walker walker = ref instances[i];
+                    poses[n] = walker.Pose;
+                    serial[n] = walker.Serial;
+                    stride[n] = walker.Stride;
+                    losses[n] = walker.Loss;
+                    contacts[n] = walker.Plane;
+                    flights[n] = walker.Flight;
+                    supports[n] = support ? company.Contact(walker,hull,mirror) : default;
+                    motion[n++] = articulated ? walker.Motion : 0;
+                    if (n == poses.Length)
+                    {
+                        Submit(draw,hull,n);
+                        n = 0;
+                    }
+                }
+                if (n != 0) Submit(draw,hull,n);
             }
 
             // A draw limit is independent of the authoritative roster.

@@ -184,8 +184,70 @@ def new_path(path):
             'Use a fresh absolute destination outside the checkout with an existing parent')
 
 
+def derive(args):
+    """Draft an owned overlay. Only its new, privately seeded native levels may change."""
+    import lod_stage
+    import portable
+
+    before = setup(args.name)
+    bind(before, MASTERS)
+    if args.master:
+        master(before, args.master)
+    plan = json.loads(args.plan.read_bytes(), object_pairs_hook=unique) if args.plan else {}
+    require(not args.plan or set(plan) == {'profiles', 'generate'} and
+            isinstance(plan['generate'], dict) and plan['profiles'], 'Supply profiles and generation settings')
+    with tempfile.TemporaryDirectory(dir=args.out.parent, prefix='kit-tiers-') as tmp:
+        tmp = Path(tmp)
+        draft = tmp/'draft'
+        draft.mkdir()
+        if plan:
+            new = lod_stage.extend(ROOT, draft, args.name, plan['profiles'])
+            patch = new.pop('changes')
+        else:
+            new = {k: before[k] for k in ('nodes', 'bindings')}
+            patch = {}
+        pins = dict(before['inputs'])
+        pins.update({k: r['after'] for k, r in patch.items() if k != lod.SOURCE})
+        after = dict(new, name=args.name, levels=sorted(new['bindings']), previous=before,
+                     inputs=pins, generate=plan.get('generate', {}))
+        new_keys = set(after['levels'])-set(before['levels'])
+        require(new_keys == after['generate'].keys(), 'Declare a generator for each additional tier only')
+        built = job(('derive', [after], tmp/'build', 'authored'))
+        source = draft/(args.name+'.blend')
+        portable.clean(built/source.name, source)
+        master(after, source)
+        # Open the actual clean result, including original manual overrides, in a separate process.
+        bins = job(('export', [after], tmp/'read', 'authored'))
+        files, changed = {}, []
+        for key in after['levels']:
+            filename = key+'.bin'
+            blob = (bins/filename).read_bytes()
+            decode(blob, key)
+            files[filename] = digest(blob)
+            if key in new_keys:
+                require(blob != native(draft/KITS.relative_to(ROOT)/(key+'.asset')), 'Unchanged draft '+key)
+            elif blob != native(KITS/(key+'.asset')):
+                require(args.master is not None, 'Earlier level changed unexpectedly '+key)
+                changed.append(key)
+        require(sha(Path(before['file'])) == before['blend_sha256'] and
+                inputs(args.name, before['levels']) == before['inputs'], 'Changed source while deriving tiers')
+        bins.rename(draft/'bin')
+        data = {'overlay.json':patch, args.name+'.json':manifest(after),
+                'proof.json':dict(name=args.name, blend_sha256=after['blend_sha256'], files=files)}
+        for filename, item in data.items():
+            with (draft/filename).open('x') as f:
+                json.dump(item, f, sort_keys=True, indent=2)
+                f.write('\n')
+        new_path(args.out)
+        draft.rename(args.out)
+        return dict(name=args.name, new=sorted(new_keys), changed=changed, levels=len(files),
+                    blend_sha256=after['blend_sha256'], verification='Blender only. Reopen in Unity before adoption.')
+
+
 def execute(args):
     new_path(args.out)
+    if args.action == 'derive':
+        return derive(args)
     if args.proof:
         new_path(args.proof)
         require(args.out != args.proof, 'Use a separate proof file')
@@ -235,6 +297,12 @@ def execute(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest='action', required=True)
+    p = subs.add_parser('derive', help='Add lower levels or refresh generated levels without editing overrides.')
+    p.add_argument('name')
+    p.add_argument('--out', type=Path, required=True, help='New absolute private directory')
+    p.add_argument('--plan', type=Path, help='Append levels using the named profiles and recipes')
+    p.add_argument('--master', type=Path, help='Absolute edited copy, preserving the filename')
+    p.set_defaults(proof=None)
     for action, desc in (('extract', 'Recover into new private masters and compare decoded output.'),
                          ('verify', 'Reopen registered masters and compare with current native levels.'),
                          ('export', 'Export one selected editable master for the KitTransfer adapter.')):

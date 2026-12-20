@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1]/'Atlas')]
 import mesh_policy
 import portable
+import kit_levels
 from kit_buffers import HEADER, decode, digest, require, stride
 
 AXES = [0, 2, 1]  # Reflect Y/Z, reversing the triangle order below.
@@ -261,7 +262,7 @@ def read_geometry(mesh, mode):
     return HEADER.pack(n, len(order))+data.tobytes()+indices.tobytes()
 
 
-def export(plan, master, out, mode):
+def read_objects(plan, master, mode):
     bpy.ops.wm.open_mainfile(filepath=str(master), load_ui=False, use_scripts=False)
     scene = bpy.context.scene
     require(scene.name == plan['name'] and scene.get('ridge_format') == 1 and
@@ -273,7 +274,7 @@ def export(plan, master, out, mode):
             set(objects) == {r['name'] for r in plan['nodes']} and
             {mesh.name for mesh in bpy.data.meshes} == set(plan['bindings']),
             'Changed assembly, static figure or unexpected geometry')
-    placed = {}
+    placed, raw = {}, {}
     for row in plan['nodes']:
         name, key = row['name'], row['mesh']
         obj = objects[name]
@@ -295,8 +296,28 @@ def export(plan, master, out, mode):
                     len(obj.material_slots) == 1 and obj.material_slots[0].material and
                     obj.material_slots[0].material.name == material_name(binding) and
                     obj.get('ridge_level') == binding['lod']['level'], key+' changed material or mesh binding')
-            with (out/(key+'.bin')).open('xb') as stream:
-                stream.write(read_geometry(mesh, mode))
+            raw[key] = read_geometry(mesh, mode)
+    return objects, raw
+
+
+def export(plan, master, out, mode):
+    objects, raw = read_objects(plan, master, mode)
+    kit_levels.check(objects, raw)
+    for key, blob in raw.items():
+        with (out/(key+'.bin')).open('xb') as stream:
+            stream.write(blob)
+
+
+def derive(plan, out):
+    before = plan['previous']
+    _, raw = read_objects(before, Path(before['file']), 'authored')
+    kit_levels.build(before, plan, plan['generate'], raw, sys.modules[__name__])
+    bpy.context.preferences.filepaths.save_version = 0
+    portable.prepare(bpy)
+    output = out/(plan['name']+'.blend')
+    require(not output.exists(), 'Private master already exists')
+    result = bpy.ops.wm.save_as_mainfile(filepath=str(output), compress=True, relative_remap=False)
+    require(result == {'FINISHED'}, 'Cannot save '+str(output))
 
 
 def run(batch):
@@ -305,6 +326,8 @@ def run(batch):
             out = Path(batch['out'])
             if batch['action'] == 'extract':
                 create(plan, Path(batch['input']), out)
+            elif batch['action'] == 'derive':
+                derive(plan, out)
             else:
                 export(plan, Path(plan['file']), out, batch['normals'])
         except Exception as exc:

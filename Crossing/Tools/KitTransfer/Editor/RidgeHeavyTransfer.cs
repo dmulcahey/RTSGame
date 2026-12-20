@@ -28,32 +28,43 @@ namespace Crossing.Editor
             return BitConverter.ToString(sha.ComputeHash(input)).Replace("-","").ToLowerInvariant();
         }
 
+        private static IEnumerable<(string name,int level,int joint)> Levels()
+        {
+            foreach (string name in new[] {"HeavyCU","HeavyFS"})
+            {
+                var profile = RidgeLod.For(name);
+                for (int level=0; level<profile.Count; level++)
+                {
+                    int motion = profile.motion[level];
+                    // WalkerPose reads a negative flag for articulated Heavy links.
+                    yield return (name,level,motion==2 ? 2 : -1-motion);
+                }
+            }
+        }
+
         // Check the entire cohort before changing any asset. Mesh bounds only.
         private static Dictionary<string,Bounds> ReadBounds(string folder)
         {
             var inputs = new[] { Digest("Assets/Walkers/WalkerFactory.cs"),
                 Digest("Assets/Walkers/Resources/WalkerPose.hlsl"), Digest("Assets/Client/RidgeMotion.cs") };
             var result = new Dictionary<string,Bounds>();
-            foreach (string faction in new[] {"CU","FS"})
+            foreach (var (name,level,joint) in Levels())
             {
-                for (int level=0; level<3; level++)
-                {
-                    string key = $"Heavy{faction}_LOD{level}";
-                    var path = Path.Combine(folder,key+".bounds.json");
-                    var e = JsonUtility.FromJson<Envelope>(File.ReadAllText(path));
-                    if (e == null || e.version != 1 || e.key != key || e.samples < (level==2 ? 1 : 13) ||
-                        e.sha256 != Digest(Path.Combine(folder,key+".bin")) ||
-                        e.rig.Length!=3 || e.center.Length!=3 || e.size.Length!=3 || e.required.Length!=3)
-                        throw new InvalidDataException("Missing or stale motion envelope "+key);
-                    for (int i=0; i<3; i++)
-                        if (inputs[i]!=e.rig[i] || !(e.required[i]>0 && e.size[i]>=2*e.required[i] && e.size[i]<10))
-                            throw new InvalidDataException("Stale rig or invalid motion extent "+key);
-                    var center = new Vector3(e.center[0],e.center[1],e.center[2]);
-                    var size = new Vector3(e.size[0],e.size[1],e.size[2]);
-                    if (center != new Vector3(0,.43f,0) || (level>0 && size!=result[$"Heavy{faction}_LOD0"].size))
-                        throw new InvalidDataException("Inconsistent motion envelope "+key);
-                    result.Add(key,new Bounds(center,size));
-                }
+                string key = $"{name}_LOD{level}";
+                var path = Path.Combine(folder,key+".bounds.json");
+                var e = JsonUtility.FromJson<Envelope>(File.ReadAllText(path));
+                if (e == null || e.version != 1 || e.key != key || e.samples < (joint>0 ? 1 : 13) ||
+                    e.sha256 != Digest(Path.Combine(folder,key+".bin")) ||
+                    e.rig.Length!=3 || e.center.Length!=3 || e.size.Length!=3 || e.required.Length!=3)
+                    throw new InvalidDataException("Missing or stale motion envelope "+key);
+                for (int i=0; i<3; i++)
+                    if (inputs[i]!=e.rig[i] || !(e.required[i]>0 && e.size[i]>=2*e.required[i] && e.size[i]<10))
+                        throw new InvalidDataException("Stale rig or invalid motion extent "+key);
+                var center = new Vector3(e.center[0],e.center[1],e.center[2]);
+                var size = new Vector3(e.size[0],e.size[1],e.size[2]);
+                if (center != new Vector3(0,.43f,0) || (level>0 && size!=result[$"{name}_LOD0"].size))
+                    throw new InvalidDataException("Inconsistent motion envelope "+key);
+                result.Add(key,new Bounds(center,size));
             }
             return result;
         }
@@ -117,7 +128,7 @@ namespace Crossing.Editor
             asset.bounds = motionBounds;
         }
 
-        private static void Inspect(Mesh mesh, int level)
+        private static void Inspect(Mesh mesh, int joint)
         {
             string key = mesh.name;
             RidgeVertexLayout.Walker.CheckNative(mesh);
@@ -127,7 +138,7 @@ namespace Crossing.Editor
             int flags = 0, limbs = 0;
             foreach (var v in links)
             {
-                if (v.w != (level == 2 ? 2 : -1-level)) throw new InvalidDataException(key);
+                if (v.w != joint) throw new InvalidDataException(key+" wrong motion class");
                 if (v.x == 0)
                 {
                     if (v.y != 0 || v.z != 0) throw new InvalidDataException(key+" fixed link");
@@ -151,48 +162,45 @@ namespace Crossing.Editor
             var folder = Environment.GetEnvironmentVariable("HEAVY_SOURCE");
             var envelopes = ReadBounds(folder);
             var sources = new List<Mesh>();
-            var targets = new List<(Mesh target,string path,string guid,string metadata)>();
+            var targets = new List<(Mesh target,string path,string guid,string metadata,int joint)>();
             var seen = new HashSet<string>();
             try
             {
-                // Validate all six streams, native identities and tier ordering before
+                // Validate every stream, native identity and tier ordering before
                 // writing. The independent reopen uses the same signed inputs.
-                foreach (string faction in new[] {"CU","FS"})
+                int previous = int.MaxValue;
+                foreach (var (name,level,joint) in Levels())
                 {
-                    int previous = int.MaxValue;
-                    for (int level = 0; level < 3; level++)
-                    {
-                        string key = $"Heavy{faction}_LOD{level}";
-                        string path = "Assets/Valley/Resources/Valley/Kits/" + key + ".asset";
-                        var target = AssetDatabase.LoadAssetAtPath<Mesh>(path);
-                        if (!target || target.name!=key || !target.isReadable ||
-                            Resources.Load<Mesh>("Valley/Kits/"+key)!=target ||
-                            !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(target,out string id,out long local) ||
-                            !seen.Add(id) || AssetDatabase.GUIDToAssetPath(id)!=path || local!=4300000 ||
-                            (export && (!AssetDatabase.IsOpenForEdit(path) || EditorUtility.IsDirty(target) ||
-                            (File.GetAttributes(path) & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint))!=0)))
-                            throw new InvalidDataException(key+" missing or changed destination");
-                        targets.Add((target,path,id,Digest(path+".meta")));
-                        var source = new Mesh { name = key };
-                        sources.Add(source);
-                        ReadSource(Path.Combine(folder,key+".bin"),source,envelopes[key]);
-                        Inspect(source,level);
-                        if (source.vertexCount>=previous) throw new InvalidDataException(key+" tier order");
-                        previous = source.vertexCount;
-                    }
+                    string key = $"{name}_LOD{level}";
+                    string path = "Assets/Valley/Resources/Valley/Kits/" + key + ".asset";
+                    var target = AssetDatabase.LoadAssetAtPath<Mesh>(path);
+                    if (!target || target.name!=key || !target.isReadable ||
+                        Resources.Load<Mesh>("Valley/Kits/"+key)!=target ||
+                        !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(target,out string id,out long local) ||
+                        !seen.Add(id) || AssetDatabase.GUIDToAssetPath(id)!=path || local!=4300000 ||
+                        (export && (!AssetDatabase.IsOpenForEdit(path) || EditorUtility.IsDirty(target) ||
+                        (File.GetAttributes(path) & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint))!=0)))
+                        throw new InvalidDataException(key+" missing or changed destination");
+                    targets.Add((target,path,id,Digest(path+".meta"),joint));
+                    var source = new Mesh { name = key };
+                    sources.Add(source);
+                    ReadSource(Path.Combine(folder,key+".bin"),source,envelopes[key]);
+                    Inspect(source,joint);
+                    if (level>0 && source.vertexCount>=previous) throw new InvalidDataException(key+" tier order");
+                    previous = source.vertexCount;
                 }
 
                 for (int i = 0; i < sources.Count; i++)
                 {
                     var source = sources[i];
-                    var (mesh,path,id,metadata) = targets[i];
+                    var (mesh,path,id,metadata,joint) = targets[i];
                     if (export && !RidgeVertexLayout.Same(mesh,source))
                     {
                         EditorUtility.CopySerialized(source,mesh);
                         EditorUtility.SetDirty(mesh);
                         AssetDatabase.SaveAssetIfDirty(mesh);
                     }
-                    Inspect(mesh,i%3);
+                    Inspect(mesh,joint);
                     if (!RidgeVertexLayout.Same(mesh,source) || mesh.indexFormat!=IndexFormat.UInt16 ||
                         Digest(path+".meta")!=metadata || AssetDatabase.AssetPathToGUID(path)!=id)
                         throw new InvalidDataException(mesh.name+" native values, indices or identity differ from source");

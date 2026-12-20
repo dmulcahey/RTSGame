@@ -1,12 +1,12 @@
 # Authoring shared Ridge kits
 
-The shipped scene loads ordinary Unity prefabs from `Assets/Valley/Resources/Valley/Kits`. Edit an existing design there, keeping its asset IDs, material slots, sockets and LODs. These scripts preserve the initial geometry and let an isolated authoring copy check the assets. No game build or opening scene runs the transfer.
+Use Blender for new geometry and substantial changes. The game loads native Unity assets from `Assets/Valley/Resources/Valley/Kits`. Preserve their asset IDs, material slots, sockets and LODs. No game build or opening scene runs the transfer.
 
-For Heavy, Cutwater, Scout, Tower and PublicLift, [inspect the master, iterate in an owned copy and reopen independently](TRANSFER.md). Use the same procedure to recover an interrupted private fixture or trace indirect kit and material consumers. The tower C# candidate differs from the current native masters. Select it explicitly for a design comparison.
+For registered kits [export the Blender master and check its exact native changes](TRANSFER.md#transfer-a-registered-blender-master). Heavy and Cutwater use their [dedicated Blender writers](TRANSFER.md#offline-walkthrough). Work on private copies and reopen accepted candidates independently. [Trace indirect kit and material consumers](TRANSFER.md#find-indirect-uses) and review the actual assembled subject in play. Use the [scale and fit tools](../Scale.md) for supported proportional changes.
 
 ## In-progress designs
 
-These editable sources are for an isolated authoring copy. The current player keeps its existing models. Stage the building authors in `Assets/Valley` and the walker author in `Assets/Walkers`. Each uses the existing mesh builders in the same assembly. Keep the editor guards. Sizes are local to the authored model and the [field catalogue](../Scale.md) controls their placement in play.
+These earlier generators remain available for recovery and design comparisons in an isolated authoring copy. The tower C# candidate differs from the current native model. Keep its output separate. Stage the building authors in `Assets/Valley` and the walker author in `Assets/Walkers`. Each uses the existing mesh builders in the same assembly. Keep the editor guards. Sizes are local to the authored model and the [field catalogue](../Scale.md) controls their placement in play.
 
 | Design | Source and entry point | Detail levels |
 |---|---|---|
@@ -29,7 +29,9 @@ In Blender, omit the figure at source. Where a private reference must remain, se
 
 Keep the existing native mesh and material checks. The shared rigid transfer also counts inactive and nested renderers, checks their mesh identities and rejects undeclared attachments. Reopen the result and inspect all detail levels. Run `Crossing/Tools/python.sh --atlas Crossing/Tools/check_figures.py` in the complete checkout before delivery to check archived resource identities and dependencies.
 
-Use the Unity revision in `ProjectSettings/ProjectVersion.txt`. In a disposable authoring copy, put `RidgeWalkerGeometry.cs` in `Assets/Walkers`, the other `*Geometry.cs` sources in `Assets/Valley`, and the required Editor scripts in `Assets/Editor`. These folders target different assemblies. Refuse source collisions and compare hashes. For CU-W01, generate the [market profile streams](Blender/Market.md) and set `MARKET_SOURCE` before the market refresh, its clean verification or a fresh full export. The editable [Cutwater scene](Blender/Cutwater.blend) owns the current hull and glass. Use the [guarded adapter](TRANSFER.md) for current-master updates. For new keys the initial export requires empty destination paths for prefabs, meshes and their metadata.
+## Earlier authoring controls
+
+Use the Unity revision in `ProjectSettings/ProjectVersion.txt`. For these recovery checks only, put `RidgeWalkerGeometry.cs` in `Assets/Walkers`, the other `*Geometry.cs` sources in `Assets/Valley`, and the required Editor scripts in `Assets/Editor` of a disposable authoring copy. These folders target different assemblies. Refuse source collisions and compare hashes. For CU-W01, generate the [market profile streams](Blender/Market.md) and set `MARKET_SOURCE` before the market refresh, its clean verification or a fresh full export. The editable [Cutwater scene](Blender/Cutwater.blend) owns the current hull and glass. Use the [guarded adapter](TRANSFER.md) for current-master updates. For new keys the initial export requires empty destination paths for prefabs, meshes and their metadata.
 
 * In batch mode select `-executeMethod Crossing.Editor.RidgeKitTransfer.Export` once for new keys only. The existing release already contains the complete set. Do not repeat an export for existing keys.
 * Open a second batch session using `-executeMethod Crossing.Editor.RidgeKitTransfer.Verify`. This is the appropriate check for the existing release. It reopens each prefab, checks materials, socket transforms, shadows, native mesh links, UV streams and bounds, and records one line per LOD.

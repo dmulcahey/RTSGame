@@ -5,9 +5,13 @@ from mathutils import Vector
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'Atlas'))
 import mesh_policy
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from vertex_channels import CornerUVs
+from vertex_channels import CornerUVs, check_collections, collection_keys, heavy_joint, read_lod
+
+CATALOGUE=read_lod()
+
+
 def pack(c,graph):
- level=int(c.name[-1])
+ motion=heavy_joint(CATALOGUE,c.name)
  vertices={}
  indices=[]
  for ob in sorted(mesh_policy.parts(c.all_objects),key=lambda o:o.name):
@@ -37,7 +41,7 @@ def pack(c,graph):
      # Broad formed shoulders are painted surfaces. Restrict the
      # exposed wear mask to small chamfers rather than every slope.
      if ob.name.startswith('Lower tub'): edge*=.14
-     joint=(*link,(-1,-2,2)[level])
+     joint=(*link,motion)
      surface=(m.roughness,m.metallic,0,m['light'])
      detail=(edge,m['finish'],*uv.treatment(m,k))
      corner=(p.x,p.z,p.y,n.x,n.z,n.y,*m.diffuse_color,*joint,*surface,*detail)
@@ -57,8 +61,8 @@ def pack(c,graph):
 
 def export():
  dest=Path(sys.argv[-1])
- expected={f'Heavy{side}_LOD{lod}' for side in ('CU','FS') for lod in range(3)}
- assert {c.name for c in bpy.data.collections if c.name.startswith('Heavy')}==expected
+ expected=collection_keys(CATALOGUE,('HeavyCU','HeavyFS'))
+ check_collections(bpy.data.collections,expected)
  dest.mkdir()
  scene=bpy.context.scene
  scene.render.engine='CYCLES'
@@ -86,15 +90,14 @@ def export():
  for c in bpy.data.collections:
   c.hide_render=c.hide_viewport=True
  for c in bpy.data.collections:
-  if not c.name.startswith('Heavy'):continue
+  if c.name not in expected:continue
   c.hide_render=c.hide_viewport=False
-  level=int(c.name[-1])
   vertices,indices=pack(c,bpy.context.evaluated_depsgraph_get())
   with (dest/(c.name+'.bin')).open('wb') as out:
    out.write(struct.pack('<ii',len(vertices),len(indices)))
    for v in vertices: out.write(struct.pack('<22f',*v))
    out.write(struct.pack('<%dH'%len(indices),*indices))
-  for reverse in ([False,True] if level==0 else [False]):
+  for reverse in ([False,True] if c.name.endswith('_LOD0') else [False]):
    scene.view_layers[0].material_override=clay if not reverse else None
    scene.camera.location=(2.62,2.33*(-1 if reverse else 1),2.07)
    scene.camera.rotation_euler=(Vector((0,0,.446))-scene.camera.location).to_track_quat('-Z','Y').to_euler()
@@ -107,7 +110,7 @@ def export():
  sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'Atlas/motion'))
  from heavy_bounds import bake
  capture=os.environ.get('ATLAS_MOTION_CAPTURE')
- bake(dest,dest,Path(capture) if capture else None)
+ bake(dest,dest,Path(capture) if capture else None,catalogue=CATALOGUE)
 
 if __name__=='__main__':
  export()

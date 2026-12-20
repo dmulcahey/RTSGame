@@ -12,6 +12,33 @@ from unittest.mock import patch
 import transfer as t
 
 
+def copy_lod(root,source=t.ROOT):
+    dest = root/t.lod.SOURCE
+    dest.parent.mkdir(exist_ok=True,parents=True)
+    shutil.copyfile(source/t.lod.SOURCE,dest)
+
+
+def reseal(source):
+    path = source/t.workspace.SEAL
+    data = t.read(path)
+    data['files'] = t.workspace.files(source)
+    path.write_text(json.dumps(data))
+
+
+def set_count(source,name,count):
+    """Use an independent fixture profile to resize just one part."""
+    path = source/t.lod.SOURCE
+    data = t.read(path)
+    row, = [r for r in data['kits'] if r['name']==name]
+    profile, = [p for p in data['profiles'] if p['id']==row['profile']]
+    steps = [i/count for i in reversed(range(count))]
+    row['profile'] = 'test-'+name
+    data['profiles'] = [p for p in data['profiles'] if p['id']!=row['profile']]
+    data['profiles'].append(dict(profile,id=row['profile'],thresholds=steps,rise=steps,fall=steps,
+                                 shadow=count-1,reflection=count-1,motion=[0]*count))
+    path.write_text(json.dumps(data))
+
+
 class Guard(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -20,6 +47,7 @@ class Guard(unittest.TestCase):
         self.source = self.root/'sealed'
         # A workspace is private even when the caller's shell uses umask 022.
         self.source.mkdir(mode=0o700)
+        copy_lod(self.source)
         self.case = self.root/'case'
         self.kits = self.source/t.editor.KITS
         self.kits.mkdir(parents=True)
@@ -34,7 +62,7 @@ class Guard(unittest.TestCase):
         for author in t.editor.AUTHORS.values():
             (self.source/t.editor.TOOLS/author).write_text('source')
         for family in t.editor.FAMILIES|t.editor.NATIVE:
-            for i,key in enumerate(t.editor.keys(family)):
+            for i,key in enumerate(t.editor.keys(family,root=self.source)):
                 path = self.kits/(key+'.asset')
                 size = 3*(88 if family=='Heavy' else 44)
                 path.write_text(f'''--- !u!43 &4300000
@@ -68,13 +96,14 @@ class Guard(unittest.TestCase):
         fbx = exchange/'Cutwater.fbx'
         fbx.write_bytes(b'evaluated')
         t.write(exchange/'geometry.json',dict(sha256=t.sha(fbx),metresPerUnit=1,
-                payload=dict.fromkeys(t.editor.keys('Cutwater'),{})))
+                payload=dict.fromkeys(t.editor.keys('Cutwater',root=self.source),{})))
         return nullcontext(['fake'])
 
     def mock_engines(self):
         def writer(origin,attempt,family,exchange,pending=None,*,wait):
             kits = attempt/'editor'/t.editor.KITS
             shutil.copytree(origin/t.editor.KITS,kits)
+            copy_lod(attempt/'editor',origin)
             dest = kits/(self.key+'.asset')
             if pending:
                 shutil.copyfile(pending/dest.name,dest)
@@ -124,6 +153,7 @@ class Guard(unittest.TestCase):
 
         def stage(origin,root,*args):
             shutil.copytree(origin/t.editor.KITS,root/t.editor.KITS)
+            copy_lod(root,origin)
             (root/t.editor.FBX).parent.mkdir()
             (root/'Crossing/Library').mkdir()
             return {}
@@ -146,12 +176,14 @@ class Guard(unittest.TestCase):
                     root = kwargs['cwd'].parent
                     report = ''
                     if op!='Import':
-                        report = f'CUTWATER PASS mode={op.lower()} meshes=6\n'
+                        names = t.editor.keys('Cutwater',root=self.source)
+                        self.assertEqual(kwargs['env']['CROSSING_KIT_ORIGIN'],str(self.source))
+                        report = f'CUTWATER PASS mode={op.lower()} meshes={len(names)}\n'
                         if op=='Export':
                             report += 'sourceSHA256='+t.sha(root/t.editor.FBX)+'\n'
                             self.assertEqual(kwargs['env']['CROSSING_KIT_BASE'],','.join(
-                                k+'='+t.sha(self.kits/(k+'.asset')) for k in t.editor.keys('Cutwater')))
-                        for key in t.editor.keys('Cutwater'):
+                                k+'='+t.sha(self.kits/(k+'.asset')) for k in names))
+                        for key in names:
                             h = t.sha(root/(t.editor.KITS+key+'.asset'))
                             report += f'CUTWATER NATIVE {key} guid=a sha256={h}\n'
                     log.write_text(report)
@@ -220,7 +252,7 @@ class Guard(unittest.TestCase):
 
     def test_readonly_inspection_and_names(self):
         result = self.invoke('inspect')
-        self.assertEqual(len(result['levels']),6)
+        self.assertEqual(set(result['levels']),set(t.editor.keys('Cutwater')))
         self.assertEqual(t.workspace.files(self.source),self.before)
         self.assertFalse(self.case.exists())
         for item in ('../Bad=material','HeavyCU_LOD2=material','Cutwater_LOD2=unknown'):
@@ -233,9 +265,10 @@ class Guard(unittest.TestCase):
         self.assertFalse(self.case.exists())
 
     def test_current_masters_and_exact_native_inventory(self):
-        for family, levels in [('Scout',9),('Tower',12),('PublicLift',3)]:
+        catalogue = t.lod.read(self.source)
+        for family,parts in t.editor.NATIVE.items():
             plan = t.main(['inspect',str(self.source),family])
-            self.assertEqual(len(plan['levels']),levels)
+            self.assertEqual(set(plan['levels']),{k for p in parts for k in catalogue.keys(p)})
             self.assertEqual(set(plan['inputs']['inputs']),{family} if family=='Scout' else
                              {k+'.asset' for k in t.editor.keys(family)})
         author = self.source/t.editor.TOOLS/t.editor.AUTHORS['Tower']
@@ -246,7 +279,7 @@ class Guard(unittest.TestCase):
         for key in t.editor.keys('PublicLift'):
             shutil.copyfile(self.kits/(key+'.asset'),other/(key+'.asset'))
         args = ['inspect',str(self.source),'PublicLift','--master',str(other)]
-        self.assertEqual(len(t.main(args)['levels']),3)
+        self.assertEqual(set(t.main(args)['levels']),set(t.editor.keys('PublicLift')))
         (other/'PublicLift.prefab').write_bytes(b'not allowed')
         with self.assertRaisesRegex(ValueError,'native tiers'):
             t.main(args)
@@ -254,6 +287,118 @@ class Guard(unittest.TestCase):
         (other/'PublicLiftGlass_LOD0.asset').unlink()
         with self.assertRaisesRegex(ValueError,'native tiers'):
             t.main(args)
+
+    def resize(self,part,count):
+        set_count(self.source,part,count)
+        first = part+'_LOD0'
+        template = (self.kits/(first+'.asset')).read_text()
+        for path in self.kits.glob(part+'_LOD*.asset*'):
+            path.unlink()
+        for i in range(count):
+            key = f'{part}_LOD{i}'
+            (self.kits/(key+'.asset')).write_text(template.replace(first,key))
+            (self.kits/(key+'.asset.meta')).write_text(f'guid: {i+100:032x}\n  mainObjectFileID: 4300000\n')
+
+    def test_workspace_profiles_one_through_eight_and_omissions(self):
+        self.master.with_name('Heavy.blend').write_bytes(b'master')
+        original = t.editor.keys('Cutwater')
+        for count in range(1,9):
+            for family,part in [('Heavy','HeavyCU'),('Cutwater','Cutwater'),('PublicLift','PublicLift')]:
+                self.resize(part,count)
+                reseal(self.source)
+                with self.subTest(family=family,count=count):
+                    plan = t.main(['inspect',str(self.source),family])
+                    expected = {f'{part}_LOD{i}' for i in range(count)}
+                    expected.update(k for k in t.editor.keys(family) if not k.startswith(part+'_LOD'))
+                    self.assertEqual(set(plan['levels']),expected)
+                    self.assertEqual(set(t.editor.keys(family,root=self.source)),expected)
+                    self.assertEqual(len(plan['inputs']['lod']['profiles']['test-'+part]['thresholds']),count)
+            set_count(self.source,'WalkerCU',count)
+            levels = tuple(f'WalkerCU_LOD{i}' for i in range(count))
+            master = t.editor.BlenderMaster('WalkerCU',levels,())
+            self.assertEqual(t.editor.keys(master,root=self.source),levels)
+            for wrong in (levels[:-1],levels+levels[-1:],levels+('WalkerCU_LOD8',)):
+                with self.assertRaisesRegex(ValueError,'tiers'):
+                    t.editor.keys(master._replace(levels=wrong),root=self.source)
+        self.assertEqual(t.editor.keys('Cutwater'),original)
+        reseal(self.source)
+        extra = self.kits/'Cutwater_LOD8.asset'
+        extra.write_text('undeclared')
+        reseal(self.source)
+        with self.assertRaisesRegex(ValueError,'LOD inventory mismatch'):
+            self.invoke('inspect')
+        extra.unlink()
+        (self.kits/'Cutwater_LOD6.asset').unlink()
+        reseal(self.source)
+        with self.assertRaisesRegex(ValueError,'LOD inventory mismatch'):
+            self.invoke('inspect')
+
+    def test_mixed_count_cutwater_recovery_and_profile_scope(self):
+        self.resize('Cutwater',8)
+        reseal(self.source)
+        plan = self.invoke('inspect',edits=False)
+        request = plan['request']
+        options = ['--expect',request,'--wait','17']
+        with self.simulated_engines('Export'),self.assertRaises(t.subprocess.CalledProcessError):
+            self.invoke('export',*options,edits=False)
+        with self.simulated_engines(),patch.dict(os.environ,CROSSING_KIT_ORIGIN='/wrong'):
+            export = self.invoke('recover',*options,edits=False)
+            receipt = ['--receipt',export['receipt']]
+            self.assertEqual(self.invoke('reopen',*receipt,'--wait','17',edits=False)['status'],'reopened')
+        # An unrelated valid profile may change while the original proof still applies.
+        set_count(self.source,'WalkerCU',4)
+        reseal(self.source)
+        self.assertEqual(self.invoke('inspect',edits=False)['request'],request)
+        self.assertTrue(self.invoke('recover',*options,*receipt,edits=False)['provenance_changed'])
+        path = self.source/t.lod.SOURCE
+        data = t.read(path)
+        profile, = [r for r in data['profiles'] if r['id']=='test-Cutwater']
+        profile['reflection'] = 0
+        path.write_text(json.dumps(data))
+        reseal(self.source)
+        current = self.invoke('inspect',edits=False)
+        self.assertNotEqual(current['geometry'],plan['geometry'])
+        with self.assertRaisesRegex(ValueError,'Different geometry'):
+            self.invoke('recover','--expect',current['request'],*receipt,edits=False)
+
+    def test_exchange_requires_each_declared_level_of_each_part(self):
+        # Give paired kits opposing counts. A count-only or longest-prefix
+        # check would accept one part's tier in place of its sibling's.
+        for family in ('Heavy','Cutwater','Tower'):
+            parts = t.editor.parts(family)
+            set_count(self.source,parts[0],8)
+            set_count(self.source,parts[1],1)
+            names = t.editor.keys(family,root=self.source)
+            folder = self.root/family
+            folder.mkdir()
+            original = parts[0]+'_LOD7'
+            other = parts[1]+'_LOD7'
+            if family=='Heavy':
+                for key in names:
+                    binary = folder/(key+'.bin')
+                    binary.write_bytes(b'vertex stream')
+                    t.write(folder/(key+'.bounds.json'),dict(key=key,sha256=t.sha(binary)))
+                    (folder/(key+'.png')).touch()
+                    if key.endswith('_LOD0'):
+                        (folder/(key+'_back.png')).touch()
+            elif family=='Cutwater':
+                mesh = folder/'Cutwater.fbx'
+                mesh.write_bytes(b'fixture')
+                payload = dict.fromkeys(names,{})
+                t.write(folder/'geometry.json',dict(sha256=t.sha(mesh),payload=payload,metresPerUnit=1))
+            else:
+                for key in names:
+                    (folder/(key+'.asset')).touch()
+            t.exchange_files(folder,family,root=self.source)
+            if family=='Cutwater':
+                payload[other] = payload.pop(original)
+                (folder/'geometry.json').write_text(json.dumps(dict(sha256=t.sha(mesh),payload=payload,
+                                                                   metresPerUnit=1)))
+            else:
+                for path in folder.glob(original+'.*'):
+                    path.rename(folder/path.name.replace(original,other))
+            with self.subTest(family=family),self.assertRaises(ValueError):
+                t.exchange_files(folder,family,root=self.source)
 
     def test_warm_owner_one_import_clean_reopen_and_protected_inputs(self):
         self.enterContext(patch.object(t.editor,'scripts',return_value=[]))
@@ -299,10 +444,7 @@ class Guard(unittest.TestCase):
             path = self.source/change
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_text('changed')
-            seal = self.source/t.workspace.SEAL
-            data = t.read(seal)
-            data['files'] = t.workspace.files(self.source)
-            seal.write_text(json.dumps(data))
+            reseal(self.source)
 
         def recover(plan):
             return self.invoke('recover','--expect',plan['request'],'--receipt',out['receipt'])
@@ -491,7 +633,7 @@ class MasterExchange(unittest.TestCase):
         self.master = self.root/'PublicLift.blend'
         self.master.write_bytes(b'BLENDER fixture')
         self.manifest = self.master.with_suffix('.json')
-        levels = ['PublicLift_LOD0','PublicLift_LOD1']
+        levels = list(t.lod.read().keys('PublicLift'))
         paths = [k+'.asset' for k in levels]+['PublicLift.prefab']
         for name in paths:
             for suffix in ('','.meta'):
@@ -502,6 +644,7 @@ class MasterExchange(unittest.TestCase):
             (self.exchange/(key+'.bin')).write_bytes(raw)
         t.write(self.manifest,dict(version=1,name='PublicLift',levels=levels,
                 inputs=t.workspace.files(self.source),blend_sha256=t.sha(self.master)))
+        copy_lod(self.source)
         scripts = self.source/t.editor.TOOLS/'Editor'
         scripts.mkdir(parents=True)
         for name in ('RidgeBlenderMaster.cs','RidgeVertexLayout.cs'):
@@ -543,6 +686,60 @@ class MasterExchange(unittest.TestCase):
             self.assertEqual(t.read(ready/'receipt.json')['export'],dict(engine='none',unchanged=True))
             self.assertEqual('already complete',self.invoke('recover','--expect',plan['request'],
                     '--receipt',exported['receipt'],exchange=ready/'exchange')['status'])
+
+    def test_registered_prefab_requires_matching_policy_and_exact_transitions(self):
+        plan = self.invoke('inspect')
+        self.assertEqual(set(plan['inputs']['lod']['kits']),{'PublicLift'})
+        self.assertNotIn(t.lod.SOURCE,plan['inputs']['dependencies'])
+        path = self.source/t.lod.SOURCE
+        data = t.read(path)
+        ident = t.lod.read(self.source).policy('PublicLift')['id']
+        profile, = [r for r in data['profiles'] if r['id']==ident]
+        profile['motion'][0] = (profile['motion'][0]+1)%3
+        path.write_text(json.dumps(data))
+        reseal(self.source)
+        self.assertNotEqual(self.invoke('inspect')['geometry'],plan['geometry'])
+        for item in ('thresholds','rise','fall'):
+            profile[item][0] = .99
+        path.write_text(json.dumps(data))
+        reseal(self.source)
+        with self.assertRaisesRegex(ValueError,'Changed LOD binding'):
+            self.invoke('inspect')
+
+    def test_registered_walker_variable_manifest_and_payload(self):
+        name = 'WalkerFS'
+        original = t.lod.read().keys(name)[-1]
+        source = t.ROOT/t.editor.KITS
+        asset = (source/(original+'.asset')).read_text()
+        meta = (source/(original+'.asset.meta')).read_text()
+        guid = next(line.split()[1] for line in meta.splitlines() if line.startswith('guid:'))
+        master = self.root/(name+'.blend')
+        master.write_bytes(b'BLENDER variable test fixture')
+        manifest = master.with_suffix('.json')
+        exchange = self.root/name
+        exchange.mkdir()
+        command = ['inspect',str(self.source),name,'--manifest',str(manifest),'--exchange',str(exchange),
+                   '--export-proof',str(self.proof)]
+        for count in range(1,9):
+            set_count(self.source,name,count)
+            key = f'{name}_LOD{count-1}'
+            path = self.kits/(key+'.asset')
+            path.write_text(asset.replace(original,key))
+            (self.kits/(key+'.asset.meta')).write_text(meta.replace(guid,f'{count:032x}'))
+            (exchange/(key+'.bin')).write_bytes(t.blend.kit_buffers.native(path))
+            reseal(self.source)
+            files = t.read(self.source/t.workspace.SEAL)['files']
+            inputs = {p:h for p,h in files.items() if p.startswith(t.editor.KITS+name+'_LOD')}
+            levels = list(t.lod.read(self.source).keys(name))
+            manifest.write_text(json.dumps(dict(version=1,name=name,levels=levels,inputs=inputs,
+                                                blend_sha256=t.sha(master))))
+            self.proof.write_text(json.dumps(dict(name=name,blend_sha256=t.sha(master),
+                                                  files=t.archive_files(exchange))))
+            with self.subTest(count=count):
+                self.assertEqual(list(t.main(command)['levels']),levels)
+        (exchange/(levels[3]+'.bin')).unlink()
+        with self.assertRaisesRegex(ValueError,'Incomplete or extra'):
+            t.main(command)
 
     def test_missing_extra_stale_and_substituted_inputs(self):
         target = self.exchange/(self.key+'.bin')

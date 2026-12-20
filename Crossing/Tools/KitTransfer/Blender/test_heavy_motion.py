@@ -2,12 +2,19 @@
 import gzip
 import json
 from pathlib import Path
+import struct
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import heavy_motion as motion
+from vertex_channels import check_collections, collection_keys, heavy_joint
+from lod import Catalogue
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'Atlas/motion'))
+import heavy_bounds
 
 
 TRACE = ("ATLASPOSE FS stride=-0.1 weight=0 clock=1.1 serial=7 "
@@ -21,6 +28,53 @@ class HeavyMotionTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.trace = self.root/'sample.log'
         self.trace.write_text(TRACE)
+
+    @staticmethod
+    def mixed_catalogue():
+        profiles = []
+        for ident, kinds in [('single', [0]), ('extended', [0,0,1,1,1,2,2,2])]:
+            cuts = list(reversed(range(len(kinds))))
+            profiles.append(dict(id=ident, units='pixels', thresholds=cuts, rise=cuts, fall=cuts,
+                                 motion=kinds, shadow=0, reflection=0))
+        return Catalogue(dict(version=1, maximum=8, profiles=profiles, kits=[
+            dict(name=name, profile=profile) for name, profile in (
+                ('HeavyCU','single'), ('HeavyFS','extended'),
+                ('Cutwater','extended'), ('CutwaterGlass','single'))]))
+
+    def test_independent_authored_collections(self):
+        catalogue = self.mixed_catalogue()
+        keys = collection_keys(catalogue, ('Cutwater','CutwaterGlass'))
+        self.assertEqual(keys, ('Cutwater_LOD0','CutwaterGlass_LOD0')+
+                         tuple(f'Cutwater_LOD{i}' for i in range(1,8)))
+        records = [SimpleNamespace(name=key) for key in keys]
+        check_collections(records, keys)
+        for broken in (records[:-1], records + [SimpleNamespace(name='CutwaterGlass_LOD1')],
+                       records + [SimpleNamespace(name='Cutwater_LOD7.001')]):
+            with self.assertRaisesRegex(ValueError,'collection mismatch'):
+                check_collections(broken, keys)
+
+    def test_variable_levels_preserve_swept_envelopes(self):
+        catalogue = self.mixed_catalogue()
+        self.assertEqual([heavy_joint(catalogue,k) for k in catalogue.keys('HeavyFS')],
+                         [-1,-1,-2,-2,-2,2,2,2])
+        with self.assertRaisesRegex(ValueError,'Undeclared'):
+            heavy_joint(catalogue,'HeavyCU_LOD1')
+        links = [(0,0,0)] + [(k,f,s) for k in range(2,6) for f in (-1,1) for s in (-1,1)]
+        def write(key, joint):
+            records = b''.join(struct.pack('<22f', *([0.]*10), *link, joint, *([0.]*8))
+                               for link in links)
+            (self.root/(key+'.bin')).write_bytes(struct.pack('<ii',len(links),3)+records+
+                                                 struct.pack('<3H',0,1,2))
+        keys = catalogue.keys('HeavyCU') + catalogue.keys('HeavyFS')
+        for key in keys:
+            write(key, heavy_joint(catalogue,key))
+        reports = heavy_bounds.bake(self.root,self.root/'bounds',catalogue=catalogue)
+        self.assertEqual(tuple(r['key'] for r in reports),keys)
+        self.assertEqual([r['samples'] for r in reports],[13]*6+[1]*3)
+        self.assertEqual(len({tuple(r['size']) for r in reports[1:]}),1)
+        write('HeavyFS_LOD2',2)
+        with self.assertRaisesRegex(ValueError,'motion class'):
+            heavy_bounds.bake(self.root,self.root/'invalid',catalogue=catalogue)
 
     def test_synthetic_and_frozen(self):
         rows = list(motion.samples())

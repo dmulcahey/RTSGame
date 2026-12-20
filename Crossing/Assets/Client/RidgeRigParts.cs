@@ -11,7 +11,7 @@ namespace Crossing
     // each rigid part and LOD thresholds. Share the slices across the scene.
     internal sealed class RidgeRigParts : IDisposable
     {
-        private readonly Dictionary<(Mesh,bool),(Mesh seat,Mesh slide,Mesh? foil)> parts = new(6);
+        private readonly Dictionary<(Mesh,RidgeLod.Slice,bool),(Mesh seat,Mesh slide,Mesh? foil)> parts = new();
 
         internal static Transform Link(Transform parent,string name)
         {
@@ -24,11 +24,19 @@ namespace Crossing
         {
             var group = owner.GetComponent<LODGroup>();
             var levels = group.GetLODs();
+            string key = owner.name;
+            if (levels.Length!=RidgeLod.Count(key))
+                throw new InvalidOperationException("Check the moving levels for " + key);
             for (int i=0;i<levels.Length;i++)
             {
+                if (levels[i].renderers.Length!=1)
+                    throw new InvalidOperationException("Expected one moving renderer for " + key + "_LOD" + i);
                 var fixedPart = levels[i].renderers[0];
                 var filter = fixedPart.GetComponent<MeshFilter>();
-                var slices = Get(filter.sharedMesh,i,foil!=null,fixedAxle && i==0);
+                var range = RidgeLod.Part(key,i);
+                if (!filter || !filter.sharedMesh || filter.sharedMesh.name!=key+"_LOD"+i)
+                    throw new InvalidOperationException("Unexpected moving renderer for " + key);
+                var slices = Get(filter.sharedMesh,range,foil!=null,fixedAxle && range.stop!=0);
                 Renderer Copy(Transform parent,Mesh part)
                 {
                     var copy = Object.Instantiate(filter,parent,false);
@@ -43,32 +51,24 @@ namespace Crossing
             group.SetLODs(levels);
         }
 
-        private (Mesh seat,Mesh slide,Mesh? foil) Get(Mesh source,int lod,bool fan,bool fixedAxle)
+        private (Mesh seat,Mesh slide,Mesh? foil) Get(Mesh source,RidgeLod.Slice range,bool fan,bool fixedAxle)
         {
-            var key = (source,fixedAxle);
+            var key = (source,range,fixedAxle);
             if (parts.TryGetValue(key,out var known)) return known;
             // RidgeBodyGeometry.Fan orders seat, strut and foil. The first
             // section is identical to ScoutMountCU. RidgeCombatGeometry.Cordon
             // orders race, tube and fixed details. Only the tube recoils.
-            var (start,end,total) = (fan,lod) switch
-            {
-                (true,0) => (600,1752,3864),
-                (true,1) => (72,240,816),
-                (true,2) => (72,108,300),
-                (false,0) => (7788,9132,11304),
-                (false,1) => (3834,4758,5106),
-                (false,2) => (2016,2436,2436),
-                _ => throw new InvalidOperationException("Unexpected walker fitting level.")
-            };
-            var triangles = source.GetIndices(0);
-            if (source.subMeshCount!=1 || triangles.Length!=total)
+            int start=range.start,end=range.end,total=range.total;
+            if (source.subMeshCount!=1 || source.GetIndexCount(0)!=total || fan && end==total ||
+                fixedAxle && (!fan || range.stop-range.axle==end-start))
                 throw new InvalidOperationException("Check the updated joint boundaries in " + source.name);
+            var triangles = source.GetIndices(0);
             if (fan && fixedAxle)
             {
-                // Fan LOD0 alone has the bearing drums. Keep them concentric
+                // On levels that include the bearing drums, keep them concentric
                 // with the heel by assigning them to the fixed yoke. Each
                 // original triangle is still drawn once, in the same batch.
-                const int axle = 864, count = 1176-axle;
+                int axle = range.axle, count = range.stop-axle;
                 var journal = new int[count];
                 Array.Copy(triangles,axle,journal,0,count);
                 Array.Copy(triangles,start,triangles,start+count,axle-start);

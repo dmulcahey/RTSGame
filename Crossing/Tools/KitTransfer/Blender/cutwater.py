@@ -3,7 +3,7 @@
 +X starboard, +Y bow, +Z up, metres. The origin rides the waterline. The
 unchanged CutwaterGun prefab traverses on the flat race, separate from the
 shell. CU-N05 shows the dark inner return, crown and access plate in profile.
-All six collections share the station table. No export, camera or lighting
+All collections share the station table. No export, camera or lighting
 work belongs here. Call build() once in the authoring copy.
 """
 
@@ -114,7 +114,7 @@ def ortho(direction: Vector) -> tuple[Vector, Vector]:
 class Part:
     """Editable grouped face sets. Flat sheets retain their true hard edges."""
 
-    def __init__(self, name: str, collection: bpy.types.Collection,
+    def __init__(self, name: str, collection: bpy.types.Collection | None,
                  library: dict[Finish, bpy.types.Material],
                  bevel: float = 0., edges: bool = False) -> None:
         if edges and bevel:
@@ -196,7 +196,7 @@ class Part:
                    [b + d*(end_radius or radius) for d in circle], coat)
 
     def finish(self) -> None:
-        if not self.faces:
+        if not self.faces or self.collection is None:
             return
         name = f"{self.collection.name}.{self.name}"
         mesh = bpy.data.meshes.new(name)
@@ -299,13 +299,16 @@ def window(part: Part, q: Sequence[Vector], uv: Sequence[tuple[float, float]],
 
 
 class Vessel:
-    def __init__(self, lod: int, library: dict[Finish, bpy.types.Material]) -> None:
-        self.lod = lod
-        self.near, self.far = lod == 0, lod == 2
+    def __init__(self, lod: int, library: dict[Finish, bpy.types.Material], catalogue) -> None:
+        # Keep the original near/command sections and interpolate down to the
+        # reviewed ten-sided race. Fewer sides would cut into the .685 m shoe.
+        gaps = max(1, catalogue.count("Cutwater")-2)
+        self.race_sections = 36 if lod == 0 else max(10, 20-round(10*(lod-1)/gaps))
+        self.near, self.far = lod == 0, lod >= 2
         self.parts: list[Part] = []
         self.library = library
-        self.hull = self.collection(f"Cutwater_LOD{lod}")
-        self.glass = self.collection(f"CutwaterGlass_LOD{lod}")
+        self.hull = self.collection(f"Cutwater_LOD{lod}") if lod in catalogue.levels("Cutwater") else None
+        self.glass = self.collection(f"CutwaterGlass_LOD{lod}") if lod in catalogue.levels("CutwaterGlass") else None
         self.body = self.part("Laminated shell")
         self.panels = self.part("Folded armor", edges=not self.far)
         self.trim = self.part("Flush rails")
@@ -898,7 +901,7 @@ class Vessel:
     def race(self) -> None:
         # Radius .575 plus .110 of recoil. All parts with r <= .685 remain
         # at or below the contact plane. Existing weapon sockets never move.
-        n = (36,20,10)[self.lod]
+        n = self.race_sections
         c = BEARING
         self.trim.rod(c-Z*.365,c-Z*.075,.924,PEARL,n,.798)
         self.trim.rod(c-Z*.075,c-Z*.042,.798,STEEL,n,.765)
@@ -912,11 +915,12 @@ class Vessel:
             self.trim.rod(loc, loc+Z*.024, .023, LIP, 7 if self.near else 4)
 
 
-def build() -> None:
+def build(catalogue) -> None:
     """Author all LODs once. Existing scene objects remain untouched."""
-    names = [f"{name}_LOD{i}" for name in ("Cutwater","CutwaterGlass") for i in range(3)]
+    parts = ("Cutwater", "CutwaterGlass")
+    names = [key for name in parts for key in catalogue.keys(name)]
     if any(bpy.data.collections.get(name) is not None for name in names):
         raise ValueError("Cutwater master collections already exist")
     library: dict[Finish,bpy.types.Material] = {}
-    for i in range(3):
-        Vessel(i,library).make()
+    for i in range(max(map(catalogue.count, parts))):
+        Vessel(i,library,catalogue).make()

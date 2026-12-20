@@ -53,8 +53,45 @@ namespace Crossing.Editor
                     "changed sealed input "+path);
         }
 
+        private static void CheckLevels(string kit,int count,IEnumerable<string> supplied,
+                                       IEnumerable<string> current,IEnumerable<string> original)
+        {
+            var expected = new HashSet<string>(Enumerable.Range(0,count).Select(i=>kit+"_LOD"+i));
+            Require(expected.SetEquals(supplied),kit+" missing or extra exchange levels");
+            Require(expected.SetEquals(current) && expected.SetEquals(original),kit+" missing or extra native levels");
+        }
+
+        // A request can select one or several masters. Each supplied kit must
+        // carry its complete level set, including all coupled prefab parts.
+        private static string[] Inventory(string source,string input)
+        {
+            const string policy = "Assets/Resources/RidgeLod.json";
+            Unchanged(source,policy);
+            Unchanged(source,policy+".meta");
+            var resource = AssetDatabase.LoadAssetAtPath<TextAsset>(policy);
+            Require(resource && Resources.Load<TextAsset>("RidgeLod")==resource,"LOD policy resource");
+            var files = Directory.GetFileSystemEntries(input).OrderBy(p=>p,StringComparer.Ordinal).ToArray();
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var file in files)
+            {
+                LocalFile(file);
+                string name = Path.GetFileName(file);
+                Require(Regex.IsMatch(name,@"\A[A-Za-z][A-Za-z0-9_]*_LOD[0-9]\.bin\z") &&
+                        keys.Add(Path.GetFileNameWithoutExtension(name)),"unexpected file "+name);
+            }
+            Require(keys.Count>0,"empty level inventory");
+            static ILookup<string,string> Native(string directory) =>
+                Directory.EnumerateFiles(directory,"*_LOD*.asset").Select(path=>Path.GetFileNameWithoutExtension(path))
+                    .ToLookup(key=>key[..key.LastIndexOf("_LOD",StringComparison.Ordinal)]);
+            var current = Native(Kits);
+            var original = Native(Path.Combine(source,Kits));
+            foreach (var kit in keys.GroupBy(k=>k[..^5]))
+                CheckLevels(kit.Key,RidgeLod.Count(kit.Key),kit,current[kit.Key],original[kit.Key]);
+            return files;
+        }
+
         // Keep both bounds records. Walker submeshes have a zero localAABB and
-        // all twelve instanced levels have an independently authored motion box.
+        // instanced levels have an independently authored motion box.
         private static string[] Boxes(string path)
         {
             return File.ReadLines(path).Where(s=>s.StartsWith("      m_Center:",StringComparison.Ordinal) ||
@@ -67,6 +104,8 @@ namespace Crossing.Editor
         {
             internal readonly Mesh Target;
             internal readonly string Key, Guid;
+            internal string Kit => Key[..^5];
+            internal int Tier => Key[^1]-'0';
             internal readonly bool Instanced, Changed;
             private readonly int count;
             private readonly byte[] vertices;
@@ -77,10 +116,7 @@ namespace Crossing.Editor
 
             internal Level(string file,string source,bool apply)
             {
-                LocalFile(file);
-                string name = Path.GetFileName(file);
-                Require(Regex.IsMatch(name,@"\A[A-Za-z][A-Za-z0-9_]*_LOD[0-2]\.bin\z"),"unexpected file "+name);
-                Key = Path.GetFileNameWithoutExtension(name);
+                Key = Path.GetFileNameWithoutExtension(file);
                 string path = Kits+Key+".asset";
                 LocalFile(path);
                 Unchanged(source,path+".meta");
@@ -94,7 +130,8 @@ namespace Crossing.Editor
                 Require(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(Target,out string guid,out long id) &&
                     id==4300000 && AssetDatabase.GUIDToAssetPath(guid)==path,Key+" native identity");
                 Guid = guid;
-                Instanced = Key[..^5] is "WalkerCU" or "WalkerFS" or "HeavyCU" or "HeavyFS";
+                Instanced = Kit is "WalkerCU" or "WalkerFS" or "HeavyCU" or "HeavyFS";
+                Require(RidgeLod.For(Kit).Pixels==Instanced,Key+" incompatible LOD profile");
                 layout = Instanced ? RidgeVertexLayout.Walker : RidgeVertexLayout.Cutwater;
                 layout.CheckNative(Target);
                 part = Target!.GetSubMesh(0);
@@ -149,8 +186,14 @@ namespace Crossing.Editor
                     if (links!=null) links[i] = new Vector4(F(offset+40),F(offset+44),F(offset+48),F(offset+52));
                 }
                 if (links!=null)
-                    Require(new HashSet<Vector4>(RidgeVertexLayout.Joint.Read(Target)).SetEquals(links),
-                            Key+" changed rigid links or tier");
+                {
+                    // The shader encodes motion class, not the geometric tier.
+                    int motion = RidgeLod.For(Kit).motion[Tier];
+                    int code = Kit.StartsWith("Heavy",StringComparison.Ordinal) && motion!=2 ? -1-motion : motion;
+                    Require(links.All(v=>v.w==code) &&
+                            new HashSet<Vector4>(RidgeVertexLayout.Joint.Read(Target)).SetEquals(links),
+                            Key+" changed rigid links or motion class");
+                }
                 for (int i=0;i<indices.Length;i+=3)
                 {
                     int a=indices[i],b=indices[i+1],c=indices[i+2];
@@ -159,6 +202,28 @@ namespace Crossing.Editor
                         throw new InvalidDataException($"{Key} invalid triangle {i/3}");
                     if (links!=null && (!links[a].Equals(links[b]) || !links[a].Equals(links[c])))
                         throw new InvalidDataException($"{Key} triangle spans rigid links {i/3}");
+                }
+                if (Kit is "ScoutFanFS" or "CombatPatrolCU")
+                    CheckParts(Kit,RidgeLod.Part(Kit,Tier),Target.GetIndices(0),indices);
+            }
+
+            // RidgeRigParts binds motion by index ranges. A matching triangle
+            // count alone cannot detect a fixed face swapped into a moving part.
+            private static void CheckParts(string kit,RidgeLod.Slice slice,int[] original,ushort[] indices)
+            {
+                bool fan = kit=="ScoutFanFS";
+                Require(indices.Length==slice.total && original.Length==slice.total && (!fan || slice.end<slice.total) &&
+                        (slice.stop==0 || fan && slice.stop-slice.axle<slice.end-slice.start),
+                        kit+" moving part inventory");
+                var ends = slice.stop==0 ? new[] {slice.start,slice.end,slice.total}
+                    : new[] {slice.start,slice.axle,slice.stop,slice.end,slice.total};
+                int start = 0;
+                foreach (int end in ends)
+                {
+                    var range = Enumerable.Range(start,end-start);
+                    Require(new HashSet<int>(range.Select(i=>original[i])).SetEquals(range.Select(i=>(int)indices[i])),
+                            kit+" changed moving part membership at "+start);
+                    start = end;
                 }
             }
 
@@ -193,9 +258,9 @@ namespace Crossing.Editor
             var shader = AssetDatabase.LoadAssetAtPath<Shader>(Walkers+"CrossingWalker.shader");
             foreach (var level in instances)
             {
-                bool heavy = level.Key.StartsWith("Heavy",StringComparison.Ordinal);
-                bool shore = level.Key[..^5].EndsWith("FS",StringComparison.Ordinal);
-                if (!heavy) Require(WalkerFactory.Ridge(shore,level.Key[^1]-'0')==level.Target,level.Key+" walker tier");
+                bool heavy = level.Kit.StartsWith("Heavy",StringComparison.Ordinal);
+                bool shore = level.Kit.EndsWith("FS",StringComparison.Ordinal);
+                if (!heavy) Require(WalkerFactory.Ridge(shore,level.Tier)==level.Target,level.Key+" walker tier");
                 var paint = heavy ? WalkerFactory.HeavyPaint(shore) : WalkerFactory.Paint(shore);
                 try
                 {
@@ -206,11 +271,14 @@ namespace Crossing.Editor
             }
         }
 
-        private static void CheckPrefabs(string source,Dictionary<Mesh,Level> selected)
+        private static bool MatchesTier(RidgeLod.Profile profile,int count,int tier,float height) =>
+            !profile.Pixels && profile.Count==count && profile.thresholds[tier]==height;
+
+        private static void CheckPrefabs(string source,HashSet<Mesh> selected)
         {
             RidgeVertexLayout.Cutwater.CheckReader(Valley+"ValleySurface.shader","Input");
             RidgeVertexLayout.Cutwater.CheckReader(Valley+"RidgeGlass.shader","Input",true);
-            var paths = new HashSet<string>(selected.Keys.Select(mesh=>AssetDatabase.GetAssetPath(mesh)));
+            var paths = new HashSet<string>(selected.Select(mesh=>AssetDatabase.GetAssetPath(mesh)));
             var direct = new Dictionary<Mesh,Material>();
             var checkedMaterials = new HashSet<string>();
             // A tier may contain more than one mesh (CampusBogie), and a kit
@@ -224,40 +292,61 @@ namespace Crossing.Editor
                 if (!AssetDatabase.GetDependencies(path,true).Any(paths.Contains)) continue;
                 var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
                 Require(prefab && prefab.name==Path.GetFileNameWithoutExtension(path),path+" prefab");
+                void CheckMaterial(Mesh mesh,Renderer renderer)
+                {
+                    Require(renderer.sharedMaterials.Length==1 && renderer.sharedMaterial,mesh.name+" material slot");
+                    var material = renderer.sharedMaterial!;
+                    Require(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(material,out string guid,out long id),
+                            mesh.name+" material identity");
+                    if (folder==Kits)
+                    {
+                        Require(direct.TryAdd(mesh,material) && File.ReadAllText(baseline).Contains(
+                             $"fileID: {id}, guid: {guid},"),mesh.name+" kit material");
+                        if (id!=10303 && checkedMaterials.Add(guid))
+                        {
+                            string asset = AssetDatabase.GetAssetPath(material);
+                            Require(id==2100000 && asset.StartsWith(Valley,StringComparison.Ordinal) &&
+                                    material.shader,mesh.name+" material asset");
+                            Unchanged(source,asset);
+                            Unchanged(source,asset+".meta");
+                        }
+                    }
+                    else Require(direct.TryGetValue(mesh,out var original) && material==original,
+                                 mesh.name+" nested material");
+                }
+
                 var linked = new HashSet<Renderer>();
                 foreach (var group in prefab!.GetComponentsInChildren<LODGroup>(true))
                 {
                     var tiers = group.GetLODs();
                     Require(group.size>0 && tiers.Length>0,path+" empty group");
+                    RidgeLod.Profile? policy = null;
+                    var parts = new HashSet<string>();
                     for (int i=0;i<tiers.Length;i++)
-                    foreach (var renderer in tiers[i].renderers)
                     {
-                        Require(renderer is MeshRenderer && linked.Add(renderer),path+" missing or repeated renderer");
-                        var filter = renderer.GetComponent<MeshFilter>();
-                        Require(filter && filter.sharedMesh,path+" missing mesh");
-                        var mesh = filter!.sharedMesh!;
-                        Require(renderer.name==mesh.name && mesh.name.EndsWith("_LOD"+i,StringComparison.Ordinal),
-                                path+" wrong tier "+mesh.name);
-                        if (!selected.ContainsKey(mesh)) continue;
-                        Require(renderer.sharedMaterials.Length==1 && renderer.sharedMaterial,mesh.name+" material slot");
-                        var material = renderer.sharedMaterial!;
-                        Require(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(material,out string guid,out long id),
-                                mesh.name+" material identity");
-                        if (folder==Kits)
+                        var present = new HashSet<string>();
+                        foreach (var renderer in tiers[i].renderers)
                         {
-                            Require(direct.TryAdd(mesh,material) && File.ReadAllText(baseline).Contains(
-                                 $"fileID: {id}, guid: {guid},"),mesh.name+" kit material");
-                            if (id!=10303 && checkedMaterials.Add(guid))
-                            {
-                                string asset = AssetDatabase.GetAssetPath(material);
-                                Require(id==2100000 && asset.StartsWith(Valley,StringComparison.Ordinal) &&
-                                        material.shader,mesh.name+" material asset");
-                                Unchanged(source,asset);
-                                Unchanged(source,asset+".meta");
-                            }
+                            Require(renderer is MeshRenderer && linked.Add(renderer),path+" missing or repeated renderer");
+                            var filter = renderer.GetComponent<MeshFilter>();
+                            Require(filter && filter.sharedMesh,path+" missing mesh");
+                            var mesh = filter!.sharedMesh!;
+                            Require(renderer.name==mesh.name && mesh.name.EndsWith("_LOD"+i,StringComparison.Ordinal),
+                                    path+" wrong tier "+mesh.name);
+                            string kit = mesh.name[..^5];
+                            var profile = RidgeLod.For(kit);
+                            policy ??= profile;
+                            Require(present.Add(kit) && policy==profile &&
+                                    MatchesTier(profile,tiers.Length,i,tiers[i].screenRelativeTransitionHeight),
+                                    path+" wrong LOD profile or threshold "+mesh.name);
+                            if (kit is "ScoutFanFS" or "CombatPatrolCU")
+                                Require(tiers[i].renderers.Length==1 && group.name==kit,
+                                        path+" wrong moving renderer "+mesh.name);
+                            if (selected.Contains(mesh)) CheckMaterial(mesh,renderer);
+                            else Require(folder!=Kits,path+" missing "+mesh.name);
                         }
-                        else Require(direct.TryGetValue(mesh,out var original) && material==original,
-                                     mesh.name+" nested material");
+                        if (i==0) parts = present;
+                        Require(present.Count>0 && parts.SetEquals(present),path+" incomplete LOD group "+i);
                     }
                 }
                 Require(linked.Count==prefab.GetComponentsInChildren<MeshFilter>(true).Length &&
@@ -291,12 +380,10 @@ namespace Crossing.Editor
                         (directory.Attributes & FileAttributes.ReparsePoint)==0,"protected project");
             Unchanged(source,"ProjectSettings/ProjectVersion.txt");
             // Validate the entire request against native data before the first write.
-            var levels = Directory.GetFileSystemEntries(input).OrderBy(p=>p,StringComparer.Ordinal)
-                .Select(file=>new Level(file,source,apply)).ToArray();
-            Require(levels.Length>0 && levels.Select(m=>m.Guid).Distinct().Count()==levels.Length,
-                    "empty or duplicate native selection");
+            var levels = Inventory(source,input).Select(file=>new Level(file,source,apply)).ToArray();
+            Require(levels.Select(m=>m.Guid).Distinct().Count()==levels.Length,"duplicate native selection");
             if (levels.Any(m=>m.Instanced)) CheckInstances(levels.Where(m=>m.Instanced));
-            var prefabs = levels.Where(m=>!m.Instanced).ToDictionary(m=>m.Target);
+            var prefabs = new HashSet<Mesh>(levels.Where(m=>!m.Instanced).Select(m=>m.Target));
             if (prefabs.Count>0) CheckPrefabs(source,prefabs);
             foreach (var level in levels)
             {

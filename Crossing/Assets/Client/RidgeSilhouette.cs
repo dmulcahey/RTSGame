@@ -6,6 +6,21 @@ using UnityEngine;
 
 namespace Crossing
 {
+    // Read the live prefab bounds. Some fitted assemblies adjust their size
+    // or culling threshold after placement. Picking and deck contact must
+    // follow the same native group that Unity renders for each camera.
+    internal static class RidgeGroupProjection
+    {
+        internal static float Height(LODGroup group,Vector3 eye,float focal,bool orthographic)
+        {
+            var local=group.transform;
+            Vector3 scale=local.lossyScale;
+            float extent=Mathf.Max(Mathf.Abs(scale.x),Mathf.Max(Mathf.Abs(scale.y),Mathf.Abs(scale.z)));
+            float distance=orthographic ? 1 : Vector3.Distance(local.TransformPoint(group.localReferencePoint),eye);
+            return group.size*extent*focal/Mathf.Max(.001f,distance);
+        }
+    }
+
     // Native kits have readable, shared meshes. Intersect those triangles in
     // their own coordinates so an empty arch stays empty as it turns. Keep
     // these queries out of physics, which also supplies the ground pointer.
@@ -48,15 +63,11 @@ namespace Crossing
                 internal bool Solid => Mesh.isReadable && Body.sharedMaterial &&
                     Body.sharedMaterial.renderQueue <= (int)UnityEngine.Rendering.RenderQueue.GeometryLast;
 
-                internal bool Visible(Vector3 eye,float focal)
+                internal bool Visible(Vector3 eye,float focal,bool orthographic)
                 {
                     if(!Body || !Body.enabled || Body.forceRenderingOff || !Body.gameObject.activeInHierarchy) return false;
                     if(Group==null || !Group.enabled) return true;
-                    var local=Group.transform;
-                    Vector3 scale=local.lossyScale;
-                    float extent=Mathf.Max(Mathf.Abs(scale.x),Mathf.Max(Mathf.Abs(scale.y),Mathf.Abs(scale.z)));
-                    float distance=Vector3.Distance(local.TransformPoint(Group.localReferencePoint),eye);
-                    float h=Group.size*extent*focal/Mathf.Max(.001f,distance);
+                    float h=RidgeGroupProjection.Height(Group,eye,focal,orthographic);
                     return h>=Low && h<High;
                 }
             }
@@ -65,6 +76,7 @@ namespace Crossing
             private readonly Dictionary<Mesh,PickMesh> meshes;
             private readonly List<(Part part,Bounds box)> shown=new();
             private int displayed=-1;
+            private Camera? displayedLens;
             private Rect? projected;
 
             internal PickKit(Transform plate,Dictionary<Mesh,PickMesh> meshes)
@@ -99,14 +111,16 @@ namespace Crossing
 
             private void Prepare(Camera lens,int frame)
             {
-                if(frame==displayed) return;
+                if(frame==displayed && displayedLens==lens) return;
+                displayedLens=lens;
                 displayed=frame;
                 projected=null;
                 shown.Clear();
                 float focal=QualitySettings.lodBias*.5f*Mathf.Abs(lens.projectionMatrix.m11);
                 var eye=lens.transform.position;
+                bool orthographic=lens.orthographic;
                 foreach(var part in parts)
-                    if(part.Visible(eye,focal)) shown.Add((part,part.Body.bounds));
+                    if(part.Visible(eye,focal,orthographic)) shown.Add((part,part.Body.bounds));
             }
 
             internal Rect? Project(Camera lens,int frame)

@@ -27,10 +27,10 @@ namespace Crossing.Editor
             internal Action<string,LODGroup>? Align { get; set; }
             public Family(string[] keys, Func<string,int,Mesh> take,
                 Func<string,(string name, Vector3 point)[]> sockets,
-                float close, float medium, float far)
+                params float[] cut)
             {
                 Keys=keys; Take=take; Sockets=sockets;
-                Cut=new[]{close,medium,far};
+                Cut=cut;
             }
         }
 

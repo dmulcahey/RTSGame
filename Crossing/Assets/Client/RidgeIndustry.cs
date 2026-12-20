@@ -598,11 +598,13 @@ namespace Crossing
                 var bed = RidgeKit.Place(parent, "QuayTrough", seat, works);
                 bed.localRotation = Quaternion.Euler(0, yaw, 0);
                 var plants = RidgeKit.Place(bed, "NurseryTrough", Vector3.up * .432f, foliage);
-                // Keep all three authored levels through command zoom. Drop
+                // Keep all authored levels through command zoom. Drop
                 // only the tiny leaves at survey distance, retaining the rim.
                 var group = plants.GetComponent<LODGroup>();
                 var levels = group.GetLODs();
-                levels[levels.Length - 1].screenRelativeTransitionHeight = .009f;
+                int last = levels.Length - 1;
+                float cutoff = last==0 ? .009f : Mathf.Min(.009f,levels[last-1].screenRelativeTransitionHeight*.5f);
+                levels[last].screenRelativeTransitionHeight = Mathf.Max(cutoff,levels[last].screenRelativeTransitionHeight);
                 group.SetLODs(levels);
             }
 

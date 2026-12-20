@@ -71,7 +71,7 @@ def check_master(family):
         bpy.data.objects.remove(ob, do_unlink=True)
         bpy.data.meshes.remove(data)
 
-    for name in (('HeavyCU_LOD2','HeavyFS_LOD2') if family=='Heavy'
+    for name in (tuple(heavy_export.CATALOGUE.keys(key)[-1] for key in ('HeavyCU','HeavyFS')) if family=='Heavy'
                  else ('Cutwater_LOD0',)):
         heavy = name.startswith('Heavy')
         collection = bpy.data.collections[name]

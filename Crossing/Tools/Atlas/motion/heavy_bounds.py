@@ -9,6 +9,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'KitTransfer/Blender'))
+from vertex_channels import heavy_joint, read_lod
 from contextlib import redirect_stdout
 with redirect_stdout(sys.stderr):
     import heavy_motion as motion
@@ -50,7 +51,7 @@ def transforms(state):
     return result
 
 
-def measure(file, poses, capture_hash=None):
+def measure(file, poses, capture_hash=None, *, catalogue=None):
     raw = file.read_bytes()
     n, count = struct.unpack_from('<ii',raw)
     if not 0<n<65536 or count<=0 or count%3 or len(raw)!=8+88*n+2*count:
@@ -65,7 +66,10 @@ def measure(file, poses, capture_hash=None):
     rest = np.abs(records[:,:3]-CENTER).max(axis=0)
     swept = rest.copy()
     analytic = rest.copy()
-    moving = not file.stem.endswith('LOD2')
+    joint = heavy_joint(catalogue or read_lod(), file.stem)
+    if not np.all(records[:,13] == joint):
+        raise ValueError(f'Wrong Heavy motion class {file}')
+    moving = joint < 0
     if moving:
         for pose in poses:
             for key, vertices in groups.items():
@@ -94,7 +98,8 @@ def measure(file, poses, capture_hash=None):
                 legacyOverflow=np.maximum(required-minimum,0).tolist())
 
 
-def bake(folder, output, capture=None):
+def bake(folder, output, capture=None, *, catalogue=None):
+    catalogue = catalogue or read_lod()
     if not output.exists():
         output.mkdir(parents=True)
     cases = list(motion.states())
@@ -108,8 +113,8 @@ def bake(folder, output, capture=None):
     reports = []
     for side in ('CU','FS'):
         poses = [transforms(row) for row in cases if row[0]==(side=='FS')]
-        for lod in range(3):
-            reports.append(measure(folder/f'Heavy{side}_LOD{lod}.bin',poses,capture_hash))
+        for key in catalogue.keys('Heavy'+side):
+            reports.append(measure(folder/(key+'.bin'), poses, capture_hash, catalogue=catalogue))
     sources = ['Walkers/WalkerFactory.cs','Walkers/Resources/WalkerPose.hlsl','Client/RidgeMotion.cs']
     inputs = [hashlib.sha256((motion.root/'Crossing/Assets'/path).read_bytes()).hexdigest() for path in sources]
     for report in reports:

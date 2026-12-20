@@ -8,6 +8,66 @@ namespace Crossing
     // pad outlines and receiver geometry. A distant silhouette has no rig.
     internal sealed class RidgeRampSupport
     {
+        // A passenger's selected geometry says nothing about the tier of
+        // the vessel beneath it. Cache only mesh pairs used by a real view.
+        internal sealed class Deck
+        {
+            private readonly struct Surface
+            {
+                private readonly LODGroup group;
+                private readonly RidgeLod.Profile policy;
+                private readonly Mesh[] meshes;
+
+                internal Surface(Transform root)
+                {
+                    group=root.GetComponent<LODGroup>();
+                    var levels=group.GetLODs();
+                    policy=RidgeLod.For(root.name);
+                    if(policy.Pixels || levels.Length!=policy.Count)
+                        throw new System.InvalidOperationException("Invalid ferry levels for "+root.name);
+                    meshes=new Mesh[policy.Count];
+                    for(int i=0;i<levels.Length;i++)
+                    {
+                        var level=levels[i];
+                        if(level.renderers.Length!=1 || level.screenRelativeTransitionHeight!=policy.thresholds[i])
+                            throw new System.InvalidOperationException("Check ferry bindings for "+root.name+"_LOD"+i);
+                        meshes[i]=level.renderers[0].GetComponent<MeshFilter>().sharedMesh;
+                    }
+                }
+
+                internal Mesh? At(Vector3 eye,float focal,bool orthographic)
+                {
+                    float height=RidgeGroupProjection.Height(group,eye,focal,orthographic);
+                    // Unity selects each native LODGroup at its nominal cuts.
+                    int level=policy.Select(height);
+                    return level==meshes.Length ? null : meshes[level];
+                }
+            }
+
+            private readonly Surface hull,ramp;
+            private readonly Vector3 hinge;
+            private readonly Dictionary<(Mesh,Mesh,Vector3),RidgeRampSupport> cache;
+
+            internal Deck(Transform shell,Transform plate,Dictionary<(Mesh,Mesh,Vector3),RidgeRampSupport> cache)
+            {
+                hull=new Surface(shell);
+                ramp=new Surface(plate);
+                hinge=plate.parent.localPosition;
+                this.cache=cache;
+            }
+
+            internal RidgeRampSupport? For(Vector3 eye,float focal,bool orthographic)
+            {
+                var body=hull.At(eye,focal,orthographic);
+                var plate=ramp.At(eye,focal,orthographic);
+                if(body==null || plate==null) return null;
+                var key=(body,plate,hinge);
+                if(!cache.TryGetValue(key,out var support))
+                    cache[key]=support=new RidgeRampSupport(body,plate,hinge);
+                return support;
+            }
+        }
+
         // The sprung frame follows the mean tread. Legs resolve the
         // remaining difference to the local grip bar, bevel or flat deck.
         private const float Overhang=.15f;

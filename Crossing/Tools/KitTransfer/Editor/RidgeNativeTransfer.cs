@@ -36,7 +36,10 @@ namespace Crossing.Editor
                     key+" mesh or topology");
             RidgeVertexLayout.Cutwater.CheckNative(mesh);
             RidgeVertexLayout.Edges.Read(mesh);
-            var box = mesh.bounds;
+            if (key[..^5]=="ScoutFanFS")
+                Require(mesh!.GetIndexCount(0)==RidgeLod.Part("ScoutFanFS",key[^1]-'0').total,
+                        key+" moving part inventory");
+            var box = mesh!.bounds;
             box.Expand(.0001f);
             Require(mesh.vertices.All(p=>float.IsFinite(p.sqrMagnitude) && box.Contains(p)) &&
                     mesh.normals.All(n=>Mathf.Abs(n.sqrMagnitude-1)<.002f) &&
@@ -50,7 +53,7 @@ namespace Crossing.Editor
             {
                 var root = AssetDatabase.LoadAssetAtPath<GameObject>(Folder+name+".prefab");
                 Require(root && root.name==name,name+" prefab");
-                var renderers = root.GetComponentsInChildren<Renderer>(true);
+                var renderers = root!.GetComponentsInChildren<Renderer>(true);
                 int count = meshes.Keys.Count(k=>k.StartsWith(name+"_",StringComparison.Ordinal));
                 Require(renderers.Length==count && root.GetComponentsInChildren<MeshFilter>(true).Length==count,
                         name+" extra or missing renderer");
@@ -58,11 +61,14 @@ namespace Crossing.Editor
                 {
                     var levels = group.GetLODs();
                     string part = family=="Tower" ? name+"_"+group.name : name;
-                    Require(levels.Length==meshes.Keys.Count(k=>k.StartsWith(part+"_LOD",StringComparison.Ordinal)) &&
-                            levels.Length>0 && group.size>0,part+" level count");
+                    var policy = RidgeLod.For(part);
+                    Require(!policy.Pixels && levels.Length==policy.Count && group.size>0 &&
+                            levels.Length==meshes.Keys.Count(k=>k.StartsWith(part+"_LOD",StringComparison.Ordinal)),
+                            part+" level count");
                     for (int i=0;i<levels.Length;i++)
                     {
                         string key = part+"_LOD"+i;
+                        Require(levels[i].screenRelativeTransitionHeight==policy.thresholds[i],key+" transition");
                         var r = levels[i].renderers.Single();
                         Require(r is MeshRenderer && r.name==key && r.GetComponent<MeshFilter>().sharedMesh==meshes[key] &&
                                 linked.Add(key) && r.sharedMaterials.Length==1 && r.sharedMaterial,key+" renderer link");
@@ -105,7 +111,7 @@ namespace Crossing.Editor
                 {
                     string key = keys[i];
                     Require(key.All(c=>char.IsLetterOrDigit(c) || c=='_') && key.Length>5 &&
-                            key[^5..^1]=="_LOD",key);
+                            key[^5..^1]=="_LOD" && (uint)(key[^1]-'0')<RidgeLod.Count(key[..^5]),key);
                     string path = Folder+key+".asset";
                     var mesh = AssetDatabase.LoadAssetAtPath<Mesh>(path);
                     Inspect(mesh,key);

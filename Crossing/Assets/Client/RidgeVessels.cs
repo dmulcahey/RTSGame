@@ -54,19 +54,7 @@ namespace Crossing
         // posts can occlude a passenger. Cache their triangles once per kit.
         private const float PlateTop=.12f;
         private readonly Dictionary<Mesh,Vector3[]> guards=new();
-        private readonly Dictionary<Mesh,RidgeRampSupport[]> receivers=new();
-        private RidgeRampSupport[] Receiver(string key,Mesh plate,Vector3 hinge)
-        {
-            if(receivers.TryGetValue(plate,out var deck)) return deck;
-            deck=new RidgeRampSupport[2];
-            for(int i=0;i<deck.Length;i++)
-            {
-                var hull=Resources.Load<Mesh>("Valley/Kits/"+key+"_LOD"+i);
-                var ramp=Resources.Load<Mesh>("Valley/Kits/"+key+"Ramp_LOD"+i);
-                deck[i]=new RidgeRampSupport(hull,ramp,hinge);
-            }
-            return receivers[plate]=deck;
-        }
+        private readonly Dictionary<(Mesh,Mesh,Vector3),RidgeRampSupport> receivers=new();
 
         private Vector3[] GuardFaces(Mesh mesh)
         {
@@ -160,7 +148,7 @@ namespace Crossing
             private readonly int[] aboard=Array.Empty<int>();
             private readonly Wake? wake;
             private readonly Bounds rampBounds;
-            private readonly RidgeRampSupport[]? receiver;
+            private readonly RidgeRampSupport.Deck? receiver;
             private readonly Vector3[] guardFaces=Array.Empty<Vector3>();
             private readonly CrossingStep[] crossing=Array.Empty<CrossingStep>();
             private readonly Exit[] exits=Array.Empty<Exit>();
@@ -222,7 +210,7 @@ namespace Crossing
                     var mesh=hinge.GetComponentInChildren<MeshFilter>(true).sharedMesh;
                     rampBounds=mesh.bounds;
                     guardFaces=fleet.GuardFaces(mesh);
-                    if(worldScale) receiver=fleet.Receiver(key,mesh,hinge.parent.localPosition);
+                    if(worldScale) receiver=new RidgeRampSupport.Deck(shell,hinge,fleet.receivers);
                     const int authored=4;
                     seats=new Transform[worldScale ? RidgeGangway.Stations : authored];
                     aboard=new int[seats.Length];

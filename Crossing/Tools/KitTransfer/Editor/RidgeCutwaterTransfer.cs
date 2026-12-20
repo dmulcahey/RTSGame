@@ -50,21 +50,26 @@ namespace Crossing.Editor
         }
     }
 
-    // CU-N03. Edit the existing native triplets in a disposable authoring
+    // CU-N03. Edit the existing native levels in a disposable authoring
     // project. Verify from a separate import without the FBX or author cache.
     public static class RidgeCutwaterTransfer
     {
         internal const string Source = "Assets/Editor/Cutwater.fbx";
         private const string Hull = "Cutwater", Glass = "CutwaterGlass";
-        private static readonly (string key, int lod, string guid)[] Targets =
+        // Keep the original published references. Every destination, including
+        // further authored tiers, must also match the sealed workspace metadata.
+        private static readonly Dictionary<(string,int),string> Pinned = new()
         {
-            (Hull,0,"9d323c3e0275f44fc9572f73e829d686"),
-            (Hull,1,"be113fe34f3384746ba3f7fb0649a962"),
-            (Hull,2,"9224484e4f39b4c7bb59e0ba3c226921"),
-            (Glass,0,"8161b918afead4fcb8e92c2cfefff925"),
-            (Glass,1,"57043823db3c64f1ba6f8affdb55211e"),
-            (Glass,2,"026474d79024f4e17bf496987513079a")
+            [(Hull,0)]="9d323c3e0275f44fc9572f73e829d686",
+            [(Hull,1)]="be113fe34f3384746ba3f7fb0649a962",
+            [(Hull,2)]="9224484e4f39b4c7bb59e0ba3c226921",
+            [(Glass,0)]="8161b918afead4fcb8e92c2cfefff925",
+            [(Glass,1)]="57043823db3c64f1ba6f8affdb55211e",
+            [(Glass,2)]="026474d79024f4e17bf496987513079a"
         };
+
+        private static (string key,int lod)[] Targets() => new[] { Hull, Glass }
+            .SelectMany(key => Enumerable.Range(0,RidgeLod.Count(key)).Select(lod => (key,lod))).ToArray();
 
         private static void Require(bool valid, string detail)
         {
@@ -78,30 +83,37 @@ namespace Crossing.Editor
             return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
         }
 
-        private static string Identity(string path, string guid)
+        private static string Identity(string path, string guid, string origin)
         {
             Require(File.Exists(path) && File.Exists(path + ".meta") &&
+                guid.Length==32 && Sha(path+".meta")==Sha(Path.Combine(origin,path+".meta")) &&
                 AssetDatabase.AssetPathToGUID(path) == guid && AssetDatabase.GUIDToAssetPath(guid) == path,
                 $"{path} expected GUID {guid}");
             return Sha(path);
         }
 
-        private static Mesh[] Native(bool writing)
+        private static Mesh[] Native((string key,int lod)[] targets, bool writing)
         {
             Require(Application.isBatchMode && !EditorApplication.isPlayingOrWillChangePlaymode, "editor state");
-            Require(Identity(Kit.Prefab(Hull), "69aab74fc413749be8979224675ac42c") ==
-                "f5cbdff39e5016af16a425e2259ddb4c777dad5c439498d7da8fc1cabcf93205", "changed hull prefab");
-            Require(Identity(Kit.Prefab(Glass), "23d7fb17c391a4e229e68b84e53acaf9") ==
-                "e842d78a873a06b39ab0c66b3041295e28a1fa5830ce5d6e4416d4d29577b3cb", "changed glass prefab");
-            var result = new Mesh[Targets.Length];
-            // The sealed, reviewed source supplies all six current digests.
+            string workspace = Environment.GetEnvironmentVariable("CROSSING_KIT_ORIGIN") ?? "";
+            Require(Path.IsPathRooted(workspace), "missing sealed origin");
+            string origin = Path.GetFullPath(Path.Combine(workspace,"Crossing"));
+            Require(origin!=Path.GetFullPath("."), "origin is the mutable project");
+            Require(Identity(Kit.Prefab(Hull), "69aab74fc413749be8979224675ac42c", origin) ==
+                Sha(Path.Combine(origin,Kit.Prefab(Hull))), "changed hull prefab");
+            Require(Identity(Kit.Prefab(Glass), "23d7fb17c391a4e229e68b84e53acaf9", origin) ==
+                Sha(Path.Combine(origin,Kit.Prefab(Glass))), "changed glass prefab");
+            var result = new Mesh[targets.Length];
+            // The sealed, reviewed source supplies all current digests.
             // Never infer permission to write from the contents of the destination.
             var expected = Environment.GetEnvironmentVariable("CROSSING_KIT_BASE")?.Split(',');
             if (writing) Require(expected?.Length == result.Length, "missing sealed source digests");
             for (int i = 0; i < result.Length; i++)
             {
-                var (key,lod,guid) = Targets[i];
-                string path = Kit.Asset(key,lod), digest = Identity(path,guid);
+                var (key,lod) = targets[i];
+                string path = Kit.Asset(key,lod);
+                string guid = Pinned.TryGetValue((key,lod),out var pin) ? pin : AssetDatabase.AssetPathToGUID(path);
+                string digest = Identity(path,guid,origin);
                 if (writing) Require(expected![i] == $"{key}_LOD{lod}={digest}", $"{path} differs from sealed input");
                 var mesh = AssetDatabase.LoadAssetAtPath<Mesh>(path);
                 Kit.RequireObject(mesh,path);
@@ -221,7 +233,7 @@ namespace Crossing.Editor
             Debug.Log($"CUTWATER FBX {label} sourceVertices={p.Length} slots={slots.Length} mirrored={flip} det={toHull.determinant:G7}");
         }
 
-        private static Mesh[] ReadSource(List<Mesh> temporary)
+        private static Mesh[] ReadSource((string key,int lod)[] targets, List<Mesh> temporary)
         {
             Require(AssetImporter.GetAtPath(Source) is ModelImporter importer &&
                 importer.materialLocation == ModelImporterMaterialLocation.InPrefab &&
@@ -232,11 +244,11 @@ namespace Crossing.Editor
             var root = AssetDatabase.LoadAssetAtPath<GameObject>(Source);
             Kit.RequireObject(root,Source);
             var filters = root.GetComponentsInChildren<MeshFilter>(true);
-            Require(filters.Length == Targets.Length && root.GetComponentsInChildren<Renderer>(true).Length == filters.Length &&
+            Require(filters.Length == targets.Length && root.GetComponentsInChildren<Renderer>(true).Length == filters.Length &&
                 !AssetDatabase.LoadAllAssetsAtPath(Source).OfType<Texture>().Any(),
-                $"{Source} expected six rigid meshes and no textures, found [{string.Join(", ",filters.Select(f=>f.name))}]");
+                $"{Source} expected {targets.Length} rigid meshes and no textures, found [{string.Join(", ",filters.Select(f=>f.name))}]");
             var frame = Frame(root);
-            foreach (var (key,lod,_) in Targets)
+            foreach (var (key,lod) in targets)
             {
                 string name = key + "_LOD" + lod;
                 var matches = filters.Where(f => f.name == name).ToArray();
@@ -289,7 +301,7 @@ namespace Crossing.Editor
             Require(boundaries==2, $"{key} incomplete panel distances on triangle {triangle}");
         }
 
-        private static void Audit(Mesh[] levels)
+        private static void Audit((string key,int lod)[] targets, Mesh[] levels)
         {
             const string valley = "Assets/Valley/Resources/Valley/";
             RidgeVertexLayout.Cutwater.CheckReader(valley+"ValleySurface.shader","Input");
@@ -298,7 +310,7 @@ namespace Crossing.Editor
             Kit.RequireObject(pivot,"Cutwater/Bearing");
             for (int i = 0; i < levels.Length; i++)
             {
-                var (key,lod,_) = Targets[i];
+                var (key,lod) = targets[i];
                 var mesh = levels[i];
                 var p = mesh.vertices;
                 var normals = mesh.normals;
@@ -343,7 +355,7 @@ namespace Crossing.Editor
                 var box = mesh.bounds;
                 if (key == Hull)
                 {
-                    Require((lod == 2 || bands > 0) && box.min.z <= -5.7385f && portTip && starboardTip &&
+                    Require((lod >= 2 || bands > 0) && box.min.z <= -5.7385f && portTip && starboardTip &&
                         box.min.y < -.10f && box.max.y > .6f && box.size.x > 3.80f,
                         $"{mesh.name} incomplete shell {box:F5} edge vertices={bands} portTip={portTip} starboardTip={starboardTip}");
                     float seat = BearingSurface(pivot.localPosition,p,t);
@@ -356,14 +368,15 @@ namespace Crossing.Editor
 
         public static void Export()
         {
-            var target = Native(true);
+            var targets = Targets();
+            var target = Native(targets,true);
             var temporary = new List<Mesh>();
             try
             {
-                var source = ReadSource(temporary);
-                Audit(source);
+                var source = ReadSource(targets,temporary);
+                Audit(targets,source);
                 RidgeMarineTransfer.Verify();
-                // The six inputs, six destinations, prefabs and marine assemblies
+                // The inputs, destinations, prefabs and marine assemblies
                 // have passed before changing any destination. No CreateAsset,
                 // prefab save, material extraction or project-wide SaveAssets.
                 var metadata = target.Select(m => Sha(AssetDatabase.GetAssetPath(m) + ".meta")).ToArray();
@@ -376,7 +389,7 @@ namespace Crossing.Editor
                 for (int i = 0; i < target.Length; i++)
                     Require(RidgeVertexLayout.Same(target[i],source[i]), target[i].name + " in-memory stream mismatch");
                 foreach (var mesh in target) AssetDatabase.SaveAssetIfDirty(mesh);
-                var saved = Native(false);
+                var saved = Native(targets,false);
                 for (int i = 0; i < saved.Length; i++)
                     Require(RidgeVertexLayout.Same(saved[i],source[i]) && Sha(AssetDatabase.GetAssetPath(saved[i]) + ".meta") == metadata[i],
                         saved[i].name + " saved stream or metadata mismatch");
@@ -391,10 +404,11 @@ namespace Crossing.Editor
         public static void Verify()
         {
             Require(!File.Exists(Source) && !AssetDatabase.LoadMainAssetAtPath(Source), "remove disposable " + Source + " before reopening");
-            var saved = Native(false);
-            Audit(saved);
+            var targets = Targets();
+            var saved = Native(targets,false);
+            Audit(targets,saved);
             RidgeMarineTransfer.Verify();
-            Debug.Log($"CUTWATER PASS mode=verify meshes={saved.Length} prefabLinks=6 nativeOnly=true");
+            Debug.Log($"CUTWATER PASS mode=verify meshes={saved.Length} prefabLinks={saved.Length} nativeOnly=true");
         }
     }
 }

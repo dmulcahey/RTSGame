@@ -1,6 +1,33 @@
 """Evaluated Blender corners. Only the owning writer chooses runtime fields."""
 import math
+from pathlib import Path
 import re
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from lod import read as read_lod
+
+
+def collection_keys(catalogue, parts):
+    """Keep the original level-major FBX order even for unequal kit counts."""
+    return tuple(f'{part}_LOD{i}' for i in range(max(map(catalogue.count, parts)))
+                 for part in parts if i < catalogue.count(part))
+
+
+def check_collections(collections, keys):
+    prefixes = tuple(key.rsplit('_LOD', 1)[0] + '_LOD' for key in keys if key.endswith('_LOD0'))
+    found = {c.name for c in collections if c.name.startswith(prefixes)}
+    if found != set(keys):
+        raise ValueError(f'LOD collection mismatch: missing {sorted(set(keys)-found)}, '
+                         f'unexpected {sorted(found-set(keys))}')
+
+
+def heavy_joint(catalogue, key):
+    """WalkerPose distinguishes two articulated Heavy modes and a static pose."""
+    part, suffix = key.rsplit('_LOD', 1)
+    if part not in ('HeavyCU', 'HeavyFS') or key not in catalogue.keys(part):
+        raise ValueError(f'Undeclared Heavy mesh {key}')
+    return (-1, -2, 2)[catalogue.policy(part)['motion'][int(suffix)]]
 
 # PlateNear and PlateFar belong only to the generated, disposable FBX.
 PLATE_PAIRS = ('PlateNear', 'PlateFar')

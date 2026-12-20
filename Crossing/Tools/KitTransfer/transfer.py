@@ -29,6 +29,7 @@ import background
 import isolation
 import kit_editor as editor
 import blender_exchange as blend
+import lod
 import workspace
 import toolchain
 from workspace import require, sha, input_path
@@ -56,12 +57,13 @@ def archive_files(folder):
     return {p.name:sha(input_path(folder,p.name)) for p in folder.iterdir()}
 
 
-def changes(family, selections):
+def changes(family, selections, root=lod.ROOT):
     result = {}
+    names = editor.keys(family,root=root)
     roles = blend.ATTRIBUTES if isinstance(family,editor.BlenderMaster) else ROLES
     for item in selections:
         key, sep, role = item.partition('=')
-        require(key in editor.keys(family) and sep and role in roles and
+        require(key in names and sep and role in roles and
                 role not in result.get(key, []), 'Bad or duplicate expected edit '+item)
         result.setdefault(key, []).append(role)
     return {key:sorted(roles) for key,roles in result.items()}
@@ -121,7 +123,7 @@ def native_mesh(root, key, family, exchange=None):
 
 
 def cohort(root, family, exchange=None):
-    levels = {k:native_mesh(root,k,family,exchange) for k in editor.keys(family)}
+    levels = {k:native_mesh(root,k,family,exchange) for k in editor.keys(family,root=root)}
     require(len({m['guid'] for m in levels.values()})==len(levels), 'Duplicate mesh identity')
     return levels
 
@@ -145,9 +147,9 @@ def difference(before, after, expected):
     return actual
 
 
-def exchange_files(folder, family):
+def exchange_files(folder, family, root=lod.ROOT):
     manifest = archive_files(folder)
-    names = editor.keys(family)
+    names = editor.keys(family,root=root)
     if isinstance(family,editor.BlenderMaster):
         require(set(manifest)=={k+'.bin' for k in names}, 'Wrong Blender master inventory')
     elif family in editor.NATIVE:
@@ -158,11 +160,12 @@ def exchange_files(folder, family):
     elif family=='Cutwater':
         require(set(manifest)=={'Cutwater.fbx','geometry.json'}, 'Wrong Cutwater exchange')
         info = read(folder/'geometry.json')
-        require(info['sha256']==manifest['Cutwater.fbx'] and set(info['payload'])==set(names)
+        require(info['sha256']==manifest['Cutwater.fbx'] and isinstance(info['payload'],dict)
+                and set(info['payload'])==set(names)
                 and info['metresPerUnit']==1, 'Incomplete or stale Cutwater source')
     else:
         expected = {k+s for k in names for s in ('.bin','.bounds.json','.png')}
-        expected.update(k+'_back.png' for k in names if k.endswith('0'))
+        expected.update(k+'_back.png' for k in names if k.endswith('_LOD0'))
         require(set(manifest)==expected, 'Incomplete or unexpected Heavy exchange')
         for k in names:
             info = read(folder/(k+'.bounds.json'))
@@ -181,18 +184,19 @@ def dependencies(source, family, seal):
     # actually evaluated is an input and its exact bytes are pinned as master.
     if family in editor.NATIVE:
         selected.difference_update(editor.TOOLS+s for s in editor.AUTHORS.values())
-    selected.add(editor.TOOLS+'Editor/RidgeVertexLayout.cs')
+    selected.update((editor.TOOLS+'Editor/RidgeVertexLayout.cs','Crossing/Tools/lod.py',
+                     'Crossing/Assets/Client/RidgeLod.cs'))
     valley = 'Crossing/Assets/Valley/Resources/Valley/'
+    catalogue = lod.read(source)
+    parts = set(editor.parts(family))
     registered = isinstance(family,editor.BlenderMaster)
     if registered:
         # Native inputs and prefab pins are in the registration itself.
-        parts = set()
-        selected.update(editor.TOOLS+'Blender/'+p for p in ('masters.py','kit_scene.py','kit_buffers.py','prefab.py'))
+        selected.update(editor.TOOLS+'Blender/'+p for p in ('masters.py','kit_scene.py','kit_buffers.py','prefab.py',
+                                                           'kit_levels.py','lod_stage.py','portable.py'))
         selected.update(('Crossing/Tools/Atlas/mesh_policy.py','Crossing/Tools/Atlas/retired-figures.json'))
-        if family.name in ('CombatPatrolCU','ScoutFanFS'):
+        if any('parts' in catalogue.kits.get(name,{}) for name in parts):
             selected.add('Crossing/Assets/Client/RidgeRigParts.cs')
-    else:
-        parts = set((editor.FAMILIES | editor.NATIVE)[family])
     if family in editor.FAMILIES:
         selected.update((editor.TOOLS+'Blender/'+family.lower()+'_export.py',
                          editor.TOOLS+'Blender/vertex_channels.py','Crossing/Tools/Atlas/mesh_policy.py'))
@@ -211,7 +215,7 @@ def dependencies(source, family, seal):
         selected.add('Crossing/Assets/Valley/ValleyMesh.cs')
         selected.update(valley+p for p in ('RidgeGlass.mat','RidgeWorks.mat','RidgeGlass.shader','ValleySurface.shader'))
     if family=='Cutwater':
-        # Marine.Verify follows all 21 prefabs, not just the two new triplets.
+        # Marine.Verify follows both C# inventories beyond the direct edit.
         # Read those names from the two existing C# inventories.
         for name,num in [('Vessel',18),('Dock',3)]:
             path = editor.TOOLS+'Ridge'+name+'Geometry.cs'
@@ -223,11 +227,22 @@ def dependencies(source, family, seal):
                 kits = set(re.findall(r'"(\w+)"',block))
                 require(len(kits)==num, 'Unresolved marine assembly inputs')
                 parts.update(kits)
-    for name in parts:
-        selected.add(editor.KITS+name.split('_')[0]+'.prefab')
-        selected.update(f'{editor.KITS}{name}_LOD{i}.asset' for i in range(3))
-    return {p:h for p,h in seal['files'].items() if p.removesuffix('.meta') in selected or
-            p.startswith(('Crossing/Packages/','Crossing/ProjectSettings/','Crossing/Assets/Editor/'))}
+    # Bind the exact kit rows and transition policies consumed by this operation.
+    # An unrelated profile edit affects full provenance but not this transfer.
+    native = {editor.KITS+key+'.asset' for name in parts for key in catalogue.keys(name)}
+    wanted = native | {p+'.meta' for p in native}
+    prefixes = tuple(editor.KITS+name+'_LOD' for name in parts)
+    actual = {p for p in seal['files'] if p.startswith(prefixes) and p.endswith(('.asset','.asset.meta'))}
+    require(wanted==actual, f'LOD inventory mismatch: missing {sorted(wanted-actual)}, extra {sorted(actual-wanted)}')
+    if not registered:
+        selected.update(native)
+        selected.update(editor.KITS+name.split('_')[0]+'.prefab' for name in parts)
+    files = {p:h for p,h in seal['files'].items() if p.removesuffix('.meta') in selected or
+             p==lod.SOURCE+'.meta' or
+             p.startswith(('Crossing/Packages/','Crossing/ProjectSettings/','Crossing/Assets/Editor/'))}
+    scope = dict(kits={name:catalogue.kits[name] for name in sorted(parts)},
+                 profiles={catalogue.kits[name]['profile']:catalogue.policy(name) for name in sorted(parts)})
+    return files,scope
 
 
 def provenance(seal):
@@ -245,7 +260,7 @@ def geometry(spec):
 def request(args, seal):
     family = args.family
     inputs, pins, registration = {}, {}, {}
-    adapters = [Path(__file__),Path(editor.__file__)]
+    adapters = [Path(__file__),Path(editor.__file__),Path(lod.__file__)]
     if args.exchange:
         master,pins,info = blend.registration(args,seal,archive_files(args.exchange))
         family = editor.BlenderMaster(args.family,tuple(info['levels']),())
@@ -254,7 +269,7 @@ def request(args, seal):
         adapters.append(blend.mesh_policy.REGISTRY)
     elif family=='PublicLift' or (family=='Tower' and (not args.master or args.master.is_dir())):
         master = args.master or args.copy/editor.KITS
-        inputs = {k+'.asset':master/(k+'.asset') for k in editor.keys(family)}
+        inputs = {k+'.asset':master/(k+'.asset') for k in editor.keys(family,root=args.copy)}
         if args.master:
             require(set(archive_files(master))==set(inputs), 'Provide only the required native tiers')
     else:
@@ -271,8 +286,9 @@ def request(args, seal):
         pins[name] = sha(path)
     if not args.exchange:
         adapters.append(Path(background.__file__))
-    return master, dict(version=2, family=args.family, inputs=pins, edits=changes(family,args.allow),
-                        dependencies=dependencies(args.copy,family,seal),
+    files,scope = dependencies(args.copy,family,seal)
+    return master, dict(version=2, family=args.family, inputs=pins, edits=changes(family,args.allow,root=args.copy),
+                        dependencies=files,lod=scope,
                         adapter={p.name:sha(p) for p in adapters}, **registration)
 
 
@@ -295,7 +311,7 @@ def build(args, spec, master, attempt, origin, before=None):
             shutil.copyfile(master,exchange/master.name)
             require(sha(exchange/master.name)==spec['inputs'][family], 'Changed author')
         else:
-            for key in editor.keys(family):
+            for key in editor.keys(family,root=source):
                 name = key+'.asset'
                 shutil.copyfile(master/name,exchange/name)
                 require(sha(exchange/name)==spec['inputs'][name], 'Changed native input '+key)
@@ -307,13 +323,13 @@ def build(args, spec, master, attempt, origin, before=None):
                 env = os.environ.copy()
                 env.pop('ATLAS_MOTION_CAPTURE',None)
                 isolation.command(background.scheduled(cmd),env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
-    manifest = exchange_files(exchange,family)
+    manifest = exchange_files(exchange,family,source)
     warm = {'owner':args.owner} if args.warm else {}
     if args.exchange and not spec['edits']:
         root, evidence = source, dict(engine='none',unchanged=True)
     else:
         evidence = editor.native(source,attempt,family,exchange,wait=args.wait,**warm)
-        require(exchange_files(exchange,family)==manifest, 'Writer changed its exchange')
+        require(exchange_files(exchange,family,source)==manifest, 'Writer changed its exchange')
         root = (editor.warm_path(source,family) if args.warm else attempt)/'editor'
     after = cohort(root,family,exchange)
     changed = difference(before,after,spec['edits'])
@@ -324,7 +340,7 @@ def build(args, spec, master, attempt, origin, before=None):
     return sha(pending/'receipt.json')
 
 
-def validate(ready, expected, spec):
+def validate(ready, expected, spec, root=lod.ROOT):
     require(ready.resolve()==ready and {p.name for p in ready.iterdir()}=={'exchange','payload','receipt.json'},
             'Incomplete, indirect or contaminated receipt')
     receipt = input_path(ready,'receipt.json')
@@ -333,7 +349,8 @@ def validate(ready, expected, spec):
     require(set(record)=={'request','provenance','before','after','exchange','export'} and record['request']==spec,
             'Stale source, context or unexpected verdict')
     family = blend.family(spec)
-    require(exchange_files(ready/'exchange',family)==record['exchange'], 'Changed exchange')
+    require(exchange_files(ready/'exchange',family,root)==record['exchange'], 'Changed exchange')
+    require(set(record['before'])==set(editor.keys(family,root=root)), 'Wrong receipt level inventory')
     if 'blender' in spec:
         require(record['exchange']==spec['blender']['export']['files'] and
                 set(record['before'])==set(family.levels), 'Changed Blender proof or inventory')
@@ -378,7 +395,7 @@ def execute(args, seal):
         ready = case/'ready'
         if args.action=='recover' and os.path.lexists(ready):
             require(args.receipt, 'Already published. Supply --receipt from the completed transfer.')
-            record = validate(ready,args.receipt,reviewed)
+            record = validate(ready,args.receipt,reviewed,source)
             require(geometry(reviewed)==result['geometry'] and (before or cohort(source,family))==record['before'],
                     'Different geometry inputs from first attempt')
             return dict(result,receipt=args.receipt,status='already complete' if reviewed==spec else 'geometry only',
@@ -386,7 +403,7 @@ def execute(args, seal):
                         provenance_changed=record['provenance']!=origin)
         require(reviewed==spec, 'Different inputs from first attempt')
         if args.action=='reopen':
-            record = validate(ready,args.receipt,spec)
+            record = validate(ready,args.receipt,spec,source)
             require((before or cohort(source,family))==record['before'], 'Source no longer matches review')
         else:
             require(not os.path.lexists(ready), 'Refusing to replace a complete transfer')
@@ -396,10 +413,10 @@ def execute(args, seal):
             report = editor.native(source,attempt,family,ready/'exchange',ready/'payload',wait=args.wait)
             levels = cohort(attempt/'editor',family,ready/'exchange')
             require(levels==record['after'], 'Reopened mesh mismatch')
-            validate(ready,args.receipt,spec)
+            validate(ready,args.receipt,spec,source)
         else:
             receipt = build(args,spec,master,attempt,origin,before)
-            validate(attempt/'pending',receipt,spec)
+            validate(attempt/'pending',receipt,spec,source)
         workspace.verify(source,seal)
         require(request(args,seal)[1]==spec, 'Reviewed inputs changed during transfer')
         if args.action=='reopen':

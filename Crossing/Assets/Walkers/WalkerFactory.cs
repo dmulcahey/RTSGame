@@ -22,11 +22,14 @@ namespace Crossing
         public static Mesh MakeCarrier() => new WalkerMesh(0).Build(carrier: true);
 
         // The recovery scene and April use their own carrier. Ridge's moving
-        // companies share native assets, including the three packed rig streams.
+        // companies share native assets, including the packed rig streams.
+        internal static string RidgeKey(bool farShore) => farShore ? "WalkerFS" : "WalkerCU";
+
         public static string RidgeName(bool farShore, int lod)
         {
-            if ((uint)lod > 2) throw new ArgumentOutOfRangeException(nameof(lod));
-            return (farShore ? "WalkerFS_LOD" : "WalkerCU_LOD") + lod;
+            string key = RidgeKey(farShore);
+            if ((uint)lod >= RidgeLod.Count(key)) throw new ArgumentOutOfRangeException(nameof(lod));
+            return key + "_LOD" + lod;
         }
 
         public static Mesh Ridge(bool farShore, int lod)

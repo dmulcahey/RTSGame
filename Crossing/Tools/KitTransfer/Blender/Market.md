@@ -2,7 +2,7 @@
 
 The [published plate](../../../../studio/factions/guide/CU/CU-W01.png) sets the reference. Use the [mesh workflow](../../../../.agents/skills/crossing-atlas-mesh/SKILL.md) and [camera comparison](Atlas.md) before transferring a revision. The current study and camera are under `design/review/atlas-pilots/complete/market`. The cropped plate leaves the exact floor plan, back wall, side elevation and dimensions uncertain. Review the assembly as well as the near detail.
 
-[market.py](market.py) is the editable profile for the opaque room, roof and glazed insert. Its Python geometry feeds both the Blender review and the native Unity transfer. It does not depend on a Blender installation to write the six temporary streams. Build the surface once and place the same native kits at both sites.
+Edit [CourtArcade.blend](Masters/CourtArcade.blend) and [CourtArcadeGlass.blend](Masters/CourtArcadeGlass.blend). Use [registered master transfer](../TRANSFER.md#transfer-a-registered-blender-master), then check both layers, level changes, the nested stands and the hanging fitting at both sites. The roof remains subject to assembled review.
 
 ## Geometry
 
@@ -11,6 +11,8 @@ Use Unity metres. The CourtArcade origin coincides with the Counter socket. Posi
 The two openings cut a continuous surface. Keep their pier, returns, lip and soffit on common station lines. The overhead window is a real framed aperture. The cobalt insert has a recessed opaque lining. Pressure bars follow the actual canopy and UV0 measures distance in metres to each physical frame, across tessellation boundaries. The four values give opposing horizontal and vertical distances in the order left, bottom, right, top. Clear panes have transparent white vertex colour and cobalt has linear bytes (6,32,159,255). Keep the pendant names and diffuser signal compatible with RidgeMarketLighting. Check the 1.53 m service aisle from the front to the rear and inspect the side display against both planted lots.
 
 ## Native transfer
+
+**Historical reproduction only.** The profile in [market.py](market.py) and the refresh writer below target earlier archived inputs. They reject changes to the current market. Never reset their guards to force a current transfer. Use the Blender sources above for new work.
 
 From the repository root, prepare the streams in an empty temporary directory and preserve the environment for both editor processes.
 
