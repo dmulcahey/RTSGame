@@ -113,19 +113,40 @@ namespace Crossing
 #if UNITY_STANDALONE_OSX && !UNITY_EDITOR
         private IntPtr monitor;
         private double poll;
-        private int thermal,warning;
+        private int thermal,warning,lowPower,pressureFrame=-1;
         private ulong allocated,advice;
         private void StopMonitor()
         {
             if (monitor!=IntPtr.Zero) { CrossingPressureStop(monitor); monitor=IntPtr.Zero; }
-            thermal=warning=0;
+            thermal=warning=lowPower=0;
+            pressureFrame=-1;
             allocated=advice=0;
         }
         [DllImport("CrossingWindow")] private static extern IntPtr CrossingPressureStart();
         [DllImport("CrossingWindow")] private static extern void CrossingPressureStop(IntPtr handle);
         [DllImport("CrossingWindow")] private static extern void CrossingPressureRead(IntPtr handle,
-            out ulong bytes,out ulong recommended,out int heat,out int osWarning);
+            out ulong bytes,out ulong recommended,out int heat,out int osWarning,out int powerSaving);
 #endif
+
+        // Reuse the last poll. Preserve its source frame so repeated samples
+        // do not get counted as independent readings during a long stall.
+        internal void Record(ref MatchIssue.FlightFrame sample)
+        {
+            sample.cpuLevel=Cpu;
+            sample.gpuLevel=Gpu;
+            sample.thermalLevel=Thermal;
+            sample.reclaimLevel=(int)Reclaim;
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+            if (pressureFrame<0 || pressureFrame>sample.frame) return;
+            sample.pressureSampled=true;
+            sample.pressureFrame=pressureFrame;
+            sample.thermalState=thermal;
+            sample.lowPower=lowPower!=0;
+            sample.memoryWarning=warning!=0;
+            sample.metalAllocated=allocated;
+            sample.metalRecommended=advice;
+#endif
+        }
 
         internal void LowMemory()
         {
@@ -191,7 +212,8 @@ namespace Crossing
             poll-=dt;
             if (monitor!=IntPtr.Zero && poll<=0)
             {
-                CrossingPressureRead(monitor,out allocated,out advice,out thermal,out warning);
+                CrossingPressureRead(monitor,out allocated,out advice,out thermal,out warning,out lowPower);
+                pressureFrame=frame;
                 poll=settings[Local.PressurePoll]/1000d;
             }
             Observe(dt,cpuMs,gpuMs,Application.targetFrameRate,thermal,allocated,advice,warning!=0);

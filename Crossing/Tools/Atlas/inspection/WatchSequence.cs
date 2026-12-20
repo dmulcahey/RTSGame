@@ -246,6 +246,114 @@ namespace Crossing
             }
         }
 
+        // Use only InitAdmin's disposable Watch profile. Let the ordinary library
+        // reject ineligible games, then replay the entry it actually published.
+        private RecordedMatch OpenIssueReplay(string folder, byte[] data, StopPlan plan)
+        {
+            var home = Path.Combine(folder, "home");
+            if (!Application.isBatchMode || plan.staged || plan.shots.Any(s => s.generation != 0) ||
+                plan.shots[plan.shots.Length-1].pov is not (0 or 1) || Scale <= 0 ||
+                library == null || library.Folder != Path.Combine(home, "RidgeMatches") ||
+                session != null || watch != null || playingEntry != null || issueDraft != null ||
+                Directory.Exists(library.Folder) || Directory.Exists(Path.Combine(home, MatchLibrary.IssueFolder)))
+                throw new InvalidOperationException("Issue check requires a fresh offscreen profile and a played seat replay.");
+            var stored = library.Store("Watch issue check", RecordedMatch.Decode(data));
+            var entry = library.List().Single();
+            if (!entry.CanWatch || entry.Id != stored.Id)
+                throw new InvalidDataException("Unavailable issue replay.");
+            var recording = library.Read(entry.Id);
+            playingEntry = entry;
+            return recording;
+        }
+
+        private IEnumerable VerifyIssuePanel(RidgeWatch player, StopShot stop)
+        {
+            var report = view;
+            if (watch != player || !IssueAvailable || report == null || report.PublicAudience ||
+                report.Units.Length == 0 || watchPov != stop.pov || player.Tick != stop.tick || player.Applied != stop.applied)
+                throw new InvalidDataException("Issue check requires a settled, paused seat with a visible subject.");
+            var fingerprint = player.StopFingerprint();
+            void Paint()
+            {
+                ui.Begin(Vector2.zero);
+                DrawTimeline(WatchLeft, ui.H-176);
+            }
+            void Press(float x, float y)
+            {
+                if (x < 0 || y < 0 || x >= ui.W || y >= ui.H || !ui.Hit(new Vector2(x,y)*Scale, true))
+                    throw new InvalidOperationException("No replay hit at "+x+","+y);
+            }
+            void Open(bool test) => Press(WatchLeft+(test ? 987 : 846), ui.H-240);
+            var ids = new string[2];
+            var entry = playingEntry;
+            var context = keys.Context;
+            try
+            {
+                ui.LayoutOnly = true;
+                Paint();
+                float x = (ui.W-608)*.5f, y = (ui.H-358)*.5f;
+                for (int i = 0; i < ids.Length; ++i)
+                {
+                    bool test = i == 1;
+                    Open(test);
+                    var draft = issueDraft;
+                    if (draft == null || draft.Test != (test ? IssueTest.Position : IssueTest.None) ||
+                        !draft.SamePosition(session, player, stop.pov, report))
+                        throw new InvalidDataException("Wrong issue panel or replay position.");
+                    draft.Edit(keys, test ? "Watch actor test" : "Watch issue capture");
+                    Paint();
+                    if (test)
+                    {
+                        int subject = stop.actor == 0 ? report.Units[0].Id : stop.actor;
+                        int index = Array.FindIndex(report.Units, u => u.Id == subject);
+                        if (index < 0) throw new InvalidDataException("Hidden issue subject.");
+                        for (int next = 0; next < index; ++next)
+                        {
+                            Press(x+96, y+177); // Next visible subject
+                            Paint();
+                        }
+                        Press(x+170, y+222); // HP and place
+                        if (draft.Test != IssueTest.Actor || draft.Subject != subject)
+                            throw new InvalidDataException("Wrong issue subject.");
+                        Paint();
+                    }
+                    Press(x+391, y+323); // Save private issue / test
+                    var writing = draft.Writing ?? throw new InvalidOperationException("Issue export did not start.");
+                    while (!writing.IsCompleted) yield return null;
+                    string result = writing.GetAwaiter().GetResult();
+                    string prefix = "Saved privately in "+MatchLibrary.IssueFolder+"/";
+                    if (!result.StartsWith(prefix, StringComparison.Ordinal) ||
+                        !Guid.TryParseExact(result.Substring(prefix.Length), "N", out var id))
+                        throw new InvalidDataException(result);
+                    ids[i] = id.ToString("N");
+                    Paint();
+                    Press(x+304, y+323); // Close
+                    if (issueDraft != null || !IssueAvailable || watch != player || view != report ||
+                        !draft.SamePosition(session, player, watchPov, view) || player.StopFingerprint() != fingerprint)
+                        throw new InvalidDataException("Issue export changed playback.");
+                    Paint();
+                }
+                // Lose the library entry after painting. Neither cached hit
+                // may open a draft, even before the next disabled layout.
+                playingEntry = null;
+                Open(false);
+                Open(true);
+                Paint();
+                Open(false);
+                Open(true);
+                if (IssueAvailable || issueDraft != null || ids[0] == ids[1])
+                    throw new InvalidDataException("Issue check accepted an unavailable or duplicate export.");
+                Debug.Log($"Issue panel verified tick={player.Tick} applied={player.Applied} viewer={watchPov} "+
+                          $"capture={ids[0]} test={ids[1]} refused=unavailable");
+            }
+            finally
+            {
+                playingEntry = entry;
+                keys.Context = context;
+                ui.LayoutOnly = false;
+            }
+        }
+
         private IEnumerable ReplaySequence(string source, RenderTexture target, Action submit, Func<int> rendered)
         {
             if (Array.IndexOf(Environment.GetCommandLineArgs(),"-ridge-verify-device")>=0) VerifyDevicePanel();
@@ -265,7 +373,9 @@ namespace Crossing
             if (plan.sourceSha256 != WatchDigest(data) || plan.shots.Length == 0)
                 throw new InvalidDataException("Wrong recording or empty sequence.");
             RecordedMatch archive;
-            var player = plan.staged ? RidgeWatch.OpenInspection(data, out archive)
+            bool issues = Array.IndexOf(Environment.GetCommandLineArgs(), "-ridge-verify-issue") >= 0;
+            var player = issues ? new RidgeWatch(archive = OpenIssueReplay(folder, data, plan))
+                : plan.staged ? RidgeWatch.OpenInspection(data, out archive)
                 : new RidgeWatch(archive = RecordedMatch.Decode(data));
             var field = ridge!;
             var camera = field.CameraPath;
@@ -494,6 +604,13 @@ namespace Crossing
             }
             camera.DiagnosticPose = null;
             foreach (var wait in captures.Drain()) yield return wait;
+            if (issues)
+            {
+                pending = "verify-issue";
+                Progress();
+                foreach (var wait in VerifyIssuePanel(player, plan.shots[plan.shots.Length-1])) yield return wait;
+                pending = "";
+            }
             acknowledgement = "completed";
             Progress();
         }

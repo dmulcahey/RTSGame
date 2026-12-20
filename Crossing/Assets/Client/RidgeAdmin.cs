@@ -616,7 +616,7 @@ namespace Crossing
             bool editable=localEntry==null && !confirmLocalReset;
             AdminButton(new Rect(x+1112,y+12,232,39),"Back to Admin",()=>SetLocalPanel(false),enabled:editable);
             ui.Label(x,y+91,"PRESENTATION",Mint);
-            ui.Label(x+684,y+91,"THERMAL AND MEMORY",Mint,400);
+            ui.Label(x+684,y+91,"THERMAL, MEMORY AND DIAGNOSTICS",Mint,640);
             foreach (var f in Local.Fields)
             {
                 var row=LocalRow(x,y,f);

@@ -14,9 +14,11 @@ VALUES = {
     "reflection": ("reference", "packed"),
     "visibility": ("shared", "split"),
     "wear": ("region", "full"),
+    "walkers": ("shared", "procedural"),
     "traces": ("line", "mesh", "particles", "graph"),
     "workload": ("fixed", "adaptive", "memory", "both"),
     "device": ("verify",),
+    "issue": ("verify",),
     "readback": ("sync", "verify", "async"),
     "instrumentation": ("cpu", "metal"),
     "arm": ("native", "temporal", "interpolation", "combined"),
@@ -25,6 +27,7 @@ VALUES = {
 }
 ENV = {"plants": "CROSSING_PLANT_DRAWS", "upload": "CROSSING_PLANT_UPLOAD",
        "visibility": "CROSSING_SPLIT_VISIBILITY", "wear": "CROSSING_FULL_WEAR",
+       "walkers": "CROSSING_PROCEDURAL_WALKERS",
        "readback": "CROSSING_READBACK", "instrumentation": "F17_GPU",
        "arm": "CROSSING_METAL_ARM", "opaque": "CROSSING_METAL_OPAQUE", "mask": "CROSSING_METAL_MASK"}
 METAL = {"arm", "opaque", "mask"}
@@ -39,7 +42,7 @@ def local_rows(local):
     return "".join(f"{k}={local[k]}\n" for k in sorted(local)).encode("ascii")
 
 
-def decode(raw):
+def decode(raw, *, timing=False):
     config = json.loads(raw, object_pairs_hook=unique)
     require(isinstance(config, dict) and type(config.get("version")) is int and config["version"] == 1,
             "Expected experiment version 1")
@@ -50,6 +53,8 @@ def decode(raw):
         local_rows(values["local"])
         require("workload" not in values or "workload" not in values["local"],
                 "Choose the workload in only one place")
+    if "issue" in values:
+        require(not timing and set(values) == {"issue"}, "Use a separate functional issue check")
     if METAL.intersection(values):
         require(set(values) == METAL, "Use the dedicated MetalFX player with arm, opaque and mask")
         require(values["mask"] == "off" or
@@ -57,23 +62,25 @@ def decode(raw):
                 "Reactive input requires a temporal arm and full-size opaque texture")
     require(("upload" in values) == (values.get("plants", "reference") != "reference"),
             "Choose an upload method for indirect, jobs or compute only")
+    if timing:
+        require(values.setdefault("readback", "sync") == "sync", "Separate capture trials from timing")
+        require("device" not in values, "Separate Admin checks from timing")
+        require("arm" not in values, "Use a functional graphics reservation for MetalFX")
     return values
 
 
 def prepare(command, environment, folder, resource):
     raw = read(Path(environment.pop("CROSSING_EXPERIMENT")))
-    values = decode(raw)
+    values = decode(raw, timing=resource == "measure")
     require(not set(environment).intersection(ENV.values()), "Experiment conflicts with inherited factors")
     if "arm" in values:
         require(resource == "gpu", "Use a functional graphics reservation for MetalFX")
     if "instrumentation" in values:
         require(resource == "measure", "Instrumentation requires the isolated timing launcher")
-    if resource == "measure":
-        require(values.get("readback", "sync") == "sync", "Separate capture trials from timing")
-        require("device" not in values, "Separate Admin checks from timing")
     for k, v in values.items():
         if k in ENV:
-            environment[ENV[k]] = str(VALUES[k].index(v)) if k in ("visibility", "wear", "instrumentation") else v
+            indexed = k in ("visibility", "wear", "instrumentation", "walkers")
+            environment[ENV[k]] = str(VALUES[k].index(v)) if indexed else v
     if values.get("reflection") == "packed":
         command.append("-river-packed-hdr")
     if values.get("ground") in ("detail", "mip1"):
@@ -85,6 +92,9 @@ def prepare(command, environment, folder, resource):
         command.append("-ridgeTrace" + traces.capitalize())
     if "workload" in values:
         command.extend(["-ridge-workload", values["workload"]])
+    if "issue" in values:
+        issue_stop(folder)
+        command.append("-ridge-verify-issue")
     if "device" in values:
         command.append("-ridge-verify-device")
     if "local" in values:
@@ -97,9 +107,79 @@ def prepare(command, environment, folder, resource):
     return raw
 
 
-def proof(folder, raw, text):
+def readback_matches(folder, text, mode):
+    if set(re.findall(r"^Ridge readback (.*)$", text, re.M)) != {mode}:
+        return False
+    audit = folder/"readback.jsonl"
+    if mode == "sync":
+        return not audit.exists() and not audit.is_symlink()
+    rows = [json.loads(line) for line in read(audit).splitlines()]
+    frames = [json.loads(line) for line in read(folder/"frames.jsonl").splitlines()]
+    return rows and [r["name"] for r in rows] == [f["name"] for f in frames] and all(
+        r["mode"] == mode and r["frame"] == f["frame"] and r["frameSha256"] == f["frameSha256"]
+        for r, f in zip(rows, frames))
+
+
+def issue_stop(folder):
+    plan = json.loads(read(folder/"sequence.json"), object_pairs_hook=unique)
+    shots = plan["shots"]
+    require(plan.get("staged", False) is False and shots
+            and all(type(s.get("generation", 0)) is int and not s.get("generation") for s in shots)
+            and type(shots[-1]["pov"]) is int and shots[-1]["pov"] in (0, 1),
+            "Issue verification requires a played seat replay without rematches")
+    return shots[-1]
+
+
+def issue_reader():
+    import positions
+    return sha(read(Path(positions.__file__)))
+
+
+def issue_pin(folder, text):
+    # Bind both real exports, including the copy re-encoded by the player.
+    # The recording container can differ from the input at a partial cursor.
+    from positions import issue_flight, issue_opening
+    lines = re.findall(r"^Issue panel verified (.*)$", text, re.M)
+    match = len(lines) == 1 and re.fullmatch(
+        r"tick=(\d+) applied=(\d+) viewer=([01]) capture=([a-f0-9]{32}) test=([a-f0-9]{32}) refused=unavailable",
+        lines[0])
+    require(match and match[4] != match[5], "Missing or conflicting issue panel evidence")
+    last = issue_stop(folder)
+    frame = json.loads(read(folder/"frames.jsonl").splitlines()[-1], object_pairs_hook=unique)
+    cursor = tuple(map(int, match.groups()[:3]))
+    require(frame["name"] == last["name"] and all(
+        (row["tick"], row["applied"], row["pov"]) == cursor for row in (last, frame)),
+        "Issue panel changed the displayed cursor")
+    base = folder/"home"/"RidgeIssues"
+    require(not base.parent.is_symlink() and not base.is_symlink() and
+            {p.name for p in base.iterdir()} == {match[4], match[5]}, "Unexpected issue exports")
+    result = {}
+    for id_, test, description in ((match[4], "None", "Watch issue capture"),
+                                   (match[5], "Actor", "Watch actor test")):
+        bundle = base/id_
+        expected = {"issue.json", "match.rcm"} | ({"steps.json"} if test == "Actor" else set())
+        require(not bundle.is_symlink() and {p.name for p in bundle.iterdir()} == expected,
+                "Unexpected issue files")
+        files = {k: read(bundle/k) for k in expected}
+        pins = {k: sha(data) for k, data in files.items()}
+        note = json.loads(files["issue.json"], object_pairs_hook=unique)
+        steps = json.loads(files["steps.json"], object_pairs_hook=unique) if test == "Actor" else None
+        issue_opening(note, steps)
+        issue_flight(note)
+        if steps is not None:
+            require(len(steps["steps"]) == 1 and not note.get("flight"), "Unexpected actor test contents")
+        require(note["replay"] is True and note["description"] == description and note["expectation"] == test
+                and (note["tick"], note["applied"], note["viewer"]) == cursor
+                and (test != "Actor" or not last["actor"] or last["actor"] == note["inspected"])
+                and note["finalFingerprint"].lower() == frame["authority"].lower()
+                and note["sourceSha256"] == pins["match.rcm"], "Unverified issue export")
+        result[id_] = pins
+    return result
+
+
+def proof(folder, raw, text, *, timing=False, exports=None):
     """Validate actual production branches. Never label a fallback as the requested path."""
-    values = decode(raw)
+    values = decode(raw, timing=timing)
     require(read(folder/"experiment.json") == raw, "Experiment changed during capture")
     found = {}
 
@@ -133,6 +213,10 @@ def proof(folder, raw, text):
                   and int(rows[0][2]) > 0 and int(rows[0][3]) > 0 and rows[0][4:] == ("0","0"))
             check("upload", rows[0][1] == str(values["upload"] == "mapped"))
     only("wear", r"^Ridge ground wear (.+)$", "full updates" if values.get("wear") == "full" else "region copies")
+    if "walkers" in values:
+        draws = re.findall(r"^Ridge walker pose (.*)$", text, re.M)
+        check("walkers", len(draws) == 1 and
+              re.fullmatch(values["walkers"] + r" class=1 instances=[1-9][0-9]*", draws[0]))
     only("visibility", r"^Ridge visibility (.+)$", "shared RG16" if values.get("visibility") == "shared" else "separate RGBA32 overlay")
     only("reflection", r"^RIVER TARGET .* packed=(\w+) format=", str(values.get("reflection") == "packed"))
     if "ground" in values:
@@ -172,26 +256,27 @@ def proof(folder, raw, text):
         alternative = set(re.findall(r"^Ridge trace alternative (\w+)$", text, re.M))
         check("traces", "Requested trace alternative unavailable" not in text and
               alternative == ({"RidgeTrace"+v.capitalize()} if v in ("particles","graph") else set()))
+    if "issue" in values:
+        files = issue_pin(folder, text)
+        check("issue", files)
+        if exports is not None:
+            exports.update(files)
     if "readback" in values:
-        v = values["readback"]
-        only("readback", r"^Ridge readback (\w+)$", v)
-        audit = folder/"readback.jsonl"
-        if v == "sync":
-            check("readback", not audit.exists())
-        else:
-            rows = [json.loads(line) for line in read(audit).splitlines()]
-            frames = [json.loads(line) for line in read(folder/"frames.jsonl").splitlines()]
-            check("readback", rows and [r["name"] for r in rows] == [f["name"] for f in frames]
-                  and all(r["mode"] == v and r["frame"] == f["frame"] and r["frameSha256"] == f["frameSha256"]
-                          for r, f in zip(rows, frames)))
+        check("readback", readback_matches(folder, text, values["readback"]))
     require(found == values, "Unobserved experiment factor")
     return found, profile, observed
 
 
-def confirm(folder, raw):
+def confirm(folder, raw, *, timing=False):
     log = read(folder/"unity.log")
-    factors, _, _ = proof(folder, raw, log.decode(errors="replace"))
+    exports = {}
+    factors, _, _ = proof(folder, raw, log.decode(errors="replace"), timing=timing, exports=exports)
     receipt = dict(experiment=sha(raw), log=sha(log), observed=factors)
+    if exports:
+        receipt["issueFiles"] = exports
+        receipt["issueReader"] = issue_reader()
+    if timing:
+        receipt["timing"] = True
     with (folder/"effective.json").open("xb") as f:
         f.write(canonical(receipt))
 
@@ -206,10 +291,18 @@ def binding(folder, manifest):
         return None
     config, raw, log = read(request), read(receipt), read(folder/"unity.log")
     effective = json.loads(raw, object_pairs_hook=unique)
-    require(isinstance(effective, dict) and set(effective) == {"experiment", "log", "observed"}
+    timing = isinstance(effective, dict) and effective.get("timing") is True
+    fields = {"experiment", "log", "observed"} | ({"timing"} if timing else set())
+    if "issue" in decode(config, timing=timing):
+        fields.update(("issueFiles", "issueReader"))
+    require(isinstance(effective, dict) and set(effective) == fields
             and effective["experiment"] == manifest == sha(config) and effective["log"] == sha(log),
             "Unverified Watch experiment")
-    factors, profile, settings = proof(folder, config, log.decode(errors="replace"))
+    exports = {}
+    factors, profile, settings = proof(folder, config, log.decode(errors="replace"), timing=timing, exports=exports)
+    require(effective.get("issueFiles", {}) == exports, "Changed issue export")
+    if exports:
+        require(effective["issueReader"] == issue_reader(), "Changed issue reader")
     require(canonical(effective["observed"]) == canonical(factors), "Changed effective experiment")
     actual = factors.copy()
     if profile is not None:

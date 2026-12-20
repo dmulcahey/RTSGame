@@ -53,6 +53,43 @@ class ReplayTests(unittest.TestCase):
             with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 watch.parse_case([*args, "--retry", "run", *flags])
 
+    def test_timed_replays_force_and_check_sync_without_an_experiment(self):
+        for case, readback in (("pass", "sync"), ("wrong", "async"), ("absent", "")):
+            folder = self.folder/case
+            folder.mkdir()
+            args = watch.parse_case(self.command + ["--timing"])
+            def fake_player(command, *, env, **kwargs):
+                self.assertEqual(env["CROSSING_READBACK"], "sync")
+                (folder/"unity.log").write_text(f"Ridge readback {readback}\n" if readback else "")
+            with self.subTest(case=case), patch.dict(os.environ), \
+                 patch.object(watch.isolation, "slot"), patch.object(watch.isolation, "check"), \
+                 patch.object(watch.isolation, "command", side_effect=fake_player):
+                os.environ.pop("CROSSING_EXPERIMENT", None)
+                os.environ.pop("CROSSING_READBACK", None)
+                if case == "pass":
+                    watch.capture(args, folder, {}, None, lambda: None)
+                else:
+                    with self.assertRaisesRegex(ValueError, "readback"):
+                        watch.capture(args, folder, {}, None, lambda: None)
+
+    def test_timed_experiment_proves_the_selected_walker_path_and_implicit_sync(self):
+        settings = self.folder/"trial.json"
+        settings.write_text('{"version":1,"walkers":"procedural"}')
+        args = watch.parse_case([*self.base, "--timing", "--sequence", str(settings)])
+        def fake_player(command, *, env, **kwargs):
+            self.assertEqual(env["CROSSING_READBACK"], "sync")
+            self.assertEqual(env["CROSSING_PROCEDURAL_WALKERS"], "1")
+            (self.folder/"unity.log").write_text("Ridge readback sync\nRidge walker pose procedural class=1 instances=4\n")
+        with patch.dict(os.environ, CROSSING_EXPERIMENT=str(settings)), \
+             patch.object(watch.isolation, "slot"), patch.object(watch.isolation, "check"), \
+             patch.object(watch.isolation, "command", side_effect=fake_player):
+            for key in watch.watch_experiment.ENV.values():
+                os.environ.pop(key, None)
+            watch.capture(args, self.folder, {}, dict(shots=[{}]), lambda: None)
+        receipt = json.loads((self.folder/"effective.json").read_bytes())
+        self.assertEqual(receipt["experiment"], watch.digest(settings))
+        self.assertEqual(receipt["observed"], {"walkers":"procedural", "readback":"sync"})
+
     def test_pinned_case_order_and_unique_outputs(self):
         name = self.folder / "batch.json"
         a = dict(key="opening", replay="a.rcm", sequence="a.json")

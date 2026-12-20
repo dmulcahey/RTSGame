@@ -193,6 +193,27 @@ namespace Crossing.Editor
             Assert.AreEqual(100,p[0].InputAt);
             Assert.AreEqual(10,v.Units[0].X);
             Assert.AreEqual(35,u.TargetX);
+            MatchIssue.FlightFrame sample=default;
+            Assert.IsFalse(p.RecordTiming(latest,ref sample));
+            latest.Solo=true;
+            Assert.IsTrue(p.RecordTiming(latest,ref sample));
+            double Milliseconds(int ticks)=>ticks*1000d/System.Diagnostics.Stopwatch.Frequency;
+            Assert.AreEqual(1,sample.march);
+            Assert.AreEqual(Milliseconds(9),sample.previewMs);
+            Assert.AreEqual(Milliseconds(30),sample.acceptanceMs);
+            Assert.AreEqual(Milliseconds(80),sample.movementMs);
+            p.Submit(latest,2,March(),200,default);
+            p.Decide(2,March(),Decision(RidgeOrderStage.Refused,tick:12),201);
+            Assert.IsTrue(p.RecordTiming(latest,ref sample));
+            Assert.AreEqual(2,sample.march);
+            Assert.AreEqual(Milliseconds(1),sample.decisionMs);
+            Assert.AreEqual(-1d,sample.previewMs);
+            Assert.AreEqual(-1d,sample.acceptanceMs);
+            Assert.AreEqual(-1d,sample.movementMs);
+            latest.Units=new[]{Actor(sighting:2)};
+            Assert.IsFalse(p.RecordTiming(latest,ref sample));
+            p.Clear();
+            Assert.IsFalse(p.RecordTiming(latest,ref sample));
         }
 
         [Test]

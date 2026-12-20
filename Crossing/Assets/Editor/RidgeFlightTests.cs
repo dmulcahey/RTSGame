@@ -78,6 +78,35 @@ namespace Crossing.Editor
             if (Capture(4,1).flight.Length!=0 || fault.flight[history-1].frame!=hitch ||
                 before.flight[history-1].frame!=hitch-1)
                 throw new InvalidOperationException("A cut retained history or changed an in-flight export.");
+
+            v.Seat=0;
+            var settings=new RidgeLocalSettings(new[]{"-batchmode"});
+            if (!settings.TrySet("historyFrames",3) || !settings.TrySet("recoveryFrames",1) ||
+                !settings.TrySet("hitchMs",50) || settings.TrySet("historyFrames",0) ||
+                settings.TrySet("historyFrames",history+1) || settings.TrySet("recoveryFrames",recovery+1))
+                throw new InvalidOperationException("Invalid diagnostic window contract.");
+            for (int i=0;i<7;++i)
+            {
+                recorder.Configure(settings);
+                Sample();
+            }
+            Sample(gap:.06);
+            int trigger=frame;
+            Sample();
+            Sample();
+            var shortWindow=Capture();
+            if (shortWindow.hitchFrame!=trigger || shortWindow.flight.Length!=4 ||
+                shortWindow.flight[0].frame!=trigger-2 || shortWindow.flight[3].frame!=trigger+1)
+                throw new InvalidOperationException("Missed the configured stall or recovery.");
+            settings.TrySet("historyFrames",1);
+            settings.TrySet("recoveryFrames",0);
+            recorder.Configure(settings);
+            if (Capture().flight.Length!=0) throw new InvalidOperationException("Retained the preceding settings.");
+            Sample();
+            Sample(gap:.06);
+            var single=Capture();
+            if (single.flight.Length!=1 || single.hitchFrame!=frame || shortWindow.flight[2].frame!=trigger)
+                throw new InvalidOperationException("A one-frame history lost its trigger.");
         }
     }
 }

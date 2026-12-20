@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import watch_experiment as experiment
 
@@ -27,6 +28,7 @@ class ExperimentTests(unittest.TestCase):
                          {"opaque":"full"}, {"arm":"temporal","mask":"on","opaque":"2x"},
                          {"arm":"interpolation","mask":"on","opaque":"full"},
                          {"arm":"native","mask":"off","opaque":"full"},
+                         {"issue":"verify","device":"verify"}, {"walkers":"reference"}, {"walkers":1}, {"walkers":"Shared"},
                          {"instrumentation":"metal"}, {"traces":"-logFile"}, {}, {"version":"1"}):
             with self.subTest(settings=settings), self.assertRaises(ValueError):
                 self.env["CROSSING_EXPERIMENT"] = str(self.input)
@@ -37,6 +39,114 @@ class ExperimentTests(unittest.TestCase):
             self.env.update(CROSSING_EXPERIMENT=str(self.input), CROSSING_FULL_WEAR="1")
             self.prepare(wear="region")
         self.assertEqual(self.cmd, [])
+
+    def test_issue_panel_binds_both_private_exports_to_the_last_seat(self):
+        folder = self.directory
+        stop = dict(name="here", tick=18, applied=4, pov=0, actor=23)
+        record = b"local-copy"
+        fingerprint = "AB"*32
+        (folder/"sequence.json").write_text(json.dumps(dict(shots=[stop])))
+        (folder/"frames.jsonl").write_text(json.dumps(dict(stop, authority=fingerprint)))
+        raw = self.prepare(issue="verify")
+        self.assertEqual(self.cmd, ["-ridge-verify-issue"])
+        a, b = "a"*32, "b"*32
+        log = f"Issue panel verified tick=18 applied=4 viewer=0 capture={a} test={b} refused=unavailable"
+        (folder/"unity.log").write_text(log)
+        root = folder/"home"/"RidgeIssues"
+        note = dict(version=1, tick=18, applied=4, inputs=0, checkpoint=17, viewer=0, replay=True, paused=True,
+                    stock=9, rare=1, revision=1, eventSerial=0, hasSeed=False, seed=0, inspected=23, selected=[],
+                    contacts=[dict(id=23, seat=0, kind="Worker", x=20, y=5, health=100)], expectation="None",
+                    description="Watch issue capture", sourceSha256=experiment.sha(record),
+                    finalFingerprint=fingerprint.lower())
+        steps = dict(version=1, tick=18, applied=4, perspective=0, actors={"subject": dict(id=23, seat=0)},
+                     steps=[dict(expect={"view.Tick":18, "view.Stock":9, "view.Rare":1, "view.ConfigRevision":1,
+                                         "subject.Health":100, "subject.X":20, "subject.Y":5})])
+        for key in (a, b):
+            dest = root/key
+            dest.mkdir(parents=True)
+            if key == b:
+                note.update(expectation="Actor", description="Watch actor test")
+                (dest/"steps.json").write_text(json.dumps(steps))
+            (dest/"issue.json").write_text(json.dumps(note))
+            (dest/"match.rcm").write_bytes(record)
+        for invalid in ("", log+"\n"+log, log.replace("applied=4", "applied=3"), log.replace(b, a)):
+            with self.assertRaises(ValueError):
+                experiment.proof(folder, raw, invalid)
+        experiment.confirm(folder, raw)
+        manifest = experiment.sha(raw)
+        self.assertEqual(experiment.binding(folder, manifest)["factors"], {"issue":"verify"})
+        with patch.object(experiment, "issue_reader", return_value="0"*64), self.assertRaisesRegex(ValueError, "reader"):
+            experiment.binding(folder, manifest)
+        for path in (root/a/"match.rcm", root/b/"steps.json", root/a/"issue.json"):
+            saved = path.read_bytes()
+            path.write_bytes(saved+b" ")
+            with self.assertRaises(ValueError):
+                experiment.binding(folder, manifest)
+            path.write_bytes(saved)
+        data = root/b/"steps.json"
+        forged = dict(steps, steps=steps["steps"] + [dict(order={"action":"Pause"})])
+        data.write_text(json.dumps(forged))
+        with self.assertRaisesRegex(ValueError, "actor test"):
+            experiment.proof(folder, raw, log)
+        data.write_text(json.dumps(steps))
+        for plan in (dict(shots=[stop], staged=True), dict(shots=[dict(stop, pov=-1)]),
+                     dict(shots=[dict(stop, generation=1), stop])):
+            (folder/"sequence.json").write_text(json.dumps(plan))
+            with self.assertRaises(ValueError):
+                experiment.binding(folder, manifest)
+        with self.assertRaises(ValueError):
+            experiment.decode(raw, timing=True)
+
+    def test_walkers_require_one_nonempty_class_one_submission_of_the_requested_path(self):
+        for name, flag, wrong in (("shared", "0", "procedural"), ("procedural", "1", "shared")):
+            with self.subTest(name=name):
+                folder = self.directory/name
+                folder.mkdir()
+                self.input.write_text(json.dumps(dict(version=1, walkers=name)))
+                env = {"CROSSING_EXPERIMENT": str(self.input)}
+                raw = experiment.prepare([], env, folder, "player")
+                self.assertEqual(env, {"CROSSING_PROCEDURAL_WALKERS": flag})
+                log = f"Ridge walker pose {name} class=1 instances=3\n"
+                other = log.replace(name, wrong)
+                for invalid in ("", other, log+other, log+log, log.replace("class=1","class=0"),
+                                log.replace("class=1","class=2"), log.replace("=3","=0"),
+                                log.replace("=3","=-1"), log.replace("=3","=3 fallback")):
+                    with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "effective walkers"):
+                        experiment.proof(folder, raw, invalid)
+                (folder/"unity.log").write_text(log)
+                experiment.confirm(folder, raw)
+                manifest = experiment.sha(raw)
+                self.assertEqual(experiment.binding(folder, manifest)["factors"], {"walkers":name})
+                (folder/"unity.log").write_text(other)
+                with self.assertRaisesRegex(ValueError, "Unverified Watch experiment"):
+                    experiment.binding(folder, manifest)
+
+    def test_inherited_walker_control_cannot_participate_in_an_experiment(self):
+        self.env["CROSSING_PROCEDURAL_WALKERS"] = "1"
+        with self.assertRaisesRegex(ValueError, "inherited factors"):
+            self.prepare(wear="full")
+
+    def test_measurement_binds_implicit_sync_and_refuses_drift(self):
+        for mode in ("verify", "async"):
+            self.env["CROSSING_EXPERIMENT"] = str(self.input)
+            with self.assertRaisesRegex(ValueError, "Separate capture"):
+                self.prepare("measure", readback=mode)
+        self.env["CROSSING_EXPERIMENT"] = str(self.input)
+        raw = self.prepare("measure", wear="full")
+        self.assertEqual(self.env["CROSSING_READBACK"], "sync")
+        self.assertEqual(raw, self.input.read_bytes())
+        log = self.directory/"unity.log"
+        for readback in ("", "Ridge readback async\n", "Ridge readback sync\nRidge readback verify\n"):
+            log.write_text("Ridge ground wear full updates\n"+readback)
+            with self.assertRaisesRegex(ValueError, "effective readback"):
+                experiment.confirm(self.directory, raw, timing=True)
+        log.write_text("Ridge ground wear full updates\nRidge readback sync\n")
+        experiment.confirm(self.directory, raw, timing=True)
+        claim = experiment.binding(self.directory, experiment.sha(raw))
+        self.assertEqual(claim["factors"], {"wear":"full", "readback":"sync"})
+        (self.directory/"readback.jsonl").write_text("{}\n")
+        with self.assertRaisesRegex(ValueError, "effective readback"):
+            experiment.binding(self.directory, experiment.sha(raw))
 
     def test_device_check_requires_the_whole_panel_outside_timing(self):
         with self.assertRaisesRegex(ValueError, "Admin checks"):
@@ -158,3 +268,21 @@ class ExperimentTests(unittest.TestCase):
         audit.write_text(json.dumps(dict(frame, frame=60, mode="async")))
         with self.assertRaises(ValueError):
             experiment.proof(self.directory, raw, text)
+
+    def test_functional_verify_readback_and_explicit_timing_control(self):
+        for resource, mode in (("player", "verify"), ("measure", "sync")):
+            with self.subTest(resource=resource):
+                folder = self.directory/mode
+                folder.mkdir()
+                self.input.write_text(json.dumps(dict(version=1, readback=mode)))
+                env = {"CROSSING_EXPERIMENT": str(self.input)}
+                raw = experiment.prepare([], env, folder, resource)
+                self.assertEqual(env["CROSSING_READBACK"], mode)
+                (folder/"unity.log").write_text(f"Ridge readback {mode}\n")
+                if mode == "verify":
+                    frame = dict(name="west", frame=61, frameSha256="ab"*32)
+                    (folder/"frames.jsonl").write_text(json.dumps(frame))
+                    (folder/"readback.jsonl").write_text(json.dumps(dict(frame, mode=mode)))
+                experiment.confirm(folder, raw, timing=resource == "measure")
+                claim = experiment.binding(folder, experiment.sha(raw))
+                self.assertEqual(claim["factors"], {"readback":mode})

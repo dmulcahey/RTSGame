@@ -19,6 +19,7 @@ state and filtered report. Reuse NEW/compact/plan.json with scenario.sh batch
 """
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -270,6 +271,47 @@ def issue_files(folder):
     return {p.name: stops.sha(stops.read(p)) for p in paths}
 
 
+def issue_flight(note, start=0):
+    """Keep command clocks independent and count polls once across repeated frames."""
+    frames = note.get('flight', [])
+    require(isinstance(frames, list), 'Invalid flight history')
+    clocks = ('previewMs', 'decisionMs', 'acceptanceMs', 'movementMs')
+    before = tick = applied = -1
+    wall = -1
+    samples, peaks = {}, {}
+    hitch = note.get('hitchFrame', -1)
+    require(type(hitch) is int and (hitch == -1 or hitch >= 0 and any(
+        f['frame'] == hitch for f in frames)), 'Missing flight trigger')
+    for row in frames:
+        require(stops.integers(row, ('frame','tick','applied','viewer','pressureFrame'))
+                and row['viewer'] == note['viewer'] and row['frame'] > before
+                and start <= row['tick'] <= note['tick'] and row['tick'] >= tick
+                and (max(0, applied) <= row['applied'] <= note['applied'] if note['replay'] else row['applied'] == -1)
+                and type(row['pressureSampled']) is bool
+                and all(type(row[k]) in (int, float) and math.isfinite(row[k]) and row[k] >= 0
+                        for k in ('wall','gapMs')) and row['wall'] >= wall, 'Invalid flight timeline')
+        before, wall, tick, applied = row['frame'], row['wall'], row['tick'], row['applied']
+        if row['pressureSampled']:
+            poll = row['pressureFrame']
+            reading = tuple(row[k] for k in ('thermalState','lowPower','memoryWarning','metalAllocated','metalRecommended'))
+            require(0 <= poll <= before and all(type(reading[i]) is bool for i in (1, 2))
+                    and all(type(reading[i]) is int and reading[i] >= 0 for i in (0, 3, 4))
+                    and samples.setdefault(poll, reading) == reading, 'Invalid flight pressure sample')
+        require(all(type(row[k]) is int and row[k] >= 0 for k in ('march','submitted','decided'))
+                and (not note['replay'] or not any((row['march'], row['submitted'], row['decided']))),
+                'Local command on an invalid flight timeline')
+        if row['march']:
+            for key in clocks:
+                ms = row[key]
+                require(type(ms) in (int, float) and math.isfinite(ms) and (ms == -1 or ms >= 0),
+                        'Invalid command clock')
+                if ms >= 0 and (key not in peaks or peaks[key]['ms'] < ms):
+                    peaks[key] = dict(ms=ms, sequence=row['march'], frame=before)
+    return dict(frames=len(frames), hitchFrame=hitch, pressurePolls=len(samples),
+                longestGapMs=max((row['gapMs'] for row in frames), default=None),
+                localMaxima={k:peaks.get(k) for k in clocks})
+
+
 def issue_opening(note, steps):
     seat, tick, applied = note['viewer'], note['tick'], note['applied']
     require(stops.integers(note, ('version','viewer','tick','applied','inputs','inspected','checkpoint'))
@@ -374,9 +416,11 @@ def import_issue(folder, out):
                 capture=pins, staged=False)
     index = out / 'index.json'
     rows = list(resolve(index, [item]))
+    history = issue_flight(note, rows[0]['original']['StartTick'])
     with index.open('xb') as stream:
         stream.write(stops.canonical(dict(version=1, positions=[item])))
-    return dict(index=str(index), indexSha256=sha(index), verifiedReplay=seal, positions=rows, stepsRun=False)
+    return dict(index=str(index), indexSha256=sha(index), verifiedReplay=seal, positions=rows,
+                flight=history, stepsRun=False)
 
 
 def main(argv):

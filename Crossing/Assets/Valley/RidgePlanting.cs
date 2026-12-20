@@ -31,6 +31,62 @@ namespace Crossing
         // Individual classifications, whole-span copies and the subset
         // whose ordered bounds were also retained on this preparation.
         internal int IndividualSites, SpanSites, ReusedSites;
+
+        [System.Flags]
+        internal enum Cause
+        {
+            None=0, Cube=1, FirstView=2, Planted=4, Ground=8, Damage=16, Retired=32,
+            Eye=64, Frustum=128, Scale=256, Foliage=512
+        }
+        private Cause pending=Cause.Cube;
+        internal Cause LastCause { get; private set; }
+        internal int SameSites, ChangedSites, UnseenSites;
+        private Decisions? decisions;
+
+        // Opt in only for attribution. Disable at observer or capture cuts
+        // to release history. Hits before the first rebuild have no baseline.
+        internal void TrackDecisions(bool enabled)
+        {
+            if (enabled) decisions ??= new Decisions();
+            else decisions=null;
+        }
+
+        // Stands and their site indices are append-only. Record the actual
+        // accepted level in site order, before batching can reorder it.
+        // Fill gaps (including rejected whole blocks) with the hidden choice.
+        private sealed class Decisions
+        {
+            private readonly Dictionary<Stand,List<Level?>> history=new();
+            private List<Level?> levels=null!;
+            private int next;
+            internal bool Seeded => history.Count>0;
+
+            internal void Begin(Stand stand,int count)
+            {
+                if (!history.TryGetValue(stand,out var prior))
+                    history.Add(stand,prior=new List<Level?>(count));
+                levels=prior;
+                next=0;
+            }
+
+            internal void Through(RidgePlanting owner,int end,Level? level=null)
+            {
+                for (;next<end;next++)
+                {
+                    if (next==levels.Count)
+                    {
+                        levels.Add(level);
+                        owner.UnseenSites++;
+                    }
+                    else if (levels[next]==level) owner.SameSites++;
+                    else
+                    {
+                        levels[next]=level;
+                        owner.ChangedSites++;
+                    }
+                }
+            }
+        }
 #endif
         private List<Rect>? clear, proposed, clearTrees;
         private (Vector4 west,Vector4 east,Vector4 ends,Vector4 bends) drives;
@@ -46,6 +102,9 @@ namespace Crossing
         public void Add(ValleyMesh tile, Transform site, Material? surface = null)
         {
             if (tile.Plants == null) return;
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+            pending|=Cause.Planted;
+#endif
             reusable=false;
             var material = surface ?? canopy;
             material.enableInstancing = true;
@@ -91,6 +150,9 @@ namespace Crossing
         internal void Damage(float loss)
         {
             if (Loss==loss) return;
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+            pending|=Cause.Damage;
+#endif
             reusable=false;
             Loss=loss;
             foreach (var entry in stands)
@@ -218,6 +280,9 @@ namespace Crossing
 
         private void ApplyGround(bool all)
         {
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+            pending|=Cause.Ground;
+#endif
             reusable=false;
             foreach (var entry in stands)
                 if (all || Understory(entry.Key.key))
@@ -281,6 +346,21 @@ namespace Crossing
         {
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
             IndividualSites=SpanSites=ReusedSites=0;
+            LastCause=pending;
+            pending=captured ? Cause.None : Cause.FirstView;
+            SameSites=ChangedSites=UnseenSites=0;
+            if (decisions!=null && (LastCause&(Cause.Cube|Cause.FirstView))==0)
+            {
+                if (!lastEye.Equals(eye)) LastCause|=Cause.Eye;
+                if (lastScale!=scale) LastCause|=Cause.Scale;
+                if (lastFoliage!=foliage) LastCause|=Cause.Foliage;
+                if (!previous.Matches(frustum)) LastCause|=Cause.Frustum;
+                if (reusable && LastCause==Cause.None)
+                {
+                    if (decisions.Seeded) SameSites=planted;
+                    else UnseenSites=planted;
+                }
+            }
 #endif
             if (reusable && lastEye.Equals(eye) && lastScale==scale && lastFoliage==foliage &&
                 previous.Matches(frustum)) return true;
@@ -313,6 +393,9 @@ namespace Crossing
         internal bool RetireDrawCache()
         {
             if (poses.Length==0) return false;
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+            pending|=Cause.Retired;
+#endif
             reusable=false;
             batches.Clear();
             poses=System.Array.Empty<Matrix4x4>();
@@ -572,6 +655,9 @@ namespace Crossing
 
             internal void Prepare(RidgePlanting owner,Vector3 eye,float scale,Views? planes,float foliage)
             {
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+                owner.decisions?.Begin(this,sites.Count);
+#endif
                 // Only a single-level trunk can be forced into a casting LOD.
                 bool forceCaster=Trunk && Shed>0 && levels.Length==1;
                 for(int first=0;first<sites.Count;first+=Block.Length)
@@ -614,6 +700,9 @@ namespace Crossing
                             }
                     }
                 }
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+                owner.decisions?.Through(owner,sites.Count);
+#endif
                 foreach (var level in levels) level.Flush(owner);
             }
         }
@@ -664,6 +753,10 @@ namespace Crossing
             {
                 var area = boxes[index];
                 if (!Casts && planes!=null && !InView(planes,area)) return;
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+                owner.decisions?.Through(owner,index);
+                owner.decisions?.Through(owner,index+1,this);
+#endif
                 if (count==0) bounds=area;
                 else bounds.Encapsulate(area);
                 poses[count++] = matrices[index];
@@ -693,6 +786,8 @@ namespace Crossing
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
                 owner.SpanSites+=length;
                 if (same) owner.ReusedSites+=length;
+                owner.decisions?.Through(owner,first);
+                owner.decisions?.Through(owner,end,this);
 #endif
                 matrices.CopyTo(first,poses,count,length);
                 count+=length;

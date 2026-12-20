@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Cause=Crossing.RidgePlanting.Cause;
 
 namespace Crossing.Editor
 {
@@ -116,6 +117,7 @@ namespace Crossing.Editor
                 var group=RidgeKit.RequirePrefab(key).GetComponent<LODGroup>();
                 var levels=group.GetLODs();
                 var field=new RidgePlanting(surface,8);
+                field.TrackDecisions(true);
                 var tile=new ValleyMesh();
                 foreach (int x in new[]{10,28,75,92,110})
                 for (int i=0;i<32;i++)
@@ -126,14 +128,17 @@ namespace Crossing.Editor
                 // no split batches. Preserve ordered float bounds exactly.
                 bool cube=true;
                 var clearings=new List<Rect>();
-                void Compare(float x,float scale,Plane[] planes)
+                List<int>? previous=null;
+                void Compare(float x,float scale,Plane[] planes,Cause cause,int? changes=null,float foliage=1)
                 {
                     var eye=new Vector3(x,0,2);
+                    var decisions=new List<int>();
                     var expected=new List<Matrix4x4>[levels.Length];
                     var boxes=new Bounds[levels.Length];
                     for (int i=0;i<expected.Length;i++) expected[i]=new List<Matrix4x4>();
                     foreach (var (_,m) in tile.Plants!)
                     {
+                        decisions.Add(-1);
                         if (clearings.Count>0 && clearings[0].Contains(new Vector2(m.m03,m.m23))) continue;
                         float projected=group.size*scale;
                         float distance=(eye-m.MultiplyPoint3x4(group.localReferencePoint)).sqrMagnitude;
@@ -150,6 +155,7 @@ namespace Crossing.Editor
                             if (expected[i].Count==0) boxes[i]=b;
                             else boxes[i].Encapsulate(b);
                             expected[i].Add(m);
+                            decisions[decisions.Count-1]=i;
                             break;
                         }
                     }
@@ -162,33 +168,75 @@ namespace Crossing.Editor
                         for (int i=0;i<count;i++)
                             Check(poses[start+i].Equals(expected[next][i]),"Moving span changed site order.");
                         next++;
-                    });
+                    },foliage);
                     for (;next<expected.Length;next++) Check(expected[next].Count==0,"Missing moving span.");
-                    Check(!held,"Reused an entire moving view.");
+                    Check(held==(cause==Cause.None) && field.LastCause==cause,
+                        $"Expected plant trigger {cause}, got {field.LastCause}, held={held}.");
+                    if (held) Check(field.SpanSites==0 && field.IndividualSites==0,
+                        "Frozen view repeated plant classification.");
+                    int seen=previous?.Count ?? 0,same=0;
+                    for (int i=0;i<seen;i++) if (previous![i]==decisions[i]) same++;
+                    Check(field.UnseenSites==decisions.Count-seen && field.SameSites==same &&
+                        field.ChangedSites==seen-same && (!changes.HasValue || changes==seen-same),
+                        $"Wrong site decisions for {cause}, expected {same} same and {seen-same} changed.");
+                    previous=decisions;
                     cube=false;
                 }
 
-                Compare(0,1,Box(-20,150));
-                Compare(0,1,Box(-20,150));
+                var wide=Box(-20,150);
+                Compare(0,1,wide,Cause.Cube|Cause.Planted);
+                Compare(0,1,wide,Cause.FirstView);
                 Check(field.SpanSites==160 && field.IndividualSites==0,"Did not classify complete visible runs.");
-                var rotated=Box(-17,148);
-                rotated[0]=new Plane(new Vector3(1,0,.1f).normalized,17);
-                Compare(.1f,1.01f,rotated);
+                Compare(0,1,wide,Cause.None,0);
+                Compare(.1f,1,wide,Cause.Eye,0);
                 Check(field.ReusedSites==160 && field.IndividualSites==0,"Lost unchanged spans on pan.");
-                Compare(.2f,1,Box(85,150)); // A preceding LOD2 run disappears.
-                Compare(.3f,1,Box(92.9f,150));
+                var rotated=Box(-20,150);
+                for (int i=0;i<rotated.Length;i++)
+                {
+                    var n=rotated[i].normal;
+                    rotated[i]=new Plane(new Vector3(n.x-.01f*n.z,n.y,n.z+.01f*n.x).normalized,rotated[i].distance);
+                }
+                Compare(.1f,1,rotated,Cause.Frustum,0);
+                // Distant sites already use the final level in this view.
+                Compare(.1f,1,rotated,Cause.Foliage,0,.5f);
+                Compare(.1f,1,rotated,Cause.Foliage,0);
+                Compare(.1f,1.01f,rotated,Cause.Scale,0);
+                Compare(.2f,1,Box(85,150),Cause.Eye|Cause.Frustum|Cause.Scale); // A preceding LOD2 run disappears.
+                Compare(.3f,1,Box(92.9f,150),Cause.Eye|Cause.Frustum);
                 Check(field.IndividualSites>=32,"Partly clipped run bypassed site checks.");
                 float crossing=levels[0].screenRelativeTransitionHeight*10.7f/group.size;
-                Compare(0,crossing,Box(-20,150));
+                Compare(0,crossing,wide,Cause.Eye|Cause.Scale|Cause.Frustum);
                 Check(field.IndividualSites>=32,"Mixed LOD run bypassed site checks.");
-                Compare(93,1,Box(80,120));
-                Compare(0,1,Box(-20,150));
-                clearings.Add(new Rect(75,1,.6f,2));
+                Compare(93,1,Box(80,120),Cause.Eye|Cause.Scale|Cause.Frustum);
+                Compare(0,1,wide,Cause.Eye|Cause.Frustum);
+                clearings.Add(new Rect(75,1,.02f,2)); // Exactly one site.
                 field.ClearGround(clearings);
-                Compare(.01f,1,Box(-20,150));
+                Compare(0,1,wide,Cause.Ground,1);
+                Compare(0,1,wide,Cause.None,0);
+                clearings[0]=new Rect(76,1,.02f,2); // Same visible count, different members.
+                field.ClearGround(clearings);
+                Compare(0,1,wide,Cause.Ground,2);
                 clearings.Clear();
                 field.ClearOccupied();
-                Compare(.02f,1,Box(-20,150));
+                Compare(0,1,wide,Cause.Ground,1);
+                field.Damage(1); // Understory is unaffected by canopy loss.
+                Compare(0,1,wide,Cause.Damage,0);
+                field.Damage(1);
+                Compare(0,1,wide,Cause.None,0);
+                Check(field.RetireDrawCache(),"Failed to release plant poses.");
+                Compare(0,1,wide,Cause.Retired,0);
+                clearings.Add(new Rect(75,1,.6f,2));
+                field.ClearGround(clearings);
+                Compare(.01f,1,wide,Cause.Eye|Cause.Ground);
+                clearings.Clear();
+                field.ClearOccupied();
+                Compare(.02f,1,wide,Cause.Eye|Cause.Ground);
+                field.TrackDecisions(false);
+                field.TrackDecisions(true);
+                previous=null;
+                Compare(.02f,1,wide,Cause.None);
+                previous=null;
+                Compare(0,1,wide,Cause.Eye);
             }
             finally
             {
@@ -208,6 +256,7 @@ namespace Crossing.Editor
             {
                 const string key="NurseryGreen";
                 var field=new RidgePlanting(surface,8);
+                field.TrackDecisions(true);
                 var tile=new ValleyMesh();
                 var close=new List<Matrix4x4>();
                 var distant=new List<Matrix4x4>();
@@ -314,18 +363,24 @@ namespace Crossing.Editor
                 Plant(mirror,3.8f,0,.1f);
                 field.Add(tile,root.transform);
                 Verify(false,outside,mirror.ToArray());
+                Check(field.LastCause==Cause.Planted && field.UnseenSites==tile.Plants!.Count &&
+                    field.ChangedSites==0,"Appending sites shifted previous decisions.");
                 field.ClearOccupied();
                 Verify(false,close.ToArray(),Far());
                 var view=new DuelView();
                 var drive=new Vector4(0,2,20,1);
                 field.Occupied(view,Span<float>.Empty,drive);
                 Verify(false,outside,none);
+                view.Stock++;
                 field.Occupied(view,Span<float>.Empty,drive);
                 Verify(true,outside,none);
+                Check(field.LastCause==Cause.None && field.ChangedSites==0 && field.SameSites>0,
+                    "Unrelated stock change invalidated occupancy.");
                 field.ClearOccupied();
                 Verify(false,close.ToArray(),Far());
 
                 var grove=new RidgePlanting(surface,8,false);
+                grove.TrackDecisions(true);
                 tile=new ValleyMesh();
                 var point=new Vector3(2,0,2);
                 tile.AddStand("QuayTierWood",Matrix4x4.Translate(point));
@@ -348,6 +403,8 @@ namespace Crossing.Editor
                 Crown(leaf);
                 grove.Damage(1);
                 Crown(wood);
+                Check(grove.LastCause==Cause.Damage && grove.ChangedSites==2 && grove.SameSites==0,
+                    "Switching the visible stand lost the hidden choice.");
                 grove.ClearGround(new List<Rect>{new Rect(1,1,2,2)},all:true);
                 Crown(null);
                 grove.ClearOccupied();

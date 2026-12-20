@@ -110,18 +110,25 @@ namespace Crossing
             public int tick, unit, ticket;
             public string action, stage, reason;
         }
-        // Unity LateUpdate wall intervals. Neither presentation timestamps nor
-        // GPU or command latency. Live reports do not carry an applied cursor.
+        // Local LateUpdate samples. The HUD clocks measure input to repaint,
+        // receipt and the first visible pose submitted, never display latency.
+        // A live seat has local sequence numbers but no private AI input cursor.
         [Serializable] public struct FlightFrame
         {
             public int frame, viewer, tick, applied, revision, contacts, events, eventSerial, effectsThrough;
             public int pendingOrders, collections;
+            public long submitted, decided, march;
+            public double previewMs, decisionMs, acceptanceMs, movementMs;
+            public int cpuLevel, gpuLevel, thermalLevel, reclaimLevel;
+            public int pressureFrame, thermalState;
+            public bool pressureSampled, memoryWarning, lowPower;
+            public ulong metalAllocated, metalRecommended;
             public double wall;
             public float gapMs, x, y, z, distance, pitch, yaw;
             public bool paused;
         }
         public const int HistoryFrames=600, RecoveryFrames=60;
-        public const float HitchMs=100;
+        public const int HitchMs=100;
         public FlightFrame[] flight=Array.Empty<FlightFrame>();
         public int hitchFrame=-1;
 

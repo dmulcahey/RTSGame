@@ -43,6 +43,7 @@ namespace Crossing
         private readonly RidgeLocalSettings settings;
         internal int EffectsDetail => settings[RidgeLocalSettings.EffectsDetail];
         private readonly RidgeWorkload workload;
+        internal void RecordPressure(ref MatchIssue.FlightFrame sample) => workload.Record(ref sample);
         private readonly VolumeProfile skyProfile;
         private readonly ColorAdjustments skyGrade;
         private readonly Volume skyVolume;

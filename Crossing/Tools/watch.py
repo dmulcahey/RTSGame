@@ -279,6 +279,7 @@ def prepare_case(args, folder, recording, player_hash):
 
 def capture(args, folder, config, plan, available, leases=None):
     resource = resource_for(args)
+    timed_replay = resource == "measure" and bool(args.replay)
     project = folder if leases is not None else None
     environment = player_environment(folder, config)
     if args.sequence and (folder / "inspection.json").exists():
@@ -293,6 +294,9 @@ def capture(args, folder, config, plan, available, leases=None):
             if "CROSSING_EXPERIMENT" in environment:
                 require(args.sequence, "Experiments require a Watch sequence")
                 settings = watch_experiment.prepare(command, environment, folder, resource)
+            elif timed_replay:
+                require(environment.setdefault(watch_experiment.ENV["readback"], "sync") == "sync",
+                        "Separate capture trials from timing")
             workers = os.getenv("MERIDIAN_JOB_WORKERS")
             if workers:
                 command.extend(["-job-worker-count", workers])
@@ -316,7 +320,9 @@ def capture(args, folder, config, plan, available, leases=None):
            ("Exception:", "Assertion failed", "Failed to initialize graphics", "Shader error")):
         raise RuntimeError(f"Unity reported a failure. Inspect {log}")
     if settings is not None:
-        watch_experiment.confirm(folder, settings)
+        watch_experiment.confirm(folder, settings, timing=timed_replay)
+    elif timed_replay:
+        require(watch_experiment.readback_matches(folder, text, "sync"), "Missing synchronous readback evidence")
     if leases is not None:
         observed = re.findall(r"^JobSystem: .*job-worker-count value (\d+)\s*$", text, re.M)
         require(observed == [workers], f"Watch worker count mismatch in {log}")

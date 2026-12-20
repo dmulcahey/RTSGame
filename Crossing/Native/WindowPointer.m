@@ -136,11 +136,13 @@ void *CrossingPressureStart(void) {
     return (__bridge_retained void *)state;
 }
 
-void CrossingPressureRead(void *handle, uint64_t *allocated, uint64_t *advice, int *thermal, int *warning) {
+void CrossingPressureRead(void *handle, uint64_t *allocated, uint64_t *advice, int *thermal, int *warning,
+                          int *lowPower) {
     CrossingPressure *state = (__bridge CrossingPressure *)handle;
     *allocated = state.device.currentAllocatedSize;
     *advice = state.device.recommendedMaxWorkingSetSize;
     *thermal = (int)NSProcessInfo.processInfo.thermalState;
+    *lowPower = NSProcessInfo.processInfo.lowPowerModeEnabled;
     *warning = (state.pressure & (DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL)) != 0;
 }
 

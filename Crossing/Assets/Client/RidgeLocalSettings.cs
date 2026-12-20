@@ -26,7 +26,8 @@ namespace Crossing
 
             internal bool Order => this==Pitch || this==regional || this==rings || this==Preview;
             internal bool Link => this==ReferenceDepth || this==PatchPercent;
-            internal bool ControlsWorkload => !Order && !Link && this!=EffectsDetail;
+            internal bool ControlsWorkload => !Order && !Link && this!=EffectsDetail &&
+                this!=Hitch && this!=History && this!=Recovery;
             // Step is the +/- control's stride. Exact input uses integer units.
             internal bool Accepts(int value) => value>=Min && value<=Max;
             internal string Format(int value) => this==Workload ? modes[value] : this==EffectsDetail ? details[value] :
@@ -77,6 +78,9 @@ namespace Crossing
         internal static readonly Field MemoryHold=Define("memoryHoldMs","Hold memory warning",4000,250,15000,250," ms");
         internal static readonly Field TrimInterval=Define("trimMs","Reclaim interval",250,50,5000,50," ms");
         internal static readonly Field PressurePoll=Define("pressurePollMs","Sensor interval",250,50,2500,50," ms");
+        internal static readonly Field Hitch=Define("hitchMs","Record stalls from",MatchIssue.HitchMs,1,10000,5," ms");
+        internal static readonly Field History=Define("historyFrames","Before a stall",MatchIssue.HistoryFrames,1,MatchIssue.HistoryFrames,10," frames");
+        internal static readonly Field Recovery=Define("recoveryFrames","After a stall",MatchIssue.RecoveryFrames,0,MatchIssue.RecoveryFrames,5," frames");
 
         internal static readonly Field Pitch=Define("defaultPitch","Minimum land spacing",RidgeFormation.DefaultPitch,500,12000,100," mm");
         private static readonly Field regional=Define("regionalMinimum","Use regions from",RidgeFormation.RegionalMinimum,2,256,1," units");

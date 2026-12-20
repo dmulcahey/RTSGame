@@ -218,6 +218,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
             private static readonly bool ProceduralControl =
                 Environment.GetEnvironmentVariable("CROSSING_PROCEDURAL_WALKERS") == "1";
+            private static bool reportedShared, reportedProcedural;
 #endif
             private readonly Vector4[] supports = new Vector4[RidgeCapacity.Render.DrawBatch];
             private readonly Vector4[] contacts = new Vector4[RidgeCapacity.Render.DrawBatch], flights = new Vector4[RidgeCapacity.Render.DrawBatch];
@@ -401,6 +402,7 @@ namespace Crossing
                 bool shared = motionClass == 1;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 shared &= !ProceduralControl;
+                int submitted = 0;
 #endif
                 draw.matProps = shared ? posed : procedural;
                 var vectors = draw.shadowCastingMode == ShadowCastingMode.ShadowsOnly ? null : history;
@@ -427,10 +429,27 @@ namespace Crossing
                     if (n == poses.Length)
                     {
                         Submit(draw,hull,n,vectors);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                        submitted += n;
+#endif
                         n = 0;
                     }
                 }
                 if (n != 0) Submit(draw,hull,n,vectors);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                // A diagnostic inspection may suppress every member of a cell.
+                // Only class 1 can exercise both paths. Report the block actually submitted.
+                if (motionClass == 1 && submitted + n > 0)
+                {
+                    bool usedPose = draw.matProps == posed || draw.matProps == vectors?.Posed;
+                    ref bool reported = ref (usedPose ? ref reportedShared : ref reportedProcedural);
+                    if (!reported)
+                    {
+                        reported = true;
+                        Debug.Log($"Ridge walker pose {(usedPose ? "shared" : "procedural")} class={motionClass} instances={submitted+n}");
+                    }
+                }
+#endif
             }
 
             // A draw limit is independent of the authoritative roster.

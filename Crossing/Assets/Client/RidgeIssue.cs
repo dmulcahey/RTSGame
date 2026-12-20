@@ -24,6 +24,18 @@ namespace Crossing
                 new MatchIssue.FlightFrame[MatchIssue.HistoryFrames+MatchIssue.RecoveryFrames];
             private object? owner;
             private int next, count, frozen, recovery, hitch;
+            private int history=MatchIssue.HistoryFrames, tail=MatchIssue.RecoveryFrames, threshold=MatchIssue.HitchMs;
+
+            internal void Configure(RidgeLocalSettings settings)
+            {
+                int before=settings[RidgeLocalSettings.History], after=settings[RidgeLocalSettings.Recovery],
+                    trigger=settings[RidgeLocalSettings.Hitch];
+                if (before==history && after==tail && trigger==threshold) return;
+                history=before;
+                tail=after;
+                threshold=trigger;
+                Reset();
+            }
 
             internal void Reset()
             {
@@ -34,8 +46,8 @@ namespace Crossing
 
             private void CopyRecent(MatchIssue.FlightFrame[] target)
             {
-                int start=(next+recent.Length-count)%recent.Length;
-                int first=Math.Min(count,recent.Length-start);
+                int start=(next+history-count)%history;
+                int first=Math.Min(count,history-start);
                 Array.Copy(recent,start,target,0,first);
                 Array.Copy(recent,0,target,first,count-first);
             }
@@ -45,7 +57,7 @@ namespace Crossing
                 if (v.Map!=Arena.Ridge || (applied<0 && (!v.Solo || viewer!=0)) ||
                     !(viewer==RidgeWatch.All ? v.PublicAudience : viewer is 0 or 1 && !v.PublicAudience && viewer==v.Seat))
                 { Reset(); return; }
-                var prior=recent[(next+recent.Length-1)%recent.Length];
+                var prior=recent[(next+history-1)%history];
                 if (owner!=source || prior.viewer!=viewer || v.Tick<prior.tick || applied<prior.applied ||
                     sample.frame<=prior.frame || sample.wall<prior.wall) Reset();
                 owner=source;
@@ -63,26 +75,26 @@ namespace Crossing
                 sample.eventSerial=v.EventSerial;
                 sample.effectsThrough=v.EffectsThrough;
                 recent[next]=sample;
-                next=(next+1)%recent.Length;
-                count=Math.Min(count+1,recent.Length);
+                next=(next+1)%history;
+                count=Math.Min(count+1,history);
                 if (recovery>0)
                 {
                     incident[frozen++]=sample;
                     --recovery;
                 }
-                else if (sample.gapMs>=MatchIssue.HitchMs)
+                else if (sample.gapMs>=threshold)
                 {
                     CopyRecent(incident);
                     frozen=count;
                     hitch=sample.frame;
-                    recovery=MatchIssue.RecoveryFrames;
+                    recovery=tail;
                 }
             }
 
             internal void Attach(object source,MatchIssue issue)
             {
                 if (source!=owner || count==0 || issue.Test!=IssueTest.None) return;
-                var last=recent[(next+recent.Length-1)%recent.Length];
+                var last=recent[(next+history-1)%history];
                 if (last.viewer!=issue.viewer || last.tick>issue.tick || last.applied>issue.applied ||
                     (last.applied>=0)!=issue.replay) return;
                 issue.flight=new MatchIssue.FlightFrame[frozen>0 ? frozen : count];
@@ -103,11 +115,20 @@ namespace Crossing
             var camera=ridge.CameraPath;
             var c=camera.SurveyCentre;
             var angle=ridge.Lens.transform.eulerAngles;
+            var sample=new MatchIssue.FlightFrame {
+                frame=Time.frameCount, wall=Time.realtimeSinceStartupAsDouble, collections=GC.CollectionCount(0),
+                pendingOrders=watch==null ? issued.Count : -1, x=c.x, y=c.y, z=c.z,
+                distance=camera.Distance, pitch=angle.x, yaw=angle.y };
+            ridge.RecordPressure(ref sample);
+            if (watch==null)
+            {
+                sample.submitted=submitted;
+                sample.decided=decided;
+                marchIntent.RecordTiming(v,ref sample);
+            }
+            flight.Configure(localSettings);
             flight.Observe((object?)watch ?? session!,IssueViewer,v,watch?.Applied ?? -1,
-                watch?.PlaybackPaused ?? v.Paused,new MatchIssue.FlightFrame {
-                    frame=Time.frameCount, wall=Time.realtimeSinceStartupAsDouble, collections=GC.CollectionCount(0),
-                    pendingOrders=watch==null ? issued.Count : -1, x=c.x, y=c.y, z=c.z,
-                    distance=camera.Distance, pitch=angle.x, yaw=angle.y });
+                watch?.PlaybackPaused ?? v.Paused,sample);
         }
 
         // One modal for both desks. Bind the source before any free text is

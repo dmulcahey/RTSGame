@@ -28,7 +28,7 @@ namespace Crossing
         private readonly Sample[] slots=new Sample[Limit];
         private readonly Dictionary<int,int> units=new Dictionary<int,int>(Limit);
         private readonly int[] free=new int[Limit];
-        private int cursor,available;
+        private int cursor,available,latest;
         internal int Count=>units.Count;
         internal int Pending { get; private set; }
         internal int Adjusted { get; private set; }
@@ -69,6 +69,7 @@ namespace Crossing
             if(available!=0) i=free[--available];
             else { i=cursor; cursor=(cursor+1)%Limit; }
             units.Add(u.Id,i);
+            latest=i;
             slots[i]=new Sample { Sequence=sequence,Start=u,Origin=origin,InputAt=inputAt,
                 InputTick=v.Tick,X=order.X,Y=order.Y,RequestedX=order.X,RequestedY=order.Y,
                 Keep=settings==null ? Lifetime : Duration(settings[RidgeLocalSettings.Preview]) };
@@ -145,6 +146,25 @@ namespace Crossing
                 pose.x==s.Origin.x && pose.z==s.Origin.z) return;
             s.MovementAt=now;
         }
+
+        // Only sample the newest march. A batch must not induce a fresh
+        // actor scan every frame. Slot reuse, removal and reset clear identity.
+        internal bool RecordTiming(DuelView v,ref MatchIssue.FlightFrame sample)
+        {
+            ref readonly var s=ref slots[latest];
+            if (s.Sequence==0 || v.PublicAudience || !v.Solo || v.Winner>=0 ||
+                v.Seat!=s.Start.Seat || v.Tick<s.InputTick || v.Tick<s.DecisionTick ||
+                RidgeSelection.Find(v,s.Start.Id) is not Contact u || !s.Start.SameSighting(u))
+                return false;
+            long input=s.InputAt;
+            double Elapsed(long stamp) => stamp==0 || stamp<input ? -1 : (stamp-input)*1000d/Clock.Frequency;
+            sample.march=s.Sequence;
+            sample.previewMs=Elapsed(s.PreviewAt);
+            sample.decisionMs=Elapsed(s.DecisionAt);
+            sample.acceptanceMs=Elapsed(s.AcceptedAt);
+            sample.movementMs=Elapsed(s.MovementAt);
+            return true;
+        }
     }
 
     internal sealed partial class DuelDesk
@@ -152,24 +172,6 @@ namespace Crossing
         // Local diagnostic readers can sample InputAt → PreviewAt, AcceptedAt
         // and MovementAt independently. No timestamp or preview enters a view.
         private readonly RidgeIntent marchIntent=new RidgeIntent();
-
-#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
-        // Stopwatch ticks on this client. Zero means the stage was not observed.
-        // Leave a fast host decision without a predicted frame distinguishable.
-        internal bool TryMarchTiming(long sequence,out (long Input,long Preview,long Acceptance,long Movement) times)
-        {
-            times=default;
-            if(sequence<=0 || watch!=null || view==null || view.PublicAudience) return false;
-            for(int i=0;i<RidgeIntent.Limit;i++)
-            {
-                ref readonly var s=ref marchIntent[i];
-                if(s.Sequence!=sequence || s.Start.Seat!=view.Seat) continue;
-                times=(s.InputAt,s.PreviewAt,s.AcceptedAt,s.MovementAt);
-                return true;
-            }
-            return false;
-        }
-#endif
 
         partial void OrderSubmitted(long sequence,Directive order,long inputAt,long cueAt)
         {
