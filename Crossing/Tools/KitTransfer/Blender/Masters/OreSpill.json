@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "788c1f8f9fd76b2142208c82a53f6ba984b48bebef36b7270d912919a75dd61e",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/OreSpill.prefab": "627cf8af0d781cb733faaf861fa0832a08ff5551de62e71ca1928393141c1368",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/OreSpill.prefab.meta": "059434f24dfa3a33c29231bb8bfbd28284c0835e658a2508ad58f263074e75cd",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/OreSpill_LOD0.asset": "835f6288ad5500aedf66444fc6dcd742ad62234e3ef3d910c4303d26b87904d9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/OreSpill_LOD0.asset.meta": "376d5ebc8dfea49fa97b4a3f8a72e361611b68aa4ab946fa7cbf1025632a85b4",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/OreSpill_LOD1.asset": "bcea0dd8f398351cda18df17b86874f55078fd4f25673c559016bc0e74d0331b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/OreSpill_LOD1.asset.meta": "ad62c40a699e2877007e1b6dec012cf2ecffdbc73da5000fb7fc2181efc31519",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/OreSpill_LOD2.asset": "b821c65d2cff19b67f6a48f0b24360d230b2f9e5b0b8aa658bdcdcd87625f9b5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/OreSpill_LOD2.asset.meta": "06079bbf41b28d5ccb8e00b8160ccbabd91d4f23071feda50efd9ed6c41306e8"
+  },
+  "levels": [
+    "OreSpill_LOD0",
+    "OreSpill_LOD1",
+    "OreSpill_LOD2"
+  ],
+  "name": "OreSpill",
+  "version": 1
+}

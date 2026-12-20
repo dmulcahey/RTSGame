@@ -10,7 +10,8 @@ namespace Crossing
         internal const string Sluice="SluiceCU", Axle="SluiceAxleCU", Bowl="SluiceBowlCU",
             Canopy="SluiceGlassCU", HopperLoad="SluiceLoadCU", Bite="SluiceBiteCU",
             Sifter="SifterFS", Step="SifterStepFS", Rake="SifterRakeFS",
-            Screen="SifterScreenFS", Lift="SifterLiftFS", Bin="SifterBinFS", BinLoad="SifterLoadFS";
+            Screen="SifterScreenFS", Lift="SifterLiftFS", Bin="SifterBinFS", BinLoad="SifterLoadFS",
+            Spill="OreSpill";
 
 #if UNITY_EDITOR
         // The same broken alloy passes from Sifter to Thimble. Match the

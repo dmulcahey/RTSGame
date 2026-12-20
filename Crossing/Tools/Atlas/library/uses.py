@@ -267,6 +267,8 @@ def plan(root, source, *, design=None):
                 reverse[VALLEY+'RidgeGlass.mat'].add(names[kit])
         if sources.parents[kit] == 'CommandPorticoCU':
             roles[kit].add('CU-Base')
+        if kit == 'OreSpill':
+            roles[kit].update(('CU-Sluice','FS-Sifter'))
         if kit == 'IntakeShoe':
             roles[kit].update(('CU-Base','FS-Base','CU-Depot','FS-Depot'))
         if kit in ('DepotCanopyCU', 'DepotCanopyFS'):

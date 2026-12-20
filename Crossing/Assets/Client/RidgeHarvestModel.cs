@@ -108,14 +108,14 @@ namespace Crossing
             return scale;
         }
 
-        // Reuse the authored fractured ore, including all its lower levels.
-        // The three pieces are local to the machine, so sockets, grade and
-        // changes of scale apply to the whole path, even on a direct seek.
-        private Transform[] Stream(Transform body,string key,Material surface)
+        // Both machines throw the same loose stones. The transfer master is
+        // centred on its tumbling fragments, unlike the floor-seated heaps.
+        // All three trajectories stay local to the graded, scaled machine.
+        private Transform[] Stream(Transform body,Material surface)
         {
             var pieces=new Transform[3];
             for(int i=0;i<pieces.Length;i++)
-                pieces[i]=Pile(RidgeKit.Place(body,key,Vector3.zero,surface));
+                pieces[i]=Pile(RidgeKit.Place(body,Spill,Vector3.zero,surface));
             return pieces;
         }
 
@@ -134,7 +134,7 @@ namespace Crossing
             edge=Socket(bowl,"CuttingEdge");
             var scoop=Pile(Mount(bowl,"ScoopLoad",Bite,surface));
             var hopper=Pile(Mount(body,"Hopper",HopperLoad,surface));
-            var spill=Stream(body,Bite,surface);
+            var spill=Stream(body,surface);
             return (unit,clock,travel)=>
             {
                 front.localRotation=middle.localRotation=rear.localRotation=
@@ -167,12 +167,12 @@ namespace Crossing
                     var piece=spill[i];
                     if(curl>=1 || t<=0 || t>=1) { Ore(piece,0); continue; }
                     float lane=i-1;
-                    float scale=Ore(piece,volume*.018f*Ease(t*5)*Ease((1-t)*5));
+                    Ore(piece,volume*.018f*Ease(t*5)*Ease((1-t)*5));
                     var start=bowl.parent.localPosition+bowl.localRotation*
                         (scoop.parent.localPosition+new Vector3(lane*.47f,.24f,.07f));
                     var end=hopper.parent.localPosition+new Vector3(lane*.21f,.56f*heap,.15f);
                     piece.localRotation=Quaternion.Euler(-135*t,35*lane,24*lane*t);
-                    piece.localPosition=Arc(start,end,t,.62f)-piece.localRotation*Vector3.up*(.18f*scale);
+                    piece.localPosition=Arc(start,end,t,.62f);
                 }
             };
         }
@@ -211,7 +211,7 @@ namespace Crossing
             var bin=Mount(lift,"TipPivot",Bin,surface);
             var load=Pile(Mount(bin,"BinLoad",BinLoad,surface));
             var outlet=Socket(bin,"Discharge");
-            var stream=Stream(body,BinLoad,surface);
+            var stream=Stream(body,surface);
             // Preserve the fixed centre stand for historical recordings.
             int spacing=RidgeConvoy.Door(new RidgeSite(0,0,Hull.Sifter,0,0),Hull.Thimble,0).X;
             var intake=RidgeKilnModel.Intake-Vector3.forward*(spacing*.001f);
@@ -227,7 +227,7 @@ namespace Crossing
                     bool falling=receiver.HasValue && t>0 && t<1;
                     Ore(chunk,falling ? batch*.012f : 0);
                     if(!falling) continue;
-                    chunk.localRotation=Quaternion.identity;
+                    chunk.localRotation=Quaternion.Euler(-126*t,37*i,27*(i-1)*t);
                     // Gravity remains vertical on a grade. The two endpoints
                     // already include their own heading, grade and scale.
                     var point=Vector3.Lerp(start,end,t);
@@ -298,13 +298,13 @@ namespace Crossing
                 var deck=screen.parent.localPosition+screen.localRotation*
                     new Vector3(lane,-.14f+.11f*bed,.94f-.68f*bed);
                 float roll=Mathf.Clamp01(t/.15f);
-                var point=Arc(lip,deck,roll,.18f)+Vector3.up*(.39f*size);
+                var point=Arc(lip,deck,roll,.18f)+Vector3.up*(.35f*size);
                 // The last throw reaches the mouth as the committed load
                 // appears. Earlier pieces fall below the near wall.
                 float flight=Mathf.InverseLerp(.4f,1,t);
                 var mouth=bin+new Vector3(lane*.18f,i==2 ? .64f : .34f,.05f*lane);
                 piece.localRotation=Quaternion.Euler(-210*flight,lane*38,35*flight);
-                piece.localPosition=Arc(point,mouth,flight,1.13f)-piece.localRotation*Vector3.up*(.39f*size);
+                piece.localPosition=Arc(point,mouth,flight,1.13f);
             }
         }
     }

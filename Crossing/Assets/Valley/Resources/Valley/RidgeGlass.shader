@@ -164,7 +164,7 @@ Shader "Crossing/RidgeGlass"
                     float2 q = SheetPoint(sheet)*.21;
                     if (insert > .5) q = (sheet.xz + sheet.y*float2(.36,.80))*1.35;
                     grain = SAMPLE_TEXTURE2D_GRAD(_LaminateDetail,sampler_LaminateDetail,q,ddx(q),ddy(q)).rgb;
-                    float2 tilt = (grain.rg-.5)*lerp(.032,.112,insert);
+                    float2 tilt = (grain.rg-.5)*lerp(.032,.168,insert);
                     float3 roll = float3(tilt,dot(tilt,float2(.47,.83)));
                     if (insert > .5) roll = float3(tilt.x,dot(tilt,float2(.36,.80)),tilt.y);
                     float3 warp = TransformObjectToWorldNormal(roll,false);
@@ -250,6 +250,24 @@ Shader "Crossing/RidgeGlass"
                     reflected += (1-reflected)*lerp(clearReturn,.088,insert);
                     fill *= 1-.86*insert;
                 }
+                UNITY_BRANCH if (_CourtLaminate > .5 && insert > .5)
+                {
+                    // CU-W01. Resolve highlights on the rolled face against
+                    // the wider reflection from the smooth side of the panel.
+                    // Both rays sample the actual district. A flat field has
+                    // no contrast and the guide carries no texture.
+                    float3 backRay = reflect(-v,normalize(i.normal));
+                    float blur = min(1,rough+.16);
+                    float3 broad = Dusk(backRay,7*blur*(1.7-.7*blur));
+                    broad = RidgeReflection(backRay,i.world,uv,blur,broad);
+                    float incident = Luminance(env);
+                    float detail = max(0,incident-Luminance(broad));
+                    float highlight = smoothstep(.035,.36,detail/(.035+incident));
+                    float resolved = saturate(.055/max(pixel.x,pixel.y));
+                    float gain = highlight * resolved * (1-lightReturn) * incident/(.046+incident);
+                    env *= float3(.36,.83,1);
+                    env += float3(.044,.24,.88) * gain/max(.16,reflected);
+                }
                 float coating = density * (1 - reflected);
                 float opacity = reflected + coating;
                 float3 lit = (env*reflected + fill*tint*coating) * lerp(.38,1,key) + glint;
@@ -259,6 +277,10 @@ Shader "Crossing/RidgeGlass"
                 {
                     if (insert > .5)
                     {
+                        // The opaque liner returns a warm image of the lamps.
+                        // It crosses the pigment twice. Keep the front face
+                        // and the light within the glass clear of that loss.
+                        opacity = 1-(1-opacity)*(1-density);
                         // Light enters the cobalt interlayer between ribs.
                         // The backing dims through the longer path at grazing
                         // angles. The frame casts a soft shadow into the core.
@@ -266,8 +288,8 @@ Shader "Crossing/RidgeGlass"
                         float through = (5 + 4*Sq(saturate(dot(v,back))))/9;
                         float2 shade = marked * exp2(-dist*7) * saturate(.28/pixel);
                         float core = (1-.68*shade.x)*(1-.54*shade.y);
-                        guide = i.coating.rgb * float3(.69,.59,.72)
-                              * core * through * (.78+.22*key);
+                        guide = i.coating.rgb * float3(.73,.69,.72)
+                              * core * through * (.84+.16*key);
 
                         // A second return of the live reflection catches at
                         // the polished shoulder and near the critical angle
@@ -278,7 +300,7 @@ Shader "Crossing/RidgeGlass"
                         float oblique = 1-smoothstep(.74,.81,-dot(inside,back));
                         float3 bounce = env/(.14+env);
                         guide += bounce * lerp(.22,1,key) * float3(.054,.19,.56)
-                               * (core*(.22+1.09*oblique) + 2.1*catchLight);
+                               * (core*(.32+1.18*oblique) + 2.1*catchLight);
                     }
                     lit += _LightGuide * guide * density * (1-.65*reflected);
                 }
