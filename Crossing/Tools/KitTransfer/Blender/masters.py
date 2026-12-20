@@ -208,7 +208,7 @@ def derive(args):
             patch = {}
         pins = dict(before['inputs'])
         pins.update({k: r['after'] for k, r in patch.items() if k != lod.SOURCE})
-        after = dict(new, name=args.name, levels=sorted(new['bindings']), previous=before,
+        after = dict(new, name=args.name, levels=sorted(new['bindings']), previous=before, normals=args.normals,
                      inputs=pins, generate=plan.get('generate', {}))
         new_keys = set(after['levels'])-set(before['levels'])
         require(new_keys == after['generate'].keys(), 'Declare a generator for each additional tier only')
@@ -228,6 +228,9 @@ def derive(args):
                 require(blob != native(draft/KITS.relative_to(ROOT)/(key+'.asset')), 'Unchanged draft '+key)
             elif blob != native(KITS/(key+'.asset')):
                 require(args.master is not None, 'Earlier level changed unexpectedly '+key)
+                if 'parts' in before['bindings'][key]:
+                    original = native(KITS/(key+'.asset'))
+                    require(decode(blob, key)[1] == decode(original, key)[1], 'Changed moving partition '+key)
                 changed.append(key)
         require(sha(Path(before['file'])) == before['blend_sha256'] and
                 inputs(args.name, before['levels']) == before['inputs'], 'Changed source while deriving tiers')
@@ -246,6 +249,9 @@ def derive(args):
 
 def execute(args):
     new_path(args.out)
+    if args.action == 'stage':
+        import lod_stage
+        return lod_stage.candidate(args)
     if args.action == 'derive':
         return derive(args)
     if args.proof:
@@ -281,7 +287,8 @@ def execute(args):
         else:
             report = dict(action=args.action, assemblies=len(plans), levels=sum(len(x['files']) for x in proofs),
                           exact=True, results=proofs, tools={p.name: sha(p) for p in
-                          (HERE/k for k in ('kit_scene.py', 'kit_buffers.py', 'prefab.py', 'masters.py'))})
+                          (HERE/k for k in ('kit_scene.py', 'kit_levels.py', 'kit_buffers.py', 'prefab.py',
+                                           'portable.py', 'masters.py'))})
         if args.action == 'extract':
             for plan in plans:
                 (library/(plan['name']+'.json')).write_text(json.dumps(manifest(plan), indent=2, sort_keys=True)+'\n')
@@ -302,6 +309,16 @@ def main():
     p.add_argument('--out', type=Path, required=True, help='New absolute private directory')
     p.add_argument('--plan', type=Path, help='Append levels using the named profiles and recipes')
     p.add_argument('--master', type=Path, help='Absolute edited copy, preserving the filename')
+    p.add_argument('--normals', choices=('auto','authored','geometry'), default='auto',
+                   help='Required for edited shapes. Geometry updates only changed surfaces.')
+    p.set_defaults(proof=None)
+    p = subs.add_parser('stage', help='Build a private candidate overlay from an independently reopened draft.')
+    p.add_argument('name')
+    p.add_argument('--draft', type=Path, required=True, help='Output of derive')
+    p.add_argument('--reader', type=Path, required=True, help='Sealed copy used for reopen')
+    p.add_argument('--reopened', type=Path, required=True, help='JSON result of transfer.py reopen')
+    p.add_argument('--receipt', required=True, help='Receipt hash from the reviewed export')
+    p.add_argument('--out', type=Path, required=True, help='New private destination for the final overlay')
     p.set_defaults(proof=None)
     for action, desc in (('extract', 'Recover into new private masters and compare decoded output.'),
                          ('verify', 'Reopen registered masters and compare with current native levels.'),
@@ -319,6 +336,9 @@ def main():
             p.add_argument('--all', action='store_true', help='All extracted assemblies, excluding Heavy and Cutwater')
             p.add_argument('--jobs', type=submissions.jobs, default=None)
             if action == 'verify':
+                # An adopted edit may have a different shape from its extraction.
+                # Compare the full-precision authored normals to Unity byte for byte.
+                p.set_defaults(normals='authored')
                 p.add_argument('--masters', type=Path, default=MASTERS)
     args = parser.parse_args()
     report = execute(args)

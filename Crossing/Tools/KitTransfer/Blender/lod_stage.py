@@ -1,4 +1,4 @@
-"""Draft additional Unity LOD slots for a registered Blender master.
+"""Draft additional Unity LOD slots and stage the independently reviewed result.
 
 The last native level seeds each new slot. This writes a private workspace
 overlay only. It does not register a master, simplify geometry or publish.
@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import re
 import shutil
-import struct
 import tempfile
 import uuid
 
@@ -70,12 +69,6 @@ def _catalogue(document, rules, groups, profiles):
                 'Expected a new unambiguous profile ID')
         additions[ident] = policy
         require(len(policy['thresholds']) > rules.count(part), 'Can only add levels to ' + part)
-        # Unity stores floats. Distinct Python numbers can coincide on import.
-        rounded = {k: [struct.unpack('<f', struct.pack('<f', x))[0] for x in policy[k]]
-                   for k in ('thresholds', 'rise', 'fall')}
-        lod.profile(policy | rounded, rules.maximum)
-        require(all(not value or rounded[k][i] for k in rounded for i, value in enumerate(policy[k])),
-                'A nonzero threshold becomes zero in Unity')
     for parts in groups.values():
         if parts.intersection(profiles):
             require(parts <= profiles.keys() and len({profiles[k]['id'] for k in parts}) == 1,
@@ -256,3 +249,131 @@ def extend(root: Path, dest: Path, name: str, profiles: dict[str, dict]) -> dict
             return result
     except (KeyError, TypeError, OSError, OverflowError) as error:
         raise ValueError(f'Cannot stage {name}: {error}') from error
+
+
+def candidate(args):
+    """Replace seeds with verified native geometry. Never publish to the source tree."""
+    import sys
+    from argparse import Namespace
+    sys.path.insert(0, str(masters.HERE.parent))
+    import transfer
+    import workspace
+
+    root, draft, reader = masters.ROOT, args.draft, args.reader
+    name = args.name
+    base = masters.setup(name)
+    masters.bind(base, masters.MASTERS)
+    require(all(p.is_absolute() and p.resolve() == p for p in (draft, reader, args.reopened)),
+            'Use absolute physical paths')
+    opened = transfer.read(input_path(args.reopened.parent, args.reopened.name))
+    require(opened.get('receipt') == args.receipt and opened.get('family') == name
+            and opened.get('status') == 'reopened', 'No independent reopen of this receipt')
+    attempt = Path(opened['attempt'])
+    require(attempt.is_absolute() and attempt.name.startswith('reopen-') and attempt.resolve() == attempt,
+            'Invalid reader attempt')
+    ready = attempt.parent/'ready'
+    check = transfer.read(input_path(attempt, 'reopen.json'))
+    tested = transfer.read(input_path(attempt.parent, 'request.json'))
+    allow = [key+'='+channel for key, edits in tested['edits'].items() for channel in edits]
+    options = Namespace(family=name, master=None, copy=reader, manifest=draft/(name+'.json'), camera=None,
+                        exchange=draft/'bin', export_proof=draft/'proof.json', allow=allow, position=None)
+    with workspace.lease(reader, None, read_only=True) as seal:
+        workspace.verify(reader, seal)
+        master, spec = transfer.request(options, seal)
+        require(spec == tested and transfer.digest(spec) == opened['request']
+                and opened['changed'] == spec['edits'] and bool(allow), 'Unreviewed or empty transfer')
+        record = transfer.validate(ready, args.receipt, spec, reader)
+        require(check['receipt'] == args.receipt and check['levels'] == record['after']
+                and check['verify']['warm'] is False and check['provenance']['files'] == transfer.digest(seal['files'])
+                and record['before'] == transfer.cohort(reader, transfer.blend.family(spec)),
+                'Independent import, tier inventory or reader changed')
+        # The approved export pins each seed, material, binding and actual
+        # exchange. Refuse to stage against a different registered master.
+        for ext in ('.blend', '.json'):
+            path = str(MASTERS/(name+ext))
+            require(seal['files'][path] == sha(input_path(root, path)), 'Master changed since review')
+        return _overlay(args, base, spec, record, ready, master, seal['files'])
+
+
+def _bindings(root, expected):
+    for key, value in expected.items():
+        source = input_path(root, key)
+        require(source.exists() and sha(source) == value, 'Changed material or assembly '+key)
+
+
+def _overlay(args, base, spec, record, ready, master, sealed):
+    import portable
+    root, name = masters.ROOT, args.name
+    inputs = dict(spec['blender']['inputs'])
+    _bindings(root, spec['blender']['bindings'])
+    levels = spec['blender']['levels']
+    extra = set(levels) - set(base['levels'])
+    require(set(base['levels']) <= set(levels) and extra <= spec['edits'].keys(),
+            'Removed an original tier or attempted to adopt a seed')
+    permitted = {str(KITS/(k+ext)) for k in extra for ext in ('.asset', '.asset.meta')}
+    if extra:
+        permitted.add(lod.SOURCE)
+        if name not in kit_buffers.WALKERS:
+            permitted.add(str(KITS/(name+'.prefab')))
+        # A private overlay may extend only the approved representation
+        # groups. It must leave other profiles, part lists and limits alone.
+        original = json.loads(input_path(root, lod.SOURCE).read_bytes(), object_pairs_hook=lod.unique)
+        current = lod.Catalogue(original)
+        _, groups = _tree(root, name, current)
+        updated = lod.read(args.draft)
+        parts = {k.rsplit('_LOD', 1)[0] for k in extra}
+        policies = {p: row for row in updated.profiles.values() for p in sorted(parts)
+                    if updated.policy(p) is row}
+        expected = _catalogue(original, current, groups, policies)
+        require(_encode(expected) == input_path(args.draft, lod.SOURCE).read_bytes(),
+                'Unexpected changes outside this level group')
+    overlay = json.loads(input_path(args.draft, 'overlay.json').read_bytes(), object_pairs_hook=lod.unique)
+    require(overlay.keys() == permitted, 'Unexpected draft changes')
+    for key in inputs.keys() | {lod.SOURCE}:
+        previous = input_path(root, key)
+        before = sha(previous) if previous.exists() else None
+        if key in overlay:
+            require(overlay[key] == dict(before=before, after=sealed[key], file=key)
+                    and sha(input_path(args.draft, key)) == sealed[key], 'Stale draft '+key)
+        else:
+            require(before == sealed[key], 'Changed input '+key)
+    with tempfile.TemporaryDirectory(dir=args.out.parent) as folder:
+        work = Path(folder)/'candidate'
+        work.mkdir()
+        patch = {}
+
+        def stage(relative, data):
+            path = work/relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            source = input_path(root, relative)
+            previous = sha(source) if source.exists() else None
+            patch[relative] = dict(before=previous, after=sha(path), file=relative)
+
+        payloads = {str(KITS/(key+'.asset')): key for key in spec['edits']}
+        for path in permitted-payloads.keys():
+            stage(path, input_path(args.draft, path).read_bytes())
+            require(patch[path]['after'] == sealed[path], 'Draft changed during staging')
+        for path, key in payloads.items():
+            stage(path, input_path(ready/'payload', key+'.asset').read_bytes())
+            inputs[path] = record['after'][key]['sha256']
+            require(patch[path]['after'] == inputs[path] and
+                    kit_buffers.digest(kit_buffers.native(work/path)) == spec['blender']['export']['files'][key+'.bin'],
+                    'Reopened native asset differs from Blender '+key)
+        (work/MASTERS).mkdir(parents=True, exist_ok=True)
+        clean = work/MASTERS/(name+'.blend')
+        require(portable.clean(master, clean) == 0 and sha(clean) == spec['inputs']['master'],
+                'Clean private paths and verify the selected candidate')
+        rel = str(clean.relative_to(work))
+        patch[rel] = dict(before=sealed[rel], after=sha(clean), file=rel)
+        info = dict(version=1, name=name, levels=levels, inputs=inputs, blend_sha256=sha(clean))
+        stage(str(MASTERS/(name+'.json')), (json.dumps(info, sort_keys=True, indent=2)+'\n').encode())
+        for path, row in patch.items():
+            current = input_path(root, path)
+            require((sha(current) if current.exists() else None) == row['before'], 'Source changed '+path)
+        _bindings(root, spec['blender']['bindings'])
+        (work/'overlay.json').write_text(json.dumps(patch, sort_keys=True, indent=2)+'\n')
+        masters.new_path(args.out)
+        work.rename(args.out)
+    return dict(name=name, levels=len(levels), added=sorted(extra), changed=sorted(spec['edits']),
+                overlay=str(args.out/'overlay.json'), receipt=args.receipt)

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import math
 import re
+import struct
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = 'Crossing/Assets/Resources/RidgeLod.json'
@@ -31,15 +32,23 @@ def finite(value):
 
 def profile(row, maximum):
     ident, unit = row['id'], row['units']
-    require(isinstance(ident, str) and ident and unit in ('relative', 'pixels'), 'invalid profile identity')
+    require(isinstance(ident, str) and ident.strip() and unit in ('relative', 'pixels'), 'invalid profile identity')
     count = len(row['thresholds'])
     require(1 <= count <= maximum, 'level count '+ident)
     for field in ('thresholds', 'rise', 'fall'):
         values = row[field]
-        require(len(values) == count and all(finite(v) for v in values)
+        require(isinstance(values, list) and len(values) == count and all(finite(v) for v in values)
                 and all(a > b for a, b in zip(values, values[1:]))
                 and (values[0] <= 1 if unit == 'relative' else values[-1] == 0),
                 'invalid '+field+' for '+ident)
+        # A boundary that rounds onto its neighbour or zero would disappear
+        # when JsonUtility loads the policy into the player's float arrays.
+        try:
+            rounded = [struct.unpack('<f', struct.pack('<f', v))[0] for v in values]
+        except OverflowError as error:
+            raise ValueError('LOD boundary overflows Unity float for '+ident) from error
+        require(all(math.isfinite(f) and (f or not v) for f, v in zip(rounded, values)) and
+                all(a > b for a, b in zip(rounded, rounded[1:])), 'lost boundary precision for '+ident)
     require(all(a <= b <= c for a, b, c in zip(row['fall'], row['thresholds'], row['rise'])),
             'unordered hysteresis '+ident)
     require(all(type(row[k]) is int and 0 <= row[k] < count for k in ('shadow', 'reflection')),
@@ -51,7 +60,8 @@ def profile(row, maximum):
 class Catalogue:
     def __init__(self, document):
         self.maximum = document['maximum']
-        require(document['version'] == 1 and type(self.maximum) is int and 1 <= self.maximum <= 8,
+        require(type(document['version']) is int and document['version'] == 1 and
+                type(self.maximum) is int and 1 <= self.maximum <= 8,
                 'unsupported version or Unity limit')
         self.profiles, self.kits = {}, {}
         for item in document['profiles']:

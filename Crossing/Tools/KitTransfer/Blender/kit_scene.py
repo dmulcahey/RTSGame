@@ -232,21 +232,30 @@ def read_geometry(mesh, mode):
     data = np.empty(n, dtype=schema(key))
     points = take(mesh.vertices, 'co', 3)
     data['point'] = points[:, AXES]
-    if mode == 'auto':
-        require(shape_id(points, order) == mesh.get('ridge_shape'),
-                key+' geometry changed. Choose --normals authored or --normals geometry explicitly.')
-    if mode == 'geometry':
+    shape = shape_id(points, order)
+    changed = shape != mesh.get('ridge_shape')
+    require(mode != 'auto' or not changed,
+            key+' geometry changed. Choose --normals authored or --normals geometry explicitly.')
+    authored = attribute(mesh, NORMAL, 'POINT', 'FLOAT_VECTOR')
+    loose = np.bincount(order, minlength=n) == 0
+    if mode == 'geometry' and changed:
         normals = take(mesh.vertices, 'normal', 3)
+        normals[loose] = take(authored, 'vector', 3)[loose]
+        put(authored, 'vector', normals)
     else:
-        normals = take(attribute(mesh, NORMAL, 'POINT', 'FLOAT_VECTOR'), 'vector', 3)
+        normals = take(authored, 'vector', 3)
     require(np.all(np.abs(np.sum(normals*normals, axis=1)-1) < .002), key+' non-unit normals')
+    if changed:
+        # Only derive saves its working copy. Preserve the accepted full
+        # precision vectors and a useful starting point for the next edit.
+        mesh.normals_split_custom_set_from_vertices(normals.tolist())
+        mesh['ridge_shape'] = shape
     data['normal'] = normals[:, AXES]
     colors = take(attribute(mesh, PAINT, 'POINT', 'FLOAT_COLOR'), 'color', 4)
     if stride(key) == 44:
         require(np.all((colors >= 0) & (colors <= 1)), key+' paint outside UNorm range')
         colors = np.rint(colors*255).astype(np.uint8)
     data['paint'] = colors
-    loose = np.bincount(order, minlength=n) == 0
     names = data.dtype.names[3:]
     require({layer.name for layer in mesh.uv_layers} == set(names), key+' unexpected UV layer inventory')
     for lane in names:
@@ -310,7 +319,7 @@ def export(plan, master, out, mode):
 
 def derive(plan, out):
     before = plan['previous']
-    _, raw = read_objects(before, Path(before['file']), 'authored')
+    _, raw = read_objects(before, Path(before['file']), plan['normals'])
     kit_levels.build(before, plan, plan['generate'], raw, sys.modules[__name__])
     bpy.context.preferences.filepaths.save_version = 0
     portable.prepare(bpy)

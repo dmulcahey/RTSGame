@@ -5,7 +5,7 @@ import shutil
 import tempfile
 import unittest
 
-from lod_stage import KITS, MASTERS, extend, kit_buffers, lod, masters, prefab
+from lod_stage import KITS, MASTERS, _bindings, extend, kit_buffers, lod, masters, prefab
 from workspace import sha, source_plan
 
 
@@ -19,6 +19,22 @@ def profile(count, ident='trial', units='relative'):
 
 
 class DraftTests(unittest.TestCase):
+    def test_target_bindings_must_still_match(self):
+        paths = ('surface.mat', 'surface.mat.meta', 'twin.prefab', 'twin.prefab.meta')
+        for name in paths:
+            (self.tmp/name).write_text(name)
+        pins = {name:sha(self.tmp/name) for name in paths}
+        _bindings(self.tmp, pins)
+        for name in paths:
+            target = self.tmp/name
+            target.write_text('later edit')
+            with self.assertRaisesRegex(ValueError, 'Changed material or assembly'):
+                _bindings(self.tmp, pins)
+            target.write_text(name)
+        target.unlink()
+        with self.assertRaisesRegex(ValueError, 'Changed material or assembly'):
+            _bindings(self.tmp, pins)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

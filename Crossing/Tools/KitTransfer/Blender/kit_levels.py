@@ -42,7 +42,10 @@ def mask(obj, labels):
 
 
 def signature(obj, raw, spec):
-    return digest(raw+mask(obj, spec.get('omit', [])).tobytes())
+    # Changing the reduction ratio or parent also invalidates the result
+    # when the evaluated source and component mask happen to be identical.
+    settings = json.dumps(spec, sort_keys=True, separators=(',', ':')).encode()
+    return digest(settings + b'\0' + raw + mask(obj, spec.get('omit', [])).tobytes())
 
 
 def collapse(values, triangles, ratio):
