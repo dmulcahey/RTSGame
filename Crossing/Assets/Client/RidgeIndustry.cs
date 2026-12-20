@@ -449,8 +449,8 @@ namespace Crossing
                 string cover = office ? (custodian ? "CommandArchCU" : WorldScale ? "CommandKilnFS" : "CommandDrumFS") :
                     WorldScale && Kind == Hull.Depot ? (custodian ? "DepotCanopyCU" : "DepotCanopyFS") :
                     (custodian ? "DockCanopyCU" : "DockCanopyFS");
-                var shell = watch && custodian ? RidgeBuildingFit.Support(frame, side, works)
-                    : RidgeKit.Place(frame, watch ? "CommandDrumFS" : cover, Vector3.zero, works);
+                var shell = RidgeKit.Place(frame, watch ? (custodian ? "WatchPierCU" : "CommandDrumFS") : cover,
+                    Vector3.zero, works);
                 condition = new RidgeCondition(shell,side);
                 if (WorldScale)
                 {

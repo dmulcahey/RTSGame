@@ -134,32 +134,24 @@ namespace Crossing
                 drive.localScale = new Vector3(across,rise,fit.Rail / pin.z);
             }
 
-            // Tie the forward cradle to a broad heat-exchanger counterweight.
-            // The radiator bank and vane axle traverse with the drive. The
-            // leaves fan outward from that axle as the gun cools.
+            // The armored breech and folded compensators turn with the drive.
+            // Scale the blades in their own axes before rotating about the axle.
             private void DrumArm(Material works)
             {
-                float w = fit.MantleWidth, h = fit.MantleHeight, z = fit.Rail;
-                var rear = new Vector3(0,0,-z*.325f);
-                Axle(bearing,works,rear,Vector3.forward * (z - fit.MantleDepth*.19f),w*.106f);
-                var bank = RidgeKit.Place(bearing,"HeatBankFS",rear-Vector3.up*(h*.767f),works);
-                bank.localScale = new Vector3(w*.176f,h*.193f,z*.081f);
-                for (int side=-1;side<=1;side+=2)
-                {
-                    var origin = new Vector3(w*.221f*side,-h*.151f,-z*.192f);
-                    var end = new Vector3(fit.Pin*.855f*side,0,z);
-                    var link = RidgeKit.Place(bearing,"SweepLinkFS",origin,works);
-                    link.localRotation = Quaternion.LookRotation(end-origin);
-                    link.localScale = new Vector3(w*1.18f,h*4.13f,(end-origin).magnitude/.336f);
-                }
-                var feed = RidgeKit.Place(bearing,"ShuttleTongueFS",new Vector3(0,h*.206f,z*.297f),works);
-                feed.localScale = new Vector3(w*.907f,h*2.17f,z*.687f);
-                Axle(bearing,works,rear-Vector3.right*(w*.386f),rear+Vector3.right*(w*.386f),h*.155f);
+                var crown = RidgeKit.Place(bearing,"WatchCrownFS",Vector3.zero,works);
+                var survey = crown.Find("Survey").localPosition;
+                var fitArm = new Vector3(fit.MantleWidth / survey.x,fit.MantleHeight / survey.y,fit.Rail / survey.z);
+                crown.Find("Arm").localScale = fitArm;
+                var blade = crown.Find("Vane");
+                var gauge = blade.Find("Gauge").localPosition;
+                var axle = Vector3.Scale(blade.localPosition,fitArm);
+                var spacing = Vector3.right * (gauge.x * fitArm.x);
+                blade.localScale = new Vector3(fitArm.x,fitArm.y,(fit.Top-fit.BatteryY-.02f) / gauge.z);
                 fins = new Transform[7];
                 for (int i=0;i<fins.Length;i++)
                 {
-                    var vane = RidgeKit.Place(bearing,"ParasolLeafFS",rear+Vector3.right*((i-3)*w*.109f),works);
-                    vane.localScale = new Vector3(w*.062f,1,(fit.Top-fit.BatteryY-.02f) / 2.938f);
+                    var vane = i == 0 ? blade : UnityEngine.Object.Instantiate(blade,crown,false);
+                    vane.localPosition = axle + spacing * (i - (fins.Length-1)*.5f);
                     fins[i] = vane;
                 }
                 Cool(0);

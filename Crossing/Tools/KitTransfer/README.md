@@ -12,6 +12,8 @@ The [Custodian Patrol](Blender/Masters/PatrolCU.blend) has a dedicated three-lev
 
 For the field headquarters, edit the [Custodian arch](Blender/Masters/CommandArchCU.blend), [stacked galleries](Blender/Masters/CommandGalleryCU.blend), [portico and climbers](Blender/Masters/CommandPorticoCU.blend) and [Far Shore kiln](Blender/Masters/CommandKilnFS.blend). The Far Shore tower retains [the compact drum](Blender/Masters/CommandDrumFS.blend). Keep their measured bearings, galleries, service points and material bindings in the assembled view. Check both entrance lights from ground level and the command angle when changing the shared terrace planting.
 
+For field watchtowers, edit the [Custodian support](Blender/Masters/WatchPierCU.blend) below the [crown](Blender/Masters/WatchCrownCU.blend), or the [Far Shore drum](Blender/Masters/CommandDrumFS.blend) below the [radiator and moving vanes](Blender/Masters/WatchCrownFS.blend). Check all three levels and the assembled lift, drive and cooling cycle. The compact towers still provide the original signal frames and the Far Shore drive. Keep the player’s bearing, access fittings, shoulder damage mark and sockets aligned with the scaled master.
+
 These earlier generators remain available for recovery and design comparisons in an isolated authoring copy. The tower C# candidate differs from the current native model. Keep its output separate. Stage the building authors in `Assets/Valley` and the walker author in `Assets/Walkers`. Each uses the existing mesh builders in the same assembly. Keep the editor guards. Sizes are local to the authored model and the [field catalogue](../Scale.md) controls their placement in play.
 
 | Design | Source and entry point | Detail levels |

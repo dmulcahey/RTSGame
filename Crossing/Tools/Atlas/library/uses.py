@@ -257,8 +257,10 @@ def plan(root, source, *, design=None):
     measured = bindings.scale_users(catalogue)
     for kit in kits:
         master = sources.path(kit)
-        if sources.parents[kit] == 'WatchCrownCU':
+        if sources.parents[kit] in ('WatchCrownCU','WatchPierCU'):
             roles[kit].add('CU-Tower')
+        if sources.parents[kit] == 'WatchCrownFS':
+            roles[kit].add('FS-Tower')
         if sources.parents[kit] == 'CommandGalleryCU':
             roles[kit].add('CU-Base')
             if kit == 'CommandGalleryCU_Panes':

@@ -322,6 +322,7 @@ class Discovery(unittest.TestCase):
     def test_new_multipart_prefab_after_reference_lock(self):
         self.check_assembly('WatchCrownCU', ('Drive','Sill'), 'CU-Tower', 1)
         self.check_assembly('CommandGalleryCU', ('Rooms','Panes'), 'CU-Base', 4)
+        self.check_assembly('WatchCrownFS', ('Arm','Vane'), 'FS-Tower', 7)
 
     def check_assembly(self, group, parts, role, start):
         keys = [group+'_'+part for part in parts]

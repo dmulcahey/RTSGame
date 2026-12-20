@@ -56,6 +56,7 @@ namespace Crossing
         {
             "Base" => side == Side.Custodians ? new Panel(.54f,2.099f,-.14f,.46f,10.66f)
                                              : new Panel(.32f,2.324f,-.18f,-.29f,15.58f),
+            "WatchPierCU" => new Panel(.4307876f,1.9539914f,-.48885158f,.35f,23.45f),
             "CommandArchCU" => new Panel(1.58f,3.05f,-1.27f,.94f,29.84f),
             "CommandDrumFS" or "CommandKilnFS" => new Panel(1.58f,2.903f,-1.27f,-.94f,19.76f),
             "DockCanopyCU" or "DockCanopyFS" => Canopy(side,.68f),
