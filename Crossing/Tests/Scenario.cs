@@ -145,7 +145,7 @@ namespace Crossing
             completed.Value = (suite, name) => reached |= key == suite && title == name;
             try
             {
-                Checks.Suite(key);
+                Checks.Suite(key, recordedControls: true);
                 if (!reached) throw new InvalidDataException("The suite no longer exercises the failed case.");
             }
             finally { completed.Value = prior; }

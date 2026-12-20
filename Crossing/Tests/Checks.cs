@@ -131,24 +131,25 @@ internal static partial class Checks
     internal static Entry Resolve(string name) => Selectors.TryGetValue(name, out var item)
         ? item : throw new ArgumentException("Unknown scenario suite " + name);
 
-    internal static void Suite(string name)
+    internal static void Suite(string name, bool recordedControls = false)
     {
         var group = Resolve(name);
         string key = group.Key;
         string? previous = Environment.GetEnvironmentVariable("CROSSING_RECORD_DIR");
-        // Only the focused network scenario has a distinct execution policy.
+        // A stale shell selector must never shorten NETWORK. Only an explicit
+        // regression has already restored the flags that belong to its case.
         const string focus = "CROSSING_RIDGE_FOCUS";
         string? priorFocus = Environment.GetEnvironmentVariable(focus);
         try
         {
             if (string.IsNullOrEmpty(previous)) Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", ScenarioFiles.Home);
-            if (key == "RIDGE_FOCUS") Environment.SetEnvironmentVariable(focus, "1");
+            if (!recordedControls) Environment.SetEnvironmentVariable(focus, key == "RIDGE_FOCUS" ? "1" : null);
             Scenario.Run(key, group.Test, "Tools/scenario.sh suite " + key);
         }
         finally
         {
             Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", previous);
-            if (key == "RIDGE_FOCUS") Environment.SetEnvironmentVariable(focus, priorFocus);
+            if (!recordedControls) Environment.SetEnvironmentVariable(focus, priorFocus);
         }
     }
 

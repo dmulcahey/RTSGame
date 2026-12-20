@@ -52,6 +52,8 @@ The `recorded` fork retains the original decisions inside a recorded interval. C
 
 Use the [project Python environment](../Tools/dependencies/README.md). Pick canonical keys and check host requirements with `Tools/scenario.sh list --json`. For example, run `Tools/scenario.sh suite SCALE_OPENING`. Keys are case-sensitive. Use the same key for direct runs, batches and targeted checks. Prefixed suite selectors and environment-only entry points have been retired.
 
+Only `suite RIDGE_FOCUS` selects the abbreviated network coverage on a fresh run. An inherited `CROSSING_RIDGE_FOCUS` cannot shorten `suite NETWORK`. Reproducing a recorded failure restores its original switches.
+
 The batch launcher prepares one Checks build, freezes the executable and submits independent cases to the [scheduler](../Tools/Scheduling.md). Each case gets a separate process, working directory, temporary files, home, recordings and log. The scheduler sets the default concurrency. Use `--jobs N` to cap submissions or `--jobs 1` to reproduce the plan serially. Give each run a fresh output directory. Run these examples in the same shell as the first case.
 
 ```sh

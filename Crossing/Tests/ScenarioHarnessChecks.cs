@@ -173,6 +173,7 @@ namespace Crossing
             try
             {
                 Console.SetError(errors);
+                Environment.SetEnvironmentVariable("CROSSING_RIDGE_FOCUS", "1");
                 try { Checks.Suite("BOARD_LIBRARY"); throw new Exception("Expected blocked recording."); }
                 catch (AggregateException e) when (e.InnerExceptions[0].Data["ScenarioFolder"] is string folder)
                 { bundle = folder; }
@@ -181,6 +182,9 @@ namespace Crossing
             string original = Path.Combine(bundle, "case.json");
             string hash = Hash(Read(original));
             using var doc = JsonDocument.Parse(Read(original));
+            Require(Environment.GetEnvironmentVariable("CROSSING_RIDGE_FOCUS") == "1" &&
+                !doc.RootElement.GetProperty("controls").GetProperty("flags").EnumerateArray()
+                    .Any(f => f.GetString() == "CROSSING_RIDGE_FOCUS"), "Inherited a stale suite selector or lost the caller's flag.");
             Require(doc.RootElement.GetProperty("suite").GetString() == "BOARD_LIBRARY" &&
                 doc.RootElement.GetProperty("name").GetString() == "BoardLibraryChecks" &&
                 doc.RootElement.GetProperty("controls").GetProperty("flags").EnumerateArray().Select(flag => flag.GetString())
@@ -255,11 +259,11 @@ namespace Crossing
         {
             var temp = Directory.CreateTempSubdirectory("crossing-harness-");
             var values = new[] { "CROSSING_RECORD_DIR", "CROSSING_RECORD_KEEP", "CROSSING_RECORD_SNAPSHOT",
-                "CROSSING_RECORD_FINGERPRINT", "CROSSING_FULL_RIDGE", "CROSSING_FULL_DUEL" };
+                "CROSSING_RECORD_FINGERPRINT", "CROSSING_FULL_RIDGE", "CROSSING_FULL_DUEL", "CROSSING_RIDGE_FOCUS" };
             var prior = values.Select(Environment.GetEnvironmentVariable).ToArray();
             try
             {
-                string[] controls = { temp.FullName, "2", "2", "1", "1", "1" };
+                string?[] controls = { temp.FullName, "2", "2", "1", "1", "1", null };
                 for (int i = 0; i < values.Length; i++) Environment.SetEnvironmentVariable(values[i], controls[i]);
                 Histories(temp.FullName);
                 Regress(temp.FullName);
