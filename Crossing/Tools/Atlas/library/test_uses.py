@@ -20,6 +20,10 @@ class Uses(unittest.TestCase):
         rows = [dict(frame=4,name='slot',parts=[dict(path='Moving/PublicLiftGlass',tier=0,draw=4,
                      materials=['RidgeGlass'],mesh='PublicLiftGlass_LOD0')])]
         self.assertFalse(u.compare(prediction,rows)['misses'])
+        prediction['consumers']['OtherGlass'] = dict(native={})
+        matched = u.compare(prediction,rows)
+        self.assertEqual(matched['unobserved'], ['OtherGlass'])
+        self.assertEqual(matched['coverage'], 'observed draws covered')
         prediction['consumers'].clear()
         result = u.compare(prediction,rows)
         self.assertEqual(result['verification'],'full assembly')

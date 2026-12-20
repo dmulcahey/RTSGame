@@ -94,8 +94,45 @@ def driver(s):
         s=before(s,key,'foreach(var inspectionFrame in AtlasInspection.Run('+call+',()=>desk.AuditRun(),Render,Paint,Save))yield return inspectionFrame;')
     return s
 
-def stage(p,embed=None,refresh=False,watch=False):
+def watch_lod(files, assets):
+    """Observe the diagnostic player's own draws without touching the production tree."""
+    def hook(path, anchor, extra):
+        src = files.get(path) or path.read_text()
+        files[path] = patch(src, anchor, anchor+'\n#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR\n'+extra+'\n#endif')
+
+    client = assets/'Client'
+    overlay = client/'WatchLod.cs'
+    if overlay.exists() or overlay.is_symlink():
+        raise FileExistsError(overlay)
+    files[overlay] = Path(__file__).with_name(overlay.name).read_text()
+    sequence = client/'WatchSequence.cs'
+    files[sequence] = patch(files[sequence], 'private sealed class StopRow',
+                            'private sealed partial class StopRow')
+    files[sequence] = patch(files[sequence], 'private sealed class StopPart',
+                            'private sealed partial class StopPart')
+    files[sequence] = before(files[sequence], '                    if (tiers.TryGetValue(r, out var active))',
+                             '                    if (mesh) part.RecordVariant(mesh);')
+    files[sequence] = before(files[sequence], '                var assembly = root == null',
+        '''                root ??= actor == null ? null : StopReader<RidgeRoles>(field, "roles").LodEquipment(actor.Id);
+                WatchLod.Follow(lens, shot.actor, shot.name);''')
+    files[sequence] = before(files[sequence], '                    using (var output = File.Open',
+        '                    row.lod = WatchLod.Capture(root);')
+    # Keep the added hooks out of normal clients and the Editor in the same copy.
+    hook(client/'RidgeRoles.cs', '        private readonly Transform root;',
+         '        internal Transform? LodEquipment(int id) => live.TryGetValue(id, out var part) ? part.Deck : null;')
+    company = client/'RidgeCompany.cs'
+    hook(company, 'int lod = profile.Select(projected,prior,!visible,mirror);',
+         '                WatchLod.Measure(lens, walker.Serial, bounds, breadth, projected, detailedHeight, articulatedHeight, prior, lod, body.Levels);')
+    hook(company, 'serial[n] = walker.Serial;',
+         '                    if (WatchLod.Suppress(draw, walker.Serial, hull, motionClass)) continue;')
+    hook(company, 'Graphics.RenderMeshInstanced(draw, hull, 0, poses, n);',
+         '                WatchLod.Submitted(draw, hull, serial, n);')
+
+
+def stage(p,embed=None,refresh=False,watch=False,lod=False):
     assert str(p).startswith('/private/tmp/') and p.name=='Crossing'
+    if lod and not watch:
+        raise ValueError('Use --lod with --watch in a new diagnostic project')
     if watch and (refresh or embed or not __debug__):
         raise ValueError('Watch uses a fresh disposable project and external presets')
     overlay=p/'Assets/Client/AtlasInspection.cs'
@@ -132,9 +169,11 @@ def stage(p,embed=None,refresh=False,watch=False):
             if dst.exists() or dst.is_symlink():
                 raise FileExistsError(dst)
             files[dst]=Path(__file__).with_name(dst.name).read_text()
+        if lod:
+            watch_lod(files, p/'Assets')
         # Never include a probe in a regular client, even in the disposable copy.
         for dst in files:
-            if dst.suffix=='.cs':
+            if dst.suffix=='.cs' and dst.name not in ('RidgeRoles.cs','RidgeCompany.cs'):
                 files[dst]='#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR\n'+files[dst]+'\n#endif\n'
     receipt=p.parent/'AtlasInspection'
     receipt.mkdir(exist_ok=False)
@@ -154,5 +193,6 @@ if __name__=='__main__':
     parser.add_argument('--embed',type=Path)
     parser.add_argument('--refresh',action='store_true')
     parser.add_argument('--watch',action='store_true',help='stage the offscreen Watch sequence driver')
+    parser.add_argument('--lod',action='store_true',help='observe live display levels in the disposable Watch driver')
     args=parser.parse_args()
-    stage(args.project.resolve(),args.embed,args.refresh,args.watch)
+    stage(args.project.resolve(),args.embed,args.refresh,args.watch,args.lod)

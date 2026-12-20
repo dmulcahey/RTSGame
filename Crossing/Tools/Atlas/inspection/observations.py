@@ -90,6 +90,9 @@ def inspector_frames(rows, cases=None):
 
 
 ACTORS = {'charge0': 'FS', 'charge1': 'CU'}
+# Immutable NATURALHEAVY recording only. A current kit's policy cannot
+# retroactively change this archived fixture. Use lod_views.py for new work.
+NATURALHEAVY_FIXTURE_LEVELS = (0, 1, 2)
 
 
 def anchors(lines):
@@ -127,7 +130,8 @@ def natural_frames(lines):
         frames.add(row['frame'])
         if row['actor'] != anchor['id'] or row['tick'] != anchor['tick']:
             reason = 'actor or tick mismatch'
-        if not reason and (row['tier'] not in range(3) or row['mesh'] != f"Heavy{ACTORS[key]}_LOD{row['tier']}"):
+        if not reason and (row['tier'] not in NATURALHEAVY_FIXTURE_LEVELS or
+                           row['mesh'] != f"Heavy{ACTORS[key]}_LOD{row['tier']}"):
             reason = 'tier/mesh mismatch'
         if reason:
             problems.append([name, reason])

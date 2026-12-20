@@ -4,6 +4,31 @@ Use in an isolated, offscreen proof copy only. The existing player already rende
 
 Use [Watch](../../Watch.md#compare-a-sequence-of-settled-stops) for current sequence captures and retained-frame checks. The following private SpectatorProof recipes require the corresponding staged driver. A Watch-only build cannot run those group filters.
 
+## Inspect natural display transitions
+
+Start with an existing recording, replay receipt and a Watch `subject` shot of the intended actor. Use one disposable project with the current [RidgeLod resource](../../../Assets/Resources/RidgeLod.json). Add `--lod` when staging the Watch overlay **before** building. Run the ordinary seed plan on this same player. The additional probes read the active camera, actual group bindings, fitted vertices and split triangles, plus the selected actor's instanced body submissions. Only in this build, reserve `lod-*-hide-body` labels for explicit body suppression controls.
+
+```sh
+I=Crossing/Tools/Atlas/inspection
+Crossing/Tools/python.sh "$I/stage.py" "$PWD/Crossing" --watch --lod
+Crossing/Tools/editor.sh diagnostics
+benchmark/run-comparison.sh --watch --replay "$match" --sequence "$seedPlan" --output "$private/seed"
+```
+
+For example, use the `opening` subject camera on the Custodian Base from the [Watch example](../../Watch.md#compare-a-sequence-of-settled-stops). The seed needs no isolation. Pick the native kit name, such as `CommandArchCU`, from the submitted parts or `lod.groups[].levels[].meshes` in `frames.jsonl`. For repeated kits supply the exact `--group` path in both commands. For an instanced actor use its body key, such as `HeavyFS`, without a group. The default guard is the top-left 40 × 40 pixels. Choose a separate unchanged patch with `--guard X Y W H` in both commands if needed.
+
+```sh
+Crossing/Tools/python.sh --atlas "$I/lod_views.py" "$private/seed" opening CommandArchCU --plan "$private/dolly.json"
+benchmark/run-comparison.sh --watch --replay "$match" --sequence "$private/dolly.json" --output "$private/walk"
+Crossing/Tools/python.sh --atlas "$I/lod_views.py" "$private/seed" opening CommandArchCU --verify "$private/walk" > "$private/levels.json"
+```
+
+Keep each ordered walk together. Independent kits can share the [Watch batch](../../Watch.md#batch-independent-functional-sequences). The verifier reconstructs every expected stop from the seed and policy, holds the same actor, replay operation, light and camera angles, and samples both sides of each threshold while retreating and approaching. Relative groups use the measured scaled size, eye distance and quality bias. Instanced bodies use depth and pixel height with per-actor hysteresis, articulation and detail assists. A tier equal to the level count means culling. A single uncullable level has near and far controls with zero expected switches.
+
+Inspect `transitions[].shots` and the PNGs for visible jumps. `normalizedAreaDelta` compares the suppressed pixel contribution divided by squared projected extent. Occlusion, shadows and transparency affect it. Native masks use indexed faces, including the live rig or landing fit when recorded. Animated bodies use a coarser swept box plus actual main-camera and shadow submissions. This does not measure reflection visibility, motion continuity, frame time or artistic quality. A successful technical read leaves `visual_verdict` unverified.
+
+Keep the original run after a failure. Check the named group, camera clipping, guard, missing levels, suppressed pixels and returned control first. A different policy, unsupported live override, unavailable subject or unreachable threshold leaves a gap. Recheck retained frames before recapturing. Old Watch images without the overlay, the three-level NATURALHEAVY fixture and the forced SpectatorProof presets below retain only their historical scope.
+
 ## Stage once
 
 Use a disposable Crossing project under /private/tmp after the project's assembled proof overlay (Market SHOPSTAMP and the Coil ordinary camera). The stage script requires exact source anchors. If another proof project has a different driver, keep the same AtlasInspection.Run call signature and pass the settled production camera, a tick-preserving step, render submission, paint, and screenshot delegate. Record the reference pose, active levels, materials and simulation state separately. Record actual camera matrices for asymmetric or cropped views.
@@ -91,7 +116,7 @@ Crossing/Tools/python.sh --atlas "$I/harness.py" restore "$P" "$B/originals"
 
 Compose once. The staging command first exercises the existing surface and optional event adapters against temporary source copies. It adds the assembly hooks at proof startup, frame submission and the existing image save boundary. Staging records original files and before/after digests. Restoration checks every changed file first and refuses to overwrite later edits. No runtime script is installed in normal project sources. After the first build, change the plan and use a fresh output directory on the same binary. The original `ATLAS_INSPECTION` and [effect presets](../effects/README.md) remain available. Verify effects separately and include the appropriate groups for the selected preset. Omit `--effects` for material or vessel-only builds and remove PatrolFX and associated cases.
 
-The [example plan](assemblies.json) chooses active production kits inside actual gameplay groups. Each case identifies an existing driver `view`, a unique `asset` and `name` pair, and the `kit` hierarchy closest to the main camera center. Use `forced: -1` for natural selection, 0 through 2 for controlled tests. Nested groups clamp to their last available tier. `only` filters by renderer path substring. The Patrol has an instanced body outside the mount hierarchy. Its visible mount is covered by the tier and absence controls. Do not treat this as a whole Patrol mask. To test a single linked kit at the actor location, specify `standalone` with a Valley/Kits prefab key. This hides the anchor hierarchy and uses its first mesh material. A replacement omitting special glazing, attachments or contextual materials is a diagnostic only.
+The [example plan](assemblies.json) chooses active production kits inside actual gameplay groups. Each case identifies an existing driver `view`, a unique `asset` and `name` pair, and the `kit` hierarchy closest to the main camera center. Use `forced: -1` for natural selection or an available zero-based level for controlled tests. This historical plan uses levels 0 through 2. Nested groups clamp to their last available tier. `only` filters by renderer path substring. The Patrol has an instanced body outside the mount hierarchy. Its visible mount is covered by the tier and absence controls. Do not treat this as a whole Patrol mask. To test a single linked kit at the actor location, specify `standalone` with a Valley/Kits prefab key. This hides the anchor hierarchy and uses its first mesh material. A replacement omitting special glazing, attachments or contextual materials is a diagnostic only.
 
 A saved `camera` contains seven numbers, Unity eye XYZ, target XYZ and vertical FOV degrees. Set `local: true` for kit-relative coordinates. Optional `shift` contains two normalized projection offsets in Unity image width units. For a centered camera, supply neither shift nor projection adjustments. To change a material provide `material`, `property` and either `value` or a Resources `texture` path. Make one causal change at a time. Keep a natural baseline and returned control. Registered images and ordinary coverage serve different purposes. Do not infer a correct pose or accurate registration from an accepted plan.
 

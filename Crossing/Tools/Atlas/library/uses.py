@@ -421,6 +421,7 @@ def compare(prediction, rows):
                                 f'{key}_LOD{match[2]}.asset' not in predicted['native']))):
                 missing.append(dict(frame=row['name'],path=part['path'],mesh=part['mesh']))
     return dict(matching_draws=count,observed=sorted(observed),misses=missing,
+                unobserved=sorted(prediction['consumers'].keys()-observed),
                 coverage='incomplete' if missing or not count else 'observed draws covered',
                 verification='full assembly' if missing or not count or prediction['unknown'] else 'check unobserved uses')
 
