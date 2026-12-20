@@ -174,8 +174,20 @@ namespace Crossing
                 if (site.Type == 0) trays[i].localRotation = Quaternion.Euler(0, 180, 0);
                 for (int j = 0; j < Batches; j++)
                 {
-                    Assay(trays[i], Vector3.right * ((j - 1) * 1.75f), RidgeLayout.IsRare(site.Type),
-                        out loads[i, j]);
+                    bool rare = RidgeLayout.IsRare(site.Type);
+                    Assay(trays[i], Vector3.right * ((j - 1) * 1.75f), rare, out var load);
+                    loads[i, j] = load;
+                    // Turn the fill on its floor, keeping the skids and their
+                    // catches aligned. Adapt a turned heap to the tray's long
+                    // axis. The canisters stay round and upright.
+                    int turn = (i + j) % 4;
+                    load.localRotation = Quaternion.Euler(0,90 * turn,0);
+                    if (!rare)
+                    {
+                        float height = 1 - .056f * ((2 * i + j) % Batches);
+                        load.localScale = (turn & 1) == 0 ? new Vector3(1,height,1)
+                            : new Vector3(1.075f,height,.91f);
+                    }
                 }
             }
         }
