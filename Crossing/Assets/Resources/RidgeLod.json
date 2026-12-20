@@ -35,7 +35,8 @@
     {"id": "QuayReel","units": "relative","thresholds": [0.04,0.0],"rise": [0.04,0.0],"fall": [0.036,0.0],"motion": [0,1],"shadow": 0,"reflection": 0},
     {"id": "WatchTowerCU_Base","units": "relative","thresholds": [0.125,0.038,0.0],"rise": [0.125,0.038,0.0],"fall": [0.1125,0.0342,0.0],"motion": [0,1,2],"shadow": 0,"reflection": 0},
     {"id": "WreckBare","units": "relative","thresholds": [0.1,0.024,0.0],"rise": [0.1,0.024,0.0],"fall": [0.09,0.0216,0.0],"motion": [0,1,2],"shadow": 0,"reflection": 0},
-    {"id": "CampusShaft","units": "relative","thresholds": [0.29,0.09,0],"rise": [0.29,0.09,0],"fall": [0.261,0.081,0],"motion": [0,1,2],"shadow": 0,"reflection": 0}
+    {"id": "CampusShaft","units": "relative","thresholds": [0.29,0.09,0],"rise": [0.29,0.09,0],"fall": [0.261,0.081,0],"motion": [0,1,2],"shadow": 0,"reflection": 0},
+    {"id": "cu-survey-chassis","units": "pixels","thresholds": [168,24,14,0],"rise": [168,24,17,0],"fall": [144,21,14,0],"motion": [0,0,1,2],"shadow": 0,"reflection": 0}
   ],
   "kits": [
     {"name": "AssayAlloy","profile": "AssayAlloy"},
@@ -235,7 +236,7 @@
     {"name": "TransitHallCU","profile": "BailiffCU"},
     {"name": "TransitHallGlassCU","profile": "BailiffCU"},
     {"name": "TreatmentCotCU","profile": "BailiffCU"},
-    {"name": "WalkerCU","profile": "chassis"},
+    {"name": "WalkerCU","profile": "cu-survey-chassis"},
     {"name": "WalkerFS","profile": "chassis"},
     {"name": "PatrolCU","profile": "chassis"},
     {"name": "WorkerCU","profile": "chassis"},
