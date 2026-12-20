@@ -71,14 +71,21 @@ class Submissions(unittest.TestCase):
 
     def test_limits(self):
         profile = {"resources": {"managed": {"limit": 5}}}
-        with patch.object(submissions.isolation, "_inherited", return_value=None), \
+        with patch.dict(os.environ, CROSSING_MAX_JOBS="6"), \
+             patch.object(submissions.isolation, "_inherited", return_value=None), \
              patch.object(submissions.isolation, "load_profile", return_value=profile):
             self.assertEqual(submissions.width(None, "managed", "managed"), 5)
             self.assertEqual(submissions.width(1, "managed"), 1)
             self.assertEqual(submissions.width(9, "managed"), 5)
-        with patch.object(submissions.isolation, "_inherited", return_value=True), \
-             patch.object(submissions.isolation, "_authenticate", return_value={"resource": "managed"}):
-            self.assertEqual(submissions.width(3, "managed"), 1)
+            with patch.dict(os.environ, CROSSING_MAX_JOBS="1"):
+                self.assertEqual(submissions.width(3, "managed"), 1)
+                self.assertEqual(submissions.width(None, "managed"), 1)
+        for owner in ("managed", "measure", "calibration"):
+            with self.subTest(owner=owner), patch.dict(os.environ, CROSSING_MAX_JOBS="4"), \
+                 patch.object(submissions.isolation, "_inherited", return_value=True), \
+                 patch.object(submissions.isolation, "load_profile", return_value=profile), \
+                 patch.object(submissions.isolation, "_authenticate", return_value={"resource": owner}):
+                self.assertEqual(submissions.width(3, "managed"), 3 if owner == "calibration" else 1)
 
 
 if __name__ == "__main__":

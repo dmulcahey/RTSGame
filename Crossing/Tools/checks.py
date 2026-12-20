@@ -201,7 +201,12 @@ def deferred(opts, out, checks, results):
         parts = re.findall(r"^```sh\n(.*?)^```$", DOC.read_text(), re.M | re.S)
         if not parts or not all(p.strip() for p in parts):
             raise ValueError("No scenario command examples")
-        yield "scenario-examples", ["bash", "-euo", "pipefail", "-c", "\n".join(parts)], None
+        command = ["bash", "-euo", "pipefail", "-c", "\n".join(parts)]
+        if opts.jobs is not None:
+            # Execute the documented commands verbatim, including nested
+            # batches, within the profile's submission limit.
+            command[:0] = ["env", f"CROSSING_MAX_JOBS={submissions.limit(opts.jobs)}"]
+        yield "scenario-examples", command, None
     for name in checks:
         if name.endswith("/test_route.py"):
             yield name, [sys.executable, "-B", Path(__file__).resolve(), "_unit", PROJECT / name], "measure"

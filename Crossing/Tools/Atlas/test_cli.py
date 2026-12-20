@@ -255,6 +255,39 @@ class AtlasCommands(unittest.TestCase):
         self.assertEqual(report["states"]["motion"],"missing")
         self.assertIn("unity",report["run"])
 
+    def test_execution_timeout_holds_prerequisite_and_recovers(self):
+        def stall(cmd, **kwargs):
+            self.assertEqual(kwargs['timeout'], 2.5)
+            kwargs['stdout'].write('partial output\n')
+            raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
+
+        for spec in (self.checks['component'], dict(type='frames', trace='basis')):
+            with self.subTest(kind=spec['type']):
+                self.checks['component'] = spec
+                self.save()
+                self.calls.side_effect = stall
+                report, code = cli['main'](self.options('verify','--check','motion','--timeout','2.5'))
+                self.assertEqual(code, 1)
+                self.assertEqual(report['states']['component'], 'hold')
+                self.assertEqual(report['unstarted'], ['motion'])
+                self.assertNotIn('component', report['reuse'])
+                row, = report['results']
+                self.assertIn('timed out after 2.5s', row['error'])
+                self.assertIn('--changed', row['error'])
+                self.assertIn(row['error'], Path(row['logs'][0]).read_text())
+                self.calls.side_effect = self.execute
+                retry = self.invoke('verify','--check','motion','--changed','--timeout','7200')
+                self.assertEqual([r['action'] for r in retry['results']], ['run','run'])
+                self.assertEqual(self.calls.call_args.kwargs['timeout'], 7200)
+                saved = self.invoke('verify','--check','motion','--changed')
+                self.assertEqual([r['action'] for r in saved['results']], ['reuse','reuse'])
+
+    def test_invalid_command_timeout(self):
+        for value in ('0','-1','nan','inf','86401'):
+            with self.subTest(timeout=value), patch.object(sys,'stderr'), self.assertRaises(SystemExit):
+                self.options('verify','--timeout',value)
+        self.calls.assert_not_called()
+
     def test_ready_checks_reverse_completion_and_forced_prerequisite(self):
         batches = []
         def reverse(fn, tasks, width):

@@ -2,6 +2,7 @@
 from contextlib import contextmanager, suppress
 import multiprocessing as mp
 from multiprocessing.connection import wait
+import os
 import signal
 import threading
 import time
@@ -17,16 +18,21 @@ def jobs(text):
     return value
 
 
+def limit(requested):
+    ceiling = jobs(os.environ.get("CROSSING_MAX_JOBS", max(isolation.MAXIMUM.values())))
+    return ceiling if requested is None else min(ceiling, jobs(requested))
+
+
 def width(requested, *resources):
     """Avoid filling the queue beyond the current profile's useful width."""
-    if isolation._inherited() and isolation._authenticate()["resource"] in isolation.INITIAL:
-        # A functional reservation authorizes exactly one running job.
+    if isolation._inherited() and isolation._authenticate()["resource"] != "calibration":
+        # Only calibration admits each child separately. A measurement or
+        # ordinary reservation cannot be multiplied by a nested runner.
         return 1
     profile = isolation.load_profile()["resources"]
     count = sum(profile.get(name, {}).get("limit", isolation.INITIAL[name])
                 for name in set(resources))
-    maximum = max(isolation.MAXIMUM.values())
-    return min(count or 1, maximum if requested is None else jobs(requested))
+    return min(count or 1, limit(requested))
 
 
 @contextmanager

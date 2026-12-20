@@ -225,8 +225,36 @@ def compile_target(item):
         if projections.check(project, cache=False)[0] != proof:
             raise ValueError('Scale inputs changed while waiting for compilation')
         if target in MANAGED:
-            return managed(project, target, output, env, args.profile)
-        return unity(project, target, output, args.source, args.assemblies, args.define, env, args.profile)
+            result = managed(project, target, output, env, args.profile)
+        else:
+            result = unity(project, target, output, args.source, args.assemblies, args.define, env, args.profile)
+        return dict(target=target, profile=args.profile, **result)
+
+
+def checked_results(items, rows):
+    """Validate the entire cohort before publishing any success receipts."""
+    results = {}
+    for index, result in rows:
+        if type(index) is not int or index not in range(len(items)) or index in results:
+            raise ValueError('Unexpected or duplicate compilation index')
+        _, target, output, args, _ = items[index]
+        if (not isinstance(result, dict) or result.get('target') != target or
+                result.get('profile') != args.profile or not result.get('versions')):
+            raise ValueError(f'Wrong compilation result for {target} {args.profile}')
+        if target in MANAGED:
+            if (result.get('log') != str(output/'build.log') or
+                    result.get('evidence') != projections.digest(output/'managed.json')):
+                raise ValueError(f'Missing or changed {target} build evidence')
+        else:
+            layers = {'Core', 'Link', 'Client'}
+            if target == 'editor':
+                layers.add('Editor')
+            if set(result.get('assemblies', {})) != layers:
+                raise ValueError(f'Incomplete {target} assembly list')
+        results[index] = result
+    if len(results) != len(items):
+        raise ValueError('Missing compilation targets')
+    return results
 
 
 def main(argv=None):
@@ -276,15 +304,13 @@ def main(argv=None):
         builds.mkdir(exist_ok=True)
         items = [(project, target, base/args.profile/target, args, proof) for target in targets]
         width = min(len(items), submissions.width(args.jobs, 'managed'))
-        completed = dict(submissions.completed(compile_target, items, width))
-        if set(completed) != set(range(len(items))):
-            raise ValueError('Missing compilation targets')
+        completed = checked_results(items, submissions.completed(compile_target, items, width))
         final, status = projections.check(project, cache=base)
         if final != proof:
             raise ValueError('Scale inputs changed during preflight')
         for index, (_, target, output, _, _) in enumerate(items):
-            write_json(output/'result.json', dict(result='pass', target=target, profile=args.profile,
-                                                   catalogue=proof, validation=status, **completed[index]))
+            write_json(output/'result.json', dict(result='pass', catalogue=proof, validation=status,
+                                                   **completed[index]))
 
 
 if __name__ == '__main__':

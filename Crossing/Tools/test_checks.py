@@ -72,6 +72,12 @@ class Cases(unittest.TestCase):
             self.assertEqual(checks.dispatch(opts, plan), 0)
         self.assertEqual(len(list((self.root / "run").glob("check-*.log"))), 2)
 
+    def test_documented_batches_respect_serial_profile(self):
+        opts = checks.options(["full", "--jobs", "1"])
+        _, command, _ = next(checks.deferred(opts, self.root, ["scenario-examples"], {}))
+        self.assertEqual(command[:3], ["env", "CROSSING_MAX_JOBS=1", "bash"])
+        self.assertIn("Tools/scenario.sh batch", command[-1])
+
     def test_overlapping_commands_have_private_temp_and_ordered_results(self):
         # These fixture programs synchronize with one another inside the test's
         # own lease. Neither can pass if dispatch serializes the pair.

@@ -38,6 +38,8 @@ def arguments():
     parser.add_argument('ids', metavar='ID', nargs='*')
     parser.add_argument('--jobs', type=submissions.jobs,
                         help='Bound independent checks across cases. Use 1 for serial reproduction.')
+    parser.add_argument('--timeout', type=float, default=3600,
+                        help='Wall seconds per command, including any mesh wrapper wait (default: %(default)s)')
     parser.add_argument('--usage-map',type=Path,help='Private worker and stage accounting map')
     parser.add_argument('--full',action='store_true',help='Include commands and unchanged inventory')
     parser.add_argument('--asset',help='Filter library by asset')
@@ -50,7 +52,10 @@ def arguments():
         flags.add_argument('--'+flag,action='store_true')
     for flag in ('motion','materials','effects'):
         parser.add_argument('--'+flag,action='store_true')
-    return parser.parse_intermixed_args()
+    opts = parser.parse_intermixed_args()
+    if not 0 < opts.timeout <= 86400:
+        parser.error('Choose a positive timeout no greater than a day')
+    return opts
 
 
 def jobs(root, spec, args):
@@ -152,11 +157,12 @@ def check_unity_groups(spec, lines):
 
 def run(task):
     """A worker owns just its new run directory. Only the submitter updates the case."""
-    root, name, spec, revision, folder = task
+    root, name, spec, revision, timeout, folder = task
     start=time.monotonic()
     out=folder/'output'
     if spec['type']!='compare':out.mkdir()
-    result=dict(action='run',check=name,folder=str(folder),revision=revision,commands=[],status='hold')
+    result=dict(action='run',check=name,folder=str(folder),revision=revision,commands=[],status='hold',
+                timeout_seconds=timeout)
     try:
         if spec['type'] == 'retained':
             with (root/spec['capture']/'output/metal.log').open(errors='replace') as log:
@@ -167,8 +173,14 @@ def run(task):
             engine = i == 0 and resource(spec) != 'light'
             admission = nullcontext() if engine else isolation.slot('light', 1800, project=folder)
             with (folder/f'{i}.log').open('x') as f, admission:
-                isolation.command(cmd, cwd=folder, stdout=f, stderr=subprocess.STDOUT, check=True,
-                                  env=dict(os.environ, TMPDIR=str(folder)))
+                try:
+                    isolation.command(cmd, cwd=folder, stdout=f, stderr=subprocess.STDOUT, check=True,
+                                      timeout=timeout, env=dict(os.environ, TMPDIR=str(folder)))
+                except subprocess.TimeoutExpired as exc:
+                    message = (f'{name} timed out after {timeout:g}s. Inspect {i}.log and retry with '
+                               '--changed. Increase --timeout SECONDS for a longer operation.')
+                    print('\n'+message, file=f)
+                    raise ValueError(message) from exc
             if i == 0 and spec['type'] in revisions.UNITY_RECIPES:
                 with (out/'metal.log').open(errors='replace') as log:
                     result['driver_frames'] = check_unity_groups(spec, log)
@@ -189,7 +201,7 @@ def run(task):
 
 
 def record(task, result):
-    root, name, spec, revision, folder = task
+    root, name, spec, revision, _, folder = task
     if (result['check'] != name or result['revision'] != revision or result['folder'] != str(folder)
             or result['status'] not in ('pass', 'hold') or result['action'] != 'run'
             or result != ledger.parse((folder/'report.json').read_text())):
@@ -291,7 +303,7 @@ def execute(cases, opts):
                     runs.mkdir(exist_ok=True)
                     prefix = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ-')
                     folder = Path(tempfile.mkdtemp(dir=runs, prefix=prefix))
-                    tasks.append((case.root, name, spec, case.report['revision'], folder))
+                    tasks.append((case.root, name, spec, case.report['revision'], opts.timeout, folder))
                     owners.append(case)
                     if len(tasks) == width:
                         break

@@ -71,6 +71,8 @@ The [scheduler](../Scheduling.md) controls admission. Independent checks run con
 
 Use immutable inputs and distinct writable branches. Only the submitting process writes each journal. Each analyzer gets a fresh run folder. Blender and player recipes sharing `ATLAS_SLOT` run one at a time. Keep linked operations in the same case with explicit `requires` edges. Keep transfer, restoration and independent review in their existing order. Never batch two cases when one needs the other's new results.
 
+Each command has a one-hour limit. Set `--timeout SECONDS` to a positive value up to 86400 for a different limit. Analyzers start their clock after admission. The Blender or player wrapper includes its own queue wait. A timeout stops the owned command group, records Hold and preserves the partial log.
+
 After a failure, let submitted checks finish. Inspect `unstarted`, the held check and its logs. Correct the cause and repeat with `--changed`. After interruption the same command revalidates recorded proof and runs outstanding checks. A partial run folder alone cannot authorize reuse. Use `--force` with `--jobs 1` only when intentionally repeating completed work.
 
 ## Declare and operate a branch

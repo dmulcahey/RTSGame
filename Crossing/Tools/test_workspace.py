@@ -74,6 +74,15 @@ class Fixture(unittest.TestCase):
         with ws.lease(self.dest, result['owner']):
             with self.assertRaises(BlockingIOError):
                 ws.main(['remove', str(self.dest), *owner])
+            with self.assertRaises(BlockingIOError):
+                ws.main(['verify', str(self.dest)])
+        with ws.lease(self.dest, None, read_only=True):
+            self.assertTrue(ws.main(['verify', str(self.dest)])['verified'])
+            for action in ('reset', 'remove'):
+                with self.assertRaises(BlockingIOError):
+                    ws.main([action, str(self.dest), *owner])
+            with self.assertRaises(BlockingIOError), ws.lease(self.dest, None):
+                self.fail('A writer overlapped verification')
         (self.dest/key).write_text('invalid')
         with self.assertRaisesRegex(ValueError, 'Staged input changed'):
             ws.main(['verify', str(self.dest)])

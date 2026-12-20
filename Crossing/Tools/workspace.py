@@ -228,11 +228,12 @@ def create(dest, revision, overlays=(), take=()):
 
 
 @contextmanager
-def lease(dest, owner):
-    """Serialize resets with live consumers that hold the same manifest open."""
+def lease(dest, owner, *, read_only=False):
+    """Share source verification only. Editors, transfer and cleanup retain exclusive access."""
     path = input_path(dest, SEAL)
     with path.open() as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
+        fcntl.flock(stream, mode | fcntl.LOCK_NB)
         info = dest.stat()
         seal = json.load(stream, object_pairs_hook=unique)
         require(info.st_uid == os.getuid() and info.st_mode & 0o077 == 0
@@ -283,7 +284,7 @@ def main(argv=None):
     require(dest.name not in ('', '.', '..') and not dest.is_symlink(), 'Invalid workspace')
     if args.action == 'create':
         return create(dest, args.rev, args.overlay, args.take)
-    with lease(dest, getattr(args, 'owner', None)) as seal:
+    with lease(dest, getattr(args, 'owner', None), read_only=args.action == 'verify') as seal:
         if args.action == 'verify':
             return verify(dest, seal)
         if args.action == 'reset':

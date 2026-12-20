@@ -101,13 +101,25 @@ class Catalogue(unittest.TestCase):
             preflight.main(flags)
         (release/'client').unlink()
         result = release/'editor/result.json'
-        result.write_text('{"result":"pass"}')
-        with patch.object(preflight.toolchain, 'resolve'), \
-             patch.object(preflight.submissions, 'width', return_value=2), \
-             patch.object(preflight.submissions, 'completed', return_value=[(0,{})]), \
-             self.assertRaisesRegex(ValueError, 'Missing compilation targets'):
-            preflight.main(flags)
-        self.assertFalse(result.exists())
+        client = dict(target='client', profile='Release', versions={'sdk':'test'},
+                      assemblies=dict.fromkeys(('Core', 'Link', 'Client')))
+        editor = dict(client, target='editor', assemblies=dict(client['assemblies'], Editor={}))
+        for fault, rows in {
+            'Missing compilation targets': [(0, editor)],
+            'duplicate': [(1,client), (0,editor), (1,client)],
+            'Wrong compilation result': [(1, editor), (0, client)],
+            'Wrong compilation result for editor': [(0,dict(editor, profile='Debug')), (1,client)],
+            'Incomplete': [(0,dict(editor, assemblies=client['assemblies'])), (1,client)],
+            'Unexpected': [(False,editor), (1,client)],
+        }.items():
+            result.write_text('{"result":"pass"}')
+            with self.subTest(fault=fault), patch.object(preflight.toolchain, 'resolve'), \
+                 patch.object(preflight.submissions, 'width', return_value=2), \
+                 patch.object(preflight.submissions, 'completed', return_value=rows), \
+                 self.assertRaisesRegex(ValueError, fault):
+                preflight.main(flags)
+            self.assertFalse(result.exists())
+            self.assertFalse((release/'client/result.json').exists())
 
 
 if __name__ == "__main__":
