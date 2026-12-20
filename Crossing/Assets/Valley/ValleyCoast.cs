@@ -9,6 +9,7 @@ namespace Crossing
         // Lateral end of the dry return. The surface and the submerged
         // continuation use the same station in survey millimetres.
         internal const int EstuaryFlank = 330000;
+        private const float EstuaryFade = 56;
 
         // Keep a reserve inside the surveyed turning clearance. The apron
         // cut uses this same limit so no wet ledge survives across its toe.
@@ -185,7 +186,7 @@ namespace Crossing
             const float bench=RidgeMap.ShelfRise*.001f;
             const float lip=RidgeCoast.BankHeight*.001f;
             const float flankLimit=EstuaryFlank*.001f;
-            const float fade=56;
+            const float fade=EstuaryFade;
             const float deep=water-18;
             float mouth=Z(coast.ShelfTop);
 
@@ -356,9 +357,11 @@ namespace Crossing
             var divide=new Landscape(new ValleyMesh(),23717,true);
             foreach (int side in new[]{-1,1})
             {
-                divide.Moraine(new Site("Flanking headland",side*(ridgeLine+118),mouth+78,84,98,71,0),deep);
-                divide.Moraine(new Site("Outer ridge",side*(ridgeLine+154),mouth+241,110,181,95,0),deep);
-                divide.Moraine(new Site("Far shore",side*148,beyond+fade+138,198,98,83,0),deep);
+                // Stagger the exposed toes. The upper cuts climb the
+                // drowned valley sides without closing off the sea.
+                divide.Moraine(new Site("Flanking headland",side*(ridgeLine+118),mouth+134+44*side,84,98,62,0),deep);
+                divide.Moraine(new Site("Outer ridge",side*(ridgeLine+157),mouth+342+72*side,110,181,91,0),deep);
+                divide.Moraine(new Site("Far shore",side*(ridgeLine+48),beyond+fade+212-56*side,198,108,64+17*side,0),deep);
             }
             return new List<(string,ValleyMesh,bool,bool)>
             {

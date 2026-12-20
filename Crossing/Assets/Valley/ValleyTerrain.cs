@@ -502,20 +502,139 @@ namespace Crossing
             return Color.Lerp(new Color(1, 1, 1, 0), tint, Smooth(0, 9, fade));
         }
 
+        // Continue the folded watershed past the last 2 m survey tile. The
+        // fringe is drawn only by Approaches. It has no colliders, orders,
+        // foliage or shadows. Leave the estuary open between the headlands.
+        private static ValleyMesh Divide(float north)
+        {
+            const float flank = EstuaryFlank/1000f, reach = 400;
+            bool tidal = north < Extent;
+            float far = tidal ? north + RidgeCoast.Reach/1000f + EstuaryFade : reach;
+            var mesh = new ValleyMesh { SmoothSharedVertices = true };
+
+            // Denser on the seams, widely spaced once the folds reach the haze.
+            static void Beyond(List<float> marks, float edge)
+            {
+                float span = 6;
+                while (edge < Extent)
+                {
+                    edge = Mathf.Min(Extent,edge+span);
+                    marks.Add(edge);
+                    span = Mathf.Min(span*1.056f,280);
+                }
+            }
+            var radii = new List<float> { 0, Bank*.37f, Bank*.72f };
+            for (float r=Bank; r<=flank; r+=8) radii.Add(r);
+            Beyond(radii,flank);
+            var lines = new List<float>();
+            Beyond(lines,reach);
+            lines.Reverse();
+            for (int j=0; j<lines.Count; j++) lines[j] = -lines[j];
+            for (float z=-reach; z<Mathf.Min(north,reach); z+=8) lines.Add(z);
+            lines.Add(Mathf.Min(north,reach));
+            if (tidal)
+            {
+                // Follow the public flanks beyond both ends of the shelf.
+                // The sea and its soundings still own the whole reach.
+                for (float z=north+8; z<far; z+=8) lines.Add(z);
+                lines.Add(far);
+            }
+            Beyond(lines,far);
+
+            // The same erosion channels cross both halves. At the far ends
+            // the water continues under alternating spurs and a high saddle.
+            // Keep those spurs outside the upper and lower terrain seams.
+            int Point(float x,float z)
+            {
+                float r = Mathf.Abs(x);
+                float throat = Mathf.Max(-z-reach, z-far);
+                float gap = Mathf.Max(r-flank,throat);
+                float fold = Mathf.PerlinNoise(34+x*.0039f,71+z*.0037f);
+                float along = .83f*x+.54f*z + 77*(fold-.5f);
+                float seam = .83f*z-.54f*x;
+                float ridge = Mathf.Abs(.91f-2*Mathf.PerlinNoise(57+.0056f*along,16+.0032f*seam));
+                float detail = Mathf.PerlinNoise(49+.017f*along,127+.009f*seam);
+                float shoulder = Mathf.Lerp(.42f,1,(1-ridge)*(1-ridge));
+                float rise = (1-Mathf.Exp(-gap*.0027f))*198f;
+                float bed = Smooth(.22f,.71f,fold)*.67f + .33f*detail;
+                float h = Mathf.Min(gap*.31f,rise*(shoulder+.28f*(detail-.44f))*(.30f+.82f*bed));
+                h *= Smooth(0,27,gap);
+                if (tidal && z>=north-24)
+                {
+                    // Continue the public grade at the rim. Keep a dry
+                    // overlap all the way to the sea mesh's first row.
+                    float sea = z-north;
+                    float flat = Smooth(-24,0,sea);
+                    float grade = Mathf.Lerp(RidgeMap.ShelfRise*.001f,RidgeCoast.BankHeight*.001f,
+                        Mathf.Clamp01(sea/(RidgeCoast.Slope*.001f)));
+                    float skirt = 1-Smooth(0,76,r-flank);
+                    h = Mathf.Lerp(h,grade,flat*skirt);
+
+                    // Set the coastline back in broad, offset coves. The
+                    // soundings run out at the edge of the offshore sheet,
+                    // but open water continues between the distant ridges.
+                    float wave = Mathf.PerlinNoise(31+Mathf.Sign(x)*19,21+sea*.0067f);
+                    float inlet = 42+114*wave+66*(bed-.5f);
+                    float mouth = Smooth(58,233,sea);
+                    float bay = flank + mouth*(EstuaryFade+inlet+sea*.16f);
+                    float headland = Smooth(-24,46,r-bay);
+                    float drowned = RidgeCoast.Water*.001f-19;
+                    h = Mathf.Lerp(h,Mathf.Lerp(drowned,h,headland),Smooth(72,163,sea));
+                }
+                else if (throat>=0)
+                {
+                    float mouth = 1-Smooth(24,232,throat);
+                    float bend = 5.5f*Smooth(0,38,throat)*Mathf.Sin(throat*.069f+.003f*z);
+                    float bank = 1-Mathf.Clamp01(r/Bank);
+                    if (bank>0 && throat<18)
+                    {
+                        // Start with the nearly vertical lip of the old bank.
+                        float narrow = Mathf.Sign(x)*Bank*Mathf.Pow(r/Bank,.065f);
+                        x = Mathf.Lerp(narrow,x,Smooth(0,18,throat));
+                    }
+                    x += bend*bank*mouth;
+                    float bowl = Smooth(0,1,bank)*mouth;
+                    h *= 1-mouth*(1-Smooth(5,71,r));
+                    h -= 17*bowl;
+                }
+                Color wood = Color.Lerp(new Color(.12f,.24f,.16f,0),new Color(.37f,.44f,.25f,0),detail);
+                Color shale = Color.Lerp(new Color(.23f,.28f,.31f,0),new Color(.50f,.48f,.44f,0),fold);
+                Color tint = Color.Lerp(wood,shale,Smooth(28,112,h+ridge*19));
+                tint = Color.Lerp(new Color(.5f,.5f,.5f,0),tint,Smooth(0,38,gap));
+                return mesh.Add(new Vector3(x,h,z),Vector3.up,tint,new Vector4(0,0,0,-1));
+            }
+
+            // Share one row of indices between adjacent strips. Skip the
+            // whole playable rectangle including its two unmodified banks.
+            var channel = new int[lines.Count];
+            foreach (int side in new[]{-1,1})
+            {
+                int[] prior = new int[radii.Count], row = new int[radii.Count];
+                for (int j=0; j<lines.Count; j++)
+                {
+                    float z = lines[j];
+                    for (int i=0; i<radii.Count; i++)
+                    {
+                        float x = radii[i];
+                        if (x<flank && z> -reach && z<far) continue;
+                        row[i] = i==0 && side>0 ? channel[j] : Point(x*side,z);
+                        if (i==0) channel[j] = row[i];
+                        if (i==0 || j==0 || x<=flank && z> -reach && lines[j-1]<far) continue;
+                        if (side>0) mesh.Face(prior[i-1],row[i-1],row[i],prior[i]);
+                        else mesh.Face(prior[i-1],prior[i],row[i],row[i-1]);
+                    }
+                    (prior,row) = (row,prior);
+                }
+            }
+            return mesh;
+        }
+
         public static ValleyMesh Aprons(bool ridge = false, float north = Extent)
         {
+            if (ridge) return Divide(north);
             var ground = new ValleyMesh();
             foreach (int side in new[] { -1, 1 })
             {
-                if (ridge)
-                {
-                    // The foreground is the same continuous mesh as the
-                    // watershed. Only the distant horizon needs a backstop.
-                    Plane(ground, side * 330, side * Extent, -Extent, north, 0);
-                    Plane(ground, side * Bank, side * 330, -Extent, -400, 0);
-                    if (north>400) Plane(ground, side * Bank, side * 330, 400, north, 0);
-                    continue;
-                }
                 int stride = NorthEdge - SouthEdge + 1;
                 for (int x = (int)Bank; x <= WestEdge; x++)
                 {

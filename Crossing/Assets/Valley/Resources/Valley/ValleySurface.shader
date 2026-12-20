@@ -559,14 +559,20 @@ Shader "Crossing/ValleySurface"
                     float reach = lanes.x < lanes.y ? spans.x : spans.y;
                     float2 excess = float2(axle-_WardDriveSize.x,inward-reach);
                     float soft = saturate(.49+drift-.57*rubble);
+                    // End the gravel fan in broken shoulders. Keep the
+                    // full four metre throat at the ramp. The inward end
+                    // blends into the existing field path, even on short
+                    // drives where the headland is only six metres deep.
+                    float outer = smoothstep(.81,_WardDriveSize.x+.16,axle);
+                    float end = excess.y + .62*outer + .45*(soft-.5);
                     float spur = (1-smoothstep(0,.27+.25*soft,excess.x))
-                        *(1-smoothstep(0,.53+.67*soft,excess.y));
+                        *(1-smoothstep(-1.28,.50+.43*soft,end));
                     // A zero end on a visible ramp means no nearby edge.
                     if ((lanes.x < lanes.y ? ends.x : ends.y) <= 0)
                         spur *= 1-smoothstep(_WardDriveSize.x,_WardDriveSize.y,inward);
                     compact = max(compact,spur);
-                    // Let wheel marks disperse into a longer headland.
-                    float roll = spur*(1-saturate(reach-_WardDriveSize.y)*smoothstep(-2,0,excess.y));
+                    // Release the tyre marks before the loose grit runs out.
+                    float roll = spur*(1-smoothstep(-1.85,.12,end+.18*rubble));
                     rut = max(rut,roll*WheelWear(axle,rubble,drift,edge));
                     imprint = max(imprint,roll*WheelWear(axle,0,0,edge));
                 }
@@ -698,7 +704,7 @@ Shader "Crossing/ValleySurface"
                 }
             }
 
-            float3 Apron(float2 p, float2 lanes, bool shelf, float outerMargin, out float paved, out float wetness, out float meadow,
+            float3 Apron(float2 p, float2 lanes, bool shelf, float outerMargin, float fringe, out float paved, out float wetness, out float meadow,
                 out float2 ridges)
             {
                 ridges = 0;
@@ -872,6 +878,8 @@ Shader "Crossing/ValleySurface"
                     float moisture;
                     float2 turfSlope;
                     float3 turf = Catchment(p,moisture,turfSlope);
+                    float3 bankTurf = turf;
+                    float2 bankSlope = turfSlope;
                     float margin = min(ramp,pad);
                     float soilDrift = 3.9*(gravel.r-.22)+1.76*(fine-.23)+1.47*runoff;
                     float verge = smoothstep(.27,2.94,margin + soilDrift);
@@ -945,6 +953,14 @@ Shader "Crossing/ValleySurface"
                         Cultivation(p,road,hardstand,edge,margin,fine,gravel.r,sediment,moisture,
                             silt,pockets,paved,turf,turfSlope,color,wetness,meadow,ridges);
                     ridges += turfSlope*meadow*(1-wetness);
+                    // Across the narrow ungraded strip between the wards
+                    // and the slope, join the bare bank with the exact same
+                    // tint, roughness and undisturbed turf normal.
+                    color = lerp(color,bankTurf,fringe);
+                    ridges = lerp(ridges,bankSlope,fringe);
+                    occlusion = lerp(occlusion,1,fringe);
+                    wetness *= 1-fringe;
+                    meadow = lerp(meadow,1,fringe);
                 }
                 color *= 1 - .44 * wetness;
                 return color * occlusion;
@@ -1128,8 +1144,19 @@ Shader "Crossing/ValleySurface"
                     // CU-N01, FS-N01. ValleyCoast marks only the surveyed
                     // terrain. Distance to the working lip and height above
                     // water are in metres, independent of dock placement.
+                    // Roll the scan over the cut, including the rounded
+                    // upper course. Its shading normal can point skyward
+                    // even as the wall below drops several metres. Sampling
+                    // the flat terrace there stretched the stone into stripes.
+                    float2 bedding = i.world.xz;
+                    if (i.edges.y < .5 && i.edges.x >= 0)
+                    {
+                        float2 face = normalize(i.localNormal.xz);
+                        float across = abs(face.x)>abs(face.y) ? i.local.z : i.local.x;
+                        bedding = uv = float2(across,i.local.y-dot(face,i.local.xz));
+                    }
                     float2 stoneUV = uv*float2(.273,.394);
-                    float2 run = float2(i.world.x*.83+i.world.z*.56,i.world.z*.83-i.world.x*.56);
+                    float2 run = float2(bedding.x*.83+bedding.y*.56,bedding.y*.83-bedding.x*.56);
                     float3 shale = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,stoneUV).rgb;
                     float2 washUV = run*.139+shale.r*.076;
                     float3 sand = SAMPLE_TEXTURE2D(_Soil,sampler_Stone,washUV).rgb;
@@ -1195,13 +1222,14 @@ Shader "Crossing/ValleySurface"
                 {
                     float paved, meadow;
                     float2 ridges;
-                    albedo = Apron(i.world.xz, i.edges.xy, i.edges.w < -1.5, margin, paved, wetness, meadow,ridges);
+                    float fringe = _FlushDeck > .5 ? smoothstep(-3.75,-.18,outside.x) : 0;
+                    albedo = Apron(i.world.xz, i.edges.xy, i.edges.w < -1.5, margin, fringe, paved, wetness, meadow,ridges);
                     if (_FlushDeck < .5) albedo *= lerp(i.color.rgb,float3(1,1,1),meadow);
                     float2 s = i.world.xz * .258 + float2(.44,.08), t = i.world.xz * .121;
                     float3 gravelN = UnpackNormal(SAMPLE_TEXTURE2D(_SoilBump,sampler_Stone,s));
                     float3 laneN = UnpackNormal(SAMPLE_TEXTURE2D(_AsphaltBump,sampler_Stone,t));
                     float3 relief = lerp(gravelN, laneN, paved);
-                    float strength = lerp(.86,_FlushDeck > .5 ? .32 : .62,paved);
+                    float strength = (1-fringe)*lerp(.86,_FlushDeck > .5 ? .32 : .62,paved);
                     n = normalize(n + float3(relief.x,0,relief.y) * strength * (1-.93*wetness) * (1-.79*meadow)
                         + float3(ridges.x,0,ridges.y));
                     float grit = SAMPLE_TEXTURE2D(_SoilRough,sampler_Stone,s).r;

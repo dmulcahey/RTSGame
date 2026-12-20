@@ -177,7 +177,7 @@ namespace Crossing
                 waterfront=RidgeWaterfront.Build(basin, alloy, foliage);
                 RidgeVerge.Build(basin, alloy, foliage, stone);
             }
-            distantGround=Draw("Approaches", ValleyTerrain.Aprons(flushDeck), apron, false);
+            distantGround=Draw("Approaches", ValleyTerrain.Aprons(flushDeck), flushDeck ? stone : apron, false);
             var banks = new RiverBanks();
             var leaves = new ValleyMesh();
             ValleyTerrain.Outcrop? conifers = flushDeck
