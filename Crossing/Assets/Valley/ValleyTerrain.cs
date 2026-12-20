@@ -520,7 +520,9 @@ namespace Crossing
                 {
                     edge = Mathf.Min(Extent,edge+span);
                     marks.Add(edge);
-                    span = Mathf.Min(span*1.056f,280);
+                    // Resolve the profile of the first two ridges seen
+                    // against open sky. Widen the strips beyond them.
+                    span = Mathf.Min(span*(edge < 1300 ? 1.024f : 1.082f),280);
                 }
             }
             var radii = new List<float> { 0, Bank*.37f, Bank*.72f };
@@ -554,7 +556,13 @@ namespace Crossing
                 float seam = .83f*z-.54f*x;
                 float ridge = Mathf.Abs(.91f-2*Mathf.PerlinNoise(57+.0056f*along,16+.0032f*seam));
                 float detail = Mathf.PerlinNoise(49+.017f*along,127+.009f*seam);
-                float shoulder = Mathf.Lerp(.42f,1,(1-ridge)*(1-ridge));
+                // Blunt the knife edge of the divide where the two
+                // weathered slopes meet. Vary the outcrop in the direction
+                // of the strike, carrying it continuously over tile edges.
+                float crown = Mathf.Sqrt(ridge*ridge+.0144f)-.12f;
+                float shelf = Mathf.PerlinNoise(29+along*.014f,83+seam*.0067f);
+                float shoulder = Mathf.Lerp(.39f,.93f,(1-crown)*(1-crown));
+                shoulder *= .79f+.41f*shelf;
                 float rise = (1-Mathf.Exp(-gap*.0027f))*198f;
                 float bed = Smooth(.22f,.71f,fold)*.67f + .33f*detail;
                 float h = Mathf.Min(gap*.31f,rise*(shoulder+.28f*(detail-.44f))*(.30f+.82f*bed));
@@ -577,6 +585,7 @@ namespace Crossing
                     float inlet = 42+114*wave+66*(bed-.5f);
                     float mouth = Smooth(58,233,sea);
                     float bay = flank + mouth*(EstuaryFade+inlet+sea*.16f);
+                    bay += mouth*(.4f+Smooth(150,450,sea))*(88*(shelf-.5f)+32*(detail-.5f));
                     float headland = Smooth(-24,46,r-bay);
                     float drowned = RidgeCoast.Water*.001f-19;
                     h = Mathf.Lerp(h,Mathf.Lerp(drowned,h,headland),Smooth(72,163,sea));

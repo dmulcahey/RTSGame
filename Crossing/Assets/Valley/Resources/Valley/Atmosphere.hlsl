@@ -62,6 +62,14 @@ float3 ValleySky(float3 d)
     return sky + float3(9,6.34,3.28) * smoothstep(.99984,.99994,sun);
 }
 
+float3 LowlandPerspective(float3 color, float depth, float altitude, float3 view, float3 lightDir)
+{
+    float haze = saturate((depth - 8) / (170 + altitude * 4));
+    float sun = pow(saturate(dot(-view, lightDir)), 5);
+    float3 fog = lerp(float3(.39, .46, .51), float3(.75, .55, .37), sun);
+    return lerp(color, fog, haze * haze * (1 - .82 * saturate(view.y)));
+}
+
 float3 AerialPerspective(float3 color, float3 positionWS, float3 view, float ridge)
 {
     // Haze belongs to the low river valley. Preserve the overhead command
@@ -75,16 +83,27 @@ float3 AerialPerspective(float3 color, float3 positionWS, float3 view, float rid
         // outer valley continuously into the HDR horizon seen from this eye.
         float lengthInAir = max(0,depth-12) / (184 + 2.6*altitude);
         lengthInAir *= 1 + .68*_RidgeClimate.x + .24*_RidgeClimate.w;
-        float air = 1 - exp2(-1.78*lengthInAir*lengthInAir);
+        // In clear weather the dense river layer gives way to thinner
+        // air. Keep the short sightlines and steep command views intact.
+        // At grazing angles the longer tail separates the folded ridges
+        // while still reaching the common sky at the far clip.
+        float dry = 1-saturate(max(_RidgeClimate.x,max(_RidgeClimate.w,_RidgeClimate.z)));
+        float open = dry*(1-smoothstep(.18,.66,abs(view.y)));
+        // Keep the damp layer trapped over the distant water. Hills
+        // rise through it, while their feet and the reflected skyline
+        // converge. Use the same column on either side of the shore.
+        float mist = smoothstep(.9,1.66,lengthInAir)*(1-smoothstep(.5,31,positionWS.y));
+        open *= 1-.94*mist;
+        float column = lengthInAir*lengthInAir;
+        float thinning = .58*lengthInAir + .84*column/(1+.18*lengthInAir);
+        float optical = column/(1+open*smoothstep(.19,.48,lengthInAir)*thinning);
+        float air = 1 - exp2(-1.78*optical);
         air *= 1-.8*smoothstep(.18,.85,view.y);
         result = lerp(color, ValleySky(-view), air);
     }
     else
     {
-        float haze = saturate((depth - 8) / (170 + altitude * 4));
-        float sun = pow(saturate(dot(-view, _ValleySun.xyz)), 5);
-        float3 fog = lerp(float3(.39, .46, .51), float3(.75, .55, .37), sun);
-        result = lerp(color, fog, haze * haze * (1 - .82 * saturate(view.y)));
+        result = LowlandPerspective(color, depth, altitude, view, _ValleySun.xyz);
     }
     return result;
 }

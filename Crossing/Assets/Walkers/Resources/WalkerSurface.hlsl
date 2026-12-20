@@ -3,11 +3,7 @@
 
 #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Random.hlsl"
 
-#ifndef CROSSING_LIGHT_PROBES
-#define CROSSING_LIGHT_PROBES
-TEXTURECUBE(_CrossingReflection);
-SAMPLER(sampler_CrossingReflection);
-#endif
+#include "../../Valley/Resources/Valley/Atmosphere.hlsl"
 TEXTURE2D(_Wear);
 SAMPLER(sampler_Wear);
 float _InspectionMatte;
@@ -148,11 +144,15 @@ float PlateInk(float2 uv, float serial)
 
 float3 WalkerHaze(float3 color, float3 world, float3 view, float3 sunlight)
 {
-    float altitude = max(0, _WorldSpaceCameraPos.y);
-    float range = saturate((distance(world, _WorldSpaceCameraPos) - 8) / (170 + altitude * 4));
-    float glow = pow(saturate(dot(-view, sunlight)), 5);
-    float3 air = lerp(float3(.39, .46, .51), float3(.75, .55, .37), glow);
-    return lerp(color, air, range * range * (1 - .82 * saturate(view.y)));
+    // A fitted weapon, its carrier and its reflection share the same
+    // column of air. Other scenes supply their own light direction.
+    float3 result = color;
+    if (_ValleySun.w > .5)
+        result = AerialPerspective(color, world, view, 1);
+    else
+        result = LowlandPerspective(color, distance(world, _WorldSpaceCameraPos),
+                                    max(0, _WorldSpaceCameraPos.y), view, sunlight);
+    return result;
 }
 
 struct FinishData
