@@ -551,41 +551,6 @@ class Isolation(unittest.TestCase):
         self.assertFalse(ready(100))
         self.assertTrue(ready(400))
 
-    def test_legacy_probe_guards_waiters_and_skips_only_accounted_holders(self):
-        state = dict(jobs=[dict(pid=1, lease='a'), dict(pid=2, lease='b')],
-                     calibrations=[dict(lease='c')])
-        owners = ''.join(f'p{pid}\nf3\nn/tmp/lock\nf5\nn/tmp/{pin}\n'
-                         for pid, pin in enumerate('abca', 1))
-        with mock.patch.object(isolation.sys, 'platform', 'darwin'), \
-                mock.patch.object(isolation.subprocess, 'check_output') as handles:
-            for raw, expected in ((owners, False), (owners+'p9\nf3\nn/tmp/lock\n', True),
-                                  (owners.replace('/b', '/a'), True), ('', True),
-                                  ('p1\n', True), ('p?\n', True)):
-                handles.return_value = raw
-                self.assertEqual(isolation._legacy_possible(state), expected)
-            handles.side_effect = PermissionError()
-            self.assertTrue(isolation._legacy_possible(state))
-
-    def test_long_cohort_admits_parallel_work_unless_legacy_possible(self):
-        for legacy in (False, True):
-            with self.subTest(legacy=legacy), mock.patch.object(
-                    isolation, '_legacy_possible', return_value=legacy) as probe:
-                with isolation.slot('editor', project=self.project('editor'+str(legacy))):
-                    with isolation._registry() as state:
-                        state['cohort'] = time.monotonic() - isolation.LEGACY_PROBE_S - 1
-                    result = self.project('followup'+str(legacy))
-                    with mock.patch.dict(os.environ, clear=True):
-                        if legacy:
-                            for _ in range(2):
-                                with self.assertRaisesRegex(SystemExit, 'draining shared cohort'):
-                                    with isolation.slot('native', project=result):
-                                        self.fail('starved an older launcher')
-                        else:
-                            with isolation.slot('native', project=result):
-                                self.assertEqual(sum(j['active'] for j in self.jobs()), 2)
-                    probe.assert_called_once()
-                self.assertFalse(self.jobs())
-
     def test_live_calibration_queue_allows_followup_work_and_cleans_dead_waiters(self):
         def pending():
             return isolation._read(isolation._directory()/'queue.json', {}).get('calibrations', [])
@@ -670,28 +635,24 @@ with m.slot('native'):
             os.kill(pid, 0)
         self.assertEqual(self.jobs(), [])
 
-    def test_legacy_ex_queued_waiter_and_stale_ticket(self):
+    def test_unregistered_ticket_never_authorizes_jobs(self):
         ticket = 'a' * 48
-        old_env = dict(self.env, MERIDIAN_OWNER=str(os.getpid()), MERIDIAN_TICKET=ticket)
-        with isolation._open() as old:
-            fcntl.flock(old, fcntl.LOCK_EX)
-            old.write(f'{os.getpid()} {ticket}\n')
-            old.flush()
-            child = self.invoke('owned', 'editor', env=old_env)
-            self.assertEqual(child.returncode, 0, child.stderr)
-            self.assertIn('wait expired', self.invoke('--resource', 'managed', 'true').stderr)
+        env = dict(self.env, MERIDIAN_OWNER=str(os.getpid()), MERIDIAN_TICKET=ticket)
+        with isolation._open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock.write(f'{os.getpid()} {ticket}\n')
+            lock.flush()
+            self.assertIn('Invalid inherited', self.invoke('owned', 'editor', env=env).stderr)
+            self.assertIn('measurement lock in use', self.invoke('--resource', 'managed', 'true').stderr)
             waiting = self.launch('queued', 'player')
             self.assertFalse(waiting[1].exists())
-            fcntl.flock(old, fcntl.LOCK_UN)
+            fcntl.flock(lock, fcntl.LOCK_UN)
             self.until(waiting[1].exists)
-            self.assertIn('Invalid inherited', self.invoke('owned', env=old_env).stderr)
-            self.assertEqual(self.lock.read_text(), f'{os.getpid()} {ticket}\n')
+            self.assertIn('Invalid inherited', self.invoke('owned', env=env).stderr)
             with self.assertRaises(BlockingIOError):
-                fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(old, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            fcntl.flock(old, fcntl.LOCK_UN)
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.release(waiting)
-            fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_unrelated_owner_and_blocker_drain(self):
         editor = self.launch('editor', 'editor')

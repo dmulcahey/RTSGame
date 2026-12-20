@@ -58,7 +58,6 @@ MAX_SCATTER = .25
 # A continuous stream cannot postpone the oldest experiment indefinitely.
 CALIBRATION_IDLE_S = 3
 CALIBRATION_YIELD_S = 45
-LEGACY_PROBE_S = 120
 # CPU equivalents, working set in MiB and fraction of the functional GPU budget.
 COST = dict(light=(.5, 256, 0), managed=(1.5, 2048, 0), native=(.875, 1536, 0),
             editor=(3, 7680, .12), player=(1.5, 3072, .125),
@@ -112,7 +111,7 @@ def _registry():
         state = _read(path, {'jobs': []})
         before = json.dumps(state)
         # Death, cancellation and PID reuse cannot leave zombie reservations.
-        # Probe a separate file description, never the shared compatibility lock.
+        # Probe a separate file description, never the shared measurement lock.
         live = set()
         for file in root.glob('lease-*'):
             with _open(file) as probe:
@@ -241,14 +240,6 @@ def _authenticate():
         for job in state['jobs']:
             if job['active'] and job['pid'] == pid and secrets.compare_digest(job['ticket'], ticket):
                 return job
-        # Pre-scheduler launchers wrote their token under EX. Stale bytes
-        # alongside a functional SH lease do not constitute an old owner.
-        with _open() as lease:
-            try:
-                fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                if lease.readline(160).strip() == owner + ' ' + ticket:
-                    return {'resource': 'measure', 'pid': pid}
     raise SystemExit(invalid)
 
 
@@ -393,39 +384,6 @@ def _fit(active, prior, cost, host, reduction):
     return True
 
 
-def _legacy_possible(state):
-    """Only drain for unaccounted lock users or when inspection is unavailable.
-
-    Older launchers wait with the compatibility file open but do not register.
-    _watch forks a guard which inherits the active owner's descriptor. The
-    actual flock is still mandatory on every admission, including after a probe.
-    """
-    if sys.platform != 'darwin':
-        return True
-    registered = {j['pid']: j['lease'] for j in state['jobs']}
-    pins = {j['lease'] for j in (*state['jobs'], *state.get('calibrations', ()))}
-    try:
-        # A child can be a legacy caller too. Only count an inherited guard
-        # when it also has an open handle to a live registration.
-        folder = _directory()
-        listing = subprocess.check_output(['/usr/sbin/lsof', '-nP', '-Fpn', str(LOCK),
-                                           *(str(folder / pin) for pin in sorted(pins))],
-                                          text=True, stderr=subprocess.DEVNULL, timeout=2)
-        handles = {}
-        opened = None
-        for line in listing.splitlines():
-            if line.startswith('p'):
-                opened = handles.setdefault(int(line[1:]), set())
-            elif line.startswith('n') and opened is not None:
-                opened.add(Path(line[1:]).name)
-        if not handles or any(not {LOCK.name, pin} <= handles.get(pid, set())
-                              for pid, pin in registered.items()):
-            return True
-        return any(LOCK.name not in files or files.isdisjoint(pins) for files in handles.values())
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return True
-
-
 def _admit(state, job, lease, receipt):
     jobs = state['jobs']
     prior = [item for item in jobs[:jobs.index(job)] if not item['active']]
@@ -471,37 +429,13 @@ def _admit(state, job, lease, receipt):
             return 'class limit'
         if not _fit(active, prior, job['cost'], hardware(), reduction):
             return 'aggregate CPU, memory or GPU budget'
-    # The old queue polls EX every 250 ms without registering. Avoid freezing
-    # other classes for the entire tail of a long build on a modern-only host.
-    now = time.monotonic()
-    if not active and now - state.get('idle_since', now) >= .35:
-        state.pop('cohort', None)
-        state.pop('handover', None)
-        state.pop('draining', None)
-    if not trial and now - state.get('cohort', now) >= LEGACY_PROBE_S:
-        if active and (state.get('draining') or _legacy_possible(state)):
-            state['draining'] = True
-            return 'draining shared cohort'
-        if not active and now < state.setdefault('handover', now + .35):
-            return 'legacy handover'
-        state['cohort'] = now
-        state.pop('handover', None)
-        state.pop('draining', None)
-    # A calibration is logically exclusive in the registry. Every member also
-    # holds SH against old EX launchers in case the calibration driver dies.
-    # Inside a controlled workload the driver already holds SH against legacy
-    # EX launchers. The registry drains all siblings before a timing child.
+    # Keep measurement exclusion backed by a real descriptor even if a
+    # launcher exits abruptly. The registry orders jobs inside a trial.
     lock = fcntl.LOCK_EX if resource == 'measure' and not trial else fcntl.LOCK_SH
     try:
         fcntl.flock(lease, lock | fcntl.LOCK_NB)
     except BlockingIOError:
-        return 'legacy or exclusive lease'
-    if resource == 'measure' and not trial:
-        lease.truncate(0)
-        lease.write(f"{job['pid']} {job['ticket']}\n")
-        lease.flush()
-    elif not trial:
-        state.setdefault('cohort', now)
+        return 'measurement lock in use'
     job['active'] = True
 
 
@@ -622,8 +556,6 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                         os.environ.pop(key, None)
                     else:
                         os.environ[key] = value
-                if resource == 'measure' and not trial:
-                    lease.truncate(0)
             else:
                 receipt['queue_s'] = round(time.monotonic() - started, 4)
             if pin is not None:

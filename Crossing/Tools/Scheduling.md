@@ -93,7 +93,7 @@ For project workloads make [sealed projects](workspace.py) named `p0`, `p1` and 
 
 Each measured batch is exclusive. Only one calibration request at a time can stop new functional jobs from starting. Other calibration requests wait in arrival order outside that queue. Between batches, functional jobs can continue during a short grace period and while the original owners finish, up to half the trial's wait budget. Later arrivals cannot extend this deadline. Active jobs always finish. For elapsed cost include the full `lease_queue_s` in each run, including this wait.
 
-Long builds can share the Mac with unrelated functional work. During sustained activity the scheduler checks for pre-scheduler launchers using the same lock. An unknown holder or unavailable inspection retains the periodic drain for older waiters. The compatibility lock and exclusive measurements apply throughout.
+Long builds can share the Mac with unrelated functional work. An inherited job must match a live registry entry, its process tree, project and ticket. File contents alone never authorize a job. Functional work shares a lock and timing operations claim exclusive access. A waiting measurement drains earlier work before newer jobs enter.
 
 Increase levels from one. Each repeat uses equal work, distinct roots, the same thread budget and independent outputs. The driver checks semantic output equality, actual overlap, timing scatter, failure and timeout rates, memory and swap growth, CPU, disk and GPU activity and a wakeup latency proxy. Read the full `report.json`, including stops and failed levels. A local improvement applies only to the tested hardware and workload.
 
