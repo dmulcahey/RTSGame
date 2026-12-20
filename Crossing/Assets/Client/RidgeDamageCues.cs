@@ -59,6 +59,8 @@ namespace Crossing
             "CommandArchCU" => new Panel(1.58f,3.05f,-1.27f,.94f,29.84f),
             "CommandDrumFS" or "CommandKilnFS" => new Panel(1.58f,2.903f,-1.27f,-.94f,19.76f),
             "DockCanopyCU" or "DockCanopyFS" => Canopy(side,.68f),
+            // The loading hall's inspection cover has a vertex at the press centre.
+            "DepotCanopyCU" or "DepotCanopyFS" => Canopy(side,32f),
             // RidgeWreckGeometry's collapsed walker body at its new datum.
             "WreckCU" => new Panel(.3833f,.4595f,.2976f,.27f),
             "WreckFS" => new Panel(.274f,.3628f,.355f,-.27f),

@@ -6,6 +6,8 @@ For registered kits [export the Blender master and check its exact native change
 
 ## In-progress designs
 
+The [Custodian Patrol](Blender/Masters/PatrolCU.blend) has a dedicated three-level deck with the shared walker joints. Check its deployed shield and the stowed unit on the Ferry. The [Custodian Depot](Blender/Masters/DepotCanopyCU.blend) and [Far Shore Depot](Blender/Masters/DepotCanopyFS.blend) have separate three-level loading halls. Preserve their respective delivery faces. The dock canopies remain separate.
+
 For the field headquarters, edit the [Custodian arch](Blender/Masters/CommandArchCU.blend), [stacked galleries](Blender/Masters/CommandGalleryCU.blend) and [Far Shore kiln](Blender/Masters/CommandKilnFS.blend). The Far Shore tower retains [the compact drum](Blender/Masters/CommandDrumFS.blend). Keep their measured bearings, galleries, service points and material bindings in the assembled view.
 
 These earlier generators remain available for recovery and design comparisons in an isolated authoring copy. The tower C# candidate differs from the current native model. Keep its output separate. Stage the building authors in `Assets/Valley` and the walker author in `Assets/Walkers`. Each uses the existing mesh builders in the same assembly. Keep the editor guards. Sizes are local to the authored model and the [field catalogue](../Scale.md) controls their placement in play.

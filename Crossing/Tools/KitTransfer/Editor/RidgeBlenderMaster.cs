@@ -130,7 +130,9 @@ namespace Crossing.Editor
                 Require(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(Target,out string guid,out long id) &&
                     id==4300000 && AssetDatabase.GUIDToAssetPath(guid)==path,Key+" native identity");
                 Guid = guid;
-                Instanced = Kit is "WalkerCU" or "WalkerFS" or "HeavyCU" or "HeavyFS";
+                // The native third UV stream identifies WalkerPose independently of
+                // the presentation policy. Validate the complete layout below.
+                Instanced = Target.HasVertexAttribute(VertexAttribute.TexCoord2);
                 Require(RidgeLod.For(Kit).Pixels==Instanced,Key+" incompatible LOD profile");
                 layout = Instanced ? RidgeVertexLayout.Walker : RidgeVertexLayout.Cutwater;
                 layout.CheckNative(Target);
@@ -260,7 +262,10 @@ namespace Crossing.Editor
             {
                 bool heavy = level.Kit.StartsWith("Heavy",StringComparison.Ordinal);
                 bool shore = level.Kit.EndsWith("FS",StringComparison.Ordinal);
-                if (!heavy) Require(WalkerFactory.Ridge(shore,level.Tier)==level.Target,level.Key+" walker tier");
+                // Only the common Walker kits also use the side-based loader.
+                // Dedicated chassis load by kit name, validated in Level.
+                if (level.Kit.StartsWith("Walker",StringComparison.Ordinal))
+                    Require(WalkerFactory.Ridge(shore,level.Tier)==level.Target,level.Key+" walker tier");
                 var paint = heavy ? WalkerFactory.HeavyPaint(shore) : WalkerFactory.Paint(shore);
                 try
                 {

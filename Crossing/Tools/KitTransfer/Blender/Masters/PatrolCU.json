@@ -1,0 +1,18 @@
+{
+  "blend_sha256": "4b38f03e0ddf1d06e802461da7d9ed9d82853f82f10fddcb7e2b734e2627866f",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/PatrolCU_LOD0.asset": "b51e613221f49982bf8389159513a28981693989b3be270bd6c8684429cfe168",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/PatrolCU_LOD0.asset.meta": "83a4a940bbef65cbb94d8c99329ac6f9e2ad9e983a1757fa242c0a5685959d10",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/PatrolCU_LOD1.asset": "efe0f1148d451a9c924512000a36f8ea4cd66071953e6f7c844cc47d8cb42a2b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/PatrolCU_LOD1.asset.meta": "cccfe993094d8bd9c0486eeedd73dde319f45431dd880b4f108955e1bf85cfeb",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/PatrolCU_LOD2.asset": "d067f0e9dc5f49635d01f645b49b79f528ec0bc989cdc27a0fc10e42af4b59cf",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/PatrolCU_LOD2.asset.meta": "619d41f80edc49149cd339c279f7025eb10cf5a5f42449e117e7e45de59d5e62"
+  },
+  "levels": [
+    "PatrolCU_LOD0",
+    "PatrolCU_LOD1",
+    "PatrolCU_LOD2"
+  ],
+  "name": "PatrolCU",
+  "version": 1
+}

@@ -403,8 +403,14 @@ namespace Crossing
                         // Citadel seats two broad returns under its bearing.
                         if (Kind == Hull.Patrol)
                         {
-                            var anchor = new Vector3(s*.38f,.80f,.415f*(Fit.Body.z/post.localScale.z));
-                            var turn = Quaternion.Euler(0,s*27,0);
+                            // Keep the leaf clear of the moving shoulder. Its inner face
+                            // seats on the PatrolCU pad at (±.30,.993,.424), even where
+                            // the screen and deck have different horizontal scales.
+                            const float angle = 27;
+                            float offset = .38f * post.localScale.x - .30f * Fit.Body.x;
+                            float depth = .433f * Fit.Body.z - offset * Mathf.Tan(angle * Mathf.Deg2Rad);
+                            var anchor = new Vector3(s*.38f,.875f,depth/post.localScale.z);
+                            var turn = Quaternion.Euler(0,s*angle,0);
                             var crest = RidgeKit.Place(post,RidgeCivicModel.WardScreen,anchor,surface);
                             crest.localRotation = turn;
                             crest.localScale = new Vector3(.175f,.189f,.22f);

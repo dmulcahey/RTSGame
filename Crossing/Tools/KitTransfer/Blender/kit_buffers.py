@@ -8,7 +8,7 @@ import re
 import struct
 
 HEADER = struct.Struct('<ii')
-WALKERS = ('WalkerCU', 'WalkerFS')
+WALKERS = ('WalkerCU', 'WalkerFS', 'PatrolCU')
 
 
 def require(ok, why):

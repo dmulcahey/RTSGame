@@ -94,7 +94,7 @@ class DraftTests(unittest.TestCase):
             self.assertEqual(draft['bindings'][track]['lod']['renderers'], expected)
 
     def test_direct_resources(self):
-        for name in ('WalkerCU', 'WalkerFS'):
+        for name in kit_buffers.WALKERS:
             self.dest = self.tmp / name
             self.dest.mkdir()
             draft = self.check_draft(name, {name: profile(4, units='pixels')})

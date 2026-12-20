@@ -447,6 +447,7 @@ namespace Crossing
                 else
                     RidgeKit.Place(delivery, "FreightRack", Vector3.down * RackFeet, works);
                 string cover = office ? (custodian ? "CommandArchCU" : WorldScale ? "CommandKilnFS" : "CommandDrumFS") :
+                    WorldScale && Kind == Hull.Depot ? (custodian ? "DepotCanopyCU" : "DepotCanopyFS") :
                     (custodian ? "DockCanopyCU" : "DockCanopyFS");
                 var shell = watch && custodian ? RidgeBuildingFit.Support(frame, side, works)
                     : RidgeKit.Place(frame, watch ? "CommandDrumFS" : cover, Vector3.zero, works);

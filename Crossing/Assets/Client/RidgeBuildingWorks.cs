@@ -300,7 +300,9 @@ namespace Crossing
                 float desk = -fit.Width * .314f;
                 if (fit.City)
                 {
-                    var bay = RidgeKit.Place(fittings,"EastWeighBay",new Vector3(desk,-.006f,-1.33f),works);
+                    // Face the glazed counter toward the apron, with the stock wall inside the spring.
+                    var bay = RidgeKit.Place(fittings,"EastWeighBay",new Vector3(desk,-.006f,fit.Depth*.05625f),works);
+                    bay.localRotation = Quaternion.Euler(0,180,0);
                     RidgeGlass.Place(bay,"EastShopGlass");
                     var arch = RidgeKit.Place(frame,"CommandArchCU",new Vector3(fit.Width * .056f,0,fit.Depth * .379f),works);
                     arch.localScale = new Vector3(fit.Width * .166f,fit.Top * (3.12f / (Roof * Roof)),.235f);

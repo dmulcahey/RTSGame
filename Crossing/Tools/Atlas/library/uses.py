@@ -263,6 +263,10 @@ def plan(root, source, *, design=None):
             roles[kit].add('CU-Base')
             if kit == 'CommandGalleryCU_Panes':
                 reverse[VALLEY+'RidgeGlass.mat'].add(names[kit])
+        if kit in ('DepotCanopyCU', 'DepotCanopyFS'):
+            roles[kit].add(kit[-2:]+'-Depot')
+        if kit == 'PatrolCU':
+            roles[kit].update(('CU-Patrol','CU-Ferry'))
         reverse[master].add(names[kit])
         reverse[master.removesuffix('.blend')+'.json'].add(names[kit])
         previous = previous_owner(kit, bindings)
@@ -280,7 +284,7 @@ def plan(root, source, *, design=None):
         if source == candidate(kit):
             reverse[source].add(names[kit])
             missing.add('staged alternative only '+kit)
-        if kit.startswith(('Heavy','Walker')):
+        if kit in DIRECT:
             reverse['Crossing/Assets/Walkers/Resources/CrossingWalker.shader'].add(names[kit])
         if kit.startswith('CombatHeavy') and 'QuayReel' in names:
             reverse[names['QuayReel']].add(names[kit])
@@ -340,6 +344,8 @@ def plan(root, source, *, design=None):
         elif k not in DIRECT:
             missing.add('missing prefab '+k)
         readers = sorted(p for p,s in code.items() if '"'+parent+'"' in s or '"'+k+'_LOD"' in s)
+        if k == 'PatrolCU':
+            readers.extend(('Crossing/Assets/Client/RidgeField.cs','Crossing/Assets/Client/RidgeVessels.cs'))
         if k in FAMILIES['Heavy']:
             readers.append('Crossing/Assets/Client/RidgeCompany.cs')
         vessel = 'Crossing/Assets/Client/RidgeVessels.cs'

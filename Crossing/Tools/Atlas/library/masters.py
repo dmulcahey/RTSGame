@@ -10,6 +10,7 @@ import re
 import lod
 from Atlas import mesh_policy
 from KitTransfer.kit_editor import FAMILIES, KITS, NATIVE
+from KitTransfer.Blender.kit_buffers import WALKERS
 from workspace import input_path, require, sha, unique
 
 
@@ -18,7 +19,7 @@ ASSEMBLIES = 'design/review/ridge-foundry/waves/atlas12/scale/assemblies.csv'
 LEVEL = re.compile(re.escape(KITS) + r'([A-Za-z0-9_]+)_LOD(\d+)\.asset')
 BLENDER = 'Crossing/Tools/KitTransfer/Blender/'
 MASTERS = BLENDER+'Masters/'
-DIRECT = {*FAMILIES['Heavy'], 'WalkerCU', 'WalkerFS'}
+DIRECT = {*FAMILIES['Heavy'], *WALKERS}
 RETAINED = {part:family for family, parts in FAMILIES.items() for part in parts}
 SPLIT = {k:k.rsplit('_', 1)[0] for k in NATIVE['Tower']} | dict.fromkeys(
     ('CampusTrack','CampusArm'), 'CampusBogie')
