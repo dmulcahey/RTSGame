@@ -22,7 +22,8 @@ namespace Crossing
                 old.Site(i).Seat==map.Site(i).Seat && old.Site(i).Type==map.Site(i).Type &&
                 old.Active(stock,i)==map.Active(stock,i) && old.Deposit(stock,i)==map.Deposit(stock,i) &&
                 (i>=RidgeLayout.SiteCount || old.Site(i)==map.Site(i))),"Flank deposits changed starts or stock");
-            Require(map.BoardVersion==RidgeMap.FlankVersion && map.Flanks && sea.Bottom==map.Bottom &&
+            Require(map.BoardVersion==(map.Bights?RidgeMap.BightVersion:RidgeMap.FlankVersion) &&
+                map.Flanks && sea.Bottom==map.Bottom &&
                 map.Width==RidgeMap.WidthMetres(map.Span!=0,true) && map.GroveCount<=RidgeFeature.GroveSlots &&
                 !sea.Navigable(origin,map.MainY) && !RidgeMap.TryBlueprint("11"+map.Blueprint().Substring(2),out _),
                 "Flank survey identity or river mouth");
@@ -108,9 +109,30 @@ namespace Crossing
                 Require(initial.TrySet(0,initial[0]+RidgeConfig.Setting(0).Step,out var local) &&
                     host.TrySetDefault(local,out _),"Other draft setup");
                 Require(RidgeMap.TryRollBoard(68231,false,ore.CoverCount,null,out var coast) &&
-                    coast.Coastal,"Roll a coastal board");
+                    coast.Bights && coast.Coastal,"Roll the current coastal board");
                 FlankSurvey(coast);
-                FlankSurvey(RidgeMap.Generate(615,true).WithFrontier(false,false).WithCoast().WithFlanks());
+                var previous=RidgeMap.Generate(615,true).WithFrontier(false,false).WithCoast().WithFlanks();
+                FlankSurvey(previous);
+                var bights=previous.WithBights();
+                FlankSurvey(bights);
+                Require(bights.Coast!.Land.Length>previous.Coast!.Land.Length &&
+                    Enumerable.Range(0,previous.SiteTotal).All(i=>previous.Site(i)==bights.Site(i)),
+                    "Missing physical shoulders or moved a surveyed deposit");
+                // A dock fits at the basin centre even if the next cape
+                // prevents the ferry from moving along the same beach.
+                var bay=RidgeMap.Generate(68231,true).WithFrontier(true,true).WithCoast().WithBights()
+                    .AtScale().WithSites(Array.Empty<RidgeSite>());
+                int y=bay.Home(1).Y;
+                var face=bay.Coast!.Shores.ToArray().Single(e=>e.Region==1 && e.DX==1 &&
+                    (uint)(y-e.Y)<e.Length);
+                Require(RidgeFleet.TryLanding(bay,face.X,y+5700,out _),"Lost the offset ferry landing");
+                Require(!previous.Bights && previous.Code!=bights.Code &&
+                    previous.TryShore(false,out var land) && land.TryShore(true,out var roundTrip) &&
+                    roundTrip.Blueprint()==previous.Blueprint() &&
+                    RidgeMap.TryBlueprint(previous.Blueprint(),out var saved) && saved.Code==previous.Code &&
+                    !RidgeMap.TryBlueprint("12"+bights.Blueprint().Substring(2),out _) &&
+                    !RidgeMap.TryBlueprint("13"+previous.Blueprint().Substring(2),out _),
+                    "Shore profile changed across a saved or edited v12 survey");
                 var a=coast.WithCapacity(5);
                 Require(a.TryShore(false,out var inland) && !inland.Coastal &&
                     inland.TryShore(true,out var returned) && returned.Blueprint()==a.Blueprint(),

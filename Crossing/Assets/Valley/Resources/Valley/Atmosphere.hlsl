@@ -11,6 +11,11 @@ TEXTURE2D(_RidgeClouds);
 SAMPLER(sampler_RidgeClouds);
 float4 _ValleySun;
 
+float RidgeClearDay()
+{
+    return 1-saturate(max(_RidgeClimate.x,max(_RidgeClimate.w,_RidgeClimate.z)));
+}
+
 float3 Dusk(float3 direction, float lod)
 {
     float3 radiance;
@@ -26,15 +31,18 @@ float3 Dusk(float3 direction, float lod)
         float2 uv = float2(.59961,.54297) + float2(azimuth*.159155,elevation*.31831);
         radiance = SAMPLE_TEXTURE2D_LOD(_RidgeClouds,sampler_RidgeClouds,uv,lod).rgb;
         float value = dot(radiance,float3(.2126,.7152,.0722));
-        radiance *= .286/(1+.119*value);
+        // Open up the illuminated folds of the panorama, rolling off the
+        // bright gap around the sun. Keep the broad roughness mips and
+        // the light in a shower, at night and at dawn as authored.
+        float daylight = RidgeClearDay()*saturate(1-.4*lod);
+        radiance *= (.286+.25*daylight)/(1+(.119+.052*daylight)*value);
         radiance *= lerp(.085,1,smoothstep(-.20,.025,direction.y));
     }
     else radiance = SAMPLE_TEXTURECUBE_LOD(_CrossingReflection, sampler_CrossingReflection, direction, lod).rgb;
     float horizon = pow(1 - saturate(direction.y), 5);
     float alignment = saturate(dot(direction, _ValleySun.xyz));
     float3 sky = radiance * float3(.92, .89, .86);
-    // Wet overcast and night share one horizon with the river. The public
-    // main light is still the key. Preserve the authored dry daylight.
+    // Wet overcast and night share one horizon with the river.
     float luma = dot(sky,float3(.213,.715,.072));
     sky = lerp(sky,float3(.63,.76,.92)*luma,_RidgeClimate.x*.74);
     sky *= lerp(1,float3(.26,.34,.50),_RidgeClimate.z);
@@ -52,7 +60,9 @@ float3 ValleySky(float3 d)
     if (_ValleySun.w > .5)
     {
         float clear = 1-max(_RidgeClimate.x,_RidgeClimate.z);
-        float warm = pow(sun,10)*clear;
+        // The panorama carries the low sun's gold. In daylight let
+        // the lit edges tend towards white as they approach the opening.
+        float warm = pow(sun,10)*clear*(1-.68*RidgeClearDay());
         sky *= lerp(1,float3(.93,.80,.74),_RidgeClimate.w*(1-saturate(d.y)));
         sky *= lerp(1,float3(.22,.29,.46),_RidgeClimate.z*(1-smoothstep(.0,.12,d.y)));
         sky = lerp(sky,sky*float3(1.09,.805,.723),warm);
@@ -83,38 +93,29 @@ float3 AerialPerspective(float3 color, float3 positionWS, float3 view, float rid
         // outer valley continuously into the HDR horizon seen from this eye.
         float lengthInAir = max(0,depth-12) / (184 + 2.6*altitude);
         lengthInAir *= 1 + .68*_RidgeClimate.x + .24*_RidgeClimate.w;
-        // In clear weather the dense river layer gives way to thinner
-        // air. Keep the short sightlines and steep command views intact.
-        // At grazing angles the longer tail separates the folded ridges
-        // while still reaching the common sky at the far clip.
-        float dry = 1-saturate(max(_RidgeClimate.x,max(_RidgeClimate.w,_RidgeClimate.z)));
-        float open = dry*(1-smoothstep(.18,.66,abs(view.y)));
-        // Keep the damp layer trapped over the distant water. Hills
-        // rise through it, while their feet and the reflected skyline
-        // converge. Use the same column on either side of the shore.
-        float mist = smoothstep(.9,1.66,lengthInAir)*(1-smoothstep(.5,31,positionWS.y));
-        open *= 1-.94*mist;
-        // The high dry layer transmits more of a distant peak than
-        // the wet river inversion. Keep the low crests legible through
-        // the valley and dissolve the final divide before the far clip.
-        float height=max(0,positionWS.y);
-        float alpine=smoothstep(43,310,height);
-        float incline=smoothstep(.15,.55,abs(view.y));
-        float sight=lerp(1,.84-.49*alpine,
-            dry*smoothstep(.93,2.8,lengthInAir)*(1-incline)*smoothstep(20,68,height));
-        lengthInAir*=sight;
+        // Let the near quadratic falloff approach a gentler linear optical
+        // depth in clear air. The same distance law crosses the shoreline.
+        // Keep denser air at the foot of the terraces than on the ridges.
+        // Only the downward command view needs the overhead treatment.
+        // An upward ray should stay clear as a high peak fills the frame.
+        float open = RidgeClearDay()*(1-smoothstep(.18,.66,view.y));
+        float thinning = 3.75 + 1.6*smoothstep(0,84,positionWS.y)
+                              + 6.2*smoothstep(55,350,positionWS.y);
         float column = lengthInAir*lengthInAir;
-        float thinning = .58*lengthInAir + .84*column/(1+.18*lengthInAir);
-        float optical = column/(1+open*smoothstep(.19,.48,lengthInAir)*thinning);
+        float optical = column/(1+open*max(0,lengthInAir-.12)*thinning);
         float air = 1 - exp2(-1.78*optical);
         air *= 1-.8*smoothstep(.18,.85,view.y);
-        float3 beyond = ValleySky(-view);
-        float vapor = smoothstep(69,221,depth)*(1-smoothstep(294,720,depth));
-        float inversion = (1-smoothstep(4,54,positionWS.y))*vapor*open;
+        // Scatter broad skylight and a warmer forward lobe through the
+        // valley. Projecting the clear sky directly onto the haze drew
+        // clouds and even the solar disc through the mountains. Converge
+        // to the exact sky only as the last divide fades out.
+        float end = smoothstep(3360,4270,depth);
         float lit = saturate(dot(-view,_ValleySun.xyz));
-        float3 mistLight = beyond*float3(.86,.97,1.05)+float3(.093,.074,.052)*lit*lit;
-        beyond = lerp(beyond,mistLight,.36*inversion);
-        air = lerp(air,1,smoothstep(3360,4270,depth));
+        float forward = lit*lit;
+        float3 beyond = lerp(float3(.22,.315,.49),float3(.90,.704,.508),forward*forward);
+        float diffuse = open*(1-end);
+        if (diffuse < 1) beyond = lerp(ValleySky(-view),beyond,diffuse);
+        air = lerp(air,1,end);
         result = lerp(color,beyond,air);
     }
     else

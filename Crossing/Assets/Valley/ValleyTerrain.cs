@@ -828,7 +828,7 @@ namespace Crossing
 
         // Continue the folded watershed past the last 2 m survey tile. The
         // fringe is drawn only by Approaches. It has no colliders, orders,
-        // foliage or shadows. Leave the estuary open between the headlands.
+        // interactive foliage or shadows. Leave the estuary open between the headlands.
         // The home coast returns across two grids. Sample the divide at
         // its own pitch even on the finer tile so both share one watertight
         // cross section. Undercut only beyond the surveyed end of the beach.
@@ -851,7 +851,8 @@ namespace Crossing
         }
 
         internal const float DivideReach = 4*TileDepth*GridPitch;
-        private static ValleyMesh Divide(float north, RidgeMap? survey, bool reflected, ValleyMesh? forest)
+        private static ValleyMesh Divide(float north, RidgeMap? survey, bool reflected,
+            ValleyMesh? forest, List<Rect>? skylineSites)
         {
             const float flank = EstuaryFlank/1000f, reach = DivideReach;
             bool tidal = north < Extent;
@@ -1032,7 +1033,8 @@ namespace Crossing
                 Color tint = Color.Lerp(wood,shale,Smooth(28,112,h+ridge*19));
                 tint = Color.Lerp(new Color(.5f,.5f,.5f,0),tint,Smooth(0,38,gap));
                 // The same swales carry a dark woodland mask out to
-                // the first bare ridges. Plant only the near, dry crowns.
+                // the first bare ridges. The main pass adds crowns on dry
+                // ground. Reflections keep only the shared woodland mask.
                 float woods=Smooth(.32f,.63f,.73f*shelf+.41f*detail-.13f*crown);
                 woods*=Smooth(2,10,h)*(1-Smooth(84,168,h))*Smooth(26,81,gap);
                 float turnoff=Mathf.Abs(reserve);
@@ -1041,9 +1043,14 @@ namespace Crossing
                     woods*=Smooth(57,106,Mathf.Abs(z));
                 woods*=Smooth(11,20,turnoff);
                 tint=Color.Lerp(tint,new Color(.063f,.122f,.074f,0),.84f*woods);
-                if (forest!=null && survey?.Flanks==true && r>survey.Margin*.001f+14 &&
-                    r<636 && z> -158 && z<far+92 && woods>.12f && h>1.6f)
-                    Timber(forest,x,h,z,woods);
+                if (forest!=null && survey?.Flanks==true && woods>.12f && h>1.6f &&
+                    (r>survey.Margin*.001f+14 || throat>22) && r<1450 && Mathf.Abs(z)<1500)
+                {
+                    float back=Mathf.Max(r-survey.Margin*.001f,throat);
+                    float cover=woods*(1-Smooth(610,1070,back));
+                    if (cover>.12f)
+                        Timber(forest,x,h,z,cover,back,skylineSites);
+                }
                 return mesh.Add(new Vector3(x,h,z),Vector3.up,tint,
                     new Vector4(woods,detail,reserve,reflected ? -5 : -4));
             }
@@ -1133,8 +1140,15 @@ namespace Crossing
             }
             return land;
         }
-        private static void Timber(ValleyMesh forest,float x,float h,float z,float shade)
+        private static void Timber(ValleyMesh forest,float x,float h,float z,float shade,
+            float back,List<Rect>? skylineSites)
         {
+            // .647 of the maximum stand height plus wind and scatter.
+            const float margin=15;
+            if (skylineSites!=null)
+                foreach (var lot in skylineSites)
+                    if (x>lot.xMin-margin && x<lot.xMax+margin &&
+                        z>lot.yMin-margin && z<lot.yMax+margin) return;
             // Stable per lattice point. The silhouette is shared by both
             // tall and compressed stands without a camera-facing quad.
             int seed=unchecked(Mathf.RoundToInt(x*71)*8191 ^ Mathf.RoundToInt(z*73)*16777619);
@@ -1145,6 +1159,17 @@ namespace Crossing
                 return (k>>8)*(1/16777216f);
             }
             if (Draw()>.21f+.7f*shade) return;
+            // The same dry, shaded sites produce single trees in the
+            // foreground and one instanced eleven-tree group uphill. The
+            // group itself uses the catalogue's three projected tiers.
+            if (Draw()<Smooth(63,146,back))
+            {
+                float leader=7.4f+6.9f*shade+Draw()*4.2f;
+                var root=new Vector3(x+2*Draw()-1,h-.05f*leader,z+2*Draw()-1);
+                forest.AddStand("UplandCopse",Matrix4x4.TRS(root,
+                    Quaternion.Euler(0,360*Draw(),0),Vector3.one*leader));
+                return;
+            }
             float size=4.9f+8.2f*shade+Draw()*3.6f;
             int count=1+(int)(3.4f*shade*Draw());
             for(int i=0;i<count;i++)
@@ -1159,9 +1184,9 @@ namespace Crossing
         internal static float WardBank(RidgeMap map) => map.Margin*.001f + (map.Flanks ? 48 : 0);
 
         public static ValleyMesh Aprons(bool ridge = false, float north = Extent, RidgeMap? survey = null,
-            bool reflected = false, ValleyMesh? forest = null)
+            bool reflected = false, ValleyMesh? forest = null, List<Rect>? skylineSites = null)
         {
-            if (ridge) return Divide(north,survey,reflected,forest);
+            if (ridge) return Divide(north,survey,reflected,forest,skylineSites);
             var ground = new ValleyMesh();
             foreach (int side in new[] { -1, 1 })
             {
@@ -2481,6 +2506,12 @@ namespace Crossing
                             float edge=Smooth(EstuaryFlank*.001f-20,EstuaryFlank*.001f,r);
                             h=Mathf.Lerp(h,heel,Mathf.Max(edge,depth));
                         }
+                        // The first sample beyond the cut is used only by
+                        // the normal at the inner edge. Sample the adjoining
+                        // coast there, not the floor of the hidden ravine.
+                        if (r>seam+.001f && r<=seam+2*Pitch && z>endZ+.001f && z<=mouth)
+                            h=shelfMap.Coast!.Grade(RidgeLayout.OriginX+Mathf.RoundToInt(x*1000),
+                                shelfMap.MainY-Mathf.RoundToInt(z*1000))*.001f;
                         heights[a,b]=h;
                         if (r>=seam-3) occupied[a,b]=true;
                     }

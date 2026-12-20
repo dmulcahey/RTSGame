@@ -29,6 +29,7 @@ namespace Crossing
         private readonly Transform distantGround, channelBed;
         private readonly Transform? reflectedGround;
         private RidgePlanting? uplandForest;
+        private readonly List<Rect>? skylineSites;
         private readonly Transform? upperCurrent;
         private float riverEnd=float.PositiveInfinity;
         internal Bounds? SeaBounds => shelfMap?.Coast is { } coast ? ValleySea.MirrorBounds(shelfMap,coast) : null;
@@ -224,7 +225,7 @@ namespace Crossing
             {
                 DrawWatershed(districts, false);
                 DrawWatershed(districts, true);
-                ValleyTerrain.Skylines(basin,alloy,RiverMirror.Landscape,RiverMirror.Return);
+                skylineSites=ValleyTerrain.Skylines(basin,alloy,RiverMirror.Landscape,RiverMirror.Return);
                 if (districts)
                 {
                     RidgeEast.Build(basin, alloy, foliage, stone, planting!);
@@ -768,7 +769,7 @@ namespace Crossing
             {
                 var forest=new ValleyMesh();
                 ValleyMesh Range(bool mirror) => next?.Coastal==true ?
-                    ValleyTerrain.Aprons(true,mouth,next,mirror,mirror ? null : forest) :
+                    ValleyTerrain.Aprons(true,mouth,next,mirror,mirror ? null : forest,skylineSites) :
                     ValleyTerrain.Aprons(true,reflected:mirror);
                 Rebind(distantGround,Range(false).Bake("Approaches"));
                 if (reflectedGround!=null) Rebind(reflectedGround,Range(true).Bake("Reflected divide"));

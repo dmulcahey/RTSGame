@@ -193,7 +193,7 @@ namespace Crossing
         internal int? SourceSeed => Survey.sourceSeed;
         private RidgeMap Revised(int[] values, bool? worldScale = null, RidgeScaleSnapshot? scale = null) =>
             new RidgeMap(values,worldScale??WorldScale,scale??Scale) {
-                sourceSeed = SourceSeed, restoreFlanks = Survey.restoreFlanks };
+                sourceSeed = SourceSeed, restoreCoast = Survey.restoreCoast };
 
         // A caller may reuse its original survey across fixtures. Start with
         // separate terrain caches even when the design revision is unchanged.

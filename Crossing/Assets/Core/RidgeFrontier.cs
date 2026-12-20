@@ -14,10 +14,10 @@ namespace Crossing
         // four groups of five shapes, ordered Base, Richer, Larger, Combined.
         private const int FrontierProfiles=4, WildOffset=FrontierProfiles, FeederOffset=WildOffset+FrontierProfiles;
         private const int CoastOffset=FeederOffset+FrontierProfiles, FlankOffset=CoastOffset+FrontierProfiles;
-        private const int Extensions=(1+FlankOffset+FrontierProfiles)*ShelfVariants;
+        private const int BightOffset=FlankOffset+FrontierProfiles;
+        private const int Extensions=(1+BightOffset+FrontierProfiles)*ShelfVariants;
         private int ExtensionGroup=>plan[Extension]==0 ? 0 : (plan[Extension]-1)/ShelfVariants;
-        private int ProfileOffset=>ExtensionGroup>FlankOffset ? FlankOffset : ExtensionGroup>CoastOffset ? CoastOffset :
-            ExtensionGroup>FeederOffset ? FeederOffset : ExtensionGroup>WildOffset ? WildOffset : 0;
+        private int ProfileOffset=>ExtensionGroup==0 ? 0 : (ExtensionGroup-1)/FrontierProfiles*FrontierProfiles;
         private int ShelfProfile=>ExtensionGroup-ProfileOffset;
         private int ShelfShape=>plan[Extension]==0 ? 0 : (plan[Extension]-1)%ShelfVariants+1;
         public bool Frontier=>ShelfProfile!=0;

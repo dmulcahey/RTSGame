@@ -1,4 +1,5 @@
 #nullable enable
+using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -10,7 +11,7 @@ namespace Crossing
         // Public geography in basin coordinates. Each side is one static batch per
         // camera. The main and reflected views use disjoint layers, so a mirror
         // never changes the main camera's LOD or draws the full district as well.
-        internal static void Skylines(Transform basin, Material alloy, int mainLayer, int reflectionOnlyLayer)
+        internal static List<Rect> Skylines(Transform basin, Material alloy, int mainLayer, int reflectionOnlyLayer)
         {
             const string folder = "Valley/Horizons/";
             if ((uint)mainLayer >= 32 || (uint)reflectionOnlyLayer >= 32 || mainLayer == reflectionOnlyLayer)
@@ -19,6 +20,7 @@ namespace Crossing
             if (policy.Maximum != RidgeLod.Maximum)
                 throw new InvalidDataException("Skyline and kit LOD limits disagree");
 
+            var footprints = new List<Rect>();
             foreach (string district in policy.Names)
             {
                 var profile = policy.For(district);
@@ -46,7 +48,11 @@ namespace Crossing
                 // along the valley would otherwise keep the near tier live.
                 group.localReferencePoint = bounds.center;
                 group.size = bounds.size.y;
+                // Keep crowns out of the authored abutments, even at the
+                // coarsest tree level. Both meshes use basin coordinates.
+                footprints.Add(Rect.MinMaxRect(bounds.min.x,bounds.min.z,bounds.max.x,bounds.max.z));
             }
+            return footprints;
 
             MeshRenderer Attach(Transform parent, Mesh mesh, int layer)
             {

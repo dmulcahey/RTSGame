@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "cd0cf864a9d1d244712b5557bbbbacacfeabb4e84ea1644ee52d0bc1a48004c2",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/UplandCopse.prefab": "72467200fbb747871518f3f80ad832b22aa194d71d20f5081c6b4e220c884109",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/UplandCopse.prefab.meta": "3437c2147ce030b664bee75e677318e3c1f7ca20e5fbcb9f782168a6017e3a02",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/UplandCopse_LOD0.asset": "86e50a635165a5e48f5b66ab4f1401d63e9ae99d2d23568dfc8a917c08a75836",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/UplandCopse_LOD0.asset.meta": "0d90dbafd48aee92fee7cb7214c8797592d9a90bad676cdaacef94121639421f",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/UplandCopse_LOD1.asset": "69b02c8378e643171d647844a9403fac09c741470242f1496c0c4bb07cb56666",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/UplandCopse_LOD1.asset.meta": "eb38e12fc8faecc67a409d5c818f5d08ac5535d51b9094e6895141fd0b528d58",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/UplandCopse_LOD2.asset": "0b3129a98b2180d63cd69d08a96b34c974d103cdd23b349f49c656ae5c2879f8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/UplandCopse_LOD2.asset.meta": "f9b157006de105271ad16a66b40d6d0b7b82c906d25fe643889a645dfe219181"
+  },
+  "levels": [
+    "UplandCopse_LOD0",
+    "UplandCopse_LOD1",
+    "UplandCopse_LOD2"
+  ],
+  "name": "UplandCopse",
+  "version": 1
+}

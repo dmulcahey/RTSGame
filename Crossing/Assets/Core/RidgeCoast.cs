@@ -7,8 +7,9 @@ namespace Crossing
 {
     public sealed partial class RidgeMap
     {
-        public const int CoastVersion=11, FlankVersion=12;
-        public bool Flanks=>ProfileOffset==FlankOffset;
+        public const int CoastVersion=11, FlankVersion=12, BightVersion=13;
+        public bool Bights=>ProfileOffset==BightOffset;
+        public bool Flanks=>ProfileOffset>=FlankOffset;
         public bool Coastal=>ProfileOffset>=CoastOffset;
         public RidgeMarine Marine=>WorldScale ? Scale.Marine : RidgeMarine.Legacy;
         private RidgeCoast? coast;
@@ -30,12 +31,14 @@ namespace Crossing
 
         // A distinct public profile preserves the old shoreline on saved
         // surveys even when their density, scale or district size changes.
-        public RidgeMap WithFlanks()
+        public RidgeMap WithFlanks()=>ShoreProfile(FlankOffset);
+        public RidgeMap WithBights()=>ShoreProfile(BightOffset);
+        private RidgeMap ShoreProfile(int offset)
         {
-            if(Flanks) return this;
+            if(ProfileOffset>=offset) return this;
             if(!Coastal) throw new InvalidOperationException("Choose a coastal survey first.");
             var raw=(int[])plan.Clone();
-            raw[Extension]+=(FlankOffset-CoastOffset)*ShelfVariants;
+            raw[Extension]+=(offset-ProfileOffset)*ShelfVariants;
             return Revised(raw);
         }
     }
@@ -227,6 +230,84 @@ namespace Crossing
             var stone=new List<(int,int,int,int)>();
             int Roll(int lane,int min,int max)=>draw(640+lane,min,max);
 
+            // Carve the turns in the public land itself. Keep a working
+            // face in each reach and spend its spare length on the two
+            // shoulders. Both coast axes use the same bounded construction.
+            void Bight(int stream,int[] cuts,int[] levels,Action<int,int,int> emit,
+                int[]? homes=null,int fishing=-1,int fishY=0)
+            {
+                const int berth=DockHalf+500;
+                bool side=homes!=null;
+                // Reuse cross-sections on both banks. A sounding also marks
+                // the lines at +/- Draft in the shared ground and sea grid.
+                int origin=side ? SideStart+Roll(stream+14,60000,61100) : Top;
+                int pitch=side ? Draft*4 : Draft;
+                int axis=side ? Top : Left;
+                int Snap(int n)=>origin+(n-origin+Math.Sign(n-origin)*(pitch/2))/pitch*pitch;
+                int Align(int n)=>axis+(n-axis+Draft*5/2)/(Draft*5)*(Draft*5);
+                int cursor=cuts[0], prior=levels[0];
+                for(int i=0;i<levels.Length;i++)
+                {
+                    int lane=stream+16*i;
+                    int l=cuts[i],r=cuts[i+1],level=levels[i];
+                    if(side) level=Snap(level);
+                    int spare=Math.Max(0,(r-l)/2-berth);
+                    int first=Math.Clamp(Align(l+spare*Roll(lane,6100,9900)/10000),l,l+spare);
+                    int last=Math.Clamp(Align(r-spare*Roll(lane+1,6100,9900)/10000),r-spare,r);
+                    // Protect every possible deployment berth, even those
+                    // at empty basins. Also leave the fishing slip intact.
+                    bool beach=homes!=null && i>=levels.Length-homes.Length;
+                    if(beach)
+                    {
+                        int centre=homes![i-(levels.Length-homes.Length)];
+                        // Trim a headland from its projecting side. At a
+                        // recessed beach a longer neighbour would occupy
+                        // part of a ferry's turning disc, so retain the
+                        // entire old face up to that neighbour.
+                        first=levels[i-1]>level ? l : centre-berth;
+                        last=i+1<levels.Length && levels[i+1]>level ? r : centre+berth;
+                    }
+                    if(i==fishing)
+                    {
+                        first=Math.Min(first,fishY-berth);
+                        last=Math.Max(last,fishY+berth);
+                    }
+                    if(i==0)
+                    {
+                        // Fold the exposed end of the outer spit back into
+                        // the return, instead of a single 60–90 m corner.
+                        if(side)
+                        {
+                            prior=SideStart+Roll(lane+2,14500,23100);
+                            first=Align(l+(r-l)*Roll(lane+3,4800,6400)/10000);
+                        }
+                        else first=l;
+                    }
+                    if(i==levels.Length-1) last=r;
+                    int run=first-cursor,rise=level-prior;
+                    int steps=beach ? Math.Min(3,Math.Min(run/1200,Math.Abs(rise)/5700)) :
+                        Math.Min(side?3:2,Math.Min(run/2700,Math.Abs(rise)/8700));
+                    if(steps==0 && run>22000 && Math.Abs(rise)>=7000) steps=1;
+                    if(steps==0) first=cursor;
+                    else
+                    {
+                        int edge=cursor;
+                        for(int j=1;j<=steps;j++)
+                        {
+                            int along=j==steps ? first : cursor+
+                                run*(1000*j+Roll(lane+3+j,-200,200))/(1000*steps);
+                            if(j!=steps && run>=steps*8000) along=Align(along);
+                            int height=prior+rise*(1000*j+Roll(lane+8+j,-200,200))/(1000*(steps+1));
+                            emit(edge,along,Snap(height));
+                            edge=along;
+                        }
+                    }
+                    emit(first,last,level);
+                    cursor=last;
+                    prior=level;
+                }
+            }
+
             // Column joins have a real seaward face. Trace the perimeter of
             // the union, omitting seams and the cropped sides of the board.
             void Outline(int region,int[] x,int[] north,int[]? south=null)
@@ -234,7 +315,19 @@ namespace Crossing
                 // Expose smaller tidal shelves on either shoulder of a
                 // headland. Keep the long face for berths. The cut, chart,
                 // worker and ship all see the same eroded outline.
-                if(map.Flanks)
+                if(map.Bights && south==null)
+                {
+                    var breaks=new List<int>{x[0]};
+                    var front=new List<int>();
+                    Bight(3000+region*100,x,north,(_,end,level)=>
+                    {
+                        breaks.Add(end);
+                        front.Add(level);
+                    });
+                    x=breaks.ToArray();
+                    north=front.ToArray();
+                }
+                else if(map.Flanks)
                 {
                     var breaks=new List<int>{x[0]};
                     var front=new List<int>();
@@ -389,6 +482,7 @@ namespace Crossing
                     // Walk the return in rows. Each change of radius exposes
                     // a real cross-shore face. Never expose an internal seam.
                     int inner=OriginX+sign*SideStart,previous=inner;
+                    int[]? radii=map.Bights ? new int[cuts.Length-1] : null;
                     for(int i=0;i<cuts.Length-1;i++)
                     {
                         bool point=(i+bank+wind)%2==0;
@@ -396,6 +490,11 @@ namespace Crossing
                         if(i==fleetBay)
                             shoals[2+bank]=(OriginX+sign*(r+Roll(sample+4,35000,46500)),
                                 Roll(sample+5,cuts[i]+12500,cuts[i+1]-12500));
+                        if(radii!=null)
+                        {
+                            radii[i]=r;
+                            continue;
+                        }
                         int t=cuts[i], s=cuts[i+1];
                         // Vary the long uninhabited reaches. The open
                         // beaches behind the three starts stay continuous.
@@ -410,6 +509,9 @@ namespace Crossing
                         }
                         Return(t,s,r);
                     }
+                    if(radii!=null)
+                        Bight(3300+bank*160,cuts,radii,Return,
+                            new[]{Math.Min(u,v),home,Math.Max(u,v)},fleetBay,shoals[2+bank].Y);
                     void Return(int t,int s,int r)
                     {
                         int x=OriginX+sign*r;
@@ -425,7 +527,7 @@ namespace Crossing
             shores=edges.ToArray();
             rocks=stone.ToArray();
             land=boxes.ToArray();
-            wet=WaterRects();
+            wet=WaterRects(map.Bights);
             sailing=new (int,int,int,int)[land.Length];
             for(int i=0;i<land.Length;i++) sailing[i]=Inflate(land[i],Marine.StandOff);
         }
@@ -435,7 +537,7 @@ namespace Crossing
 
         // Exact inclusive millimetre complement. Islands are accessible on
         // foot only after a real landing. These water boxes never block sight.
-        private (int,int,int,int)[] WaterRects()
+        private (int,int,int,int)[] WaterRects(bool compact)
         {
             var pieces=new List<(int L,int T,int R,int B)>{(Left,Top,Right,Bottom)};
             foreach(var b in land)
@@ -451,6 +553,22 @@ namespace Crossing
                     if(p.T<b.T) pieces.Add((l,p.T,r,b.T-1));
                     if(p.B>b.B) pieces.Add((l,b.B+1,r,p.B));
                 }
+            }
+            // Column cuts can split a single wet wall into many strips.
+            // Coalesce only exactly contiguous spans with identical ends.
+            // Saved surveys retain their original wall order.
+            if(compact)
+            {
+                pieces.Sort((a,b)=>(a.T,a.B,a.L).CompareTo((b.T,b.B,b.L)));
+                int n=0;
+                for(int i=0;i<pieces.Count;i++)
+                {
+                    var p=pieces[i];
+                    if(n>0 && pieces[n-1].T==p.T && pieces[n-1].B==p.B && pieces[n-1].R+1==p.L)
+                        pieces[n-1]=(pieces[n-1].L,p.T,p.R,p.B);
+                    else pieces[n++]=p;
+                }
+                pieces.RemoveRange(n,pieces.Count-n);
             }
             return pieces.ToArray();
         }

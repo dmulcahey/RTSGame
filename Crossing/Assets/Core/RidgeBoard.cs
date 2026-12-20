@@ -47,7 +47,8 @@ namespace Crossing
         public string Code => ((uint)Fingerprint).ToString("X8", CultureInfo.InvariantCulture);
         public int Fingerprint { get; private set; }
         private const int CapacityVersion=5, SpacingVersion=6;
-        public int BoardVersion => Flanks ? FlankVersion : Coastal ? CoastVersion : FeederWoods ? FeederVersion : Wilds ? WildVersion :
+        public int BoardVersion => Bights ? BightVersion : Flanks ? FlankVersion : Coastal ? CoastVersion :
+            FeederWoods ? FeederVersion : Wilds ? WildVersion :
             Frontier ? FrontierVersion : Extended ? Version : plan[GapIndex]==0 ? CapacityVersion : SpacingVersion;
         private int GeometryHash(bool legacy=false)
         {
@@ -177,7 +178,7 @@ namespace Crossing
             // V4's second field meant required participants. Those maps had
             // six physical basins. Preserve their identity when reading old files.
             if(!int.TryParse(numbers[0],NumberStyles.None,CultureInfo.InvariantCulture,out int version) ||
-                version<4 || version>FlankVersion || numbers[0]!=version.ToString(CultureInfo.InvariantCulture)) return false;
+                version<4 || version>BightVersion || numbers[0]!=version.ToString(CultureInfo.InvariantCulture)) return false;
             bool legacy=version==4, extended=version>=Version, spaced=version>=SpacingVersion;
             if(numbers.Length!=LandFields+2+(extended ? 2 : spaced ? 1 : 0) ||
                (legacy && numbers[1]!="2") ||
@@ -219,15 +220,15 @@ namespace Crossing
 
         // Retain the chosen coast during an editor round trip through inland.
         // Saved inland boards remain plain v10 and do not carry editor history.
-        private bool restoreFlanks;
+        private int restoreCoast;
         public bool TryShore(bool coastal,out RidgeMap revised)
         {
             revised=this;
             if(coastal==Coastal) return true;
             if(!FeederWoods) return false;
             var candidate=coastal ? WithCoast() : OriginalShelf().WithFrontier(Expanded,Rich).WithWilds();
-            if(coastal && restoreFlanks) candidate=candidate.WithFlanks();
-            if(!coastal) candidate.restoreFlanks=Flanks;
+            if(coastal && restoreCoast>CoastOffset) candidate=candidate.ShoreProfile(restoreCoast);
+            if(!coastal) candidate.restoreCoast=ProfileOffset;
             if(!candidate.Playable()) return false;
             revised=candidate;
             return true;
@@ -247,7 +248,7 @@ namespace Crossing
             {
                 var survey=Generate(unchecked(seed+attempt)&int.MaxValue,compact,cover)
                     .WithCapacity(template?.Capacity??MaxStarts).WithFrontier(expanded,dense);
-                var candidate=coastal ? survey.WithCoast().WithFlanks() : survey.WithWilds();
+                var candidate=coastal ? survey.WithCoast().WithBights() : survey.WithWilds();
                 if(!candidate.Playable()) continue;
                 revised=candidate;
                 return true;
